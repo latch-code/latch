@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 
 import { noteLinesLabel, type ChangedFile, type ChangeScope, type FileChangeDetail, type ReviewNote } from '@latch-code/protocol'
 import {
   Button,
+  Checkbox,
   Collapse,
   ICON_STROKE,
   IconButton,
@@ -24,7 +25,9 @@ import { DiffLines, type DiffViewFile } from '../../components/DiffView.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { errorMessage } from '../../core/api.ts'
 import type { DiffLine } from '../../diff.ts'
-import { contentHidden, fileNote, fitPath, reviewOf } from './model.ts'
+import { REVIEW_COPY, type RowReview } from './DiffReview.tsx'
+import type { DiffMatch } from './reviewProgress.ts'
+import { contentHidden, fileId, fileNote, fitPath, reviewOf } from './model.ts'
 import {
   inSelection,
   noted,
@@ -146,6 +149,7 @@ export interface FileRowProps {
   /** 文件历史: the commits that changed this file. */
   onHistory?: () => void
   notes?: FileNotes
+  progress?: RowReview
   /** `heldImages`: digests of image sides the row already shows, which the Host then answers without their bytes. */
   read: (file: Pick<ChangedFile, 'root' | 'path'>, signal: AbortSignal, heldImages?: readonly string[]) => Promise<FileChangeDetail>
   /** The phone's rows: the name over its folder, with the note. */
@@ -276,11 +280,18 @@ export function FileBody({
   notes,
   onStale,
   onDetail,
+  match,
 }: Pick<FileRowProps, 'file' | 'layout' | 'revision' | 'read' | 'notes'> & {
   onStale: (count: number) => void
+  match?: DiffMatch | undefined
   onDetail?: ((detail: FileChangeDetail | undefined) => void) | undefined
 }) {
-  const [answer, setAnswer] = useState<{ detail: FileChangeDetail; revision: number; attempt: number; read: FileRowProps['read'] }>()
+  const [answer, setAnswer] = useState<{
+    detail: FileChangeDetail
+    revision: number
+    attempt: number
+    read: FileRowProps['read']
+  }>()
   const [error, setError] = useState<string>()
   const [attempt, setAttempt] = useState(0)
   // The image sides on screen, for the next read of the same file to leave their bytes out.
@@ -342,7 +353,7 @@ export function FileBody({
         {detail.images ? <RasterDiff images={detail.images} /> : <p className="changes-body-note">{whyEmpty(detail.file)}</p>}
       </>
     )
-  return <FileReview file={file} detail={detail} fresh={fresh} layout={layout} notes={notes} onStale={onStale} />
+  return <FileReview match={match} file={file} detail={detail} fresh={fresh} layout={layout} notes={notes} onStale={onStale} />
 }
 
 /** The comparison of an image file. Its megabyte data URLs are built once per pair of sides, not on every render. */
@@ -358,6 +369,7 @@ const HOVERLESS_NOW = () => typeof matchMedia === 'function' && matchMedia('(hov
 
 /** One file's diff with its notes: picked lines, the box for a new note under them, and each kept note in its place. */
 function FileReview({
+  match,
   file,
   detail,
   fresh,
@@ -368,6 +380,7 @@ function FileReview({
   file: ChangedFile
   detail: FileChangeDetail
   fresh: boolean
+  match: DiffMatch | undefined
   layout: 'unified' | 'split'
   notes: FileNotes | undefined
   onStale: (count: number) => void
@@ -409,6 +422,22 @@ function FileReview({
     lastSvgTab = next
     showSvgTab(next)
   }
+  const target = useMemo(
+    () =>
+      match && fresh
+        ? view.hunks
+            .flatMap(h => h.lines)
+            .find(line => line.kind === match.kind && (line.kind === 'add' ? line.newLine : line.oldLine) === match.line)
+        : undefined,
+    [match, fresh, view],
+  )
+  useLayoutEffect(() => {
+    if (!target) return undefined
+    const frame = requestAnimationFrame(() =>
+      source.current?.querySelector<HTMLElement>('[data-mark="match"]')?.scrollIntoView({ block: 'center', inline: 'nearest' }),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [match, target])
   const diff: DiffViewFile = {
     path: file.path,
     newText,
@@ -434,7 +463,7 @@ function FileReview({
       {placed.stale.map(note => (
         <NoteCard key={note.id} note={note} stale {...(writing ? { writing } : {})} />
       ))}
-      {svgSides && svgTab === 'visual' ? (
+      {svgSides && svgTab === 'visual' && !target ? (
         <VisualImageDiff
           before={svgSides.before}
           after={svgSides.after}
@@ -453,7 +482,10 @@ function FileReview({
             layout={layout}
             sourceRef={source}
             sourceLine={ranges.size ? line => ranges.get(line) : undefined}
-            lineMark={line => (inSelection(selection, line) ? 'selected' : noted(placed, kept, line) ? 'noted' : undefined)}
+            findLine={target}
+            lineMark={line =>
+              line === target ? 'match' : inSelection(selection, line) ? 'selected' : noted(placed, kept, line) ? 'noted' : undefined
+            }
             {...(anchor && writing
               ? {
                   gutter: (line: DiffLine) => {
@@ -599,7 +631,15 @@ export function ChangesFile({
   notes,
   read,
   twoLines,
+  progress,
 }: FileRowProps) {
+  const id = fileId(file)
+  const onDetail = progress?.onDetail
+  const detailChanged = useCallback((value: FileChangeDetail | undefined) => onDetail?.(id, value), [id, onDetail])
+  useEffect(() => {
+    if (!open || !onDetail) return undefined
+    return () => onDetail(id, undefined)
+  }, [id, open, onDetail])
   const [stale, setStale] = useState(0)
   const shown = escapeHiddenCharacters(file.oldPath ? `${file.oldPath} → ${file.path}` : file.path)
   const { state: copyState, copy } = useCopy()
@@ -622,8 +662,21 @@ export function ChangesFile({
         onFocusCapture={() => {
           setTouched(true)
         }}>
+        {progress?.allowed && !hidden && (
+          <label className="changes-viewed" title={REVIEW_COPY.see(shown)}>
+            <Checkbox
+              checked={progress.viewed}
+              aria-label={REVIEW_COPY.see(shown)}
+              onChange={event => {
+                const editing = event.target.closest('.changes-file')?.querySelector('textarea')
+                progress.toggle(!editing)
+              }}
+            />
+          </label>
+        )}
         <button type="button" className="changes-file-toggle" aria-expanded={open} disabled={Boolean(hidden)} onClick={onToggle}>
           <ChevronRightGlyph className="changes-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+          {progress?.changed && <span className="changes-again">{REVIEW_COPY.changed}</span>}
           {twoLines ? (
             <span className="changes-file-lines">
               <span className="changes-file-line">
@@ -645,7 +698,7 @@ export function ChangesFile({
             </span>
           ) : (
             <>
-              <FittedPath text={shown} />
+              <FittedPath key={String(progress?.allowed)} text={shown} />
               <HeadFacts file={file} />
               {undone && <span className="changes-note">{COPY.undone}</span>}
               <NoteFacts count={notes?.notes.length ?? 0} stale={stale} />
@@ -694,7 +747,18 @@ export function ChangesFile({
       </div>
       <Collapse open={open} lazy>
         <div className="changes-file-body">
-          {open && <FileBody file={file} layout={layout} revision={revision} read={read} notes={notes} onStale={setStale} />}
+          {open && (
+            <FileBody
+              file={file}
+              layout={layout}
+              revision={revision}
+              read={read}
+              notes={notes}
+              onStale={setStale}
+              onDetail={detailChanged}
+              match={progress?.match}
+            />
+          )}
         </div>
       </Collapse>
     </section>

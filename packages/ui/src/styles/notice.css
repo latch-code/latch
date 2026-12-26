@@ -140,6 +140,17 @@
   overflow: visible;
   animation: ui-pop var(--m-enter) var(--e-enter);
 }
+.ui-tooltip[data-variant='preview'] {
+  align-items: flex-start;
+  padding: var(--sp-12);
+  overflow: auto;
+  background: var(--pop);
+  color: var(--ink);
+  box-shadow: var(--sh-pop);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  pointer-events: auto;
+}
 .ui-tooltip[popover]:not(:popover-open) {
   display: none;
 }

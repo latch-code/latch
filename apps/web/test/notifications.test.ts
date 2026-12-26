@@ -614,6 +614,13 @@ describe('notification center model', () => {
     expect(notificationDescription(summary.entries[1]!)).toBe('需要重新登录后才能继续')
     expect(filterNotificationEntries(summary.entries, 'problem')).toHaveLength(1)
     expect(filterNotificationEntries(summary.entries, 'ready')).toHaveLength(1)
+    const unread = filterNotificationEntries(summary.entries, 'unread')
+    expect(unread.map(entry => entry.sessionId)).toEqual(['t-fail', 't-done'])
+    const reading = { eventId: unread[0]!.eventId, slot: 0 }
+    const justRead = { ...unread[0]!, unread: false }
+    expect(filterNotificationEntries([unread[1]!, justRead], 'unread', reading)).toEqual([justRead, unread[1]])
+    expect(filterNotificationEntries([unread[1]!], 'unread', reading)).toEqual([unread[1]])
+    expect(filterNotificationEntries([unread[1]!, justRead], 'unread')).toEqual([unread[1]])
 
     // Marking ready & problem items read clears their unread counts; dismissing ready hides it while live decisions stay pinned.
     const afterRead = buildNotificationCenter(snapshot, {

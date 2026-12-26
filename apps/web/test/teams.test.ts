@@ -31,6 +31,7 @@ import {
   placeTeamTurnKey,
   proposalStart,
   returnOf,
+  scopeOverlaps,
   supportsAutoTeam,
   supportsAutoTeamEdits,
   taskOf,
@@ -88,6 +89,19 @@ it('offers auto-team on any ready agent-mode Harness that can propose, while res
 
 describe('the list a person writes', () => {
   const ready = [{ id: 'builtin' }, { id: 'alpha' }, { id: 'beta' }]
+
+  it('compares whole path segments across participating, independent rows using their visible numbers', () => {
+    const a = { id: 'a', owns: './src//api/, docs' }
+    const b = { id: 'b', owns: 'src/api/client.ts、docs、src/apiv2' }
+    const bridge = { id: 'mid', after: ['a'] }
+    const conflict = [{ first: 1, second: 3, paths: ['src/api/client.ts', 'docs'] }]
+    expect(scopeOverlaps([a, bridge, b])).toEqual(conflict)
+    expect(scopeOverlaps([a, bridge, { ...b, after: ['mid'] }])).toEqual([])
+    expect(scopeOverlaps([{ ...b, after: ['mid'] }, bridge, a])).toEqual([])
+    expect(scopeOverlaps([a, { ...bridge, skipped: true }, { ...b, after: ['mid'] }])).toEqual(conflict)
+    expect(scopeOverlaps([a, { ...b, skipped: true }])).toEqual([])
+    expect(scopeOverlaps([a, { ...b, owns: 'src/apiv2 ../docs /docs' }])).toEqual([])
+  })
 
   it("starts the first row on this session's Harness, then on ones no row uses yet, then on the least used", () => {
     const rows: Array<{ harnessId: string }> = []

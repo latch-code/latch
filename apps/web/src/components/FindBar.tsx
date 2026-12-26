@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 
-import { IconButton, SearchField, ChevronDownGlyph, ChevronUpGlyph, CloseGlyph } from '@latch-code/ui'
+import { IconButton, SearchField, ChevronDownGlyph, ChevronUpGlyph, CloseGlyph, ValuePicker } from '@latch-code/ui'
 import type { Message } from '@latch-code/protocol'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { textMatches } from '../textSearch.ts'
@@ -24,6 +24,13 @@ const COPY = defineCopy(
     region: '会话内查找',
     label: '查找消息内容',
     placeholder: '在会话中查找',
+    source: '消息来源',
+    all: '全部',
+    user: '输入',
+    assistant: '回复',
+    tool: '工具',
+    system: '系统',
+    toolMessages: '工具消息',
     previousMatch: '上一个匹配',
     previous: '上一个',
     nextMatch: '下一个匹配',
@@ -35,6 +42,13 @@ const COPY = defineCopy(
     region: 'Find in session',
     label: 'Find in messages',
     placeholder: 'Find in session',
+    source: 'Message source',
+    all: 'All',
+    user: 'Input',
+    assistant: 'Reply',
+    tool: 'Tools',
+    system: 'System',
+    toolMessages: 'Tool messages',
     previousMatch: 'Previous match',
     previous: 'Previous',
     nextMatch: 'Next match',
@@ -43,6 +57,9 @@ const COPY = defineCopy(
     close: 'Close',
   },
 )
+
+const SOURCES = ['all', 'user', 'assistant', 'tool', 'system'] as const
+type Source = (typeof SOURCES)[number]
 
 interface Scanned {
   range?: Range
@@ -76,6 +93,7 @@ export function FindBar({
 }) {
   const locale = useLocale()
   const [query, setQuery] = useState(''),
+    [source, setSource] = useState<Source>('all'),
     [found, setFound] = useState<Found[]>([]),
     [index, setIndex] = useState(0),
     [materialized, setMaterialized] = useState<Array<{ key: string; range: Range }>>([]),
@@ -88,7 +106,7 @@ export function FindBar({
   // where they are. Only a match that has not been shown yet moves the view, so a rescan landing before the frame that
   // shows it does not lose the step.
   const shownMatch = useRef<{ key: string; positioned: boolean } | null>(null)
-  const scanned = useRef({ query: '', sessionId })
+  const scanned = useRef({ query: '', sessionId, source })
   useEffect(() => {
     const fallback = fallbackFocus?.current
     return () => {
@@ -103,8 +121,10 @@ export function FindBar({
   }, [focusRequest])
   useEffect(() => {
     const root = document.querySelector('.transcript-content')
-    const same = scanned.current.query === query && scanned.current.sessionId === sessionId
-    scanned.current = { query, sessionId }
+    const same = scanned.current.query === query && scanned.current.sessionId === sessionId && scanned.current.source === source
+    // A phone picker is a modal. Wait until it has closed before returning focus to the query.
+    if (scanned.current.source !== source) input.current?.focus({ preventScroll: true })
+    scanned.current = { query, sessionId, source }
     if (!same) shownMatch.current = null
     if (!root || !query) {
       setFound([])
@@ -112,6 +132,8 @@ export function FindBar({
       setMaterialized([])
       return
     }
+    // Scope before applying the result limit so a long command cannot crowd out a later reply.
+    const ids = source === 'all' ? undefined : new Set(messages.filter(message => message.role === source).map(message => message.id))
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT),
       matches: Scanned[] = [],
       codes = new Set<Element>()
@@ -119,6 +141,7 @@ export function FindBar({
       const element = node.parentElement,
         row = element?.closest<HTMLElement>('[data-message-id]')
       if (!row || element?.closest(`button, input, textarea, [aria-hidden="true"], ${TOOL_OUTPUT}`)) continue
+      if (ids && !ids.has(row.dataset.messageId!)) continue
       // Code and a command line are searched as one text: colouring splits their text into tokens, which must not change
       // what matches.
       const code = element?.closest('.message-code code, .command-line')
@@ -137,7 +160,7 @@ export function FindBar({
         matches.push({ range, messageId: row.dataset.messageId!, row })
       }
     }
-    for (const match of lazyOutputMatches(messages, query)) {
+    for (const match of source === 'all' || source === 'tool' ? lazyOutputMatches(messages, query) : []) {
       const row = root.querySelector<HTMLElement>('.tool-card[data-message-id="' + CSS.escape(match.messageId) + '"]')
       if (row && !row.classList.contains('has-approval')) matches.push({ ...match, row })
     }
@@ -152,7 +175,7 @@ export function FindBar({
       setIndex(0)
       setMaterialized([])
     }
-  }, [query, sessionId, revision, messages, recoloured, locale])
+  }, [query, source, sessionId, revision, messages, recoloured, locale])
   useEffect(() => {
     const root = document.querySelector('.transcript-content')
     if (!root || !query) return
@@ -236,9 +259,12 @@ export function FindBar({
         return
       }
       const content = target.row.closest<HTMLElement>('.transcript-content')
+      const rect = range.getBoundingClientRect()
       if (content && bar.current) {
+        // A match can end just before the floating bar while the rest of the same prompt sits behind it.
+        const bubble = range.startContainer.parentElement?.closest('.user-bubble')?.getBoundingClientRect()
         const clearance = findClearance(
-          range.getBoundingClientRect(),
+          bubble ? { top: rect.top, height: rect.height, left: bubble.left, right: bubble.right } : rect,
           bar.current.getBoundingClientRect(),
           { top: pane.getBoundingClientRect().top, scrollTop: pane.scrollTop },
           clearanceOn(content),
@@ -246,6 +272,7 @@ export function FindBar({
         if (clearance) content.style.setProperty(CLEARANCE, `${String(clearance)}px`)
         else content.style.removeProperty(CLEARANCE)
       }
+      // Clearance may have moved the range since it was measured.
       const place = matchPlacement(range.getBoundingClientRect(), target.row.getBoundingClientRect(), pane.getBoundingClientRect())
       if (place.move) onReveal(target.messageId, place.offset)
     })
@@ -262,6 +289,9 @@ export function FindBar({
       data-frosted=""
       aria-label={COPY.region}
       onKeyDownCapture={event => {
+        // The picker owns Enter and Escape while its menu or phone sheet has focus.
+        if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target) || event.target.closest('[popover], dialog'))
+          return
         // These keys belong to the input method while it composes: Enter commits the text, Esc drops it.
         if (event.nativeEvent.isComposing || event.keyCode === 229) {
           if (event.key === 'Escape') event.preventDefault()
@@ -273,12 +303,22 @@ export function FindBar({
           overlayDismissed()
           onClose()
         }
-        if (event.key === 'Enter') {
+        if (event.key === 'Enter' && event.target === input.current) {
           event.preventDefault()
           next(event.shiftKey ? -1 : 1)
         }
       }}>
       <SearchField ref={input} variant="ghost" label={COPY.label} placeholder={COPY.placeholder} value={query} onValueChange={setQuery} />
+      <ValuePicker<Source>
+        label={COPY.source}
+        value={source}
+        valueText={COPY[source]}
+        size="xs"
+        menuChevron
+        width="xs"
+        options={SOURCES.map(value => ({ value, label: value === 'tool' ? COPY.toolMessages : COPY[value] }))}
+        onValueChange={setSource}
+      />
       <span role="status">
         {query ? `${found.length ? `${index + 1}/${found.length}${found.length === 500 ? '+' : ''}` : '0/0'}${complete ? '' : '…'}` : ''}
       </span>

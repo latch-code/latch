@@ -28,6 +28,7 @@ const ALL_CACHES = new Set<ManagedCache>()
 /** Bounded LRU cache that automatically clears on Host/device/scope/sign-out authority changes. */
 export class SessionLru<V> implements ManagedCache {
   private readonly map = new Map<string, V>()
+  private readonly listeners = new Set<() => void>()
   private readonly sessionKey?: (key: string) => string | undefined
 
   constructor(
@@ -47,6 +48,17 @@ export class SessionLru<V> implements ManagedCache {
     return value
   }
 
+  /** Readers of a cached value can follow updates and revocation without starting a second request. */
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private changed() {
+    // An authority change clears caches synchronously during App's render.
+    if (this.listeners.size) queueMicrotask(() => this.listeners.forEach(listener => listener()))
+  }
+
   set(key: string, value: V): void {
     if (currentAuthority === null) return
     this.map.delete(key)
@@ -56,27 +68,29 @@ export class SessionLru<V> implements ManagedCache {
       if (oldest === undefined) break
       this.map.delete(oldest)
     }
+    this.changed()
   }
 
   delete(key: string): void {
-    this.map.delete(key)
+    if (this.map.delete(key)) this.changed()
   }
 
   deleteByPrefix(prefix: string): void {
     for (const key of [...this.map.keys()]) {
-      if (key.startsWith(prefix)) this.map.delete(key)
+      if (key.startsWith(prefix)) this.delete(key)
     }
   }
 
   forgetSession(sessionId: string): void {
     if (!this.sessionKey) return
     for (const key of [...this.map.keys()]) {
-      if (this.sessionKey(key) === sessionId) this.map.delete(key)
+      if (this.sessionKey(key) === sessionId) this.delete(key)
     }
   }
 
   clear(): void {
     this.map.clear()
+    this.changed()
   }
 }
 

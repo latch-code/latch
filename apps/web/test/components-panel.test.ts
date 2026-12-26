@@ -20,7 +20,7 @@ import { SessionFacts, SessionFolders, liveFolder } from '../src/shell/SessionEn
 import * as changeReads from '../src/panel/changes/useChanges.ts'
 import { SessionOverview } from '../src/shell/SessionOverview.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
-import { closeTab, offerTab, type FileTab } from '../src/preview/useFileTabs.ts'
+import { closedFile, closedFileName, closeTab, offerTab, type FileTab } from '../src/preview/useFileTabs.ts'
 import { sessionMenuSections } from '../src/sessionMenu.ts'
 
 const noop = () => {}
@@ -468,6 +468,27 @@ describe('a document offered behind the open file', () => {
 
   it('never pushes out a tab already in the strip', () => {
     expect(offerTab(full, tab('g', true))).toBe(full)
+  })
+
+  it('keeps only a resolved project location and revision for a closed tab', () => {
+    const file = { path: 'a.ts', root: 'default', etag: 'v1', handle: 'never-retain', secret: false } as NonNullable<FileTab['file']>
+    const opened = { ...tab('a'), file, readingLine: { current: 12 } }
+    expect(closedFile(opened)).toEqual({ target: { sessionId: 's', rootId: 'default', reference: 'a.ts', line: 12 }, version: 'v1' })
+    const roots = [
+      { id: 'default', path: '/projects/client' },
+      { id: 'other', path: '/projects/server' },
+    ]
+    expect(closedFileName(closedFile(opened)!, roots)).toBe('client/a.ts')
+    expect(closedFileName(closedFile(opened)!, [roots[0]!, { id: 'other', path: '/different/client' }])).toBe('default/a.ts')
+    expect(closedFile(tab('a'))).toBeUndefined()
+    const diffFocus = { entryId: 'msg:1', messageId: 'msg', diffIndex: 1, nonce: 1 }
+    const tool = { id: 't', target: { sessionId: 's', reference: 'a.ts', rootId: 'default', view: 'changes' as const }, diffFocus }
+    expect(closedFile(tool)).toEqual({ target: tool.target, diffFocus })
+    expect(closedFile({ ...tool, recordedOnly: true })).toBeUndefined()
+    expect(closedFile({ ...opened, recordedOnly: true })).toBeUndefined()
+    for (const hidden of [{ secret: true }, { folder: '/outside' }, { attachmentId: 'a' }]) {
+      expect(closedFile({ ...opened, file: { ...file, ...hidden } })).toBeUndefined()
+    }
   })
 
   it('loses its dot when closing another tab puts it on show', () => {

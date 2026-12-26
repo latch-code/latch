@@ -52,7 +52,17 @@
   padding-inline: var(--sp-4);
 }
 
+.notif-center-filters .ui-filters {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding-block: var(--sp-2);
+}
+.notif-center-filters[data-phone] .ui-filters {
+  min-height: 44px;
+}
 .notif-center-filters[data-phone] {
+  flex-wrap: wrap;
   padding-block-start: var(--sp-2);
 }
 
@@ -481,7 +491,7 @@
 }
 /* 标为已读 sits just before the dismiss button when both are there. */
 @media (hover: hover) {
-  .notif-row-mark:has(+ .notif-row-dismiss) {
-    inset-inline-end: calc(var(--sp-6) + var(--sp-28));
+  .notif-row-mark {
+    inset-inline-end: calc(var(--sp-6) + var(--sp-32));
   }
 }

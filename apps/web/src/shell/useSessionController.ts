@@ -1,3 +1,4 @@
+import { draftFigures } from '../composer/imageReferences.ts'
 import { shortcutMatches } from '../workbenchShortcuts.ts'
 import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
@@ -1057,6 +1058,7 @@ export function useSessionController({
     const sendAttachmentDraft = attachmentDraft
     const sendCanSteer = (hasAttachments: boolean) => canSteerDraft(sendDraftText, hasAttachments)
     if (preparingTargetsRef.current.has(sendTarget) || submission.sendingFor(sendTarget)) return
+    if (!sendCreating && catalog?.features?.attachments && draftFigures(sendDraftText, sendAttachmentDraft).issue) return
     if (sendCreating && creatorBlocked) {
       submission.setError(COPY.creatorUnavailable, sendTarget)
       return
@@ -1123,6 +1125,7 @@ export function useSessionController({
     const sendAttachmentDraft = attachmentDraft
     if (sendInputId === null || (autoTeam && (sendActive || sendAttachmentDraft.items.length || sendRefs.length))) return false
     if (preparingTargetsRef.current.has(sendTarget) || submission.sendingFor(sendTarget)) return false
+    if (catalog?.features?.attachments && draftFigures(sendDraftText, sendAttachmentDraft).issue) return false
     if (sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
       submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
       return false

@@ -1,5 +1,6 @@
 import { Text } from '@codemirror/state'
 import { readReferenceExcerpts } from './referenceExcerpts.ts'
+import { imageReferences, type FigureWarning } from './imageReferences.ts'
 import type { ReactNode } from 'react'
 import type { FileMention, SessionCommand, SessionSkill } from '@latch-code/protocol'
 import { replyQuotes } from '../conversation/replyQuote.ts'
@@ -10,14 +11,16 @@ import { conversationTokens } from '../core/conversationReferences.ts'
 export interface PromptMark {
   start: number
   end: number
-  kind: 'skill' | 'command' | 'member' | 'conversation' | 'quote'
+  kind: 'skill' | 'command' | 'member' | 'conversation' | 'quote' | 'image'
   name: string
   description?: string
+  figureIssue?: FigureWarning['kind']
   /** A member's mark: its Harness's mark, drawn where the `@` is. */
   media?: ReactNode
 }
 
 export interface PromptCatalogue {
+  figureIssues?: Readonly<Record<string, FigureWarning>> | undefined
   commands?: readonly Pick<SessionCommand, 'name' | 'description'>[] | undefined
   skills?: readonly SessionSkill[] | undefined
   /** Latch's own slash actions, run by the page and never sent. */
@@ -111,6 +114,18 @@ export function promptChips(
     })),
   )
   const references: PromptMark[] = []
+  for (const { start, token } of imageReferences(text, literalRanges)) {
+    const warning = catalogue.figureIssues?.[token]
+    const name = token.slice(1, -1).split(' · ')[0]!
+    references.push({
+      start,
+      end: start + token.length,
+      kind: 'image',
+      name,
+      description: warning?.kind === 'unsupported' ? name + ' · ' + warning.message : (warning?.message ?? token),
+      ...(warning ? { figureIssue: warning.kind } : {}),
+    })
+  }
   if (text.includes('[conversation-ref:')) {
     for (const match of conversationTokens(text))
       references.push({ start: match.index, end: match.index + match[0].length, kind: 'conversation', name: match[2]!, description: '' })

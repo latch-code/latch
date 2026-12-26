@@ -1,3 +1,4 @@
+import { draftFigures } from '../composer/imageReferences.ts'
 import { useConversationReferences } from '../conversation/useConversationReferences.tsx'
 import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { SHELL_COPY } from './copy.ts'
@@ -1260,6 +1261,10 @@ export function SessionComposer({
     </div>
   ) : undefined
   // What the running turn takes from the input: queued behind it, or added to it now.
+  const teamFigureIssue =
+    catalog?.features?.attachments && selectedId !== null && attachmentDraft
+      ? draftFigures(draftText, attachmentDraft).issue?.message
+      : undefined
   const hasAttachments = (attachmentDraft?.items.length ?? 0) > 0
   const followUpQueueable = canQueue && !answer && (!hasAttachments || catalog?.features?.queueAttachments === true)
   const followUpSteerable = steer && !answer && shell.canSteerDraft(draftText, hasAttachments)
@@ -1637,7 +1642,7 @@ export function SessionComposer({
             <AutoTeamEntry
               key={current.summary.id}
               draft={draftText}
-              open={teamSend && teamPrepare}
+              open={teamSend && teamPrepare && !teamFigureIssue}
               projectReady={canHostAutoTeam(catalog, current.summary.workspaceId)}
               editsOffered={supportsAutoTeamEdits(catalog, access.scopes, harnessInfo)}
               hasOutsideContent={(attachmentDraft?.items.length ?? 0) > 0 || mentionChoice.refs.length > 0}
@@ -1689,6 +1694,7 @@ export function SessionComposer({
               }
               prepare={{
                 draft: draftText,
+                figureIssue: teamFigureIssue,
                 hasAttachments: (attachmentDraft?.items.length ?? 0) > 0,
                 hasFileRefs: mentionChoice.refs.length > 0,
                 open: teamSend && teamPrepare,

@@ -216,12 +216,12 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await page.locator('.message-content code').filter({ hasText: 'npm run build' }).waitFor()
       await page.locator('.message-content code').filter({ hasText: 'notes.ts' }).waitFor()
       await open('out/deck.pptx')
-      expect(await items()).toEqual(['用默认应用打开', '在访达中显示', '复制路径'])
+      expect(await items()).toEqual(['用默认应用打开', '在访达中显示', '复制路径', '临时查看'])
       await close()
 
       // A PDF: every action, in the order of the menu, and the path to copy.
       await open('paper.pdf')
-      expect(await items()).toEqual(['快速查看', '用默认应用打开', '在访达中显示', '复制路径'])
+      expect(await items()).toEqual(['快速查看', '用默认应用打开', '在访达中显示', '复制路径', '临时查看'])
       await captureThemes(page, 'native-desktop-file-menu')
       await close()
       const paper = join(workspace, 'out', 'paper.pdf')
@@ -231,7 +231,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(host.security.audit.lastOf('file.quicklook')).toMatchObject({ target: sessionId, detail: { type: 'pdf' } })
       // A presentation opens with its app; Quick Look is not offered for it yet, and the menu says why.
       await open('deck.pptx')
-      expect(await items()).toEqual(['用默认应用打开', '在访达中显示', '复制路径'])
+      expect(await items()).toEqual(['用默认应用打开', '在访达中显示', '复制路径', '临时查看'])
       expect(await tooltipText(page, menu.getByText('暂不快速查看这种文件', { exact: true }))).toBe(
         '还没有确认系统的预览不会加载文件里引用的网络资源。',
       )
@@ -269,11 +269,11 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
 
       // So does a Word document.
       await open('letter.docx')
-      expect(await items()).toEqual(['用默认应用打开', '在访达中显示', '复制路径'])
+      expect(await items()).toEqual(['用默认应用打开', '在访达中显示', '复制路径', '临时查看'])
       await close()
       // An HTML file can open as text in an editor. The default app is refused because a browser could use the network.
       await open('page.html')
-      expect(await items()).toEqual(['在编辑器中打开…', '在访达中显示', '复制路径'])
+      expect(await items()).toEqual(['在编辑器中打开…', '在访达中显示', '复制路径', '临时查看'])
       expect(await tooltipText(page, menu.getByText('Latch 不直接打开', { exact: true }))).toBe(
         '网页和 SVG 用浏览器打开时可以联网；可以在访达中显示后自己打开。',
       )

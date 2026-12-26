@@ -15,10 +15,13 @@ import {
 } from '@latch-code/protocol'
 import { worksIn } from './model.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
+    repeated: (count: number) => `最近 ${formatNumber(count)} 次运行均失败`,
+    recovered: '上次失败，本次已完成',
+    newFailure: '上次完成，本次失败',
     name: '先填名称',
     time: '先填时间',
     location: '先选工作位置',
@@ -41,6 +44,9 @@ const COPY = defineCopy(
     manualOnly: '这个 Agent 不能后台运行，可保存后点「立即运行」。',
   },
   {
+    repeated: count => `Last ${formatNumber(count)} runs failed`,
+    recovered: 'Completed after a failed run',
+    newFailure: 'Failed after a successful run',
     name: 'Enter a name',
     time: 'Enter a time',
     location: 'Choose a work location',
@@ -223,6 +229,36 @@ export function missedRuns(runs: readonly AutomationRun[]): AutomationRun[] {
     missed.push(run)
   }
   return missed
+}
+
+// Compare adjacent outcomes only. A manual retry or a missed time breaks a scheduled streak.
+export function recentRunChange(runs: readonly AutomationRun[]): { text: string; recovered: boolean } | undefined {
+  const [latest, previous] = runs
+  if (!latest || !previous || latest.trigger !== previous.trigger) return
+  if (latest.state === 'completed' && previous.state === 'failed') return { text: COPY.recovered, recovered: true }
+  if (latest.state !== 'failed') return
+  if (previous.state === 'completed') return { text: COPY.newFailure, recovered: false }
+  if (previous.state !== 'failed') return
+  let count = 2
+  while (runs[count]?.trigger === latest.trigger && runs[count]?.state === 'failed') count++
+  return { text: COPY.repeated(count), recovered: false }
+}
+
+/** Convert the exact instant supplied by the Host, never predict a later run across a DST boundary. */
+export function nextRunClock(at: string, zone: string | undefined): string | undefined {
+  if (!zone) return
+  try {
+    const options = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const
+    const local = new Intl.DateTimeFormat('en-GB', options)
+    const remote = new Intl.DateTimeFormat('en-GB', { ...options, timeZone: zone })
+    if (remote.resolvedOptions().timeZone === local.resolvedOptions().timeZone) return
+    const instant = new Date(at)
+    const parts = remote.formatToParts(instant)
+    const part = (type: string) => parts.find(p => p.type === type)?.value
+    return `${part('month')}-${part('day')} ${part('hour')}:${part('minute')} · ${remote.resolvedOptions().timeZone}`
+  } catch {
+    return
+  }
 }
 
 /** Where the runs work: a project, or each run's own folder in the start directory. */

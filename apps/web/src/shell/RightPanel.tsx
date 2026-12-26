@@ -1,3 +1,4 @@
+import { closedFileName } from '../preview/useFileTabs.ts'
 import { useCallback } from 'react'
 import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
@@ -225,6 +226,7 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
         ? {
             changes: (
               <ChangesPanel
+                shown={showing('changes') && !shell.board && !shell.marketplace && shell.route.entry === 'sessions'}
                 summary={summary}
                 messages={current?.messages ?? []}
                 earlierTurns={earlierFacts(current).turns}
@@ -435,6 +437,9 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       panelsVisible={panelVisible && !shell.marketplace && !shell.board && shell.route.entry === 'sessions'}
       files={fileTabs.tabs}
       activeFile={fileTabs.active}
+      recentFile={
+        fileTabs.recent && { name: closedFileName(fileTabs.recent, summary?.folders ?? workspaceForFiles?.folders), run: fileTabs.reopen }
+      }
       local={access.local}
       deviceId={snapshot.device.id}
       detail={access.scopes.has('view') ? current : null}

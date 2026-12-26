@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { BookOpen, MessageSquare, Quote, Users } from 'lucide-react'
+import { ArrowUpDown, BookOpen, Image, ImageOff, MessageSquare, Quote, TriangleAlert, Users } from 'lucide-react'
 import { CodeGlyph, Icon } from '@latch-code/ui'
 import { escapeSecurityText } from '@latch-code/protocol'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
@@ -18,6 +18,7 @@ export const chipLabel = (chip: PromptChip): string =>
 
 /** The chip's hover: a file's root and whole path; a member's task; a skill's or command's name and description. */
 export function chipTip(chip: PromptChip): string {
+  if (chip.kind === 'image') return chip.description ?? chip.name
   if (chip.kind === 'file') return escapeSecurityText(`${chip.root}:${chip.path}`)
   if (chip.kind === 'quote') return COPY.quote + '\n' + escapeHiddenCharacters(chip.name)
   if (chip.kind === 'conversation') return COPY.conversation + ' · ' + escapeSecurityText(chip.name)
@@ -34,6 +35,10 @@ export function chipSpokenText(chip: PromptChip, token: string): string {
 
 /** The 14px glyph before the label: the file's type, a book, a code glyph, or the member's Harness mark. */
 export function chipIcon(chip: PromptChip): ReactNode {
+  if (chip.kind === 'image') {
+    const glyph = { shifted: ArrowUpDown, missing: ImageOff, unsupported: TriangleAlert }
+    return <Icon icon={chip.figureIssue ? glyph[chip.figureIssue] : Image} size={14} />
+  }
   if (chip.kind === 'file') return <FileTypeIcon path={chip.path} mention />
   if (chip.kind === 'quote') return <Icon icon={Quote} size={14} />
   if (chip.kind === 'conversation') return <Icon icon={MessageSquare} size={14} />

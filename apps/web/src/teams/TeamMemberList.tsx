@@ -31,8 +31,8 @@ import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { harnessName } from '../core/harnessName.ts'
 import { TEAM_COPY } from './copy.ts'
 import { HarnessPick } from './HarnessPick.tsx'
-import { OwnsPick } from './OwnsPick.tsx'
-import { PRESET_WORDS } from './presets.ts'
+import { OwnsPick, ScopeOverlapNotice } from './OwnsPick.tsx'
+import { assignedTeamRows, PRESET_WORDS } from './presets.ts'
 import { applyMemberTier, memberChoice, memberPermissionView, withPick } from './memberModel.ts'
 import { acceptanceTooLong, nextHarness, rowTooLong, wouldCircle, type TeamRow } from './model.ts'
 
@@ -286,6 +286,7 @@ export function AcceptanceField({
 
 export interface TeamMemberListProps {
   rows: TeamRow[]
+  goal?: string
   onRows: (rows: TeamRow[]) => void
   catalog: HostCatalog
   deviceId: string
@@ -317,6 +318,7 @@ export interface TeamMemberListProps {
  */
 export function TeamMemberList({
   rows,
+  goal = '',
   onRows,
   catalog,
   deviceId,
@@ -338,6 +340,7 @@ export function TeamMemberList({
 }: TeamMemberListProps) {
   const api = useApi()
   const ready = useMemo(() => catalog.harnesses.filter(harness => harness.status === 'ready'), [catalog.harnesses])
+  const assigned = new Set(assignedTeamRows(rows, goal, presetMode).map(item => item.row.id))
   const remembered = useMemo(() => readChoice(api, deviceId), [api, deviceId])
   const place = { projectId, access }
   const choiceOf = (row: TeamRow): ComposerChoice | undefined => {
@@ -693,6 +696,7 @@ export function TeamMemberList({
           )
         })}
       </ol>
+      {maxRunning?.value !== 1 && <ScopeOverlapNotice rows={rows.map(row => ({ ...row, skipped: !assigned.has(row.id) }))} />}
       <div className="team-panel-add">
         <Button
           size="xs"

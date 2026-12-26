@@ -84,6 +84,125 @@
     color: var(--red);
   }
 
+  .changes-stat-open {
+    gap: var(--sp-2);
+    color: var(--muted);
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    padding: 0 var(--sp-4);
+    min-height: max(24px, var(--touch));
+    border: 0;
+    border-radius: var(--r-6);
+    background: transparent;
+  }
+  .changes-groups {
+    display: grid;
+    gap: var(--sp-6);
+    padding: var(--sp-12);
+    overflow: auto;
+    max-height: min(50dvh, 24rem);
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .changes-groups strong {
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .changes-groups summary {
+    padding: var(--sp-6) var(--sp-4);
+    cursor: pointer;
+  }
+  .changes-groups .changes-stat {
+    float: right;
+  }
+  .changes-groups button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    overflow-wrap: anywhere;
+    padding: var(--sp-6) var(--sp-4);
+    background: transparent;
+    border: 0;
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: var(--fs-mono);
+    line-height: var(--lh-mono);
+  }
+  .changes-groups :is(summary, button) {
+    min-height: var(--touch);
+    border-radius: var(--r-6);
+  }
+  @media (hover: hover) {
+    .changes-stat-open:hover,
+    .changes-groups :is(summary, button):hover {
+      background: var(--hover);
+    }
+  }
+  .changes-viewed {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: max(32px, var(--touch));
+    min-height: var(--touch);
+    cursor: pointer;
+  }
+  .changes-viewed + .changes-file-toggle {
+    padding-left: 0;
+  }
+  .changes-again {
+    flex: none;
+    color: var(--ink-2);
+    background: var(--selected);
+    border-radius: var(--r-4);
+    padding: 0 var(--sp-4);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .changes-find,
+  .changes-progress {
+    flex: none;
+    padding: var(--sp-4) var(--sp-8);
+    border-bottom: 1px solid var(--line);
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .changes-find-row,
+  .changes-progress {
+    display: flex;
+    gap: var(--sp-4);
+    align-items: center;
+    justify-content: space-between;
+    min-height: 28px;
+  }
+  .changes-find-row + .changes-find-row {
+    flex-wrap: wrap;
+    gap: var(--sp-6);
+    margin-top: var(--sp-4);
+  }
+  .changes-find .ui-search {
+    flex: 1;
+    min-width: 0;
+  }
+  .changes-find .ui-check-label {
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .changes-file-body [data-mark='match'] {
+    outline: 2px solid var(--ink-2);
+    outline-offset: -2px;
+  }
+  @container (max-width: 440px) {
+    .changes-scope-row {
+      gap: var(--sp-2);
+      padding-right: var(--sp-4);
+      flex-wrap: wrap;
+    }
+  }
+
   .changes-line {
     display: flex;
     flex: none;
@@ -403,7 +522,8 @@
   .changes-file-head {
     position: sticky;
     top: 0;
-    z-index: 2;
+    /* A scrolled comment gutter must not intercept the sticky viewed checkbox. */
+    z-index: 3;
     display: flex;
     align-items: stretch;
     min-height: 32px;

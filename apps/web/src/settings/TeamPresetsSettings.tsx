@@ -49,7 +49,7 @@ import { computerName, MODE_COPY } from '../core/securityCopy.ts'
 import { TEAM_COPY } from '../teams/copy.ts'
 import { autoPickHarnesses, memberChoice, memberPermissionView, memberStart, withPick } from '../teams/memberModel.ts'
 import { nextHarness, ownsOf, wouldCircle } from '../teams/model.ts'
-import { OwnsPick } from '../teams/OwnsPick.tsx'
+import { OwnsPick, ScopeOverlapNotice } from '../teams/OwnsPick.tsx'
 import {
   bindPersonalAgentToRole,
   blueprintToPresetInput,
@@ -879,6 +879,11 @@ function PresetEditor({
               </div>
             )
           })}
+          {draft.maxRunning !== 1 && (
+            <ScopeOverlapNotice
+              rows={draft.roles.map(role => ({ id: role.id, after: role.after, owns: role.owns?.join(' '), name: role.name }))}
+            />
+          )}
           <div>
             <Button
               size="sm"

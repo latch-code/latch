@@ -1,4 +1,6 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { draftFigures } from '../composer/imageReferences.ts'
+import { useAttachments } from '../hooks/useAttachments.ts'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   canPropose,
   readsProjectFiles,
@@ -90,7 +92,7 @@ export function TeamStartComposer({
     choice,
     submission,
     setSubmissionDraft,
-    attachmentDraft,
+    attachmentDraft: startAttachments,
     mentionChoice,
     openSettings,
     manageProviders,
@@ -265,7 +267,26 @@ export function TeamStartComposer({
   const offline = shell.connection === 'offline'
   const sending = status.state === 'sending'
   const unknown = status.state === 'unknown'
-  const locked = sending || unknown || newChoicesLocked || attachmentDraft?.preparing === true
+  // A team shares the home tray, but its lead can take different input from the ordinary draft's model.
+  const leadChoices = validLeadId ? startChoices(catalog, resolvedLeadChoice) : {}
+  const leadAttachments = useAttachments({
+    trayKey: startAttachments.trayKey,
+    enabled: !!validLeadId && catalog.features?.attachments === true && access.scopes.has('run'),
+    locked: sending || unknown || newChoicesLocked,
+    connectionReported: offline || shell.connection === 'reconnecting',
+    revision: JSON.stringify([leadHarness?.status, leadHarness?.attachmentsReported ?? null]),
+    selection: {
+      harnessId: validLeadId ?? '',
+      workspaceId: choice.workspaceId ?? catalog.defaults.workspaceId,
+      ...(leadChoices.model ? { model: leadChoices.model } : {}),
+    },
+  })
+  const attachmentDraft = validLeadId ? leadAttachments : startAttachments
+  const locked = sending || unknown || newChoicesLocked || attachmentDraft.preparing
+  const figures = draftFigures(draftText, attachmentDraft)
+  useLayoutEffect(() => {
+    if (!locked) attachmentDraft.releaseFigures(figures.reserved)
+  }, [locked, attachmentDraft, figures])
   const lengthError = autoTeam && autoTeamTooLong(promptText) ? TEAM_COPY.tooLong : promptLengthError(draftText)
   const acceptOver = acceptanceTooLong(acceptance)
   const autoProjectReady = canHostAutoTeam(catalog, choice.workspaceId ?? catalog.defaults.workspaceId)
@@ -279,23 +300,25 @@ export function TeamStartComposer({
           ? TEAM_COPY.slashInInput
           : undefined
 
-  const blockReason = offline
-    ? CONNECTION_COPY.offline
-    : !validLeadId
-      ? TEAM_COPY.pickLeadFirst
-      : acceptOver
-        ? TEAM_COPY.acceptanceTooLong
-        : lengthError
-          ? lengthError
-          : autoTeam
-            ? autoBlock
-            : splitWay === 'manual'
-              ? !memberTasks
-                ? TEAM_COPY.writeFirst
-                : undefined
-              : !promptText && !attachmentDraft?.items.length
-                ? TEAM_COPY.writeLeadFirst
-                : undefined
+  const blockReason =
+    figures.issue?.message
+    ?? (offline
+      ? CONNECTION_COPY.offline
+      : !validLeadId
+        ? TEAM_COPY.pickLeadFirst
+        : acceptOver
+          ? TEAM_COPY.acceptanceTooLong
+          : lengthError
+            ? lengthError
+            : autoTeam
+              ? autoBlock
+              : splitWay === 'manual'
+                ? !memberTasks
+                  ? TEAM_COPY.writeFirst
+                  : undefined
+                : !promptText && !attachmentDraft?.items.length
+                  ? TEAM_COPY.writeLeadFirst
+                  : undefined)
   const sendable = !locked && blockReason === undefined
 
   const submit = async () => {
@@ -303,7 +326,6 @@ export function TeamStartComposer({
     if (!validLeadId && !unknown) return
     const attachmentIds = attachmentDraft?.items.length ? await attachmentDraft.wait() : []
     if (attachmentDraft?.items.length && !attachmentIds) return
-    const leadChoices = validLeadId ? startChoices(catalog, resolvedLeadChoice) : {}
     const leadPrompt = promptText || (splitWay === 'manual' && memberTasks ? memberTasks.map(t => t.title).join('；') : '')
     const answer = await create({
       lead: {
@@ -498,6 +520,13 @@ export function TeamStartComposer({
           {attachmentDraft && (
             <AttachmentDrafts
               controller={attachmentDraft}
+              figures={figures}
+              draft={draftText}
+              fileRefs={mentionChoice.refs}
+              onRepairFigures={next => {
+                editMainDraft(next)
+                mainInputRef.current?.focus({ preventScroll: true })
+              }}
               locked={locked}
               onRestore={text => mainInputRef.current?.insertText(text) ?? false}
             />
@@ -511,7 +540,7 @@ export function TeamStartComposer({
                 setSubmissionDraft(value)
               }}
               onCaret={(at, value) => setCompletion({ draft: value, at })}
-              catalogue={{ commands, skills }}
+              catalogue={{ commands, skills, figureIssues: figures.issue?.warnings }}
               refs={mentionChoice.refs}
               attributes={{
                 label: TEAM_COPY.leadTaskLabel,
@@ -631,6 +660,7 @@ export function TeamStartComposer({
           <div className="team-start-members">
             <TeamMemberList
               rows={rows}
+              goal={promptText}
               onRows={next => setRows(next)}
               catalog={catalog}
               deviceId={deviceId}

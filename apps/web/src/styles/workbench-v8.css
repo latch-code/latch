@@ -2101,3 +2101,13 @@ button.overview-agent-line:hover {
 .session-branch-line[data-removed] {
   text-decoration: line-through;
 }
+
+@media (pointer: coarse) {
+  .sidebar .shelf-head:has(.shelf-jump),
+  .sidebar .shelf-head:has(.shelf-jump) :is(.shelf-toggle, .shelf-tail, .shelf-jump) {
+    min-height: 44px;
+  }
+  .sidebar .shelf-tail[data-pending] {
+    gap: var(--sp-8);
+  }
+}

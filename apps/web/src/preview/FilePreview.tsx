@@ -62,6 +62,7 @@ const COPY = defineCopy(
     previous: '文件暂不可用；之前读到的内容仍保留在这里。',
     busy: '上一个操作还没有完成，请稍后再试。',
     preview: '文件预览',
+    revisionChanged: '文件已更新，原来的行号可能已变化。',
     sessionFolder: '会话文件夹',
     updated: '已更新',
     saved: '已保存',
@@ -105,6 +106,7 @@ const COPY = defineCopy(
     previous: 'File unavailable for now; what was read earlier stays here.',
     busy: 'The last action hasn’t finished. Try again shortly.',
     preview: 'File preview',
+    revisionChanged: 'This file has changed. Line numbers may have shifted.',
     sessionFolder: 'Session folder',
     updated: 'Updated',
     saved: 'Saved',
@@ -819,6 +821,7 @@ export function FilePreview({
           {copied.state === 'copied' ? COPY.copied : copied.state === 'failed' ? COPY.manualCopy : ''}
         </span>
       </header>
+      {file && tab.previousVersion && tab.previousVersion !== file.etag && <InlineNotice>{COPY.revisionChanged}</InlineNotice>}
       {retained && (
         <InlineNotice
           tone="warn"
@@ -954,7 +957,14 @@ export function FilePreview({
                   />
                 </div>
               ) : (
-                <TextPreview text={text} path={file.path} line={tab.target.line} lineRequest={tab.target} paged={pagedText} />
+                <TextPreview
+                  text={text}
+                  path={file.path}
+                  line={tab.target.line}
+                  lineRequest={tab.target}
+                  paged={pagedText}
+                  readingLine={pagedText ? undefined : tab.readingLine}
+                />
               )}
             </div>
           )}

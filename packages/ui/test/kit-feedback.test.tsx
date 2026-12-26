@@ -61,6 +61,106 @@ describe('keyGlyphs and the tooltip words', () => {
     expect(tooltip()?.textContent).toBe('侧边面板(⌘B)')
   })
 
+  it('keeps a link preview out of prose and preserves its focus, description and native menu', async () => {
+    const screen = await render(
+      <>
+        <span id="source">来源</span>
+        <p>
+          查看
+          <Tooltip variant="preview" content={<strong>示例仓库</strong>}>
+            <a href="#example" aria-describedby="source">
+              代码
+            </a>
+          </Tooltip>
+          。
+        </p>
+        <button type="button">下一步</button>
+      </>,
+    )
+    const link = screen.getByRole('link', { name: '代码' })
+    const anchor = link.element()
+    const preview = () => anchor.ownerDocument.querySelector<HTMLElement>('.ui-tooltip[data-variant="preview"]')
+    expect(preview()).toBeNull()
+    await userEvent.tab()
+    await expect.element(link).toHaveAccessibleDescription('来源 示例仓库')
+    await expect.element(link).toHaveFocus()
+    expect(preview()?.matches(':popover-open')).toBe(true)
+    expect(preview()?.dataset).toMatchObject({ side: 'bottom', align: 'start' })
+    expect(screen.container.querySelector('p')?.textContent).toBe('查看代码。')
+    expect(anchor.dispatchEvent(new MouseEvent('contextmenu', { cancelable: true }))).toBe(true)
+    await userEvent.tab()
+    await expect.poll(preview).toBeNull()
+    expect(link.element()).toBe(anchor)
+    expect(anchor.getAttribute('aria-describedby')).toBe('source')
+  })
+
+  it('shows only the hovered preview when a different link has keyboard focus', async () => {
+    const screen = await render(
+      <div>
+        <Tooltip variant="preview" content="甲的说明">
+          <a href="#first">甲</a>
+        </Tooltip>
+        <Tooltip variant="preview" content="乙的说明">
+          <a href="#second">乙</a>
+        </Tooltip>
+      </div>,
+    )
+    const first = screen.getByRole('link', { name: '甲' })
+    const second = screen.getByRole('link', { name: '乙' })
+    await userEvent.tab()
+    await expect.element(first).toHaveAccessibleDescription('甲的说明')
+    await second.hover()
+    await expect.element(second).toHaveAccessibleDescription('乙的说明')
+    await expect.element(first).toHaveFocus()
+    await expect.element(first).not.toHaveAttribute('aria-describedby')
+    expect(document.querySelectorAll('.ui-tooltip:popover-open')).toHaveLength(1)
+  })
+
+  it('clears a held link preview on Escape even when the browser sends no click after the hold', async () => {
+    const screen = await render(
+      <Tooltip variant="preview" content="代码托管">
+        <a href="#example">项目</a>
+      </Tooltip>,
+    )
+    const link = screen.getByRole('link').element()
+    const touch = (type: string) => link.dispatchEvent(new PointerEvent(type, { pointerType: 'touch' }))
+    touch('pointerdown')
+    await expect.element(page.getByRole('tooltip')).toBeVisible()
+    touch('pointerup')
+    touch('pointerleave')
+    await userEvent.keyboard('{Escape}')
+    await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument()
+    expect(link.dispatchEvent(new MouseEvent('contextmenu', { cancelable: true }))).toBe(true)
+  })
+
+  it('keeps a preview under the pointer and takes Escape without moving focus from the editor', async () => {
+    const screen = await render(
+      <div>
+        <input aria-label="输入框" />
+        <Tooltip variant="preview" content="仓库详情">
+          <a href="#example">源代码</a>
+        </Tooltip>
+      </div>,
+    )
+    const field = screen.getByRole('textbox')
+    const link = screen.getByRole('link')
+    const tip = page.getByRole('tooltip')
+    await field.click()
+    await link.hover()
+    await expect.element(tip).toBeVisible()
+    await tip.hover()
+    await new Promise(resolve => setTimeout(resolve, 250))
+    await expect.element(tip).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    await expect.element(tip).not.toBeInTheDocument()
+    await expect.element(field).toHaveFocus()
+    await link.hover()
+    await expect.element(tip).toBeVisible()
+    await tip.hover()
+    screen.container.dispatchEvent(new Event('scroll'))
+    await expect.element(tip).not.toBeInTheDocument()
+  })
+
   it('waits for the pointer itself to move when a trigger slides under it, and goes when its list scrolls', async () => {
     function List() {
       const ref = useRef<HTMLDivElement>(null)

@@ -1,10 +1,41 @@
 import { useId, useMemo, useState } from 'react'
 import { TEAM_LIMITS, type FileContext } from '@latch-code/protocol'
-import { Button, CloseGlyph, FolderGlyph, IconButton, Popover, SuggestPanel, type SuggestItem } from '@latch-code/ui'
+import { Button, CloseGlyph, FolderGlyph, IconButton, InlineNotice, Popover, SuggestPanel, type SuggestItem } from '@latch-code/ui'
 import { FileTypeIcon } from '../components/FileTypeIcon.tsx'
+import { VisibleText } from '../components/VisibleText.tsx'
 import { useMentionFileSearch } from '../hooks/useMentionFileSearch.ts'
 import { TEAM_COPY } from './copy.ts'
-import { ownsOf } from './model.ts'
+import { ownsOf, scopeOverlaps, type TeamRow } from './model.ts'
+
+/** Advisory only, alongside the same scope and ordering controls on the roster and in Settings. */
+export function ScopeOverlapNotice({ rows }: { rows: readonly Pick<TeamRow, 'id' | 'owns' | 'after' | 'name' | 'skipped'>[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const overlaps = scopeOverlaps(rows)
+  if (!overlaps.length) return null
+  const label = (position: number) => {
+    const name = rows[position - 1]?.name?.trim().replace(/^@+/u, '')
+    return name ? '@' + name : TEAM_COPY.scopeTask(position)
+  }
+  return (
+    <InlineNotice
+      tone="warn"
+      title={TEAM_COPY.overlap}
+      action={
+        overlaps.length > 1 && (
+          <Button size="xs" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? TEAM_COPY.foldOverlaps : TEAM_COPY.allOverlaps(overlaps.length)}
+          </Button>
+        )
+      }>
+      {(expanded ? overlaps : overlaps.slice(0, 1)).map(({ first, second, paths }) => (
+        <div key={first + '-' + second}>
+          <VisibleText text={TEAM_COPY.sharedScope(label(first), label(second), paths.join(' · '))} />
+        </div>
+      ))}
+      {TEAM_COPY.overlapHint}
+    </InlineNotice>
+  )
+}
 
 /** Suggestions shown under the path input at a time. */
 const SUGGESTIONS = 8

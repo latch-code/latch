@@ -102,6 +102,11 @@ class ChipWidget extends WidgetType {
     chip.dataset.kind = this.chip.kind
     if (this.selected) chip.dataset.selected = ''
     chip.title = chipTip(this.chip)
+    if (this.chip.kind === 'image' && this.chip.figureIssue) {
+      chip.dataset.figureIssue = this.chip.figureIssue
+      chip.setAttribute('role', 'img')
+      chip.setAttribute('aria-label', chip.title)
+    }
     const icon = document.createElement('span')
     icon.className = 'prompt-chip-icon'
     icon.setAttribute('aria-hidden', 'true')
@@ -265,6 +270,7 @@ const keepChipBoundaries = EditorState.transactionFilter.of(transaction => {
     chips.between(from, to, (start, end, decoration) => {
       const widget = decoration.spec.widget
       if (!(widget instanceof ChipWidget)) return
+      if (widget.chip.kind === 'image') return
       const quote = widget.chip.kind === 'quote'
       if (end === from) {
         const next = transaction.newDoc.sliceString(newFrom, newFrom + 3)
@@ -681,6 +687,7 @@ function sourceKey({ catalogue, refs, hint }: Pick<PromptEditorProps, 'catalogue
     catalogue.skills?.map(item => [item.invocation, item.name, item.description]),
     catalogue.actions?.map(item => [item.name, item.description]),
     catalogue.members?.map(item => [item.token, item.name, item.title]),
+    catalogue.figureIssues,
     refs?.map(ref => [ref.root, ref.path]),
     hint,
   ])

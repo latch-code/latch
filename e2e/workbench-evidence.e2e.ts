@@ -62,7 +62,13 @@ it('shows real evidence on the board, decides there, and continues the original 
             yield { type: 'finish', reason: 'tool-calls' }
             return
           }
-          yield { type: 'text', text: '已按你的选择继续，结果保留在这条会话。' }
+          yield {
+            type: 'text',
+            text:
+              prompt === '整理发布说明'
+                ? '参考 [使用说明](https://example.org/guide) · [设置页源码](https://github.com/acme/widgets/blob/main/settings.ts) · [历史改动](https://github.com/acme/other/pull/1)\n\n变更详见 [acme/widgets#1](https://github.com/acme/widgets/pull/1)。'
+                : '已按你的选择继续，结果保留在这条会话。',
+          }
           yield { type: 'finish', reason: 'stop' }
         },
       })
@@ -217,6 +223,35 @@ it('shows real evidence on the board, decides there, and continues the original 
     await openPanelTab(page, '概要')
     await expect.poll(() => page.locator('.session-overview').textContent(), { timeout: 10_000 }).toContain('2 个文件未提交')
     expect(await page.locator('.session-overview').textContent()).toContain('检查通过 2/2')
+    // A message link can reuse this session's observed PR, never one with the same number in another repository.
+    const answer = page.locator('main.workspace:not([inert]) .transcript-content .message-content')
+    const link = answer.getByRole('link', { name: 'acme/widgets#1' })
+    const preview = page.locator('.message-link-preview')
+    await answer.getByRole('link', { name: '历史改动' }).hover()
+    await preview.getByText('acme/other · PR #1').waitFor()
+    expect(await preview.locator('.message-link-state').count()).toBe(0)
+    await page.keyboard.press('Escape')
+    await link.hover()
+    await preview.getByText('保留未填写的配置').waitFor()
+    expect(await preview.locator('.message-link-state').innerText()).toBe('开启')
+    expect(await preview.innerText()).toContain('fix/keep-settings → main')
+    expect(await preview.locator('.message-link-checks').innerText()).toBe('检查通过 2/2')
+    expect(await preview.innerText()).toContain('上次同步')
+    for (const theme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: theme })
+      await noHorizontalOverflow(page, preview)
+      await page.screenshot({ path: `${OUT}/link-preview--1440--${theme}.png`, animations: 'disabled' })
+      const body = (await answer.filter({ hasText: 'acme/widgets#1' }).boundingBox())!
+      const tip = (await preview.boundingBox())!
+      await page.screenshot({
+        path: `${OUT}/link-detail--${theme}.png`,
+        clip: { x: body.x - 20, y: body.y - 12, width: body.width + 40, height: tip.y + tip.height - body.y + 56 },
+        animations: 'disabled',
+      })
+    }
+    await page.keyboard.press('Escape')
+    await preview.waitFor({ state: 'detached' })
+    await page.emulateMedia({ colorScheme: 'light' })
     // The changes link must use the Host's turn identity, not the user message's unrelated identity.
     await page.locator(`[data-task-id="${sessions[1]}"]`).first().click()
     if ((await page.locator('.app-shell').getAttribute('data-inspector')) !== 'open') await page.keyboard.press('Alt+Shift+b')

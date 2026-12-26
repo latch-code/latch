@@ -12,7 +12,7 @@ import {
   type PointerEvent,
   type RefObject,
 } from 'react'
-import { ATTACHMENT_FILE_BYTES, type AttachmentRef, type FileMetadata } from '@latch-code/protocol'
+import { ATTACHMENT_FILE_BYTES, type AttachmentRef, type FileMetadata, type FileMention } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -32,6 +32,8 @@ import {
 } from '@latch-code/ui'
 import { PenLine } from 'lucide-react'
 import { ImagePinAnnotateModal } from './ImagePinAnnotate.tsx'
+import { FIGURES, type draftFigures } from './imageReferences.ts'
+import { DraftContext } from './DraftContext.tsx'
 import { deliveryHint, draftSize, type AttachmentDraftController, type DraftAttachment } from '../hooks/useAttachments.ts'
 import { AttachmentTile, draftDocumentKind, extOf, isMarkdownFile, tileType } from '../components/AttachmentTile.tsx'
 import { FileSession } from '../components/FileChip.tsx'
@@ -514,6 +516,7 @@ function DraftAttachmentCard({
   onPreview,
   onConfirm,
   onAnnotate,
+  reference,
 }: {
   item: DraftAttachment
   controller: AttachmentDraftController
@@ -521,6 +524,7 @@ function DraftAttachmentCard({
   onPreview(): void
   onConfirm(): void
   onAnnotate?(): void
+  reference?: { id: number; position: number; insert(): void } | undefined
 }) {
   const name = item.pastedText === undefined ? item.file.name : COPY.pastedCount(item.pastedText.length)
   const mime = item.ref?.mime || item.file.type
@@ -584,6 +588,7 @@ function DraftAttachmentCard({
     <div
       className="attachment-draft"
       data-state={item.status}
+      data-figure={reference?.id}
       data-kind={type === 'image' ? 'image' : 'file'}
       data-delivery={hint ? 'path' : undefined}>
       <AttachmentTile
@@ -622,6 +627,18 @@ function DraftAttachmentCard({
         }
       />
       {state}
+      {reference && (
+        <Button
+          size="xs"
+          variant="ghost"
+          className="attachment-figure"
+          aria-label={FIGURES.insert(FIGURES.label(reference.id), item.file.name)}
+          tooltip={FIGURES.token(reference.id, reference.position)}
+          disabled={locked}
+          onClick={reference.insert}>
+          {FIGURES.label(reference.id)}
+        </Button>
+      )}
       {picture.viewer}
       {picture.menu}
       {(item.status === 'failed' || item.status === 'confirm') && (
@@ -640,12 +657,20 @@ function DraftAttachmentCard({
 export function AttachmentDrafts({
   controller,
   locked,
+  figures,
+  onRepairFigures,
+  draft,
+  fileRefs,
   onRestore,
   onAppendNotes,
   queued,
 }: {
   controller: AttachmentDraftController
   locked: boolean
+  figures?: ReturnType<typeof draftFigures> | undefined
+  onRepairFigures?(next: string): void
+  draft?: string
+  fileRefs?: readonly FileMention[] | undefined
   onRestore(text: string): boolean
   onAppendNotes?(notesText: string): void
   queued?: { sessionId: string; refs: AttachmentRef[]; remove(id: string): void }
@@ -653,6 +678,7 @@ export function AttachmentDrafts({
   const [preview, setPreview] = useState<string>(),
     [confirm, setConfirm] = useState<string>(),
     [annotating, setAnnotating] = useState<string>()
+  const figureIssue = figures?.issue
   const item = controller.items.find(item => item.key === preview)
   const annotatingItem = controller.items.find(entry => entry.key === annotating)
   const annotatingUrl = annotatingItem && annotatingItem.file.size > 0 ? acquireDraftFilePreview(annotatingItem.file) : undefined
@@ -661,6 +687,20 @@ export function AttachmentDrafts({
   useImperativeHandle(locked || !controller.canAdd ? undefined : target, () => ({ controller, queued: !!queued }), [controller, queued])
   return (
     <>
+      {figureIssue && (
+        <InlineNotice
+          tone="warn"
+          action={
+            onRepairFigures
+            && 'next' in figureIssue && (
+              <Button size="xs" disabled={locked} onClick={() => onRepairFigures?.(figureIssue.next)}>
+                {figureIssue.action}
+              </Button>
+            )
+          }>
+          {figureIssue.message}
+        </InlineNotice>
+      )}
       {controller.error && (
         <InlineNotice tone="error" onClose={controller.dismissError} closeLabel={COPY.dismissError}>
           {controller.error}
@@ -685,20 +725,36 @@ export function AttachmentDrafts({
                 corner={<RemoveAttachment name={ref.name} locked={locked} onRemove={() => queued.remove(ref.id)} />}
               />
             ))}
-            {controller.items.map(item => (
-              <DraftAttachmentCard
-                key={item.key}
-                item={item}
-                controller={controller}
-                locked={locked}
-                onPreview={() => setPreview(item.key)}
-                onConfirm={() => setConfirm(item.key)}
-                onAnnotate={() => setAnnotating(item.key)}
-              />
-            ))}
+            {controller.items.map(item => {
+              const id = figures?.figures.get(item.key)
+              const position = figures ? figures.images.indexOf(item) + 1 : 0
+              return (
+                <DraftAttachmentCard
+                  key={item.key}
+                  item={item}
+                  controller={controller}
+                  locked={locked}
+                  reference={
+                    id && figures
+                      ? {
+                          id,
+                          position,
+                          insert: () => {
+                            if (onRestore(FIGURES.token(id, position))) controller.bindFigures(figures.figures, item.key)
+                          },
+                        }
+                      : undefined
+                  }
+                  onPreview={() => setPreview(item.key)}
+                  onConfirm={() => setConfirm(item.key)}
+                  onAnnotate={() => setAnnotating(item.key)}
+                />
+              )
+            })}
           </PictureGroup>
         </div>
       )}
+      {draft !== undefined && <DraftContext key={controller.trayKey} controller={controller} draft={draft} files={fileRefs ?? []} />}
       {item && (
         <DraftPreview
           key={item.key}

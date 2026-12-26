@@ -39,19 +39,19 @@ const snapshot = {
 describe('the wide window’s session list', () => {
   let root: Root | undefined
   let host: HTMLElement | undefined
-  const mount = async (selectedId: string | null = null) => {
+  const mount = async (selectedId: string | null = null, source = snapshot, onSelect: (id: string) => void = noop) => {
     host ??= document.body.appendChild(document.createElement('div'))
     root ??= createRoot(host)
     await act(async () => {
       root!.render(
         createElement(Sidebar, {
-          snapshot,
+          snapshot: source,
           selectedId,
           isUnread: () => false,
           cancelling: new Set<string>(),
           filter: 'all',
           onFilter: noop,
-          onSelect: noop,
+          onSelect,
           onNew: noop,
           onSearch: noop,
           drawer: false,
@@ -88,6 +88,25 @@ describe('the wide window’s session list', () => {
     setPreference('sessionLayout', 'project')
     setPreference('sessionSort', 'updated')
     localStorage.clear()
+  })
+
+  it('keeps the fold separate from jumping to a pending session, skipping the current one', async () => {
+    const picks: string[] = []
+    const tasks = [
+      session(1, { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
+      session(2),
+      session(3, { status: 'running', pendingQuestions: 2, board: { group: 'attention', reason: 'question' } }),
+    ]
+    await mount('s1', { ...snapshot, tasks }, id => picks.push(id))
+    const shelf = host!.querySelector('[data-shelf="project:agent"]')!
+    const toggle = shelf.querySelector<HTMLButtonElement>('.shelf-toggle')!
+    await press(toggle)
+    const jump = shelf.querySelector<HTMLButtonElement>('.shelf-jump')!
+    expect(jump.getAttribute('aria-label')).toContain('会话 3')
+    expect(jump.querySelector('.shelf-count')?.textContent).toBe('2')
+    await press(jump)
+    expect(picks).toEqual(['s3'])
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('lists a shelf’s first five sessions, shows the rest from 展开显示 and remembers the shelf shown whole', async () => {

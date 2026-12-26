@@ -1,3 +1,4 @@
+import { closedFileName } from '../preview/useFileTabs.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useCallback, useMemo } from 'react'
 import { needsOwnWindow, readsProjectFiles } from '@latch-code/protocol'
@@ -5,6 +6,7 @@ import {
   ChartNoAxesColumn,
   ClipboardCopy,
   FileSearch,
+  History,
   FolderTree,
   ArrowRightToLine,
   SunMoon,
@@ -83,6 +85,7 @@ const COPY = defineCopy(
     browseFiles: '浏览项目文件',
     searchFiles: '搜索项目文件',
     searchComputers: '搜索其他电脑',
+    reopen: (name: string) => `重新打开：${name}`,
     switchFile: (name: string) => `切换文件：${name}`,
     toChat: '切换到对话',
     toBoard: '切换到看板',
@@ -123,6 +126,7 @@ const COPY = defineCopy(
     browseFiles: 'Browse project files',
     searchFiles: 'Search project files',
     searchComputers: 'Search other computers',
+    reopen: (name: string) => `Reopen: ${name}`,
     switchFile: (name: string) => `Switch file: ${name}`,
     toChat: 'Switch to chat',
     toBoard: 'Switch to board',
@@ -647,6 +651,25 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
                 },
               ]
             : []),
+        ]
+      : []),
+    ...(fileTabs.recent && (!route.start || canBrowseFiles)
+      ? [
+          {
+            id: 'reopen-file',
+            label: COPY.reopen(closedFileName(fileTabs.recent, folders)),
+            icon: glyph(History),
+            run: route.start
+              ? () => {
+                  fileTabs.reopen()
+                  shell.setDraftFilesOpen(true)
+                }
+              : inSession(() => {
+                  fileTabs.reopen()
+                  setInfoPage(true)
+                  setColumnOpen(true)
+                }),
+          },
         ]
       : []),
     ...fileTabs.tabs.map(tab => ({

@@ -12,6 +12,7 @@ import {
   MenuFooterNote,
   Popover,
   Spinner,
+  SearchGlyph,
   useLayerClose,
   type MenuSection,
   ChevronDownGlyph,
@@ -32,6 +33,10 @@ import { MissedList } from './MissedList.tsx'
 import { sessionReadOnly } from '../../core/permissions.ts'
 import { computerName, SETUP_COPY } from '../../core/securityCopy.ts'
 import { setPreference, usePreferences } from '../../preferences.ts'
+import { nextUnviewed } from './reviewProgress.ts'
+import { ChangeTotals, DiffSearch, REVIEW_COPY, useDiffReview } from './DiffReview.tsx'
+import { shortcutMatches } from '../../workbenchShortcuts.ts'
+import { currentShell } from '../../core/shell.ts'
 import { ChangesFile } from './ChangesFile.tsx'
 import { editorLabel, openInEditor, useEditors } from '../../components/OpenInEditor.tsx'
 import { readTreeFile } from '../../preview/treeFiles.ts'
@@ -284,6 +289,7 @@ export interface ChangesTarget {
 }
 
 export interface ChangesPanelProps {
+  shown?: boolean
   summary: TaskSummary
   messages: readonly Message[]
   /** Count of user turns before `messages[0]` when only the session's newest pages are loaded (`earlierFacts`). */
@@ -857,6 +863,7 @@ export function ChangesPanel(props: ChangesPanelProps) {
 }
 
 function ReadableChanges({
+  shown = true,
   summary,
   messages,
   earlierTurns = 0,
@@ -1018,6 +1025,31 @@ function ReadableChanges({
   ] as const
 
   const listRef = useRef<HTMLDivElement>(null)
+  const searchButton = useRef<HTMLButtonElement>(null)
+  const progress = useDiffReview(
+    JSON.stringify([seedKey, summary.branch, list?.base, git?.kind, !!list?.undone, staging.read.kind === 'denied']),
+    files,
+    revision,
+    readFile,
+    offline || !shown || !!git || !!failure || staging.read.kind === 'denied',
+    opened,
+    setOpened,
+    setLimit,
+  )
+  const canFind = !git && progress.textFiles.length > 0
+  const closeFind = () => {
+    // Don't unmount an in-progress comment just because its file was expanded by search.
+    const editing = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-file] textarea') ?? [])].map(
+      field => field.closest<HTMLElement>('[data-file]')?.dataset.file,
+    )
+    setOpened(previous => {
+      const next = new Set(previous)
+      for (const id of editing) if (id) next.add(id)
+      return next
+    })
+    progress.close()
+    searchButton.current?.focus({ preventScroll: true })
+  }
   const reveal = (file: Pick<ChangedFile, 'root' | 'path'>) => {
     const id = fileId(file)
     setSelected(id)
@@ -1180,6 +1212,20 @@ function ReadableChanges({
     <div
       ref={panel}
       className="changes-panel"
+      onKeyDown={event => {
+        if (
+          !canFind
+          || event.defaultPrevented
+          || !(event.target instanceof HTMLElement)
+          || event.target.closest('textarea,[contenteditable="true"]')
+        )
+          return
+        if (shortcutMatches(event.nativeEvent, 'find', currentShell() !== null)) {
+          event.preventDefault()
+          event.stopPropagation()
+          progress.show()
+        }
+      }}
       data-undone={list?.undone ? '' : undefined}
       data-phone={phone ? '' : undefined}
       data-wrap={preferences.diffWrap ? '' : undefined}>
@@ -1200,10 +1246,7 @@ function ReadableChanges({
           )}
         />
         {!git && list && !list.unavailable && list.files.length > 0 && (
-          <span className="changes-stat changes-stat-total">
-            <span className="changes-add">+{list.totals.add}</span>
-            <span className="changes-del">−{list.totals.del}</span>
-          </span>
+          <ChangeTotals list={list} label={label} reveal={reveal} rootNames={rootNames} />
         )}
         {!git && !stagingPending && (
           <span className="changes-scope-action">
@@ -1216,6 +1259,16 @@ function ReadableChanges({
           </Button>
         )}
         <span className="changes-scope-space" />
+        {canFind && (
+          <IconButton
+            ref={searchButton}
+            size="xs"
+            icon={SearchGlyph}
+            label={REVIEW_COPY.find}
+            pressed={progress.finding}
+            onClick={progress.finding ? closeFind : progress.show}
+          />
+        )}
         {!git && !phone && (
           <IconButton
             size="xs"
@@ -1265,6 +1318,23 @@ function ReadableChanges({
           trigger={menu => <IconButton {...menu} size="xs" icon={MoreGlyph} label={COPY.more} />}
         />
       </div>
+      {canFind && progress.finding && <DiffSearch search={progress.search} onClose={closeFind} />}
+      {canFind && !progress.finding && progress.count > 0 && (
+        <div className="changes-progress">
+          <span>{REVIEW_COPY.seen(progress.count, progress.textFiles.length)}</span>
+          {progress.count < progress.textFiles.length && (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                const next = nextUnviewed(progress.textFiles, selected, progress.viewed)
+                if (next) reveal(next)
+              }}>
+              {REVIEW_COPY.nextUnread}
+            </Button>
+          )}
+        </div>
+      )}
       <StagingFeedback staging={staging} offline={offline} />
       {git?.kind === 'staging' ? (
         <StagingView
@@ -1397,7 +1467,8 @@ function ReadableChanges({
                     <div key={id} data-file={id}>
                       <ChangesFile
                         file={file}
-                        open={opened.has(id)}
+                        open={opened.has(id) || progress.extra.has(id)}
+                        progress={progress.row(id)}
                         selected={selected === id}
                         undone={undoneFiles.has(id)}
                         layout={layout}
@@ -1406,8 +1477,14 @@ function ReadableChanges({
                         twoLines={phone}
                         onToggle={() => {
                           const next = new Set(opened)
-                          if (next.has(id)) next.delete(id)
-                          else next.add(id)
+                          if (next.has(id) || progress.extra.has(id)) {
+                            next.delete(id)
+                            progress.setExtra(previous => {
+                              const remaining = new Set(previous)
+                              remaining.delete(id)
+                              return remaining
+                            })
+                          } else next.add(id)
                           setOpened(next)
                         }}
                         onOpenFile={() => {
