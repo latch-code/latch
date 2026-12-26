@@ -1,0 +1,98 @@
+name: macos
+
+# The checks that need a Mac: the confirmation helper must build, carry a signature and agree with the shared
+# security vectors. Hosted macOS runners are scarce, so this runs when a file the helper is made from changes
+# (SHARED_ENCODING_FILES in scripts/verify-plan.ts, and what builds and tests it), and once a night for
+# everything else.
+on:
+  pull_request:
+    paths:
+      - 'native/macos/**'
+      - 'packages/testkit/vectors/**'
+      - 'apps/host/src/crypto.ts'
+      - 'apps/host/src/auth.ts'
+      - 'apps/host/src/presence.ts'
+      - 'packages/core/src/node-kit/digest.ts'
+      - 'packages/protocol/src/text.ts'
+      - 'apps/web/src/core/deviceKey.ts'
+      - 'apps/web/src/core/contentHash.ts'
+      - 'apps/desktop/src/credentials.cjs'
+      - 'apps/host/scripts/build-presence.ts'
+      - 'apps/host/scripts/presence-helper.ts'
+      - 'apps/host/scripts/native-target.ts'
+      - 'apps/host/test/presence.test.ts'
+      - '.node-version'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/actions/setup/**'
+      - '.github/workflows/macos.yml'
+  push:
+    branches: [main]
+    # The same list as for pull requests above.
+    paths:
+      - 'native/macos/**'
+      - 'packages/testkit/vectors/**'
+      - 'apps/host/src/crypto.ts'
+      - 'apps/host/src/auth.ts'
+      - 'apps/host/src/presence.ts'
+      - 'packages/core/src/node-kit/digest.ts'
+      - 'packages/protocol/src/text.ts'
+      - 'apps/web/src/core/deviceKey.ts'
+      - 'apps/web/src/core/contentHash.ts'
+      - 'apps/desktop/src/credentials.cjs'
+      - 'apps/host/scripts/build-presence.ts'
+      - 'apps/host/scripts/presence-helper.ts'
+      - 'apps/host/scripts/native-target.ts'
+      - 'apps/host/test/presence.test.ts'
+      - '.node-version'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/actions/setup/**'
+      - '.github/workflows/macos.yml'
+  schedule:
+    - cron: '43 2 * * *'
+      timezone: Asia/Shanghai
+  workflow_dispatch:
+
+permissions: {}
+
+cache-mode: none
+
+# A new push to a pull request cancels its previous run; each commit pushed to main gets a run of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  helper:
+    name: helper
+    # The macOS confirmation helper needs swiftc and codesign.
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: $/.github/actions/setup
+      # build:presence only logs a warning when it cannot build the helper; here it must exist and be signed.
+      - name: Build the confirmation helper
+        run: pnpm build:presence
+      - name: Check the confirmation helper
+        run: codesign --verify --strict dist/native/latch-presence
+      # The unit jobs run on Linux, so the helper's --self-test against the shared vectors runs here.
+      - name: Self-test the confirmation helper
+        run: pnpm exec vitest run --config vitest.config.ts apps/host/test/presence.test.ts
+      - name: Check that no test code is in the helper
+        run: |
+          status=0
+          grep -rnE 'createTestPresence|startHostFixture|latch-test\.localhost|(tests?|e2e)/(helpers|fixtures)|packages/testkit|@latch-code/testkit' dist/native/ || status=$?
+          if [ "$status" -ne 1 ]; then
+            echo "::error::dist/native/ contains test code, or grep failed (status $status)"
+            exit 1
+          fi

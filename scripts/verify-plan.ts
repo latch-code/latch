@@ -71,7 +71,7 @@ type Need =
 
 /**
  * Files whose encodings the Host, the browser, the desktop shell, the Swift helper and the shared vectors must agree
- * on (AGENTS.md「共享安全编码」).
+ * on (AGENTS.md「共享安全编码」); the macos workflow builds and self-tests the helper for them.
  */
 export const SHARED_ENCODING_FILES: readonly string[] = [
   'packages/testkit/vectors/security-v1.json',
@@ -90,7 +90,7 @@ export const SHARED_ENCODING_FILES: readonly string[] = [
  * Files outside the desktop shell that decide how it finds and talks to the Host (host.json, host.sock, credentials,
  * the page's CSP); the e2e-desktop workflow runs the Electron suite for them as well.
  */
-const DESKTOP_CONTRACT_FILES: readonly string[] = [
+export const DESKTOP_CONTRACT_FILES: readonly string[] = [
   'apps/host/src/host-state.ts',
   'packages/core/src/node-kit/atomic.ts',
   'apps/host/src/listeners.ts',

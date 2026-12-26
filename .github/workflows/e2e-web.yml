@@ -1,6 +1,8 @@
 name: e2e-web
 
 # Runs nightly until the browser suite has proven stable on hosted runners; then it moves to pull requests.
+# The suite runs its files one after another, and one runner got through a small part of them before its time ran
+# out, so the files are split over shards that run side by side.
 on:
   schedule:
     - cron: '23 3 * * *'
@@ -17,11 +19,16 @@ concurrency:
 
 jobs:
   e2e-web:
-    name: e2e-web
+    name: e2e-web (${{ matrix.shard }}/12)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
+    strategy:
+      # One shard's failure says nothing about the files of another.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,13 +42,14 @@ jobs:
         env:
           # Google Chrome from the runner image, instead of downloading Playwright's Chromium.
           LATCH_BROWSER_PATH: /usr/bin/google-chrome
+          SHARD: ${{ matrix.shard }}
         # Keep the Android APK and Kotlin throughput tests out of CI during the Android review.
-        run: pnpm test:e2e --exclude e2e/android-app.e2e.ts --exclude e2e/native-android-throughput.e2e.ts
+        run: pnpm test:e2e --shard="${SHARD}/12" --exclude e2e/android-app.e2e.ts --exclude e2e/native-android-throughput.e2e.ts
       - name: Upload screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-web-test-results
+          name: e2e-web-test-results-${{ matrix.shard }}
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7

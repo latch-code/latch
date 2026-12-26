@@ -101,4 +101,4 @@ LATCH_DATA_DIR=<临时数据目录> pnpm dev:web                        # 仅前
 
 1. **精准验证**：按 `pnpm check -- --plan`（技能 `/latch-verify`）运行 `check:quick`、受影响包单测与覆盖该流程的定向 e2e；除非所有者要求，不跑 `--full` 全量套件。布局或交互变更须经 `/latch-ui-check` 检查三断点浅深色真实截图；涉及安全边界变更运行 `/latch-security-review`。
 2. **文档同步与如实汇报**：运行 `pnpm docs:affected` 核对行为变化影响的子文档；缺失能力如实写明「尚未实现」；最终汇报严格区分「已执行」「未执行」与「自动化不覆盖项（Touch ID、真实模型、真机）」。
-3. **代码与提交风格**：严格 TypeScript + 边界 zod 校验 + `AppError(status, code, 中文消息)` + `import type`；标识符与精炼原因注释用英文；格式以 `pnpm fmt` 为准。工程技能只写 `.agents/skills/<名>/SKILL.md` 并跑 `pnpm agents:sync`。Git 只跟踪产品代码与机制文档（分析报告、设计稿与其他产品参考不入库）；提交与 PR 用英文 Conventional Commits（`type(project): ...`）。
+3. **代码与提交风格**：严格 TypeScript + 边界 zod 校验 + `AppError(status, code, 中文消息)` + `import type`；标识符与精炼原因注释用英文；格式以 `pnpm fmt` 为准。工程技能只写 `.agents/skills/<名>/SKILL.md` 并跑 `pnpm agents:sync`。Git 只跟踪产品代码与机制文档（分析报告、设计稿与其他产品参考不入库）；提交与 PR 用英文 Conventional Commits（`type(project): ...`）。`main` 不接受直接推送：改动经分支开 PR，`ci` 的 Linux 作业全部通过后合入（`gh pr merge --auto --rebase`）。
