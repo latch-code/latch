@@ -181,7 +181,7 @@ npm i -g @openai/codex && codex login
 
 Latch 由独立开发者维护，小而聚焦的改动最容易快速审阅。
 
-- 先读[贡献指南](CONTRIBUTING.zh-CN.md)：了解环境准备，以及如何通过临时 `--data-dir` 与 `--workspace` 安全调试而不触碰个人数据。
+- 第一次来？先挑一个 [`good first issue`](https://github.com/latch-code/latch/labels/good%20first%20issue)，再读[贡献指南](CONTRIBUTING.zh-CN.md)：了解环境准备，以及如何通过临时 `--data-dir` 与 `--workspace` 安全调试而不触碰个人数据。
 - 阅读 [AGENTS.md](AGENTS.md) 了解核心不变量，提交前运行 `pnpm check -- --plan` 按改动路径执行最小回归检查。
 - 安全问题请私信发送至 [nirvanaxiaojie@gmail.com](mailto:nirvanaxiaojie@gmail.com)，不要开启公开 Issue。
 

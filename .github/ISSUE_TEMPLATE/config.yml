@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Official plugins
+    url: https://github.com/latch-code/plugin-market/issues
+    about: Report a problem with a plugin from the official market.

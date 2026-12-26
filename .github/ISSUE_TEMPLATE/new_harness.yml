@@ -1,0 +1,45 @@
+name: New Harness
+description: Ask for another agent CLI to work in Latch, or offer to add one.
+labels: ['enhancement', 'needs triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Chinese is fine. 中文填写也可以。
+
+        Latch adds a Harness when it is open source or the vendor's own official command.
+  - type: input
+    id: harness
+    attributes:
+      label: Name and link
+      placeholder: 'Example CLI, https://github.com/example/cli'
+    validations:
+      required: true
+  - type: input
+    id: license
+    attributes:
+      label: License
+      placeholder: Apache-2.0, or the vendor's official command
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: How another program can drive it
+      options:
+        - Agent Client Protocol (ACP)
+        - Its own documented protocol or SDK
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you tried
+      description: If it speaks ACP, you can already add it in Latch as a custom agent. Say what worked and what didn't.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Adding it
+      options:
+        - label: I'd like to add it.

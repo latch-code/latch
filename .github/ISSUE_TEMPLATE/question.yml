@@ -1,0 +1,11 @@
+name: Question
+description: Ask how to set up or use Latch, or how to contribute.
+labels: ['question', 'needs triage']
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to do, and what have you tried? English or Chinese is fine. 中文填写也可以。
+    validations:
+      required: true
