@@ -51,6 +51,7 @@ import {
   pendingPluginChange,
   readPluginBundle,
   typedManifest,
+  useRemoteManagedComputerName,
   type PluginReach,
 } from './pluginAssets.ts'
 import { invalidatePluginCache, peekPluginPackages, readPluginDetail, readPluginPackages } from './pluginCache.ts'
@@ -69,6 +70,7 @@ const COPY = defineCopy(
     buildPreview: '构建并预览',
     appScope: '独立页面在隔离框里运行。首次应用或扩大页面能力时，在这台 Mac 上确认。',
     codePreview: '应用前不会运行编辑中的代码',
+    sshScope: (computer: string) => `页面在隔离框里运行。确认后将在 ${computer} 上授予审阅过的能力。`,
     delete: '删除',
     saveDraft: '保存草稿',
     apply: '保存并审阅',
@@ -86,7 +88,7 @@ const COPY = defineCopy(
     idChange: '插件标识不能更改。',
     badManifest: '声明格式无效。',
     pluginManifest: '插件声明',
-    manifestDetails: '可组合技能、在 Mac 上运行的模块、React 面板和静态数据面板；执行入口使用 .mjs。',
+    manifestDetails: '可组合技能、在工作台上运行的模块、React 面板和静态数据面板；执行入口使用 .mjs。',
     pluginFiles: '插件文件',
     instructions: '工作方法',
     noTextFiles: '没有文本文件',
@@ -117,6 +119,7 @@ const COPY = defineCopy(
     buildPreview: 'Build and preview',
     appScope: 'Pages run in an isolated frame. Confirm on this Mac the first time you apply a page or expand its capabilities.',
     codePreview: 'Edited code runs only after you apply it',
+    sshScope: (computer: string) => `Pages run in an isolated frame. Confirming grants the reviewed capabilities on ${computer}.`,
     delete: 'Delete',
     saveDraft: 'Save draft',
     apply: 'Save and review',
@@ -134,7 +137,7 @@ const COPY = defineCopy(
     idChange: 'The plugin ID can’t be changed.',
     badManifest: 'The manifest isn’t valid.',
     pluginManifest: 'Plugin manifest',
-    manifestDetails: 'Combine skills, modules that run on the Mac, React panels and static data panels. Entry points use .mjs.',
+    manifestDetails: 'Combine skills, workbench modules, React panels and static data panels. Entry points use .mjs.',
     pluginFiles: 'Plugin files',
     instructions: 'Instructions',
     noTextFiles: 'No text files',
@@ -223,6 +226,7 @@ export function usePluginAssets({
   initialBundle?: PluginPackageBundle | undefined
 }) {
   const api = useApi()
+  const computer = useRemoteManagedComputerName()
   const bundleToReview = canEdit ? initialBundle : undefined
   const [records, setRecords] = useState<PluginPackageSummary[] | null>(() =>
     canEdit && audience ? (peekPluginPackages(audience) ?? null) : null,
@@ -246,6 +250,7 @@ export function usePluginAssets({
   const input = useRef<HTMLInputElement>(null)
   const fileReadToken = useRef<symbol | null>(null)
   const alive = useRef(true)
+  const latestLoad = useRef(0)
   const reloading = useRef(false)
   const reloadAgain = useRef(false)
   const changed = useRef(onChanged)
@@ -253,10 +258,15 @@ export function usePluginAssets({
   const deletedCallback = useRef(onDeleted)
   deletedCallback.current = onDeleted
   async function load(fresh = true) {
-    const packages = audience
-      ? await readPluginPackages(api, audience, { fresh })
-      : (await api<{ packages: PluginPackageSummary[] }>('plugin-packages')).packages
-    if (alive.current) setRecords(packages)
+    const read = ++latestLoad.current
+    try {
+      const packages = audience
+        ? await readPluginPackages(api, audience, { fresh })
+        : (await api<{ packages: PluginPackageSummary[] }>('plugin-packages')).packages
+      if (alive.current && read === latestLoad.current) setRecords(packages)
+    } catch (cause) {
+      if (alive.current && read === latestLoad.current) throw cause
+    }
   }
   useLayoutEffect(() => {
     if (!canEdit) setReadingFile(false)
@@ -285,6 +295,7 @@ export function usePluginAssets({
     }
     return () => {
       alive.current = false
+      latestLoad.current++
     }
   }, [api, canEdit, audience])
   const open = (next: Editor) => {
@@ -440,7 +451,7 @@ export function usePluginAssets({
   const selectedFile = shownFiles.find(item => item.path === file) ?? shownFiles[0]
   const record = editor?.record
   const formManifest = editor && (tab === 'manifest' ? typedManifest(manifestText, editor.bundle.manifest) : editor.bundle.manifest)
-  const reach = formManifest ? manifestReach(formManifest) : []
+  const reach = formManifest ? manifestReach(formManifest, computer) : []
   const executable = reach.some(item => item.id === 'host' || item.id === 'page')
   const dialogs = (
     <>
@@ -532,7 +543,9 @@ export function usePluginAssets({
             </div>
             {record?.unavailableReason && <InlineNotice tone="error">{record.unavailableReason}</InlineNotice>}
             <PluginReachGroup reach={reach} />
-            {!!formManifest?.apps?.length && <NoteLine icon={LockGlyph} brief={{ label: COPY.appScope }} />}
+            {!!formManifest?.apps?.length && (
+              <NoteLine icon={LockGlyph} brief={{ label: computer ? COPY.sshScope(computer) : COPY.appScope }} />
+            )}
             <fieldset disabled={locked} className="plugin-asset-fields">
               <div className="form-grid">
                 <TextField
@@ -664,7 +677,9 @@ export function usePluginAssets({
                   maxLength={64}
                   onChange={event => editBundle({ ...editor.bundle, manifest: { ...editor.bundle.manifest, id: event.target.value } })}
                 />
-                {executable && <NoteLine icon={LockGlyph} brief={{ label: COPY.codeConfirmation }} />}
+                {executable && (
+                  <NoteLine icon={LockGlyph} brief={{ label: computer ? PLUGIN_REACH_COPY.confirmSsh(computer) : COPY.codeConfirmation }} />
+                )}
               </SettingsFold>
             </fieldset>
             {error && <InlineNotice tone="error">{error}</InlineNotice>}

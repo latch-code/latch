@@ -119,6 +119,8 @@ const computers = require('../src/computers.cjs') as {
     start(): Promise<void>
     isListed(): boolean
     sshBinding(hostId: string): { sshTarget: string; managedKey: boolean; loopbackPort?: number } | undefined
+    sshToolsBinding(hostId: string): { sshTarget: string } | undefined
+    sshPluginBinding(hostId: string): { sshTarget: string } | undefined
     sshMaster(hostId: string): string | undefined
     stateOf(hostId: string): string | undefined
     answerSshPrompt(id: string, input: unknown): { ok: boolean }
@@ -222,13 +224,27 @@ describe('SSH management identity', () => {
     const origin = 'https://test.invalid'
     const certificate = Array.from({ length: 32 }, () => '5A').join(':')
     let state = 'online'
+    let runtime: { platform: string; headless: boolean } | undefined
     const make = () =>
       computers.createComputers({
         directory: userData,
         localHostId: HOST_A,
         local: () => ({ state: 'online' }),
         openStore,
-        makeProxy: () => ({ probe: async () => ({ state }) }),
+        makeProxy: () => ({
+          deviceId: () => deviceId,
+          probe: async () => ({
+            state,
+            snapshot: {
+              host: { hostId: HOST_B, runtime },
+              uiMode: 'bundled',
+              device: { id: deviceId, scopes: ['view', 'run'], dataScope: 'all' },
+              directory: { version: 1, sessionIds: [] },
+              tasks: [],
+              approvals: [],
+            },
+          }),
+        }),
         parseLink: () => ({ origin, code: 'fixture' }),
         enroll: async () => ({ hostId: HOST_B, key, deviceId, certificate, credential: `ldc1.${deviceId}.${'x'.repeat(43)}` }),
       })
@@ -252,6 +268,17 @@ describe('SSH management identity', () => {
       expect(result.ok).toBe(true)
       const expected = same ? { sshTarget: 'test-alias', managedKey: true } : undefined
       expect(first.sshBinding(HOST_B)).toEqual(expected)
+      // Older Hosts and Macs keep SSH tools and normal device plugin requests. Linux can also have bundled Web assets.
+      await first.probe(HOST_B)
+      expect(first.sshToolsBinding(HOST_B)).toEqual(expected)
+      expect(first.sshPluginBinding(HOST_B)).toBeUndefined()
+      runtime = { platform: 'darwin', headless: false }
+      await first.probe(HOST_B)
+      expect(first.sshToolsBinding(HOST_B)).toEqual(expected)
+      expect(first.sshPluginBinding(HOST_B)).toBeUndefined()
+      runtime = { platform: 'linux', headless: true }
+      await first.probe(HOST_B)
+      expect(first.sshPluginBinding(HOST_B)).toEqual(expected)
       expect(first.sshMaster(HOST_B)).toBe(same ? '/private/control' : undefined)
       expect(first.view({ full: true }).computers[1]?.origin).toBe(origin)
       expect(first.view({ full: true }).computers[1]?.sshTarget).toBe(expected?.sshTarget)
@@ -265,6 +292,7 @@ describe('SSH management identity', () => {
       state = 'revoked'
       await first.probe(HOST_B)
       expect(first.sshBinding(HOST_B)).toBeUndefined()
+      expect(first.sshPluginBinding(HOST_B)).toBeUndefined()
       expect(first.sshMaster(HOST_B)).toBeUndefined()
       expect(close).toHaveBeenCalledOnce()
     } finally {
@@ -511,6 +539,7 @@ describe('computer links and the remote request policy', () => {
           origin: 'latch://h-x',
           referer: 'latch://h-x/link/',
           'sec-fetch-site': 'same-origin',
+          'x-latch-ssh-device-id': 'dev_' + 'x'.repeat(22),
           'content-type': 'application/json',
           'x-forwarded-for': '1.2.3.4',
         },

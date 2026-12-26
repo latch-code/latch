@@ -149,6 +149,7 @@ async function codexComputer(
   const driver = await activate(
     createAcpAgentPlugin(record, {
       ...FAST,
+      storeAccess: { configDigest: () => 'a'.repeat(64) },
       accounts: { binding: id => bindings.get(id), turnEnded: id => void ended.push(id), ...extraAccounts },
     }),
   )

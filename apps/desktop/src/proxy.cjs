@@ -87,6 +87,7 @@ const COPY_FAILED = '无法复制链接，请重试。'
 const DROPPED_REQUEST_HEADERS = new Set([
   'cookie',
   'authorization',
+  'x-latch-ssh-device-id',
   'host',
   'origin',
   'forwarded',
@@ -431,10 +432,25 @@ function externalUrl(raw, userGesture = false) {
 
 /** Native input is observed in main; document scripts cannot mint or reuse this one-shot allowance. */
 function createExternalGesture(now = () => performance.now()) {
-  let until = 0
+  /** @type {{ until: number } | undefined} */
+  let pending
   let last = -Infinity
   let panelChord
   let panelUntil = 0
+  const pressed = () => {
+    last = now()
+    pending = { until: last + 1000 }
+  }
+  // SSH checks may outlast the click. Bind to the press available when the request
+  // started, without spending it on reads or letting a later click authorize it.
+  const capture = () => {
+    const press = pending && pending.until > now() ? pending : undefined
+    return () => {
+      if (!press || pending !== press) return false
+      pending = undefined
+      return true
+    }
+  }
   return {
     // A rebound terminal shortcut may show the trusted SSH sheet. It cannot run a command,
     // start a terminal, forward a port, or authorize any other gesture-gated operation.
@@ -451,8 +467,7 @@ function createExternalGesture(now = () => performance.now()) {
     mouse(input) {
       if (input.type === 'mouseUp' && (input.button === 'left' || input.button === 'middle')) {
         panelUntil = 0
-        last = now()
-        until = last + 1000
+        pressed()
       }
     },
     /** @param {Electron.Input} input */
@@ -461,26 +476,20 @@ function createExternalGesture(now = () => performance.now()) {
         const chord = (input.meta || input.control ? 'Mod+' : '') + (input.alt ? 'Alt+' : '') + (input.shift ? 'Shift+' : '') + input.code
         panelUntil = !input.isAutoRepeat && !input.isComposing && panelChord === chord ? now() + 1000 : 0
         if (panelUntil) {
-          until = 0
+          pending = undefined
           return
         }
       }
-      if (input.type === 'keyDown' && !input.isAutoRepeat && ['Enter', ' ', 'Space'].includes(input.key)) {
-        last = now()
-        until = last + 1000
-      }
+      if (input.type === 'keyDown' && !input.isAutoRepeat && ['Enter', ' ', 'Space'].includes(input.key)) pressed()
     },
-    take() {
-      const allowed = until > now()
-      until = 0
-      return allowed
-    },
+    capture,
+    take: () => capture()(),
     /** Whether a press came within `ms`, without using it up (a clipboard write does not spend a link's gesture). */
     recent(ms) {
       return now() - last <= ms
     },
     clear() {
-      until = 0
+      pending = undefined
       panelUntil = 0
       last = -Infinity
     },

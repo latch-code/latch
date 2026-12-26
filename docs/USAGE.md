@@ -7,6 +7,7 @@ sources:
   - apps/host/scripts/stop.ts
   - apps/host/scripts/latch.ts
   - apps/host/scripts/latch-help.ts
+  - apps/host/scripts/latch-plugin-admin.ts
   - apps/host/src/config.ts
   - apps/host/src/paths.ts
   - packages/protocol/src/agent-presets.ts
@@ -165,12 +166,30 @@ pnpm desktop
 | `provider` | 运行中或已停止 | 在线：`list`、`add`、`remove`；在线或离线：`set-key <ID>`；离线：`confirm <ID> [--expect-url …]` |
 | `fs`、`project` | 运行中（部分支持离线） | `fs browse [--path <目录>] [--limit <N>] [--show-hidden]`、`project list`、`path <ID>`、`add <路径…>`、`add-folder`、`clone --url <地址> --parent <目录>`、`remove`、`remove-folder` |
 | `harness` | 运行中 | `list [--json]`、`enable <预设 ID>`、`disable <ID>` |
+| `plugin` | 运行中的无界面 Host | [安装、审阅、更新、启停、卸载与配置插件](#在无界面-host-上管理插件) |
 | `host` | 已停止 / 运行中 | `start` / `serve`（`--daemon` 或 `--foreground`，自动带 `--disable-sigusr1`）、`stop`、`restart [--force]`、`doctor`、`logs --lines <N>` |
 | `confirm`、`presence` | 运行中 / 任意 | Linux 交互终端 `confirm [--wait] [--deny]`；`presence status`、`repin`（已停止）、`enable`（已停止）、`test` |
 | `customization`、`audit`、`traffic`、`diagnostics` | 任意 / 运行中 | `customization reset`（见 [CUSTOMIZATION.md](CUSTOMIZATION.md)）、`audit verify`（校验审计哈希链）；在线：`traffic [--json]`（见 [STREAMING.md](STREAMING.md#流量计数)）、`diagnostics --out <新 0600 文件>` |
 
 - 在线时 `project`、`harness` 与 `provider` 优先经 `host.sock` 生效（L3 会话活跃时拒绝扩权写入并返回 409）；Host 停止时 `project` 与 `provider set-key` 自动回退离线直写并先记审计（非交互传 `--yes`）。
 - 邀请与离线连接码默认仅打印在交互终端；非交互环境必须用 `--code-file <新路径>` 写入新建 `0600` 文件（父目录须属当前用户或带粘滞位的 root，且 macOS 上父目录不含 ACL，建议用 `mktemp -d` 创建临时父目录）。
+
+### 在无界面 Host 上管理插件
+
+在运行 Host 的电脑上，以该账户运行 `latch plugin …`。命令通过 `host.sock` 生效，所有子命令都可加 `--json`。也可在 Mac 桌面端[通过 SSH 管理](usage/workbench-and-remote.md#插件市场)。插件是可信本机代码，安装前请核对来源、修订与权限。活跃的完全访问会话会阻止安装和扩权，仍可停用、卸载或收紧权限。
+
+| 命令 | 用途 |
+| --- | --- |
+| `plugin list`、`plugin catalog [--refresh]` | 列出已安装的自定义插件与内置或启动插件，或查看、刷新官方精选目录 |
+| `plugin inspect <来源或 ID> [--npm] [--registry <地址>] [--plugin-id <ID>]` | 预审修订摘要、代码入口、工具和页面能力，不安装 |
+| `plugin add <来源> [--npm] [--registry <地址>] [--plugin-id <ID>] [--yes] [--expect-revision <sha256>]`（也可用 `plugin install`） | 审阅、构建并启用插件，支持格式 2 的 `.ts` / `.tsx` 页面。下载后中断可重跑原命令，来源和修订一致且草稿未修改时继续构建和应用 |
+| `plugin update [<ID>] [--replace-local-draft] [--yes] [--expect-revision <sha256>]` | 从原来源更新并保留启停状态。批量更新跳过待应用和本地修改的草稿。仅点名已应用的 npm 插件时可加 `--replace-local-draft` 覆盖本地修改，请先导出备份 |
+| `plugin enable <ID>`、`plugin disable <ID>`、`plugin remove <ID> [--delete-data] [--yes]`（也可用 `plugin uninstall`） | 启用、停用或卸载自定义插件包。默认保留页面数据，`--delete-data` 会一并删除 |
+| `plugin settings <ID>`、`plugin set <ID> [键=值…] [--secret-stdin <键>] [--clear <键>]` | 查看、设置或清除插件选项。秘密字段只显示是否已设置，用 `--secret-stdin` 从标准输入读取，勿将值写在命令行中 |
+| `plugin trust <ID> [<工具> <ask\|session\|auto> \| --reset]` | 查看、修改或重置工具默认审批级别 |
+| `plugin service <ID> [<服务> [logs\|restart\|port]]` | 查看服务状态与脱敏日志，重启服务或更换回环端口 |
+
+来源可填官方插件 ID（如 `lark`）、npm 包（`@scope/pkg`、`pkg@1.2.3` 或 `npm:pkg`）、GitHub 简写（`owner/repo[#分支]` 或 `github:owner/repo`）、Git HTTPS/SSH 地址、本机插件目录（`.` 或 `./dir`）或 `.latch-plugin.json` 文件。非交互安装或更新须传 `--yes`。需要确认代码或新增能力时，先用 `plugin inspect` 核对修订，再传 `--expect-revision <64 位小写 SHA-256>`，更新时须指定插件 ID。
 
 ## 数据与工作区
 
@@ -196,7 +215,7 @@ pnpm stop -- --reason restart           # 向客户端广播原因：restart、u
 
 ## 平台限制与尚未实现
 
-- **Linux 与 Windows**：Linux 默认无界面运行并用 `latch confirm` 终端确认（尚无 polkit 图形确认窗），Mac 桌面端可经 SSH 免证书连接并完整纳管；Windows 因每用户 `host.sock` 运行目录尚未实现，暂不能启动 Host。
+- **Linux 与 Windows**：Linux 默认无界面运行，插件由登录账户通过 `latch plugin` 或 Mac 桌面端 SSH 管理。其他需要本机确认的操作用 `latch confirm` 终端确认（尚无 polkit 图形确认窗），Mac 桌面端可经 SSH 免证书连接。Windows 因每用户 `host.sock` 运行目录尚未实现，暂不能启动 Host。
 - **安装包、中继与插件**：官方安装包仅提供 macOS 15+ Apple 芯片版（支持应用内自动更新）；无官方中继，远程接入使用[自建 Linux 或 Cloudflare Workers 中继](RELAY.md)；官方插件目录首次从 `latch-code/plugin-market` 拉取并缓存本机，支持离线浏览与 npm / Git / 本地目录第三方安装。
 - **iPhone / iPad 与推送**：从源码签名安装；配置本机 APNs `.p8` 密钥或启用中继推送桥后支持待处理/完成提醒与灵动岛实时活动（签名真机锁屏与灵动岛交互待实机验收，见 [IOS-NOTIFICATIONS.md](IOS-NOTIFICATIONS.md)）。
 - **桌面专属能力与协议转换**：模拟器设备预览（需自行安装 `idb_companion`，仅限人发起的 L3 Code 会话操作本机启动的 iOS/iPadOS 模拟器，不支持 Android、真机、非 ASCII 键入与双指手势）及内置终端仅在 Mac 桌面端提供；内置模型网关从 Chat Completions 入口向其他上游协议的转换尚未实现（见 [经 Latch 使用模型服务](harnesses/accounts-and-gateway.md#经-latch-使用模型服务)）。

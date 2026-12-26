@@ -71,6 +71,40 @@ function bridge(overrides: Partial<ParentBridgeDeps> = {}, capabilities?: AppCap
 }
 
 describe('the bridge to the page’s own plugin', () => {
+  it('routes only a managed settings page’s own plugin calls over SSH, including after a grant changes', async () => {
+    const { placement: _placement, ...standalone } = page()
+    for (const ordinary of [standalone, { ...standalone, placement: 'panel' as const }]) {
+      const other = bridge({ page: ordinary, sshSettings: () => true })
+      await other.call('plugin.call', { name: 'status.read' })
+      expect(other.api.mock.calls[0]?.[0]).toBe('apps/gateway-panel/pages/options/methods/status.read')
+    }
+    let managed = true
+    const { api, call } = bridge({
+      sshSettings: () => managed,
+      page: page({ ...WRITE, 'tasks.start': { projects: 'any' } }),
+      login: async (_key, open) => {
+        await open()
+      },
+    })
+    const requestId = crypto.randomUUID()
+    await call('plugin.call', { name: 'status.read' })
+    await call('plugin.settings.get', {})
+    await call('plugin.settings.set', { requestId, values: { mode: 'fast' }, baseRevision: VIEW.revision })
+    await call('plugin.status', {})
+    await call('plugin.services.restart', { id: 'gateway', requestId })
+    await call('plugin.login', { target: { service: 'gateway' } })
+    expect(api.mock.calls.map(([path]) => path.split('?')[0])).toEqual(
+      ['methods/status.read', 'settings', 'settings', 'status', 'services/gateway/restart', 'login'].map(
+        path => `ssh-plugin-settings/gateway-panel/pages/options/${path}`,
+      ),
+    )
+    await call('tasks.lookup', { requestId })
+    expect(api.mock.calls.at(-1)?.[0]).toContain(`apps/gateway-panel/pages/options/lookup/${requestId}`)
+    managed = false
+    await call('plugin.call', { name: 'status.read' })
+    expect(api.mock.calls.at(-1)?.[0]).toBe('apps/gateway-panel/pages/options/methods/status.read')
+  })
+
   it('calls only a listed method, through the page route with via, and hands back the result', async () => {
     const { api, call } = bridge()
     api.mockResolvedValueOnce({ result: { ok: 1 } })

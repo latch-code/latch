@@ -1847,7 +1847,12 @@ if (REMOTE)
       devMode: DEV_MODE,
       platform: process.platform,
       computers: computersApi(false),
-      ...(remoteControlApi ? { remoteControl: remoteControlApi } : {}),
+      ...(remoteControlApi
+        ? {
+            remoteControl: remoteControlApi,
+            sshPluginManagement: async () => (await ipcRenderer.invoke('latch:ssh-plugin-management')) === true,
+          }
+        : {}),
       spaces: spacesApi,
       settings: settingsApi,
       ...(ABOUT ? { about: ABOUT } : {}),

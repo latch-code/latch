@@ -1,3 +1,4 @@
+import { PLUGIN_USAGE } from './latch-plugin-admin.ts'
 import { RELAY_USAGE } from './latch-relay.ts'
 
 export type LatchProgram = 'latch' | 'pnpm latch'
@@ -11,6 +12,7 @@ const VALID_TOPICS = [
   'provider',
   'project',
   'fs',
+  'plugin',
   'relay',
   'customization',
   'audit',
@@ -32,6 +34,7 @@ const TOPIC_ALIASES: Readonly<Record<string, HelpTopic>> = {
   provider: 'provider',
   project: 'project',
   fs: 'fs',
+  plugin: 'plugin',
   relay: 'relay',
   customization: 'customization',
   audit: 'audit',
@@ -51,6 +54,23 @@ const GROUP_SUBCOMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
   provider: new Set(['list', 'add', 'set-key', 'remove', 'confirm']),
   project: new Set(['list', 'path', 'add', 'add-folder', 'clone', 'remove', 'remove-folder']),
   fs: new Set(['browse']),
+  plugin: new Set([
+    'list',
+    'catalog',
+    'inspect',
+    'add',
+    'install',
+    'update',
+    'enable',
+    'disable',
+    'remove',
+    'uninstall',
+    'settings',
+    'set',
+    'trust',
+    'tool-trust',
+    'service',
+  ]),
   relay: new Set(['list', 'add', 'test', 'verify', 'remove', 'setup', 'status', 'uninstall']),
   customization: new Set(['reset']),
   audit: new Set(['verify']),
@@ -86,6 +106,10 @@ Harness 与模型服务
                                            登记与管理工作台项目及多文件夹 [见 project --help]
   fs browse [--path <目录>] [--limit <N>] [--show-hidden] [--json]
                                            列出本机目录条目 [运行中]
+
+插件管理
+  plugin list|catalog|inspect|add|update|enable|disable|remove|settings|set|trust|service
+                                           管理无桌面 Host 上的插件 [运行中，见 plugin --help]
 
 自建中继
   relay list|add|test|verify|remove|setup|status|uninstall
@@ -251,6 +275,16 @@ function topicHelp(program: LatchProgram, topic: HelpTopic): string {
 示例
   ${program} fs browse --path ~/Workspaces --json
   ${program} fs browse --path /srv/projects --limit 200 --show-hidden --json
+`
+    case 'plugin':
+      return `用法：${program} plugin <动作> [参数] ${scope}
+
+仅限运行中的无桌面 Host。请在 Host 所在电脑上执行，可通过 SSH 登录。
+${PLUGIN_USAGE}
+示例
+  ${program} plugin list --json
+  ${program} plugin inspect lark --json
+  ${program} plugin add lark
 `
     case 'relay':
       return `用法：${program} relay <动作> [参数] ${scope}

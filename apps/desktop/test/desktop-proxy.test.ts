@@ -103,6 +103,7 @@ const proxy = require('../src/proxy.cjs') as {
     setPanelChord(chord: string | undefined): void
     takePanelShortcut(): boolean
     take(): boolean
+    capture(): () => boolean
     clear(): void
   }
   createExternalOpener(options: {
@@ -632,6 +633,32 @@ describe('desktop shell policy', () => {
     gesture.key({ type: 'keyDown', key: ' ' })
     gesture.clear()
     expect(gesture.take()).toBe(false)
+  })
+
+  it('binds a delayed SSH check to the original press, sharing the native one-shot allowance', () => {
+    let time = 1000
+    const gesture = proxy.createExternalGesture(() => time)
+    const beforeClick = gesture.capture()
+    const press = () => gesture.mouse({ type: 'mouseUp', button: 'left' })
+    press()
+    expect(beforeClick()).toBe(false)
+    const first = gesture.capture()
+    const second = gesture.capture()
+    time += 1500
+    expect(gesture.capture()()).toBe(false)
+    expect(first()).toBe(true)
+    expect(second()).toBe(false)
+    press()
+    const old = gesture.capture()
+    press()
+    expect(old()).toBe(false)
+    const concurrent = gesture.capture()
+    expect(gesture.take()).toBe(true)
+    expect(concurrent()).toBe(false)
+    press()
+    const blurred = gesture.capture()
+    gesture.clear()
+    expect(blurred()).toBe(false)
   })
 
   it('accepts the current SSH panel shortcut once without granting a general-purpose gesture', () => {
@@ -1175,6 +1202,7 @@ describe('desktop shell policy', () => {
         'content-type': 'application/json',
         accept: 'text/event-stream',
         'x-latch-confirmation': 'cfm_1',
+        'x-latch-ssh-device-id': 'dev_' + 'x'.repeat(22),
         'x-latch-state': 'delta-v1',
       },
       'ldc1.dev_x.y',

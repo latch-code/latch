@@ -55,7 +55,10 @@ sources:
 ### 共享数据与独立开发
 
 - **`--dev` 隔离配置。** 源码 `--dev` 由 `resolveDataDirectory` 在常规优先级前解析：数据、桌面与 Agent 目录切为同级 `dev/{host,desktop,agents}`，默认工作区与工作树切为 `~/Workspaces/Latch Dev/{workspace,worktrees}`（保留显式 `--workspace`），忽略 `HOST_ENV_NAMES` 与旧数据迁移，回环端口默认 `0`；`desktop:dev` 将 `--latch-user-data` 传给 Electron 隔离单实例锁与设备凭据，入口 HTML 响应注入 `data-latch-profile="dev"`。
-- **数据写入格式护栏（`host-format.json`）。** `apps/host/src/data-format.ts` 记录最近成功启动的格式 `revision`（修订号 2 增加聊天室远端派发与回复同步，修订号 3 增加跨机聊天室投递在 `agents/mentions.json` strict 记录中的 `roomId`）及审计动作名集合 SHA-256。支持该检查的旧 Host（含离线命令）遇到更高 `revision` 时一律以 409 `host-format-newer` 拒绝打开（传 `--allow-data-upgrade` 也不放行降级）；源码版首次遇到已固定发布身份而无格式记录的旧目录或即将写入新格式时，启动器在停旧进程前提示确认（或单次传 `--allow-data-upgrade`，不记入 `desktop-launch.json`）。
+- **数据写入格式护栏（`host-format.json`）。** `apps/host/src/data-format.ts` 记录最近成功启动的格式 `revision`及审计动作名集合 SHA-256。支持该检查的旧 Host（含离线命令）遇到更高 `revision` 时一律以 409 `host-format-newer` 拒绝打开（传 `--allow-data-upgrade` 也不放行降级）；源码版首次遇到已固定发布身份而无格式记录的旧目录或即将写入新格式时，启动器在停旧进程前提示确认（或单次传 `--allow-data-upgrade`，不记入 `desktop-launch.json`）。
+  - 修订 2 增加聊天室远端派发与回复同步。修订 3 为 `agents/mentions.json` 的跨机聊天室投递记录增加 `roomId`。
+  - 修订 4 为聊天室与消息的严格记录增加通知模式、`seenNotificationIds` 和 `mentionsUser`。
+  - 修订 5 在飞书插件资产中区分 SSH 授权，并在审计中记录开启与关闭自动回复两种操作。
 
 ### Host 的生命周期
 

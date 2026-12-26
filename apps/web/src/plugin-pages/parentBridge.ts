@@ -20,6 +20,7 @@ import {
 } from '@latch-code/protocol'
 import type { ApiError, ApiOptions } from '../core/api.ts'
 import {
+  appPageBase,
   appRef,
   appTasks,
   bridgeCode,
@@ -58,8 +59,9 @@ export interface ParentBridgeDeps {
   covered?: () => boolean
   /** The person has just used the page (the parent's transient user activation). */
   activated?: () => boolean
-  /** This device is this computer (`host.sock`): secrets, paths, restarts and logins happen only here. */
+  /** The shell can manage local-only settings on the target computer. */
   local?: () => boolean
+  sshSettings?: () => boolean
   /** Opens Latch's own editor for one of the plugin's options; `saved` once the person saved it. */
   editSetting?: (key: string) => Promise<{ saved: boolean }>
   /** The page saved the plugin's options: other views of them read them again. */
@@ -106,7 +108,7 @@ const jsonBytes = (value: unknown) => {
 
 /**
  * The shell's half of the page bridge. Every call is checked here first (its shape, the manifest's capability, that the
- * page is still mounted), then asked of the Host with this device's own credentials and `via`; the answer goes back
+ * page is still mounted), then asked of the Host with `via`; the answer goes back
  * with only whitelisted fields, a failure as one of seven codes. The session list comes from the snapshot the shell has
  * already synced: offline is announced once, and the full list is sent again once the shell is back.
  */
@@ -115,7 +117,9 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
   const now = deps.now ?? Date.now
   const via = { app: appRef(page), revision: page.revision }
   const query = `app=${encodeURIComponent(via.app)}&revision=${page.revision}`
-  const pageBase = `apps/${encodeURIComponent(page.pluginId)}/pages/${encodeURIComponent(page.appId)}`
+  const pageBase = appPageBase(page)
+  // Only the plugin's own options and methods use SSH. Session and storage requests keep the device's scope.
+  const pluginBase = () => appPageBase(page, deps.sshSettings?.())
   const dataBase = `apps/${encodeURIComponent(page.pluginId)}/data`
   let disposed = false
   let watching = false
@@ -165,7 +169,7 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
   const needGesture = () => {
     if (deps.covered?.() === true || deps.activated?.() !== true) throw new Refusal('forbidden')
   }
-  const readSettings = async () => pluginSettingsView(await ask<AppPluginSettings>(`${pageBase}/settings?revision=${page.revision}`))
+  const readSettings = async () => pluginSettingsView(await ask<AppPluginSettings>(`${pluginBase()}/settings?revision=${page.revision}`))
   const tasksFor = (filter: AppTaskFilter): AppTask[] => appTasks(deps.snapshot(), filter, page)
   /** Why the shell refused, in the page's diagnostics (the page itself gets only the code). */
   const report = (message: string) => {
@@ -399,7 +403,7 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
           throw new Refusal('invalid-input')
         needOnline()
         if (!take('calls')) throw new Refusal('rate-limited')
-        const answer = await ask<{ result: unknown }>(`${pageBase}/methods/${encodeURIComponent(params.name)}`, {
+        const answer = await ask<{ result: unknown }>(`${pluginBase()}/methods/${encodeURIComponent(params.name)}`, {
           method: 'POST',
           timeoutMs: METHOD_WAIT_MS,
           body: { via, input: params.input ?? null },
@@ -425,7 +429,7 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
         if (!take('writes')) throw new Refusal('rate-limited')
         const saved = pluginSettingsView(
           await ask<AppPluginSettings>(
-            `${pageBase}/settings`,
+            `${pluginBase()}/settings`,
             { method: 'PUT', timeoutMs: 60_000, body: { via, requestId, baseRevision: params.baseRevision, values: params.values } },
             requestId,
           ),
@@ -449,7 +453,7 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
       case 'plugin.status':
         if (!keysWithin(params, [])) throw new Refusal('invalid-input')
         needOnline()
-        return pluginStatusView(await ask<AppPluginStatus>(`${pageBase}/status?revision=${page.revision}`))
+        return pluginStatusView(await ask<AppPluginStatus>(`${pluginBase()}/status?revision=${page.revision}`))
       case 'plugin.services.restart': {
         if (!keysWithin(params, ['id', 'requestId']) || typeof params.id !== 'string' || !ID.test(params.id))
           throw new Refusal('invalid-input')
@@ -457,7 +461,7 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
         needLocal()
         needOnline()
         await ask(
-          `${pageBase}/services/${encodeURIComponent(params.id)}/restart`,
+          `${pluginBase()}/services/${encodeURIComponent(params.id)}/restart`,
           { method: 'POST', timeoutMs: 60_000, body: { via, requestId } },
           requestId,
         )
@@ -475,7 +479,7 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
         if (!deps.login) throw new Refusal('forbidden')
         const body = { via, target: { [kind]: id } }
         await deps.login(`${appRef(page)}\n${kind}\n${id}`, terminal =>
-          ask<HarnessLoginTerminalResponse>(`${pageBase}/login`, {
+          ask<HarnessLoginTerminalResponse>(`${pluginBase()}/login`, {
             method: 'POST',
             timeoutMs: 20_000,
             body: { ...body, ...(terminal ? { terminal } : {}) },

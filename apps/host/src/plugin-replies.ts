@@ -220,7 +220,7 @@ export interface ReplyGrantTicket {
   device?: { deviceId: string; deviceEpoch?: string }
 }
 
-type LarkDefaults = (binding: Conversation) => { since: number; deviceId: string; deviceEpoch?: string } | undefined
+type LarkDefaults = (binding: Conversation) => { since: number; deviceId: string; deviceEpoch?: string; ssh?: true } | undefined
 
 /** Review follows the bot and platform chat across routing changes. A direct rule still belongs to its Agent and Latch topic. */
 function larkConversation(binding: Conversation): string | undefined {
@@ -282,7 +282,7 @@ export class PluginReplies {
     private readonly journal: AgentJournal<State>,
     private readonly changed: () => void,
     private readonly now: () => number,
-    private readonly grantCurrent: (deviceId: string, epoch?: string) => boolean,
+    private readonly grantCurrent: (deviceId: string, epoch?: string, ssh?: true) => boolean,
     private readonly bindingCurrent: (binding: Conversation) => boolean,
     private readonly larkDefaults?: LarkDefaults,
     private readonly decisionsOffered: (binding: Conversation) => boolean = () => false,
@@ -293,7 +293,7 @@ export class PluginReplies {
     changed?: () => void
     now?: () => number
     atomicFs?: AtomicWriteFs
-    grantCurrent?: (deviceId: string, epoch?: string) => boolean
+    grantCurrent?: (deviceId: string, epoch?: string, ssh?: true) => boolean
     bindingCurrent?: (binding: Conversation) => boolean
     larkDefaults?: LarkDefaults
     /** Whether the plugin generation behind this binding can show a decision in its conversation. Absent: never. */
@@ -351,7 +351,7 @@ export class PluginReplies {
     const key = larkConversation(binding)
     if (!key || state.larkOverrides[key] || !binding.settingsRevision) return undefined
     const grant = this.larkDefaults?.(binding)
-    if (!grant || !this.grantCurrent(grant.deviceId, grant.deviceEpoch)) return undefined
+    if (!grant || !this.grantCurrent(grant.deviceId, grant.deviceEpoch, grant.ssh)) return undefined
     const received = Date.parse(binding.source.receivedAt ?? '')
     if (requireArrival && !(grant.since < received && received <= this.now())) return undefined
     return { key, revision: 0, device: { deviceId: grant.deviceId, deviceEpoch: grant.deviceEpoch } }

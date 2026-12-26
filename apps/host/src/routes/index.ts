@@ -93,6 +93,7 @@ export function createRoutes(
   workProposals: WorkProposalRoutes
   workThreads: WorkThreadRoutes
   teams: TeamRoutes
+  pluginAdminRoutes: RouteRegistry
   routes: RouteRegistry
 } {
   const scoped = (domain: SerialDomain): RouteContext => ({
@@ -144,6 +145,7 @@ export function createRoutes(
     workProposals,
     workThreads,
     teams,
+    pluginAdminRoutes: new RouteRegistry([apps, pluginSettings, pluginServices]),
     routes: new RouteRegistry([
       native,
       createDeviceRoutes(scoped('devices'), {

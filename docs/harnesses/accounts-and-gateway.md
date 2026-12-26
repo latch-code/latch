@@ -31,7 +31,9 @@ sources:
 | Qwen Code | `QWEN_HOME`、`QWEN_RUNTIME_DIR` 与 **`HOME`** 同指绑定目录 | 每次启动强制核实 CLI `>= 0.27.4`；可信项目 `.qwen/.env` 或 `.env` 计入指纹，祖先目录存在候选 `.env` 或符号链接越界即拒跑 |
 | Cursor / Antigravity / 内置 | 实例专属 `CURSOR_API_KEY`（走 SDK 路线）/ 含 `application_default_credentials.json` 的企业 ADC 目录（`AGY_ADC_AUTH`，无个人额度与登出）/ 各自命名的模型服务 | — |
 
-- **会话中途换号（`capabilities.models.accountSwitch`）**：Codex 直连与 Claude Agent 会话在空闲时允许 `run` 设备切往同预设另一可用账号（写 `session.account.changed` 审计；个人 Agent 及其固定聊天仅限在 `sessionStore` 相同的共享历史账号间切换）。若目标账号已有缓存模型目录且不跨来源分叉，驱动立即落盘新账号、新 `launchHash` 与 `startConfig`，后台停旧进程并推迟到发下条消息前启动新进程逐项核对 `startConfig` 与权限模式（无缓存或需跨源分叉时当场重开核对，失败完整回滚）。`sessionStore` 相同则直接恢复同一原生会话；不同（或用户点「带文字记录重新开始」）则将旧会话归档在原账号名下（删会话时按各自所属账号存储分别真删），新账号下轮新开原生会话并携带 `Message.accountSeed` 文字上下文。若上游服务拒绝跨号加密块/思考签名（如 Codex `invalid_encrypted_content`、Claude thinking 签名报错），本轮如实报失败并标 `errorCode: 'native-session-rejected'`，前端仅提供 `reseed` 文字重开。额度与登录状态只归属执行账号，不回写会话创建时的原账号。
+- **会话中途换号（`capabilities.models.accountSwitch`）**：Codex 直连与 Claude Agent 会话在空闲时允许 `run` 设备切往同预设另一可用账号（写 `session.account.changed` 审计；个人 Agent 及其固定聊天仅限在 `sessionStore` 相同的共享历史账号间切换）。`sessionStore` 相同则直接恢复同一原生会话；不同（或用户点「带文字记录重新开始」）则将旧会话归档在原账号名下（删会话时按各自所属账号存储分别真删），新账号下轮新开原生会话并携带 `Message.accountSeed` 文字上下文。若上游服务拒绝跨号加密块/思考签名（如 Codex `invalid_encrypted_content`、Claude thinking 签名报错），本轮如实报失败并标 `errorCode: 'native-session-rejected'`，前端仅提供 `reseed` 文字重开。额度与登录状态只归属执行账号，不回写会话创建时的原账号。
+  - 目标账号已有缓存模型目录且无需跨来源分叉时，驱动校验目录、工作区、版本与模型选项，落盘新账号、`launchHash`、目录选项与待应用的 `startConfig`。旧进程在后台停止，存储不同则立即解绑，共用存储则在恢复前等待旧进程退出。新进程在下条消息前启动并逐项核对 `startConfig` 与权限模式。未重新附着前改模型、思考深度或速度也写入 `startConfig`，在下一轮前核对。
+  - 没有缓存目录、选择自定义模型或需要跨来源分叉时，当场按目标账号重开核对。失败时恢复原账号、路线、原生会话与待发记录。
 
 ## 登录
 

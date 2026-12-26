@@ -23,7 +23,12 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-async function mount(local: boolean, fetch: (url: string, init?: RequestInit) => Promise<Response>, only?: string) {
+async function mount(
+  local: boolean,
+  fetch: (url: string, init?: RequestInit) => Promise<Response>,
+  only?: string,
+  fromPage?: { appId: string; revision: string },
+) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', vi.fn(fetch))
   setLocale('zh-CN')
@@ -31,7 +36,15 @@ async function mount(local: boolean, fetch: (url: string, init?: RequestInit) =>
   document.body.append(host)
   const root = createRoot(host)
   await act(async () =>
-    root.render(createElement(PluginSettingsGroup, { pluginId: 'notes', local, disabled: false, ...(only ? { only } : {}) })),
+    root.render(
+      createElement(PluginSettingsGroup, {
+        pluginId: 'notes',
+        local,
+        disabled: false,
+        ...(only ? { only } : {}),
+        ...(fromPage ? { fromPage } : {}),
+      }),
+    ),
   )
   return host
 }
@@ -44,6 +57,29 @@ function type(input: HTMLInputElement, value: string) {
 const button = (host: HTMLElement, text: string) => [...host.querySelectorAll('button')].find(item => item.textContent === text)
 
 describe('plugin settings group', () => {
+  it('keeps an ordinary remote page’s single-field editor on its own approved route and revision', async () => {
+    const page = { appId: 'panel', revision: 'b'.repeat(64) }
+    const requests: Array<{ url: string; body?: unknown }> = []
+    const host = await mount(
+      false,
+      async (url, init) => {
+        requests.push({ url, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) })
+        return Response.json(VIEW)
+      },
+      'name',
+      page,
+    )
+    type(host.querySelector<HTMLInputElement>('input')!, 'work')
+    await act(async () => button(host, '保存')!.click())
+    const path = '/link/api/apps/notes/pages/panel/settings'
+    expect(requests[0]).toEqual({ url: `${path}?revision=${page.revision}` })
+    expect(requests[1]).toMatchObject({
+      url: path,
+      body: { via: { app: 'notes/panel', revision: page.revision }, values: { name: 'work' } },
+    })
+    expect(requests.every(request => request.url.startsWith(path))).toBe(true)
+  })
+
   it('keeps secrets and paths read-only away from this Mac and never shows a secret', async () => {
     const host = await mount(false, async () => Response.json(VIEW))
     const inputs = [...host.querySelectorAll<HTMLInputElement>('input')]

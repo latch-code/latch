@@ -731,7 +731,8 @@ import { createSessionRoutes } from './session-routes.ts'
 import { createFileRoutes } from './files/index.ts'
 import { FileDirectoryReader } from './files/directory.ts'
 import { FileReferenceStore } from './files/reference-store.ts'
-import { installIdOf, PluginAssets } from './plugin-assets.ts'
+import { actorPrincipalId, installIdOf, officialLarkConversations, PluginAssets } from './plugin-assets.ts'
+import { cliPluginRequest } from './routes/cli-plugins.ts'
 import { PLUGIN_SETTINGS_DIRECTORY, PluginSettingsStore, STARTUP_OWNER } from './plugin-settings.ts'
 import { pluginSettingsSchema } from './plugin-settings-schema.ts'
 import { PLUGIN_SERVICES_DIRECTORY, PluginServices, type PluginServiceTimings } from './plugin-services.ts'
@@ -4010,23 +4011,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         logNoted('agent-load-failed', { id: record.id, error }, `Agent ${record.id} 的确认路径未能更新：${errorText(error)}`)
       }
     }
-    const migratedBindings = new Map<string, string>()
-    for (const item of config.settings().presetBindings ?? []) {
+    // A removed preset retains a pin without an agent. A live definition and its pin must migrate together above,
+    // including when the audit or settings write failed.
+    const bindings = config.settings()
+    for (const item of bindings.presetBindings ?? []) {
       const canonical = canonicalMultishellCommand(item.path)
-      if (canonical && canonical !== item.path && resolveCommand(item.command) === canonical) {
-        migratedBindings.set(`${item.presetId}\0${item.command}\0${item.path}`, canonical)
-      }
-    }
-    if (migratedBindings.size > 0) {
-      await config
-        .updateSettings(draft => {
-          if (!draft.presetBindings?.length) return
-          draft.presetBindings = draft.presetBindings.map(item => {
-            const canonical = migratedBindings.get(`${item.presetId}\0${item.command}\0${item.path}`)
-            return canonical ? { ...item, path: canonical } : item
-          })
+      if (!canonical || canonical === item.path || resolveCommand(item.command) !== canonical) continue
+      if (bindings.agents.some(agent => agent.presetId === item.presetId && agent.command === item.command)) continue
+      try {
+        await audit.append({
+          action: 'agent.defined',
+          actor: startupActor,
+          target: item.presetId,
+          detail: { agentId: item.presetId, definitionHash: sha256Hex(canonicalJson({ ...item, path: canonical })), created: false },
         })
-        .catch(error => logNoted('agent-load-failed', { error }, `预设绑定路径未能更新：${errorText(error)}`))
+        await config.updateSettings(draft => {
+          const pin = draft.presetBindings?.find(
+            entry => entry.presetId === item.presetId && entry.command === item.command && entry.path === item.path,
+          )
+          if (pin) pin.path = canonical
+        })
+      } catch (error) {
+        logNoted('agent-load-failed', { id: item.presetId, error }, `预设绑定路径未能更新：${errorText(error)}`)
+      }
     }
     if (runtimeInfo().headless && options.detectPreset) {
       // On a headless Host without a local GUI, bind official presets already on PATH once (never re-adding a preset
@@ -4086,17 +4093,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         logNoted('agent-load-failed', { id: agent.id, error: error }, `Agent ${agent.id} 未加载：${errorText(error)}`),
       )
 
-    const replyGrantCurrent = (id: string, epoch?: string) => {
+    const replyGrantCurrent = (id: string, epoch?: string, ssh?: true) => {
       const device = devices.get(id)
       return (
-        devices.replyEpoch(id) === epoch
-        && device?.status === 'active'
+        device?.status === 'active'
+        && devices.replyEpoch(id) === epoch
+        && devices.standsBehind(id)
         && device.dataScope === 'all'
-        && (['view', 'admin', 'run', 'approve:elevated'] as const).every(scope => device.scopes.includes(scope))
+        && (['view', 'run', 'approve:elevated'] as const).every(scope => device.scopes.includes(scope))
+        && (ssh
+          ? device.pairedBy.method === 'invitation' && ['loopback-tcp', 'lan-tls', 'tailnet-tls'].includes(device.listener)
+          : device.scopes.includes('admin'))
       )
     }
     const pluginAssets = await PluginAssets.open(dataDir, {
       audit,
+      beforeCliWiden: () => assertNoActiveL3ForCli('plugin.package.apply'),
       larkReplyDevice: id => {
         const epoch = devices.replyEpoch(id)
         return replyGrantCurrent(id, epoch) ? { deviceId: id, deviceEpoch: epoch } : undefined
@@ -5874,6 +5886,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       workProposals: workProposalRoutes,
       workThreads: workThreadRoutes,
       teams: teamRoutes,
+      pluginAdminRoutes,
       routes,
     } = createRoutes(routeContext, {
       customization: { store: () => customization, auditFailed },
@@ -5935,6 +5948,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         addressBooks,
         pushSubscribed: id => nativePush?.subscribed(id) === true,
         endDisallowedStreams() {
+          // The next snapshot must also invalidate default replies backed by the device that just lost access.
+          if (runtimeInfo().headless) sourceReplyRevision = randomUUID()
           for (const [stream, info] of streams)
             if (!streamAllowed(info)) {
               stream.end()
@@ -7683,6 +7698,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // ---- Callers, scopes and audit ---------------------------------------------------------------
 
     function actorOf(caller: Caller): AuditActor {
+      if (caller.cliAdmin) return { listener: 'cli', via: 'cli' }
       return caller.device
         ? { deviceId: caller.device.id, listener: caller.connection.listener, via: 'http' }
         : { listener: caller.connection.listener, via: 'cli' }
@@ -7729,6 +7745,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** Re-checks a caller after an await: a queued or slow request may outlive a revocation or a scope change. */
     function recheck(caller: Caller, scope?: DeviceScope): void {
       if (!caller.device) return
+      if (caller.cliAdmin) {
+        requireLocal(caller)
+        if (scope && !caller.device.scopes.includes(scope)) throw scopeRequired(scope)
+        return
+      }
       const native = isNativeListener(caller.connection.listener) ? devices.authenticateNative(caller.device.id) : undefined
       const current = native?.ok ? native.device : devices.get(caller.device.id)
       if (!current || (native ? !native.ok : !devices.isActive(current.id))) throw authFailure('device-revoked')
@@ -10240,6 +10261,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         .catch(error => logNoted('audit-write-failed', { error: error }, `审计记录写入失败：${errorText(error)}`))
     }
 
+    async function assertNoActiveL3ForCli(action?: PresenceAction): Promise<void> {
+      const blocking = await presence.activeBlockingTasks()
+      if (blocking.length === 0) return
+      throw new AppError(409, 'presence-blocked', '有完全访问会话正在运行或等你处理。为防止 Agent 冒用你的确认，这项确认要等它结束。', {
+        ...(action ? { action } : {}),
+        blockingTasks: blocking.slice(0, 10).map(({ id, title, harnessId }) => ({ id, title, harnessId })),
+      })
+    }
+
     /**
      * Local presence confirmation for one exact request. Without `x-latch-confirmation` it starts a
      * confirmation and answers 403 stepup-required with the ticket; with it, it consumes the approved
@@ -10256,6 +10286,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       target?: string,
     ): Promise<StepupMethod> {
       requireLocal(caller)
+      if (caller.cliAdmin) {
+        if (action !== 'plugin.package.apply' && action !== 'policy.change') throw localOnly()
+        await assertNoActiveL3ForCli(action)
+        return 'shell-local'
+      }
       requireDevice(caller)
       const hash = paramsHash(action, params)
       const header = req.headers['x-latch-confirmation']
@@ -15207,7 +15242,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         async configure(req, caller, actor, input) {
           const { registry, baseRegistry, baseRevision, requestId } = input
           // Persist the request's generation alongside its URL. Returning to a previous URL never returns to its generation.
-          const revision = sha256Hex(canonicalJson(['npm-registry', actor.actor.deviceId, requestId, baseRevision, baseRegistry, registry]))
+          const principal = actorPrincipalId(actor)
+          const revision = sha256Hex(canonicalJson(['npm-registry', principal, requestId, baseRevision, baseRegistry, registry]))
           const expected = () => {
             const current = policy.pluginNpmRegistry
             if (current.revision === revision) return false
@@ -15333,6 +15369,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       pagesChanged: pluginId => sendAppUpdated(pluginId),
       log,
       authorize(caller) {
+        if (caller.cliAdmin) {
+          requireLocal(caller)
+          limits.classC.take('cli')
+          const authorize = () => {
+            requireLocal(caller)
+          }
+          authorize()
+          return { actor: { listener: 'cli', via: 'cli' }, authorize }
+        }
         requireScope(caller, 'admin')
         requireDesktop(caller)
         limits.classC.take(caller.device.id)
@@ -15344,9 +15389,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         authorize()
         return { actor: { ...actorOf(caller), deviceId: caller.device.id }, authorize }
       },
+      beforeEnable: async caller => {
+        if (caller.cliAdmin) await assertNoActiveL3ForCli('plugin.package.apply')
+      },
+      isCliAdmin: caller => caller.cliAdmin === true,
       async confirm(req, caller, input) {
         const name = redactKnownSecrets(input.name)
-        await confirm(
+        return confirm(
           req,
           caller,
           'plugin.package.apply',
@@ -15405,6 +15454,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           action: 'plugin.package.app-trust',
           actor: actorOf(caller),
           target: input.id,
+          ...(input.stepup ? { stepup: input.stepup } : {}),
           detail: { operation: input.operation, trust: input.trust, revision: input.revision, capabilitiesHash: input.capabilitiesHash },
         })
       },
@@ -23102,6 +23152,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (pluginMatch && method === 'POST') {
         requireScope(caller, 'admin')
         const input = z.object({ enabled: z.boolean() }).parse(await jsonBody(req))
+        if (input.enabled && caller.cliAdmin) await assertNoActiveL3ForCli('plugin.package.apply')
         await serialIn('plugins', caller, 'admin', () => setPluginEnabled(caller, safeDecode(pluginMatch[1]!), input.enabled))
         refresh()
         json(res, { plugins: await pluginList() })
@@ -24894,6 +24945,97 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     // ---- HTTP ------------------------------------------------------------------------------------
 
+    const larkChange = z.strictObject({
+      enabled: z.boolean(),
+      requestId: z.uuid(),
+      installId: z.string().regex(/^[A-Za-z0-9_-]{22}$/u),
+      appliedRevision: z.string().regex(/^[a-f0-9]{64}$/u),
+    })
+    // A socket caller knows the enrolled device IDs. Only the device's authenticated connection can
+    // prepare its next change. No credential travels to the SSH command or the shell.
+    const larkIntents = new Map<string, { epoch?: string; change: string; expires: number }>()
+    async function prepareLarkAutoReply({ req, res, caller }: CallerRequest): Promise<void> {
+      if (!runtimeInfo().headless) throw new AppError(404, 'not-found', '接口不存在')
+      requireScope(caller, 'run')
+      const id = caller.device.id
+      const epoch = devices.replyEpoch(id)
+      limits.classC.take(id)
+      const input = larkChange.parse(await jsonBody(req, 4096))
+      recheck(caller, 'run')
+      if (!replyGrantCurrent(id, epoch, true))
+        throw new AppError(403, 'device-scope-changed', '这台设备无法授权自动回复，请检查连接和设备权限。')
+      const at = now()
+      for (const [deviceId, intent] of larkIntents) if (intent.expires <= at) larkIntents.delete(deviceId)
+      larkIntents.set(id, { epoch, change: canonicalJson(input), expires: at + 60_000 })
+      json(res, { prepared: true }, 202)
+    }
+
+    async function sshLarkAutoReply({ req, res, method }: CallerRequest): Promise<void> {
+      const id = req.headers['x-latch-ssh-device-id']
+      if (typeof id !== 'string' || !/^dev_[A-Za-z0-9_-]{22}$/u.test(id))
+        throw new AppError(403, 'device-scope-changed', '请重新连接这台电脑。')
+      const epoch = devices.replyEpoch(id)
+      const authorize = () => {
+        if (!replyGrantCurrent(id, epoch, true))
+          throw new AppError(403, 'device-scope-changed', '这台设备无法授权自动回复，请检查连接和设备权限。')
+      }
+      authorize()
+      if (method === 'PUT') {
+        limits.classC.take(id)
+        const input = larkChange.parse(await jsonBody(req, 4096))
+        const intent = larkIntents.get(id)
+        if (!intent || intent.expires <= now() || intent.epoch !== epoch || intent.change !== canonicalJson(input))
+          throw new AppError(409, 'device-scope-changed', '未能核对这次修改，请在配对设备上重试。')
+        larkIntents.delete(id)
+        const result = await domainLock('plugins', async () => {
+          if (startupPluginIds.has('lark')) throw new AppError(409, 'plugin-package-changed', '启动时加载的插件不支持此设置。')
+          return pluginAssets.setLarkAutoReply(
+            input,
+            {
+              actor: { listener: 'cli', via: 'cli', deviceId: id },
+              authorize,
+            },
+            {
+              deviceEpoch: epoch,
+              current: replyGrantCurrent,
+              changed: () => {
+                larkActiveSince = now()
+                sourceReplyRevision = randomUUID()
+                refreshPrivate()
+              },
+            },
+          )
+        })
+        if (!result.audited) res.setHeader('x-latch-audit', 'failed')
+        authorize()
+      }
+      const record = pluginAssets.has('lark') && !startupPluginIds.has('lark') ? pluginAssets.get('lark') : undefined
+      const available = !!record && officialLarkConversations(record)
+      const grant = record?.larkReplyDevice
+      json(res, { available, enabled: available && !!grant && replyGrantCurrent(grant.deviceId, grant.deviceEpoch, grant.ssh) })
+    }
+
+    async function handleCliPluginAdmin(request: CallerRequest): Promise<boolean> {
+      if (!request.path.startsWith('/link/api/cli/')) return false
+      const target = cliPluginRequest(request, runtimeInfo().headless, now())
+      if (!target) return false
+      const { req, res, method } = request
+      const { caller, path, kind } = target
+      if (kind === 'auto-reply') {
+        await sshLarkAutoReply(request)
+        return true
+      }
+      if (target.checkL3) await assertNoActiveL3ForCli('plugin.package.apply')
+      if (kind === 'catalog') {
+        json(res, (await pluginPackageRoutes.officialListing()) satisfies PluginCatalogList)
+        return true
+      }
+      if (kind === 'packages') return pluginPackageRoutes.handle(req, res, caller, path, method)
+      if (await pluginAdminRoutes.route({ ...request, caller, path })) return true
+      if (kind === 'plugins' && (await handleAdmin(req, res, caller, path, method))) return true
+      throw new AppError(404, 'not-found', '接口不存在')
+    }
+
     async function handleApi(
       req: IncomingMessage,
       res: ServerResponse,
@@ -24909,6 +25051,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (await routes.unauthenticated(request)) return
       const caller = await authenticate(req, listener, connection)
       const authenticated: CallerRequest = { ...request, caller }
+      if (path === '/link/api/plugins/lark/auto-reply/prepare' && method === 'POST') return prepareLarkAutoReply(authenticated)
+      if (await handleCliPluginAdmin(authenticated)) return
       if (await routes.authenticated(authenticated)) return
       if (!caller.device) {
         const route = `${method} ${path

@@ -1476,6 +1476,12 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     authorized: (hostId, target) => controlBinding(hostId)?.sshTarget === target,
     sharedMaster: id => computers.sshMaster(id),
   })
+  const sshPluginAdmin = sshControlMod.createSshPluginAdminHandler({
+    control: sshControl,
+    sshBinding: hostId => computers.sshPluginBinding(hostId),
+    localRequest,
+    onMutated: hostId => void computers.probe(hostId),
+  })
   const setup = { cache: join(userData, 'linux-runtime') }
   /** Each partition is hardened and given its handlers once, however many opens race for it. */
   const prepared = new Map()
@@ -1492,7 +1498,10 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         if (prepared.get(hostId) !== pending) throw new Error('这台电脑已移除')
         for (const scheme of ['latch', 'latch-frame']) if (target.protocol.isProtocolHandled(scheme)) target.protocol.unhandle(scheme)
         const missing = () => new Response(null, { status: 404 })
-        target.protocol.handle('latch', request => computers.proxyFor(hostId)?.handle(request) ?? missing())
+        target.protocol.handle('latch', request => {
+          const proxy = computers.proxyFor(hostId)
+          return proxy?.handle(request, request.signal, { pluginAdmin: pluginAdminFor(hostId, request, proxy, false) }) ?? missing()
+        })
         target.protocol.handle('latch-frame', request => computers.proxyFor(hostId)?.previewFrame(request) ?? missing())
         return target
       })()
@@ -2199,6 +2208,17 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       ? computers.sshToolsBinding(hostId, undefined)
       : computers.sshBinding(hostId)
   }
+  // Navigation chooses the UI source after window creation. This hint is per document,
+  // and grants no authority: pluginAdminFor checks it and the device on every call.
+  ipcMain.handle('latch:ssh-plugin-management', event => {
+    const sender = senderCheck(event)
+    return Boolean(
+      sender?.kind === 'remote'
+      && isDisplayedPage(event.sender)
+      && computers.sshBinding(sender.hostId)
+      && computers.proxyFor(sender.hostId)?.uiSource() === 'local',
+    )
+  })
   const sshControlHandlers = sshControlMod.createSshControlHandlers({
     senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
     gestureOf,
@@ -2346,6 +2366,51 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     })
   }
 
+  // webRequest admits these calls only from the top frame. Keep the window, frame,
+  // proxy and device authority bound across every await, including reconnects.
+  function pluginAdminFor(hostId, request, proxy, unified) {
+    if (!request.url.includes('/api/plugin') && !request.url.includes('/api/ssh-plugin-settings/')) return undefined
+    const deviceId = proxy.deviceId()
+    const home = unified ? LOCAL_HOME : `h-${hostId}`
+    const window = unified ? mainWindow : remoteWindows.get(hostId)
+    const contents = window && !window.isDestroyed() ? window.webContents : undefined
+    const frame = contents?.mainFrame
+    const claimGesture = gestures.get(contents)?.capture()
+    const generation = computers.generation(hostId)
+    const current = () =>
+      Boolean(
+        contents
+        && !contents.isDestroyed()
+        && isDisplayedPage(contents)
+        && contents.mainFrame === frame
+        && isAppUrl(frame.url, home)
+        && computers.proxyFor(hostId) === proxy
+        && proxy.deviceId() === deviceId
+        && computers.generation(hostId) === generation
+        && (unified || proxy.uiSource() === 'local'),
+      )
+    return () =>
+      sshPluginAdmin({
+        hostId,
+        request,
+        current,
+        deviceId,
+        prepareAutoReply: body =>
+          proxy.handle(
+            new Request(`latch://h-${hostId}/link/api/plugins/lark/auto-reply/prepare`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body,
+              signal: request.signal,
+            }),
+            request.signal,
+            { sameApiOnly: true },
+          ),
+        origin: `latch://${home}`,
+        hasGesture: () => current() && claimGesture?.() === true,
+      })
+  }
+
   async function routeHostRequest(request, localProxy) {
     const parsed = parseHostProxyPath(request.url)
     if (!parsed) return undefined
@@ -2358,11 +2423,11 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     }
     const remoteProxy = computers.proxyFor(parsed.hostId)
     if (!remoteProxy) return errorResponse(404, 'computer-not-found', '找不到这台电脑。')
-    const response = await remoteProxy.handle(
-      rewriteProxyRequest(`latch://h-${parsed.hostId}/link/${parsed.apiPath}${parsed.search}`, request),
-      request.signal,
-      { sameApiOnly: true },
-    )
+    const rewritten = rewriteProxyRequest(`latch://h-${parsed.hostId}/link/${parsed.apiPath}${parsed.search}`, request)
+    const response = await remoteProxy.handle(rewritten, request.signal, {
+      sameApiOnly: true,
+      pluginAdmin: pluginAdminFor(parsed.hostId, rewritten, remoteProxy, true),
+    })
     return sanitizeCrossHostResponse(response, { download: parsed.download })
   }
 
@@ -2741,7 +2806,7 @@ async function start() {
   })
   reach = startComputers({
     localHostId: state.hostId,
-    localRequest: (method, path, body) => proxy.shellRequest(method, path, body),
+    localRequest: (method, path, body, options) => proxy.shellRequest(method, path, body, options),
     localSnapshot: async () => (await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)).json,
     localState: () => (['running', 'unresponsive'].includes(supervisor.view().status) ? 'online' : 'offline'),
     onSnapshot: (hostId, name, snapshot) => void notifications.observeRemote(hostId, name, snapshot),

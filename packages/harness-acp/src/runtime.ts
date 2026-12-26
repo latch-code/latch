@@ -950,7 +950,20 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )
   }
 
-  private liveHasCurrentConfig(task: AcpTask, currentHash?: string | undefined): boolean {
+  /** A new turn can be reserved before it attaches. Once attached, its wire must survive until the turn settles. */
+  private canReloadConfig(live: Live): boolean {
+    const key = live.key
+    return (
+      this.runs.get(key)?.live !== live
+      && (!this.state.tasks[key]?.acp.acpSessionId || live.capabilities.resume || live.capabilities.load)
+      && !live.wire.hasRunningExecution
+      && !live.wire.hasActiveCodexMember?.()
+      && !hasUnsettledChildren(live, key)
+      && !this.requests.openApprovals(key).length
+    )
+  }
+
+  private liveHasCurrentConfig(task: AcpTask): boolean {
     const sessionId = task.summary.id
     const live = this.lives.get(sessionId)
     if (
@@ -960,9 +973,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       || live.sessions.get(task.acp.acpSessionId) !== sessionId
     )
       return false
-    if (this.runs.has(sessionId)) return true
-    const expected = currentHash !== undefined ? currentHash : this.configHashNow(false, task.acp.account)
-    return live.configHash === expected
+    return this.runs.has(sessionId) || live.configHash === this.configHashNow(false, task.acp.account) || !this.canReloadConfig(live)
   }
 
   private catalogueStamp(task: AcpTask): string {
@@ -978,7 +989,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return task.acp.startConfig?.length ? `run\0${this.state.customModels?.join('\n') ?? ''}` : 'run'
     }
     const currentHash = this.configHashNow(false, task.acp.account)
-    const liveCurrent = liveBound && live.configHash === currentHash
+    const liveCurrent = liveBound && (live.configHash === currentHash || !this.canReloadConfig(live))
     if (liveCurrent && !task.acp.startConfig?.length) return 'live'
     const accountId = task.acp.account
     let reportedAt = ''
@@ -1379,10 +1390,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const read = this.limits.storeAccess?.configDigest
     const presetId = this.selection.profile?.presetId
     if (!read || !presetId) return undefined
-    const peer = account !== undefined && account !== this.agent.id ? this.bindingOf(account) : undefined
-    const target = peer ?? this.agent
-    const inherited = { ...storeEnvironment(this.context, peer), ...(peer ? {} : this.agent.env) }
     try {
+      // A removed account must still allow reading history and moving the session back to its owner.
+      const peer = account !== undefined && account !== this.agent.id ? this.bindingOf(account) : undefined
+      const target = peer ?? this.agent
+      const inherited = { ...storeEnvironment(this.context, peer), ...(peer ? {} : this.agent.env) }
       return read({
         presetId,
         ...(target.accountDirectory !== undefined ? { accountDirectory: target.accountDirectory } : {}),
@@ -2498,6 +2510,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && !this.attaching.has(sessionId)
         && !this.spawning.has(sessionId)
         && !this.routeChanges.has(sessionId)
+        && (!live || live.wire.stopping || this.canReloadConfig(live))
         && this.accountMoves.applyDetachedConfig(task, option, value)
       ) {
         if (live && !liveCurrent && !live.wire.stopping) {
@@ -4595,12 +4608,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const consultationId = run?.recordConsultationGuard ? run.id : undefined
       if (live?.initialized && !live.wire.stopping) {
         const configStale =
-          !confirmed.route
-          && live.configHash !== this.configHashNow(true, confirmed.account)
-          && (!this.state.tasks[key]?.acp.acpSessionId || live.capabilities.resume || live.capabilities.load)
-          && !live.wire.hasRunningExecution
-          && !live.wire.hasActiveCodexMember?.()
-          && !hasUnsettledChildren(live, key)
+          !confirmed.route && live.configHash !== this.configHashNow(true, confirmed.account) && this.canReloadConfig(live)
         if (live.consultationRun === consultationId && !configStale) return live
         await live.wire.stop('stop', this.limits.stopGraceMs)
       }

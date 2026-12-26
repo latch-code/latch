@@ -10,6 +10,7 @@ sources:
   - apps/host/src/plugin-package-bundle.ts
   - apps/host/src/plugin-package-review.ts
   - apps/host/src/plugin-package-routes.ts
+  - apps/host/src/routes/cli-plugins.ts
   - apps/host/src/plugin-packages.ts
   - apps/host/src/plugin-npm.ts
   - apps/host/src/npm-source.ts
@@ -41,9 +42,10 @@ sources:
 
 **官方精选目录（`https://github.com/latch-code/plugin-market` `main` 分支）**
 
-- **两步无凭据拉取与内存核验**：仅在本机管理端打开市场或点「检查更新」时，在调用方自身的出站许可下执行（Host 启动或定时从不自发联网，并发请求合并为一次读取）：① 经受控出站读取 Git smart HTTP `info/refs` 取 `refs/heads/main` 提交 SHA；② 从 `codeload.github.com` 拉取该提交的限量 `.tar.gz` 归档，不落盘解压，直接在内存核对提交与条目、解析 `latch.catalog.json` 及全部官方插件声明、双语目录说明与源码文件（不占 GitHub REST 匿名配额，无需个人令牌）。
+- **两步无凭据拉取与内存核验**：由有权管理插件的用户打开市场、点「检查更新」或使用命令行查询时，在调用方自身的出站许可下执行（Host 启动或定时从不自发联网，并发请求合并为一次读取）：① 经受控出站读取 Git smart HTTP `info/refs` 取 `refs/heads/main` 提交 SHA；② 从 `codeload.github.com` 拉取该提交的限量 `.tar.gz` 归档，不落盘解压，直接在内存核对提交与条目、解析 `latch.catalog.json` 及全部官方插件声明、双语目录说明与源码文件（不占 GitHub REST 匿名配额，无需个人令牌）。
 - **缓存、防回滚与离线恢复**：核验通过的原始归档以 0600 保存在 `plugin-packages/official-catalog.tar.gz`（Host 重启后离线按同一校验规则加载，缺失或损坏则目录为空直至下次检查成功）。运行期成功结果缓存 5 分钟（手动强制刷新重查分支，SHA 未变不重下归档）；失败后 1 分钟内自动检查直接回同一原因且不复用满期旧缓存。**防降级与篡改**：相对当前正在使用的目录，若任一官方包 SemVer 变旧或同版本内容摘要不同，整次检查判定失败并保留旧目录。
 - **只读浏览与同源更新**：`GET /plugin-catalog` 向 `view` 设备直接从内存返回官方包 `id`、`name`、`version` 与双语说明（不含安装状态、不访 GitHub）。更新已有官方插件时核对 `installId`、当前草稿与发行修订，要求新版 SemVer 严格高于已下载与已应用版本；下载仅写草稿，无来源旧插件、外部同名包与未应用的本机草稿改动均受保护不覆盖。安装包不捆绑官方插件（仓库 `examples/` 仅作测试夹具与官网构建离线回退；官网 `/plugins/latch.catalog.json` 提供带 SHA-256 的静态下载清单，Host 应用时仍独立校验包结构与能力）。
+- **SSH 离线转交。** 目标电脑无法获取且没有可用目录时，可由 Mac 主进程转交已核验的清单和官方包。版本与草稿保护仍由目标 Host 执行，详见 [SSH 控制面](../architecture/desktop-and-computers.md)。
 
 ### 桌面市场的工作区页面
 
@@ -72,7 +74,7 @@ sources:
 支持输入匿名 HTTPS Git 地址（含兼容 GitHub `/tree/<ref>`）、SSH Git 地址、本机绝对路径、`~/` 路径或 `.latch-plugin.json` 导出文件：
 
 - **HTTPS Git 浅取**：遵守 Host 出站策略（禁凭据、禁重定向、云元数据即拒；本机或局域网仓库在同次确认单合并添加 `host:port` 出站许可，失败自动撤回）。Host 在临时裸仓库不加载用户 Git 配置、不检出工作树，以 smart HTTP 浅取单提交读取文件（限时 25 秒、传输 ≤ 16 MiB、展开对象总和 ≤ 64 MiB），暂存时复核同一提交 SHA 与已审阅内容。
-- **SSH Git 读取**：支持 `git@主机:路径`（须带用户或含点主机名）与 `ssh://[用户@]主机[:端口]/路径`（原样保存为不同来源）。仅在本机管理端按下查找/预览/暂存/检查更新时，调用系统 `/usr/bin/ssh`（读取用户 `~/.ssh/config`、`known_hosts`、登录 shell `PATH` 供 `ProxyCommand` 及桌面端继承的 `ssh-agent`/钥匙串，**Latch 自身绝不读取私钥文件**）；首次确认单显式写明「用你的 SSH 密钥，不经 Host 的出站策略」。强制开启 `BatchMode=yes` 与 `StrictHostKeyChecking=yes`（陌生或变更主机指纹直接失败，禁转发 agent/端口/X11，禁 `LocalCommand`/`RemoteCommand` 与新建连接复用），同样执行 25 秒 / 16 MiB pack / 64 MiB 对象限额，失败仅返回固定原因枚举，不回传 `ssh` 原始输出。
+- **SSH Git 读取**：支持 `git@主机:路径`（须带用户或含点主机名）与 `ssh://[用户@]主机[:端口]/路径`（原样保存为不同来源）。有管理权的用户发起查找、预览、暂存或检查更新时，在目标电脑上调用系统 `/usr/bin/ssh`（读取用户 `~/.ssh/config`、`known_hosts`、登录 shell `PATH` 供 `ProxyCommand` 及桌面端继承的 `ssh-agent`/钥匙串，**Latch 自身绝不读取私钥文件**）；本机设备入口的首次确认单显式写明「用你的 SSH 密钥，不经 Host 的出站策略」。强制开启 `BatchMode=yes` 与 `StrictHostKeyChecking=yes`（陌生或变更主机指纹直接失败，禁转发 agent/端口/X11，禁 `LocalCommand`/`RemoteCommand` 与新建连接复用），同样执行 25 秒 / 16 MiB pack / 64 MiB 对象限额，失败仅返回固定原因枚举，不回传 `ssh` 原始输出。
 - **`latch.catalog.json` 多包目录与本机读取**：仓库或目录根含 `latch.catalog.json`（`formatVersion: 1`，最多 64 条 `plugins`）时可混排源码子目录与预打包导出件（无清单时读根目录单包 `latch-plugin.json` 或 `latch-app.json`）：
 
 ```json
@@ -89,14 +91,18 @@ sources:
 
 ## 应用内的自定义插件资产
 
-Host 声明 `catalog.features.pluginPackages`，将 `{ manifest, files: [{ path, content }] }` 持久化于私有 `plugin-packages/assets.json`（0600 临时文件 + `fsync` + 原子替换 + 目录同步；超时后若替换结果未知，普通读取回 503 `plugin-package-write-unknown`，仅原设备同 `requestId` 重试可结算并重新激活候选）。**管理权限严格限定 `host.sock` 上数据范围 `all` 的 `admin` 设备**（范围不足回 403 `plugin-package-scope`；远端 `admin` 设备不可读源码或改包；异步等待后落盘前二次复核权限）。
+Host 声明 `catalog.features.pluginPackages`，将 `{ manifest, files: [{ path, content }] }` 持久化于私有 `plugin-packages/assets.json`（0600 临时文件 + `fsync` + 原子替换 + 目录同步；超时后若替换结果未知，普通读取回 503 `plugin-package-write-unknown`，仅原设备同 `requestId` 重试可结算并重新激活候选）。
+
+**设备管理入口。** 只接受 `host.sock` 上已登记、有 `admin` 且数据范围为 `all` 的设备（数据范围不符时 403 `plugin-package-scope`）。浏览器与原生远端有 `admin` 也不能读源码或改插件，它们只看到已应用的插件。源码不进审计与 SSE。等待之后、写入之前复查权限。
+
+无界面 Host 另允许本机账户通过 `latch plugin` 或桌面端 SSH 管理。命令行专用接口在 `host.sock` 上接收无设备凭据的请求，按白名单分派，沿用相同的资产校验、审阅、构建、审计和回执。需确认的管理操作由该账户授权并记录 `shell-local`，活跃 L3 期间禁止扩权。插件在目标电脑上运行，路径、SSH 读取和出站许可均以目标电脑为准。不能通过这些接口导入会话草稿或开启自动构建。SSH 的设置页能力见[插件自己的方法与选项](../APP-PAGES.md#插件自己的方法与选项)。自动回复须[单独授权](../usage/workbench-and-remote.md#给助手选工作电脑)，不能用命令行身份担保。
 
 **配额与文件规则：**
 
 | 维度 | 硬性上限与策略 |
 | --- | --- |
 | 单个插件资产 | 最多 128 个文件，单文件 ≤ 1 MB，技能 ≤ 32,000 字节，清单 ≤ 64 KiB，整体序列化 JSON ≤ 8 MiB |
-| 全盘资产存储 | 最多 64 个自定义插件、总体积 ≤ 64 MiB、最多保留 10,000 条设备修改回执；每插件最多保留 128 个已批准的可执行摘要 |
+| 全盘资产存储 | 合计 64 MiB、64 个插件、10,000 个修改回执。单独为关闭飞书自动回复保留 1 条额外回执（最多 256 字节）。每个插件 128 个已批准的执行摘要 |
 | 单次 Host 运行期物化 | 最多物化 64 MiB 含 Host 模块的不可变代目录（因 Node ESM 模块缓存驻留至进程退出，不删在用代假装回收，达上限需正常重启 Host；标准启动入口在持锁确认无存活旧 Host 后清理遗留 `generations` 目录并按已应用快照重建） |
 | 管理接口并发 | 全局同时最多 4 个、单台设备最多 2 个管理写请求，不排队（超限回 429 `plugin-package-busy`），另受管理操作速率限制约束 |
 
@@ -122,7 +128,7 @@ Host 声明 `catalog.features.pluginPackages`，将 `{ manifest, files: [{ path,
 | `POST /plugin-packages/npm/preview`、`stage` | 预览 npm 包精确版本并暂存为草稿（同源更新核对 `update: { pluginId, installId, baseRevision, replaceLocalDraft? }`） |
 | `POST /plugin-packages/external/find`、`preview`、`stage` | 查找 Git（HTTPS/SSH）或本机来源中的插件、凭短命 `token` 预览包文件并幂等暂存草稿 |
 
-- **逐行差异审阅与信任模型**：审阅对比当前已应用快照与候选修订的声明、文件增删、逐行文本 diff（二进制、疑似秘密或超大改动仅列状态原因）、可执行摘要、静态线索扫描（文件/进程/网络/密钥/工具注册提示，仅作辅助不证明安全）及页面能力变化。纯技能/数据面板且不新接模型服务或 Harness 时免系统确认；Host 模块、托管服务或 React 面板的可执行内容变更时经 `PresenceService` `plugin.package.apply` 确认一次（绑定完整草稿与执行摘要，跨重启复用，活跃 L3 期间拒批；仅改技能文字虽免新代码确认但会改变 `appliedRevision`，使关联该修订的无人值守执行授权需重确认）。应用在独立不可变代以注册表替换事务发布（激活失败回 502 `plugin-package-activation-failed` 保留旧版；Harness 启动失败保留快照并写入 `unavailableReason`；运行中 Harness 卸载回 409 `plugin-in-use`）。
+- **逐行差异审阅与信任模型**：审阅对比当前已应用快照与候选修订的声明、文件增删、逐行文本 diff（二进制、疑似秘密或超大改动仅列状态原因）、可执行摘要、静态线索扫描（文件/进程/网络/密钥/工具注册提示，仅作辅助不证明安全）及页面能力变化。纯技能/数据面板且不新接模型服务或 Harness 时免系统确认；Host 模块、托管服务或 React 面板的可执行内容变更时，设备入口经 `PresenceService` `plugin.package.apply` 确认一次（绑定完整草稿与执行摘要，跨重启复用，活跃 L3 期间拒批；仅改技能文字虽免新代码确认但会改变 `appliedRevision`，使关联该修订的无人值守执行授权需重确认）。应用在独立不可变代以注册表替换事务发布（激活失败回 502 `plugin-package-activation-failed` 保留旧版；Harness 启动失败保留快照并写入 `unavailableReason`；运行中 Harness 卸载回 409 `plugin-in-use`）。
 
 ## 安装时接好
 

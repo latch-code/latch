@@ -281,6 +281,8 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
     const bundle = record.appliedBundle
     const app = bundle?.manifest.apps?.find(item => item.id === appId)
     if (!bundle || !app) throw new AppError(404, 'app-not-found', '找不到这个页面。')
+    // SSH administration can serve an installed settings page only. Panels and standalone apps keep device authority.
+    if (caller.cliAdmin && app.placement !== 'settings') refuse(pluginId, appId, caller.device.id, 'placement:settings')
     if (!record.enabled || !deps.pluginEnabled(pluginId)) throw new AppError(409, 'app-disabled', '这个插件已停用。')
     if (record.appliedRevision !== via.revision) throw new AppError(409, 'app-revision-stale', '页面版本已更新，请重新加载。')
     // The applied set must still be what this computer approved; a stored record never widens on its own.

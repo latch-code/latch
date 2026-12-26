@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { AppSnapshot, AppSummary } from '@latch-code/protocol'
 import { Button, EmptyState, ErrorState, Loading } from '@latch-code/ui'
 import { useApi } from '../core/hostScope.tsx'
+import { useIsRemoteManaged } from '../settings/pluginAssets.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { AppFrame, type FrameOutcome } from './AppFrame.tsx'
@@ -42,17 +43,21 @@ export const PluginSettingsPage = memo(function PluginSettingsPage({
   page,
   snapshot,
   access,
+  canEdit = false,
   onOpenSession,
 }: {
   page: AppSummary
   snapshot: AppSnapshot
   access: DeviceAccess
+  canEdit?: boolean
   onOpenSession?: ((id: string) => void) | undefined
 }) {
   useLocale()
   const surface = useRef<HTMLDivElement>(null)
   const covered = useSecureCover(surface)
-  const info = usePluginHostInfo(snapshot, true, access.scopes.has('run'), { local: access.local })
+  const sshSettings = useIsRemoteManaged() && canEdit && page.placement === 'settings'
+  const local = access.local || sshSettings
+  const info = usePluginHostInfo(snapshot, true, access.scopes.has('run'), { local })
   const [attempt, setAttempt] = useState(0)
   const failures = useRef(0)
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -140,7 +145,8 @@ export const PluginSettingsPage = memo(function PluginSettingsPage({
           onShortcut={NOOP}
           onEscape={NOOP}
           onHeight={handleHeight}
-          local={access.local}
+          local={local}
+          sshSettings={sshSettings}
           terminals={snapshot.catalog?.features?.terminal === true}
         />
       </>

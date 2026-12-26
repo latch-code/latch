@@ -131,6 +131,9 @@ describe('installed CLI', () => {
       ['host', 'serve', '--help'],
       ['project', '-h'],
       ['help', 'provider'],
+      ['plugin', '--help'],
+      ['plugin', 'install', '--help'],
+      ['help', 'plugin', 'tool-trust'],
       ['relay', '--help'],
     ] as const) {
       const sub = cli({ program: 'latch' })
@@ -206,7 +209,13 @@ describe('installed CLI', () => {
     const host = await runningHost()
     const status = cli({ program: 'latch' })
     expect(await status.latch('status', '--json', '--data-dir', host.dataDir)).toBe(0)
-    expect(JSON.parse(status.output.stdout)).toMatchObject({ status: 'running', pid: process.pid, devMode: true, hostId: host.host.hostId })
+    expect(JSON.parse(status.output.stdout)).toMatchObject({
+      status: 'running',
+      pid: process.pid,
+      devMode: true,
+      hostId: host.host.hostId,
+      socketPath: host.host.socketPath,
+    })
     const wrong = cli({ program: 'latch' })
     expect(await wrong.latch('project', 'list', '--json', '--data-dir', host.dataDir, '--expect-host=' + 'b'.repeat(52))).toBe(1)
     expect(wrong.output.stderr).toContain('SSH 目标与已配对的 Host 不符')

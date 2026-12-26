@@ -3,6 +3,7 @@ description: 面向 AI 编程 Agent 与开发者的命令行安装、无界面 H
 sources:
   - apps/host/scripts/latch.ts
   - apps/host/scripts/latch-help.ts
+  - apps/host/scripts/latch-plugin-admin.ts
   - apps/host/scripts/latch-relay.ts
   - apps/host/src/distribution.ts
 ---
@@ -121,6 +122,7 @@ latch harness --help       # 官方预设检测、启用与停用
 latch project --help       # 项目与多文件夹登记、克隆、路径查询
 latch device --help        # 设备列表、撤销、配对邀请与离线连接码（连接码须写 --code-file）
 latch provider --help      # 模型服务增删与离线地址确认（密钥只由人经交互终端或受控标准输入提供）
+latch plugin --help        # 无界面 Host 上的插件审阅、安装、更新、启停与配置
 latch presence --help      # 本机确认状态、Linux 命令行确认启用与组件签名重绑
 latch relay --help         # 已导出中继登记与状态测试（一键部署 setup / verify 需在 Latch 源码目录用 pnpm latch relay 运行）
 latch diagnostics --help   # 导出不含对话、文件内容与密钥的 0600 诊断包

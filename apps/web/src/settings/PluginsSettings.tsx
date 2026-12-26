@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Upload } from 'lucide-react'
 import {
   PLUGIN_MARKETPLACE_PAGE,
@@ -15,10 +15,13 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { PluginMarketIcon } from '../plugin-marketplace/PluginArtwork.tsx'
-import { isAppleMobile } from '../plugin-marketplace/route.ts'
+import { PluginMarketplace } from '../plugin-marketplace/PluginMarketplace.tsx'
+import { isAppleMobile, marketplaceAvailable, type MarketplaceTab } from '../plugin-marketplace/route.ts'
+import { SHELL_COPY } from '../shell/copy.ts'
 import { Loading, SettingsGroup } from './common.tsx'
+import { LarkAutoReplySettings } from './LarkAutoReplySettings.tsx'
 import { readDenied } from './modelSettingsReads.ts'
-import { SettingsPages } from './navigation.tsx'
+import { SettingsDialogs, SettingsPages } from './navigation.tsx'
 import { usePluginAssets } from './PluginAssetsSettings.tsx'
 import { PluginDetailView, pluginItems, type PluginItem } from './PluginDetailView.tsx'
 import {
@@ -31,7 +34,14 @@ import {
   readPluginList,
   seedPluginList,
 } from './pluginCache.ts'
-import { canEditPluginPackages, packageReach, pluginInUseReason, pluginReach } from './pluginAssets.ts'
+import {
+  canEditPluginPackages,
+  packageReach,
+  pluginInUseReason,
+  pluginReach,
+  useIsRemoteManaged,
+  useRemoteManagedComputerName,
+} from './pluginAssets.ts'
 import { useSectionRead } from './sectionMemory.ts'
 
 export { pluginItems }
@@ -49,6 +59,7 @@ const COPY = defineCopy(
     loading: '正在读取插件…',
     retry: '重试',
     empty: '这台 Mac 还没有可管理的插件',
+    emptyHost: (host: string) => `${host} 还没有可管理的插件`,
     enable: (name: string) => `启用 ${name}`,
     editOnHost: (host: string) => `在 ${host} 上修改`,
   },
@@ -64,6 +75,7 @@ const COPY = defineCopy(
     loading: 'Loading plugins…',
     retry: 'Retry',
     empty: 'No plugins to manage on this Mac',
+    emptyHost: (host: string) => `No plugins to manage on ${host}`,
     enable: (name: string) => `Turn on ${name}`,
     editOnHost: (host: string) => `Edit on ${host}`,
   },
@@ -161,22 +173,29 @@ export function PluginsSettings({
   const api = useApi()
   useLocale()
   const reasonId = useId()
-  const audience = pluginAudienceKey(snapshot, access)
+  const isRemoteManaged = useIsRemoteManaged()
+  const targetComputer = useRemoteManagedComputerName(snapshot.hostName)
+  const audience = pluginAudienceKey(snapshot, access, isRemoteManaged)
   const structureKey = pluginSnapshotKey(snapshot)
   const [sectionPlugins, setSectionPlugins] = useSectionRead('plugins')
   const plugins = sectionPlugins ?? peekPluginList(audience) ?? null
   const [chosen, setChosen] = useState<string | null>(initialPluginId ? `package:${initialPluginId}` : null)
+  const [inlineMarket, setInlineMarket] = useState<MarketplaceTab | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [manifestRead, setManifestRead] = useState<{ id: string; revision: string; detail?: PluginPackageDetail } | null>(null)
   const [readAgain, setReadAgain] = useState(0)
+  const lastRead = useRef(0)
 
   const load = useCallback(async () => {
+    const read = ++lastRead.current
     try {
       const list = await readPluginList(api, audience, { fresh: true })
+      if (read !== lastRead.current) return
       setSectionPlugins(list)
       setError('')
     } catch (cause) {
+      if (read !== lastRead.current) return
       setError(errorMessage(cause))
       if (readDenied(cause)) setSectionPlugins(null)
     }
@@ -184,14 +203,24 @@ export function PluginsSettings({
 
   useEffect(() => {
     void load()
+    return () => {
+      lastRead.current++
+    }
   }, [load, structureKey])
 
-  const canEdit = canEditPluginPackages(snapshot, access)
+  const canEdit = canEditPluginPackages(snapshot, access, isRemoteManaged)
+  const canBrowse = marketplaceAvailable(snapshot, navigator)
+  const canInlineAdd =
+    canEdit && (snapshot.catalog?.features?.pluginNpmRegistry === true || snapshot.catalog?.features?.pluginExternalSources === true)
+  if (inlineMarket !== null && (!canEdit || !(inlineMarket === 'add' ? canInlineAdd : canBrowse))) setInlineMarket(null)
   const assets = usePluginAssets({
     canEdit,
     audience,
     initialBundle: initialPluginBundle,
-    onPreview: id => setChosen(`package:${id}`),
+    onPreview: id => {
+      setInlineMarket(null)
+      setChosen(`package:${id}`)
+    },
     onDeleted: id => {
       setChosen(current => (current === `package:${id}` ? null : current))
     },
@@ -203,8 +232,11 @@ export function PluginsSettings({
 
   // Refresh the package list immediately when structural plugin/app fields change (avoiding storms during chat streaming).
   const reload = assets.reload
+  const lastStructure = useRef(structureKey)
   useEffect(() => {
-    if (canEdit) reload()
+    // usePluginAssets loads on mount and on a new audience.
+    if (canEdit && structureKey !== lastStructure.current) reload()
+    lastStructure.current = structureKey
   }, [structureKey, canEdit])
   const appPages = snapshot.catalog?.features?.appPages === 1
 
@@ -220,8 +252,9 @@ export function PluginsSettings({
           body: { enabled: !plugin.enabled },
         })
       ).plugins
-      seedPluginList(audience, next)
+      lastRead.current++
       invalidatePluginCache(audience, plugin.id)
+      seedPluginList(audience, next)
       setSectionPlugins(next)
       onChanged()
     } catch (cause) {
@@ -289,23 +322,47 @@ export function PluginsSettings({
         : null
   const reach = selected
     ? selected.kind === 'package'
-      ? packageReach(read?.detail?.bundle.manifest, selected.record)
-      : pluginReach(selected.plugin)
+      ? packageReach(read?.detail?.bundle.manifest, selected.record, targetComputer)
+      : pluginReach(selected.plugin, targetComputer)
     : []
   const readFailed = selected?.kind === 'package' && read !== null && read.detail === undefined
+
+  // An unresolved asset write can block both the package list and its details. Recovery needs neither read.
+  const recovery = canEdit && targetComputer && (plugins === null || !selected) && inlineMarket === null && (
+    <LarkAutoReplySettings
+      snapshot={snapshot}
+      access={access}
+      computer={targetComputer}
+      disabled={busy !== null || assets.locked}
+      onRecovered={() => {
+        assets.retry()
+        void load()
+        onChanged()
+      }}
+    />
+  )
 
   // Wait for package records before rendering the grid when opening directly to a specific plugin, preventing a flash.
   const waitingForTarget = chosen !== null && !selected && canEdit && assets.records === null && !assets.error
   if (plugins === null || waitingForTarget) {
-    return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading label={COPY.loading} />
+    return (
+      <>
+        {recovery}
+        {error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading label={COPY.loading} />}
+      </>
+    )
   }
 
   const installBlocked = assets.locked ? COPY.finishChange : undefined
   const createBlocked = creatorBlockedReason ?? installBlocked
+  const openMarket = canBrowse ? (onMarketplace ?? (canEdit ? () => setInlineMarket('bundled') : undefined)) : undefined
+  const openAdd = onAddPlugin ?? (canInlineAdd ? () => setInlineMarket('add') : undefined)
   const switchFor = (item: PluginItem) => {
     const plugin = item.plugin
     const record = item.kind === 'package' ? item.record : undefined
-    if (record ? !canEdit || !record.appliedRevision : !access.admin || !plugin || plugin.managed === 'core' || plugin.editable)
+    if (
+      record ? !canEdit || !record.appliedRevision : !(access.admin || canEdit) || !plugin || plugin.managed === 'core' || plugin.editable
+    )
       return undefined
     const reason = pluginInUseReason(plugin)
     return (
@@ -360,7 +417,31 @@ export function PluginsSettings({
         void load()
         onChanged()
       }}
-      {...(onMarketplace ? { onMarketplace } : {})}
+      {...(openMarket ? { onMarketplace: openMarket } : {})}
+      {...(onOpenSession ? { onOpenSession } : {})}
+      {...(onOpenApp ? { onOpenApp } : {})}
+      {...(onOpenProvider ? { onOpenProvider } : {})}
+      {...(onOpenHarness ? { onOpenHarness } : {})}
+    />
+  )
+
+  const inlineMarketContent = inlineMarket !== null && (
+    <PluginMarketplace
+      open
+      snapshot={snapshot}
+      access={access}
+      showBundled={canBrowse}
+      source={inlineMarket}
+      onSourceChange={setInlineMarket}
+      onManage={id => {
+        setInlineMarket(null)
+        setChosen(`package:${id}`)
+      }}
+      onChanged={() => {
+        assets.reload()
+        void load()
+        onChanged()
+      }}
       {...(onOpenSession ? { onOpenSession } : {})}
       {...(onOpenApp ? { onOpenApp } : {})}
       {...(onOpenProvider ? { onOpenProvider } : {})}
@@ -385,20 +466,21 @@ export function PluginsSettings({
       <SettingsPages
         main={
           <>
+            {recovery}
             {error && !selected && <InlineNotice tone="error">{error}</InlineNotice>}
             {assetsError}
             {!selected && assets.pageStatus}
-            {(canEdit || onMarketplace) && (
+            {(canEdit || openMarket) && (
               <SettingsGroup bare>
                 <div className="plugin-asset-actions">
-                  {canEdit && onAddPlugin && (
-                    <Button variant="primary" icon={PlusGlyph} disabled={assets.locked} onClick={onAddPlugin}>
+                  {canEdit && openAdd && (
+                    <Button variant="primary" icon={PlusGlyph} disabled={assets.locked} onClick={openAdd}>
                       {COPY.add}
                     </Button>
                   )}
-                  {canEdit && onCreatePlugin && (
+                  {canEdit && access.local && onCreatePlugin && (
                     <Button
-                      variant={onAddPlugin ? 'outline' : 'primary'}
+                      variant={openAdd ? 'outline' : 'primary'}
                       disabled={assets.locked || !!createBlocked}
                       aria-describedby={createBlocked ? reasonId : undefined}
                       onClick={() => onCreatePlugin()}>
@@ -415,13 +497,13 @@ export function PluginsSettings({
                       {COPY.newTool}
                     </Button>
                   )}
-                  {onMarketplace && (
-                    <Button variant="ghost" disabled={assets.locked} onClick={onMarketplace}>
+                  {openMarket && (
+                    <Button variant="ghost" disabled={assets.locked} onClick={openMarket}>
                       {COPY.browseMarketplace}
                     </Button>
                   )}
                 </div>
-                {canEdit && onCreatePlugin && createBlocked && (
+                {canEdit && access.local && onCreatePlugin && createBlocked && (
                   <p className="settings-caption" id={reasonId}>
                     {createBlocked}
                   </p>
@@ -446,26 +528,49 @@ export function PluginsSettings({
                 ))}
               </ul>
             ) : (
-              <EmptyState title={COPY.empty} />
+              <EmptyState title={isRemoteManaged ? COPY.emptyHost(computerName(snapshot.hostName)) : COPY.empty} />
             )}
           </>
         }
         levels={
-          selected
+          inlineMarket !== null
             ? [
+                ...(selected
+                  ? [
+                      {
+                        key: selected.key,
+                        title: selected.name,
+                        onBack: () => {
+                          setChosen(null)
+                        },
+                        content: detail,
+                      },
+                    ]
+                  : []),
                 {
-                  key: selected.key,
-                  title: selected.name,
+                  key: 'marketplace',
+                  title: canBrowse ? SHELL_COPY.marketplace : SHELL_COPY.addPlugin,
                   onBack: () => {
-                    setChosen(null)
+                    setInlineMarket(null)
                   },
-                  content: detail,
+                  content: inlineMarketContent,
                 },
               ]
-            : []
+            : selected
+              ? [
+                  {
+                    key: selected.key,
+                    title: selected.name,
+                    onBack: () => {
+                      setChosen(null)
+                    },
+                    content: detail,
+                  },
+                ]
+              : []
         }
       />
-      {assets.dialogs}
+      <SettingsDialogs>{assets.dialogs}</SettingsDialogs>
     </>
   )
 }

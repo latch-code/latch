@@ -35,6 +35,8 @@ export const BASE_RETRIES = 3
 export interface Caller {
   connection: ConnectionContext
   device?: Device
+  /** Set only on verified local `host.sock` CLI plugin/app administration requests (`/link/api/cli/...`). */
+  cliAdmin?: true
   /** Set only by the controlled native metadata/reduction routes. */
   nativeWindowExempt?: boolean
   nativeOpening?: NativeOpening

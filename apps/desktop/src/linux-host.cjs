@@ -394,7 +394,7 @@ function installCommand(pkg, runtime, expectedHost, pathProbe, arch, reuseRuntim
               // Record the discovered Node bin directory (e.g. nvm/fnm/volta) so non-login shells & systemd --user can execute bin/latch.
               'node_bin=$(command -v node 2>/dev/null || true); test -n "$node_bin" && test -x "$node_bin" || exit 37; printf "%s\\n" "$(dirname -- "$node_bin")" > "$d/package/.latch-node-bin"',
             ]),
-      'chmod 700 "$d/package/bin/latch" "$d/package/dist/native/"latch-native-tls-*64',
+      'chmod 700 "$d/package/bin/latch" "$d/package/dist/native/"*-*64',
       '"$d/package/bin/latch" --version </dev/null >/dev/null 2>&1 || exit 33',
       `echo "${pkg.sha256}" > "$d/package/.latch-package"`,
       'v=$(mktemp -d "$base/release.XXXXXXXX")',

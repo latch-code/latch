@@ -22,7 +22,11 @@ const { createLocalUi } = require('../src/local-ui.cjs') as {
 const { LOCAL_API_VERSION, createRemoteProxy } = require('../src/remote-proxy.cjs') as {
   LOCAL_API_VERSION: number
   createRemoteProxy(options: Record<string, unknown>): {
-    handle(request: Request, signal?: AbortSignal, options?: { sameApiOnly?: boolean }): Promise<Response>
+    handle(
+      request: Request,
+      signal?: AbortSignal,
+      options?: { sameApiOnly?: boolean; pluginAdmin?: () => Promise<Response | undefined> },
+    ): Promise<Response>
     previewFrame(request: Request): Promise<Response>
     state(): { uiSource?: string; apiVersion?: number; uiMode?: string; uiReloadRequired?: boolean }
     close(): void
@@ -191,6 +195,11 @@ describe('Mac local UI decoupling for remote Hosts', () => {
     expect(await doc.text()).toContain('local-ui')
     expect(proxy.state().uiSource).toBe('local')
 
+    const management = await proxy.handle(new Request(`latch://h-${HOST_B}/link/api/plugin-packages`), undefined, {
+      pluginAdmin: async () => Response.json({ packages: [] }),
+    })
+    expect(await management.json()).toEqual({ packages: [] })
+
     const asset = await proxy.handle(new Request(`latch://h-${HOST_B}/link/assets/app-12345678.js`))
     expect(asset.status).toBe(200)
     expect(asset.headers.get('x-latch-ui-source')).toBe('local')
@@ -295,6 +304,13 @@ describe('Mac local UI decoupling for remote Hosts', () => {
         body: '{}',
       })
 
+    const plugins = () => new Request(`latch://h-${HOST_B}/link/api/plugin-packages`)
+    let intercepted = 0
+    const pluginAdmin = async () => {
+      intercepted++
+      return Response.json({ packages: [] })
+    }
+
     // Another version, or none at all (the Host predates the field): refused on the health answer, nothing else is sent.
     for (const health of [
       { apiVersion: HOST_API_VERSION + 1, uiMode: 'headless' },
@@ -306,6 +322,8 @@ describe('Mac local UI decoupling for remote Hosts', () => {
       const refused = await proxy.handle(write(), undefined, { sameApiOnly: true })
       expect(refused.status).toBe(409)
       expect(await refused.json()).toMatchObject({ error: 'computer-update-required' })
+      expect((await proxy.handle(plugins(), undefined, { sameApiOnly: true, pluginAdmin })).status).toBe(409)
+      expect(intercepted).toBe(0)
       expect(asked).toEqual(['/link/api/health'])
       proxy.close()
     }
@@ -314,6 +332,8 @@ describe('Mac local UI decoupling for remote Hosts', () => {
     const same = proxyFor({ apiVersion: HOST_API_VERSION, uiMode: 'headless' }, asked)
     const forwarded = await same.handle(write(), undefined, { sameApiOnly: true })
     expect(forwarded.status).toBe(200)
+    expect(await (await same.handle(plugins(), undefined, { sameApiOnly: true, pluginAdmin })).json()).toEqual({ packages: [] })
+    expect(intercepted).toBe(1)
     expect(asked).toEqual(['/link/api/health', '/link/api/tasks'])
     same.close()
 
@@ -321,8 +341,17 @@ describe('Mac local UI decoupling for remote Hosts', () => {
     const own: string[] = []
     const other = proxyFor({ apiVersion: HOST_API_VERSION + 1, uiMode: 'bundled' }, own)
     expect((await other.handle(write())).status).toBe(200)
-    expect(own).toEqual(['/link/api/health', '/link/api/tasks'])
+    await other.handle(plugins(), undefined, { pluginAdmin })
+    expect(intercepted).toBe(1)
+    expect(own).toEqual(['/link/api/health', '/link/api/tasks', '/link/api/plugin-packages'])
     other.close()
+
+    const remote = proxyFor({ apiVersion: HOST_API_VERSION, uiMode: 'bundled' }, [])
+    await remote.handle(new Request(`latch://h-${HOST_B}/link/`))
+    expect(remote.state().uiSource).toBe('remote')
+    await remote.handle(plugins(), undefined, { pluginAdmin })
+    expect(intercepted).toBe(1)
+    remote.close()
   })
 
   it('preserves local UI source across relogin proxy replacement so open documents keep loading lazy chunks and frames', async () => {

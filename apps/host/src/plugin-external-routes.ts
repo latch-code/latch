@@ -11,6 +11,7 @@ import { AppError } from '@latch-code/sdk'
 import { canonicalJson } from '@latch-code/core/node-kit'
 import { json, jsonBody } from './http-util.ts'
 import {
+  actorPrincipalId,
   describePluginAsset,
   installIdOf,
   type PluginAssetActor,
@@ -77,12 +78,12 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
       choices.delete(token)
     }
     const token = randomBytes(24).toString('base64url')
-    choices.set(token, { expires: now + freshUntil, device: actor.actor.deviceId, issued })
+    choices.set(token, { expires: now + freshUntil, device: actorPrincipalId(actor), issued })
     return token
   }
   function choiceFor(actor: PluginAssetActor, token: string): Issued | undefined {
     const choice = choices.get(token)
-    if (!choice || choice.expires <= performance.now() || choice.device !== actor.actor.deviceId) return undefined
+    if (!choice || choice.expires <= performance.now() || choice.device !== actorPrincipalId(actor)) return undefined
     return choice.issued
   }
   const checkSource = (actor: PluginAssetActor, selected?: ForInstall) => () => {
@@ -124,7 +125,7 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
   }
 
   function stageOrJoin(actor: PluginAssetActor, stage: PluginExternalStage): Promise<PluginAssetMutation> {
-    const key = JSON.stringify([actor.actor.deviceId, stage.requestId])
+    const key = JSON.stringify([actorPrincipalId(actor), stage.requestId])
     const payload = canonicalJson(externalStagePayload(stage))
     const running = staging.get(key)
     if (running) {

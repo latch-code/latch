@@ -1080,7 +1080,7 @@ export function AppShell({
                       </div>
                     )}
                     <PluginMarketplace
-                      key={`${snapshot.instanceId}:${snapshot.device.id}:${canEditPluginPackages(snapshot, access)}`}
+                      key={`${snapshot.instanceId}:${snapshot.device.id}:${canEditPluginPackages(snapshot, access, shell.sshPlugins)}`}
                       open={shell.marketplace}
                       connected={connection === 'connected'}
                       snapshot={snapshot}

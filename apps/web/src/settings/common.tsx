@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 
 import { usePresence } from '../hooks/useListMotion.ts'
 import {
@@ -347,9 +347,9 @@ export function SettingsFold({
 }
 
 /** The way back from a page inside a section to the section (or from a list page to 电脑); from 768px only. */
-export function BackLink({ label, onClick }: { label: string; onClick: () => void }) {
+export function BackLink({ label, onClick, ref }: { label: string; onClick: () => void; ref?: Ref<HTMLButtonElement> }) {
   return (
-    <Button variant="ghost" icon={ChevronLeftGlyph} className="settings-back" onClick={onClick}>
+    <Button ref={ref} variant="ghost" icon={ChevronLeftGlyph} className="settings-back" onClick={onClick}>
       {label}
     </Button>
   )

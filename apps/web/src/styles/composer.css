@@ -911,6 +911,11 @@ button.prompt-chip {
   .composer-toolbar .entry-picker:has(> .ui-value-picker-trail) > .ui-value-picker-value {
     display: none;
   }
+  /* Keep the full permission warning and the level visible alongside the extra options button. */
+  .composer-toolbar:has(.composer-more) .entry-picker .model-level > .ui-icon,
+  .composer-toolbar:has(.composer-more) .entry-picker:has(.model-level) > .ui-value-picker-chevron {
+    display: none;
+  }
 }
 @media (pointer: coarse) {
   @container composer-stack (max-width: 359.98px) {

@@ -1,6 +1,10 @@
+import { useEffect, useState } from 'react'
 import type { AppSnapshot, PluginInfo, PluginPackageBundle, PluginPackageManifest, PluginPackageSummary } from '@latch-code/protocol'
-import type { DeviceAccess } from '../core/permissions.ts'
-import { PLUGIN_REACH_COPY } from '../core/securityCopy.ts'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
+import { useApi } from '../core/hostScope.tsx'
+import { canManagePluginsOverSsh, type DeviceAccess } from '../core/permissions.ts'
+import { computerName, PLUGIN_REACH_COPY } from '../core/securityCopy.ts'
+import { currentShell, shellRemoteControl, type LatchShell } from '../core/shell.ts'
 import { MessageError } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -42,8 +46,60 @@ export function pluginInUseReason(plugin?: PluginInfo): string | undefined {
   return plugin?.enabled && plugin.activeRuns > 0 && plugin.managed === undefined ? COPY.activeSessions(plugin.activeRuns) : undefined
 }
 
-export function canEditPluginPackages(snapshot: AppSnapshot, access: DeviceAccess): boolean {
-  return snapshot.catalog?.features?.pluginPackages === true && access.local && access.admin && access.device?.dataScope === 'all'
+export function canEditPluginPackages(snapshot: AppSnapshot, access: DeviceAccess, remoteManaged = false): boolean {
+  return (
+    snapshot.catalog?.features?.pluginPackages === true
+    && ((access.local && access.admin && access.device?.dataScope === 'all')
+      || (remoteManaged && canManagePluginsOverSsh(snapshot, access)))
+  )
+}
+
+// A separate window can also be serving an older UI supplied by the remote computer. Check its document once.
+const windowChecks = new WeakMap<LatchShell, Promise<boolean> | boolean>()
+
+export function useIsRemoteManaged(): boolean {
+  const api = useApi()
+  const registry = useHostRegistry()
+  const shell = api.own && shellRemoteControl(api) ? currentShell() : null
+  const [verified, setVerified] = useState<LatchShell | null>(null)
+  useEffect(() => {
+    if (!shell?.sshPluginManagement) return undefined
+    let check = windowChecks.get(shell)
+    if (check === undefined) {
+      check = Promise.resolve()
+        .then(() => shell.sshPluginManagement!())
+        .then(
+          result => result === true,
+          () => false,
+        )
+      windowChecks.set(shell, check)
+    }
+    if (typeof check === 'boolean') return undefined
+    let live = true
+    void check.then(allowed => {
+      windowChecks.set(shell, allowed)
+      if (live && allowed) setVerified(shell)
+    })
+    return () => {
+      live = false
+    }
+  }, [shell])
+  if (!api.own) return api.hostId !== null && (registry?.remoteControlFor(api.hostId) ?? null) !== null
+  return shell !== null && (verified === shell || windowChecks.get(shell) === true)
+}
+
+/** Use SSH-specific wording only for the managed computer in the current Host scope. */
+export function useRemoteManagedComputerName(fallbackHostName?: string): string | undefined {
+  const api = useApi()
+  const registry = useHostRegistry()
+  const remoteManaged = useIsRemoteManaged()
+  if (!remoteManaged) return undefined
+  const raw =
+    fallbackHostName
+    ?? (!api.own && api.hostId !== null
+      ? (registry?.entries.get(api.hostId)?.snapshot?.hostName ?? registry?.computers.find(c => c.hostId === api.hostId)?.name)
+      : registry?.localEntry?.snapshot?.hostName)
+  return computerName(raw)
 }
 
 export function downloadPluginBundle(id: string, bundle: PluginPackageBundle): void {
@@ -155,11 +211,11 @@ export interface PluginReach {
 
 type ReachParts = Record<PluginReach['id'] | 'context', boolean>
 
-function reach(parts: ReachParts): PluginReach[] {
+function reach(parts: ReachParts, targetComputer?: string): PluginReach[] {
   return (['page', 'host', 'text'] as const)
     .filter(part => parts[part])
     .map(part => {
-      const copy = PLUGIN_REACH_COPY[part]()
+      const copy = PLUGIN_REACH_COPY[part](targetComputer)
       return part === 'page' && parts.context
         ? { id: part, ...copy, body: copy.body + ' ' + PLUGIN_REACH_COPY.context }
         : { id: part, ...copy }
@@ -184,8 +240,8 @@ function capabilityParts(capabilities: readonly string[]): ReachParts {
 }
 
 /** What the form says about a plugin being edited: it follows the manifest as typed, so a panel added now is named now. */
-export function manifestReach(manifest: PluginPackageManifest): PluginReach[] {
-  return reach(manifestParts(manifest))
+export function manifestReach(manifest: PluginPackageManifest, targetComputer?: string): PluginReach[] {
+  return reach(manifestParts(manifest), targetComputer)
 }
 
 /**
@@ -202,8 +258,8 @@ export function typedManifest(text: string, last: PluginPackageManifest): Plugin
 }
 
 /** The same for a plugin the Host already loaded, from the capabilities it reports. */
-export function pluginReach(plugin: Pick<PluginInfo, 'capabilities'>): PluginReach[] {
-  return reach(capabilityParts(plugin.capabilities))
+export function pluginReach(plugin: Pick<PluginInfo, 'capabilities'>, targetComputer?: string): PluginReach[] {
+  return reach(capabilityParts(plugin.capabilities), targetComputer)
 }
 
 /**
@@ -211,13 +267,20 @@ export function pluginReach(plugin: Pick<PluginInfo, 'capabilities'>): PluginRea
  * module can register a panel its manifest never names, and the saved draft can drop a panel the applied revision still
  * delivers.
  */
-export function packageReach(manifest: PluginPackageManifest | undefined, running: Pick<PluginInfo, 'capabilities'>): PluginReach[] {
+export function packageReach(
+  manifest: PluginPackageManifest | undefined,
+  running: Pick<PluginInfo, 'capabilities'>,
+  targetComputer?: string,
+): PluginReach[] {
   const declared = manifest ? manifestParts(manifest) : { page: false, host: false, text: false, context: false }
   const loaded = capabilityParts(running.capabilities)
-  return reach({
-    page: declared.page || loaded.page,
-    host: declared.host || loaded.host,
-    text: declared.text || loaded.text,
-    context: declared.context || loaded.context,
-  })
+  return reach(
+    {
+      page: declared.page || loaded.page,
+      host: declared.host || loaded.host,
+      text: declared.text || loaded.text,
+      context: declared.context || loaded.context,
+    },
+    targetComputer,
+  )
 }

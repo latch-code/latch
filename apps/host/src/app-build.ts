@@ -10,9 +10,11 @@ import { mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { APP_MODULE_BYTES, APP_SDK_MODULES, type PluginPackageBundle } from '@latch-code/protocol'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { APP_SDK_DTS } from './app-sdk-types.ts'
+import { PACKAGED } from './distribution.ts'
 
 export const APP_BUILD_LIMITS = {
   timeoutMs: 60_000,
@@ -50,6 +52,8 @@ export interface BuildOutcome {
 export interface BuildTools {
   /** URL of esbuild's JavaScript API, which the bundling child imports. */
   esbuild: string
+  /** Optional explicit native esbuild binary path (used by packaged headless Linux CLI builds without `node_modules`). */
+  esbuildBinary?: string
   /** The native TypeScript compiler, or undefined when it cannot be found. */
   tsc?: string
   /** `@types/react`'s folder for the type check's `react` paths. */
@@ -79,7 +83,7 @@ function runtimeTools(): RuntimeTools {
     found.folders.push(esbuildFolder, binaryFolder)
     found.executables.push(realpathSync(join(binaryFolder, 'bin', 'esbuild')))
   } catch {
-    // esbuild finds its binary itself; the sandbox then refuses it and the build reports the failure.
+    // The macOS sandbox rejects an esbuild executable outside these locations.
   }
   runtime = found
   return found
@@ -90,14 +94,22 @@ function packageFolder(from: string, name: string): string {
   return dirname(realpathSync(createRequire(from).resolve(`${name}/package.json`)))
 }
 
-/** The Host's own esbuild, TypeScript compiler and React declarations, found from the Host's own dependencies. */
 export function hostBuildTools(): BuildTools {
+  // The standalone Linux distribution owns both files. Never resolve a compiler from an ancestor node_modules.
+  if (PACKAGED && process.platform === 'linux') {
+    const dist = dirname(realpathSync(fileURLToPath(import.meta.url)))
+    return {
+      esbuild: pathToFileURL(realpathSync(join(dist, 'esbuild-api.cjs'))).href,
+      esbuildBinary: realpathSync(join(dist, 'native', `esbuild-linux-${process.arch}`)),
+      readable: [],
+    }
+  }
   const require = createRequire(import.meta.url)
   const esbuild = import.meta.resolve('esbuild')
+  const readable: string[] = []
   let tsc: string | undefined
   let reactTypes: string | undefined
   let cssTypes: string | undefined
-  const readable: string[] = []
   try {
     const typescript = require.resolve('typescript/package.json')
     const platform = packageFolder(typescript, `@typescript/typescript-${process.platform}-${process.arch}`)
@@ -108,7 +120,11 @@ export function hostBuildTools(): BuildTools {
   } catch {
     tsc = undefined
   }
-  return { esbuild, readable, ...(tsc && reactTypes && cssTypes ? { tsc, reactTypes, cssTypes } : {}) }
+  return {
+    esbuild,
+    readable,
+    ...(tsc && reactTypes && cssTypes ? { tsc, reactTypes, cssTypes } : {}),
+  }
 }
 
 /**
@@ -170,7 +186,9 @@ const WORKER = String.raw`
 const chunks = []
 for await (const chunk of process.stdin) chunks.push(chunk)
 const input = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-const esbuild = await import(input.esbuild)
+if (input.esbuildBinary) process.env.ESBUILD_BINARY_PATH = input.esbuildBinary
+const importedEsbuild = await import(input.esbuild)
+const esbuild = typeof importedEsbuild.build === 'function' ? importedEsbuild : importedEsbuild.default
 const files = new Map(input.files.map(file => [file.path, file.content]))
 const RUNTIME = new Set(['react', 'react/jsx-runtime', ...${JSON.stringify(APP_SDK_MODULES)}])
 const EXTENSIONS = ['', '.tsx', '.ts', '/index.tsx', '/index.ts']
@@ -445,12 +463,16 @@ export async function buildPages(
   const folder = await mkdtemp(join(tmpdir(), 'latch-app-build-'))
   try {
     const typeCheck = tools.tsc && tools.reactTypes && tools.cssTypes ? tools : undefined
-    const own = runtimeTools()
-    const sandbox = sandboxAvailable
+    const own = sandboxAvailable ? runtimeTools() : undefined
+    const sandbox = own
       ? sandboxProfile({
           folder: await realpath(folder),
           readable: [...own.folders, ...(tools.readable ?? [])],
-          executables: [...own.executables, ...(tools.tsc ? [await realpath(tools.tsc)] : [])],
+          executables: [
+            ...own.executables,
+            ...(tools.esbuildBinary ? [await realpath(tools.esbuildBinary)] : []),
+            ...(tools.tsc ? [await realpath(tools.tsc)] : []),
+          ],
           hidden: await Promise.all((options.hidden ?? []).map(path => realpath(path).catch(() => path))),
         })
       : undefined
@@ -483,6 +505,7 @@ export async function buildPages(
         outputLimit: apps.length * (APP_BUILD_LIMITS.outputBytes + 1024 * 1024) + 1024 * 1024,
         stdin: JSON.stringify({
           esbuild: tools.esbuild,
+          ...(tools.esbuildBinary ? { esbuildBinary: tools.esbuildBinary } : {}),
           files: files.map(file => ({ path: file.path, content: file.content })),
           entries: apps.map(app => ({ appId: app.id, entry: app.entry.replace(/^\.\//u, '') })),
         }),

@@ -133,6 +133,115 @@ it('binds conversational Lark to the device applying its first official supporte
   expect(restored.larkReplyGrant(installId, edited.revision)).toBeUndefined()
 })
 
+it('publishes an uncertain SSH reply grant exactly once and never reuses it on reinstall', async () => {
+  let interrupt = false
+  let auditUnavailable = false
+  const { store } = await fixture({
+    audit: {
+      append: async () => {
+        if (auditUnavailable) throw new Error('audit failed')
+        return { seq: 1, hash: 'a'.repeat(64) }
+      },
+    },
+    atomicFs: {
+      open,
+      rename: async (from, to) => {
+        await rename(from, to)
+        if (interrupt) {
+          interrupt = false
+          throw new Error('directory sync unknown')
+        }
+      },
+    },
+  })
+  const cli = { actor: { listener: 'cli', via: 'cli' } as const, authorize: () => {} }
+  const paired = { ...cli, actor: { ...cli.actor, deviceId: 'dev_' + 'a'.repeat(22) } }
+  const bundle = createPluginPackageTemplate('skill', 'lark')
+  bundle.manifest.version = '1.3.0'
+  const current = checkedPluginBundle(bundle)
+  const commit = async (_: unknown, publish: () => Promise<void>) => publish()
+  const install = async () => {
+    await store.stageCatalog({ pluginId: 'lark', revision: current.revision, requestId: rid() }, current, cli)
+    await store.apply('lark', current.revision, rid(), cli, commit)
+    return installIdOf(store.get('lark'))
+  }
+  const installId = await install()
+  const input = { requestId: rid(), enabled: true, installId, appliedRevision: current.revision }
+  const options = { changed: vi.fn(), current: () => true, deviceEpoch: rid() }
+  const enable = () => store.setLarkAutoReply(input, paired, options)
+  expect(store.larkReplyGrant(installId, current.revision)).toBeUndefined()
+  auditUnavailable = true
+  await expect(enable()).rejects.toThrow('audit failed')
+  auditUnavailable = false
+  interrupt = true
+  await expect(enable()).rejects.toMatchObject({ code: 'plugin-package-write-unknown' })
+  expect(options.changed).not.toHaveBeenCalled()
+  await enable()
+  await enable()
+  expect(options.changed).toHaveBeenCalledTimes(1)
+  expect(store.larkReplyGrant(installId, current.revision)).toEqual({
+    deviceId: paired.actor.deviceId,
+    deviceEpoch: options.deviceEpoch,
+    ssh: true,
+  })
+  auditUnavailable = true
+  await expect(store.setLarkAutoReply({ ...input, enabled: false, requestId: rid() }, paired, options)).resolves.toMatchObject({
+    audited: false,
+  })
+  auditUnavailable = false
+  await store.remove('lark', current.revision, rid(), cli, commit)
+  const next = await install()
+  await expect(enable()).rejects.toMatchObject({ status: 410 })
+  expect(store.larkReplyGrant(next, current.revision)).toBeUndefined()
+})
+
+it('reserves one last receipt for revoking a live Lark grant without losing earlier requests', async () => {
+  const audit = { append: async () => ({ seq: 1, hash: 'a'.repeat(64) }) }
+  const { store, path } = await fixture({ audit })
+  const cli = { actor: { listener: 'cli', via: 'cli' } as const, authorize: () => {} }
+  const paired = { ...cli, actor: { ...cli.actor, deviceId: 'dev_' + 'p'.repeat(22) } }
+  const bundle = createPluginPackageTemplate('skill', 'lark')
+  bundle.manifest.version = '1.3.0'
+  const release = checkedPluginBundle(bundle)
+  const appliedRevision = release.revision
+  await store.stageCatalog({ pluginId: 'lark', revision: appliedRevision, requestId: rid() }, release, cli)
+  await store.apply('lark', appliedRevision, rid(), cli, async (_, commit) => commit())
+  const installId = installIdOf(store.get('lark'))
+  const grant = { enabled: true, installId, appliedRevision, requestId: rid() }
+  const revoke = { ...grant, enabled: false, requestId: rid() }
+  const options = { changed: vi.fn(), current: () => true }
+  await store.setLarkAutoReply(grant, paired, options)
+  await store.close()
+
+  const file = join(store.directory, 'assets.json')
+  const data = JSON.parse(await readFile(file, 'utf8')) as { receipts: Record<string, { id: string; hash: string }> }
+  for (let i = Object.keys(data.receipts).length; i < 10_000; i++)
+    data.receipts[i.toString(16).padStart(64, '0')] = { id: 'sample', hash: 'b'.repeat(64) }
+  const full = JSON.stringify(data) + '\n'
+  await writeFile(file, full)
+  const capped = await PluginAssets.open(path, { audit })
+  cleanups.push(() => capped.close())
+  const atLimit = { code: 'plugin-package-receipt-limit' }
+  await expect(capped.setLarkAutoReply({ ...grant, requestId: rid() }, paired, options)).rejects.toMatchObject(atLimit)
+  await capped.setLarkAutoReply(revoke, paired, options)
+  expect(capped.larkReplyGrant(installId, appliedRevision)).toBeUndefined()
+  const closed = await readFile(file, 'utf8')
+  expect(Buffer.byteLength(closed) - Buffer.byteLength(full)).toBeLessThanOrEqual(256)
+  await capped.close()
+
+  const reopened = await PluginAssets.open(path, { audit })
+  cleanups.push(() => reopened.close())
+  for (const request of [grant, revoke]) {
+    await expect(reopened.setLarkAutoReply(request, paired, options)).resolves.toMatchObject({ replay: true })
+    expect(reopened.larkReplyGrant(installId, appliedRevision)).toBeUndefined()
+    await expect(reopened.setLarkAutoReply({ ...request, requestId: rid() }, paired, options)).rejects.toMatchObject(atLimit)
+  }
+  expect(options.changed).toHaveBeenCalledTimes(2)
+  data.receipts['c'.repeat(64)] = { id: 'sample', hash: 'b'.repeat(64) }
+  await writeFile(file, JSON.stringify(data))
+  await expect(PluginAssets.open(path, { audit })).rejects.toMatchObject({ code: 'plugin-package-corrupt' })
+})
+
 it('updates only the same unmodified bundled release at a newer SemVer and stages without reapplying', async () => {
   const { path, store, actor } = await fixture()
   const id = 'catalog-example'

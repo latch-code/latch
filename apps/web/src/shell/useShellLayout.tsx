@@ -185,7 +185,7 @@ import { toggleUsage } from '../usage/surface.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { SHELL_COPY } from './copy.ts'
 import { describeFailure } from '../core/securityCopy.ts'
-import { canEditPluginPackages } from '../settings/pluginAssets.ts'
+import { canEditPluginPackages, useIsRemoteManaged } from '../settings/pluginAssets.ts'
 
 const COPY = defineCopy(
   {
@@ -370,11 +370,12 @@ export function useShellLayout({
   })
   // Plugins, apps and their market are this Mac's page's own; a layer has none.
   const canBrowseMarketplace = !layer && marketplaceAvailable(snapshot, navigator)
+  const sshPlugins = useIsRemoteManaged()
   const marketAccess = useMemo(() => deviceAccess(snapshot, currentShell(), api), [snapshot, api])
   const canAddPlugins =
     !layer
     && marketAccess.scopes.has('view')
-    && canEditPluginPackages(snapshot, marketAccess)
+    && canEditPluginPackages(snapshot, marketAccess, sshPlugins)
     && (snapshot.catalog?.features?.pluginExternalSources === true || snapshot.catalog?.features?.pluginNpmRegistry === true)
   const [marketplaceSource, setMarketplaceSource] = useState<MarketplaceTab>('bundled')
   const [marketplacePluginId, setMarketplacePluginId] = useState<string | null>(null)
@@ -758,7 +759,7 @@ export function useShellLayout({
   const [agentsFilter, setAgentsFilter] = useState<SessionFilter>('all')
   const [agentsExpanded, setAgentsExpanded] = useState(false)
   const allEntries = visibleEntries(
-    settingsSections(snapshot, access, remoteControl !== null),
+    settingsSections(snapshot, access, remoteControl !== null, sshPlugins),
     phone,
     agentsHere,
     listedApps(snapshot).length > 0,
@@ -2248,7 +2249,7 @@ export function useShellLayout({
     return () => cancelAnimationFrame(pending)
   }, [marketplace, settingsOpen])
   const manageMarketPlugin = (pluginId: string) => {
-    if (!marketplace || connection !== 'connected' || !canEditPluginPackages(snapshot, access)) return
+    if (!marketplace || connection !== 'connected' || !canEditPluginPackages(snapshot, access, sshPlugins)) return
     setSettings({ section: 'plugins', pluginId })
   }
   const openPluginSettings = (pluginId: string) => {
@@ -3900,7 +3901,7 @@ export function useShellLayout({
       if (document.querySelector('dialog:modal:not(.settings-overlay)') || remoteRestarting) return 'busy'
       if (!access.scopes.has('view') || connection === 'offline') return 'unavailable'
       if (target.kind === 'settings') {
-        if (!settingsSections(snapshot, access, remoteControl !== null).includes(target.section)) return 'unavailable'
+        if (!settingsSections(snapshot, access, remoteControl !== null, sshPlugins).includes(target.section)) return 'unavailable'
         openSettings(target.section)
         return 'opened'
       }
@@ -4521,6 +4522,7 @@ export function useShellLayout({
     manageProviders,
     folders,
     remoteControl,
+    sshPlugins,
     openSshTools,
     headless,
     remoteFolderDialog,

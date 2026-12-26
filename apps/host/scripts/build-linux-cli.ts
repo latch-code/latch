@@ -8,6 +8,7 @@ import { basename, join, relative } from 'node:path'
 import { build } from 'esbuild'
 import { z } from 'zod'
 import { buildNativeTls } from '@latch-code/link-client/build-native-tls'
+import { resolveWorkspaceEsbuild, stageLinuxEsbuild, type FetchEsbuildArchive, type LinuxEsbuildArch } from './bundled-esbuild.ts'
 import { hostBundleOptions, REPOSITORY_ROOT } from './host-bundle.ts'
 import { copyBundledLicenses, copyLicense, isMain, npmPack } from './npm-stage.ts'
 
@@ -39,6 +40,9 @@ export interface StageLinuxCliOptions {
   /** Bundle static web assets into `dist/web` (disabled by default: Linux runs as a pure headless Host Server). */
   includeWeb?: boolean
   webDir?: string
+  esbuildCacheDir?: string
+  fetchEsbuildArchive?: FetchEsbuildArchive
+  esbuildBinaries?: Partial<Record<LinuxEsbuildArch, string>>
 }
 
 export async function stageLinuxCli(outRoot: string = join(REPOSITORY_ROOT, 'dist/npm'), options: StageLinuxCliOptions | string = {}) {
@@ -78,7 +82,29 @@ export async function stageLinuxCli(outRoot: string = join(REPOSITORY_ROOT, 'dis
     .filter(item => item.external && !isBuiltin(item.path))
     .map(item => item.path)
   if (external.length) throw new Error(`Linux Host 仍依赖外部模块 ${[...new Set(external)].join('、')}`)
-  await copyBundledLicenses(Object.keys(built.metafile.inputs), directory)
+  const workspaceEsbuild = await resolveWorkspaceEsbuild()
+  const esbuildApiBuilt = await build({
+    absWorkingDir: REPOSITORY_ROOT,
+    entryPoints: { 'esbuild-api': workspaceEsbuild.main },
+    bundle: true,
+    platform: 'node',
+    target: 'node22',
+    format: 'cjs',
+    outfile: join(dist, 'esbuild-api.cjs'),
+    metafile: true,
+    sourcemap: false,
+    logLevel: 'warning',
+    logOverride: { 'require-resolve-not-external': 'silent' },
+  })
+  const stagedEsbuild = await stageLinuxEsbuild(dist, {
+    ...(normalized.esbuildCacheDir ? { cacheDir: normalized.esbuildCacheDir } : {}),
+    ...(normalized.fetchEsbuildArchive ? { fetchArchive: normalized.fetchEsbuildArchive } : {}),
+    ...(normalized.esbuildBinaries ? { binaries: normalized.esbuildBinaries } : {}),
+  })
+  await copyBundledLicenses(
+    [...Object.keys(built.metafile.inputs), ...Object.keys(esbuildApiBuilt.metafile.inputs), ...stagedEsbuild.inputs],
+    directory,
+  )
   await copyLicense(directory)
   if (includeWeb && index !== undefined) {
     await cp(web, join(dist, 'web'), { recursive: true })

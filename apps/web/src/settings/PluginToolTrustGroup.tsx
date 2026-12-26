@@ -9,6 +9,7 @@ import { NOTICE_COPY, presenceUnavailableText } from '../core/securityCopy.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { SettingsGroup, SettingsRow } from './common.tsx'
+import { useIsRemoteManaged } from './pluginAssets.ts'
 
 const RANK: Record<PluginToolTrust, number> = { ask: 0, session: 1, auto: 2 }
 const LEVELS: readonly PluginToolTrust[] = ['ask', 'session', 'auto']
@@ -22,6 +23,7 @@ const COPY = defineCopy(
     autoStatus: '不先问你',
     unregistered: '当前版本未注册这个工具，可恢复为默认。',
     captionLocal: '默认每次确认（高风险兜底）。放宽权限需在这台 Mac 上确认，收紧权限随时生效。',
+    captionSsh: '默认每次确认（高风险兜底）。经 SSH 调整工具权限立即生效并记录审计。',
     captionRemote: '默认每次确认（高风险兜底）。在这台设备上只能收紧权限，放宽需在 Mac 上确认。',
     widenOnMac: '放宽权限只能在这台 Mac 上确认',
     cannotWidenUnregistered: '当前版本未注册这个工具',
@@ -44,6 +46,7 @@ const COPY = defineCopy(
     autoStatus: 'No prompt',
     unregistered: 'Not registered by this version; you can reset it to default.',
     captionLocal: 'Plugin tools ask every time by default. Widening requires confirming on this Mac; tightening applies immediately.',
+    captionSsh: 'Plugin tools ask every time by default. Changes over SSH apply immediately and are recorded.',
     captionRemote: 'Plugin tools ask every time by default. You can tighten here; widening must be confirmed on the Mac.',
     widenOnMac: 'Confirm on this Mac to widen',
     cannotWidenUnregistered: 'Not registered by the current version',
@@ -82,6 +85,7 @@ export function PluginToolTrustGroup({
 }) {
   const api = useApi()
   useLocale()
+  const isRemoteManaged = useIsRemoteManaged()
   const [tools, setTools] = useState<PluginToolTrustItem[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -113,7 +117,7 @@ export function PluginToolTrustGroup({
   if (tools.length === 0 && !auditMissing) return null
 
   const hasRelaxed = tools.some(tool => tool.trust !== 'ask')
-  const presenceDown = presence?.status === 'unavailable'
+  const presenceDown = !isRemoteManaged && presence?.status === 'unavailable'
 
   const send = async (key: string, body: { toolName: string; trust: PluginToolTrust } | { reset: true }) => {
     if (busy !== null || disabled) return
@@ -181,7 +185,7 @@ export function PluginToolTrustGroup({
           </Button>
         )
       }
-      caption={local ? COPY.captionLocal : COPY.captionRemote}
+      caption={isRemoteManaged ? COPY.captionSsh : local ? COPY.captionLocal : COPY.captionRemote}
       captionIcon={local ? 'info' : 'lock'}>
       {tools.map(tool => {
         const displayName = tool.title ?? tool.name

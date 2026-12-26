@@ -34,6 +34,7 @@ import { AppError } from '@latch-code/sdk'
 import { BLOCKING_UNITS, canonicalJson, sha256Hex, redactKnownSecrets, redactSecrets } from '@latch-code/core/node-kit'
 import { AuditLog, readLatestAuditRecord, verifyAuditFile, type AuditActor } from '../src/audit.ts'
 import { renderLatchHelp } from './latch-help.ts'
+import { PluginCliError, runPluginCommand } from './latch-plugin-admin.ts'
 import { RelayCliError, runRelayCommand } from './latch-relay.ts'
 import { createOfflineTicket } from '../src/auth.ts'
 import { CustomizationStore } from '../src/customization.ts'
@@ -191,11 +192,17 @@ const VALUED_FLAGS = new Set([
   '--key',
   '--acme-email',
   '--bundle',
+  '--expect-revision',
+  '--registry',
+  '--plugin-id',
+  '--clear',
+  '--secret-stdin',
 ])
 const BOOLEAN_FLAGS = new Set([
   ALLOW_UPGRADE,
   '--behind-proxy',
   '--daemon',
+  '--delete-data',
   '--deny',
   '--dev',
   '--force',
@@ -204,9 +211,13 @@ const BOOLEAN_FLAGS = new Set([
   '--help',
   '--json',
   '--loopback',
+  '--npm',
   '--offline',
   '--purge-data',
   '--recheck',
+  '--refresh',
+  '--replace-local-draft',
+  '--reset',
   '--show-hidden',
   '--skip-accept',
   '--ssh',
@@ -495,11 +506,21 @@ async function planFor(dataDir: string, config: HostConfig, baseURL: string): Pr
   }
 }
 
-async function api(state: HostState, method: string, path: string, body?: unknown): Promise<unknown> {
+const PLUGIN_API_MAX_BYTES = 16 * 1024 * 1024
+
+async function api(
+  state: HostState,
+  method: string,
+  path: string,
+  body?: unknown,
+  timeoutMs = 10_000,
+  maxBytes?: number,
+): Promise<unknown> {
   const response = await unixRequest(state.socketPath, `/link/api/${path}`, {
     method,
     ...(body === undefined ? {} : { body }),
-    timeoutMs: 10_000,
+    timeoutMs,
+    ...(maxBytes === undefined ? {} : { maxBytes }),
   })
   if (response.status >= 200 && response.status < 300) return response.body
   const message =
@@ -1057,7 +1078,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       })
     }
     if (group === 'status' && command === undefined) {
-      const { status, info, needsRestart, uiMode, timezone } = await inspectHostLiveness(dataDir)
+      const { status, state, info, needsRestart, uiMode, timezone } = await inspectHostLiveness(dataDir)
       out(
         flags.has('--json')
           ? JSON.stringify({
@@ -1065,7 +1086,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
               dataDir,
               nodeVersion: process.versions.node,
               nodeCompatible: isCompatibleNodeVersion(process.versions.node),
-              ...(info
+              ...(info && state
                 ? {
                     version: info.version,
                     apiVersion: HOST_API_VERSION,
@@ -1074,6 +1095,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
                     devMode: info.devMode,
                     ...(info.presence.installedHelper ? { installedHelper: true } : {}),
                     hostId: info.hostId,
+                    socketPath: state.socketPath,
                     loopbackPort: Number(new URL(info.loopbackOrigin).port),
                     pid: info.pid,
                     needsRestart,
@@ -1960,6 +1982,18 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       }
       return 0
     }
+    if (group === 'plugin') {
+      const { state } = await runningHost(dataDir)
+      return await runPluginCommand({
+        command,
+        rest,
+        flags,
+        io,
+        out,
+        table,
+        api: (method, path, body, timeoutMs) => api(state, method, path, body, timeoutMs, PLUGIN_API_MAX_BYTES),
+      })
+    }
     if (group === 'relay') {
       const handled = await runRelayCommand({
         command,
@@ -2016,7 +2050,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     return 1
   } catch (error) {
     const message =
-      error instanceof CliError || error instanceof AppError || error instanceof RelayCliError
+      error instanceof CliError || error instanceof AppError || error instanceof RelayCliError || error instanceof PluginCliError
         ? error.message
         : error instanceof Error
           ? error.message

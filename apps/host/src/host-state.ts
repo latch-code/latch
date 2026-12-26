@@ -469,8 +469,9 @@ const MAX_INFO_BYTES = 64 * 1024
 export function unixRequest(
   socketPath: string,
   path: string,
-  init: { method?: string; body?: unknown; headers?: Record<string, string>; timeoutMs?: number } = {},
+  init: { method?: string; body?: unknown; headers?: Record<string, string>; timeoutMs?: number; maxBytes?: number } = {},
 ): Promise<{ status: number; body: unknown }> {
+  const limit = init.maxBytes ?? MAX_INFO_BYTES
   return new Promise((resolve, reject) => {
     const data = init.body === undefined ? undefined : JSON.stringify(init.body)
     const req = request(
@@ -492,7 +493,7 @@ export function unixRequest(
         let bytes = 0
         response.on('data', (chunk: Buffer) => {
           bytes += chunk.length
-          if (bytes > MAX_INFO_BYTES) {
+          if (bytes > limit) {
             req.destroy(new Error('response too large'))
             return
           }

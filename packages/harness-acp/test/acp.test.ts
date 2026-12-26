@@ -2817,6 +2817,23 @@ describe('ACP permission mode', () => {
     expect((await fixture.log()).filter(entry => entry.event === 'prompt-mode').map(entry => entry.mode)).toEqual(['yolo', 'default'])
   })
 
+  it('keeps the active wire for a mode change and reloads the changed CLI config on the next turn', async () => {
+    let digest = 'a'.repeat(64)
+    const fixture = await qwen({ FAKE_ACP_CAPS: 'resume,steer' }, { storeAccess: { configDigest: () => digest } })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'steerable', requestId: rid() })
+    await until(bridge, sessionId, detail => detail.liveText === 'working')
+    digest = 'b'.repeat(64)
+    await bridge.setConfig!(sessionId, 'mode', 'plan')
+    expect(await bridge.steer!(sessionId, 'finish', rid())).toBe('injected')
+    expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
+    expect(received(await fixture.log(), 'session/resume')).toHaveLength(0)
+
+    await bridge.prompt(sessionId, 'echo next', rid())
+    expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
+    expect(received(await fixture.log(), 'session/resume')).toHaveLength(1)
+  })
+
   it('rechecks an in-turn addition when permission changes during its authorization', async () => {
     const fixture = await qwen({ FAKE_ACP_CAPS: 'steer' })
     const bridge = await fixture.open()

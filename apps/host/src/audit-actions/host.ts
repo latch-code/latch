@@ -82,6 +82,8 @@ export const HOST_ACTIONS = {
       'disable',
       'delete',
       'rewire',
+      'lark-auto-reply-on',
+      'lark-auto-reply-off',
     ]),
     before: hex64,
     after: hex64,

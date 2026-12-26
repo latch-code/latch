@@ -17,6 +17,7 @@ import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { beforeHan, hereComputer } from '../core/securityCopy.ts'
+import { useRemoteManagedComputerName } from '../settings/pluginAssets.ts'
 import { SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginExternalSourceText, PluginRiskFacts } from '../settings/PluginMutationReview.tsx'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
@@ -38,7 +39,7 @@ const COPY = defineCopy(
     preview: '预览版本',
     listedVersion: (version: string) => `v${version}`,
     identity: '插件标识',
-    savedVersion: () => `${beforeHan(hereComputer())}上保存的版本`,
+    savedVersion: (computer = hereComputer()) => `${beforeHan(computer)}上保存的版本`,
     back: '返回查找',
     backInstalled: '返回已安装',
     backToList: '返回插件列表',
@@ -50,11 +51,11 @@ const COPY = defineCopy(
     invalid: '无法读取完整的插件审阅信息，请刷新后重试。',
     unknown: '暂时不知道这次操作是否完成。可重试同一请求。',
     retrySame: '重试同一请求',
-    update: () => ({
+    update: (computer = hereComputer()) => ({
       current: '已经保存这个版本。',
       older: '已保存的版本比这个版本更新。',
       'local-changes': '此插件有本地修改。请先查看已有插件。',
-      'different-source': `${beforeHan(hereComputer())}上已有插件使用此标识。`,
+      'different-source': `${beforeHan(computer)}上已有插件使用此标识。`,
       'same-version-changed': '这个版本的内容有改动。请先查看已有插件。',
     }),
   },
@@ -63,7 +64,7 @@ const COPY = defineCopy(
     preview: 'Preview release',
     listedVersion: (version: string) => `v${version}`,
     identity: 'Plugin ID',
-    savedVersion: () => `Version saved on ${hereComputer()}`,
+    savedVersion: (computer = hereComputer()) => `Version saved on ${computer}`,
     back: 'Back to search',
     backInstalled: 'Back to installed plugins',
     backToList: 'Back to plugin list',
@@ -75,11 +76,11 @@ const COPY = defineCopy(
     invalid: 'Couldn’t read the complete plugin review. Refresh and try again.',
     unknown: 'The outcome is unknown. You can retry the same request.',
     retrySame: 'Retry same request',
-    update: () => ({
+    update: (computer = hereComputer()) => ({
       current: 'This version is already saved.',
       older: 'The saved version is newer than this release.',
       'local-changes': 'The existing draft has local edits. Review the existing plugin first.',
-      'different-source': `Another plugin on ${hereComputer()} already uses this ID.`,
+      'different-source': `Another plugin on ${computer} already uses this ID.`,
       'same-version-changed': 'The contents changed within this version. Review the existing plugin first.',
     }),
   },
@@ -400,6 +401,7 @@ export function PluginExternalMarketplace({
   onManage: (id: string) => void
   browseFocus: () => void
 }) {
+  const computer = useRemoteManagedComputerName()
   const { found, preview, loading, selectingPath, busy, error, pending } = external
   const heading = useRef<HTMLHeadingElement>(null)
   const listId = useId()
@@ -474,12 +476,12 @@ export function PluginExternalMarketplace({
               <>
                 <SettingsRow title={COPY.identity} description={<VisibleText text={preview.entry.id} />} />
                 {installed?.version && installed.version !== preview.entry.version && !preview.review.comparison && (
-                  <SettingsRow title={COPY.savedVersion()} description={<VisibleText text={installed.version} />} />
+                  <SettingsRow title={COPY.savedVersion(computer)} description={<VisibleText text={installed.version} />} />
                 )}
               </>
             }
           />
-          {status && status !== 'available' && <InlineNotice>{COPY.update()[status]}</InlineNotice>}
+          {status && status !== 'available' && <InlineNotice>{COPY.update(computer)[status]}</InlineNotice>}
           <div className="plugin-asset-actions">
             {canStage && (
               <Button variant="primary" disabled={disabled || !!pending} loading={busy} onClick={external.save}>

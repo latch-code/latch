@@ -23,7 +23,7 @@ import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { beforeHan, hereComputer } from '../core/securityCopy.ts'
 import { Loading, SettingsFold, SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginRiskFacts } from '../settings/PluginMutationReview.tsx'
-import { downloadPluginBundle, pendingPluginChange } from '../settings/pluginAssets.ts'
+import { downloadPluginBundle, pendingPluginChange, useRemoteManagedComputerName } from '../settings/pluginAssets.ts'
 import { PluginExternalMarketplace, usePluginExternalMarketplace } from './PluginExternalMarketplace.tsx'
 import { pluginAddInput } from './pluginAddInput.ts'
 import { PluginFallbackCover, PluginMarketIcon } from './PluginArtwork.tsx'
@@ -49,13 +49,16 @@ const COPY = defineCopy(
     findHint:
       '例如 @team/plugin@1.2.3、https://git.example.com/team/plugins.git、git@git.example.com:team/plugins.git 或 ~/Projects/plugins。',
     npmFindHint: '例如 @team/plugin@1.2.3。省略版本时查找最新稳定版。',
-    inputInvalid: () => `输入 npm 包名、Git 仓库的 HTTPS 或 SSH 地址，或${hereComputer()}上的绝对路径。`,
+    inputInvalid: (computer = hereComputer()) => `输入 npm 包名、Git 仓库的 HTTPS 或 SSH 地址，或${computer}上的绝对路径。`,
     inputNpmInvalid: '输入 npm 包名，可在包名后加确切版本。',
     npmUnavailable: '当前工作台无法从 npm 添加插件。',
     configure: '配置 npm 源',
     registry: 'npm 源地址',
     optionalRegistry: 'npm 源地址（可选）',
     optionalRegistryHint: '留空使用官方源',
+    sshFindHint: (computer: string) =>
+      `文件夹路径和 Git 凭据都来自 ${computer}。使用 SSH 地址时，会用那台电脑的 SSH 密钥直接连接，不受 Latch 出站策略限制。`,
+    sshRegistryHint: (computer: string) => `填写 HTTPS 地址。保存后，${computer} 将从这个地址下载 npm 插件。`,
     registryHint: '填写 npm 源的 HTTPS 地址，可以包含镜像的路径前缀。保存新地址时需要在这台 Mac 上确认。',
     invalidRegistry: '使用不带用户名、密码、查询参数或片段的 HTTPS 地址。',
     official: '使用 npm 官方源',
@@ -73,8 +76,8 @@ const COPY = defineCopy(
     external: '从 Git 仓库或文件夹添加的插件',
     sourceGit: 'Git',
     sourceGithub: 'GitHub',
-    sourceFolder: '本机文件夹',
-    sourceBundle: '本机插件包',
+    sourceFolder: (computer?: string) => (computer ? `${computer} 上的文件夹` : '本机文件夹'),
+    sourceBundle: (computer?: string) => (computer ? `${computer} 上的插件包` : '本机插件包'),
     sourceNpm: 'npm',
     pendingCount: (count: number) => `${formatNumber(count)} 项待确认`,
     downloadedVersion: (version: string) => `已下载 v${version}`,
@@ -95,7 +98,7 @@ const COPY = defineCopy(
     replaces: (version: string, name: string) =>
       `用 npm 上的 ${name} ${version} 替换当前草稿会丢弃这份草稿的本地修改。已经应用的版本会继续使用。`,
     switchSource: '切换回下载此插件时使用的 npm 源，即可检查更新。',
-    conflict: () => `${beforeHan(hereComputer())}上的另一份插件已使用此标识。`,
+    conflict: (computer = hereComputer()) => `${beforeHan(computer)}上的另一份插件已使用此标识。`,
     active: '已启用',
     earlierActive: '较早版本仍在使用',
     disabled: '已停用',
@@ -104,7 +107,7 @@ const COPY = defineCopy(
     preview: '版本预览',
     identity: '安装标识',
     digest: '仓库提供的包摘要',
-    savedVersion: () => `${beforeHan(hereComputer())}上保存的版本`,
+    savedVersion: (computer = hereComputer()) => `${beforeHan(computer)}上保存的版本`,
     install: '审阅并安装',
     stageUpdate: '审阅更新',
     reviewRelease: (version: string) => `审阅 v${version} 更新`,
@@ -122,13 +125,17 @@ const COPY = defineCopy(
     findHint:
       'For example, @team/plugin@1.2.3, https://git.example.com/team/plugins.git, git@git.example.com:team/plugins.git, or ~/Projects/plugins.',
     npmFindHint: 'For example, @team/plugin@1.2.3. Omit the version for the latest stable release.',
-    inputInvalid: () => `Enter an npm package name, a Git repository HTTPS or SSH address, or an absolute path on ${hereComputer()}.`,
+    inputInvalid: (computer = hereComputer()) =>
+      `Enter an npm package name, a Git repository HTTPS or SSH address, or an absolute path on ${computer}.`,
     inputNpmInvalid: 'Enter an npm package name. You can append an exact version.',
     npmUnavailable: 'This workbench can’t add plugins from npm.',
     configure: 'Configure npm registry',
     registry: 'npm registry URL',
     optionalRegistry: 'npm registry URL (optional)',
     optionalRegistryHint: 'Leave blank for the official registry',
+    sshFindHint: (computer: string) =>
+      `Folder paths and Git credentials are on ${computer}. SSH URLs use that computer’s SSH keys and bypass Latch’s outbound policy.`,
+    sshRegistryHint: (computer: string) => `Enter an HTTPS URL. Once saved, ${computer} will download npm plugins from this registry.`,
     registryHint: 'Enter the registry’s HTTPS URL, including its path prefix if needed. Confirm a new address on this Mac.',
     invalidRegistry: 'Use an HTTPS URL without a username, password, query or fragment.',
     official: 'Use official npm registry',
@@ -146,8 +153,8 @@ const COPY = defineCopy(
     external: 'Plugins added from Git repositories or local folders',
     sourceGit: 'Git',
     sourceGithub: 'GitHub',
-    sourceFolder: 'Local folder',
-    sourceBundle: 'Local bundle',
+    sourceFolder: (computer?: string) => (computer ? `Folder on ${computer}` : 'Local folder'),
+    sourceBundle: (computer?: string) => (computer ? `Bundle on ${computer}` : 'Local bundle'),
     sourceNpm: 'npm',
     pendingCount: (count: number) => `${formatNumber(count)} pending`,
     downloadedVersion: (version: string) => `Downloaded v${version}`,
@@ -168,7 +175,7 @@ const COPY = defineCopy(
     replaces: (version: string, name: string) =>
       `Replacing the draft with ${name} ${version} from npm discards its local edits. The applied version stays active.`,
     switchSource: 'Switch back to the registry this plugin was downloaded from to check for updates.',
-    conflict: () => 'Another local plugin already uses this ID.',
+    conflict: (computer = hereComputer()) => `Another plugin on ${computer} already uses this ID.`,
     active: 'Enabled',
     earlierActive: 'Earlier version is still active',
     disabled: 'Disabled',
@@ -177,7 +184,7 @@ const COPY = defineCopy(
     preview: 'Version preview',
     identity: 'Plugin ID',
     digest: 'Registry package digest',
-    savedVersion: () => `Version saved on ${hereComputer()}`,
+    savedVersion: (computer = hereComputer()) => `Version saved on ${computer}`,
     install: 'Review and install',
     stageUpdate: 'Review update',
     reviewRelease: (version: string) => `Review v${version} update`,
@@ -307,6 +314,7 @@ export function usePluginAddMarketplace({
   onReview: (id: string, revision: string) => void
 }) {
   const api = useApi()
+  const computer = useRemoteManagedComputerName()
   const sourceKey = `${storageKey}:source`
   const stageKey = `${storageKey}:stage`
   const writeSignal = useMarketWriteScope(storageKey, editable && connected)
@@ -854,7 +862,7 @@ export function usePluginAddMarketplace({
           ref={inputRef}
           label={externalEnabled ? COPY.input : COPY.npmInput}
           placeholder="@team/plugin"
-          hint={externalEnabled ? COPY.findHint : COPY.npmFindHint}
+          hint={externalEnabled ? (computer ? COPY.sshFindHint(computer) : COPY.findHint) : COPY.npmFindHint}
           value={searchText}
           autoComplete="off"
           autoCapitalize="none"
@@ -896,7 +904,7 @@ export function usePluginAddMarketplace({
         </div>
       </form>
       {searchText.trim() && (!needle || (needle.kind === 'external' && !externalEnabled)) && (
-        <p className="plugin-market-note">{externalEnabled ? COPY.inputInvalid() : COPY.inputNpmInvalid}</p>
+        <p className="plugin-market-note">{externalEnabled ? COPY.inputInvalid(computer) : COPY.inputNpmInvalid}</p>
       )}
       {needle?.kind === 'npm' && !npmEnabled && <p className="plugin-market-note">{COPY.npmUnavailable}</p>}
       {registryShown && !wantedRegistry && <p className="plugin-market-note">{COPY.invalidRegistry}</p>}
@@ -947,7 +955,7 @@ export function usePluginAddMarketplace({
             type="url"
             label={COPY.registry}
             placeholder="https://registry.npmjs.org/"
-            hint={COPY.registryHint}
+            hint={computer ? COPY.sshRegistryHint(computer) : COPY.registryHint}
             value={sourcePending ? (sourcePending.registry ?? '') : address}
             autoComplete="off"
             spellCheck={false}
@@ -1052,7 +1060,7 @@ export function usePluginAddMarketplace({
                   installed?.version
                   && installed.version !== release.version
                   && !preview.value.review.comparison && (
-                    <SettingsRow title={COPY.savedVersion()} description={<VisibleText text={installed.version} />} />
+                    <SettingsRow title={COPY.savedVersion(computer)} description={<VisibleText text={installed.version} />} />
                   )
                 }
               />
@@ -1061,7 +1069,7 @@ export function usePluginAddMarketplace({
                   {installed.modified
                     ? COPY.modified
                     : !checkingUpdate
-                      ? COPY.conflict()
+                      ? COPY.conflict(computer)
                       : !preview.value.updateAvailable
                         ? COPY.same
                         : undefined}
@@ -1245,9 +1253,9 @@ export function usePluginAddMarketplace({
                           : source?.kind === 'git'
                             ? { icon: GitBranch, label: COPY.sourceGit }
                             : source?.kind === 'local-folder'
-                              ? { icon: Folder, label: COPY.sourceFolder }
+                              ? { icon: Folder, label: COPY.sourceFolder(computer) }
                               : source?.kind === 'local-bundle'
-                                ? { icon: FileArchive, label: COPY.sourceBundle }
+                                ? { icon: FileArchive, label: COPY.sourceBundle(computer) }
                                 : undefined
                       const location =
                         source?.kind === 'git' || source?.kind === 'github'

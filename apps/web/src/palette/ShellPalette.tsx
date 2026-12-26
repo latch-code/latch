@@ -205,7 +205,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     run()
   }
 
-  const allowed = settingsSections(localSnapshot, localAccess, shell.remoteControl !== null)
+  const allowed = settingsSections(localSnapshot, localAccess, shell.remoteControl !== null, shell.sshPlugins)
   const canSearchFiles =
     catalog?.features?.fileSearch === true && catalog.features.filePreview === true && readsProjectFiles(snapshot.device.dataScope)
   const canDefineAgents = allowed.includes('engines')

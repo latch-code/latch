@@ -8,6 +8,7 @@ sources:
   - apps/host/src/model-service-offers.ts
   - apps/host/src/plugin-wiring.ts
   - apps/host/src/plugin-replies.ts
+  - apps/host/src/plugin-assets.ts
   - apps/host/src/plugin-decisions.ts
   - apps/host/src/plugin-triggers.ts
   - apps/host/src/plugin-settings.ts
@@ -126,7 +127,9 @@ sources:
 
 ## 插件话题回复原消息
 
-- **私有记录与默认先审后发。** 插件随入站事件提交账号、原对话与路由字段，Host 在 `agents/plugin-replies.json`（仅 `view` + `dataScope: 'all'` 及有效原生正文窗口可读；快照只带待审定位与 `sourceReplyRevision`）持久化插件修订、Agent 与请求映射（崩溃重启按持久化请求 ID 与会话历史幂等补齐映射，不重调模型或重发）。Agent 以完整 `latch-reply` 围栏输出最终回答时提取为草稿；普通连接器默认先审后发（编辑需 `run`，批准需 `approve:elevated` 且绑定已审正文修订）。官方飞书连接器（≥ 1.3.0）在核验本机安装授权、唯一路由及机器人私聊或明确 `@` 群消息后支持接入即回复（人显式切回的先审后发跨换 Agent 保留）。
+- **私有记录与默认先审后发。** 插件随入站事件提交账号、原对话与路由字段，Host 在 `agents/plugin-replies.json`（仅 `view` + `dataScope: 'all'` 及有效原生正文窗口可读；快照只带待审定位与 `sourceReplyRevision`）持久化插件修订、Agent 与请求映射（崩溃重启按持久化请求 ID 与会话历史幂等补齐映射，不重调模型或重发）。Agent 以完整 `latch-reply` 围栏输出最终回答时提取为草稿；普通连接器默认先审后发（编辑需 `run`，批准需 `approve:elevated` 且绑定已审正文修订）。
+- **官方飞书。** 连接器从 1.3.0 起支持接入即回复。Host 核验安装的连接器和授权设备，连接器核验机器人、启用的唯一路由和原消息。有效范围为机器人私聊及明确 @ 机器人的群消息，新的符合条件的来信可直接回到原处。显式选择的先审后发随同一安装的机器人和飞书对话保留，更换接待 Agent 或 Latch 话题后仍生效。已经生成的草稿由人决定。发送前仍复核授权和目标。
+- **SSH 单独授权。** 通过无界面 Host 的 CLI 或 SSH 安装、更新和启用插件不会授予自动回复。桌面端的「允许飞书自动回复」单独提交安装 ID、已应用修订和请求 ID，主进程从配对记录读取真实设备 ID，先经该设备的认证连接登记这次开关操作，再经 SSH 提交。Host 只在内存中为每台设备保留最近一次登记，60 秒内限用一次，设备、权限世代和完整操作必须一致。设备凭据不进入 SSH 命令。Host 只接受经邀请配对的回环或 HTTPS 设备，核对活跃状态、全部数据、`view`、`run` 与 `approve:elevated`，记录授权来源和设备的 `replyEpoch`。这项授权仅适用于官方飞书的默认回复，逐会话授权仍需 `admin`。更换担保设备前先关闭旧授权。停用或换成非官方代码期间不直发，撤销设备或收窄所需权限后，原授权失效。重新授权只覆盖此后到达的消息，发送前再次核对会话规则、账号、设备、闲置期限与无人值守等级。资产和审计的严格格式从修订 5 起识别这项授权。
 - **切换直接回复（`direct`）。** `POST /tasks/:id/source-replies/:replyId/policy` 开启 `direct` 须经 `host.sock`、持 `all` + `view` + `run` + `admin` + `approve:elevated` 并通过 `policy.change` 本机确认，绑定 Latch 话题、Agent、插件安装与设置修订及平台账号/会话摘要（收回仅需可读该记录的 `admin` 设备，容忍审计失败）。直接回复仅适用于原始接收时间晚于本次授权且不晚于 Host 当前时间、无人从 Latch 亲自接话的无人值守连续来信；外发前先写审计并持久化操作 ID，失去回执时标为结果未知供只读核对，绝不自动盲目重发。
 
 ## 在原对话里回答 Agent 的提问

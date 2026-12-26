@@ -5,8 +5,8 @@ import { Button, CheckGlyph, Collapse, Dialog, FoldHeader, Icon, InlineNotice } 
 import { DiffHunks } from '../components/DiffView.tsx'
 import { BlockedLine, ConfirmationContent } from '../components/InlineConfirm.tsx'
 import { useInlineConfirmation } from '../core/confirmations.ts'
-import { CONFIRMATION_COPY } from '../core/securityCopy.ts'
-import { pluginChangeCopy } from './pluginAssets.ts'
+import { CONFIRMATION_COPY, PLUGIN_REACH_COPY } from '../core/securityCopy.ts'
+import { pluginChangeCopy, useRemoteManagedComputerName } from './pluginAssets.ts'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -33,10 +33,13 @@ const COPY = defineCopy(
     github: 'GitHub 仓库',
     git: 'Git 仓库',
     folder: '这台 Mac 上的文件夹',
+    folderOn: (computer: string) => `${computer} 上的文件夹`,
+    bundleOn: (computer: string) => `${computer} 上的插件包`,
     bundle: '这台 Mac 上的插件包',
     modified: (version: string) => `在 ${version} 版基础上的本地修改`,
     host: '工作台代码',
     hostWarning: '此插件的代码会获得这台 Mac 上 Latch 工作台进程的权限。',
+    hostWarningOn: (computer: string) => `此插件的代码会获得 ${computer} 上 Latch 工作台进程的权限。`,
     panelWarning: '此插件会在能看会话的设备上运行拥有 Latch 页面权限的代码。',
     hostRisk: '可以访问 Latch 工作台进程能读取的文件和凭据，也能启动程序和连接网络。',
     panel: '会话面板代码',
@@ -60,6 +63,7 @@ const COPY = defineCopy(
     added: '较已安装版本新增或放宽',
     removed: '较已安装版本移除或收窄',
     unapproved: '需要在这台 Mac 确认的能力',
+    unapprovedOn: (computer: string) => `确认后在 ${computer} 上授予的能力`,
     skills: '技能指令',
     skillsRisk: 'Agent 选用技能时会按其中的文字指令工作。',
     dataPanels: '静态面板',
@@ -127,10 +131,13 @@ const COPY = defineCopy(
     github: 'GitHub repository',
     git: 'Git repository',
     folder: 'Folder on this Mac',
+    folderOn: (computer: string) => `Folder on ${computer}`,
+    bundleOn: (computer: string) => `Plugin bundle on ${computer}`,
     bundle: 'Plugin bundle on this Mac',
     modified: (version: string) => `Locally edited from version ${version}`,
     host: 'Workbench code',
     hostWarning: 'This plugin runs code with the permissions of the Latch workbench process on this Mac.',
+    hostWarningOn: (computer: string) => `This plugin runs code with the permissions of the Latch workbench process on ${computer}.`,
     panelWarning: 'This plugin runs code with the Latch page’s permissions on devices that can view sessions.',
     hostRisk: 'Can access files and credentials available to the Latch workbench process, start programs and connect to the network.',
     panel: 'Session panel code',
@@ -154,6 +161,7 @@ const COPY = defineCopy(
     added: 'Added or expanded from the installed version',
     removed: 'Removed or narrowed from the installed version',
     unapproved: 'Capabilities requiring confirmation on this Mac',
+    unapprovedOn: (computer: string) => `Capabilities granted on ${computer} when you confirm`,
     skills: 'Skill instructions',
     skillsRisk: 'Agents use these written instructions when the skill is selected.',
     dataPanels: 'Static panels',
@@ -235,9 +243,12 @@ function capabilityLines(capabilities: AppCapabilities): string[] {
 }
 
 export function PluginSourceText({ source }: { source: PluginPackageReview['source'] }) {
+  const computer = useRemoteManagedComputerName()
   if (source.kind === 'external') {
     return (
-      <Listing items={[...externalSourceLines(source.source, source.path), ...(source.modified ? [COPY.modified(source.version)] : [])]} />
+      <Listing
+        items={[...externalSourceLines(source.source, computer, source.path), ...(source.modified ? [COPY.modified(source.version)] : [])]}
+      />
     )
   }
   if (source.kind === 'catalog' && source.commit) {
@@ -263,20 +274,21 @@ export function PluginSourceText({ source }: { source: PluginPackageReview['sour
   )
 }
 
-function externalSourceLines(source: PluginExternalSource, path?: string): string[] {
+function externalSourceLines(source: PluginExternalSource, computer: string | undefined, path?: string): string[] {
   const location =
     source.kind === 'github'
       ? [COPY.github, source.repository, source.ref + ' · ' + source.commit]
       : source.kind === 'git'
         ? [COPY.git, source.repository, source.ref + ' · ' + source.commit]
         : source.kind === 'local-folder'
-          ? [COPY.folder, source.directory]
-          : [COPY.bundle, source.file]
+          ? [computer ? COPY.folderOn(computer) : COPY.folder, source.directory]
+          : [computer ? COPY.bundleOn(computer) : COPY.bundle, source.file]
   return path ? [...location, path] : location
 }
 
 export function PluginExternalSourceText({ source }: { source: PluginExternalSource }) {
-  return <Listing items={externalSourceLines(source)} />
+  const computer = useRemoteManagedComputerName()
+  return <Listing items={externalSourceLines(source, computer)} />
 }
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -581,10 +593,13 @@ function PluginComparison({ comparison, pages }: { comparison: Comparison; pages
 }
 
 export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview; extra?: ReactNode }) {
+  const remoteComputer = useRemoteManagedComputerName()
   if (!isPluginPackageReview(review)) return <PluginReviewUnavailable />
   const comparison = review.comparison
   const findings = review.findings.filter(finding => !declarationFindings.has(finding.kind))
   const version = comparison ? `${comparison.version} → ${review.version}` : review.version
+  const hostWarningText = remoteComputer ? COPY.hostWarningOn(remoteComputer) : COPY.hostWarning
+  const unapprovedLabel = remoteComputer ? COPY.unapprovedOn(remoteComputer) : COPY.unapproved
   return (
     <div className="plugin-risk-facts" data-secure="">
       <SettingsGroup>
@@ -592,7 +607,7 @@ export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview
         <SettingsRow title={comparison ? COPY.versionChange : COPY.version} description={<VisibleText text={version} />} />
         {extra}
       </SettingsGroup>
-      {review.hostModules.length > 0 && <InlineNotice tone="warn">{COPY.hostWarning}</InlineNotice>}
+      {review.hostModules.length > 0 && <InlineNotice tone="warn">{hostWarningText}</InlineNotice>}
       {review.panels.length > 0 && <InlineNotice tone="warn">{COPY.panelWarning}</InlineNotice>}
       {comparison && <PluginComparison key={`${comparison.revision}:${review.revision}`} comparison={comparison} pages={review.pages} />}
       <SettingsGroup title={COPY.risk}>
@@ -625,7 +640,7 @@ export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview
                   items={[
                     COPY.pageScope,
                     ...(capabilities.length ? capabilities : [COPY.noCapabilities]),
-                    ...unapproved.map(item => COPY.unapproved + ' · ' + item),
+                    ...unapproved.map(item => unapprovedLabel + ' · ' + item),
                   ]}
                 />
               }
@@ -712,7 +727,7 @@ export function pluginEnabledBody(review: InstalledPluginReview | false) {
   return review ? { ...reviewedBody(review), enabled: true as const } : { requestId: newRequestId(), enabled: false as const }
 }
 
-function isInstalledPluginReview(value: unknown, revision: string): value is InstalledPluginReview {
+export function isInstalledPluginReview(value: unknown, revision: string): value is InstalledPluginReview {
   return isPluginPackageReview(value, revision) && typeof value.installId === 'string' && /^[A-Za-z0-9_-]{22}$/u.test(value.installId)
 }
 
@@ -793,6 +808,7 @@ export function PluginMutationReviewBody({
   error: string
   onRetry: () => void
 }) {
+  const computer = useRemoteManagedComputerName()
   const shown = review ?? (!error && isPluginPackageReview(fallback) ? fallback : null)
   return (
     <div className="plugin-risk-facts">
@@ -804,7 +820,9 @@ export function PluginMutationReviewBody({
       {shown ? (
         <>
           <PluginRiskFacts review={shown} />
-          {shown.confirmationRequired && !submitting && <InlineNotice tone="warn">{COPY.onMac}</InlineNotice>}
+          {(computer || shown.confirmationRequired) && !submitting && (
+            <InlineNotice tone="warn">{computer ? PLUGIN_REACH_COPY.confirmSsh(computer) : COPY.onMac}</InlineNotice>
+          )}
         </>
       ) : error ? (
         <InlineNotice tone="error" action={<Button onClick={onRetry}>{COPY.retry}</Button>}>

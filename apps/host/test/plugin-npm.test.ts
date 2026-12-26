@@ -14,6 +14,7 @@ import {
   type PluginPackageDetail,
 } from '@latch-code/protocol'
 import type { TestDevice } from '@latch-code/testkit'
+import { runPluginCommand } from '../scripts/latch-plugin-admin.ts'
 import { readNpmPlugin } from '../src/plugin-npm.ts'
 import { newerNpmVersion } from '../src/npm-source.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -111,6 +112,167 @@ function deferred() {
   })
   return { promise, resolve }
 }
+
+async function npmCli() {
+  const release: { version: string; kind: 'skill' | 'tool' } = { version: '1.0.0', kind: 'skill' }
+  const fetch = vi.fn(async (url: string) => {
+    const { version, kind } = release
+    const archive = archiveOf(version, [], kind)
+    const source = url.startsWith(registry) ? registry : NPM_OFFICIAL_PLUGIN_REGISTRY
+    return url.endsWith('.tgz')
+      ? new Response(Uint8Array.from(archive))
+      : Response.json({ name, version, dist: distribution(source, version, archive) })
+  })
+  const host = await startTestHost({ headless: true, pluginRegistryFetch: fetch })
+  cleanups.push(() => host.close())
+  const owner = await host.enroll({ listener: 'unix' })
+  const run = async (
+    command: string,
+    rest: string[],
+    options: { replace?: boolean; expected?: string; beforePreview?: () => Promise<void>; beforeResume?: () => Promise<void> } = {},
+  ): Promise<unknown> => {
+    const flags = new Map<string, string | true>([
+      ['--yes', true],
+      ['--json', true],
+    ])
+    if (options.replace) flags.set('--replace-local-draft', true)
+    if (options.expected) flags.set('--expect-revision', options.expected)
+    let output = ''
+    await runPluginCommand({
+      command,
+      rest,
+      flags,
+      io: { cwd: host.workspaceRoot, stdin: {}, stderr: { write: () => {} }, readSecret: async () => '' },
+      table: () => '',
+      out: text => {
+        output += text
+      },
+      api: async (method, path, body) => {
+        if (path === 'cli/plugin-packages/npm/preview') await options.beforePreview?.()
+        if (method === 'GET' && path === `cli/${route}`) await options.beforeResume?.()
+        const response = await host.raw('unix', `api/${path}`, { method, body })
+        if (!response.ok) throw new Error(`${path} returned ${response.status}: ${await response.text()}`)
+        return response.json()
+      },
+    })
+    return JSON.parse(output)
+  }
+  const current = async () => (await owner.json<{ package: PluginPackageDetail }>(route)).package
+  return { host, owner, release, fetch, run, current }
+}
+
+it('keeps drafts created or updated between listing packages and previewing an add', async () => {
+  const { owner, release, run, current } = await npmCli()
+  const createDraft = async () => {
+    await stage(owner, stageInput(await preview(owner)))
+    release.version = '1.1.0'
+  }
+  await expect(run('add', [name], { beforePreview: createDraft })).rejects.toThrow('插件草稿或安装记录已变化')
+  expect(await current()).toMatchObject({ state: 'draft', version: '1.0.0' })
+
+  release.version = '1.0.0'
+  await run('add', [name])
+  const stageUpdate = async () => {
+    release.version = '1.1.0'
+    await stage(owner, stageInput(await preview(owner, { name, pluginId: id }), true))
+    release.version = '1.2.0'
+  }
+  await expect(run('install', [name], { beforePreview: stageUpdate })).rejects.toThrow('插件草稿或安装记录已变化')
+  expect(await current()).toMatchObject({ state: 'update-available', version: '1.1.0', appliedVersion: '1.0.0' })
+})
+
+it('resumes an unapplied npm download on add and keeps an interrupted update disabled', async () => {
+  const { host, owner, release, fetch, run, current } = await npmCli()
+  const draft = await stage(owner, stageInput(await preview(owner)))
+  await expect(run('add', [name], { expected: '0'.repeat(64) })).rejects.toThrow('--expect-revision')
+  expect((await current()).state).toBe('draft')
+  fetch.mockClear()
+  expect(await run('add', [name], { expected: draft.revision })).toMatchObject({
+    package: { enabled: true, appliedRevision: draft.revision, review: { installId: draft.review.installId } },
+  })
+  // Only the preview reads the archive. The confirmed draft is already on the Host.
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith('.tgz'))).toHaveLength(1)
+  await run('disable', [id])
+  release.version = '1.1.0'
+  const update = await stage(owner, stageInput(await preview(owner, { name, pluginId: id }), true))
+  expect(await run('add', [name])).toMatchObject({ package: { enabled: false, appliedRevision: update.revision } })
+  expect(host.host.registry.list().some(plugin => plugin.id === id && plugin.enabled)).toBe(false)
+  await expect(run('add', [name])).rejects.toThrow('plugin-npm-not-newer')
+  expect((await current()).enabled).toBe(false)
+})
+
+it('does not resume a matching npm revision from a different installation, edited draft or registry', async () => {
+  const { owner, release, run, current } = await npmCli()
+  const previewed = await preview(owner)
+  const draft = await stage(owner, stageInput(previewed))
+  const beforeResume = async () => {
+    await owner.json(route, { method: 'DELETE', body: { requestId: randomUUID(), baseRevision: draft.revision } })
+    await stage(owner, stageInput(previewed))
+  }
+  await expect(run('add', [name], { beforeResume })).rejects.toThrow('插件安装记录或已应用的版本发生变化')
+  expect((await current()).review.installId).not.toBe(draft.review.installId)
+  await configure(owner, registry)
+  await expect(run('add', [name])).rejects.toThrow('插件来源、安装记录或草稿已变化')
+  await configure(owner, NPM_OFFICIAL_PLUGIN_REGISTRY)
+  release.version = '1.1.0'
+  const bundle = sample(release.version)
+  await owner.json(route, { method: 'PUT', body: { requestId: randomUUID(), baseRevision: draft.revision, bundle } })
+  await expect(run('add', [name])).rejects.toThrow('插件来源、安装记录或草稿已变化')
+  expect(await current()).toMatchObject({ state: 'draft', enabled: false, version: '1.1.0' })
+})
+
+it('keeps disabled npm updates inactive and distinguishes an unchanged release from an older or republished version', async () => {
+  const { host, release, run, current } = await npmCli()
+  await run('add', [name])
+  await run('disable', [id])
+  release.version = '1.1.0'
+  expect(await run('update', [id])).toMatchObject({ updated: [{ id, enabled: false, appliedVersion: '1.1.0' }] })
+  expect(host.host.registry.list().some(plugin => plugin.id === id && plugin.enabled)).toBe(false)
+  expect(await run('update', [id])).toEqual({ updated: [] })
+  await expect(run('update', [id], { expected: '0'.repeat(64) })).rejects.toThrow('--expect-revision')
+  release.kind = 'tool'
+  await expect(run('update', [id])).rejects.toThrow('版本号相同但内容不同')
+  release.version = '1.0.0'
+  await expect(run('update', [id])).rejects.toThrow('没有高于')
+  expect(await current()).toMatchObject({ enabled: false, appliedVersion: '1.1.0', state: 'applied' })
+  await run('enable', [id])
+  expect(host.host.registry.list().find(plugin => plugin.id === id)).toMatchObject({ enabled: true, version: '1.1.0' })
+})
+
+it('skips pending npm drafts in batches and only replaces the exact edited draft of a named, applied plugin', async () => {
+  const { owner, release, fetch, run, current } = await npmCli()
+  const draft = await stage(owner, stageInput(await preview(owner)))
+  const skipped = { updated: [], skipped: [id] }
+  fetch.mockClear()
+  expect(await run('update', [])).toEqual(skipped)
+  await expect(run('update', [id], { replace: true })).rejects.toThrow('尚未应用')
+  await expect(run('update', [], { replace: true })).rejects.toThrow('指定一个 npm 插件')
+  await expect(run('update', [''], { replace: true })).rejects.toThrow('指定一个 npm 插件')
+  expect(fetch).not.toHaveBeenCalled()
+  await owner.json(`${route}/apply`, { body: { requestId: randomUUID(), revision: draft.revision } })
+  const edit = async (text: string) => {
+    const { revision, bundle } = await current()
+    bundle.files[0]!.content = text
+    await owner.json(route, { method: 'PUT', body: { requestId: randomUUID(), baseRevision: revision, bundle } })
+  }
+  await edit('local work')
+  expect(await run('update', [])).toEqual(skipped)
+  await expect(run('update', [id])).rejects.toThrow('--replace-local-draft')
+  expect(fetch).not.toHaveBeenCalled()
+  await expect(run('update', [id], { replace: true })).rejects.toThrow('没有更高版本')
+  release.version = '1.1.0'
+  await expect(run('update', [id], { replace: true, beforePreview: () => edit('edited again') })).rejects.toThrow('草稿或安装记录已变化')
+  expect((await current()).bundle.files[0]!.content).toBe('edited again')
+  expect(await run('update', [id], { replace: true })).toMatchObject({ updated: [{ id, enabled: true, appliedVersion: '1.1.0' }] })
+
+  release.version = '1.2.0'
+  await stage(owner, stageInput(await preview(owner, { name, pluginId: id }), true))
+  fetch.mockClear()
+  expect(await run('update', [])).toEqual(skipped)
+  await expect(run('update', [id], { replace: true })).rejects.toThrow('待应用')
+  expect(fetch).not.toHaveBeenCalled()
+  expect(await current()).toMatchObject({ version: '1.2.0', appliedVersion: '1.1.0' })
+})
 
 it('uses the official source by default, stops reads on explicit opt-out and preserves completed requests after a switch', async () => {
   const official = NPM_OFFICIAL_PLUGIN_REGISTRY

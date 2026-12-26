@@ -94,6 +94,20 @@
     scroll-padding-block: var(--sp-8);
   }
 
+  .settings-content .plugin-market {
+    width: 100%;
+    padding: 0;
+  }
+
+  .settings-content .plugin-market-header {
+    display: none;
+  }
+
+  .settings-content .plugin-market-scroll {
+    overflow: visible;
+    padding-block-end: 0;
+  }
+
   .plugin-market-scroll:focus,
   .plugin-market-detail-scroll:focus,
   .plugin-market-section-title:focus {

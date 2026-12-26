@@ -27,6 +27,11 @@ const COPY = defineCopy(
 /** `<pluginId>/<appId>`, as `via.app` and a session's `origin.app` name a page. */
 export const appRef = (page: Pick<AppSummary, 'pluginId' | 'appId'>) => `${page.pluginId}/${page.appId}`
 
+export function appPageBase(page: Pick<AppSummary, 'pluginId' | 'appId' | 'placement'>, sshSettings = false): string {
+  const root = sshSettings && page.placement === 'settings' ? 'ssh-plugin-settings' : 'apps'
+  return `${root}/${encodeURIComponent(page.pluginId)}/pages/${encodeURIComponent(page.appId)}`
+}
+
 /** Whether a page is listed under 「应用」 (neither a plugin settings page nor a session sidebar panel page). */
 export function isStandaloneApp(page: Pick<AppSummary, 'placement'>): boolean {
   return page.placement !== 'settings' && page.placement !== 'panel'

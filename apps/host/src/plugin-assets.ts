@@ -32,6 +32,9 @@ import { appliedWiringSchema, type AppliedWiring } from './plugin-wiring.ts'
 
 const LIMIT = 64 * 1024 * 1024,
   MAX_RECEIPTS = 10000
+// One final receipt can revoke a live Lark grant at either limit. Never evict old requests to make room.
+const REVOCATION_BYTES = 256
+const FILE_LIMIT = LIMIT + REVOCATION_BYTES + 1 // Trailing newline.
 /** Earlier applied revisions a rollback can return to; the oldest go first when the asset budget is short. */
 export const ROLLBACK_REVISIONS = 5
 const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
@@ -71,9 +74,9 @@ const recordSchema = z.strictObject({
   appliedRevision: hash.optional(),
   enabled: z.boolean(),
   trusted: z.array(hash).max(128),
-  /** The device that first applied the conversational connector; its revoked grant never moves to another device. */
+  /** The installing desktop or the device explicitly authorized over SSH. A revoked grant never moves with an update. */
   larkReplyDevice: z
-    .strictObject({ deviceId: z.string().min(1).max(256), deviceEpoch: z.uuid().optional() })
+    .strictObject({ deviceId: z.string().min(1).max(256), deviceEpoch: z.uuid().optional(), ssh: z.literal(true).optional() })
     .nullable()
     .optional(),
   /** This record's own identity: a plugin created again under a deleted one's ID gets a new one (its pages' data and sessions). */
@@ -190,10 +193,25 @@ type Operation =
   | 'disable'
   | 'delete'
   | 'rewire'
+  | 'lark-auto-reply-on'
+  | 'lark-auto-reply-off'
+
+const mutationHash = (operation: Operation, id: string, payload: unknown) => sha256Hex(canonicalJson([operation, id, payload]))
+
+function hasLarkRevocation(state: State): boolean {
+  const record = state.packages.find(item => item.id === 'lark')
+  if (!record?.appliedRevision || record.larkReplyDevice !== null) return false
+  const installId = installIdOf(record)
+  const expected = mutationHash('lark-auto-reply-off', record.id, { installId, appliedRevision: record.appliedRevision })
+  return Object.values(state.receipts).some(item => item.id === record.id && item.reviewedInstallId === installId && item.hash === expected)
+}
+
 export interface PluginAssetActor {
-  actor: AuditActor & { deviceId: string }
+  actor: (AuditActor & { deviceId: string }) | { listener: 'cli'; via: 'cli'; deviceId?: never }
   authorize(): void
 }
+/** Receipt and rate-limit key only. A local shell is not an enrolled device. */
+export const actorPrincipalId = ({ actor }: PluginAssetActor): string => actor.deviceId ?? 'cli'
 interface Pending {
   state: State
   key: string
@@ -202,6 +220,7 @@ interface Pending {
   audited: boolean
 }
 export interface PluginAssetOptions {
+  beforeCliWiden?(): Promise<void>
   larkReplyDevice?(id: string): NonNullable<PluginAssetRecord['larkReplyDevice']> | undefined
   audit: Pick<AuditLog, 'append'>
   atomicFs?: AtomicWriteFs
@@ -227,10 +246,13 @@ const catalogPayload = ({ pluginId, revision, update }: PluginCatalogStage) => (
 export interface PluginReviewBinding {
   baseAppliedRevision?: string | null
   reviewedInstallId?: string
+  /** CLI updates keep the enabled state that was reviewed. */
+  expectedEnabled?: boolean
 }
 
 function reviewPayload(binding: PluginReviewBinding = {}): PluginReviewBinding {
   return {
+    ...(binding.expectedEnabled !== undefined ? { expectedEnabled: binding.expectedEnabled } : {}),
     ...(binding.baseAppliedRevision !== undefined ? { baseAppliedRevision: binding.baseAppliedRevision } : {}),
     ...(binding.reviewedInstallId !== undefined ? { reviewedInstallId: binding.reviewedInstallId } : {}),
   }
@@ -245,6 +267,8 @@ export function pluginEnablePayload(enabled: boolean, binding?: PluginReviewBind
 }
 
 function assertReviewBinding(record: PluginAssetRecord, binding: PluginReviewBinding | undefined): void {
+  if (binding?.expectedEnabled !== undefined && (!record.appliedRevision || binding.expectedEnabled !== record.enabled))
+    throw new AppError(409, 'plugin-package-changed', '插件的启用状态已变化，请重新审阅。')
   if (binding?.reviewedInstallId !== undefined && installIdOf(record) !== binding.reviewedInstallId)
     throw new AppError(409, 'plugin-package-changed', '插件安装记录已变化，请重新审阅。')
   if (binding?.baseAppliedRevision !== undefined && (record.appliedRevision ?? null) !== binding.baseAppliedRevision)
@@ -323,20 +347,24 @@ export class PluginAssets {
       const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
       try {
         const info = await fd.stat()
-        if (!info.isFile() || info.nlink !== 1 || info.mode & 0o077 || info.size > LIMIT || (uid !== undefined && info.uid !== uid))
+        if (!info.isFile() || info.nlink !== 1 || info.mode & 0o077 || info.size > FILE_LIMIT || (uid !== undefined && info.uid !== uid))
           throw new Error('Invalid private asset file')
-        const buffer = Buffer.alloc(Math.min(LIMIT + 1, Math.max(65536, info.size + 1)))
+        const buffer = Buffer.alloc(Math.max(65536, info.size + 1))
         let offset = 0
         while (offset < buffer.length) {
           const part = await fd.read(buffer, offset, buffer.length - offset, null)
           if (!part.bytesRead) break
           offset += part.bytesRead
         }
-        if (offset > LIMIT || offset === buffer.length) throw new Error('Asset budget')
+        if (offset > FILE_LIMIT || offset === buffer.length) throw new Error('Asset budget')
         state = stateSchema.parse(JSON.parse(buffer.subarray(0, offset).toString('utf8')))
+        const bytes = offset - (buffer[offset - 1] === 10 ? 1 : 0)
+        const receipts = Object.keys(state.receipts).length
         if (
           new Set(state.packages.map(record => record.id)).size !== state.packages.length
-          || Object.keys(state.receipts).length > MAX_RECEIPTS
+          || receipts > MAX_RECEIPTS + 1
+          || bytes > LIMIT + REVOCATION_BYTES
+          || ((receipts > MAX_RECEIPTS || bytes > LIMIT) && !hasLarkRevocation(state))
         )
           throw new Error('Duplicate or oversized records')
         for (const record of state.packages) {
@@ -425,6 +453,39 @@ export class PluginAssets {
       return undefined
     return record.larkReplyDevice ? { ...record.larkReplyDevice } : undefined
   }
+  setLarkAutoReply(
+    input: { enabled: boolean; requestId: string; installId: string; appliedRevision: string },
+    actor: PluginAssetActor & { actor: { deviceId: string } },
+    options: {
+      deviceEpoch?: string
+      current: (deviceId: string, epoch?: string, ssh?: true) => boolean
+      changed: () => void
+    },
+  ): Promise<PluginAssetMutation> {
+    const { enabled, requestId, installId, appliedRevision } = input
+    return this.change(
+      'lark',
+      enabled ? 'lark-auto-reply-on' : 'lark-auto-reply-off',
+      requestId,
+      { installId, appliedRevision },
+      actor,
+      state => {
+        const record = this.find(state, 'lark')
+        if (installIdOf(record) !== installId || record.appliedRevision !== appliedRevision || !officialLarkConversations(record))
+          throw new AppError(409, 'plugin-package-changed', '飞书插件已变化，请刷新后重试。')
+        const grant = record.larkReplyDevice
+        if (enabled && grant && grant.deviceId !== actor.actor.deviceId && options.current(grant.deviceId, grant.deviceEpoch, grant.ssh))
+          throw new AppError(409, 'plugin-package-changed', '另一台设备已授权自动回复。请先关闭，再在这台设备上开启。')
+        record.larkReplyDevice = enabled ? { deviceId: actor.actor.deviceId, deviceEpoch: options.deviceEpoch, ssh: true } : null
+      },
+      async (_, commit) => {
+        // A retry that finishes an uncertain write is a new activation. Reading an existing receipt is not.
+        await commit()
+        options.changed()
+      },
+      { reviewedInstallId: installId },
+    )
+  }
   officialContextPanelHash(): string | undefined {
     if (this.pending) return undefined
     const record = this.state.packages.find(item => item.id === 'context-insights')
@@ -453,9 +514,9 @@ export class PluginAssets {
     actor.authorize()
     rid.parse(requestId)
     if (this.pending) return undefined
-    const receipt = this.state.receipts[sha256Hex(canonicalJson([actor.actor.deviceId, requestId]))]
+    const receipt = this.state.receipts[sha256Hex(canonicalJson([actorPrincipalId(actor), requestId]))]
     if (!receipt) return undefined
-    if (receipt.hash !== sha256Hex(canonicalJson([operation, id, payload])))
+    if (receipt.hash !== mutationHash(operation, id, payload))
       throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同修改。')
     return this.mutationResult(id, receipt, true, true)
   }
@@ -485,8 +546,8 @@ export class PluginAssets {
     idSchema.parse(id)
     hash.parse(revision)
     rid.parse(requestId)
-    const key = sha256Hex(canonicalJson([actor.actor.deviceId, requestId]))
-    const trustKey = sha256Hex(canonicalJson([actor.actor.deviceId, pluginTrustRequestId(requestId)]))
+    const key = sha256Hex(canonicalJson([actorPrincipalId(actor), requestId]))
+    const trustKey = sha256Hex(canonicalJson([actorPrincipalId(actor), pluginTrustRequestId(requestId)]))
     if (this.pending && (![key, trustKey].includes(this.pending.key) || this.pending.id !== id)) this.certain()
     const record = this.find(this.pending?.state ?? this.state, id)
     if (record.revision !== revision) throw new AppError(409, 'plugin-package-changed', '插件草稿已变化，请重新检查后应用。')
@@ -495,11 +556,11 @@ export class PluginAssets {
   pendingAdoption(id: string, revision: string, requestId: string, actor: PluginAssetActor): boolean {
     actor.authorize()
     if (!this.pending || this.pending.id !== id) return false
-    const key = sha256Hex(canonicalJson([actor.actor.deviceId, requestId]))
+    const key = sha256Hex(canonicalJson([actorPrincipalId(actor), requestId]))
     return this.pending.key === key && this.pending.state.receipts[key]?.adopt?.revision === revision
   }
   checkReview(id: string, binding: PluginReviewBinding): void {
-    if (binding.reviewedInstallId !== undefined || binding.baseAppliedRevision !== undefined)
+    if (binding.expectedEnabled !== undefined || binding.reviewedInstallId !== undefined || binding.baseAppliedRevision !== undefined)
       assertReviewBinding(this.find(this.state, id), binding)
   }
   private find(state: State, id: string): PluginAssetRecord {
@@ -533,13 +594,20 @@ export class PluginAssets {
         actor.authorize()
         idSchema.parse(id)
         rid.parse(requestId)
-        const key = sha256Hex(canonicalJson([actor.actor.deviceId, requestId])),
-          intentHash = sha256Hex(canonicalJson([operation, id, payload]))
+        const key = sha256Hex(canonicalJson([actorPrincipalId(actor), requestId])),
+          intentHash = mutationHash(operation, id, payload)
         const result = (audited: boolean, replay = false) => this.mutationResult(id, this.state.receipts[key], audited, replay)
+        const reducing = operation === 'delete' || operation === 'disable' || operation === 'lark-auto-reply-off'
+        // An L3 session can start while the CLI is downloading a release or waiting in the write queue.
+        const checkCli = actor.actor.listener === 'cli' && !reducing ? this.options.beforeCliWiden : undefined
         if (this.pending) {
           const pending = this.pending
           if (pending.key !== key) this.certain()
           if (pending.hash !== intentHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同修改。')
+          if (checkCli) {
+            await checkCli()
+            actor.authorize()
+          }
           // Retrying an uncertain apply must reactivate its candidate before publishing; a previous candidate was rolled back.
           if (effect) await effect(pending.state, () => this.publish(pending))
           else await this.publish(pending)
@@ -550,14 +618,19 @@ export class PluginAssets {
           if (receipt.hash !== intentHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同修改。')
           return result(true, true)
         }
-        if (Object.keys(this.state.receipts).length >= MAX_RECEIPTS)
+        const revoking = operation === 'lark-auto-reply-off' && !!this.find(this.state, id).larkReplyDevice
+        if (Object.keys(this.state.receipts).length >= MAX_RECEIPTS + (revoking ? 1 : 0))
           throw new AppError(429, 'plugin-package-receipt-limit', '插件修改回执已满，请在电脑上整理记录。')
+        if (checkCli) {
+          await checkCli()
+          actor.authorize()
+        }
         const next = structuredClone(this.state)
         mutate(next)
         if (id === 'lark' && (operation === 'apply' || operation === 'rollback' || operation === 'enable')) {
           const record = this.find(next, id)
           if (record.larkReplyDevice === undefined && officialLarkConversations(record))
-            record.larkReplyDevice = this.options.larkReplyDevice?.(actor.actor.deviceId) ?? null
+            record.larkReplyDevice = actor.actor.deviceId ? (this.options.larkReplyDevice?.(actor.actor.deviceId) ?? null) : null
         }
         const imported = operation === 'import' ? this.find(next, id) : undefined
         const downloaded =
@@ -574,7 +647,7 @@ export class PluginAssets {
           ...(adopting?.appliedRevision ? { adopt: { revision: adopting.appliedRevision, installId: installIdOf(adopting) } } : {}),
         }
         stateSchema.parse(next)
-        if (Buffer.byteLength(JSON.stringify(next)) > LIMIT)
+        if (Buffer.byteLength(JSON.stringify(next)) > LIMIT + (revoking ? REVOCATION_BYTES : 0))
           throw new AppError(413, 'plugin-package-storage-limit', '插件资产达到 64 MiB 上限。')
         let audited = true
         try {
@@ -589,7 +662,7 @@ export class PluginAssets {
             },
           })
         } catch (cause) {
-          if (operation !== 'delete' && operation !== 'disable') throw cause
+          if (!reducing) throw cause
           audited = false
         }
         actor.authorize()
@@ -622,12 +695,12 @@ export class PluginAssets {
     actor: PluginAssetActor,
   ): Promise<PluginAssetMutation | undefined> {
     actor.authorize()
-    const key = sha256Hex(canonicalJson([actor.actor.deviceId, requestId]))
+    const key = sha256Hex(canonicalJson([actorPrincipalId(actor), requestId]))
     if (this.pending && this.pending.key !== key) this.certain()
     const state = this.pending?.state ?? this.state
     const receipt = state.receipts[key]
     if (!receipt) return undefined
-    if (!receipt.downloaded || receipt.hash !== sha256Hex(canonicalJson([operation, receipt.id, payload])))
+    if (!receipt.downloaded || receipt.hash !== mutationHash(operation, receipt.id, payload))
       throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同修改。')
     const record = state.packages.find(candidate => candidate.id === receipt.id)
     if (!record || receipt.downloaded !== installIdOf(record))
@@ -804,7 +877,7 @@ export class PluginAssets {
   ): Promise<PluginAssetMutation | undefined> {
     actor.authorize()
     rid.parse(requestId)
-    const key = sha256Hex(canonicalJson([actor.actor.deviceId, requestId]))
+    const key = sha256Hex(canonicalJson([actorPrincipalId(actor), requestId]))
     if (this.pending && this.pending.key !== key) this.certain()
     const state = this.pending?.state ?? this.state
     const receipt = state.receipts[key]
@@ -884,11 +957,16 @@ export class PluginAssets {
   }
   /** Turns 开发中 on or off for a draft imported from a session. */
   setDev(id: string, dev: boolean, requestId: string, actor: PluginAssetActor): Promise<PluginAssetMutation> {
+    if (dev && !actor.actor.deviceId) throw new AppError(403, 'local-only', '自动构建只能由这台电脑上的桌面端开启。')
     return this.change(id, 'dev', requestId, { dev }, actor, state => {
       const record = this.find(state, id)
       if (!record.source || record.source.kind === 'plugin')
         throw new AppError(409, 'app-draft-no-source', '自动构建只用于从会话导入的隔离页面。')
-      record.source = { sessionId: record.source.sessionId, dev, ...(dev ? { devDevice: actor.actor.deviceId } : {}) }
+      record.source = {
+        sessionId: record.source.sessionId,
+        dev,
+        ...(dev && actor.actor.deviceId ? { devDevice: actor.actor.deviceId } : {}),
+      }
     })
   }
   trust(id: string, executionHash: string, requestId: string, actor: PluginAssetActor): Promise<PluginAssetMutation> {
@@ -931,7 +1009,15 @@ export class PluginAssets {
         if (record.revision !== revision) throw new AppError(409, 'plugin-package-changed', '插件草稿已变化，请重新检查后应用。')
         if (record.executionHash && !record.trusted.includes(record.executionHash))
           throw new AppError(403, 'plugin-package-untrusted', '请先在这台电脑上批准插件的可执行内容。')
-        this.publishApplied(state, record, revision, structuredClone(record.bundle), pluginReviewSource(record, revision, true), approve)
+        this.publishApplied(
+          state,
+          record,
+          revision,
+          structuredClone(record.bundle),
+          pluginReviewSource(record, revision, true),
+          approve,
+          binding?.expectedEnabled,
+        )
         setWiring(record, wiring)
       },
       effect,
@@ -984,7 +1070,7 @@ export class PluginAssets {
     idSchema.parse(id)
     hash.parse(revision)
     rid.parse(requestId)
-    const key = sha256Hex(canonicalJson([actor.actor.deviceId, requestId]))
+    const key = sha256Hex(canonicalJson([actorPrincipalId(actor), requestId]))
     if (this.pending && (this.pending.key !== key || this.pending.id !== id)) this.certain()
     const record = this.find(this.pending?.state ?? this.state, id)
     if (this.pending && record.appliedRevision === revision && record.appliedBundle)
@@ -1000,6 +1086,7 @@ export class PluginAssets {
     bundle: PluginPackageBundle,
     origin: z.infer<typeof originSchema>,
     approve?: AppSet,
+    enabled = true,
   ): void {
     if (approve) record.approvedApps = structuredClone(approve)
     if (!withinApproved(capabilitySet(bundle.manifest), record.approvedApps))
@@ -1012,7 +1099,7 @@ export class PluginAssets {
     record.appliedBundle = bundle
     record.appliedRevision = revision
     record.appliedOrigin = origin
-    record.enabled = true
+    record.enabled = enabled
     if (!record.history?.length) delete record.history
     // Earlier snapshots give way to the asset budget before an apply would be refused for it.
     while (record.history?.length && Buffer.byteLength(JSON.stringify(state)) > LIMIT) {

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRecord, AgentSettings, HarnessInfo } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { createAcpAgentPlugin, forgetCommandLookups, personPathDirectories } from '@latch-code/harness-acp'
+import { AuditLog } from '../src/audit.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { resolveAccountDirectory } from '../src/harness-account.ts'
 
@@ -518,6 +519,43 @@ describe("a preset's own command", () => {
     const { desktop } = await presetHost(() => [join(root, 'bin')])
     const saved = await desktop.json<{ agent: AgentSettings }>('agents', { body: GOOSE })
     expect(saved.agent).toMatchObject({ id: 'goose', command: 'goose', args: ['acp'] })
+  })
+
+  it.each(['saved', 'removed'])('requires an audit before migrating the fnm pin of a %s preset', async state => {
+    const root = await folder('latch-fnm-pin-')
+    const dataDir = join(root, 'data')
+    const shell = join(root, 'fnm_multishells', 'legacy')
+    const install = join(root, 'installation')
+    const before = await program(join(shell, 'bin'), 'goose', root)
+    const first = await presetHost(() => [join(shell, 'bin')], dataDir)
+    await first.desktop.json('agents', { body: GOOSE })
+    if (state === 'removed') await first.desktop.json('agents/goose', { method: 'DELETE' })
+    await first.t.close()
+    await rename(shell, install)
+    await symlink(install, shell, 'dir')
+
+    const settings = async () => JSON.parse(await readFile(join(dataDir, 'settings.json'), 'utf8'))
+    const append = AuditLog.prototype.append
+    const fail = vi.spyOn(AuditLog.prototype, 'append').mockImplementation(async function (this: AuditLog, event) {
+      if (event.action === 'agent.defined') throw new Error('audit unavailable')
+      return append.call(this, event)
+    })
+    try {
+      const blocked = await presetHost(() => [join(install, 'bin')], dataDir)
+      expect((await settings()).presetBindings).toContainEqual({ presetId: 'goose', command: 'goose', path: before })
+      if (state === 'saved') expect((await settings()).agents[0].confirmedCommand).toBe(before)
+      await blocked.t.close()
+    } finally {
+      fail.mockRestore()
+    }
+
+    const restored = await presetHost(() => [join(install, 'bin')], dataDir)
+    expect((await settings()).presetBindings).toContainEqual({ presetId: 'goose', command: 'goose', path: join(install, 'bin', 'goose') })
+    expect((await audit(restored.t)).filter(entry => entry.action === 'agent.defined' && entry.detail.agentId === 'goose')).toMatchObject([
+      { detail: { created: true } },
+      { detail: { created: false } },
+    ])
+    if (state === 'removed') expect((await settings()).agents).toEqual([])
   })
 
   it('migrates a saved fnm_multishells confirmation to the same target across Host restarts and keeps existing sessions working, failing closed on another target', async () => {

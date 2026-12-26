@@ -857,6 +857,8 @@ export interface LatchShell {
   computers?: ShellComputers
   /** Present only on remote views backed by an SSH-managed computer. */
   remoteControl?: ShellRemoteControl
+  /** Only a separate SSH window served by this desktop's own UI can manage plugins. */
+  sshPluginManagement?: () => Promise<boolean>
   /** Parameterized SSH control plane on Mac's unified top-level workbench. */
   remoteControlForHost?: ShellRemoteControlForHost
   /** Opaque HTML frames with main-process network and WebRTC restrictions. */

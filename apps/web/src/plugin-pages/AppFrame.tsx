@@ -98,8 +98,10 @@ interface FrameProps {
     settings?: readonly PluginSettingField[]
     onPreviewOnly: (reason?: 'session' | 'plugin') => void
   }
-  /** This device is this computer (`host.sock`). */
+  /** The plugin can use local-only settings on the target computer. */
   local?: boolean
+  /** Only an applied settings page inside the SSH management UI uses the privileged bridge. */
+  sshSettings?: boolean
   /** The Host offers this device Latch terminals: a login runs in one. */
   terminals?: boolean
   /** Set when the frame fills the workbench panel (`AppsPage`), so its surfaces match the workbench canvas. */
@@ -126,6 +128,7 @@ export const AppFrame = memo(function AppFrame({
   onHeight,
   preview,
   local = false,
+  sshSettings = false,
   terminals = false,
   workbench = false,
 }: FrameProps) {
@@ -152,6 +155,7 @@ export const AppFrame = memo(function AppFrame({
     covered,
     preview,
     local,
+    sshSettings,
     terminals,
   })
   latest.current = {
@@ -168,6 +172,7 @@ export const AppFrame = memo(function AppFrame({
     covered,
     preview,
     local,
+    sshSettings,
     terminals,
   }
   const [start, setStart] = useState(0)
@@ -277,6 +282,7 @@ export const AppFrame = memo(function AppFrame({
             covered: () => latest.current.covered,
             activated: () => navigator.userActivation?.isActive === true,
             local: () => latest.current.local,
+            sshSettings: () => latest.current.sshSettings,
             editSetting: key =>
               new Promise(resolve => {
                 editor.current?.done(false)
@@ -437,6 +443,7 @@ export const AppFrame = memo(function AppFrame({
           <PluginSettingsGroup
             pluginId={page.pluginId}
             local={local}
+            {...(!local ? { fromPage: page } : {})}
             disabled={false}
             only={editing.key}
             onSaved={() => closeEditor(true)}

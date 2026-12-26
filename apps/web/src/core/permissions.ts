@@ -91,6 +91,13 @@ export function deviceAccess(snapshot: AppSnapshot, shell: LatchShell | null, ho
   return { legacy: false, local: host.own && isLocalDevice(device, shell), scopes, admin: scopes.has('admin'), device }
 }
 
+/** The desktop bridge also checks the SSH binding and the current directory grant before forwarding a plugin request. */
+export function canManagePluginsOverSsh(snapshot: AppSnapshot, access: DeviceAccess): boolean {
+  return (
+    snapshot.host?.runtime?.headless === true && access.device?.dataScope === 'all' && access.scopes.has('view') && access.scopes.has('run')
+  )
+}
+
 export const DEVICE_PERMISSION_COPY = defineCopy(
   { devMode: '开发模式：这台 Mac 上的程序可以修改 Latch 的代码', legacyHost: '这台 Mac 上的 Latch 还是旧版本，重新启动后才能确认设备。' },
   {

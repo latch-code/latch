@@ -789,6 +789,18 @@ function createComputers(options) {
     }
   }
 
+  function sshToolsBinding(hostId, projectId) {
+    const entry = entries.get(hostId)
+    if (
+      !entry
+      || entry.status.state !== 'online'
+      || !entry.directory?.sshAllowed
+      || (projectId !== undefined && !entry.directory.projects.some(item => item.id === projectId))
+    )
+      return
+    return sshBinding(hostId)
+  }
+
   async function attach(listed, store, options = {}) {
     // The encrypted record decides where the credential goes; a listed origin or SSH target that disagrees is not used.
     const bound = store.binding?.()
@@ -1518,16 +1530,11 @@ function createComputers(options) {
     /** The scheme handlers of a computer in the list. */
     proxyFor: hostId => entries.get(hostId)?.proxy,
     sshBinding,
-    sshToolsBinding(hostId, projectId) {
-      const entry = entries.get(hostId)
-      if (
-        !entry
-        || entry.status.state !== 'online'
-        || !entry.directory?.sshAllowed
-        || (projectId !== undefined && !entry.directory.projects.some(item => item.id === projectId))
-      )
-        return
-      return sshBinding(hostId)
+    sshToolsBinding,
+    sshPluginBinding(hostId) {
+      // An SSH-managed Mac still serves plugin requests as the paired device. Only headless Hosts accept the CLI route.
+      if (entries.get(hostId)?.lastSnapshot?.host?.runtime?.headless !== true) return
+      return sshToolsBinding(hostId, undefined)
     },
     sshMaster: hostId => logins.get(hostId)?.controlPath,
     requireSshIdentity: hostId => entries.get(hostId)?.directory?.directoryVersion === 1 || entries.get(hostId)?.record.kind === 'https',

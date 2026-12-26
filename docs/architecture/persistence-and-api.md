@@ -111,6 +111,8 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `POST /pairings` | 本机 `admin` 或本机匿名 | 签发回环 / HTTPS / SSH（绑定 `publicKey`，L3 活跃时 409 `presence-blocked`）一次性邀请 |
 | `GET /presence/pending`、`POST /presence/decide` | 仅 `host.sock` 匿名 CLI（带设备凭据 403） | Linux `latch confirm` 读取预览并按 `nonce` + `previewHash` 批准/拒绝 |
 | `/cli/fs/browse`、`/cli/projects…`、`/cli/harnesses…`、`/cli/providers…` | 仅 `host.sock` 匿名 CLI（带设备凭据 403） | 在线 CLI 与 SSH 控制面专用：扩权写入在 L3 活跃时拒 409 `presence-blocked`，先审计再落盘 |
+| `/cli/plugin-packages…`、`/cli/plugin-catalog`、`/cli/plugins…`、`/cli/apps/:pluginId/pages/:appId/…` | 仅无界面 Host 的 `host.sock` 匿名 CLI（带设备凭据 403 `cli-only`，其他监听入口 404，自动构建 `/dev` 403 `local-only`） | 暂存、构建、安装和管理插件包，调用已应用的设置页。按 `listener: cli`、`via: cli` 与 `stepup: shell-local` 留审计，不返回密钥。活跃 L3 期间扩权回 409 `presence-blocked`，仍允许停用、卸载、关闭自动回复与收紧工具信任 |
+| `POST /plugins/lark/auto-reply/prepare`、`GET` / `PUT /cli/plugins/lark/auto-reply` | 无界面 Host。登记走配对设备认证连接，查询和提交走 SSH 控制面的 `host.sock` | [飞书自动回复](security-rules.md#插件话题回复原消息)单独授权。提交须匹配 60 秒内该设备唯一一次有效登记，安装或启用插件不代为授权 |
 | `GET /native/info`、`/native/relay-files`、`/native/pairings…`、`/native/relays…`、`/native/relay-requests/:id`、`POST /native/relay-setup-terminal`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`info` 允许任意 `admin` 或本机匿名；`test` 允本机匿名；`relay-setup-terminal` 另需 `run` + `all`；加中继需本机确认） | 手机配对二维码与中继转发管理（[RELAY.md](../RELAY.md)） |
 | `/native/pairing`、`/native/verification…`、`/native/revocation…`、`/native/address-book`、`/native/proximity`、`/native/bulk(-upload)` | 原生链路连接设备 | 手机验证窗口、撤销证明、连接簿与受控大块传输 |
 | `GET` / `DELETE /confirmations/:id` | 发起该确认的本机设备 | 查询或取消进行中的本机确认票据 |

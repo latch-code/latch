@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { PluginSettingField, PluginSettingValue, PluginSettingsView } from '@latch-code/protocol'
+import type { AppPluginSettings, AppSummary, PluginSettingField, PluginSettingValue } from '@latch-code/protocol'
 import { Button, InlineNotice, SwitchRow, TextField } from '@latch-code/ui'
 import { ApiError, auditFailed, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { NOTICE_COPY } from '../core/securityCopy.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
+import { appPageBase, appRef } from '../plugin-pages/model.ts'
 import { Loading, SettingsGroup, SettingsRow } from './common.tsx'
 import { onPluginSettingsSaved, pluginSettingsSaved } from './pluginSettingsChanges.ts'
 
@@ -45,14 +46,14 @@ const settingsPath = (id: string) => `plugins/${encodeURIComponent(id)}/settings
 const localOnly = (field: PluginSettingField) => field.type === 'secret' || field.type === 'path'
 
 /** What the inputs show: the saved value, else the declared default. Secrets are never shown. */
-function shown(view: PluginSettingsView, field: PluginSettingField): string | boolean {
+function shown(view: AppPluginSettings, field: PluginSettingField): string | boolean {
   const value = view.values[field.key] ?? field.default
   if (field.type === 'boolean') return value === true
   return value === undefined ? '' : String(value)
 }
 
 /** The change to send: only fields whose input differs from what is saved; an emptied input clears. */
-function changes(view: PluginSettingsView, draft: Draft): Record<string, PluginSettingValue | null> | 'invalid' {
+function changes(view: AppPluginSettings, draft: Draft): Record<string, PluginSettingValue | null> | 'invalid' {
   const out: Record<string, PluginSettingValue | null> = {}
   for (const field of view.fields) {
     if (!Object.hasOwn(draft, field.key)) continue
@@ -85,6 +86,7 @@ export function PluginSettingsGroup({
   local,
   disabled,
   only,
+  fromPage,
   onSaved,
 }: {
   pluginId: string
@@ -92,11 +94,16 @@ export function PluginSettingsGroup({
   disabled: boolean
   /** Just this field, in the editor a plugin page opens (`plugin.settings.edit`). */
   only?: string
+  /** An ordinary remote page may open the single-field editor without entering the SSH management channel. */
+  fromPage?: Pick<AppSummary, 'appId' | 'revision'>
   onSaved?: () => void
 }) {
   const api = useApi()
   useLocale()
-  const [view, setView] = useState<PluginSettingsView | null>(null)
+  const page = fromPage && { pluginId, appId: fromPage.appId, revision: fromPage.revision }
+  const path = page ? `${appPageBase(page)}/settings` : settingsPath(pluginId)
+  const readPath = page ? `${path}?revision=${encodeURIComponent(page.revision)}` : path
+  const [view, setView] = useState<AppPluginSettings | null>(null)
   const [draft, setDraft] = useState<Draft>({})
   const [editing, setEditing] = useState<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = useState(false)
@@ -113,14 +120,14 @@ export function PluginSettingsGroup({
     const controller = new AbortController()
     loadRequest.current = controller
     try {
-      const next = await api<PluginSettingsView>(settingsPath(pluginId), { signal: controller.signal })
+      const next = await api<AppPluginSettings>(readPath, { signal: controller.signal })
       if (controller.signal.aborted) return
       setView(next)
       setError('')
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
     }
-  }, [api, pluginId])
+  }, [api, readPath])
   useEffect(() => {
     setView(null)
     setDraft({})
@@ -160,7 +167,7 @@ export function PluginSettingsGroup({
 
   const save = async () => {
     if (busy || change === 'invalid' || !dirty) return
-    const body = { baseRevision: view.revision, values: change }
+    const body = { baseRevision: view.revision, values: change, ...(page ? { via: { app: appRef(page), revision: page.revision } } : {}) }
     const key = JSON.stringify(body)
     const requestId = pending.current?.key === key ? pending.current.requestId : newRequestId()
     pending.current = { key, requestId }
@@ -168,7 +175,7 @@ export function PluginSettingsGroup({
     setError('')
     setAuditMissing(false)
     try {
-      const next = await api<PluginSettingsView>(settingsPath(pluginId), {
+      const next = await api<AppPluginSettings>(path, {
         method: 'PUT',
         body: { requestId, ...body },
         onHeaders: headers => setAuditMissing(auditFailed(headers)),

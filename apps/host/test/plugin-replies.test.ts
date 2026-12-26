@@ -514,6 +514,42 @@ it('keeps a saved permission across a restart and recovers earlier turns for rev
   expect(reopened.ticket(fresh, session)).toBeUndefined()
 })
 
+it('uses an SSH grant only for fresh Lark defaults and rechecks the device before sending', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'ssh-lark-'))
+  paths.push(dataDir)
+  const now = Date.UTC(2026, 0, 1)
+  let since = now - 1
+  let active = true
+  const epoch = randomUUID()
+  const store = await PluginReplies.open({
+    dataDir,
+    now: () => now,
+    larkDefaults: () => ({ since, deviceId: 'paired', deviceEpoch: epoch, ssh: true }),
+    grantCurrent: (id, current, ssh) => active && ssh === true && id === 'paired' && current === epoch,
+  })
+  stores.push(store)
+  const event = binding({
+    settingsRevision: 'b'.repeat(64),
+    source: {
+      ...source,
+      target: { app: 'app', bot: 'bot', chat: 'chat', message: 'message' },
+      conversation: { kind: 'private', key: 'c'.repeat(64) },
+      receivedAt: new Date(now).toISOString(),
+    },
+  })
+  const ticket = store.ticket(event, undefined)
+  await store.bind(event, undefined, undefined, ticket)
+  await store.attach(event.turnRequestId, session)
+  const row = store.list(session)[0]!
+  expect(store.directDevice(session, row.id)).toBe('paired')
+  active = false
+  expect(store.directDevice(session, row.id)).toBeUndefined()
+  active = true
+  since = now
+  expect(store.directDevice(session, row.id)).toBeUndefined()
+  expect(store.ticket(event, session)).toBeUndefined()
+})
+
 it('directly delivers fresh original Lark messages only, retains review across upgrades and never replays an older answer', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'lark-conversation-'))
   paths.push(dataDir)

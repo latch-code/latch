@@ -21,6 +21,7 @@ import type {
 } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import type { PluginRegistry } from '@latch-code/core'
+import type { StepupMethod } from './audit.ts'
 import { json, jsonBody, safeDecode } from './http-util.ts'
 import {
   PluginAssets,
@@ -33,6 +34,7 @@ import {
   type PluginAssetMutation,
   type PluginAssetDescriptor,
   type PluginAssetEffect,
+  actorPrincipalId,
   describePluginAsset,
   installIdOf,
   matchesNpmOrigin,
@@ -51,7 +53,7 @@ import { readNpmPlugin } from './plugin-npm.ts'
 import { npmPreviewSchema, npmRegistryChanged, npmRegistryUpdateSchema, npmRegistryUrl, npmStageSchema } from './npm-source.ts'
 import type { FetchLike } from './egress.ts'
 import type { AuthorizeGit } from './plugin-external-reader.ts'
-import { catalogUpdate } from './plugin-catalog.ts'
+import { catalogUpdate, forwardedCatalog, forwardedIndexSchema, forwardedReleaseSchema } from './plugin-catalog.ts'
 import { createOfficialCatalog } from './plugin-official-catalog.ts'
 import { pluginReviewSource, reviewPluginPackage } from './plugin-package-review.ts'
 import { externalPluginRoutes } from './plugin-external-routes.ts'
@@ -73,6 +75,7 @@ const revisionSchema = z.strictObject({ requestId, revision: hash })
 const applySchema = revisionSchema.extend(reviewFields),
   deleteSchema = z.strictObject({ requestId, baseRevision: hash, deleteData: z.boolean().optional() }),
   enabledSchema = z.strictObject({ requestId, enabled: z.boolean(), ...reviewFields })
+const cliApplySchema = applySchema.extend({ expectedEnabled: z.boolean().optional() })
 const catalogPreviewSchema = z.strictObject({ pluginId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u) })
 const catalogCheckSchema = z.strictObject({ force: z.boolean().optional() })
 const catalogStageSchema = catalogPreviewSchema.extend({
@@ -80,6 +83,8 @@ const catalogStageSchema = catalogPreviewSchema.extend({
   revision: hash,
   update: z.strictObject({ installId: z.string().regex(/^[A-Za-z0-9_-]{22}$/u), baseRevision: hash }).optional(),
 })
+const forwardedPreviewSchema = catalogPreviewSchema.extend({ offlineCatalog: forwardedReleaseSchema.optional() })
+const forwardedStageSchema = catalogStageSchema.extend({ offlineCatalog: forwardedReleaseSchema.optional() })
 const reviewQuerySchema = z.strictObject({ operation: z.enum(['apply', 'rollback', 'enable']), revision: hash })
 export interface PluginApplyConfirmation extends PluginReviewBinding {
   id: string
@@ -109,6 +114,7 @@ export interface PluginAppTrust {
   capabilitiesHash: string
   operation: 'apply' | 'rollback'
   trust: 'confirmed' | 'capabilities-approved'
+  stepup?: StepupMethod
 }
 /** What a build records in the audit: the result and the bundles' hashes, never the source. */
 export interface PluginBuildAudit {
@@ -156,7 +162,9 @@ interface Options<Caller> {
   registry: PluginRegistry
   installedIds?: Set<string>
   authorize(caller: Caller): PluginAssetActor
-  confirm(req: IncomingMessage, caller: Caller, input: PluginApplyConfirmation): Promise<void>
+  beforeEnable?(caller: Caller): Promise<void>
+  isCliAdmin?(caller: Caller): boolean
+  confirm(req: IncomingMessage, caller: Caller, input: PluginApplyConfirmation): Promise<StepupMethod | void>
   /** Audits a page trust decision; a failure refuses the apply. */
   appTrust?(caller: Caller, input: PluginAppTrust): Promise<void>
   /** After a plugin is deleted: removes its page data when its owner asked for it (`remove`), or only lets go of it. */
@@ -274,6 +282,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     file: join(assets.directory, 'official-catalog.tar.gz'),
     ...(options.log ? { log: options.log } : {}),
   })
+  const forwarded = forwardedCatalog(officialCatalog.get)
   const installedIds = options.installedIds ?? new Set<string>()
   const namespace = (id: string) => {
     if (!installedIds.has(id) && registry.state(id))
@@ -461,26 +470,35 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     // What it wires is read now and confirmed with everything else: a new or changed item needs the confirmation even
     // for a package without code, and for a snapshot whose code was trusted before.
     const wiring = options.wiring?.plan(id, bundle.manifest)
-    if (untrusted || widens || wiring?.widens)
-      await options.confirm(req, caller, {
-        id,
-        name: bundle.manifest.name,
-        revision,
-        installId: owner.owner,
-        version: bundle.manifest.version,
-        ...(binding.baseAppliedRevision !== undefined ? { baseAppliedRevision: binding.baseAppliedRevision } : {}),
-        ...(binding.reviewedInstallId !== undefined ? { reviewedInstallId: binding.reviewedInstallId } : {}),
-        ...(untrusted ? { executionHash: untrusted } : {}),
-        ...(untrusted && serviceLogins.length ? { serviceLogins } : {}),
-        hostModules: bundle.manifest.host?.length ?? 0,
-        clientPanels: bundle.manifest.panels?.length ?? 0,
-        ...(contextPanels ? { contextPanels } : {}),
-        ...(widens ? { apps, capabilitiesHash } : {}),
-        ...(adoptsData ? { adoptsData } : {}),
-        ...(wiring?.items.length ? { wiring: { items: wiring.items, hash: wiring.hash } } : {}),
-      })
+    const stepup =
+      untrusted || widens || wiring?.widens
+        ? await options.confirm(req, caller, {
+            id,
+            name: bundle.manifest.name,
+            revision,
+            installId: owner.owner,
+            version: bundle.manifest.version,
+            ...(binding.baseAppliedRevision !== undefined ? { baseAppliedRevision: binding.baseAppliedRevision } : {}),
+            ...(binding.reviewedInstallId !== undefined ? { reviewedInstallId: binding.reviewedInstallId } : {}),
+            ...(untrusted ? { executionHash: untrusted } : {}),
+            ...(untrusted && serviceLogins.length ? { serviceLogins } : {}),
+            hostModules: bundle.manifest.host?.length ?? 0,
+            clientPanels: bundle.manifest.panels?.length ?? 0,
+            ...(contextPanels ? { contextPanels } : {}),
+            ...(widens ? { apps, capabilitiesHash } : {}),
+            ...(adoptsData ? { adoptsData } : {}),
+            ...(wiring?.items.length ? { wiring: { items: wiring.items, hash: wiring.hash } } : {}),
+          })
+        : undefined
     if (apps.length)
-      await options.appTrust?.(caller, { id, revision, capabilitiesHash, operation, trust: widens ? 'confirmed' : 'capabilities-approved' })
+      await options.appTrust?.(caller, {
+        id,
+        revision,
+        capabilitiesHash,
+        operation,
+        trust: widens ? 'confirmed' : 'capabilities-approved',
+        ...(widens && stepup ? { stepup } : {}),
+      })
     return {
       approve: widens ? set : undefined,
       capabilitiesHash,
@@ -509,19 +527,23 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
   const activate =
     (id: string, actor: PluginAssetActor): PluginAssetEffect =>
     async (state, commit) => {
+      const record = state.packages.find(item => item.id === id)!
+      // A disabled installation has no active generation. Publishing the new snapshot must never execute it.
+      if (!record.enabled) {
+        actor.authorize()
+        await commit()
+        return
+      }
       await options.unmount(id)
       actor.authorize()
       try {
         await registry.replace(
-          installedAssetPlugin(
-            assets,
-            state.packages.find(record => record.id === id)!,
-          ),
+          installedAssetPlugin(assets, record),
           async () => {
             actor.authorize()
             await commit()
           },
-          { revision: state.packages.find(record => record.id === id)!.appliedRevision },
+          { revision: record.appliedRevision },
         )
         installedIds.add(id)
         options.settingsDeclared?.(id)
@@ -607,7 +629,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     async handle(req: IncomingMessage, res: ServerResponse, caller: Caller, path: string, method: string): Promise<boolean> {
       if (path !== '/link/api/plugin-packages' && !path.startsWith('/link/api/plugin-packages/')) return false
       const actor = options.authorize(caller)
-      const deviceId = actor.actor.deviceId
+      const deviceId = actorPrincipalId(actor)
       const pool = method === 'GET' || method === 'HEAD' || (method === 'POST' && readPostPaths.has(path)) ? readPool : writePool
       const count = pool.devices.get(deviceId) ?? 0
       if (pool.active >= pool.maxTotal || count >= pool.maxPerDevice)
@@ -652,8 +674,16 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
         const catalogRoute = /^\/link\/api\/plugin-packages\/catalog\/(check|preview|stage)$/u.exec(path)
         if (catalogRoute) {
           if (method !== 'POST') throw new AppError(404, 'not-found', '接口不存在。')
+          const cli = options.isCliAdmin?.(caller) === true
           if (catalogRoute[1] === 'check') {
-            const { force } = catalogCheckSchema.parse(await jsonBody(req))
+            const body = await jsonBody(req)
+            if (cli && body && typeof body === 'object' && 'offlineCatalog' in body) {
+              const { offlineCatalog } = forwardedIndexSchema.parse(body)
+              actor.authorize()
+              json(res, forwarded.check(offlineCatalog, assets.descriptors()))
+              return true
+            }
+            const { force } = catalogCheckSchema.parse(body)
             const { releases, failure } = await whileConnected(
               res,
               officialCatalog.checkAll(() => actor.authorize(), force),
@@ -679,9 +709,13 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             return true
           }
           if (catalogRoute[1] === 'preview') {
-            const { pluginId } = catalogPreviewSchema.parse(await jsonBody(req))
+            const input: z.infer<typeof forwardedPreviewSchema> = cli
+              ? forwardedPreviewSchema.parse(await jsonBody(req, PLUGIN_PACKAGE_BYTES + 65536))
+              : catalogPreviewSchema.parse(await jsonBody(req))
+            const { pluginId } = input
+            const fromDesktop = input.offlineCatalog ? forwarded.release(pluginId, input.offlineCatalog) : undefined
             // A Host that has no catalog yet reads it once for the person asking, as their own check would.
-            if (!officialCatalog.list().length) {
+            if (!fromDesktop && !officialCatalog.list().length) {
               const { failure } = await whileConnected(
                 res,
                 officialCatalog.checkAll(() => actor.authorize()),
@@ -689,7 +723,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
               actor.authorize()
               if (failure) throw failure
             }
-            const release = officialCatalog.get(pluginId)
+            const release = fromDesktop ?? officialCatalog.get(pluginId)
             if (!release) throw new AppError(404, 'plugin-catalog-not-found', '官方目录没有这个插件。')
             const { checked, commit } = release
             const record = assets.has(pluginId) ? assets.get(pluginId) : undefined
@@ -712,13 +746,16 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             } satisfies PluginCatalogPreview)
             return true
           }
-          const input = catalogStageSchema.parse(await jsonBody(req))
+          const input: z.infer<typeof forwardedStageSchema> = cli
+            ? forwardedStageSchema.parse(await jsonBody(req, PLUGIN_PACKAGE_BYTES + 65536))
+            : catalogStageSchema.parse(await jsonBody(req))
           await options.serial(actor, async () => {
             const previous = await assets.replayCatalog(input, actor)
             if (previous) return reply(previous, 201)
             namespace(input.pluginId)
-            // Staging never asks GitHub: it takes exactly the revision that was previewed, or asks for a new preview.
-            const release = officialCatalog.at(input.pluginId, input.revision)
+            const release = input.offlineCatalog
+              ? forwarded.release(input.pluginId, input.offlineCatalog, input.revision)
+              : officialCatalog.at(input.pluginId, input.revision)
             if (!release) {
               if (officialCatalog.list().length && !officialCatalog.get(input.pluginId))
                 throw new AppError(404, 'plugin-catalog-not-found', '官方目录没有这个插件。')
@@ -988,7 +1025,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           return true
         }
         if (method === 'POST' && action === 'apply') {
-          const input = applySchema.parse(await jsonBody(req))
+          const input = (options.isCliAdmin?.(caller) ? cliApplySchema : applySchema).parse(await jsonBody(req))
           actor.authorize()
           const handled = await options.serial(actor, async () => {
             const replay = assets.replay(id, 'apply', input.requestId, pluginApplyPayload(input.revision, input), actor)
@@ -1093,6 +1130,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
         }
         if (method === 'POST' && action === 'enabled') {
           const input = enabledSchema.parse(await jsonBody(req))
+          if (input.enabled) await options.beforeEnable?.(caller)
           actor.authorize()
           await options.serial(actor, async () => {
             if (input.enabled) {

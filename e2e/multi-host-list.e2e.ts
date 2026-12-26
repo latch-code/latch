@@ -648,9 +648,14 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
 
       // Unified New Agent form creates a native Agent directly on the selected computer via SettingsHostBar.
       await chatsSection.getByRole('button', { name: '新建聊天或 Agent', exact: true }).click()
-      await page.getByRole('menuitem', { name: '新建 Agent', exact: true }).click()
+      await page.getByRole('menuitem', { name: '新建本机 Agent', exact: true }).click()
       const creating = page.locator('.agents-page[data-view="new"]')
       await creating.waitFor()
+      // At desktop width Agents shares the shell sidebar, so its own layout has just one column.
+      const agentPanel = creating.locator('.settings-layout > .settings-panel')
+      expect(await agentPanel.evaluate(panel => panel.getBoundingClientRect().width)).toBe(
+        await creating.locator('.settings-layout').evaluate(layout => layout.getBoundingClientRect().width),
+      )
       const agentHostBar = creating.locator('.settings-host-bar')
       await agentHostBar.waitFor()
       await agentHostBar.getByRole('button', { name: new RegExp(bName, 'u') }).click()
@@ -665,13 +670,21 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         .toBe(true)
       expect((await aOwner.json<CustomAgentList>('custom-agents')).agents.map(item => item.name)).not.toContain('云端原生助手')
 
-      // Legacy workComputer bindings remain inspectable and navigate in-place inside Mac's single shell.
+      // Empty bindings go straight to the remote Agent. A binding with local history keeps the local
+      // conversation and offers the destination there, including after access to that destination changes.
+      const localHistory = await aOwner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), customAgentId: chief.id, prompt: '保留负责人的本机聊天' },
+      })
+      await expect.poll(async () => (await a.host.bridge.detail(localHistory.sessionId)).summary.status).toBe('idle')
       await aOwner.json(`custom-agents/${chief.id}`, {
         method: 'PATCH',
         body: { requestId: randomUUID(), baseRevision: chief.revision, workComputer: { hostId: b.host.hostId, agentId: worker.id } },
       })
-      await page.locator(`[data-agent-id="${chief.id}"]`).filter({ visible: true }).first().click()
-      const destination = page.locator('.agent-chat-main [data-work-destination]')
+      const localAgent = page.locator(`[data-agent-id="${chief.id}"]`).filter({ visible: true }).first()
+      await expect.poll(() => localAgent.getAttribute('data-prefetch-task-id')).toBe(localHistory.sessionId)
+      await localAgent.click()
+      const destination = page.locator('[data-work-destination]').filter({ visible: true })
       const openWorker = destination.getByRole('button', { name: `在 ${bName} 上打开 Agent`, exact: true })
       await openWorker.waitFor({ timeout: 15_000 })
       await openWorker.click()
@@ -705,7 +718,6 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       // The binding on this Mac stays; asking for the Agent is told as gone, and nothing of it opens.
       // B offers nothing of 我的 Agent any more: the switch leads to this Mac's.
       await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
-      const localAgent = page.locator(`[data-agent-id="${chief.id}"]`).filter({ visible: true }).first()
       const binding = async () =>
         (await aOwner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === chief.id)?.workComputer
       await localAgent.click()
@@ -731,7 +743,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await workMenu.getByRole('menuitemradio', { name: '这台 Mac', exact: true }).click()
       await expect.poll(binding).toBeUndefined()
       await workField.waitFor({ state: 'detached' })
-      await page.getByRole('textbox', { name: '给本地负责人发消息', exact: true }).waitFor()
+      await conversationInput(page).waitFor()
+      await page.getByText('保留负责人的本机聊天', { exact: true }).filter({ visible: true }).first().waitFor()
       await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
 
       // 返回这台 Mac in the menu bar brings this Mac back, and has nothing to do once it is in front.

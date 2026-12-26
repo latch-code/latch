@@ -1,6 +1,6 @@
 import type { AppSnapshot } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
-import type { DeviceAccess } from '../core/permissions.ts'
+import { canManagePluginsOverSsh, type DeviceAccess } from '../core/permissions.ts'
 import { computerName, SETTINGS_ADMIN_HIDDEN } from '../core/securityCopy.ts'
 import { shellComputers } from '../core/shell.ts'
 import type { SettingsSection } from '../shell/routes.ts'
@@ -105,16 +105,25 @@ export function isHostScopedSection(section: SettingsSection | null | undefined)
 }
 
 /** Sections manageable over the SSH control plane even without HTTP `admin` scope. */
-const REMOTE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set(['workspaces', 'engines', 'providers'])
+const REMOTE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set(['workspaces', 'engines', 'providers', 'plugins'])
 
 /**
  * The sections this device may open for the Host that sent `snapshot`. `remoteManaged`: that computer is controlled over
- * SSH from this Mac, which opens its projects, Harnesses and model services without the `admin` scope.
+ * SSH from this Mac, which opens its projects, Harnesses and model services without `admin`, plus plugins on a headless Host.
  */
-export function settingsSections(snapshot: AppSnapshot, access: DeviceAccess, remoteManaged = false): SettingsSection[] {
+export function settingsSections(
+  snapshot: AppSnapshot,
+  access: DeviceAccess,
+  remoteManaged = false,
+  sshPlugins = remoteManaged,
+): SettingsSection[] {
   return SETTINGS_SECTION_META.filter(
     section =>
-      (access.admin || !section.admin || (remoteManaged && REMOTE_CONTROL_SECTIONS.has(section.id)))
+      (access.admin
+        || !section.admin
+        || (remoteManaged
+          && REMOTE_CONTROL_SECTIONS.has(section.id)
+          && (section.id !== 'plugins' || (sshPlugins && canManagePluginsOverSsh(snapshot, access)))))
       && (snapshot.catalog || !section.catalog)
       && (!access.legacy || !section.secured)
       && (!section.shell || shellComputers() !== null)

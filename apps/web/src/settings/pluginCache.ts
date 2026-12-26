@@ -44,7 +44,7 @@ interface AudienceStore {
   details: Map<string, PluginPackageDetail>
   inFlightPackages?: Promise<PluginPackageSummary[]>
   inFlightPlugins?: Promise<PluginInfo[]>
-  inFlightDetails: Map<string, Promise<PluginPackageDetail>>
+  inFlightDetails: Map<string, { key: string; request: Promise<PluginPackageDetail> }>
   catalogCheck?: CatalogCheckMemo
   catalogList?: CatalogListMemo
   previews: Map<string, PluginCatalogPreview>
@@ -67,14 +67,19 @@ function storeFor(audience: string): AudienceStore {
 }
 
 /** Audience key binding cached reads to one Host instance, device identity and permission scope. */
-export function pluginAudienceKey(snapshot: AppSnapshot, access: DeviceAccess): string {
+export function pluginAudienceKey(snapshot: AppSnapshot, access: DeviceAccess, remoteManaged = false): string {
   return JSON.stringify([
     snapshot.instanceId ?? '',
     snapshot.host?.hostId ?? '',
+    snapshot.host?.runtime?.headless === true,
     snapshot.device.id,
+    snapshot.device.status,
+    snapshot.device.listener,
     snapshot.device.dataScope ?? '',
+    snapshot.catalog?.features?.pluginPackages === true,
     access.local,
     access.admin,
+    remoteManaged,
     [...access.scopes].toSorted(),
   ])
 }
@@ -182,13 +187,15 @@ export async function readPluginPackages(
   if (!options.fresh && bucket.packages !== undefined) return bucket.packages
   if (options.fresh || !bucket.inFlightPackages) {
     const request = api<{ packages: PluginPackageSummary[] }>('plugin-packages').then(result => {
-      if (audience === currentAudience) seedPluginPackages(audience, result.packages)
+      if (bucket === store && bucket.inFlightPackages === request) seedPluginPackages(audience, result.packages)
       return result.packages
     })
     bucket.inFlightPackages = request
-    void request.finally(() => {
-      if (bucket.inFlightPackages === request) bucket.inFlightPackages = undefined
-    })
+    void request
+      .catch(() => {})
+      .finally(() => {
+        if (bucket.inFlightPackages === request) bucket.inFlightPackages = undefined
+      })
   }
   return await withSignal(bucket.inFlightPackages, options.signal)
 }
@@ -202,13 +209,15 @@ export async function readPluginList(
   if (!options.fresh && bucket.plugins !== undefined) return bucket.plugins
   if (options.fresh || !bucket.inFlightPlugins) {
     const request = api<{ plugins: PluginInfo[] }>('plugins').then(result => {
-      if (audience === currentAudience) bucket.plugins = result.plugins
+      if (bucket.inFlightPlugins === request) bucket.plugins = result.plugins
       return result.plugins
     })
     bucket.inFlightPlugins = request
-    void request.finally(() => {
-      if (bucket.inFlightPlugins === request) bucket.inFlightPlugins = undefined
-    })
+    void request
+      .catch(() => {})
+      .finally(() => {
+        if (bucket.inFlightPlugins === request) bucket.inFlightPlugins = undefined
+      })
   }
   return await withSignal(bucket.inFlightPlugins, options.signal)
 }
@@ -224,18 +233,19 @@ export async function readPluginDetail(
     const cached = peekPluginDetail(audience, id, options.revision, options.appliedRevision)
     if (cached) return cached
   }
-  const key = `${id}\0${options.revision ?? ''}`
-  let request = options.fresh ? undefined : bucket.inFlightDetails.get(key)
-  if (!request) {
-    request = api<{ package: PluginPackageDetail }>('plugin-packages/' + encodeURIComponent(id)).then(result => {
-      if (audience === currentAudience) keepDetail(bucket, result.package)
-      return result.package
+  const key = JSON.stringify([options.revision, options.appliedRevision])
+  const pending = bucket.inFlightDetails.get(id)
+  if (!options.fresh && pending?.key === key) return await withSignal(pending.request, options.signal)
+  const request = api<{ package: PluginPackageDetail }>('plugin-packages/' + encodeURIComponent(id)).then(result => {
+    if (bucket.inFlightDetails.get(id)?.request === request) keepDetail(bucket, result.package)
+    return result.package
+  })
+  bucket.inFlightDetails.set(id, { key, request })
+  void request
+    .catch(() => {})
+    .finally(() => {
+      if (bucket.inFlightDetails.get(id)?.request === request) bucket.inFlightDetails.delete(id)
     })
-    bucket.inFlightDetails.set(key, request)
-    void request.finally(() => {
-      if (bucket.inFlightDetails.get(key) === request) bucket.inFlightDetails.delete(key)
-    })
-  }
   return await withSignal(request, options.signal)
 }
 

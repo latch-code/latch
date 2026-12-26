@@ -9,7 +9,14 @@ import { useBackLayer } from '../hooks/backStack.ts'
 import { Loading } from '../settings/common.tsx'
 import { usePluginAssets } from '../settings/PluginAssetsSettings.tsx'
 import { PluginDetailView, pluginItems } from '../settings/PluginDetailView.tsx'
-import { canEditPluginPackages, packageReach, pluginInUseReason, pluginReach } from '../settings/pluginAssets.ts'
+import {
+  canEditPluginPackages,
+  packageReach,
+  pluginInUseReason,
+  pluginReach,
+  useIsRemoteManaged,
+  useRemoteManagedComputerName,
+} from '../settings/pluginAssets.ts'
 import {
   invalidatePluginCache,
   peekPluginDetail,
@@ -85,15 +92,18 @@ export function MarketplacePluginDetail({
 }) {
   const api = useApi()
   useLocale()
-  const audience = pluginAudienceKey(snapshot, access)
+  const isRemoteManaged = useIsRemoteManaged()
+  const remoteComputer = useRemoteManagedComputerName(snapshot.hostName)
+  const audience = pluginAudienceKey(snapshot, access, isRemoteManaged)
   const structureKey = pluginSnapshotKey(snapshot)
-  const canEdit = canEditPluginPackages(snapshot, access)
+  const canEdit = canEditPluginPackages(snapshot, access, isRemoteManaged)
   const [plugins, setPlugins] = useState<PluginInfo[] | null>(() => peekPluginList(audience) ?? null)
   const [busyToggle, setBusyToggle] = useState(false)
   const [error, setError] = useState('')
   const [manifestRead, setManifestRead] = useState<{ id: string; revision: string; detail?: PluginPackageDetail } | null>(null)
   const [readAgain, setReadAgain] = useState(0)
   const backButton = useRef<HTMLButtonElement>(null)
+  const lastRead = useRef(0)
   const scroller = useRef<HTMLDivElement>(null)
 
   useBackLayer(true, onBack)
@@ -105,17 +115,23 @@ export function MarketplacePluginDetail({
 
   const loadPlugins = useCallback(async () => {
     if (!connected) return
+    const read = ++lastRead.current
     try {
       const list = await readPluginList(api, audience, { fresh: true })
+      if (read !== lastRead.current) return
       setPlugins(list)
       setError('')
     } catch (cause) {
+      if (read !== lastRead.current) return
       setError(errorMessage(cause))
     }
   }, [api, audience, connected])
 
   useEffect(() => {
     void loadPlugins()
+    return () => {
+      lastRead.current++
+    }
   }, [loadPlugins, structureKey])
 
   const assets = usePluginAssets({
@@ -182,8 +198,9 @@ export function MarketplacePluginDetail({
           body: { enabled: !plugin.enabled },
         })
       ).plugins
-      seedPluginList(audience, next)
+      lastRead.current++
       invalidatePluginCache(audience, plugin.id)
+      seedPluginList(audience, next)
       setPlugins(next)
       onReloadRecords()
       onChanged()
@@ -207,8 +224,8 @@ export function MarketplacePluginDetail({
   const waiting = !selected && ((canEdit && assets.records === null && records === null) || plugins === null)
   const reach = selected
     ? selected.kind === 'package'
-      ? packageReach(read?.detail?.bundle.manifest, selected.record)
-      : pluginReach(selected.plugin)
+      ? packageReach(read?.detail?.bundle.manifest, selected.record, remoteComputer)
+      : pluginReach(selected.plugin, remoteComputer)
     : []
   const readFailed = selected?.kind === 'package' && read !== null && read.detail === undefined
 
@@ -216,7 +233,11 @@ export function MarketplacePluginDetail({
     ? (() => {
         const plugin = selected.plugin
         const record = selected.kind === 'package' ? selected.record : undefined
-        if (record ? !canEdit || !record.appliedRevision : !access.admin || !plugin || plugin.managed === 'core' || plugin.editable)
+        if (
+          record
+            ? !canEdit || !record.appliedRevision
+            : !(access.admin || canEdit) || !plugin || plugin.managed === 'core' || plugin.editable
+        )
           return undefined
         const reason = pluginInUseReason(plugin)
         return (

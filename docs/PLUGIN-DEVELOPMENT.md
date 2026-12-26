@@ -184,7 +184,7 @@ Host 在 `register` / `replace` 时传入完整已应用源码与配置的 SHA-2
 
 ### 应用内的自定义插件资产
 
-本机 `host.sock` 全量 `admin` 设备经 `/link/api/plugin-packages*` 管理草稿、逐行 diff 与代码线索审阅、可执行摘要或页面能力的 `PresenceService` 确认、不可变代替换与 5 版本回退。[详见应用内的自定义插件资产](plugins/marketplace-and-creation.md#应用内的自定义插件资产)。
+本机 `host.sock` 全量 `admin` 设备经 `/link/api/plugin-packages*` 管理草稿、逐行 diff 与代码线索审阅、可执行摘要或页面能力的 `PresenceService` 确认、不可变代替换与 5 版本回退。无界面 Host 也可由目标电脑的登录账户经 `latch plugin` 或 Mac 桌面端 SSH 管理。[详见应用内的自定义插件资产](plugins/marketplace-and-creation.md#应用内的自定义插件资产)。
 
 ### 安装时接好
 

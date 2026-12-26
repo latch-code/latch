@@ -1245,23 +1245,31 @@ export function fileRefusalText(code: string, context: FileNoteContext = {}): st
 export const PLUGIN_REACH_COPY = defineCopy(
   {
     title: '代码在哪里运行',
-    /** Each part names the computer by the system the Latch app runs on: 「这台 Mac」, or 「这台电脑」 elsewhere. */
-    page: () => ({
+    confirmSsh: (computer: string) => `确认后将在 ${computer} 上立即生效，不会再弹出系统确认窗口。`,
+    page: (computer?: string) => ({
       title: '界面面板',
-      label: '每台能看会话的设备，不隔离',
-      body: `代码会发到每台能查看会话的设备，在那台设备的 Latch 页面里运行：${beforeHan(hereComputer())}上的 Latch，以及手机和其他电脑的浏览器。那个页面能做的事它都能做，没有隔离。iPhone App 不运行它。`,
+      label: computer ? '加载该面板的设备，不隔离' : '每台能看会话的设备，不隔离',
+      body: computer
+        ? `连接 ${computer} 并加载面板的设备会运行它的代码，拥有该 Latch 页面的全部权限。桌面主窗口不运行其他电脑的面板代码。iPhone App 不运行它。`
+        : `代码会发到每台能查看会话的设备，在那台设备的 Latch 页面里运行：${beforeHan(hereComputer())}上的 Latch，以及手机和其他电脑的浏览器。那个页面能做的事它都能做，没有隔离。iPhone App 不运行它。`,
     }),
     context: '这些界面中有面板声明了读取当前会话的上下文统计和跳转到对话回合。',
-    host: () => ({
-      title: '工具和后台代码',
-      label: `在${beforeHan(hereComputer())}上运行，不隔离`,
-      body: `在${beforeHan(hereComputer())}上运行，权限和 Latch 相同：可以读写你的文件、运行程序、访问网络，也可以注册界面面板，发到能查看会话的设备。`,
-    }),
-    text: () => ({
-      title: '技能和静态面板',
-      label: '只是文字，不运行代码',
-      body: `只是文字，不运行代码。技能交给${beforeHan(hereComputer())}上的 Latch 内置；静态面板每台能查看会话的设备都能看到。`,
-    }),
+    host: (computer?: string) => {
+      const where = computer ? ` ${computer} ` : beforeHan(hereComputer())
+      return {
+        title: '工具和后台代码',
+        label: `在${where}上运行，不隔离`,
+        body: `在${where}上运行，权限和 Latch 相同：可以读写你的文件、运行程序、访问网络，也可以注册界面面板，发到能查看会话的设备。`,
+      }
+    },
+    text: (computer?: string) => {
+      const where = computer ? ` ${computer} ` : beforeHan(hereComputer())
+      return {
+        title: '技能和静态面板',
+        label: '只是文字，不运行代码',
+        body: `只是文字，不运行代码。技能交给${where}上的 Latch 内置；静态面板每台能查看会话的设备都能看到。`,
+      }
+    },
     unread: {
       title: '没能读取这个插件的声明',
       body: '上面的内容可能不完整。',
@@ -1270,22 +1278,31 @@ export const PLUGIN_REACH_COPY = defineCopy(
   },
   {
     title: 'Where the code runs',
-    page: () => ({
+    confirmSsh: (computer: string) => `Confirming applies the change immediately on ${computer} without another system prompt.`,
+    page: (computer?: string) => ({
       title: 'Interface panels',
-      label: 'Every device that can see sessions, not isolated',
-      body: `The code is sent to every device that can view sessions and runs in Latch’s page there: Latch on ${hereComputer()}, and browsers on phones and other computers. It can do anything that page can do; nothing isolates it. The iPhone app does not run it.`,
+      label: computer ? 'Devices that load this panel, without isolation' : 'Every device that can see sessions, not isolated',
+      body: computer
+        ? `Devices connected to ${computer} that load this panel run its code with all the permissions of that Latch page. The main desktop window does not run panel code from other computers. The iPhone app does not run it.`
+        : `The code is sent to every device that can view sessions and runs in Latch’s page there: Latch on ${hereComputer()}, and browsers on phones and other computers. It can do anything that page can do; nothing isolates it. The iPhone app does not run it.`,
     }),
     context: 'Some panels request the current session’s context measurements and the ability to navigate to turns.',
-    host: () => ({
-      title: 'Tools and background code',
-      label: `Runs on ${hereComputer()}, not isolated`,
-      body: `Runs on ${hereComputer()} with the same rights as Latch: it can read and write your files, run programs and reach the network, and it can also register interface panels that are sent to devices that can view sessions.`,
-    }),
-    text: () => ({
-      title: 'Skills and static panels',
-      label: 'Only text, runs no code',
-      body: `Only text, runs no code. Skills go to Latch’s built-in Harness on ${hereComputer()}; static panels are visible on every device that can view sessions.`,
-    }),
+    host: (computer?: string) => {
+      const where = computer ?? hereComputer()
+      return {
+        title: 'Tools and background code',
+        label: `Runs on ${where}, not isolated`,
+        body: `Runs on ${where} with the same rights as Latch: it can read and write your files, run programs and reach the network, and it can also register interface panels that are sent to devices that can view sessions.`,
+      }
+    },
+    text: (computer?: string) => {
+      const where = computer ?? hereComputer()
+      return {
+        title: 'Skills and static panels',
+        label: 'Only text, runs no code',
+        body: `Only text, runs no code. Skills go to Latch’s built-in Harness on ${where}; static panels are visible on every device that can view sessions.`,
+      }
+    },
     unread: {
       title: 'Could not read this plugin’s declaration',
       body: 'What is shown above may be incomplete.',

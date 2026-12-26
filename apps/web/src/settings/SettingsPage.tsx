@@ -26,6 +26,8 @@ import { PhoneDevicesPage } from './devices/PhoneDevicesPage.tsx'
 import { ComputersSettings } from './ComputersSettings.tsx'
 import { AppearanceSettings, GeneralSettings } from './GeneralSettings.tsx'
 import { PluginsSettings } from './PluginsSettings.tsx'
+import { pluginAudienceKey } from './pluginCache.ts'
+import { useIsRemoteManaged } from './pluginAssets.ts'
 import { ExtensionsSettings } from './ExtensionsSettings.tsx'
 import { McpSettings } from './McpSettings.tsx'
 import { RelaySettings } from './RelaySettings.tsx'
@@ -288,8 +290,8 @@ export function SettingsPage({
   const remoteControl = !access.admin ? shellRemoteControl(pageApi) : null
   const audience = settingsReadAudience(snapshot, access)
   const reads = sharedModelReads(audience)
-  const memory = sharedSectionMemory(audience)
-  const allowed = settingsSections(snapshot, access, remoteControl !== null)
+  const sshPlugins = useIsRemoteManaged()
+  const allowed = settingsSections(snapshot, access, remoteControl !== null, sshPlugins)
   const ids = settingsSectionsAt(phone).filter(id => allowed.includes(id))
   const available = ids.flatMap(id =>
     sections.filter(section => section.id === id).map(section => ({ ...section, label: sectionLabel(id) })),
@@ -391,6 +393,10 @@ export function SettingsPage({
   const effectiveSnapshot = targetSnapshot ?? snapshot
   const effectiveAccess = targetAccess ?? access
   const panelHostKey = effectiveHostId ?? 'local'
+  const pluginAudience =
+    panel === 'plugins'
+      ? pluginAudienceKey(effectiveSnapshot, effectiveAccess, isRemoteTarget ? targetRemoteControl !== null : sshPlugins)
+      : undefined
 
   // Pages open inside the section (on a phone each over the level before), and the way back from the top one.
   const [layers, setLayers] = useState<HTMLElement | null>(null)
@@ -404,9 +410,13 @@ export function SettingsPage({
     phone,
     section: current?.label ?? '',
     layers,
+    // Only plugin iframes need a stable portal across breakpoints. Other sections replace the list on desktop.
+    layered: panel === 'plugins',
+    panelLabelledBy: panel !== null ? `settings-tab-${panel}` : undefined,
     setDepth,
-    memory,
+    memory: sharedSectionMemory(pluginAudience ?? targetAudience),
   }
+  const coveredByPlugin = !phone && navigation.layered && depth > 0
   const level = !phone ? undefined : depth > 0 && pushed ? 'page' : pushed ? 'section' : 'root'
 
   // A search hit on a group: once its section's body is in, the group scrolls into view and its card lights up once.
@@ -603,11 +613,12 @@ export function SettingsPage({
             {(panel !== null || phone) && (
               <section
                 className="settings-panel"
-                role={panel !== null ? 'tabpanel' : undefined}
-                id="settings-panel"
-                aria-labelledby={panel !== null ? `settings-tab-${panel}` : undefined}
-                aria-hidden={panel === null || undefined}
-                inert={(phone && (!pushed || level === 'page')) || undefined}>
+                role={panel !== null && !coveredByPlugin ? 'tabpanel' : undefined}
+                id={coveredByPlugin ? undefined : 'settings-panel'}
+                aria-labelledby={panel !== null && !coveredByPlugin ? `settings-tab-${panel}` : undefined}
+                aria-hidden={panel === null || coveredByPlugin || undefined}
+                data-covered={coveredByPlugin ? '' : undefined}
+                inert={(phone ? !pushed || level === 'page' : coveredByPlugin) || undefined}>
                 {phone && (
                   <header className="settings-bar">
                     <IconButton label={COPY.back} icon={ChevronLeftGlyph} onClick={back} />
@@ -718,13 +729,11 @@ export function SettingsPage({
                           )}
                           {panel === 'plugins' && (
                             <PluginsSettings
-                              key={
-                                !isRemoteTarget && initialPluginBundle
-                                  ? `review:${initialPluginBundle.manifest.id}`
-                                  : !isRemoteTarget && initialPluginId
-                                    ? `package:${initialPluginId}`
-                                    : panelHostKey
-                              }
+                              key={JSON.stringify([
+                                pluginAudience,
+                                !isRemoteTarget && initialPluginBundle?.manifest.id,
+                                !isRemoteTarget && initialPluginId,
+                              ])}
                               initialPluginBundle={!isRemoteTarget ? initialPluginBundle : undefined}
                               {...(!isRemoteTarget && onMarketplace ? { onMarketplace } : {})}
                               {...(!isRemoteTarget && onAddPlugin ? { onAddPlugin } : {})}
@@ -734,7 +743,9 @@ export function SettingsPage({
                               snapshot={effectiveSnapshot}
                               access={effectiveAccess}
                               onChanged={changedTarget}
-                              {...(effectiveAccess.scopes.has('view') && onOpenSession && !isRemoteTarget ? { onOpenSession } : {})}
+                              {...(effectiveAccess.scopes.has('view') && onOpenSession
+                                ? { onOpenSession: (id: string) => onOpenSession(id, isRemoteTarget ? effectiveHostId : undefined) }
+                                : {})}
                               {...(!isRemoteTarget && onOpenApp ? { onOpenApp } : {})}
                               {...(ids.includes('providers')
                                 ? { onOpenProvider: providerId => onSection('providers', { providerId }) }
@@ -803,7 +814,7 @@ export function SettingsPage({
                 </div>
               </section>
             )}
-            {phone && <div ref={setLayers} className="settings-levels" data-lock={panel === 'devices' ? '' : undefined} />}
+            <div ref={setLayers} className="settings-levels" data-lock={panel === 'devices' ? '' : undefined} />
           </div>
         </OpenExtensions.Provider>
       </SettingsNavigationProvider>

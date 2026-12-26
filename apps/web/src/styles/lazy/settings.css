@@ -82,6 +82,39 @@
     .settings-nav-pane {
       box-shadow: inset -1px 0 var(--line);
     }
+    /* Only a layered detail shares the second cell. Agents can have a single content column. */
+    .settings-panel[data-covered],
+    .settings-levels {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .settings-panel[data-covered] {
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .settings-levels:has(.settings-level) {
+      --surface: var(--canvas);
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      overflow: clip;
+      background: var(--canvas);
+    }
+    .settings-levels > .settings-level {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+    .settings-levels > .settings-level:not([data-state='top']) {
+      position: absolute;
+      inset: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
     /* Shut, the panel's width is 0 and its list leaves the reading order with it. */
     .app-shell[data-sidebar='collapsed'] > :not(.settings-overlay) .settings-nav-pane {
       visibility: hidden;
@@ -452,6 +485,9 @@
     .settings-content {
       gap: var(--sp-20);
       padding: var(--sp-16) calc(var(--sp-16) - var(--ui-scrollbar-gutter)) calc(var(--sp-32) + env(safe-area-inset-bottom));
+    }
+    .settings-level > .settings-scroll > .settings-content > .settings-subpage {
+      gap: var(--sp-20);
     }
     /* The bar names the section or the page, so a page head keeps only its paragraph and action. */
     .settings-content .settings-heading h2 {
@@ -3358,9 +3394,6 @@
     font-family: var(--mono);
     font-size: var(--fs-mono);
   }
-  .settings-levels .audit-title {
-    display: none;
-  }
   .audit-empty {
     color: var(--muted);
     font-size: var(--fs-ui);
@@ -3369,6 +3402,9 @@
     justify-self: start;
   }
   @media (width < 768px) {
+    .settings-levels .audit-title {
+      display: none;
+    }
     .audit-row summary {
       grid-template-columns: 72px minmax(0, 1fr);
     }

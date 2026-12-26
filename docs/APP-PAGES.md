@@ -15,6 +15,7 @@ sources:
   - packages/protocol/src/apps.ts
   - apps/host/src/app-import.ts
   - apps/host/src/app-build.ts
+  - apps/host/scripts/bundled-esbuild.ts
   - apps/host/src/app-builds.ts
   - apps/host/src/app-sdk-types.ts
   - apps/web/src/settings/NewAppCard.tsx
@@ -89,7 +90,7 @@ sources:
 
 页面信任绑定**已批准的能力集合**而非源码哈希：框本身无特权，代码更新只要不超出已批准能力即不突破边界。
 
-- **需本机确认**：首次应用，或能力比 `approvedApps` 更宽（新增页面或能力、`projects` 扩大、存储作用域增加、新增方法名、`read` 升为 `write`、新增 `links` 来源）时，`POST /plugin-packages/:id/apply` 经 `PresenceService` 的 `plugin.package.apply` 确认，参数绑定能力集合哈希，通过后更新资产记录的 `approvedApps`。
+- **通过设备管理入口需本机确认**：首次应用，或能力比 `approvedApps` 更宽（新增页面或能力、`projects` 扩大、存储作用域增加、新增方法名、`read` 升为 `write`、新增 `links` 来源）时，`POST /plugin-packages/:id/apply` 经 `PresenceService` 的 `plugin.package.apply` 确认，参数绑定能力集合哈希，通过后更新资产记录的 `approvedApps`。
 - **仅写审计**：能力不变或收窄时不弹确认，保留原 `approvedApps`。
 - **审计先行**：两类应用均先写 `plugin.package.app-trust`（`operation`、`trust: confirmed | capabilities-approved`、修订与能力哈希），写失败则拒绝应用。
 - 兼含 `host` 或 `panels` 的包仍按可执行摘要确认，两者同时需要时合并为一次确认。有 L3 会话运行或待处理时，需确认的应用被拒绝。
@@ -161,7 +162,9 @@ sources:
 
 ## 插件自己的方法与选项
 
-所有路由挂在 `/link/api/apps/:pluginId/pages/:appId` 下，通过每次调用前置核对后，继续执行与人手操作一致的设备 scope 与本机通道检查：
+用 Mac 管理 SSH 电脑时，只有插件详情里加载的已应用设置页走专门的管理入口。主进程把 `ssh-plugin-settings` 下的请求转给无界面 Host 的 `/cli/apps`。Host 按已应用清单再查 `placement: settings`、修订、能力和方法名称。普通应用、面板与所有常规 `/apps` 请求仍使用原设备权限。页面不能借此导入会话草稿、设置秘密或授权飞书自动回复。
+
+常规设备路由挂在 `/link/api/apps/:pluginId/pages/:appId` 下，通过每次调用前置核对后，继续执行与人手操作一致的设备 scope 与本机通道检查：
 
 | 路由 | 能力 | 设备要求 | 行为 |
 | --- | --- | --- | --- |
@@ -192,9 +195,11 @@ sources:
 
 **双层沙箱构建（`POST /plugin-packages/:id/build` `{ requestId, revision }`，`app-build.ts`）**
 
-Host 全局串行构建（当前草稿修订已有成功构建时直接返回），esbuild 与原生 `tsc` 仅解析不执行代码：
+Host 全局串行构建，当前草稿修订已有成功构建时直接返回。esbuild 与可用的原生 `tsc` 仅解析草稿，不执行代码。
 
-1. **输入与解析隔离**：两个独立进程组（`node --disable-sigusr1 --max-old-space-size=512 --input-type=module -e <固定脚本>` 与 `tsc`），环境仅 `GOMEMLIMIT=512MiB`，工作目录为新建 0700 空临时目录（结束后删除），60 秒超时杀整组（`timeout`）。esbuild 经 stdin 在内存接收文件，仅放行草稿内相对导入（`.tsx`、`.ts`、`/index.tsx`、`/index.ts`、`.css`、`.png`、`.webp`）及映射到 `globalThis.__latchModules[...]` 的 `react`、`react/jsx-runtime`、`@latch-code/app-sdk`（与兼容名 `@latch/app-sdk`），CSS 转 `<style>` 注入、图片转 `data:` URL，忽略草稿内一切 `package.json` 与 `tsconfig`。`tsc` 使用 Host 生成的 `tsconfig.json`（`strict`、`noEmit`、`noResolve`、`types: []`、`typeRoots: []`）并显式枚举草稿源码、SDK 声明、`@types/react` 与 `csstype`，阻断外部文件引用。
+无界面 Linux `@latch-code/cli` 内置 `dist/esbuild-api.cjs` 与 `esbuild-linux-{x64,arm64}`，可离线编译格式 2 的 `.ts` / `.tsx` 页面。打包时校验下载归档的 SHA-512 和实际二进制的 SHA-256，使用缓存也核对内容。运行时只用包内工具，未附带 `tsc`，不会从上层目录查找编译器。
+
+1. **输入与解析隔离**：各工具使用独立进程组（`node --disable-sigusr1 --max-old-space-size=512 --input-type=module -e <固定脚本>` 与可用的 `tsc`），初始环境仅 `GOMEMLIMIT=512MiB`（使用内置工具时由固定脚本设置 `ESBUILD_BINARY_PATH`），工作目录为新建 0700 空临时目录（结束后删除），60 秒超时杀整组（`timeout`）。esbuild 经 stdin 在内存接收文件，仅放行草稿内相对导入（`.tsx`、`.ts`、`/index.tsx`、`/index.ts`、`.css`、`.png`、`.webp`）及映射到 `globalThis.__latchModules[...]` 的 `react`、`react/jsx-runtime`、`@latch-code/app-sdk`（与兼容名 `@latch/app-sdk`），CSS 转 `<style>` 注入、图片转 `data:` URL，忽略草稿内一切 `package.json` 与 `tsconfig`。`tsc` 使用 Host 生成的 `tsconfig.json`（`strict`、`noEmit`、`noResolve`、`types: []`、`typeRoots: []`）并显式枚举草稿源码、SDK 声明、`@types/react` 与 `csstype`，阻断外部文件引用。
 2. **macOS `sandbox-exec` 包裹**：拒绝全部网络套接字（`network*`）与 `mach-lookup`；禁止执行 Node、esbuild、tsc 以外的程序；仅允许写构建临时目录与 `/dev/null`；禁止读取 `/Users`、`/Volumes`、`/private/tmp`、`/private/var/folders`、`/private/var/root`、`/opt`、`/usr/local` 与 Host 数据目录下的文件内容（路径解析所需的目录元数据及 `/System`、`/usr/lib`、`/etc` 仍可读；非 macOS 仅第一层）。
 
 - **产物与记录**：每页产物 ≤ 2 MiB；诊断最多 100 条（经 `redactKnownSecrets`，丢弃草稿 `src/` 之外或无文件名的 tsc 诊断）。记录存于 `plugin-packages/builds/<pluginId>.json`（0600，读取时校验产物 SHA-256；保留草稿、已应用、回退目标及最近成功构建，超限按备用 → 旧预览 → 最旧回退顺序淘汰）。写审计 `plugin.package.build`（不含源码，写失败带 `x-latch-audit: failed`）。应用或回退含 `.ts`/`.tsx` 入口的修订必须已有成功构建（否则 409 `plugin-package-not-built`）。

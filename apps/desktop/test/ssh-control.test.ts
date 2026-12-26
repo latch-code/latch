@@ -1,8 +1,10 @@
 import { chmod, lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { HOST_API_VERSION } from '@latch-code/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
@@ -17,6 +19,42 @@ const sshControl = require('../src/ssh-control.cjs') as {
   validateCloneInput(raw: unknown): { url: string; parent: string } | undefined
   validateProviderAddInput(raw: unknown): Record<string, unknown> | undefined
   validateProviderKeyInput(raw: unknown): Record<string, unknown> | undefined
+  classifySshPluginAdminRoute(
+    method: string,
+    pathname: string,
+  ):
+    | {
+        cliPath: string
+        isRead: boolean
+        mutatesHost: boolean
+        requiresGesture: boolean
+        bodyLimit: number
+        timeoutMs: number
+      }
+    | undefined
+  createSshPluginAdminHandler(options: {
+    sshBinding: (hostId: string) => { sshTarget: string; managedKey?: boolean } | undefined
+    control: {
+      adminRequest(input: Record<string, unknown>): Promise<{
+        ok: boolean
+        status: number
+        headers?: Record<string, string | string[] | undefined>
+        body?: Buffer
+        error?: string
+        message?: string
+      }>
+    }
+    onMutated?: (hostId: string) => void
+    localRequest?: (method: string, path: string, body?: unknown) => Promise<{ status: number; json?: Record<string, unknown> }>
+  }): (input: {
+    hostId: string
+    request: Request
+    hasGesture: () => boolean
+    current: () => boolean
+    origin: string
+    deviceId?: string
+    prepareAutoReply?: (body: Buffer) => Promise<Response>
+  }) => Promise<Response | undefined>
   createSshControl(options?: {
     sshPath?: string
     env?: NodeJS.ProcessEnv
@@ -32,6 +70,14 @@ const sshControl = require('../src/ssh-control.cjs') as {
     addProvider(input: Record<string, unknown>): Promise<Record<string, unknown>>
     restartHost(input: Record<string, unknown>): Promise<Record<string, unknown>>
     startHost(input: Record<string, unknown>): Promise<Record<string, unknown>>
+    adminRequest(input: Record<string, unknown>): Promise<{
+      ok: boolean
+      status: number
+      headers?: Record<string, string | string[] | undefined>
+      body?: Buffer
+      error?: string
+      message?: string
+    }>
     close(hostId: string): Promise<void>
     closeAll(): Promise<void>
   }
@@ -416,5 +462,360 @@ describe('createSshControlHandlers authorization and gesture enforcement', () =>
     hasGesture = true
     expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.addProject]!({}, { paths: ['/repo'] })).toMatchObject({ ok: true })
     expect(addProject).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('SSH host.sock plugin admin bridge and Mac-assisted offline catalog fallback', () => {
+  it('classifies plugin management and Format-2 plugin settings routes while leaving data-plane routes untouched', () => {
+    expect(sshControl.classifySshPluginAdminRoute('GET', '/link/api/snapshot')).toBeUndefined()
+    expect(sshControl.classifySshPluginAdminRoute('GET', '/link/api/app-modules/lark/settings/' + 'a'.repeat(64) + '.js')).toBeUndefined()
+    expect(sshControl.classifySshPluginAdminRoute('GET', '/link/api/apps/lark/data')).toBeUndefined()
+    expect(sshControl.classifySshPluginAdminRoute('GET', '/link/api/apps/lark/diagnostics')).toBeUndefined()
+    expect(sshControl.classifySshPluginAdminRoute('PUT', '/link/api/plugin-packages/demo/dev')).toBeUndefined()
+    for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+      expect(sshControl.classifySshPluginAdminRoute(method, '/link/api/plugin-packages/import')).toBeUndefined()
+      expect(sshControl.classifySshPluginAdminRoute(method, '/link/api/plugin-packages/session-draft')).toBeUndefined()
+    }
+
+    expect(sshControl.classifySshPluginAdminRoute('GET', '/link/api/plugin-packages')).toMatchObject({
+      cliPath: '/link/api/cli/plugin-packages',
+      isRead: true,
+      requiresGesture: false,
+    })
+    expect(sshControl.classifySshPluginAdminRoute('POST', '/link/api/plugin-packages/catalog/stage')).toMatchObject({
+      cliPath: '/link/api/cli/plugin-packages/catalog/stage',
+      isRead: false,
+      requiresGesture: true,
+    })
+    expect(sshControl.classifySshPluginAdminRoute('POST', '/link/api/plugin-packages/lark/build')).toMatchObject({
+      cliPath: '/link/api/cli/plugin-packages/lark/build',
+      isRead: false,
+      requiresGesture: false,
+    })
+    expect(sshControl.classifySshPluginAdminRoute('POST', '/link/api/plugin-packages/lark/apply')).toMatchObject({
+      cliPath: '/link/api/cli/plugin-packages/lark/apply',
+      isRead: false,
+      requiresGesture: true,
+    })
+    expect(sshControl.classifySshPluginAdminRoute('PUT', '/link/api/plugins/lark/settings')).toMatchObject({
+      cliPath: '/link/api/cli/plugins/lark/settings',
+      isRead: false,
+      requiresGesture: true,
+    })
+    expect(sshControl.classifySshPluginAdminRoute('GET', '/link/api/apps/lark/pages/settings/settings')).toBeUndefined()
+    expect(sshControl.classifySshPluginAdminRoute('POST', '/link/api/apps/lark/pages/settings/methods/status')).toBeUndefined()
+    expect(sshControl.classifySshPluginAdminRoute('POST', '/link/api/plugin-packages/demo/dev')).toBeUndefined()
+    expect(sshControl.classifySshPluginAdminRoute('GET', '/link/api/ssh-plugin-settings/lark/pages/settings/settings')).toMatchObject({
+      cliPath: '/link/api/cli/apps/lark/pages/settings/settings',
+      isRead: true,
+      requiresGesture: false,
+    })
+    expect(
+      sshControl.classifySshPluginAdminRoute('POST', '/link/api/ssh-plugin-settings/lark/pages/settings/methods/status'),
+    ).toMatchObject({
+      cliPath: '/link/api/cli/apps/lark/pages/settings/methods/status',
+      isRead: false,
+      requiresGesture: false,
+    })
+  })
+
+  it('tunnels over host.sock with stdio relay fallback when -O forward fails, checks hostId, and translates 401 to 409 outdated', async () => {
+    const root = await tempDir()
+    const hostId = 'e'.repeat(52)
+    const remoteSock = join(root, 'remote-host.sock')
+    let legacy401 = false
+    let identity = hostId
+    let version = HOST_API_VERSION
+    let authorize = true
+    const cancel = new AbortController()
+    const requests: string[] = []
+    const remoteServer = createHttpServer((req, res) => {
+      if (req.url === '/link/api/health') {
+        cancel.abort()
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, hostId: identity, apiVersion: version }))
+        return
+      }
+      requests.push(req.url!)
+      if (legacy401 && req.url?.startsWith('/link/api/cli/')) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'unauthorized', message: '需要设备凭据' }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ packages: [{ id: 'lark' }], url: req.url }))
+    })
+    await new Promise<void>((resolve, reject) => remoteServer.once('error', reject).listen(remoteSock, resolve))
+    cleanups.push(() => new Promise<void>(resolve => remoteServer.close(() => resolve())))
+
+    // Fake `ssh` where `-O forward` fails (simulating `StreamLocalForwarding no`) and stdio exec connects directly to `remoteSock`.
+    const sshPath = join(root, 'ssh')
+    await writeFile(join(root, 'latch'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+    await writeFile(
+      sshPath,
+      `#!/bin/sh
+case "$*" in
+  *"-O check"*)
+    exit 0
+    ;;
+  *"-O forward"*)
+    echo "StreamLocalForwarding disabled" >&2
+    exit 255
+    ;;
+  *"status --json"*)
+    printf '{"status":"running","hostId":"${hostId}","socketPath":"${remoteSock}"}\\n'
+    exit 0
+    ;;
+  *"net.connect"*)
+    # Run the production sh -c command, including PATH discovery and the actual Node relay.
+    for cmd do :; done
+    PATH="${root}:${dirname(process.execPath)}:/usr/bin:/bin" exec /bin/sh -c "$cmd"
+    ;;
+esac
+exit 0
+`,
+      { mode: 0o700 },
+    )
+    await chmod(sshPath, 0o700)
+
+    const masterSock = join(root, 'm')
+    const masterDummy = createServer()
+    await new Promise<void>((resolve, reject) => masterDummy.once('error', reject).listen(masterSock, resolve))
+    cleanups.push(() => new Promise<void>(resolve => masterDummy.close(() => resolve())))
+
+    const control = sshControl.createSshControl({
+      sshPath,
+      sharedMaster: () => masterSock,
+      authorized: () => authorize,
+    })
+    cleanups.push(() => control.closeAll())
+
+    const write = { hostId, sshTarget: 'dev@linux-box', method: 'POST', path: '/link/api/cli/plugin-packages/demo/apply' }
+    expect(await control.adminRequest({ ...write, signal: cancel.signal })).toMatchObject({ status: 499, error: 'aborted' })
+    expect(requests).toEqual([])
+    authorize = false
+    expect(await control.adminRequest(write)).toMatchObject({ status: 403 })
+    authorize = true
+    expect(await control.adminRequest({ ...write, current: () => false })).toMatchObject({ status: 403 })
+    expect(requests).toEqual([])
+
+    const res1 = await control.adminRequest({
+      hostId,
+      sshTarget: 'dev@linux-box',
+      method: 'GET',
+      path: '/link/api/cli/plugin-packages?fresh=1',
+    })
+    expect(res1.ok).toBe(true)
+    expect(res1.status).toBe(200)
+    expect(JSON.parse(res1.body!.toString('utf8'))).toEqual({
+      packages: [{ id: 'lark' }],
+      url: '/link/api/cli/plugin-packages?fresh=1',
+    })
+
+    // Simulate an outdated remote Host returning 401 on `/link/api/cli/*`: translated cleanly to 409 outdated.
+    legacy401 = true
+    const outdatedRes = await control.adminRequest({
+      hostId,
+      sshTarget: 'dev@linux-box',
+      method: 'GET',
+      path: '/link/api/cli/plugin-packages',
+    })
+    expect(outdatedRes).toMatchObject({ ok: false, status: 409, error: 'outdated' })
+    const sent = [...requests]
+    await control.close(hostId)
+    identity = 'x'.repeat(52)
+    expect(await control.adminRequest(write)).toMatchObject({ status: 502 })
+    identity = hostId
+    version = HOST_API_VERSION + 1
+    expect(await control.adminRequest(write)).toMatchObject({ status: 502 })
+    expect(requests).toEqual(sent)
+  })
+
+  const hostId = 'f'.repeat(52)
+  const origin = 'latch://app'
+  const rev = '1'.repeat(64)
+  const commit = 'a'.repeat(40)
+  const entry = { id: 'lark', version: '1.2.0', revision: rev, commit }
+  const bundle = { manifest: { id: entry.id, version: entry.version }, files: [{ path: 'SKILL.md', content: '# Lark' }] }
+  const review = { revision: rev, source: { kind: 'catalog', version: entry.version, commit } }
+  const installed = { id: 'lark', installId: 'i'.repeat(22), revision: '2'.repeat(64) }
+  const update = { installId: installed.installId, baseRevision: installed.revision }
+  const stage = { pluginId: 'lark', requestId: '00000000-0000-4000-8000-000000000002', revision: rev, update }
+  const reply = (status: number, json: unknown) => ({
+    ok: true,
+    status,
+    headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify(json)),
+  })
+
+  function fixture() {
+    let valid = true
+    const localRequest = vi.fn(async (_method: string, path: string): Promise<{ status: number; json?: Record<string, unknown> }> => {
+      if (path === '/link/api/plugin-catalog') return { status: 200, json: { plugins: [{ id: entry.id }] } }
+      if (path.endsWith('/check')) return { status: 200, json: { plugins: [{ ...entry, updateStatus: 'current' }] } }
+      if (path.endsWith('/preview')) return { status: 200, json: { bundle, review } }
+      return { status: 404 }
+    })
+    const adminRequest = vi.fn(async (input: Record<string, unknown>) => {
+      const path = String(input.path)
+      const data = input.body ? JSON.parse((input.body as Buffer).toString()) : undefined
+      if (path === '/link/api/cli/plugin-catalog') return reply(200, { plugins: [] })
+      const failure = { status: 502, code: 'plugin-external-github-unreachable' }
+      if (path.endsWith('/catalog/check')) {
+        if (!data.offlineCatalog) return reply(200, { plugins: [], failure })
+        expect(data.offlineCatalog).toEqual([entry])
+        return reply(200, { plugins: [{ id: entry.id, updateStatus: 'available' }] })
+      }
+      if (path.endsWith('/catalog/preview')) {
+        if (!data.offlineCatalog) return reply(502, { error: failure.code })
+        expect(data.offlineCatalog).toEqual({ bundle, commit })
+        return reply(200, {
+          bundle,
+          review: { ...review, installId: installed.installId },
+          installed,
+          updateStatus: 'available',
+          updateAvailable: true,
+        })
+      }
+      if (path.endsWith('/catalog/stage')) {
+        if (!data.offlineCatalog) return reply(409, { error: 'plugin-package-changed' })
+        expect(data).toEqual({ ...stage, offlineCatalog: { bundle, commit } })
+        return reply(201, { package: { id: entry.id, revision: rev } })
+      }
+      return reply(200, { applied: true })
+    })
+    const onMutated = vi.fn()
+    const handle = sshControl.createSshPluginAdminHandler({
+      sshBinding: id => (id === hostId ? { sshTarget: 'dev@airgapped-linux' } : undefined),
+      localRequest,
+      control: { adminRequest },
+      onMutated,
+    })
+    const call = (path: string, data?: unknown, hasGesture = () => false, from = origin) =>
+      handle({
+        hostId,
+        origin,
+        current: () => valid,
+        hasGesture,
+        request: new Request(`latch://h-${hostId}/link/api/${path}`, {
+          method: data === undefined ? 'GET' : 'POST',
+          headers: { 'content-type': 'application/json', origin: from },
+          body: JSON.stringify(data),
+        }),
+      })
+    return {
+      call,
+      adminRequest,
+      localRequest,
+      onMutated,
+      revoke: () => {
+        valid = false
+      },
+    }
+  }
+
+  it('rejects other origins, lost authority, forged offline archives and catalog entries before SSH', async () => {
+    const { call, adminRequest, revoke } = fixture()
+    for (const from of ['null', 'latch://other']) {
+      expect((await call('plugin-packages', undefined, () => true, from))?.status).toBe(403)
+    }
+    for (const action of ['check', 'preview', 'stage']) {
+      expect((await call('plugin-packages/catalog/' + action, { ...stage, offlineCatalog: { bundle, commit } }, () => true))?.status).toBe(
+        400,
+      )
+    }
+    revoke()
+    expect((await call('plugin-packages', undefined))?.status).toBe(403)
+    expect(adminRequest).not.toHaveBeenCalled()
+  })
+
+  it('binds only auto-reply requests to the paired device and requires a separate gesture to grant it', async () => {
+    const adminRequest = vi.fn(async (_input: Record<string, unknown>) => reply(200, {}))
+    const handle = sshControl.createSshPluginAdminHandler({
+      sshBinding: () => ({ sshTarget: 'linux' }),
+      control: { adminRequest },
+    })
+    const paired = 'dev_' + 'p'.repeat(22)
+    const prepareAutoReply = vi.fn(async (_body: Buffer) => new Response(null, { status: 202 }))
+    const grant = { enabled: true, requestId: 'c6fa95a6-006b-4f62-acaf-12769932e1b8', installId: 'i'.repeat(22), appliedRevision: rev }
+    const call = (path: string, method: string, hasGesture: boolean, deviceId?: string) =>
+      handle({
+        hostId,
+        origin,
+        current: () => true,
+        hasGesture: () => hasGesture,
+        ...(deviceId ? { deviceId } : {}),
+        prepareAutoReply,
+        request: new Request(`latch://h-${hostId}/link/api/plugins/lark/${path}`, {
+          method,
+          ...(method === 'PUT' ? { body: JSON.stringify(grant) } : {}),
+          headers: { origin, 'x-latch-ssh-device-id': 'dev_' + 'f'.repeat(22) },
+        }),
+      })
+    expect((await call('auto-reply', 'GET', false))?.status).toBe(403)
+    expect((await call('auto-reply', 'PUT', false, paired))?.status).toBe(403)
+    expect(prepareAutoReply).not.toHaveBeenCalled()
+    prepareAutoReply.mockResolvedValueOnce(new Response(null, { status: 403 }))
+    expect((await call('auto-reply', 'PUT', true, paired))?.status).toBe(403)
+    expect(adminRequest).not.toHaveBeenCalled()
+    for (const method of ['GET', 'PUT']) {
+      expect((await call('auto-reply', method, method === 'PUT', paired))?.status).toBe(200)
+      expect(adminRequest.mock.calls.at(-1)?.[0]).toMatchObject({
+        path: '/link/api/cli/plugins/lark/auto-reply',
+        method,
+        ...(method === 'PUT' ? { body: Buffer.from(JSON.stringify(grant)) } : {}),
+        headers: { 'x-latch-ssh-device-id': paired },
+      })
+    }
+    await call('settings', 'GET', false, paired)
+    expect(prepareAutoReply).toHaveBeenCalledTimes(2)
+    expect(prepareAutoReply).toHaveBeenLastCalledWith(Buffer.from(JSON.stringify(grant)))
+    expect(adminRequest.mock.calls.at(-1)?.[0].headers).not.toHaveProperty('x-latch-ssh-device-id')
+  })
+
+  it('consumes one gesture for typed sources or writes, leaving refresh and automatic builds alone', async () => {
+    const { call, adminRequest, onMutated } = fixture()
+    const gesture = vi.fn(() => false).mockReturnValueOnce(true)
+    expect((await call('plugin-packages/external/find', { pluginId: entry.id }, gesture))?.status).toBe(200)
+    expect((await call('plugin-packages/lark/build', {}, gesture))?.status).toBe(200)
+    expect(gesture).not.toHaveBeenCalled()
+    expect((await call('plugin-packages/external/find', { input: 'owner/repo' }, gesture))?.status).toBe(200)
+    for (const [path, data] of [
+      ['external/find', { input: 'owner/repo' }],
+      ['external/find', { pluginId: entry.id, input: 'owner/repo' }],
+      ['catalog/stage', stage],
+      ['external/stage', {}],
+      ['npm/stage', {}],
+      ['lark/apply', {}],
+    ] as const) {
+      expect((await call('plugin-packages/' + path, data, gesture))?.status).toBe(403)
+    }
+    expect(adminRequest).toHaveBeenCalledTimes(3)
+    expect((await call('plugin-packages/lark/apply', { revision: rev }, () => true))?.status).toBe(200)
+    expect(onMutated).toHaveBeenCalledWith(hostId)
+  })
+
+  it('uses the remote installation ID and status, preserving the exact reviewed update through offline stage', async () => {
+    const { call, adminRequest } = fixture()
+    expect(await (await call('plugin-catalog'))?.json()).toEqual({ plugins: [{ id: entry.id }] })
+    expect(await (await call('plugin-packages/catalog/check', {}))?.json()).toEqual({ plugins: [{ ...entry, updateStatus: 'available' }] })
+    const preview = await call('plugin-packages/catalog/preview', { pluginId: entry.id })
+    expect(await preview?.json()).toMatchObject({ installed, updateAvailable: true, review: { installId: installed.installId } })
+    expect((await call('plugin-packages/catalog/stage', stage, () => true))?.status).toBe(201)
+    expect(adminRequest.mock.calls.at(-1)?.[0].path).toBe('/link/api/cli/plugin-packages/catalog/stage')
+  })
+
+  it('keeps the refusal if the catalog or local preview changes, and never falls back on authorization failures', async () => {
+    const { call, adminRequest, localRequest } = fixture()
+    adminRequest.mockResolvedValueOnce(reply(403, { error: 'presence-blocked' }))
+    expect((await call('plugin-packages/catalog/preview', { pluginId: entry.id }))?.status).toBe(403)
+    expect(localRequest).not.toHaveBeenCalled()
+    localRequest.mockResolvedValueOnce({ status: 200, json: { plugins: [{ ...entry, commit: undefined }] } })
+    expect((await call('plugin-packages/catalog/stage', stage, () => true))?.status).toBe(409)
+    localRequest
+      .mockResolvedValueOnce({ status: 200, json: { plugins: [entry] } })
+      .mockResolvedValueOnce({ status: 200, json: { bundle, review: { ...review, source: { ...review.source, commit: 'b'.repeat(40) } } } })
+    expect((await call('plugin-packages/catalog/stage', stage, () => true))?.status).toBe(409)
+    expect(adminRequest).toHaveBeenCalledTimes(4)
   })
 })

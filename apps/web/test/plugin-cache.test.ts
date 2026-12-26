@@ -80,6 +80,36 @@ const detail = (id: string, revision: string): PluginPackageDetail => ({
 })
 
 describe('pluginCache', () => {
+  it('keeps a late read from replacing a fresher list or restoring an invalidated detail', async () => {
+    let resolveOld!: (reply: Response) => void
+    let resolveStale!: (reply: Response) => void
+    const fetch = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise<Response>(resolve => {
+          resolveOld = resolve
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ plugins: [{ id: 'new' }] }))
+      .mockReturnValueOnce(
+        new Promise<Response>(resolve => {
+          resolveStale = resolve
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    const audience = pluginAudienceKey(snapshot(), access())
+    const first = readPluginList(pageApi, audience)
+    await readPluginList(pageApi, audience, { fresh: true })
+    resolveOld(Response.json({ plugins: [{ id: 'old' }] }))
+    await first
+    expect(peekPluginList(audience)?.[0]?.id).toBe('new')
+    const pending = readPluginDetail(pageApi, audience, 'alpha', { revision: 'a' })
+    invalidatePluginCache(audience, 'alpha')
+    resolveStale(Response.json({ package: detail('alpha', 'a') }))
+    await pending
+    expect(peekPluginDetail(audience, 'alpha')).toBeUndefined()
+  })
+
   it('isolates cached packages, plugins and details across Host, device and scope changes', async () => {
     const rev = 'a'.repeat(64)
     const fetch = vi.fn(async (url: string) => {

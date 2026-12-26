@@ -2,14 +2,18 @@ import { execFile, execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { expect, it, vi } from 'vitest'
 import { stageLinuxCli } from '../scripts/build-linux-cli.ts'
+import { stageLinuxEsbuild } from '../scripts/bundled-esbuild.ts'
 import { restartManagedSystemdHost, runLatch } from '../scripts/latch.ts'
 import { npm } from '../scripts/npm-stage.ts'
 import { findGit } from '../src/changes/git.ts'
+import { buildPages } from '../src/app-build.ts'
 import { HarnessHub } from '../src/hub.ts'
 import { findCodeRoot } from '../src/paths.ts'
 import { createRepoKeyCache, normalizeGitRemoteKey } from '../src/repo-keys.ts'
@@ -20,6 +24,21 @@ import { AppError } from '@latch-code/sdk'
 import { startTestHost } from './helpers/host.ts'
 
 const run = promisify(execFile)
+
+it('refuses a substituted Linux esbuild even when its ELF header and machine match', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-esbuild-'))
+  try {
+    const fake = Buffer.alloc(20)
+    fake.set([0x7f, 0x45, 0x4c, 0x46, 2, 1])
+    fake.writeUInt16LE(62, 18)
+    const binary = join(root, 'esbuild')
+    await writeFile(binary, fake)
+    await expect(stageLinuxEsbuild(root, { binaries: { x64: binary } })).rejects.toThrow('固定摘要不符')
+    expect(await readdir(join(root, 'native'))).toEqual([])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 it.skipIf(process.platform === 'win32')(
   'installs the Linux Host CLI from its offline tarball alone and finds its own code, outside the source tree',
@@ -60,7 +79,49 @@ it.skipIf(process.platform === 'win32')(
         const binary = join(installed, `dist/native/latch-native-tls-${arch}`)
         expect((await lstat(binary)).mode & 0o100).toBe(0o100)
         expect((await readFile(binary)).readUInt16LE(18)).toBe(arch === 'arm64' ? 183 : 62)
+
+        const esbuildBinary = join(installed, `dist/native/esbuild-linux-${arch}`)
+        expect((await lstat(esbuildBinary)).mode & 0o100).toBe(0o100)
+        expect((await readFile(esbuildBinary)).readUInt16LE(18)).toBe(arch === 'arm64' ? 183 : 62)
       }
+      const packagedEsbuildApi = await realpath(join(installed, 'dist/esbuild-api.cjs'))
+      expect(existsSync(packagedEsbuildApi)).toBe(true)
+      const hostEsbuildBin = supported
+        ? await realpath(join(installed, `dist/native/esbuild-linux-${process.arch}`))
+        : await realpath(
+            join(
+              dirname(createRequire(import.meta.url).resolve(`@esbuild/${process.platform}-${process.arch}/package.json`)),
+              'bin',
+              'esbuild',
+            ),
+          )
+      const pageBuild = await buildPages(
+        {
+          manifest: {
+            formatVersion: 2,
+            id: 'packaged-esbuild-smoke',
+            name: 'Smoke',
+            version: '1.0.0',
+            description: 'Standalone esbuild-api.cjs smoke check.',
+            apps: [
+              { id: 'settings', title: 'Settings', entry: 'src/settings.tsx', placement: 'settings', capabilities: {}, dataVersion: 1 },
+            ],
+          },
+          files: [
+            {
+              path: 'src/settings.tsx',
+              content: 'import React from "react"; export default function Page() { return React.createElement("div", null, "ok"); }',
+            },
+          ],
+        },
+        {
+          esbuild: pathToFileURL(packagedEsbuildApi).href,
+          esbuildBinary: hostEsbuildBin,
+          readable: [dirname(packagedEsbuildApi)],
+        },
+      )
+      expect(pageBuild.status, JSON.stringify(pageBuild.diagnostics)).toBe('ok')
+      expect(pageBuild.modules[0]?.code).toContain('ok')
       const data = join(root, 'data')
       const cli = async (...args: string[]) =>
         (

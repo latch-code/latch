@@ -11,6 +11,7 @@ import type {
 import { Button, Hint, Icon, InlineNotice, Switch, CheckGlyph, RefreshGlyph } from '@latch-code/ui'
 import { inlineError, isUncertain, newRequestId, type ApiOptions } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
+import { PLUGIN_REACH_COPY } from '../core/securityCopy.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { handDraft } from '../core/draftHandoff.ts'
 import { AppFrame, hostInfo } from '../plugin-pages/AppFrame.tsx'
@@ -142,6 +143,7 @@ interface Pending {
 export function AppDraftCard({
   record,
   snapshot,
+  sshComputer,
   onChanged,
   onReview,
   applying,
@@ -151,6 +153,7 @@ export function AppDraftCard({
 }: {
   record: PluginPackageSummary
   snapshot: AppSnapshot
+  sshComputer: string | undefined
   onChanged: () => void
   onReview: () => void
   applying: boolean
@@ -232,7 +235,7 @@ export function AppDraftCard({
   const failed = phase === 'build-failed'
   const lines = diagnostics?.revision === build?.revision ? (diagnostics?.items ?? []) : []
   const reimport = () => {
-    if (!source) return
+    if (!source || sshComputer) return
     void perform({
       kind: 'import',
       path: 'plugin-packages/import',
@@ -262,8 +265,8 @@ export function AppDraftCard({
         <h3>{settingsOnly ? COPY.settingsApp : COPY.newApp}</h3>
         <span className="new-app-id">{record.id}</span>
         <span className="new-app-spacer" />
-        {source && <span className="new-app-dev">{COPY.inDevelopment}</span>}
-        {source && (
+        {source && !sshComputer && <span className="new-app-dev">{COPY.inDevelopment}</span>}
+        {source && !sshComputer && (
           <Switch
             label={COPY.inDevelopment}
             checked={source.dev}
@@ -300,7 +303,7 @@ export function AppDraftCard({
           ) : (
             <span>{sessionTitle ?? COPY.deletedSession}</span>
           )}
-          {sessionTitle && (
+          {!sshComputer && sessionTitle && (
             <Button variant="ghost" size="xs" icon={RefreshGlyph} disabled={locked} onClick={reimport}>
               {COPY.refreshSession}
             </Button>
@@ -375,7 +378,9 @@ export function AppDraftCard({
       {phase !== 'applied' && phase !== 'confirm' && (
         <footer className="new-app-foot">
           {phase === 'building' && <Hint label={COPY.builtInBuilder}>{COPY.buildScope}</Hint>}
-          {phase === 'preview' && <Hint label={COPY.approveOnMac}>{COPY.approveScope}</Hint>}
+          {phase === 'preview' && (
+            <Hint label={COPY.approveOnMac}>{sshComputer ? PLUGIN_REACH_COPY.confirmSsh(sshComputer) : COPY.approveScope}</Hint>
+          )}
           <span className="new-app-spacer" />
           {!applied && (phase === 'draft' || failed) && (
             <Button
@@ -391,7 +396,7 @@ export function AppDraftCard({
               {COPY.discard}
             </Button>
           )}
-          {failed && source && sessionTitle && onOpenSession && lines.length > 0 ? (
+          {failed && !sshComputer && source && sessionTitle && onOpenSession && lines.length > 0 ? (
             <Button
               variant="primary"
               disabled={locked}

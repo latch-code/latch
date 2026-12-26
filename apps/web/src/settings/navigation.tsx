@@ -16,8 +16,12 @@ export interface SettingsNavigation {
   phone: boolean
   /** The open section's name: the way back from its first page names it. */
   section: string
-  /** Where phone pages are drawn, over the section. */
+  /** Where subpage levels are drawn inside `.settings-layout` across all viewports. */
   layers: HTMLElement | null
+  /** True when `SettingsPage` owns a `.settings-levels` layer container, keeping subpages mounted across breakpoint changes. */
+  layered?: boolean
+  /** `aria-labelledby` id of the active section tab so the desktop top subpage stays the active ARIA tabpanel. */
+  panelLabelledBy?: string | undefined
   /**
    * How many pages the section has open, and the way back from the top one (on a phone, the bar's back and Escape). A
    * wide window names the section above its content only while none is open: a page names itself under its way back.
@@ -34,6 +38,12 @@ export const NavigationContext = createContext<SettingsNavigation>({
   setDepth: () => {},
 })
 export const SettingsNavigationProvider = NavigationContext.Provider
+
+/** A dialog shared by the list and its pages must stay outside both inert subtrees. */
+export function SettingsDialogs({ children }: { children: ReactNode }) {
+  const layout = useContext(NavigationContext).layers?.parentElement
+  return layout ? createPortal(children, layout) : children
+}
 
 /** One page inside a section: its title (the phone bar's, and the next page's way back) and the way back from it. */
 export interface SettingsLevel {
@@ -55,7 +65,9 @@ const COPY = defineCopy({ back: (page: string) => `返回${page}` }, { back: (pa
 
 /**
  * A section's main content and the pages open inside it, the last one on top. Going back to the main content plays the
- * page entrance again, the same as opening a page does.
+ * page entrance again, the same as opening a page does. When `navigation.layered` is active, subpages always portal into
+ * the shared `.settings-levels` container at every viewport width so crossing the 768px desktop/phone breakpoint never
+ * unmounts React state or reloads sandboxed `latch-frame://` plugin settings iframes.
  */
 export function SettingsPages({ main, levels }: { main: ReactNode; levels: SettingsLevel[] }) {
   const navigation = useContext(NavigationContext)
@@ -67,11 +79,21 @@ export function SettingsPages({ main, levels }: { main: ReactNode; levels: Setti
     setSeenDepth(levels.length)
     if (levels.length === 0) setReturns(count => count + 1)
   }
-  const { phone, setDepth } = navigation
+  const { phone, layered, panelLabelledBy, setDepth } = navigation
   const back = top?.onBack
+  const topKey = top?.key
+  const subpageRef = useRef<HTMLDivElement>(null)
+  const previousTopKey = useRef<string | undefined>(topKey)
   useLayoutEffect(() => {
     setDepth(levels.length, back)
   }, [setDepth, levels.length, back])
+  useLayoutEffect(() => {
+    const prior = previousTopKey.current
+    previousTopKey.current = topKey
+    if (!layered && !phone && topKey !== undefined && topKey !== prior) {
+      subpageRef.current?.closest('.settings-scroll')?.scrollTo({ top: 0 })
+    }
+  }, [layered, phone, topKey])
   useLayoutEffect(
     () => () => {
       setDepth(0, undefined)
@@ -79,55 +101,66 @@ export function SettingsPages({ main, levels }: { main: ReactNode; levels: Setti
     [setDepth],
   )
 
-  if (!phone)
-    return top ? (
-      <div key={top.key} className="settings-subpage settings-enter">
+  if (!phone && !layered && top)
+    return (
+      <div ref={subpageRef} key={top.key} className="settings-subpage settings-enter">
         <BackLink label={levels.at(-2)?.title ?? navigation.section} onClick={top.onBack} />
         {top.content}
       </div>
-    ) : (
-      <div key={`main-${returns}`} className={returns > 0 ? 'settings-subpage settings-enter' : 'settings-subpage'}>
-        {main}
-      </div>
     )
+
   return (
     <>
-      <div className="settings-subpage">{main}</div>
-      {navigation.layers && (
-        <>
-          {levels.map(level => (
-            <LevelEntry key={level.key} onBack={level.onBack} />
-          ))}
-          {createPortal(<PhoneLevels levels={levels} section={navigation.section} />, navigation.layers)}
-        </>
-      )}
+      <div className={!phone && returns > 0 && !top ? 'settings-subpage settings-enter' : 'settings-subpage'}>{main}</div>
+      {phone && levels.map(level => <LevelEntry key={level.key} onBack={level.onBack} />)}
+      {(phone || layered)
+        && navigation.layers
+        && createPortal(
+          <SettingsLevels levels={levels} section={navigation.section} phone={phone} panelLabelledBy={panelLabelledBy} />,
+          navigation.layers,
+        )}
     </>
   )
 }
 
 /**
- * The phone pages: the top one in place, the ones under it moved 24% left and hidden once covered, and one that was just
- * left sliding back out to the right before it goes. A new page slides in from the right (240ms); the bar's back
- * button returns one level. Focus goes to the new page's back button and, on the way back, to what opened the page.
+ * Stacked subpage levels inside `.settings-levels`.
+ * - On phones (< 768px): top level in place with its own `.settings-bar`, covered levels shifted 24% left, and a
+ *   leaving level sliding out to the right over `LEAVE_MS` (240ms + frame).
+ * - On desktop/tablet (>= 768px): top level fills the content column with an inline `BackLink` and its own scroll
+ *   container, while covered levels stay hidden without unmounting.
  */
-function PhoneLevels({ levels, section }: { levels: SettingsLevel[]; section: string }) {
+function SettingsLevels({
+  levels,
+  section,
+  phone,
+  panelLabelledBy,
+}: {
+  levels: SettingsLevel[]
+  section: string
+  phone: boolean
+  panelLabelledBy?: string | undefined
+}) {
   const [leaving, setLeaving] = useState<Array<{ level: SettingsLevel; index: number }>>([])
   const [shown, setShown] = useState(levels)
   if (shown !== levels) {
     const keys = new Set(levels.map(level => level.key))
-    const gone = shown.flatMap((level, index) => (keys.has(level.key) ? [] : [{ level, index }]))
+    const gone = phone ? shown.flatMap((level, index) => (keys.has(level.key) ? [] : [{ level, index }])) : []
     setShown(levels)
-    setLeaving(previous => [...previous.filter(entry => !keys.has(entry.level.key)), ...gone])
+    setLeaving(previous => (phone ? [...previous.filter(entry => !keys.has(entry.level.key)), ...gone] : []))
+  }
+  if (!phone && leaving.length > 0) {
+    setLeaving([])
   }
   useEffect(() => {
-    if (leaving.length === 0) return undefined
+    if (!phone || leaving.length === 0) return undefined
     const timer = setTimeout(() => {
       setLeaving([])
     }, LEAVE_MS)
     return () => {
       clearTimeout(timer)
     }
-  }, [leaving])
+  }, [leaving, phone])
 
   // What had focus when each level opened, to give it back when the person returns from that level.
   const openers = useRef(new Map<string, HTMLElement | null>())
@@ -155,29 +188,44 @@ function PhoneLevels({ levels, section }: { levels: SettingsLevel[]; section: st
       })
       return () => cancelAnimationFrame(frame)
     }
-  }, [topKey])
+  }, [phone, topKey])
 
   const entries = levels.map((level, index) => ({ level, index, gone: false }))
-  for (const entry of leaving.toSorted((a, b) => a.index - b.index))
-    entries.splice(Math.min(entry.index, entries.length), 0, { ...entry, gone: true })
+  if (phone) {
+    for (const entry of leaving.toSorted((a, b) => a.index - b.index))
+      entries.splice(Math.min(entry.index, entries.length), 0, { ...entry, gone: true })
+  }
   return entries.map(({ level, index, gone }) => {
     const state = gone ? 'leaving' : index === levels.length - 1 ? 'top' : 'under'
     const previous = index === 0 ? section : (levels[index - 1]?.title ?? section)
+    const desktopTop = !phone && state === 'top'
+    const rememberBack = (element: HTMLButtonElement | null) => {
+      if (element) backs.current.set(level.key, element)
+      else backs.current.delete(level.key)
+    }
     return (
-      <section key={level.key} className="settings-level" data-state={state} aria-label={level.title} inert={state !== 'top' || undefined}>
-        <header className="settings-bar">
-          <IconButton
-            ref={element => {
-              backs.current.set(level.key, element)
-            }}
-            label={COPY.back(previous)}
-            icon={ChevronLeftGlyph}
-            onClick={level.onBack}
-          />
-          <h2>{level.title}</h2>
-        </header>
+      <section
+        key={level.key}
+        className="settings-level"
+        data-state={state}
+        role={desktopTop && panelLabelledBy ? 'tabpanel' : undefined}
+        id={desktopTop && panelLabelledBy ? 'settings-panel' : undefined}
+        aria-labelledby={desktopTop ? panelLabelledBy : undefined}
+        aria-label={phone || !desktopTop || !panelLabelledBy ? level.title : undefined}
+        inert={state !== 'top' || undefined}>
+        {phone && (
+          <header className="settings-bar">
+            <IconButton ref={rememberBack} label={COPY.back(previous)} icon={ChevronLeftGlyph} onClick={level.onBack} />
+            <h2>{level.title}</h2>
+          </header>
+        )}
         <div className="settings-scroll">
-          <div className="settings-content">{level.content}</div>
+          <div className="settings-content">
+            <div className={!phone ? 'settings-subpage settings-enter' : 'settings-subpage'}>
+              {desktopTop && <BackLink ref={rememberBack} label={previous} onClick={level.onBack} />}
+              {level.content}
+            </div>
+          </div>
         </div>
       </section>
     )

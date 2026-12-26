@@ -7,7 +7,20 @@
 const { spawn } = require('node:child_process')
 const { randomBytes } = require('node:crypto')
 const { chmod, lstat, mkdtemp, rm } = require('node:fs/promises')
+const http = require('node:http')
+const net = require('node:net')
 const { join } = require('node:path')
+const { exchange, readBody } = require('./host.cjs')
+const { LOCAL_API_VERSION } = require('./remote-proxy.cjs')
+const {
+  PLUGIN_DRAFT_BODY_LIMIT,
+  ProxyError,
+  REQUEST_BODY_LIMIT,
+  discardRequestBody,
+  errorResponse,
+  forwardResponseHeaders,
+  readRequestBody,
+} = require('./proxy.cjs')
 const {
   PATH_PROBE,
   createAskpassBridge,
@@ -18,6 +31,7 @@ const {
 } = require('./ssh-computers.cjs')
 
 const CONTROL_PERSIST_SECONDS = 120
+const ADMIN_CHANNEL_LIMIT = 6
 const DEFAULT_TIMEOUT_MS = 25_000
 const CLONE_TIMEOUT_MS = 135_000
 const LIFECYCLE_TIMEOUT_MS = 40_000
@@ -438,6 +452,8 @@ function createSshControl({
 } = {}) {
   /** @type {Map<string, { dir: string, controlPath: string, target: string }>} */
   const masters = new Map()
+  const adminTunnels = new Map()
+  const adminConnecting = new Map()
   const resolveSshPath = () => sshPath ?? sshSettings.sshPath
 
   async function ensureMaster(hostId, targetDisplay) {
@@ -454,7 +470,28 @@ function createSshControl({
     return controlPath
   }
 
+  // The clock starts when the last reply is consumed. A plugin method can run for two minutes.
+  function idleAdminTunnel(hostId, tunnel) {
+    if (tunnel.closed || tunnel.active || tunnel.idleTimer) return
+    const timer = setTimeout(() => void closeAdminTunnel(hostId, tunnel), 90_000)
+    timer.unref?.()
+    tunnel.idleTimer = timer
+  }
+
+  async function closeAdminTunnel(hostId, tunnel = adminTunnels.get(hostId)) {
+    if (!tunnel || tunnel.closed) return
+    if (adminTunnels.get(hostId) === tunnel) adminTunnels.delete(hostId)
+    tunnel.closed = true
+    clearTimeout(tunnel.idleTimer)
+    for (const wake of tunnel.waiting) wake()
+    for (const agent of tunnel.channels) agent.destroy()
+    await tunnel.closeTunnel().catch(() => {})
+    await rm(tunnel.dir, { recursive: true, force: true }).catch(() => {})
+  }
+
   async function close(hostId) {
+    adminConnecting.delete(hostId)
+    await closeAdminTunnel(hostId)
     const entry = masters.get(hostId)
     if (!entry) return
     masters.delete(hostId)
@@ -504,7 +541,8 @@ function createSshControl({
   }
 
   async function closeAll() {
-    await Promise.all([...masters.keys()].map(hostId => close(hostId)))
+    const ids = new Set([...masters.keys(), ...adminTunnels.keys(), ...adminConnecting.keys()])
+    await Promise.all([...ids].map(hostId => close(hostId)))
   }
 
   async function execRemote({
@@ -721,10 +759,370 @@ function createSshControl({
     return { ok: true, data: parsed }
   }
 
+  // A socket is released to the pool only after checking this exact connection. If it closes,
+  // the agent cannot silently connect to another Host now listening at the same path.
+  async function openAdminChannel(socketPath, hostId, timeoutMs) {
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1, timeout: 15_000 })
+    try {
+      const { response } = await exchange(
+        () => http.request({ socketPath, agent, path: '/link/api/health', headers: { host: 'latch.unix', accept: 'application/json' } }),
+        { timeoutMs },
+      )
+      const socket = response.socket
+      const bytes = await readBody(response, 64 * 1024, { timeoutMs })
+      const info = JSON.parse(bytes.toString('utf8'))
+      if (response.statusCode !== 200 || !info?.ok || info.hostId !== hostId || info.apiVersion !== LOCAL_API_VERSION || socket.destroyed)
+        throw new Error('Unverified SSH Host')
+      agent.createConnection = (_options, callback) => {
+        const error = Object.assign(new Error('Verified connection ended'), { code: 'ECONNREFUSED' })
+        if (!callback) throw error
+        process.nextTick(callback, error)
+      }
+      return { agent, socket }
+    } catch {
+      agent.destroy()
+      return undefined
+    }
+  }
+
+  const STDIO_UNIX_BRIDGE_SCRIPT = [
+    PATH_PROBE,
+    'command -v latch >/dev/null 2>&1 || exit 3',
+    'lb=$(readlink -f -- "$(command -v latch)" 2>/dev/null || command -v latch)',
+    'rd=$(dirname -- "$(dirname -- "$lb")")',
+    'if [ -x "$rd/runtime/bin/node" ]; then PATH="$rd/runtime/bin:$PATH"; export PATH',
+    'elif [ -f "$rd/.latch-node-bin" ] && [ ! -L "$rd/.latch-node-bin" ]; then IFS= read -r lnb < "$rd/.latch-node-bin" || lnb=""; if [ -n "$lnb" ] && [ -x "$lnb/node" ]; then PATH="$lnb:$PATH"; export PATH; fi; fi',
+    'exec node --disable-sigusr1 -e "const net=require(\\"node:net\\");let buf=Buffer.alloc(0);const onData=chunk=>{buf=Buffer.concat([buf,chunk]);const nl=buf.indexOf(10);if(nl<0){if(buf.length>4096)process.exit(2);return;}process.stdin.off(\\"data\\",onData);process.stdin.pause();const sock=buf.subarray(0,nl).toString(\\"utf8\\");const rest=buf.subarray(nl+1);const c=net.connect(sock,()=>{if(rest.length)c.write(rest);process.stdin.pipe(c);c.pipe(process.stdout);});c.on(\\"error\\",()=>process.exit(1));c.on(\\"end\\",()=>process.stdin.destroy());};process.stdin.on(\\"data\\",onData);"',
+  ].join('; ')
+
+  async function openAdminTunnel({ hostId, sshTarget, managedKey }, opening) {
+    const parsed = parseSshTarget(sshTarget)
+    if (!parsed) return { ok: false, status: 400, error: 'ssh-target-invalid', message: '无效的 SSH 主机目标。' }
+    const current = () => adminConnecting.get(hostId) === opening && authorized(hostId, sshTarget)
+    if (!current() || !HOST_ID_PATTERN.test(hostId)) return { ...FORBIDDEN, status: 403 }
+    const statusRaw = await execRemote({
+      hostId,
+      sshTarget,
+      managedKey,
+      remoteCommand: latchRemoteCommand('status --json', hostId),
+    })
+    if (!statusRaw.ok) {
+      const failure = statusRaw.code !== undefined ? classifySshExecFailure(statusRaw.code, statusRaw.stderr ?? '') : statusRaw
+      return { ok: false, status: 502, error: failure.error ?? 'ssh-unreachable', message: failure.message ?? '无法连接远端 Host。' }
+    }
+    let data
+    try {
+      data = JSON.parse(statusRaw.stdout)
+    } catch {
+      return { ok: false, status: 502, error: 'invalid-response', message: '无法解析远端 Host 状态。' }
+    }
+    if (data?.status !== 'running' || (hostId && data?.hostId !== hostId)) {
+      return {
+        ok: false,
+        status: data?.hostId && hostId && data.hostId !== hostId ? 409 : 502,
+        error: data?.hostId && hostId && data.hostId !== hostId ? 'wrong-host' : 'ssh-host-unavailable',
+        message: data?.hostId && hostId && data.hostId !== hostId ? 'SSH 目标与已配对的 Host 不符。' : '那台电脑的 Latch 没有运行。',
+      }
+    }
+    const remoteSocketPath =
+      typeof data.socketPath === 'string' && data.socketPath.startsWith('/') && isRemotePath(data.socketPath)
+        ? data.socketPath
+        : typeof data.dataDir === 'string' && data.dataDir.startsWith('/') && isRemotePath(data.dataDir)
+          ? join(data.dataDir, 'host.sock')
+          : undefined
+    if (!remoteSocketPath) {
+      return { ok: false, status: 502, error: 'invalid-response', message: '无法确定远端 Host 的套接字位置。' }
+    }
+
+    const controlPath = statusRaw.controlPath
+    const master = controlPath && (await lstat(controlPath).catch(() => undefined))
+    if (!current() || !master?.isSocket() || controlPath !== (sharedMaster(hostId) ?? masters.get(hostId)?.controlPath))
+      return { ...FORBIDDEN, status: 403 }
+
+    const dir = await mkdtemp('/tmp/latch-sadm-')
+    const localSocketPath = join(dir, 'a.sock')
+    const destination = [...(parsed.port !== undefined ? ['-p', String(parsed.port)] : []), '--', parsed.destination]
+    const forwarding = operation =>
+      new Promise(resolve => {
+        let child
+        try {
+          child = spawnProcess(
+            resolveSshPath(),
+            [
+              '-F',
+              '/dev/null',
+              '-S',
+              controlPath,
+              '-O',
+              operation,
+              '-o',
+              'StreamLocalBindMask=0177',
+              '-o',
+              'StreamLocalBindUnlink=yes',
+              '-L',
+              `${localSocketPath}:${remoteSocketPath}`,
+              ...destination,
+            ],
+            { stdio: 'ignore', env: sshEnvironment(env), windowsHide: true },
+          )
+        } catch {
+          resolve(false)
+          return
+        }
+        const timer = setTimeout(
+          () => {
+            child.kill('SIGKILL')
+            resolve(false)
+          },
+          operation === 'forward' ? 4_000 : 1_500,
+        )
+        timer.unref?.()
+        child.once('error', () => {
+          clearTimeout(timer)
+          resolve(false)
+        })
+        child.once('close', code => {
+          clearTimeout(timer)
+          resolve(code === 0)
+        })
+      })
+
+    const tunnel = {
+      dir,
+      localSocketPath,
+      controlPath,
+      master,
+      target: parsed.display,
+      active: 0,
+      waiting: new Set(),
+      idle: /** @type {Array<NonNullable<Awaited<ReturnType<typeof openAdminChannel>>>>} */ ([]),
+      channels: new Set(),
+      closeTunnel: async () => {},
+    }
+    let installed = false
+    try {
+      await chmod(dir, 0o700)
+      let channel
+      if (await forwarding('forward')) {
+        tunnel.closeTunnel = () => forwarding('cancel')
+        await chmod(localSocketPath, 0o600).catch(() => {})
+        channel = await openAdminChannel(localSocketPath, hostId, 4_000)
+        if (!channel) await tunnel.closeTunnel()
+      }
+
+      // StreamLocalForwarding may be disabled. Stdio must reuse the verified master too.
+      if (!channel && current()) {
+        await rm(localSocketPath, { force: true })
+        const children = new Set()
+        const server = net.createServer(client => {
+          let child
+          try {
+            child = spawnProcess(
+              resolveSshPath(),
+              [
+                '-F',
+                '/dev/null',
+                '-T',
+                '-S',
+                controlPath,
+                '-o',
+                'BatchMode=yes',
+                '-o',
+                'ControlMaster=no',
+                '-o',
+                'ProxyCommand=/usr/bin/false',
+                '-o',
+                'ClearAllForwardings=yes',
+                '-o',
+                'ForwardAgent=no',
+                '-o',
+                'ForwardX11=no',
+                '-o',
+                'PermitLocalCommand=no',
+                '-o',
+                'RequestTTY=no',
+                ...destination,
+                `sh -c '${STDIO_UNIX_BRIDGE_SCRIPT}'`,
+              ],
+              { stdio: ['pipe', 'pipe', 'ignore'], env: sshEnvironment(env), windowsHide: true },
+            )
+          } catch {
+            client.destroy()
+            return
+          }
+          children.add(child)
+          const stop = () => {
+            child.kill('SIGTERM')
+            client.destroy()
+          }
+          client.once('error', stop)
+          client.once('close', () => child.stdin.end())
+          child.once('error', stop)
+          child.stdin.once('error', stop)
+          child.stdout.once('error', stop)
+          child.once('close', () => {
+            children.delete(child)
+            client.end()
+          })
+          child.stdin.write(`${remoteSocketPath}\n`)
+          client.pipe(child.stdin)
+          child.stdout.pipe(client)
+        })
+        tunnel.closeTunnel = async () => {
+          for (const child of children) child.kill('SIGKILL')
+          await new Promise(resolve => server.close(() => resolve(undefined)))
+        }
+        await new Promise((resolve, reject) => {
+          server.once('error', reject)
+          server.listen(localSocketPath, () => resolve(undefined))
+        })
+        await chmod(localSocketPath, 0o600)
+        channel = await openAdminChannel(localSocketPath, hostId, 8_000)
+      }
+      if (!channel)
+        return { ok: false, status: 502, error: 'ssh-forward-failed', message: '无法核对远端 Host 管理通道，请检查连接与版本。' }
+      tunnel.channels.add(channel.agent)
+      tunnel.idle.push(channel)
+      if (!current()) return { ...FORBIDDEN, status: 403 }
+      adminTunnels.set(hostId, tunnel)
+      installed = true
+      idleAdminTunnel(hostId, tunnel)
+      return { ok: true, tunnel }
+    } finally {
+      if (!installed) await closeAdminTunnel(hostId, tunnel)
+    }
+  }
+
+  async function ensureAdminTunnel(opts) {
+    const { hostId, sshTarget } = opts
+    const parsed = parseSshTarget(sshTarget)
+    if (!parsed) return { ok: false, status: 400, error: 'ssh-target-invalid', message: '无效的 SSH 主机目标。' }
+    const existing = adminTunnels.get(hostId)
+    if (existing && !existing.closed) {
+      const master = await lstat(existing.controlPath).catch(() => undefined)
+      if (
+        existing.target === parsed.display
+        && master?.isSocket()
+        && master.dev === existing.master.dev
+        && master.ino === existing.master.ino
+        && existing.controlPath === (sharedMaster(hostId) ?? masters.get(hostId)?.controlPath)
+      )
+        return { ok: true, tunnel: existing }
+      await closeAdminTunnel(hostId, existing)
+    }
+    const inflight = adminConnecting.get(hostId)
+    if (inflight) return inflight.target === parsed.display ? inflight.promise : { ...FORBIDDEN, status: 403 }
+    const opening = { target: parsed.display }
+    adminConnecting.set(hostId, opening)
+    opening.promise = openAdminTunnel(opts, opening).finally(() => {
+      if (adminConnecting.get(hostId) === opening) adminConnecting.delete(hostId)
+    })
+    return opening.promise
+  }
+
+  async function adminRequest({
+    hostId,
+    sshTarget,
+    managedKey,
+    method,
+    path,
+    headers,
+    body,
+    signal,
+    timeoutMs = 65_000,
+    current = () => true,
+  }) {
+    const allowed = () => authorized(hostId, sshTarget) && current()
+    const aborted = { ok: false, status: 499, error: 'aborted', message: '请求已取消。' }
+    const timedOut = { ok: false, status: 504, error: 'host-timeout', message: '那台电脑没有在时限内回答，请稍后再试。' }
+    const unavailable = { ok: false, status: 502, error: 'ssh-unreachable', message: '无法经 SSH 通道访问远端 Host。' }
+    const outgoing = { host: 'latch.unix', accept: headers?.accept ?? 'application/json' }
+    for (const key of ['content-type', 'accept-language', 'sec-fetch-dest']) if (headers?.[key]) outgoing[key] = headers[key]
+    if (path.split('?')[0] === '/link/api/cli/plugins/lark/auto-reply') {
+      const deviceId = headers?.['x-latch-ssh-device-id']
+      if (!/^dev_[A-Za-z0-9_-]{22}$/u.test(deviceId)) return { ...FORBIDDEN, status: 403 }
+      outgoing['x-latch-ssh-device-id'] = deviceId
+    }
+    if (body) outgoing['content-length'] = String(body.length)
+    const deadline = AbortSignal.timeout(timeoutMs)
+    const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (bounded.aborted) return signal?.aborted ? aborted : timedOut
+      if (!allowed()) return { ...FORBIDDEN, status: 403 }
+      const opened = await ensureAdminTunnel({ hostId, sshTarget, managedKey }).catch(() => unavailable)
+      if (!opened.ok) return opened
+      const { tunnel } = opened
+      // Each stdio channel owns a remote process. Queue bursts (e.g. loading service
+      // states) within the request deadline and recheck authority before any write.
+      while (!tunnel.closed && !bounded.aborted && tunnel.active >= ADMIN_CHANNEL_LIMIT) {
+        await new Promise(resolve => {
+          const wake = () => {
+            bounded.removeEventListener('abort', wake)
+            tunnel.waiting.delete(wake)
+            resolve(undefined)
+          }
+          tunnel.waiting.add(wake)
+          bounded.addEventListener('abort', wake, { once: true })
+        })
+      }
+      clearTimeout(tunnel.idleTimer)
+      tunnel.idleTimer = undefined
+      tunnel.active++
+      let channel
+      let wrote = false
+      try {
+        if (bounded.aborted) return signal?.aborted ? aborted : timedOut
+        if (tunnel.closed || !allowed()) return { ...FORBIDDEN, status: 403 }
+        while ((channel = tunnel.idle.pop()) && channel.socket.destroyed) tunnel.channels.delete(channel.agent)
+        if (!channel) {
+          channel = await openAdminChannel(tunnel.localSocketPath, hostId, 8_000)
+          if (!channel) return unavailable
+          tunnel.channels.add(channel.agent)
+        }
+        if (bounded.aborted) return signal?.aborted ? aborted : timedOut
+        if (tunnel.closed || !allowed()) return { ...FORBIDDEN, status: 403 }
+        const { response } = await exchange(
+          () => {
+            const req = http.request({ socketPath: tunnel.localSocketPath, agent: channel.agent, method, path, headers: outgoing })
+            req.once('socket', () => {
+              wrote = true
+            })
+            return req
+          },
+          { body, signal: bounded },
+        )
+        const bytes = await readBody(response, PLUGIN_DRAFT_BODY_LIMIT + 1024 * 1024, { signal: bounded })
+        if (!allowed()) return { ...FORBIDDEN, status: 403 }
+        if (response.statusCode === 401)
+          return { ok: false, status: 409, error: 'outdated', message: '那台电脑上的 Latch 版本较旧，请先在「设置 › 电脑」检查更新。' }
+        return { ok: true, status: response.statusCode, headers: response.headers, body: bytes }
+      } catch (error) {
+        if (signal?.aborted) return aborted
+        const code = error && typeof error === 'object' && Reflect.get(error, 'code')
+        if (bounded.aborted || code === 'ABORT_ERR' || code === 'ETIMEDOUT') return timedOut
+        if (attempt || (wrote && method !== 'GET' && method !== 'HEAD')) return unavailable
+      } finally {
+        if (channel) {
+          if (tunnel.closed || channel.socket.destroyed) {
+            tunnel.channels.delete(channel.agent)
+            channel.agent.destroy()
+          } else {
+            tunnel.idle.push(channel)
+          }
+        }
+        tunnel.active--
+        tunnel.waiting.values().next().value?.()
+        idleAdminTunnel(hostId, tunnel)
+      }
+    }
+    return unavailable
+  }
+
   return {
     close,
     closeAll,
     browse,
+    adminRequest,
     // A terminal or preview is allowed to reuse this exact connection only. A failed master
     // never falls through to a fresh login using an alias that may now point elsewhere.
     verifiedMaster,
@@ -1030,11 +1428,271 @@ function createSshControlHandlers({ senderOf, gestureOf, sshBinding, control, on
   }
 }
 
+const SSH_PLUGIN_READ_POSTS = new Set([
+  '/link/api/plugin-packages/review',
+  '/link/api/plugin-packages/catalog/check',
+  '/link/api/plugin-packages/catalog/preview',
+  '/link/api/plugin-packages/npm/preview',
+  '/link/api/plugin-packages/external/preview',
+])
+
+const SSH_PLUGIN_APP_PAGE_ROUTE =
+  /^\/link\/api\/ssh-plugin-settings\/([A-Za-z0-9_-]{1,64})\/pages\/([A-Za-z0-9_-]{1,64})\/(?:methods\/([^/]+)|(settings|status|login)|services\/([A-Za-z0-9_-]{1,64})\/restart)$/u
+
+/**
+ * Classifies whether an HTTP API request for an SSH-bound remote Host belongs to the privileged plugin administration /
+ * approved plugin settings-page plane routed over the main-process SSH `host.sock` bridge.
+ * Returns `undefined` for all ordinary data-plane requests.
+ */
+function classifySshPluginAdminRoute(method, pathname) {
+  if (
+    typeof method !== 'string'
+    || typeof pathname !== 'string'
+    || (!pathname.startsWith('/link/api/plugin') && !pathname.startsWith('/link/api/ssh-plugin-settings/'))
+  )
+    return undefined
+  if (pathname === '/link/api/plugin-packages/import' || pathname === '/link/api/plugin-packages/session-draft') return undefined
+  const idPath = /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}$/u.test(pathname)
+  const isPackages =
+    (pathname === '/link/api/plugin-packages' && (method === 'GET' || method === 'POST'))
+    || (idPath && ['GET', 'PUT', 'DELETE'].includes(method))
+    || (method === 'GET' && /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}\/(?:review|build|export)$/u.test(pathname))
+    || (['GET', 'HEAD'].includes(method) && /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}\/builds\/[a-f0-9]{64}\.js$/u.test(pathname))
+    || (method === 'POST' && /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}\/(?:build|apply|rollback|enabled)$/u.test(pathname))
+    || (method === 'POST'
+      && /^\/link\/api\/plugin-packages\/(?:review|catalog\/check|external\/find|(?:catalog|npm|external)\/(?:preview|stage))$/u.test(
+        pathname,
+      ))
+    || (pathname === '/link/api/plugin-packages/npm/registry' && ['GET', 'PUT'].includes(method))
+  const isCatalog = pathname === '/link/api/plugin-catalog' && (method === 'GET' || method === 'HEAD')
+  const autoReply = pathname === '/link/api/plugins/lark/auto-reply' && (method === 'GET' || method === 'PUT')
+  const isPlugins =
+    autoReply
+    || (pathname === '/link/api/plugins' && (method === 'GET' || method === 'HEAD'))
+    || (/^\/link\/api\/plugins\/[^/]+$/u.test(pathname) && method === 'POST')
+    || (/^\/link\/api\/plugins\/[^/]+\/provides$/u.test(pathname) && (method === 'GET' || method === 'HEAD'))
+    || (/^\/link\/api\/plugins\/[^/]+\/settings$/u.test(pathname) && (method === 'GET' || method === 'HEAD' || method === 'PUT'))
+    || (/^\/link\/api\/plugins\/[^/]+\/services$/u.test(pathname) && (method === 'GET' || method === 'HEAD'))
+    || (/^\/link\/api\/plugins\/[^/]+\/services\/[^/]+\/logs$/u.test(pathname) && (method === 'GET' || method === 'HEAD'))
+    || (/^\/link\/api\/plugins\/[^/]+\/services\/[^/]+\/(?:restart|port)$/u.test(pathname) && method === 'POST')
+    || (/^\/link\/api\/plugins\/[^/]+\/tool-trust$/u.test(pathname) && (method === 'GET' || method === 'HEAD' || method === 'PUT'))
+  const appMatch = SSH_PLUGIN_APP_PAGE_ROUTE.exec(pathname)
+  const isAppAdmin =
+    appMatch
+    && (appMatch[4] === 'settings' ? method === 'GET' || method === 'PUT' : appMatch[4] === 'status' ? method === 'GET' : method === 'POST')
+  const isAppMethod = Boolean(isAppAdmin && appMatch[3] !== undefined)
+
+  if (!isPackages && !isCatalog && !isPlugins && !isAppAdmin) return undefined
+
+  const isRead = method === 'GET' || method === 'HEAD' || (method === 'POST' && SSH_PLUGIN_READ_POSTS.has(pathname))
+  const isDraftBody =
+    (method === 'POST' && (pathname === '/link/api/plugin-packages' || pathname === '/link/api/plugin-packages/review'))
+    || (method === 'PUT' && /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}$/u.test(pathname))
+  const requiresGesture =
+    !isRead && !isAppMethod && !(method === 'POST' && /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}\/build$/u.test(pathname))
+
+  const timeoutMs = isAppMethod
+    ? 125_000
+    : pathname.endsWith('/build')
+      ? 95_000
+      : pathname.includes('/catalog/') || pathname.includes('/npm/') || pathname.includes('/external/')
+        ? 60_000
+        : 35_000
+
+  return {
+    cliPath: isAppAdmin
+      ? '/link/api/cli/apps/' + pathname.slice('/link/api/ssh-plugin-settings/'.length)
+      : '/link/api/cli/' + pathname.slice('/link/api/'.length),
+    isRead,
+    mutatesHost: !isRead,
+    autoReply,
+    requiresGesture,
+    bodyLimit: isDraftBody ? PLUGIN_DRAFT_BODY_LIMIT : REQUEST_BODY_LIMIT,
+    timeoutMs,
+  }
+}
+
+const CATALOG = '/link/api/plugin-packages/catalog/'
+const REMOTE_CATALOG = '/link/api/cli/plugin-packages/catalog/'
+const CATALOG_UNREACHABLE = new Set([
+  'plugin-external-github-unreachable',
+  'plugin-external-github-rate-limit',
+  'plugin-external-github-unavailable',
+])
+
+function parseJson(bytes) {
+  try {
+    return JSON.parse(bytes.toString('utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+// The Mac supplies only its own verified archive. The remote Host owns installation IDs,
+// version precedence, capability comparisons and the decision to stage a particular revision.
+async function offlineCatalogFallback({ action, input, response, local, remote }) {
+  const result = parseJson(response.body)
+  if (action === 'check') {
+    if (!CATALOG_UNREACHABLE.has(result?.failure?.code) || result.plugins?.length !== 0) return response
+  } else if (action === 'preview') {
+    if (!CATALOG_UNREACHABLE.has(result?.error)) return response
+  } else if (action === 'stage') {
+    if (!['plugin-package-changed', 'plugin-catalog-not-found'].includes(result?.error)) return response
+  } else return response
+
+  const checked = await local('POST', CATALOG + 'check', { force: action === 'check' && input.force === true })
+  if (checked?.status !== 200 || !Array.isArray(checked.json?.plugins) || !checked.json.plugins.length) return response
+  const entries = checked.json.plugins
+  const catalog = entries.map(({ id, version, revision, commit }) => ({ id, version, revision, commit }))
+  const ids = new Set()
+  for (const item of catalog) {
+    if (
+      !PROJECT_ID.test(item.id)
+      || !item.version
+      || !/^[a-f0-9]{64}$/u.test(item.revision)
+      || !/^(?!0+$)[a-f0-9]{40}$/u.test(item.commit)
+      || item.commit !== catalog[0].commit
+      || ids.has(item.id)
+    )
+      return response
+    ids.add(item.id)
+  }
+  const release = catalog.find(item => item.id === input.pluginId)
+  if (action !== 'check' && (!release || (action === 'stage' && input.revision !== release.revision))) return response
+  const comparison = await remote('POST', REMOTE_CATALOG + 'check', { offlineCatalog: catalog })
+  if (!comparison.ok || comparison.status !== 200) return comparison
+  const compared = parseJson(comparison.body)?.plugins
+  if (!Array.isArray(compared) || compared.length !== catalog.length) return response
+  const statuses = new Map(compared.map(item => [item.id, item.updateStatus]))
+  if (catalog.some(item => !statuses.has(item.id))) return response
+  if (action === 'check') {
+    const plugins = entries.map(({ updateStatus: _localStatus, ...entry }) => ({ ...entry, updateStatus: statuses.get(entry.id) }))
+    return {
+      ok: true,
+      status: 200,
+      body: Buffer.from(JSON.stringify({ plugins, failure: checked.json.failure })),
+      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    }
+  }
+  const preview = await local('POST', CATALOG + 'preview', { pluginId: release.id })
+  const { bundle, review } = preview?.json ?? {}
+  if (
+    preview?.status !== 200
+    || bundle?.manifest?.id !== release.id
+    || bundle.manifest.version !== release.version
+    || review?.revision !== release.revision
+    || review.source?.kind !== 'catalog'
+    || review.source.commit !== release.commit
+    || review.source.version !== release.version
+    || review.source.modified
+  )
+    return response
+  return remote('POST', REMOTE_CATALOG + action, { ...input, offlineCatalog: { bundle, commit: release.commit } })
+}
+
+function createSshPluginAdminHandler({ control, sshBinding, localRequest, onMutated }) {
+  return async function handleSshPluginRequest({ hostId, request, hasGesture, current, origin, deviceId, prepareAutoReply }) {
+    const url = new URL(request.url)
+    const route = classifySshPluginAdminRoute(request.method, url.pathname)
+    if (!route) return undefined
+    const binding = sshBinding(hostId)
+    if (!binding) return undefined
+    if (route.autoReply && (typeof deviceId !== 'string' || !/^dev_[A-Za-z0-9_-]{22}$/u.test(deviceId))) {
+      await discardRequestBody(request)
+      return errorResponse(403, 'ssh-device-required', '无法确认这台电脑的配对设备，请重新连接后再管理自动回复。')
+    }
+    const valid = () => current() && sshBinding(hostId)?.sshTarget === binding.sshTarget
+    const from = request.headers.get('origin')
+    const dest = request.headers.get('sec-fetch-dest')
+    if (!valid() || (from && from !== origin) || (dest && dest !== 'empty')) {
+      await discardRequestBody(request)
+      return errorResponse(403, 'untrusted-frame', '只接受 Latch 工作台的插件管理请求。')
+    }
+
+    let body
+    try {
+      body = await readRequestBody(request, route.bodyLimit)
+    } catch (error) {
+      if (error instanceof ProxyError && error.status === 413) return errorResponse(413, 'body-too-large', '请求内容过长。')
+      return errorResponse(400, 'invalid-body', '无法读取请求内容。')
+    }
+    const action = url.pathname.startsWith(CATALOG) && request.method === 'POST' ? url.pathname.slice(CATALOG.length) : undefined
+    const find = url.pathname === '/link/api/plugin-packages/external/find'
+    const input = action || find ? parseJson(body) : undefined
+    if (action && (!isPlainObject(input) || Object.hasOwn(input, 'offlineCatalog')))
+      return errorResponse(400, 'invalid-input', '无效的目录请求。')
+    // Refreshing a previously bound source uses only its ID. A typed address may
+    // authorize an outbound destination or use SSH credentials on that computer.
+    const refresh = find && isPlainObject(input) && Object.keys(input).length === 1 && typeof input.pluginId === 'string'
+    if (route.requiresGesture && !refresh && !hasGesture()) return errorResponse(403, 'gesture-required', NO_GESTURE.message)
+
+    if (route.autoReply && route.mutatesHost) {
+      if (!valid() || !prepareAutoReply) return errorResponse(403, 'ssh-device-required', '请重新连接这台电脑。')
+      const ready = await prepareAutoReply(body)
+      if (!ready.ok) return ready
+      await ready.body?.cancel()
+      if (ready.status !== 202 || !valid() || request.signal.aborted)
+        return errorResponse(409, 'device-scope-changed', '未能核对这次修改，请在配对设备上重试。')
+    }
+
+    const headers = {}
+    if (route.autoReply) headers['x-latch-ssh-device-id'] = deviceId
+    for (const key of ['accept', 'content-type', 'accept-language', 'sec-fetch-dest']) {
+      const value = request.headers.get(key)
+      if (value) headers[key] = value
+    }
+    const remote = async (method, path, payload) => {
+      if (!valid()) return { ...FORBIDDEN, status: 403 }
+      const internal = payload !== undefined && !Buffer.isBuffer(payload)
+      const bytes = internal ? Buffer.from(JSON.stringify(payload)) : payload
+      if (bytes?.length > PLUGIN_DRAFT_BODY_LIMIT) return { ok: false, status: 413, error: 'body-too-large', message: '插件包过大。' }
+      return control.adminRequest({
+        hostId,
+        sshTarget: binding.sshTarget,
+        managedKey: binding.managedKey === true,
+        method,
+        path,
+        body: bytes,
+        signal: request.signal,
+        current: valid,
+        timeoutMs: route.timeoutMs,
+        headers: internal ? { accept: 'application/json', 'content-type': 'application/json' } : headers,
+      })
+    }
+    const local = async (method, path, payload) => {
+      if (!valid() || request.signal.aborted) return undefined
+      return localRequest(method, path, payload, { signal: request.signal, timeoutMs: 30_000 }).catch(() => undefined)
+    }
+    let response = await remote(request.method, route.cliPath + url.search, body)
+    if (localRequest && response.ok) {
+      if (action) {
+        response = await offlineCatalogFallback({ action, input, response, local, remote })
+      } else if (
+        url.pathname === '/link/api/plugin-catalog'
+        && response.status === 200
+        && parseJson(response.body)?.plugins?.length === 0
+      ) {
+        const list = await local('GET', '/link/api/plugin-catalog')
+        if (list?.status === 200 && Array.isArray(list.json?.plugins) && list.json.plugins.length && valid())
+          return Response.json({ plugins: list.json.plugins }, { headers: { 'cache-control': 'no-store' } })
+      }
+    }
+    if (!valid()) return errorResponse(403, FORBIDDEN.error, FORBIDDEN.message)
+    if (!response.ok)
+      return errorResponse(response.status ?? 502, response.error ?? 'ssh-unreachable', response.message ?? '无法连接远端 Host。')
+    if (route.mutatesHost && response.status >= 200 && response.status < 300) onMutated?.(hostId)
+    const empty = request.method === 'HEAD' || [204, 205, 304].includes(response.status)
+    return new Response(empty ? null : response.body, { status: response.status, headers: forwardResponseHeaders(response.headers) })
+  }
+}
+
 module.exports = {
   SSH_CONTROL_CHANNELS,
   buildPosixBrowseCommand,
+  classifySshPluginAdminRoute,
   createSshControl,
   createSshControlHandlers,
+  createSshPluginAdminHandler,
   latchRemoteCommand,
   parsePosixBrowseOutput,
   validateAddProjectFoldersInput,

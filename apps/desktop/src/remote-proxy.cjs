@@ -75,6 +75,7 @@ const SNAPSHOT_LIMIT = 8 * 1024 * 1024
 const DROPPED_REQUEST_HEADERS = new Set([
   'cookie',
   'authorization',
+  'x-latch-ssh-device-id',
   'host',
   'origin',
   'referer',
@@ -1358,9 +1359,9 @@ function createRemoteProxy(options) {
   /** The scheme handler of this computer's partition. Main can bound a foreground operation including its response body.
    * @param {Request} request
    * @param {AbortSignal} [signal]
-   * @param {{ sameApiOnly?: boolean }} [options] `sameApiOnly`: the caller is this Mac's own page, which only speaks this build's API.
+   * @param {{ sameApiOnly?: boolean, pluginAdmin?: () => Promise<Response | undefined> }} [options] `sameApiOnly`: the caller is this Mac's own page, which only speaks this build's API.
    */
-  async function handle(request, signal, { sameApiOnly = false } = {}) {
+  async function handle(request, signal, { sameApiOnly = false, pluginAdmin } = {}) {
     if (request.headers.get('origin') === 'null') {
       await discardRequestBody(request)
       return errorResponse(403, 'untrusted-frame', '文档预览不能访问工作台接口')
@@ -1371,7 +1372,11 @@ function createRemoteProxy(options) {
       return errorResponse(404, 'not-found', '页面不存在')
     }
     try {
-      if (sameApiOnly) {
+      const canManagePlugins =
+        pluginAdmin
+        && (sameApiOnly || activeUiSource === 'local')
+        && (target.pathname.startsWith('/link/api/plugin') || target.pathname.startsWith('/link/api/ssh-plugin-settings/'))
+      if (sameApiOnly || canManagePlugins) {
         // Decided on the pinned health answer and before anything is forwarded: a Host that reports another version, or none
         // (it predates the field), gets no request written for this build's API.
         await verify()
@@ -1379,6 +1384,10 @@ function createRemoteProxy(options) {
           await discardRequestBody(request)
           return errorResponse(409, 'computer-update-required', API_MISMATCH)
         }
+      }
+      if (canManagePlugins && credentialCookie()) {
+        const response = await pluginAdmin()
+        if (response) return response
       }
       const route = classifyRoute(request.method, target.pathname)
       // What only this Mac's own Host does with the desktop app: credentials, enrollment, links for other devices,

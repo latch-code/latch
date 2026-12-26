@@ -20,15 +20,16 @@ import { appRef, isStandaloneApp, settingsPage } from '../plugin-pages/model.ts'
 import { PluginMarketIcon } from '../plugin-marketplace/PluginArtwork.tsx'
 import { SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
 import { CreatorPluginReview, PluginFileDisclosure } from './CreatorPluginReview.tsx'
+import { LarkAutoReplySettings } from './LarkAutoReplySettings.tsx'
 import { NavigationContext } from './navigation.tsx'
 import { AppDraftCard } from './NewAppCard.tsx'
 import { packageState, PluginReachGroup } from './PluginAssetsSettings.tsx'
-import { isPluginPackageReview, PluginSourceText } from './PluginMutationReview.tsx'
+import { isInstalledPluginReview, isPluginPackageReview, PluginSourceText } from './PluginMutationReview.tsx'
 import { PluginProvidesGroup } from './PluginProvidesGroup.tsx'
 import { PluginServicesGroup } from './PluginServicesGroup.tsx'
 import { PluginSettingsGroup } from './PluginSettingsGroup.tsx'
 import { PluginToolTrustGroup } from './PluginToolTrustGroup.tsx'
-import { needsPageBuild, pendingPluginChange, pluginInUseReason, type PluginReach } from './pluginAssets.ts'
+import { needsPageBuild, pendingPluginChange, pluginInUseReason, useRemoteManagedComputerName, type PluginReach } from './pluginAssets.ts'
 import { pluginSnapshotKey } from './pluginCache.ts'
 
 const COPY = defineCopy(
@@ -341,6 +342,15 @@ export function PluginDetailView({
   const plugin = item.plugin
   const record = item.kind === 'package' ? item.record : undefined
   const pluginId = item.id
+  const sshComputer = useRemoteManagedComputerName(snapshot.hostName)
+  const larkInstallation =
+    record?.id === 'lark'
+    && record.appliedRevision
+    && detail?.id === record.id
+    && detail.appliedRevision === record.appliedRevision
+    && isInstalledPluginReview(detail.review, record.revision)
+      ? { installId: detail.review.installId, appliedRevision: record.appliedRevision }
+      : undefined
   const version = record?.version ?? plugin?.version
   const hasDraft = record !== undefined && record.revision !== record.appliedRevision
   const appliedVersion = record?.appliedVersion ?? (record?.appliedRevision ? plugin?.version : undefined)
@@ -455,7 +465,7 @@ export function PluginDetailView({
           locked={busy}
           error={reviewError ?? ''}
           {...(onApplyDraft && !(appPages && needsPageBuild(detail.bundle.manifest)) ? { onApply: () => onApplyDraft(record) } : {})}
-          {...(isCreatorPlugin && onUpdateCreatorDraft
+          {...(isCreatorPlugin && access.local && onUpdateCreatorDraft
             ? {
                 onUpdate: () => onUpdateCreatorDraft(record.id, record.source!.sessionId),
                 ...(onOpenSession && snapshot.tasks.some(task => task.id === record.source?.sessionId)
@@ -471,6 +481,7 @@ export function PluginDetailView({
           key={record.id}
           record={record}
           snapshot={snapshot}
+          sshComputer={sshComputer}
           applying={applying === true}
           reviewLocked={busy}
           onReview={() => onApplyDraft?.(record)}
@@ -490,17 +501,37 @@ export function PluginDetailView({
               {COPY.diagnostics}
             </Button>
           </div>
-          <PluginSettingsPage key={appRef(ownPage)} page={ownPage} snapshot={snapshot} access={access} onOpenSession={onOpenSession} />
+          <PluginSettingsPage
+            key={appRef(ownPage)}
+            page={ownPage}
+            snapshot={snapshot}
+            access={access}
+            canEdit={canEdit}
+            onOpenSession={onOpenSession}
+          />
         </section>
       )}
 
-      {access.admin && (
+      {(access.admin || canEdit) && (
         <>
+          {canEdit && sshComputer && item.id === 'lark' && (
+            <LarkAutoReplySettings
+              snapshot={snapshot}
+              access={access}
+              installation={larkInstallation}
+              computer={sshComputer}
+              disabled={busy}
+              onRecovered={() => {
+                onRetryReach?.()
+                onChanged()
+              }}
+            />
+          )}
           {plugin?.toolTrust && snapshot.catalog?.features?.pluginToolTrust && (
             <PluginToolTrustGroup
               key={`tool-trust:${plugin.id}`}
               pluginId={plugin.id}
-              local={access.local}
+              local={access.local || canEdit}
               presence={hostView(snapshot)?.presence}
               revision={structureKey}
               disabled={busy}
@@ -519,16 +550,16 @@ export function PluginDetailView({
           {plugin?.settings
             && (ownPage ? (
               <SettingsFold label={COPY.rawOptions} lazy>
-                <PluginSettingsGroup key={plugin.id} pluginId={plugin.id} local={access.local} disabled={busy} />
+                <PluginSettingsGroup key={plugin.id} pluginId={plugin.id} local={access.local || canEdit} disabled={busy} />
               </SettingsFold>
             ) : (
-              <PluginSettingsGroup key={plugin.id} pluginId={plugin.id} local={access.local} disabled={busy} />
+              <PluginSettingsGroup key={plugin.id} pluginId={plugin.id} local={access.local || canEdit} disabled={busy} />
             ))}
           {plugin?.services && (
             <PluginServicesGroup
               key={`services:${plugin.id}`}
               pluginId={plugin.id}
-              local={access.local}
+              local={access.local || canEdit}
               logs={access.device?.dataScope === 'all'}
               revision={serviceRevision}
               disabled={busy}

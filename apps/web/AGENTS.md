@@ -17,6 +17,7 @@
 - **流收敛与阅读位置。** 对话 `scrollTop` 只由 `useReadingPosition` 写入并以 `data-message-id` 锚定；切会话复用容器与编辑器，长会话走[分段读取历史](../../docs/STREAMING.md#分段读取历史)补页；工作过程按段折叠，待审批、失败、结果未知与子 Agent 单列。内存缓存与草稿（疑似凭据与非 `all` 设备的私有草稿仅驻内存）在实例、设备、权限变化或退出时即刻清空。
 - **幂等写入与输入。** 发送、审批、取消、[排队](../../docs/design/conversation-and-composer.md#后续输入托盘)与交接均带持久 `requestId`，结果未知保留原请求核对、重试或放弃；[切换权限](../../docs/streaming/turns-and-approvals.md#会话设置的写入)须等换档确认后再发；本机确认经 `withConfirmation` 在[原处反馈](../../docs/design/devices-and-search.md#设备与权限)。输入 `@` 或 `/` 不预选候选，`@@` 专搜会话；插件面板无沙箱隔离，`compose` 只追加草稿不自动发送。
 - **安全渲染与图标。** 回复不执行原始 HTML，仅放行 `http(s)` 与 `mailto` 外链，路径渲染为无 `href` 标记；安全面标 `data-secure`。品牌图标置于 `src/assets/brands/` 并以 `?no-inline` 导入，许可存于 `public/licenses/brands/`。
+- **插件管理。** 市场跟随插件启停，iOS 不挂载。查找来源和暂存限本机完整管理设备，或经本机界面管理的无界面 SSH 目标（`view`、`run` 与 `all`）。仅已应用的插件设置页可用管理桥，飞书自动回复须单独授权。安装审阅绑定草稿与已应用版本，完成后保留原窗，未知写按 Host 与设备保留原请求。
 
 ## 按需参考
 

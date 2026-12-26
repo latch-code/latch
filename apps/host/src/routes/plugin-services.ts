@@ -73,8 +73,8 @@ export function createPluginServiceRoutes(context: RouteContext, deps: PluginSer
       if (kind === 'logs') {
         if (method !== 'GET') throw new AppError(404, 'not-found', '接口不存在。')
         // Its output may name what this account can read: the devices that may see everything.
-        if (context.devices.get(caller.device.id)?.dataScope !== 'all')
-          throw new AppError(403, 'plugin-service-scope', '这台设备的数据范围不包括服务输出。')
+        const scope = caller.cliAdmin ? 'all' : context.devices.get(caller.device.id)?.dataScope
+        if (scope !== 'all') throw new AppError(403, 'plugin-service-scope', '这台设备的数据范围不包括服务输出。')
         json(res, services.logs(id, serviceId))
         return true
       }

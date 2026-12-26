@@ -32,12 +32,12 @@ import { useApi } from '../core/hostScope.tsx'
 import { onAppUpdated } from '../core/appEvents.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
-import { beforeHan, computerName, describeFailure, hereComputer, thisComputer } from '../core/securityCopy.ts'
+import { beforeHan, computerName, describeFailure, hereComputer } from '../core/securityCopy.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { Loading } from '../settings/common.tsx'
 import { PluginFileViewer } from '../settings/CreatorPluginReview.tsx'
 import { PluginAppliedResult, PluginRiskFacts, type AppliedPluginChange } from '../settings/PluginMutationReview.tsx'
-import { canEditPluginPackages, pendingPluginChange } from '../settings/pluginAssets.ts'
+import { canEditPluginPackages, pendingPluginChange, useIsRemoteManaged, useRemoteManagedComputerName } from '../settings/pluginAssets.ts'
 import {
   invalidatePluginCache,
   peekCatalogCheck,
@@ -71,7 +71,7 @@ const COPY = defineCopy(
     officialRepo: '在 GitHub 查看此插件',
     check: '检查更新',
     checking: '正在检查官方插件目录…',
-    checkFailed: () => `未能检查官方目录，目前显示${beforeHan(hereComputer())}已有的版本。`,
+    checkFailed: (computer = hereComputer()) => `未能检查官方目录，目前显示${beforeHan(computer)}已有的版本。`,
     catalogUnread: '未能读取官方目录。',
     catalogLoading: '正在读取官方插件目录…',
     /** By the Host computer's name; without one, the computer that runs Latch. */
@@ -119,14 +119,14 @@ const COPY = defineCopy(
     detailLocalChanges: '当前草稿有本地改动，已保留。',
     installed: '已安装',
     installedCount: (count: number) => `已安装（${formatNumber(count)}）`,
-    localMatch: () => `${beforeHan(hereComputer())}已有同标识插件`,
-    localMatchVersion: (version: string) => `${beforeHan(hereComputer())}上的同标识插件 · v${version}`,
+    localMatch: (computer = hereComputer()) => `${beforeHan(computer)}已有同标识插件`,
+    localMatchVersion: (version: string, computer = hereComputer()) => `${beforeHan(computer)}上的同标识插件 · v${version}`,
     /** Made when read: the computer is named by the system the Latch app runs on. */
-    updateStatus: () => ({
+    updateStatus: (computer = hereComputer()) => ({
       current: '已保存此官方版本，可在插件设置中管理。',
-      older: `${beforeHan(hereComputer())}已保存更新的官方版本。`,
+      older: `${beforeHan(computer)}已保存更新的官方版本。`,
       'local-changes': '此插件有本地改动，请在插件设置中审阅。',
-      'different-source': `${beforeHan(hereComputer())}上已有插件使用此标识。`,
+      'different-source': `${beforeHan(computer)}上已有插件使用此标识。`,
       'same-version-changed': '当前版本的官方内容已经改变，请在插件设置中查看已有插件。',
     }),
     uncertain: '暂时不知道这次操作是否完成。可重试同一请求。',
@@ -150,7 +150,7 @@ const COPY = defineCopy(
     officialRepo: 'View this plugin on GitHub',
     check: 'Check for updates',
     checking: 'Checking the official plugin catalog…',
-    checkFailed: () => `Couldn’t check the official catalog. Showing versions already available on ${hereComputer()}.`,
+    checkFailed: (computer = hereComputer()) => `Couldn’t check the official catalog. Showing versions already available on ${computer}.`,
     catalogUnread: 'Couldn’t read the official catalog.',
     catalogLoading: 'Reading the official plugin catalog…',
     catalogEmpty: (computer: string) =>
@@ -198,13 +198,13 @@ const COPY = defineCopy(
     detailLocalChanges: 'The current draft has local edits and was kept.',
     installed: 'Installed',
     installedCount: (count: number) => `Installed (${formatNumber(count)})`,
-    localMatch: () => 'Local plugin with the same ID',
-    localMatchVersion: (version: string) => `Local plugin with the same ID · v${version}`,
-    updateStatus: () => ({
+    localMatch: (computer = hereComputer()) => `Plugin with the same ID on ${computer}`,
+    localMatchVersion: (version: string, computer = hereComputer()) => `Plugin with the same ID on ${computer} · v${version}`,
+    updateStatus: (computer = hereComputer()) => ({
       current: 'This official version is already saved. Manage it in plugin settings.',
-      older: `${thisComputer()} already has a newer official version.`,
+      older: `A newer official version is already saved on ${computer}.`,
       'local-changes': 'This plugin has local changes. Review it in plugin settings.',
-      'different-source': `A local plugin already uses this ID on ${hereComputer()}.`,
+      'different-source': `A local plugin already uses this ID on ${computer}.`,
       'same-version-changed': 'The official content changed within this version. View your existing plugin in settings.',
     }),
     uncertain: 'The outcome is unknown. You can retry the same request.',
@@ -267,6 +267,7 @@ function CatalogVersions({
   version: string
   status: PluginCatalogUpdateStatus | undefined
 }) {
+  const computer = useRemoteManagedComputerName()
   const applied = record?.appliedVersion ?? (record?.revision === record?.appliedRevision ? record?.version : undefined)
   const pending = record && pendingPluginChange(record)
   const local = applied ?? record?.version
@@ -274,7 +275,7 @@ function CatalogVersions({
     <div className="plugin-market-versions">
       <span>{status === 'available' ? <strong>{COPY.availableVersion(version)}</strong> : `v${version}`}</span>
       {status === 'different-source' ? (
-        <span>{local ? COPY.localMatchVersion(local) : COPY.localMatch()}</span>
+        <span>{local ? COPY.localMatchVersion(local, computer) : COPY.localMatch(computer)}</span>
       ) : (
         <>
           {record?.appliedRevision && <span>{applied ? COPY.installedVersion(applied) : COPY.installed}</span>}
@@ -443,7 +444,9 @@ export function PluginMarketplace({
 }) {
   const api = useApi()
   const lang = useLocale() === 'en' ? 'en' : 'zh'
-  const canEdit = access.scopes.has('view') && canEditPluginPackages(snapshot, access)
+  const isRemoteManaged = useIsRemoteManaged()
+  const computer = useRemoteManagedComputerName(snapshot.hostName)
+  const canEdit = access.scopes.has('view') && canEditPluginPackages(snapshot, access, isRemoteManaged)
   const npmEnabled = snapshot.catalog?.features?.pluginNpmRegistry === true
   const externalEnabled = snapshot.catalog?.features?.pluginExternalSources === true
   const canAdd = canEdit && (npmEnabled || externalEnabled)
@@ -464,7 +467,7 @@ export function PluginMarketplace({
   const [query, setQuery] = useState('')
   const [facet, setFacet] = useState<Facet>('all')
   const storageKey = JSON.stringify([snapshot.host?.hostId, snapshot.device.id])
-  const audience = pluginAudienceKey(snapshot, access)
+  const audience = pluginAudienceKey(snapshot, access, isRemoteManaged)
   const structureKey = pluginSnapshotKey(snapshot)
   const official = useOfficialPluginCheck(open && showBundled && !showAdd && canEdit, connected, audience)
   const checkedCatalog = canEdit ? official.check?.result : undefined
@@ -770,7 +773,7 @@ export function PluginMarketplace({
       : undefined
   const targetManifest = catalogPreview?.bundle.manifest
   const listing = shownSelected?.[lang]
-  const canCreate = showFeatured && canEdit && onCreatePlugin !== undefined
+  const canCreate = showFeatured && canEdit && access.local && onCreatePlugin !== undefined
   const createBlocked = connected ? creatorBlockedReason : COPY.createOffline
   const dialogLocked = bundledView.stageBusy || preparingReview || installReview.locked
   const checkedRecords = releases.filter(entry => entry.record?.catalog)
@@ -812,7 +815,7 @@ export function PluginMarketplace({
   // Without one, the notice is all there is to show, so it carries the way to try again.
   const checkNotice = canEdit && connected && official.outcome === 'failed' && !catalogLoading && (
     <InlineNotice tone="warn" {...(activeCatalog.length ? {} : { action: <Button onClick={official.refresh}>{COPY.retry}</Button> })}>
-      {[activeCatalog.length ? COPY.checkFailed() : COPY.catalogUnread, checkFailure].filter(Boolean).join(' ')}
+      {[activeCatalog.length ? COPY.checkFailed(computer) : COPY.catalogUnread, checkFailure].filter(Boolean).join(' ')}
     </InlineNotice>
   )
   const closeDialog = () => {
@@ -1035,7 +1038,7 @@ export function PluginMarketplace({
               <InlineNotice>
                 {status === 'current' && catalogPreview?.review.source.kind === 'catalog' && catalogPreview.review.source.commit
                   ? COPY.officialSaved
-                  : COPY.updateStatus()[status]}
+                  : COPY.updateStatus(computer)[status]}
               </InlineNotice>
             )}
           {canEdit && stageNotice}

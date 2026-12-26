@@ -20,8 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  // Revision 4 adds notification mode, seenNotificationIds, and mentionsUser fields to strict room and message records.
-  revision: 4,
+  // Revision 5 distinguishes SSH grants in Lark assets and records their two audit operations.
+  revision: 5,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

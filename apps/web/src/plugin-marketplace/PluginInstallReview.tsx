@@ -21,7 +21,7 @@ import {
   type AppliedPluginChange,
   type PluginMutationTarget,
 } from '../settings/PluginMutationReview.tsx'
-import { needsPageBuild, packageReach, pendingPluginChange } from '../settings/pluginAssets.ts'
+import { needsPageBuild, packageReach, pendingPluginChange, useRemoteManagedComputerName } from '../settings/pluginAssets.ts'
 import { isStandaloneApp } from '../plugin-pages/model.ts'
 import { marketRequest, receiptUnsettled, useMarketWriteScope } from './marketReceipts.ts'
 
@@ -112,6 +112,7 @@ export function usePluginInstallReview({
   onApplied: (applied: AppliedPluginChange) => void
 }) {
   const api = useApi()
+  const remoteComputer = useRemoteManagedComputerName()
   const mounted = useMounted()
   const key = JSON.stringify([scope, id])
   const writeSignal = useMarketWriteScope(key, active)
@@ -311,7 +312,7 @@ export function usePluginInstallReview({
         <Loading label={COPY.loading} />
       ) : (
         <>
-          <PluginReachGroup reach={packageReach(detail.bundle.manifest, detail)} />
+          <PluginReachGroup reach={packageReach(detail.bundle.manifest, detail, remoteComputer)} />
           {buildNotice}
           {applied ? (
             <p className="settings-caption">{COPY.applied}</p>
