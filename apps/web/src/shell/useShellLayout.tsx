@@ -3,7 +3,7 @@ import { SessionDrafts } from '../core/sessionDrafts.ts'
 import { changesTotalsCache } from '../core/sessionCache.ts'
 import { appendCodeQuestion } from '../core/draftHandoff.ts'
 import { requestLeave } from '../preview/editDrafts.ts'
-import { codeSession } from '../board/items.ts'
+import { codeSession, itemOfSession } from '../board/items.ts'
 import { requestBoard } from '../board/requests.ts'
 import {
   escapeSecurityText,
@@ -3751,7 +3751,18 @@ export function useShellLayout({
     [catalog?.features?.filePreview, changesTabReads, openChanges],
   )
   // The title, its ⋯ and the sidebar row draw the one session menu; 同步最新状态 lives in the connection's notice.
-  const titleMenu = useMemo(() => (summary ? sessionMenu(summary) : []), [summary, sessionMenu])
+  // Its 待办 entry follows the snapshot where the rest follows the summary, and the menu's maker answers from the last
+  // render drawn: once the open session has joined or left a 待办, the menu is made again after that render.
+  const titleItem = summary ? itemOfSession(snapshot, summary.id)?.id : undefined
+  const titleSession = summary?.id
+  const menuFor = useRef({ session: titleSession, item: titleItem })
+  const [menuRound, setMenuRound] = useState(0)
+  useLayoutEffect(() => {
+    const last = menuFor.current
+    menuFor.current = { session: titleSession, item: titleItem }
+    if (last.session === titleSession && last.item !== titleItem) setMenuRound(round => round + 1)
+  }, [titleSession, titleItem])
+  const titleMenu = useMemo(() => (summary ? sessionMenu(summary) : []), [summary, sessionMenu, menuRound])
   const handoffs = useSessionHandoffs({
     sessionId: selectedId,
     summaries: snapshot.handoffs,
