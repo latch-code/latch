@@ -85,6 +85,7 @@ export interface DraftState {
 export function draftCommands(
   record: ReleaseRecord,
   files: readonly string[],
+  page: string,
   state: DraftState = {},
 ): Array<{ command: string; args: string[] }> {
   if (record.rehearsal) throw new Error('这是一次演练构建，不能发布。去掉 --rehearsal 在 main 的提交上重新构建。')
@@ -101,7 +102,7 @@ export function draftCommands(
       ? { command: 'gh', args: ['release', 'upload', tag, '--clobber', ...files] }
       : {
           command: 'gh',
-          args: ['release', 'create', tag, '--draft', '--verify-tag', '--generate-notes', '--title', `Latch ${record.version}`, ...files],
+          args: ['release', 'create', tag, '--draft', '--verify-tag', '--notes-file', page, '--title', `Latch ${record.version}`, ...files],
         },
   )
   return commands

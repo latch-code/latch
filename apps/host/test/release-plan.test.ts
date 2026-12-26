@@ -24,7 +24,7 @@ it('rewrites only the version of a manifest', () => {
 
 it('drafts a release from the built commit and never from a rehearsal', () => {
   const record = { version: '0.2.0', commit: 'a'.repeat(40), arch: 'arm64' as const, rehearsal: false }
-  expect(draftCommands(record, ['/out/Latch-arm64.dmg'])).toEqual([
+  expect(draftCommands(record, ['/out/Latch-arm64.dmg'], '/out/release.md')).toEqual([
     { command: 'git', args: ['tag', 'v0.2.0', 'a'.repeat(40)] },
     { command: 'git', args: ['push', 'origin', 'refs/tags/v0.2.0'] },
     {
@@ -35,22 +35,26 @@ it('drafts a release from the built commit and never from a rehearsal', () => {
         'v0.2.0',
         '--draft',
         '--verify-tag',
-        '--generate-notes',
+        '--notes-file',
+        '/out/release.md',
         '--title',
         'Latch 0.2.0',
         '/out/Latch-arm64.dmg',
       ],
     },
   ])
-  expect(() => draftCommands({ ...record, rehearsal: true }, [])).toThrow('演练')
+  expect(() => draftCommands({ ...record, rehearsal: true }, [], '/out/release.md')).toThrow('演练')
 })
 
 it('continues a draft that stopped half way and refuses a version that is used up', () => {
   const record = { version: '0.2.0', commit: 'a'.repeat(40), arch: 'arm64' as const, rehearsal: false }
-  expect(draftCommands(record, ['/out/f'], { localTag: record.commit, remoteTag: record.commit, release: 'draft' })).toEqual([
-    { command: 'gh', args: ['release', 'upload', 'v0.2.0', '--clobber', '/out/f'] },
+  expect(
+    draftCommands(record, ['/out/f'], '/out/release.md', { localTag: record.commit, remoteTag: record.commit, release: 'draft' }),
+  ).toEqual([{ command: 'gh', args: ['release', 'upload', 'v0.2.0', '--clobber', '/out/f'] }])
+  expect(draftCommands(record, ['/out/f'], '/out/release.md', { localTag: record.commit }).map(item => item.args[0])).toEqual([
+    'push',
+    'release',
   ])
-  expect(draftCommands(record, ['/out/f'], { localTag: record.commit }).map(item => item.args[0])).toEqual(['push', 'release'])
-  expect(() => draftCommands(record, [], { remoteTag: 'b'.repeat(40) })).toThrow('已经用掉')
-  expect(() => draftCommands(record, [], { remoteTag: record.commit, release: 'published' })).toThrow('不重发')
+  expect(() => draftCommands(record, [], '/out/release.md', { remoteTag: 'b'.repeat(40) })).toThrow('已经用掉')
+  expect(() => draftCommands(record, [], '/out/release.md', { remoteTag: record.commit, release: 'published' })).toThrow('不重发')
 })

@@ -1,10 +1,11 @@
 import { execFile, spawn } from 'node:child_process'
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import { releaseSigning, writeArtifacts } from './desktop-release.ts'
 import { REPOSITORY_ROOT } from './host-bundle.ts'
+import { releasePage } from './release-page.ts'
 import {
   agreedVersion,
   checkTag,
@@ -23,6 +24,7 @@ import {
   FEED_VALID_DAYS,
   feedRelease,
   NOTES_LIMIT,
+  readFeed,
   readReleaseKey,
   RELEASE_TEAM,
   releaseUpdateSource,
@@ -44,7 +46,8 @@ const USAGE = `pnpm release -- <命令>
   verify --out <目录>
         再校验一次 build 的产物。
   draft --out <目录> [--dry-run]
-        打标签、推送标签，并把四个文件放进 GitHub 的发布草稿。发布草稿是你自己的最后一步。
+        写出发布页 release.md，打标签、推送标签，并把四个文件放进 GitHub 的发布草稿。发布草稿是你自己的最后一步。
+        --dry-run 只写发布页并列出命令，可以先看页面。
 
 build 从 LATCH_SIGN_IDENTITY、LATCH_NOTARY_PROFILE 与 LATCH_UPDATE_KEY_FILE 读签名证书名、公证配置名与更新私钥文件的路径。`
 
@@ -209,6 +212,17 @@ async function build(argv: readonly string[]): Promise<void> {
   )
 }
 
+/** The page takes its words from the signed feed, so GitHub and the app's own update notice say the same. */
+async function writePage(path: string, record: ReleaseRecord, tag: string): Promise<void> {
+  const feed = readFeed(await readFile(join(dirname(path), 'artifacts', UPDATE_FEED_NAME), 'utf8'), releaseUpdateSource().publicKey)
+  const request = ['api', '--method', 'POST', 'repos/{owner}/{repo}/releases/generate-notes']
+  const { stdout } = await run('gh', [...request, '-f', `tag_name=${tag}`, '-f', `target_commitish=${record.commit}`, '--jq', '.body'], {
+    cwd: REPOSITORY_ROOT,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  await writeFile(path, releasePage({ version: record.version, notes: feed.notes, generated: stdout }))
+}
+
 async function draft(argv: readonly string[]): Promise<void> {
   const out = resolve(required(argv, '--out'))
   const record = await readRecord(out)
@@ -227,7 +241,11 @@ async function draft(argv: readonly string[]): Promise<void> {
       () => undefined,
     ),
   }
-  const commands = draftCommands(record, files, state)
+  const page = join(out, 'release.md')
+  const commands = draftCommands(record, files, page, state)
+  // Before the tag is pushed, which uses the version up. A draft that is already there keeps the text it has.
+  await writePage(page, record, tag)
+  console.log(`发布页：${page}`)
   if (argv.includes('--dry-run')) {
     for (const { command, args } of commands) console.log([command, ...args].join(' '))
     return
