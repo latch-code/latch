@@ -42,7 +42,7 @@ it('finds an earlier decision and opens the original message from the personal c
     const input = page.getByRole('textbox', { name: '给小管家发消息', exact: true })
     await input.fill('这个版本定在周四发布。')
     await input.press('Meta+Enter')
-    await page.getByText('好的，我来整理。', { exact: true }).waitFor()
+    await page.getByLabel('会话记录').getByText('好的，我来整理。').waitFor()
     const followup = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
     await followup.fill('我们约定的发布时间是什么？')
     await followup.press('Meta+Enter')
