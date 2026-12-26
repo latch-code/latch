@@ -306,6 +306,14 @@ describe('queued follow-ups', () => {
         await expectCollapsed(tray)
         await page.screenshot({ path: `test-results/queue-parked-${width}-collapsed.png`, animations: 'disabled' })
         await expand(tray).click()
+        await expect
+          .poll(() =>
+            tray
+              .locator('.prompt-queue-row')
+              .first()
+              .evaluate(el => el === document.activeElement),
+          )
+          .toBe(true)
         await tray.getByRole('button', { name: '发送', exact: true }).click({ trial: true })
         await page.screenshot({ path: `test-results/queue-parked-${width}.png`, fullPage: true })
         await tray.getByRole('button', { name: '发送', exact: true }).click()

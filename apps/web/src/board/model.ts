@@ -1,5 +1,6 @@
 import {
   GENERAL_AGENT_ID,
+  looksSecret,
   type AppSnapshot,
   type BoardPriority,
   type BoardReason,
@@ -90,7 +91,14 @@ export type BoardView = 'board' | 'list'
 /** The list's and the phone's state filter; `archived` only in the list. */
 export type ListState = 'all' | BoardColumnGroup | 'archived'
 
+export const MAX_SAVED_FILTERS = 8
+export interface SavedFilter {
+  name: string
+  filters: BoardFilters
+}
+
 export interface BoardMemory {
+  saved?: SavedFilter[]
   view: BoardView
   filters: BoardFilters
 }
@@ -430,30 +438,48 @@ const record = (value: unknown): Record<string, unknown> =>
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, 64) : []
 
+function parseFilters(raw: unknown): BoardFilters {
+  const filters = record(raw)
+  return {
+    projects: strings(filters.projects),
+    harnesses: strings(filters.harnesses),
+    who: strings(filters.who),
+    tags: strings(filters.tags),
+    origin: strings(filters.origin),
+  }
+}
+
+/** Store only the selected facet keys, never card titles or copies of the available choices. */
 export function readBoardMemory(key: string): BoardMemory {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
     const stored = record(parsed)
-    const filters = record(stored.filters)
+    const saved: SavedFilter[] = []
+    if (Array.isArray(stored.saved)) {
+      for (const entry of stored.saved.slice(0, MAX_SAVED_FILTERS)) {
+        const item = record(entry)
+        const name = typeof item.name === 'string' ? item.name.trim() : ''
+        if (!name || name.length > 40 || looksSecret(name) || saved.some(view => view.name === name)) continue
+        const filters = parseFilters(item.filters)
+        if (filtering(filters)) saved.push({ name, filters })
+      }
+    }
     return {
       view: stored.view === 'list' ? 'list' : 'board',
-      filters: {
-        projects: strings(filters.projects),
-        harnesses: strings(filters.harnesses),
-        who: strings(filters.who),
-        tags: strings(filters.tags),
-        origin: strings(filters.origin),
-      },
+      filters: parseFilters(stored.filters),
+      ...(saved.length ? { saved } : {}),
     }
   } catch {
     return { view: 'board', filters: NO_FILTERS }
   }
 }
 
-export function writeBoardMemory(key: string, memory: BoardMemory): void {
+export function writeBoardMemory(key: string, memory: BoardMemory): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(memory))
+    return true
   } catch {
-    // Remembering is a convenience: a page that cannot store still filters.
+    // An explicit save must report failure. Ordinary filters still work without storage.
+    return false
   }
 }

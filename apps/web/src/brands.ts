@@ -17,6 +17,7 @@ import deepseekHarness from './assets/brands/deepseek-harness.svg?no-inline'
 import deepseek from './assets/brands/deepseek.svg?no-inline'
 import devin from './assets/brands/devin.svg?no-inline'
 import factoryDroid from './assets/brands/factory-droid.svg?no-inline'
+import github from './assets/brands/github.svg?no-inline'
 import grokDark from './assets/brands/grok-dark.svg?no-inline'
 import grokLight from './assets/brands/grok-light.svg?no-inline'
 import goose from './assets/brands/goose.svg?no-inline'
@@ -42,6 +43,8 @@ import qwenCode from './assets/brands/qwen-code.svg?no-inline'
 import siliconcloud from './assets/brands/siliconcloud.svg?no-inline'
 import volcengine from './assets/brands/volcengine.svg?no-inline'
 import zhipu from './assets/brands/zhipu.svg?no-inline'
+
+export const GITHUB_MARK: TileMark = { src: github, mono: true }
 
 /**
  * How a harness or a model service is drawn on its tile: its brand's own icon (the files under assets/brands, copied

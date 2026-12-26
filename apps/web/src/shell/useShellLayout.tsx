@@ -920,7 +920,7 @@ export function useShellLayout({
       ? { kind: 'workspace', workspaceId: choice.workspaceId, harnessId: draftHarnessId }
       : null
   const fileContext: FileContext | null = selectedId ? { kind: 'session', sessionId: selectedId } : draftFileContext
-  const fileAuthority = JSON.stringify([snapshot.device.dataScope, access.scopes.has('view'), catalog?.features?.filePreview])
+  const fileAuthority = JSON.stringify([sessionListScope, catalog?.features?.filePreview])
   const savedFileTabs = useFileTabs(snapshot.device.id, fileContext, fileAuthority)
   const draftFileTabs = savedFileTabs.forContext(draftFileContext)
   const [draftFilesOpen, setDraftFilesOpen] = useState(false)
@@ -932,7 +932,7 @@ export function useShellLayout({
     catalog?.features?.filePreview
     && access.scopes.has('view')
     && (fileContext?.kind !== 'workspace' || readsProjectFiles(snapshot.device.dataScope))
-  const fileTabs = previewAllowed ? savedFileTabs : { ...savedFileTabs, tabs: [], active: undefined }
+  const fileTabs = previewAllowed ? savedFileTabs : { ...savedFileTabs, tabs: [], active: undefined, recent: undefined }
   const [fileExpanded, setFileExpanded] = useState(false)
   /** The file a shut panel was showing: opening it again goes back to it. */
   const lastFile = useRef<string | undefined>(undefined)

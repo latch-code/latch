@@ -3,6 +3,9 @@ import { codeContextQuote, codeContextStart } from '@latch-code/protocol'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkill } from '@latch-code/protocol'
 import { promptChips, promptMarks, type PromptCatalogue } from '../src/composer/prompt-tokens.ts'
+import { draftFigures, queuedFigureIssue } from '../src/composer/imageReferences.ts'
+import { currentLocale, setLocale } from '../src/core/i18n.ts'
+import type { DraftAttachment } from '../src/hooks/useAttachments.ts'
 
 const codex: PromptCatalogue = {
   commands: [{ name: 'compact', description: '压缩上下文' }, { name: 'usr' }],
@@ -19,6 +22,64 @@ const pi: PromptCatalogue = {
 const spans = (text: string, catalogue = codex) => promptMarks(text, catalogue).map(mark => [mark.kind, text.slice(mark.start, mark.end)])
 
 describe('prompt marks', () => {
+  it('keeps numbered figures independent of file name, updates the actual position only on request and ignores fenced examples', () => {
+    const picture = (id: string) => ({ id, name: 'ui.png', kind: 'image' as const, size: 12, sha256: 'test', mime: 'image/png' as const })
+    const first = picture('one')
+    const second = picture('two')
+    const text = '对比【图 1 · 随附第 1 张】与[Fig. 2 · attached image 2]'
+    const fixed = '对比与[Fig. 2 · attached image 1]'
+    const original = { text, attachments: [first, second], contentRevision: 1 }
+    const issue = queuedFigureIssue(text, original, [second])
+    expect(issue).toMatchObject({ next: fixed, message: '图 1 未关联图片，图 2 现为第 1 张' })
+    expect(promptChips(text, { figureIssues: issue?.warnings })).toMatchObject([
+      { name: '图 1', figureIssue: 'missing', description: '图 1 未关联图片' },
+      { name: 'Fig. 2', figureIssue: 'shifted', description: '图 2 现为第 1 张' },
+    ])
+    expect(queuedFigureIssue(fixed, original, [second])).toBeUndefined()
+    expect(queuedFigureIssue(text, original, [])?.next).toBe('对比与')
+    expect(promptChips(text, {}).map(chip => chip.name)).toEqual(['图 1', 'Fig. 2'])
+    expect(promptChips('图 2\n> ' + text + '\n~~~\n' + text + '\n~~~', {})).toEqual([])
+    const item: DraftAttachment = {
+      key: '2',
+      requestId: '2',
+      ref: second,
+      status: 'ready',
+      file: new File([], 'ui.png'),
+      progress: 1,
+      figure: 2,
+      figureBound: true,
+    }
+    const tray = { items: [item], lastFigure: 2, checking: false, caps: { images: true, text: true, textBytes: 128 } }
+    expect(draftFigures(text, tray).issue).toEqual(issue)
+    expect(draftFigures(fixed, tray).issue).toBeUndefined()
+    expect(draftFigures(fixed, { ...tray, items: [{ ...item, figureBound: false }] }).issue?.message).toBe('图 2 未关联图片')
+    expect(draftFigures(fixed, { ...tray, caps: { ...tray.caps, images: false } }).issue).toMatchObject({
+      next: '对比与',
+      warnings: { '[Fig. 2 · attached image 1]': { kind: 'unsupported' } },
+    })
+    expect(draftFigures(fixed, { ...tray, caps: { ...tray.caps, pending: true } }).figures.size).toBe(0)
+    const withNew = draftFigures(fixed, { ...tray, items: [item, { ...item, key: '3', ref: first, figure: 3 }] })
+    expect([...withNew.figures.values()]).toEqual([2, 3])
+  })
+  it('distinguishes stale positions from correct repeats of the same label without rewriting a quoted example', () => {
+    const locale = currentLocale()
+    try {
+      setLocale('en')
+      const good = '[Fig. 2 · attached image 1]'
+      const old = '[Fig. 2 · attached image 2]'
+      const text = `${good} ${old}\n> ${old}`
+      const image = { id: 'one', name: 'ui.png', kind: 'image' as const, size: 12, sha256: 'test', mime: 'image/png' as const }
+      const original = { text: good, attachments: [image], contentRevision: 1 }
+      const issue = queuedFigureIssue(text, original, [image])
+      expect(issue).toMatchObject({ next: `${good} ${good}\n> ${old}`, message: 'Fig. 2 is now image 1', action: 'Update order' })
+      const chips = promptChips(text, { figureIssues: issue?.warnings })
+      expect(chips).toHaveLength(2)
+      expect(chips[0]).not.toHaveProperty('figureIssue')
+      expect(chips[1]).toMatchObject({ figureIssue: 'shifted' })
+    } finally {
+      setLocale(locale)
+    }
+  })
   it('marks catalogue skills anywhere between spaces and commands only as the first word', () => {
     expect(spans('$lark-apps')).toEqual([['skill', '$lark-apps']])
     expect(spans('/compact 请 $check 然后 $lark-apps\n$check')).toEqual([

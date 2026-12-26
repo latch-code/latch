@@ -58,6 +58,10 @@ const COPY = defineCopy(
 
 export interface DraftAttachment {
   key: string
+  /** Local label chosen in the input. Independent of the file name and the current upload position. */
+  figure?: number
+  /** Suggested labels alone do not bind restored or pasted text to this attachment. */
+  figureBound?: boolean
   file: File
   requestId: string
   /** Unfinished parts belong to this draft, including while it waits for retry or secret confirmation. */
@@ -226,6 +230,7 @@ interface SharedAttachmentTray {
   items: DraftAttachment[]
   jobs: Map<string, { controller: AbortController; promise: Promise<void> }>
   generation: number
+  lastFigure: number
   error: string
   listeners: Set<(cleared?: boolean) => void>
 }
@@ -235,7 +240,7 @@ const MAX_SHARED_TRAYS = 64
 const sharedTrays = new Map<string, SharedAttachmentTray>()
 
 function createTray(api: HostApi): SharedAttachmentTray {
-  return { api, items: [], jobs: new Map(), generation: 0, error: '', listeners: new Set() }
+  return { api, items: [], jobs: new Map(), generation: 0, lastFigure: 0, error: '', listeners: new Set() }
 }
 
 function getSharedTray(api: HostApi, trayKey: string): SharedAttachmentTray {
@@ -277,6 +282,7 @@ function releaseParts(api: HostApi, uploadId: string | undefined): void {
 
 function resetTray(tray: SharedAttachmentTray, published = false, deleteParts = true): void {
   tray.generation++
+  tray.lastFigure = 0
   for (const job of tray.jobs.values()) job.controller.abort()
   tray.jobs.clear()
   for (const item of tray.items) {
@@ -747,6 +753,7 @@ export function useAttachments({
     }
     const next: DraftAttachment = {
       key: crypto.randomUUID(),
+      ...(target.items[index]!.figure ? { figure: target.items[index]!.figure, figureBound: target.items[index]!.figureBound } : {}),
       requestId: newRequestId(),
       file,
       status: 'uploading',
@@ -806,6 +813,23 @@ export function useAttachments({
   }
   return {
     items,
+    lastFigure: tray.lastFigure,
+    releaseFigures: (kept: ReadonlySet<number>) => {
+      const expired = (item: DraftAttachment) => item.figureBound && item.figure && !kept.has(item.figure)
+      if (tray !== trayRef.current || items !== tray.items || !items.some(expired)) return
+      update(tray, current => current.map(item => (expired(item) ? { ...item, figureBound: false } : item)))
+    },
+    bindFigures: (figures: ReadonlyMap<string, number>, selected: string) => {
+      if (tray !== trayRef.current || items !== tray.items || !canAdd) return false
+      tray.lastFigure = Math.max(tray.lastFigure, ...figures.values())
+      update(tray, current =>
+        current.map(item => {
+          const figure = figures.get(item.key)
+          return figure ? { ...item, figure, figureBound: item.key === selected || item.figureBound } : item
+        }),
+      )
+      return true
+    },
     canAdd,
     trayKey: resolvedKey,
     caps,

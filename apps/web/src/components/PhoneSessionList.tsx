@@ -35,7 +35,7 @@ import {
 import { MarkTile } from './BrandTile.tsx'
 import { BranchName } from './MiddleEllipsis.tsx'
 import { ActionSheet, type MenuSection } from './overlays.tsx'
-import { SessionStatus, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
+import { SessionStatus, approvalSummary, sessionReason, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
 import { taskHarness, type TaskHarness } from './Sidebar.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
@@ -123,6 +123,7 @@ function useHold(onHold: () => void) {
 }
 
 const PhoneRow = memo(function PhoneRow({
+  approvalHint,
   task,
   harness,
   project,
@@ -154,6 +155,7 @@ const PhoneRow = memo(function PhoneRow({
   handoffWaits?: boolean
   /** The plugin page that started it: 「来自 <页面名>」. */
   from?: string | undefined
+  approvalHint?: string | undefined
   task: TaskSummary
   harness: TaskHarness
   project: string | undefined
@@ -179,12 +181,13 @@ const PhoneRow = memo(function PhoneRow({
   const word = rowMeta(task, status, inWaitingShelf ? (project ?? COPY.noProject) : undefined)
   // A branch keeps the end that tells worktrees apart: its middle gives way first.
   const branch = word !== undefined && word === sessionBranch(task) ? word : undefined
-  const meta = [branch === undefined && word, from && COPY.fromPage(from)].filter(Boolean).join(' · ')
+  const reason = (status.kind === 'waiting' && approvalHint) || sessionReason(task, status)
+  const meta = [reason, branch === undefined && word, from && COPY.fromPage(from)].filter(Boolean).join(' · ')
   // While the connection is down the row says less, not that what it last knew stopped mattering.
   const strong =
     status.kind === 'waiting' || status.kind === 'failed' || showsUnread(status) || (status.kind === 'frozen' && waitsOnYou(task))
   const said = statusLabel(status, task.live)
-  const details = [engine, said, handoffWaits && COPY.returnPending, time]
+  const details = [engine, said, reason, handoffWaits && COPY.returnPending, time]
     .filter(Boolean)
     .map(word => COPY.detailSeparator + word)
     .join('')
@@ -367,6 +370,7 @@ function PhoneGroup({
               from={originTitle(task, snapshot)}
               key={task.id}
               task={task}
+              approvalHint={approvalSummary(snapshot, task)}
               harness={taskHarness(snapshot, task)}
               project={project && projectName(project)}
               inWaitingShelf={waiting}

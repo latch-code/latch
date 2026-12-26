@@ -7,7 +7,7 @@ import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { showShelvesWhole, tooltipText } from './helpers/layout.ts'
+import { showShelvesWhole, showTooltip, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/sidebar-rows'
 const LONG_MODEL = 'a-very-long-model-identifier-from-a-model-service-2026-11-11-preview'
@@ -91,7 +91,7 @@ describe('sidebar rows', () => {
     await host?.close()
   })
 
-  async function open(width: number, height: number, colorScheme: 'light' | 'dark'): Promise<Page> {
+  async function open(width: number, height: number, colorScheme: 'light' | 'dark', attention = false): Promise<Page> {
     const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-CN', reducedMotion: 'reduce', colorScheme })
     context.setDefaultTimeout(15_000)
     const page = await context.newPage()
@@ -102,7 +102,27 @@ describe('sidebar rows', () => {
       if (!Array.isArray(snapshot.tasks)) return route.fulfill({ response })
       await fulfillModifiedJson(route, response, {
         ...snapshot,
-        tasks: [...snapshot.tasks, ...fakes()],
+        ...(attention
+          ? {
+              approvals: [
+                ...snapshot.approvals,
+                {
+                  sessionId: 'approval',
+                  id: 'example-approval',
+                  requestedAt: now(),
+                  risk: 'R2',
+                  toolName: 'run',
+                  reason: 'sensitive fixture body',
+                },
+              ],
+            }
+          : {}),
+        tasks: [
+          ...snapshot.tasks,
+          ...fakes().map(task =>
+            attention && task.id === 'asking' ? { ...task, board: { group: 'attention', reason: 'question' } } : task,
+          ),
+        ],
         handoffs: [
           ...(snapshot.handoffs ?? []),
           {
@@ -224,7 +244,10 @@ describe('sidebar rows', () => {
       // The hover shows the full title, the state and time the row leaves out, the Harness, the current model and its
       // route or branch.
       expect(await hover('routed')).toMatch(/^经服务的会话 · [^·]+ · [^·]+ · codex · kimi-k2\.5 · 经 Latch 网关$/u)
-      expect(await hover('approval')).toMatch(/^等批准的会话 · 等你处理 · [^·]+ · claude-agent · claude-sonnet-5-5$/u)
+      expect(await hover('approval')).toMatch(/^等你处理 · 审批等批准的会话[^·]+ · claude-agent · claude-sonnet-5-5$/u)
+      expect(await hover('asking')).toMatch(/^等你处理 · 2 个问题有问题的会话[^·]+ · opencode$/u)
+      expect(await row(page, 'asking').locator('.session-item-main').ariaSnapshot()).toContain('2 个问题')
+      expect(await row(page, 'asking').locator('.session-item-main').getAttribute('aria-current')).toBeNull()
       expect(await hover('read')).toMatch(/^已读的会话 · [^·]+ · Latch 内置 · deepseek-chat · main$/u)
       expect(await row(page, 'command').locator('.sr-only').textContent()).toMatch(/^，Latch 内置，deepseek-chat，在跑命令，/u)
       expect(await row(page, 'approval').locator('.session-item-main').ariaSnapshot()).toContain('claude-agent')
@@ -269,13 +292,31 @@ describe('sidebar rows', () => {
   // The 总览 home's request list went in cae787a4 (看板 shows the Host's groups now, board.e2e): the rows keep the
   // attention, and no unverified summary path becomes evidence anywhere on the page.
   it('keeps attention on the rows, and never turns an unverified summary path into request evidence', async () => {
-    const page = await open(1440, 900, 'light')
+    const page = await open(1440, 900, 'light', true)
     try {
       expect(await page.locator('body').innerText()).not.toContain('secret-place')
       expect(await row(page, 'approval').locator('.session-item-main').ariaSnapshot()).toContain('等你处理')
       expect(await row(page, 'asking').locator('.session-item-main').ariaSnapshot()).toContain('等你处理')
       expect(await row(page, 'approval').locator('.session-row-glyph').getAttribute('data-tone')).toBe('waiting')
       expect(await row(page, 'approval').evaluate(item => item.classList.contains('is-strong'))).toBe(true)
+      const tooltip = await showTooltip(page, row(page, 'approval').locator('.session-item-main'))
+      expect(await tooltip.tip.innerText()).toContain('高风险审批等你确认')
+      expect(await tooltip.tip.innerText()).not.toContain('sensitive fixture body')
+      await tooltip.close()
+      const group = page
+        .locator('.session-group')
+        .filter({ has: row(page, 'asking') })
+        .last()
+      await group.locator('.shelf-toggle').first().press('Enter')
+      const jump = page.locator('#session-navigation .shelf-jump').first()
+      await jump.waitFor()
+      expect(await jump.getAttribute('aria-label')).toContain('有问题的会话')
+      await page.locator('#session-navigation').screenshot({ path: `${OUT}/shelf-jump.png`, animations: 'disabled' })
+      await jump.focus()
+      expect(await jump.evaluate(node => node === document.activeElement)).toBe(true)
+      const reached = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/tasks/asking') && req.method() === 'GET')
+      await jump.press('Enter')
+      await reached
     } finally {
       await page.context().close()
     }
@@ -423,6 +464,15 @@ describe('sidebar rows', () => {
             )
             .toBe('1')
           await page.locator('#session-navigation').screenshot({ path: `${OUT}/sidebar--${width}--${theme}.png`, animations: 'disabled' })
+          const preview = await showTooltip(page, row(page, 'asking').locator('.session-item-main'))
+          expect(await preview.tip.textContent()).toContain('2 个问题')
+          await page.screenshot({
+            path: `${OUT}/session-peek--${width}--${theme}.png`,
+            animations: 'disabled',
+            clip: { x: 0, y: 0, width: 520, height },
+          })
+          await preview.close()
+          expect(await row(page, realId).locator('.session-item-main').getAttribute('aria-current')).toBe('page')
         } finally {
           await page.context().close()
         }

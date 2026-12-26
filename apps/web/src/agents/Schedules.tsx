@@ -45,6 +45,8 @@ import {
   automationsVersion,
   inputLine,
   missedRuns,
+  nextRunClock,
+  recentRunChange,
   newScheduleDraft,
   runReason,
   scheduleBlock,
@@ -104,6 +106,7 @@ const COPY = defineCopy(
     reenable: '重新开启',
     resume: '继续',
     history: '运行记录',
+    nextThere: (clock: string) => `执行电脑下次运行 ${clock}`,
     reading: '正在读取',
     neverRun: '还没有运行',
     confirming: '正在确认上一项修改',
@@ -174,6 +177,7 @@ const COPY = defineCopy(
     reenable: 'Enable again',
     resume: 'Resume',
     history: 'Run history',
+    nextThere: clock => `Next run on the host computer · ${clock}`,
     reading: 'Loading',
     neverRun: 'No runs yet',
     confirming: 'Confirming the last change',
@@ -465,6 +469,7 @@ function RunRow({ run, onOpen }: { run: AutomationRun; onOpen: (id: string) => v
 
 /** One automation: what, when, where and with what input; its state; its actions; and its runs, unfolded on request. */
 function ScheduleCard({
+  timezone,
   catalog,
   automation,
   read,
@@ -482,6 +487,7 @@ function ScheduleCard({
   onReload,
 }: {
   catalog: HostCatalog | undefined
+  timezone?: string | undefined
   automation: AutomationSummary
   read: DetailRead
   writes: AgentWrites
@@ -502,6 +508,8 @@ function ScheduleCard({
   const detail = read.state === 'ready' ? read.detail : undefined
   const runs = detail?.runs ?? []
   const missed = missedRuns(runs)
+  const change = recentRunChange(runs)
+  const nextThere = automation.enabled && automation.nextRunAt && nextRunClock(automation.nextRunAt, timezone)
   const [all, setAll] = useState(false)
   const shown = all ? runs : runs.slice(0, SHOWN_RUNS)
   const state = writeFor(writes.state, `automation:${automation.id}`)
@@ -521,6 +529,8 @@ function ScheduleCard({
             {automation.nextRunAt && on ? ` · ${COPY.next(whenWords(automation.nextRunAt))}` : ''}
             {automation.lastRun ? ` · ${COPY.last(whenWords(automation.lastRun.at), RUN_WORDS[automation.lastRun.state])}` : ''}
           </span>
+          {!expanded && change && <StatusWord tone={change.recovered ? 'done' : 'failed'}>{change.text}</StatusWord>}
+          {nextThere && <span className="agent-schedule-meta">{COPY.nextThere(nextThere)}</span>}
           <span className="agent-schedule-meta agent-schedule-uses">
             <Icon icon={FolderGlyph} size={12} />
             <span>{scheduleWhere(catalog, automation)}</span>
@@ -608,6 +618,7 @@ function ScheduleCard({
             <p className="agent-form-empty">{COPY.neverRun}</p>
           ) : (
             <>
+              {change && <StatusWord tone={change.recovered ? 'done' : 'failed'}>{change.text}</StatusWord>}
               <ul className="agent-recent" aria-label={COPY.historyOf(automation.name)}>
                 {shown.map(run => (
                   <RunRow key={`${run.at}:${run.trigger}:${run.state}`} run={run} onOpen={onOpen} />
@@ -826,6 +837,7 @@ export function SchedulesTab({
               key={automation.id}
               catalog={catalog}
               automation={automation}
+              timezone={timezone}
               read={details.read(automation.id)}
               writes={writes}
               block={block}

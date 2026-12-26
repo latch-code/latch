@@ -237,6 +237,15 @@ describe('Notification Center and floating session reminders', () => {
     await center.waitFor()
     // 全部已读 speaks for what the page lists: the Host can know of a failure a moment before the page does.
     await expect.poll(() => center.textContent()).toContain('二次构建失败')
+    await center.getByRole('button', { name: /^未读 /u }).click()
+    const ready = center.locator('.notif-row[data-kind="completed"][data-unread]').filter({ hasText: '修复接口超时' })
+    await ready.hover()
+    await ready.getByRole('button', { name: '标为已读' }).click()
+    await center.locator('.notif-row:not([data-unread])').filter({ hasText: '修复接口超时' }).waitFor()
+    await center.getByRole('button', { name: '全部', exact: true }).click()
+    await center.getByRole('button', { name: /^未读 /u }).click()
+    await expect.poll(() => center.textContent()).not.toContain('修复接口超时')
+    await center.getByRole('button', { name: '全部', exact: true }).click()
     await center.getByRole('button', { name: '全部已读', exact: true }).click()
     // Host board attention clears automatically across devices without opening the failed session!
     await expect

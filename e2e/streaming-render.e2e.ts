@@ -1057,6 +1057,96 @@ describe('streaming render', () => {
     }
   })
 
+  it('previews message links without a request, changing the text or following a long press', async () => {
+    const pull = 'https://github.com/latch-code/latch/pull/80'
+    const turn = detail([
+      { id: 'question', role: 'user', text: '改动和相关资料在哪？' },
+      {
+        id: 'links',
+        role: 'assistant',
+        text: [
+          '[更新说明](https://docs.example.org/releases?channel=sample#notes) · [选版源码](https://github.com/acme/project/blob/main/src/picker.ts) · [菜单源码](https://github.com/acme/project/blob/main/src/menu.ts)',
+          `相关改动在 [latch-code/latch#80](${pull} "让 Linux CI 更稳定")，讨论见 [Issue #79](https://github.com/latch-code/latch/issues/79)。`,
+        ].join('\n\n'),
+      },
+    ])
+    await mkdir('test-results/message-links', { recursive: true })
+    for (const width of [320, 390, 768, 1440]) {
+      const touch = width < 1000
+      await open(width, width === 768 ? 1024 : 844, { isMobile: touch, hasTouch: touch })
+      const external: string[] = []
+      await page.context().route(/^https?:\/\/(?!127\.0\.0\.1:)/u, route => {
+        external.push(new URL(route.request().url()).host)
+        return route.abort()
+      })
+      await show(turn)
+      const body = page.locator('[data-message-id="links"] .message-content')
+      const link = body.getByRole('link', { name: 'latch-code/latch#80', exact: true })
+      const card = page.locator('.message-link-preview')
+      await link.waitFor()
+      const original = await body.textContent()
+      expect(await link.getAttribute('href')).toBe(pull)
+      expect(await link.getAttribute('title')).toBeNull()
+      expect(await body.locator('.message-link-icon').count()).toBe(4)
+      const issue = body.getByRole('link', { name: 'Issue #79' })
+      expect(
+        await issue.evaluate(el => {
+          const text = document.createRange()
+          text.selectNodeContents(el.lastChild!)
+          const icon = el.querySelector('.message-link-icon')!.getBoundingClientRect()
+          return Math.abs(icon.y + icon.height / 2 - text.getBoundingClientRect().y - text.getBoundingClientRect().height / 2)
+        }),
+      ).toBeLessThan(3)
+      const before = await body.boundingBox()
+      if (touch) {
+        const box = (await link.boundingBox())!
+        const client = await page.context().newCDPSession(page)
+        try {
+          await client.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+          })
+          await card.waitFor()
+          await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        } finally {
+          await client.detach()
+        }
+      } else await link.hover()
+      await card.getByText('让 Linux CI 更稳定').waitFor()
+      expect(await card.innerText()).toContain('latch-code/latch · PR #80')
+      expect(await card.locator('.message-link-state').count()).toBe(0)
+      expect(await body.textContent()).toBe(original)
+      expect(await body.boundingBox()).toEqual(before)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await noHorizontalOverflow(page, card)
+        expect(
+          await page.locator('.ui-tooltip[data-variant="preview"]:popover-open').evaluate(element => {
+            const rect = element.getBoundingClientRect()
+            return rect.left >= 7 && rect.right <= innerWidth - 7 && rect.top >= 7 && rect.bottom <= innerHeight - 7
+          }),
+        ).toBe(true)
+        await page.screenshot({ path: `test-results/message-links/preview-${width}-${colorScheme}.png`, animations: 'disabled' })
+      }
+      if (touch) await page.touchscreen.tap(8, 8)
+      else await page.keyboard.press('Escape')
+      await card.waitFor({ state: 'detached' })
+      if (!touch) {
+        await link.focus()
+        await page.keyboard.press('Tab')
+        await card.getByText('latch-code/latch · Issue #79').waitFor()
+        await page.keyboard.press('Escape')
+        expect(await issue.evaluate(el => el === document.activeElement)).toBe(true)
+        await body.getByRole('link', { name: '更新说明' }).hover()
+        await card.getByText('docs.example.org').waitFor()
+        expect(await card.innerText()).toContain('/releases')
+        expect(await card.innerText()).not.toMatch(/sample|notes/u)
+      }
+      expect(external).toEqual([])
+      expect(page.context().pages()).toHaveLength(1)
+    }
+  })
+
   it('copies the current raw Markdown during streaming and retains the same reply and copy control when it settles', async () => {
     await open(390)
     const user: Message = { id: 'user-copy', role: 'user', text: '平安夜会放假吗？' }

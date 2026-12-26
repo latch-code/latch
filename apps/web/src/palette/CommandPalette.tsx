@@ -10,10 +10,11 @@ import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { useFileSearch } from '../hooks/useFileSearch.ts'
 import { useSessionSearch } from '../hooks/useSessionSearch.ts'
-import { targetIn } from '../preview/fileContext.ts'
+import { fileContextKey, targetIn } from '../preview/fileContext.ts'
 import { uncheckedNote } from '../preview/contentSearch.ts'
 import {
   fileFolder,
+  matchEntries,
   paletteGroups,
   snippetAround,
   type PaletteEntry,
@@ -37,6 +38,7 @@ const COPY = defineCopy(
     results: '搜索结果',
     searching: '正在搜索…',
     empty: '没有匹配结果',
+    unavailable: '此项已不可用，请重新搜索',
     choose: '选择',
     open: '打开',
     back: '返回',
@@ -56,6 +58,7 @@ const COPY = defineCopy(
     results: 'Search results',
     searching: 'Searching…',
     empty: 'No matches',
+    unavailable: 'No longer available. Search again.',
     choose: 'Select',
     open: 'Open',
     back: 'Back',
@@ -98,36 +101,44 @@ function Marked({ text, mark }: { text: string; mark: PaletteRow['mark'] }) {
 
 const NO_ENTRIES: readonly PaletteEntry[] = []
 
-/**
- * Preserves the initial relative ordering of palette entries captured when the palette opened so background snapshot
- * updates do not shuffle rows under the pointer or `⌘1–9` keys, while still reflecting live callbacks and status glyphs.
- */
-export function freezePaletteEntries(entries: readonly PaletteEntry[], frozenIds: readonly string[]): readonly PaletteEntry[] {
-  if (entries.length <= 1 || frozenIds.length === 0) return entries
-  let samePrefix = entries.length === frozenIds.length
-  if (samePrefix) {
-    for (let i = 0; i < entries.length; i++) {
-      if (entries[i]!.id !== frozenIds[i]) {
-        samePrefix = false
-        break
-      }
-    }
-    if (samePrefix) return entries
-  }
+/** Hold IDs only. A missing result must not preserve its label, status, or an old callback. */
+export function freezePaletteEntries(entries: readonly PaletteRow[], frozenIds: readonly string[], exact = false): PaletteRow[] {
+  if (entries.length === frozenIds.length && entries.every((entry, i) => entry.id === frozenIds[i])) return [...entries]
   const byId = new Map(entries.map(entry => [entry.id, entry]))
-  const ordered: PaletteEntry[] = []
-  const placed = new Set<string>()
+  const ordered: PaletteRow[] = []
   for (const id of frozenIds) {
     const found = byId.get(id)
-    if (found) {
-      ordered.push(found)
-      placed.add(id)
-    }
+    if (found) ordered.push(found)
+    else if (exact) ordered.push({ id, label: COPY.unavailable, disabled: true, icon: null, run: () => {} })
+    byId.delete(id)
   }
-  for (const entry of entries) {
-    if (!placed.has(entry.id)) ordered.push(entry)
-  }
+  if (!exact) ordered.push(...byId.values())
   return ordered
+}
+
+/** Local snapshots and other computers can arrive separately, after a search has begun.
+ * An empty group has no positions to protect. Capture its first matches, then hold even revoked slots. */
+function useResultOrder(level: PaletteLevel, query: string, entries: readonly PaletteEntry[]) {
+  const capture = () => ({ level, query, ids: entries.map(entry => entry.id) })
+  const [previous, setOrder] = useState(capture)
+  if (previous.level === level && previous.query === query && (previous.ids.length || !entries.length)) return previous.ids
+  const next = capture()
+  setOrder(next)
+  return next.ids
+}
+
+/** Search sources arrive independently. Keep a digit tied to one ID across the entire list,
+ * including an empty slot left by a removed command, until the next level or query. */
+function useDigitSlots(level: PaletteLevel, query: string, rows: readonly PaletteRow[]) {
+  const [previous, setSlots] = useState(() => ({ level, query, ids: rows.slice(0, 9).map(row => row.id) }))
+  const reset = level !== previous.level || query !== previous.query
+  const ids = reset ? [] : previous.ids.slice()
+  for (const row of rows) {
+    if (ids.length === 9) break
+    if (!ids.includes(row.id)) ids.push(row.id)
+  }
+  if (reset || ids.length !== previous.ids.length) setSlots({ level, query, ids })
+  return ids
 }
 
 /** Search and commands in one place. Esc steps back (what was typed, then a level) before it closes. */
@@ -170,73 +181,93 @@ export function CommandPalette({
   const typed = query.trim().length > 0
   const message = useSessionSearch(query, level === 'root' && searchMessages)
   const file = useFileSearch(query, fileContext && (level === 'files' || (level === 'root' && typed)) ? fileContext : undefined)
+  // Both search hooks clear their previous reply in a passive effect. Do not assign that
+  // transitional frame's file or message IDs the digits of a different query.
+  const searchKey = JSON.stringify([level, query, fileContext && fileContextKey(fileContext), searchMessages])
+  const [requested, setRequested] = useState(searchKey)
+  useEffect(() => setRequested(searchKey), [searchKey])
+  const currentSearch = requested === searchKey
   const list = useRef<HTMLDivElement>(null)
   const moved = useRef(false)
   const seat = useRef<{ id: string | undefined; at: number }>({ id: undefined, at: -1 })
-  const frozenOrder = useRef<{ recent: readonly string[]; sessions: readonly string[] } | null>(null)
-  if (frozenOrder.current === null) {
-    frozenOrder.current = {
-      recent: recent.map(entry => entry.id),
-      sessions: sessions.map(entry => entry.id),
+  // Pin the matches for this query, including the recent four when a newer session pushes one out.
+  // Refresh labels, callbacks and status from the *current* list, never a retained snapshot.
+  const candidates = useMemo(
+    () => ({
+      local: level !== 'root' ? [] : typed ? matchEntries(sessions, query) : recent,
+      remote: level === 'computers' || (level === 'root' && typed) ? matchEntries(remote, query) : [],
+    }),
+    [level, typed, query, recent, sessions, remote],
+  )
+  const localOrder = useResultOrder(level, query, candidates.local)
+  const remoteOrder = useResultOrder(level, query, candidates.remote)
+  const pinned = useMemo(() => {
+    const displaced = !typed && level === 'root' && localOrder.some(id => !recent.some(row => row.id === id))
+    return {
+      local: freezePaletteEntries(displaced ? [...sessions, ...recent] : candidates.local, localOrder, true),
+      remote: freezePaletteEntries(candidates.remote, remoteOrder, true),
     }
-  }
-  const stableRecent = useMemo(() => freezePaletteEntries(recent, frozenOrder.current!.recent), [recent])
-  const stableSessions = useMemo(() => freezePaletteEntries(sessions, frozenOrder.current!.sessions), [sessions])
+  }, [level, typed, candidates, sessions, recent, localOrder, remoteOrder])
 
   useShortcutBindings()
   const desktop = currentShell() !== null
   const locale = useLocale()
   const groups = useMemo(() => {
     const manyRoots = new Set(file.files.map(item => item.root)).size > 1
-    const files: PaletteSearchState | undefined = fileContext && {
-      rows: file.files.map(item => {
-        const folder = fileFolder(item.path, item.name, manyRoots ? fileRootName(item.root) : undefined)
-        const at = item.name.toLocaleLowerCase().indexOf(query.trim().toLocaleLowerCase())
-        return {
-          id: `file:${item.root}:${item.path}`,
-          label: item.name,
-          ...(folder ? { sub: folder, subIsPath: true } : {}),
-          ...(query.trim() && at >= 0 ? { mark: { start: at, end: at + query.trim().length } } : {}),
-          icon: <Icon icon={FileCode} size={16} />,
-          run: () => {
-            onOpenFile(targetIn(fileContext, item.path, item.root))
-          },
-        }
-      }),
-      loading: file.loading,
-      error: file.error,
-      truncated: file.truncated,
-      unchecked: file.unchecked && uncheckedNote(file.unchecked.files, file.unchecked.directories),
-    }
-    const messages: PaletteSearchState | undefined = searchMessages
-      ? {
-          rows: message.hits.map(hit => {
-            const { text, mark } = snippetAround(hit.snippet, hit.match)
-            return {
-              id: `hit:${hit.sessionId}:${hit.messageId}`,
-              label: text,
-              mark,
-              sub: `${hit.title || COPY.untitled}${hit.archived ? COPY.archived : ''}`,
-              icon: <Icon icon={TextSearch} size={16} />,
-              run: () => {
-                onSearchHit(hit)
-              },
-            }
-          }),
-          loading: message.loading,
-          error: message.error,
-          truncated: message.truncated,
-        }
-      : undefined
+    const files: PaletteSearchState | undefined =
+      fileContext && currentSearch
+        ? {
+            rows: file.files.map(item => {
+              const folder = fileFolder(item.path, item.name, manyRoots ? fileRootName(item.root) : undefined)
+              const at = item.name.toLocaleLowerCase().indexOf(query.trim().toLocaleLowerCase())
+              return {
+                id: `file:${item.root}:${item.path}`,
+                label: item.name,
+                ...(folder ? { sub: folder, subIsPath: true } : {}),
+                ...(query.trim() && at >= 0 ? { mark: { start: at, end: at + query.trim().length } } : {}),
+                icon: <Icon icon={FileCode} size={16} />,
+                run: () => {
+                  onOpenFile(targetIn(fileContext, item.path, item.root))
+                },
+              }
+            }),
+            loading: file.loading,
+            error: file.error,
+            truncated: file.truncated,
+            unchecked: file.unchecked && uncheckedNote(file.unchecked.files, file.unchecked.directories),
+          }
+        : undefined
+    const messages: PaletteSearchState | undefined =
+      currentSearch && searchMessages
+        ? {
+            rows: message.hits.map(hit => {
+              const { text, mark } = snippetAround(hit.snippet, hit.match)
+              return {
+                id: `hit:${hit.sessionId}:${hit.messageId}`,
+                label: text,
+                mark,
+                sub: `${hit.title || COPY.untitled}${hit.archived ? COPY.archived : ''}`,
+                icon: <Icon icon={TextSearch} size={16} />,
+                run: () => {
+                  onSearchHit(hit)
+                },
+              }
+            }),
+            loading: message.loading,
+            error: message.error,
+            truncated: message.truncated,
+          }
+        : undefined
     return paletteGroups({
       level,
       query,
-      recent: stableRecent,
-      sessions: stableSessions,
+      recent: pinned.local,
+      sessions: pinned.local,
+      matchedSessions: true,
       files,
       agents,
       myAgents,
-      remote,
+      remote: pinned.remote,
       settings,
       commands,
       messages,
@@ -245,11 +276,10 @@ export function CommandPalette({
     locale,
     level,
     query,
-    stableRecent,
-    stableSessions,
+    pinned,
+    currentSearch,
     agents,
     myAgents,
-    remote,
     settings,
     commands,
     file,
@@ -262,6 +292,7 @@ export function CommandPalette({
   ])
 
   const rows = groups.flatMap(group => group.rows)
+  const slots = useDigitSlots(level, query, rows)
   // Held by identity from the moment it is shown: results that arrive late, or sessions that reorder, must not change
   // what Enter would open.
   if (rows[0] && !rows.some(row => row.id === activeId)) setActiveId(rows[0].id)
@@ -277,6 +308,7 @@ export function CommandPalette({
   })
 
   const choose = (row: PaletteRow) => {
+    if (row.disabled) return
     if (row.level) {
       setLevels(previous => [...previous, row.level!])
       setQuery('')
@@ -307,15 +339,21 @@ export function CommandPalette({
       setActiveId(null)
     } else {
       const index = pickIndex(event, desktop)
-      const target = index === undefined ? undefined : rows[index]
-      if (target) {
+      if (index !== undefined && slots[index] !== undefined) {
         event.preventDefault()
         event.stopPropagation()
-        choose(target)
+        const target = rows.find(row => row.id === slots[index])
+        if (target) choose(target)
       }
     }
   }
-  const rowIndices = useMemo(() => new Map(rows.map((row, index) => [row, index])), [rows])
+  const slotOf = new Map(slots.map((id, index) => [id, index]))
+  const digitFor = (row: PaletteRow) => {
+    const index = slotOf.get(row.id)
+    if (index === undefined || row.disabled) return undefined
+    const digit = index + 1
+    return desktop ? `Meta+${digit} Control+${digit}` : `Alt+${digit}`
+  }
   const files = level === 'files'
   const computers = level === 'computers'
   const name = files ? COPY.searchFiles : computers ? COPY.computers : COPY.palette
@@ -354,6 +392,8 @@ export function CommandPalette({
                 role="option"
                 id={`palette-${row.id}`}
                 aria-selected={selected === row}
+                aria-disabled={row.disabled}
+                aria-keyshortcuts={digitFor(row)}
                 aria-label={row.label}
                 aria-description={[row.sub, row.branch, row.description].filter(Boolean).join(' · ') || undefined}
                 tabIndex={-1}
@@ -375,24 +415,19 @@ export function CommandPalette({
                 </span>
                 {row.sub && <RowSub sub={row.sub} path={row.subIsPath === true} />}
                 {row.branch && <BranchName branch={row.branch} title className="palette-row-branch" />}
-                {row.shortcut ? (
-                  <span className="palette-row-keys">{row.shortcut}</span>
-                ) : (
-                  (() => {
-                    const index = rowIndices.get(row) ?? -1
-                    const caps = index >= 0 ? pickCaps(index, desktop) : undefined
-                    return (
-                      <>
-                        {row.trail && <span className="palette-row-trail">{row.trail}</span>}
-                        {caps && (
-                          <span className="palette-row-keys">
-                            <Kbd>{caps}</Kbd>
-                          </span>
-                        )}
-                      </>
-                    )
-                  })()
-                )}
+                {row.trail && <span className="palette-row-trail">{row.trail}</span>}
+                {(() => {
+                  const index = slotOf.get(row.id)
+                  const caps = !row.disabled && index !== undefined ? pickCaps(index, desktop) : undefined
+                  if (!caps && !row.shortcut) return null
+                  return (
+                    <span className="palette-row-keys">
+                      {row.shortcut}
+                      {caps && row.shortcut ? ' · ' : ''}
+                      {caps && <Kbd>{caps}</Kbd>}
+                    </span>
+                  )
+                })()}
               </button>
             ))}
             {group.notes?.map(note => (

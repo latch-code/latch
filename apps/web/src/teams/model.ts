@@ -174,6 +174,37 @@ export function wouldCircle(rows: readonly Pick<TeamRow, 'id' | 'after'>[], rowI
   return reaches(candidateId)
 }
 
+/** Compare declared relative paths only. The Host checks the actual writes after the run. */
+export function scopeOverlaps(rows: readonly Pick<TeamRow, 'id' | 'after' | 'owns' | 'skipped'>[]) {
+  const active = rows.flatMap((row, index) => {
+    if (row.skipped) return []
+    const paths = ownsOf(row.owns).flatMap(raw => {
+      const path = raw
+        .replace(/^(?:\.\/+)*/u, '')
+        .replace(/\/{2,}/gu, '/')
+        .replace(/\/$/u, '')
+      return !path || path.startsWith('/') || path.includes('\\') || path.split('/').some(part => part === '.' || part === '..')
+        ? []
+        : [path]
+    })
+    return [{ id: row.id, after: row.after, position: index + 1, paths }]
+  })
+  const overlaps: Array<{ first: number; second: number; paths: string[] }> = []
+  for (const [index, a] of active.entries()) {
+    for (const b of active.slice(index + 1)) {
+      if (!a.paths.length || !b.paths.length || wouldCircle(active, a.id, b.id) || wouldCircle(active, b.id, a.id)) continue
+      const shared = new Set<string>()
+      for (const left of a.paths)
+        for (const right of b.paths) {
+          if (left === right || left.startsWith(right + '/')) shared.add(left)
+          else if (right.startsWith(left + '/')) shared.add(right)
+        }
+      if (shared.size) overlaps.push({ first: a.position, second: b.position, paths: [...shared] })
+    }
+  }
+  return overlaps
+}
+
 /**
  * What 开始 would send, or nothing while the list cannot start: no task written, one too long, or one without a Harness.
  * `startOf`: what each row's member starts on beside its Harness. `existing`: members the team already has (`itemId`),

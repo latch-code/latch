@@ -11,6 +11,7 @@ import { escapeIsLeftover } from '../escapeGrace.ts'
 import { AttachmentButton, AttachmentDrafts, pasteAttachments } from './AttachmentDrafts.tsx'
 import { PromptEditor, type PromptInput } from './PromptEditor.tsx'
 import { promptLengthError } from './promptLength.ts'
+import { queuedFigureIssue } from './imageReferences.ts'
 
 const COPY = defineCopy(
   {
@@ -94,9 +95,16 @@ export function QueueEditForm({
     input.current?.focus({ preventScroll: true })
   }, [])
   const lengthError = promptLengthError(text)
+  const figureIssue = queuedFigureIssue(text, original, retained)
   const changed = text.trim() !== original.text || retained.length !== original.attachments.length || uploads.items.length > 0
   const canSave =
-    online && writable && !conflict && changed && !lengthError && (!!text.trim() || retained.length + uploads.items.length > 0)
+    online
+    && writable
+    && !conflict
+    && changed
+    && !lengthError
+    && !figureIssue
+    && (!!text.trim() || retained.length + uploads.items.length > 0)
   const save = async () => {
     if (!canSave || writing.current) return
     writing.current = true
@@ -138,6 +146,23 @@ export function QueueEditForm({
       {!writable ? <InlineNotice>{COPY.unavailable}</InlineNotice> : conflict && <InlineNotice tone="warn">{COPY.stale}</InlineNotice>}
       {retry ? <InlineNotice tone="warn">{COPY.unknown}</InlineNotice> : error && <InlineNotice tone="error">{error}</InlineNotice>}
       {lengthError && <InlineNotice>{lengthError}</InlineNotice>}
+      {figureIssue && (
+        <InlineNotice
+          tone="warn"
+          action={
+            <Button
+              size="xs"
+              disabled={locked}
+              onClick={() => {
+                input.current?.edit(figureIssue.next)
+                input.current?.focus({ preventScroll: true })
+              }}>
+              {figureIssue.action}
+            </Button>
+          }>
+          {figureIssue.message}
+        </InlineNotice>
+      )}
       <AttachmentDrafts
         controller={uploads}
         locked={locked}
@@ -160,7 +185,7 @@ export function QueueEditForm({
           inputRef={input}
           value={text}
           onChange={value => setText(value)}
-          catalogue={{}}
+          catalogue={{ figureIssues: figureIssue?.warnings }}
           attributes={{ label: COPY.message }}
           placeholder={COPY.message}
           disabled={locked}

@@ -360,6 +360,12 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     await page.keyboard.press('Escape')
     await expect.poll(() => board(page).locator('.work-board-card').count()).toBe(2)
     expect(await column(page, 'done').locator('.work-board-column-head').textContent()).toMatch(/1 \/ \d/u)
+    await board(page).getByRole('button', { name: '常用筛选' }).click()
+    await page.getByRole('menuitem', { name: '保存当前筛选…' }).click()
+    const saveFilters = page.getByRole('dialog', { name: '保存到此设备' })
+    await saveFilters.getByRole('textbox').fill('我的发版任务')
+    await saveFilters.getByRole('button', { name: '保存', exact: true }).click()
+    await saveFilters.waitFor({ state: 'hidden' })
     await page.reload()
     await connected(page)
     await expect.poll(() => board(page).locator('.work-board-card').count()).toBe(2)
@@ -375,6 +381,13 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     await clear.click()
     await expect.poll(() => board(page).locator('.work-board-card').count()).toBeGreaterThan(2)
     expect(await board(page).getByText('没有符合筛选条件的卡片', { exact: true }).count()).toBe(0)
+
+    await board(page).getByRole('button', { name: '常用筛选' }).click()
+    await page.getByRole('menuitem', { name: '我的发版任务' }).getByText('2 项', { exact: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/saved-filters.png`, animations: 'disabled' })
+    await page.getByRole('menuitem', { name: '我的发版任务' }).click()
+    await expect.poll(() => board(page).locator('.work-board-card').count()).toBe(2)
+    await board(page).locator('.work-board-chip-remove').click()
 
     // The list: every session by group, the same menu, a state filter.
     await board(page).getByRole('radio', { name: '表', exact: true }).click()

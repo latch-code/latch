@@ -1,20 +1,30 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { Icon, IconButton, Kbd, Menu, PlusGlyph } from '@latch-code/ui'
+import { History } from 'lucide-react'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { PanelChoice, PanelKey } from './panelTabs.ts'
 import { preloadPanel } from './lazyPanels.tsx'
 
-const COPY = defineCopy({ open: '打开面板' }, { open: 'Open panel' })
+const COPY = defineCopy(
+  { open: '打开面板', reopen: (name: string) => `重新打开：${name}` },
+  { open: 'Open panel', reopen: name => `Reopen: ${name}` },
+)
+export interface ReopenFile {
+  name: string
+  run(): void
+}
 
 /** The 「+」 at the end of the panel's tabs: everything that can be opened here, each with its letter. */
 export function PanelAddMenu({
   choices,
+  recent,
   onChoose,
   trigger,
   shortcut,
 }: {
   choices: readonly PanelChoice[]
+  recent?: ReopenFile
   onChoose(key: PanelKey): void
   /** The workbench's key presses it. */
   trigger?: RefObject<HTMLButtonElement | null>
@@ -38,6 +48,9 @@ export function PanelAddMenu({
             onSelect: () => onChoose(choice.key),
           })),
         },
+        ...(recent
+          ? [{ id: 'recent', items: [{ id: 'reopen', label: COPY.reopen(recent.name), icon: History, onSelect: recent.run }] }]
+          : []),
       ]}
       trigger={props => (
         <IconButton
@@ -61,11 +74,13 @@ export function PanelAddMenu({
 /** A panel with no tab open: the same choices as icons and names, and the same letters while it has focus. */
 export function PanelEmpty({
   choices,
+  recent,
   onChoose,
   takesFocus,
   children,
 }: {
   choices: readonly PanelChoice[]
+  recent?: ReopenFile
   onChoose(key: PanelKey): void
   /** Whether the person just asked for the panel; anything else mounting it must not pull focus out of the composer. */
   takesFocus?: () => boolean
@@ -104,6 +119,14 @@ export function PanelEmpty({
               {choice.letter && <Kbd>{choice.letter}</Kbd>}
             </button>
           ))}
+          {recent && (
+            <button type="button" className="panel-empty-choice" onClick={recent.run}>
+              <Icon icon={History} size={16} />
+              <span>
+                <VisibleText text={COPY.reopen(recent.name)} />
+              </span>
+            </button>
+          )}
         </div>
       )}
       {children}

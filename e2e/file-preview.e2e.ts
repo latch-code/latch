@@ -6,7 +6,7 @@ import { strToU8, zipSync } from 'fflate'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { openSession, closeActiveFile, openFileFind } from './helpers/layout.ts'
+import { openSession, closeActiveFile, openFileFind, openPanelTab } from './helpers/layout.ts'
 import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { visualContext, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
@@ -188,6 +188,35 @@ describe('authenticated file column', () => {
           if (viewport.touch)
             expect(await file.locator('.file-chip-text').evaluate(node => getComputedStyle(node).textDecorationLine)).toContain('underline')
           await reply.screenshot({ path: `test-results/file-chips/prose-${viewport.name}-${theme}.png`, animations: 'disabled' })
+          await file.press('Shift+Enter')
+          const peek = page.getByRole('dialog', { name: '临时查看' })
+          await peek.getByText('func main() {}', { exact: true }).waitFor()
+          const openInPanel = peek.getByRole('button', { name: '在文件面板中打开', exact: true })
+          await peek.getByText('只读', { exact: true }).waitFor()
+          await openInPanel.locator('svg').waitFor()
+          expect(await openInPanel.innerText()).toBe(viewport.name === 'phone' ? '' : '在文件面板中打开')
+          if (viewport.touch) {
+            const box = (await openInPanel.boundingBox())!
+            expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+          }
+          expect(await peek.getByRole('button', { name: '编辑', exact: true }).count()).toBe(0)
+          expect(await peek.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+          await page.screenshot({ path: `test-results/file-chips/peek-${viewport.name}-${theme}.png`, animations: 'disabled' })
+          await page.keyboard.press('Escape')
+          await peek.waitFor({ state: 'hidden' })
+          await expect.poll(() => file.evaluate(el => document.activeElement === el)).toBe(true)
+          if (viewport.name === 'phone' && theme === 'light') {
+            // A Markdown file also has a source toggle. Its name must still fit beside all five controls.
+            await page.setViewportSize({ width: 320, height: viewport.height })
+            await reply.getByRole('button', { name: '预览文件：docs/API.md', exact: true }).press('Shift+Enter')
+            await peek.getByRole('heading', { name: '请求示例', exact: true }).waitFor()
+            await openInPanel.waitFor()
+            const name = peek.getByText('API.md', { exact: true })
+            expect(await name.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+            expect(await peek.locator('.file-preview-head').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+            await page.keyboard.press('Escape')
+            await peek.waitFor({ state: 'hidden' })
+          }
           if (viewport.name === 'desktop' && theme === 'light') {
             await file.hover()
             expect(await file.evaluate(node => getComputedStyle(node).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
@@ -225,6 +254,13 @@ describe('authenticated file column', () => {
               expect(await link.locator('a,button,[tabindex]').count()).toBe(0)
               expect(await link.locator('code').evaluate(node => getComputedStyle(node).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
             }
+            await file.click({ button: 'right' })
+            await page.getByRole('menuitem', { name: '临时查看' }).click()
+            await peek.getByText('func main() {}', { exact: true }).waitFor()
+            await openInPanel.click()
+            await peek.waitFor({ state: 'hidden' })
+            await preview.getByText('func main() {}', { exact: true }).waitFor()
+            await closeActiveFile(page)
             await docFile.press('Enter')
             await preview.getByText('func HandleChat() {}', { exact: true }).waitFor()
             await folder.click()
@@ -325,6 +361,20 @@ describe('authenticated file column', () => {
           preview.getByRole('searchbox', { name: '查找文件内容', exact: true }).evaluate(element => document.activeElement === element),
         )
         .toBe(true)
+      await openPanelTab(page, '概要')
+      await openPanelTab(page, 'report.txt')
+      await openFileFind(page)
+      await preview.getByLabel('跳到行', { exact: true }).fill('2')
+      await expect.poll(() => preview.locator('.file-line-number').first().innerText()).toBe('2')
+      await closeActiveFile(page)
+      await preview.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: '打开面板', exact: true }).filter({ visible: true }).click()
+      const menu = page.getByRole('menu', { name: '打开面板', exact: true })
+      await menu.getByRole('menuitem', { name: '重新打开：report.txt', exact: true }).waitFor()
+      await menu.screenshot({ path: 'test-results/file-chips/reopen.png', animations: 'disabled' })
+      await menu.getByRole('menuitem', { name: '重新打开：report.txt', exact: true }).click()
+      await preview.getByText('second line', { exact: true }).waitFor()
+      expect(await preview.locator('.file-line-number').first().innerText()).toBe('2')
     } finally {
       await context.close()
     }

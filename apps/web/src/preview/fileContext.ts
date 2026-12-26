@@ -3,6 +3,7 @@ import type { ContextFileOpenTarget, FileContext, FileOpenTarget, WorkspaceFileO
 
 export type PreviewTarget = FileOpenTarget | (WorkspaceFileOpenTarget & { view?: never; attachmentId?: never })
 export const FileOpenContext = createContext<((target: ContextFileOpenTarget) => void) | undefined>(undefined)
+export const FilePeekContext = createContext<((target: FileOpenTarget) => void) | undefined>(undefined)
 export const FolderOpenContext = createContext<
   ((sessionId: string, root: string, path: string, replaceTabId?: string) => void) | undefined
 >(undefined)

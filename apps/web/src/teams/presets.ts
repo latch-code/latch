@@ -605,13 +605,7 @@ export function blueprintToPresetInput(
  * 2. `@角色名 ...` directives typed directly in `goalText` (dispatches only addressed roles + any explicitly filled rows);
  * 3. Shared `goalText` broadcast across all active (`!skipped`) preset roles when individual role boxes are left blank.
  */
-export function resolveTeamTasks(
-  rows: readonly TeamRow[],
-  goalText: string,
-  startOf: (row: TeamRow) => Pick<TeamTaskInput, 'model' | 'config' | 'ownModel'> = () => ({}),
-  existing: readonly string[] = [],
-  presetActive = false,
-): TeamTaskInput[] | undefined {
+export function assignedTeamRows(rows: readonly TeamRow[], goalText: string, presetActive: boolean) {
   const roleNames = rows.flatMap(row => (!row.skipped && row.name?.trim() ? [row.name.trim()] : []))
   const parsed = parseRoleDirectives(goalText, roleNames)
   const hasDirectives = parsed.directed.size > 0
@@ -627,11 +621,21 @@ export function resolveTeamTasks(
     return undefined
   }
 
-  const candidates = rows.flatMap(row => {
+  return rows.flatMap(row => {
     const fallback = row.text.trim() ? undefined : resolvedPromptFor(row)
     const built = taskOf(row, fallback)
     return built ? [{ row, built }] : []
   })
+}
+
+export function resolveTeamTasks(
+  rows: readonly TeamRow[],
+  goalText: string,
+  startOf: (row: TeamRow) => Pick<TeamTaskInput, 'model' | 'config' | 'ownModel'> = () => ({}),
+  existing: readonly string[] = [],
+  presetActive = false,
+): TeamTaskInput[] | undefined {
+  const candidates = assignedTeamRows(rows, goalText, presetActive)
   if (!candidates.length || candidates.length > TEAM_LIMITS.members) return undefined
   if (rows.some(rowTooLong) || candidates.some(item => !item.built.harnessId)) return undefined
   const keptRows = candidates.map(item => item.row)

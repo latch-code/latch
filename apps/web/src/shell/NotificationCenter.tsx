@@ -66,6 +66,10 @@ const COPY = defineCopy(
     mentionBadge: '@提及',
     dismiss: '移除这条通知',
     markRead: '标为已读',
+    read: '已读',
+    unread: '未读',
+    emptyUnread: '没有未读通知',
+    unreadHint: '需要你确认的请求仍在「待处理」中。',
     emptyAllTitle: '暂无新通知',
     emptyAllDetail: '会话完成、出错或需要你确认时会在这里提醒。',
     emptyDecisionTitle: '没有待处理项',
@@ -104,6 +108,10 @@ const COPY = defineCopy(
     mentionBadge: '@Mention',
     dismiss: 'Dismiss notification',
     markRead: 'Mark as read',
+    read: 'Read',
+    unread: 'Unread',
+    emptyUnread: 'No unread notifications',
+    unreadHint: 'Requests waiting for a decision stay under Needs you.',
     emptyAllTitle: 'All caught up',
     emptyAllDetail: 'Finished sessions, errors and pending decisions will appear here.',
     emptyDecisionTitle: 'Nothing waiting on you',
@@ -340,7 +348,8 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
     && !shownPrefs.completion
     && !shownPrefs.failure
 
-  const filtered = filterNotificationEntries(notificationCenter.entries, filter)
+  const [reading, setReading] = useState<{ eventId: string; slot: number }>()
+  const filtered = filterNotificationEntries(notificationCenter.entries, filter, reading)
   const listRef = useRef<HTMLDivElement>(null)
   /** The row focus was last in. */
   const focusedRow = useRef<{ eventId: string; slot: number }>(undefined)
@@ -363,6 +372,10 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
   const filterOptions = [
     { value: 'all' as const, label: COPY.all },
     {
+      value: 'unread' as const,
+      label: notificationCenter.unreadCount > 0 ? `${COPY.unread} ${notificationCenter.unreadCount}` : COPY.unread,
+    },
+    {
       value: 'decision' as const,
       label: notificationCenter.decisionCount > 0 ? `${COPY.decisions} ${notificationCenter.decisionCount}` : COPY.decisions,
     },
@@ -377,13 +390,15 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
   ]
 
   const emptyCopy =
-    filter === 'decision'
-      ? { title: COPY.emptyDecisionTitle, detail: COPY.emptyDecisionDetail }
-      : filter === 'problem'
-        ? { title: COPY.emptyProblemTitle, detail: COPY.emptyProblemDetail }
-        : filter === 'ready'
-          ? { title: COPY.emptyReadyTitle, detail: COPY.emptyReadyDetail }
-          : { title: COPY.emptyAllTitle, detail: COPY.emptyAllDetail }
+    filter === 'unread'
+      ? { title: COPY.emptyUnread, detail: COPY.unreadHint }
+      : filter === 'decision'
+        ? { title: COPY.emptyDecisionTitle, detail: COPY.emptyDecisionDetail }
+        : filter === 'problem'
+          ? { title: COPY.emptyProblemTitle, detail: COPY.emptyProblemDetail }
+          : filter === 'ready'
+            ? { title: COPY.emptyReadyTitle, detail: COPY.emptyReadyDetail }
+            : { title: COPY.emptyAllTitle, detail: COPY.emptyAllDetail }
 
   /** The 待办 a delegation on a work computer opens, while this device still lists it. */
   const remoteItem = (entry: NotificationCenterEntry): string | undefined => {
@@ -484,7 +499,15 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
       )}
 
       <div className="notif-center-filters" data-phone={shell.phone ? '' : undefined}>
-        <FilterPills<NotificationFilter> label={COPY.notifications} value={filter} options={filterOptions} onValueChange={setFilter} />
+        <FilterPills<NotificationFilter>
+          label={COPY.notifications}
+          value={filter}
+          options={filterOptions}
+          onValueChange={next => {
+            setReading(undefined)
+            setFilter(next)
+          }}
+        />
         {shell.phone && (notificationCenter.unreadCount > 0 || hasClearableRead || canOpenSettings) && headerActions}
       </div>
 
@@ -577,13 +600,17 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                       {body}
                     </div>
                   )}
-                  {!leadsTo(entry) && entry.unread && !isActionRequiredEntry(entry) && (
+                  {canDismiss && (entry.unread || reading?.eventId === entry.eventId) && (filter === 'unread' || !leadsTo(entry)) && (
                     <IconButton
                       size="xs"
                       className="notif-row-dismiss notif-row-mark"
-                      label={COPY.markRead}
+                      label={entry.unread ? COPY.markRead : COPY.read}
+                      disabled={!entry.unread}
                       icon={CheckCheck}
-                      onClick={() => shell.markNotificationRead(entry.eventId)}
+                      onClick={() => {
+                        if (filter === 'unread') setReading({ eventId: entry.eventId, slot })
+                        shell.markNotificationRead(entry.eventId)
+                      }}
                     />
                   )}
                   {canDismiss && (

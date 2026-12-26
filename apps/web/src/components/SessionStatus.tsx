@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AppSnapshot, RunLive } from '@latch-code/protocol'
+import type { AppSnapshot, RunLive, TaskSummary } from '@latch-code/protocol'
 import { AlertGlyph, CheckGlyph, Icon, Spinner, StatusGlyph, StatusSlot, WaitingGlyph, type SlotStatus } from '@latch-code/ui'
 import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { currentLocale, defineCopy, plural, useLocale } from '../core/i18n.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
+import { notificationDescription } from '../core/notificationCenter.ts'
 import { useSteady } from '../hooks/useSteady.ts'
-import { activityWords, rowMark, runningWords, type RowStatus } from '../sessions.ts'
+import { activityWords, rowMark, runningWords, waitWords, type RowStatus } from '../sessions.ts'
 import { runClock, runElapsed } from '../conversation.ts'
 import { MarkTile } from './BrandTile.tsx'
 import { personActivity, THOUGHT_WORDS } from '../agents/personWords.ts'
@@ -184,6 +185,25 @@ export function statusLabel(status: RowStatus, live: RunLive | undefined, person
     case 'read':
       return ''
   }
+}
+
+/** Use only the classification of an existing approval. Never expose arguments, tool input or plan text in the list. */
+export function approvalSummary(snapshot: AppSnapshot, task: TaskSummary): string | undefined {
+  if (task.status !== 'waiting-approval') return
+  const item = snapshot.approvals.find(entry => entry.sessionId === task.id)
+  if (!item) return
+  if (item.risk === 'R2' && !item.advisory) return notificationDescription({ kind: 'approval', risk: 'elevated' })
+  if (item.plan || item.tool?.plan) return notificationDescription({ kind: 'plan-approval' })
+  return undefined
+}
+
+/** Only summary facts. Hovering never requests the question body or approval arguments. */
+export function sessionReason(task: TaskSummary, status: RowStatus): string | undefined {
+  if (status.kind === 'waiting') return waitWords(task)
+  if (status.kind !== 'ended' && status.kind !== 'failed') return undefined
+  const endReason = task.runEnd?.reason
+  if (endReason && endReason !== 'forced-stop') return notificationDescription({ kind: 'failed', endReason })
+  return undefined
 }
 
 const timeOfDay = (at: number) => new Date(at).toLocaleTimeString(currentLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })

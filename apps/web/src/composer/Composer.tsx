@@ -19,6 +19,7 @@ import { useViewport } from '../breakpoints.ts'
 import { escapeIsLeftover } from '../escapeGrace.ts'
 import { SlashCommands, useSlashCommands, type CommandListSource, type SlashAction } from './SlashCommands.tsx'
 import { promptLengthError } from './promptLength.ts'
+import { draftFigures } from './imageReferences.ts'
 import { latchActionOf } from './latchActions.ts'
 import { PromptEditor, type PromptInput } from './PromptEditor.tsx'
 import { promptStep, promptWalkAfterOlder, type PromptWalk } from './promptHistory.ts'
@@ -516,6 +517,12 @@ export function Composer({
   const sendingFromInput =
     !hideFormForPending && onOpenPending === undefined && pending !== null && fromInput(pending) && (sending || outgoingInTranscript)
   const shownDraft = sendingFromInput ? '' : draft
+  const figures = attachments && !answer && !sideQuestionEditor && !sendingFromInput ? draftFigures(draft, attachments) : undefined
+  const figureIssue = figures?.issue
+  // A recalled or pasted label cannot reclaim a binding removed from this draft.
+  useLayoutEffect(() => {
+    if (figures && !locked) attachments?.releaseFigures(figures.reserved)
+  }, [attachments, draft, figures, locked])
   const dictationPreview = dictation.preview(shownDraft)
   const empty = shownDraft.trim().length === 0 && (!attachments?.items.length || sendingFromInput)
   const typedAction = !addressed && answer === undefined ? latchActionOf(shownDraft) : undefined
@@ -547,6 +554,7 @@ export function Composer({
   const actionBlock = typedAction ? (localAction?.unavailable ?? (!localAction?.run ? COPY.actionUnavailable : undefined)) : undefined
   const sendable =
     !referenceWait
+    && !figureIssue
     && !locked
     && !dictation.wait
     && !lengthError
@@ -827,6 +835,7 @@ export function Composer({
   const shortcut = primarySendKeys(sendKey, coarse)
   const sendTip =
     dictation.wait
+    ?? figureIssue?.message
     ?? referenceWait
     ?? actionBlock
     ?? lengthError
@@ -861,7 +870,7 @@ export function Composer({
       )
   })
 
-  const catalogue = { commands, skills, actions, members: members?.marks }
+  const catalogue = { commands, skills, actions, members: members?.marks, figureIssues: figureIssue?.warnings }
   const editor = (
     <PromptEditor
       inputRef={textareaRef}
@@ -1048,6 +1057,13 @@ export function Composer({
       {attachments && !sendingFromInput && !sideQuestionEditor && (
         <AttachmentDrafts
           controller={attachments}
+          figures={figures}
+          onRepairFigures={next => {
+            editDraft(next)
+            textareaRef.current?.focus({ preventScroll: true })
+          }}
+          draft={shownDraft}
+          fileRefs={fileMentions?.refs}
           locked={locked}
           onRestore={text => {
             const input = textareaRef.current

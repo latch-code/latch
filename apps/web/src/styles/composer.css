@@ -454,6 +454,15 @@ button.prompt-chip {
   background: var(--content-chip-wash-strong);
   box-shadow: 0 0 0 1px var(--content-chip-ring);
 }
+.prompt-chip[data-figure-issue] {
+  color: var(--amber);
+  background: var(--raised);
+  outline: 1px solid var(--amber-line);
+  outline-offset: -1px;
+}
+.prompt-chip[data-figure-issue]:is(:hover, [data-selected]) {
+  background: var(--amber-soft);
+}
 .prompt-chip[data-kind='skill'] {
   background: var(--content-skill-wash);
   color: var(--content-skill-ink);
@@ -915,6 +924,19 @@ button.prompt-chip {
   .composer-toolbar:has(.composer-more) .entry-picker .model-level > .ui-icon,
   .composer-toolbar:has(.composer-more) .entry-picker:has(.model-level) > .ui-value-picker-chevron {
     display: none;
+  }
+}
+/* A narrow desktop column can still have the extra Harness menu beside the mic. Make room for it without
+ * clipping the permission warning, thinking level or any of the controls. */
+@container composer-stack (max-width: 399.98px) {
+  .composer-toolbar:has(.composer-meta > .composer-more):has(.composer-permission[data-amber])
+    .composer-control[data-composer-control='harness'] {
+    min-width: 26px;
+  }
+  .composer-toolbar:has(.composer-meta > .composer-more):has(.composer-permission[data-amber]) :is(.composer-permission, .entry-picker) {
+    padding-inline: var(--sp-2);
+    gap: var(--sp-2);
+    font-size: var(--fs-caption);
   }
 }
 @media (pointer: coarse) {
@@ -1767,6 +1789,14 @@ button.prompt-chip {
 .prompt-queue-row:is([aria-current], [data-dragging]) {
   border-radius: var(--r-8);
   background: var(--press);
+}
+.prompt-queue-row:focus {
+  background: var(--selected);
+  border-radius: var(--r-8);
+}
+.prompt-queue-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .prompt-queue-editing {
   padding-inline: var(--sp-8);

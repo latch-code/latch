@@ -16,6 +16,7 @@ import { webLinks } from '../webLinks.ts'
 import { promptChips, type PromptCatalogue } from '../composer/prompt-tokens.ts'
 import { PromptChipView } from '../composer/PromptChip.tsx'
 import { FileChip } from './FileChip.tsx'
+import { MessageLink } from './MessageLink.tsx'
 import { escapeHiddenCharacters, VisibleText } from './VisibleText.tsx'
 
 /** The session's skills, commands and team members, so a sent message draws its tokens as the input drew them. */
@@ -239,9 +240,9 @@ function linkedText(text: string): ReactNode {
     const address = text.slice(start, end)
     fragments.push(
       text.slice(at, start),
-      <a key={start} href={address} target="_blank" rel="noopener noreferrer">
+      <MessageLink key={start} href={address}>
         {address}
-      </a>,
+      </MessageLink>,
     )
     at = end
   }

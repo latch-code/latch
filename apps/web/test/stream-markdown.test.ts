@@ -10,8 +10,13 @@ import { gfm } from '../src/markdown/gfm.ts'
 import { blockSource, definitionContext, splitStreamBlocks, streamSource, type StreamBlock } from '../src/markdown/streamBlocks.ts'
 import { createStreamingMarkdown, useStreamingMarkdown, WHOLE_PARSE_INTERVAL_MS } from '../src/markdown/renderBlocks.tsx'
 import { changeSummary, replies } from './stream-replies.ts'
+import { LinkDeliveryKey } from '../src/components/MessageLink.tsx'
+import { bindSessionCacheAuthority, workbenchDeliveryCache } from '../src/core/sessionCache.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+// Happy DOM has no top layer. The browser suite verifies positioning and actual popover visibility.
+if (!('showPopover' in HTMLElement.prototype)) Object.assign(HTMLElement.prototype, { showPopover: vi.fn(), hidePopover: vi.fn() })
 
 const markdown = (source: string) => renderMarkdown({ children: source, remarkPlugins: [gfm, remarkMath], skipHtml: true })
 const html = (source: string) => renderToStaticMarkup(markdown(source))
@@ -413,6 +418,52 @@ describe('whole parses while a reply arrives', () => {
     act(() => root.unmount())
   })
 
+  it('shows only the current session’s observed PR and withdraws it while a link stays focused', async () => {
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const key = 'device-a\0session-a'
+    const observedAt = '2026-12-26T01:00:00.000Z'
+    const pr = {
+      url: 'https://github.com/Acme/project/pull/7',
+      number: 7,
+      state: 'open' as const,
+      draft: true,
+      title: '已核对的标题',
+      base: 'main',
+      head: 'fix',
+      headSha: 'new',
+    }
+    const text = '[查看改动](https://github.com/acme/project/pull/7/files#files)'
+    const draw = (value?: string) =>
+      act(async () => root.render(createElement(LinkDeliveryKey.Provider, { value }, createElement(MessageContent, { text }))))
+    const tip = () => host.ownerDocument.querySelector('.message-link-preview')?.textContent
+    bindSessionCacheAuthority('device-a')
+    try {
+      await draw(key)
+      act(() => host.querySelector('a')!.focus())
+      expect(tip()).toContain('acme/project · PR #7')
+      expect(tip()).not.toContain(pr.title)
+      await act(async () =>
+        workbenchDeliveryCache.set(key, { sessionId: 'session-a', observedAt, prObservedAt: observedAt, pr: { pr, checks: [] } }),
+      )
+      expect(tip()).toContain(pr.title)
+      expect(tip()).toContain('草稿')
+      await draw('device-a\0session-b')
+      expect(tip()).not.toContain(pr.title)
+      await draw(undefined)
+      expect(tip()).not.toContain(pr.title)
+      await draw(key)
+      expect(tip()).toContain(pr.title)
+      await act(async () => workbenchDeliveryCache.delete(key))
+      expect(tip()).not.toContain(pr.title)
+      expect(host.textContent).toBe('查看改动')
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      bindSessionCacheAuthority(null)
+    }
+  })
+
   it('keeps a focused link in a long reply through appends, corrections and final parsing', async () => {
     const host = document.createElement('div')
     document.body.append(host)
@@ -423,7 +474,7 @@ describe('whole parses while a reply arrives', () => {
     try {
       await draw('First', true)
       const link = host.querySelector('a')!
-      link.focus()
+      act(() => link.focus())
       for (const [tail, streaming] of [
         ['First', true],
         ['Corrected', true],
@@ -432,9 +483,16 @@ describe('whole parses while a reply arrives', () => {
         await draw(tail + '\n\n' + 'Next\n\n'.repeat(23) + 'Done', streaming)
         expect(host.querySelector('a')).toBe(link)
         expect(document.activeElement).toBe(link)
+        expect(document.getElementById(link.getAttribute('aria-describedby')!)?.textContent).toBe('example.com')
+        expect(host.textContent).not.toContain('example.com')
         expect(host.textContent).toContain(tail)
         expect(host.textContent).toContain('Done')
       }
+      // A corrected label can make the destination explicit, removing only the preview.
+      await act(async () => root.render(createElement(MessageContent, { text: intro + '[https://example.com](https://example.com)' })))
+      expect(host.querySelector('a')).toBe(link)
+      expect(document.activeElement).toBe(link)
+      expect(link.hasAttribute('aria-describedby')).toBe(false)
     } finally {
       await act(async () => root.unmount())
       host.remove()

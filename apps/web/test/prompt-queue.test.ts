@@ -73,6 +73,28 @@ function tray(...args: Parameters<typeof drawer>): string {
   }
 }
 describe('queued follow-up presentation', () => {
+  it('opens directly on the first item matching the summary, even past the first batch, without focusing a send action', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      const items: PromptQueueItem[] = Array.from({ length: 40 }, (_, i) => ({ ...item, id: String(i), text: 'Next ' + i }))
+      items[0]!.state = 'parked'
+      items[30]!.state = 'parked'
+      items[30]!.delivery = 'uncertain'
+      act(() => root.render(drawer(items, true)))
+      act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
+      expect(document.activeElement?.classList.contains('prompt-queue-row')).toBe(true)
+      expect(document.activeElement?.textContent).toContain('Next 30')
+      expect(document.activeElement?.textContent).toContain('发送结果未确认')
+      expect(host.querySelectorAll('.prompt-queue-row')).toHaveLength(31)
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
   it('starts compact, keeps the chosen view across updates and resets when the queue empties or changes sessions', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const host = document.createElement('div')

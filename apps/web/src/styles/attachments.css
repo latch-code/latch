@@ -27,6 +27,75 @@
 .attachment-draft > .attachment-tile {
   flex: 0 0 64px;
 }
+.attachment-draft[data-figure] {
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.attachment-draft > .attachment-figure {
+  width: 100%;
+  min-height: 24px;
+  padding-inline: var(--sp-2);
+  background: var(--sunken);
+  font-variant-numeric: tabular-nums;
+}
+.attachment-draft > .attachment-figure:hover {
+  background: var(--hover);
+}
+.draft-context {
+  margin: var(--sp-4) var(--sp-12);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+  color: var(--muted);
+}
+.draft-context > summary {
+  padding-block: var(--sp-4);
+  cursor: pointer;
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.draft-context > summary:hover {
+  color: var(--ink);
+}
+.draft-context > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-4);
+}
+.draft-context-list {
+  max-width: 480px;
+  overflow: auto;
+  max-height: min(18dvh, 160px);
+  overscroll-behavior: contain;
+  padding: var(--sp-8);
+  background: var(--sunken);
+  border-radius: var(--r-8);
+}
+.draft-context-row {
+  display: flex;
+  gap: var(--sp-8);
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  padding-block: var(--sp-2);
+}
+.draft-context-row:hover {
+  background: var(--hover);
+}
+.draft-context-row > :first-child {
+  color: var(--ink-2);
+}
+.draft-context-row > :last-child {
+  text-align: end;
+  flex-shrink: 0;
+  max-width: 50%;
+}
+@media (pointer: coarse) {
+  .attachment-draft > .attachment-figure,
+  .draft-context > summary {
+    min-height: 44px;
+    align-content: center;
+  }
+}
 .attachment-state {
   display: inline-flex;
   align-items: center;
