@@ -1,14 +1,17 @@
-import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 
-import { needsOwnWindow, type TaskSummary } from '@latch-code/protocol'
+import { needsOwnWindow, waitKindOf, type TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   CodeGlyph,
   CommitGlyph,
   Count,
+  ChevronDownGlyph,
   ChevronRightGlyph,
   Hint,
   Icon,
+  IconButton,
+  MoreGlyph,
   MessageGlyph,
   OverviewGlyph,
   PinGlyph,
@@ -20,10 +23,9 @@ import {
   Tooltip,
   WaitingGlyph,
 } from '@latch-code/ui'
-import { HarnessTile } from '../components/BrandTile.tsx'
+import { Menu } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
-import { harnessName } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { SHELL_COPY } from '../shell/copy.ts'
@@ -40,16 +42,19 @@ import { currentShell } from '../core/shell.ts'
 import { BotWords } from './BotWords.tsx'
 import { ExternalMessages } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
-import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
-import { agentIndex, newestFirst } from './agentIndex.ts'
+import { LearningOverview } from './LearningOverview.tsx'
+import { OverviewRoster, type OverviewEntry } from './OverviewRoster.tsx'
+import { AgentsSpaceList, hasChatDraft, shellRoster } from './AgentsSpaceList.tsx'
+import { agentIndex } from './agentIndex.ts'
 import { AGENT_DELIVERY_COPY, findAgent, listedAgentMap, readsAgents, RUN_WORDS } from './model.ts'
 import { personalChat, topicOwner } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { LockedAgents } from './parts.tsx'
-import { addressable, agentsOverview, defaultAddressee, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
+import { addressable, agentsOverview, defaultAddressee, latestPersonalChat, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
 import { scheduleOverview, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
 import { agentTemplates, templateAvatar, templateBadges } from './templates.ts'
+import { hasOverviewDraft, OverviewDraft } from './OverviewDraft.tsx'
 import { agentWorkbenchData } from './workbench.ts'
 import { unreachableWords } from './connection.ts'
 import { AgentRoomCreateDialog } from './rooms/AgentRoomCreateDialog.tsx'
@@ -57,11 +62,19 @@ import { activeSpeakersOf, localAgentsOf, ROOM_COPY, roomInboxItems, roomsEnable
 
 const HOME_COPY = defineCopy(
   {
-    onboardLead: '替你统筹项目、派发独立工作树代码会话、跟进 PR 与定时汇报，结果全部回到这里由你确认交付。',
-    onboardTemplates: '选一个常见场景直接开始',
+    onboardTitle: '想先交给 Agent 什么事？',
+    onboardLead: '预览模板，或从空白开始。',
+    onboardTemplates: '选择模板',
+    moreTemplates: (n: number) => `再看 ${formatNumber(n)} 个模板`,
+    fewerTemplates: '收起更多模板',
     yourAgents: '你的 Agent',
-    openChat: '对话',
-    openHome: '主页',
+    today: '今天',
+    actions: '总览操作',
+    approvals: (n: number) => `${formatNumber(n)} 个会话等审批`,
+    questions: (n: number) => `${formatNumber(n)} 个会话等回答`,
+    other: (n: number) => `${formatNumber(n)} 项待查看`,
+    working: (n: number) => `${formatNumber(n)} 项进行中`,
+    partial: '只显示已同步的任务',
     pendingProposals: (count: number) => `${formatNumber(count)} 条待确认提议`,
     pendingReplies: (count: number) => `${formatNumber(count)} 条待审回复`,
     pendingReach: (count: number) => `${formatNumber(count)} 条外面来的消息等你决定接不接`,
@@ -75,20 +88,24 @@ const HOME_COPY = defineCopy(
     goChat: '去对话',
     needsBadge: (count: number) => `${formatNumber(count)} 项等你`,
     runningBadge: '运行中',
-    capCode: '代码派发',
-    capGitHub: 'GitHub',
-    capWeb: '联网',
     remoteWaiting: '等你处理',
     remoteFailed: '运行失败',
     remoteRunning: '运行中',
   },
   {
-    onboardLead:
-      'Coordinate projects, dispatch isolated worktree code tasks, follow PRs, and schedule updates — everything returns here for your confirmation.',
-    onboardTemplates: 'Start with a common role',
+    onboardTitle: 'What would you like to get done?',
+    onboardLead: 'Preview a template or start from scratch.',
+    onboardTemplates: 'Choose a template',
+    moreTemplates: (n: number) => plural(n, { one: 'Show {n} more template', other: 'Show {n} more templates' }),
+    fewerTemplates: 'Show fewer templates',
     yourAgents: 'Your Agents',
-    openChat: 'Chat',
-    openHome: 'Home',
+    today: 'Today',
+    actions: 'Overview actions',
+    approvals: (n: number) => plural(n, { one: '{n} chat awaiting approval', other: '{n} chats awaiting approval' }),
+    questions: (n: number) => plural(n, { one: '{n} chat awaiting a reply', other: '{n} chats awaiting a reply' }),
+    other: (n: number) => plural(n, { one: '{n} item to check', other: '{n} items to check' }),
+    working: (n: number) => plural(n, { one: '{n} in progress', other: '{n} in progress' }),
+    partial: 'Only synced tasks are shown',
     pendingProposals: (count: number) => plural(count, { one: '{n} pending proposal', other: '{n} pending proposals' }),
     pendingReplies: (count: number) => plural(count, { one: '{n} reply to review', other: '{n} replies to review' }),
     pendingReach: (count: number) => plural(count, { one: '{n} outside request to decide', other: '{n} outside requests to decide' }),
@@ -102,13 +119,14 @@ const HOME_COPY = defineCopy(
     goChat: 'Open chat',
     needsBadge: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
     runningBadge: 'Running',
-    capCode: 'Code tasks',
-    capGitHub: 'GitHub',
-    capWeb: 'Web',
     remoteWaiting: 'Needs you',
     remoteFailed: 'Run failed',
     remoteRunning: 'Running',
   },
+)
+
+const overviewActions: ComponentProps<typeof Menu>['trigger'] = props => (
+  <IconButton {...props} size="sm" icon={MoreGlyph} label={HOME_COPY.actions} />
 )
 
 /** A topic's row is signed by its helper: the face and the name, never a project, Harness or model. */
@@ -185,17 +203,7 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
   const agents = listedAgentMap(snapshot)
   const { attention, running } = agentsOverview(snapshot.tasks, stopping, delegated, agents)
   const { results, upcoming } = scheduleOverview(snapshot.automations, attention, agents)
-  let recent: TaskSummary | undefined
-  if (agents && snapshot.agentChats) {
-    const { tasks } = agentIndex(snapshot)
-    for (const owner of agents.keys()) {
-      const chat = personalChat(snapshot, owner)
-      if (chat?.state !== 'ready') continue
-      const task = tasks.get(chat.sessionId)
-      if (!task || task.archived || task.automationId || topicOwner(task) !== owner) continue
-      if (!recent || newestFirst(task, recent) < 0) recent = task
-    }
-  }
+  const { recent, recentAt } = latestPersonalChat(snapshot, agents)
   // An outstanding draft outlives its Agent's home and inbox. Its original topic still owns the review.
   const drafts = new Map<TaskSummary, Set<string>>()
   if (agents && snapshot.sourceReplyAttention?.length && readsAgents(snapshot) && snapshot.device.scopes.includes('view')) {
@@ -212,11 +220,11 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
     }
   }
   const orphanReplies = Array.from(drafts, ([task, ids]) => ({ task, count: ids.size }))
-  return { attention, delegated, running, results, upcoming, recent, orphanReplies }
+  return { attention, delegated, running, results, upcoming, recent, recentAt, orphanReplies }
 }
 
-/** The empty state offers the first few roles as pills; the creation page's gallery has every template. */
-const ONBOARD_PILLS = 5
+/** Each starter previews a template. No work is dispatched before the person sends a message. */
+const ONBOARD_TASKS = 5
 
 /** A Host with no Agents: clear onboarding with quick-start role templates and explicit creation. */
 export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connection' | 'openMyAgent' | 'snapshot'> }) {
@@ -224,17 +232,23 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
   const unreachable = unreachableWords(shell.connection, shell.snapshot.hostName)
   const offline = unreachable !== undefined
   const title = useId()
-  const templates = agentTemplates().slice(0, ONBOARD_PILLS)
+  const templates = agentTemplates()
+  const [more, setMore] = useState(false)
+  const extraId = useId()
+  const firstExtra = useRef<HTMLButtonElement>(null)
+  const visible = more ? templates : templates.slice(0, ONBOARD_TASKS)
   return (
     <section className="agents-first-task agents-no-agents" aria-labelledby={title} data-empty="agents">
-      <AgentAvatar avatar="unknown" size={40} />
-      <h2 id={title}>{COPY.noAgents}</h2>
-      <p className="agents-onboard-lead">{HOME_COPY.onboardLead}</p>
+      <div className="agents-onboard-heading">
+        <AgentAvatar avatar="unknown" size={48} />
+        <h2 id={title}>{canCreate ? HOME_COPY.onboardTitle : COPY.noAgents}</h2>
+      </div>
       {canCreate ? (
         <>
           <div className="agents-onboard-actions">
+            <p className="agents-onboard-lead">{HOME_COPY.onboardLead}</p>
             <Button
-              variant="primary"
+              variant="outline"
               icon={PlusGlyph}
               disabled={offline}
               onClick={() => {
@@ -249,9 +263,8 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
             )}
           </div>
           <div className="agents-onboard-templates" role="group" aria-label={HOME_COPY.onboardTemplates}>
-            <h3>{HOME_COPY.onboardTemplates}</h3>
-            <ul className="agents-onboard-pills">
-              {templates.map(template => {
+            <ul className="agents-onboard-pills" id={extraId}>
+              {visible.map((template, index) => {
                 const badges = templateBadges(template)
                 const tip = badges.length ? `${template.tagline}（${badges.join(' · ')}）` : template.tagline
                 return (
@@ -260,19 +273,38 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
                       <button
                         type="button"
                         className="agents-onboard-pill"
+                        ref={index === ONBOARD_TASKS ? firstExtra : undefined}
                         data-onboard-template={template.id}
                         disabled={offline}
                         onClick={() => {
                           shell.openMyAgent({ id: 'new', template: template.id })
                         }}>
-                        <AgentAvatar avatar={templateAvatar(template)} size={20} />
-                        <span>{template.name}</span>
+                        <AgentAvatar avatar={templateAvatar(template)} size={32} />
+                        <span className="agents-onboard-example">{template.firstStepLabel}</span>
+                        <span className="agents-onboard-role">{template.name}</span>
+                        <Icon icon={ChevronRightGlyph} size={14} />
                       </button>
                     </Tooltip>
                   </li>
                 )
               })}
             </ul>
+            {templates.length > ONBOARD_TASKS && (
+              <Button
+                variant="ghost"
+                className="agents-more-templates"
+                icon={ChevronDownGlyph}
+                aria-expanded={more}
+                aria-controls={extraId}
+                onClick={event => {
+                  if (!more && event.detail === 0 && !offline) {
+                    requestAnimationFrame(() => firstExtra.current?.focus())
+                  }
+                  setMore(!more)
+                }}>
+                {more ? HOME_COPY.fewerTemplates : HOME_COPY.moreTemplates(templates.length - ONBOARD_TASKS)}
+              </Button>
+            )}
           </div>
         </>
       ) : (
@@ -295,7 +327,8 @@ function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
   const pending = shell.delegation.pendingFor(owner) !== null
   const canAddress = chat?.state === 'ready' || pending || (online && canRun && chat?.state === 'empty' && !row.unavailable)
   const blocked = !pending && chat?.state === 'empty' && row.unavailable
-  const starters = canAddress && canRun && online && chat?.state !== 'starting' && !pending ? agentOpening(shell, owner) : []
+  const resume = canAddress && hasChatDraft(shell, row)
+  const starters = canAddress && !resume && canRun && online && chat?.state !== 'starting' && !pending ? agentOpening(shell, owner) : []
   const repair = shell.owner && online ? () => shell.openSettings('engines') : undefined
   let state: ReactNode = null
   if (!canRun) state = COPY.viewOnly
@@ -336,7 +369,7 @@ function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
                 if (chat?.state === 'empty' && !pending) askDelegateFocus()
                 shell.openMyAgent({ id: owner })
               }}>
-              {COPY.startChat}
+              {resume ? COPY.continueDraft : COPY.startChat}
             </Button>
           )}
           {online && shell.catalog?.features?.teamPresets && (
@@ -351,12 +384,32 @@ function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
   )
 }
 
+// Each visible session is one decision destination even if several tools are waiting there.
+export function todayBrief(attention: readonly TaskSummary[], asking: ReadonlySet<string>, total: number, running: number) {
+  let approvals = 0
+  let questions = 0
+  for (const task of attention) {
+    const kind = waitKindOf(task, { approval: asking.has(task.id) }) ?? task.board?.reason
+    if (kind === 'approval') approvals++
+    if (kind === 'question') questions++
+  }
+  const other = total - approvals - questions
+  return [
+    approvals && HOME_COPY.approvals(approvals),
+    questions && HOME_COPY.questions(questions),
+    other > 0 && HOME_COPY.other(other),
+    running && HOME_COPY.working(running),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 /** Decisions come first, then a way back to the work represented by the snapshot. */
-export function AgentsHome({ shell, compact = false }: { shell: ShellState; compact?: boolean }) {
+export function AgentsHome({ shell, compact = false, active = true }: { shell: ShellState; compact?: boolean; active?: boolean }) {
   const { snapshot } = shell
   const now = useMinuteClock()
   const online = shell.connection === 'connected' && shell.access.scopes.has('run')
-  const { attention, delegated, running, results, upcoming, recent, orphanReplies } = useMemo(
+  const { attention, delegated, running, results, upcoming, recent, recentAt, orphanReplies } = useMemo(
     () => agentsHomeData({ snapshot, stopping: shell.stopping }),
     [snapshot, shell.stopping],
   )
@@ -364,6 +417,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   const frozen = useLastConfirmed(shell.connection, snapshot)
   const locked = !readsAgents(snapshot)
   const locale = useLocale()
+  const calendar = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', weekday: 'short' }), [locale])
   const rows = useMemo(() => (locked ? [] : shellRoster({ snapshot })), [locked, snapshot, locale])
   const [opened, setOpened] = useState<string>()
   const [expanded, setExpanded] = useState(false)
@@ -566,6 +620,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     )
   const firstId = defaultAddressee(rows)
   const first = rows.find(row => row.id === firstId)
+  const last = recent && liveAgents.find(row => row.id === topicOwner(recent))
   const activeDecision = attention.some(task => task.id === opened) ? opened : attention.find(task => !delegated.has(task.id))?.id
   const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === automation.customAgentId)
   const attentionTotal =
@@ -578,7 +633,11 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     + extraAttention.held.length
     + remoteActivity.attention.length
   const runningTotal = running.length + runningRooms.length + extraAttention.runningDelegated.length + remoteActivity.running.length
+  const quiet = attentionTotal === 0 && runningTotal === 0
+  const showAttentionHeading = attentionTotal > 1 || runningTotal > 0
   const totalAgentsCount = liveAgents.length + remoteActivity.agents.length
+  // After another Agent is removed or a request settles, keep an unfinished task reachable.
+  const resumeOnlyDraft = shell.access.scopes.has('run') && liveAgents.length === 1 && hasOverviewDraft(shell, liveAgents[0])
   const showAgentCards =
     !compact
     && totalAgentsCount > 0
@@ -591,18 +650,148 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
       || results.length > 0
       || upcoming.length > 0
       || remoteActivity.upcoming.length > 0)
+  function overviewEntries(): OverviewEntry[] {
+    const resume = quiet ? recent : undefined
+    const entries: OverviewEntry[] = []
+    for (const row of liveAgents) {
+      const target = findAgent(snapshot, row.id)?.workComputer
+      const computer = target && shell.desktopComputers?.computers.find(item => !item.local && item.hostId === target.hostId)
+      const chat = personalChat(snapshot, row.id)
+      const direct =
+        target && computer?.state === 'online' && !needsOwnWindow(computer) && chat?.state !== 'ready' && !row.topics.length
+          ? target
+          : undefined
+      const wb = workbenches.get(row.id)
+      const needs = wb?.needsYouCount ?? 0
+      const current = chat?.state === 'ready' ? agentIndex(snapshot).tasks.get(chat.sessionId) : undefined
+      const continued = resume && current === resume ? resume : undefined
+      const topic = continued
+        ? continued.title || COPY.untitled
+        : wb?.attentionSessions[0]?.title
+          || wb?.runningSessions[0]?.title
+          || (current && !current.archived && topicOwner(current) === row.id && !target ? current.title : undefined)
+      const draft = hasChatDraft(shell, row)
+      const entry: OverviewEntry = {
+        id: row.id,
+        name: row.name,
+        avatar: <AgentAvatar avatar={row.avatar} size={32} state={row.state} />,
+        computer: target ? (computer?.name ?? COPY.workComputer) : undefined,
+        topic,
+        duty: target ? undefined : row.duty,
+        draft,
+        firstDraft: chat?.state === 'empty' && draft,
+        recentTime: continued ? whenWords(recentAt, now) : undefined,
+        reply:
+          continued
+          && !target
+          && shell.connection === 'connected'
+          && shell.access.scopes.has('view')
+          && chat?.state === 'ready'
+          && chat.lastMessage?.role === 'assistant'
+            ? chat.lastMessage.preview
+            : undefined,
+        waiting: needs > 0,
+        status:
+          needs > 0 ? (
+            <StatusWord tone="warn">{HOME_COPY.needsBadge(needs)}</StatusWord>
+          ) : row.state === 'running' ? (
+            <StatusWord tone="running">{HOME_COPY.runningBadge}</StatusWord>
+          ) : undefined,
+        chat: () => {
+          if (direct) return shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId })
+          if (continued && shell.delegation.pendingFor(row.id) === null)
+            return shell.choose(continued.id, draft ? shell.focusChatDraft : undefined)
+          if (chat?.state === 'empty') askDelegateFocus()
+          shell.openMyAgent({ id: row.id, tab: 'delegate' })
+          if (draft && chat?.state === 'ready') shell.focusChatDraft?.()
+        },
+        home: () =>
+          direct
+            ? shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId, tab: 'home' })
+            : shell.openMyAgent({ id: row.id, tab: 'home' }),
+      }
+      if (continued) entries.unshift(entry)
+      else entries.push(entry)
+    }
+    for (const { hostId, computerName, agent } of remoteActivity.agents) {
+      entries.push({
+        id: hostId + ':' + agent.id,
+        remote: true,
+        name: agent.name,
+        computer: computerName,
+        avatar: (
+          <RemoteAgentAvatar
+            agent={{ name: agent.name, ...(agent.avatar ? { avatar: agent.avatar } : {}) }}
+            size={32}
+            state={agent.status}
+          />
+        ),
+        waiting: agent.status === 'waiting',
+        status:
+          agent.status === 'waiting' ? (
+            <StatusWord tone="warn">{HOME_COPY.remoteWaiting}</StatusWord>
+          ) : agent.status === 'failed' ? (
+            <StatusWord tone="failed">{HOME_COPY.remoteFailed}</StatusWord>
+          ) : agent.status === 'running' ? (
+            <StatusWord tone="running">{HOME_COPY.remoteRunning}</StatusWord>
+          ) : undefined,
+        chat: () => shell.navigateComputer(hostId, { kind: 'agent', agentId: agent.id }),
+        home: () => shell.navigateComputer(hostId, { kind: 'agent', agentId: agent.id, tab: 'home' }),
+      })
+    }
+    return entries
+  }
   return (
     <div className={compact ? 'agents-home agents-home-compact' : 'workbench-home agents-home'}>
       <div className="agents-home-content">
         {!compact && shell.route.entry === 'agents' && <ConnectionBanners shell={shell} />}
+        {(showAgentCards || attentionTotal > 0 || runningTotal > 0) && (
+          <header className="agent-today">
+            <div className="agent-today-title">
+              <h2>{frozen ?? HOME_COPY.today}</h2>
+              {!compact && !frozen && <time>{calendar.format(now)}</time>}
+            </div>
+            {showAgentCards && online && (
+              <Menu
+                label={HOME_COPY.actions}
+                placement="bottom-end"
+                sections={[
+                  {
+                    id: 'overview',
+                    items: [
+                      { id: 'agent', label: COPY.newAgent, onSelect: () => shell.openMyAgent({ id: 'new' }) },
+                      ...(canCreateRoom ? [{ id: 'room', label: ROOM_COPY.newRoom, onSelect: () => setCreatingRoom(true) }] : []),
+                      ...(shell.catalog?.features?.teamPresets
+                        ? [{ id: 'teams', label: SHELL_COPY.teamPresets, onSelect: () => shell.openSettings('teams') }]
+                        : []),
+                    ],
+                  },
+                ]}
+                trigger={overviewActions}
+              />
+            )}
+            {(attentionTotal > 0 || runningTotal > 0 || !snapshot.tasksComplete) && (
+              <div className="agent-today-counts">
+                {attentionTotal + runningTotal > 0 && (
+                  <span>{todayBrief(attention, agentIndex(snapshot).asking, attentionTotal, runningTotal)}</span>
+                )}
+                {!snapshot.tasksComplete && <small>{HOME_COPY.partial}</small>}
+              </div>
+            )}
+          </header>
+        )}
         {attentionTotal > 0 && (
           <section className="work-overview work-overview-group agents-home-waiting" data-group="attention" aria-label={COPY.needsYou}>
-            <header className="work-overview-group-heading">
-              <Icon icon={WaitingGlyph} size={16} />
-              <h3>{COPY.needsYou}</h3>
-              <Count value={attentionTotal} />
+            <div className={showAttentionHeading ? 'work-overview-group-heading' : undefined}>
+              {showAttentionHeading && (
+                <>
+                  <Icon icon={WaitingGlyph} size={16} />
+                  <h3>{COPY.needsYou}</h3>
+                  <Count value={attentionTotal} />
+                </>
+              )}
               <BatchApprovalAction shell={shell} tasks={batchApprovalTasks} agentNameFor={task => rowFor(rows, task)?.name} />
-            </header>
+            </div>
             <ul className="work-overview-list">
               {(expanded ? attention : attention.slice(0, OVERVIEW_ROWS)).map(task => {
                 const child = delegated.get(task.id)
@@ -669,27 +858,6 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   />
                 </li>
               ))}
-              {extraAttention.proposals.map(({ row, kind, title }) => (
-                <li key={`${kind}:${row.id}`}>
-                  <Button
-                    variant="ghost"
-                    className="agents-home-schedule-row"
-                    onClick={() => shell.openMyAgent({ id: row.id, tab: 'home' })}>
-                    <AgentAvatar avatar={row.avatar} size={22} />
-                    <span className="agents-home-schedule-text">
-                      <span className="work-overview-row-title">{title}</span>
-                      <span className="work-overview-row-context">
-                        <VisibleText text={row.name} />
-                      </span>
-                    </span>
-                    <Icon icon={PinGlyph} size={14} />
-                    <span className="agents-home-link">
-                      {HOME_COPY.reviewInHome}
-                      <Icon icon={ChevronRightGlyph} size={14} />
-                    </span>
-                  </Button>
-                </li>
-              ))}
               {orphanReplies.map(({ task, count }) => (
                 <li key={`replies:${task.id}`}>
                   <WorkRow
@@ -750,6 +918,27 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     </StatusWord>
                     <span className="agents-home-link">
                       {HOME_COPY.goChat}
+                      <Icon icon={ChevronRightGlyph} size={14} />
+                    </span>
+                  </Button>
+                </li>
+              ))}
+              {extraAttention.proposals.map(({ row, kind, title }) => (
+                <li key={`${kind}:${row.id}`}>
+                  <Button
+                    variant="ghost"
+                    className="agents-home-schedule-row"
+                    onClick={() => shell.openMyAgent({ id: row.id, tab: 'home' })}>
+                    <AgentAvatar avatar={row.avatar} size={22} />
+                    <span className="agents-home-schedule-text">
+                      <span className="work-overview-row-title">{title}</span>
+                      <span className="work-overview-row-context">
+                        <VisibleText text={row.name} />
+                      </span>
+                    </span>
+                    <Icon icon={PinGlyph} size={14} />
+                    <span className="agents-home-link">
+                      {HOME_COPY.reviewInHome}
                       <Icon icon={ChevronRightGlyph} size={14} />
                     </span>
                   </Button>
@@ -853,181 +1042,55 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             <More total={running.length} open={allRunning} onToggle={() => setAllRunning(value => !value)} />
           </section>
         )}
-        {showAgentCards && (
-          <section className="agents-home-roster" aria-label={HOME_COPY.yourAgents}>
+        {results.length > 0 && (
+          <section aria-label={COPY.scheduledResults}>
             <header className="work-overview-group-heading">
               <Icon icon={OverviewGlyph} size={16} />
-              <h3>{HOME_COPY.yourAgents}</h3>
-              <Count value={totalAgentsCount} />
-              {online && (
-                <div className="agents-roster-head-actions">
-                  {shell.catalog?.features?.teamPresets && (
-                    <Button size="xs" variant="ghost" icon={AgentsGlyph} onClick={() => shell.openSettings('teams')}>
-                      {SHELL_COPY.teamPresets}
-                    </Button>
-                  )}
-                  {canCreateRoom && (
-                    <Button size="xs" variant="outline" icon={PlusGlyph} onClick={() => setCreatingRoom(true)}>
-                      {ROOM_COPY.newRoom}
-                    </Button>
-                  )}
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon={PlusGlyph}
-                    className="agents-roster-add"
-                    onClick={() => shell.openMyAgent({ id: 'new' })}>
-                    {COPY.newAgent}
-                  </Button>
-                </div>
-              )}
+              <h3>{COPY.scheduledResults}</h3>
             </header>
-            <ul className="agents-roster-cards">
-              {liveAgents.map(row => {
-                const summary = findAgent(snapshot, row.id)
-                const workTarget = summary?.workComputer
-                const boundComputer = workTarget
-                  ? shell.desktopComputers?.computers.find(item => !item.local && item.hostId === workTarget.hostId)
-                  : undefined
-                const canDirectRemote = Boolean(
-                  workTarget
-                  && boundComputer
-                  && boundComputer.state === 'online'
-                  && !needsOwnWindow(boundComputer)
-                  && snapshot.agentChats?.[row.id]?.state !== 'ready'
-                  && row.topics.length === 0,
-                )
-                const cardHarness =
-                  summary && !workTarget ? shell.catalog?.harnesses.find(item => item.id === summary.harnessId) : undefined
-                const wb = workbenches.get(row.id)
-                const needs = wb?.needsYouCount ?? 0
-                const caps = workTarget
-                  ? []
-                  : [
-                      ...(summary?.canDispatchCode ? [HOME_COPY.capCode] : []),
-                      ...(summary?.canUseGitHub ? [HOME_COPY.capGitHub] : []),
-                      ...(summary?.canSearchWeb ? [HOME_COPY.capWeb] : []),
-                    ]
+            <ul className="work-overview-list">
+              {results.slice(0, OVERVIEW_ROWS).map(({ automation, run }) => {
+                const target = run.sessionId ? agentIndex(snapshot).tasks.get(run.sessionId) : undefined
+                const session = target?.automationId === automation.id ? target : undefined
+                const tone =
+                  run.state === 'failed' ? 'failed' : run.state === 'unknown' ? 'warn' : run.state === 'completed' ? 'done' : 'neutral'
                 return (
-                  <li key={row.id} className="agent-overview-card" data-overview-agent={row.id}>
-                    <div className="agent-overview-card-head">
-                      <AgentAvatar avatar={row.avatar} size={32} state={row.state} />
-                      <div className="agent-overview-card-info">
-                        <strong className="agent-overview-card-name">
-                          <VisibleText text={row.name} />
-                        </strong>
-                        {workTarget ? (
-                          <span className="agent-overview-card-duty">
-                            <span className="agents-home-computer-chip">{boundComputer?.name ?? COPY.workComputer}</span>
-                          </span>
-                        ) : (
-                          row.duty && (
-                            <span className="agent-overview-card-duty">
-                              <VisibleText text={row.duty} />
-                            </span>
-                          )
-                        )}
-                      </div>
-                      {needs > 0 ? (
-                        <StatusWord tone="warn">{HOME_COPY.needsBadge(needs)}</StatusWord>
-                      ) : row.state === 'running' ? (
-                        <StatusWord tone="running">{HOME_COPY.runningBadge}</StatusWord>
-                      ) : null}
-                    </div>
-                    {(cardHarness || caps.length > 0) && (
-                      <div className="agent-overview-card-caps">
-                        {cardHarness && (
-                          <span className="agent-wb-cap agent-overview-harness">
-                            <HarnessTile harness={cardHarness} size={14} />
-                            <span>{harnessName(cardHarness)}</span>
-                          </span>
-                        )}
-                        {caps.map(cap => (
-                          <span key={cap} className="agent-wb-cap">
-                            {cap}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div className="agent-overview-card-actions">
-                      <Button
-                        size="xs"
-                        variant={needs > 0 ? 'outline' : 'ghost'}
-                        icon={OverviewGlyph}
-                        onClick={() =>
-                          canDirectRemote && workTarget
-                            ? shell.navigateComputer(workTarget.hostId, {
-                                kind: 'agent',
-                                agentId: workTarget.agentId,
-                                tab: 'home',
-                              })
-                            : shell.openMyAgent({ id: row.id, tab: 'home' })
-                        }>
-                        {HOME_COPY.openHome}
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        icon={MessageGlyph}
-                        onClick={() => {
-                          if (canDirectRemote && workTarget) {
-                            shell.navigateComputer(workTarget.hostId, { kind: 'agent', agentId: workTarget.agentId })
-                            return
-                          }
-                          const chat = personalChat(snapshot, row.id)
-                          if (chat?.state === 'empty') askDelegateFocus()
-                          shell.openMyAgent({ id: row.id, tab: 'delegate' })
-                        }}>
-                        {HOME_COPY.openChat}
-                      </Button>
-                    </div>
+                  <li key={automation.id}>
+                    <WorkRow
+                      title={automation.name}
+                      agent={session ? (rowFor(rows, session) ?? agentOf(automation)) : agentOf(automation)}
+                      at={run.at}
+                      now={now}
+                      {...(session ? { action: () => shell.choose(session.id), link: COPY.openResult } : {})}
+                      status={<StatusWord tone={tone}>{RUN_WORDS[run.state]}</StatusWord>}
+                    />
                   </li>
                 )
               })}
-              {remoteActivity.agents.map(({ key, hostId, computerName, agent }) => (
-                <li key={key} className="agent-overview-card" data-overview-remote-agent={`${hostId}:${agent.id}`}>
-                  <div className="agent-overview-card-head">
-                    <RemoteAgentAvatar
-                      agent={{ name: agent.name, ...(agent.avatar ? { avatar: agent.avatar } : {}) }}
-                      size={32}
-                      state={agent.status}
-                    />
-                    <div className="agent-overview-card-info">
-                      <strong className="agent-overview-card-name">
-                        <VisibleText text={agent.name} />
-                      </strong>
-                      <span className="agent-overview-card-duty">
-                        <span className="agents-home-computer-chip">{computerName}</span>
-                      </span>
-                    </div>
-                    {agent.status === 'waiting' ? (
-                      <StatusWord tone="warn">{HOME_COPY.remoteWaiting}</StatusWord>
-                    ) : agent.status === 'failed' ? (
-                      <StatusWord tone="failed">{HOME_COPY.remoteFailed}</StatusWord>
-                    ) : agent.status === 'running' ? (
-                      <StatusWord tone="running">{HOME_COPY.runningBadge}</StatusWord>
-                    ) : null}
-                  </div>
-                  <div className="agent-overview-card-actions">
-                    <Button
-                      size="xs"
-                      variant={agent.status === 'waiting' ? 'outline' : 'ghost'}
-                      icon={OverviewGlyph}
-                      onClick={() => shell.navigateComputer(hostId, { kind: 'agent', agentId: agent.id, tab: 'home' })}>
-                      {HOME_COPY.openHome}
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      icon={MessageGlyph}
-                      onClick={() => shell.navigateComputer(hostId, { kind: 'agent', agentId: agent.id })}>
-                      {HOME_COPY.openChat}
-                    </Button>
-                  </div>
-                </li>
-              ))}
             </ul>
           </section>
+        )}
+        {shell.access.scopes.has('run')
+          && (recent || attentionTotal > 0 || runningTotal > 0 || results.length > 0 || liveAgents.length > 1 || resumeOnlyDraft) && (
+            <OverviewDraft
+              key={shell.firstChatDraftScope}
+              shell={shell}
+              rows={rawLiveAgents}
+              preferred={last?.id}
+              followUp={
+                last && recent?.status === 'idle' && quiet && snapshot.tasksComplete && !last.workComputer && !hasChatDraft(shell, last)
+                  ? last.id
+                  : undefined
+              }
+            />
+          )}
+        {showAgentCards && (
+          <OverviewRoster
+            entries={overviewEntries()}
+            key={`roster:${shell.firstChatDraftScope}`}
+            busy={!quiet}
+            label={HOME_COPY.yourAgents}
+          />
         )}
         {!compact && activeRooms.length > 0 && (
           <section className="agents-home-rooms" aria-label={ROOM_COPY.rooms}>
@@ -1071,80 +1134,34 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             </ul>
           </section>
         )}
-        {results.length > 0 && (
-          <section aria-label={COPY.scheduledResults}>
-            <header className="work-overview-group-heading">
-              <Icon icon={OverviewGlyph} size={16} />
-              <h3>{COPY.scheduledResults}</h3>
-            </header>
-            <ul className="work-overview-list">
-              {results.slice(0, OVERVIEW_ROWS).map(({ automation, run }) => {
-                const target = run.sessionId ? agentIndex(snapshot).tasks.get(run.sessionId) : undefined
-                const session = target?.automationId === automation.id ? target : undefined
-                const tone =
-                  run.state === 'failed' ? 'failed' : run.state === 'unknown' ? 'warn' : run.state === 'completed' ? 'done' : 'neutral'
-                return (
-                  <li key={automation.id}>
-                    <WorkRow
-                      title={automation.name}
-                      agent={session ? (rowFor(rows, session) ?? agentOf(automation)) : agentOf(automation)}
-                      at={run.at}
-                      now={now}
-                      {...(session ? { action: () => shell.choose(session.id), link: COPY.openResult } : {})}
-                      status={<StatusWord tone={tone}>{RUN_WORDS[run.state]}</StatusWord>}
-                    />
-                  </li>
-                )
-              })}
-            </ul>
-          </section>
-        )}
         {attentionTotal === 0
           && runningTotal === 0
-          && (recent
-            ? !compact && (
-                <section aria-label={COPY.recentChat} className="agents-home-resume">
-                  <header className="work-overview-group-heading">
-                    <Icon icon={MessageGlyph} size={16} />
-                    <h3>{COPY.recentChat}</h3>
-                  </header>
-                  <div className="agent-inbox-list">
-                    <WorkRow
-                      title={recent.title || COPY.untitled}
-                      agent={rowFor(rows, recent)}
-                      at={recent.updatedAt}
-                      now={now}
-                      action={() => {
-                        const owner = topicOwner(recent)
-                        if (owner && shell.delegation.pendingFor(owner) !== null) shell.openMyAgent({ id: owner })
-                        else shell.choose(recent.id)
-                      }}
-                      link={COPY.continueChat}
-                    />
-                  </div>
-                </section>
+          && !recent
+          && (snapshot.customAgents === undefined
+            ? !results.length
+              && !upcoming.length && (
+                <ul className="work-overview-list agents-home-loading" aria-busy="true" aria-label={COPY.reading}>
+                  {[0, 1, 2].map(row => (
+                    <li key={row}>
+                      <Skeleton width={36} height={36} />
+                      <Skeleton width="40%" height={16} />
+                    </li>
+                  ))}
+                </ul>
               )
-            : snapshot.customAgents === undefined
-              ? !results.length
-                && !upcoming.length && (
-                  <ul className="work-overview-list agents-home-loading" aria-busy="true" aria-label={COPY.reading}>
-                    {[0, 1, 2].map(row => (
-                      <li key={row}>
-                        <Skeleton width={36} height={36} />
-                        <Skeleton width="40%" height={16} />
-                      </li>
-                    ))}
-                  </ul>
-                )
-              : !incoming.length
-                && !activeRooms.length
-                && !results.length
-                && !upcoming.length && (
-                  <>
-                    {first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />}
-                    <BotWords />
-                  </>
-                ))}
+            : !incoming.length
+              && !activeRooms.length
+              && !results.length
+              && !upcoming.length && (
+                <>
+                  {first ? (
+                    liveAgents.length <= 1 && !resumeOnlyDraft && <FirstTask shell={shell} row={first} />
+                  ) : (
+                    <NoAgents shell={shell} />
+                  )}
+                  <BotWords fold />
+                </>
+              ))}
         <ExternalMessages shell={shell} showOwner />
         {(upcoming.length > 0 || remoteActivity.upcoming.length > 0) && (
           <section aria-label={COPY.nextRun}>
@@ -1203,7 +1220,14 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             </ul>
           </section>
         )}
-        {compact && <AgentsSpaceList shell={shell} page resume={!attention.length && !running.length ? recent : undefined} />}
+        {compact && <AgentsSpaceList shell={shell} page resume={quiet ? recent : undefined} />}
+        {active
+          && !shell.board
+          && shell.route.entry === 'agents'
+          && shell.connection === 'connected'
+          && snapshot.customAgents !== undefined
+          && shell.catalog?.features?.agentLearningOverview
+          && shell.access.scopes.has('view') && <LearningOverview shell={shell} now={now} />}
         {creatingRoom && (
           <AgentRoomCreateDialog
             shell={shell}

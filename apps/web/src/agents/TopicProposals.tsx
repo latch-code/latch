@@ -6,6 +6,7 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { topicOwner } from './chat.ts'
 import { ProposalRow } from './ProposalRow.tsx'
 import { ScheduleProposalRow } from './ScheduleProposalRow.tsx'
+import { SkillProposalRow } from './SkillProposalRow.tsx'
 import { proposalDraft } from './activity.ts'
 import { effectWords, placeProposals } from './proposals.ts'
 import { useProposals } from './useAgentData.ts'
@@ -94,6 +95,8 @@ export function useTopicProposals(
                       }
                     : {})}
                 />
+              ) : proposal.kind === 'skill' ? (
+                <SkillProposalRow key={proposal.id} owner={owner} proposal={proposal} writes={writes} effect={effect} disabled={disabled} />
               ) : proposal.id.startsWith('refused:') ? (
                 <p key={proposal.id} className="memory-proposal-refused" role="status">
                   <StatusWord tone="failed">{COPY.notSaved}</StatusWord>

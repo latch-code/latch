@@ -28,6 +28,11 @@ export interface AutomationConfig {
   schedule: AutomationSchedule
   /** 「结果出来时通知我」: asks clients to notify when a run settles. */
   notify: boolean
+  /**
+   * 「无异常时不打扰」: when enabled, a scheduled run that finds nothing requiring human action and modifies 0 files may
+   * finish with `[LATCH_QUIET_OK]`, suppressing completion notifications and collapsing routine result cards.
+   */
+  quietWhenIdle?: boolean
 }
 
 /** What stops a saved automation from running on its own. 等你处理 until the owner turns it on again. */
@@ -60,6 +65,10 @@ export interface AutomationRun {
   trigger: 'schedule' | 'manual'
   /** Absent on a missed or skipped time, or when the start's result stayed unknown. */
   sessionId?: string
+  /** Completed quietly (`[LATCH_QUIET_OK]` with 0 changed files) under `quietWhenIdle`. */
+  quiet?: true
+  /** Bind suppression to this completion only. A follow-up in the same session can notify again. */
+  quietRunId?: string
 }
 
 export interface Automation extends AutomationConfig {
@@ -75,7 +84,29 @@ export interface Automation extends AutomationConfig {
   updatedAt: string
 }
 /** Without the prompt: it stays in the detail route, behind the same gates as an agent's instructions. */
-export type AutomationSummary = Omit<Automation, 'prompt' | 'createdAt' | 'updatedAt'>
+export type AutomationSummary = Omit<Automation, 'prompt' | 'createdAt' | 'updatedAt'> & {
+  /** Prior quiet completions, within the schedule's retained run history. */
+  quietRuns?: Array<{ sessionId: string; runId?: string }>
+}
+
+/** While a quiet patrol is settling, neither the Host nor clients should infer a notification from task status. */
+export function patrolCompletion(
+  automation: AutomationSummary | undefined,
+  sessionId: string,
+  runId?: string,
+): 'pending' | 'quiet' | undefined {
+  const latest = automation?.lastRun
+  if (latest?.sessionId === sessionId && latest.quiet && (!latest.quietRunId || latest.quietRunId === runId)) return 'quiet'
+  if (automation?.quietRuns?.some(run => run.sessionId === sessionId && (!run.runId || run.runId === runId))) return 'quiet'
+  if (
+    automation?.quietWhenIdle
+    && (latest?.state === 'running' || latest?.state === 'waiting')
+    && (!latest.sessionId || latest.sessionId === sessionId)
+  )
+    return 'pending'
+  return undefined
+}
+
 export interface AutomationDetail {
   automation: Automation
   /** Newest first. */
@@ -140,6 +171,8 @@ export interface ScheduleResult {
   filesMore?: number
   /** Why it did not complete, as the run's failure note says it, with that note's error code for the next step. */
   failure?: { reason: string; code?: string }
+  /** Completed quietly (`[LATCH_QUIET_OK]` with 0 changed files) under `quietWhenIdle`. */
+  quiet?: true
   /** The run's session was deleted: its reply and files went with it. */
   contentRemoved?: true
 }

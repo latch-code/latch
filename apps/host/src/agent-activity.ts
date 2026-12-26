@@ -17,7 +17,7 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { RESULT_LIMITS, type ResultContent } from './automations.ts'
+import { QUIET_PATROL_MARKER, RESULT_LIMITS, type ResultContent } from './automations.ts'
 
 /**
  * An Agent's 动态 and 资料库, and what a schedule's result card says: all read from records the Host already keeps
@@ -71,9 +71,23 @@ export function resultContent(
   detail: TaskDetail | undefined,
   changed: readonly ChangedFile[] | undefined,
   refused?: unknown,
+  options?: { quietWhenIdle?: boolean },
 ): Omit<ResultContent, 'topicId'> {
-  const replyText = detail?.messages.findLast(message => message.role === 'assistant' && message.text.trim())?.text.trim()
+  const rawReply = detail?.messages.findLast(message => message.role === 'assistant' && message.text.trim())?.text.trim()
   const files = sessionFiles(changed)
+  // Only a single, standalone final marker opts in. A quote in an alert is ordinary text.
+  const quiet =
+    options?.quietWhenIdle === true
+    && outcome === 'completed'
+    && refused === undefined
+    && changed?.length === 0
+    && !!rawReply
+    && (rawReply === QUIET_PATROL_MARKER || rawReply.endsWith(`\n${QUIET_PATROL_MARKER}`))
+    && rawReply.indexOf(QUIET_PATROL_MARKER) === rawReply.length - QUIET_PATROL_MARKER.length
+    && !detail?.messages.some(
+      message => message.outputsPending || message.outputsUnavailable || message.outputsTruncated || message.outputs?.length,
+    )
+  const replyText = quiet ? rawReply.slice(0, -QUIET_PATROL_MARKER.length).trimEnd() : rawReply
   const note = detail?.messages.findLast(message => message.role === 'system' && (message.state === 'failed' || message.errorCode))
   const failure =
     refused instanceof AppError
@@ -92,6 +106,7 @@ export function resultContent(
     ...(files.length ? { files: files.slice(0, RESULT_LIMITS.files) } : {}),
     ...(files.length > RESULT_LIMITS.files ? { filesMore: files.length - RESULT_LIMITS.files } : {}),
     ...(failure ? { failure } : {}),
+    ...(quiet ? { quiet: true as const } : {}),
   }
 }
 
@@ -143,6 +158,7 @@ export function activityPage(input: {
       name: result.name,
       outcome: result.outcome,
       ...(result.topicId ? { topicId: result.topicId } : {}),
+      ...(result.quiet ? { quiet: true as const } : {}),
     })
   for (const { automation, runs } of input.automations)
     for (const run of runs) {
@@ -155,6 +171,7 @@ export function activityPage(input: {
         name: automation.name,
         state: run.state,
         ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+        ...(run.quiet ? { quiet: true as const } : {}),
       })
     }
   for (const memory of input.memories)
@@ -173,7 +190,7 @@ export function activityPage(input: {
       id: `proposal:${proposal.id}`,
       at: proposal.createdAt,
       proposalId: proposal.id,
-      proposal: proposal.kind === 'schedule' ? 'schedule' : 'memory',
+      proposal: proposal.kind === 'schedule' ? 'schedule' : proposal.kind === 'skill' ? 'skill' : 'memory',
       state: proposal.state,
       sessionId: proposal.source.sessionId,
     })

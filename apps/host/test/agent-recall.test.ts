@@ -2,12 +2,20 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
-import type { AgentActivityPage, AgentMemory, CustomAgent, MemoryProposalList, TaskDetail } from '@latch-code/protocol'
+import { afterEach, expect, test, vi } from 'vitest'
+import type {
+  AgentActivityPage,
+  AgentMemory,
+  AgentUserProfile,
+  CustomAgent,
+  CustomAgentList,
+  MemoryProposalList,
+  TaskDetail,
+} from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { RECALL_LIMITS } from '@latch-code/core/node-kit'
-import { seedLegacyAgents } from '@latch-code/testkit'
-import { CustomAgents } from '../src/custom-agents.ts'
+import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
+import { CustomAgents, selectCoreMemories } from '../src/custom-agents.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
@@ -150,6 +158,38 @@ test('the search is bounded, never crosses owners, and its count survives a repe
   expect(() => agents.recall(a.id, 'x'.repeat(RECALL_LIMITS.query + 1))).toThrow()
   expect(() => agents.recall('agt_00000000-0000-0000-0000-000000000000', '口令')).toThrow()
 
+  const long = (
+    await agents.createMemory(
+      a.id,
+      {
+        requestId: randomUUID(),
+        content: '背景'.repeat(1400) + ' 夜航代号 ZX8372，周四发版',
+        pinned: true,
+      },
+      actor,
+    )
+  ).value
+  expect(selectCoreMemories(agents.memories(a.id)).core).not.toContainEqual(long)
+  for (const query of ['ZX8372', 'release']) {
+    const result = agents.recall(a.id, query).matches[0]!
+    expect(result.content).toContain('夜航代号 ZX8372，周四发版')
+    expect([...result.content].length).toBeLessThanOrEqual(RECALL_LIMITS.content)
+    expect(result.pinned).toBe(true)
+  }
+
+  await agents.createMemory(
+    a.id,
+    {
+      requestId: randomUUID(),
+      content: 'İ'.repeat(1700) + ' ＴＡＲＧＥＴ ' + '😀'.repeat(1000),
+    },
+    actor,
+  )
+  const normalized = agents.recall(a.id, 'target').matches[0]!
+  expect(normalized.content).toContain('ＴＡＲＧＥＴ')
+  expect(Buffer.from(normalized.content).toString()).toBe(normalized.content)
+  expect([...normalized.content]).toHaveLength(RECALL_LIMITS.content)
+
   // Each search adds one to its turn's row.
   await agents.noteRecall(a.id, { sessionId: 's1', messageId: 'm1' })
   await agents.noteRecall(a.id, { sessionId: 's1', messageId: 'm2' })
@@ -167,3 +207,152 @@ test('the search is bounded, never crosses owners, and its count survives a repe
   expect(await readFile(join(dataDir, 'agents', 'custom.json'), 'utf8')).toContain('"recalls"')
   expect(JSON.stringify(agents.recalls(a.id))).not.toContain('口令')
 }, 60_000)
+
+test('external ACP session recalls memories over latch-skills MCP, and user-profile / pinned memory routes enforce scope and secret rules', async () => {
+  const host = await startTestHost()
+  hosts.push(host)
+  const owner = await host.enroll({ listener: 'unix' })
+  await owner.confirmedJson('agents', {
+    body: { id: 'recall-acp', name: 'Recall ACP', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_MCP: 'dsh' } },
+  })
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      name: '专业 Reviewer',
+      description: '代码评审专家',
+      persona: { style: 'rigorous', voice: '克制精准', boundaries: '不合并 PR' },
+      harnessId: 'recall-acp',
+      mode: 'agent',
+      skills: [],
+    },
+  })
+  expect(agent.persona).toEqual({ style: 'rigorous', voice: '克制精准', boundaries: '不合并 PR' })
+
+  // Shared user-profile CRUD: idempotent by requestId, secret refusal 422, revision conflict 409, dataScope 403, secret-free audit.
+  const putReq = randomUUID()
+  const savedProfile = await owner.json<AgentUserProfile>('custom-agents/user-profile', {
+    method: 'PUT',
+    body: { requestId: putReq, baseRevision: 0, content: '我习惯结论先行，代码一律用 pnpm。' },
+  })
+  expect(savedProfile).toMatchObject({ content: '我习惯结论先行，代码一律用 pnpm。', revision: 1 })
+  expect(
+    await owner.json<AgentUserProfile>('custom-agents/user-profile', {
+      method: 'PUT',
+      body: { requestId: putReq, baseRevision: 0, content: '我习惯结论先行，代码一律用 pnpm。' },
+    }),
+  ).toEqual(savedProfile)
+  expect((await owner.json<CustomAgentList>('custom-agents')).userProfile).toMatchObject({ hasContent: true, revision: 1 })
+  const oversized = await owner.request('custom-agents/user-profile', {
+    method: 'PUT',
+    body: { requestId: randomUUID(), baseRevision: 1, content: '中'.repeat(2049) },
+  })
+  expect(oversized.status).toBe(413)
+  expect(await oversized.json()).toMatchObject({ error: 'agent-memory-too-long' })
+  expect(await owner.json<AgentUserProfile>('custom-agents/user-profile')).toEqual(savedProfile)
+  expect(
+    (
+      await owner.request('custom-agents/user-profile', {
+        method: 'PUT',
+        body: { requestId: randomUUID(), baseRevision: 0, content: 'stale' },
+      })
+    ).status,
+  ).toBe(409)
+  expect(
+    (
+      await owner.request('custom-agents/user-profile', {
+        method: 'PUT',
+        body: { requestId: randomUUID(), baseRevision: 1, content: `lmg1.${'z'.repeat(43)}` },
+      })
+    ).status,
+  ).toBe(422)
+  const limited = await host.enroll({ listener: 'loopback-tcp' })
+  await owner.json(`devices/${limited.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
+  expect((await limited.request('custom-agents/user-profile')).status).toBe(403)
+
+  // Pinned & categorized memory creation + patch, then recalled over external ACP MCP (`latch-skills: recall_memory`).
+  const mem = await owner.json<AgentMemory>(`custom-agents/${agent.id}/memories`, {
+    method: 'POST',
+    body: { requestId: randomUUID(), content: '离线评测集一律保存为 JSONL 格式', pinned: true, category: 'decision' },
+  })
+  expect(mem).toMatchObject({ pinned: true, category: 'decision' })
+  const patchedMem = await owner.json<AgentMemory>(`custom-agents/${agent.id}/memories/${mem.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: mem.revision, pinned: false, category: 'preference' },
+  })
+  expect(patchedMem.pinned).toBeUndefined()
+  expect(patchedMem.category).toBe('preference')
+
+  // Editing text records an undo step; toggling `pinned` afterward does NOT clobber that text edit undo slot,
+  // and undoing restores original content, pinned, and category together.
+  const editedMem = await owner.json<AgentMemory>(`custom-agents/${agent.id}/memories/${mem.id}`, {
+    method: 'PATCH',
+    body: {
+      requestId: randomUUID(),
+      baseRevision: patchedMem.revision,
+      content: '离线评测集统一保存为 JSONL（修订版）',
+      category: 'decision',
+    },
+  })
+  const pinnedMem = await owner.json<AgentMemory>(`custom-agents/${agent.id}/memories/${mem.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: editedMem.revision, pinned: true },
+  })
+  expect(pinnedMem.pinned).toBe(true)
+  const undoneMem = await owner.json<AgentMemory>(`custom-agents/${agent.id}/memories/${mem.id}/undo`, {
+    method: 'POST',
+    body: { requestId: randomUUID(), baseRevision: pinnedMem.revision },
+  })
+  expect(undoneMem.content).toBe('离线评测集一律保存为 JSONL 格式')
+  // Post-edit explicit pin toggle is preserved on text undo, while the edit-time category change reverts cleanly.
+  expect(undoneMem.pinned).toBe(true)
+  expect(undoneMem.category).toBe('preference')
+
+  const { sessionId } = await owner.confirmedJson<{ sessionId: string }>('tasks', {
+    body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'echo start' },
+  })
+  await settled(owner, sessionId)
+  await owner.json(`tasks/${sessionId}/prompt`, {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      prompt: `browser ${JSON.stringify([{ tool: 'recall_memory', args: { query: '评测集用什么格式保存' } }])}`,
+    },
+  })
+  await settled(owner, sessionId)
+  const reply = (await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.findLast(m => m.role === 'assistant')?.text ?? ''
+  expect(reply).toContain('离线评测集一律保存为 JSONL 格式')
+  expect(reply).toContain('"pinned":true')
+  expect(reply).toContain('"category":"preference"')
+
+  // The gateway has already read a match when it records the activity. Revocation must still suppress the result.
+  const reader = await host.enroll({ listener: 'unix', dataScope: 'all' })
+  let resume = () => {}
+  const pause = new Promise<void>(resolve => {
+    resume = resolve
+  })
+  const pending = vi.spyOn(CustomAgents.prototype, 'noteRecall').mockImplementationOnce(() => pause)
+  try {
+    await reader.json(`tasks/${sessionId}/prompt`, {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        prompt: `browser ${JSON.stringify([{ tool: 'recall_memory', args: { query: '评测集用什么格式保存' } }])}`,
+      },
+    })
+    await expect.poll(() => pending.mock.calls.length, { timeout: 15_000 }).toBe(1)
+    await owner.json(`devices/${reader.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
+    resume()
+    await settled(owner, sessionId)
+    const denied = (await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.findLast(m => m.role === 'assistant')?.text
+    expect(denied).toContain('recall_memory: error')
+    expect(denied).not.toContain('离线评测集一律保存为 JSONL 格式')
+  } finally {
+    resume()
+    pending.mockRestore()
+  }
+
+  const audit = await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8')
+  expect(audit).toContain('"kind":"user-profile"')
+  expect(audit).not.toContain('我习惯结论先行')
+}, 90_000)

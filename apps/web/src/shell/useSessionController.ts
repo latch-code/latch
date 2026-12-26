@@ -3054,6 +3054,14 @@ export function useSessionController({
         homePending !== null || homeSending || homePreparing || newAttachments.preparing || !(access.legacy || access.scopes.has('run')),
     },
     privateVisible,
+    // The roster needs one bit, never a private excerpt or a second subscription to the editor.
+    hasSessionDraft: (id: string) =>
+      privateVisible
+      && access.scopes.has('run')
+      && draftDevice.current === snapshot.device.id
+      && !preparingTargets.has(`session:${id}`)
+      && !submission.isTargetBusy(`session:${id}`)
+      && (id === inputId ? draftWritten : written(initialDrafts.peek(id, true))),
     sessionDrafts,
     draftSessionId,
     draftDevice,

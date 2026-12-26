@@ -245,6 +245,35 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     })
   })
 
+  it.each(['running', 'waiting'] as const)('waits for patrol settlement from %s before notifying only on an alert', state => {
+    for (const quiet of [true, false]) {
+      const hub = new HostNotificationHub(() => true)
+      const task = makeTask({ id: 'patrol', automationId: 'check' })
+      const automation: AutomationSummary = {
+        id: 'check',
+        name: 'Monitor',
+        revision: 1,
+        enabled: true,
+        notify: true,
+        quietWhenIdle: true,
+        state: 'running',
+        schedule: { kind: 'daily', time: '09:00' },
+      }
+      const run = { sessionId: task.id, at: task.updatedAt, trigger: 'schedule' as const }
+      hub.reconcile(makeInput({ tasks: [task], automations: [automation] }))
+      const idle = { ...task, status: 'idle' as const, runOutcome: 'completed' as const }
+      hub.reconcile(makeInput({ tasks: [idle], automations: [{ ...automation, lastRun: { ...run, state } }] }))
+      expect(hub.viewFor({ dataScope: 'all' }).items).toHaveLength(0)
+      const settled: AutomationSummary = {
+        ...automation,
+        state: 'ready',
+        lastRun: { ...run, state: 'completed', ...(quiet ? { quiet: true as const, quietRunId: 'run-1' } : {}) },
+      }
+      hub.reconcile(makeInput({ tasks: [idle], automations: [settled] }))
+      expect(hub.viewFor({ dataScope: 'all' }).items).toHaveLength(quiet ? 0 : 1)
+    }
+  })
+
   it('honors Automation.notify, CustomAgent.notifications, unknown-outcome checks, proposals, and strict privacy filtering', () => {
     const dynamicPrivate = new Set<string>()
     const hub = new HostNotificationHub(id => dynamicPrivate.has(id))

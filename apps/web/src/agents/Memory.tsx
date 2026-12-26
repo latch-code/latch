@@ -1,16 +1,33 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
-import { outsideMemory, type AgentMemory, type AgentMemoryChange, type CustomAgentSummary, type MemoryProposal } from '@latch-code/protocol'
+import {
+  AGENT_MEMORY_CATEGORIES,
+  CORE_MEMORY_LIMITS,
+  GENERAL_FACT_LIMITS,
+  USER_PROFILE_MAX_CHARS,
+  outsideMemory,
+  type AgentMemory,
+  type AgentMemoryCategory,
+  type AgentMemoryChange,
+  type AgentUserProfile,
+  type CustomAgent,
+  type CustomAgentSummary,
+  type MemoryProposal,
+} from '@latch-code/protocol'
 import {
   Button,
+  Checkbox,
   ConfirmDialog,
   EmptyState,
+  FilterPills,
   Hint,
   IconButton,
+  SearchField,
   StatusWord,
-  SwitchRow,
+  Switch,
   TextAreaField,
   EditGlyph,
+  PinGlyph,
   PlusGlyph,
   TrashGlyph,
   UndoGlyph,
@@ -19,27 +36,57 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { relativeTime } from '../format.ts'
 import { TakesEffect, WriteNotice } from './AgentForm.tsx'
 import { ProposalRow } from './ProposalRow.tsx'
+import { SkillProposalRow } from './SkillProposalRow.tsx'
 import { originWords } from './proposals.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
 import { MessageError } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+
+type MemoryFilter = 'all' | 'core' | AgentMemoryCategory
 
 const COPY = defineCopy(
   {
     external: '来自外部内容',
     untitled: '未命名聊天',
     modified: '已修改',
-    generalFacts: '通用里你确认过的事',
-    generalEmpty: '通用里还没有',
+    aboutYou: '关于你',
+    profileLimit: '超过 6 KB，请缩短后再保存。',
+    aboutYouBadge: '跨 Agent 共享',
+    aboutYouEmpty: '写下你的技术栈、沟通习惯或汇报偏好，开启共享的 Agent 都会记住。',
+    editAboutYou: '编辑',
+    writeAboutYou: '填写',
+    aboutYouLabel: '关于你',
+    aboutYouPlaceholder: '例如：代码默认使用 TypeScript 和 pnpm；汇报先给结论和需要我拍板的选项。',
+    generalFacts: '已确认的共享画像',
+    generalEmpty: '还没有填写',
     facts: (total: number, sent?: number) => `${sent === undefined ? '' : `${formatNumber(sent)} / `}${formatNumber(total)} 条`,
-    shareGeneral: '带上「通用」里关于你的事',
+    shareGeneral: '对这位 Agent 共享「关于你」',
     shareDetail:
-      '你在「通用」里写下或保存的记忆，只读地带给这个 Agent，标明是你告诉 Latch 的。导入的和来自外部内容的不带。最多带最近的 24 条、6 KB。只有能查看全部内容的设备发出的对话才会带入。只在首轮收到上下文的 Harness 上，打开或关掉都在清空上下文后才生效。',
+      '把「关于你」（及曾保留的通用记忆）只读带给这个 Agent，标明是你告诉 Latch 的。导入的和来自外部内容的不带。最多带最近的 24 条、6 KB。只有能查看全部内容的设备发出的对话才会带入。',
     thisAgent: '只给这个 Agent',
     memoryDetail:
-      '只有你能写，只有这个 Agent 会用，工具不会改写它。在这里删除只删 Latch 保存的这一条，不会抹掉上游服务里已有的记录。导入的和来自外部内容的记忆只作为资料带给 Agent，点「设为我说的」后才算你的话。',
+      '只有你能写，只有这个 Agent 会用，工具不会改写它。标为「核心」的记忆优先常驻在每轮上下文（最多 24 条、8 KB），其余记忆由 Agent 按需检索。导入的和来自外部内容的记忆只作为资料带给 Agent，点「设为我说的」后才算你的话。',
+    coreBadge: '核心',
+    coreCount: (count: number, max: number) => `核心 ${formatNumber(count)} / ${formatNumber(max)}`,
+    pinCore: '设为核心记忆',
+    unpinCore: '取消核心记忆',
+    pinCoreCheckbox: '设为核心记忆（每轮对话优先常驻）',
+    categoryLabel: '记忆分类',
+    categoryNone: '不分类',
+    categories: {
+      preference: '偏好',
+      decision: '决策',
+      knowledge: '知识',
+      lesson: '经验',
+    } satisfies Record<AgentMemoryCategory, string>,
+    filterLabel: '筛选记忆',
+    filterPlaceholder: '按关键词筛选记忆…',
+    filterAll: '全部',
+    filterNoMatch: '没有匹配的记忆',
+    clearFilter: '清除筛选',
     add: '添加',
     proposals: '提议',
+    saveAllTrusted: (count: number) => `保存全部可信 (${formatNumber(count)})`,
     newMemory: '新记忆',
     cancel: '取消',
     save: '保存',
@@ -72,20 +119,47 @@ const COPY = defineCopy(
     external: 'From external content',
     untitled: 'Untitled chat',
     modified: 'Edited',
-    generalFacts: 'Facts you confirmed in General',
-    generalEmpty: 'No facts in General yet',
+    aboutYou: 'About you',
+    profileLimit: 'Over 6 KB. Shorten this before saving.',
+    aboutYouBadge: 'Shared across Agents',
+    aboutYouEmpty: 'Add your tech stack, working style, or reporting preferences so Agents with sharing enabled remember you.',
+    editAboutYou: 'Edit',
+    writeAboutYou: 'Add',
+    aboutYouLabel: 'About you',
+    aboutYouPlaceholder: 'e.g. Default to TypeScript and pnpm; lead with conclusions and decisions waiting on me.',
+    generalFacts: 'Confirmed shared profile',
+    generalEmpty: 'Nothing added yet',
     facts: (total: number, sent?: number) =>
       sent === undefined
         ? plural(total, { one: '{n} entry', other: '{n} entries' })
         : `${formatNumber(sent)} of ${formatNumber(total)} entries`,
-    shareGeneral: 'Share your General memories',
+    shareGeneral: 'Share “About you” with this Agent',
     shareDetail:
-      'Memories you wrote or saved in General are shared with this Agent as read-only facts you told Latch. Shared memories exclude imports and external content. Latch shares up to the latest 24 entries and 6 KB, only in conversations started by devices with full data access. For Harnesses that receive context only on the first turn, changes take effect after clearing the context.',
+      'Shares “About you” (and any confirmed General memories) read-only with this Agent as your own words. Excludes imports and external content. Up to 24 entries and 6 KB, only in conversations started on devices with full access.',
     thisAgent: 'Used only by this Agent',
     memoryDetail:
-      'Only you can write these memories, and this Agent is the only one that uses them. Tools cannot overwrite them. Deletion here removes Latch’s copy while upstream records are retained. Imported memories and external content are reference material until you choose Mark as my words.',
+      'Only you can write these memories, and only this Agent uses them. Core memories are prioritized in every turn (up to 24 entries, 8 KB), while remaining memories are recalled on demand. Imported memories and external content stay reference material until you choose Mark as my words.',
+    coreBadge: 'Core',
+    coreCount: (count: number, max: number) => `Core ${formatNumber(count)} / ${formatNumber(max)}`,
+    pinCore: 'Pin as core memory',
+    unpinCore: 'Unpin core memory',
+    pinCoreCheckbox: 'Pin as core memory (prioritized every turn)',
+    categoryLabel: 'Category',
+    categoryNone: 'None',
+    categories: {
+      preference: 'Preference',
+      decision: 'Decision',
+      knowledge: 'Knowledge',
+      lesson: 'Lesson',
+    } satisfies Record<AgentMemoryCategory, string>,
+    filterLabel: 'Filter memories',
+    filterPlaceholder: 'Filter memories by keyword…',
+    filterAll: 'All',
+    filterNoMatch: 'No matching memories',
+    clearFilter: 'Clear filter',
     add: 'Add',
     proposals: 'Proposals',
+    saveAllTrusted: (count: number) => `Save all trusted (${formatNumber(count)})`,
     newMemory: 'New memory',
     cancel: 'Cancel',
     save: 'Save',
@@ -156,53 +230,179 @@ function MemorySource({
   )
 }
 
-/**
- * 「认识你」: whether this Agent's turns carry what the person confirmed in 通用, and how many of those go now. Off is
- * stored on the Agent; the facts themselves stay 通用's and are edited there.
- */
-function KnowsYou({
-  agent,
-  canRun,
-  disabled,
-  writes,
-}: {
+export interface SharedProfileBinding {
   agent: CustomAgentSummary
   canRun: boolean
-  disabled: boolean
-  writes: AgentWrites
-}) {
+  profile?: AgentUserProfile | undefined
+  onSaved?: ((saved: AgentUserProfile) => void) | undefined
+}
+
+/**
+ * 「关于你」: workspace-wide user profile (`USER.md`) + per-Agent sharing switch. Works in every workspace without
+ * requiring a legacy v3 `通用` record, while seamlessly counting any retained `通用` facts alongside it.
+ */
+function KnowsYou({ binding, disabled, writes }: { binding: SharedProfileBinding; disabled: boolean; writes: AgentWrites }) {
+  const { agent, canRun, profile, onSaved } = binding
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [baseRevision, setBaseRevision] = useState(0)
+  const tooLong = editing && new TextEncoder().encode(draft.trim()).length > GENERAL_FACT_LIMITS.bytes
   const on = agent.generalFactsOff !== true
   const facts = agent.generalFacts
-  const state = writeFor(writes.state, `knows-you:${agent.id}`)
+  const switchState = writeFor(writes.state, `knows-you:${agent.id}`)
+  const profileState = writeFor(writes.state, 'user-profile')
+  const locked = !canRun || disabled || writes.saving || writes.held
+  const content = profile?.content.trim() ?? ''
   const words = !facts
     ? COPY.generalFacts
-    : facts.total === 0
+    : facts.total === 0 && !content
       ? COPY.generalEmpty
       : on && facts.sent < facts.total
         ? COPY.facts(facts.total, facts.sent)
-        : COPY.facts(facts.total)
+        : facts.total > 0
+          ? COPY.facts(facts.total)
+          : COPY.aboutYouBadge
+
+  const saveProfile = async () => {
+    if (locked || tooLong) return
+    const saved = await writes.run<AgentUserProfile>('user-profile', 'custom-agents/user-profile', 'PUT', {
+      content: draft.trim(),
+      baseRevision,
+    })
+    if (saved) {
+      setEditing(false)
+      onSaved?.(saved)
+    }
+  }
+
   return (
-    <div className="agent-knows-you">
-      <SwitchRow
-        title={COPY.shareGeneral}
-        description={<Hint label={words}>{COPY.shareDetail}</Hint>}
-        checked={on}
-        disabled={!canRun || disabled || writes.saving || writes.held}
-        onCheckedChange={next => {
-          void writes.run(`knows-you:${agent.id}`, `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
-            generalFacts: next,
-            baseRevision: agent.revision,
-          })
+    <section className="agent-shared-profile" aria-label={COPY.aboutYou}>
+      <div className="agent-shared-profile-bar">
+        <div className="agent-shared-profile-main">
+          <div className="agent-shared-profile-title">
+            <h4>{COPY.aboutYou}</h4>
+            <Hint label={`${COPY.aboutYouBadge}${facts && facts.total > 0 ? ` · ${words}` : ''}`}>{COPY.shareDetail}</Hint>
+          </div>
+          {!editing && profile !== undefined && (
+            <p className={content ? 'agent-shared-profile-preview' : 'agent-shared-profile-preview is-empty'}>
+              {content || COPY.aboutYouEmpty}
+            </p>
+          )}
+        </div>
+        <div className="agent-shared-profile-controls">
+          {profile !== undefined && !editing && (
+            <Button
+              size="xs"
+              variant={content ? 'ghost' : 'outline'}
+              icon={content ? EditGlyph : PlusGlyph}
+              disabled={locked}
+              onClick={() => {
+                writes.clear()
+                setBaseRevision(profile.revision)
+                setDraft(profile.content)
+                setEditing(true)
+              }}>
+              {content ? COPY.editAboutYou : COPY.writeAboutYou}
+            </Button>
+          )}
+          <Switch
+            label={COPY.shareGeneral}
+            checked={on}
+            disabled={locked}
+            onCheckedChange={next => {
+              void writes.run(`knows-you:${agent.id}`, `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
+                generalFacts: next,
+                baseRevision: agent.revision,
+              })
+            }}
+          />
+        </div>
+      </div>
+
+      {editing && (
+        <form
+          className="agent-shared-profile-form"
+          onSubmit={event => {
+            event.preventDefault()
+            void saveProfile()
+          }}>
+          <TextAreaField
+            label={COPY.aboutYouLabel}
+            value={draft}
+            rows={3}
+            maxLength={USER_PROFILE_MAX_CHARS}
+            placeholder={COPY.aboutYouPlaceholder}
+            autoFocus
+            disabled={locked}
+            onChange={event => setDraft(event.target.value)}
+          />
+          {tooLong && (
+            <p className="skill-proposal-warn" role="status">
+              {COPY.profileLimit}
+            </p>
+          )}
+          <WriteNotice
+            state={profileState}
+            onRetry={() => void writes.retry<AgentUserProfile>().then(saved => saved && (setEditing(false), onSaved?.(saved)))}
+          />
+          <div className="agent-form-actions">
+            <span className="agent-form-spacer" />
+            <Button
+              size="sm"
+              disabled={writes.saving}
+              onClick={() => {
+                setEditing(false)
+              }}>
+              {COPY.cancel}
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              disabled={locked || tooLong || draft.trim() === content}
+              loading={profileState !== null && 'phase' in profileState && profileState.phase === 'saving'}>
+              {COPY.save}
+            </Button>
+          </div>
+        </form>
+      )}
+      <WriteNotice state={switchState} onRetry={() => void writes.retry()} />
+    </section>
+  )
+}
+
+function CategoryPicker({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: AgentMemoryCategory | undefined
+  disabled: boolean
+  onChange: (next: AgentMemoryCategory | undefined) => void
+}) {
+  const options: Array<{ value: 'none' | AgentMemoryCategory; label: string }> = [
+    { value: 'none', label: COPY.categoryNone },
+    ...AGENT_MEMORY_CATEGORIES.map(cat => ({ value: cat, label: COPY.categories[cat] })),
+  ]
+  return (
+    <div className="agent-memory-cat-picker">
+      <span className="agent-memory-cat-label">{COPY.categoryLabel}</span>
+      <FilterPills<'none' | AgentMemoryCategory>
+        label={COPY.categoryLabel}
+        value={value ?? 'none'}
+        options={options}
+        onValueChange={picked => {
+          if (disabled) return
+          onChange(picked === 'none' ? undefined : picked)
         }}
       />
-      <WriteNotice state={state} onRetry={() => void writes.retry()} />
     </div>
   )
 }
 
 /**
- * 记忆: proposals waiting for the person first, with 保存 and 不要; then what is kept, each with where it came from when
- * it was a proposal, to add, change and delete; the last edit or delete of each can be undone once.
+ * 记忆: shared user profile first, then proposals waiting for the person, then saved memories with core pinning,
+ * semantic categories, instant search/filter, and 7-day undo.
  */
 export function MemoryTab({
   owner,
@@ -213,9 +413,13 @@ export function MemoryTab({
   writes,
   disabled,
   onReload,
+  onBatchSaveStateChange,
+  onAdoptMemory,
+  onAdoptAgent,
   topicTitle = () => undefined,
   onOpenTopic,
   knowsYou,
+  sharedProfile,
 }: {
   owner: string
   memories: AgentMemory[]
@@ -227,41 +431,141 @@ export function MemoryTab({
   writes: AgentWrites
   disabled: boolean
   onReload: () => void
+  onBatchSaveStateChange?: ((active: boolean) => void) | undefined
+  onAdoptMemory?: ((memory: AgentMemory) => void) | undefined
+  onAdoptAgent?: ((agent: CustomAgent) => void) | undefined
   /** A topic's title while it is listed on this device; undefined otherwise. */
   topicTitle?: (sessionId: string) => string | undefined
   onOpenTopic?: ((sessionId: string) => void) | undefined
-  /** One of 我的 Agent (not 通用 itself), on a Host that still has a 通用: its 「认识你」 switch. */
+  /** Backwards-compatible legacy prop; superseded when `sharedProfile` is supplied. */
   knowsYou?: { agent: CustomAgentSummary; canRun: boolean } | undefined
+  /** Workspace-wide 「关于你」 profile and per-Agent sharing switch. */
+  sharedProfile?: SharedProfileBinding | undefined
 }) {
   const [adding, setAdding] = useState(false)
   const [text, setText] = useState('')
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
+  const [newPinned, setNewPinned] = useState(false)
+  const [newCategory, setNewCategory] = useState<AgentMemoryCategory | undefined>(undefined)
+  const [editing, setEditing] = useState<{
+    id: string
+    text: string
+    pinned: boolean
+    category: AgentMemoryCategory | undefined
+  } | null>(null)
   const [deleting, setDeleting] = useState<AgentMemory | null>(null)
   const [clearing, setClearing] = useState<{ memoryId: string; baseRevision: number } | null>(null)
+  const [filter, setFilter] = useState<MemoryFilter>('all')
+  const [query, setQuery] = useState('')
+  const [batchSaving, setBatchSaving] = useState(false)
+
   const base = `custom-agents/${encodeURIComponent(owner)}/memories`
-  const locked = disabled || writes.saving || writes.held
+  const locked = disabled || writes.saving || writes.held || batchSaving
   const added = writeFor(writes.state, 'memory:new')
   // A proposal this device is deciding stays here until the Host answers, so its result is never out of sight.
   const waiting = proposals.filter(
     proposal => proposal.state === 'pending' || writes.state?.write.key.startsWith(`proposal:${proposal.id}:`) === true,
   )
+  const trustedPending = waiting.filter(proposal => proposal.state === 'pending' && !proposal.external && proposal.kind === undefined)
   const deleted = changes.filter(change => change.operation === 'delete' && !memories.some(memory => memory.id === change.memoryId))
+
+  const coreCount = useMemo(() => memories.filter(memory => memory.pinned && !outsideMemory(memory)).length, [memories])
+  const showToolbar = memories.length >= 4 || filter !== 'all' || query.trim().length > 0
+
+  const indexedMemories = useMemo(
+    () =>
+      memories.map((memory, index) => ({
+        memory,
+        index,
+        folded: memory.content.normalize('NFKC').toLowerCase(),
+      })),
+    [memories],
+  )
+
+  const filteredMemories = useMemo(() => {
+    const rawParts = query
+      .normalize('NFKC')
+      .toLowerCase()
+      .split(/[\s,，、;；]+/u)
+      .filter(Boolean)
+    const terms = rawParts.flatMap(part => {
+      if ([...part].length <= 3 || !/\p{Script=Han}/u.test(part)) return [part]
+      const segs = part
+        .split(/[的了在是我你他她它们这那有和与或都也就把被吗呢吧啊哈啥怎么什么]+/u)
+        .map(s => s.trim())
+        .filter(s => [...s].length >= 2)
+      return segs.length > 0 ? segs : [part]
+    })
+    return indexedMemories
+      .filter(({ memory, folded }) => {
+        if (filter === 'core' && !memory.pinned) return false
+        if (filter !== 'all' && filter !== 'core' && memory.category !== filter) return false
+        if (terms.length > 0 && !terms.every(term => folded.includes(term))) return false
+        return true
+      })
+      .toSorted((a, b) => {
+        if (Boolean(a.memory.pinned) !== Boolean(b.memory.pinned)) return a.memory.pinned ? -1 : 1
+        return a.index - b.index
+      })
+      .map(row => row.memory)
+  }, [indexedMemories, filter, query])
+
+  const filterOptions = useMemo<Array<{ value: MemoryFilter; label: string }>>(
+    () => [
+      { value: 'all', label: COPY.filterAll },
+      { value: 'core', label: COPY.coreBadge },
+      ...AGENT_MEMORY_CATEGORIES.map(cat => ({ value: cat, label: COPY.categories[cat] })),
+    ],
+    [],
+  )
+
   // 撤销 and 清除 carry the revision shown, so a change made elsewhere since is not undone or cleared unseen.
   const undo = (memoryId: string, baseRevision: number) => {
     void writes.run(`memory:${memoryId}:undo`, `${base}/${memoryId}/undo`, 'POST', { baseRevision })
   }
   const add = async () => {
     if (!text.trim() || locked) return
-    if (await writes.run(`memory:new`, base, 'POST', { content: text.trim() })) {
+    const saved = await writes.run<AgentMemory>(`memory:new`, base, 'POST', {
+      content: text.trim(),
+      ...(newPinned ? { pinned: true } : {}),
+      ...(newCategory ? { category: newCategory } : {}),
+    })
+    if (saved) {
+      onAdoptMemory?.(saved)
       setText('')
+      setNewPinned(false)
+      setNewCategory(undefined)
       setAdding(false)
     }
   }
+  const saveAllTrusted = async () => {
+    if (locked || trustedPending.length < 2) return
+    setBatchSaving(true)
+    onBatchSaveStateChange?.(true)
+    try {
+      for (const proposal of trustedPending) {
+        const ok = await writes.run(
+          `proposal:${proposal.id}:save`,
+          `custom-agents/${encodeURIComponent(owner)}/proposals/${encodeURIComponent(proposal.id)}/save`,
+          'POST',
+          {},
+        )
+        if (!ok) break
+      }
+    } finally {
+      setBatchSaving(false)
+      onBatchSaveStateChange?.(false)
+    }
+  }
+
+  const effectiveProfileBinding: SharedProfileBinding | undefined =
+    sharedProfile ?? (knowsYou ? { agent: knowsYou.agent, canRun: knowsYou.canRun } : undefined)
+
   return (
     <div className="agent-memory">
-      {knowsYou && <KnowsYou agent={knowsYou.agent} canRun={knowsYou.canRun} disabled={disabled} writes={writes} />}
+      {effectiveProfileBinding && <KnowsYou binding={effectiveProfileBinding} disabled={disabled} writes={writes} />}
       <div className="agent-memory-bar">
         <Hint label={COPY.thisAgent}>{COPY.memoryDetail}</Hint>
+        {coreCount > 0 && <span className="agent-memory-core-meter">{COPY.coreCount(coreCount, CORE_MEMORY_LIMITS.count)}</span>}
         <TakesEffect />
         <span className="agent-form-spacer" />
         {!adding && (
@@ -277,12 +581,40 @@ export function MemoryTab({
       </div>
       {waiting.length > 0 && (
         <section className="agent-memory-proposals" aria-label={COPY.proposals}>
-          <h4>
-            {COPY.proposals} <span className="agent-memory-count">{formatNumber(waiting.length)}</span>
-          </h4>
-          {waiting.map(proposal => (
-            <ProposalRow key={proposal.id} owner={owner} proposal={proposal} writes={writes} effect={effect} disabled={disabled} compact />
-          ))}
+          <div className="agent-memory-proposals-head">
+            <h4>
+              {COPY.proposals} <span className="agent-memory-count">{formatNumber(waiting.length)}</span>
+            </h4>
+            {trustedPending.length >= 2 && (
+              <Button size="xs" variant="outline" disabled={locked} loading={batchSaving} onClick={() => void saveAllTrusted()}>
+                {COPY.saveAllTrusted(trustedPending.length)}
+              </Button>
+            )}
+          </div>
+          {waiting.map(proposal =>
+            proposal.kind === 'skill' ? (
+              <SkillProposalRow
+                key={proposal.id}
+                owner={owner}
+                proposal={proposal}
+                writes={writes}
+                effect={effect}
+                disabled={disabled || batchSaving}
+                compact
+                onSavedAgent={onAdoptAgent}
+              />
+            ) : (
+              <ProposalRow
+                key={proposal.id}
+                owner={owner}
+                proposal={proposal}
+                writes={writes}
+                effect={effect}
+                disabled={disabled || batchSaving}
+                compact
+              />
+            ),
+          )}
         </section>
       )}
       {adding && (
@@ -303,7 +635,19 @@ export function MemoryTab({
               setText(event.target.value)
             }}
           />
-          <WriteNotice state={added} onRetry={() => void writes.retry().then(done => done && (setText(''), setAdding(false)))} />
+          <CategoryPicker value={newCategory} disabled={locked} onChange={setNewCategory} />
+          <Checkbox
+            label={COPY.pinCoreCheckbox}
+            checked={newPinned}
+            disabled={locked}
+            onChange={event => setNewPinned(event.target.checked)}
+          />
+          <WriteNotice
+            state={added}
+            onRetry={() =>
+              void writes.retry().then(done => done && (setText(''), setNewPinned(false), setNewCategory(undefined), setAdding(false)))
+            }
+          />
           <div className="agent-form-actions">
             <span className="agent-form-spacer" />
             <Button
@@ -311,6 +655,8 @@ export function MemoryTab({
               onClick={() => {
                 setAdding(false)
                 setText('')
+                setNewPinned(false)
+                setNewCategory(undefined)
               }}>
               {COPY.cancel}
             </Button>
@@ -324,34 +670,73 @@ export function MemoryTab({
           </div>
         </form>
       )}
+      {showToolbar && (
+        <div className="agent-memory-toolbar">
+          <SearchField
+            className="agent-memory-search"
+            label={COPY.filterLabel}
+            value={query}
+            placeholder={COPY.filterPlaceholder}
+            onValueChange={setQuery}
+          />
+          <FilterPills<MemoryFilter>
+            className="agent-memory-filters"
+            label={COPY.filterLabel}
+            value={filter}
+            options={filterOptions}
+            onValueChange={setFilter}
+          />
+        </div>
+      )}
       {memories.length === 0 && !adding ? (
         <EmptyState title={COPY.empty} />
+      ) : filteredMemories.length === 0 && !adding ? (
+        <div className="agent-memory-filter-empty">
+          <span>{COPY.filterNoMatch}</span>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              setFilter('all')
+              setQuery('')
+            }}>
+            {COPY.clearFilter}
+          </Button>
+        </div>
       ) : (
         <ul className="agent-memory-list" aria-label={COPY.memory}>
-          {memories.map(memory => {
+          {filteredMemories.map(memory => {
             const state =
               writeFor(writes.state, `memory:${memory.id}`)
+              ?? writeFor(writes.state, `memory:${memory.id}:pin`)
               ?? writeFor(writes.state, `memory:${memory.id}:undo`)
               ?? writeFor(writes.state, `memory:${memory.id}:own`)
             const material = outsideMemory(memory)
             const saved = state !== null && 'phase' in state && state.phase === 'done' && state.write.method === 'PATCH'
             const undone = state !== null && 'phase' in state && state.phase === 'done' && state.write.key.endsWith(':undo')
             const edited = changes.some(change => change.memoryId === memory.id && change.operation === 'update')
-            if (editing?.id === memory.id)
+            if (editing?.id === memory.id) {
+              const unchanged =
+                editing.text.trim() === memory.content && editing.pinned === Boolean(memory.pinned) && editing.category === memory.category
               return (
                 <li key={memory.id}>
                   <form
                     className="agent-memory-edit"
                     onSubmit={event => {
                       event.preventDefault()
-                      if (locked || !editing.text.trim()) return
+                      if (locked || !editing.text.trim() || unchanged) return
                       void writes
-                        .run(`memory:${memory.id}`, `${base}/${memory.id}`, 'PATCH', {
+                        .run<AgentMemory>(`memory:${memory.id}`, `${base}/${memory.id}`, 'PATCH', {
                           content: editing.text.trim(),
+                          pinned: editing.pinned,
+                          category: editing.category ?? null,
                           baseRevision: memory.revision,
                         })
                         .then(done => {
-                          if (done) setEditing(null)
+                          if (done) {
+                            onAdoptMemory?.(done)
+                            setEditing(null)
+                          }
                         })
                     }}>
                     <TextAreaField
@@ -362,9 +747,22 @@ export function MemoryTab({
                       autoFocus
                       disabled={locked}
                       onChange={event => {
-                        setEditing({ id: memory.id, text: event.target.value })
+                        setEditing({ ...editing, text: event.target.value })
                       }}
                     />
+                    <CategoryPicker
+                      value={editing.category}
+                      disabled={locked}
+                      onChange={category => setEditing({ ...editing, category })}
+                    />
+                    {!material && (
+                      <Checkbox
+                        label={COPY.pinCoreCheckbox}
+                        checked={editing.pinned}
+                        disabled={locked}
+                        onChange={event => setEditing({ ...editing, pinned: event.target.checked })}
+                      />
+                    )}
                     <WriteNotice
                       state={state}
                       onRetry={() => void writes.retry().then(done => done && setEditing(null))}
@@ -383,19 +781,23 @@ export function MemoryTab({
                         }}>
                         {COPY.cancel}
                       </Button>
-                      <Button
-                        type="submit"
-                        variant="primary"
-                        disabled={locked || !editing.text.trim() || editing.text.trim() === memory.content}>
+                      <Button type="submit" variant="primary" disabled={locked || !editing.text.trim() || unchanged}>
                         {COPY.save}
                       </Button>
                     </div>
                   </form>
                 </li>
               )
+            }
             return (
-              <li key={memory.id} className="agent-memory-row">
+              <li key={memory.id} className="agent-memory-row" data-pinned={memory.pinned ? '' : undefined}>
                 <div className="agent-memory-text">
+                  {(memory.pinned || memory.category) && (
+                    <span className="agent-memory-badges">
+                      {memory.pinned && <span className="agent-memory-badge is-core">{COPY.coreBadge}</span>}
+                      {memory.category && <span className="agent-memory-badge">{COPY.categories[memory.category]}</span>}
+                    </span>
+                  )}
                   <p>{memory.content}</p>
                   <span className="agent-memory-meta">
                     {saved ? (
@@ -430,36 +832,63 @@ export function MemoryTab({
                   )}
                   {state && 'kind' in state && <WriteNotice state={state} onRetry={() => void writes.retry()} onReload={onReload} />}
                 </div>
-                {edited && (
+                <div className="agent-memory-row-actions">
+                  {!material && (
+                    <IconButton
+                      size="sm"
+                      className={memory.pinned ? 'agent-memory-pin is-pinned' : 'agent-memory-pin'}
+                      label={memory.pinned ? COPY.unpinCore : COPY.pinCore}
+                      pressed={Boolean(memory.pinned)}
+                      icon={PinGlyph}
+                      disabled={locked}
+                      onClick={() => {
+                        void writes
+                          .run<AgentMemory>(`memory:${memory.id}:pin`, `${base}/${memory.id}`, 'PATCH', {
+                            pinned: !memory.pinned,
+                            baseRevision: memory.revision,
+                          })
+                          .then(done => {
+                            if (done) onAdoptMemory?.(done)
+                          })
+                      }}
+                    />
+                  )}
+                  {edited && (
+                    <IconButton
+                      size="sm"
+                      label={COPY.undoEdit}
+                      icon={UndoGlyph}
+                      disabled={locked}
+                      onClick={() => {
+                        undo(memory.id, memory.revision)
+                      }}
+                    />
+                  )}
                   <IconButton
                     size="sm"
-                    label={COPY.undoEdit}
-                    icon={UndoGlyph}
+                    label={COPY.edit}
+                    icon={EditGlyph}
                     disabled={locked}
                     onClick={() => {
-                      undo(memory.id, memory.revision)
+                      writes.clear()
+                      setEditing({
+                        id: memory.id,
+                        text: memory.content,
+                        pinned: Boolean(memory.pinned),
+                        category: memory.category,
+                      })
                     }}
                   />
-                )}
-                <IconButton
-                  size="sm"
-                  label={COPY.edit}
-                  icon={EditGlyph}
-                  disabled={locked}
-                  onClick={() => {
-                    writes.clear()
-                    setEditing({ id: memory.id, text: memory.content })
-                  }}
-                />
-                <IconButton
-                  size="sm"
-                  label={COPY.delete}
-                  icon={TrashGlyph}
-                  disabled={locked}
-                  onClick={() => {
-                    setDeleting(memory)
-                  }}
-                />
+                  <IconButton
+                    size="sm"
+                    label={COPY.delete}
+                    icon={TrashGlyph}
+                    disabled={locked}
+                    onClick={() => {
+                      setDeleting(memory)
+                    }}
+                  />
+                </div>
               </li>
             )
           })}

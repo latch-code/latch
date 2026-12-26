@@ -46,7 +46,14 @@ export function personalChatModel(snapshot: AppSnapshot, task: TaskSummary | und
 }
 
 /** Where the profile panel opens: its top, 记忆, 即将进行, or the settings form. */
-export type ProfileSection = 'memory' | 'schedules' | 'settings' | 'dispatch' | 'consult'
+export type ProfileSection =
+  | { skillUse: string; skillId?: never }
+  | { skillId: string; skillUse?: never }
+  | 'memory'
+  | 'schedules'
+  | 'settings'
+  | 'dispatch'
+  | 'consult'
 
 /** The old tabs of an Agent's page, as the profile's sections; 委托 is the conversation itself. */
 export function profileSection(tab: MyAgentTab | undefined): ProfileSection | undefined {

@@ -871,6 +871,14 @@ export class AgentRoomStore {
   private queue: Promise<void> = Promise.resolve()
   private readonly sessionIndex = new Map<string, AgentRoomMembership>()
   private sortedCache: AgentRoomRecord[] | undefined
+  private readonly activityCache = new Map<
+    string,
+    {
+      revision: number
+      totalMessages: number
+      byAgent: Map<string, { ownTurns: number; lastOwnAt?: string }>
+    }
+  >()
 
   private constructor(
     private readonly dir: string,
@@ -958,6 +966,57 @@ export class AgentRoomStore {
       )
     }
     return [...this.sortedCache]
+  }
+
+  /** Rooms where `agentId` is currently a member, without cloning or scanning unrelated rooms. */
+  roomsOfAgent(agentId: string, options?: { includeArchived?: boolean }): AgentRoomRecord[] {
+    const includeArchived = options?.includeArchived === true
+    const matched: AgentRoomRecord[] = []
+    for (const room of this.rooms.values()) {
+      if (!includeArchived && room.archived) continue
+      if (room.members.some(member => member.agentId === agentId)) matched.push(room)
+    }
+    return matched.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
+  }
+
+  /**
+   * Revision-cached room participation counts for `agentDigest`: scans a room's message array at most once per
+   * `room.revision`, turning per-turn digest checks into an `O(Rooms)` Map lookup.
+   */
+  digestActivityOf(
+    agentId: string,
+  ): Array<{ id: string; title: string; updatedAt: string; totalMessages: number; ownTurns: number; lastOwnAt?: string }> {
+    const out: Array<{ id: string; title: string; updatedAt: string; totalMessages: number; ownTurns: number; lastOwnAt?: string }> = []
+    for (const room of this.rooms.values()) {
+      if (room.archived || !room.members.some(member => member.agentId === agentId)) continue
+      let stats = this.activityCache.get(room.id)
+      if (!stats || stats.revision !== room.revision) {
+        let totalMessages = 0
+        const byAgent = new Map<string, { ownTurns: number; lastOwnAt?: string }>()
+        for (const msg of room.messages) {
+          if (msg.author.kind !== 'person' && msg.author.kind !== 'agent') continue
+          if (msg.status && msg.status !== 'completed') continue
+          if (msg.remote && msg.remote.status !== 'completed') continue
+          totalMessages++
+          if (msg.author.kind === 'agent') {
+            const prev = byAgent.get(msg.author.agentId)
+            byAgent.set(msg.author.agentId, { ownTurns: (prev?.ownTurns ?? 0) + 1, lastOwnAt: msg.at })
+          }
+        }
+        stats = { revision: room.revision, totalMessages, byAgent }
+        this.activityCache.set(room.id, stats)
+      }
+      const own = stats.byAgent.get(agentId)
+      out.push({
+        id: room.id,
+        title: room.title,
+        updatedAt: room.updatedAt,
+        totalMessages: stats.totalMessages,
+        ownTurns: own?.ownTurns ?? 0,
+        ...(own?.lastOwnAt ? { lastOwnAt: own.lastOwnAt } : {}),
+      })
+    }
+    return out
   }
 
   get(id: string): AgentRoomRecord | undefined {
@@ -1126,6 +1185,7 @@ export class AgentRoomStore {
       if (!room) return false
       await rm(join(this.dir, `${id}.json`), { force: true })
       this.rooms.delete(id)
+      this.activityCache.delete(id)
       this.sortedCache = undefined
       this.rebuildSessionIndex()
       for (const msg of room.messages) {

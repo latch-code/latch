@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import type {
+  AgentLearning,
+  AgentLearningOverview,
+  SessionSkillUse,
   AgentComputer,
   AgentReachRequests,
+  AgentUserProfile,
   LarkConversationPreview,
   AgentHome,
   AppSnapshot,
@@ -66,6 +70,7 @@ registerAuthorityHandler(bindAgentDataAuthority)
 export function evictAgentData(api: HostApi, agentId: string): void {
   const prefix = `${api.scope}custom-agents/${encodeURIComponent(agentId)}`
   agentReadCache.delete(`${api.scope}custom-agents`)
+  agentReadCache.delete(`${api.scope}custom-agents/learning-overview`)
   agentReadCache.delete(`${api.scope}lark-conversations`)
   for (const key of agentReadCache.keys()) {
     if (key === prefix || key.startsWith(`${prefix}/`)) agentReadCache.delete(key)
@@ -75,11 +80,13 @@ export function evictAgentData(api: HostApi, agentId: string): void {
 
 /** Merges a freshly saved CustomAgent record into an existing CustomAgentDetail without dropping summary metrics. */
 export function mergeSavedAgent(previous: CustomAgentDetail, saved: CustomAgent): CustomAgentDetail {
-  const { memoryCount, sessionCount, available, unavailableReason, canAutomate, generalFacts } = previous.agent
+  const { memoryCount, memoryStamp, sessionCount, available, unavailableReason, canAutomate, generalFacts } = previous.agent
   const nextAgent: CustomAgentDetail['agent'] = {
     ...saved,
+    ...(saved.persona?.style ? { voiceStyle: saved.persona.style } : {}),
     skillCount: saved.skills.length + (saved.ownSkills?.length ?? 0),
     memoryCount,
+    ...(memoryStamp !== undefined ? { memoryStamp } : {}),
     sessionCount,
     available,
     ...(unavailableReason !== undefined ? { unavailableReason } : {}),
@@ -215,7 +222,8 @@ function useAgentRead<T>(
     [locked, key, version, cache, authority],
   )
   // A mounted shell can survive a Host restart or a change in the device's scopes.
-  const current = readScope.current.authority === authority && readScope.current.key === key
+  // Disabling a read must hide its last value even after the effect has adopted the null key.
+  const current = key !== null && readScope.current.authority === authority && readScope.current.key === key
   const visible: AgentRead<T> = locked
     ? { state: 'locked' }
     : current
@@ -432,6 +440,57 @@ export function useAgentList(
   enabled = true,
 ) {
   return useAgentRead<CustomAgentList>(snapshot, enabled ? 'custom-agents' : null, enabled ? agentsVersion(snapshot) : '')
+}
+
+/** This cache entry is shared only inside the current authority. Never poll or open each Agent’s history. */
+export function useLearningOverview(snapshot: AppSnapshot, version: string) {
+  return useAgentRead<AgentLearningOverview>(snapshot, version ? 'custom-agents/learning-overview' : null, version)
+}
+
+/** Chat reads only the adoption references of the visible session. Bodies load on demand in the profile. */
+export function useSessionSkills(snapshot: AppSnapshot, owner: string, sessionId: string) {
+  const agent = owner ? findAgent(snapshot, owner) : undefined
+  const enabled = agent?.hasSkillUses && !agent.workComputer && !!sessionId && snapshot.device.scopes.includes('view')
+  return useAgentRead<{ uses: SessionSkillUse[] }>(
+    snapshot,
+    enabled ? `custom-agents/${encodeURIComponent(owner)}/learning?session=${encodeURIComponent(sessionId)}` : null,
+    `${agent?.revision}:${agent?.learningRevision}`,
+  )
+}
+
+export function useLearning(
+  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks' | 'agentChats'>,
+  owner: string,
+  enabled: boolean,
+) {
+  const agent = findAgent(snapshot, owner)
+  const chat = snapshot.agentChats?.[owner]
+  const task = chat?.state === 'ready' ? snapshot.tasks.find(t => t.id === chat.sessionId) : undefined
+  return useAgentRead<AgentLearning>(
+    snapshot,
+    enabled ? `custom-agents/${encodeURIComponent(owner)}/learning` : null,
+    `${agent?.revision}:${agent?.learningRevision ?? 0}:${task?.runId}:${task?.status}`,
+    false,
+  )
+}
+
+export function useUserProfile(snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent'>, enabled = true) {
+  const factsVersion =
+    listedAgents(snapshot)
+      ?.map(agent => `${agent.profileRevision ?? 0}:${agent.generalFacts?.total ?? 0}:${agent.generalFacts?.sent ?? 0}`)
+      .join(',') ?? '-'
+  const { read, reload, update } = useAgentRead<AgentUserProfile>(
+    snapshot,
+    enabled ? 'custom-agents/user-profile' : null,
+    enabled ? `${snapshot.device.id}:${factsVersion}` : '',
+  )
+  const adopt = useCallback(
+    (saved: AgentUserProfile) => {
+      update(previous => (!previous || saved.revision >= previous.revision ? saved : previous))
+    },
+    [update],
+  )
+  return { read, reload, adopt }
 }
 
 export function useAgentHome(

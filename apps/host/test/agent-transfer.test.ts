@@ -91,6 +91,7 @@ test('export carries the portable definition, confirmed memories and schedules w
       prompt: '整理昨天的改动',
       schedule: { kind: 'daily', time: '09:00' },
       notify: true,
+      quietWhenIdle: true,
       enabled: false,
     },
   })
@@ -118,7 +119,7 @@ test('export carries the portable definition, confirmed memories and schedules w
       avatar: { bracket: 'curly', eyes: 'arc', hue: 'pine' },
     },
     memories: [{ content: '项目都用 pnpm', savedAt: kept.createdAt, origin: 'user', external: false }],
-    schedules: [{ name: '早报', prompt: '整理昨天的改动', schedule: { kind: 'daily', time: '09:00' }, notify: true }],
+    schedules: [{ name: '早报', prompt: '整理昨天的改动', schedule: { kind: 'daily', time: '09:00' }, notify: true, quietWhenIdle: true }],
     // The memory that looks like a secret stayed behind, and the file says one did.
     omitted: { secretMemories: 1 },
   })

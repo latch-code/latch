@@ -6,6 +6,7 @@ import type { ServerResponse } from 'node:http'
 import { z } from 'zod'
 import {
   HANDOFF_LIMITS,
+  TEAM_LIMITS,
   isFileMention,
   MODEL_EFFORT,
   type FileMention,
@@ -24,6 +25,7 @@ import {
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
+import { looksSecret } from './custom-agents.ts'
 import { projectIdOf } from './session-lifecycle.ts'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { checkedFileMentions } from './file-mentions.ts'
@@ -83,6 +85,7 @@ const target = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session'), sessionId }),
 ])
 const decision = z.string().min(1).max(HANDOFF_LIMITS.decisionChars).refine(plain, '决定含有控制字符')
+const acceptance = z.string().trim().min(1).max(TEAM_LIMITS.acceptanceChars).refine(plain, '验收标准含有控制字符')
 const requirements = z
   .string()
   .refine(value => bytes(value) <= HANDOFF_LIMITS.requirementsBytes, `要求最多 ${HANDOFF_LIMITS.requirementsBytes / 1024} KB`)
@@ -170,10 +173,13 @@ const createSchema = z.strictObject({
   target,
   materials: z.array(material).max(HANDOFF_LIMITS.materials),
   requirements,
+  acceptance: acceptance.max(HANDOFF_LIMITS.acceptanceChars).optional(),
   decisions: z.array(decision).max(HANDOFF_LIMITS.decisions),
   returnScope,
   locale: locale.optional(),
 })
+// A team lead carries its full preset criteria, while public handoffs keep their own shorter limit.
+const teamCreateSchema = createSchema.extend({ acceptance: acceptance.optional() })
 const returnSchema = z.strictObject({
   requestId: rid,
   summary,
@@ -221,6 +227,7 @@ const record = z.strictObject({
   contentRemoved: z.literal(true).optional(),
   materials: z.array(material).max(HANDOFF_LIMITS.materials),
   requirements,
+  acceptance: acceptance.optional(),
   decisions: z.array(decision).max(HANDOFF_LIMITS.decisions),
   returnScope,
   locale,
@@ -401,6 +408,8 @@ const TEMPLATE: Record<
   {
     intro: string
     requirements: string
+    acceptance: string
+    verify: string
     none: string
     decisions: string
     materials: string
@@ -413,6 +422,8 @@ const TEMPLATE: Record<
   'zh-CN': {
     intro: '这是从另一个会话交接过来的任务。请按「要求」完成；「已定的决定」不要再改；「材料」原样附上，供参考。',
     requirements: '## 要求',
+    acceptance: '## 验收标准（Done means）',
+    verify: '请逐项说明通过、未通过或未验证，附上可复查的依据，未验证的说明原因。',
     none: '（没有写）',
     decisions: '## 已定的决定',
     materials: '## 材料',
@@ -425,6 +436,8 @@ const TEMPLATE: Record<
     intro:
       'This task was handed over from another session. Do what the Requirements ask; treat the Decisions as settled; the Materials are attached verbatim for reference.',
     requirements: '## Requirements',
+    acceptance: '## Acceptance Criteria (Done means)',
+    verify: 'For each criterion report pass, fail or unverified with evidence or a reason it could not be checked.',
     none: '(none given)',
     decisions: '## Decisions',
     materials: '## Materials',
@@ -445,10 +458,11 @@ export function fenced(text: string): string {
 /** The target's first message, written by the Host from a fixed template; nothing in it comes from the client but the fields. */
 export function handoffPrompt(
   language: HandoffLocale,
-  input: { requirements: string; decisions: readonly string[]; materials: readonly ComposedMaterial[] },
+  input: { requirements: string; acceptance?: string; decisions: readonly string[]; materials: readonly ComposedMaterial[] },
 ): string {
   const words = TEMPLATE[language]
   const parts = [words.intro, '', words.requirements, input.requirements.trim() || words.none]
+  if (input.acceptance?.trim()) parts.push('', words.acceptance, input.acceptance.trim(), words.verify)
   if (input.decisions.length) parts.push('', words.decisions, ...input.decisions.map((item, index) => `${index + 1}. ${item.trim()}`))
   if (input.materials.length) {
     parts.push('', words.materials)
@@ -606,11 +620,16 @@ export class Handoffs {
     // A start that was on its way when the Host stopped has no answer: it may or may not have made a session.
     await journal.change('startup', 'startup', draft => {
       let changed = false
-      for (const item of draft.handoffs)
+      for (const item of draft.handoffs) {
         if (item.status === 'starting') {
           item.status = 'start-unknown'
           changed = true
         }
+        if (item.contentRemoved && item.acceptance !== undefined) {
+          delete item.acceptance
+          changed = true
+        }
+      }
       return { value: true, changed }
     })
     return service
@@ -700,13 +719,14 @@ export class Handoffs {
       withoutDeviceGrant?: boolean
       agentId?: string
       batchId?: string
+      teamPreset?: true
       /** The Agent's dispatch started with no review card. Kept only with `agentId`. */
       unasked?: boolean
       execution?: DispatchExecution
       authorize?: () => void
     },
   ): Promise<{ value: Handoff; created: boolean }> {
-    const input = createSchema.parse(body)
+    const input = (options?.teamPreset ? teamCreateSchema : createSchema).parse(body)
     const execution = options?.execution && executionSchema.parse(options.execution)
     const unasked = options?.unasked === true && !!options.agentId
     const authorize = () => {
@@ -727,6 +747,7 @@ export class Handoffs {
       }
       return { value: this.visibleView(caller, this.find(this.journal.read(), prior.id), await this.live()), created: false }
     }
+    if (input.acceptance && looksSecret(input.acceptance)) throw new AppError(422, 'dispatch-secret', '验收标准不能包含密钥或凭据。')
     if (!input.materials.length && !input.requirements.trim()) throw new AppError(400, 'handoff-empty', '请至少选一项材料或写下要求。')
     if (input.target.kind === 'session' && input.target.sessionId === input.sourceSessionId)
       throw new AppError(400, 'handoff-same-session', '不能交接给来源会话自己。')
@@ -750,7 +771,12 @@ export class Handoffs {
     }
     const composed = await this.materials(input.materials, source, input.sourceSessionId, input.target)
     const language = input.locale ?? 'zh-CN'
-    const prompt = handoffPrompt(language, { requirements: input.requirements, decisions: input.decisions, materials: composed })
+    const prompt = handoffPrompt(language, {
+      requirements: input.requirements,
+      ...(input.acceptance ? { acceptance: input.acceptance } : {}),
+      decisions: input.decisions,
+      materials: composed,
+    })
     // Under the names the target's Harness uses for its folders.
     const fileRefs = composed.flatMap(item => (item.kind === 'file' ? [item.file] : []))
     const title = input.target.kind === 'new-session' ? handoffTitle(input.requirements, composed) : undefined
@@ -804,6 +830,7 @@ export class Handoffs {
           targetPrivate,
           materials: input.materials,
           requirements: input.requirements,
+          ...(input.acceptance ? { acceptance: input.acceptance } : {}),
           decisions: input.decisions,
           returnScope: input.returnScope,
           ...(options?.agentId ? { agentId: options.agentId } : {}),
@@ -1001,6 +1028,7 @@ export class Handoffs {
     startRequestId: string
     targetSessionId: string
     returnScope: HandoffRecord['returnScope']
+    acceptance?: string
     locale: HandoffLocale
   }> {
     if (this.journal.hasPending()) return []
@@ -1017,6 +1045,7 @@ export class Handoffs {
                 ...(item.batchId ? { batchId: item.batchId } : {}),
                 targetSessionId: item.targetSessionId,
                 returnScope: item.returnScope,
+                ...(item.acceptance ? { acceptance: item.acceptance } : {}),
                 locale: item.locale,
               },
             ]
@@ -1401,6 +1430,7 @@ export class Handoffs {
           if (item.contentRemoved || (item.sourceSessionId !== session && item.targetSessionId !== session)) continue
           item.materials = []
           item.requirements = ''
+          delete item.acceptance
           item.decisions = []
           delete item.result
           delete item.pending
@@ -1679,6 +1709,7 @@ export class Handoffs {
       sourceSessionId: item.sourceSessionId,
       target: item.target as HandoffTarget,
       ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
+      ...((source || targetReadable) && !item.contentRemoved && item.acceptance ? { acceptance: item.acceptance } : {}),
       ...(source && !item.contentRemoved
         ? { materials: item.materials as HandoffMaterial[], requirements: item.requirements, decisions: item.decisions }
         : {}),

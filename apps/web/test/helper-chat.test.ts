@@ -316,6 +316,32 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
     expect(html).not.toContain('用哪个 Harness 运行')
   })
 
+  it.each(['agent', 'chat'] as const)('previews exactly the template grants sent for a %s Harness before creating', mode => {
+    const html = renderToStaticMarkup(
+      createElement(HelperCreate, {
+        catalog: catalog([{ ...builtin, modes: [mode] }]),
+        access: { scopes: new Set(['run']), local: false, legacy: false, admin: false } as never,
+        agents: [],
+        writes: { state: null, saving: false, held: false } as unknown as AgentWrites,
+        disabled: false,
+        hostName: 'Studio Mac',
+        initialTemplate: 'chief',
+        onCreated: () => {},
+        onCancel: () => {},
+      }),
+    )
+    expect(html).toContain('运行电脑 · Studio Mac')
+    expect(html).toContain('GitHub 只读')
+    expect(html.includes('派活 · 先给我看')).toBe(mode === 'agent')
+    expect(html.includes('代码派发与组队')).toBe(mode === 'agent')
+    expect(html).toContain('创建并开始对话')
+    expect(html).toContain('调整模型与权限')
+    expect(html).toContain('沟通风格与工作指令')
+    expect(html).not.toContain('helper-tpl-gallery')
+    expect(html).not.toContain('start_code_session')
+    expect(html).not.toContain('helper-instructions-field')
+  })
+
   it('draws the question and the cards before anything is created', () => {
     const writes = { state: null, saving: false, held: false } as unknown as AgentWrites
     const html = renderToStaticMarkup(

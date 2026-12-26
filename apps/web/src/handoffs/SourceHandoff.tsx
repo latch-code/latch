@@ -91,6 +91,8 @@ const COPY = defineCopy(
     addFile: '添加文件',
     noMaterials: '没有选中的材料',
     requirements: '要求',
+    acceptance: '验收标准（选填）',
+    acceptancePlaceholder: '例：通过相关单测，且不改动公开接口契约',
     returnLabel: '交回',
     returnScope: '交回范围',
     failed: '没有交接',
@@ -145,6 +147,8 @@ const COPY = defineCopy(
     addFile: 'Add file',
     noMaterials: 'No materials selected',
     requirements: 'Requirements',
+    acceptance: 'Acceptance criteria (optional)',
+    acceptancePlaceholder: 'e.g. Targeted tests pass and public API contracts stay unchanged',
     returnLabel: 'Return',
     returnScope: 'What to return',
     failed: 'Handoff failed',
@@ -219,6 +223,7 @@ export function SourceHandoffDock({
   const [worktree, setWorktree] = useState(false)
   const [sessionId, setSessionId] = useState<string>()
   const [requirements, setRequirements] = useState('')
+  const [acceptance, setAcceptance] = useState('')
   const [decisions, setDecisions] = useState<string[]>([])
   const [scope, setScope] = useState<Handoff['returnScope']>('summary-and-evidence')
   const [sending, setSending] = useState(false)
@@ -278,6 +283,7 @@ export function SourceHandoffDock({
       setTarget('new-session')
       setSessionId(undefined)
       setRequirements(request.text?.trim() ?? '')
+      setAcceptance('')
       setDecisions([])
       setScope('summary-and-evidence')
       setFailure(null)
@@ -323,6 +329,7 @@ export function SourceHandoffDock({
             worktree: worktree && worktreeOffer !== undefined,
           },
     requirements,
+    ...(acceptance.trim() ? { acceptance: acceptance.trim() } : {}),
     decisions,
     returnScope: scope,
   }
@@ -633,6 +640,18 @@ export function SourceHandoffDock({
               disabled={locked}
               onChange={event => {
                 setRequirements(event.target.value)
+              }}
+            />
+            <TextAreaField
+              className="handoff-acceptance"
+              label={COPY.acceptance}
+              placeholder={COPY.acceptancePlaceholder}
+              rows={2}
+              maxLength={600}
+              value={acceptance}
+              disabled={locked}
+              onChange={event => {
+                setAcceptance(event.target.value)
               }}
             />
             <Decisions decisions={decisions} disabled={locked} onChange={setDecisions} />

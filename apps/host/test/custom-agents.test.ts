@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { canonicalJson, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { AGENT_HUES, DEFAULT_MATRIX_ICONS, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
 import { writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
 import type { AuditLog } from '../src/audit.ts'
@@ -150,6 +150,27 @@ test('the definition hash follows what a run receives, not its name', async () =
   expect(edited).not.toBe(hash)
   await store.createMemory(id, { requestId: randomUUID(), content: '一条记忆' }, actor)
   expect(store.definitionHash(id)).not.toBe(edited)
+})
+
+test('relabeling a memory refreshes the roster stamp without changing the scheduled order or grant', async () => {
+  let now = Date.parse('2026-11-01T00:00:00Z')
+  const { store } = await fixture({ now: () => now })
+  const { id } = (await store.create(definition(), actor)).value
+  const item = (await store.createMemory(id, { requestId: randomUUID(), content: '先说结论' }, actor)).value
+  const before = store.memorySummary(id)
+  expect(before.memoryCount).toBe(1)
+  const grant = store.definitionHash(id)
+  now += 5000
+  const labeled = (
+    await store.patchMemory(id, item.id, { requestId: randomUUID(), baseRevision: item.revision, category: 'preference' }, actor)
+  ).value
+  expect(labeled.updatedAt).toBe(item.updatedAt)
+  expect(store.definitionHash(id)).toBe(grant)
+  const after = store.memorySummary(id)
+  expect(after.memoryStamp).not.toBe(before.memoryStamp)
+  expect(store.memorySummary(id)).toEqual(after)
+  await store.patchMemory(id, item.id, { requestId: randomUUID(), baseRevision: labeled.revision, pinned: true }, actor)
+  expect(store.definitionHash(id)).not.toBe(grant)
 })
 
 test('notifications and keep-awake are stored per Agent, audited, outside the definition hash, and cleared back to the default', async () => {
@@ -1018,6 +1039,361 @@ test('personal skill edits persist per owner, participate in the run definition,
   expect(saved.get(first.id).ownSkills).toEqual([skill])
   await saved.patch(first.id, { requestId: randomUUID(), baseRevision: saved.get(first.id).revision, ownSkills: [] }, actor)
   expect(saved.definitionHash(first.id)).toBe(before)
+})
+
+const skillProposal = (store: CustomAgents, owner: string, content: string, external = false) =>
+  store.propose({
+    owner,
+    actor: { listener: 'host' },
+    key: randomUUID(),
+    origin: 'agent',
+    skill: { name: 'JSONL 回归', description: '检查离线样本' },
+    content,
+    external,
+    source: { sessionId: 'topic-1', messageId: 'proposal-turn' },
+  })
+
+test('the learning overview ranks only the most recent skill per live local owner, including 通用', async () => {
+  let now = Date.parse('2026-11-01T00:00:00Z')
+  const { store } = await fixture({ now: () => now++ }, LEGACY)
+  await keepGeneral(store)
+  const skill = (name: string) => ({ id: randomUUID(), name, description: '内部说明', content: '内部步骤' })
+  const first = skill('整理进展')
+  const second = skill('release-check')
+  const early = (await store.create({ ...definition(), ownSkills: [first, second] }, actor)).value
+  const create = async (name: string) => (await store.create({ ...definition(), name, ownSkills: [skill(name)] }, actor)).value
+  const older = await create('报告')
+  const later = await create('核对')
+  await store.patch(GENERAL_AGENT_ID, { requestId: randomUUID(), baseRevision: 2, ownSkills: [skill('归纳')] }, actor)
+  await store.create(
+    {
+      ...definition(),
+      name: '工作电脑',
+      workComputer: { hostId: 'a'.repeat(52), agentId: `agt_${randomUUID()}` },
+      ownSkills: [skill('远程')],
+    },
+    actor,
+  )
+  const owners = () => store.learningOverview().items.map(item => item.owner)
+  expect(owners()).toEqual([GENERAL_AGENT_ID, later.id, older.id])
+  await store.skillUse(
+    { owner: early.id, name: second.name, sessionId: 'chat', runId: 'run', messageId: 'message', bindings: store.skillBindings(early.id)! },
+    'apply',
+    actor,
+  )
+  expect(owners()).toEqual([early.id, GENERAL_AGENT_ID, later.id])
+  expect(store.learningOverview().items[0]).toMatchObject({ skillId: second.id, uses: 1, rated: 0, name: second.name })
+  setKnownSecrets('test-skill-overview', [second.name])
+  try {
+    expect(store.learningOverview().items[0]!.name).not.toContain(second.name)
+  } finally {
+    setKnownSecrets('test-skill-overview', [])
+  }
+  await store.remove(early.id, randomUUID(), actor)
+  expect(owners()).toEqual([GENERAL_AGENT_ID, later.id, older.id])
+})
+
+test('only one concurrent skill proposal can create the same name, even when the loser is retried after restart', async () => {
+  const { store, open: reopen } = await fixture()
+  const { id } = (await store.create(definition(), actor)).value
+  const a = await skillProposal(store, id, '先检查样本数')
+  const b = await skillProposal(store, id, '先检查总耗时')
+  expect([a.skillChange, b.skillChange]).toEqual(['create', 'create'])
+  const first = randomUUID()
+  const second = randomUUID()
+  const results = await Promise.allSettled([store.saveProposal(id, a.id, first, actor), store.saveProposal(id, b.id, second, actor)])
+  expect(results).toMatchObject([
+    { status: 'fulfilled', value: { value: { proposal: { state: 'saved', skillVersion: 1 } } } },
+    { status: 'rejected', reason: { status: 409, code: 'agent-changed' } },
+  ])
+  await store.close()
+  const again = await reopen()
+  stores.push(again)
+  expect(again.proposals(id).find(row => row.id === b.id)).toMatchObject({ state: 'pending', skillChange: 'conflict' })
+  await expect(again.saveProposal(id, b.id, second, actor)).rejects.toMatchObject({ code: 'agent-changed' })
+  await again.saveProposal(id, a.id, first, actor)
+  expect(again.learning(id).histories).toMatchObject([{ current: { version: 1, skill: { content: a.content } }, previous: [] }])
+})
+
+test('manual edits invalidate pending updates, and restoring the same text never revalidates the stale proposal', async () => {
+  const { store, audit, open: reopen } = await fixture()
+  const { id } = (await store.create(definition(), actor)).value
+  const initial = await skillProposal(store, id, '原版步骤，核对错误样本', true)
+  await store.saveProposal(id, initial.id, randomUUID(), actor)
+  const original = store.get(id).ownSkills![0]!
+  const pending = await skillProposal(store, id, '建议改用在线样本')
+  expect(pending).toMatchObject({ skillChange: 'update', skillVersion: 1, previousSkill: original })
+  const v1 = store.definitionHash(id)
+  const edited = { ...original, name: 'jsonl 回归', content: '手动修订，保留离线模式' }
+  const { value: updated } = await store.patch(
+    id,
+    {
+      requestId: randomUUID(),
+      baseRevision: store.get(id).revision,
+      ownSkills: [edited],
+    },
+    actor,
+  )
+  expect(store.definitionHash(id)).not.toBe(v1)
+  await expect(store.saveProposal(id, pending.id, randomUUID(), actor)).rejects.toMatchObject({ status: 409, code: 'agent-changed' })
+  expect(store.get(id).ownSkills).toEqual([edited])
+  const restore = { requestId: randomUUID(), skillId: original.id, baseRevision: updated.revision, version: 1 }
+  await store.restoreSkillVersion(id, restore, actor)
+  expect(store.definitionHash(id)).toBe(v1)
+  const restored = store.learning(id)
+  expect(store.learningOverview().items).toMatchObject([{ owner: id, version: 3, origin: 'restore', fromVersion: 1, uses: 0 }])
+  expect(restored.histories).toMatchObject([
+    {
+      current: { version: 3, origin: 'restore', fromVersion: 1, skill: original, external: true, source: initial.source },
+      previous: [
+        { version: 2, origin: 'manual', skill: edited },
+        { version: 1, origin: 'proposal', skill: original },
+      ],
+      uses: [],
+    },
+  ])
+  await store.close()
+  const again = await reopen()
+  stores.push(again)
+  const auditCount = audit.append.mock.calls.length
+  await again.restoreSkillVersion(id, restore, actor)
+  await expect(again.restoreSkillVersion(id, { ...restore, requestId: randomUUID() }, actor)).rejects.toMatchObject({
+    code: 'agent-changed',
+  })
+  await expect(again.saveProposal(id, pending.id, randomUUID(), actor)).rejects.toMatchObject({ code: 'agent-changed' })
+  expect(again.learning(id)).toEqual(restored)
+  expect(audit.append).toHaveBeenCalledTimes(auditCount)
+  expect(JSON.stringify(audit.append.mock.calls)).not.toContain(original.content)
+  expect(JSON.stringify(audit.append.mock.calls)).not.toContain(edited.content)
+})
+
+test('a restore queued behind another edit cannot overwrite it, even though the old version is still available', async () => {
+  const { store } = await fixture()
+  const skill = { id: randomUUID(), name: '周报方法', description: '整理周报时', content: '按时间排序' }
+  const agent = (await store.create({ ...definition(), ownSkills: [skill] }, actor)).value
+  const edit = (baseRevision: number, content: string) =>
+    store.patch(agent.id, { requestId: randomUUID(), baseRevision, ownSkills: [{ ...skill, content }] }, actor)
+  const second = (await edit(agent.revision, '按项目排序')).value
+  const restore = { requestId: randomUUID(), skillId: skill.id, baseRevision: second.revision, version: 1 }
+  const results = await Promise.allSettled([edit(second.revision, '先列待确认的问题'), store.restoreSkillVersion(agent.id, restore, actor)])
+  expect(results).toMatchObject([{ status: 'fulfilled' }, { status: 'rejected', reason: { status: 409, code: 'agent-changed' } }])
+  expect(store.learning(agent.id).histories).toMatchObject([
+    {
+      current: { version: 3, origin: 'manual', skill: { content: '先列待确认的问题' } },
+      previous: [{ version: 2 }, { version: 1, skill }],
+    },
+  ])
+})
+
+test.each(['skill', 'agent'])('removing a %s removes its saved proposal, prior bodies, uses and ratings on disk', async target => {
+  const { store, dataDir, open: reopen } = await fixture()
+  const { id } = (await store.create(definition(), actor)).value
+  const initial = await skillProposal(store, id, '旧版步骤应被删除')
+  await store.saveProposal(id, initial.id, randomUUID(), actor)
+  const current = store.get(id)
+  const turn = {
+    owner: id,
+    sessionId: 'topic-pruned',
+    runId: 'run-pruned',
+    messageId: 'msg-pruned',
+    name: current.ownSkills![0]!.name,
+    bindings: store.skillBindings(id)!,
+  }
+  await store.skillUse(turn, 'apply', actor)
+  const use = store.learning(id).histories[0]!.uses[0]!
+  await store.assessSkillUse(
+    id,
+    { requestId: randomUUID(), useId: use.id, baseRevision: use.revision, assessment: 'passed' },
+    actor,
+    async () => {},
+  )
+  const changed = { ...current.ownSkills![0]!, content: '新版步骤也要被删除' }
+  const { value: updated } = await store.patch(id, { requestId: randomUUID(), baseRevision: current.revision, ownSkills: [changed] }, actor)
+  expect(store.learning(id).histories[0]!.uses).toMatchObject([{ version: 1, assessment: 'passed' }])
+  if (target === 'skill') await store.patch(id, { requestId: randomUUID(), baseRevision: updated.revision, ownSkills: [] }, actor)
+  else await store.remove(id, randomUUID(), actor)
+  await store.close()
+  const file = await readFile(join(dataDir, 'agents', 'custom.json'), 'utf8')
+  for (const marker of [initial.content, changed.content, turn.sessionId, turn.runId, turn.messageId, initial.source.messageId!])
+    expect(file).not.toContain(marker)
+  const again = await reopen()
+  stores.push(again)
+  if (target === 'skill') {
+    expect(again.learning(id).histories).toEqual([])
+    expect(again.proposals(id)).toEqual([])
+  } else expect(() => again.learning(id)).toThrow(expect.objectContaining({ code: 'agent-not-found' }))
+})
+
+test('binds the exact skill, compares reviewed tasks, and bounds the surviving versions and uses across restart', async () => {
+  const { store, open: reopen } = await fixture()
+  const skill = { id: randomUUID(), name: '发布检查', description: '发版前', content: '核对失败样本' }
+  const { id } = (await store.create({ ...definition(), ownSkills: [skill] }, actor)).value
+  const turn = (run: number) => ({
+    owner: id,
+    name: skill.name,
+    sessionId: 'chat',
+    runId: `run-${run}`,
+    messageId: `message-${run}`,
+    bindings: store.skillBindings(id)!,
+  })
+  const patch = (fields: Record<string, unknown>) =>
+    store.patch(id, { requestId: randomUUID(), baseRevision: store.get(id).revision, ...fields }, actor)
+  const rate = async (input: ReturnType<typeof turn>, assessment: 'passed' | 'reworked' | 'failed' | 'unrelated') => {
+    await store.skillUse(input, 'apply', actor)
+    const use = store.learning(id).histories[0]!.uses[0]!
+    await store.assessSkillUse(
+      id,
+      { requestId: randomUUID(), baseRevision: use.revision, useId: use.id, assessment },
+      actor,
+      async () => {},
+    )
+  }
+  const firstTurn = turn(0)
+  await patch({ description: '更新说明' })
+  await rate(firstTurn, 'reworked')
+  await rate(turn(1), 'passed')
+  await rate(turn(2), 'failed')
+  await patch({ ownSkills: [{ ...skill, content: '核对失败样本和耗时' }] })
+  await expect(store.skillUse(firstTurn, 'history', actor)).rejects.toMatchObject({ code: 'agent-changed' })
+  await rate(turn(3), 'passed')
+  await rate(turn(4), 'passed')
+  await rate(turn(5), 'unrelated')
+  expect((await store.skillUse(turn(6), 'history', actor)).firstPassDeltaPoints).toBeUndefined()
+  await rate(turn(6), 'passed')
+  const evidence = await store.skillUse(turn(7), 'history', actor)
+  expect(evidence.firstPassDeltaPoints).toBe(67)
+  expect(store.learningOverview().items).toMatchObject([{ owner: id, version: 2, uses: 4, rated: 3, passed: 3, delta: 67 }])
+  expect(evidence.versions).toMatchObject([
+    { rated: 3, passed: 3 },
+    { rated: 3, passed: 1 },
+  ])
+  for (let run = 7; run < 35; run++) await store.skillUse(turn(run), 'apply', actor)
+  expect(store.learning(id).histories[0]!.uses).toHaveLength(32)
+  await patch({ ownSkills: [{ ...skill, content: '核对超时' }] })
+  await patch({ ownSkills: [{ ...skill, content: '核对超时和异常' }] })
+  await store.close()
+  const saved = await reopen()
+  stores.push(saved)
+  const { current, previous, uses } = saved.learning(id).histories[0]!
+  expect([current, ...previous].map(item => item.version)).toEqual([4, 3, 2])
+  expect(uses).toHaveLength(32)
+  expect(uses.every(item => item.version === 2)).toBe(true)
+  expect(uses.at(-1)?.messageId).toBe('message-3')
+  await expect(
+    saved.restoreSkillVersion(id, { requestId: randomUUID(), baseRevision: saved.get(id).revision, skillId: skill.id, version: 1 }, actor),
+  ).rejects.toMatchObject({ code: 'agent-changed' })
+})
+
+test('corrections stay private to a skill version and chat; explicit history reads use human edit order, not turn order', async () => {
+  const { store, open: reopen, audit, dataDir } = await fixture()
+  const skill = { id: randomUUID(), name: '周报', description: '周五汇总', content: '列出进展' }
+  const { id, revision } = (await store.create({ ...definition(), ownSkills: [skill] }, actor)).value
+  const turn = {
+    owner: id,
+    sessionId: 'direct-1',
+    runId: 'run-a',
+    messageId: 'message-a',
+    name: skill.name,
+    bindings: store.skillBindings(id)!,
+  }
+  const definitionBefore = store.definitionHash(id)
+  expect(store.memorySummary(id).hasSkillUses).toBeUndefined()
+  await store.skillUse(turn, 'apply', actor)
+  await store.skillUse({ ...turn, runId: 'run-b', messageId: 'message-b' }, 'apply', actor)
+  const [b, a] = store.learning(id).histories[0]!.uses
+  const rate = (useId: string, correction: string) =>
+    store.assessSkillUse(id, { useId, baseRevision: 1, assessment: 'failed', correction, requestId: randomUUID() }, actor, async () => {})
+  const older = '补充缺失的变更链接'
+  const newest = '上次缺少负责人，核对后再提交'
+  const known = 'private-unshaped-example'
+  setKnownSecrets('test-learning', [known])
+  try {
+    await expect(rate(b!.id, '这是' + known)).rejects.toMatchObject({ code: 'agent-memory-secret' })
+    expect(await readFile(join(dataDir, 'agents', 'custom.json'), 'utf8')).not.toContain(known)
+  } finally {
+    setKnownSecrets('test-learning', [])
+  }
+  await rate(b!.id, older)
+  await rate(a!.id, newest)
+  expect(store.definitionHash(id)).toEqual(definitionBefore)
+  expect(store.memorySummary(id).hasSkillUses).toBe(true)
+  expect(JSON.stringify(store.memorySummary(id))).not.toContain(newest)
+  expect(JSON.stringify(audit.append.mock.calls)).not.toContain(newest)
+  expect((await store.skillUse(turn, 'apply', actor)).latestCorrection).toBeUndefined()
+  expect((await store.skillUse({ ...turn, sessionId: 'direct-2' }, 'history', actor)).latestCorrection).toBeUndefined()
+  await store.close()
+  const saved = await reopen()
+  stores.push(saved)
+  const evidence = async () => (await saved.skillUse(turn, 'history', actor)).latestCorrection
+  expect(await evidence()).toMatchObject({ messageId: 'message-a', version: 1, text: newest, evidenceOnly: true })
+  setKnownSecrets('test-learning', [newest])
+  try {
+    expect((await evidence())?.text).not.toContain(newest)
+    expect(saved.learning(id).histories[0]!.uses[1]!.correction).not.toContain(newest)
+  } finally {
+    setKnownSecrets('test-learning', [])
+  }
+  await saved.assessSkillUse(id, { requestId: randomUUID(), baseRevision: 2, useId: a!.id, assessment: 'passed' }, actor, async () => {})
+  expect(await evidence()).toMatchObject({ messageId: 'message-b', text: older })
+  expect(await readFile(join(dataDir, 'agents', 'custom.json'), 'utf8')).not.toContain(newest)
+  await saved.patch(id, { requestId: randomUUID(), baseRevision: revision, ownSkills: [{ ...skill, content: '列出进展与负责人' }] }, actor)
+  expect((await saved.skillUse({ ...turn, bindings: saved.skillBindings(id)! }, 'history', actor)).latestCorrection).toBeUndefined()
+  // A clear narrows what can be shared and must still remove the text if the audit sink is down.
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  const cleared = await saved.assessSkillUse(
+    id,
+    { requestId: randomUUID(), baseRevision: 2, useId: b!.id, assessment: null },
+    actor,
+    async () => {},
+  )
+  expect(cleared.audited).toBe(false)
+  expect(saved.learning(id).histories[0]!.uses[0]!.assessment).toBeUndefined()
+  expect(await readFile(join(dataDir, 'agents', 'custom.json'), 'utf8')).not.toContain(older)
+})
+
+test('a failed audit never publishes a use, assessment or restore, and the same requests can be retried', async () => {
+  const { store, audit, dataDir } = await fixture()
+  const skill = { id: randomUUID(), name: '周报方法', description: '整理周报时', content: '按时间排序' }
+  const { id, revision } = (await store.create({ ...definition(), ownSkills: [skill] }, actor)).value
+  const turn = { owner: id, sessionId: 'topic-1', runId: 'run-1', messageId: 'msg-1', name: skill.name, bindings: store.skillBindings(id)! }
+  const checkDenied = async (attempt: () => Promise<unknown>) => {
+    const path = join(dataDir, 'agents', 'custom.json')
+    const before = await readFile(path, 'utf8')
+    const view = store.learning(id)
+    audit.append.mockRejectedValueOnce(new Error('audit unavailable'))
+    await expect(attempt()).rejects.toThrow('audit unavailable')
+    expect(store.learning(id)).toEqual(view)
+    expect(await readFile(path, 'utf8')).toBe(before)
+  }
+  await checkDenied(() => store.skillUse(turn, 'history', actor))
+  const apply = () => store.skillUse(turn, 'apply', actor)
+  await checkDenied(apply)
+  await apply()
+  await apply()
+  const uses = store.learning(id).histories[0]!.uses
+  expect(uses).toHaveLength(1)
+  const rate = { requestId: randomUUID(), useId: uses[0]!.id, baseRevision: uses[0]!.revision, assessment: 'reworked' }
+  await checkDenied(() => store.assessSkillUse(id, rate, actor, async () => {}))
+  await store.assessSkillUse(id, rate, actor, async () => {})
+  const { value: updated } = await store.patch(
+    id,
+    { requestId: randomUUID(), baseRevision: revision, ownSkills: [{ ...skill, content: '按项目排序' }] },
+    actor,
+  )
+  const restore = { requestId: randomUUID(), baseRevision: updated.revision, skillId: skill.id, version: 1 }
+  await checkDenied(() => store.restoreSkillVersion(id, restore, actor))
+  await store.restoreSkillVersion(id, restore, actor)
+  await expect(store.skillUse(turn, 'apply', actor)).rejects.toMatchObject({ code: 'agent-changed' })
+  const evidence = await store.skillUse({ ...turn, bindings: store.skillBindings(id)! }, 'history', actor)
+  expect(evidence.firstPassDeltaPoints).toBeUndefined()
+  expect(evidence.versions[0]?.changed).toEqual(['content'])
+  expect(evidence.versions).toMatchObject([
+    { version: 3, rated: 0 },
+    { version: 2, rated: 0 },
+    { version: 1, rated: 1, reworked: 1 },
+  ])
+  expect(evidence.recent).toMatchObject([{ version: 1, assessment: 'reworked' }])
+  expect(JSON.stringify(evidence)).not.toContain(skill.content)
 })
 
 test('pinning and unpinning an Agent persists pinnedAt across reloads without mutating its run definition', async () => {

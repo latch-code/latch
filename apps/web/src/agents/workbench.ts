@@ -1,4 +1,4 @@
-import type { AppSnapshot, AutomationSummary, HandoffSummary, TaskSummary, TeamSummary } from '@latch-code/protocol'
+import type { AppSnapshot, AutomationSummary, HandoffSummary, MemoryProposal, TaskSummary, TeamSummary } from '@latch-code/protocol'
 import { waitsOnYou } from '../sessions.ts'
 import { composerGate } from '../core/permissions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -62,6 +62,11 @@ export function teamDecisions(snapshot: TeamSnapshot, stopping: ReadonlySet<stri
   const index = agentIndex(snapshot)
   const waiting = sourceId ? (index.bySource.get(sourceId) ?? []) : index.decisions
   return waiting.filter(item => !stopping.has(item.target.id))
+}
+
+/* Skills, schedules and outside material always require their own preview and decision. */
+export function trustedWorkbenchMemories(proposals: readonly MemoryProposal[]) {
+  return proposals.filter(item => item.state === 'pending' && item.kind === undefined && item.external === false)
 }
 
 export interface DelegatedWorkItem {

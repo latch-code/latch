@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { AppSnapshot, CustomAgent, CustomAgentDetail, MemoryProposalList } from '@latch-code/protocol'
+import type { AgentLearning, AppSnapshot, CustomAgent, CustomAgentDetail, MemoryProposalList, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-memory'
@@ -122,7 +123,7 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
     // 保存: only the Host's answer shows it saved, with when it takes effect on this external Harness.
     await inferred.getByRole('button', { name: '保存', exact: true }).click()
     await inferred.getByText('已保存').waitFor()
-    await inferred.getByText('清空上下文后生效').waitFor()
+    await inferred.getByText('下一轮对话生效').waitFor()
     await page.mouse.move(0, 0)
     await expect.poll(() => opacity(footer)).toBe('0')
     await footer.getByRole('button', { name: '复制', exact: true }).focus()
@@ -255,8 +256,583 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
         await view.screenshot({ path: `${OUT}/memory-${width}-${scheme}.png` })
         await sized.close()
       }
+
+    // Skill proposal (`propose_skill`): preview SKILL.md in conversation and save directly into `ownSkills`.
+    const skillCtx = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'light',
+      reducedMotion: 'reduce',
+    })
+    await stillMotion(skillCtx)
+    const skillPage = await skillCtx.newPage()
+    skillPage.setDefaultTimeout(15_000)
+    await fullScopeBrowser(skillPage, host, owner, '技能提议 1440')
+    await openTopic(skillPage, '资料助手')
+    const skillInput = skillPage.getByRole('textbox', { name: '继续对话', exact: true })
+    await skillInput.fill(
+      `propose-skill ${JSON.stringify({
+        name: '评审回归排查',
+        description: '离线评测出现失败样本时使用',
+        content: '1. 先核对 JSONL 基线差异\n2. 运行 check:quick 与定向单测',
+        reason: '与用户验证通过的排查套路',
+      })}`,
+    )
+    await skillInput.press('Meta+Enter')
+    const skillRow = skillPage.getByRole('group', { name: '技能提议' }).filter({ hasText: '评审回归排查' })
+    await skillRow.waitFor()
+    await skillRow.getByText('新增技能').waitFor()
+    await skillRow.getByText('1. 先核对 JSONL 基线差异').waitFor()
+    await motionEnded(skillPage)
+    await noHorizontalOverflow(skillPage)
+    await skillPage.screenshot({ path: `${OUT}/skill-proposal-1440-light.png` })
+    await skillRow.getByRole('button', { name: '保存技能', exact: true }).click()
+    await skillRow.getByText('已保存到专属技能').waitFor()
+    await skillRow.getByText('下一轮对话生效').waitFor()
+    expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).agent.ownSkills).toEqual([
+      expect.objectContaining({
+        name: '评审回归排查',
+        description: '离线评测出现失败样本时使用',
+      }),
+    ])
+    await skillCtx.close()
   } finally {
     await browser?.close()
+    await host.close()
+  }
+})
+
+it('shapes persona and 身份.md, edits shared 关于你 without 通用, filters core/categorized memories, and jumps to joined rooms across widths', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost()
+  let browser: Browser | undefined
+  try {
+    browser = await chromium.launch(browserLaunchOptions())
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '专业 Reviewer',
+        description: '代码与算法评审搭档',
+        persona: {
+          style: 'rigorous',
+          voice: '克制敏锐，直指边界漏洞',
+          boundaries: '区分阻塞性缺陷与可选建议，不声称已合入 PR',
+        },
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '评审结论先行，附上行号与最小验证方法。',
+        skills: [],
+      },
+    })
+    await owner.json('agent-rooms', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        title: 'Eval 算法讨论交流群',
+        memberIds: [agent.id],
+      },
+    })
+    for (const [content, pinned, category] of [
+      ['离线评测集统一归档为 JSONL 格式', true, 'decision'],
+      ['评审报告控制在一页以内，先给结论', true, 'preference'],
+      ['核心网关超时阈值为 30 秒', false, 'knowledge'],
+      ['避免在长临时路径下创建 Unix 套接字', false, 'lesson'],
+    ] as const) {
+      await owner.json(`custom-agents/${agent.id}/memories`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), content, pinned, category },
+      })
+    }
+
+    for (const [width, height, scheme] of [
+      [1440, 900, 'light'],
+      [1440, 900, 'dark'],
+      [820, 1080, 'light'],
+      [390, 844, 'dark'],
+    ] as const) {
+      const phone = width < 768
+      const context = await browser.newContext({
+        viewport: { width, height },
+        colorScheme: scheme,
+        reducedMotion: 'reduce',
+        hasTouch: width < 1024,
+      })
+      await stillMotion(context)
+      const page = await context.newPage()
+      page.setDefaultTimeout(15_000)
+      await fullScopeBrowser(page, host, owner, `人格 ${width} ${scheme}`)
+
+      if (phone)
+        await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+      else if (width < 1024)
+        await page
+          .getByRole('navigation', { name: '工作台导航', exact: true })
+          .getByRole('button', { name: '我的 Agent', exact: true })
+          .click()
+      else await place(page, '我的 Agent').click()
+
+      await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
+
+      // Verify Scheme A 1v1 Colleague Opening Stage (first-person greeting, joined room awareness & contextual starter).
+      const opening = page.getByRole('region', { name: '专业 Reviewer的开场', exact: true })
+      await opening.waitFor()
+      await expect.poll(() => opening.textContent()).toContain('我是 专业 Reviewer，你的代码与算法评审搭档。')
+      await expect.poll(() => opening.textContent()).toContain('克制敏锐，直指边界漏洞')
+      await expect.poll(() => opening.textContent()).toContain('Eval 算法讨论交流群')
+      await expect.poll(() => opening.textContent()).toContain('总结最近在「Eval 算法讨论交流群」的结论')
+      await expect.poll(() => opening.textContent()).toContain('帮我审阅一段代码或方案')
+
+      await page.locator('.topbar').getByRole('button', { name: '专业 Reviewer 的资料', exact: true }).first().click()
+      const profile = (phone ? page.getByRole('dialog', { name: '专业 Reviewer', exact: true }) : page).getByRole('region', {
+        name: '专业 Reviewer 的资料',
+        exact: true,
+      })
+      await profile.waitFor()
+      await expect.poll(() => profile.textContent()).toContain('严谨审慎')
+      await expect.poll(() => profile.textContent()).toContain('克制敏锐，直指边界漏洞')
+      await expect.poll(() => profile.textContent()).toContain('Eval 算法讨论交流群')
+
+      // Edit shared 关于你 on the first pass and verify subsequent devices see it immediately in the compact bar.
+      if (width === 1440 && scheme === 'light') {
+        const shared = profile.getByRole('region', { name: '关于你', exact: true })
+        await shared.getByRole('button', { name: '填写', exact: true }).click()
+        await shared.getByRole('textbox', { name: '关于你', exact: true }).fill('技术栈为 TypeScript 与 pnpm，沟通偏好结论先行。')
+        await shared.getByRole('button', { name: '保存', exact: true }).click()
+        await shared.getByRole('button', { name: '编辑', exact: true }).waitFor()
+        await expect.poll(() => shared.textContent()).toContain('技术栈为 TypeScript 与 pnpm，沟通偏好结论先行。')
+      } else {
+        await expect
+          .poll(() => profile.getByRole('region', { name: '关于你', exact: true }).textContent())
+          .toContain('技术栈为 TypeScript 与 pnpm，沟通偏好结论先行。')
+      }
+
+      await motionEnded(page)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUT}/persona-profile-${width}-${scheme}.png` })
+
+      if (width === 1440 && scheme === 'light') {
+        // Open on-demand 身份.md Contract Dialog from Profile header, capture modal screenshot, then jump to Settings.
+        await profile.getByRole('button', { name: '身份.md', exact: true }).click()
+        const identityModal = page.locator('dialog.agent-identity-dialog[open]')
+        await identityModal.waitFor()
+        await expect.poll(() => identityModal.textContent()).toContain('与会话指令同源')
+        await expect.poll(() => identityModal.textContent()).toContain('「Eval 算法讨论交流群」')
+        await motionEnded(page)
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: `${OUT}/persona-identity-modal-1440-light.png` })
+
+        await identityModal.getByRole('button', { name: '去设置编辑', exact: true }).click()
+        await profile.getByRole('button', { name: '预览 身份.md' }).click()
+        await expect.poll(() => profile.locator('.agent-identity-pre').textContent()).toContain('评审结论先行')
+        await motionEnded(page)
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: `${OUT}/persona-settings-1440-light.png` })
+
+        await profile.getByRole('button', { name: '专业 Reviewer', exact: true }).click()
+        await profile.getByRole('button', { name: 'Eval 算法讨论交流群', exact: true }).click()
+        await expect.poll(async () => (await page.locator('.topbar').allTextContents()).join(' ')).toContain('Eval 算法讨论交流群')
+      }
+      await context.close()
+    }
+  } finally {
+    await browser?.close()
+    await host.close()
+  }
+})
+
+it('shows how a personal skill was learned, used and rated across versions, and restores the old method', async () => {
+  await mkdir(OUT, { recursive: true })
+  const skill = { name: '发布前检查', description: '每次发布前核对测试报告', content: '先核对失败用例。' }
+  const host = await startTestHost({
+    providerId: 'learning-model',
+    plugins: [
+      {
+        id: 'skill-fixture',
+        name: 'Skill fixture',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider({
+            id: 'learning-model',
+            name: 'Local',
+            model: 'test',
+            async *stream({ messages, tools }) {
+              const last = messages.at(-1)!
+              const improve = messages.findLast(m => m.role === 'user')?.content.includes('改进步骤')
+              const propose =
+                improve
+                && last.role === 'tool'
+                && last.content.includes('"action":"history"')
+                && last.content.includes('"reworked":1')
+                && last.content.includes('要核对前后两次耗时')
+              if (last.role === 'user' || propose) {
+                const name = propose ? 'propose_skill' : 'use_personal_skill'
+                if (tools?.some(tool => tool.name === name)) {
+                  yield {
+                    type: 'tool-call',
+                    call: {
+                      id: randomUUID(),
+                      name,
+                      arguments: propose
+                        ? { ...skill, content: '先核对失败用例，再比对耗时变化。', reason: '上次还需要手动补查耗时。' }
+                        : { action: improve ? 'history' : 'apply', name: skill.name },
+                    },
+                  }
+                  yield { type: 'finish', reason: 'tool-calls' }
+                  return
+                }
+              }
+              // Rerun the same fixed report. Read the current Host instructions only, never the proposal or the version number.
+              const procedure = messages
+                .filter(m => m.role === 'system')
+                .map(m => m.content)
+                .join('\n')
+              const report = { failed: '支付用例', previous: 20, current: 30 }
+              const findings = []
+              if (procedure.includes('先核对失败用例')) findings.push(`${report.failed}失败`)
+              if (procedure.includes('再比对耗时变化'))
+                findings.push(`耗时增加 ${Math.round((report.current / report.previous - 1) * 100)}%`)
+              yield { type: 'text', text: improve ? '请确认改进建议。' : findings.join('，') || '未取得检查步骤' }
+              yield { type: 'finish', reason: 'stop' }
+            },
+          })
+        },
+      },
+    ],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '发布助手',
+        description: '核对发布风险',
+        harnessId: 'standard',
+        mode: 'agent',
+        model: { providerId: 'learning-model', model: 'test' },
+        skills: [],
+        ownSkills: [{ ...skill, id: randomUUID() }],
+      },
+    })
+    const base = 'custom-agents/' + agent.id
+    const history = async () => (await owner.json<AgentLearning>(base + '/learning')).histories[0]!
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: '核对周一的发布报告' },
+    })
+    const idle = () => expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
+    const ask = async (prompt: string) => {
+      await owner.json('tasks/' + sessionId + '/prompt', { method: 'POST', body: { requestId: randomUUID(), prompt } })
+      await idle()
+    }
+    await idle()
+    expect((await history()).uses).toMatchObject([{ version: 1, settled: true, task: '核对周一的发布报告' }])
+    const answer = async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).messages.findLast(m => m.role === 'assistant')?.text
+    expect(await answer()).toBe('支付用例失败')
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(10000)
+    await fullScopeBrowser(page, host, owner, '学习记录')
+    const reads: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'GET' && request.url().endsWith('/custom-agents/learning-overview')) reads.push('overview')
+      if (request.method() === 'GET' && request.url().includes(base + '/learning'))
+        reads.push(request.url().includes('?session=') ? 'references' : 'history')
+    })
+    await openTopic(page, agent.name)
+    const feedback = page.getByRole('group', { name: '本轮采用的技能' }).last()
+    await feedback.getByRole('button', { name: '返工后通过', exact: true }).click()
+    await expect.poll(async () => (await history()).uses[0]?.assessment).toBe('reworked')
+    await feedback.getByRole('button', { name: '补充原因', exact: true }).click()
+    await feedback.getByRole('textbox', { name: '下次具体要改什么？' }).fill('要核对前后两次耗时')
+    await feedback.getByRole('button', { name: '保存原因', exact: true }).click()
+    await expect.poll(async () => (await history()).uses[0]?.correction).toBe('要核对前后两次耗时')
+    expect(await page.evaluate(() => JSON.stringify(localStorage).includes('要核对前后两次耗时'))).toBe(false)
+    await feedback.getByRole('button', { name: '起草改进请求', exact: true }).click()
+    const editor = page.getByRole('textbox', { name: '继续对话', exact: true })
+    await expect.poll(() => promptValue(editor)).toContain('发布前检查')
+    expect((await history()).current.version).toBe(1)
+    await editor.press('Meta+Enter')
+    const proposal = page.getByRole('group', { name: '技能提议' })
+    await proposal.getByText('更新技能', { exact: true }).waitFor()
+    await expect.poll(() => proposal.locator('.skill-proposal-body').first().textContent()).toBe(skill.description + '\n' + skill.content)
+    await expect
+      .poll(() => proposal.locator('.skill-proposal-body').last().textContent())
+      .toBe(skill.description + '\n先核对失败用例，再比对耗时变化。')
+    expect(await proposal.locator('.skill-text-new').textContent()).toBe('，再比对耗时变化')
+    await proposal.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: OUT + '/skill-update.png' })
+    await proposal.getByRole('button', { name: '确认更新', exact: true }).click()
+    await expect.poll(async () => (await history()).current.version).toBe(2)
+    await ask('核对周二的发布报告')
+    expect(await answer()).toBe('支付用例失败，耗时增加 50%')
+    expect((await history()).uses).toMatchObject([
+      { version: 2, settled: true },
+      { version: 1, assessment: 'reworked' },
+    ])
+    await page.getByText('支付用例失败，耗时增加 50%', { exact: true }).last().waitFor()
+    await feedback.getByRole('button', { name: '一次通过', exact: true }).waitFor()
+    expect(reads).toContain('references')
+    expect(reads).not.toContain('history')
+    await expect.poll(() => proposal.locator('button').first().getAttribute('aria-expanded')).toBe('false')
+    await motionEnded(page)
+    await noHorizontalOverflow(page)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await motionEnded(page)
+      await page.screenshot({ path: `${OUT}/answer-1440-${colorScheme}.png` })
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    await feedback.getByRole('button', { name: '一次通过', exact: true }).click()
+    await expect.poll(async () => (await history()).uses[0]?.assessment).toBe('passed')
+    const show = async (view: Page) => {
+      const version = view
+        .getByRole('group', { name: '本轮采用的技能' })
+        .last()
+        .getByRole('button', { name: /发布前检查.*V2/u })
+      await version.waitFor()
+      await version.click()
+      const panel = view.getByRole('tabpanel', { name: '技能记录', exact: true })
+      await panel.getByText('核对周二的发布报告', { exact: true }).waitFor()
+      return panel
+    }
+    const panel = await show(page)
+    await panel.getByText('本次采用', { exact: true }).waitFor()
+    await panel.getByText('要核对前后两次耗时', { exact: true }).waitFor()
+    expect(reads).toContain('history')
+    const selected = panel.locator('.agent-skill-use[data-selected]')
+    const rating = selected.getByRole('button', { name: '更改评价', exact: true })
+    await rating.click()
+    await selected.getByRole('button', { name: '返工后通过', exact: true }).focus()
+    await page.keyboard.press('Escape')
+    await expect.poll(() => rating.evaluate(el => el === document.activeElement)).toBe(true)
+    expect((await history()).uses[0]?.assessment).toBe('passed')
+    await expect.poll(() => panel.locator('.agent-step-preview .skill-text-new').first().textContent()).toContain('再比对耗时变化')
+    const source = panel.getByText('适用时机与来源', { exact: true }).first()
+    await source.click()
+    await panel.getByRole('button', { name: '提议来源', exact: true }).first().waitFor()
+    await source.click()
+    await source.evaluate(el => {
+      if (el instanceof HTMLElement) el.blur()
+    })
+    await panel.getByText('一次通过 1 / 1', { exact: true }).waitFor()
+    await panel.getByText('上版末次 · 返工后通过 → 新版首次 · 一次通过', { exact: true }).waitFor()
+    for (const width of [1440, 768, 390]) {
+      let view = page
+      if (width !== 1440) {
+        const sized = await browser.newContext({
+          viewport: { width, height: width === 390 ? 844 : 1024 },
+          reducedMotion: 'reduce',
+          hasTouch: true,
+        })
+        await stillMotion(sized)
+        view = await sized.newPage()
+        view.setDefaultTimeout(10000)
+        await fullScopeBrowser(view, host, owner, '技能记录 ' + width)
+        await view
+          .getByRole('navigation', { name: width === 390 ? '主导航' : '工作台导航', exact: true })
+          .getByRole('button', { name: '我的 Agent', exact: true })
+          .click()
+        await view.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
+        await view
+          .getByRole('group', { name: '本轮采用的技能' })
+          .last()
+          .getByRole('button', { name: /发布前检查.*V2/u })
+          .waitFor()
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await view.emulateMedia({ colorScheme })
+          await motionEnded(view)
+          await noHorizontalOverflow(view)
+          await view.screenshot({ path: `${OUT}/answer-${width}-${colorScheme}.png` })
+        }
+        await show(view)
+      }
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await view.emulateMedia({ colorScheme })
+        await motionEnded(view)
+        await noHorizontalOverflow(view)
+        await view.screenshot({ path: `${OUT}/skill-history-${width}-${colorScheme}.png` })
+      }
+      if (view !== page) await view.context().close()
+    }
+    await panel.getByText('以往版本', { exact: true }).click()
+    await panel.getByRole('button', { name: '恢复 V1', exact: true }).click()
+    await page.getByRole('button', { name: '恢复此版本', exact: true }).click()
+    await expect
+      .poll(async () => (await history()).current)
+      .toMatchObject({ version: 3, origin: 'restore', fromVersion: 1, skill: { content: skill.content } })
+    expect((await history()).uses.map(item => item.assessment)).toEqual(['passed', 'reworked'])
+    await panel.getByText('当前版本 V3', { exact: true }).waitFor()
+    await panel.locator('.agent-skill-use[data-selected]').getByText('V2', { exact: true }).waitFor()
+    expect(await panel.getByRole('button', { name: '恢复 V2', exact: true }).count()).toBe(1)
+    await panel.getByText('核对周二的发布报告', { exact: true }).click()
+    await page.locator('.transcript [data-search-target]').getByText('核对周二的发布报告', { exact: true }).waitFor()
+    await ask('核对周三的发布报告')
+    expect(await answer()).toBe('支付用例失败')
+    expect((await history()).uses.map(use => use.version)).toEqual([3, 2, 1])
+    // Two corrections for V3 and another unrated run. Neither V1's correction nor V2's pass belongs in this group.
+    const rateLatest = async (version: number, assessment: 'passed' | 'reworked' | 'failed', correction?: string) => {
+      const latest = (await history()).uses[0]
+      expect(latest).toMatchObject({ version, settled: true })
+      expect(latest.assessment).toBeUndefined()
+      await owner.json(base + '/learning/assess', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          useId: latest.id,
+          baseRevision: latest.revision,
+          assessment,
+          ...(correction ? { correction } : {}),
+        },
+      })
+    }
+    await rateLatest(3, 'reworked', '缺少耗时对比')
+    await ask('核对周四的发布报告')
+    await rateLatest(3, 'reworked', '应标出增加的时间')
+    await ask('核对周五的发布报告')
+    if (!(await panel.isVisible())) {
+      await feedback.getByRole('button', { name: /发布前检查.*V3/u }).click()
+    }
+    const filters = panel.getByRole('group', { name: '筛选技能记录', exact: true })
+    await filters.getByRole('button', { name: '待评价 1', exact: true }).click()
+    await panel.getByText('核对周五的发布报告', { exact: true }).waitFor()
+    expect(await panel.locator('.agent-skill-use').count()).toBe(1)
+    await page.keyboard.press('ArrowRight')
+    await panel.getByText('2 次评价中，2 次返工后通过', { exact: true }).waitFor()
+    expect(await panel.locator('.agent-skill-use').count()).toBe(2)
+    for (const reason of ['缺少耗时对比', '应标出增加的时间']) await panel.getByText(reason, { exact: true }).waitFor()
+    expect(await panel.innerText()).not.toContain('要核对前后两次耗时')
+    const captureLearning = async (scene: string, region: Locator, action: Locator) => {
+      for (const [width, height] of [
+        [390, 844],
+        [768, 1024],
+        [1440, 900],
+      ] as const) {
+        await page.setViewportSize({ width, height })
+        await reachable(action)
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          await motionEnded(page)
+          await noHorizontalOverflow(page, region)
+          await page.screenshot({ path: `${OUT}/${scene}-${width}-${colorScheme}.png`, animations: 'disabled' })
+        }
+      }
+    }
+    const repeated = filters.getByRole('button', { name: '多次返工 1 版', exact: true })
+    await captureLearning('skills-review', filters, repeated)
+    const note = panel.getByRole('textbox', { name: '下次具体要改什么？', exact: true })
+    await panel.getByRole('button', { name: '修改原因', exact: true }).first().click()
+    await note.fill('未保存的修改')
+    await filters.getByRole('button', { name: '待评价 1', exact: true }).click()
+    expect(await note.count()).toBe(0)
+    await repeated.click()
+    expect(await note.inputValue()).toBe('未保存的修改')
+    expect(await repeated.evaluate(el => el === document.activeElement)).toBe(true)
+    await note.press('Escape')
+    expect((await history()).uses[1]?.correction).toBe('应标出增加的时间')
+    await ask('核对周六的发布报告')
+    await filters.getByRole('button', { name: '待评价 2', exact: true }).click()
+    const rate = panel.getByRole('button', { name: '评价这次任务', exact: true })
+    await rate.first().press('Enter')
+    await panel.getByRole('button', { name: '不参与对比', exact: true }).press('Enter')
+    await expect.poll(async () => (await history()).uses[0]?.assessment).toBe('unrelated')
+    await expect.poll(() => filters.getByRole('button', { name: '待评价 1', exact: true }).getAttribute('aria-pressed')).toBe('true')
+    await expect.poll(() => rate.evaluate(el => el === document.activeElement && !el.hasAttribute('aria-disabled'))).toBe(true)
+    await page.keyboard.press('Enter')
+    await panel.getByRole('button', { name: '一次通过', exact: true }).press('Enter')
+    await expect.poll(async () => (await history()).uses[1]?.assessment).toBe('passed')
+    const all = filters.getByRole('button', { name: '全部', exact: true })
+    await expect.poll(() => all.getAttribute('aria-pressed')).toBe('true')
+    await expect.poll(() => all.evaluate(el => el === document.activeElement)).toBe(true)
+    expect(await filters.getByRole('button', { name: /待评价/u }).count()).toBe(0)
+    await filters.getByRole('button', { name: '多次返工 1 版', exact: true }).click()
+    await panel.getByText('3 次评价中，2 次返工后通过', { exact: true }).waitFor()
+
+    // The overview needs one summary, even through a layout change. Full history stays behind the explicit click.
+    await page.getByRole('button', { name: '关闭资料', exact: true }).click()
+    const original = '保留我的发布清单'
+    await editor.fill(original)
+    await expect.poll(() => promptValue(editor)).toBe(original)
+    const overview = page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first()
+    reads.length = 0
+    await overview.click()
+    const recent = page.getByRole('region', { name: '最近的技能', exact: true })
+    const update = recent.locator('button[data-skill-update]')
+    const summary = await update.innerText()
+    for (const text of [skill.name, 'V3', '采用 4 次', '一次通过 1 / 3', '返工后通过 2 次', '核对返工记录']) expect(summary).toContain(text)
+    for (const text of ['缺少耗时对比', '应标出增加的时间', skill.content]) expect(await recent.textContent()).not.toContain(text)
+    await captureLearning('overview-learning', recent, update)
+    await update.hover()
+    const detail = recent.getByRole('tooltip').filter({ hasText: '3 次可比评价 · 2 条纠正' })
+    await detail.waitFor()
+    expect(await update.getAttribute('aria-describedby')).toBe(await detail.getAttribute('id'))
+    expect(reads.filter(item => item !== 'references')).toEqual(['overview'])
+    await update.click()
+    const stats = panel.locator('.agent-skill-stats')
+    const scores = stats.locator('.agent-skill-score')
+    await scores.first().getByText('33%', { exact: true }).waitFor()
+    expect(await scores.first().innerText()).toContain('一次通过 1 / 3')
+    expect(await stats.locator('[data-decline]').count()).toBe(0)
+    expect(reads).toContain('history')
+    const improve = stats.getByRole('button', { name: '起草改进请求', exact: true })
+    const messages = async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).messages.length
+    const before = await messages()
+    await improve.click()
+    await expect.poll(() => promptValue(editor)).toContain('「发布前检查」V3')
+    const draft = await promptValue(editor)
+    expect(draft.startsWith(original + '\n')).toBe(true)
+    for (const text of ['缺少耗时对比', '应标出增加的时间']) expect(draft).not.toContain(text)
+    expect(await messages()).toBe(before)
+    await editor.fill('')
+
+    // V3 passes 3 of 5 comparable tasks. A manual change omits the failure check, and V4 passes none of 3.
+    for (const name of ['退款', '对账']) {
+      await ask(`核对${name}服务的发布报告`)
+      await rateLatest(3, 'passed')
+    }
+    const current = await owner.json<AgentLearning>(base + '/learning')
+    await owner.json(base, {
+      method: 'PATCH',
+      body: {
+        requestId: randomUUID(),
+        baseRevision: current.revision,
+        ownSkills: [{ ...current.histories[0].current.skill, content: '先汇总发布范围，再比对耗时变化。' }],
+      },
+    })
+    await overview.click()
+    await expect.poll(() => update.innerText()).toContain('这一版还没用过')
+    expect(await update.innerText()).toContain('V4')
+    expect(await update.innerText()).not.toContain('一次通过')
+    await update.click()
+    await scores.first().getByText('采用 0 次', { exact: true }).waitFor()
+    expect(await improve.count()).toBe(0)
+    for (const name of ['登录', '订单', '支付']) {
+      await ask(`核对${name}模块的报告`)
+      expect(await answer()).toBe('耗时增加 50%')
+      await rateLatest(4, name === '支付' ? 'failed' : 'reworked', `遗漏${name}模块的失败用例`)
+    }
+    await expect.poll(() => stats.locator('[data-decline]').textContent()).toBe('一次通过率较上版下降 60 个百分点')
+    for (const text of ['V4', '采用 3 次', '一次通过 0 / 3', '0%', '返工 2', '未通过 1'])
+      await scores.first().getByText(text, { exact: true }).waitFor()
+    await scores.nth(1).getByText('一次通过 3 / 5', { exact: true }).waitFor()
+    await scores.nth(1).getByText('可比评价 5', { exact: true }).waitFor()
+    await scores.nth(2).getByText('不足 3 次', { exact: true }).waitFor()
+    await page.getByRole('region', { name: '上次回复', exact: true }).getByText('耗时增加 50%', { exact: true }).waitFor()
+    await stats.getByText(/核对任务难度/u).waitFor()
+    const check = stats.getByRole('button', { name: '核对原任务', exact: true })
+    await captureLearning('skills-outcomes', stats, check)
+    await check.click()
+    await page.locator('.transcript [data-search-target]').getByText('核对支付模块的报告', { exact: true }).waitFor()
+    await overview.click()
+    await expect.poll(() => update.innerText()).toContain('较上版下降 60 个百分点')
+    for (const text of ['对照上版', '一次通过 0 / 3', '返工后通过 2 次', '未通过 1 次']) expect(await update.innerText()).toContain(text)
+    expect(await update.innerText()).not.toContain('遗漏支付模块的失败用例')
+  } finally {
+    await browser.close()
     await host.close()
   }
 })

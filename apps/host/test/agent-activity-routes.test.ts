@@ -16,6 +16,7 @@ import type {
   TaskDetail,
 } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
+import { resultContent } from '../src/agent-activity.ts'
 import { saveFromProposal } from '../src/routes/automations.ts'
 import type { Automations } from '../src/automations.ts'
 import type { AgentActor } from '../src/custom-agents.ts'
@@ -28,7 +29,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
-/** Proposes a schedule when asked: `schedule` with a good plan, `schedule bad` with one the scheduler refuses. */
+/** Proposes a schedule when asked: `schedule` with a good plan, `schedule bad` with one the scheduler refuses; supports quiet patrol testing. */
 const plugin: HarnessPlugin = {
   id: 'scheduling-provider',
   name: 'fixture',
@@ -42,6 +43,16 @@ const plugin: HarnessPlugin = {
       async *stream({ messages, tools }) {
         const last = messages.at(-1)
         const asked = last?.role === 'user' ? JSON.stringify(last) : ''
+        if (asked.includes('patrol-all-clear')) {
+          yield { type: 'text', text: '巡检完毕，全部服务响应正常。\n[LATCH_QUIET_OK]' }
+          yield { type: 'finish', reason: 'stop' }
+          return
+        }
+        if (asked.includes('patrol-alert')) {
+          yield { type: 'text', text: '巡检发现磁盘占用达到 94%，请尽快处理。' }
+          yield { type: 'finish', reason: 'stop' }
+          return
+        }
         if (asked.includes('schedule') && tools.some(tool => tool.name === 'propose_schedule')) {
           const plan = asked.includes('bad') ? { kind: 'hourly', time: '08:00' } : { kind: 'weekdays', time: '08:30' }
           yield {
@@ -426,4 +437,98 @@ test('a card bound to a session that is not private never reaches that session�
     expect(detail).not.toHaveProperty('results')
     expect(JSON.stringify(detail)).not.toContain('私有的回复')
   }
+})
+
+test('only an unambiguous final patrol marker and confirmed unchanged files may suppress the result', () => {
+  const marker = '[LATCH_QUIET_OK]'
+  const clear = `正常\n${marker}`
+  const detail = (text: string): TaskDetail => ({
+    summary: { id: 'patrol', title: '巡检', harnessId: 'standard', updatedAt: '', status: 'idle' },
+    messages: [{ id: 'answer', role: 'assistant', text }],
+    approvals: [],
+    liveText: '',
+    cursor: 0,
+  })
+  const enabled = { quietWhenIdle: true }
+  expect(resultContent('completed', detail(clear), [], undefined, enabled)).toEqual({ reply: '正常', quiet: true })
+  expect(resultContent('completed', detail(clear), [])).toEqual({ reply: clear })
+  for (const text of [`有异常，不应输出 ${marker} 标记。`, `异常 ${marker}`, `${marker}\n异常`, `${marker}\n${marker}`])
+    expect(resultContent('completed', detail(text), [], undefined, enabled)).toEqual({ reply: text })
+  expect(resultContent('completed', detail(clear), undefined, undefined, enabled)).toEqual({ reply: clear })
+  expect(resultContent('failed', detail(clear), [], undefined, enabled).quiet).toBeUndefined()
+  expect(resultContent('completed', detail(clear), [{ root: 'root', path: 'a', status: 'M' }], undefined, enabled).quiet).toBeUndefined()
+  for (const flag of ['outputsPending', 'outputsUnavailable', 'outputsTruncated'] as const) {
+    const pending = detail(clear)
+    pending.messages[0]![flag] = true
+    expect(resultContent('completed', pending, [], undefined, enabled).quiet).toBeUndefined()
+  }
+})
+
+test('quietWhenIdle marks clean [LATCH_QUIET_OK] patrol runs quiet and suppresses schedule-result notifications while alerting on anomalies', async () => {
+  const { owner, agent } = await fixture()
+  const patrol = await owner.json<Automation>('automations', {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      name: '每小时健康巡检',
+      customAgentId: agent.id,
+      prompt: 'patrol-all-clear',
+      schedule: { kind: 'interval', hours: 4, time: '09:00' },
+      notify: true,
+      quietWhenIdle: true,
+    },
+  })
+  expect(patrol.quietWhenIdle).toBe(true)
+
+  await owner.json(`automations/${patrol.id}/run`, { method: 'POST', body: { requestId: randomUUID() } })
+  await expect
+    .poll(async () => (await owner.json<AutomationDetail>(`automations/${patrol.id}`)).automation.lastRun?.state, { timeout: 8000 })
+    .toBe('completed')
+
+  const quietDetail = await owner.json<AutomationDetail>(`automations/${patrol.id}`)
+  expect(quietDetail.automation.lastRun?.quiet).toBe(true)
+  const quietSessionId = quietDetail.automation.lastRun?.sessionId
+  const cards = (await owner.json<ScheduleResultList>(`custom-agents/${agent.id}/results`)).results
+  expect(cards).toHaveLength(1)
+  expect(cards[0]).toMatchObject({
+    quiet: true,
+    reply: '巡检完毕，全部服务响应正常。',
+  })
+  const snapAfterQuiet = await owner.json<AppSnapshot>('snapshot')
+  expect((snapAfterQuiet.notifications?.items ?? []).filter(item => item.sessionId === quietSessionId)).toEqual([])
+
+  // Now switch the patrol prompt to report an anomaly (without [LATCH_QUIET_OK]): notification MUST fire!
+  const updated = await owner.json<Automation>(`automations/${patrol.id}`, {
+    method: 'PATCH',
+    body: {
+      requestId: randomUUID(),
+      baseRevision: quietDetail.automation.revision,
+      prompt: 'patrol-alert',
+    },
+  })
+  await owner.json(`automations/${updated.id}/run`, { method: 'POST', body: { requestId: randomUUID() } })
+  await expect
+    .poll(
+      async () => {
+        const latest = (await owner.json<AutomationDetail>(`automations/${updated.id}`)).automation.lastRun
+        return latest?.sessionId !== quietSessionId && latest?.state === 'completed'
+      },
+      { timeout: 8000 },
+    )
+    .toBe(true)
+  const alertDetail = await owner.json<AutomationDetail>(`automations/${updated.id}`)
+  expect(alertDetail.automation.lastRun?.quiet).toBeUndefined()
+  const alertSessionId = alertDetail.automation.lastRun?.sessionId
+  const snapshot = await owner.json<AppSnapshot>('snapshot')
+  expect(snapshot.automations?.find(item => item.id === patrol.id)?.quietRuns).toEqual([
+    expect.objectContaining({ sessionId: quietSessionId }),
+  ])
+  expect(snapshot.notifications?.items.some(item => item.sessionId === quietSessionId)).toBe(false)
+  await expect
+    .poll(async () =>
+      (await owner.json<AppSnapshot>('snapshot')).notifications?.items.some(
+        item => item.sessionId === alertSessionId && item.kind === 'schedule-result',
+      ),
+    )
+    .toBe(true)
 })

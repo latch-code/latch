@@ -2325,6 +2325,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'agent-mention-secret': '消息中可能含有密钥或其他凭据。请移除后再发给对方。',
     'app-import-secret': '草稿里有文件像含有密钥，没有导入。',
     'clone-url-credentials': '地址里带有凭据，没有克隆。请用这台电脑上 Git 自己的登录。',
+    'dispatch-secret': '验收标准中可能含有密钥或凭据。请移除后重试。',
     'file-secret': '这个文件可能含密钥，只能在 Mac 上确认后显示。',
     'item-secret': '标题像含有密钥，没有保存。',
     'mcp-secret-not-allowed': '这个变量决定加载什么，或它的值像路径或地址。请作为普通变量填写，它会出现在确认里。',
@@ -2428,6 +2429,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'agent-mention-secret': 'This message may contain a key or other credential. Remove it before sending the message to the other Agent.',
     'app-import-secret': 'A file in the draft looks like it contains a key, so nothing was imported.',
     'clone-url-credentials': 'The address contains credentials, so nothing was cloned. Use Git’s own sign-in on this computer.',
+    'dispatch-secret': 'The acceptance criteria may contain a key or credential. Remove it and try again.',
     'file-secret': 'This file may contain keys. It is shown only after confirming on the Mac.',
     'item-secret': 'The title looks like it contains a key, so it was not saved.',
     'mcp-secret-not-allowed':

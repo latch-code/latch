@@ -57,6 +57,7 @@ import type { ProjectSessionContextValue } from '../conversation/ProjectSessionS
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
 import { placeByTime, quotedSummary } from '../handoffs/model.ts'
 import { useTopicSourceReplies } from '../agents/SourceReplies.tsx'
+import { useTopicLearning } from '../agents/TopicLearning.tsx'
 import { useTopicProposals } from '../agents/TopicProposals.tsx'
 import { useSessionBoardProposals } from '../board/SessionProposals.tsx'
 import { MemberLine } from '../teams/MemberLine.tsx'
@@ -376,6 +377,7 @@ export function ConversationView({
   )
   const sourceReplies = useTopicSourceReplies(shell, current, projection.turns, showTranscript)
   const placeProposals = useTopicProposals(shell, current)
+  const placeLearning = useTopicLearning(shell, current)
   const placeResults = useTopicResults(shell, current)
   const placeBoard = useSessionBoardProposals(shell, current)
   const ownTeams = useMemo(() => (current ? teamsOf(snapshot.teams, current.summary.id) : []), [snapshot.teams, current?.summary.id])
@@ -795,6 +797,7 @@ export function ConversationView({
   const transcriptPlaced = useMemo(() => {
     if (
       !returned.length
+      && !placeLearning
       && !placeProposals
       && !placeResults
       && !placeBoard
@@ -814,7 +817,10 @@ export function ConversationView({
         joinPlaced(
           joinPlaced(
             joinPlaced(
-              joinPlaced(returned.length ? placeReturned(turns, grouped?.handoffs) : undefined, placeProposals?.(turns)),
+              joinPlaced(
+                returned.length ? placeReturned(turns, grouped?.handoffs) : undefined,
+                joinPlaced(placeLearning?.(turns), placeProposals?.(turns)),
+              ),
               placeBoard?.(turns),
             ),
             // A team started from a turn's proposal stands where that proposal stood.
@@ -830,6 +836,7 @@ export function ConversationView({
     current?.summary.id,
     projectOwner,
     returned,
+    placeLearning,
     placeProposals,
     placeBoard,
     placeOwnTeams,

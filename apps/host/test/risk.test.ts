@@ -57,6 +57,16 @@ describe('classifyStandardCall', () => {
     })
   })
 
+  it('limits low risk personal skill reporting to the Host-owned tool', () => {
+    const useSkill = call(undefined, 'use_personal_skill')
+    expect(classifyStandardCall(useSkill)).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+    expect(classifyStandardCall({ ...useSkill, hostOwnChat: true })).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall({ ...useSkill, hostOwnChat: true, pluginId: 'third-party' })).toEqual({
+      risk: 'R2',
+      reason: 'unlisted-tool',
+    })
+  })
+
   it('treats the project lookup and room enter_worktree as R0 only when supplied by the Host', () => {
     const lookup = call(undefined, 'list_project_sessions')
     expect(classifyStandardCall(lookup)).toEqual({ risk: 'R2', reason: 'unlisted-tool' })

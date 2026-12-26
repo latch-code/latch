@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { testHarness } from '@latch-code/testkit'
-import type { AppSnapshot, AutomationSummary, HandoffSummary, TaskSummary, TeamSummary } from '@latch-code/protocol'
+import type {
+  Approval,
+  AppSnapshot,
+  AutomationSummary,
+  HandoffSummary,
+  MemoryProposal,
+  TaskSummary,
+  TeamSummary,
+} from '@latch-code/protocol'
 import { openAgent, newTopicShowing } from '../src/agents/chat.ts'
 import { helperRequest } from '../src/agents/HelperCreate.tsx'
 import { openingActions } from '../src/agents/opening.ts'
@@ -11,9 +19,11 @@ import {
   agentWork,
   agentWorkbenchData,
   teamDecisions,
+  trustedWorkbenchMemories,
   workbenchApprovalTasks,
 } from '../src/agents/workbench.ts'
-import { delegatedAttention } from '../src/agents/DelegatedAttention.tsx'
+import { delegatedAttention, delegatedPrompt, delegatedSummary } from '../src/agents/DelegatedAttention.tsx'
+import { approvalActions } from '../src/core/permissions.ts'
 import { agentDeliveryWords } from '../src/agents/model.ts'
 
 const task = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary =>
@@ -49,6 +59,115 @@ const schedule = (id: string, extra: Partial<AutomationSummary> = {}): Automatio
 })
 
 describe('Per-Agent Home workbench projection', () => {
+  it('counts one destination per waiting task and separates questions from uncertain or advisory decisions', () => {
+    const first = task('approval', { status: 'waiting-approval', pendingQuestions: 1 })
+    const question = task('reply', { status: 'waiting-approval', pendingQuestions: 2 })
+    const advisory = task('advisory', { status: 'waiting-approval' })
+    const failure = task('failure', { status: 'failed' })
+    const approval: Approval = {
+      id: 'a',
+      sessionId: first.id,
+      requestedAt: first.updatedAt,
+      toolName: 'write_file',
+      reason: 'review',
+      risk: 'R1',
+    }
+    const snapshot = {
+      device: { dataScope: 'all', scopes: ['view'] },
+      approvals: [approval, { ...approval, id: 'b' }, { ...approval, id: 'c', sessionId: advisory.id, advisory: true }],
+      tasks: [first, question, advisory, failure],
+    } as AppSnapshot
+    const shell = { snapshot, connection: 'connected' as const, statuses: new Map() }
+    const items = new Map(snapshot.tasks.map(target => [target.id, { owner: 'agent', target }]))
+    expect(delegatedSummary(shell, items)).toBe('待审批 1 · 待回答 1 · 待查看 2')
+    const statuses = new Map([['b', { sessionId: first.id, uncertain: { decision: 'allow' as const, optionId: undefined } }]])
+    expect(delegatedSummary({ ...shell, statuses }, items)).toBe('待回答 1 · 待查看 3')
+    expect(delegatedSummary({ ...shell, connection: 'offline' }, items)).toBeUndefined()
+    const restricted = { ...snapshot, device: { ...snapshot.device, dataScope: 'work' as const } }
+    expect(delegatedSummary({ ...shell, snapshot: restricted }, items)).toBeUndefined()
+  })
+
+  it('keeps the request summary tied to the first approval and gives the device restriction before opening it', () => {
+    const target = task('pending', { status: 'waiting-approval' })
+    const approval: Approval = {
+      id: 'first',
+      sessionId: target.id,
+      requestedAt: target.updatedAt,
+      toolName: 'write_file',
+      reason: 'review',
+      risk: 'R1',
+      tool: { toolTitle: '写入文件', locations: ['notes.md'] },
+    }
+    const snapshot = {
+      device: { dataScope: 'all', scopes: ['view'] },
+      approvals: [approval, { ...approval, id: 'second', tool: { toolTitle: '另一项' } }],
+      tasks: [target],
+    } as AppSnapshot
+    const shell = {
+      snapshot,
+      connection: 'connected' as const,
+      statuses: new Map(),
+      gateFor: (request: Approval) => approvalActions(request, snapshot.device),
+    }
+    expect(delegatedPrompt(shell, target)).toMatchObject({
+      action: '查看原请求',
+      label: '待审批',
+      text: '写入文件 notes.md',
+      more: '另有 1 项审批',
+      hint: '这台设备不能允许这一步',
+    })
+    const disconnected = delegatedPrompt({ ...shell, connection: 'offline' }, target)
+    expect(disconnected.text).toBeUndefined()
+    expect(disconnected.more).toBeUndefined()
+    expect(disconnected.hint).toBeUndefined()
+  })
+
+  it('distinguishes a failed run from one needing outcome verification and a question waiting for a reply', () => {
+    const target = task('failure', { status: 'failed', board: { group: 'attention', reason: 'failed' } })
+    const approvals: Approval[] = []
+    const snapshot = { device: { dataScope: 'all', scopes: ['view'] }, approvals, tasks: [target] } as AppSnapshot
+    const shell = {
+      snapshot,
+      connection: 'connected' as const,
+      statuses: new Map(),
+      gateFor: (request: Approval) => approvalActions(request, snapshot.device),
+    }
+    expect(delegatedPrompt(shell, target)).toMatchObject({ label: '执行失败', action: '查看原因', danger: true })
+    expect(
+      delegatedPrompt(shell, { ...target, runEnd: { reason: 'host-stopped', at: target.updatedAt, unknownResultCount: 1 } }),
+    ).toMatchObject({ label: '结果未知', action: '核对结果' })
+    expect(delegatedPrompt(shell, task('reply', { status: 'waiting-approval', pendingQuestions: 1 }))).toMatchObject({
+      label: '待回答',
+      action: '查看问题',
+      question: true,
+    })
+  })
+
+  it('requires individual review of skills, outside material and schedule proposals even when several memories can be saved', () => {
+    const proposal: MemoryProposal = {
+      id: 'p1',
+      content: '用中文回答',
+      state: 'pending',
+      external: false,
+      origin: 'agent',
+      source: { sessionId: 'chat_1' },
+      createdAt: '2026-12-13T09:00:00Z',
+      updatedAt: '2026-12-13T09:00:00Z',
+    }
+    const second = { ...proposal, id: 'p2', content: '先写结论' }
+    expect(
+      trustedWorkbenchMemories([
+        proposal,
+        { ...proposal, id: 'outside', external: true },
+        { ...proposal, id: 'skill', kind: 'skill' },
+        { ...proposal, id: 'schedule', kind: 'schedule' },
+        { ...proposal, id: 'saved', state: 'saved' },
+        { ...proposal, id: 'dismissed', state: 'dismissed' },
+        second,
+      ]),
+    ).toEqual([proposal, second])
+  })
+
   it('lists each readable Code session once, including no-return dispatches and both kinds of team lead', () => {
     const owned = task('chat_1', { agent: { customAgentId: 'agt_1' } })
     const others = task('chat_2', { agent: { customAgentId: 'agt_2' } })

@@ -236,6 +236,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'git.switch': { workspaceId: 'short', requestHash: 'short', fromHash: 'short', toHash: 'short', preHead: 'short' },
   'git.switch.result': { workspaceId: 'short', requestHash: 'short', outcome: 'show', code: 'show', head: 'short' },
   'git.unstage': { sessionId: 'short', requestHash: 'short', files: 'show', lines: 'show' },
+  'agent.skill.history-read': { sessionId: 'short', customAgentId: 'short' },
   'agent.chat.history-searched': { sessionId: 'short' },
   'agent.chat.project-sessions-read': { sessionId: 'short', projectId: 'short' },
   'agent.chat.code-session-inspected': { sessionId: 'short', targetSessionId: 'short', part: 'show' },

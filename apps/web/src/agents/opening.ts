@@ -1,5 +1,6 @@
 import type { AutomationSummary, HelperAbility, TaskMode } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
+import type { AgentTemplate } from './templates.ts'
 
 type ReachId = 'decide' | 'schedule' | 'returned'
 const REACH_IDS: readonly ReachId[] = ['decide', 'schedule', 'returned']
@@ -20,6 +21,26 @@ const COPY = defineCopy(
     scheduleNextPrompt: (name: string) => `「${name}」每次会做什么？`,
     projectPrompt: (name: string) => `帮我梳理「${name}」里的材料，列出最重要的三点，并注明来自哪个文件。`,
     dutyPrompt: (duty: string) => `${duty}。这次的材料或问题是：`,
+    reviewCode: '帮我审阅一段代码或方案',
+    reviewCodePrompt: '帮我审阅下面这段代码或技术方案，先给结论，再列出高风险边界与修改建议：',
+    consultRole: '把待分析的问题交给我',
+    consultRolePrompt: (role: string) => `请作为${role}帮我分析下面的问题，先给结论与关键依据：`,
+    welcome: {
+      chief: { question: '想先推进哪个项目？', hint: '说说目标和难点，我帮你排出优先顺序。' },
+      'pr-review': { question: '这次要审哪个 PR？', hint: '把改动贴给我，我会先指出影响合并的问题，再列改进建议。' },
+      'ci-watch': { question: '哪一步检查没通过？', hint: '贴一段失败日志，我帮你定位出错的位置，给出验证办法。' },
+      standup: { question: '今天想重点看什么？', hint: '把最近的进展发给我，我来整理待办和需要你决定的事。' },
+      research: { question: '你想弄清哪个问题？', hint: '告诉我有哪些备选方案、最看重什么，我帮你比较利弊。' },
+      'issue-triage': { question: '有哪些新 Issue 要看？', hint: '贴几条过来，我帮你归类、排优先级，标出还缺的信息。' },
+      'release-follow': { question: '准备发布哪个版本？', hint: '把发布清单发给我，我会标出还没完成的检查和风险。' },
+      'deps-upgrade': { question: '想先检查哪些依赖？', hint: '把依赖清单和当前版本发给我，我来梳理升级顺序和兼容风险。' },
+      'oncall-handoff': { question: '这班还有哪些事没处理完？', hint: '把值班记录发给我，我来整理当前影响和下一班要跟进的事。' },
+    } satisfies Record<AgentTemplate['id'], { question: string; hint: string }>,
+    greetChoice: (name: string) => `我是 ${name}。想从哪件事开始？`,
+    greetEmpty: (name: string) => `我是 ${name}，随时可以把接下来要推进的事交给我。`,
+    greetRole: (name: string, role: string) => `我是 ${name}，你的${role}。`,
+    greetClause: (name: string, clause: string) => `我是 ${name}，${clause}。`,
+    greetAction: (name: string, action: string) => `我是 ${name}，主要帮你${action}。`,
     rememberPrompt: '记住：',
     summarize: '把材料整理成摘要',
     summarizePrompt: '帮我把下面的材料整理成一页摘要，先写结论，再列三条要点：',
@@ -30,7 +51,7 @@ const COPY = defineCopy(
     remember: '记住一件事',
     dispatchProject: (name: string) => `在「${name}」派一个代码会话`,
     dispatchProjectPrompt: (name: string) => `帮我在「${name}」里拆出第一步，并派出一个独立工作树代码会话来实现：`,
-    dispatchAny: '派一个代码会话',
+    dispatchAny: '安排一个代码任务',
     dispatchAnyPrompt: '帮我选一个项目并派出一个独立工作树代码会话，先跟我确认目标和范围：',
     githubReview: '查看一个 PR 或 Issue',
     githubReviewPrompt: '帮我读取这个 GitHub PR 或 Issue，先给结论，再列出最需要处理的项：',
@@ -57,6 +78,48 @@ const COPY = defineCopy(
     scheduleNextPrompt: (name: string) => `What will “${name}” do each time it runs?`,
     projectPrompt: (name: string) => `Summarize the materials in “${name}” in three key points and name the source file for each one.`,
     dutyPrompt: (duty: string) => `${duty}. Here is what I need this time: `,
+    reviewCode: 'Review a piece of code or plan',
+    reviewCodePrompt:
+      'Review the code or technical plan below—start with the verdict, then list high-risk edge cases and suggested fixes: ',
+    consultRole: 'Hand over an open problem',
+    consultRolePrompt: (role: string) => `As my ${role}, analyze the problem below—lead with your conclusion and key evidence: `,
+    welcome: {
+      chief: { question: 'Which project comes first?', hint: 'Tell me your goal and what’s in the way. I’ll suggest three priorities.' },
+      'pr-review': { question: 'Which PR should we review?', hint: 'Paste the changes and I’ll separate blockers from suggestions.' },
+      'ci-watch': {
+        question: 'Which check failed?',
+        hint: 'Paste the relevant log lines. I’ll help locate the failure and suggest a way to verify it.',
+      },
+      standup: {
+        question: 'What should today’s briefing cover?',
+        hint: 'Send me your updates and I’ll pull out next steps and decisions.',
+      },
+      research: {
+        question: 'What would you like to find out?',
+        hint: 'Tell me your options and what matters most. I’ll compare the trade-offs.',
+      },
+      'issue-triage': {
+        question: 'Which issues need triage?',
+        hint: 'Paste a few issues and I’ll group them by priority and flag missing details.',
+      },
+      'release-follow': {
+        question: 'Which version are you shipping?',
+        hint: 'Share your release checklist and I’ll flag outstanding checks and risks.',
+      },
+      'deps-upgrade': {
+        question: 'Which dependencies should we look at?',
+        hint: 'Send the list and current versions. I’ll suggest an upgrade order and flag compatibility risks.',
+      },
+      'oncall-handoff': {
+        question: 'What’s still open at the end of your shift?',
+        hint: 'Share your notes and I’ll summarize impact and next steps for the next shift.',
+      },
+    },
+    greetChoice: (name: string) => `I’m ${name}. What should we start with?`,
+    greetEmpty: (name: string) => `I’m ${name}—hand over whatever you want to move forward next.`,
+    greetRole: (name: string, role: string) => `I’m ${name}, your ${role}.`,
+    greetClause: (name: string, clause: string) => `I’m ${name}—${clause}.`,
+    greetAction: (name: string, action: string) => `I’m ${name}—here to help you ${action}.`,
     rememberPrompt: 'Remember: ',
     summarize: 'Summarize my notes',
     summarizePrompt: 'Turn the material below into a one-page summary. Start with the conclusion and list three key points: ',
@@ -112,7 +175,7 @@ export interface OpeningInput {
   abilities: readonly HelperAbility[]
   mode: TaskMode
   /** Its own schedules, in the Host's order. */
-  schedules: ReadonlyArray<Pick<AutomationSummary, 'name' | 'lastRun' | 'enabled'>>
+  schedules: ReadonlyArray<Pick<AutomationSummary, 'name' | 'lastRun' | 'enabled' | 'pause'>>
   /** Whether a schedule can be saved for it to run on its own. */
   canAutomate: boolean
   /** The name of its default project, when it has one; else it works in its own folder. */
@@ -127,16 +190,52 @@ export interface OpeningInput {
   firstStep?: { label: string; text: string } | undefined
 }
 
+export const templateWelcome = (id: AgentTemplate['id']) => COPY.welcome[id]
+
 const clip = (text: string, limit: number) => {
   const points = [...text.replace(/\s+/gu, ' ').trim()]
   return points.length > limit ? `${points.slice(0, limit - 1).join('')}…` : points.join('')
+}
+
+const ROLE_NOUN_RE =
+  /(?:搭档|助手|顾问|专家|专员|工程师|架构师|设计师|评审员|审查员|管家|秘书|成员|负责人|Reviewer|Architect|Partner|Assistant|Advisor|Engineer|Specialist)$/iu
+const REVIEW_ROLE_RE = /(?:评审|审阅|审查|review)/iu
+const LEADING_CLAUSE_RE = /^(?:专注|负责|主要负责|专门负责|擅长|主攻|聚焦)/u
+const EN_ROLE_PREFIX_RE = /^(?:a|an|the|your)\s+/iu
+
+/**
+ * Formats a grammatically natural first-person colleague introduction regardless of whether the user filled `职责`
+ * with a role noun ("代码与算法评审搭档"), a descriptive clause ("专注并发边界审查"), or a task verb ("查资料，写成一页摘要").
+ */
+export function colleagueGreeting(name: string, rawDuty: string | undefined, offers: readonly OpeningAction[] = []): string {
+  const duty = rawDuty
+    ?.replace(/\s+/gu, ' ')
+    .trim()
+    .replace(/[。.！!？?]+$/u, '')
+  if (!duty) return COPY.greetEmpty(name)
+  if (offers.some(action => action.id === 'duty' && action.label === duty)) return COPY.greetChoice(name)
+  const isLatin = /^[A-Za-z]/u.test(duty)
+  if (ROLE_NOUN_RE.test(duty)) {
+    const cleanRole = isLatin ? duty.replace(EN_ROLE_PREFIX_RE, '') : duty.replace(/^你的\s*/u, '')
+    return COPY.greetRole(name, cleanRole)
+  }
+  if (!isLatin && LEADING_CLAUSE_RE.test(duty)) {
+    return COPY.greetClause(name, duty)
+  }
+  if (isLatin) {
+    const lowered = /^[A-Z][a-z]/u.test(duty) ? `${duty.charAt(0).toLowerCase()}${duty.slice(1)}` : duty
+    return COPY.greetAction(name, lowered)
+  }
+  return COPY.greetAction(name, duty.replace(/^(?:帮你|协助你|替你)\s*/u, ''))
 }
 
 /** Drafts the person can finish with their own material. Context-specific work comes before general examples. */
 export function openingActions(input: OpeningInput): OpeningAction[] {
   const actions: OpeningAction[] = []
   const can = (ability: HelperAbility) => input.abilities.includes(ability)
-  const latest = input.schedules.toSorted((a, b) => (b.lastRun?.at ?? '').localeCompare(a.lastRun?.at ?? ''))[0]
+  const latest = input.schedules
+    .filter(schedule => (schedule.enabled && !schedule.pause) || schedule.lastRun)
+    .toSorted((a, b) => (b.lastRun?.at ?? '').localeCompare(a.lastRun?.at ?? ''))[0]
   if (latest) {
     const name = clip(latest.name, 16)
     actions.push(
@@ -168,23 +267,46 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
   // A template's first step already is the example of its duty.
   if (!input.firstStep)
     actions.push(
-      duty
-        ? { id: 'duty', label: clip(duty, 18), text: COPY.dutyPrompt(duty) }
-        : { id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt },
+      !duty
+        ? { id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt }
+        : ROLE_NOUN_RE.test(duty)
+          ? REVIEW_ROLE_RE.test(duty)
+            ? { id: 'duty', label: COPY.reviewCode, text: COPY.reviewCodePrompt }
+            : { id: 'duty', label: COPY.consultRole, text: COPY.consultRolePrompt(duty) }
+          : { id: 'duty', label: clip(duty, 18), text: COPY.dutyPrompt(duty) },
     )
   if (input.mode !== 'chat' && can('files') && input.project)
     actions.push({ id: 'folder', label: COPY.project(clip(input.project, 12)), text: COPY.projectPrompt(input.project) })
-  if (!latest && can('schedule') && input.canAutomate)
+  if (!input.schedules.length && can('schedule') && input.canAutomate)
     actions.push({ id: 'schedule-new', label: COPY.scheduleNew, text: COPY.newSchedulePrompt })
   actions.push({ id: 'remember', label: COPY.remember, text: COPY.rememberPrompt })
   actions.push({ id: 'steps', label: COPY.steps, text: COPY.stepsPrompt })
   return actions.slice(0, 3)
 }
 
+/**
+ * Keep three common tasks in sight. A room and a team preset take the place of generic examples.
+ * Extra examples stay reachable in the disclosure, without offering the same action twice.
+ */
+export function openingChoices(tasks: readonly OpeningAction[], room: OpeningAction | undefined, presets: readonly OpeningAction[]) {
+  const all = [...(room ? [room] : []), ...tasks, ...presets]
+  const first = all.slice(0, presets.length ? 2 : 3)
+  const firstPreset = presets[0]
+  if (firstPreset && !first.includes(firstPreset)) first.push(firstPreset)
+  const rest = all.filter(action => !first.includes(action))
+  return { first, rest }
+}
+
+/** Appending another example removes trailing whitespace from the previous one. */
+export function inOpeningDraft(draft: string, text: string): boolean {
+  const example = text.trimEnd()
+  return !!example && draft.includes(example)
+}
+
 /** Fills the input: the action's text where it is empty, after what is there otherwise, never in its place. */
 export function fillDraft(draft: string, text: string): string {
   if (!draft.trim()) return text
-  if (draft.includes(text)) return draft
+  if (inOpeningDraft(draft, text)) return draft
   return `${draft.replace(/\s+$/u, '')}\n${text}`
 }
 

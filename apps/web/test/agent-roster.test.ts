@@ -14,9 +14,10 @@ import {
 } from '@latch-code/protocol'
 import { externalTopics, groupExternalTopics } from '../src/agents/ExternalMessages.tsx'
 import { conversationRows, indexConversations } from '../src/agents/externalNavigation.ts'
-import { AgentsSpaceList, currentAgent, faceState, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
-import { delegatedAttention } from '../src/agents/DelegatedAttention.tsx'
-import { AgentsHome, agentsHomeData } from '../src/agents/AgentsHome.tsx'
+import { AgentsSpaceList, currentAgent, faceState, hasChatDraft, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
+import { delegatedAttention, delegatedPrompt } from '../src/agents/DelegatedAttention.tsx'
+import { AgentsHome, agentsHomeData, todayBrief } from '../src/agents/AgentsHome.tsx'
+import { OverviewRoster, type OverviewEntry } from '../src/agents/OverviewRoster.tsx'
 import { hasAgentTopics } from '../src/agents/AgentTopics.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
@@ -82,6 +83,92 @@ const snapshot = (
 const kept = (extra: Partial<CustomAgentSummary> = {}) => agent(GENERAL_AGENT_ID, '通用', extra) as GeneralAgentSummary
 
 describe('the roster of 我的 Agent', () => {
+  it('only marks resumable drafts for the current, visible personal chat', () => {
+    const state = snapshot(
+      [topic('mine', 'a', 1), topic('past', 'b', 2, { archived: true })],
+      [agent('a', '晨报'), agent('b', '校对'), agent('c', '计划')],
+    )
+    const rows = rosterRows(state)
+    const shell = {
+      snapshot: {
+        ...state,
+        device: { dataScope: 'all' },
+        catalog: { features: { singleAgentChat: true } },
+        agentChats: { a: { state: 'ready', sessionId: 'mine' }, b: { state: 'ready', sessionId: 'past' }, c: { state: 'empty' } },
+      },
+      access: { scopes: new Set(['view', 'run']) },
+      delegation: { isBusy: () => false },
+      hasSessionDraft: (id: string) => ['mine', 'past'].includes(id),
+      firstChatDrafts: { peek: (id: string) => (id === 'c' ? '一半' : ' ') },
+    } as unknown as ShellState
+    const row = (id: string) => rows.find(item => item.id === id)!
+    expect(hasChatDraft(shell, row('a'))).toBe(true)
+    expect(hasChatDraft(shell, row('c'))).toBe(true)
+    expect(hasChatDraft(shell, row('b'))).toBe(false)
+    expect(hasChatDraft({ ...shell, delegation: { ...shell.delegation, isBusy: () => true } }, row('c'))).toBe(false)
+    expect(hasChatDraft({ ...shell, access: { ...shell.access, scopes: new Set(['view']) } }, row('a'))).toBe(false)
+    expect(
+      hasChatDraft({ ...shell, snapshot: { ...shell.snapshot, agentChats: { a: { state: 'ready', sessionId: 'other' } } } }, row('a')),
+    ).toBe(false)
+  })
+  it('separates approvals, questions and other destinations without double counting a waiting session', () => {
+    const both = topic('both', 'man', 2, { status: 'waiting-approval', pendingQuestions: 2 })
+    const question = topic('answer', 'man', 3, { status: 'waiting-approval', pendingQuestions: 1 })
+    const failure = topic('failed', 'man', 4, { status: 'failed' })
+    expect(todayBrief([both, question, failure], new Set([both.id]), 4, 2)).toBe(
+      '1 个会话等审批 · 1 个会话等回答 · 2 项待查看 · 2 项进行中',
+    )
+    expect(todayBrief([], new Set(), 0, 0)).toBe('')
+  })
+  it('shows only a current signed-in approval summary, with its risk, never raw arguments or stale detail', () => {
+    const target = topic('child', 'man', 3, { status: 'waiting-approval' })
+    const shell = {
+      snapshot: {
+        device: { scopes: ['view'], dataScope: 'all' },
+        tasks: [target],
+        approvals: [
+          {
+            id: 'ap',
+            sessionId: target.id,
+            toolName: 'write_file',
+            tool: { toolTitle: '写入文件', input: '{"path":"private-input.txt"}', locations: ['README.md'] },
+          },
+        ],
+      },
+      connection: 'connected',
+      statuses: new Map(),
+      gateFor: () => ({ kind: 'R2', badge: { label: '高风险', tone: 'err' } }),
+    } as unknown as ShellState
+    expect(delegatedPrompt(shell, target)).toMatchObject({ text: '写入文件 README.md', danger: true, label: '高风险' })
+    const noPath = {
+      ...shell,
+      snapshot: {
+        ...shell.snapshot,
+        approvals: [{ ...shell.snapshot.approvals[0]!, tool: { toolTitle: '写入文件', input: '{"path":"private-input.txt"}' } }],
+      },
+    }
+    expect(delegatedPrompt(noPath, target).text).not.toContain('private-input')
+    expect(delegatedPrompt({ ...shell, connection: 'offline' }, target).text).toBeUndefined()
+    const restricted = { ...shell, snapshot: { ...shell.snapshot, device: { ...shell.snapshot.device, dataScope: 'work' as const } } }
+    expect(delegatedPrompt(restricted, target).text).toBeUndefined()
+    const unknown = { ...shell, statuses: new Map([['ap', { uncertain: true }]]) } as unknown as ShellState
+    expect(delegatedPrompt(unknown, target)).toMatchObject({ action: '核对结果', label: '审批结果尚未确认' })
+    expect(delegatedPrompt(unknown, target).text).toBeUndefined()
+    const laterUnknown = {
+      ...unknown,
+      snapshot: { ...unknown.snapshot, approvals: [{ ...shell.snapshot.approvals[0], id: 'first' }, ...shell.snapshot.approvals] },
+    }
+    expect(delegatedPrompt(laterUnknown, target).text).toBeUndefined()
+    const withDiff = {
+      ...shell,
+      snapshot: {
+        ...shell.snapshot,
+        approvals: [{ ...shell.snapshot.approvals[0], tool: { toolTitle: '写入文件', diffs: [{ path: 'notes.md', newText: 'hidden' }] } }],
+      },
+    }
+    expect(delegatedPrompt(withDiff, target).text).toBe('写入文件 notes.md')
+  })
+
   const agents = [agent('man', '小满'), agent('zhou', '老周'), agent('review', '审阅')]
 
   it('has one row per Agent in the Host’s order, then a kept 通用, each with its open topics newest first', () => {
@@ -316,6 +403,9 @@ describe('the space’s own 总览', () => {
     // 老周 stirs while the person types to 小满: the default would now be 老周, the chip is not.
     const after = rosterRows(snapshot([topic('m1', 'man', 9), topic('z1', 'zhou', 30, { status: 'running', live: live('tool') })], agents))
     expect(defaultAddressee(after)).toBe('zhou')
+    // A more recent background run must not redirect a new draft away from the last fixed chat.
+    expect(defaultAddressee(after, 'man')).toBe('man')
+    expect(defaultAddressee(after, 'gone')).toBe('zhou')
     expect(addressee(after, picked!)?.id).toBe('man')
     // The person's own pick holds the same way, also when the picked one cannot start now (the input says why).
     expect(addressee(after, 'zhou')?.id).toBe('zhou')
@@ -729,7 +819,7 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
     expect(html).not.toContain('还没有自己的 Agent')
   })
 
-  it('offers only 新建 Agent on a Host with no Agents, to a device that may create one', () => {
+  it('offers task previews and a single blank creation action when there are no Agents', () => {
     const shell = {
       snapshot: { ...snapshot([], []), device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] } },
       catalog: undefined,
@@ -748,7 +838,12 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
     } as unknown as ShellState
     const html = renderToStaticMarkup(createElement(AgentsHome, { shell }))
     expect(html).toContain('data-empty="agents"')
-    expect(html).toContain('还没有 Agent')
+    expect(html).toContain('想先交给 Agent 什么事？')
+    expect(html).toContain('data-onboard-template="chief"')
+    expect(html.match(/data-onboard-template=/gu)).toHaveLength(5)
+    expect(html).toContain('再看 4 个模板')
+    expect(html).toContain('梳理一个项目当前最该推进的事')
+    expect(html).not.toContain('data-word="trigger"')
     expect(html.match(/新建 Agent/gu)).toHaveLength(1)
     // Nothing to address: no input, no starter, and no 通用 made up for it.
     expect(html).not.toContain('<textarea')
@@ -764,6 +859,26 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
     // A device that cannot write gets no starters to fill a draft it could not send.
     expect(home([], [])).not.toContain('data-starter')
   })
+})
+
+it('keeps a long idle directory behind search and puts a draft ahead of another recent chat', () => {
+  const entries: OverviewEntry[] = Array.from({ length: 6 }, (_, n) => ({
+    id: String(n),
+    name: '同事' + n,
+    avatar: null,
+    waiting: false,
+    chat() {},
+    home() {},
+  }))
+  const render = () => renderToStaticMarkup(createElement(OverviewRoster, { entries, busy: false, label: '你的 Agent' }))
+  const idle = render()
+  expect(idle).toContain('全部 Agent · 6')
+  expect(idle).toContain('查找 Agent')
+  expect(idle).not.toContain('data-overview-agent')
+  entries[0]!.recentTime = '昨天'
+  entries[1]!.draft = true
+  const html = render()
+  expect(html.match(/data-overview-agent="\d"/gu)).toEqual(['data-overview-agent="1"', 'data-overview-agent="0"'])
 })
 
 it('resumes only the latest chat selected by the Host, ignoring newer retired, archived and scheduled work', () => {
@@ -787,6 +902,14 @@ it('resumes only the latest chat selected by the Host, ignoring newer retired, a
     stopping: new Set<string>(),
   } as unknown as Pick<ShellState, 'snapshot' | 'stopping'>
   expect(agentsHomeData(state).recent?.id).toBe('gen')
+  const active = {
+    ...state.snapshot,
+    agentChats: {
+      a: { state: 'ready', sessionId: 'mine', lastMessage: { role: 'assistant', at: at(7), preview: '刚回复' } },
+      general: { state: 'ready', sessionId: 'gen', lastMessage: { role: 'user', at: at(6), preview: '更早的聊天' } },
+    },
+  } satisfies AppSnapshot
+  expect(agentsHomeData({ ...state, snapshot: active })).toMatchObject({ recent: { id: 'mine' }, recentAt: at(7) })
   const { generalAgent: _general, ...withoutGeneral } = state.snapshot
   expect(agentsHomeData({ ...state, snapshot: withoutGeneral }).recent?.id).toBe('mine')
   expect(agentsHomeData({ ...state, snapshot: { ...withoutGeneral, customAgents: [] } }).recent).toBeUndefined()

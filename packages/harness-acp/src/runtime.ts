@@ -8,6 +8,7 @@ import {
   GENERATIVE_UI_EXAMPLES,
   GENERATIVE_UI_FENCE_HINT,
   GENERATIVE_UI_GUIDE,
+  GENERAL_AGENT_ID,
   PLUGIN_CREATION_GUIDE,
   LADDER_MODE,
   RESEED_CONFIG_ID,
@@ -20,6 +21,7 @@ import {
 import { checkedAttachments } from './attachments.ts'
 import {
   ensureSessionSkills,
+  refreshPersonalSkills,
   removeSessionSkills,
   skillsDirectory,
   skillsServer,
@@ -477,6 +479,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly rowSnapshots = new RowSnapshots<RowSnapshot>()
   /** Stored rows of subagents that can be stopped, as `withRowStops` shows them. */
   private readonly markedRows = new WeakMap<StoredRow, { stopsKey: string; row: StoredRow }>()
+  /** Successful publication only. A restored task rechecks the on-disk copy on its first turn. */
+  private readonly publishedSkills = new WeakMap<AcpTask, string>()
   readonly detailStaticCache = new Map<string, { staticRevision: number; catalogueStamp: string; fields: DetailStaticFields }>()
 
   readonly resetQuota?: Bridge['resetQuota']
@@ -1917,6 +1921,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.notify(id)
   }
 
+  private async syncTurnSkills(task: AcpTask, owner: string, context: AgentExecutionContext): Promise<void> {
+    if (!(task.acp.skills || task.acp.proposals) || !this.takesMcpServers()) return
+    const prefix = `agent/${owner}/`
+    const personal = (context.skillBodies ?? []).filter(skill => skill.id.startsWith(prefix))
+    const key = digest(personal)
+    if (this.publishedSkills.get(task) === key) return
+    await refreshPersonalSkills(skillsDirectory(this.options.dataDir, task.summary.id), personal)
+    this.publishedSkills.set(task, key)
+  }
+
   async prompt(sessionId: string, prompt: string, requestId: string, options: PromptOptions = {}): Promise<void> {
     await this.ready()
     assertPrompt(prompt, requestId, options.attachments)
@@ -2007,6 +2021,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.notify(sessionId)
     const promise = (async () => {
       try {
+        const supplied = options.agentContext
+        const owner = task.summary.agent?.customAgentId
+        const matchingOwner =
+          owner && owner === supplied?.agent?.customAgentId
+            ? owner
+            : !owner && task.summary.agentPrivate && task.acp.proposals && supplied?.generalChat
+              ? GENERAL_AGENT_ID
+              : undefined
+        // The turn already holds the exclusive run slot. A replay, steer or rejected concurrent prompt
+        // cannot change a server being used by a different turn.
+        if (matchingOwner && supplied && (supplied.skillBodies !== undefined || fresh) && !options.consultation)
+          await this.syncTurnSkills(task, matchingOwner, supplied)
         if (fresh) {
           // A bind already under way (a setting changed a moment ago) would put the old session back once it finished.
           for (let binding = this.attaching.get(sessionId); binding; binding = this.attaching.get(sessionId))
@@ -2017,15 +2043,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
           const oldLive = this.lives.get(sessionId)
           const wire = this.selection.profile?.wire
           if (oldLive && (wire === 'codex' || wire === 'cursor')) await oldLive.wire.stop('stop', this.limits.stopGraceMs)
-          const agent = options.agentContext?.agent
-          if (agent && agent.customAgentId === current.summary.agent?.customAgentId && options.agentContext?.brief)
-            current.acp.brief = options.agentContext.brief
+          if (matchingOwner && supplied?.brief) {
+            current.acp.brief = supplied.brief
+            delete current.acp.note
+          }
         }
         if (options.generativeUi && !options.consultation) await this.enableGenerativeUi(sessionId)
         // The digest as it stands now; a turn sends it only when it differs from the last one this context carried.
-        const owner = options.agentContext?.agent
-        if (owner && owner.customAgentId === this.state.tasks[sessionId]?.summary.agent?.customAgentId && options.agentContext?.note)
-          this.task(sessionId).acp.note = options.agentContext.note
+        if (matchingOwner && supplied?.note) this.task(sessionId).acp.note = supplied.note
         // Reattach and confirm the mode before recording, so a refused turn leaves no side effects. A stop meanwhile is no
         // refusal: the prompt is recorded as sent and stopped before it reached the agent, as a new session's is.
         await this.attach(sessionId).catch((error: unknown) => {

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import type {
   AgentComputer,
   AgentExportPreview,
@@ -105,6 +106,7 @@ const folderExport = z.strictObject({
 const FOLDER_EXPORT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36})\/folder-export$/u
 const FOLDER_EXPORT_STATE = /^\/link\/api\/custom-agents\/folder-exports\/([A-Za-z0-9_-]{8,128})(\/cancel)?$/u
 const AGENT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)(?:\/memories(?:\/(mem_[a-f0-9-]{36})(\/undo|\/own)?)?)?$/u
+const LEARNING = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/learning(?:\/(assess|restore))?$/u
 const PROPOSALS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/proposals(?:\/(prp_[a-f0-9-]{36})\/(save|dismiss))?$/u
 /** 「谁能找它」: the outside requests an Agent holds for its owner, and the owner's decision on one of them. */
 const REACH = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/reach(?:\/([a-f0-9]{64}))?$/u
@@ -251,6 +253,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
     features: () =>
       ({
         customAgents: true,
+        agentLearningOverview: true,
         agentWorkComputer: true,
         agentMentions: true,
         agentBatches: true,
@@ -398,6 +401,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
             ...(generalList
               ? { general: { ...generalList, id: GENERAL_AGENT_ID, memoryCount: agents.memories(GENERAL_AGENT_ID).length } }
               : {}),
+            userProfile: agents.userProfileSummary(),
             agents: deps.plans().summaries(agents.list(), tasks),
             plugins: deps.plugins(),
           }
@@ -408,6 +412,30 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           const body = await jsonBody(req, AGENT_DEFINITION_BYTES)
           checkWorkComputer(body)
           reply(await agents.create(body as Parameters<CustomAgents['create']>[0], actor), 201)
+          return true
+        }
+        throw new AppError(404, 'not-found', '接口不存在。')
+      }
+      if (path === '/link/api/custom-agents/learning-overview') {
+        res.setHeader('cache-control', 'no-store')
+        if (method !== 'GET') throw new AppError(404, 'not-found', '接口不存在。')
+        actor.authorize()
+        const overview = agents.learningOverview()
+        actor.authorize()
+        json(res, overview)
+        return true
+      }
+      if (path === '/link/api/custom-agents/user-profile') {
+        res.setHeader('cache-control', 'no-store')
+        if (method === 'GET') {
+          const profile = agents.userProfile()
+          actor.authorize()
+          json(res, profile)
+          return true
+        }
+        if (method === 'PUT') {
+          const body = (await jsonBody(req, CONFIG_BODY_LIMIT)) as Parameters<CustomAgents['putUserProfile']>[0]
+          reply(await agents.putUserProfile(body, actor))
           return true
         }
         throw new AppError(404, 'not-found', '接口不存在。')
@@ -508,7 +536,13 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           .automations()
           .list()
           .filter(item => item.customAgentId === id)
-          .map(({ name, prompt, schedule, notify }) => ({ name, prompt, schedule, notify }))
+          .map(({ name, prompt, schedule, notify, quietWhenIdle }) => ({
+            name,
+            prompt,
+            schedule,
+            notify,
+            ...(quietWhenIdle !== undefined ? { quietWhenIdle } : {}),
+          }))
         if (exported[2]) {
           // What the file would hold and leave out: read, nothing handed over yet.
           const preview: AgentExportPreview = agents.exportPreview(id, schedules)
@@ -700,6 +734,85 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         } else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }
+      const learning = LEARNING.exec(path)
+      if (learning) {
+        const owner = learning[1]!
+        const action = learning[2]
+        const reader = deps.access(caller)
+        res.setHeader('cache-control', 'no-store')
+        if (method === 'POST' && action === 'restore') {
+          const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+          await edit(owner, () => agents.restoreSkillVersion(owner, body, actor))
+          return true
+        }
+        if (action === 'assess' && method === 'POST') {
+          const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+          reply(
+            await agents.assessSkillUse(owner, body, actor, async use => {
+              reader.authorize()
+              const source = (await deps.sessions()).find(t => t.id === use.sessionId)
+              if (!source || sessionOwner(source) !== owner || source.automationId || source.roomOf || source.forkOf || source.imported)
+                throw new AppError(409, 'agent-changed', '找不到原会话，请刷新后再评价。')
+              const rows = await deps.inputs(source.id)
+              reader.authorize()
+              if (
+                !rows.messages.some(
+                  m =>
+                    m.id === use.messageId
+                    && m.turnId === use.runId
+                    && m.role === 'user'
+                    && !m.steered
+                    && m.personalChatInput === 'direct'
+                    && m.turn?.endedAt,
+                )
+              )
+                throw new AppError(409, 'agent-changed', '原回合尚未结束或已不可用，请刷新后再评价。')
+            }),
+          )
+          return true
+        }
+        if (method !== 'GET' || action) throw new AppError(404, 'not-found', '接口不存在。')
+        const search = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
+        if (search.size) {
+          const session = search.get('session')
+          if (search.size !== 1 || !session) throw new AppError(400, 'invalid-request', '请指定一个聊天。')
+          const uses = agents.sessionSkillUses(owner, session)
+          reader.authorize()
+          json(res, { uses })
+          return true
+        }
+        const history = agents.learning(owner)
+        const uses = history.histories.flatMap(row => row.uses)
+        // Resolve original inputs once per source session. No prompts are duplicated in the journal.
+        const grouped = new Map<string, typeof uses>()
+        for (const use of uses) {
+          const group = grouped.get(use.sessionId)
+          if (group) group.push(use)
+          else grouped.set(use.sessionId, [use])
+        }
+        for (const source of grouped.size ? await deps.sessions() : []) {
+          const sessionUses = grouped.get(source.id)
+          if (!sessionUses || sessionOwner(source) !== owner || source.automationId || source.roomOf || source.forkOf || source.imported)
+            continue
+          reader.authorize()
+          const input = await deps.inputs(source.id).catch(() => undefined)
+          if (!input) continue
+          const messages = new Map(
+            input.messages.filter(m => m.role === 'user' && m.personalChatInput === 'direct' && !m.steered).map(m => [m.id, m]),
+          )
+          for (const item of sessionUses) {
+            const msg = messages.get(item.messageId)
+            if (!msg || msg.turnId !== item.runId) continue
+            item.settled = Boolean(msg.turn?.endedAt)
+            item.task = redactKnownSecrets(msg.text.slice(msg.accountSeed?.prefixLength ?? 0))
+              .trim()
+              .slice(0, 120)
+          }
+        }
+        reader.authorize()
+        json(res, history)
+        return true
+      }
       const proposal = PROPOSALS.exec(path)
       if (proposal) {
         const owner = proposal[1]!,
@@ -808,10 +921,11 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         const tasks = await deps.sessions()
         actor.authorize()
         const agent = agents.record(id),
-          { instructions, skills, ownSkills, tools, createdAt, updatedAt } = agent
+          { persona, instructions, skills, ownSkills, tools, createdAt, updatedAt } = agent
         const detail: CustomAgentDetail & Partial<GeneralAgentDetail> = {
           agent: {
             ...deps.plans().summary(agent, tasks),
+            ...(persona ? { persona } : {}),
             instructions,
             skills,
             ...(ownSkills?.length ? { ownSkills } : {}),

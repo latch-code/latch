@@ -70,6 +70,15 @@ describe('rebinding a shortcut', () => {
     expect(workbenchShortcut(key('Digit3', { altKey: true }), false)).toEqual({ kind: 'session', index: 3 })
   })
 
+  it('resolves the configured focus-composer shortcut without intercepting IME or typed characters', () => {
+    vi.spyOn(shortcutBindings, 'bindings').mockReturnValue({ compose: 'Alt+KeyY' })
+    expect(workbenchShortcut(key('KeyL', { altKey: true }), false)).toBeNull()
+    expect(workbenchShortcut(key('KeyY', { altKey: true }), false)).toBe('compose')
+    expect(workbenchShortcut(key('KeyY', { altKey: true, isComposing: true }), false)).toBeNull()
+    expect(workbenchShortcut(key('KeyY', { altKey: true, key: '¥', typing: true }), false)).toBeNull()
+    expect(workbenchShortcut(key('KeyN', { altKey: true }), false)).toBe('new')
+  })
+
   it('refuses taken, fixed and reserved keys, naming what has them', () => {
     expect(shortcutRefusal('browser', {}, 'new', 'Alt+KeyB')).toEqual({ kind: 'conflict', action: 'sidebar' })
     expect(shortcutRefusal('browser', {}, 'new', 'Alt+Digit2')).toEqual({ kind: 'fixed', label: '跳到第 N 个会话' })

@@ -11,7 +11,7 @@ import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-computer'
 const pad = (value: number) => String(value).padStart(2, '0')
-const profileTabs = ['记忆', '资料库'] as const
+const profileTabs = ['记忆', '技能记录', '资料库'] as const
 const profileTab = (profile: Locator, name: (typeof profileTabs)[number]) => profile.getByRole('tab', { name, exact: true })
 
 /** A browser with the full data scope, which an Agent's 「电脑」 needs. */
@@ -102,7 +102,7 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     const mcp = profile.getByRole('group', { name: 'MCP', exact: true })
     expect(await profileTab(profile, '记忆').getAttribute('aria-selected')).toBe('true')
     expect(await computer.or(notifications).count()).toBe(0)
-    for (const name of ['记忆', '资料库'] as const) {
+    for (const name of profileTabs) {
       const tab = profileTab(profile, name)
       await tab.click()
       await expect.poll(() => tab.getAttribute('aria-selected')).toBe('true')

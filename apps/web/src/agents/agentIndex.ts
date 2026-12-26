@@ -1,6 +1,7 @@
 import {
   waitKindOf,
   type AppSnapshot,
+  type Approval,
   type AutomationSummary,
   type HandoffSummary,
   type TaskSummary,
@@ -52,7 +53,9 @@ function add<T>(groups: Map<string, T[]>, key: string, value: T) {
 function buildIndex(snapshot: Snapshot) {
   const tasks = new Map<string, TaskSummary>()
   const topics = new Map<string, TaskSummary[]>()
-  const asking = new Set(snapshot.approvals?.map(item => item.sessionId))
+  const approvals = new Map<string, Approval[]>()
+  for (const approval of snapshot.approvals ?? []) add(approvals, approval.sessionId, approval)
+  const asking = new Set(approvals.keys())
   const receipts = new Map<string, Receipt[]>()
   const schedules = new Map<string, AutomationSummary[]>()
   const replies = new Map<string, NonNullable<AppSnapshot['sourceReplyAttention']>>()
@@ -166,7 +169,7 @@ function buildIndex(snapshot: Snapshot) {
     }
     group.active.sort((a, b) => rank[a.group] - rank[b.group] || newestCodeFirst(a, b))
   }
-  return { tasks, topics, asking, receipts, superseded, schedules, replies, work, decisions, bySource, byOwner }
+  return { tasks, topics, asking, approvals, receipts, superseded, schedules, replies, work, decisions, bySource, byOwner }
 }
 
 function codeGroup({ task, handoff, team }: AgentCodeSession, asking: Set<string>, blockedLeads: Set<string>): AgentCodeSession['group'] {

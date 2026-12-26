@@ -76,6 +76,7 @@ export class Proposals {
           key: `line:${line.index}`,
         }
         const schedule = task.acp.proposals ? this.context.options.proposeSchedule : undefined
+        const skill = task.acp.proposals ? this.context.options.proposeSkill : undefined
         const memory = task.acp.proposals ? propose : undefined
         const handed =
           line.kind === 'todo' || line.kind === 'card'
@@ -86,9 +87,24 @@ export class Proposals {
               ? schedule
                 ? schedule({ ...common, name: line.name, plan: line.plan, prompt: line.prompt })
                 : Promise.reject(new Error('Schedules cannot be proposed here.'))
-              : memory
-                ? memory({ ...common, content: line.content, ...(line.reason ? { reason: line.reason } : {}) })
-                : Promise.reject(new Error('Memories cannot be proposed here.'))
+              : line.kind === 'skill'
+                ? skill
+                  ? skill({
+                      ...common,
+                      name: line.name,
+                      description: line.description,
+                      content: line.content,
+                      ...(line.reason ? { reason: line.reason } : {}),
+                    })
+                  : Promise.reject(new Error('Skills cannot be proposed here.'))
+                : memory
+                  ? memory({
+                      ...common,
+                      content: line.content,
+                      ...(line.reason ? { reason: line.reason } : {}),
+                      ...(line.category ? { category: line.category } : {}),
+                    })
+                  : Promise.reject(new Error('Memories cannot be proposed here.'))
         const ok = await handed.then(
           () => true,
           (error: unknown) => {

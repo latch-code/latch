@@ -20,6 +20,7 @@ const COPY = defineCopy(
     steps: '工作步骤',
     whenSaved: '保存后，新会话可以使用这些工作步骤。',
     remove: '移除技能',
+    removalHint: '移除并保存后，技能的历史版本和评价也会删除。',
     untitled: '未命名技能',
     incomplete: '请填写每个专属技能的名称、适用时机和工作步骤。',
     duplicates: '请为专属技能使用不同的名称。',
@@ -41,6 +42,7 @@ const COPY = defineCopy(
     steps: 'Steps',
     whenSaved: 'New sessions can use these steps after you save.',
     remove: 'Remove skill',
+    removalHint: 'Saving a removal also deletes its version history and ratings.',
     untitled: 'Untitled skill',
     incomplete: 'Fill in the name, when to use it, and the steps for each skill.',
     duplicates: 'Give each skill a different name.',
@@ -52,7 +54,7 @@ const COPY = defineCopy(
 
 export function personalSkillProblem(skills: readonly PersonalAgentSkill[]): string | undefined {
   if (skills.some(skill => !skill.name.trim() || !skill.description.trim() || !skill.content.trim())) return COPY.incomplete
-  if (new Set(skills.map(skill => skill.name.trim())).size !== skills.length) return COPY.duplicates
+  if (new Set(skills.map(skill => skill.name.trim().toLowerCase())).size !== skills.length) return COPY.duplicates
   if (skills.some(skill => skill.content.length > limits.content)) return COPY.bodySize
   if (skills.reduce((n, skill) => n + skill.content.length, 0) > limits.total) return COPY.size
   return undefined
@@ -175,6 +177,7 @@ export function PersonalSkills({
                   onClick={() => onChange(skills.filter(item => item.id !== skill.id))}>
                   {COPY.remove}
                 </Button>
+                <span className="agent-form-empty">{COPY.removalHint}</span>
               </div>
             </details>
           ))}

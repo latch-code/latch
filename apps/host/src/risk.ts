@@ -1,4 +1,5 @@
 import { CONSULT_AGENT, LIST_AGENTS, isCodeDispatchTool } from './agent-consultations.ts'
+import { PERSONAL_SKILL_TOOL } from './skill-learning.ts'
 import { CHAT_HISTORY_TOOL } from './agent-chat-history.ts'
 import {
   CODE_SESSION_INSPECT_TOOL_NAME,
@@ -145,6 +146,7 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
     input.hostOwnChat
     && input.pluginId === undefined
     && (input.toolName === CHAT_HISTORY_TOOL.name
+      || input.toolName === PERSONAL_SKILL_TOOL.name
       || input.toolName === PROJECT_SESSIONS_TOOL_NAME
       || input.toolName === CODE_SESSION_INSPECT_TOOL_NAME
       || input.toolName === ROOM_ENTER_WORKTREE_TOOL_NAME)

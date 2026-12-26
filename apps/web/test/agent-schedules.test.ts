@@ -129,6 +129,15 @@ describe('the 定时 form', () => {
       schedule: { kind: 'daily', time: '09:00' },
       notify: true,
     })
+    expect(schedulePatch(base, { ...base, quietWhenIdle: true })).toEqual({
+      quietWhenIdle: true,
+    })
+    expect(scheduleCreate({ ...base, quietWhenIdle: true }, 'agt_1')).toMatchObject({
+      quietWhenIdle: true,
+    })
+    expect(automationsVersion([automation({ lastRun: { ...run('completed'), quiet: true } })])).not.toBe(
+      automationsVersion([automation({ lastRun: run('completed') })]),
+    )
     expect(scheduleDraftOf(automation({ projectId: undefined })).location).toBe('default')
   })
 })

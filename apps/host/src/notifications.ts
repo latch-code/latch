@@ -4,6 +4,7 @@ import {
   cleanNotificationExcerpt,
   cleanNotificationTitle,
   notificationCategoryOf,
+  patrolCompletion,
   waitKindOf,
   type AgentRoomNotificationMode,
   type Approval,
@@ -752,9 +753,12 @@ export class HostNotificationHub {
       const readyAttendedOpened = activeReadySettle !== undefined && input.isAttendedOpened?.(task.id, activeReadySettle) === true
       const trackedReady = trackedReadyEventId ? this.byEventId.get(trackedReadyEventId) : undefined
       const owner = standaloneAgentOwner(task)
+      const patrol = patrolCompletion(readyAutomation, task.id, task.runId)
+      const quietAutomationSettling = startedSinceSeed && patrol === 'pending'
       const readyAllowed =
         (!owner || !agents || agents.has(owner) || teamReturnedLeads.has(task.id) || trackedReady?.kind === 'team-ready')
         && (readyAutomation === undefined || readyAutomation.notify === true)
+        && patrol !== 'quiet'
         && !silenced(task, task.automationId, 'ready')
       if (!hasPendingContinuation && readyAllowed && trackedReadyEventId && trackedReady?.active) {
         stillActive.add(trackedReadyEventId)
@@ -797,7 +801,7 @@ export class HostNotificationHub {
         status: task.status,
         ...(task.runId ? { runId: task.runId } : {}),
         ...(settle ? { settle } : {}),
-        wasLive: false,
+        wasLive: quietAutomationSettling,
         ...(previous?.completedSettle ? { completedSettle: previous.completedSettle } : {}),
         ...(previous?.problemKey ? { problemKey: previous.problemKey } : {}),
       }
@@ -865,7 +869,13 @@ export class HostNotificationHub {
         ) {
           // Suppress intermediate turns when a queued prompt is about to dispatch automatically or the session's team
           // is still running/returning, and suppress individual team-member or review-child completions.
-          if (!hasPendingContinuation && task.teamOf === undefined && task.reviewOf === undefined && task.roomOf === undefined) {
+          if (
+            !hasPendingContinuation
+            && !quietAutomationSettling
+            && task.teamOf === undefined
+            && task.reviewOf === undefined
+            && task.roomOf === undefined
+          ) {
             nextObserved.completedSettle = settle
             if (readyAllowed) {
               const kind: NotificationKind = task.automationId

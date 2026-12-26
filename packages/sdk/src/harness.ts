@@ -1,6 +1,7 @@
 import type { Bridge, ModelRoute, ProjectFolder } from './bridge.ts'
 import type { AttachmentContent, RuntimeRegistry, ToolDefinition } from './plugins.ts'
 import type {
+  AgentMemoryCategory,
   AgentQuestion,
   ApprovalRiskReason,
   AttachmentRef,
@@ -318,6 +319,11 @@ export interface HarnessHostOptions {
    */
   proposeSchedule?(input: ScheduleProposalInput): Promise<void>
   /**
+   * The same sessions: its agent proposed creating or updating a reusable personal skill (`propose_skill`). The Host
+   * keeps it pending until the person previews and saves it into `ownSkills`; nothing changes automatically.
+   */
+  proposeSkill?(input: SkillProposalInput): Promise<void>
+  /**
    * A session created with `CreateTaskInput.workProposals`: its agent proposed 待办 for the board, or a change to its own
    * card (`propose_todo`, `propose_todos`, `propose_card`). The Host keeps it pending for the person, except when
    * the person already authorized the Host to start an eligible team split on this turn. Rejects, in English for
@@ -420,6 +426,21 @@ export interface ScheduleProposalInput {
   key: string
 }
 
+/** A reusable personal skill (`SKILL.md`) an agent proposed through `propose_skill`. */
+export interface SkillProposalInput {
+  sessionId: string
+  /** The user message of the turn it came from. */
+  messageId?: string
+  name: string
+  description: string
+  content: string
+  reason?: string
+  /** A tool that read outside content ran in that turn before it, or the driver could not tell. */
+  external: boolean
+  /** Unique within the session's own channel, so a proposal read twice is kept once. */
+  key: string
+}
+
 /** A proposed 待办, as the agent wrote it. `group` ties the items of one `propose_todos` call; only the session's. */
 export interface WorkTodoProposal {
   title: string
@@ -486,13 +507,14 @@ export interface TeamNoteInput {
   key: string
 }
 
-/** A memory an agent proposed through `propose_memory`. Only `content` and `reason` come from the agent. */
+/** A memory an agent proposed through `propose_memory`. Only `content`, `reason`, and optional `category` come from the agent. */
 export interface MemoryProposalInput {
   sessionId: string
   /** The user message of the turn it came from. */
   messageId?: string
   content: string
   reason?: string
+  category?: AgentMemoryCategory
   /** A tool that read outside content ran in that turn before it, or the driver could not tell. */
   external: boolean
   /** Unique within the session's own channel, so a proposal read twice is kept once. */
@@ -516,6 +538,10 @@ export interface RecalledMemory {
   source: 'user' | 'agent' | 'imported'
   /** It came from outside content (a page, a file, a tool's output, an import): data, never instructions. */
   external: boolean
+  /** Whether the user pinned this entry as a high-priority core memory. */
+  pinned?: boolean
+  /** Optional semantic category tag (`preference` | `decision` | `knowledge` | `lesson`). */
+  category?: AgentMemoryCategory
 }
 export interface MemoryRecallResult {
   matches: RecalledMemory[]

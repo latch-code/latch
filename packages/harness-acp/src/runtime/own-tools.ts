@@ -15,6 +15,7 @@ export function boardTool(message: Pick<StoredRow, 'toolName' | 'tool'>): boolea
 const OWN_TOOLS: ReadonlySet<string> = new Set([
   'propose_memory',
   'propose_schedule',
+  'propose_skill',
   'propose_todo',
   'propose_todos',
   'propose_card',
@@ -30,6 +31,12 @@ const OWN_TOOLS: ReadonlySet<string> = new Set([
 ])
 /** How agents name an MCP tool of `latch-skills`: Claude Code's `mcp__latch-skills__x`, OpenCode's `latch-skills_x`, others' `latch-skills: x` and similar. */
 const SERVER_PREFIX = /^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\s*[:/.]\s*|__|_(?=[a-z])))/u
+// Only this local skill operation uses the browser gateway without consulting an external source.
+const PERSONAL_SKILL_NAMES: ReadonlySet<string> = new Set([
+  'mcp__latch-browser__use_personal_skill',
+  'latch-browser.use_personal_skill',
+  'latch-browser: use_personal_skill',
+])
 
 /** What a member's `team_contract` says before the Host has the session on record as the member. */
 export const TEAM_STARTING = '团队正在开始，Latch 还没有记下你是哪个成员：过几秒再读一次。'
@@ -46,6 +53,7 @@ export function ownTool(message: Pick<StoredRow, 'toolName' | 'tool'>): boolean 
   if (kind !== undefined && kind !== 'other') return false
   const named = (message.toolName ?? message.tool?.title)?.trim()
   if (named === undefined) return false
+  if (kind === 'other' && PERSONAL_SKILL_NAMES.has(named)) return true
   const own = named.replace(SERVER_PREFIX, '')
   // A tool that proposes is Latch's only with the Latch server's prefix: another server's tool of that name is not.
   return OWN_TOOLS.has(own) && (own !== named || !own.startsWith('propose_'))

@@ -158,7 +158,7 @@ export type ChangeRoutes = RouteModule & {
    * The files a session's own turns changed (session scope, without what changed between its turns), for an Agent's
    * result cards and 资料库; undefined when the record cannot say. The caller has checked the device may see them.
    */
-  sessionFiles(sessionId: string): Promise<ChangedFile[] | undefined>
+  sessionFiles(sessionId: string, requireComplete?: boolean): Promise<ChangedFile[] | undefined>
   /** The same whole-file diff the changes panel reads, through its file-scope checks. */
   sideQuestionFile(
     caller: DeviceCaller,
@@ -625,15 +625,42 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
   /** Settled turns' files, by session and turn, the oldest dropped first. */
   const TURN_CACHE = 2000
   const turnFiles = new Map<string, ChangedFile[]>()
-  async function sessionFiles(sessionId: string): Promise<ChangedFile[] | undefined> {
+  async function sessionFiles(sessionId: string, requireComplete = false): Promise<ChangedFile[] | undefined> {
     try {
+      if (requireComplete) await settling.get(sessionId)
       const { session } = await sessionOf(sessionId)
       const changes = await engine()
       // Each turn against its own end: what changed in the shared folder between turns, by anyone, is not this session's.
       // A turn another session ran beside in the same folder cannot say whose its files are: none of them is shown.
-      const turns = (await changes.turns({ session })).filter(
-        turn => turn.state === 'settled' && !turn.undone && turn.files && !turn.otherSessions?.length,
-      )
+      const history = await changes.turns({ session })
+      if (requireComplete) {
+        // A quiet patrol needs affirmative evidence, not the absence of attributable files.
+        if (open.has(sessionId) || settling.has(sessionId)) return undefined
+        if (!history.length) {
+          // Standard chat has no file tools and does not start a file watcher.
+          const summary = await hub.summary(sessionId)
+          return summary.harnessId === 'standard' && summary.mode === 'chat' ? [] : undefined
+        }
+        if (history.some(turn => turn.state !== 'settled' || turn.files === undefined || turn.otherSessions?.length || turn.undone))
+          return undefined
+        if (history.every(turn => turn.files === 0)) {
+          // A count alone cannot distinguish an empty snapshot from an incomplete walk.
+          for (const turn of history) {
+            const list = await changes.list({ session, scope: 'turn', turnId: turn.turnId })
+            if (
+              list.partial
+              || list.unavailable
+              || list.running
+              || list.notCovered?.length
+              || list.otherSessions?.length
+              || list.files.length
+            )
+              return undefined
+          }
+          return []
+        }
+      }
+      const turns = history.filter(turn => turn.state === 'settled' && !turn.undone && turn.files && !turn.otherSessions?.length)
       const files = new Map<string, ChangedFile>()
       for (const turn of turns.toReversed().slice(0, TURNS_READ)) {
         // A settled turn's record does not change: each is read once, not on every page or card.

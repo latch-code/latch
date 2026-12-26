@@ -203,7 +203,7 @@ export const AgentsPage = memo(
                   </header>
                   <div className="settings-scroll">
                     <div className="settings-content agents-root">
-                      {home && !locked ? <AgentsHome shell={shell} compact /> : <AgentsSpaceList shell={shell} page />}
+                      {home && !locked ? <AgentsHome shell={shell} active={active} compact /> : <AgentsSpaceList shell={shell} page />}
                       {!locked && hasAgentTopics(shell) && (
                         <Button
                           variant="ghost"
@@ -261,7 +261,7 @@ export const AgentsPage = memo(
                 <AgentChat key={JSON.stringify([shell.firstChatDraftScope, id])} shell={shell} owner={id} onBack={back} />
               ))}
             {/* A phone's root page is the roster; the 总览 is a wide window's. */}
-            {home && !phone && <AgentsHome shell={shell} />}
+            {home && !phone && <AgentsHome shell={shell} active={active} />}
             {topics && <AgentTopics shell={shell} onBack={back} />}
             {schedules && <AgentSchedules shell={shell} onBack={back} />}
             {id === 'new' && (

@@ -455,6 +455,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'automation.ran': { trigger: 'schedule', attempt: hex },
   'task.conversation-reference.prepared': { source: sessionId, history: 'all-settled' },
   'task.conversation-reference.created': { source: sessionId, target: 'target' },
+  'agent.skill.history-read': { sessionId },
   'agent.chat.history-searched': { sessionId },
   'agent.chat.project-sessions-read': { sessionId, projectId: 'default' },
   'agent.chat.code-session-inspected': { sessionId, targetSessionId: 'target', part: 'summary' },

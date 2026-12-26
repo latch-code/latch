@@ -316,3 +316,48 @@ test('the result turn cannot dispatch code: start_code_session is refused in it'
     .toContain(`${START_CODE_SESSION}: error: 无人值守回合不能派出代码会话`)
   expect((await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(chat.sessionId)}`)).handoffs).toHaveLength(1)
 }, 60_000)
+
+test('start_code_session forwards acceptance (Done means) to worker prompt and return summary, and refuses secrets in acceptance', async () => {
+  const { host, user, state } = await setup({ maxLevel: 'L3' })
+  await fakeAcpHarness(user, 'acceptance-acp')
+  const agent = await agentWithDispatch(user, 'acceptance-acp')
+
+  // Secret in acceptance is refused before creating any handoff.
+  const secretSteps = [
+    {
+      tool: START_CODE_SESSION,
+      args: {
+        projectId: state.projectId,
+        requirements: 'Refactor retry helper.',
+        acceptance: 'Pass token sk-proj-abcdefghijklmnopqrstuvwxyz0123',
+      },
+    },
+  ]
+  const secretChat = await user.confirmedJson<{ sessionId: string }>('tasks', {
+    body: { requestId: randomUUID(), customAgentId: agent.id, prompt: `browser ${JSON.stringify(secretSteps)}` },
+  })
+  await settled(user, secretChat.sessionId)
+  expect((await user.json<TaskDetail>(`tasks/${secretChat.sessionId}`)).messages.at(-1)?.text).toContain('验收标准不能包含密钥或凭据')
+  expect((await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(secretChat.sessionId)}`)).handoffs).toEqual([])
+
+  // Valid acceptance is injected into the worker's first prompt and echoed in the returned summary.
+  const validSteps = [
+    {
+      tool: START_CODE_SESSION,
+      args: {
+        projectId: state.projectId,
+        requirements: 'Fix the retry timer.',
+        acceptance: 'pnpm test 通过且公开接口不变',
+      },
+    },
+  ]
+  await user.confirmedJson(`tasks/${secretChat.sessionId}/prompt`, {
+    body: { requestId: randomUUID(), prompt: `browser ${JSON.stringify(validSteps)}` },
+  })
+  const handoff = await returnedHandoff(user, secretChat.sessionId)
+  expect(handoff.acceptance).toBe('pnpm test 通过且公开接口不变')
+  expect(handoff.result?.summary).toContain('约定验收标准：pnpm test 通过且公开接口不变')
+  const workerDetail = await user.json<TaskDetail>(`tasks/${handoff.targetSessionId}`)
+  expect(workerDetail.messages[0]?.text).toContain('## 验收标准（Done means）\npnpm test 通过且公开接口不变')
+  await expect.poll(() => deliveryState(host, handoff.id), { timeout: 20_000 }).toBe('sent')
+}, 60_000)

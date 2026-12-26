@@ -110,6 +110,8 @@ export interface HostFeatures {
   agentWorkComputer?: true
   /** The Host owns the stable interactive conversation for each Personal Agent. */
   singleAgentChat?: true
+  /** GET /custom-agents/learning-overview serves recent personal skill updates to full-data viewers. */
+  agentLearningOverview?: true
   /** A direct personal Agent turn can look up Code project session summaries. */
   projectSessionLookup?: true
   automations?: true

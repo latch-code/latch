@@ -8,6 +8,7 @@ export const HANDOFF_LIMITS = {
   /** All `text` materials together, and the text of the `message` materials the Host copies in. */
   materialBytes: 64 * 1024,
   requirementsBytes: 8 * 1024,
+  acceptanceChars: 600,
   decisions: 16,
   decisionChars: 1000,
   summaryChars: 16_000,
@@ -75,6 +76,8 @@ export interface Handoff {
   /** Absent when the reader may not read the source session. */
   materials?: HandoffMaterial[]
   requirements?: string
+  /** Optional explicit Done-means / verification contract agreed for the target session. */
+  acceptance?: string
   decisions?: string[]
   returnScope: HandoffReturnScope
   /**
@@ -120,6 +123,7 @@ export interface HandoffCreate {
   target: HandoffTarget
   materials: HandoffMaterial[]
   requirements: string
+  acceptance?: string
   decisions: string[]
   returnScope: HandoffReturnScope
   /** Default `zh-CN`. */

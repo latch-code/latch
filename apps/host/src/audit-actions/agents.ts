@@ -106,8 +106,9 @@ export const AGENT_ACTIONS = {
     sessionId: opaqueId,
     reason: z.enum(['start-refused', 'not-committed']),
   }),
+  'agent.skill.history-read': z.strictObject({ sessionId: opaqueId, customAgentId: opaqueId.optional() }),
   'agent.changed': z.strictObject({
-    kind: z.enum(['agent', 'general', 'memory', 'proposal']),
+    kind: z.enum(['agent', 'general', 'memory', 'proposal', 'user-profile', 'skill-use', 'skill-assessment', 'skill-restore']),
     operation: z.enum(['create', 'update', 'delete']),
     before: hex64,
     after: hex64,
@@ -153,8 +154,8 @@ export const AGENT_ACTIONS = {
     origin: z.enum(['user', 'agent']),
     external: z.boolean(),
     customAgentId: opaqueId.optional(),
-    /** A memory or a schedule; absent on records written before schedules could be proposed. */
-    kind: z.enum(['memory', 'schedule']).optional(),
+    /** A memory, schedule, or reusable skill; absent on records written before schedules could be proposed. */
+    kind: z.enum(['memory', 'schedule', 'skill']).optional(),
   }),
   'automation.changed': z.strictObject({ operation: z.enum(['create', 'update', 'delete']), before: hex64, after: hex64 }),
   'automation.ran': z.strictObject({ trigger: z.enum(['schedule', 'manual']), attempt: hex64 }),

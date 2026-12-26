@@ -20,8 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  // Revision 5 distinguishes SSH grants in Lark assets and records their two audit operations.
-  revision: 5,
+  // Older strict journal readers cannot read skill versions, recorded uses or their human corrections.
+  revision: 6,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

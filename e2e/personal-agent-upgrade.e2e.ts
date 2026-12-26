@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { chromium, type Browser, type Page } from '@playwright/test'
+import { chromium, type Browser, type Locator, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import type {
   AgentMention,
@@ -1087,9 +1087,44 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         const notice = page.locator('.handoff-delegated')
         const summary = notice.locator('.agent-request-summary')
         await expect.poll(() => summary.getAttribute('aria-expanded')).toBe('false')
-        await summary.click()
+        await expect.poll(() => summary.innerText()).toContain('待审批 4')
         const requests = notice.locator('[data-delegated-session]')
+        await summary.press('ArrowDown')
         await expect.poll(() => requests.count()).toBe(4)
+        const focused = (item: Locator) => item.evaluate(el => el === document.activeElement)
+        await expect.poll(() => focused(requests.first())).toBe(true)
+        await page.keyboard.press('End')
+        await expect.poll(() => focused(requests.last())).toBe(true)
+        await page.keyboard.press('Home')
+        await expect.poll(() => focused(requests.first())).toBe(true)
+        await page.keyboard.press('Escape')
+        await expect.poll(() => focused(summary)).toBe(true)
+        await summary.click()
+        for (const [width, height] of [
+          [390, 844],
+          [820, 1024],
+          [1440, 900],
+        ] as const) {
+          await page.setViewportSize({ width, height })
+          await settleShell(page)
+          await reachable(summary)
+          if (width === 820) {
+            const name = page.locator('.topbar .agent-frame-name:visible').first()
+            expect(await name.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+          }
+          if (width === 390) {
+            await summary.press('End')
+            await expect.poll(() => focused(requests.last())).toBe(true)
+            await reachable(requests.last())
+            await page.keyboard.press('Home')
+            await reachable(requests.first())
+            await summary.focus()
+          }
+          for (const colorScheme of ['dark', 'light'] as const) {
+            await page.emulateMedia({ colorScheme })
+            await capture(page, `requests-${width}-${colorScheme}`)
+          }
+        }
         const id = await requests.first().getAttribute('data-delegated-session')
         const original = notice.locator(`[data-delegated-session="${id}"]`)
         await original.click()

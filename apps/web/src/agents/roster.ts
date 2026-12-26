@@ -1,7 +1,7 @@
 import type { AgentAvatar, AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { retiredAgentChat } from '../core/projection.ts'
 import { rowStatus, spaceOf, waitsOnYou } from '../sessions.ts'
-import { topicOwner } from './chat.ts'
+import { personalChat, topicOwner } from './chat.ts'
 import { agentIndex, isLive, newestFirst } from './agentIndex.ts'
 import { dutyLine, listedAgentMap } from './model.ts'
 import { personActivity, WAITS_ON_YOU, type PersonWord } from './personWords.ts'
@@ -160,12 +160,35 @@ export function agentsOverview(
   return { attention, running }
 }
 
+/** Share one resumption target between the overview and the new-chat shortcut. */
+export function latestPersonalChat(snapshot: AppSnapshot, agents = listedAgentMap(snapshot)) {
+  let recent: TaskSummary | undefined
+  let recentAt = ''
+  if (agents && snapshot.agentChats) {
+    const { tasks } = agentIndex(snapshot)
+    for (const owner of agents.keys()) {
+      const chat = personalChat(snapshot, owner)
+      if (chat?.state !== 'ready') continue
+      const task = tasks.get(chat.sessionId)
+      if (!task || task.archived || task.automationId || topicOwner(task) !== owner) continue
+      // Align with the chat list. Renaming a task must not displace a newer conversation.
+      const at = chat.lastMessage?.at ?? task.updatedAt
+      if (!recent || at > recentAt || (at === recentAt && task.id.localeCompare(recent.id) < 0)) {
+        recent = task
+        recentAt = at
+      }
+    }
+  }
+  return { recent, recentAt }
+}
+
 /**
  * Who the 总览's input addresses before the person picks: the Agent last spoken with that still exists, else the first
  * that can be addressed; none on a Host with no Agents.
  */
-export function defaultAddressee(rows: readonly RosterRow[]): string | undefined {
+export function defaultAddressee(rows: readonly RosterRow[], preferred?: string): string | undefined {
   const open = rows.filter(addressable)
+  if (preferred && open.some(row => row.id === preferred)) return preferred
   const last = open.filter(row => row.updatedAt).toSorted((a, b) => b.updatedAt!.localeCompare(a.updatedAt!))[0]
   return (last ?? open[0])?.id
 }

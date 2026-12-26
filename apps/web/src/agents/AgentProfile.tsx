@@ -20,10 +20,14 @@ import {
   Button,
   Collapse,
   EmptyState,
+  FileGlyph,
   FoldHeader,
+  ICON_STROKE,
   IconButton,
   InlineNotice,
+  LiveDot,
   Loading,
+  MessageGlyph,
   Sheet,
   Switch,
   Tabs,
@@ -47,12 +51,26 @@ import { AvatarPicker } from './AvatarPicker.tsx'
 import { personalChat, topicOwner, type ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
+import { useLearningWrites } from './useLearningWrites.ts'
+import { improvementDraft } from './improvementDraft.ts'
+import { workbenchDraftState } from './workbench.ts'
+import { SkillHistory } from './SkillHistory.tsx'
 import { MemoryTab } from './Memory.tsx'
 import { agentActivity, dutyLine, findAgent, scheduleWords } from './model.ts'
+import { IdentityContractDialog, voiceStyleLabel } from './PersonaStudio.tsx'
 import { Availability, LockedAgents } from './parts.tsx'
 import { SchedulesTab } from './Schedules.tsx'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
-import { useAgentComputer, useAgentDetail, useAgentHome, useAgentList, useProposals, type AgentRead } from './useAgentData.ts'
+import {
+  useAgentComputer,
+  useAgentDetail,
+  useAgentHome,
+  useAgentList,
+  useLearning,
+  useProposals,
+  useUserProfile,
+  type AgentRead,
+} from './useAgentData.ts'
 import { AgentWorkComputerField, AgentWorkDestination } from './AgentWorkComputer.tsx'
 import { ComputerSection, NotificationSection } from './Computer.tsx'
 import { notificationsPatch } from './computer.ts'
@@ -84,11 +102,14 @@ const COPY = defineCopy(
     confirmingDetail: '结果确认前不能读取或修改 Agent，Mac 会自己重试。',
     profileTabs: '资料页签',
     memory: '记忆',
+    learning: '技能记录',
     library: '资料库',
     recentLog: '最近记录',
     loading: '正在读取',
     settings: '设置',
     openHome: '打开主页',
+    joinedRooms: '所在聊天室',
+    identityDoc: '身份.md',
     runtimeFold: '电脑、通知与导出',
     missedCount: (count: number) => `错过 ${formatNumber(count)} 次`,
   },
@@ -109,18 +130,21 @@ const COPY = defineCopy(
     confirmingDetail: 'You can read or edit the Agent once your Mac confirms the result. Your Mac will retry automatically.',
     profileTabs: 'Profile tabs',
     memory: 'Memory',
+    learning: 'Skill history',
     library: 'Library',
     recentLog: 'Recent history',
     loading: 'Loading',
     settings: 'Settings',
     openHome: 'Open Home',
+    joinedRooms: 'Joined rooms',
+    identityDoc: '身份.md',
     runtimeFold: 'Computer, notifications & export',
     missedCount: (count: number) => `${formatNumber(count)} missed`,
   },
 )
 
 type View = 'main' | 'settings' | 'schedules'
-type ProfileTab = 'memory' | 'library'
+type ProfileTab = 'memory' | 'library' | 'learning'
 
 function Upcoming({
   automations,
@@ -216,15 +240,19 @@ export function AgentProfile({
   const viewOf = (wanted: ProfileSection | undefined): View =>
     wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
-  const [tab, setTab] = useState<ProfileTab>('memory')
+  const highlight = typeof section === 'object' ? section.skillUse : undefined
+  const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : 'memory')
   const [logOpen, setLogOpen] = useState(false)
+  const [identityOpen, setIdentityOpen] = useState(false)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
   const tabsId = useId()
   const body = useRef<HTMLDivElement>(null)
   const { read: listRead, reload: reloadList } = useAgentList(snapshot, view === 'settings')
   const detail = useAgentDetail(snapshot, owner)
+  const learning = useLearning(snapshot, owner, view === 'main' && tab === 'learning')
   const home = useAgentHome(snapshot, owner, view === 'main' && tab === 'library')
   const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, view === 'main' && tab === 'memory' ? owner : null)
+  const userProfile = useUserProfile(snapshot, view === 'main' && tab === 'memory' && !general)
   const { read: computerRead, reload: reloadComputer } = useAgentComputer(
     snapshot,
     view === 'settings' || view === 'schedules' ? owner : null,
@@ -234,15 +262,33 @@ export function AgentProfile({
     reloadList()
     detail.reload()
     reloadProposals()
+    userProfile.reload()
     reloadComputer()
     home.reload()
     void refreshShell()
-  }, [reloadList, detail.reload, reloadProposals, reloadComputer, home.reload, refreshShell])
+  }, [reloadList, detail.reload, reloadProposals, userProfile.reload, reloadComputer, home.reload, refreshShell])
   const settleAvatar = useCallback(() => {
     detail.reload()
     void refreshShell()
   }, [detail.reload, refreshShell])
+  const batchMemorySavingRef = useRef(false)
+  const settleMemoryOnly = useCallback(() => {
+    if (batchMemorySavingRef.current) return
+    detail.reload()
+    reloadProposals()
+    void refreshShell()
+  }, [detail.reload, reloadProposals, refreshShell])
   const writes = useAgentWrites(settle)
+  const memoryWrites = useAgentWrites(settleMemoryOnly)
+  const skillWrites = useLearningWrites(
+    owner,
+    snapshot.device.id,
+    access.scopes.has('run') && snapshot.device.dataScope === 'all',
+    useCallback(() => {
+      learning.reload()
+      settleMemoryOnly()
+    }, [learning.reload, settleMemoryOnly]),
+  )
   const scheduleWrites = useAgentWrites(
     useCallback(() => {
       reloadComputer()
@@ -252,11 +298,13 @@ export function AgentProfile({
   useLasting(() => {
     setView(viewOf(section))
     if (section === 'memory') setTab('memory')
+    else if (typeof section === 'object') setTab('learning')
     body.current?.scrollTo({ top: 0 })
   }, [section, nonce])
   useLasting(() => {
     writes.clear()
-  }, [owner, writes.clear])
+    memoryWrites.clear()
+  }, [owner, writes.clear, memoryWrites.clear])
   const locked = detail.read.state === 'locked'
   const value = detail.value
   const canLocateGrant = !!value && view === 'settings'
@@ -273,15 +321,33 @@ export function AgentProfile({
   const name = summary?.name ?? ''
   const duty = dutyLine(summary ?? {})
   const activity = summary ? agentActivity(snapshot, summary) : 'idle'
-  const held = offline || writes.held
+  const held = offline || writes.held || memoryWrites.held || skillWrites.held || skillWrites.saving
   const schedulesOn = catalog?.features?.automations === true
   const automations = snapshot.automations?.filter(item => item.customAgentId === owner)
   const canRun = access.scopes.has('run')
+  const improveChat =
+    tab === 'learning'
+    && chat?.state === 'ready'
+    && canRun
+    && !held
+    && connection === 'connected'
+    && learning.fresh
+    && !summary?.workComputer
+    && access.scopes.has('view')
+    && snapshot.device.dataScope === 'all'
+      ? chat.sessionId
+      : undefined
+  const draft = improveChat ? workbenchDraftState(shell, owner) : undefined
   const harness = catalog?.harnesses.find(item => item.id === summary?.harnessId)
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
   const missedRunsCount = 'value' in computerRead ? (computerRead.value?.missed?.length ?? 0) : 0
   const hasMissedRuns = missedRunsCount > 0
   const showRuntimeExpanded = runtimeOpen || hasMissedRuns
+  const memberRooms = (snapshot.agentRooms ?? []).filter(room => !room.archived && room.memberIds.includes(owner))
+  const roomTitles = memberRooms.map(room => room.title)
+  const persona = value?.detail.agent.persona
+  const personaStyleWord =
+    !general && !summary?.workComputer ? voiceStyleLabel(persona?.style ?? summary?.voiceStyle ?? 'colleague') : undefined
 
   const syncSavedToIdleChat = useCallback(
     async (saved: CustomAgent, patch?: Partial<CustomAgentPatch>) => {
@@ -391,6 +457,7 @@ export function AgentProfile({
       className="agent-profile"
       aria-label={AGENT_SPACE_COPY.profileOf(name)}
       data-view={view}
+      data-section={view === 'main' ? tab : undefined}
       data-phone={phone ? '' : undefined}
       onKeyDown={event => {
         // Escape closes the panel, unless a menu, picker or dialog inside it takes it first.
@@ -402,7 +469,20 @@ export function AgentProfile({
       {!phone && (
         <header className="agent-profile-head">
           {view === 'main' ? <h2>{COPY.profile}</h2> : back}
-          <IconButton label={AGENT_SPACE_COPY.closeProfile} icon={CloseGlyph} size="sm" onClick={onClose} />
+          <span className="agent-profile-head-actions">
+            {view === 'main' && !general && value && !summary?.workComputer && (
+              <button
+                type="button"
+                className="agent-identity-trigger"
+                onClick={() => {
+                  setIdentityOpen(true)
+                }}>
+                <FileGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+                <code>{COPY.identityDoc}</code>
+              </button>
+            )}
+            <IconButton label={AGENT_SPACE_COPY.closeProfile} icon={CloseGlyph} size="sm" onClick={onClose} />
+          </span>
         </header>
       )}
       {phone && view !== 'main' && <div className="agent-profile-subhead">{back}</div>}
@@ -421,7 +501,9 @@ export function AgentProfile({
         )}
         {!locked && view === 'main' && detail.read.state !== 'missing' && (
           <>
-            <div className="agent-profile-who">
+            <div
+              className="agent-profile-who"
+              data-problem={summary && ((!summary.available && !summary.workComputer) || offline) ? '' : undefined}>
               {summary && canRun ? (
                 <AvatarPicker agent={summary} state={activity} writes={writes} disabled={held} onReload={settleAvatar} />
               ) : (
@@ -430,6 +512,12 @@ export function AgentProfile({
               <div className="agent-head-text">
                 <h3>{name}</h3>
                 {duty && <p>{duty}</p>}
+                {(personaStyleWord || persona?.voice) && (
+                  <div className="agent-profile-persona-line">
+                    {personaStyleWord && <span className="agent-persona-badge">{personaStyleWord}</span>}
+                    {persona?.voice && <span className="agent-persona-voice">{persona.voice}</span>}
+                  </div>
+                )}
                 {summary && ((!summary.available && !summary.workComputer) || offline) && (
                   <Availability
                     available={summary.available}
@@ -458,6 +546,16 @@ export function AgentProfile({
                 }}>
                 {COPY.openHome}
               </Button>
+              {phone && !general && value && !summary?.workComputer && (
+                <Button
+                  variant="ghost"
+                  icon={FileGlyph}
+                  onClick={() => {
+                    setIdentityOpen(true)
+                  }}>
+                  {COPY.identityDoc}
+                </Button>
+              )}
               {schedulesOn && canRun && !summary?.workComputer && (
                 <Button
                   variant="ghost"
@@ -469,6 +567,46 @@ export function AgentProfile({
                 </Button>
               )}
             </div>
+            {memberRooms.length > 0 && (
+              <ul className="agent-profile-rooms" aria-label={COPY.joinedRooms}>
+                {memberRooms.map(room => {
+                  const speaking = (room.activeSpeakers?.length ?? 0) > 0
+                  return (
+                    <li key={room.id}>
+                      <button
+                        type="button"
+                        className="agent-room-chip"
+                        onClick={() => {
+                          if (phone) shell.closeProfile()
+                          shell.openAgentRoom(room.id)
+                        }}>
+                        {speaking ? (
+                          <LiveDot live />
+                        ) : (
+                          <MessageGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+                        )}
+                        <span className="agent-room-chip-title">{room.title}</span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {!general && value && !summary?.workComputer && (
+              <IdentityContractDialog
+                open={identityOpen}
+                name={value.detail.agent.name}
+                description={value.detail.agent.description}
+                persona={value.detail.agent.persona}
+                instructions={value.detail.agent.instructions}
+                rooms={roomTitles}
+                onClose={() => setIdentityOpen(false)}
+                onEditSettings={() => {
+                  writes.clear()
+                  setView('settings')
+                }}
+              />
+            )}
             {schedulesOn && automations && automations.length > 0 && !summary?.workComputer && (
               <div className="agent-profile-section" role="group" aria-labelledby={`${tabsId}-upcoming`}>
                 <h3 id={`${tabsId}-upcoming`}>{COPY.upcoming}</h3>
@@ -481,12 +619,22 @@ export function AgentProfile({
               </div>
             )}
             <div className="agent-profile-section">
+              <WriteNotice
+                state={tab === 'learning' || skillWrites.held ? skillWrites.state : null}
+                onRetry={() => void skillWrites.retry()}
+                onReload={() => {
+                  skillWrites.clear()
+                  learning.reload()
+                }}
+                onAbandon={skillWrites.abandonLearning}
+              />
               <Tabs<ProfileTab>
                 className="agent-profile-tabs"
                 label={COPY.profileTabs}
                 value={tab}
                 options={[
                   { value: 'memory', label: COPY.memory, controls: `${tabsId}-memory` },
+                  ...(!summary?.workComputer ? [{ value: 'learning' as const, label: COPY.learning, controls: `${tabsId}-learning` }] : []),
                   { value: 'library', label: COPY.library, controls: `${tabsId}-library` },
                 ]}
                 onValueChange={setTab}
@@ -511,16 +659,91 @@ export function AgentProfile({
                           : []
                       }
                       effect={effectWords(harness)}
-                      writes={writes}
+                      writes={memoryWrites}
                       disabled={held}
-                      onReload={settle}
+                      onReload={settleMemoryOnly}
+                      onBatchSaveStateChange={active => {
+                        batchMemorySavingRef.current = active
+                        if (!active) settleMemoryOnly()
+                      }}
+                      onAdoptMemory={savedMem => {
+                        const prev = value.detail
+                        const exists = prev.memories.some(item => item.id === savedMem.id)
+                        const nextMemories = exists
+                          ? prev.memories.map(item => (item.id === savedMem.id ? savedMem : item))
+                          : [...prev.memories, savedMem]
+                        detail.adoptDetail({
+                          ...prev,
+                          agent: { ...prev.agent, memoryCount: nextMemories.length },
+                          memories: nextMemories,
+                        })
+                      }}
+                      onAdoptAgent={savedAgent => {
+                        const prev = value.detail
+                        detail.adoptDetail({
+                          ...prev,
+                          agent: {
+                            ...prev.agent,
+                            ...(savedAgent.ownSkills ? { ownSkills: savedAgent.ownSkills } : {}),
+                            skillCount: savedAgent.skills.length + (savedAgent.ownSkills?.length ?? 0),
+                            revision: savedAgent.revision,
+                          },
+                        })
+                        reloadList()
+                      }}
                       topicTitle={id => snapshot.tasks.find(task => task.id === id)?.title}
                       onOpenTopic={shell.choose}
-                      knowsYou={summary && !general && snapshot.generalAgent ? { agent: summary, canRun } : undefined}
+                      sharedProfile={
+                        summary && !general && !summary.workComputer
+                          ? {
+                              agent: summary,
+                              canRun,
+                              profile: 'value' in userProfile.read ? userProfile.read.value : undefined,
+                              onSaved: saved => {
+                                userProfile.adopt(saved)
+                                reloadList()
+                              },
+                            }
+                          : undefined
+                      }
                     />
                   ) : (
                     <Loading label={COPY.loading} />
                   ))}
+              </div>
+              <div
+                id={`${tabsId}-learning`}
+                role="tabpanel"
+                className="agent-profile-pane"
+                aria-label={COPY.learning}
+                tabIndex={0}
+                hidden={tab !== 'learning'}>
+                {tab === 'learning' && !summary?.workComputer && (
+                  <SkillHistory
+                    key={owner + nonce}
+                    highlight={highlight}
+                    skillId={typeof section === 'object' ? section.skillId : undefined}
+                    {...(improveChat && draft?.available && !draft.busy
+                      ? {
+                          improveSessionId: improveChat,
+                          onImprove: (version, use) => {
+                            if (use.sessionId !== improveChat || use.version !== version.version || !use.correction) return
+                            shell.fillAgentDraft(owner, improvementDraft(version.skill.name, version.version), shell.closeProfile)
+                          },
+                        }
+                      : {})}
+                    owner={owner}
+                    read={learning.read}
+                    reload={learning.reload}
+                    disabled={held || !canRun}
+                    writes={skillWrites}
+                    open={(sessionId, messageId) => {
+                      shell.closeProfile()
+                      if (messageId) shell.selectSearchHit({ sessionId, messageId })
+                      else shell.choose(sessionId)
+                    }}
+                  />
+                )}
               </div>
               <div
                 id={`${tabsId}-library`}
@@ -570,6 +793,7 @@ export function AgentProfile({
             owner={owner}
             general={general}
             agent={value.detail.agent}
+            rooms={roomTitles}
             harness={harness}
             plugins={plugins}
             chatSource={currentChat}
@@ -638,6 +862,7 @@ function AgentSettingsView({
   owner,
   general,
   agent,
+  rooms,
   harness,
   plugins,
   chatSource,
@@ -665,6 +890,7 @@ function AgentSettingsView({
   owner: string
   general: boolean
   agent: CustomAgentDetail['agent']
+  rooms: readonly string[]
   harness: HarnessInfo | undefined
   plugins: CustomAgentList['plugins']
   chatSource: SkillChatSource | undefined
@@ -708,6 +934,7 @@ function AgentSettingsView({
         settingsQueue={settingsQueue}
         chatSource={chatSource}
         projectless={general}
+        rooms={rooms}
         plugins={plugins}
         writes={shell.agentRemovals}
         disabled={readOnly}

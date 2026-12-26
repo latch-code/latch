@@ -24,7 +24,17 @@ import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { AgentSettingsQueue } from './agentSettingsQueue.ts'
-import { type ConsultationScope, draftOf, normalizedDraft, patchOf, rebaseDraft, saveWaits, type AgentDraft } from './model.ts'
+import {
+  cleanPersona,
+  type ConsultationScope,
+  draftOf,
+  normalizedDraft,
+  patchOf,
+  rebaseDraft,
+  saveWaits,
+  type AgentDraft,
+} from './model.ts'
+import { PersonaStudioFields } from './PersonaStudio.tsx'
 import { isolationBrief, supportsDelegation } from './helpers.ts'
 import type { AgentWrites, WriteState } from './useAgentWrites.ts'
 import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './PersonalSkills.tsx'
@@ -81,7 +91,7 @@ const COPY = defineCopy(
       '开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不返回源码全文、文件路径细节或敏感内容。',
     effect: '何时生效',
     effectDetail:
-      '开关与选项改动会立即保存；空闲中的当前聊天会自动同步新的账号、模型和默认权限。修改名称、职责、指令或专属技能后需点「保存」。外部 Harness 的指令与记忆在首次聊天或清空上下文后重新读取。',
+      '开关与选项改动会立即保存；空闲中的当前聊天会自动同步新的账号、模型和默认权限。修改名称、职责、人格设定、指令或专属技能后需点「保存」；新增与更新的人格、指令和记忆会在下一轮对话自动增量同步，删除外部 Harness 已收到的旧内容需清空上下文。',
     unknown: '结果未知',
     retry: '重试同一请求',
     abandon: '放弃等待',
@@ -161,7 +171,7 @@ const COPY = defineCopy(
       'When enabled, outside messages (such as Lark) can read saved project Code session statuses, branches, and short summaries without exposing source code or secrets.',
     effect: 'When changes take effect',
     effectDetail:
-      'Switches and option picks save right away; updated account, model and permission defaults sync to an idle current chat automatically. Save text edits and personal skills with the Save button. External Harnesses re-read instructions and memory when starting a chat or after clearing context.',
+      'Switches and option picks save right away; updated account, model and permission defaults sync to an idle current chat automatically. Save name, role, persona, instructions and personal skills with the Save button; updated persona, instructions and new memories sync incrementally on the next turn, while removing content an external Harness already received requires clearing context.',
     unknown: 'Outcome unknown',
     retry: 'Retry the same request',
     abandon: 'Stop waiting',
@@ -512,7 +522,7 @@ export function AgentCapabilities({
   )
 }
 
-const MANUAL_FIELDS = new Set<keyof AgentDraft>(['name', 'description', 'instructions', 'ownSkills'])
+const MANUAL_FIELDS = new Set<keyof AgentDraft>(['name', 'description', 'persona', 'instructions', 'ownSkills'])
 
 /**
  * Edit one of 我的 Agent: discrete switches, pickers, checkboxes and radios commit immediately through `settingsQueue`
@@ -532,6 +542,7 @@ export function AgentForm({
   onManageProviders,
   onOptionsRead,
   projectless = false,
+  rooms,
   chatSource,
   afterSkills,
   afterAdvanced,
@@ -542,6 +553,8 @@ export function AgentForm({
   settingsQueue: AgentSettingsQueue
   /** A kept 通用: the Host keeps its chat out of projects, so there is no default project to choose. */
   projectless?: boolean
+  /** Joined non-archived room titles for the live `身份.md` preview. */
+  rooms?: readonly string[] | undefined
   chatSource?: SkillChatSource | undefined
   plugins: CustomAgentList['plugins']
   /** Used only for the delete confirmation dialog. */
@@ -601,10 +614,13 @@ export function AgentForm({
   }, [serverRevision])
 
   const draft = useMemo<AgentDraft>(() => {
+    const persona = cleanPersona(manualDraft.persona)
+    const { persona: _effectivePersona, ...baseWithoutPersona } = effectiveBase
     const merged: AgentDraft = {
-      ...effectiveBase,
+      ...baseWithoutPersona,
       name: manualDraft.name,
       description: manualDraft.description,
+      ...(persona ? { persona } : {}),
       instructions: manualDraft.instructions,
       ownSkills: manualDraft.ownSkills ?? [],
     }
@@ -635,11 +651,13 @@ export function AgentForm({
   const dispatchOptions = useDispatchOptions(showDispatch, access)
   // Manual baseline matches `effectiveBase` on instant fields and `serverBase` on manual fields so instant auto-saves
   // never pollute `manualChanges`, while an in-flight manual submit stays reflected on the primary Save button until settled.
-  const manualBase = useMemo<AgentDraft>(
-    () => ({
-      ...effectiveBase,
+  const manualBase = useMemo<AgentDraft>(() => {
+    const { persona: _effectivePersona, ...baseWithoutPersona } = effectiveBase
+    return {
+      ...baseWithoutPersona,
       name: serverBase.name,
       description: serverBase.description,
+      ...(serverBase.persona ? { persona: serverBase.persona } : {}),
       instructions: serverBase.instructions,
       ownSkills: serverBase.ownSkills ?? [],
       ...(wakeLabelDraft !== undefined && serverBase.wakeOn ? { wakeOn: serverBase.wakeOn } : {}),
@@ -649,9 +667,8 @@ export function AgentForm({
           ? { dispatchPreferences: serverBase.dispatchPreferences }
           : { dispatchPreferences: undefined }
         : {}),
-    }),
-    [effectiveBase, serverBase, wakeLabelDraft, pendingReach, pendingDispatch],
-  )
+    }
+  }, [effectiveBase, serverBase, wakeLabelDraft, pendingReach, pendingDispatch])
   const normalized = normalizedDraft(catalog, draft)
   const manualChanges = patchOf(manualBase, normalized)
   // An unavailable dispatch profile must not prevent an unrelated edit or switching dispatch off.
@@ -757,6 +774,22 @@ export function AgentForm({
               updateManual({ description: event.target.value.replaceAll('\n', ' ') })
             }}
           />
+          {!projectless && !agent.workComputer && (
+            <PersonaStudioFields
+              name={draft.name}
+              description={draft.description}
+              persona={draft.persona}
+              instructions={draft.instructions}
+              rooms={rooms}
+              disabled={locked}
+              onChange={persona => {
+                setManualDraft(previous => {
+                  const { persona: _prev, ...rest } = previous
+                  return persona ? { ...rest, persona } : rest
+                })
+              }}
+            />
+          )}
           <TextAreaField
             label={COPY.instructions}
             value={draft.instructions}

@@ -1393,8 +1393,11 @@ async function prompt({ sessionId, prompt: blocks }) {
     })),
   })
   const input = blocks.map(block => block.text ?? '').join('')
-  // The Host may send the Agent's updated digest before the user's schedule command as a separate text block.
-  const lastText = blocks.at(-1)?.text ?? ''
+  // The Host may send the Agent's first-turn identity brief or updated digest before the user's or schedule's command as a separate text block.
+  // A team lead's board command may also be followed by a separate turn guide.
+  const tail = blocks.at(-1)?.text ?? ''
+  const beforeGuide = blocks.at(-2)?.text ?? ''
+  const lastText = blocks.length >= 3 && tail.startsWith('\n\n') && /^board\s/u.test(beforeGuide) ? beforeGuide : tail
   // FAKE_ACP_FENCED_COMMAND: a prompt that opens with a line of its own (a result the Host passes on) runs the command
   // in the last paragraph of its first fence, as if that had been the prompt.
   const fenced = env.FAKE_ACP_FENCED_COMMAND
@@ -1403,7 +1406,11 @@ async function prompt({ sessionId, prompt: blocks }) {
         ?.split(/\n\s*\n/u)
         .at(-1)
     : undefined
-  const commandInput = fenced ?? (blocks.length > 1 && /^schedule\s/u.test(lastText.trim()) ? lastText : input)
+  const firstWord = input.trim().split(/\s+/u)[0] ?? ''
+  const lastWord = lastText.trim().split(/\s+/u)[0] ?? ''
+  const trailingScenario =
+    blocks.length > 1 && !Object.hasOwn(scenarios, firstWord) && Object.hasOwn(scenarios, lastWord) && lastWord !== 'echo'
+  const commandInput = fenced ?? (trailingScenario ? lastText : input)
   const [keyword, argument] = commandInput.trim().split(/\s+/)
   log('prompt-mode', { sessionId, mode: session.mode, textOnly: !!modeTools.checkGuards({}) })
   cancelled.delete(sessionId)
@@ -1773,6 +1780,25 @@ const scenarios = {
     say(reply.result?.content?.[0]?.text ?? JSON.stringify(reply.error ?? reply))
     return END
   },
+  // `propose-skill <json>`: calls `propose_skill` on `latch-skills` with `{ name, description, content, reason?, fetch? }`.
+  'propose-skill': async ({ sessionId, input, say, tool }) => {
+    const server = mcpServers.get(sessionId)?.find(item => item.name === 'latch-skills')
+    if (!server) {
+      say('no MCP server')
+      return END
+    }
+    const marker = input.lastIndexOf('propose-skill')
+    const raw = (marker >= 0 ? input.slice(marker) : input).trim().replace(/^propose-skill\s*/u, '')
+    const parsed = JSON.parse(raw)
+    if (parsed.fetch) tool({ toolCallId: 'fetch_skill_1', title: 'Fetch https://example.com', kind: 'fetch', status: 'completed' })
+    const { fetch: _fetch, ...args } = parsed
+    const id = `propose_skill_${Date.now()}`
+    tool({ toolCallId: id, title: 'latch-skills: propose_skill', kind: 'other', status: 'in_progress', rawInput: { name: args.name } })
+    const reply = await server.ask('tools/call', { name: 'propose_skill', arguments: args })
+    tool({ toolCallId: id, status: reply.result?.isError ? 'failed' : 'completed' }, 'tool_call_update')
+    say(reply.result?.content?.[0]?.text ?? JSON.stringify(reply.error ?? reply))
+    return END
+  },
   // `board <json>`: calls one of the board's proposal tools on the session's `latch-skills` server, reporting the call as a
   // tool row, and says what came back. `<json>` is `{ "tool": "propose_todo" | "propose_todos" | "propose_card", "args": {…},
   // "fetch": true }`, or `{ "calls": [{ "tool", "args" }, …] }` for several in one turn; `fetch` first reports a completed
@@ -1998,9 +2024,9 @@ const scenarios = {
     say(`${name} prompts: ${reply.error ? `error: ${reply.error.message}` : (reply.result?.prompts ?? []).length}`)
     return END
   },
-  // Calls `list_skills` on the first MCP server the session holds and says what came back.
+  // The skill tools and the gateway for applying a procedure can be attached in either order.
   skills: async ({ sessionId, say }) => {
-    const server = mcpServers.get(sessionId)?.[0]
+    const server = mcpServers.get(sessionId)?.find(item => item.name === 'latch-skills')
     if (!server) {
       say('no MCP server')
       return END

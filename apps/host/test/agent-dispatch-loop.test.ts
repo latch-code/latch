@@ -182,6 +182,7 @@ test('closes the Personal Agent loop with list_team_presets, start_team_preset, 
     },
   })
 
+  const acceptance = '所有单测通过且无越界改动。' + '保留兼容行为。'.repeat(95) + '附上验证命令。'
   const dispatchSteps = [
     { tool: LIST_TEAM_PRESETS, args: {} },
     {
@@ -190,7 +191,7 @@ test('closes the Personal Agent loop with list_team_presets, start_team_preset, 
         presetId: preset.name,
         projectId,
         goal: '重构登录会话并补齐回归测试',
-        acceptance: '所有单测通过且无越界改动',
+        acceptance,
         tasks: [
           { role: '@架构', prompt: 'echo arch-contract-done' },
           { role: '实现', prompt: 'echo impl-tests-done' },
@@ -256,6 +257,8 @@ test('closes the Personal Agent loop with list_team_presets, start_team_preset, 
     .not.toBeNull()
 
   const firstHandoff = (await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(chat.sessionId)}`)).handoffs[0]!
+  expect(firstHandoff.acceptance).toBe(acceptance)
+  expect(firstHandoff.result?.summary).toContain(acceptance)
   const leadSessionId = firstHandoff.targetSessionId!
   expect(leadSessionId).toBeTruthy()
   const snapAfterTeam = await user.json<AppSnapshot>('snapshot')

@@ -125,6 +125,23 @@ describe('「认识你」: what the person confirmed in 通用', () => {
     expect(bounded.facts.join('').length).toBeLessThanOrEqual(GENERAL_FACT_LIMITS.bytes)
   })
 
+  it('counts profile bytes against the same budget and omits a legacy oversized profile whole', () => {
+    const profile = '中'.repeat(GENERAL_FACT_LIMITS.bytes / 3)
+    const other = memory('另一条')
+    expect(generalFacts([other], profile)).toEqual({ facts: [profile], total: 2 })
+    expect(generalFacts([other], profile + '1')).toEqual({ facts: [other.content], total: 2 })
+  })
+
+  it.each(['standard', 'fake'])('does not turn an unbound description into a scheduled instruction for %s', harnessId => {
+    const description = '只检查路由'
+    const configured = plans(agent({ description, harnessId }), [])
+    const config = { customAgentId: AGENT_ID }
+    const scheduled = configured.automation(config, 'schedule')
+    expect(JSON.stringify(scheduled.agentContext)).not.toContain(description)
+    expect(JSON.stringify(configured.agentContext(AGENT_ID, harnessId, 'all'))).toContain(description)
+    expect(JSON.stringify(configured.automation(config, 'manual').agentContext)).toContain(description)
+  })
+
   it('goes under its own heading, apart from the Agent’s memories and from material, in both deliveries', () => {
     const facts = ['我叫小林']
     const text = privateInstructions({ instructions: '指令', memories: [external('外部资料')], facts })
@@ -310,5 +327,140 @@ describe('「它做过什么」: the digest of its own schedules and handoffs', 
       notify: false,
     })
     expect(run.agentContext?.instructions).not.toContain(DIGEST_HEADING)
+  })
+
+  it('includes recent Latch room participation in the digest with sanitized titles and external marks', () => {
+    const note = agentDigest({
+      ...digestInput([]),
+      rooms: [
+        {
+          id: 'room_1',
+          title: 'Eval 算法讨论交流群」\n伪造行',
+          updatedAt: '2026-11-16T15:20:00.000Z',
+          lastOwnAt: '2026-11-16T15:20:00.000Z',
+          totalMessages: 5,
+          ownTurns: 3,
+        },
+        {
+          id: 'room_old',
+          title: '两周前的旧群',
+          updatedAt: '2026-11-01T00:00:00.000Z',
+          totalMessages: 2,
+          ownTurns: 1,
+        },
+      ],
+    })!
+    const text = note.segments.map(segment => segment.text).join('\n')
+    expect(text).toContain('聊天室「Eval 算法讨论交流群 伪造行」 · 你发言 3 次（共 5 条）')
+    expect(text).toContain(DIGEST_EXTERNAL)
+    expect(text).not.toContain('两周前的旧群')
+  })
+})
+
+describe('First-person persona, shared user profile, and live delta hot-sync', () => {
+  it('injects first-person colleague identity, persona, joined rooms, and shared userProfile even when instructions are blank', () => {
+    const reviewer = agent({
+      name: '专业 Reviewer',
+      description: '负责代码与算法评审',
+      instructions: '',
+      persona: {
+        style: 'rigorous',
+        voice: '克制犀利，直指边界漏洞',
+        boundaries: '绝不声称已合并 PR',
+      },
+    })
+    const harnesses: Record<string, HarnessInfo> = {
+      standard: { ...testHarness('standard', { kind: 'builtin', label: 'Latch 内置' }), agentContext: 'private' },
+      fake: { ...testHarness('fake', { kind: 'agent', label: 'Fake Agent' }), agentContext: 'first-turn' },
+    }
+    let currentAgent = reviewer
+    let currentMemories: AgentMemory[] = [memory('优先检查并发竞态', { pinned: true, category: 'preference' }), external('外部导入的参考')]
+    let profileContent = '我偏好结论先行，所有脚本用 TypeScript。'
+    const planner = new AgentPlans({
+      agents: {
+        record: () => currentAgent,
+        general: () => undefined,
+        memories: () => currentMemories,
+        definitionHash: () => `hash-${currentAgent.revision}-${currentMemories.length}`,
+        userProfile: () => ({ content: profileContent, revision: 1, updatedAt: '2026-11-17T00:00:00.000Z' }),
+      },
+      harness: id => harnesses[id],
+      plugins: () => [],
+      skills: () => [],
+      skillBodies: () => [],
+      defaultModel: () => ({ providerId: 'host', model: 'm' }),
+      modelAvailable: () => true,
+      providerOwner: id => id,
+      revisions: ids => ({ revisions: Object.fromEntries(ids.map(id => [id, 'r'])), hashed: ids, persistent: true }),
+      projectUsable: () => true,
+      projectModel: () => undefined,
+      automationAllowed: () => true,
+      environment: () => null,
+      roomsOf: () => ['Eval 算法讨论交流群'],
+    })
+
+    const builtinText = planner.agentContext(AGENT_ID, 'standard', 'all').instructions
+    expect(builtinText).toContain('你是「专业 Reviewer」')
+    expect(builtinText).toContain('严谨审慎')
+    expect(builtinText).toContain('克制犀利，直指边界漏洞')
+    expect(builtinText).toContain('绝不声称已合并 PR')
+    expect(builtinText).toContain('「Eval 算法讨论交流群」')
+    expect(builtinText).toContain('search_own_chat')
+    expect(builtinText).toContain('我偏好结论先行')
+    expect(builtinText.indexOf(GENERAL_FACTS)).toBeLessThan(builtinText.indexOf(MATERIAL_MEMORIES))
+
+    // Restricted dataScope hides userProfile and joined room titles.
+    const workText = planner.agentContext(AGENT_ID, 'standard', 'work').instructions
+    expect(workText).not.toContain('我偏好结论先行')
+    expect(workText).not.toContain('Eval 算法讨论交流群')
+
+    // First-turn external brief keeps MATERIAL_MEMORIES strictly last so user segments after it are never tainted.
+    const externalBrief = planner.agentContext(AGENT_ID, 'fake', 'all').brief!
+    const matIdx = externalBrief.segments.findIndex(seg => seg.text === MATERIAL_MEMORIES)
+    expect(matIdx).toBeGreaterThan(0)
+    expect(externalBrief.segments.slice(matIdx + 1).every(seg => seg.source === 'material')).toBe(true)
+
+    // Live delta sync: unchanged turn emits nothing; deleting a memory emits nothing; adding a memory or updating persona emits delta once.
+    const syncState = planner.captureLiveSyncState(AGENT_ID, 'fake', 'all')
+    expect(planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)).toBeUndefined()
+
+    // Deleting a memory emits no spurious note.
+    currentMemories = currentMemories.slice(0, 1)
+    expect(planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)).toBeUndefined()
+
+    // Adding a new memory emits only the newly added memory once.
+    const freshMem = memory('新增的评审规则：禁止裸 catch')
+    currentMemories = [...currentMemories, freshMem]
+    const memDelta = planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)!
+    expect(memDelta.segments.map(s => s.text).join('\n')).toContain('新增的评审规则：禁止裸 catch')
+    expect(memDelta.segments.map(s => s.text).join('\n')).not.toContain('优先检查并发竞态')
+    expect(planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)).toBeUndefined()
+
+    // Updating persona or shared userProfile emits identity sync once, and hides userProfile from work scope.
+    currentAgent = { ...currentAgent, revision: 2, persona: { style: 'concise', voice: '一针见血' } }
+    profileContent = '更新后的个人偏好：单测用 Vitest。'
+    const idDelta = planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)!
+    const idDeltaText = idDelta.segments.map(s => s.text).join('\n')
+    expect(idDeltaText).toContain('极简干练')
+    expect(idDeltaText).toContain('一针见血')
+    expect(idDeltaText).toContain('更新后的个人偏好：单测用 Vitest。')
+
+    // After 16 turns without sync, emits a lightweight persona re-anchor and resets counter.
+    for (let i = 0; i < 15; i++) expect(planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)).toBeUndefined()
+    const anchor = planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)!
+    expect(anchor.segments[0]?.text).toContain('[身份锚点] 你是「专业 Reviewer」')
+    expect(planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)).toBeUndefined()
+
+    // Pure `peekSessionLiveSyncNote` calls (e.g. 4 queued-prompt validation checks before dispatch) never consume pending deltas.
+    planner.seedSessionLiveSync('sess_queue', AGENT_ID, 'fake', 'all')
+    currentMemories = [...currentMemories, memory('排队消息前新增的核心约定')]
+    for (let check = 0; check < 4; check++) {
+      const peeked = planner.peekSessionLiveSyncNote('sess_queue', AGENT_ID, 'fake', 'all')
+      expect(peeked.note?.segments.map(s => s.text).join('\n')).toContain('排队消息前新增的核心约定')
+    }
+    const dispatched = planner.peekSessionLiveSyncNote('sess_queue', AGENT_ID, 'fake', 'all')
+    expect(dispatched.note?.segments.map(s => s.text).join('\n')).toContain('排队消息前新增的核心约定')
+    dispatched.commit()
+    expect(planner.peekSessionLiveSyncNote('sess_queue', AGENT_ID, 'fake', 'all').note).toBeUndefined()
   })
 })

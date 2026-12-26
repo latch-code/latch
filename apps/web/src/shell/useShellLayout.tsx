@@ -84,7 +84,7 @@ import {
   sidebarAfterDrag,
   sidebarMax,
 } from './panelLayout.ts'
-import { backRoute, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
+import { backRoute, focusOverviewDraft, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
 import { conversationRows, useExternalNavigation } from '../agents/externalNavigation.ts'
@@ -97,7 +97,7 @@ import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, to
 import type { SchedulePrefill } from '../agents/activity.ts'
 import { askDelegateFocus } from '../agents/delegateFocus.ts'
 import { findAgent, listedAgents, readsAgents } from '../agents/model.ts'
-import { defaultAddressee, rosterRows, rosterTopics } from '../agents/roster.ts'
+import { defaultAddressee, latestPersonalChat, rosterRows, rosterTopics } from '../agents/roster.ts'
 import { fillDraft } from '../agents/opening.ts'
 import {
   DEFAULT_PROJECT_SELECTION,
@@ -201,6 +201,7 @@ const COPY = defineCopy(
     endingUnknown: '结束交接的结果未知，再点一次会重试同一请求',
     endHandoff: '结束交接',
     backToSessions: '返回会话列表',
+    backToAgentsHome: '返回总览',
     backToAgent: (name: string) => `返回${name}`,
     originalTurnUnavailable: '原回合已不可用',
     mentionUnavailable: '原协作记录已不可用',
@@ -221,6 +222,7 @@ const COPY = defineCopy(
     roomUnavailable: 'The chat room is unavailable. Refresh the list.',
     agentsWithheld: (computer: string) => `Agents on ${computer} are no longer available`,
     backToSessions: 'Back to sessions',
+    backToAgentsHome: 'Back to Agents overview',
     backToAgent: (name: string) => `Back to ${name}`,
     originalTurnUnavailable: 'The original turn is unavailable',
     mentionUnavailable: 'The original exchange is no longer available',
@@ -310,6 +312,7 @@ export function useShellLayout({
     batch?: string
     origin:
       | { kind: 'overview'; scrollTop: number }
+      | { kind: 'agents-home'; scrollTop: number; scope: string }
       | {
           kind: 'roster'
           owner: string
@@ -827,6 +830,7 @@ export function useShellLayout({
   const projectVisitAuthorized =
     projectWorkAllowed
     && (!projectChat || (projectChatSlot?.state === 'ready' && projectChatSlot.sessionId === projectChat.sessionId))
+    && (projectVisit?.origin.kind !== 'agents-home' || (agentsHere && projectVisit.origin.scope === sessionListScope))
     && (projectVisit?.origin.kind !== 'workbench' || !!findAgent(snapshot, projectVisit.origin.owner))
     && (!rosterVisit
       || (rosterVisit.scope === sessionListScope
@@ -842,9 +846,11 @@ export function useShellLayout({
       ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), projectReturn.origin.owner)))
       : projectReturn?.origin.kind === 'chat'
         ? PROJECT_WORK_COPY.backToChat
-        : projectReturn
-          ? PROJECT_WORK_COPY.back
-          : undefined
+        : projectReturn?.origin.kind === 'agents-home'
+          ? COPY.backToAgentsHome
+          : projectReturn
+            ? PROJECT_WORK_COPY.back
+            : undefined
   useEffect(() => {
     if (projectVisit && !projectReturn && !restoringProject) setProjectVisit(undefined)
     if (!canBrowseCodeProjects) setProjectBrowserOpen(false)
@@ -1745,7 +1751,7 @@ export function useShellLayout({
    * of it does, a new one or the one the Host keeps. With no Agent yet it opens the creation page.
    */
   const delegate = () => {
-    const id = defaultAddressee(rosterRows(snapshot))
+    const id = defaultAddressee(rosterRows(snapshot), topicOwner(latestPersonalChat(snapshot).recent))
     if (!id) {
       openMyAgent({ id: 'new' })
       return
@@ -1800,22 +1806,33 @@ export function useShellLayout({
    * Puts `text` in the draft of `owner`'s fixed chat and opens it, never sending: the first message's draft while the chat
    * is empty, after what the open chat's input holds otherwise.
    */
-  const fillAgentDraft = useStableCallback((owner: string, text: string) => {
+  const fillAgentDraft = useStableCallback((owner: string, text: string, onFilled?: () => void) => {
     if (connection !== 'connected' || !access.scopes.has('run')) return
     const chat = personalChat(snapshot, owner)
     if (!chat || chat.state === 'starting') return
     if (chat.state === 'empty') {
       if (delegation.isBusy(owner)) return
       if (!newTopicShowing(routeRef.current, owner)) openMyAgent({ id: owner })
-      if (newTopicShowing(routeRef.current, owner)) setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
+      if (newTopicShowing(routeRef.current, owner)) {
+        setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
+        onFilled?.()
+      }
       return
     }
     if (chat.state !== 'ready' || submission.isTargetBusy(`session:${chat.sessionId}`)) return
     if (selectedId === chat.sessionId && conversationVisible) {
       submission.setDraft(previous => fillDraft(previous, text))
+      onFilled?.()
       focusNextFrame(composerRef)
     } else {
-      choose(chat.sessionId, () => focusNextFrame(composerRef), { appendDraft: text })
+      choose(
+        chat.sessionId,
+        () => {
+          onFilled?.()
+          focusNextFrame(composerRef)
+        },
+        { appendDraft: text },
+      )
     }
   })
   const askAgentAboutProject = useStableCallback(
@@ -1939,6 +1956,7 @@ export function useShellLayout({
       const teamId = control.closest<HTMLElement>('[data-agent-team]')?.dataset.agentTeam
       let origin: NonNullable<typeof projectVisit>['origin'] | undefined
       const roster = control.closest('.agent-roster')
+      const agentsHome = control.closest<HTMLElement>('.agents-home')
       if (roster) {
         // A page may still have an unrelated Code session selected underneath it.
         const source = route.entry === 'agents' ? route.myAgent : conversationVisible ? selectedId : undefined
@@ -1963,6 +1981,9 @@ export function useShellLayout({
           ...(teamId ? { teamId } : {}),
           ...(handoffId ? { handoffId } : {}),
         }
+      } else if (agentsHome && route.entry === 'agents' && control.dataset.delegatedSession === sessionId) {
+        const scroller = agentsHome.closest('.settings-scroll') ?? agentsHome
+        origin = { kind: 'agents-home', scope: sessionListScope, scrollTop: scroller.scrollTop }
       } else if (conversationVisible && mentionSource && selectedId && control.closest('.handoff-delegated, .agent-batch-card')) {
         origin = { kind: 'chat', owner: mentionSource, sessionId: selectedId }
       }
@@ -1997,7 +2018,8 @@ export function useShellLayout({
     } else if (origin.kind === 'workbench') {
       const { owner, work } = origin
       openMyAgent({ id: owner, tab: 'home', ...(work ? { work } : {}) })
-    } else setProjectBrowserOpen(true)
+    } else if (origin.kind === 'agents-home') openMyAgent()
+    else setProjectBrowserOpen(true)
     restore()
   })
   useLayoutEffect(() => {
@@ -2050,6 +2072,18 @@ export function useShellLayout({
           ?? appShell.current?.querySelector<HTMLElement>('.agent-view-switch [aria-checked="true"]')
         focus?.focus({ preventScroll: true })
         focus?.scrollIntoView({ block: 'nearest' })
+      } else if (origin.kind === 'agents-home') {
+        const home = appShell.current?.querySelector<HTMLElement>('.agents-page:not([inert]) .agents-home')
+        if (home) {
+          const scroller = home.closest('.settings-scroll') ?? home
+          scroller.scrollTop = origin.scrollTop
+          // If this request was handled, land on the page, never another request's decision buttons.
+          const row = home.querySelector<HTMLElement>(`[data-delegated-session="${CSS.escape(target.sessionId)}"]`)
+          const focus = row ?? home
+          if (!row && !home.hasAttribute('tabindex')) home.tabIndex = -1
+          focus.focus({ preventScroll: true })
+          row?.scrollIntoView({ block: 'nearest' })
+        }
       } else if (origin.kind === 'overview') {
         const section = document.querySelector<HTMLElement>('.code-project-browser .project-work')
         const scroller = section?.closest<HTMLElement>('.ui-dialog-body')
@@ -3092,6 +3126,21 @@ export function useShellLayout({
       (action === 'shortcuts' && only?.classList.contains('shortcuts-overlay'))
       || (action === 'usage' && only?.classList.contains('usage-surface'))
     if (dialogs.length && !passes) return
+    // Only the visible Agent overview owns this shortcut. Never fall through to the session underneath it.
+    if (action === 'compose' && route.entry === 'agents') {
+      if (
+        underSettings
+        || drawer.open
+        || event.keyCode === 229
+        || !readsAgents(snapshot)
+        || !access.scopes.has('view')
+        || !access.scopes.has('run')
+        || focused?.closest('[popover], [role="dialog"], [role="menu"]')
+      )
+        return
+      if (focusOverviewDraft(appShell.current)) event.preventDefault()
+      return
+    }
     // The home's input is the new session's: its four controls and its project's files keep their keys there.
     const homeInputKey =
       route.entry === 'sessions'
@@ -3680,7 +3729,7 @@ export function useShellLayout({
       clearTimeout(timer)
     }
   }, [searchTarget, current?.summary.id, current?.history?.start])
-  const selectSearchHit = (hit: SearchHit) => {
+  const selectSearchHit = (hit: SearchHit | Pick<SearchHit, 'sessionId' | 'messageId'>) => {
     setSearchTarget(hit)
     choose(hit.sessionId)
     reading.show(hit.sessionId, hit.messageId)
@@ -4462,6 +4511,7 @@ export function useShellLayout({
     consumeAgentDraftSeed,
     askAgentAboutProject,
     fillAgentDraft,
+    focusChatDraft: coarse ? undefined : () => focusNextFrame(composerRef),
     canContinueCodeQuestion,
     continueCodeQuestion,
     openProjectSession,

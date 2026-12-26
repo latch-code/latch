@@ -64,9 +64,11 @@ function Card({ fold, onDismiss }: { fold: boolean; onDismiss: () => void }) {
         ) : (
           <h3 id={title}>{COPY.title}</h3>
         )}
-        <Button size="xs" variant="ghost" onClick={onDismiss}>
-          {COPY.dismiss}
-        </Button>
+        {open && (
+          <Button size="xs" variant="ghost" onClick={onDismiss}>
+            {COPY.dismiss}
+          </Button>
+        )}
       </header>
       {fold ? (
         <Collapse open={open} lazy>

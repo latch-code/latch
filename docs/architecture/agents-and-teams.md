@@ -48,7 +48,26 @@ sources:
 - **唯一聊天与内置权限档位。** 每位 Agent 的 1:1 主聊天槽只由 Host 持久决定与换下（`agent.chat.retired` / `restored`），拒绝客户端传会话 ID 预热或附带 `config`（400 `config-unsupported`）。内置 Standard 的新聊天档位在保存与启动、续聊、追加、排队派发时均核对设备是否持有该档代答的审批 scope；定时、插件触发与事件叫醒最高收敛为「先问你」（显式「只看不改」照常生效）。
 - **提议通道与外部记忆分层。** 技能服务以 Host 自身 Node 绝对路径、空环境运行；提议目录 `0700`、文件 `0600`（`O_NOFOLLOW` 仅读单链接普通文件至打开时大小），逐行经 strict zod 与 `containsSecret` 校验，归属只认 Host 记录。凡 ACP 宽判外部调用（`fetch`/`search`/`execute`/`think`/`other`、子 Agent、会话目录外读写）、插件 Harness、带 `automationId` 会话或本轮已标 `outsideContent` 后产生的记忆提议及导入记忆，一律归为外部资料而非用户原话；人手写「记住…」永不标外部。
 - **家目录与 `latch-home` 安全删除。** 家目录（`helpers/<Agent ID>`，macOS `general` 为 `~/.latch/agent-homes/general`）仅由分配器在首次开始、人类回合或定时运行时以 `0700` 非递归创建并经 `O_NOFOLLOW` 核验空目录属主；读取、预热、工具与终端绝不建目录，已删 Agent 返回 409 `agent-deleted`。删除家目录前**必须先写成 `agent.folder.removing` 审计**（写不进则保留目录），并核对计数、`dev:ino`、`0700`、非链接且位于 `helpers/` 下，由 `latch-home` 不跟随链接、拒跨挂载永久删除；导出家目录需本机主进程签名并先写 `agent.folder.exporting`，写出不含记忆与秘密的不压缩 zip。
-- **头像、专属技能、导入导出与工作电脑。** 头像交空环境限时限内存一次性子进程按魔数重编码剥离元数据，`GET` 仅响应在用哈希并附 `sandbox` CSP 与 `nosniff`。专属技能随定义保存并计入 `definitionHash`（更新影响无人值守授权基准，仅详情接口返回正文）。手动导入导出不含模型、秘密、设备、审计、家与会话，导入一律新建、记忆归资料、定时默认关闭。可选 `workComputer`（目标 Host 指纹 + 助手 ID）仅限本机 `host.sock` + `run` + `all` 修改，绑定后原 Host 暂停本地定时并拒绝新启动与续聊（仅保留已收请求回执核对），且禁止开启本机能力（400 `agent-work-computer-local`）。
+- **头像、专属技能、导入导出与工作电脑。** 头像交空环境限时限内存一次性子进程按魔数重编码剥离元数据，`GET` 仅响应在用哈希并附 `sandbox` CSP 与 `nosniff`。专属技能随定义保存并计入 `definitionHash`，更新会改变无人值守授权基准。概览不返回技能正文。可选 `workComputer`（目标 Host 指纹 + 助手 ID）仅限本机 `host.sock` + `run` + `all` 修改，绑定后原 Host 暂停本地定时并拒绝新启动与续聊（仅保留已收请求回执核对），且禁止开启本机能力（400 `agent-work-computer-local`）。
+
+### 人格、共享画像与记忆
+
+- **密钥。** 像密钥的记忆、提议、人格设定、共享画像、导出与导入在审计之前拒绝（422 `agent-memory-secret`、`agent-export-secret`、`agent-import-secret`），什么都不存。
+- **人格与共享画像。** 具名 Agent 即使未填 `instructions`，也会收到身份说明，明确职责、沟通基调、所属聊天室及本机 CLI 账号的使用边界。可选的 `persona` 含 `style`、`voice`、`boundaries`，概览只列 `voiceStyle`。这台 Host 共享的「关于你」保存在 `agents/custom.json` 的 `userProfile`（`GET`、`PUT /custom-agents/user-profile`，沿用权限和幂等回执，写 `agent.changed` 的 `user-profile`，审计不含正文）。画像最多 4 000 字，和「通用」里用户本人的事实合计最多 24 条、6 KiB，优先保留完整画像。只有开启「认识你」（未设 `generalFactsOff`）的具名 Agent 在完整数据范围的个人回合中收到这些事实。定时启动不带共享画像，画像变化不改变定时授权基准，人格变更会改变基准。
+- **分层记忆。** 每个 Agent 自己的用户记忆按 `pinned` 优先、最近更新优先选入上下文，最多 24 条、8 KiB。可选 `category` 为 `preference`、`decision`、`knowledge`、`lesson`。外部资料单列。Standard 和接入工具网关的外部 Harness 可用只读 `recall_memory` 检索本 Agent 已确认的记忆，包括未选入上下文的条目。Host 在本机按词频、中文片段和中英同义词排序，默认返回 5 条、最多 10 条，标明来源和外部内容。查到记忆只说明曾经检索。
+- **导出与导入。** 只由人显式操作，Agent 没有这个工具。导出文件不含模型、`engineOptions`、MCP 与秘密值、设备、审计、家、会话、提议、专属技能和学习记录。导入总是新建，导入的记忆算资料，定时以关闭状态创建。
+
+### 专属技能与学习记录
+
+- **Agent 专属技能。** 人在设置里填写适用时机和步骤，也可从 Markdown 导入正文。Agent 用 `propose_skill` 提议新增或按同名（忽略大小写）更新。网页显示当前与提议的步骤、变化和外部来源，技能提议一律单独审阅。保存时 Host 再核对同名技能在提议时的内容和版本，拒绝覆盖冲突，检查 `PERSONAL_SKILL_LIMITS` 与凭据。提议记 `agent.memory.proposed` 的 `kind: 'skill'`，保存记 `agent.changed` 的 `via: 'proposal'`。确认后的技能保存在执行电脑。内置 Harness 在后续轮次取新定义，外部 Harness 见[专属技能同步](../harnesses/sessions-and-mapping.md#agent-专属技能)。导入不复制脚本、安装依赖或授予工具权限。
+- **版本与来源。** `agents/custom.json` 的 `ownSkills` 保存当前正文，`learning` 按 Agent 和技能 ID 保存版本来源、时间、此前两版和各版合计最近 32 次采用。既有技能从 V1 起算，缺失的来源和时间留空。改名、修改适用时机或步骤产生新版。采纳提议产生的版本保留提议来源和外部标记。删除技能清除该项历史，超出保留范围的采用连同评价和纠正原因一并移除。旧记录可省略纠正字段。新版将 Host 写入格式的 `revision` 提升至 6，防止旧版读取不兼容的记录。
+- **采用的证据。** 仅本人直接发起的个人固定主聊天回合可调用 `use_personal_skill`。Host 核对设备权限、聊天归属、正在运行的原消息、该技能在回合开始时的内容和版本。定时、代发、聊天室、导入和分叉不计入。Agent 用 `apply` 声明采用，按会话、轮次和技能去重。它能证明 Agent 在哪一轮声明用了哪一版，无法证明逐步执行或任务成功。注入、列出、读取技能和 `history` 查询均不计次。
+- **主聊天与技能记录。** Agent 摘要用 `learningRevision` 标示变化，有采用记录时带 `hasSkillUses: true`。此时网页才为当前主聊天请求 `GET /custom-agents/:id/learning?session=<sessionId>`。Host 只查学习记录，返回该聊天的采用标识、当时的名称与版本、时间、评价和 `hasCorrection` 标记。聊天不匹配时返回空列表。此请求不读取原会话，也不发送步骤和纠正原文。网页只在已加载的用户原消息、会话和轮次均匹配且回合已结束时展示。打开「技能记录」才用不带查询参数的同一路径读取各版正文、采用和纠正原因。持有 `view` 和完整数据范围的其他已配对设备也能查看。Host 只从该 Agent 可核对的本人直发原消息补取脱敏后最多 120 字的摘录，学习记录不另存问题。
+- **总览的技能摘要。** Host 声明 `agentLearningOverview` 时，已连接且持有 `view` 和完整数据范围的设备可读 `GET /custom-agents/learning-overview`。每位本机 Agent 只选当前版本最近更新或采用的一项，合并后按时间取前三位。未用过的新版没有采用时间和记录 ID。只投影名称、标识、来源类型、时间、版本、修订与计数及可比的百分点差值，不读原会话，不带步骤、提议原文和纠正内容。响应禁止 HTTP 缓存，页面在当前授权范围内按本机名单和修订复用，非活动总览不发起读取。跳到资料页后才读取完整记录。
+- **人工反馈。** 评价和恢复均须 `view`、`run` 和完整数据范围。`POST /custom-agents/:id/learning/assess` 核对原回合已结束和采用记录的 `baseRevision`。只有「返工后通过」与「未通过」可附单行 `correction`，最多 160 字，拒绝空白、控制字符和已知凭据。省略该字段即移除已有原因，`assessment: null` 同时清除评价。评价不改变技能或定时授权。最新回合有原因，或资料页当前版的建议有同一主聊天的可回看纠正时，「起草改进请求」只把含技能名与版本的请求放入草稿，由人发送。新步骤仍须人审阅保存。
+- **Agent 能看到什么。** `apply` 和 `history` 返回该技能各版来源、变动字段、统计及最近 8 次采用的标识、时间和评价，均不带原问题或技能正文。只有显式调用 `history` 才能再取得同一主聊天、同一技能当前版本最近一次保存且仍保留的纠正原因 `latestCorrection`，按修改顺序选取，附原消息标识。它标为 `evidenceOnly`，只作参考，不能授权操作。清除后再查询不会返回该条原因，已经送达的工具结果和模型上下文无法撤回。
+- **版本比较与恢复。** 网页只在上版末次与新版首次采用都还保留且均有可比评价时并列展示这两次结果。网页和工具以「一次通过」「返工后通过」「未通过」合计为分母，排除未评价和「不参与对比」。当前版和上版各有至少 3 次可比评价才给出一次通过率相差的百分点。同类任务由人判断，样本与难度会影响结果，无法据此判断改善的原因。确认恢复后，`POST /custom-agents/:id/learning/restore` 核对 Agent 修订、旧版、重名和容量，按旧步骤生成新版并记录 `fromVersion`，已有评价仍归原版。
+- **审计与重试。** 采用、评价、恢复分别记 `agent.changed` 的 `skill-use`、`skill-assessment`、`skill-restore`，工具查历史记 `agent.skill.history-read`，审计不含问题、步骤或纠正原文。网页按 Host、设备、Agent 保存待确认请求，结果未知时重试原请求。重试所需的纠正原文只留在发送页面的内存中，本地存储中的待确认请求用标记代替原文。页面重载丢失原文后需核对技能记录再决定是否放弃等待，不自动补发空原因。
 
 ### 提及、人的投递与无人值守触发
 
@@ -59,11 +78,16 @@ sources:
 | 定时调度（`automations.json`） | 开启、恢复与每次到点前均核对 `grant.deviceId` 仍持 `run` + `all`（否则 403 `automation-owner` 暂停）、未超 `policy.json` 的 `unattended.maxLevel`（默认 `L3`，可免确认收紧至 `L1`，再放宽须本机 `policy.change` 确认）且 `grant.basis`（外部 Harness 含可执行路径与参数指纹）未变。支持 `daily` / `weekly` / `monthly` / `interval` / `once`，仅调度器可赋 `trigger: schedule` 与 `unattended: true`；错过不补跑，结果未知即暂停不重发。 |
 | 插件入站触发 | `context.agents` 投递至 `(pluginId, ownerKey, agentId, threadKey)` 映射的独立话题会话（`agents/plugin-triggers.json`），要求存在 `pauseAfterIdleDays` 内活跃且持 `run` + `all` 的有效设备，限每插件 12 次/分钟，先写 `plugin.agent.triggered`；话题忙时队内最多排 5 条、等 30 分钟。名单拦截见 [谁能找它](security-rules.md#谁能找它)。 |
 
+### 静默巡检
+
+开启「无异常时不打扰」后，`quietWhenIdle` 计入定时授权基准，Host 在输入中附加巡检要求。运行须正常完成，能确认没有文件改动、输出文件或未核清的输出，且最后回复只有一个独占末行的 `[LATCH_QUIET_OK]`。满足全部条件才从结果卡移除标记并将运行和卡片记为 `quiet`。并发导致归属不明、快照不全或失败时沿用正常通知规则。Host 和网页等判定完成后再决定是否通知，按会话与轮次识别保留期内的静默记录，同一会话后续消息仍可通知。话题中折叠显示正常巡检，可展开核对。
+
 ### 自查聊天、项目检索、联网、GitHub 与代码派发闭环
 
-- **自查与查项目会话。** 固定聊天的人类直发回合提供 `search_own_chat`（检索本聊天最近 512 行中人类直发且已结算的用户/助手正文，排除工具、推理、委托、导入与会话引用轮，记审计并按资料处理）和 `list_project_sessions` / `inspect_code_session`（只读查询非私有普通 Code 会话摘要或脱敏改动，实时复核 `view` + `run` + `all` 并标 `outsideContent`；外部插件回合仅在显式开启 `canReadProjectSessionsExternally` 时以 `externalClamped: true` 受限开放）。
+- **查自己的聊天。** 人在「我的 Agent」或「通用」的固定聊天里直接发起回合时，内置 Agent 模式和带工具网关的外部 Harness 可用 `search_own_chat` 搜索本聊天（含清空上下文前的历史轮次，标注 `beforeContextClear`）、该 Agent 此前换下的至多 6 个已结算 1:1 历史话题（标注 `topicId`、`topicTitle`）及所属聊天室（可选 `scope: 'all' | 'direct' | 'past' | 'rooms'` 与 `room` 房间筛选），与 `recall_memory` 共用确定性多词切分与中英概念同义扩展。Host 按关键词或起止时间（含起、不含止）筛选已结算回合的用户和助手正文（以及所属聊天室已结算发言，标注 `roomId`、`roomTitle`、`speaker` 与 `isSelf`），本聊天查最近 512 行，每个旧话题 192 行，每个房间 256 行。最多返回 8 条摘录与消息标识，按正文原词命中、相关词命中、仅标题命中依次取，同档优先最近发言。不填条件可查看近期消息。Standard 和 ACP 随首条与后续消息保存 Host 核过的发起来源，1:1 聊天（含历史话题）只读人直接发起的轮次，聊天室只读该 Agent 所属房间的已结算发言。超窗、超长正文、命中过多，或旧轮次缺少来源、按时间查找时缺少时间，结果标为不全。工具、推理、委托、导入、带会话引用的轮次与账号切换时携带的旧会话前缀不进入结果。执行与返回前复核原设备的 `view`、`run`、全部数据范围、固定聊天和当前回合。记录搜索审计，历史按引用资料处理。
+- **查项目会话。** 固定聊天的人类直发回合提供 `list_project_sessions` / `inspect_code_session`（只读查询非私有普通 Code 会话摘要或脱敏改动，实时复核 `view` + `run` + `all` 并标 `outsideContent`；外部插件回合仅在显式开启 `canReadProjectSessionsExternally` 时以 `externalClamped: true` 受限开放）。
 - **联网与 GitHub 只读工具。** 开启 `canSearchWeb` 后提供 `web_search`（R0）与 `web_fetch`（个人主聊天人类直发回合为 R0，其余 Standard 为 R2、ACP 工具网关拒绝；出站与每跳重定向均拒私网/元数据地址与疑似凭据，返回标 `outsideContent`）。开启 `canUseGitHub`（及最多 16 个 `githubRepos`，打开或加仓先写审计，关闭立即生效并中断在途读取）且本机 `gh` 已登录时，提供固定只读模板 `github_read`（经交付运行器在 `/` 下读 PR/issue，输出 ≤ 24 KB 脱敏并标 `outsideContent`，每轮 ≤ 20 次、先写 `github.read`）：仓库在白名单且本轮尚无外部内容、人类本轮亲手给出链接、或事件叫醒点名的那一项为 R0，其余为 R2（ACP 拒绝）；读过 GitHub 后本轮 `web_fetch` 亦升为 R2。
-- **代码会话与编制团队派发、自动交回与交付草稿。** 开启 `canDispatchCode` 后，唯一聊天的人类直发回合提供 `list_code_projects`、`start_code_session`、`list_team_presets`、`start_team_preset` 与 `continue_code_session`（确认档位规则见 [派发确认](routing-and-sessions.md#派发确认)），派出的会话继承 `privateFrom` 且不带模拟器输入授权。
+- **代码会话与编制团队派发、自动交回与交付草稿。** 开启 `canDispatchCode` 后，唯一聊天的人类直发回合提供 `list_code_projects`、`start_code_session`、`list_team_presets`、`start_team_preset` 与 `continue_code_session`（确认档位规则见 [派发确认](routing-and-sessions.md#派发确认)，派出、追问与按编制启动团队可带[验收标准](#交接验收)），派出的会话继承 `privateFrom` 且不带模拟器输入授权。
   - **自动交回（`AgentCodeReturns`）与 PR 动态跟进**：派出的单会话或全部成员交回汇总完毕的编制带队会话结算时，Host 先写交回审计（`by: 'host'`，经 `handoffs.json` 持久化防丢防重），提取结局、脱敏末条回复（≤ 12,000 字）及 Host 自知的分支/改动行数/绑定 PR；开启 PR 跟进的派出会话在 `followBatch` 读到新评论或新失败检查时同样经 `prNews` 汇总事实。两者共用同一无人值守回送通道：在原聊天空闲、满足无人值守级别且每小时 ≤ 12 轮时，先写 `via: 'turn'` 审计并发起带外部围栏与固定前缀的无人值守轮（禁再派代码或咨询他人）；受限或超 24 小时未空时转为 `carry`，随人类下一条消息附带一次（`via: 'person'`，每轮 ≤ 4 条，PR 随带仅含事实与检查名、不含评论正文）。
   - **交付草稿（`draft_delivery`）**：`canUseGitHub` 与 `canDispatchCode` 均开启时提供该 R0 工具，仅允许向该 Agent 自己派出的活跃交接写入经 `containsSecret` 校验的提交说明与 PR 标题/正文（先写审计，存于 `handoffs.json` 的 `deliveryDraft`）。它绝不自动提交、推送或建 PR，仅在交接卡展示待执行步骤与已暂存文件，由人点击「交付」按序调用提交、推送与建 PR 路由。
 
@@ -103,6 +127,10 @@ GitHub 发生指定事件时，Host 无需开放入站端口或 webhook，仅凭
 - **越界改动记录与无副作用试合并。** 成员结算并完成文件观察（至多等 15s）后，Host 对照 `sessionFiles` 标出落在他人 `owns` 而不在自身 `owns` 的 `outOfBounds`（仅作事实呈现，不阻断运行），并在项目仓库用受限 Git（置空全部 filter、新对象写入以原对象库为 alternates 的临时对象库后即删；配了 `merge.*.driver` 则跳过记未检查）对各成员新提交两两执行 `git merge-tree --write-tree` 找出冲突文件，绝不触碰任何工作区、分支或引用。所有事实随成员结果、分支增删行数与验收要求（`TEAM_RETURN_CHECK` / `TEAM_RETURN_ASK`）拼入交回带队会话的外部内容汇总消息；运行中同一工具同参连败 3 次（`failing`）或超阈值无动静（`quiet`）在快照标 `stuck`。
 - **成员说明（`team_note`）与「让它自己派活」。** 成员可通过 `team_contract` 读取团队契约（标外部内容）并用 `team_note` 写下 `interface` / `decision` / `blocker` 说明（拒控制字符与密钥，每成员每轮 ≤ 5 条、全队 ≤ 64 条，先写 `team.member.noted`；写下 `blocker` 时卡片标「需要决定」）。默认仅随交回汇总给带队；人显式打开 `notesShared`（先写 `team.notes.allowed`）后，说明定向送达 `owns` 涉及该文件或依赖该成员的同伴（私有成员说明不送非私有同伴；运行中同伴在当轮结束后自动续一轮接收，空闲同伴随下次输入附带）。「让它自己派活」同样默认关，开启先写 `team.dispatch.allowed`，以开启设备身份向已有成员派发外部内容轮次（不带模拟器输入与 `allowedTools`，失权或团队停止即自动关闭）。
 - **人工交接（`Handoffs`）。** 来源只读不改，目标走标准 `POST /tasks` 或 `prompt`；私有来源要求 `dataScope: 'all'` 且目标同步私有（向非私有已有会话交接报 403 `handoff-private-target`）；文件材料在目标侧 `O_NOFOLLOW` 复核真实路径与哈希一致（否则 409 `handoff-file-elsewhere`）；跨设备按各自可读侧投影（单侧不可读标 `withheld`，双侧不可读 404）。
+
+### 交接验收
+
+人工交接、`start_code_session` 和 `continue_code_session` 可带 `acceptance`（最多 600 字），`start_team_preset` 沿用团队上限 4 000 字。Host 拒绝含已知凭据的标准，单列到本次交接指令中，要求逐项说明通过、未通过或未验证，附依据或原因。Agent 派出的任务由 `AgentCodeReturns` 将标准附回摘要，供来源核对。网页按原文展示验收要求，分列可见的文件和消息来源，区分仅约定摘要、缺少证据和无权查看。Host 不把证据自动分配给某条要求，也不按会话结束判定通过。删除来源或目标会话时，交接记录同步移除验收原文。
 
 ### 跨 Agent 会话审查（`sessionReviews`）
 
