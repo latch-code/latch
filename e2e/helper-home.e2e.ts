@@ -29,6 +29,18 @@ const chooseInEntry = async (page: Page, scope: Locator, ...names: string[]) => 
     .waitFor({ state: 'hidden' })
 }
 
+/**
+ * Makes one setting change and waits for the page to read the session back: until that read is done the page lets
+ * any other pick go.
+ */
+const settled = async (page: Page, id: string, change: () => Promise<void>) => {
+  const path = (url: string) => new URL(url).pathname
+  const read = page
+    .waitForRequest(request => request.method() === 'POST' && path(request.url()).endsWith(`/tasks/${id}/config`))
+    .then(() => page.waitForResponse(response => response.request().method() === 'GET' && path(response.url()).endsWith(`/tasks/${id}`)))
+  await Promise.all([read, change()])
+}
+
 const writer: HarnessPlugin = {
   id: 'home-writer',
   name: 'Home writer',
@@ -472,16 +484,16 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
         }
       await page.getByRole('button', { name: '关闭资料', exact: true }).filter({ visible: true }).click()
       // Verify switching effort and mode directly from the conversation's composer bar as well.
-      await chooseInEntry(page, composer, 'Low')
+      await settled(page, first, () => chooseInEntry(page, composer, 'Low'))
       await expect
         .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'effort')?.currentValue)
         .toBe('low')
-      await chooseInEntry(page, composer, 'High')
+      await settled(page, first, () => chooseInEntry(page, composer, 'High'))
       await expect
         .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'effort')?.currentValue)
         .toBe('high')
       await permissionControl(composer).click()
-      await pick(page, 'build').click()
+      await settled(page, first, () => pick(page, 'build').click())
       await expect
         .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'mode')?.currentValue)
         .toBe('build')
@@ -493,7 +505,7 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
       await expect.poll(() => permissionControl(composer).getAttribute('aria-label')).toContain('plan')
       await page.keyboard.press('Escape')
     } else {
-      await chooseInEntry(page, composer, 'High')
+      await settled(page, first, () => chooseInEntry(page, composer, 'High'))
       await expect
         .poll(async () => (await owner.json<TaskDetail>(`tasks/${first}`)).config?.find(item => item.id === 'effort')?.currentValue)
         .toBe('high')

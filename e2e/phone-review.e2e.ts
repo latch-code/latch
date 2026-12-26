@@ -203,6 +203,9 @@ it('goes on a phone from a waiting card to the diff, two notes, the revision, on
     await expect.poll(status, SLOW).toBe('idle')
     await review.locator('.diff-add', { hasText: 'v42 = 42 * account.rate' }).waitFor(SLOW)
     await review.getByText('2 条待你复核').waitFor()
+    // The revised lines show while the turn still runs, and the page keeps a place only in a settled result: leaving
+    // before it has read that the turn settled leaves the card saying 复核, not 继续复核.
+    await review.getByRole('button', { name: '标为已看', exact: true, pressed: false }).waitFor(SLOW)
     await shot(page, 'revised')
 
     // Back on the list, where it was: the card still waits, because the notes do.
