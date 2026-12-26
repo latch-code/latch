@@ -299,13 +299,13 @@ const SOURCE_FRAGMENTS: Readonly<Record<string, { reason: string; values: readon
     reason: 'The display maps these original sheet and cell values separately from quotes.',
     values: ['工作表 ', '无缓存值'],
   },
+  'apps/web/src/agents/rooms/AgentRoomDrawer.tsx': {
+    reason: 'These exact prefixes identify Host-provided room prompt formats; fallback speaker and body text remain covered.',
+    values: ['[来自本机聊天室「', '[协作房间「', '\n\n最新消息：\n', '你正在协作房间', '房间「', '[系统]'],
+  },
   'apps/desktop/src/ssh-computers.cjs': {
     reason: 'This phrase is a remote shell status matcher, not text shown to the user.',
     values: [' grep -q "完全访问会话" "$d/e" && exit 8;'],
-  },
-  'apps/desktop/src/ssh-control.cjs': {
-    reason: 'These coded remote errors are mapped to translated interface messages by the Web client.',
-    values: ['远端操作超时，请稍后重试。', '远端返回内容过大。'],
   },
 }
 
@@ -323,8 +323,7 @@ const SOURCE_SYMBOLS: Readonly<Record<string, readonly string[]>> = {
   'apps/desktop/src/proxy.cjs': ['NOT_ENROLLED', 'HOST_UNAVAILABLE', 'LINK_MANAGED', 'COPY_FAILED'],
   'apps/desktop/src/remote-proxy.cjs': ['REMOTE_MANAGED', 'STATE_MESSAGES', 'STATE_UNAVAILABLE', 'API_MISMATCH'],
   'apps/desktop/src/ssh-computers.cjs': ['FAILURES'],
-  'apps/desktop/src/ssh-control.cjs': ['classifySshExecFailure', 'stop'],
-  'apps/web/src/agents/rooms/AgentRoomDrawer.tsx': ['parseRoomPromptTrigger'],
+  'apps/desktop/src/ssh-control.cjs': ['classifySshExecFailure'],
   'apps/web/src/agents/rooms/roomsModel.ts': ['splitRoomMentions'],
   'apps/web/src/composer/dispatchDraft.ts': ['templates', 'mayHaveDispatch', 'dispatchAt'],
   'apps/web/src/conversation/sessionReviewModel.ts': ['SEVERITY_WORDS', 'formatFindingsForDraft'],
@@ -414,33 +413,47 @@ function stringTexts(value: unknown): string[] {
     .flatMap(([, child]) => stringTexts(child))
 }
 
-function containsLatinText(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(containsLatinText)
-  if (!isNode(value)) return false
-  if ((value.type === 'Literal' || value.type === 'JSXText') && typeof value.value === 'string') return LATIN.test(value.value)
-  if (value.type === 'TemplateElement') {
-    const templateValue = value.value as { cooked?: unknown; raw?: unknown }
-    return LATIN.test(
-      typeof templateValue.cooked === 'string' ? templateValue.cooked : typeof templateValue.raw === 'string' ? templateValue.raw : '',
-    )
+type LocalizedLabel = { text: string; dynamic: boolean }
+
+function localizedLabels(value: unknown): LocalizedLabel[] | undefined {
+  if (Array.isArray(value)) {
+    const elements = value.map(localizedLabels)
+    return elements.some(element => element === undefined) ? undefined : elements.flatMap(element => element ?? [])
   }
-  return Object.entries(value)
-    .filter(([key]) => !['type', 'start', 'end', 'loc', 'range'].includes(key))
-    .some(([, child]) => containsLatinText(child))
+  if (!isNode(value)) return undefined
+  if (TYPE_WRAPPERS.has(value.type)) return localizedLabels(value.expression)
+  if (value.type === 'Literal' && typeof value.value === 'string') return [{ text: value.value, dynamic: false }]
+  if (value.type === 'TemplateLiteral' && Array.isArray(value.quasis)) {
+    return [
+      {
+        text: stringTexts(value).join(''),
+        dynamic: Array.isArray(value.expressions) && value.expressions.length > 0,
+      },
+    ]
+  }
+  if (value.type === 'ArrayExpression' && Array.isArray(value.elements)) return localizedLabels(value.elements)
+  return undefined
 }
 
 function isLocalizedConditional(node: Node, source: string): boolean {
   if (node.type !== 'ConditionalExpression' || !isNode(node.test) || typeof node.test.end !== 'number') return false
   const test = source.slice(node.test.start, node.test.end)
-  if (!/\b(?:english|isEnglish|currentLocale|locale|language|zh)\b/u.test(test)) return false
-  const consequent = stringTexts(node.consequent)
-  const alternate = stringTexts(node.alternate)
-  if (consequent.length === 0 || alternate.length === 0) return false
-  const consequentHasHan = consequent.some(text => HAN.test(text))
-  const alternateHasHan = alternate.some(text => HAN.test(text))
+  if (!/\b(?:english|isEnglish|currentLocale|locale|zh)\b/u.test(test)) return false
+  const consequent = localizedLabels(node.consequent)
+  const alternate = localizedLabels(node.alternate)
+  if (consequent === undefined || alternate === undefined) return false
+  if (consequent.length === 0 || alternate.length === 0 || consequent.length !== alternate.length) return false
+  const consequentHasHan = consequent.some(label => HAN.test(label.text))
+  const alternateHasHan = alternate.some(label => HAN.test(label.text))
   if (consequentHasHan === alternateHasHan) return false
-  const nonHanBranch = consequentHasHan ? node.alternate : node.consequent
-  return consequent.length === alternate.length || containsLatinText(nonHanBranch)
+  const nonHanBranch = consequentHasHan ? alternate : consequent
+  const hanBranch = consequentHasHan ? consequent : alternate
+  return hanBranch.every((label, index) => {
+    if (!HAN.test(label.text)) return true
+    const counterpart = nonHanBranch[index]
+    if (counterpart === undefined) return false
+    return counterpart.dynamic || Boolean(counterpart.text.trim())
+  })
 }
 
 function isScreenshotNameCall(path: string, node: Node): boolean {

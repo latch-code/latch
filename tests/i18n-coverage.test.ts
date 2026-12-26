@@ -50,14 +50,27 @@ describe('interface translation coverage', () => {
     expect(pendingText('apps/web/src/example.ts', "const titles = [['列出文件', 'List files']]")).toEqual([{ line: 1, text: '列出文件' }])
   })
 
-  it('ignores complete locale branches and paired built-in plugin descriptions only', () => {
+  it('ignores complete locale pairs and paired built-in plugin descriptions only', () => {
     const localized = [
       "const action = english ? 'Continue' : '继续'",
       'const date = zh ? `${year}年${month}月${day}日` : `${year}/${month}/${day}`',
       "const month = zh ? `${date.getMonth() + 1}月${date.getDate()}日 ${clock}` : `${date.toLocaleDateString('en', { month: 'short', day: 'numeric' })} ${clock}`",
-      "const missing = ready ? 'Ready' : '仍需翻译'",
+      "const missing = english ? '' : '继续'",
+      "const extraButton = english ? ['Cancel', 'Send'] : ['取消', '发送', '稍后发送']",
+      "const emptyButton = english ? ['Cancel', ''] : ['取消', '发送']",
+      "const programmingLanguage = language === 'rust' ? 'Rust' : 'Rust 编程语言'",
+      "const untranslated = ready ? 'Ready' : '仍需翻译'",
     ].join('\n')
-    expect(pendingText('apps/desktop/src/main.cjs', localized)).toEqual([{ line: 4, text: '仍需翻译' }])
+    expect(pendingText('apps/desktop/src/main.cjs', localized)).toEqual([
+      { line: 4, text: '继续' },
+      { line: 5, text: '取消' },
+      { line: 5, text: '发送' },
+      { line: 5, text: '稍后发送' },
+      { line: 6, text: '取消' },
+      { line: 6, text: '发送' },
+      { line: 7, text: 'Rust 编程语言' },
+      { line: 8, text: '仍需翻译' },
+    ])
 
     const pluginCopy = [
       "const paired = { name: '浏览器', englishName: 'Browser', description: '本地页面', englishDescription: 'Local page' }",
@@ -70,6 +83,18 @@ describe('interface translation coverage', () => {
 
     const mentionParser = "function splitRoomMentions() { return '用户' }\nconst visibleLabel = '你'"
     expect(pendingText('apps/web/src/agents/rooms/roomsModel.ts', mentionParser)).toEqual([{ line: 2, text: '你' }])
+
+    const roomPromptParser = "function parseRoomPromptTrigger() { return { speaker: '用户', body: '本轮对话上下文' } }"
+    expect(pendingText('apps/web/src/agents/rooms/AgentRoomDrawer.tsx', roomPromptParser)).toEqual([
+      { line: 1, text: '用户' },
+      { line: 1, text: '本轮对话上下文' },
+    ])
+
+    const sshErrors = "function stop() { return ['远端操作超时，请稍后重试。', '远端返回内容过大。'] }"
+    expect(pendingText('apps/desktop/src/ssh-control.cjs', sshErrors)).toEqual([
+      { line: 1, text: '远端操作超时，请稍后重试。' },
+      { line: 1, text: '远端返回内容过大。' },
+    ])
   })
 
   it('checks native dialog text but leaves transport errors and logs for their existing consumers', () => {
