@@ -40,7 +40,7 @@ import {
 type ReadOptions = Omit<Parameters<typeof findExternalPluginSource>[1], 'check'>
 type Checked = Awaited<ReturnType<typeof readExternalPlugin>>
 type ForInstall = { id: string; installId: string; baseRevision: string; sourceIdentity: string }
-type Issued =
+type Issued = { scopedFetch?: ReadOptions['fetch'] } & (
   | { kind: 'find'; result: Omit<PluginExternalFind, 'token'>; forInstall?: ForInstall }
   | {
       kind: 'preview'
@@ -50,6 +50,7 @@ type Issued =
       update: PluginExternalStage['update']
       forInstall?: ForInstall
     }
+)
 
 interface Options {
   assets: PluginAssets
@@ -57,6 +58,7 @@ interface Options {
   serial: <T>(actor: PluginAssetActor, operation: () => Promise<T>) => Promise<T>
   namespace: (id: string) => void
   review: (
+    actor: PluginAssetActor,
     checked: Checked,
     source: { kind: 'external' } & PluginExternalRelease,
     installed?: PluginAssetRecord,
@@ -71,6 +73,11 @@ const previewExpired = () => new AppError(409, 'plugin-external-preview-expired'
 export function externalPluginRoutes({ assets, reader, serial, namespace, review }: Options) {
   const choices = new Map<string, { expires: number; device: string; issued: Issued }>()
   const staging = new Map<string, { payload: string; result: Promise<PluginAssetMutation> }>()
+  const readerFor = (actor: PluginAssetActor) => ({
+    ...reader,
+    allowPlainJsonBundle: actor.actor.listener === 'cli' && !actor.actor.deviceId,
+    check: () => actor.authorize(),
+  })
   function issue(actor: PluginAssetActor, issued: Issued): string {
     const now = performance.now()
     for (const [token, choice] of choices) {
@@ -113,7 +120,11 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
       throw changed()
     const check = checkSource(actor, target.forInstall)
     check()
-    const candidate = await readExternalPlugin(target.release.source, target.release.path, { ...reader, check })
+    const candidate = await readExternalPlugin(target.release.source, target.release.path, {
+      ...readerFor(actor),
+      fetch: target.scopedFetch ?? reader.fetch,
+      check,
+    })
     if (candidate.revision !== target.revision || candidate.bundle.manifest.id !== target.id) throw changed()
     return serial(actor, async () => {
       const completed = await replay()
@@ -149,21 +160,31 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
     const route = /^\/link\/api\/plugin-packages\/external\/(find|preview|stage)$/u.exec(routePath)
     if (!route) return false
     if (method !== 'POST') throw new AppError(404, 'not-found', '接口不存在。')
-    const read = { ...reader, check: () => actor.authorize() }
+    const read = readerFor(actor)
     const input = await jsonBody(req)
     actor.authorize()
     if (route[1] === 'find') {
       const selector = externalFindSchema.parse(input)
       let result: Omit<PluginExternalFind, 'token'>
       let forInstall: Extract<Issued, { kind: 'find' }>['forInstall']
-      if ('input' in selector) result = await findExternalPluginSource(selector.input, read, authorizeGit)
+      let scopedFetch: ReadOptions['fetch'] | undefined
+      const authorize: AuthorizeGit = async (...args) => {
+        const grant = await authorizeGit(...args)
+        scopedFetch = grant?.fetch
+        return grant
+      }
+      if ('input' in selector) result = await findExternalPluginSource(selector.input, read, authorize)
       else {
         const record = assets.get(selector.pluginId)
         const origin = record.external
         if (!origin) throw externalUpdateError('different-source')
         const sourceIdentity = externalSourceIdentity(origin)
         forInstall = { id: record.id, installId: installIdOf(record), baseRevision: record.revision, sourceIdentity }
-        const bound = { ...read, check: checkSource(actor, forInstall) }
+        // A CLI update is a new read. Do not rely on an earlier preview having widened Host policy.
+        if (actor.actor.listener === 'cli' && origin.source.kind === 'git' && origin.source.repository.startsWith('https:'))
+          await authorize(origin.source.repository, origin.source.ref, 'refresh')
+        const bound = { ...read, fetch: scopedFetch ?? read.fetch, check: checkSource(actor, forInstall) }
+        bound.check()
         const source = await refreshExternalPluginSource(origin.source, bound)
         if (externalSourceIdentity({ source, pluginId: record.id }) !== sourceIdentity) throw externalUpdateError('different-source')
         const packages = (await listExternalPlugins(source, bound)).filter(entry => entry.id === record.id)
@@ -177,7 +198,7 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
         result = { source, packages }
       }
       actor.authorize()
-      const token = issue(actor, { kind: 'find', result, ...(forInstall ? { forInstall } : {}) })
+      const token = issue(actor, { kind: 'find', result, ...(scopedFetch ? { scopedFetch } : {}), ...(forInstall ? { forInstall } : {}) })
       json(res, { ...result, token } satisfies PluginExternalFind)
       return true
     }
@@ -190,7 +211,7 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
       if (!entry) throw new AppError(404, 'plugin-external-entry-not-found', '这个来源中没有选中的插件。')
       const check = checkSource(actor, choice.forInstall)
       check()
-      const checked = await readExternalPlugin(source, path, { ...read, check })
+      const checked = await readExternalPlugin(source, path, { ...read, fetch: choice.scopedFetch ?? read.fetch, check })
       const { bundle, revision } = checked
       const { id, version } = bundle.manifest
       if (id !== entry.id || version !== entry.version) throw changed()
@@ -208,7 +229,7 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
         throw changed()
       if (!record) namespace(id)
       const { revision: _, ...release } = origin
-      const viewed = await review(checked, { kind: 'external', ...release }, record)
+      const viewed = await review(actor, checked, { kind: 'external', ...release }, record)
       const status = record ? externalUpdate(origin, describePluginAsset(record)) : undefined
       const update = record ? { installId: installIdOf(record), baseRevision: record.revision } : undefined
       check()
@@ -218,6 +239,7 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
         id,
         revision,
         update,
+        ...(choice.scopedFetch ? { scopedFetch: choice.scopedFetch } : {}),
         ...(choice.forInstall ? { forInstall: choice.forInstall } : {}),
       })
       json(res, {

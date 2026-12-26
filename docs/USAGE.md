@@ -8,6 +8,8 @@ sources:
   - apps/host/scripts/latch.ts
   - apps/host/scripts/latch-help.ts
   - apps/host/scripts/latch-plugin-admin.ts
+  - apps/host/scripts/latch-plugin-source.ts
+  - apps/host/scripts/latch-plugin-retry.ts
   - apps/host/src/config.ts
   - apps/host/src/paths.ts
   - packages/protocol/src/agent-presets.ts
@@ -181,15 +183,26 @@ pnpm desktop
 | 命令 | 用途 |
 | --- | --- |
 | `plugin list`、`plugin catalog [--refresh]` | 列出已安装的自定义插件与内置或启动插件，或查看、刷新官方精选目录 |
-| `plugin inspect <来源或 ID> [--npm] [--registry <地址>] [--plugin-id <ID>]` | 预审修订摘要、代码入口、工具和页面能力，不安装 |
-| `plugin add <来源> [--npm] [--registry <地址>] [--plugin-id <ID>] [--yes] [--expect-revision <sha256>]`（也可用 `plugin install`） | 审阅、构建并启用插件，支持格式 2 的 `.ts` / `.tsx` 页面。下载后中断可重跑原命令，来源和修订一致且草稿未修改时继续构建和应用 |
-| `plugin update [<ID>] [--replace-local-draft] [--yes] [--expect-revision <sha256>]` | 从原来源更新并保留启停状态。批量更新跳过待应用和本地修改的草稿。仅点名已应用的 npm 插件时可加 `--replace-local-draft` 覆盖本地修改，请先导出备份 |
+| `plugin inspect <来源或 ID> [--npm] [--registry <地址>] [--plugin-id <ID>]`、`plugin inspect --update <ID>` | 核对来源、修订、代码入口、页面权限和将要接入的模型服务与 Harness，不安装。只给已安装的 ID 时查看当前草稿，加 `--update` 则查看原来源的候选版本 |
+| `plugin add <来源> [--npm] [--registry <地址>] [--plugin-id <ID>] [--yes] [--expect-revision <sha256>] [--expect-wiring <sha256>]`（也可用 `plugin install`） | 审阅、构建并启用插件，支持格式 2 的 `.ts` / `.tsx` 页面。下载后中断可重跑原命令，来源和修订一致且草稿未修改时继续构建和应用 |
+| `plugin update [<ID>] [--replace-local-draft] [--yes] [--expect-revision <sha256>] [--expect-wiring <sha256>]` | 从原来源更新并保留启停状态。检查官方插件时主动刷新目录，无法刷新会报错。批量更新跳过待应用和本地修改的草稿。仅点名已应用的 npm 插件时可加 `--replace-local-draft` 覆盖本地修改，请先导出备份 |
+| `plugin retry [请求 ID]` | 用原请求核对结果未知的下载、应用、启停或卸载。多条记录时指定请求 ID。确认原下载后，可重新运行 `plugin add` 继续构建和应用 |
 | `plugin enable <ID>`、`plugin disable <ID>`、`plugin remove <ID> [--delete-data] [--yes]`（也可用 `plugin uninstall`） | 启用、停用或卸载自定义插件包。默认保留页面数据，`--delete-data` 会一并删除 |
 | `plugin settings <ID>`、`plugin set <ID> [键=值…] [--secret-stdin <键>] [--clear <键>]` | 查看、设置或清除插件选项。秘密字段只显示是否已设置，用 `--secret-stdin` 从标准输入读取，勿将值写在命令行中 |
 | `plugin trust <ID> [<工具> <ask\|session\|auto> \| --reset]` | 查看、修改或重置工具默认审批级别 |
 | `plugin service <ID> [<服务> [logs\|restart\|port]]` | 查看服务状态与脱敏日志，重启服务或更换回环端口 |
 
-来源可填官方插件 ID（如 `lark`）、npm 包（`@scope/pkg`、`pkg@1.2.3` 或 `npm:pkg`）、GitHub 简写（`owner/repo[#分支]` 或 `github:owner/repo`）、Git HTTPS/SSH 地址、本机插件目录（`.` 或 `./dir`）或 `.latch-plugin.json` 文件。非交互安装或更新须传 `--yes`。需要确认代码或新增能力时，先用 `plugin inspect` 核对修订，再传 `--expect-revision <64 位小写 SHA-256>`，更新时须指定插件 ID。
+来源可填官方插件 ID（如 `lark`）、npm 包（`@scope/pkg`、`pkg@1.2.3` 或 `npm:pkg`）、GitHub 简写（`owner/repo[#分支]` 或 `github:owner/repo`）、Git HTTPS/SSH 地址、本机插件目录（`.` 或 `./dir`）或 `.latch-plugin.json` 文件。当前目录有同名文件夹时，`lark` 仍指官方插件，`owner/repo` 仍指 GitHub。使用本机文件夹请写 `./lark` 或 `./owner/repo`。本机 CLI 仍接受以普通 `.json` 结尾的旧导出包。所有本机导出包和目录都要通过 Host 的路径、链接和密钥检查。安装、更新和启停的 JSON 结果只含摘要，预审也不输出源码差异正文。
+
+非交互安装或更新须传 `--yes`。需要确认代码或新增权限时，先核对 `plugin inspect <来源> --json` 的 `revision`，再传 `--expect-revision`。如 `review.wiring.widens` 为真，还要核对 `review.wiring.lines` 中的地址或命令，再把 `review.wiring.hash` 传给 `--expect-wiring`。两项摘要均为 64 位小写 SHA-256。使用摘要更新时，逐个指定插件 ID。
+
+```sh
+latch plugin inspect --update <ID> --json
+# 核对上述输出后，替换为已审阅的摘要。没有新增或变更接线时省略 --expect-wiring。
+latch plugin update <ID> --yes --expect-revision <revision> --expect-wiring <review.wiring.hash>
+```
+
+插件包写入超时或结果未知时，命令行先用原请求 ID 重试一次。仍无法确认时，按提示运行 `plugin retry`。重试记录保存在该 Host 数据目录的 `0600` 文件中，不含插件源码或设置值。核对过实际状态后，才可用 `plugin retry <请求 ID> --discard` 放弃本机记录。放弃不会撤回已生效的操作，Host 尚有写入待确认时不能放弃。
 
 ## 数据与工作区
 

@@ -1,16 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
 import type {
   PluginBuild,
   PluginCatalogCheckResult,
-  PluginCatalogPreview,
-  PluginExternalFind,
-  PluginExternalPreview,
   PluginInfo,
-  PluginMarketplaceInstallation,
-  PluginNpmPreview,
   PluginPackageBundle,
   PluginPackageDetail,
   PluginPackageReview,
@@ -24,21 +16,30 @@ import type {
   PluginToolTrustItem,
 } from '@latch-code/protocol'
 import { escapeSecurityText } from '@latch-code/protocol'
-
-export class PluginCliError extends Error {}
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import {
+  PluginCliError,
+  PLUGIN_ID_PATTERN,
+  resolveSourceCandidate,
+  updateResolver,
+  type ResolvedPluginCandidate,
+} from './latch-plugin-source.ts'
+export { PluginCliError, normalizeGithubShorthand } from './latch-plugin-source.ts'
 
 export const PLUGIN_USAGE = `  plugin list [--json]                     列出已安装的自定义插件与内置/启动插件（Host 运行中）
   plugin catalog [--refresh] [--json]      查看或刷新官方插件目录（Host 运行中）
-  plugin add <来源> [--npm] [--registry <地址>] [--plugin-id <ID>] [--expect-revision <SHA256>] [--yes] [--json]
+  plugin add <来源> [--npm] [--registry <地址>] [--plugin-id <ID>] [--expect-revision <SHA256>] [--expect-wiring <SHA256>] [--yes] [--json]
                                            添加并启用插件（别名：plugin install）。<来源> 支持官方目录 ID（如 lark）、
                                            npm 包（@scope/pkg、pkg@1.2.0 或 npm:pkg）、GitHub 简写（owner/repo[#分支]
                                            或 github:owner/repo）、Git HTTPS/SSH 地址、本地插件目录（. 或 ./dir）及
                                            .latch-plugin.json 插件包；非交互环境安装含代码或新增能力的插件须同时指定
-                                           --yes 与 --expect-revision <64位哈希>
-  plugin inspect <来源或ID> [--npm] [--registry <地址>] [--plugin-id <ID>] [--json]
-                                           预审插件的修订哈希、代码入口、工具与隔离页能力（不写入或安装）
-  plugin update [<插件 ID>] [--replace-local-draft] [--expect-revision <SHA256>] [--yes] [--json]
+                                           --yes 与 --expect-revision <64位哈希>。新增或变更接线还须传 --expect-wiring，取自预审 JSON 的 review.wiring.hash
+  plugin inspect <来源或ID> [--update] [--npm] [--registry <地址>] [--plugin-id <ID>] [--json]
+                                           预审修订、来源和权限，不安装。--update 按已安装插件的原来源检查候选版本
+  plugin update [<插件 ID>] [--replace-local-draft] [--expect-revision <SHA256>] [--expect-wiring <SHA256>] [--yes] [--json]
                                            按原来源更新，保留启停状态。批量更新跳过草稿；替换 npm 本地修改须指定 ID 和 --replace-local-draft
+  plugin retry [请求 ID] [--json]          用原请求继续确认上次结果未知的插件包修改，多条时指定请求 ID
+  plugin retry <请求 ID> --discard         放弃本机重试记录，不会撤回已生效的修改
   plugin enable <插件 ID> [--json]          启用已安装的插件（Host 运行中）
   plugin disable <插件 ID> [--json]         停用运行中的插件（Host 运行中）
   plugin remove <插件 ID> [--delete-data] [--yes] [--json]
@@ -52,13 +53,7 @@ export const PLUGIN_USAGE = `  plugin list [--json]                     列出�
                                            查看插件托管服务状态、读取脱敏日志、重启服务或更换回环端口
 `
 
-const PLUGIN_BUNDLE_MAX_BYTES = 8 * 1024 * 1024 + 65_536
-const PLUGIN_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u
 const REVISION_PATTERN = /^[a-f0-9]{64}$/u
-const SCOPED_NPM_PATTERN = /^@[a-z0-9-~][a-z0-9-._~]*\/[a-z0-9-._~]+(?:@[^\s/]+)?$/iu
-const VERSIONED_NPM_PATTERN = /^[a-z0-9-~][a-z0-9-._~]*@[^\s/:]+$/iu
-const GITHUB_SHORTHAND_PATTERN = /^([A-Za-z\d-]{1,39})\/([A-Za-z\d_.-]{1,100})(?:#([A-Za-z\d_/.-]{1,180}))?$/u
-const MANIFEST_FILENAMES = new Set(['latch-plugin.json', 'latch-app.json', 'latch.catalog.json'])
 const TOOL_TRUST_LEVELS = new Set<PluginToolTrust>(['ask', 'session', 'auto'])
 
 interface PluginCliIO {
@@ -79,95 +74,71 @@ export interface RunPluginCommandInput {
   api: (method: string, path: string, body?: unknown, timeoutMs?: number) => Promise<unknown>
 }
 
-interface ResolvedPluginCandidate {
-  pluginId: string
-  revision: string
-  bundle: PluginPackageBundle
-  review: PluginPackageReview
-  installed?: PluginMarketplaceInstallation
-  updateAvailable?: boolean
-  /** Catalog and external previews compare both the origin and the draft on the Host. */
-  currentRelease?: boolean
-  stageDraft: () => Promise<{ package: PluginPackageDetail }>
-}
-
 function pagesNeedBuild(bundle: PluginPackageBundle): boolean {
   return (bundle.manifest.apps ?? []).some(app => /\.tsx?$/iu.test(app.entry))
 }
 
-function resolveLocalPath(cwd: string, raw: string): string {
-  if (raw === '~') return homedir()
-  if (raw.startsWith('~/')) return join(homedir(), raw.slice(2))
-  return resolve(cwd, raw)
-}
-
-function looksLikeExplicitPath(raw: string): boolean {
-  return (
-    raw === '.'
-    || raw === '..'
-    || raw === '~'
-    || raw.startsWith('/')
-    || raw.startsWith('./')
-    || raw.startsWith('../')
-    || raw.startsWith('~/')
-  )
-}
-
-function isAutoNpmTarget(raw: string): boolean {
-  if (raw.startsWith('npm:')) return true
-  if (looksLikeExplicitPath(raw) || /^(?:https?|ssh):\/\//iu.test(raw) || /^git@[^:]+:/iu.test(raw) || raw.startsWith('github:')) {
-    return false
+// A CLI result can end up in a build log. Exclude the bundle and even review diff hunks.
+function safeReview({ comparison, ...review }: PluginPackageReview) {
+  if (!comparison) return review
+  const { manifestDiff, changedFiles, ...changes } = comparison
+  return {
+    ...review,
+    comparison: {
+      ...changes,
+      ...(manifestDiff ? { manifestDiff: { kind: manifestDiff.kind } } : {}),
+      changedFiles: changedFiles.map(({ path, change, diff }) => ({ path, change, ...(diff ? { diff: { kind: diff.kind } } : {}) })),
+    },
   }
-  return SCOPED_NPM_PATTERN.test(raw) || VERSIONED_NPM_PATTERN.test(raw)
 }
 
-/** Normalizes `github:owner/repo[#ref]` or `owner/repo[#ref]` to a canonical GitHub HTTPS URL for `external/find`. */
-export function normalizeGithubShorthand(raw: string): string | undefined {
-  if (raw.startsWith('github:')) {
-    const body = raw.slice('github:'.length).trim()
-    const treeMatch = /^([A-Za-z\d-]{1,39})\/([A-Za-z\d_.-]{1,100})\/tree\/([A-Za-z\d_/.-]{1,180})\/?$/u.exec(body)
-    if (treeMatch) {
-      return `https://github.com/${treeMatch[1]}/${treeMatch[2].replace(/\.git$/iu, '')}/tree/${treeMatch[3]}`
-    }
-    const shortMatch = GITHUB_SHORTHAND_PATTERN.exec(body)
-    if (!shortMatch) throw new PluginCliError(`无效的 GitHub 插件来源：${raw}（示例：github:owner/repo 或 github:owner/repo#main）`)
-    const [, owner, repo, ref] = shortMatch
-    const cleanRepo = repo!.replace(/\.git$/iu, '')
-    return ref ? `https://github.com/${owner}/${cleanRepo}/tree/${ref}` : `https://github.com/${owner}/${cleanRepo}`
+function packageResult(detail: PluginPackageDetail) {
+  const { id, name, version, enabled, state, revision, appliedRevision, appliedVersion, review } = detail
+  return {
+    id,
+    name,
+    version,
+    enabled,
+    state,
+    revision,
+    appliedRevision,
+    appliedVersion,
+    review: { installId: review.installId, revision: review.revision, executionHash: review.executionHash },
   }
-  const match = GITHUB_SHORTHAND_PATTERN.exec(raw)
-  if (!match) return undefined
-  const [, owner, repo, ref] = match
-  const cleanRepo = repo!.replace(/\.git$/iu, '')
-  return ref ? `https://github.com/${owner}/${cleanRepo}/tree/${ref}` : `https://github.com/${owner}/${cleanRepo}`
 }
 
-function parseNpmTarget(raw: string): { name: string; version?: string } {
-  const trimmed = raw.startsWith('npm:') ? raw.slice(4).trim() : raw.trim()
-  if (!trimmed) throw new PluginCliError('请提供 npm 包名，例如 @scope/name 或 @scope/name@1.0.0')
-  const slash = trimmed.startsWith('@') ? trimmed.indexOf('/') : -1
-  const at = trimmed.indexOf('@', slash > 0 ? slash + 1 : 1)
-  if (at < 0) return { name: trimmed }
-  const name = trimmed.slice(0, at)
-  const version = trimmed.slice(at + 1)
-  if (!name || !version) throw new PluginCliError(`无效的 npm 包标识：${raw}`)
-  return { name, version }
+function sourceLabel(source: PluginPackageReview['source']): string {
+  if (source.kind === 'catalog') return `官方目录${source.commit ? ' @ ' + source.commit : ''}`
+  if (source.kind === 'npm') return `npm ${source.name}@${source.version}（${source.registry}）`
+  if (source.kind !== 'external') return source.kind === 'creator' ? '创作草稿' : '本机导入'
+  const origin = source.source
+  if (origin.kind === 'local-folder') return origin.directory
+  if (origin.kind === 'local-bundle') return origin.file
+  return `${origin.repository}#${origin.ref} @ ${origin.commit}`
 }
 
 function formatReviewLines(bundle: PluginPackageBundle, review: PluginPackageReview): string[] {
   const versionText = review.comparison ? `v${review.comparison.version} → v${review.version}` : `v${review.version}`
   const lines = [
     `插件：${escapeSecurityText(bundle.manifest.name)} (${bundle.manifest.id}) ${escapeSecurityText(versionText)}`,
+    `来源：${sourceLabel(review.source)}`,
     `完整修订摘要：${review.revision}`,
   ]
   if (review.executionHash) lines.push(`可执行内容摘要：${review.executionHash}`)
+  if (review.wiring) {
+    for (const line of review.wiring.lines) lines.push(`${line.label}：${line.value}`)
+    if (review.wiring.widens) lines.push(`新增或变更接线，接线摘要：${review.wiring.hash}`)
+  }
+  if (review.hostModules.length || bundle.manifest.services?.length || bundle.manifest.harnesses?.length)
+    lines.push('Host 模块、托管服务和 Harness 以当前账户权限运行，不隔离。')
+  if (review.panels.length) lines.push('React 面板与工作台同权，可用当前设备身份操作工作台。')
   if (review.hostModules.length > 0) lines.push(`Host 模块（${review.hostModules.length}）：${review.hostModules.join('、')}`)
   if (review.toolNames.length > 0) lines.push(`声明工具（${review.toolNames.length}）：${review.toolNames.join('、')}`)
   if (review.panels.length > 0) lines.push(`React 会话面板（${review.panels.length}）：${review.panels.map(p => p.title).join('、')}`)
   if (review.pages.length > 0) {
     const pageSummary = review.pages
       .map(page => {
-        const caps = Object.keys(page.capabilities)
+        const caps = Object.entries(page.capabilities).map(([key, value]) => (value === true ? key : `${key}=${JSON.stringify(value)}`))
         return `${page.id}${caps.length ? ` [${caps.join(', ')}]` : ''}`
       })
       .join('；')
@@ -181,10 +152,11 @@ function formatReviewLines(bundle: PluginPackageBundle, review: PluginPackageRev
     lines.push(`源码静态线索：${review.findings.map(f => f.kind).join('、')}`)
   }
   if (review.adoptsData) lines.push('注意：应用将接管之前删除的同标识插件保留的页面数据。')
-  return lines
+  return lines.map(line => escapeSecurityText(redactKnownSecrets(line)))
 }
 
-function checkExpectedRevision(flags: RunPluginCommandInput['flags'], revision: string): void {
+function checkExpectedReview(flags: RunPluginCommandInput['flags'], review: PluginPackageReview): void {
+  const { revision } = review
   const expectRevision = flags.get('--expect-revision')
   if (expectRevision !== undefined) {
     if (typeof expectRevision !== 'string' || !REVISION_PATTERN.test(expectRevision)) {
@@ -194,6 +166,9 @@ function checkExpectedRevision(flags: RunPluginCommandInput['flags'], revision: 
       throw new PluginCliError(`待安装修订摘要 ${revision} 与 --expect-revision ${expectRevision} 不一致，已中止`)
     }
   }
+  const expected = flags.get('--expect-wiring')
+  if (expected !== undefined && (typeof expected !== 'string' || !REVISION_PATTERN.test(expected) || expected !== review.wiring?.hash))
+    throw new PluginCliError('接线与 --expect-wiring 不一致，请重新预审。')
 }
 
 async function confirmPluginInstall(
@@ -202,24 +177,29 @@ async function confirmPluginInstall(
   review: PluginPackageReview,
   actionWord = '安装并启用',
 ): Promise<void> {
-  checkExpectedRevision(input.flags, review.revision)
+  checkExpectedReview(input.flags, review)
+  const wiring = review.wiring?.widens ? review.wiring.hash : undefined
   const jsonMode = input.flags.has('--json')
-  if (!jsonMode) {
-    for (const line of formatReviewLines(bundle, review)) input.out(line)
-  }
-  if (input.flags.has('--yes')) {
-    if (!input.io.stdin.isTTY && review.confirmationRequired && !input.flags.has('--expect-revision')) {
-      throw new PluginCliError(`此插件包含可信代码或新增能力，非交互环境须核对后显式传入 --yes --expect-revision ${review.revision}`)
+  const yes = input.flags.has('--yes')
+  if (!jsonMode || (!yes && input.io.stdin.isTTY)) {
+    for (const line of formatReviewLines(bundle, review)) {
+      if (jsonMode) input.io.stderr.write(line + '\n')
+      else input.out(line)
     }
-    return
   }
-  if (!input.io.stdin.isTTY || !input.io.confirm) {
-    const extra = review.confirmationRequired ? ` --expect-revision ${review.revision}` : ''
-    throw new PluginCliError(`非交互环境请先运行 plugin inspect 核对审阅信息，再使用 --yes${extra} 确认`)
+  const needsRevision = review.confirmationRequired || wiring !== undefined
+  if (!input.io.stdin.isTTY || (!yes && !input.io.confirm)) {
+    if (!yes || (needsRevision && !input.flags.has('--expect-revision')) || (wiring && !input.flags.has('--expect-wiring'))) {
+      const revisionArg = needsRevision ? ` --expect-revision ${review.revision}` : ''
+      const wiringArg = wiring ? ` --expect-wiring ${wiring}` : ''
+      throw new PluginCliError(`非交互环境请先运行 plugin inspect 核对审阅信息，再使用 --yes${revisionArg}${wiringArg} 确认`)
+    }
   }
+  if (yes) return
+  if (!input.io.confirm) throw new PluginCliError('无法读取安装确认。')
   const ok = await input.io.confirm(
     review.confirmationRequired
-      ? `此插件包含可信本机代码或申请页面能力。确认${actionWord}「${escapeSecurityText(bundle.manifest.name)}」？[y/N] `
+      ? `此操作需要授权。确认${actionWord}「${escapeSecurityText(bundle.manifest.name)}」？[y/N] `
       : `确认${actionWord}「${escapeSecurityText(bundle.manifest.name)}」？[y/N] `,
   )
   if (!ok) throw new PluginCliError('已取消操作')
@@ -233,6 +213,7 @@ function checkMarketplacePreview(record: PluginPackageSummary | undefined, candi
     !record
     || candidate.pluginId !== record.id
     || installed?.id !== record.id
+    || (record.installId !== undefined && record.installId !== installed.installId)
     || installed.revision !== record.revision
     || !review.installId
     || installed.installId !== review.installId
@@ -270,6 +251,8 @@ async function stageBuildAndApply(
     stagedPkg.id !== candidate.pluginId
     || stagedPkg.revision !== candidate.revision
     || stagedPkg.review.baseAppliedRevision !== candidate.review.baseAppliedRevision
+    || stagedPkg.review.wiring?.hash !== candidate.review.wiring?.hash
+    || stagedPkg.review.wiring?.widens !== candidate.review.wiring?.widens
     || (candidate.review.installId && stagedPkg.review.installId !== candidate.review.installId)
   ) {
     throw new PluginCliError('插件安装记录或已应用的版本发生变化，已停止应用。请重新审阅。')
@@ -296,223 +279,12 @@ async function stageBuildAndApply(
       requestId: randomUUID(),
       revision: stagedPkg.revision,
       baseAppliedRevision: candidate.review.baseAppliedRevision,
+      ...(candidate.review.wiring?.widens ? { reviewedWiringHash: candidate.review.wiring.hash } : {}),
       ...(updating ? { expectedEnabled: updating.enabled } : {}),
       ...(stagedPkg.review.installId ? { reviewedInstallId: stagedPkg.review.installId } : {}),
     },
     60_000,
   )) as { package: PluginPackageDetail }
-}
-
-async function resolveExternalCandidate(
-  api: RunPluginCommandInput['api'],
-  selector: { input: string } | { pluginId: string },
-  wantedId: string | undefined,
-): Promise<ResolvedPluginCandidate> {
-  const found = (await api('POST', 'cli/plugin-packages/external/find', selector, 60_000)) as PluginExternalFind
-  const chosen =
-    typeof wantedId === 'string'
-      ? found.packages.find(entry => entry.id === wantedId)
-      : found.packages.length === 1
-        ? found.packages[0]
-        : undefined
-  if (!chosen) {
-    if (typeof wantedId === 'string') {
-      throw new PluginCliError(`来源中没有找到插件 ${wantedId}（可用：${found.packages.map(p => p.id).join('、') || '无'}）`)
-    }
-    throw new PluginCliError(`该来源包含多个插件（${found.packages.map(p => p.id).join('、')}），请用 --plugin-id <ID> 指定要安装哪一个`)
-  }
-  const preview = (await api(
-    'POST',
-    'cli/plugin-packages/external/preview',
-    { token: found.token, path: chosen.path },
-    60_000,
-  )) as PluginExternalPreview
-  const pluginId = preview.bundle.manifest.id
-  return {
-    pluginId,
-    revision: preview.revision,
-    bundle: preview.bundle,
-    review: preview.review,
-    currentRelease: preview.updateStatus === 'current',
-    ...(preview.installed ? { installed: preview.installed } : {}),
-    ...(preview.updateAvailable !== undefined ? { updateAvailable: preview.updateAvailable } : {}),
-    stageDraft: () =>
-      api(
-        'POST',
-        'cli/plugin-packages/external/stage',
-        {
-          requestId: randomUUID(),
-          token: preview.token,
-          revision: preview.revision,
-          ...(preview.installed ? { update: { installId: preview.installed.installId, baseRevision: preview.installed.revision } } : {}),
-        },
-        60_000,
-      ) as Promise<{ package: PluginPackageDetail }>,
-  }
-}
-
-async function resolveNpmCandidate(
-  api: RunPluginCommandInput['api'],
-  parsed: { name: string; version?: string },
-  options: { registry?: string; pluginId?: string; replaceDraft?: string },
-): Promise<ResolvedPluginCandidate> {
-  const preview = (await api(
-    'POST',
-    'cli/plugin-packages/npm/preview',
-    {
-      name: parsed.name,
-      ...(parsed.version ? { version: parsed.version } : {}),
-      ...(options.pluginId ? { pluginId: options.pluginId } : {}),
-      ...(options.registry ? { registry: options.registry } : {}),
-    },
-    60_000,
-  )) as PluginNpmPreview
-  const pluginId = preview.bundle.manifest.id
-  return {
-    pluginId,
-    revision: preview.revision,
-    bundle: preview.bundle,
-    review: preview.review,
-    ...(preview.installed ? { installed: preview.installed } : {}),
-    ...(preview.updateAvailable !== undefined ? { updateAvailable: preview.updateAvailable } : {}),
-    stageDraft: () =>
-      api(
-        'POST',
-        'cli/plugin-packages/npm/stage',
-        {
-          requestId: randomUUID(),
-          release: preview.release,
-          revision: preview.revision,
-          ...(preview.installed
-            ? {
-                update: {
-                  pluginId,
-                  installId: preview.installed.installId,
-                  baseRevision: preview.installed.revision,
-                  ...(preview.installed.modified && options.replaceDraft === preview.installed.revision ? { replaceLocalDraft: true } : {}),
-                },
-              }
-            : {}),
-        },
-        60_000,
-      ) as Promise<{ package: PluginPackageDetail }>,
-  }
-}
-
-async function resolveCatalogCandidate(api: RunPluginCommandInput['api'], targetId: string): Promise<ResolvedPluginCandidate> {
-  const preview = (await api('POST', 'cli/plugin-packages/catalog/preview', { pluginId: targetId }, 60_000)) as PluginCatalogPreview
-  const pluginId = preview.bundle.manifest.id
-  const revision = preview.review.revision
-  return {
-    pluginId,
-    revision,
-    bundle: preview.bundle,
-    review: preview.review,
-    currentRelease: preview.updateStatus === 'current',
-    ...(preview.installed ? { installed: preview.installed } : {}),
-    ...(preview.updateAvailable !== undefined ? { updateAvailable: preview.updateAvailable } : {}),
-    stageDraft: () =>
-      api(
-        'POST',
-        'cli/plugin-packages/catalog/stage',
-        {
-          requestId: randomUUID(),
-          pluginId,
-          revision,
-          ...(preview.installed ? { update: { installId: preview.installed.installId, baseRevision: preview.installed.revision } } : {}),
-        },
-        60_000,
-      ) as Promise<{ package: PluginPackageDetail }>,
-  }
-}
-
-async function resolveSourceCandidate(
-  input: Pick<RunPluginCommandInput, 'api' | 'flags' | 'io'>,
-  target: string,
-  existingById: ReadonlyMap<string, PluginPackageSummary>,
-): Promise<ResolvedPluginCandidate> {
-  const { api, flags, io } = input
-  const registryFlag = flags.get('--registry')
-  const pluginIdFlag = flags.get('--plugin-id')
-  const wantedId = typeof pluginIdFlag === 'string' ? pluginIdFlag : undefined
-
-  if (flags.has('--npm') || isAutoNpmTarget(target)) {
-    const parsed = parseNpmTarget(target)
-    return resolveNpmCandidate(api, parsed, {
-      ...(typeof registryFlag === 'string' ? { registry: registryFlag } : {}),
-      ...(wantedId ? { pluginId: wantedId } : {}),
-    })
-  }
-
-  const localPath =
-    !/^(?:https?|ssh):\/\//iu.test(target) && !/^git@[^:]+:/iu.test(target) && !target.startsWith('github:')
-      ? resolveLocalPath(io.cwd, target)
-      : undefined
-  const localCandidate = localPath ? await stat(localPath).catch(() => undefined) : undefined
-
-  if (localCandidate?.isFile() && localPath) {
-    if (MANIFEST_FILENAMES.has(basename(localPath).toLowerCase())) {
-      return resolveExternalCandidate(api, { input: dirname(localPath) }, wantedId)
-    }
-    if (localPath.toLowerCase().endsWith('.json')) {
-      if (localCandidate.size > PLUGIN_BUNDLE_MAX_BYTES) throw new PluginCliError('插件包文件超过 8 MiB 上限')
-      let parsedBundle: unknown
-      try {
-        parsedBundle = JSON.parse(await readFile(localPath, 'utf8'))
-      } catch {
-        throw new PluginCliError(`无法解析 JSON 插件包文件：${target}`)
-      }
-      const reviewed = (await api('POST', 'cli/plugin-packages/review', { bundle: parsedBundle }, 30_000)) as {
-        review: PluginPackageReview
-      }
-      const candidateBundle = parsedBundle as PluginPackageBundle
-      const pluginId = candidateBundle.manifest.id
-      const existing = existingById.get(pluginId)
-      const review = existing
-        ? {
-            ...reviewed.review,
-            baseAppliedRevision: existing.appliedRevision ?? null,
-          }
-        : reviewed.review
-      return {
-        pluginId,
-        revision: review.revision,
-        bundle: candidateBundle,
-        review,
-        stageDraft: () =>
-          (existing
-            ? api('PUT', `cli/plugin-packages/${encodeURIComponent(pluginId)}`, {
-                requestId: randomUUID(),
-                baseRevision: existing.revision,
-                bundle: parsedBundle,
-              })
-            : api('POST', 'cli/plugin-packages', {
-                requestId: randomUUID(),
-                bundle: parsedBundle,
-              })) as Promise<{ package: PluginPackageDetail }>,
-      }
-    }
-  }
-
-  if (localCandidate?.isDirectory() && localPath) {
-    return resolveExternalCandidate(api, { input: localPath }, wantedId)
-  }
-
-  if (looksLikeExplicitPath(target)) {
-    throw new PluginCliError(`找不到本地插件文件或目录：${target}`)
-  }
-
-  const githubUrl = normalizeGithubShorthand(target)
-  if (githubUrl || /^(?:https?|ssh):\/\//iu.test(target) || /^git@[^:]+:/iu.test(target)) {
-    return resolveExternalCandidate(api, { input: githubUrl ?? target }, wantedId)
-  }
-
-  if (!PLUGIN_ID_PATTERN.test(target)) {
-    throw new PluginCliError(
-      `无法识别的插件来源：${target}（支持官方目录 ID、@scope/pkg、owner/repo、Git 地址、本地目录或 .latch-plugin.json）`,
-    )
-  }
-  return resolveCatalogCandidate(api, target)
 }
 
 function coerceSettingValue(field: PluginSettingField, raw: string): PluginSettingValue {
@@ -541,12 +313,27 @@ const TRUST_LABELS: Record<PluginToolTrust, string> = {
   auto: 'auto（不再询问）',
 }
 
+const json = (value: unknown) =>
+  JSON.stringify(value, (_key, item: unknown) => (typeof item === 'string' ? redactKnownSecrets(item) : item))
+
 export async function runPluginCommand(input: RunPluginCommandInput): Promise<number> {
-  const { command, rest, flags, io, out, table, api } = input
+  const { command, rest, flags, io, table, api } = input
   const jsonMode = flags.has('--json')
+  const out = (text: string) => input.out(jsonMode ? text : redactKnownSecrets(text))
   const replaceDraft = flags.has('--replace-local-draft')
   if (replaceDraft && (command !== 'update' || rest.length !== 1 || !rest[0]))
     throw new PluginCliError('--replace-local-draft 只适用于指定一个 npm 插件 ID 的更新。')
+
+  if (
+    flags.has('--update')
+    && (command !== 'inspect'
+      || rest.length !== 1
+      || !PLUGIN_ID_PATTERN.test(rest[0]!)
+      || flags.has('--npm')
+      || flags.has('--plugin-id')
+      || flags.has('--registry'))
+  )
+    throw new PluginCliError('--update 只适用于 plugin inspect --update <已安装的插件 ID>。')
 
   if (command === 'list') {
     const [{ packages }, { plugins }] = (await Promise.all([api('GET', 'cli/plugin-packages'), api('GET', 'cli/plugins')])) as [
@@ -554,7 +341,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
       { plugins: PluginInfo[] },
     ]
     if (jsonMode) {
-      out(JSON.stringify({ packages, plugins }))
+      out(json({ packages, plugins }))
       return 0
     }
     const packageIds = new Set(packages.map(pkg => pkg.id))
@@ -584,11 +371,11 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
     const result = (await api(
       'POST',
       'cli/plugin-packages/catalog/check',
-      { ...(flags.has('--refresh') ? { force: true } : {}) },
+      flags.has('--refresh') ? { force: true } : {},
       60_000,
     )) as PluginCatalogCheckResult
     if (jsonMode) {
-      out(JSON.stringify(result))
+      out(json(result))
       return 0
     }
     if (result.failure) {
@@ -612,30 +399,30 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
     if (!target) throw new PluginCliError('请提供要预审的插件来源或已安装插件 ID')
     const { packages: existingList } = (await api('GET', 'cli/plugin-packages')) as { packages: PluginPackageSummary[] }
     const existingById = new Map(existingList.map(item => [item.id, item]))
-    if (!flags.has('--npm') && PLUGIN_ID_PATTERN.test(target) && existingById.has(target)) {
-      const localStat = await stat(resolveLocalPath(io.cwd, target)).catch(() => undefined)
-      if (!localStat) {
-        const { package: detail } = (await api('GET', `cli/plugin-packages/${encodeURIComponent(target)}`)) as {
-          package: PluginPackageDetail
-        }
-        if (jsonMode) {
-          out(
-            JSON.stringify({
-              pluginId: detail.id,
-              revision: detail.revision,
-              appliedRevision: detail.appliedRevision,
-              review: detail.review,
-            }),
-          )
-        } else {
-          for (const line of formatReviewLines(detail.bundle, detail.review)) out(line)
-        }
-        return 0
+    const existing = existingById.get(target)
+    if (flags.has('--update') && !existing) throw new PluginCliError(`找不到已安装的自定义插件：${target}`)
+    if (existing && !flags.has('--npm') && !flags.has('--update')) {
+      const { package: detail } = (await api('GET', `cli/plugin-packages/${encodeURIComponent(target)}`)) as {
+        package: PluginPackageDetail
       }
+      if (jsonMode) {
+        out(
+          json({
+            pluginId: detail.id,
+            revision: detail.revision,
+            appliedRevision: detail.appliedRevision,
+            review: safeReview(detail.review),
+          }),
+        )
+      } else {
+        for (const line of formatReviewLines(detail.bundle, detail.review)) out(line)
+      }
+      return 0
     }
-    const candidate = await resolveSourceCandidate(input, target, existingById)
+    const candidate = flags.has('--update') ? await updateResolver(api)(existing!) : await resolveSourceCandidate(input, target)
+    if (flags.has('--update')) checkMarketplacePreview(existing, candidate)
     if (jsonMode) {
-      out(JSON.stringify({ pluginId: candidate.pluginId, revision: candidate.revision, review: candidate.review }))
+      out(json({ pluginId: candidate.pluginId, revision: candidate.revision, review: safeReview(candidate.review) }))
     } else {
       for (const line of formatReviewLines(candidate.bundle, candidate.review)) out(line)
     }
@@ -649,16 +436,15 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
     }
     const { packages: existingList } = (await api('GET', 'cli/plugin-packages')) as { packages: PluginPackageSummary[] }
     const existingById = new Map(existingList.map(item => [item.id, item]))
-    const candidate = await resolveSourceCandidate(input, target, existingById)
+    const candidate = await resolveSourceCandidate(input, target)
     const existing = existingById.get(candidate.pluginId)
-    // A local JSON bundle has no marketplace preview. Its PUT already uses the original list's baseRevision.
-    if (candidate.review.source.kind !== 'local') checkMarketplacePreview(existing, candidate)
+    checkMarketplacePreview(existing, candidate)
     const resume = resumeDownload(existing, candidate)
     const updating = resume && existing?.appliedRevision ? existing : undefined
     await confirmPluginInstall(input, candidate.bundle, candidate.review, updating && !updating.enabled ? '继续更新并保持停用' : undefined)
     const applied = await stageBuildAndApply(api, candidate, { resume, updating })
     if (jsonMode) {
-      out(JSON.stringify(applied))
+      out(json({ package: packageResult(applied.package) }))
     } else {
       out(
         `${applied.package.enabled ? '已安装并启用' : '已更新并保持停用'}插件「${applied.package.name}」（${applied.package.id} v${applied.package.appliedVersion ?? applied.package.version}）。`,
@@ -671,11 +457,13 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
     const targetId = rest[0]
     if (rest.length > 1) throw new PluginCliError('更新时至多指定一个插件 ID。')
     if (targetId !== undefined && !PLUGIN_ID_PATTERN.test(targetId)) throw new PluginCliError('请指定有效的插件 ID。')
-    if (!targetId && flags.has('--expect-revision')) throw new PluginCliError('核对修订时请指定一个插件 ID。')
+    if (!targetId && (flags.has('--expect-revision') || flags.has('--expect-wiring')))
+      throw new PluginCliError('核对修订时请指定一个插件 ID。')
     const { packages } = (await api('GET', 'cli/plugin-packages')) as { packages: PluginPackageSummary[] }
     const targets = packages.filter(item => (targetId ? item.id === targetId : item.catalog || item.npm || item.external))
     if (targetId && !targets.length) throw new PluginCliError(`找不到已安装的自定义插件：${targetId}`)
-    const updated: PluginPackageDetail[] = []
+    const updated = []
+    const resolveUpdate = updateResolver(api)
     const skipped: string[] = []
     for (const record of targets) {
       const origin = record.npm ?? record.catalog ?? record.external
@@ -691,24 +479,10 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
         if (!jsonMode) out(`已跳过 ${record.id}，保留尚未应用的草稿或本地修改。`)
         continue
       }
-      let candidate: ResolvedPluginCandidate
-      if (record.catalog) {
-        candidate = await resolveCatalogCandidate(api, record.id)
-      } else if (record.npm) {
-        candidate = await resolveNpmCandidate(
-          api,
-          { name: record.npm.name },
-          { registry: record.npm.registry, pluginId: record.id, ...(replaceDraft ? { replaceDraft: record.revision } : {}) },
-        )
-      } else if (record.external) {
-        candidate = await resolveExternalCandidate(api, { pluginId: record.id }, record.id)
-      } else {
-        throw new PluginCliError(`插件 ${record.id} 来自本地导入或创作草稿，请使用 plugin add <新文件或目录> 更新`)
-      }
-
+      const candidate = await resolveUpdate(record, replaceDraft)
       checkMarketplacePreview(record, candidate)
       if (!candidate.updateAvailable) {
-        checkExpectedRevision(flags, candidate.revision)
+        checkExpectedReview(flags, candidate.review)
         if (candidate.revision !== record.revision || edited) {
           const reason = edited
             ? '来源没有更高版本，已保留本地修改。'
@@ -728,7 +502,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
       const action = record.enabled ? '更新' : '更新并保持停用'
       await confirmPluginInstall(input, candidate.bundle, candidate.review, edited ? '覆盖本地草稿并' + action : action)
       const applied = await stageBuildAndApply(api, candidate, { updating: record })
-      updated.push(applied.package)
+      updated.push(packageResult(applied.package))
       if (!jsonMode) {
         out(
           `已更新插件「${applied.package.name}」（${applied.package.id} → v${applied.package.appliedVersion ?? applied.package.version}）。`,
@@ -737,7 +511,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
     }
 
     if (jsonMode) {
-      out(JSON.stringify({ updated, ...(skipped.length ? { skipped } : {}) }))
+      out(json({ updated, ...(skipped.length ? { skipped } : {}) }))
     } else if (!targetId && updated.length === 0 && !skipped.length) {
       out('所有已安装插件均已是最新版本。')
     }
@@ -752,7 +526,9 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
     const pkg = packages.find(item => item.id === id)
     if (pkg) {
       if (!pkg.appliedRevision) throw new PluginCliError(`插件 ${id} 尚未应用，请先运行 plugin add`)
-      let binding: { baseAppliedRevision?: string | null; reviewedInstallId?: string } = {}
+      let binding: { baseAppliedRevision?: string | null; reviewedInstallId?: string } = pkg.installId
+        ? { reviewedInstallId: pkg.installId }
+        : {}
       if (enable) {
         const { review } = (await api(
           'GET',
@@ -768,11 +544,15 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
         enabled: enable,
         ...binding,
       })) as { package: PluginPackageDetail }
-      out(jsonMode ? JSON.stringify(result) : `已${enable ? '启用' : '停用'}插件「${result.package.name}」（${id}）。`)
+      out(
+        jsonMode
+          ? json({ package: packageResult(result.package) })
+          : `已${enable ? '启用' : '停用'}插件「${result.package.name}」（${id}）。`,
+      )
       return 0
     }
     const result = (await api('POST', `cli/plugins/${encodeURIComponent(id)}`, { enabled: enable })) as { plugins: PluginInfo[] }
-    out(jsonMode ? JSON.stringify(result) : `已${enable ? '启用' : '停用'}插件 ${id}。`)
+    out(jsonMode ? json(result) : `已${enable ? '启用' : '停用'}插件 ${id}。`)
     return 0
   }
 
@@ -795,9 +575,10 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
     const result = await api('DELETE', `cli/plugin-packages/${encodeURIComponent(id)}`, {
       requestId: randomUUID(),
       baseRevision: detail.revision,
+      ...(detail.review.installId ? { reviewedInstallId: detail.review.installId } : {}),
       ...(deleteData ? { deleteData: true } : {}),
     })
-    out(jsonMode ? JSON.stringify(result) : `已卸载插件 ${id}。`)
+    out(jsonMode ? json(result) : `已卸载插件 ${id}。`)
     return 0
   }
 
@@ -806,7 +587,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
     if (!id) throw new PluginCliError('请提供插件 ID')
     const view = (await api('GET', `cli/plugins/${encodeURIComponent(id)}/settings`)) as PluginSettingsView
     if (jsonMode) {
-      out(JSON.stringify(view))
+      out(json(view))
       return 0
     }
     out(
@@ -877,7 +658,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
       },
       30_000,
     )) as PluginSettingsView
-    out(jsonMode ? JSON.stringify(updated) : `已保存插件 ${id} 的设置。`)
+    out(jsonMode ? json(updated) : `已保存插件 ${id} 的设置。`)
     return 0
   }
 
@@ -893,7 +674,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
         tools: PluginToolTrustItem[]
       }
       if (jsonMode) {
-        out(JSON.stringify({ tools }))
+        out(json({ tools }))
         return 0
       }
       if (tools.length === 0) {
@@ -924,7 +705,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
       tools: PluginToolTrustItem[]
     }
     if (jsonMode) {
-      out(JSON.stringify(updated))
+      out(json(updated))
     } else if (reset) {
       out(`已将插件 ${id} 的全部工具恢复为每次确认（ask）。`)
     } else {
@@ -943,7 +724,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
         services: PluginServiceView[]
       }
       if (jsonMode) {
-        out(JSON.stringify(services))
+        out(json(services))
         return 0
       }
       out(
@@ -966,7 +747,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
         `cli/plugins/${encodeURIComponent(id)}/services/${encodeURIComponent(serviceId)}/logs`,
       )) as PluginServiceLogs
       if (jsonMode) {
-        out(JSON.stringify(logs))
+        out(json(logs))
         return 0
       }
       if (logs.lines.length === 0) {
@@ -985,7 +766,7 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
       )) as { services: PluginServiceView[] }
       out(
         jsonMode
-          ? JSON.stringify(result)
+          ? json(result)
           : action === 'restart'
             ? `已重启插件 ${id} 的服务 ${serviceId}。`
             : `已为插件 ${id} 的服务 ${serviceId} 更换端口。`,
@@ -996,6 +777,6 @@ export async function runPluginCommand(input: RunPluginCommandInput): Promise<nu
   }
 
   throw new PluginCliError(
-    '用法：plugin list | catalog | add <来源> | inspect <来源或ID> | update [<ID>] | enable <ID> | disable <ID> | remove <ID> | settings <ID> | set <ID> … | trust <ID> … | service <ID> …',
+    '用法：plugin list | catalog | add <来源> | inspect <来源或ID> [--update] | update [<ID>] | retry [请求 ID] | enable <ID> | disable <ID> | remove <ID> | settings <ID> | set <ID> … | trust <ID> … | service <ID> …',
   )
 }

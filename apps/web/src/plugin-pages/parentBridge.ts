@@ -62,6 +62,8 @@ export interface ParentBridgeDeps {
   /** The shell can manage local-only settings on the target computer. */
   local?: () => boolean
   sshSettings?: () => boolean
+  /** A headless Host has no system terminal. Only show the operator where to sign in. */
+  sshLogin?: (target: { kind: 'harness' | 'service'; id: string }) => void
   /** Opens Latch's own editor for one of the plugin's options; `saved` once the person saved it. */
   editSetting?: (key: string) => Promise<{ saved: boolean }>
   /** The page saved the plugin's options: other views of them read them again. */
@@ -476,6 +478,11 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
         needGesture()
         needLocal()
         needOnline()
+        if (page.placement === 'settings' && deps.sshSettings?.()) {
+          if (!deps.sshLogin) throw new Refusal('forbidden')
+          deps.sshLogin({ kind: kind === 'service' ? 'service' : 'harness', id })
+          return {}
+        }
         if (!deps.login) throw new Refusal('forbidden')
         const body = { via, target: { [kind]: id } }
         await deps.login(`${appRef(page)}\n${kind}\n${id}`, terminal =>

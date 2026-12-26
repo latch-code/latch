@@ -8,6 +8,7 @@ import type { DeviceAccess } from '../core/permissions.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { Loading } from '../settings/common.tsx'
 import { usePluginAssets } from '../settings/PluginAssetsSettings.tsx'
+import { sshMutationScope } from './PluginMutationRecovery.tsx'
 import { PluginDetailView, pluginItems } from '../settings/PluginDetailView.tsx'
 import {
   canEditPluginPackages,
@@ -136,6 +137,7 @@ export function MarketplacePluginDetail({
 
   const assets = usePluginAssets({
     canEdit: canEdit && connected,
+    sshScope: sshMutationScope(api, snapshot, access, canEdit && isRemoteManaged),
     audience,
     onPreview: () => {},
     onDeleted: deletedId => {

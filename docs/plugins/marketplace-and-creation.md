@@ -10,6 +10,7 @@ sources:
   - apps/host/src/plugin-package-bundle.ts
   - apps/host/src/plugin-package-review.ts
   - apps/host/src/plugin-package-routes.ts
+  - apps/host/src/plugin-mutations.ts
   - apps/host/src/routes/cli-plugins.ts
   - apps/host/src/plugin-packages.ts
   - apps/host/src/plugin-npm.ts
@@ -73,7 +74,7 @@ sources:
 
 支持输入匿名 HTTPS Git 地址（含兼容 GitHub `/tree/<ref>`）、SSH Git 地址、本机绝对路径、`~/` 路径或 `.latch-plugin.json` 导出文件：
 
-- **HTTPS Git 浅取**：遵守 Host 出站策略（禁凭据、禁重定向、云元数据即拒；本机或局域网仓库在同次确认单合并添加 `host:port` 出站许可，失败自动撤回）。Host 在临时裸仓库不加载用户 Git 配置、不检出工作树，以 smart HTTP 浅取单提交读取文件（限时 25 秒、传输 ≤ 16 MiB、展开对象总和 ≤ 64 MiB），暂存时复核同一提交 SHA 与已审阅内容。
+- **HTTPS Git 浅取**：遵守 Host 出站策略（禁凭据、禁重定向、云元数据即拒；本机桌面端确认本机或局域网仓库时合并添加 `host:port` 出站许可，失败自动撤回）。Host 在临时裸仓库不加载用户 Git 配置、不检出工作树，以 smart HTTP 浅取单提交读取文件（限时 25 秒、传输 ≤ 16 MiB、展开对象总和 ≤ 64 MiB），暂存时复核同一提交 SHA 与已审阅内容。无界面 Host 的 CLI 和 SSH 管理仅为所选仓库的查找、预览与暂存临时开放所需地址。许可随预览令牌过期，按原来源检查更新时重新核验，全程不改全局出站策略。
 - **SSH Git 读取**：支持 `git@主机:路径`（须带用户或含点主机名）与 `ssh://[用户@]主机[:端口]/路径`（原样保存为不同来源）。有管理权的用户发起查找、预览、暂存或检查更新时，在目标电脑上调用系统 `/usr/bin/ssh`（读取用户 `~/.ssh/config`、`known_hosts`、登录 shell `PATH` 供 `ProxyCommand` 及桌面端继承的 `ssh-agent`/钥匙串，**Latch 自身绝不读取私钥文件**）；本机设备入口的首次确认单显式写明「用你的 SSH 密钥，不经 Host 的出站策略」。强制开启 `BatchMode=yes` 与 `StrictHostKeyChecking=yes`（陌生或变更主机指纹直接失败，禁转发 agent/端口/X11，禁 `LocalCommand`/`RemoteCommand` 与新建连接复用），同样执行 25 秒 / 16 MiB pack / 64 MiB 对象限额，失败仅返回固定原因枚举，不回传 `ssh` 原始输出。
 - **`latch.catalog.json` 多包目录与本机读取**：仓库或目录根含 `latch.catalog.json`（`formatVersion: 1`，最多 64 条 `plugins`）时可混排源码子目录与预打包导出件（无清单时读根目录单包 `latch-plugin.json` 或 `latch-app.json`）：
 
@@ -93,9 +94,11 @@ sources:
 
 Host 声明 `catalog.features.pluginPackages`，将 `{ manifest, files: [{ path, content }] }` 持久化于私有 `plugin-packages/assets.json`（0600 临时文件 + `fsync` + 原子替换 + 目录同步；超时后若替换结果未知，普通读取回 503 `plugin-package-write-unknown`，仅原设备同 `requestId` 重试可结算并重新激活候选）。
 
+无界面 Host 在命令行和 SSH 的插件列表中返回 `installId`。停用和卸载可直接带上该标识，无需再次审阅。即使同名插件重装了完全相同的版本，旧请求也不能改变新安装。卸载回执还绑定是否一并删除页面数据，重复查询旧回执不会清理重装后的数据。
+
 **设备管理入口。** 只接受 `host.sock` 上已登记、有 `admin` 且数据范围为 `all` 的设备（数据范围不符时 403 `plugin-package-scope`）。浏览器与原生远端有 `admin` 也不能读源码或改插件，它们只看到已应用的插件。源码不进审计与 SSE。等待之后、写入之前复查权限。
 
-无界面 Host 另允许本机账户通过 `latch plugin` 或桌面端 SSH 管理。命令行专用接口在 `host.sock` 上接收无设备凭据的请求，按白名单分派，沿用相同的资产校验、审阅、构建、审计和回执。需确认的管理操作由该账户授权并记录 `shell-local`，活跃 L3 期间禁止扩权。插件在目标电脑上运行，路径、SSH 读取和出站许可均以目标电脑为准。不能通过这些接口导入会话草稿或开启自动构建。SSH 的设置页能力见[插件自己的方法与选项](../APP-PAGES.md#插件自己的方法与选项)。自动回复须[单独授权](../usage/workbench-and-remote.md#给助手选工作电脑)，不能用命令行身份担保。
+无界面 Host 另允许本机账户通过 `latch plugin` 或桌面端 SSH 管理。命令行专用接口在 `host.sock` 上接收无设备凭据的请求，按白名单分派，沿用相同的资产校验、审阅、构建、审计和回执。需确认的管理操作由该账户授权并记录 `shell-local`，活跃 L3 期间禁止扩权。SSH 入口还绑定发起的配对设备，复核设备权限，按设备和请求 ID 查回执。写入结果未知时，使用[原请求重试](../USAGE.md#在无界面-host-上管理插件)。插件在目标电脑上运行，路径、SSH 读取和出站许可均以目标电脑为准。不能通过这些接口导入会话草稿或开启自动构建。SSH 的设置页能力见[插件自己的方法与选项](../APP-PAGES.md#插件自己的方法与选项)。自动回复须[单独授权](../usage/workbench-and-remote.md#给助手选工作电脑)，不能用命令行身份担保。
 
 **配额与文件规则：**
 
@@ -145,5 +148,6 @@ Host 声明 `catalog.features.pluginPackages`，将 `{ manifest, files: [{ path,
 ```
 
 - **单次 `wiringHash` 确认**：需要新接或变更接线时，确认单逐行展示模型服务协议与 `http://127.0.0.1:<端口><path>`（托管服务标「本机服务，由 Latch 启动」，端口未设标「端口未设置，不接」）及 Harness 在 PATH 解析出的绝对路径、参数与登录命令（未装标「未安装，不接」）；参数绑定 `wiringHash` 并在确认后写入前的串行区内重算，期间发生变化回 409 `plugin-wiring-changed` 整体放弃；落地前写 `plugin.wiring.applied` 审计（写失败拒绝应用）。
+- **无界面 Host。** CLI 和 SSH 在原安装审阅中列出接线，用户家目录显示为 `~/`，其他非系统目录只显示命令名和路径指纹。新增或变更接线时，提交应用或回退须带审阅时的 `reviewedWiringHash`。即使插件只有清单，Host 也按实际地址、完整路径与参数复核。仅改显示名、移除接线或沿用已批准内容均不要求额外确认。
 - **归属插件与动态派生**：接好的记录带 `offer.owned`，标注「由 `<插件>` 提供」，不可在模型服务/Harness 页改地址、命令、密钥或单独删除（409 `provider-offer-owned` / `agent-offer-owned`），仅可改显示名、开关与所选模型。记录本身不存密钥：调用时动态读取 `key.setting`（未填显示「需要 Key」并回 409 `provider-key-missing`）或托管服务的实时 `lst1.` 令牌；出站许可亦在插件启用且服务监听期间由接线实时推导，不污染 `policy.json`（`port.setting` 改动后需在模型服务页点「更新地址」重确认，托管服务换端口则自动跟随）。
 - **随插件生命周期联动**：停用插件时所接记录即刻不可用（有会话在用回 409 `plugin-in-use`），重新启用即恢复原开关与模型；更新或回退按 `id` 增量增撤（撤下写 `plugin.wiring.withdrawn` 审计，写失败仍撤并附 `x-latch-audit: failed`）；卸载插件时一并删除记录（历史会话只读保留）。`GET /link/api/plugins/:id/provides`（`admin`）与页面 `latch.plugin.status()` 同步报告接线状态。

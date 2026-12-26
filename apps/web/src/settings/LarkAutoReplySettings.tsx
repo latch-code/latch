@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AppSnapshot } from '@latch-code/protocol'
 import { Button, InlineNotice, Switch } from '@latch-code/ui'
-import { ApiError, auditFailed, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, auditFailed, errorMessage, newRequestId, storageScope } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { canManagePluginsOverSsh, type DeviceAccess } from '../core/permissions.ts'
@@ -9,10 +9,8 @@ import { NOTICE_COPY } from '../core/securityCopy.ts'
 import {
   dataObject,
   digest,
-  forgetReceipt,
   marketRequest,
   receiptUnsettled,
-  rememberPending,
   useMarketReceipt,
   useMarketWriteScope,
 } from '../plugin-marketplace/marketReceipts.ts'
@@ -105,7 +103,7 @@ function GrantControl({ snapshot, computer, disabled, installation, onRecovered 
   const [grant, setGrant] = useState<Grant | null>(null)
   const [busy, setBusy] = useState(false)
   const key = 'latch:lark-auto-reply:' + JSON.stringify([snapshot.host.hostId, snapshot.device.id])
-  const [pending, setPending] = useMarketReceipt(key, true, validChange)
+  const [pending, setPending, pendingStore] = useMarketReceipt(key, true, validChange, storageScope(api))
   const writeSignal = useMarketWriteScope(key, true)
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
@@ -152,14 +150,14 @@ function GrantControl({ snapshot, computer, disabled, installation, onRecovered 
     setBusy(true)
     setError('')
     setAuditMissing(false)
-    rememberPending(key, body)
+    pendingStore.save(body)
     try {
       const result = await marketRequest<Grant>(api, signal, path, {
         method: 'PUT',
         body,
         onHeaders: headers => setAuditMissing(auditFailed(headers)),
       })
-      forgetReceipt(key, body.requestId)
+      pendingStore.forget(body.requestId)
       setReadError('')
       setGrant(result)
       setPending(null)
@@ -167,10 +165,9 @@ function GrantControl({ snapshot, computer, disabled, installation, onRecovered 
     } catch (cause) {
       if (signal.aborted) return
       // The SSH bridge checks the gesture and paired device before the Host looks up the original receipt.
-      const refused = cause instanceof ApiError && (cause.status === 403 || cause.code === 'device-scope-changed')
-      if (receiptUnsettled(cause, pending !== null) || (pending && refused)) setPending(body)
+      if (receiptUnsettled(cause, pending !== null)) setPending(body)
       else {
-        forgetReceipt(key, body.requestId)
+        pendingStore.forget(body.requestId)
         setPending(null)
       }
       if (cause instanceof ApiError && cause.status === 409 && cause.code === 'plugin-package-changed') {

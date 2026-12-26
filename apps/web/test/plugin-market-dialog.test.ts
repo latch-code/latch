@@ -141,7 +141,7 @@ function checkedCatalog(version: string): PluginCatalogCheckResult {
   }
 }
 
-it('locks an in-use installed switch, retries its original write, and enables only the reviewed applied revision', async () => {
+it.each([false, true])('binds and retries installed plugin switches (SSH: %s)', async ssh => {
   const requests: unknown[] = []
   const onChanged = vi.fn()
   let uncertain = true
@@ -167,10 +167,11 @@ it('locks an in-use installed switch, retries its original write, and enables on
       editable,
       connected: true,
       storageKey,
+      sshOrigin: ssh ? 'latch://h-' + 'a'.repeat(52) : undefined,
       revision: snapshotRevision,
       onChanged,
     })
-    const record = { ...summary, revision: 'a'.repeat(64), appliedRevision: revision, enabled: state }
+    const record = { ...summary, installId, revision: 'a'.repeat(64), appliedRevision: revision, enabled: state }
     return createElement(Fragment, null, controls.control(record, '交接'), controls.feedback)
   }
   const draw = (storageKey: string, editable: boolean, snapshotRevision = 0) =>
@@ -185,9 +186,13 @@ it('locks an in-use installed switch, retries its original write, and enables on
   await draw('switch-test', true, 1)
   await act(async () => toggle().click())
   expect(requests).toHaveLength(1)
-  expect(requests[0]).toMatchObject({ enabled: false, requestId: expect.any(String) })
+  expect(requests[0]).toEqual({ enabled: false, requestId: expect.any(String), ...(ssh ? { reviewedInstallId: installId } : {}) })
   expect(toggle().getAttribute('aria-checked')).toBe('true')
   expect(retry()).toHaveLength(1)
+  if (ssh) {
+    await act(async () => root.render(null))
+    sessionStorage.clear()
+  }
   await draw('switch-test', false)
   expect(retry()).toHaveLength(0)
   expect(enabled(toggle())).toBe(false)
@@ -207,6 +212,9 @@ it('locks an in-use installed switch, retries its original write, and enables on
   expect(requests[2]).toMatchObject({ enabled: true, reviewedInstallId: installId, baseAppliedRevision: revision })
   expect(toggle().getAttribute('aria-checked')).toBe('true')
   expect(onChanged).toHaveBeenCalledTimes(2)
+  await act(async () => root.render(null))
+  await draw('switch-test', true)
+  expect(retry()).toHaveLength(0)
 })
 
 it('opens an official plugin in a dialog without install actions or package reads on a view-only device', async () => {

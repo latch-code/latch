@@ -47,6 +47,7 @@ const { createLocalUi } = require('./local-ui.cjs')
 // Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
 const sshComputers = require('./ssh-computers.cjs')
 const sshControlMod = require('./ssh-control.cjs')
+const { createSshPluginAdminHandler } = require('./ssh-plugin-admin.cjs')
 const sshDiscoveryMod = require('./ssh-discovery.cjs')
 const { createSshTools, CHANNEL: SSH_TOOL_EVENT } = require('./ssh-tools.cjs')
 const {
@@ -1476,7 +1477,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     authorized: (hostId, target) => controlBinding(hostId)?.sshTarget === target,
     sharedMaster: id => computers.sshMaster(id),
   })
-  const sshPluginAdmin = sshControlMod.createSshPluginAdminHandler({
+  const sshPluginAdmin = createSshPluginAdminHandler({
     control: sshControl,
     sshBinding: hostId => computers.sshPluginBinding(hostId),
     localRequest,

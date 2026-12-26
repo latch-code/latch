@@ -1203,6 +1203,7 @@ describe('desktop shell policy', () => {
         accept: 'text/event-stream',
         'x-latch-confirmation': 'cfm_1',
         'x-latch-ssh-device-id': 'dev_' + 'x'.repeat(22),
+        'x-latch-ssh-gesture': '1',
         'x-latch-state': 'delta-v1',
       },
       'ldc1.dev_x.y',

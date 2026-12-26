@@ -11,6 +11,9 @@ import { shellRemoteControl, type LatchShell, type ShellRemoteControl } from '..
 import { SettingsPage, settingsSections } from '../src/settings/SettingsPage.tsx'
 import { SettingsNavigationProvider, SettingsPages } from '../src/settings/navigation.tsx'
 
+import { usePluginInstallReview } from '../src/plugin-marketplace/PluginInstallReview.tsx'
+import { sshMutationScope, withMutationReceipt } from '../src/plugin-marketplace/PluginMutationRecovery.tsx'
+import { usePluginAssets } from '../src/settings/PluginAssetsSettings.tsx'
 import { PluginsSettings } from '../src/settings/PluginsSettings.tsx'
 import { LarkAutoReplySettings } from '../src/settings/LarkAutoReplySettings.tsx'
 import { PluginDetailView, pluginItems } from '../src/settings/PluginDetailView.tsx'
@@ -569,6 +572,7 @@ describe('SSH control plane settings unlocking and headless components', () => {
       await act(async () => {
         root.render(null)
       })
+      sessionStorage.clear()
       await act(async () => {
         root.render(
           createElement(PluginsSettings, {
@@ -630,6 +634,202 @@ describe('SSH control plane settings unlocking and headless components', () => {
     expect(writes[3]).toEqual(writes[0])
     expect(retry()).toBeUndefined()
     act(() => root.unmount())
+  })
+
+  it.each([
+    { surface: 'market', operation: 'apply', confirm: '确认安装', notice: '应用插件 example 的结果未知' },
+    { surface: 'settings', operation: 'apply', confirm: '确认安装', notice: '应用插件 example 的结果未知' },
+    { surface: 'rollback', operation: 'rollback', confirm: '确认回退', notice: '回退插件 example 的结果未知' },
+    { surface: 'enable', operation: 'enabled', confirm: '确认启用', notice: '启用插件 example 的结果未知' },
+    { surface: 'disable', operation: 'enabled', confirm: '', notice: '停用插件 example 的结果未知' },
+    { surface: 'uninstall', operation: 'delete', confirm: '删除插件', notice: '卸载插件 example 的结果未知。插件数据会保留' },
+    { surface: 'deleteData', operation: 'delete', confirm: '删除插件', notice: '卸载插件 example 并删除插件数据的结果未知' },
+  ])(
+    'recovers the exact SSH $surface mutation after a window closes with blocked reads',
+    async ({ surface, operation, confirm, notice }) => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+      window.latchShell = {
+        kind: 'electron',
+        remote: true,
+        platform: 'darwin',
+        remoteControl: stubRemoteControl(),
+        sshPluginManagement: async () => true,
+      } as unknown as LatchShell
+      const snapshot = larkSnapshot()
+      const sshScope = sshMutationScope(pageApi, snapshot, deviceAccess(snapshot, null, pageApi), true)!
+      const revision = 'd'.repeat(64)
+      const base = surface === 'rollback' ? 'b'.repeat(64) : surface === 'enable' ? revision : null
+      const wiring = { hash: 'f'.repeat(64), lines: [{ label: 'Harness', value: '/usr/bin/demo' }], widens: true }
+      const review = {
+        installId: 'c'.repeat(22),
+        revision,
+        version: '1.0.0',
+        baseAppliedRevision: base,
+        comparison:
+          base && base !== revision
+            ? {
+                revision: base,
+                version: '2.0.0',
+                changedExecution: false,
+                expandedPageCapabilities: false,
+                manifestChanged: false,
+                changedSource: false,
+                changedFiles: [],
+              }
+            : undefined,
+        confirmationRequired: true,
+        source: { kind: 'local' },
+        hostModules: [],
+        toolNames: [],
+        panels: [],
+        pages: [],
+        skills: [],
+        dataPanels: [],
+        findings: [],
+        wiring,
+      }
+      const record = {
+        id: 'example',
+        installId: review.installId,
+        name: 'Example',
+        version: review.version,
+        revision,
+        appliedRevision: operation === 'apply' ? undefined : (base ?? revision),
+        state: operation === 'apply' ? 'draft' : 'applied',
+        enabled: surface === 'disable',
+        pages: 1,
+        trusted: false,
+        capabilities: [],
+        description: '',
+        bundle: { manifest: { id: 'example' }, files: [] },
+        review,
+      } as unknown as PluginPackageDetail
+      const writes: Array<{ url: string; method: string | undefined; body: { requestId: string } }> = []
+      const blocked = () => Response.json({ error: 'plugin-package-write-unknown', message: 'pending' }, { status: 503 })
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        if (init.method === 'POST' || init.method === 'DELETE') {
+          writes.push({ url, method: init.method, body: JSON.parse(String(init.body)) })
+          if (writes.length === 1) return blocked()
+          if (writes.length === 2) return Response.json({ error: 'gesture-required' }, { status: 403 })
+          return Response.json(operation === 'delete' ? { removed: true } : { package: record })
+        }
+        if (writes.length === 1) return blocked()
+        if (url.endsWith('/plugins')) return Response.json({ plugins: [] })
+        if (url.endsWith('/plugin-packages')) return Response.json({ packages: [record] })
+        if (url.endsWith('/example')) return Response.json({ package: record })
+        return Response.json({ review })
+      })
+      function Market() {
+        const install = usePluginInstallReview({
+          id: record.id,
+          scope: 'market',
+          sshScope,
+          active: true,
+          revisionHint: revision,
+          pageBuilds: false,
+          onApplied: vi.fn(),
+        })
+        return createElement('button', { disabled: !install.ready, onClick: install.apply }, '确认安装')
+      }
+      function Settings() {
+        const assets = usePluginAssets({ canEdit: true, sshScope, onChanged: vi.fn(), onPreview: vi.fn() })
+        const open = () => {
+          if (operation === 'delete') assets.remove(record)
+          else if (operation === 'enabled') assets.setEnabled(record, surface === 'enable')
+          else if (operation === 'rollback') assets.rollback(record, revision)
+          else assets.applyDraft(record)
+        }
+        return createElement('div', null, createElement('button', { onClick: open }, 'open'), assets.dialogs)
+      }
+      const container = document.body.appendChild(document.createElement('div'))
+      const root = createRoot(container)
+      const action = (label: string) => [...container.querySelectorAll('button')].find(button => button.textContent === label)
+      const show = async (target: AppSnapshot) => {
+        await act(async () => root.render(null))
+        await act(async () =>
+          root.render(
+            createElement(PluginsSettings, {
+              snapshot: target,
+              access: deviceAccess(target, null, pageApi),
+              onChanged: vi.fn(),
+            }),
+          ),
+        )
+      }
+      try {
+        await act(async () => root.render(createElement(surface === 'market' ? Market : Settings)))
+        if (surface !== 'market') await act(async () => action('open')!.click())
+        if (surface === 'deleteData')
+          await act(async () => container.querySelector<HTMLInputElement>('.plugin-delete-data-check input')!.click())
+        if (confirm) await act(async () => action(confirm)!.click())
+        const expected =
+          operation === 'delete'
+            ? { baseRevision: revision, ...(surface === 'deleteData' && { deleteData: true }) }
+            : operation === 'enabled'
+              ? surface === 'enable'
+                ? { enabled: true, baseAppliedRevision: revision }
+                : { enabled: false }
+              : { revision, baseAppliedRevision: base, reviewedWiringHash: wiring.hash }
+        expect(writes).toEqual([
+          {
+            url: '/link/api/plugin-packages/example' + (operation === 'delete' ? '' : '/' + operation),
+            method: operation === 'delete' ? 'DELETE' : 'POST',
+            body: { ...expected, reviewedInstallId: review.installId, requestId: expect.any(String) },
+          },
+        ])
+        await act(async () => root.render(null))
+        sessionStorage.clear()
+        resetPluginCache()
+        const key = sshScope + writes[0]!.body.requestId
+        expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ ...writes[0]!.body, id: 'example', operation })
+        for (const target of [
+          { ...snapshot, host: { ...snapshot.host, hostId: 'z'.repeat(52) } },
+          { ...snapshot, device: { ...snapshot.device, id: 'dev_other' } },
+          { ...snapshot, device: { ...snapshot.device, scopes: ['view' as const] } },
+        ]) {
+          await show(target)
+          expect(action('重试同一请求')).toBeUndefined()
+        }
+        await show(snapshot)
+        expect(writes).toHaveLength(1)
+        expect(container.textContent).toContain(notice)
+        await act(async () => action('放弃查询')!.click())
+        expect(container.textContent).toContain('已保留原请求')
+        expect(writes).toHaveLength(1)
+        await show(snapshot)
+        await act(async () => action('重试同一请求')!.click())
+        await act(async () => action('重试同一请求')!.click())
+        expect(writes).toEqual([writes[0], writes[0], writes[0]])
+        expect(localStorage.getItem(key)).toBeNull()
+        await show(snapshot)
+        expect(action('重试同一请求')).toBeUndefined()
+      } finally {
+        act(() => root.unmount())
+        sessionStorage.clear()
+        localStorage.clear()
+      }
+    },
+  )
+
+  it('does not retain unbound SSH disables or removals, unexpected fields or local mutations', async () => {
+    const requestId = crypto.randomUUID()
+    const scope = 'latch.ssh-plugin-change.test.'
+    const reviewedInstallId = 'i'.repeat(22)
+    const path = 'plugin-packages/example'
+    const send = vi.fn(async () => {
+      throw new TypeError('offline')
+    })
+    const cases = [
+      { scope, path: path + '/enabled', method: 'POST', body: { requestId, enabled: false } },
+      { scope, path, method: 'DELETE', body: { requestId, baseRevision: 'f'.repeat(64), deleteData: true } },
+      { scope, path, method: 'DELETE', body: { requestId, baseRevision: 'f'.repeat(64), reviewedInstallId, extra: true } },
+      { scope: undefined, path: path + '/enabled', method: 'POST', body: { requestId, enabled: false, reviewedInstallId } },
+    ]
+    for (const { scope, path, ...options } of cases) {
+      await expect(withMutationReceipt(scope, { path, options }, false, send)).rejects.toThrow('offline')
+      expect(localStorage.getItem('latch.ssh-plugin-change.test.' + requestId)).toBeNull()
+    }
+    expect(send).toHaveBeenCalledTimes(cases.length)
   })
 
   it('renders CLI guidance on SetupCard when headless without remoteControl', () => {
@@ -712,6 +912,7 @@ describe('SSH control plane settings unlocking and headless components', () => {
       onRetry: vi.fn(),
       fallback: {
         revision: 'r1',
+        wiring: { hash: 'a'.repeat(64), widens: true, lines: [{ label: 'Harness「Demo」', value: '~/bin/demo --example' }] },
         version: '1.5.0',
         baseAppliedRevision: null,
         confirmationRequired: true,
@@ -739,6 +940,7 @@ describe('SSH control plane settings unlocking and headless components', () => {
     const riskHtml = container.textContent
     expect(riskHtml).toContain('此插件的代码会获得 ubuntu-gpu-01 上 Latch 工作台进程的权限。')
     expect(riskHtml).toContain('确认后将在 ubuntu-gpu-01 上立即生效')
+    expect(riskHtml).toContain('~/bin/demo --example')
     expect(riskHtml).not.toContain('这台 Mac')
     act(() => root.unmount())
   })

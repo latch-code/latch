@@ -35,6 +35,7 @@ import { BLOCKING_UNITS, canonicalJson, sha256Hex, redactKnownSecrets, redactSec
 import { AuditLog, readLatestAuditRecord, verifyAuditFile, type AuditActor } from '../src/audit.ts'
 import { renderLatchHelp } from './latch-help.ts'
 import { PluginCliError, runPluginCommand } from './latch-plugin-admin.ts'
+import { pluginRequests } from './latch-plugin-retry.ts'
 import { RelayCliError, runRelayCommand } from './latch-relay.ts'
 import { createOfflineTicket } from '../src/auth.ts'
 import { CustomizationStore } from '../src/customization.ts'
@@ -193,6 +194,7 @@ const VALUED_FLAGS = new Set([
   '--acme-email',
   '--bundle',
   '--expect-revision',
+  '--expect-wiring',
   '--registry',
   '--plugin-id',
   '--clear',
@@ -203,6 +205,7 @@ const BOOLEAN_FLAGS = new Set([
   '--behind-proxy',
   '--daemon',
   '--delete-data',
+  '--discard',
   '--deny',
   '--dev',
   '--force',
@@ -223,6 +226,7 @@ const BOOLEAN_FLAGS = new Set([
   '--ssh',
   '--stdin-json',
   '--upgrade',
+  '--update',
   '--version',
   '--wait',
   '--yes',
@@ -1984,6 +1988,24 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     }
     if (group === 'plugin') {
       const { state } = await runningHost(dataDir)
+      const requests = pluginRequests(dataDir, state.hostId, (method, path, body, timeoutMs) =>
+        api(state, method, path, body, timeoutMs, PLUGIN_API_MAX_BYTES),
+      )
+      if (flags.has('--discard') && command !== 'retry') throw new CliError('--discard 只能用于 plugin retry。')
+      if (command === 'retry') {
+        if (rest.length > 1) throw new CliError('请至多指定一个插件请求 ID。')
+        const result = await requests.retry(rest[0], flags.has('--discard'))
+        out(
+          flags.has('--json')
+            ? JSON.stringify(result)
+            : result.discarded
+              ? '已放弃重试。原操作可能已经生效，请核对插件状态。'
+              : result.operation === 'stage'
+                ? '已确认原下载请求。请重新运行 plugin add，继续构建并应用。'
+                : '已确认原插件修改。',
+        )
+        return 0
+      }
       return await runPluginCommand({
         command,
         rest,
@@ -1991,7 +2013,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         io,
         out,
         table,
-        api: (method, path, body, timeoutMs) => api(state, method, path, body, timeoutMs, PLUGIN_API_MAX_BYTES),
+        api: requests.api,
       })
     }
     if (group === 'relay') {

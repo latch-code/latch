@@ -281,11 +281,18 @@ export async function refreshExternalPluginSource(
   return current
 }
 
-/**
- * Confirms reading a typed repository address. What it returns, when anything, takes back what the confirmation allowed
- * (an outbound allowance) and is called when the read fails.
- */
-export type AuthorizeGit = (repository: string, ref: string) => Promise<(() => Promise<void>) | undefined>
+/** A desktop grant can be undone on failure. A scoped reader lives only with the selected repository. */
+export type AuthorizeGit = (
+  repository: string,
+  ref: string,
+  mode?: 'refresh',
+) => Promise<
+  | {
+      fetch?: ExternalReaderOptions['fetch']
+      undo?: () => Promise<void>
+    }
+  | undefined
+>
 
 export async function findExternalPluginSource(
   input: string,
@@ -301,12 +308,13 @@ export async function findExternalPluginSource(
   }
   const ref = github?.ref ?? 'HEAD'
   if (!authorizeGit) throw invalidSource()
-  const takeBack = await authorizeGit(repository, ref)
+  const grant = await authorizeGit(repository, ref)
+  const read = grant?.fetch ? { ...options, fetch: grant.fetch } : options
   try {
-    const source: PluginExternalSource = { kind: 'git', repository, ref, commit: await resolveGitCommit({ repository, ref }, options) }
-    return { source, packages: await listExternalPlugins(source, options) }
+    const source: PluginExternalSource = { kind: 'git', repository, ref, commit: await resolveGitCommit({ repository, ref }, read) }
+    return { source, packages: await listExternalPlugins(source, read) }
   } catch (error) {
-    await takeBack?.()
+    await grant?.undo?.()
     throw error
   }
 }

@@ -58,6 +58,7 @@ const GROUP_SUBCOMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
     'list',
     'catalog',
     'inspect',
+    'retry',
     'add',
     'install',
     'update',
@@ -108,7 +109,7 @@ Harness 与模型服务
                                            列出本机目录条目 [运行中]
 
 插件管理
-  plugin list|catalog|inspect|add|update|enable|disable|remove|settings|set|trust|service
+  plugin list|catalog|inspect|add|update|retry|enable|disable|remove|settings|set|trust|service
                                            管理无桌面 Host 上的插件 [运行中，见 plugin --help]
 
 自建中继
@@ -285,6 +286,7 @@ ${PLUGIN_USAGE}
   ${program} plugin list --json
   ${program} plugin inspect lark --json
   ${program} plugin add lark
+  ${program} plugin inspect --update lark --json
 `
     case 'relay':
       return `用法：${program} relay <动作> [参数] ${scope}

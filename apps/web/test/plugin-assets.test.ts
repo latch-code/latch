@@ -473,8 +473,11 @@ it('cancels a download-list lookup when opening Installed and lets the same plug
   }
 })
 
-it.each(['source', 'stage'] as const)('retains the npm %s receipt after downgrading and restoring local permissions', async kind => {
-  const registry = 'https://registry.example.test/npm/'
+it.each(['source', 'stage', 'ssh-source', 'ssh-stage', 'ssh-public'] as const)('keeps npm %s retries scoped', async mode => {
+  const kind = mode.endsWith('source') ? 'source' : 'stage'
+  const sshOrigin = mode.startsWith('ssh-') ? 'latch://h-' + 'a'.repeat(52) : undefined
+  const publicNpm = mode === 'ssh-public'
+  const registry = publicNpm ? 'https://registry.npmjs.org/' : 'https://registry.example.test/npm/'
   const stage: PluginNpmStage = {
     release: { registry, name: '@example/plugin', version: '2.0.0', integrity: 'sha512-' + 'A'.repeat(86) + '==' },
     revision: '1'.repeat(64),
@@ -485,6 +488,8 @@ it.each(['source', 'stage'] as const)('retains the npm %s receipt after downgrad
   const request = kind === 'source' ? source : stage
   const storageKey = 'example-npm-tab'
   const pendingKey = storageKey + ':' + kind
+  const durableKey = `latch.ssh-plugin-market.${sshOrigin}.${pendingKey}`
+  const saved = () => (publicNpm ? localStorage.getItem(durableKey) : sessionStorage.getItem(pendingKey))
   sessionStorage.setItem(pendingKey, JSON.stringify(request))
   let response: 'denied' | 'busy' | 'saved' = 'denied'
   const send = vi.fn(async (url: string, init?: RequestInit) => {
@@ -506,6 +511,7 @@ it.each(['source', 'stage'] as const)('retains the npm %s receipt after downgrad
       npmEnabled: true,
       externalEnabled: false,
       storageKey,
+      sshOrigin,
       records: [],
       onStage,
       onManage,
@@ -520,33 +526,39 @@ it.each(['source', 'stage'] as const)('retains the npm %s receipt after downgrad
     expect(retry()).toBeDefined()
     await act(async () => retry()!.click())
     expect(writes()).toHaveLength(1)
-    expect(sessionStorage.getItem(pendingKey)).toBe(JSON.stringify(request))
+    if (!publicNpm) expect(localStorage.getItem(durableKey)).toBeNull()
+    expect(saved()).toBe(JSON.stringify(request))
     await act(async () => root.render(null))
+    if (publicNpm) sessionStorage.clear()
     send.mockClear()
     await render(false)
     expect(retry()).toBeUndefined()
     expect(send).not.toHaveBeenCalled()
-    expect(sessionStorage.getItem(pendingKey)).toBe(JSON.stringify(request))
+    expect(saved()).toBe(JSON.stringify(request))
     response = 'busy'
     await render(true)
     expect(retry()).toBeDefined()
     await act(async () => retry()!.click())
-    expect(sessionStorage.getItem(pendingKey)).toBe(JSON.stringify(request))
+    expect(saved()).toBe(JSON.stringify(request))
     response = 'saved'
     await act(async () => retry()!.click())
     expect(writes().map(([, init]) => JSON.parse(init!.body as string))).toEqual([request, request])
-    expect(sessionStorage.getItem(pendingKey)).toBeNull()
+    expect(saved()).toBeNull()
     expect(onStage).toHaveBeenCalledTimes(kind === 'stage' ? 1 : 0)
   } finally {
     act(() => root.unmount())
     sessionStorage.removeItem(pendingKey)
+    localStorage.removeItem(durableKey)
     vi.unstubAllGlobals()
   }
 })
 
-it('keeps a catalog request after an unknown write and a busy retry, only on the original Host and device', async () => {
+it.each([false, true])('keeps catalog retries on the original Host and device (SSH: %s)', async ssh => {
   const keyFor = (hostId: string, deviceId: string) => 'latch:catalog-market:' + JSON.stringify([hostId, deviceId])
   const storageKey = keyFor('host-1', 'device-1')
+  const sshOrigin = ssh ? 'latch://h-' + 'a'.repeat(52) : undefined
+  const store = ssh ? localStorage : sessionStorage
+  const pendingKey = ssh ? `latch.ssh-plugin-market.${sshOrigin}.${storageKey}` : storageKey
   const id = 'bundled-example'
   const revision = '4'.repeat(64)
   const bundle = createPluginPackageTemplate('skill', id)
@@ -598,6 +610,7 @@ it('keeps a catalog request after an unknown write and a busy retry, only on the
       editable,
       connected: true,
       storageKey: keyForDevice,
+      sshOrigin,
       audience: keyForDevice,
       onStage,
     })
@@ -615,17 +628,18 @@ it('keeps a catalog request after an unknown write and a busy retry, only on the
   try {
     await render(true)
     await click('暂存')
-    expect(sessionStorage.getItem(storageKey)).toBeNull()
+    expect(store.getItem(pendingKey)).toBeNull()
     expect(button('重试同一请求')).toBeUndefined()
     await click('暂存')
     expect(writes[0]?.requestId).not.toBe(writes[1]?.requestId)
     const request = writes[1]
     expect(request).toMatchObject({ pluginId: id, revision })
-    expect(sessionStorage.getItem(storageKey)).toBe(JSON.stringify(request))
+    expect(store.getItem(pendingKey)).toBe(JSON.stringify(request))
     await act(async () => root.render(null))
+    if (ssh) sessionStorage.clear()
     await render(false)
     expect(button('重试同一请求')).toBeUndefined()
-    expect(sessionStorage.getItem(storageKey)).toBe(JSON.stringify(request))
+    expect(store.getItem(pendingKey)).toBe(JSON.stringify(request))
     for (const unrelated of [keyFor('host-2', 'device-1'), keyFor('host-1', 'device-2')]) {
       await render(true, unrelated)
       expect(button('重试同一请求')).toBeUndefined()
@@ -633,7 +647,7 @@ it('keeps a catalog request after an unknown write and a busy retry, only on the
     }
     await render(true)
     await click('重试同一请求')
-    expect(sessionStorage.getItem(storageKey)).toBe(JSON.stringify(request))
+    expect(store.getItem(pendingKey)).toBe(JSON.stringify(request))
     expect(writes[2]).toEqual(request)
     await click('重试同一请求')
     expect(writes[3]).toEqual(request)
@@ -644,16 +658,16 @@ it('keeps a catalog request after an unknown write and a busy retry, only on the
     expect(renew).not.toHaveBeenCalled()
     expect(writes).toHaveLength(4)
     expect(button('重试同一请求')).toBeUndefined()
-    expect(sessionStorage.getItem(storageKey)).toBe(JSON.stringify(request))
+    expect(store.getItem(pendingKey)).toBe(JSON.stringify(request))
     await render(true)
     await click('重试同一请求')
     expect(writes[4]).toEqual(request)
     expect(onStage).toHaveBeenCalledOnce()
-    expect(sessionStorage.getItem(storageKey)).toBeNull()
+    expect(store.getItem(pendingKey)).toBeNull()
   } finally {
     act(() => root.unmount())
     uninstallRenew()
-    sessionStorage.removeItem(storageKey)
+    store.removeItem(pendingKey)
     vi.unstubAllGlobals()
   }
 })

@@ -16,6 +16,7 @@ import { Loading, SettingsGroup, SettingsRow } from './common.tsx'
 const COPY = defineCopy(
   {
     risk: '运行权限与风险',
+    wiring: '模型服务与 Harness 命令',
     done: '完成',
     appliedStatus: {
       install: (version: string) => `已安装 v${version}`,
@@ -115,6 +116,7 @@ const COPY = defineCopy(
   {
     risk: 'Access and risks',
     done: 'Done',
+    wiring: 'Model services and Harness commands',
     appliedStatus: {
       install: (version: string) => `Installed v${version}`,
       update: (version: string) => `Updated to v${version}`,
@@ -386,11 +388,20 @@ function validFileDiff(value: unknown): boolean {
 export function isPluginPackageReview(value: unknown, revision?: string): value is PluginPackageReview {
   if (!record(value) || typeof value.revision !== 'string' || (revision !== undefined && value.revision !== revision)) return false
   const base = value.baseAppliedRevision
+  const wiring = value.wiring
   if (
     typeof value.version !== 'string'
     || (base !== null && typeof base !== 'string')
     || typeof value.confirmationRequired !== 'boolean'
     || !validSource(value.source)
+    || (wiring !== undefined
+      && (!record(wiring)
+        || typeof wiring.hash !== 'string'
+        || !/^[a-f0-9]{64}$/u.test(wiring.hash)
+        || typeof wiring.widens !== 'boolean'
+        || !Array.isArray(wiring.lines)
+        || (wiring.widens && wiring.lines.length === 0)
+        || !wiring.lines.every(line => record(line) && typeof line.label === 'string' && typeof line.value === 'string')))
   )
     return false
   const comparison = value.comparison
@@ -609,6 +620,13 @@ export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview
       </SettingsGroup>
       {review.hostModules.length > 0 && <InlineNotice tone="warn">{hostWarningText}</InlineNotice>}
       {review.panels.length > 0 && <InlineNotice tone="warn">{COPY.panelWarning}</InlineNotice>}
+      {remoteComputer && review.wiring && review.wiring.lines.length > 0 && (
+        <SettingsGroup title={COPY.wiring}>
+          {review.wiring.lines.map(({ label, value }, index) => (
+            <SettingsRow key={index} title={<VisibleText text={label} />} description={<VisibleText text={value} />} />
+          ))}
+        </SettingsGroup>
+      )}
       {comparison && <PluginComparison key={`${comparison.revision}:${review.revision}`} comparison={comparison} pages={review.pages} />}
       <SettingsGroup title={COPY.risk}>
         {review.hostModules.length > 0 && (
@@ -736,7 +754,14 @@ export function reviewedPluginMutation(target: PluginMutationTarget, review: Ins
     path: `${packagePath(target.id)}/${target.operation === 'enable' ? 'enabled' : target.operation}`,
     options: {
       method: 'POST',
-      body: target.operation === 'enable' ? pluginEnabledBody(review) : { ...reviewedBody(review), revision: review.revision },
+      body:
+        target.operation === 'enable'
+          ? pluginEnabledBody(review)
+          : {
+              ...reviewedBody(review),
+              revision: review.revision,
+              ...(review.wiring?.widens ? { reviewedWiringHash: review.wiring.hash } : {}),
+            },
     },
   }
 }
@@ -821,7 +846,9 @@ export function PluginMutationReviewBody({
         <>
           <PluginRiskFacts review={shown} />
           {(computer || shown.confirmationRequired) && !submitting && (
-            <InlineNotice tone="warn">{computer ? PLUGIN_REACH_COPY.confirmSsh(computer) : COPY.onMac}</InlineNotice>
+            <InlineNotice tone={shown.confirmationRequired ? 'warn' : 'neutral'}>
+              {computer ? PLUGIN_REACH_COPY.confirmSsh(computer) : COPY.onMac}
+            </InlineNotice>
           )}
         </>
       ) : error ? (

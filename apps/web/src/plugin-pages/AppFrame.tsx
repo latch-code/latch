@@ -15,6 +15,8 @@ import {
 import { Dialog } from '@latch-code/ui'
 import type { HostApi } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
+import { defineCopy } from '../core/i18n.ts'
+import { computerName } from '../core/securityCopy.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { loginRuns } from '../panel/terminal/loginRuns.ts'
 import { PluginSettingsGroup } from '../settings/PluginSettingsGroup.tsx'
@@ -30,6 +32,22 @@ import { createPreviewBridge } from './previewBridge.ts'
 
 /** Whatever a page kept with `view.setState`, by page: only in this tab's memory, carried over to a reload or a new version. */
 const views = new Map<string, unknown>()
+
+const LOGIN_COPY = defineCopy(
+  {
+    title: (computer: string) => `在 ${computer} 上登录`,
+    lark: '用运行 Latch 的账号连接这台电脑，在 SSH 终端运行以下命令，按提示完成飞书登录。',
+    other: (id: string) => `用运行 Latch 的账号连接这台电脑，在 SSH 终端按插件说明登录 ${id}。`,
+    refresh: '登录后回到插件设置，刷新状态。',
+  },
+  {
+    title: (computer: string) => `Sign in on ${computer}`,
+    lark: 'Connect over SSH as the account running Latch. Run this command in the remote terminal and follow the Lark sign-in prompts.',
+    other: (id: string) =>
+      `Connect over SSH as the account running Latch. Follow the plugin instructions to sign in to ${id} in the remote terminal.`,
+    refresh: 'After signing in, return to plugin settings and refresh the status.',
+  },
+)
 
 /** The frame stops waiting after this long without `ready` and a drawn page. */
 const FRAME_TIMEOUT_MS = 15_000
@@ -140,6 +158,7 @@ export const AppFrame = memo(function AppFrame({
   const appearance = useShellAppearance(workbench, placement)
   /** The option a page asked Latch's own editor for; answered once the editor closes. */
   const [editing, setEditing] = useState<{ key: string; done: (saved: boolean) => void } | null>(null)
+  const [login, setLogin] = useState<{ kind: 'harness' | 'service'; id: string } | null>(null)
   const editor = useRef<{ key: string; done: (saved: boolean) => void } | null>(null)
   const latest = useRef({
     snapshot,
@@ -296,6 +315,7 @@ export const AppFrame = memo(function AppFrame({
             openLink: url => {
               window.open(url, '_blank', 'noopener,noreferrer')
             },
+            sshLogin: setLogin,
             login: async (key, open) => {
               if (latest.current.terminals) await loginRuns.start(api, { harnessId: key, open })
               else await open()
@@ -448,6 +468,19 @@ export const AppFrame = memo(function AppFrame({
             only={editing.key}
             onSaved={() => closeEditor(true)}
           />
+        </Dialog>
+      )}
+      {sshSettings && login && (
+        <Dialog open secure title={LOGIN_COPY.title(computerName(snapshot.hostName))} onClose={() => setLogin(null)}>
+          {page.pluginId === 'lark' && login.kind === 'service' && login.id === 'bridge' ? (
+            <>
+              <p>{LOGIN_COPY.lark}</p>
+              <code>lark-cli auth login</code>
+            </>
+          ) : (
+            <p>{LOGIN_COPY.other(login.id)}</p>
+          )}
+          <p>{LOGIN_COPY.refresh}</p>
         </Dialog>
       )}
     </>

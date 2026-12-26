@@ -191,6 +191,7 @@ it('reads a repository on the local network only with the allowance its confirma
   let directory = ''
   let served = false
   const { owner, root, host } = await fixture({
+    headless: true,
     egressLookup: (hostname, _options, callback) =>
       callback(null, [{ address: hostname === 'metadata.example.test' ? '169.254.169.254' : '10.20.30.40', family: 4 }]),
     async pluginRegistryFetch(input, init) {
@@ -220,9 +221,35 @@ it('reads a repository on the local network only with the allowance its confirma
   expect(await allowed()).toEqual([])
 
   served = true
+  // Shell reads must not add a lasting allowance or borrow a desktop confirmation.
+  const shell = (step: string, body: object) => host.raw('unix', `api/cli/${routes}/${step}`, { method: 'POST', body })
+  const found = (await (await shell('find', { input: repository })).json()) as PluginExternalFind
+  expect(found.packages).toMatchObject([{ id: pluginId }])
+  expect(await allowed()).toEqual([])
+  await refusal(
+    await owner.request(`${routes}/preview`, { body: { token: found.token, path: '' } }),
+    409,
+    'plugin-external-preview-expired',
+  )
+  const view = (await (await shell('preview', { token: found.token, path: '' })).json()) as PluginExternalPreview
+  expect((await shell('stage', stageInput(view))).status).toBe(201)
+  expect((await shell('find', { pluginId })).status).toBe(200)
+  await refusal(await shell('find', { input: 'https://metadata.example.test/plugins.git' }), 403, 'egress-denied')
+  expect(await allowed()).toEqual([])
+  expect(host.presence.requests).toHaveLength(asked + 1)
+
   expect((await preview(owner, { input: repository })).source).toMatchObject({ kind: 'git', repository })
   expect(host.presence.requests.at(-1)?.preview.lines).toContainEqual(allowance)
   expect(await allowed()).toEqual(['git.lan.example.test:443'])
+  // An already approved source can be refreshed during L3 without asking again.
+  const l3 = vi
+    .spyOn(host.host.security.presence, 'activeBlockingTasks')
+    .mockResolvedValue([{ id: 'task-l3', title: 'Full Access Run', harnessId: 'claude' }])
+  try {
+    expect((await shell('find', { pluginId })).status).toBe(200)
+  } finally {
+    l3.mockRestore()
+  }
   // Allowed now: the next confirmation is for the address alone.
   await preview(owner, { input: repository })
   expect(host.presence.requests.at(-1)?.preview.lines).not.toContainEqual(expect.objectContaining({ label: '出站许可' }))
