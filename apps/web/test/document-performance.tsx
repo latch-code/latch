@@ -1,4 +1,6 @@
 import '../src/styles/index.css'
+// The document styles load with the signed-in shell, which this page does not draw.
+import '../src/styles/lazy/documents.css'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FileMetadata } from '@latch-code/protocol'

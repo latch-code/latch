@@ -246,6 +246,8 @@ describe('attachment tiles', () => {
 
       await home.getByRole('textbox', { name: '新会话消息', exact: true }).fill('看看这些附件')
       await home.getByRole('button', { name: '发送', exact: true }).click()
+      // The pointer rests where 发送 was, and a tile drawn under it warms its full picture: a request of its own.
+      await page.mouse.move(0, 0)
       await page.getByText('已收到附件。', { exact: true }).waitFor()
       // What the model got: the picture and the source text natively, the video and the PDF by their paths.
       const user = seen.at(-1)!.find(message => message.role === 'user')!
