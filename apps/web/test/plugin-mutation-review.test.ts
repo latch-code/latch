@@ -49,6 +49,7 @@ describe('plugin mutation review', () => {
     expect(isPluginPackageReview(review, base)).toBe(false)
     expect(isPluginPackageReview({ ...review, comparison: undefined }, revision)).toBe(false)
     expect(isPluginPackageReview({ ...review, confirmationRequired: undefined }, revision)).toBe(false)
+    expect(isPluginPackageReview({ ...review, wiring: { hash: base, widens: true, lines: [] } }, revision)).toBe(false)
     expect(isPluginPackageReview({ ...review, pages: [{ ...review.pages[0], capabilities: { 'new.action': true } }] })).toBe(false)
   })
 
@@ -106,6 +107,12 @@ describe('plugin mutation review', () => {
         body: { ...fields, baseAppliedRevision: base, reviewedInstallId: installId, requestId: expect.any(String) },
       },
     })
+    const wiring = { hash: 'a'.repeat(64), widens: true, lines: [{ label: 'Example', value: '/usr/bin/example' }] }
+    const mutation = (widens: boolean) =>
+      reviewedPluginMutation({ ...target, operation }, { ...review, installId, wiring: { ...wiring, widens } })
+    if (operation !== 'enable') expect(mutation(true).options.body).toHaveProperty('reviewedWiringHash', wiring.hash)
+    else expect(mutation(true).options.body).not.toHaveProperty('reviewedWiringHash')
+    expect(mutation(false).options.body).not.toHaveProperty('reviewedWiringHash')
   })
 
   it('keeps a fast successful settings update in the same dialog while the list refreshes', async () => {

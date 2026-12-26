@@ -25,17 +25,7 @@ import {
   type CatalogCheckMemo,
   type CatalogListMemo,
 } from '../settings/pluginCache.ts'
-import {
-  dataObject,
-  digest,
-  forgetReceipt,
-  marketRequest,
-  receipt,
-  receiptUnsettled,
-  rememberPending,
-  useMarketReceipt,
-  useMarketWriteScope,
-} from './marketReceipts.ts'
+import { dataObject, digest, marketRequest, receipt, receiptUnsettled, useMarketReceipt, useMarketWriteScope } from './marketReceipts.ts'
 
 const ROUTE = 'plugin-packages/catalog'
 const LIST_ROUTE = 'plugin-catalog'
@@ -376,6 +366,7 @@ export function usePluginCatalog({
   editable,
   connected,
   storageKey,
+  sshOrigin,
   audience,
   onStage,
 }: {
@@ -387,6 +378,7 @@ export function usePluginCatalog({
   editable: boolean
   connected: boolean
   storageKey: string
+  sshOrigin?: string | undefined
   audience: string
   onStage: (pluginId: string, revision: string) => void
 }) {
@@ -401,7 +393,7 @@ export function usePluginCatalog({
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewError, setPreviewError] = useState('')
   const [read, setRead] = useState(0)
-  const [stagePending, setStagePending] = useMarketReceipt(storageKey, editable, validStage)
+  const [stagePending, setStagePending, pendingStore] = useMarketReceipt(storageKey, editable, validStage, sshOrigin)
   const writeSignal = useMarketWriteScope(storageKey, editable && connected)
   const [stageBusy, setStageBusy] = useState(false)
   const [stageError, setStageError] = useState('')
@@ -464,13 +456,13 @@ export function usePluginCatalog({
     stageRunning.current = true
     setStageBusy(true)
     setStageError('')
-    rememberPending(storageKey, input)
+    pendingStore.save(input)
     try {
       const { package: saved } = await marketRequest<{ package: PluginPackageSummary }>(api, signal, ROUTE + '/stage', {
         method: 'POST',
         body: input,
       })
-      forgetReceipt(storageKey, input.requestId)
+      pendingStore.forget(input.requestId)
       if (mounted.current) {
         setStagePending(null)
         retryPreview()
@@ -478,7 +470,7 @@ export function usePluginCatalog({
       }
     } catch (cause) {
       const uncertain = signal.aborted || receiptUnsettled(cause, stagePending?.requestId === input.requestId)
-      if (!uncertain) forgetReceipt(storageKey, input.requestId)
+      if (!uncertain) pendingStore.forget(input.requestId)
       if (mounted.current) {
         setStagePending(uncertain ? input : null)
         if (!signal.aborted) setStageError(inlineError(cause))

@@ -79,8 +79,10 @@ describe('the bridge to the page’s own plugin', () => {
       expect(other.api.mock.calls[0]?.[0]).toBe('apps/gateway-panel/pages/options/methods/status.read')
     }
     let managed = true
+    const sshLogin = vi.fn()
     const { api, call } = bridge({
       sshSettings: () => managed,
+      sshLogin,
       page: page({ ...WRITE, 'tasks.start': { projects: 'any' } }),
       login: async (_key, open) => {
         await open()
@@ -92,15 +94,18 @@ describe('the bridge to the page’s own plugin', () => {
     await call('plugin.settings.set', { requestId, values: { mode: 'fast' }, baseRevision: VIEW.revision })
     await call('plugin.status', {})
     await call('plugin.services.restart', { id: 'gateway', requestId })
-    await call('plugin.login', { target: { service: 'gateway' } })
+    expect(await call('plugin.login', { target: { service: 'gateway' } })).toMatchObject({ ok: true })
+    expect(sshLogin).toHaveBeenCalledWith({ kind: 'service', id: 'gateway' })
     expect(api.mock.calls.map(([path]) => path.split('?')[0])).toEqual(
-      ['methods/status.read', 'settings', 'settings', 'status', 'services/gateway/restart', 'login'].map(
+      ['methods/status.read', 'settings', 'settings', 'status', 'services/gateway/restart'].map(
         path => `ssh-plugin-settings/gateway-panel/pages/options/${path}`,
       ),
     )
     await call('tasks.lookup', { requestId })
     expect(api.mock.calls.at(-1)?.[0]).toContain(`apps/gateway-panel/pages/options/lookup/${requestId}`)
     managed = false
+    await call('plugin.login', { target: { service: 'gateway' } })
+    expect(api.mock.calls.at(-1)?.[0]).toBe('apps/gateway-panel/pages/options/login')
     await call('plugin.call', { name: 'status.read' })
     expect(api.mock.calls.at(-1)?.[0]).toBe('apps/gateway-panel/pages/options/methods/status.read')
   })

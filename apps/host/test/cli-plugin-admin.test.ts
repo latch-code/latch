@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,6 +10,7 @@ import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 import { runLatch } from '../scripts/latch.ts'
 import { normalizeGithubShorthand } from '../scripts/latch-plugin-admin.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { officialCatalogFixture } from './helpers/official-catalog.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -100,12 +101,12 @@ function makeFormat2PluginBundle(id = 'linux-bridge', placement: 'panel' | 'sett
 async function runCli(
   dataDir: string,
   args: string[],
-  options: { isTTY?: boolean; secret?: string; answer?: string } = {},
+  options: { isTTY?: boolean; secret?: string; answer?: string; cwd?: string } = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const out: string[] = []
   const err: string[] = []
   const code = await runLatch([...args, '--data-dir', dataDir], {
-    cwd: process.cwd(),
+    cwd: options.cwd ?? process.cwd(),
     env: process.env,
     stdin: { isTTY: options.isTTY ?? false },
     stdout: { write: (chunk: string) => (out.push(chunk), true) },
@@ -282,6 +283,8 @@ describe('local host.sock CLI plugin admin routes', () => {
     // 3. `latch plugin install --yes --expect-revision <sha256> --json` stages, builds Format-2 TSX page, and applies.
     const installed = await runCli(t.dataDir, ['plugin', 'install', bundleFile, '--yes', '--expect-revision', expectedRevision, '--json'])
     expect(installed.code, installed.stderr).toBe(0)
+    expect(installed.stdout).not.toContain('Linux Bridge Ready')
+    expect(JSON.parse(installed.stdout).package).not.toHaveProperty('bundle')
     const installedPkg = (JSON.parse(installed.stdout) as { package: PluginPackageDetail }).package
     expect(installedPkg).toMatchObject({
       id: 'headless-lark-like',
@@ -342,9 +345,11 @@ describe('local host.sock CLI plugin admin routes', () => {
     expect(listRes.code).toBe(0)
     const listed = JSON.parse(listRes.stdout) as { packages: PluginPackageDetail[]; plugins: PluginInfo[] }
     expect(listed.packages.some(pkg => pkg.id === 'headless-lark-like' && pkg.enabled)).toBe(true)
+    expect(listed.packages.find(pkg => pkg.id === 'headless-lark-like')?.installId).toMatch(/^[A-Za-z0-9_-]{22}$/u)
 
     const disRes = await runCli(t.dataDir, ['plugin', 'disable', 'headless-lark-like', '--json'])
     expect(disRes.code, disRes.stderr).toBe(0)
+    expect(JSON.parse(disRes.stdout).package).not.toHaveProperty('bundle')
 
     const rmRes = await runCli(t.dataDir, ['plugin', 'remove', 'headless-lark-like', '--yes', '--json'])
     expect(rmRes.code, rmRes.stderr).toBe(0)
@@ -516,10 +521,14 @@ describe('local host.sock CLI plugin admin routes', () => {
     expect(upToDate.stdout).toContain('已是最新版本')
 
     await writeHostModule('v2', '1.1.0')
-    const inspectV2 = await runCli(t.dataDir, ['plugin', 'inspect', pluginDir, '--json'])
+    const inspectV2 = await runCli(t.dataDir, ['plugin', 'inspect', '--update', 'orca-style-local', '--json'])
+    expect(inspectV2.code, inspectV2.stderr).toBe(0)
+    expect(inspectV2.stdout).not.toContain('async execute')
+    expect(JSON.parse(inspectV2.stdout).review.version).toBe('1.1.0')
     const revV2 = (JSON.parse(inspectV2.stdout) as { revision: string }).revision
     const updated = await runCli(t.dataDir, ['plugin', 'update', 'orca-style-local', '--yes', '--expect-revision', revV2, '--json'])
     expect(updated.code, updated.stderr).toBe(0)
+    expect(JSON.parse(updated.stdout).updated[0]).not.toHaveProperty('bundle')
     expect(JSON.parse(updated.stdout)).toMatchObject({
       updated: [{ id: 'orca-style-local', appliedVersion: '1.1.0', enabled: true }],
     })
@@ -539,6 +548,96 @@ describe('local host.sock CLI plugin admin routes', () => {
     const uninstalled = await runCli(t.dataDir, ['plugin', 'uninstall', 'orca-style-local', '--yes', '--json'])
     expect(uninstalled.code, uninstalled.stderr).toBe(0)
     expect(JSON.parse(uninstalled.stdout)).toMatchObject({ removed: true })
+  })
+
+  it('resolves bare IDs independently of cwd and uses the protected reader for JSON bundles', async () => {
+    const host = await start({ headless: true })
+    const cwd = await tempDir()
+    await mkdir(join(cwd, 'lark'))
+    const inspect = (source: string) => runCli(host.dataDir, ['plugin', 'inspect', source, '--json'], { cwd })
+    const official = await inspect('lark')
+    expect(official.code, official.stderr).toBe(0)
+    expect(JSON.parse(official.stdout).review.source.kind).toBe('catalog')
+    const bundle = makeFormat2PluginBundle()
+    await writeFile(join(cwd, 'legacy.json'), JSON.stringify(bundle))
+    expect((await inspect('legacy.json')).code).toBe(0)
+    const file = 'sample.latch-plugin.json'
+    await writeFile(join(cwd, file), JSON.stringify(bundle))
+    const local = await inspect(file)
+    expect(local.code, local.stderr).toBe(0)
+    expect(JSON.parse(local.stdout).review.source.source.kind).toBe('local-bundle')
+    await symlink(join(cwd, file), join(cwd, 'linked.latch-plugin.json'))
+    expect((await inspect('./linked.latch-plugin.json')).code).toBe(1)
+    bundle.files.push({ path: 'extra.txt', content: 'ghp_' + 'A'.repeat(36) })
+    await writeFile(join(cwd, file), JSON.stringify(bundle))
+    const denied = await inspect(file)
+    expect(denied.code).toBe(1)
+    expect(denied.stdout + denied.stderr).not.toContain(bundle.files.at(-1)!.content)
+  })
+
+  it('checks the official source for update previews and again before applying, without falling back to stale releases', async () => {
+    const github = officialCatalogFixture()
+    let offline = false
+    const host = await start({
+      headless: true,
+      pluginRegistryFetch: async (url, init) => (offline ? new Response(null, { status: 429 }) : github.fetch(url, init)),
+    })
+    const id = 'context-insights'
+    const run = (...args: string[]) => runCli(host.dataDir, ['plugin', ...args, '--json'])
+    const current = await run('inspect', id)
+    expect(current.code, current.stderr).toBe(0)
+    const original = JSON.parse(current.stdout).revision
+    const installed = await run('add', id, '--yes', '--expect-revision', original)
+    expect(installed.code, installed.stderr).toBe(0)
+    github.publishContext('9.0.0', '\n// v9\n')
+    const preview = await run('inspect', '--update', id)
+    expect(preview.code, preview.stderr).toBe(0)
+    expect(JSON.parse(preview.stdout).review.version).toBe('9.0.0')
+    expect(JSON.parse((await run('inspect', id)).stdout).revision).toBe(original)
+    github.publishContext('9.1.0', '\n// v9.1\n')
+    expect((await run('update', id, '--yes', '--expect-revision', JSON.parse(preview.stdout).revision)).stderr).toContain(
+      '--expect-revision',
+    )
+    offline = true
+    const checked = await run('update', id)
+    expect(checked.code).toBe(1)
+    expect(checked.stderr).toContain('未能检查官方目录')
+    expect(JSON.parse((await run('inspect', id)).stdout).revision).toBe(original)
+  })
+
+  it('reviews and binds a model-service-only package even without executable content', async () => {
+    const host = await start({ headless: true })
+    const file = join(await tempDir(), 'model.latch-plugin.json')
+    const bundle = {
+      manifest: {
+        formatVersion: 1,
+        id: 'only-model',
+        name: 'Local model',
+        version: '1.0.0',
+        description: 'Local model',
+        settings: [
+          { key: 'port', title: 'Port', type: 'number', default: 8765 },
+          { key: 'key', title: 'API Key', type: 'secret' },
+        ],
+        modelServices: [
+          { id: 'local', name: 'Local', kind: 'openai-compatible', port: { setting: 'port' }, path: '/v1', key: { setting: 'key' } },
+        ],
+      },
+      files: [],
+    }
+    await writeFile(file, JSON.stringify(bundle))
+    const inspected = await runCli(host.dataDir, ['plugin', 'inspect', file, '--json'])
+    expect(inspected.code, inspected.stderr).toBe(0)
+    const { revision, review } = JSON.parse(inspected.stdout)
+    expect(review).toMatchObject({ confirmationRequired: true, wiring: { widens: true, hash: expect.stringMatching(/^[a-f0-9]{64}$/u) } })
+    expect(review.executionHash).toBeUndefined()
+    expect((await runCli(host.dataDir, ['plugin', 'inspect', file])).stdout).toContain('127.0.0.1:8765/v1')
+    const args = ['plugin', 'add', file, '--yes', '--expect-revision', revision, '--json']
+    expect((await runCli(host.dataDir, args)).stderr).toContain('--expect-wiring')
+    expect((await runCli(host.dataDir, [...args, '--expect-wiring', 'a'.repeat(64)])).stderr).toContain('--expect-wiring')
+    const added = await runCli(host.dataDir, [...args, '--expect-wiring', review.wiring.hash])
+    expect(added.code, added.stderr).toBe(0)
+    expect(JSON.parse(added.stdout).package.appliedRevision).toBe(revision)
   })
 
   it('requires a separate, revocable SSH device grant for official Lark direct replies', async () => {

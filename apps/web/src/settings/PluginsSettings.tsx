@@ -16,6 +16,7 @@ import type { DeviceAccess } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { PluginMarketIcon } from '../plugin-marketplace/PluginArtwork.tsx'
 import { PluginMarketplace } from '../plugin-marketplace/PluginMarketplace.tsx'
+import { PluginMutationRecovery, sshMutationScope } from '../plugin-marketplace/PluginMutationRecovery.tsx'
 import { isAppleMobile, marketplaceAvailable, type MarketplaceTab } from '../plugin-marketplace/route.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
 import { Loading, SettingsGroup } from './common.tsx'
@@ -209,12 +210,14 @@ export function PluginsSettings({
   }, [load, structureKey])
 
   const canEdit = canEditPluginPackages(snapshot, access, isRemoteManaged)
+  const sshScope = sshMutationScope(api, snapshot, access, canEdit && isRemoteManaged)
   const canBrowse = marketplaceAvailable(snapshot, navigator)
   const canInlineAdd =
     canEdit && (snapshot.catalog?.features?.pluginNpmRegistry === true || snapshot.catalog?.features?.pluginExternalSources === true)
   if (inlineMarket !== null && (!canEdit || !(inlineMarket === 'add' ? canInlineAdd : canBrowse))) setInlineMarket(null)
   const assets = usePluginAssets({
     canEdit,
+    sshScope,
     audience,
     initialBundle: initialPluginBundle,
     onPreview: id => {
@@ -328,18 +331,25 @@ export function PluginsSettings({
   const readFailed = selected?.kind === 'package' && read !== null && read.detail === undefined
 
   // An unresolved asset write can block both the package list and its details. Recovery needs neither read.
+  const recovered = () => {
+    invalidatePluginCache(audience)
+    assets.retry()
+    void load()
+    onChanged()
+  }
   const recovery = canEdit && targetComputer && (plugins === null || !selected) && inlineMarket === null && (
-    <LarkAutoReplySettings
-      snapshot={snapshot}
-      access={access}
-      computer={targetComputer}
-      disabled={busy !== null || assets.locked}
-      onRecovered={() => {
-        assets.retry()
-        void load()
-        onChanged()
-      }}
-    />
+    <>
+      {sshScope && !assets.locked && (
+        <PluginMutationRecovery key={sshScope} scope={sshScope} computer={targetComputer} onRecovered={recovered} />
+      )}
+      <LarkAutoReplySettings
+        snapshot={snapshot}
+        access={access}
+        computer={targetComputer}
+        disabled={busy !== null || assets.locked}
+        onRecovered={recovered}
+      />
+    </>
   )
 
   // Wait for package records before rendering the grid when opening directly to a specific plugin, preventing a flash.

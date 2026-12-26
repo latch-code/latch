@@ -44,7 +44,7 @@ import {
 } from './plugin-assets.ts'
 import { PLUGIN_PACKAGE_BYTES, checkedPluginBundle } from './plugin-package-bundle.ts'
 import { loadPluginPackage } from './plugin-packages.ts'
-import { assertSamePlan, type PlannedItem, type PluginWiringHooks, type WiringPlan } from './plugin-wiring.ts'
+import { assertSamePlan, reviewWiring, type PlannedItem, type PluginWiringHooks, type WiringPlan } from './plugin-wiring.ts'
 import { capabilitySet, capabilitySetHash, withinApproved } from './app-capabilities.ts'
 import { buildPages, type BuildOutcome } from './app-build.ts'
 import type { AppBuilds } from './app-builds.ts'
@@ -57,32 +57,23 @@ import { catalogUpdate, forwardedCatalog, forwardedIndexSchema, forwardedRelease
 import { createOfficialCatalog } from './plugin-official-catalog.ts'
 import { pluginReviewSource, reviewPluginPackage } from './plugin-package-review.ts'
 import { externalPluginRoutes } from './plugin-external-routes.ts'
+import {
+  applySchema,
+  catalogPreviewSchema,
+  catalogStageSchema,
+  cliApplySchema,
+  deleteSchema,
+  enabledSchema,
+  hash,
+  requestId,
+  revisionSchema,
+} from './plugin-mutations.ts'
 
-const requestId = z.string().min(8).max(128),
-  hash = z.string().regex(/^[a-f0-9]{64}$/u)
 const createSchema = z.strictObject({ requestId, bundle: z.unknown() }),
   saveSchema = createSchema.extend({ baseRevision: hash })
 const importSchema = z.strictObject({ requestId, sessionId: z.string().min(1).max(256), kind: z.enum(['app', 'plugin']).default('app') }),
   devSchema = z.strictObject({ requestId, dev: z.boolean() })
-const reviewFields = {
-  baseAppliedRevision: hash.nullable().optional(),
-  reviewedInstallId: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{22}$/u)
-    .optional(),
-}
-const revisionSchema = z.strictObject({ requestId, revision: hash })
-const applySchema = revisionSchema.extend(reviewFields),
-  deleteSchema = z.strictObject({ requestId, baseRevision: hash, deleteData: z.boolean().optional() }),
-  enabledSchema = z.strictObject({ requestId, enabled: z.boolean(), ...reviewFields })
-const cliApplySchema = applySchema.extend({ expectedEnabled: z.boolean().optional() })
-const catalogPreviewSchema = z.strictObject({ pluginId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u) })
 const catalogCheckSchema = z.strictObject({ force: z.boolean().optional() })
-const catalogStageSchema = catalogPreviewSchema.extend({
-  requestId,
-  revision: hash,
-  update: z.strictObject({ installId: z.string().regex(/^[A-Za-z0-9_-]{22}$/u), baseRevision: hash }).optional(),
-})
 const forwardedPreviewSchema = catalogPreviewSchema.extend({ offlineCatalog: forwardedReleaseSchema.optional() })
 const forwardedStageSchema = catalogStageSchema.extend({ offlineCatalog: forwardedReleaseSchema.optional() })
 const reviewQuerySchema = z.strictObject({ operation: z.enum(['apply', 'rollback', 'enable']), revision: hash })
@@ -136,7 +127,12 @@ interface Options<Caller> {
     dataDir: string
     home: string
     protectedPaths: readonly string[]
-    authorizeGit(req: IncomingMessage, caller: Caller, actor: PluginAssetActor, repository: string, ref: string): ReturnType<AuthorizeGit>
+    authorizeGit(
+      req: IncomingMessage,
+      caller: Caller,
+      actor: PluginAssetActor,
+      ...source: Parameters<AuthorizeGit>
+    ): ReturnType<AuthorizeGit>
   }
   npm: {
     fetch: FetchLike
@@ -329,8 +325,10 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     }
   }
   /** The summary with the draft's pages and its latest build, and the newest build a preview can show. */
-  async function described(record: PluginAssetDescriptor, bundle: PluginPackageBundle): Promise<PluginPackageSummary> {
-    const base = summary(record)
+  async function described(actor: PluginAssetActor, record: PluginAssetRecord): Promise<PluginPackageSummary> {
+    const base = summary(describePluginAsset(record))
+    if (actor.actor.listener === 'cli') base.installId = installIdOf(record)
+    const { bundle } = record
     const pages = bundle.manifest.apps?.length ?? 0
     if (!pages) return base
     const build = options.builds && pagesNeedBuild(bundle) ? await options.builds.latest(record.id, record.revision) : undefined
@@ -348,23 +346,32 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
       : undefined
 
   async function review(
+    actor: PluginAssetActor,
     checked: ReturnType<typeof checkedPluginBundle>,
     source: PluginPackageReviewSource,
     record?: PluginAssetRecord,
     enable = false,
   ): Promise<PluginPackageReview> {
     const owner = { id: checked.bundle.manifest.id, owner: record ? installIdOf(record) : 'preview' }
-    return {
-      ...reviewPluginPackage(checked, source, record, enable ? undefined : await dataTakeover(checked.bundle, owner)),
-      ...(record ? { installId: owner.owner } : {}),
+    const result = reviewPluginPackage(checked, source, record, enable ? undefined : await dataTakeover(checked.bundle, owner))
+    if (record) result.installId = owner.owner
+    // Desktop devices see the exact path in Presence. Only the shell and the SSH review need a separate projection.
+    if (!enable && actor.actor.listener === 'cli') {
+      const plan = options.wiring?.plan(owner.id, checked.bundle.manifest)
+      if (plan?.items.length) {
+        result.wiring = reviewWiring(plan, options.external.home)
+        result.confirmationRequired ||= plan.widens
+      }
     }
+    return result
   }
   const handleExternal = externalPluginRoutes({ assets, reader: options.external, serial: options.serial, namespace, review })
 
-  const detail = async (record: PluginAssetRecord): Promise<PluginPackageDetail> => ({
-    ...(await described(describePluginAsset(record), record.bundle)),
+  const detail = async (actor: PluginAssetActor, record: PluginAssetRecord): Promise<PluginPackageDetail> => ({
+    ...(await described(actor, record)),
     bundle: structuredClone(record.bundle),
     review: await review(
+      actor,
       { bundle: record.bundle, revision: record.revision, executionHash: record.executionHash },
       pluginReviewSource(record, record.revision, true),
       record,
@@ -470,6 +477,11 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
     // What it wires is read now and confirmed with everything else: a new or changed item needs the confirmation even
     // for a package without code, and for a snapshot whose code was trusted before.
     const wiring = options.wiring?.plan(id, bundle.manifest)
+    if (
+      (binding.reviewedWiringHash !== undefined || (options.isCliAdmin?.(caller) && wiring?.widens))
+      && binding.reviewedWiringHash !== wiring?.hash
+    )
+      throw new AppError(409, 'plugin-wiring-changed', '插件要接好的模型服务或 Harness 与审阅时不同，请重新审阅。')
     const stepup =
       untrusted || widens || wiring?.widens
         ? await options.confirm(req, caller, {
@@ -650,7 +662,10 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             }
           }
           const body = result.record
-            ? { package: await detail(result.record), ...(result.importedRevision ? { importedRevision: result.importedRevision } : {}) }
+            ? {
+                package: await detail(actor, result.record),
+                ...(result.importedRevision ? { importedRevision: result.importedRevision } : {}),
+              }
             : { removed: true }
           actor.authorize()
           if (!result.audited) res.setHeader('x-latch-audit', 'failed')
@@ -659,14 +674,14 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           json(res, body, status)
         }
         if (
-          await handleExternal(req, res, actor, path, method, reply, (repository, ref) =>
-            options.external.authorizeGit(req, caller, actor, repository, ref),
+          await handleExternal(req, res, actor, path, method, reply, (...source) =>
+            options.external.authorizeGit(req, caller, actor, ...source),
           )
         )
           return true
         if (method === 'POST' && path === '/link/api/plugin-packages/review') {
           const { bundle } = z.strictObject({ bundle: z.unknown() }).parse(await jsonBody(req, PLUGIN_PACKAGE_BYTES + 65536))
-          const result = await review(checkedPluginBundle(bundle), { kind: 'local' })
+          const result = await review(actor, checkedPluginBundle(bundle), { kind: 'local' })
           actor.authorize()
           json(res, { review: result })
           return true
@@ -731,7 +746,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             const descriptor = record ? describePluginAsset(record) : undefined
             const status = descriptor ? catalogUpdate(checked, descriptor) : undefined
             const version = checked.bundle.manifest.version
-            const result = await review(checked, { kind: 'catalog', version, commit }, record)
+            const result = await review(actor, checked, { kind: 'catalog', version, commit }, record)
             actor.authorize()
             json(res, {
               bundle: checked.bundle,
@@ -811,7 +826,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
               throw new AppError(409, 'plugin-npm-source-mismatch', 'npm 新版本的插件标识或仓库与已下载版本不同。')
             if (!installed) namespace(id)
             const same = installed !== undefined && installed.id === id && matchesNpmOrigin(installed, source)
-            const viewed = await review(checked, { kind: 'npm', ...release }, installed)
+            const viewed = await review(actor, checked, { kind: 'npm', ...release }, installed)
             check()
             json(res, {
               release,
@@ -851,7 +866,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
         if (path === '/link/api/plugin-packages') {
           if (method === 'GET') {
             const records = assets.list()
-            const packages = await Promise.all(records.map(record => described(describePluginAsset(record), record.bundle)))
+            const packages = await Promise.all(records.map(record => described(actor, record)))
             actor.authorize()
             json(res, { packages })
             return true
@@ -938,7 +953,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
         if (!/^[A-Za-z0-9_-]{1,64}$/u.test(id)) throw new AppError(400, 'plugin-package-id', '插件标识无效。')
         if (method === 'GET' && action === undefined) {
           const record = assets.get(id)
-          const body = { package: await detail(record) }
+          const body = { package: await detail(actor, record) }
           actor.authorize()
           json(res, body)
           return true
@@ -957,6 +972,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
                   : undefined
           if (!bundle) throw new AppError(409, 'plugin-package-changed', '这个待审阅版本已变化，请刷新插件。')
           const result = await review(
+            actor,
             checkedPluginBundle(bundle),
             pluginReviewSource(record, revision, operation === 'apply'),
             record,
@@ -1186,24 +1202,37 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           const input = deleteSchema.parse(await jsonBody(req))
           actor.authorize()
           await options.serial(actor, async () => {
-            const installId = assets.has(id) ? installIdOf(assets.get(id)) : undefined
-            const result = await assets.remove(id, input.baseRevision, input.requestId, actor, async (_state, commit) => {
-              await options.wiring?.assertIdle(id)
-              if (installedIds.has(id)) await options.unmount(id)
+            const installId = assets.publishedInstallation(id)?.owner
+            const result = await assets.remove(
+              id,
+              input.baseRevision,
+              input.requestId,
+              actor,
+              async (_state, commit) => {
+                await options.wiring?.assertIdle(id)
+                if (installedIds.has(id)) await options.unmount(id)
+                actor.authorize()
+                if (installedIds.has(id) && registry.state(id)) registry.retire(id, true)
+                installedIds.delete(id)
+                await commit()
+              },
+              input,
+            )
+            // Returning a past deletion receipt must not touch a newer installation under the same ID.
+            if (result.replay && result.record) {
               actor.authorize()
-              if (installedIds.has(id) && registry.state(id)) registry.retire(id, true)
-              installedIds.delete(id)
-              await commit()
-            })
+              json(res, { removed: true })
+              return
+            }
             // Kept by default: a plugin installed again under the same ID finds its data.
             if (options.removeData && !(await options.removeData(caller, id, input.deleteData === true)).audited)
               res.setHeader('x-latch-audit', 'failed')
             await options.builds?.remove(id).catch(() => undefined)
             if (installId !== undefined && !assets.has(id)) await options.removeSettings?.(id, installId)
             await settleWiring(res, id)
+            await options.held?.release(id).catch(() => undefined)
             await reply(result, 200, id)
           })
-          await options.held?.release(id).catch(() => undefined)
           return true
         }
         throw new AppError(404, 'not-found', '接口不存在。')

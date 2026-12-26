@@ -540,6 +540,7 @@ describe('computer links and the remote request policy', () => {
           referer: 'latch://h-x/link/',
           'sec-fetch-site': 'same-origin',
           'x-latch-ssh-device-id': 'dev_' + 'x'.repeat(22),
+          'x-latch-ssh-gesture': '1',
           'content-type': 'application/json',
           'x-forwarded-for': '1.2.3.4',
         },

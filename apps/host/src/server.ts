@@ -2464,7 +2464,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const startupPluginIds = new Set((options.plugins ?? []).map(plugin => plugin.id))
     let settingsAssets: PluginAssets | undefined
     const pluginSettingsOwner = (id: string): string | undefined =>
-      startupPluginIds.has(id) ? STARTUP_OWNER : settingsAssets?.has(id) ? installIdOf(settingsAssets.get(id)) : undefined
+      startupPluginIds.has(id) ? STARTUP_OWNER : settingsAssets?.publishedInstallation(id)?.owner
     const declaredSettings = (fields: unknown) => {
       const parsed = pluginSettingsSchema.safeParse(fields ?? [])
       if (!parsed.success) throw new AppError(400, 'plugin-settings-invalid', '插件声明的设置无效。')
@@ -7698,6 +7698,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // ---- Callers, scopes and audit ---------------------------------------------------------------
 
     function actorOf(caller: Caller): AuditActor {
+      if (caller.sshPlugin && caller.device) return { listener: 'cli', via: 'cli', deviceId: caller.device.id }
       if (caller.cliAdmin) return { listener: 'cli', via: 'cli' }
       return caller.device
         ? { deviceId: caller.device.id, listener: caller.connection.listener, via: 'http' }
@@ -7747,6 +7748,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!caller.device) return
       if (caller.cliAdmin) {
         requireLocal(caller)
+        caller.sshPlugin?.recheck()
         if (scope && !caller.device.scopes.includes(scope)) throw scopeRequired(scope)
         return
       }
@@ -11133,11 +11135,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** What applying `manifest` to plugin `id` wires, read now; undefined when it neither wires nor withdraws anything. */
     function planPluginWiring(id: string, manifest: PluginPackageManifest) {
-      const previous = appliedWiring(id)
+      const base = pluginAssets.publishedInstallation(id)
+      const previous = base?.wiring
       const offers =
         manifest.modelServices?.length || manifest.harnesses?.length || manifest.services?.some(service => service.offers?.length)
       if (!offers && !previous) return undefined
-      const settings = pluginSettings.settingsFor(id, pluginSettingsOwner(id) ?? 'none', declaredSettings(manifest.settings))
+      const settings = pluginSettings.settingsFor(id, base?.owner ?? 'none', declaredSettings(manifest.settings))
       return planWiring(manifest, previous, {
         setting: key => settings.get(key),
         resolve: command => resolveCommand(command),
@@ -11151,7 +11154,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** Refuses while a session uses an owned record of `pluginId` that the change takes away or wires again. */
     async function assertWiringIdle(pluginId: string, keep?: AppliedWiring): Promise<void> {
-      const previous = appliedWiring(pluginId)
+      const previous = pluginAssets.publishedInstallation(pluginId)?.wiring
       const kept = (list: readonly (WiredModel | WiredHarness)[] | undefined, id: string) => {
         const before = [...(previous?.models ?? []), ...(previous?.harnesses ?? [])].filter(item => item.id === id)
         return before.length > 0 && before.every(item => list?.some(other => other.id === item.id && sameWiredItem(item, other)))
@@ -15170,7 +15173,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         home,
         protectedPaths: guardedPaths,
         ...(options.pluginGitSsh ? { ssh: options.pluginGitSsh } : {}),
-        async authorizeGit(req, caller, actor, repository, ref) {
+        async authorizeGit(req, caller, actor, repository, ref, mode) {
           const repositoryHash = sha256Hex(repository)
           const ssh = gitPluginSshAddress(repository)
           if (ssh) {
@@ -15205,6 +15208,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             need.allowance === 'needed' && !policy.get().hostEgressAllow.includes(need.target) && !egressExtra.includes(need.target)
               ? need.target
               : undefined
+          // Checking a previously approved source needs no new authorization when normal egress already allows it.
+          if (mode === 'refresh' && !egress) return undefined
           const onThisComputer = need.allowance === 'needed' && (need.reason === 'loopback' || need.reason === 'local-interface')
           const stepup = await confirm(
             req,
@@ -15226,13 +15231,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             actor.authorize()
             await audited({ action: 'plugin.source.read', actor: actor.actor, stepup, detail: { repositoryHash } })
             if (!egress) return undefined
+            // A shell read never grants other Host callers access to this destination. The Git reader
+            // fixes its upstream to this repository and never follows redirects. Only its preview holds this fetch.
+            if (caller.cliAdmin)
+              return {
+                fetch:
+                  options.pluginRegistryFetch
+                  ?? createEgressFetch({
+                    allow: () => [egress],
+                    ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
+                  }),
+              }
             const undo = await addDestinationLocked(
               caller,
               { origin: '', address: '', hostPort: egress, addAddress: false, egress },
               stepup,
             )
             // A read that fails takes the allowance back, so a mistyped or unreadable repository leaves nothing allowed.
-            return () => undo({ headersSent: true, setHeader: () => {} } as unknown as ServerResponse)
+            return { undo: () => undo({ headersSent: true, setHeader: () => {} } as unknown as ServerResponse) }
           })
         },
       },
@@ -15370,13 +15386,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       log,
       authorize(caller) {
         if (caller.cliAdmin) {
-          requireLocal(caller)
-          limits.classC.take('cli')
-          const authorize = () => {
-            requireLocal(caller)
-          }
+          requireScope(caller, 'admin')
+          limits.classC.take(caller.device.id)
+          const authorize = () => recheck(caller, 'admin')
           authorize()
-          return { actor: { listener: 'cli', via: 'cli' }, authorize }
+          const actor = caller.sshPlugin ? { ...actorOf(caller), deviceId: caller.device.id } : ({ listener: 'cli', via: 'cli' } as const)
+          return { actor, authorize }
         }
         requireScope(caller, 'admin')
         requireDesktop(caller)
@@ -19585,6 +19600,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/health' && method === 'GET') {
         // The hostId is public (the loopback name and enrollment-info carry it): a desktop app checks it before it sends
         // another computer's Host a credential. `apiVersion` and `uiMode` let the desktop app serve local UI when compatible.
+        if (isLocalListener(listener.listener) && runtimeInfo().headless) res.setHeader('x-latch-ssh-plugins', '1')
         json(res, { ok: true, hostId, apiVersion: HOST_API_VERSION, uiMode })
         return true
       }
@@ -23054,7 +23070,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function handleAdmin(req: IncomingMessage, res: ServerResponse, caller: Caller, path: string, method: string): Promise<boolean> {
       if (path === '/link/api/plugins' && method === 'GET') {
         requireScope(caller, 'admin')
-        json(res, { plugins: await pluginList() })
+        const plugins = await pluginList()
+        recheck(caller, 'admin')
+        json(res, { plugins })
         return true
       }
       const providesMatch = /^\/link\/api\/plugins\/([^/]+)\/provides$/u.exec(path)
@@ -25017,7 +25035,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     async function handleCliPluginAdmin(request: CallerRequest): Promise<boolean> {
       if (!request.path.startsWith('/link/api/cli/')) return false
-      const target = cliPluginRequest(request, runtimeInfo().headless, now())
+      const target = cliPluginRequest(request, runtimeInfo().headless, now(), devices)
       if (!target) return false
       const { req, res, method } = request
       const { caller, path, kind } = target
@@ -25026,8 +25044,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return true
       }
       if (target.checkL3) await assertNoActiveL3ForCli('plugin.package.apply')
+      recheck(caller, 'admin')
       if (kind === 'catalog') {
-        json(res, (await pluginPackageRoutes.officialListing()) satisfies PluginCatalogList)
+        const listing = await pluginPackageRoutes.officialListing()
+        recheck(caller, 'admin')
+        json(res, listing satisfies PluginCatalogList)
         return true
       }
       if (kind === 'packages') return pluginPackageRoutes.handle(req, res, caller, path, method)

@@ -46,10 +46,14 @@ const gitUnreachable = () => new AppError(502, 'plugin-external-git-unreachable'
 const prohibitedPath = () => new AppError(403, 'plugin-external-path', '来源中有受保护的路径或链接。请选择正常的插件目录和文件。')
 const changedCommit = () => new AppError(409, 'plugin-external-changed', '无法读取已选的 Git 提交，请重新检查来源。')
 const sshHostKey = () =>
-  new AppError(409, 'plugin-external-ssh-host-key', '这台 Mac 不认识这个 SSH 主机，或它的主机密钥变了。先在终端用 ssh 连接一次并确认。')
+  new AppError(
+    409,
+    'plugin-external-ssh-host-key',
+    '目标电脑还不认识这个 SSH 主机，或主机密钥变了。请在目标电脑的终端用 ssh 连接并核对指纹。',
+  )
 const sshDenied = () => new AppError(403, 'plugin-external-ssh-denied', '你的 SSH 密钥不能读取这个仓库，或密钥不在 ssh-agent 里。')
 const sshUnavailable = () => new AppError(404, 'plugin-external-ssh-unavailable', 'SSH 仓库或版本不存在，或你的 SSH 密钥不能读取它。')
-export const sshMissing = () => new AppError(503, 'plugin-external-ssh-missing', '这台 Mac 上没有可用的 ssh。')
+export const sshMissing = () => new AppError(503, 'plugin-external-ssh-missing', '目标电脑上没有可用的 ssh。')
 
 /**
  * What the one network command of a read uses to reach the repository: its extra configuration and environment, the

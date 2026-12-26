@@ -21,17 +21,7 @@ import { useRemoteManagedComputerName } from '../settings/pluginAssets.ts'
 import { SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginExternalSourceText, PluginRiskFacts } from '../settings/PluginMutationReview.tsx'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
-import {
-  dataObject,
-  digest,
-  forgetReceipt,
-  marketRequest,
-  receipt,
-  receiptUnsettled,
-  rememberPending,
-  useMarketReceipt,
-  useMarketWriteScope,
-} from './marketReceipts.ts'
+import { dataObject, digest, marketRequest, receipt, receiptUnsettled, useMarketReceipt, useMarketWriteScope } from './marketReceipts.ts'
 
 const COPY = defineCopy(
   {
@@ -117,17 +107,19 @@ export function usePluginExternalMarketplace({
   connected,
   editable,
   storageKey,
+  sshOrigin,
   onStage,
 }: {
   active: boolean
   connected: boolean
   editable: boolean
   storageKey: string
+  sshOrigin?: string | undefined
   onStage: (record: PluginPackageDetail) => void
 }) {
   const api = useApi()
   const writeSignal = useMarketWriteScope(storageKey, editable && connected)
-  const [pending, setPending] = useMarketReceipt(storageKey, editable, validStage)
+  const [pending, setPending, pendingStore] = useMarketReceipt(storageKey, editable, validStage, sshOrigin)
   const [busy, setBusy] = useState(false)
   const [stagingId, setStagingId] = useState<string | null>(null)
   const [readSignal, setReadSignal] = useState<AbortSignal | null>(null)
@@ -306,14 +298,14 @@ export function usePluginExternalMarketplace({
     setBusy(true)
     setStagingId(pluginId ?? null)
     setError('')
-    rememberPending(storageKey, input)
+    pendingStore.save(input)
     try {
       const { package: saved } = await marketRequest<{ package: PluginPackageDetail }>(api, signal, ROUTE + '/stage', {
         method: 'POST',
         body: input,
         timeoutMs: 45_000,
       })
-      forgetReceipt(storageKey, input.requestId)
+      pendingStore.forget(input.requestId)
       if (mounted.current) {
         setPending(null)
         setPreview(null)
@@ -327,7 +319,7 @@ export function usePluginExternalMarketplace({
       }
     } catch (cause) {
       const uncertain = signal.aborted || receiptUnsettled(cause, pending?.requestId === input.requestId)
-      if (!uncertain) forgetReceipt(storageKey, input.requestId)
+      if (!uncertain) pendingStore.forget(input.requestId)
       if (mounted.current) {
         setPending(uncertain ? input : null)
         if (!uncertain) {

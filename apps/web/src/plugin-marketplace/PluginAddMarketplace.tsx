@@ -287,6 +287,9 @@ function validStage(value: unknown): value is PluginNpmStage {
         && digest(update.baseRevision)
 }
 
+// A custom registry address is a user setting and stays in this tab.
+const publicRelease = (input: PluginNpmStage) => input.release.registry === OFFICIAL
+
 export function usePluginAddMarketplace({
   active,
   installedView = false,
@@ -295,6 +298,7 @@ export function usePluginAddMarketplace({
   npmEnabled,
   externalEnabled,
   storageKey,
+  sshOrigin,
   records,
   onStage,
   onManage,
@@ -307,6 +311,7 @@ export function usePluginAddMarketplace({
   npmEnabled: boolean
   externalEnabled: boolean
   storageKey: string
+  sshOrigin?: string | undefined
   records: readonly PluginPackageSummary[]
   onStage: () => void
   onManage: (id: string) => void
@@ -341,7 +346,13 @@ export function usePluginAddMarketplace({
   const [lookupError, setLookupError] = useState('')
   const [stageBusy, setStageBusy] = useState(false)
   const [stagingId, setStagingId] = useState<string | null>(null)
-  const [stagePending, setStagePending] = useMarketReceipt(stageKey, editable && npmEnabled, validStage)
+  const [stagePending, setStagePending, pendingStore] = useMarketReceipt(
+    stageKey,
+    editable && npmEnabled,
+    validStage,
+    sshOrigin,
+    publicRelease,
+  )
   const [stageError, setStageError] = useState('')
   const [replacement, setReplacement] = useState<PluginNpmStage | null>(null)
   const [exporting, setExporting] = useState(false)
@@ -364,6 +375,7 @@ export function usePluginAddMarketplace({
     active,
     connected,
     editable: editable && externalEnabled,
+    sshOrigin,
     storageKey: storageKey + ':external-stage',
     onStage: reviewSaved,
   })
@@ -579,14 +591,14 @@ export function usePluginAddMarketplace({
     setStageBusy(true)
     setStagingId(pluginId ?? null)
     setStageError('')
-    rememberPending(stageKey, input)
+    pendingStore.save(input)
     try {
       const { package: record } = await marketRequest<{ package: PluginPackageDetail }>(api, signal, `${ROUTE}/stage`, {
         method: 'POST',
         body: input,
         timeoutMs: 45_000,
       })
-      forgetReceipt(stageKey, input.requestId)
+      pendingStore.forget(input.requestId)
       if (mounted.current) {
         setStagePending(null)
         setPreview(null)
@@ -601,7 +613,7 @@ export function usePluginAddMarketplace({
       }
     } catch (cause) {
       const uncertain = signal.aborted || receiptUnsettled(cause, stagePending?.requestId === input.requestId)
-      if (!uncertain) forgetReceipt(stageKey, input.requestId)
+      if (!uncertain) pendingStore.forget(input.requestId)
       if (mounted.current) {
         setStagePending(uncertain ? input : null)
         if (!signal.aborted) {

@@ -2,12 +2,12 @@
 // confirmation lists every model service and Harness; the Host then owns the records, derives their confirmed address,
 // egress and key from the plugin, and follows it through disable, update, rollback and removal.
 import { randomUUID } from 'node:crypto'
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AgentSettings,
   AppSnapshot,
@@ -21,6 +21,7 @@ import type {
   TaskDetail,
 } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { PluginAssets } from '../src/plugin-assets.ts'
 import { pluginManifestSchema } from '../src/plugin-packages.ts'
 import { assertSamePlan, planWiring } from '../src/plugin-wiring.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -93,7 +94,7 @@ function manifest(port: number, extra: Record<string, unknown> = {}) {
   }
 }
 
-async function fixture() {
+async function fixture(headless = false) {
   const root = await mkdtemp(join(tmpdir(), 'latch-plugin-wiring-'))
   cleanup.push(() => rm(root, { recursive: true, force: true }))
   const bin = join(root, 'bin')
@@ -107,6 +108,7 @@ async function fixture() {
   const service = await modelService()
   cleanup.push(() => service.close())
   const host = await startTestHost({
+    headless,
     demo: false,
     dataDir: join(root, 'data'),
     workspaceRoot: join(root, 'project'),
@@ -229,6 +231,60 @@ describe('model services in latch-plugin.json', () => {
 })
 
 describe('installing a plugin that offers model services and Harnesses', () => {
+  it('binds a headless review to the resolved command, recovers an uncertain apply and skips unchanged approvals', async () => {
+    const original = PluginAssets.open.bind(PluginAssets)
+    let interrupt = false
+    const store = vi.spyOn(PluginAssets, 'open').mockImplementation((dir, options) =>
+      original(dir, {
+        ...options,
+        atomicFs: {
+          open,
+          rename: async (from, to) => {
+            await rename(from, to)
+            if (interrupt) {
+              interrupt = false
+              throw new Error('interrupted sync')
+            }
+          },
+        },
+      }),
+    )
+    cleanup.push(() => Promise.resolve(store.mockRestore()))
+    const { host, service, program } = await fixture(true)
+    const path = 'api/cli/plugin-packages'
+    const created = await host.raw('unix', path, {
+      method: 'POST',
+      body: { requestId: randomUUID(), bundle: bundleOf(manifest(service.port)) },
+    })
+    expect(created.status).toBe(201)
+    const { package: draft } = (await created.json()) as { package: PluginPackageDetail }
+    const review = draft.review!
+    expect(review.confirmationRequired).toBe(true)
+    expect(review.wiring?.widens).toBe(true)
+    const lines = review.wiring!.lines.map(line => line.value).join(' ')
+    expect(lines).toContain(`http://127.0.0.1:${service.port}/v1`)
+    expect(lines).toContain('vendor-acp')
+    expect(lines).toContain('--acp')
+    expect(lines).toContain('auth login')
+    expect(lines).not.toContain(program)
+    const send = (body: object) => host.raw('unix', `${path}/${PLUGIN}/apply`, { method: 'POST', body })
+    const request = { requestId: randomUUID(), revision: draft.revision, reviewedInstallId: review.installId, baseAppliedRevision: null }
+    expect(await (await send(request)).json()).toMatchObject({ error: 'plugin-wiring-changed' })
+    const approved = { ...request, reviewedWiringHash: review.wiring!.hash }
+    await chmod(program, 0o644)
+    expect(await (await send(approved)).json()).toMatchObject({ error: 'plugin-wiring-changed' })
+    await chmod(program, 0o755)
+    interrupt = true
+    expect(await (await send(approved)).json()).toMatchObject({ error: 'plugin-package-write-unknown' })
+    expect((await host.raw('unix', path)).status).toBe(503)
+    const result = await send(approved)
+    expect(result.status, await result.clone().text()).toBe(200)
+    expect(await result.json()).toMatchObject({ package: { review: { confirmationRequired: false, wiring: { widens: false } } } })
+    expect((await send(approved)).status).toBe(200)
+    expect(await (await send({ ...approved, reviewedWiringHash: 'a'.repeat(64) })).json()).toMatchObject({ error: 'request-conflict' })
+    expect((await send({ requestId: randomUUID(), revision: draft.revision })).status).toBe(200)
+  })
+
   it('asks once for a data-only package, lists every item, and wires what it found', async () => {
     const { host, owner, service, program } = await fixture()
     const record = await create(owner, bundleOf(manifest(service.port)))

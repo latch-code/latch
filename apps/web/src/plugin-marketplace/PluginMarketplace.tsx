@@ -27,7 +27,7 @@ import {
 } from '@latch-code/ui'
 import { ArrowRight, LibraryBig, ListChecks, Package } from 'lucide-react'
 import releasePreview from '../../../../examples/marketplace/release-check-preview.webp?url'
-import { inlineError } from '../core/api.ts'
+import { inlineError, storageScope } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { onAppUpdated } from '../core/appEvents.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
@@ -56,6 +56,7 @@ import type { MarketplaceTab } from './route.ts'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
 import { usePluginAddMarketplace } from './PluginAddMarketplace.tsx'
 import { usePluginInstallReview } from './PluginInstallReview.tsx'
+import { PluginMutationRecovery, sshMutationScope } from './PluginMutationRecovery.tsx'
 import {
   catalogPreviewKey,
   prefetchCatalogPreview,
@@ -132,6 +133,7 @@ const COPY = defineCopy(
     uncertain: '暂时不知道这次操作是否完成。可重试同一请求。',
     retrySame: '重试同一请求',
     abandon: '放弃查询并关闭',
+    keepRequest: '关闭并保留请求',
     stageHint: '下一步核对来源和权限，确认后安装。',
     updateHint: '下一步核对版本和权限，确认后更新。',
     /** Where plugins are installed, by the Host computer's name; without one, the computer that runs Latch. */
@@ -210,6 +212,7 @@ const COPY = defineCopy(
     uncertain: 'The outcome is unknown. You can retry the same request.',
     retrySame: 'Retry same request',
     abandon: 'Stop checking and close',
+    keepRequest: 'Close and keep request',
     stageHint: 'Review the source and permissions before confirming installation.',
     updateHint: 'Review the version and permissions before confirming the update.',
     local: (computer: string) =>
@@ -447,6 +450,8 @@ export function PluginMarketplace({
   const isRemoteManaged = useIsRemoteManaged()
   const computer = useRemoteManagedComputerName(snapshot.hostName)
   const canEdit = access.scopes.has('view') && canEditPluginPackages(snapshot, access, isRemoteManaged)
+  const sshScope = sshMutationScope(api, snapshot, access, canEdit && isRemoteManaged)
+  const sshOrigin = sshScope ? storageScope(api) : undefined
   const npmEnabled = snapshot.catalog?.features?.pluginNpmRegistry === true
   const externalEnabled = snapshot.catalog?.features?.pluginExternalSources === true
   const canAdd = canEdit && (npmEnabled || externalEnabled)
@@ -554,6 +559,7 @@ export function PluginMarketplace({
     active: open && showInstalled && !activeDetailId,
     editable: canEdit,
     connected,
+    sshOrigin,
     storageKey,
     audience,
     revision: structureKey,
@@ -567,6 +573,7 @@ export function PluginMarketplace({
     checkedCatalog,
     editable: canEdit,
     connected,
+    sshOrigin,
     storageKey: `latch:catalog-market:${storageKey}`,
     audience,
     onStage: (id, revision) => {
@@ -592,6 +599,7 @@ export function PluginMarketplace({
     editable: canAdd,
     npmEnabled,
     externalEnabled,
+    sshOrigin,
     storageKey: `latch:npm-market:${storageKey}`,
     records: records ?? [],
     onStage: reloadRecords,
@@ -616,6 +624,7 @@ export function PluginMarketplace({
   const installReview = usePluginInstallReview({
     id: review?.id,
     scope: storageKey,
+    sshScope,
     audience,
     active: open && canEdit && connected && review !== null && review.done === undefined,
     revisionHint: reviewRevisionHint,
@@ -918,12 +927,12 @@ export function PluginMarketplace({
           <Button
             size="md"
             onClick={() => {
-              installReview.abandon()
+              installReview.dismissPending()
               setSelected(null)
               setReview(null)
               reloadRecords()
             }}>
-            {COPY.abandon}
+            {sshScope ? COPY.keepRequest : COPY.abandon}
           </Button>
         ) : (
           <>
@@ -1147,6 +1156,9 @@ export function PluginMarketplace({
           )}
         </div>
         {showBundled && <p className="plugin-market-introduction">{COPY.introduction}</p>}
+        {open && connected && !review && computer && sshScope && (
+          <PluginMutationRecovery key={sshScope} scope={sshScope} computer={computer} onRecovered={reloadRecords} />
+        )}
         {canCreate && createBlocked && (
           <p className="plugin-market-note" id={reasonId}>
             {createBlocked}

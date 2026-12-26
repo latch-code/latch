@@ -24,6 +24,7 @@ import {
 import { needsPageBuild, packageReach, pendingPluginChange, useRemoteManagedComputerName } from '../settings/pluginAssets.ts'
 import { isStandaloneApp } from '../plugin-pages/model.ts'
 import { marketRequest, receiptUnsettled, useMarketWriteScope } from './marketReceipts.ts'
+import { withMutationReceipt } from './PluginMutationRecovery.tsx'
 
 const COPY = defineCopy(
   {
@@ -91,6 +92,7 @@ export function usePluginInstallReview({
   active,
   revisionHint,
   scope,
+  sshScope,
   audience,
   nameHint,
   canPrefetchReview = true,
@@ -100,6 +102,7 @@ export function usePluginInstallReview({
   id: string | undefined
   active: boolean
   scope: string
+  sshScope?: string | undefined
   /** Optional cache audience key for 0 ms detail hits and invalidation on apply. */
   audience?: string | undefined
   /** The revision the package list or stage last reported: a different one reads the draft again. */
@@ -216,10 +219,12 @@ export function usePluginInstallReview({
     setSent({ key, request, shown })
     try {
       const scopedApi = <T,>(path: string, options?: ApiOptions) => marketRequest<T>(api, signal, path, options)
-      await withConfirmation(confirmation => scopedApi(request.path, { ...request.options, ...(confirmation ? { confirmation } : {}) }), {
-        signal,
-        api: scopedApi,
-      })
+      await withMutationReceipt(sshScope, request, pending?.request === request, () =>
+        withConfirmation(confirmation => scopedApi(request.path, { ...request.options, ...(confirmation ? { confirmation } : {}) }), {
+          signal,
+          api: scopedApi,
+        }),
+      )
       invalidatePluginCache(audience, packageId)
       if (mounted.current) {
         setSent(null)
@@ -348,7 +353,7 @@ export function usePluginInstallReview({
     retrying: pending !== null && !busy,
     busy,
     locked: busy || pending !== null,
-    abandon: () => {
+    dismissPending: () => {
       if (pending && !busy) setSent(null)
     },
     apply,

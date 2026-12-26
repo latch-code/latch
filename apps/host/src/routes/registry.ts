@@ -37,6 +37,8 @@ export interface Caller {
   device?: Device
   /** Set only on verified local `host.sock` CLI plugin/app administration requests (`/link/api/cli/...`). */
   cliAdmin?: true
+  /** The SSH management bridge carries the actual paired device's identity alongside the account's local authority. */
+  sshPlugin?: { recheck: () => void; methodGesture: boolean }
   /** Set only by the controlled native metadata/reduction routes. */
   nativeWindowExempt?: boolean
   nativeOpening?: NativeOpening

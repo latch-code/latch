@@ -428,11 +428,15 @@ export interface PluginPackageReview {
     removedPageCapabilities?: Array<{ id: string; title: string; capabilities: AppCapabilities }>
   }
   adoptsData?: true
+  /** The shell review binds the target computer's resolved plan without exposing private paths. */
+  wiring?: { hash: string; lines: Array<{ label: string; value: string }>; widens: boolean }
   confirmationRequired: boolean
 }
 
 export interface PluginPackageSummary {
   id: string
+  /** Headless clients bind delayed changes to this installation, even after reinstalling identical bytes. */
+  installId?: string
   name: string
   version: string
   description: string

@@ -3,6 +3,7 @@
 // Harness definitions, all under the apply's one confirmation. The plan is read at apply time (settings, PATH), shown
 // row by row, bound to the confirmation by its hash and persisted with the applied snapshot; the Host derives the
 // records' confirmed addresses, egress and keys from it, so nothing about them is written to the policy.
+import { basename } from 'node:path'
 import { z } from 'zod'
 import {
   PROVIDER_KINDS,
@@ -10,10 +11,11 @@ import {
   WIRE_NAMES,
   validHarnessQueueMeta,
   type PluginPackageManifest,
+  type PluginPackageReview,
   type ProviderKind,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { canonicalJson, containsSecret, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { validPort } from './plugin-model-services-schema.ts'
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u)
@@ -177,9 +179,24 @@ export function planWiring(manifest: PluginPackageManifest, previous: AppliedWir
 
 /** Refuses an apply whose plan changed since the person confirmed it (or that now needs a confirmation it did not get). */
 export function assertSamePlan(confirmed: WiringPlan | undefined, fresh: WiringPlan | undefined): void {
-  if (!fresh || (!fresh.widens && !confirmed?.widens)) return
-  if (confirmed?.hash !== fresh.hash)
+  if (!fresh?.widens && !confirmed?.widens) return
+  if (confirmed?.hash !== fresh?.hash)
     throw new AppError(409, 'plugin-wiring-changed', '插件要接好的模型服务或 Harness 在确认之后变了，请重新应用。')
+}
+
+// Keep the actual executable in the plan hash. Only the local Presence sheet receives arbitrary absolute paths.
+export function reviewWiring(plan: WiringPlan, home: string): NonNullable<PluginPackageReview['wiring']> {
+  const visible = plan.items.map(item => {
+    if (item.type !== 'harness' || 'skipped' in item) return item
+    const path = item.path.startsWith(home + '/')
+      ? '~' + item.path.slice(home.length)
+      : /^\/(?:usr\/(?:local\/)?bin|bin|opt\/homebrew\/bin)\/[^/]+$/u.test(item.path)
+        ? item.path
+        : `…/${basename(item.path)} [${sha256Hex(item.path).slice(0, 12)}]`
+    return { ...item, path }
+  })
+  const lines = wiringLines(visible, value => (containsSecret(value) ? '***' : redactKnownSecrets(value)))
+  return { hash: plan.hash, widens: plan.widens, lines }
 }
 
 /** The confirmation's rows: one per item, every value as the sheet's other rows are masked. */

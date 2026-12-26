@@ -557,11 +557,14 @@ it('rejects a review from a removed installation even when its replacement has i
   const oldEnable = await reviewFor('enable', second.revision)
   expect(oldRollback.installId).toBe(oldApply.installId)
   expect(oldEnable.installId).toBe(oldApply.installId)
-  expect((await owner.request(route, { method: 'DELETE', body: { requestId: randomUUID(), baseRevision: second.revision } })).status).toBe(
-    200,
-  )
+  const deletion = { requestId: randomUUID(), baseRevision: second.revision, reviewedInstallId: oldApply.installId }
+  expect((await owner.request(route, { method: 'DELETE', body: deletion })).status).toBe(200)
 
   const recreated = await create(owner, firstBundle)
+  expect(await owner.json(route, { method: 'DELETE', body: deletion })).toEqual({ removed: true })
+  expect((await owner.request(route, { method: 'DELETE', body: { ...deletion, deleteData: true } })).status).toBe(409)
+  const delayed = { ...deletion, requestId: randomUUID(), baseRevision: recreated.revision }
+  expect((await owner.request(route, { method: 'DELETE', body: delayed })).status).toBe(409)
   const freshApply = await reviewFor('apply', recreated.revision)
   expect(freshApply).toMatchObject({ revision: oldApply.revision, baseAppliedRevision: oldApply.baseAppliedRevision })
   expect(freshApply.installId).not.toBe(oldApply.installId)
@@ -569,6 +572,8 @@ it('rejects a review from a removed installation even when its replacement has i
   expect((await owner.request(`${route}/apply`, { body: appliedRequest })).status).toBe(410)
   expect(host.host.registry.list().find(item => item.id === id)?.enabled ?? false).toBe(false)
   expect((await write('apply', { revision: first.revision, ...reviewed(freshApply) })).status).toBe(200)
+  expect((await write('enabled', { enabled: false, reviewedInstallId: oldApply.installId })).status).toBe(409)
+  expect((await owner.json<{ package: PluginPackageDetail }>(route)).package.enabled).toBe(true)
 
   const latest = await updateAndDisable(recreated)
   const freshRollback = await reviewFor('rollback', recreated.revision)

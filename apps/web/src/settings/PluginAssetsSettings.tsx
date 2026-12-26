@@ -30,6 +30,8 @@ import { inlineError, isUncertain, newRequestId, type ApiOptions, MessageError }
 import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
+import { withMutationReceipt } from '../plugin-marketplace/PluginMutationRecovery.tsx'
+import { receiptUnsettled } from '../plugin-marketplace/marketReceipts.ts'
 import { PLUGIN_REACH_COPY } from '../core/securityCopy.ts'
 import { languageForPath } from '../preview/highlight-protocol.ts'
 import { IconTile, NoteLine, SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
@@ -211,6 +213,7 @@ export function PluginReachGroup({ reach, onRetryRead }: { reach: PluginReach[];
 /** Manages local plugin packages. Edits take effect when the exact saved revision is applied. */
 export function usePluginAssets({
   canEdit,
+  sshScope,
   audience,
   onChanged,
   onPreview,
@@ -218,6 +221,7 @@ export function usePluginAssets({
   initialBundle,
 }: {
   canEdit: boolean
+  sshScope?: string | undefined
   /** Optional audience key to share in-memory cached reads with the marketplace and detail pages. */
   audience?: string | undefined
   onChanged: () => void
@@ -238,7 +242,7 @@ export function usePluginAssets({
   const [error, setError] = useState('')
   const [reviewErrorId, setReviewErrorId] = useState<string | undefined>()
   const [reviewTarget, setReviewTarget] = useState<PluginMutationTarget | null>(null)
-  const [deletingTarget, setDeletingTarget] = useState<{ id: string; name: string; revision: string; pages?: number } | null>(null)
+  const [deletingTarget, setDeletingTarget] = useState<PluginPackageSummary | null>(null)
   const [deleteData, setDeleteData] = useState(false)
   const [tab, setTab] = useState<'content' | 'files' | 'manifest'>(() =>
     bundleToReview && !bundleToReview.manifest.skills?.length ? 'files' : 'content',
@@ -332,7 +336,7 @@ export function usePluginAssets({
             ...(confirmation ? { confirmation } : {}),
           }),
         )
-      let result = await send(current)
+      let result = await withMutationReceipt(sshScope, current, pending !== null, () => send(current))
       // The switch on a plugin's page changes a package with no editor open, and must not open one.
       const shown = result.package
       if (shown && alive.current) {
@@ -375,7 +379,7 @@ export function usePluginAssets({
       }
     } catch (cause) {
       if (alive.current) {
-        if (!isUncertain(cause)) setPending(null)
+        if (!(sshScope ? receiptUnsettled(cause, pending !== null) : isUncertain(cause))) setPending(null)
         setError(inlineError(cause))
       }
     } finally {
@@ -426,13 +430,14 @@ export function usePluginAssets({
       if (alive.current) setBusy(false)
     }
   }
-  const askDelete = (target: { id: string; name: string; revision: string; pages?: number }) => {
+  const askDelete = (target: PluginPackageSummary) => {
     if (!canEdit || locked) return
     setError('')
     setDeleteData(false)
     setDeletingTarget(target)
   }
   const locked = busy || readingFile || pending !== null || reviewTarget !== null
+  const installation = (record: PluginPackageSummary) => (sshScope && record.installId ? { reviewedInstallId: record.installId } : {})
   const review = (record: PluginPackageSummary, operation: PluginMutationTarget['operation'], revision: string) => {
     if (!canEdit || locked) return
     setError('')
@@ -443,7 +448,10 @@ export function usePluginAssets({
     if (enabled && record.appliedRevision) {
       review(record, 'enable', record.appliedRevision)
     } else if (!enabled) {
-      void perform({ path: route(record.id) + '/enabled', options: { method: 'POST', body: pluginEnabledBody(false) } })
+      void perform({
+        path: route(record.id) + '/enabled',
+        options: { method: 'POST', body: { ...pluginEnabledBody(false), ...installation(record) } },
+      })
     }
   }
   const skillFiles = new Set(editor?.bundle.manifest.skills?.map(skill => skill.file) ?? [])
@@ -501,10 +509,7 @@ export function usePluginAssets({
         footer={
           <>
             {record && (
-              <Button
-                variant="ghost"
-                disabled={locked}
-                onClick={() => askDelete({ id: record.id, name: record.name, revision: record.revision, pages: record.pages })}>
+              <Button variant="ghost" disabled={locked} onClick={() => askDelete(record)}>
                 {COPY.delete}
               </Button>
             )}
@@ -740,7 +745,12 @@ export function usePluginAssets({
               path: route(target.id),
               options: {
                 method: 'DELETE',
-                body: { requestId: newRequestId(), baseRevision: target.revision, ...(deleteData ? { deleteData: true } : {}) },
+                body: {
+                  requestId: newRequestId(),
+                  baseRevision: target.revision,
+                  ...installation(target),
+                  ...(deleteData ? { deleteData: true } : {}),
+                },
               },
             })
           }}
@@ -773,8 +783,7 @@ export function usePluginAssets({
       void selectRecord(record)
     },
     /** Opens the delete confirmation dialog for a package directly from its detail page. */
-    remove: (record: PluginPackageSummary) =>
-      askDelete({ id: record.id, name: record.name, revision: record.revision, pages: record.pages }),
+    remove: askDelete,
     /** Turns an applied package on or off from its page. */
     setEnabled,
     /** A change from the page, with no editor open to show its confirmation or an unknown result. */

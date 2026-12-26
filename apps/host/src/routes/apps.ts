@@ -325,6 +325,11 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
     let lease: typeof probe | undefined = probe
     try {
       const { access, local: localOnly, timeoutMs } = probe.method
+      if (caller.sshPlugin && access !== 'view' && !caller.sshPlugin.methodGesture) {
+        // Only this pre-execution response may be retried by main with the original click.
+        res.setHeader('x-latch-ssh-gesture', 'required')
+        throw new AppError(403, 'gesture-required', '请在 Latch 页面上点按后再试。')
+      }
       context.requireScope(caller, access)
       const local = isLocalListener(caller.connection.listener)
       if (localOnly) context.requireLocal(caller)

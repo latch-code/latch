@@ -88,6 +88,7 @@ const DROPPED_REQUEST_HEADERS = new Set([
   'cookie',
   'authorization',
   'x-latch-ssh-device-id',
+  'x-latch-ssh-gesture',
   'host',
   'origin',
   'forwarded',

@@ -16,6 +16,7 @@ sources:
   - apps/desktop/src/ssh-discovery.cjs
   - apps/desktop/src/ssh-readiness.cjs
   - apps/desktop/src/ssh-control.cjs
+  - apps/desktop/src/ssh-plugin-admin.cjs
   - apps/desktop/src/ssh-pty.cjs
   - apps/desktop/src/ssh-tools.cjs
   - apps/desktop/src/linux-host.cjs
@@ -69,7 +70,11 @@ sources:
   - **托管 SSH 隧道（`kind: 'ssh'`）**：无可用 HTTPS 时自动以 `-L /tmp/latch-ssh-XXXXXX/t.sock:127.0.0.1:<远端回环端口>` 将本机 `0600` Unix 套接字转发至远端 `loopback-tcp`（这条数据隧道不接入远端 `host.sock`、不开本机 TCP 端口，附加 `latch_<hostId8>` Cookie，共用隧道直到最后一个等待者离开才停启）。
   - **SSH 控制面**只信加密凭据里的 `sshBinding`。通过 SSH 同时取得指向同一 Host 的两个邀请时，HTTPS 数据连接也可保留独立的 SSH 管理目标。普通 HTTPS 配对、相同机器名或手改列表都不能赋予管理能力。主进程核对顶层来源与目标后，经每台电脑独立的 `0700` OpenSSH `ControlMaster` 调用远端 `latch` 固定子命令，完成目录浏览、项目增删与克隆、官方 Harness 预设启停、只写模型服务配置与 Host 启停。写入和启停须有 1 秒内的真实手势。可变配置和只写密钥只经标准输入或 `host.sock` 请求体传入，HTTP 数据面保持原有设备权限。
 
-**SSH 插件管理。** 主进程只接受使用本机界面的已绑定电脑，复核目标设备的 `run` 与 `dataScope: all`。经 `latch status --json --expect-host` 核对目标，再按需把远端 `host.sock` 转发到私有 Unix 套接字。无法转发时改用带 `--disable-sigusr1` 的 Node 标准输入输出桥接。每条新连接先在同一套接字上核对 `/link/api/health` 的 Host 身份和 API 版本。主进程拒绝不可信页面来源，安装、应用、改设置、启停、删除、读取新 Git 来源与自动回复授权等操作各自消费一次 1 秒内的真实手势。普通插件页面沿用设备权限，只有已应用的设置页可使用专门的管理入口。
+**SSH 插件管理。** 主进程只接受使用本机界面的已绑定电脑。经 `latch status --json --expect-host` 核对目标，再按需把远端 `host.sock` 转发到私有 Unix 套接字。无法转发时改用带 `--disable-sigusr1` 的 Node 标准输入输出桥接。每条新连接先在同一套接字上核对 `/link/api/health` 的 Host 身份、API 版本与 `x-latch-ssh-plugins: 1`。旧 Host 缺少设备绑定能力时提示升级，写入内容留在主进程。
+
+主进程从这台电脑的配对记录取设备 ID，随 `/link/api/cli/ssh/` 请求传给无界面 Host。Host 只在匿名 `host.sock` 接受这些请求，按设备 ID 复核邀请配对、活跃状态、`view`、`run` 和全部数据权限。请求排队和审计期间若发生缩权，即使随后恢复也会拒绝提交。权限来自 SSH 已验证的本机账户，设备 ID 只限定可用范围、审计归属和重试回执。安装、应用、改设置、启停、删除、读取新 Git 来源与自动回复授权等操作各自消费一次 1 秒内的真实手势。发送写入后若连接或授权失效，主进程丢弃响应，保留结果未知状态以便原设备用同一请求号重试。
+
+普通插件页面沿用设备权限，只有已应用的设置页可使用管理入口。调用插件方法时，由 Host 按实际注册信息判断权限。`view` 方法直接读取，`run` 和 `admin` 方法先返回带专用标记的未执行答复，主进程消费发起时的手势后才可重新提交一次。插件执行失败、超时或连接中断均不自动重放。无界面电脑的第三方登录在执行电脑的终端完成。
 
 远端无法取官方目录且没有可用目录时，Mac 主进程从本机 Host 已核验的官方归档读取清单和原包。远端先对比清单，预览和暂存时再核对完整的 40 位提交 ID、插件 ID、版本与内容摘要。五分钟内只保留最近一份转交的清单，过期或不一致需重新检查。安装身份、版本先后、本地修改、权限变化和暂存回执都由目标 Host 判断。普通设备和渲染器不能提交 `offlineCatalog`。该机制信任控制 `host.sock` 的本机账户，不提供独立的发行签名。
 

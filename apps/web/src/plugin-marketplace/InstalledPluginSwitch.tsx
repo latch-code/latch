@@ -10,17 +10,7 @@ import { useLasting } from '../hooks/useMounted.ts'
 import { pluginInUseReason } from '../settings/pluginAssets.ts'
 import { invalidatePluginCache, peekPluginList, readPluginList } from '../settings/pluginCache.ts'
 import { pluginEnabledBody, PluginMutationDialog, type PluginMutationTarget } from '../settings/PluginMutationReview.tsx'
-import {
-  dataObject,
-  digest,
-  forgetReceipt,
-  marketRequest,
-  receipt,
-  receiptUnsettled,
-  rememberPending,
-  useMarketReceipt,
-  useMarketWriteScope,
-} from './marketReceipts.ts'
+import { dataObject, digest, marketRequest, receipt, receiptUnsettled, useMarketReceipt, useMarketWriteScope } from './marketReceipts.ts'
 
 const COPY = defineCopy(
   {
@@ -41,18 +31,21 @@ const COPY = defineCopy(
   },
 )
 
-type Change = { id: string } & ReturnType<typeof pluginEnabledBody>
+type Change = { id: string; requestId: string } & (
+  | { enabled: true; reviewedInstallId: string; baseAppliedRevision: string | null }
+  | { enabled: false; reviewedInstallId?: string }
+)
+const boundInstallation = (value: Change) => value.reviewedInstallId !== undefined
 
 function validChange(value: unknown): value is Change {
   if (!dataObject(value) || typeof value.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/u.test(value.id) || !receipt(value.requestId))
     return false
+  // Existing tabs can still retry a disable sent before the Host exposed its installation ID.
+  if (value.enabled === false && Object.keys(value).length === 3) return true
+  if (typeof value.reviewedInstallId !== 'string' || !/^[A-Za-z0-9_-]{22}$/u.test(value.reviewedInstallId)) return false
   return value.enabled === false
-    ? Object.keys(value).length === 3
-    : value.enabled === true
-        && Object.keys(value).length === 5
-        && digest(value.baseAppliedRevision)
-        && typeof value.reviewedInstallId === 'string'
-        && /^[A-Za-z0-9_-]{22}$/u.test(value.reviewedInstallId)
+    ? Object.keys(value).length === 4
+    : value.enabled === true && Object.keys(value).length === 5 && digest(value.baseAppliedRevision)
 }
 
 export function useInstalledPluginSwitch({
@@ -60,6 +53,7 @@ export function useInstalledPluginSwitch({
   editable,
   connected,
   storageKey,
+  sshOrigin,
   audience,
   revision,
   onChanged,
@@ -68,6 +62,7 @@ export function useInstalledPluginSwitch({
   editable: boolean
   connected: boolean
   storageKey: string
+  sshOrigin?: string | undefined
   /** Optional audience key to share the in-memory plugins cache with detail pages. */
   audience?: string | undefined
   revision: number | string | undefined
@@ -77,7 +72,7 @@ export function useInstalledPluginSwitch({
   const available = active && editable && connected
   const key = 'latch:market-enabled:' + storageKey
   const writeSignal = useMarketWriteScope(key, available)
-  const [pending, setPending] = useMarketReceipt(key, editable, validChange)
+  const [pending, setPending, pendingStore] = useMarketReceipt(key, editable, validChange, sshOrigin, boundInstallation)
   const [target, setTarget] = useState<PluginMutationTarget | null>(null)
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
@@ -126,7 +121,7 @@ export function useInstalledPluginSwitch({
     running.current = true
     setBusy(true)
     setError('')
-    rememberPending(key, change)
+    pendingStore.save(change)
     setPending(change)
     const { id, ...body } = change
     const request = <T,>(path: string, options?: ApiOptions) => marketRequest<T>(api, signal, path, options)
@@ -140,7 +135,7 @@ export function useInstalledPluginSwitch({
           }),
         { signal, api: request },
       )
-      forgetReceipt(key, change.requestId)
+      pendingStore.forget(change.requestId)
       invalidatePluginCache(audience, id)
       setPending(null)
       setTarget(null)
@@ -148,7 +143,7 @@ export function useInstalledPluginSwitch({
     } catch (cause) {
       if (signal.aborted) return
       if (!receiptUnsettled(cause, pending?.requestId === change.requestId)) {
-        forgetReceipt(key, change.requestId)
+        pendingStore.forget(change.requestId)
         setPending(null)
         onChanged()
       }
@@ -172,7 +167,12 @@ export function useInstalledPluginSwitch({
           onCheckedChange={enabled => {
             setError('')
             if (enabled && record.appliedRevision) setTarget({ id: record.id, name, revision: record.appliedRevision, operation: 'enable' })
-            else if (!enabled) void send({ id: record.id, ...pluginEnabledBody(false) })
+            else if (!enabled)
+              void send({
+                id: record.id,
+                ...pluginEnabledBody(false),
+                ...(sshOrigin && record.installId ? { reviewedInstallId: record.installId } : {}),
+              })
           }}
         />
         <span>{record.enabled ? COPY.enabled : COPY.disabled}</span>

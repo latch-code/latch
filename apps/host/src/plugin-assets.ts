@@ -246,12 +246,14 @@ const catalogPayload = ({ pluginId, revision, update }: PluginCatalogStage) => (
 export interface PluginReviewBinding {
   baseAppliedRevision?: string | null
   reviewedInstallId?: string
+  reviewedWiringHash?: string
   /** CLI updates keep the enabled state that was reviewed. */
   expectedEnabled?: boolean
 }
 
 function reviewPayload(binding: PluginReviewBinding = {}): PluginReviewBinding {
   return {
+    ...(binding.reviewedWiringHash !== undefined ? { reviewedWiringHash: binding.reviewedWiringHash } : {}),
     ...(binding.expectedEnabled !== undefined ? { expectedEnabled: binding.expectedEnabled } : {}),
     ...(binding.baseAppliedRevision !== undefined ? { baseAppliedRevision: binding.baseAppliedRevision } : {}),
     ...(binding.reviewedInstallId !== undefined ? { reviewedInstallId: binding.reviewedInstallId } : {}),
@@ -263,7 +265,7 @@ export function pluginApplyPayload(revision: string, binding?: PluginReviewBindi
 }
 
 export function pluginEnablePayload(enabled: boolean, binding?: PluginReviewBinding) {
-  return { enabled, ...(enabled ? reviewPayload(binding) : {}) }
+  return { enabled, ...reviewPayload(binding) }
 }
 
 function assertReviewBinding(record: PluginAssetRecord, binding: PluginReviewBinding | undefined): void {
@@ -559,6 +561,11 @@ export class PluginAssets {
     const key = sha256Hex(canonicalJson([actorPrincipalId(actor), requestId]))
     return this.pending.key === key && this.pending.state.receipts[key]?.adopt?.revision === revision
   }
+  /** Reactivation needs the published settings owner and wiring even during a retry. Never expose the pending state. */
+  publishedInstallation(id: string): { owner: string; wiring: AppliedWiring | undefined } | undefined {
+    const record = this.state.packages.find(item => item.id === id)
+    return record ? { owner: installIdOf(record), wiring: record.wiring } : undefined
+  }
   checkReview(id: string, binding: PluginReviewBinding): void {
     if (binding.expectedEnabled !== undefined || binding.reviewedInstallId !== undefined || binding.baseAppliedRevision !== undefined)
       assertReviewBinding(this.find(this.state, id), binding)
@@ -630,7 +637,8 @@ export class PluginAssets {
         if (id === 'lark' && (operation === 'apply' || operation === 'rollback' || operation === 'enable')) {
           const record = this.find(next, id)
           if (record.larkReplyDevice === undefined && officialLarkConversations(record))
-            record.larkReplyDevice = actor.actor.deviceId ? (this.options.larkReplyDevice?.(actor.actor.deviceId) ?? null) : null
+            record.larkReplyDevice =
+              actor.actor.listener !== 'cli' && actor.actor.deviceId ? (this.options.larkReplyDevice?.(actor.actor.deviceId) ?? null) : null
         }
         const imported = operation === 'import' ? this.find(next, id) : undefined
         const downloaded =
@@ -957,7 +965,8 @@ export class PluginAssets {
   }
   /** Turns 开发中 on or off for a draft imported from a session. */
   setDev(id: string, dev: boolean, requestId: string, actor: PluginAssetActor): Promise<PluginAssetMutation> {
-    if (dev && !actor.actor.deviceId) throw new AppError(403, 'local-only', '自动构建只能由这台电脑上的桌面端开启。')
+    if (dev && (actor.actor.listener === 'cli' || !actor.actor.deviceId))
+      throw new AppError(403, 'local-only', '自动构建只能由这台电脑上的桌面端开启。')
     return this.change(id, 'dev', requestId, { dev }, actor, state => {
       const record = this.find(state, id)
       if (!record.source || record.source.kind === 'plugin')
@@ -1123,12 +1132,12 @@ export class PluginAssets {
       actor,
       state => {
         const record = this.find(state, id)
-        if (enabled) assertReviewBinding(record, binding)
+        assertReviewBinding(record, binding)
         if (!record.appliedBundle) throw new AppError(409, 'plugin-package-not-applied', '请先应用这个插件。')
         record.enabled = enabled
       },
       effect,
-      enabled ? { reviewedInstallId: binding?.reviewedInstallId } : undefined,
+      { reviewedInstallId: binding?.reviewedInstallId },
     )
   }
   /**
@@ -1142,16 +1151,24 @@ export class PluginAssets {
       record.wiring = appliedWiringSchema.parse(rewire(structuredClone(record.wiring)))
     })
   }
-  remove(id: string, revision: string, requestId: string, actor: PluginAssetActor, effect: Effect): Promise<PluginAssetMutation> {
+  remove(
+    id: string,
+    revision: string,
+    requestId: string,
+    actor: PluginAssetActor,
+    effect: Effect,
+    { deleteData, reviewedInstallId }: { deleteData?: boolean; reviewedInstallId?: string } = {},
+  ): Promise<PluginAssetMutation> {
     return this.change(
       id,
       'delete',
       requestId,
-      { revision },
+      { revision, ...(deleteData ? { deleteData } : {}), ...(reviewedInstallId ? { reviewedInstallId } : {}) },
       actor,
       state => {
-        if (this.find(state, id).revision !== revision)
-          throw new AppError(409, 'plugin-package-changed', '插件草稿已变化，请刷新后再删除。')
+        const record = this.find(state, id)
+        assertReviewBinding(record, { reviewedInstallId })
+        if (record.revision !== revision) throw new AppError(409, 'plugin-package-changed', '插件草稿已变化，请刷新后再删除。')
         state.packages = state.packages.filter(record => record.id !== id)
       },
       effect,
