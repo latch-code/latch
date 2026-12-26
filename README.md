@@ -181,7 +181,7 @@ Detailed guides and mechanism specs are written in Chinese and organized into si
 
 Latch is maintained by one person, so small, focused pull requests are easiest to review.
 
-- Start with [CONTRIBUTING.md](CONTRIBUTING.md) for toolchain setup and how to run Latch against temporary `--data-dir` / `--workspace` paths without touching your personal data.
+- New here? Pick a [`good first issue`](https://github.com/latch-code/latch/labels/good%20first%20issue), then read [CONTRIBUTING.md](CONTRIBUTING.md) for toolchain setup and how to run Latch against temporary `--data-dir` / `--workspace` paths without touching your personal data.
 - Follow [AGENTS.md](AGENTS.md) for non-enforceable invariants and run `pnpm check -- --plan` to execute targeted checks.
 - Report security issues privately to [nirvanaxiaojie@gmail.com](mailto:nirvanaxiaojie@gmail.com) rather than opening a public issue.
 

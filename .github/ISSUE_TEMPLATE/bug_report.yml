@@ -1,45 +1,67 @@
 name: Bug report
 description: Something in Latch doesn't work as expected.
-title: '[Bug] '
+labels: ['bug', 'needs triage']
 body:
   - type: markdown
     attributes:
-      value: Report security problems by email instead (see CONTRIBUTING.md). Remove connection codes, keys and credentials from logs and screenshots. English or Chinese is fine.
+      value: |
+        English or Chinese is fine. 中文填写也可以。
+
+        Remove connection codes, keys and credentials from logs and screenshots. Report security problems [privately](https://github.com/latch-code/latch/security/policy), not here.
   - type: dropdown
     id: where
     attributes:
       label: Where
       options:
-        - Desktop app
+        - Mac app
         - Web browser
         - iPhone / iPad app
-        - Host or CLI
-        - Other
+        - Host, CLI or Linux server
+        - A Harness (Codex, Claude Code, …)
+        - Relay or pairing
+        - Plugins
+        - Not sure
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Latch commit and Harness
-      placeholder: 'aae64d77, codex 0.x.y'
+      label: Latch version
+      description: Settings › About, or `latch version`. Give the commit if you run from source.
+      placeholder: '0.2.0'
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: System and Harness
+      placeholder: 'macOS 26.6 on Apple silicon, Codex 0.156.0'
     validations:
       required: true
   - type: textarea
     id: details
     attributes:
-      label: Details
-      placeholder: |
-        What happened:
-
-        Steps to reproduce:
-        1.
-        2.
-
-        What you expected:
+      label: What happened
+      description: And what you expected instead.
     validations:
       required: true
   - type: textarea
-    id: logs
+    id: steps
     attributes:
-      label: Logs
-      render: text
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs and screenshots
+      description: In the Mac app, Settings › About › Export diagnostics… saves a file without chats, file contents or secrets. Look through it before you attach it.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Fixing it
+      options:
+        - label: I'd like to work on a fix.

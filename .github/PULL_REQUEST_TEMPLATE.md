@@ -1,4 +1,7 @@
-<!-- Read CONTRIBUTING.md first. One problem per PR. Title: Conventional Commits with the project as scope, e.g. `fix(web): …`. -->
+<!--
+First time here? CONTRIBUTING.md has the setup and the checks. Open a draft and ask if you get stuck.
+One problem per PR. Title: Conventional Commits with the project as scope, e.g. `fix(web): …`. It becomes the commit message.
+-->
 
 ## Problem
 

@@ -1,7 +1,13 @@
 name: Feature request
-description: Suggest a feature or a new Harness.
-title: '[Feature] '
+description: Suggest something new, or a better way to do something.
+labels: ['enhancement', 'needs triage']
 body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Chinese is fine. 中文填写也可以。
+
+        A workflow that only some people need may work better as a [plugin](https://github.com/latch-code/latch/blob/main/docs/PLUGIN-DEVELOPMENT.md), which you can publish without waiting for a review here.
   - type: textarea
     id: problem
     attributes:
@@ -13,6 +19,10 @@ body:
     id: proposal
     attributes:
       label: Proposal
-      description: How it should work. Mention any workarounds you use now.
-    validations:
-      required: true
+      description: How it could work, if you have an idea. Mention any workaround you use now.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Building it
+      options:
+        - label: I'd like to build this once we agree on it.
