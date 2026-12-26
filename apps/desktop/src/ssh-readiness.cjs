@@ -231,6 +231,7 @@ async function cliVisibility({ packaged, target, home, cliStatus, fileExists = d
  *   target?: string,
  *   home?: string,
  *   appData?: string,
+ *   platform?: NodeJS.Platform,
  *   localHostId?: string,
  *   hostStatePath?: string,
  *   getUsername?: () => string,
@@ -248,6 +249,7 @@ function createSshReadiness({
   target,
   home,
   appData,
+  platform = process.platform,
   localHostId,
   hostStatePath,
   getUsername = () => userInfo().username,
@@ -266,7 +268,7 @@ function createSshReadiness({
   async function verifyReadyCli(baseCli, cliView, resolvedHome) {
     let defaultStateFile
     if (hostStatePath !== undefined) {
-      const defaultDir = await resolveDefaultSshDataDir({ home: resolvedHome, appData })
+      const defaultDir = await resolveDefaultSshDataDir({ home: resolvedHome, appData, platform })
       defaultStateFile = join(defaultDir, 'host.json')
       const [actualCanonical, expectedCanonical] = await Promise.all([canonicalPath(dirname(hostStatePath)), canonicalPath(defaultDir)])
       if (actualCanonical !== expectedCanonical) return /** @type {const} */ ('host-mismatch')
