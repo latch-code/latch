@@ -1058,10 +1058,10 @@
     max-width: 100%;
     height: auto;
     opacity: 0;
-    transition: opacity var(--m-micro) var(--e-micro);
   }
-  .inline-media-image[data-loaded] {
+  .inline-media-image:where([data-loaded]) {
     opacity: 1;
+    transition: opacity var(--m-micro) var(--e-micro);
   }
   .inline-media-image[data-instant] {
     transition: none;

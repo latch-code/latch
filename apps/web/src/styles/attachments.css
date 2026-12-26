@@ -121,13 +121,13 @@ button.attachment-tile-face:disabled {
   object-fit: cover;
   pointer-events: none;
   opacity: 0;
-  transition: opacity var(--m-micro) var(--e-micro);
 }
 .attachment-draft[data-kind='image'] .attachment-tile-face > img {
   object-position: center top;
 }
-.attachment-tile-face > :is(img, video)[data-loaded] {
+.attachment-tile-face > :is(img, video):where([data-loaded]) {
   opacity: 1;
+  transition: opacity var(--m-micro) var(--e-micro);
 }
 .attachment-tile-face > img[data-instant] {
   transition: none;
