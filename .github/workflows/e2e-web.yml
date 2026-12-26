@@ -8,13 +8,19 @@ on:
     - cron: '23 3 * * *'
       timezone: Asia/Shanghai
   workflow_dispatch:
+    inputs:
+      files:
+        description: 'Test files to run, separated by spaces (e2e/shell.e2e.ts e2e/palette.e2e.ts). Empty runs them all.'
+        required: false
+        type: string
 
 permissions: {}
 
 cache-mode: none
 
 concurrency:
-  group: ${{ github.workflow }}
+  # Per branch: a run started by hand on a branch leaves the nightly run on main alone.
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -38,18 +44,61 @@ jobs:
         uses: $/.github/actions/setup
       - name: Build
         run: pnpm build
+      # The interface is Chinese: without a CJK font every character is drawn as the same empty box, which moves
+      # what the layout cases measure and leaves the screenshots unreadable.
+      - name: Install a CJK font
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends fonts-noto-cjk
+      # The runner image has Chrome and no WebKit. Playwright fetches the build its pinned version names.
+      - name: Install WebKit
+        run: pnpm exec playwright install --with-deps webkit
       - name: Browser end-to-end tests
         env:
           # Google Chrome from the runner image, instead of downloading Playwright's Chromium.
           LATCH_BROWSER_PATH: /usr/bin/google-chrome
           SHARD: ${{ matrix.shard }}
+          FILES: ${{ inputs.files }}
         # Keep the Android APK and Kotlin throughput tests out of CI during the Android review.
-        run: pnpm test:e2e --shard="${SHARD}/12" --exclude e2e/android-app.e2e.ts --exclude e2e/native-android-throughput.e2e.ts
+        run: |
+          read -r -a files <<< "${FILES}"
+          pnpm test:e2e --shard="${SHARD}/12" --passWithNoTests --exclude e2e/android-app.e2e.ts --exclude e2e/native-android-throughput.e2e.ts "${files[@]}"
       - name: Upload screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-web-test-results-${{ matrix.shard }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The cases the Linux shards skip: the ones that need a Host on macOS (`MAC_HOST` in e2e/helpers/host.ts: the file
+  # tree, Agent folders, the files a run created) and the ones that need a Mac's browsers (`MAC_BROWSER` in
+  # e2e/helpers/browser.ts). One job, and only with the whole suite.
+  e2e-web-mac:
+    name: e2e-web (mac)
+    if: inputs.files == ''
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: $/.github/actions/setup
+      - name: Build
+        run: pnpm build
+      # The browsers the suite runs on locally. Playwright fetches the builds its pinned version names.
+      - name: Install Chromium and WebKit
+        run: pnpm exec playwright install chromium webkit
+      - name: Browser end-to-end tests that need a Mac
+        run: grep -lE 'MAC_(HOST|BROWSER)' e2e/*.e2e.ts | xargs pnpm test:e2e
+      - name: Upload screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-web-test-results-mac
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
