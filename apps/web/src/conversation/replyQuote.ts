@@ -1,3 +1,4 @@
+import { emphasisBrackets } from '../markdown/quotedEmphasis.ts'
 import { fencedParts } from './fencedParts.ts'
 
 /** Plain text survives native Harness histories, draft recovery and message copying. Offsets address visible DOM text. */
@@ -137,12 +138,30 @@ export function quoteAtSelection(sessionId: string): { quote: ReplyQuote; box: S
   }
 }
 
-function rangeFromTextOffsets(content: Element, start: number, end: number): Range | undefined {
-  const nodes = document.createTreeWalker(content, NodeFilter.SHOW_TEXT)
+const hasBracket = new RegExp('[' + emphasisBrackets + ']', 'u')
+
+function changedEmphasisBoundary(node: Element): boolean {
+  if (node.tagName !== 'STRONG' && node.tagName !== 'EM') return false
+  const text = node.textContent
+  if (!text) return false
+  return (
+    (emphasisBrackets.includes(text.charAt(0)) && /[^\s\p{P}\p{S}]$/u.test(node.previousSibling?.nodeValue ?? ''))
+    || (emphasisBrackets.includes(text.charAt(text.length - 1)) && /^[^\s\p{P}\p{S}]/u.test(node.nextSibling?.nodeValue ?? ''))
+  )
+}
+
+function rangeFromTextOffsets(content: Element, start: number, end: number, checkEmphasis = false): Range | undefined {
+  const mask = checkEmphasis ? NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT : NodeFilter.SHOW_TEXT
+  const nodes = document.createTreeWalker(content, mask)
   const range = document.createRange()
   let index = 0
   let started = false
   for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    // Adjacent spans may have paired differently before bracket support. The old offset alone cannot disambiguate them.
+    if (node instanceof Element) {
+      if (!started && changedEmphasisBoundary(node)) return undefined
+      continue
+    }
     const length = node.textContent?.length ?? 0
     const next = index + length
     if (!started && start < next) {
@@ -232,7 +251,8 @@ export function locateQuoteRange(content: Element, quote: Pick<ReplyQuote, 'offs
   const text = content.textContent
   if (!text || !quote.text) return undefined
   if (text.slice(quote.offset, quote.offset + quote.text.length) === quote.text) {
-    return rangeFromTextOffsets(content, quote.offset, quote.offset + quote.text.length)
+    const checkEmphasis = text.indexOf(quote.text) < quote.offset && hasBracket.test(text)
+    return rangeFromTextOffsets(content, quote.offset, quote.offset + quote.text.length, checkEmphasis)
   }
   const exact = text.indexOf(quote.text)
   if (exact >= 0) {

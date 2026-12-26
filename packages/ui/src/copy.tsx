@@ -40,12 +40,15 @@ export function CopyButton({
   label = UI_COPY.copy,
   className,
   size,
+  tipSide = 'top',
 }: {
   text: string
   label?: string
   className?: string
   /** xs (24) in dense rows: a turn's footer, a message's meta row, a section header. */
   size?: 'xs' | 'sm'
+  /** Preferred side for both the action's name and the result of copying. */
+  tipSide?: 'top' | 'bottom'
 }) {
   useUiLocale()
   const { state, copy } = useCopy()
@@ -56,13 +59,14 @@ export function CopyButton({
     const layer = bubble.current
     setPopover(layer, result !== undefined)
     if (result === undefined || !layer || !button.current) return undefined
-    return pinLayer(button.current, layer, { align: 'center', side: 'top', gap: 4 })
-  }, [result])
+    return pinLayer(button.current, layer, { align: 'center', side: tipSide, gap: 4 })
+  }, [result, tipSide])
   return (
     <>
       <IconButton
         ref={button}
         label={label}
+        tipSide={tipSide}
         icon={state === 'copied' ? CheckGlyph : CopyGlyph}
         swap
         size={size}

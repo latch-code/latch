@@ -1,11 +1,12 @@
-// In unspaced prose the quotes can sit right against an emphasis marker: 的**“重点”**是.
-// Register them with the inline tokenizer so escapes, code, URLs and source offsets keep their Markdown semantics.
-const quotes = ['"', '“', '”', '‘', '’', '「', '」', '『', '』', '《', '》']
-const extension = { attentionMarkers: { null: quotes.map(quote => quote.charCodeAt(0)) } }
+// The tokenizer and the streaming closer must agree on 的**“重点”**是 and **日期（说明）**后.
+// Do not register ASCII brackets: that would also turn the operators in 2*(3+4)*5 into emphasis.
+export const emphasisBrackets = '（）【】〔〕〖〗'
+const emphasisPunctuation = Array.from('"“”‘’「」『』《》' + emphasisBrackets)
+const extension = { attentionMarkers: { null: emphasisPunctuation.map(char => char.charCodeAt(0)) } }
 
 export const quotedEmphasis = function (this: { data(): object & { micromarkExtensions?: unknown[] } }) {
   const data = this.data()
   data.micromarkExtensions = [...(data.micromarkExtensions ?? []), extension]
 }
 
-export const isEmphasisQuote = (value: string | undefined): boolean => value !== undefined && quotes.includes(value)
+export const isEmphasisPunctuation = (value: string | undefined): boolean => value !== undefined && emphasisPunctuation.includes(value)

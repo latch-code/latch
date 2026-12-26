@@ -27,7 +27,8 @@ struct MarkdownView: View {
     /** The prose's ink; a thought is in the secondary one. */
     var ink: UIColor = .label
     var knownFiles: Set<Data> = []
-    var cacheParsedText = true
+    var purpose: PhoneRichText.Purpose = .reply
+    private var cacheParsedText: Bool { purpose == .reply }
     var allowsFile: ((String) -> Bool)? = nil
     /** A streamed reply's new words come in at an even pace rather than in the Host's 100 ms lumps (`RevealedMarkdown`). */
     var paced = false
@@ -54,6 +55,7 @@ struct MarkdownView: View {
             return MarkdownCache.lookup(text, streaming: streaming, scrolling: scrolling)
         }()
         let result = cached ?? parsed.flatMap { prior in
+            guard prior.purpose == purpose else { return nil }
             let canGrow = streaming || (paced && prior.streamed)
             return (canGrow ? text.utf8.starts(with: prior.text.utf8) : text.utf8.elementsEqual(prior.text.utf8)) ? prior : nil
         } ?? (cacheParsedText && !streaming ? MarkdownCache.streamed(text) : nil)
@@ -62,7 +64,7 @@ struct MarkdownView: View {
         #endif
         content(result)
             // Keyed on compact UTF-8 fingerprint + streaming flag so SwiftUI diffs never bridge or scan long strings.
-            .task(id: MarkdownCache.Key(text: text, streaming: streaming)) {
+            .task(id: MarkdownCache.Key(text: text, streaming: streaming, purpose: purpose)) {
                 guard !Task.isCancelled else { return }
                 if var cached {
                     // An inline tail can be followed by a longer final answer that needs a background parse.
@@ -72,12 +74,12 @@ struct MarkdownView: View {
                     return
                 }
                 // A parse made while streaming reused earlier blocks: the settled cache holds only full parses.
-                if !streaming, let parsed, !parsed.streamed, parsed.text.utf8.elementsEqual(text.utf8) {
+                if !streaming, let parsed, parsed.purpose == purpose, !parsed.streamed, parsed.text.utf8.elementsEqual(text.utf8) {
                     if cacheParsedText { MarkdownCache.store(parsed) }
                     return
                 }
                 // Incremental tail parsing runs off the main thread in <1 ms; superseded tasks cancel automatically via `.task(id:)`.
-                let next = streaming && cacheParsedText ? await MarkdownCache.parseStreaming(text) : await MarkdownCache.parse(text, storeResult: cacheParsedText)
+                let next = streaming && cacheParsedText ? await MarkdownCache.parseStreaming(text) : await MarkdownCache.parse(text, purpose: purpose)
                 guard !Task.isCancelled else { return }
                 parsed = next
             }
@@ -415,12 +417,15 @@ private struct MarkdownPieceView: View, Equatable {
         var fileCandidates: [String] = []
         var streamed = false
         var settled = 0
+        var purpose: PhoneRichText.Purpose = .reply
     }
     struct Key: Equatable {
         let hash: UInt64
         let utf8Count: Int
         let streaming: Bool
-        init(text: String, streaming: Bool) {
+        let purpose: PhoneRichText.Purpose
+        init(text: String, streaming: Bool, purpose: PhoneRichText.Purpose) {
+            self.purpose = purpose
             let fp = PhoneMarkdownCache.fingerprint(text)
             self.hash = fp.hash; self.utf8Count = fp.utf8Count; self.streaming = streaming
         }
@@ -480,7 +485,8 @@ private struct MarkdownPieceView: View, Equatable {
         if let hit = piecesCache.object(forKey: key as NSString), hit.text.utf8.elementsEqual(text.utf8) { return }
         piecesCache.setObject(PieceEntry(text: text, pieces: pieces), forKey: key as NSString, cost: max(1, text.utf8.count))
     }
-    static func parse(_ text: String, storeResult: Bool = true) async -> Parse {
+    static func parse(_ text: String, purpose: PhoneRichText.Purpose = .reply) async -> Parse {
+        let storeResult = purpose == .reply
         let current = window
         let key = fingerprintKey(text)
         if storeResult {
@@ -494,10 +500,10 @@ private struct MarkdownPieceView: View, Equatable {
         StreamBench.startedParse(text)
         #endif
         let task = Task.detached(priority: .userInitiated) { () -> Parse in
-            let blocks = PhoneRichText.blocks(text)
+            let blocks = PhoneRichText.blocks(text, purpose: purpose)
             let pieces = blocks.map { MarkdownPiece.group($0) }
             let candidates = (blocks != nil && text.utf8.contains(0x60)) ? PhoneRichText.fileCandidates(in: blocks!) : []
-            return Parse(text: text, blocks: blocks, pieces: pieces, fileCandidates: candidates)
+            return Parse(text: text, blocks: blocks, pieces: pieces, fileCandidates: candidates, purpose: purpose)
         }
         let shared = storeResult && parsing.count < 16
         if shared { parsing[key] = task }

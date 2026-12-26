@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MessageContent } from '../src/MessageContent.tsx'
 import { UserText } from '../src/components/MentionedText.tsx'
 import { ReplyQuoteSource } from '../src/conversation/ReplyQuoteControl.tsx'
 import { locateQuoteRange, writeReplyQuote, type ReplyQuote } from '../src/conversation/replyQuote.ts'
@@ -69,6 +70,37 @@ describe('locateQuoteRange', () => {
     const acrossBlocks = locateQuoteRange(el, { offset: 0, text: 'const n = 1\n\nSecond paragraph.' })
     expect(acrossBlocks?.startContainer.textContent).toBe('const n = 1')
     expect(acrossBlocks?.endContainer.textContent).toBe('Second paragraph.')
+  })
+
+  it('does not highlight a different occurrence when old bracket markers disappear', () => {
+    const el = document.createElement('div')
+    const render = (text: string) => {
+      el.innerHTML = renderToStaticMarkup(createElement(MessageContent, { text }))
+    }
+    const old = { offset: 11, text: '后' }
+    render('😀前**词（注）**后123后')
+    expect(locateQuoteRange(el, old)).toBeUndefined()
+    expect(locateQuoteRange(el, { offset: 7, text: '后' })?.startOffset).toBe(0)
+    render('😀前**词（注）**后123尾')
+    expect(locateQuoteRange(el, old)?.toString()).toBe('后')
+    render('😀前**词（注）**；后123后')
+    expect(locateQuoteRange(el, { offset: 12, text: '后' })?.startOffset).toBe(5)
+  })
+
+  it('rejects a legacy offset even when adjacent emphasis changed which stars were paired', () => {
+    const el = document.createElement('div')
+    el.innerHTML = renderToStaticMarkup(createElement(MessageContent, { text: '前**（说明）**后**甲**后' }))
+    expect(el.textContent).toBe('前（说明）后甲后')
+    expect(locateQuoteRange(el, { offset: 7, text: '后' })).toBeUndefined()
+    expect(locateQuoteRange(el, { offset: 5, text: '后' })?.toString()).toBe('后')
+    el.innerHTML = renderToStaticMarkup(createElement(MessageContent, { text: '前***（说明）***后12345后' }))
+    expect(locateQuoteRange(el, { offset: 11, text: '后' })).toBeUndefined()
+  })
+
+  it('keeps exact repeats before a changed boundary or after literal and ordinary emphasis', () => {
+    const el = document.createElement('div')
+    el.innerHTML = '<p><code>（例）</code><strong>甲</strong>后乙后<strong>（说明）</strong>丙</p>'
+    expect(locateQuoteRange(el, { offset: 6, text: '后' })?.startOffset).toBe(2)
   })
 
   it('never marks changed or ambiguous text when offset no longer matches', () => {

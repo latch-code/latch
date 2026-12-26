@@ -197,10 +197,15 @@ describe('CopyButton', () => {
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'))
     const execCommand = vi.spyOn(document, 'execCommand').mockReturnValue(false)
     try {
-      const screen = await render(<CopyButton text="路径" />)
+      const screen = await render(
+        <div style={{ paddingTop: 80 }}>
+          <CopyButton text="路径" tipSide="bottom" />
+        </div>,
+      )
       await screen.getByRole('button', { name: '复制' }).click()
       const bubble = screen.container.querySelector<HTMLElement>('.ui-copied')!
       await expect.poll(() => bubble.textContent).toBe('复制不可用，请手动选择')
+      expect(bubble.dataset.side).toBe('bottom')
       expect(screen.container.querySelector('.latch-glyph-check')).toBeNull()
     } finally {
       writeText.mockRestore()

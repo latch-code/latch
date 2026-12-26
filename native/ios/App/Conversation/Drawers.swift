@@ -163,7 +163,7 @@ struct ApprovalDrawer: View {
             if let planText {
                 // Untrusted plan text from the Harness: links and images stay inert, as PC's PlanText does.
                 BoundedScroll(limit: 280) {
-                    MarkdownView(text: mark(planText), size: 15, inert: true, cacheParsedText: false)
+                    MarkdownView(text: mark(planText), size: 15, inert: true, purpose: .document)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

@@ -317,6 +317,7 @@ type IconButtonProps = Omit<ComponentProps<'button'>, 'children' | 'disabled'> &
   disabled?: boolean
   /** Replaces the label in the tooltip, for example the reason a disabled button cannot be used. */
   tooltip?: ReactNode
+  tipSide?: 'top' | 'bottom'
   shortcut?: string
   /** A count past the face's top-right corner; the label must say the same thing, since it is hidden from screen readers. */
   badge?: ReactNode
@@ -339,6 +340,7 @@ export function IconButton({
   round = false,
   disabled = false,
   tooltip,
+  tipSide,
   shortcut,
   badge,
   swap = false,
@@ -350,7 +352,7 @@ export function IconButton({
 }: IconButtonProps) {
   const glyph = busy ? <Spinner size={ICON_GLYPH[size]} /> : <Icon icon={icon} size={ICON_GLYPH[size]} />
   return (
-    <Tooltip content={tooltip ?? label} shortcut={shortcut} describe={tooltip !== undefined && tooltip !== label}>
+    <Tooltip content={tooltip ?? label} side={tipSide} shortcut={shortcut} describe={tooltip !== undefined && tooltip !== label}>
       <button
         {...props}
         type={type}

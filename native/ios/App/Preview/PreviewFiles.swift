@@ -329,7 +329,7 @@ private struct PreviewPage: View {
                             MarkdownView(text: text, open: origin == nil ? nil : { link, _ in
                                 guard request == nil, let origin, valid(origin) else { return }
                                 request = origin.reference(link)
-                            }, cacheParsedText: false, allowsFile: { link in
+                            }, purpose: .document, allowsFile: { link in
                                 guard let origin, valid(origin) else { return false }
                                 return origin.reference(link) != nil
                             }).padding().frame(maxWidth: .infinity, alignment: .leading)

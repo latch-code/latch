@@ -38,8 +38,17 @@ public struct PhoneReplyQuote: Identifiable, Sendable {
         }
     }
     public func original(in body: String) -> (text: String, range: NSRange)? {
-        let visible = PhoneRichText.plainText(body)
-        if let range = match(in: visible) { return (visible, range) }
+        let blocks = PhoneRichText.readingBlocks(body)
+        let visible = blocks.map { PhoneRichText.plainText($0) } ?? body
+        if let range = match(in: visible) {
+            // A pre-fix offset may now select another occurrence after the literal stars disappeared.
+            if let blocks, visible != body, PhoneRichText.mayHaveBracketEmphasis(body),
+               visible.range(of: text) != visible.range(of: text, options: .backwards) {
+                let old = PhoneRichText.plainText(blocks, legacyThrough: NSMaxRange(range))
+                if match(in: old) == range, !old.utf16.prefix(offset).elementsEqual(visible.utf16.prefix(offset)) { return nil }
+            }
+            return (visible, range)
+        }
         if visible != body, let range = match(in: body) { return (body, range) }
         return nil
     }

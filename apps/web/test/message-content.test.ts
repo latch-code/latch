@@ -19,6 +19,35 @@ describe('message markdown', () => {
     )
   })
 
+  it.each([
+    ['不少公司还会给 **12 月 24 日（平安夜）**放半天或全天假。', '不少公司还会给 <strong>12 月 24 日（平安夜）</strong>放半天或全天假。'],
+    ['安排**年底闭馆/连休（约 1 周）**；', '安排<strong>年底闭馆/连休（约 1 周）</strong>；'],
+    ['前**（说明）**后**其他**。', '前<strong>（说明）</strong>后<strong>其他</strong>。'],
+    ['选*【甲】*或**〔乙〕**和*〖丙〗*时', '选<em>【甲】</em>或<strong>〔乙〕</strong>和<em>〖丙〗</em>时'],
+  ])('keeps the exact emphasis boundaries in %s', (text, expected) => {
+    for (const streaming of [true, false]) expect(render(text, streaming)).toContain(`<p>${expected}</p>`)
+  })
+
+  it.each(['2*(3+4)*5', 'n**(k+1)**2', 'arr*[i]*count'])('preserves operators around ASCII brackets in %s', text => {
+    expect(render(text)).toContain(`<p>${text}</p>`)
+  })
+
+  it('limits bracket compatibility to replies and reasoning', () => {
+    const text = '前**（说明）**后'
+    expect(render(text)).toContain('<p>前<strong>（说明）</strong>后</p>')
+    expect(renderToStaticMarkup(createElement(MessageContent, { text, path: 'README.md' }))).toContain(`<p>${text}</p>`)
+    expect(renderToStaticMarkup(createElement(DeliveredMarkdown, { text }))).toContain(`<p>${text}</p>`)
+  })
+
+  it('keeps links inside bracketed emphasis when math is enabled', () => {
+    const text = '看**【[说明](https://example.org)】**与 $x$'
+    for (const streaming of [true, false]) {
+      expect(render(text, streaming)).toMatch(
+        /看<strong>【<a [^>]*href="https:\/\/example\.org"[^>]*>说明<\/a>】<\/strong>与 <span class="message-math">/u,
+      )
+    }
+  })
+
   it('keeps Markdown inside quoted emphasis and literal asterisks in escapes and code', () => {
     const html = render('看**「[网页](https://example.org)」**与 `的**“代码”**的`、\\*\\*“原样”\\*\\*。')
     expect(html).toMatch(/看<strong>「<a [^>]*href="https:\/\/example\.org"[^>]*>网页<\/a>」<\/strong>与/u)
