@@ -206,6 +206,39 @@ describe('message markdown', () => {
     expect(html).toContain('<span>anchor</span>')
   })
 
+  it.each([false, true])('identifies GitHub destinations from the URL and keeps the Markdown label (streaming=%s)', streaming => {
+    const html = render(
+      '[**修复**](https://GitHub.com/latch-code/latch/pull/80/files?diff=split#top) [反馈](https://github.com/acme/demo/issues/21) [源码](https://github.com/acme/demo/tree/main)',
+      streaming,
+    )
+    expect(html.match(/data-kind="(pull|issue|github)"/gu)).toEqual(['data-kind="pull"', 'data-kind="issue"', 'data-kind="github"'])
+    expect(html).toContain('<strong>修复</strong></a>')
+    expect(html).toContain('github.svg')
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('role="tooltip"')
+    expect(nonIconHrefs(html)).toEqual([
+      'https://GitHub.com/latch-code/latch/pull/80/files?diff=split#top',
+      'https://github.com/acme/demo/issues/21',
+      'https://github.com/acme/demo/tree/main',
+    ])
+  })
+
+  it('never gives a look-alike host, another port, credentials or quoted code the GitHub mark', () => {
+    const html = render(
+      [
+        '[github.com](https://github.com.example.org/org/repo/pull/80)',
+        '[PR](http://github.com/org/repo/pull/80)',
+        '[PR](https://github.com:8080/org/repo/pull/80)',
+        '[PR](https://example.org@github.com/org/repo/pull/80)',
+        '[repo](https://github.com/org/repo?token=sample)',
+        '`https://github.com/org/repo`',
+      ].join(' '),
+    )
+    expect(html).not.toContain('message-link-icon')
+    expect(html).not.toContain('github.svg')
+    expect(html).toContain('<code>https://github.com/org/repo</code>')
+  })
+
   it('never loads images: a web image becomes a link the reader opens, a file a chip, others only their alt text', () => {
     const html = render(
       '![diagram](https://attacker.example/p?d=secret) ![local](/link/api/snapshot) ![unsafe](data:image/svg+xml;base64,PHN2Zz4=) ![](mailto:team@example.com)',

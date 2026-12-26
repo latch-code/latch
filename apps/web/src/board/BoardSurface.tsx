@@ -63,7 +63,7 @@ import { boardMarkSections } from '../sessionMenu.ts'
 import { useBoardRequests } from './requests.ts'
 import { WorkBoard } from './WorkBoard.tsx'
 import { WorkBoardCard } from './WorkBoardCard.tsx'
-import { AllFilters, FilterChips, FilterMenus, FilterResult } from './WorkBoardFilters.tsx'
+import { AllFilters, FilterChips, FilterMenus, FilterResult, SavedFilters } from './WorkBoardFilters.tsx'
 import { ITEM_WRITE_COPY, useItemWrites } from './itemWrites.ts'
 import { WorkBoardItemCard, type ItemCard } from './WorkBoardItemCard.tsx'
 import { WorkBoardItemEdit } from './WorkBoardItemEdit.tsx'
@@ -338,6 +338,23 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
   const column = (group: BoardColumnGroup) => columns.find(item => item.group === group)!
   const locale = useLocale()
   const options = useMemo(() => filterOptions(tasks, snapshot, items, proposals), [tasks, snapshot, items, proposals, locale])
+  const savedFilters = (
+    <SavedFilters
+      countMatches={chosen =>
+        boardColumns(tasks, chosen, workspaces, now, items, proposals).reduce((sum, col) => sum + col.cards.length, 0)
+      }
+      saved={memory.saved}
+      filters={filters}
+      options={options}
+      onFilters={setFilters}
+      onSave={saved => {
+        const next = { ...memory, saved }
+        if (!writeBoardMemory(key, next)) return false
+        setMemory(next)
+        return true
+      }}
+    />
+  )
   const marked = started ?? shell.selectedId
   /** A 待办's card is marked for itself, or for its session that was last opened or just started. */
   const markedCard = (card: BoardCard) =>
@@ -792,6 +809,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
           />
           <div className="work-board-phone-actions">
             <AllFilters options={options} filters={filters} onFilters={setFilters} />
+            {savedFilters}
             {shell.canBrowseMarketplace && (
               <IconButton label={SHELL_COPY.marketplace} icon={Store} data-marketplace-nav="" onClick={shell.openMarketplace} />
             )}
@@ -899,6 +917,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
           />
         )}
         <FilterMenus options={options} filters={filters} onFilters={setFilters} />
+        {savedFilters}
         <FilterChips options={options} filters={filters} noMatches={noMatches} onFilters={setFilters} />
       </div>
       <div className="work-board-head-actions">

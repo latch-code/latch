@@ -1058,10 +1058,10 @@
     max-width: 100%;
     height: auto;
     opacity: 0;
-    transition: opacity var(--m-micro) var(--e-micro);
   }
-  .inline-media-image[data-loaded] {
+  .inline-media-image:where([data-loaded]) {
     opacity: 1;
+    transition: opacity var(--m-micro) var(--e-micro);
   }
   .inline-media-image[data-instant] {
     transition: none;
@@ -1819,5 +1819,74 @@
   }
   .picture-viewer-image[hidden] {
     display: none;
+  }
+}
+
+@layer app.feature {
+  .file-peek .file-preview-head {
+    background: var(--raised);
+    min-height: 44px;
+  }
+  .file-peek .file-preview-leading {
+    gap: var(--sp-12);
+  }
+  .file-peek-mode {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    white-space: nowrap;
+  }
+  .file-peek-open {
+    min-height: max(28px, var(--touch));
+  }
+  /* Long paths lose their first folders before they lose the name of the open file. */
+  .file-peek .file-crumbs {
+    justify-content: flex-end;
+  }
+  .file-peek .file-crumb-current {
+    margin-inline-end: auto;
+  }
+  @container (max-width: 579px) {
+    .file-peek .file-preview-head {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      grid-template-rows: 1fr 1fr;
+      gap: 0 var(--sp-4);
+      padding-inline: var(--sp-12) var(--sp-4);
+    }
+    .file-peek .file-crumbs {
+      grid-area: 1 / 1 / 2 / 3;
+      align-self: end;
+    }
+    .file-peek .file-crumb-current {
+      padding: 0;
+    }
+    .file-peek .file-preview-leading {
+      grid-area: 2 / 1;
+      align-self: start;
+    }
+    .file-peek .file-preview-updated {
+      grid-area: 2 / 2;
+      align-self: start;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .file-peek .file-preview-actions {
+      grid-area: 1 / 3 / 3 / 4;
+    }
+    .file-peek .file-preview-trailing {
+      grid-area: 1 / 4 / 3 / 5;
+    }
+    .file-peek-open {
+      width: max(24px, var(--touch));
+      padding: 0;
+    }
+    .file-peek-open-label,
+    .file-peek .file-preview-size,
+    .file-peek .file-preview-leading > .ui-icon,
+    .file-peek .file-crumbs > :is(.file-crumb-plain, .ui-icon) {
+      display: none;
+    }
   }
 }

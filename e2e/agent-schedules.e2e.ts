@@ -145,6 +145,32 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     await card.getByText('整理本周汇率').waitFor()
     await card.getByText(/下次 /u).waitFor()
 
+    // Inject read-only run history in a second view. The real schedule below must still have no runs.
+    const history = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    history.setDefaultTimeout(15_000)
+    try {
+      await history.route(`**/link/api/automations/${saved!.id}`, async route => {
+        const detail = await detailOf(saved!.id)
+        const runs = [1, 2, 3].map(days => ({
+          at: new Date(Date.now() - days * 86_400_000).toISOString(),
+          state: days === 3 ? 'completed' : 'failed',
+          trigger: 'schedule',
+        }))
+        await route.fulfill({ json: { ...detail, runs } })
+      })
+      await agentBrowser(history, host, owner, '定时变化')
+      await openSchedules(history)
+      const row = history.getByRole('listitem', { name: '汇率周报' })
+      await row.getByText('最近 2 次运行均失败').waitFor({ timeout: 10_000 })
+      await row.screenshot({ path: `${OUT}/repeated-failure.png`, animations: 'disabled' })
+      await row.getByRole('button', { name: /运行记录/u }).click()
+      await row.getByText('最近 2 次运行均失败').waitFor()
+      await row.screenshot({ path: `${OUT}/repeated-folded.png`, animations: 'disabled' })
+    } finally {
+      await history.close()
+    }
+    expect((await detailOf(saved!.id)).runs).toHaveLength(0)
+
     // 立即运行 starts a session, listed in the run record, which opens the conversation.
     const sent: string[] = []
     page.on('request', request => {

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, LayoutGrid, List, Presentation, RotateCw, Sheet, Trash2 } from 'lucide-react'
 import type {
   FileMention,
@@ -34,16 +34,7 @@ import { useApi } from '../../core/hostScope.tsx'
 import { outputsListCache } from '../../core/sessionCache.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 import { FileOpenContext } from '../../preview/fileContext.ts'
-import {
-  invalidateFileMedia,
-  isImageLoaded,
-  markImageLoaded,
-  peekFileMediaThumb,
-  resolveFileImageCached,
-  unmarkImageLoaded,
-  useMediaLoadSlot,
-} from '../../preview/mediaCache.ts'
-import { useSeen } from '../../preview/viewportGate.ts'
+import { useFileThumbnail } from '../../preview/useFileThumbnail.ts'
 
 export interface OutputsPanelTarget {
   turnId?: string
@@ -188,51 +179,16 @@ const folderOf = (path: string): string => {
 }
 
 function OutputVisual({ sessionId, file, large = false }: { sessionId: string; file: SessionOutputFile; large?: boolean }) {
-  const api = useApi()
-  const anchor = useRef<HTMLSpanElement>(null)
-  const imgRef = useRef<HTMLImageElement>(null)
-  const key = `${sessionId}\n${file.root}\n${file.path}`
   const isImage = file.kind === 'image'
-  const [value, setValue] = useState<{ key: string; url: string; thumbUrl?: string; width: number; height: number }>()
-  const [fallbackKey, setFallbackKey] = useState('')
-  const [loadedSrc, setLoadedSrc] = useState<string>()
-  const [failedKey, setFailedKey] = useState('')
-  const seen = useSeen(anchor)
-  const cached = isImage ? peekFileMediaThumb(api, sessionId, file.path, file.root, 360) : undefined
-  const resolved = value?.key === key ? value : cached ? { key, ...cached } : undefined
-  const displaySrc = resolved ? (fallbackKey === key || !resolved.thumbUrl ? resolved.url : resolved.thumbUrl) : undefined
-  const cachedReady = !!displaySrc && (typeof window === 'undefined' || isImageLoaded(displaySrc))
-  const loaded = cachedReady || (!!displaySrc && loadedSrc === displaySrc)
-  const { src: imageSrc, done } = useMediaLoadSlot(isImage && failedKey !== key ? displaySrc : undefined, loaded, imgRef)
-
-  useEffect(() => {
-    if (!isImage || !seen || resolved || failedKey === key) return
-    const controller = new AbortController()
-    void resolveFileImageCached(api, sessionId, file.path, file.root, controller.signal, { thumbMax: 360 }).then(
-      image => {
-        if (!controller.signal.aborted) setValue({ key, ...image })
-      },
-      () => {
-        if (!controller.signal.aborted) setFailedKey(key)
-      },
-    )
-    return () => {
-      controller.abort()
-    }
-  }, [api, isImage, seen, resolved, failedKey, key, sessionId, file.path, file.root])
-
-  useLayoutEffect(() => {
-    if (!imageSrc || loaded) return
-    const element = imgRef.current
-    if (element?.complete && element.naturalWidth > 0) {
-      markImageLoaded(imageSrc)
-      done()
-      setLoadedSrc(imageSrc)
-    }
-  }, [loaded, imageSrc, done])
+  const { anchorRef, resolved, failed, ready, imgProps } = useFileThumbnail({
+    sessionId,
+    root: file.root,
+    path: file.path,
+    enabled: isImage,
+  })
 
   const Glyph = KIND_ICONS[file.kind ?? ''] ?? PageGlyph
-  if (!isImage || failedKey === key) {
+  if (!isImage || failed) {
     const extPos = file.path.lastIndexOf('.')
     const ext = extPos > file.path.lastIndexOf('/') ? file.path.slice(extPos + 1, extPos + 7).toUpperCase() : ''
     return (
@@ -243,38 +199,9 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
     )
   }
   return (
-    <span ref={anchor} className={large ? 'outputs-card-media' : 'outputs-thumb-tile'} aria-hidden="true">
-      {(!resolved || !loaded) && <span className="outputs-thumb-skeleton ui-skeleton" />}
-      {resolved && (
-        <img
-          ref={imgRef}
-          data-loaded={loaded ? '' : undefined}
-          data-instant={cachedReady ? '' : undefined}
-          src={imageSrc}
-          alt=""
-          width={resolved.width}
-          height={resolved.height}
-          loading={loaded ? 'lazy' : 'eager'}
-          decoding="async"
-          onLoad={() => {
-            if (!imageSrc) return
-            markImageLoaded(imageSrc)
-            done()
-            setLoadedSrc(imageSrc)
-          }}
-          onError={() => {
-            if (!imageSrc) return
-            unmarkImageLoaded(imageSrc)
-            done()
-            if (resolved.thumbUrl && fallbackKey !== key) {
-              setFallbackKey(key)
-              return
-            }
-            invalidateFileMedia(api, sessionId, file.path, file.root)
-            setFailedKey(key)
-          }}
-        />
-      )}
+    <span ref={anchorRef} className={large ? 'outputs-card-media' : 'outputs-thumb-tile'} aria-hidden="true">
+      {(!resolved || !ready) && <span className="outputs-thumb-skeleton ui-skeleton" />}
+      {resolved && <img {...imgProps} />}
     </span>
   )
 }

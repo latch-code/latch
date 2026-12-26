@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ChangedFile, ChangeList, TurnChanges } from '@latch-code/protocol'
+import { nextUnviewed, changedLineMatches, fileGroup, reviewedVersion } from '../src/panel/changes/reviewProgress.ts'
+import type { ChangedFile, ChangeList, FileChangeDetail, TurnChanges } from '@latch-code/protocol'
 import {
   baseLabel,
   canUndoFile,
@@ -434,5 +435,65 @@ describe('the warning and the receipt', () => {
       ],
       more: 297,
     })
+  })
+})
+
+describe('review progress and search', () => {
+  it('cycles over unread files without repeatedly selecting the first one', () => {
+    const all = [file('a'), file('b'), file('c')]
+    const viewed = (id: string) => id === 'default\na'
+    expect(nextUnviewed(all, undefined, viewed)).toBe(all[1])
+    expect(nextUnviewed(all, 'default\nb', viewed)).toBe(all[2])
+    expect(nextUnviewed(all, 'default\nc', viewed)).toBe(all[1])
+    expect(nextUnviewed(all, undefined, () => true)).toBeUndefined()
+  })
+  it('searches only the matching, readable diff rows in file order and bounds results', () => {
+    const a = file('src/main.ts')
+    const b = file('src/test/spec.ts')
+    const detail: FileChangeDetail = {
+      scope: 'turn',
+      file: a,
+      revision: 'v1',
+      hunks: [
+        {
+          oldStart: 1,
+          oldLines: 2,
+          newStart: 1,
+          newLines: 2,
+          lines: [
+            { kind: 'context', text: 'word', newLine: 1, oldLine: 1 },
+            { kind: 'remove', text: 'word', oldLine: 2 },
+            { kind: 'add', text: 'WORD', newLine: 2 },
+          ],
+        },
+      ],
+    }
+    const rows = new Map([
+      ['default\na', detail],
+      ['default\nsrc/main.ts', detail],
+      ['default\nsrc/test/spec.ts', { ...detail, file: b }],
+    ])
+    const hits = changedLineMatches([b, a], rows, 'word', false)
+    expect(hits.map(hit => hit.kind)).toEqual(['remove', 'add', 'remove', 'add'])
+    expect(hits[0]).toEqual({ id: 'default\nsrc/test/spec.ts', kind: 'remove', line: 2 })
+    expect(changedLineMatches([file('a'), { ...b, secret: true }, a], rows, 'word', true)).toEqual([hits[3]])
+    expect(
+      changedLineMatches(
+        Array.from({ length: 510 }, () => a),
+        rows,
+        'word',
+        true,
+      ),
+    ).toHaveLength(500)
+    expect(reviewedVersion(detail)).toBe('v1')
+    expect(reviewedVersion({ ...detail, file: { ...a, secret: true } })).toBeUndefined()
+    expect(reviewedVersion({ ...detail, revision: undefined })).toBeUndefined()
+  })
+  it('labels path groups as estimates and keeps hidden files out of text totals', () => {
+    expect(fileGroup(file('app/src/a.ts'))).toBe('source')
+    expect(fileGroup(file('app/src/a.spec.ts'))).toBe('tests')
+    expect(fileGroup(file('a.generated.go'))).toBe('generated')
+    expect(fileGroup(file('a.generated.go', { secret: true }))).toBe('uncounted')
+    expect(fileGroup(file('README.md'))).toBe('other')
   })
 })

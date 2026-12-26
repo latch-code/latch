@@ -1683,6 +1683,16 @@ function Layers() {
       <Row label="提示与 Toast">
         <TooltipSurface content="允许一次" shortcut="⌘⏎" />
         <TooltipSurface content="填写名称后可以创建" />
+        <TooltipSurface
+          variant="preview"
+          content={
+            <>
+              <strong>更新说明</strong>
+              <br />
+              github.com/latch-code/latch
+            </>
+          }
+        />
         <Toast duration={null}>已由「我的手机」处理</Toast>
         <Toast tone="error" duration={null} onDismiss={() => {}}>
           重命名失败，请重试

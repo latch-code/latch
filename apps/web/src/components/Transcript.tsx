@@ -76,6 +76,7 @@ import { TurnSummaryOptions, type TurnSummaryOptionsValue } from '../conversatio
 import { announceChangesWrite, UNREAD_TURN_CHANGES, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
 import { isActive, messageTime } from '../format.ts'
 import { FileSession } from './FileChip.tsx'
+import { LinkDeliveryKey } from './MessageLink.tsx'
 import { FileReferences } from './FileReferences.tsx'
 import {
   AuthorLine,
@@ -1366,6 +1367,7 @@ const TurnView = memo(function TurnView({
  */
 interface TranscriptProps {
   detail: TaskDetail
+  deliveryScope?: string | undefined
   /** The open conversation's newest text, drawn here ahead of `detail` while a reply streams (`useHarness`). */
   live?: LiveDetail | undefined
   projection?: TranscriptProjection
@@ -1451,6 +1453,7 @@ interface TranscriptProps {
 }
 
 export const Transcript = memo(function Transcript({
+  deliveryScope,
   projectSessionContext,
   ...props
 }: TranscriptProps & { projectSessionContext?: ProjectSessionContextValue }) {
@@ -1891,7 +1894,9 @@ export const Transcript = memo(function Transcript({
               <ProjectSessionContext.Provider value={projectSessionContext}>
                 <TranscriptHydrationContext.Provider value={hydration}>
                   <TurnSlotContext.Provider value={windowing.slot}>
-                    <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                    <LinkDeliveryKey.Provider value={deliveryScope ? `${deliveryScope}\0${sessionId}` : undefined}>
+                      <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                    </LinkDeliveryKey.Provider>
                   </TurnSlotContext.Provider>
                 </TranscriptHydrationContext.Provider>
               </ProjectSessionContext.Provider>

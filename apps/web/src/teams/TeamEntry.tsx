@@ -47,6 +47,7 @@ import { TeamSpecialists } from './TeamSpecialists.tsx'
 interface TeamPrepare {
   draft: string
   hasAttachments?: boolean | undefined
+  figureIssue?: string | undefined
   hasFileRefs?: boolean | undefined
   open: boolean
   insertDraft?: ((text: string) => void) | undefined
@@ -197,7 +198,7 @@ function TeamPanel({
   const emptyComposer = !prepare.draft.trim() && !prepare.hasAttachments
 
   const go = async () => {
-    if (status.state === 'sending' || acceptOver || (!tasks && status.state !== 'unknown')) return
+    if (status.state === 'sending' || acceptOver || ((!tasks || prepare.figureIssue) && status.state !== 'unknown')) return
     const goal = prepare.draft.trim()
     const team = await start({
       tasks: tasks ?? [],
@@ -218,7 +219,7 @@ function TeamPanel({
   }
 
   const deliverSplit = async () => {
-    if (splitting || !prepare.open || splitBlockReason !== undefined) return
+    if (splitting || prepare.figureIssue || !prepare.open || splitBlockReason !== undefined) return
     setSplitting(true)
     let sent = false
     try {
@@ -360,6 +361,7 @@ function TeamPanel({
           )}
           <TeamMemberList
             rows={rows}
+            goal={prepare.draft.trim()}
             onRows={next => setRows(next)}
             catalog={catalog}
             deviceId={deviceId}
@@ -397,6 +399,17 @@ function TeamPanel({
         </InlineNotice>
       )}
 
+      {prepare.figureIssue && (
+        <InlineNotice
+          tone="warn"
+          action={
+            <Button size="xs" onClick={() => close()}>
+              {TEAM_COPY.backToDraft}
+            </Button>
+          }>
+          {prepare.figureIssue}
+        </InlineNotice>
+      )}
       <footer className="team-panel-foot">
         {splitWay === 'manual' ? (
           <span className="team-panel-split-hint" />
@@ -412,7 +425,7 @@ function TeamPanel({
                 size="sm"
                 variant="primary"
                 type="submit"
-                disabled={!prepare.open || splitBlockReason !== undefined || locked}
+                disabled={!!prepare.figureIssue || !prepare.open || splitBlockReason !== undefined || locked}
                 loading={splitting}>
                 {autoTeam ? TEAM_COPY.sendAutoTeam : TEAM_COPY.sendSplit}
               </Button>
@@ -423,7 +436,7 @@ function TeamPanel({
             size="sm"
             variant="primary"
             type="submit"
-            disabled={!tasks || acceptOver || status.state === 'unknown'}
+            disabled={!!prepare.figureIssue || !tasks || acceptOver || status.state === 'unknown'}
             loading={status.state === 'sending'}>
             {TEAM_COPY.start}
           </Button>

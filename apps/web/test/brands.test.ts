@@ -4,12 +4,12 @@ import { describe, expect, it } from 'vitest'
 import { AGENT_PRESETS, PROVIDER_PRESETS } from '@latch-code/protocol'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { GLYPHS, HARNESS_MARKS, PROVIDER_MARKS, harnessArt, presetOf, providerArt } from '../src/brands.ts'
+import { GITHUB_MARK, GLYPHS, HARNESS_MARKS, PROVIDER_MARKS, harnessArt, presetOf, providerArt } from '../src/brands.ts'
 import { GlyphTile, MarkTile, ProviderTile } from '../src/components/BrandTile.tsx'
 
 const assets = new URL('../src/assets/brands/', import.meta.url)
 const files = readdirSync(assets).filter(name => !name.startsWith('.'))
-const marks = [...Object.values(HARNESS_MARKS), ...Object.values(PROVIDER_MARKS)]
+const marks = [GITHUB_MARK, ...Object.values(HARNESS_MARKS), ...Object.values(PROVIDER_MARKS)]
 /** The files the mapping names. They are imported `?no-inline`, so the page loads each file as it is, never re-encoded. */
 const named = new Set(
   marks.flatMap(mark =>

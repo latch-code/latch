@@ -25,6 +25,7 @@ import type { ProjectReorder } from './useProjectReorder.ts'
 
 const COPY = defineCopy(
   {
+    jump: (title: string) => `打开待处理会话「${title}」`,
     newIn: (name: string) => `在 ${name} 中新建会话`,
     newSession: '新会话',
     actions: (name: string) => `${name} 的项目操作`,
@@ -37,6 +38,7 @@ const COPY = defineCopy(
     separator: ' · ',
   },
   {
+    jump: (title: string) => `Open pending session “${title}”`,
     newIn: (name: string) => `New session in ${name}`,
     newSession: 'New session',
     actions: (name: string) => `Project actions for ${name}`,
@@ -88,6 +90,12 @@ export function FoldMark({ mark }: { mark: FoldSummary['mark'] }) {
   )
 }
 
+interface ShelfJump {
+  count: number
+  title: string
+  open: () => void
+}
+
 export interface ProjectNavigationActions {
   onEditProject?: (id: string) => void
 }
@@ -110,6 +118,7 @@ export function ShelfHead({
   onFold,
   count,
   hidden,
+  jump,
   actions,
   className,
   reorder,
@@ -124,12 +133,14 @@ export function ShelfHead({
   count?: number | undefined
   /** What the folded rows carry (`foldSummary`); drawn only while folded. */
   hidden?: FoldSummary | undefined
+  jump?: ShelfJump | undefined
   actions?: ReactNode
   className?: string
   reorder?: ProjectReorder
 }) {
   const [labelRef, cut] = useCutText<HTMLSpanElement>(name)
   const shown = folded ? hidden : undefined
+  const target = shown && jump && (shown.mark === 'waiting' || shown.mark === 'failed') ? jump : undefined
   const hint = [cut && name, shown?.words].filter(Boolean).join(COPY.separator)
   return (
     <div className={className ? `shelf-head ${className}` : 'shelf-head'} data-folded={folded ? '' : undefined}>
@@ -142,9 +153,21 @@ export function ShelfHead({
           <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
         </button>
       </Tooltip>
-      <span className="shelf-tail">
-        {shown && count !== undefined && <FoldMark mark={shown.mark} />}
-        {count !== undefined && <span className="shelf-count">{count}</span>}
+      <span className="shelf-tail" data-pending={target ? '' : undefined}>
+        {target && shown ? (
+          <Tooltip content={COPY.jump(target.title)} describe={false}>
+            <button type="button" className="shelf-jump" aria-label={COPY.jump(target.title)} onClick={target.open}>
+              <FoldMark mark={shown.mark} />
+              <span className="shelf-count">{target.count}</span>
+              <ChevronRightGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        ) : (
+          <>
+            {shown && count !== undefined && <FoldMark mark={shown.mark} />}
+            {count !== undefined && <span className="shelf-count">{count}</span>}
+          </>
+        )}
         {actions && <span className="shelf-actions">{actions}</span>}
       </span>
     </div>
@@ -157,6 +180,7 @@ export function ProjectGroupHeading({
   onFold,
   count,
   hidden,
+  jump,
   onNew,
   onEditProject,
   reorder,
@@ -167,6 +191,7 @@ export function ProjectGroupHeading({
   onFold?: () => void
   count?: number
   hidden?: FoldSummary | undefined
+  jump?: ShelfJump | undefined
   onNew?: () => void
   reorder?: ProjectReorder
 } & ProjectNavigationActions) {
@@ -214,6 +239,7 @@ export function ProjectGroupHeading({
           onFold={onFold}
           count={folded ? count : undefined}
           hidden={hidden}
+          jump={jump}
           actions={actions}
           name={name}
           label={<VisibleText text={name} />}

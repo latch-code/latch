@@ -2011,6 +2011,19 @@ button.summary-file:hover {
   width: var(--sp-48);
   overflow: hidden;
   border-radius: var(--r-6);
+  background: var(--raised);
+}
+.file-output-thumbnail.ui-button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--line);
+  pointer-events: none;
+  transition: box-shadow var(--m-micro) var(--e-micro);
+}
+.file-output-thumbnail.ui-button:hover::after {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .file-output-thumbnail-skeleton {
   position: absolute;
@@ -2023,19 +2036,20 @@ button.summary-file:hover {
   height: 100%;
   object-fit: cover;
   opacity: 0;
-  transition: opacity var(--m-micro) var(--e-micro);
 }
-.file-output-thumbnail img[data-loaded] {
+.file-output-thumbnail img:where([data-loaded]) {
   opacity: 1;
+  transition: opacity var(--m-micro) var(--e-micro);
 }
 .file-output-thumbnail img[data-instant] {
   transition: none;
 }
-:root[data-motion='reduce'] .file-output-thumbnail img {
+:root[data-motion='reduce'] :is(.file-output-thumbnail img, .file-output-thumbnail.ui-button::after) {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .file-output-thumbnail img {
+  .file-output-thumbnail img,
+  .file-output-thumbnail.ui-button::after {
     transition: none;
   }
 }

@@ -1,4 +1,4 @@
-import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
+import { FileOpenContext, FilePeekContext, FolderOpenContext } from '../preview/fileContext.ts'
 import { createContext, useContext, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { AppWindow } from 'lucide-react'
 import {
@@ -30,6 +30,8 @@ const CHIP_COPY = defineCopy(
   {
     file: '文件',
     folder: '文件夹',
+    peek: '临时查看',
+    peekHint: 'Shift + Enter 临时查看',
     preview: (name: string) => `预览文件：${name}`,
     openFolder: (name: string) => `打开文件夹：${name}`,
     folderMenu: (name: string) => `文件夹：${name}`,
@@ -37,6 +39,8 @@ const CHIP_COPY = defineCopy(
   {
     file: 'File',
     folder: 'Folder',
+    peek: 'Quick preview',
+    peekHint: 'Shift + Enter to preview here',
     preview: name => `Preview file: ${name}`,
     openFolder: name => `Open folder: ${name}`,
     folderMenu: name => `Folder: ${name}`,
@@ -69,6 +73,7 @@ interface ChipProps {
   path: string
   rootId?: string
   onPreview?: (button: HTMLButtonElement) => void
+  onPeek?: () => void
   folderLink?: boolean
   actionPath?: string
   /** The link's own text; the path when there is none. */
@@ -93,6 +98,7 @@ export function FileChip(props: ChipProps) {
   const session = useContext(FileSession)
   const files = shellFiles(api)
   const open = useContext(FileOpenContext)
+  const peek = useContext(FilePeekContext)
   const previewFile = useContext(FileMediaContext)
   const openFolder = useContext(FolderOpenContext)
   const inheritedRoot = useContext(FileRootContext)
@@ -107,13 +113,14 @@ export function FileChip(props: ChipProps) {
     : session?.folder
   const nativePath = folder ? absoluteReference(props.path, folder) : props.path
   let preview: ChipProps['onPreview']
+  let onPeek: ChipProps['onPeek']
   if (open && session) {
-    const openReference = (button: HTMLButtonElement) =>
-      previewFile(button, { path: props.path, root: rootId }, () =>
-        open({ sessionId: session.id, reference: props.path, ...(line ? { line } : {}), ...(rootId ? { rootId } : {}) }),
-      )
-    if (!answer) preview = openReference
-    else if (answer.directory && openFolder && known) {
+    const target = { sessionId: session.id, reference: props.path, ...(line ? { line } : {}), ...(rootId ? { rootId } : {}) }
+    const openReference = (button: HTMLButtonElement) => previewFile(button, { path: props.path, root: rootId }, () => open(target))
+    if (!answer) {
+      preview = openReference
+      if (peek && !props.image && !props.prompt) onPeek = () => peek(target)
+    } else if (answer.directory && openFolder && known) {
       preview = async button => {
         const focus = document.activeElement
         const fresh = await known.refreshFolder(props.path, rootId)
@@ -130,12 +137,13 @@ export function FileChip(props: ChipProps) {
       label={props.label ?? props.path}
       actionPath={nativePath}
       onPreview={preview}
+      onPeek={onPeek}
       {...(line ? { line } : {})}
       files={files}
       session={session}
     />
   ) : (
-    <CopyFileChip {...props} folderLink={!!answer} onPreview={preview} />
+    <CopyFileChip {...props} folderLink={!!answer} onPreview={preview} onPeek={onPeek} />
   )
 }
 
@@ -211,6 +219,7 @@ const copySection = (onCopy: () => void): MenuSection => ({
 interface ChipMenuProps extends ChipProps {
   name: string
   checking?: boolean
+  allowPeekMenu?: boolean
   sections: MenuSection[]
   note?: FileNote
   copied: boolean
@@ -226,7 +235,11 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
     <Menu
       label={props.folderLink ? CHIP_COPY.folder : CHIP_COPY.file}
       header={{ title: name, ...(checking ? { meta: FILE_COPY.checking } : {}) }}
-      sections={sections}
+      sections={
+        props.onPeek && props.allowPeekMenu !== false
+          ? [...sections, { id: 'preview', items: [{ id: 'peek', label: CHIP_COPY.peek, icon: EyeGlyph, onSelect: props.onPeek }] }]
+          : sections
+      }
       footer={
         note?.detail ? (
           <Hint className="file-chip-note" lead={<Icon icon={TONE_ICON[note.tone]} size={12} />} label={note.text}>
@@ -246,7 +259,10 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
         return (
           <Tooltip
             content={
-              <span className="file-chip-tip-path">{props.prompt && props.rootId ? `${props.rootId}:${props.path}` : props.path}</span>
+              <>
+                <span className="file-chip-tip-path">{props.prompt && props.rootId ? `${props.rootId}:${props.path}` : props.path}</span>
+                {props.onPeek && <span className="file-chip-peek-hint">{CHIP_COPY.peekHint}</span>}
+              </>
             }>
             <button
               ref={menu.ref}
@@ -256,6 +272,7 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
               data-file-chip=""
               aria-haspopup={menu['aria-haspopup']}
               aria-expanded={menu['aria-expanded']}
+              aria-keyshortcuts={props.onPeek ? 'Shift+Enter' : undefined}
               aria-label={
                 props.folderLink
                   ? props.onPreview
@@ -266,6 +283,20 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
                     : spoken(props)
               }
               onKeyDown={event => {
+                if (
+                  props.onPeek
+                  && event.key === 'Enter'
+                  && event.shiftKey
+                  && !event.metaKey
+                  && !event.ctrlKey
+                  && !event.altKey
+                  && !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (!event.repeat) props.onPeek()
+                  return
+                }
                 if (event.key !== 'ArrowDown' || menu['aria-expanded']) return
                 event.preventDefault()
                 open()
@@ -328,7 +359,7 @@ function CopyFileChip(props: ChipProps) {
           }),
         ]}
         note={
-          props.folderLink
+          props.folderLink || props.onPeek
             ? undefined
             : outdated
               ? { text: FILE_COPY.shellOutdated, tone: 'info' }
@@ -444,6 +475,7 @@ function DesktopFileChip({ files, session, line, ...props }: ChipProps & { files
       <ChipMenu
         {...props}
         name={name}
+        allowPeekMenu={!!(offered?.editor || offered?.quickLook || offered?.open)}
         checking={!props.folderLink && inspection === undefined}
         sections={sections}
         note={props.folderLink ? undefined : (outcome ?? noteOf(inspection, context))}

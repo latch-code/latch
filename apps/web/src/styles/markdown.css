@@ -102,6 +102,83 @@
 .message-content a strong {
   color: inherit;
 }
+/* Reserve space on the first line so the icon never wraps separately from the link's first word. */
+a:has(> .message-link-icon) {
+  position: relative;
+  padding-inline-start: var(--sp-20);
+}
+.message-link-icon {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  height: 1lh;
+  margin-inline-start: calc(-1 * var(--sp-20));
+}
+.message-link-icon .ui-tile-mark {
+  background-color: currentColor;
+}
+.message-link-icon .ui-tile-face {
+  color: inherit;
+}
+.message-link-preview {
+  display: grid;
+  gap: var(--sp-6);
+  overflow-wrap: anywhere;
+}
+.message-link-source,
+.message-link-facts {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.message-link-source > bdi {
+  min-width: 0;
+}
+.message-link-state {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 0 var(--sp-6);
+  border-radius: var(--r-6);
+  background: var(--sunken);
+}
+.message-link-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  font-weight: 500;
+}
+.message-link-path,
+.message-link-facts {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.message-link-facts {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.message-link-checks {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.message-link-checks[data-result='pass'] {
+  color: var(--green);
+}
+.message-link-checks[data-result='fail'] {
+  color: var(--red);
+}
+.message-link-facts:has(.message-link-checks) .message-link-branches {
+  flex-basis: 100%;
+}
+.message-link-branches {
+  color: var(--ink-2);
+  font-family: var(--mono);
+}
 .message-content span.message-image {
   color: var(--muted);
 }

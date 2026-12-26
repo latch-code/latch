@@ -27,7 +27,7 @@ import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from './VisibleText.tsx'
 import { ClientPluginPanel } from './ClientPluginPanel.tsx'
-import { PanelAddMenu, PanelEmpty } from '../panel/PanelChoices.tsx'
+import { PanelAddMenu, PanelEmpty, type ReopenFile } from '../panel/PanelChoices.tsx'
 import { isBundledContextPanel, panelFace, type PanelChoice, type PanelKey } from '../panel/panelTabs.ts'
 import { referenceIcon } from '../fileReference.ts'
 import { SessionContextPanel } from '../panel/SessionContextPanel.tsx'
@@ -154,6 +154,7 @@ export const SessionPanels = memo(function SessionPanels({
   onCompose = () => {},
   files = [],
   activeFile,
+  recentFile,
   onCloseFile,
   onFileResolved,
   onExpand,
@@ -223,6 +224,7 @@ export const SessionPanels = memo(function SessionPanels({
   changesTotals?: { add: number; del: number; files: number }
   files?: FileTab[]
   activeFile?: FileTab
+  recentFile?: ReopenFile
   onSurface?(surface: PanelSurface): void
   onCloseFile?(id: string): void
   onFileResolved?(id: string, file: FileMetadata): void
@@ -425,7 +427,7 @@ export const SessionPanels = memo(function SessionPanels({
           else onCloseTab?.(next as PanelKey)
         }}
         {...(choices && choices.length > 0 && onChoose
-          ? { add: <PanelAddMenu choices={choices} onChoose={choose} trigger={addTrigger} shortcut={addShortcut} /> }
+          ? { add: <PanelAddMenu recent={recentFile} choices={choices} onChoose={choose} trigger={addTrigger} shortcut={addShortcut} /> }
           : {})}
         actions={
           !empty && onExpand ? (
@@ -549,7 +551,11 @@ export const SessionPanels = memo(function SessionPanels({
         ) : showing('overview') ? (
           overview
         ) : empty ? (
-          <PanelEmpty choices={choices ?? []} onChoose={choose} {...(emptyTakesFocus ? { takesFocus: emptyTakesFocus } : {})}>
+          <PanelEmpty
+            recent={recentFile}
+            choices={choices ?? []}
+            onChoose={choose}
+            {...(emptyTakesFocus ? { takesFocus: emptyTakesFocus } : {})}>
             {launcherNote}
           </PanelEmpty>
         ) : null}

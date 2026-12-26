@@ -15,7 +15,7 @@ import { describeFailure } from '../core/securityCopy.ts'
 import { SessionLru, workbenchDeliveryCache } from '../core/sessionCache.ts'
 import { sameJson } from '../core/structuralShare.ts'
 import { spaceOf } from '../sessions.ts'
-import type { ConnectionStatus } from '../core/useHarness.ts'
+import { snapshotAuthority, type ConnectionStatus } from '../core/useHarness.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -83,6 +83,15 @@ export interface DeliveryRead {
   refresh: () => void
 }
 
+/** A link can show the same observation as the workbench only under the exact same Host and device authority. */
+export function workbenchDeliveryScope(snapshot: AppSnapshot): string | undefined {
+  return snapshot.catalog?.features?.gitDelivery === true
+    && readsProjectFiles(snapshot.device.dataScope)
+    && snapshot.device.scopes.includes('view')
+    ? snapshotAuthority(snapshot)
+    : undefined
+}
+
 /** At most twelve authorized Code sessions; the Host deduplicates shared repositories and checks every read. */
 export function useWorkbenchDelivery(
   snapshot: AppSnapshot,
@@ -103,7 +112,7 @@ export function useWorkbenchDelivery(
     return () => clearTimeout(timer)
   }, [loading])
   const [revision, setRevision] = useState(0)
-  const scope = `${snapshot.device.id}:${snapshot.device.dataScope}:${snapshot.device.scopes.join(',')}`
+  const scope = workbenchDeliveryScope(snapshot)
   const idFilter = ids ? ids.join('\0') : null
   const candidates = useMemo(
     () =>
@@ -127,12 +136,7 @@ export function useWorkbenchDelivery(
         .join('|'),
     [candidates],
   )
-  const enabled =
-    active
-    && connection === 'connected'
-    && snapshot.catalog?.features?.gitDelivery === true
-    && readsProjectFiles(snapshot.device.dataScope)
-    && snapshot.device.scopes.includes('view')
+  const enabled = active && connection === 'connected' && scope !== undefined
   useEffect(() => {
     if (!enabled) {
       setLoading(false)
@@ -229,10 +233,7 @@ export function useWorkbenchDelivery(
     }
   }, [api, enabled, scope, signature, revision])
   // A narrower device scope must not expose the previous read for even one render.
-  const scopeAllowed =
-    snapshot.catalog?.features?.gitDelivery === true
-    && readsProjectFiles(snapshot.device.dataScope)
-    && snapshot.device.scopes.includes('view')
+  const scopeAllowed = scope !== undefined
   const stateAuthorized = scopeAllowed && readState?.scope === scope
   const entries = useMemo(() => {
     if (!scopeAllowed) return EMPTY_ENTRIES

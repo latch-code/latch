@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import type { PromptQueueItem, QueuedPromptContent } from '@latch-code/protocol'
 import { ArrowDown, ArrowUp, GripVertical, ListOrdered } from 'lucide-react'
 import {
@@ -135,7 +135,15 @@ function insertion(event: DragEvent, from: number, row: number) {
 }
 
 /** Retain removed rows only for the shared 140ms disclosure exit; their controls are already inert. */
-function QueueRows({ items, render }: { items: PromptQueueItem[]; render(item: PromptQueueItem, index: number): ReactNode }) {
+function QueueRows({
+  items,
+  reveal,
+  render,
+}: {
+  items: PromptQueueItem[]
+  reveal: string | undefined
+  render(item: PromptQueueItem, index: number): ReactNode
+}) {
   const [limit, setLimit] = useState(QUEUE_BATCH)
   const [previous, setPrevious] = useState(items)
   const [rows, setRows] = useState(() => items.map((item, index) => ({ item, index, arrived: false })))
@@ -152,6 +160,9 @@ function QueueRows({ items, render }: { items: PromptQueueItem[]; render(item: P
     .filter(row => row.index < 0)
     .map(row => row.item.id)
     .join(',')
+  // The summary may point beyond the first page. Reveal just enough, keeping subsequent scrolling batched.
+  const required = reveal ? rows.findIndex(row => row.item.id === reveal) + 1 : 0
+  if (required > limit) setLimit(required)
   useEffect(() => {
     if (!leaving) return undefined
     const timer = setTimeout(() => setRows(current => current.filter(row => row.index >= 0)), MOTION.panelExit)
@@ -218,6 +229,19 @@ function SessionQueue({
 }: QueueDrawerProps) {
   const api = useApi()
   const [expanded, setExpanded] = useState(false)
+  const [reveal, setReveal] = useState<string>()
+  const blockedRow = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!reveal) return
+    const row = blockedRow.current
+    const list = row?.closest('.prompt-queue-list')
+    if (row && list) {
+      const top = row.getBoundingClientRect().top - list.getBoundingClientRect().top
+      list.scrollTop += top - (list.clientHeight - row.offsetHeight) / 2
+      row.focus({ preventScroll: true })
+    }
+    setReveal(undefined)
+  }, [reveal])
   const panelId = useId()
   const summaryId = useId()
   const [busy, setBusy] = useState<string | null>(null),
@@ -259,9 +283,10 @@ function SessionQueue({
   }
   const canSteerRun = running && queueControl && !!steerRunId
   const showSteerUnavailable = canSend && running && !canSteerRun && items.some(item => item.state === 'waiting' && !item.delivery)
-  const unknown = items.some(item => item.delivery === 'steer-unknown' || item.delivery === 'uncertain')
-  const dropped = items.some(item => item.state === 'dropped')
-  const parked = items.some(item => item.state === 'parked')
+  const unknown = items.find(item => item.delivery === 'steer-unknown' || item.delivery === 'uncertain')
+  const dropped = items.find(item => item.state === 'dropped')
+  const parked = items.find(item => item.state === 'parked')
+  const blocked = unknown ?? dropped ?? parked
   const status = unknown
     ? COPY.deliveryUnknown
     : dropped
@@ -314,6 +339,7 @@ function SessionQueue({
         aria-describedby={summaryId}
         onClick={() => {
           setDrag(null)
+          if (!expanded) setReveal(blocked?.id)
           setExpanded(open => !open)
         }}>
         <Icon icon={tone ? AlertGlyph : ListOrdered} size={16} />
@@ -327,6 +353,7 @@ function SessionQueue({
         {showSteerUnavailable && <p className="prompt-queue-steer-hint">{COPY.steerUnavailable}</p>}
         <QueueRows
           items={items}
+          reveal={reveal}
           render={(item, index) => {
             const itemPath = `${queuePath}/${encodeURIComponent(item.id)}`
             const previous = items[index - 1]
@@ -378,6 +405,8 @@ function SessionQueue({
             return (
               <div
                 className="prompt-queue-row"
+                ref={item.id === reveal ? blockedRow : undefined}
+                tabIndex={-1}
                 aria-current={selected || undefined}
                 data-dragging={drag?.from === index ? '' : undefined}
                 data-drop={drag?.marker?.row === index ? drag.marker.edge : undefined}
@@ -444,6 +473,9 @@ function SessionQueue({
                     )}
                   </div>
                   {item.state === 'dropped' && <QueueText reason text={COPY.notSent(item.reason ?? COPY.changed)} />}
+                  {(item.delivery === 'steer-unknown' || item.delivery === 'uncertain') && !item.reason && (
+                    <QueueText reason text={COPY.deliveryUnknown} />
+                  )}
                   {(item.state === 'parked' || item.delivery === 'sending')
                     && item.reason
                     && (repeatedPause ? (

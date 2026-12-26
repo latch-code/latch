@@ -95,7 +95,7 @@ interface LineSlots {
   /** Under a line, for a comment on it. */
   annotation?: (line: DiffLine, diff: DiffViewFile) => ReactNode
   /** Marks on a line's row (`selected`: picked for a comment; `noted`: a kept comment covers it). */
-  lineMark?: (line: DiffLine) => 'selected' | 'noted' | undefined
+  lineMark?: (line: DiffLine) => 'selected' | 'noted' | 'match' | undefined
 }
 
 /** Verifies that syntax tokens cover `text` verbatim without allocating an intermediate array or joined string. */
@@ -749,6 +749,7 @@ function DiffFile({
  * itself, unchanged stretches fold into bands, and each line can carry a comment slot.
  */
 export function DiffLines({
+  findLine,
   diff,
   view,
   layout: wanted = 'unified',
@@ -757,7 +758,13 @@ export function DiffLines({
   lineMark,
   sourceLine,
   sourceRef,
-}: LineSlots & { diff: DiffViewFile; view: LineDiff; sourceRef?: RefObject<HTMLDivElement | null>; layout?: 'unified' | 'split' }) {
+}: LineSlots & {
+  findLine?: DiffLine | undefined
+  diff: DiffViewFile
+  view: LineDiff
+  sourceRef?: RefObject<HTMLDivElement | null>
+  layout?: 'unified' | 'split'
+}) {
   const whole = wholeFile(diff, previousState(diff))
   const layout = whole ? 'unified' : wanted
   const language = languageForPath(diff.path)
@@ -767,33 +774,55 @@ export function DiffLines({
   const [all, setAll] = useState(false)
   const tools: RowTools = { diff, marks, before, after, gutter, annotation, lineMark, sourceLine, indent: true }
   const lineCount = view.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0)
-  let budget = all ? Infinity : VISIBLE_LINES
+  // Keep the original page mounted. A search may reveal a distant page, but neither jumping
+  // there nor clearing the query may unmount an editor and discard its unsent text.
+  const [editingPages, setEditingPages] = useState<ReadonlySet<number>>(new Set())
+  const found = findLine && !all ? view.hunks.flatMap(h => h.lines).indexOf(findLine) : -1
+  const pages = new Set([0, ...editingPages])
+  if (found >= VISIBLE_LINES) pages.add(Math.floor(found / VISIBLE_LINES))
   const trailing = view.gaps.find(gap => gap.before === view.hunks.length)
+  const windows: ReactNode[] = []
+  let offset = 0
+  let shown = 0
+  for (const [index, hunk] of view.hunks.entries()) {
+    for (let from = 0; from < hunk.lines.length;) {
+      const page = Math.floor((offset + from) / VISIBLE_LINES)
+      const end = all && !editingPages.size ? hunk.lines.length : Math.min(hunk.lines.length, (page + 1) * VISIBLE_LINES - offset)
+      if (all || pages.has(page)) {
+        const lines = hunk.lines.slice(from, end)
+        const gap = from === 0 ? view.gaps.find(item => item.before === index) : undefined
+        shown += lines.length
+        windows.push(
+          <div
+            className="diff-hunk"
+            key={`${index}:${page}`}
+            onFocusCapture={event => {
+              if (!all && page > 0 && event.target instanceof HTMLTextAreaElement)
+                setEditingPages(previous => (previous.has(page) ? previous : new Set(previous).add(page)))
+            }}>
+            {gap && <GapBand gap={gap} hunks={view.hunks.length} tools={tools} layout={layout} />}
+            {layout === 'split' ? <SplitHunk lines={lines} tools={tools} titled={false} /> : <UnifiedRows lines={lines} tools={tools} />}
+          </div>,
+        )
+      }
+      from = end
+    }
+    offset += hunk.lines.length
+  }
   return (
     <div className="diff-lines" ref={sourceRef} data-layout={layout} data-whole={whole}>
       <div className="diff-table">
-        {view.hunks.map((hunk, index) => {
-          if (budget <= 0) return null
-          const lines = hunk.lines.slice(0, budget)
-          budget -= lines.length
-          const gap = view.gaps.find(item => item.before === index)
-          return (
-            <div className="diff-hunk" key={index}>
-              {gap && <GapBand gap={gap} hunks={view.hunks.length} tools={tools} layout={layout} />}
-              {layout === 'split' ? <SplitHunk lines={lines} tools={tools} titled={false} /> : <UnifiedRows lines={lines} tools={tools} />}
-            </div>
-          )
-        })}
-        {trailing && budget > 0 && <GapBand gap={trailing} hunks={view.hunks.length} tools={tools} layout={layout} />}
+        {windows}
+        {trailing && shown === lineCount && <GapBand gap={trailing} hunks={view.hunks.length} tools={tools} layout={layout} />}
       </div>
-      {!all && lineCount > VISIBLE_LINES && (
+      {shown < lineCount && (
         <button
           type="button"
           className="diff-more"
           onClick={() => {
             setAll(true)
           }}>
-          {COPY.expand(lineCount - VISIBLE_LINES)}
+          {COPY.expand(lineCount - shown)}
         </button>
       )}
     </div>

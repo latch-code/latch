@@ -29,6 +29,7 @@ import { projectName } from '../projects.tsx'
 import {
   filterSessions,
   groupSessions,
+  inAttention,
   inSpace,
   projectOf,
   orderProjectShelves,
@@ -54,7 +55,7 @@ import { shellComputers, type ComputersView } from '../core/shell.ts'
 import { MarkTile } from './BrandTile.tsx'
 import { TeamFold, useFoldedShelves } from './TeamFold.tsx'
 import { Menu, rowOf, type MenuSection } from './overlays.tsx'
-import { SessionRowGlyph, SessionStatus, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
+import { SessionRowGlyph, SessionStatus, approvalSummary, sessionReason, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
 import {
   ChevronRightGlyph,
   Collapse,
@@ -185,6 +186,7 @@ function RowTitleField({ title, onDone }: { title: string; onDone: (next: string
  * row has a second line (the other computers' rows), it carries what waits and the project in 等你处理.
  */
 const SessionItem = memo(function SessionItem({
+  approvalHint,
   task,
   harnessLabel,
   harnessMark,
@@ -211,6 +213,7 @@ const SessionItem = memo(function SessionItem({
   membersHidden,
   onFoldMembers,
 }: {
+  approvalHint?: string | undefined
   /** What the folded members' marks would say. */
   membersHidden?: FoldSummary | undefined
   /** A member of the team of the session above it: drawn one step in, on a thin line down from that session. */
@@ -290,7 +293,7 @@ const SessionItem = memo(function SessionItem({
   const named = harnessArt(harnessMark).kind === 'glyph'
   const model = rowModel(task)
   const gateway = model !== undefined && rowGateway(task)
-  const wait = inWaitingShelf && status.kind === 'waiting' ? waitWords(task) : undefined
+  const wait = inWaitingShelf && status.kind === 'waiting' ? (approvalHint ?? waitWords(task)) : undefined
   const note = unknownNote(task, status)
   // While the connection is down the row says less, not that what it last knew stopped mattering.
   const strong =
@@ -300,6 +303,7 @@ const SessionItem = memo(function SessionItem({
     || showsUnread(status)
     || (status.kind === 'frozen' && waitsOnYou(task))
   const said = statusLabel(status, task.live)
+  const reason = (status.kind === 'waiting' && approvalHint) || sessionReason(task, status)
   const worktree = task.worktree
     ? `${task.worktree.removed ? COPY.worktreeRemoved : COPY.worktree} · ${escapeSecurityText(task.branch ?? task.worktree.branch)}`
     : undefined
@@ -311,6 +315,7 @@ const SessionItem = memo(function SessionItem({
     wait ?? model,
     wait && (project ?? COPY.noProject),
     said,
+    !wait && reason,
     note,
     from && COPY.fromPage(from),
     handoffWaits && COPY.returnPending,
@@ -350,19 +355,30 @@ const SessionItem = memo(function SessionItem({
           </div>
         ) : (
           <Tooltip
-            content={rowHint([
-              title,
-              said,
-              // An ended row's words already count its unknown results; a failed one's do not.
-              status.kind === 'failed' && note,
-              status.kind === 'frozen' && frozen,
-              time,
-              engine,
-              model,
-              gateway && COPY.gatewayRoute,
-              inPinnedShelf && project,
-              worktree ?? branch,
-            ])}
+            content={
+              reason ? (
+                <span className="session-peek">
+                  <strong>{rowHint([said, reason, status.kind === 'failed' && note])}</strong>
+                  <span>{escapeSecurityText(title)}</span>
+                  <span className="session-peek-origin">
+                    {rowHint([time, engine, model, gateway && COPY.gatewayRoute, project, worktree ?? branch])}
+                  </span>
+                </span>
+              ) : (
+                rowHint([
+                  title,
+                  said,
+                  status.kind === 'failed' && note,
+                  status.kind === 'frozen' && frozen,
+                  time,
+                  engine,
+                  model,
+                  gateway && COPY.gatewayRoute,
+                  inPinnedShelf && project,
+                  worktree ?? branch,
+                ])
+              )
+            }
             describe={false}>
             <button
               ref={main}
@@ -609,6 +625,12 @@ const SessionGroupView = memo(function SessionGroupView({
     rowStatus(task, { unread: task.id !== selectedId && isUnread(task), stopping: cancelling.has(task.id), frozen: frozen !== null })
   // Folded, the header says what its rows' marks would: what waits, failed, runs or is new in there.
   const hidden = folded ? foldSummary(group.tasks.map(statusOf)) : undefined
+  // Follow the Host's attention group, including unseen failures. Never decide anything from a shelf.
+  const pending = folded && !others.length ? group.tasks.filter(inAttention) : []
+  const next = pending[pending.findIndex(task => task.id === selectedId) + 1] ?? pending[0]
+  const jump = next
+    ? { count: pending.length, title: escapeSecurityText(next.title || COPY.untitled), open: () => onSelect(next.id) }
+    : undefined
   // And 展开显示 says the same of the sessions past the cut, with the members under them.
   const moreHidden =
     more && !whole && !folded
@@ -656,6 +678,7 @@ const SessionGroupView = memo(function SessionGroupView({
         from={originTitle(task, snapshot)}
         key={task.id}
         task={task}
+        approvalHint={approvalSummary(snapshot, task)}
         harnessLabel={harness.label}
         harnessMark={harness.mark}
         project={project && projectName(project)}
@@ -693,6 +716,7 @@ const SessionGroupView = memo(function SessionGroupView({
             onFold={onFold}
             count={count}
             hidden={hidden}
+            jump={jump}
             onNew={workspaceId && onNewIn ? () => onNewIn(workspaceId) : undefined}
             onEditProject={onEditProject}
           />
@@ -710,6 +734,7 @@ const SessionGroupView = memo(function SessionGroupView({
             onFold={onFold}
             count={(waiting && count > 0) || folded ? count : undefined}
             hidden={hidden}
+            jump={jump}
             name={group.label}
             actions={
               group.id === 'other' && onNewWithoutProject ? (

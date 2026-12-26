@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
+import { useContext, useState, type MouseEventHandler, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, Presentation, Sheet } from 'lucide-react'
 import type { FileChange, FileObservationReason } from '@latch-code/protocol'
 import {
@@ -15,22 +15,12 @@ import {
   WarningGlyph,
 } from '@latch-code/ui'
 import { FileOpenContext } from '../preview/fileContext.ts'
-import {
-  invalidateFileMedia,
-  isImageLoaded,
-  markImageLoaded,
-  peekFileMediaThumb,
-  resolveFileImageCached,
-  unmarkImageLoaded,
-  useMediaLoadSlot,
-} from '../preview/mediaCache.ts'
-import { useSeen } from '../preview/viewportGate.ts'
+import { useFileThumbnail } from '../preview/useFileThumbnail.ts'
 import { OutputsOpenContext } from '../conversation/changesLink.ts'
 import { FileSession } from './FileChip.tsx'
 import { FileMediaContext } from './FileReferences.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
-import { useApi } from '../core/hostScope.tsx'
 
 const INLINE_LIMIT = 12
 
@@ -106,53 +96,20 @@ const KIND_ICONS: Record<string, IconComponent> = {
   video: FileVideo,
 }
 function OutputThumbnail({ file, active, onOpen }: { file: FileChange; active: boolean; onOpen: MouseEventHandler<HTMLButtonElement> }) {
-  const api = useApi()
   const session = useContext(FileSession),
     open = useContext(FileOpenContext)
-  const anchor = useRef<HTMLSpanElement>(null)
-  const imgRef = useRef<HTMLImageElement>(null)
-  const key = `${session?.id ?? ''}\n${file.root}\n${file.path}`
-  const [value, setValue] = useState<{ key: string; url: string; thumbUrl?: string; width: number; height: number }>()
-  const [fallbackKey, setFallbackKey] = useState('')
-  const [loadedSrc, setLoadedSrc] = useState<string>()
-  const [failureKey, setFailureKey] = useState('')
-  const seen = useSeen(anchor)
-  const cached = session && open ? peekFileMediaThumb(api, session.id, file.path, file.root, 360) : undefined
-  const resolved = value?.key === key ? value : cached ? { key, ...cached } : undefined
-  const displaySrc = resolved ? (fallbackKey === key || !resolved.thumbUrl ? resolved.url : resolved.thumbUrl) : undefined
-  const cachedReady = !!displaySrc && (typeof window === 'undefined' || isImageLoaded(displaySrc))
-  const loaded = cachedReady || (!!displaySrc && loadedSrc === displaySrc)
-  const { src: imageSrc, done } = useMediaLoadSlot(active && failureKey !== key ? displaySrc : undefined, loaded, imgRef)
+  const enabled = Boolean(session && open)
+  const { anchorRef, resolved, failed, ready, imgProps } = useFileThumbnail({
+    sessionId: session?.id,
+    root: file.root,
+    path: file.path,
+    enabled,
+    active,
+  })
 
-  useEffect(() => {
-    if (!active || !session || !open || !seen || resolved || failureKey === key) return
-    const controller = new AbortController()
-    void resolveFileImageCached(api, session.id, file.path, file.root, controller.signal, { thumbMax: 360 }).then(
-      image => {
-        if (!controller.signal.aborted) setValue({ key, ...image })
-      },
-      () => {
-        if (!controller.signal.aborted) setFailureKey(key)
-      },
-    )
-    return () => {
-      controller.abort()
-    }
-  }, [active, seen, resolved, failureKey, key, session, open, file.path, file.root, api])
-
-  useLayoutEffect(() => {
-    if (!imageSrc || loaded) return
-    const element = imgRef.current
-    if (element?.complete && element.naturalWidth > 0) {
-      markImageLoaded(imageSrc)
-      done()
-      setLoadedSrc(imageSrc)
-    }
-  }, [loaded, imageSrc, done])
-
-  if (failureKey === key || !session || !open) return null
+  if (failed || !enabled) return null
   return (
-    <span ref={anchor} className={resolved ? 'file-output-picture' : 'file-output-picture-pending ui-skeleton'}>
+    <span ref={anchorRef} className={resolved ? 'file-output-picture' : 'file-output-picture-pending ui-skeleton'}>
       {resolved && (
         <Button
           size="xs"
@@ -161,35 +118,8 @@ function OutputThumbnail({ file, active, onOpen }: { file: FileChange; active: b
           aria-label={COPY.previewImage(file.path)}
           aria-haspopup="dialog"
           onClick={onOpen}>
-          {!loaded && <span className="file-output-thumbnail-skeleton ui-skeleton" aria-hidden="true" />}
-          <img
-            ref={imgRef}
-            data-loaded={loaded ? '' : undefined}
-            data-instant={cachedReady ? '' : undefined}
-            src={imageSrc}
-            alt=""
-            width={resolved.width}
-            height={resolved.height}
-            loading={loaded ? 'lazy' : 'eager'}
-            decoding="async"
-            onLoad={() => {
-              if (!imageSrc) return
-              markImageLoaded(imageSrc)
-              done()
-              setLoadedSrc(imageSrc)
-            }}
-            onError={() => {
-              if (!imageSrc) return
-              unmarkImageLoaded(imageSrc)
-              done()
-              if (resolved.thumbUrl && fallbackKey !== key) {
-                setFallbackKey(key)
-                return
-              }
-              invalidateFileMedia(api, session.id, file.path, file.root)
-              setFailureKey(key)
-            }}
-          />
+          {!ready && <span className="file-output-thumbnail-skeleton ui-skeleton" aria-hidden="true" />}
+          <img {...imgProps} />
         </Button>
       )}
     </span>

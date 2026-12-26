@@ -11,6 +11,8 @@ import {
   finalReply,
   inputLine,
   missedRuns,
+  recentRunChange,
+  nextRunClock,
   NEW_SCHEDULE,
   newScheduleDraft,
   runReason,
@@ -152,6 +154,25 @@ describe('a schedule on the page', () => {
       tone: 'warn',
       reason: '开启它的设备已不能运行任务',
     })
+  })
+
+  it('compares consecutive runs without counting skipped times, uncertain outcomes or manual retries as failures', () => {
+    expect(recentRunChange([run('failed'), run('completed')])).toEqual({ text: '上次完成，本次失败', recovered: false })
+    expect(recentRunChange([run('completed'), run('failed')])?.recovered).toBe(true)
+    expect(recentRunChange([run('failed'), run('failed'), run('skipped'), run('failed')])?.text).toBe('最近 2 次运行均失败')
+    for (const before of [run('missed'), run('unknown'), run('waiting'), { ...run('failed'), trigger: 'manual' as const }])
+      expect(recentRunChange([run('failed'), before])).toBeUndefined()
+    expect(recentRunChange([run('failed')])).toBeUndefined()
+    expect(recentRunChange([run('completed'), run('completed')])).toBeUndefined()
+  })
+
+  it('shows the Host calendar date for the confirmed next run only when its zone differs', () => {
+    const at = '2026-01-01T01:30:00.000Z'
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone
+    expect(nextRunClock(at, zone)).toBeUndefined()
+    expect(nextRunClock(at, 'Invalid/Zone')).toBeUndefined()
+    if (zone !== 'America/New_York') expect(nextRunClock(at, 'America/New_York')).toBe('12-31 20:30 · America/New_York')
+    else expect(nextRunClock(at, 'Asia/Tokyo')).toBe('01-01 10:30 · Asia/Tokyo')
   })
 
   it('counts the times missed since the last run that happened, with why', () => {

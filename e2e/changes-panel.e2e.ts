@@ -553,6 +553,108 @@ it('shows nothing of the last scope under the next label, keeps a list a failed 
   }
 })
 
+it('finds changed lines across files, then reopens only viewed files whose actual revision changed', async () => {
+  const host = await startTestHost({ demo: false, plugins: [writer] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const sessionId = await session(host)
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    const files = [
+      file('a.ts', { status: 'A', add: 810, del: 0 }),
+      file('b.test.ts'),
+      file('c.env', { secret: true, add: undefined, del: undefined }),
+    ]
+    let version = 'v1'
+    const reads: string[] = []
+    await page.route(/\/link\/api\/tasks\/[^/]+\/changes(\/(file|turns))?(\?|$)/u, route => {
+      const url = new URL(route.request().url())
+      if (url.pathname.endsWith('/turns')) return route.fulfill({ json: { turns: [settled()] } })
+      if (url.pathname.endsWith('/file')) {
+        const name = url.searchParams.get('path')!
+        const changed = files.find(f => f.path === name)!
+        reads.push(name)
+        const detail = DETAIL(changed)
+        if (name === 'a.ts')
+          detail.hunks = [
+            {
+              oldStart: 0,
+              oldLines: 0,
+              newStart: 1,
+              newLines: 810,
+              lines: Array.from({ length: 810 }, (_, i) => ({
+                kind: 'add' as const,
+                newLine: i + 1,
+                text: i === 699 ? 'BrowserWindow(distantMatch)' : String(i + 1),
+              })),
+            },
+          ]
+        return route.fulfill({ json: { ...detail, turnId: TURN, revision: name === 'a.ts' ? version : 'same' } })
+      }
+      return route.fulfill({ json: turnList({ files, totals: { files: 3, add: 811, del: 1 } }) })
+    })
+    await openBrowser(page, host, sessionId)
+    await showChanges(page)
+    const panel = page.locator('.changes-panel')
+    const viewed = (name: string) => panel.getByRole('checkbox', { name: '已阅 ' + name, exact: true })
+    await viewed('a.ts').waitFor()
+    await panel.getByRole('button', { name: '改动统计' }).click()
+    await page.locator('.changes-groups summary', { hasText: '测试' }).click()
+    await page.locator('.changes-groups').getByRole('button', { name: 'b.test.ts' }).waitFor()
+    await page.locator('.changes-groups').screenshot({ path: join(OUT, 'review-groups.png'), animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await panel.getByRole('button', { name: '查找改动行' }).click()
+    const input = panel.getByRole('searchbox', { name: '查找改动行' })
+    const editor = panel.getByRole('textbox', { name: '反馈', exact: true })
+    await panel.getByRole('button', { name: '反馈第 5 行', exact: true }).click()
+    await editor.fill('keep the first comment')
+    await input.fill('distantMatch')
+    await input.press('Enter')
+    await panel.locator('[data-mark="match"].diff-add').waitFor()
+    await input.press('Escape')
+    expect(await editor.inputValue()).toBe('keep the first comment')
+    await editor.press('Escape')
+    await input.fill('distantMatch')
+    await input.press('Enter')
+    await panel.getByRole('button', { name: '反馈第 700 行', exact: true }).click()
+    await editor.fill('keep the distant comment')
+    await input.press('Escape')
+    expect(await editor.inputValue()).toBe('keep the distant comment')
+    await editor.press('Escape')
+    await input.fill('BrowserWindow')
+    await panel.getByRole('button', { name: '再展开 1 个文件' }).click()
+    await panel.getByText('已查 2 / 2').waitFor()
+    await panel.getByText('3 行匹配', { exact: true }).waitFor()
+    await panel.screenshot({ path: join(OUT, 'review-find.png'), animations: 'disabled' })
+    await panel.getByRole('checkbox', { name: '只查新增行' }).check()
+    await input.press('Enter')
+    await input.press('Enter')
+    await panel.locator('.changes-file').filter({ hasText: 'b.test.ts' }).locator('[data-mark="match"].diff-add').first().waitFor()
+    await input.press('Escape')
+    expect(await input.inputValue()).toBe('')
+    await input.press('Escape')
+    await expect.poll(() => panel.locator('.changes-file[data-open]').count()).toBe(1)
+    await viewed('a.ts').check()
+    await panel.getByRole('button', { name: '下一个未阅文件' }).click()
+    await viewed('b.test.ts').check()
+    await panel.getByText('已阅 2 / 2').waitFor()
+    version = 'v2'
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await panel.getByText('又有改动').waitFor()
+    await panel.getByText('已阅 1 / 2').waitFor()
+    await panel.screenshot({ path: join(OUT, 'review-changed.png'), animations: 'disabled' })
+    await expect.poll(() => viewed('b.test.ts').isChecked()).toBe(true)
+    await expect.poll(() => viewed('a.ts').isChecked()).toBe(false)
+    expect(await panel.locator('.changes-file[data-open]').count()).toBe(1)
+    expect(reads).not.toContain('c.env')
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
 it('keeps a very long list quick: a window of tree rows, a page of file rows, each diff read on demand', async () => {
   const host = await startTestHost({ demo: false, plugins: [writer] })
   const browser = await chromium.launch(browserLaunchOptions())

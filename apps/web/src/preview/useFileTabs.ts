@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { createRef, useEffect, useState, type RefObject } from 'react'
 import type { FileContext, FileMetadata } from '@latch-code/protocol'
 import { storageScope, type HostRef } from '../core/apiHost.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -19,14 +19,42 @@ export interface FileTab {
   id: string
   target: PreviewTarget
   file?: FileMetadata
+  readingLine?: RefObject<number | null>
+  previousVersion?: string
   /** Produced by a turn and not looked at yet. Kept in memory: a reload forgets it. */
   fresh?: boolean
   diffFocus?: FileDiffFocus
   /** Opened from a recorded tool diff that cannot use Host file preview (outside session roots or preview disabled). */
   recordedOnly?: boolean
 }
-type ContextTabs = { context: FileContext; tabs: FileTab[]; selected?: string; treeView?: FileTreeView }
+type ClosedFile = { target: PreviewTarget; version?: string; diffFocus?: FileDiffFocus }
+type ContextTabs = { context: FileContext; tabs: FileTab[]; selected?: string; treeView?: FileTreeView; closed?: ClosedFile[] }
 const MAX_TABS = 6
+/** Only resolved project paths. Never retain a file handle, attachment, secret or editor draft in this history. */
+export function closedFile(tab: FileTab): ClosedFile | undefined {
+  const { file, target } = tab
+  // A tool edit comes from the authorized conversation history and never needed a Host file handle.
+  if (!file && target.view === 'changes' && target.rootId && tab.diffFocus && !tab.recordedOnly) return { target, diffFocus: tab.diffFocus }
+  if (!file || file.secret || file.attachmentId || file.source === 'attachment' || file.folder !== undefined || tab.recordedOnly) return
+  const line = tab.readingLine?.current ?? target.line
+  return {
+    target: { ...target, reference: file.path, rootId: file.root, ...(line ? { line } : {}) },
+    version: file.etag,
+    ...(tab.diffFocus ? { diffFocus: tab.diffFocus } : {}),
+  }
+}
+
+/** Disambiguate identically named files in a multi-folder project without disclosing the absolute path. */
+export function closedFileName({ target }: ClosedFile, folders: readonly { id: string; path: string }[] | undefined) {
+  if (!folders || folders.length < 2 || !target.rootId) return target.reference
+  const names = folders.map(folder => folder.path.split('/').findLast(Boolean))
+  const root = names[folders.findIndex(folder => folder.id === target.rootId)]
+  return (root && names.indexOf(root) === names.lastIndexOf(root) ? root : target.rootId) + '/' + target.reference
+}
+
+function withoutTarget(history: ClosedFile[] | undefined, target: PreviewTarget): ClosedFile[] {
+  return (history ?? []).filter(item => item.target.reference !== target.reference || item.target.rootId !== target.rootId)
+}
 const looked = (tab: FileTab): FileTab => {
   const { fresh: _fresh, ...rest } = tab
   return rest
@@ -203,14 +231,15 @@ export function useFileTabs(deviceId: string, context: FileContext | null, autho
     const currentKey = context ? fileContextKey(context) : undefined
     const state = currentKey ? contexts[currentKey] : undefined
     const tabs = state?.tabs ?? []
-    return {
+    const controls = {
       tabs,
+      recent: state?.closed?.[0],
       active: tabs.find(tab => tab.id === state?.selected),
       treeView: state?.treeView,
       setTreeView(treeView: FileTreeView) {
         if (context) update(context, state => ({ ...state, treeView }))
       },
-      open(target: PreviewTarget, options?: { diffFocus?: FileDiffFocus; recordedOnly?: boolean }) {
+      open(target: PreviewTarget, options?: { diffFocus?: FileDiffFocus; recordedOnly?: boolean; previousVersion?: string }) {
         const targetContext = contextOf(target)
         const matches = (tab: FileTab) =>
           (tab.target.reference === target.reference
@@ -229,13 +258,14 @@ export function useFileTabs(deviceId: string, context: FileContext | null, autho
             const nextTarget = 'sessionId' in target ? { ...target, view: target.view ?? ('preview' as const) } : target
             const tab: FileTab = {
               id: existing?.id ?? crypto.randomUUID(),
-              ...(existing?.file ? { file: existing.file } : {}),
+              ...(existing?.file ? { file: existing.file, readingLine: createRef<number>() } : {}),
               target: nextTarget,
               ...(options?.diffFocus ? { diffFocus: options.diffFocus } : {}),
               ...(options?.recordedOnly ? { recordedOnly: true } : {}),
+              ...(options?.previousVersion ? { previousVersion: options.previousVersion } : {}),
             }
             const kept = state.tabs.filter(item => item.id !== tab.id && (existing || item.id !== room?.id))
-            return { ...state, tabs: [...kept, tab].slice(-MAX_TABS), selected: tab.id }
+            return { ...state, closed: withoutTarget(state.closed, target), tabs: [...kept, tab].slice(-MAX_TABS), selected: tab.id }
           })
         const leaving = room && current.find(tab => tab.id === room.id)
         if (room?.ask && sessionId && leaving && requestDrop(sessionId, [tabDraftKey(leaving)], go)) return
@@ -273,7 +303,16 @@ export function useFileTabs(deviceId: string, context: FileContext | null, autho
         if (!context) return
         const tab = tabs.find(item => item.id === id)
         const go = () => {
-          update(context, state => ({ ...state, ...closeTab(state.tabs, state.selected, id) }))
+          update(context, state => {
+            const closing = state.tabs.find(item => item.id === id)
+            if (!closing) return state
+            const recent = closedFile(closing)
+            return {
+              ...state,
+              ...closeTab(state.tabs, state.selected, id),
+              ...(recent ? { closed: [recent, ...withoutTarget(state.closed, recent.target)].slice(0, MAX_TABS) } : {}),
+            }
+          })
           then?.()
         }
         if (context.kind === 'session' && tab && requestDrop(context.sessionId, [tabDraftKey(tab)], go)) return
@@ -297,9 +336,29 @@ export function useFileTabs(deviceId: string, context: FileContext | null, autho
                   : tab.target.reference === file.path && tab.target.rootId === file.root
                     ? tab.target
                     : { ...tab.target, reference: file.path, rootId: file.root }
-              return { ...tab, file, target }
+              return {
+                ...tab,
+                file,
+                target,
+                readingLine: tab.file?.etag === file.etag && tab.readingLine ? tab.readingLine : createRef<number>(),
+              }
             }),
+            // A late resolution of a tab just closed must not remove its recovery entry.
+            closed: state.tabs.some(tab => tab.id === id)
+              ? withoutTarget(state.closed, targetIn(context, file.path, file.root))
+              : state.closed,
           }))
+      },
+    }
+    return {
+      ...controls,
+      reopen() {
+        const recent = controls.recent
+        if (recent)
+          controls.open(recent.target, {
+            ...(recent.version ? { previousVersion: recent.version } : {}),
+            ...(recent.diffFocus ? { diffFocus: recent.diffFocus } : {}),
+          })
       },
     }
   }

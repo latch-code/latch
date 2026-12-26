@@ -22,6 +22,7 @@ import { Banner } from '../components/Banner.tsx'
 import { JumpLatest } from '../components/JumpLatest.tsx'
 import { ConversationRail } from '../components/ConversationRail.tsx'
 import { Transcript } from '../components/Transcript.tsx'
+import { FilePeek } from '../components/FilePeek.tsx'
 import { ReplyDraftActions } from '../components/MessageRow.tsx'
 import { MoveHistory } from '../conversation/HarnessMove.tsx'
 import { FillPlace } from '../panel/terminal/fills.ts'
@@ -82,7 +83,7 @@ import { useTopicResults } from '../agents/TopicResults.tsx'
 import { agentDeliveryWords, findAgent, speakerOf } from '../agents/model.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
-import { snapshotScope } from '../core/useHarness.ts'
+import { snapshotAuthority, snapshotScope } from '../core/useHarness.ts'
 import { useEditFrom } from '../conversation/EditFrom.tsx'
 import { sendingMessageFor, type SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { SendingMessage } from '../components/SendingMessage.tsx'
@@ -92,6 +93,7 @@ import { GenerativeUiActionContext, type GenerativeUiActions } from '../generati
 import { GenerativeUiStage } from '../generative-ui/GenerativeUiStage.tsx'
 import { GenerativeUiStageProvider } from '../generative-ui/stageContext.tsx'
 import { useHostNow } from '../core/hostClock.ts'
+import { workbenchDeliveryScope } from './useWorkbenchEvidence.ts'
 
 const COPY = defineCopy(
   {
@@ -1139,50 +1141,67 @@ export function ConversationView({
                                         <ReplyDraftActions.Provider value={replyDraftActions}>
                                           <SentCatalogue.Provider value={sentCatalogue}>
                                             <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
-                                              <Transcript
-                                                detail={current}
-                                                refreshingHistory={historyRefresh !== undefined}
-                                                retained={shell.retainedDetail}
-                                                projectSessionContext={projectContext}
-                                                live={shell.liveDetail}
-                                                observeStream={showTranscript && frozenAt === undefined}
-                                                projection={projection}
-                                                wrapSourceTurn={sourceReplies.wrapTurn}
-                                                replyViewport={reading.containerRef}
-                                                getReadingMessageId={reading.getReadingMessageId}
-                                                onSource={choose}
-                                                failureSteps={failureSteps}
-                                                checkUnknown={access.scopes.has('run')}
-                                                onFailureStep={handleFailureStep}
-                                                onCopyError={handleCopyError}
-                                                {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
-                                                onFork={canFork ? handleFork : undefined}
-                                                approvals={approvals}
-                                                harnessName={harnessName}
-                                                startingModel={startingModel}
-                                                {...(speaker ? { speaker } : {})}
-                                                login={transcriptLogin}
-                                                harness={topHarness}
-                                                demo={demo}
-                                                active={active}
-                                                changes={transcriptChanges}
-                                                {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
-                                                onReveal={reading.reveal}
-                                                onInspectSubagent={shell.inspectSubagent}
-                                                contextToolMessageId={shell.contextToolMessageId}
-                                                findOpen={findOpen}
-                                                revealMessageId={shell.revealMessageId}
-                                                newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
-                                                {...(handing ? { onHandoff: handOff } : {})}
-                                                {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
-                                                {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
-                                                {...(frozenAt !== undefined ? { frozenAt } : {})}
-                                                cancelling={cancelState === 'cancelling'}
-                                                coarse={coarse}
-                                                providerName={providerName}
-                                                {...(fallbackStart !== undefined ? { fallbackStart } : {})}
-                                                {...(retry ? { retry } : {})}
-                                              />
+                                              <FilePeek
+                                                sessionId={current.summary.id}
+                                                scope={
+                                                  showTranscript
+                                                  && !shell.retainedDetail
+                                                  && access.scopes.has('view')
+                                                  && readsProjectFiles(snapshot.device.dataScope)
+                                                  && catalog?.features?.filePreview
+                                                    ? snapshotAuthority(snapshot)
+                                                    : undefined
+                                                }>
+                                                <Transcript
+                                                  detail={current}
+                                                  deliveryScope={
+                                                    showTranscript && !shell.retainedDetail && shell.canDeliver && !current.summary.archived
+                                                      ? workbenchDeliveryScope(snapshot)
+                                                      : undefined
+                                                  }
+                                                  refreshingHistory={historyRefresh !== undefined}
+                                                  retained={shell.retainedDetail}
+                                                  projectSessionContext={projectContext}
+                                                  live={shell.liveDetail}
+                                                  observeStream={showTranscript && frozenAt === undefined}
+                                                  projection={projection}
+                                                  wrapSourceTurn={sourceReplies.wrapTurn}
+                                                  replyViewport={reading.containerRef}
+                                                  getReadingMessageId={reading.getReadingMessageId}
+                                                  onSource={choose}
+                                                  failureSteps={failureSteps}
+                                                  checkUnknown={access.scopes.has('run')}
+                                                  onFailureStep={handleFailureStep}
+                                                  onCopyError={handleCopyError}
+                                                  {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
+                                                  onFork={canFork ? handleFork : undefined}
+                                                  approvals={approvals}
+                                                  harnessName={harnessName}
+                                                  startingModel={startingModel}
+                                                  {...(speaker ? { speaker } : {})}
+                                                  login={transcriptLogin}
+                                                  harness={topHarness}
+                                                  demo={demo}
+                                                  active={active}
+                                                  changes={transcriptChanges}
+                                                  {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
+                                                  onReveal={reading.reveal}
+                                                  onInspectSubagent={shell.inspectSubagent}
+                                                  contextToolMessageId={shell.contextToolMessageId}
+                                                  findOpen={findOpen}
+                                                  revealMessageId={shell.revealMessageId}
+                                                  newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
+                                                  {...(handing ? { onHandoff: handOff } : {})}
+                                                  {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
+                                                  {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
+                                                  {...(frozenAt !== undefined ? { frozenAt } : {})}
+                                                  cancelling={cancelState === 'cancelling'}
+                                                  coarse={coarse}
+                                                  providerName={providerName}
+                                                  {...(fallbackStart !== undefined ? { fallbackStart } : {})}
+                                                  {...(retry ? { retry } : {})}
+                                                />
+                                              </FilePeek>
                                             </BatchProvider>
                                           </SentCatalogue.Provider>
                                         </ReplyDraftActions.Provider>

@@ -1144,6 +1144,100 @@ describe('private attachments through the composer', () => {
       await context.close()
     }
   })
+  it('references same-name images at the caret and requires an explicit repair after removal', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 930 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    try {
+      await enrollBrowser(page, host, { name: '引用图片', scopes: ['admin'] })
+      await newDraft(page)
+      const form = page.locator('.workbench-home-composer form.composer').filter({ visible: true }).first()
+      const editor = form.getByRole('textbox', { name: '新会话消息', exact: true })
+      const send = form.getByRole('button', { name: '发送', exact: true })
+      const picture = { name: 'ui.png', mimeType: 'image/png', buffer: image }
+      await form.getByLabel('选择附件', { exact: true }).setInputFiles([picture, picture])
+      await editor.fill('比较布局')
+      await setPromptSelection(editor, 2)
+      await form.getByRole('button', { name: '引用图 2 · ui.png', exact: true }).click()
+      await editor.fill('')
+      await editor.fill('引用旧内容【图 1 · 随附第 1 张】【图 2 · 随附第 2 张】')
+      await form
+        .locator('.ui-notice-text')
+        .filter({ hasText: /图 1、图 2 未关联图片/u })
+        .waitFor()
+      await expect.poll(() => editor.locator('[data-figure-issue="missing"]').count()).toBe(2)
+      expect(await send.getAttribute('aria-disabled')).toBe('true')
+      await editor.fill('比较布局')
+      await setPromptSelection(editor, 2)
+      await form.getByRole('button', { name: '引用图 1 · ui.png', exact: true }).click()
+      await form.getByRole('button', { name: '引用图 2 · ui.png', exact: true }).click()
+      const before = '比较【图 1 · 随附第 1 张】【图 2 · 随附第 2 张】布局'
+      await expect.poll(() => promptValue(editor)).toBe(before)
+      expect(await editor.locator('.prompt-chip[data-kind="image"]').count()).toBe(2)
+      await form.locator('.draft-context > summary').click()
+      await form.getByText('随附第 2 张', { exact: true }).waitFor()
+      for (const width of [1440, 820, 320]) {
+        await page.setViewportSize({ width, height: 930 })
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await noHorizontalOverflow(page)
+          await form.screenshot({ path: `test-results/attachments/figure-${width}-${theme}.png`, animations: 'disabled' })
+        }
+      }
+      await form.getByRole('button', { name: '移除附件 ui.png', exact: true }).first().click()
+      expect(await promptValue(editor)).toBe(before)
+      expect(await send.getAttribute('aria-disabled')).toBe('true')
+      await form.getByRole('button', { name: '引用图 2 · ui.png', exact: true }).waitFor()
+      await expect.poll(() => form.locator('.ui-notice-text').allTextContents()).toContain('图 1 未关联图片，图 2 现为第 1 张')
+      await editor.getByRole('img', { name: '图 1 未关联图片', exact: true }).waitFor()
+      await editor.getByRole('img', { name: '图 2 现为第 1 张', exact: true }).waitFor()
+      await noHorizontalOverflow(page, form)
+      await form.screenshot({ path: 'test-results/attachments/figure-removed.png', animations: 'disabled' })
+      await form.getByRole('button', { name: '移除并更新顺序', exact: true }).click()
+      const after = '比较【图 2 · 随附第 1 张】布局'
+      await expect.poll(() => promptValue(editor)).toBe(after)
+      await expect.poll(() => editor.locator('[data-figure-issue]').count()).toBe(0)
+      await editor.locator('.prompt-chip[data-kind="image"][title="【图 2 · 随附第 1 张】"]').waitFor()
+      expect(await send.getAttribute('aria-disabled')).toBeNull()
+      await send.click()
+      await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
+      expect(lastPrompt).toContain(after)
+    } finally {
+      await context.close()
+    }
+  })
+  it('keeps the image binding and requires order repair when switching a home draft to team mode', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 930 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    try {
+      await enrollBrowser(page, host, { name: '团队图片引用', scopes: ['admin'] })
+      await newDraft(page)
+      const form = page.locator('.workbench-home-composer form.composer').filter({ visible: true }).first()
+      const picture = { name: 'ui.png', mimeType: 'image/png', buffer: image }
+      await form.getByLabel('选择附件', { exact: true }).setInputFiles([picture, picture])
+      await form.getByRole('button', { name: '引用图 2 · ui.png', exact: true }).click()
+      await form.getByRole('button', { name: '移除附件 ui.png', exact: true }).first().click()
+      await form.getByRole('button', { name: '更新顺序', exact: true }).waitFor()
+      await page
+        .getByRole('button', { name: /^模式：/u })
+        .filter({ visible: true })
+        .click()
+      await page.getByRole('menuitemradio', { name: /^团队/u }).click()
+      const team = page.locator('form.team-start-box')
+      const editor = team.getByRole('textbox', { name: '要做的事', exact: true })
+      await expect.poll(() => promptValue(editor)).toBe('【图 2 · 随附第 2 张】')
+      await editor.locator('[data-figure-issue="shifted"]').waitFor()
+      await team.getByRole('button', { name: '更新顺序', exact: true }).click()
+      await expect.poll(() => promptValue(editor)).toBe('【图 2 · 随附第 1 张】')
+      await team.getByRole('button', { name: '移除附件 ui.png', exact: true }).click()
+      await editor.locator('[data-figure-issue="missing"]').waitFor()
+      await team.getByRole('button', { name: '移除失效引用', exact: true }).click()
+      await expect.poll(() => promptValue(editor)).toBe('')
+    } finally {
+      await context.close()
+    }
+  })
   it('insets inline notices inside home and session composers and clears stale limit notices on remove', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', reducedMotion: 'reduce' })
     const page = await context.newPage()

@@ -183,3 +183,36 @@
 .file-chip.prompt-chip[aria-expanded='true'] {
   background: var(--content-chip-wash-strong);
 }
+
+.file-chip-peek-hint {
+  display: block;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-caption);
+}
+.file-peek.ui-modal-page {
+  width: min(860px, calc(100vw - 2 * var(--sp-16)));
+  height: min(720px, calc(100dvh - 2 * var(--sp-16)));
+  margin: auto;
+}
+.file-peek > .ui-modal-surface {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--modal-radius);
+  box-shadow: var(--sh-dialog);
+}
+.file-peek-body {
+  min-height: 0;
+  height: 100%;
+  background: var(--canvas);
+  outline: none;
+}
+@media (max-width: 767.98px) {
+  .file-peek.ui-modal-page {
+    width: 100vw;
+    height: 100dvh;
+  }
+  .file-peek > .ui-modal-surface {
+    border: 0;
+    border-radius: 0;
+  }
+}

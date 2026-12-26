@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Button, IconButton, SearchField, TextField, useCopy, CloseGlyph } from '@latch-code/ui'
 
 import { SyntaxLine, useHighlightedTokens } from './HighlightedCode.tsx'
@@ -46,6 +46,7 @@ export function TextPreview({
   path,
   line = 1,
   lineRequest,
+  readingLine,
   sensitive = false,
   paged = false,
 }: {
@@ -54,6 +55,7 @@ export function TextPreview({
   line?: number
   /** A new value asks for `line` again, so choosing the same line twice comes back to it. */
   lineRequest?: unknown
+  readingLine?: RefObject<number | null>
   sensitive?: boolean
   paged?: boolean
 }) {
@@ -105,6 +107,25 @@ export function TextPreview({
     lastRequest.current = lineRequest
     setStart(previous => Math.max(0, Math.min(lines.length - 1, changed ? line - 1 : previous)))
   }, [line, lineRequest, lines.length])
+  useEffect(() => {
+    if (!readingLine || !content.current) return
+    const node = content.current
+    const remember = () => {
+      // Wrapped lines have different heights. Locate the first visible line in the current 200-line window.
+      const top = node.getBoundingClientRect().top
+      let lo = 0,
+        hi = node.children.length
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        if (node.children[mid]!.getBoundingClientRect().bottom <= top) lo = mid + 1
+        else hi = mid
+      }
+      if (lo < node.children.length) readingLine.current = start + lo + 1
+    }
+    remember()
+    node.addEventListener('scroll', remember)
+    return () => node.removeEventListener('scroll', remember)
+  }, [readingLine, start, wrap, text])
   const find = () => {
     if (!query) return
     const index = lines.findIndex((value, index) => index > start && value.toLocaleLowerCase().includes(query.toLocaleLowerCase()))

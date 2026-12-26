@@ -73,6 +73,7 @@ export interface PaletteEntry {
 }
 
 export interface PaletteRow extends PaletteEntry {
+  disabled?: true
   mark?: TextMatch
 }
 
@@ -227,6 +228,7 @@ export function paletteGroups({
   query,
   recent,
   sessions,
+  matchedSessions: pinned = false,
   files,
   agents,
   myAgents = [],
@@ -238,6 +240,8 @@ export function paletteGroups({
   level: PaletteLevel
   query: string
   recent: readonly PaletteEntry[]
+  /** Sessions and computers have already been matched and pinned to their shown positions. */
+  matchedSessions?: boolean
   sessions: readonly PaletteEntry[]
   files?: PaletteSearchState | undefined
   agents: readonly PaletteEntry[]
@@ -250,7 +254,7 @@ export function paletteGroups({
 }): PaletteGroup[] {
   const typed = query.trim()
   if (level === 'computers') {
-    const rows = matchEntries(remote, typed)
+    const rows = pinned ? remote : matchEntries(remote, typed)
     return rows.length
       ? [
           {
@@ -267,8 +271,8 @@ export function paletteGroups({
   }
   if (!typed)
     return [sessionGroup(COPY.recent, [...recent]), { label: COPY.commands, rows: commands.filter(command => command.root) }].filter(shown)
-  const matchedSessions = matchEntries(sessions, typed)
-  const elsewhere = matchEntries(remote, typed)
+  const matchedSessions = pinned ? sessions : matchEntries(sessions, typed)
+  const elsewhere = pinned ? remote : matchEntries(remote, typed)
   const settingsGroup = { label: COPY.settings, rows: matchEntries(settings, typed) }
   const commandsGroup = { label: COPY.commands, rows: matchEntries(commands, typed) }
   // A section found only by a word on its page (密度 under 外观) stays below a command named by the words.

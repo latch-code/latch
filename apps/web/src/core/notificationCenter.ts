@@ -18,7 +18,7 @@ import { defineCopy, plural } from './i18n.ts'
 import { listedAgentMap, retiredAgentChat } from './projection.ts'
 import { readStorage } from './storageKeys.ts'
 
-export type NotificationFilter = 'all' | 'decision' | 'problem' | 'ready'
+export type NotificationFilter = 'all' | 'unread' | 'decision' | 'problem' | 'ready'
 
 export interface NotificationCenterEntry {
   eventId: string
@@ -731,8 +731,18 @@ function summarizeNotificationEntries(candidates: readonly NotificationCenterEnt
 export function filterNotificationEntries(
   entries: readonly NotificationCenterEntry[],
   filter: NotificationFilter,
+  reading?: { eventId: string; slot: number },
 ): NotificationCenterEntry[] {
   if (filter === 'all') return [...entries]
+  if (filter === 'unread') {
+    // Unresolved decisions keep their own queue. Pin only a live row, never a stale copy after dismissal or revocation.
+    const rows = entries.filter(entry => entry.unread && !isActionRequiredEntry(entry))
+    if (reading) {
+      const current = entries.find(entry => entry.eventId === reading.eventId)
+      if (current && !current.unread && !isActionRequiredEntry(current)) rows.splice(reading.slot, 0, current)
+    }
+    return rows
+  }
   return entries.filter(entry => entry.category === filter)
 }
 

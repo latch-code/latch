@@ -6,6 +6,7 @@ import { useApi } from '../../core/hostScope.tsx'
 import { GenerativeUiCard } from '../../generative-ui/GenerativeUiCard.tsx'
 import { useSeen } from '../../preview/viewportGate.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
+import { MessageLink } from '../../components/MessageLink.tsx'
 import { fencedParts } from '../../conversation/fencedParts.ts'
 import { usePacedText } from '../../hooks/usePacedText.ts'
 import { MessageContent, MessageInlineTextContext } from '../../MessageContent.tsx'
@@ -22,9 +23,9 @@ function renderLinkedText(text: string): ReactNode {
     if (start > cursor) out.push(<VisibleText key={`t:${cursor}`} text={text.slice(cursor, start)} />)
     const address = text.slice(start, end)
     out.push(
-      <a key={`a:${start}`} href={address} target="_blank" rel="noopener noreferrer">
+      <MessageLink key={`a:${start}`} href={address}>
         <VisibleText text={address} />
-      </a>,
+      </MessageLink>,
     )
     cursor = end
   }

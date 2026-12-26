@@ -1,11 +1,26 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+} from 'react'
+import { createPortal } from 'react-dom'
 import { motionAllowed } from './changes.ts'
-import { HOLD_MS, HOLD_SLOP, pinLayer, setPopover } from './internal.ts'
+import { HOLD_MS, HOLD_SLOP, mergeRefs, pinLayer, setPopover } from './internal.ts'
 import { EASING, MOTION } from './motion.tsx'
 import { onPointerMoved, pointerStill, watchPointer } from './pointer.ts'
 
 /** Hovering waits this long before a tooltip appears. */
 const HOVER_DELAY = 400
+/** Time to cross the gap between a preview and its link in either direction. */
+const CROSSING_DELAY = 180
 /**
  * After a tooltip hides, another one within this window appears at once and glides from where the last one stood:
  * moving along a toolbar carries one tooltip from button to button.
@@ -35,18 +50,22 @@ const markWarm = (element: HTMLElement) => {
  * trigger for screen readers unless `describe` is false, as for an icon button whose name is already the same text.
  * Touch has no hover: a press and hold on the trigger shows it (the click that ends the hold does not also press the
  * trigger), and the next touch anywhere or a scroll takes it away. A trigger inside a row whose press and hold opens a
- * menu (`data-context-gesture`) leaves the hold to that menu.
+ * menu (`data-context-gesture`) leaves the hold to that menu. The preview variant mounts only while open, outside
+ * the trigger's prose, and lets the pointer cross from the trigger to the card.
  */
 export function Tooltip({
   content,
   shortcut,
-  side = 'top',
+  variant,
+  side = variant === 'preview' ? 'bottom' : 'top',
   describe = true,
   children,
 }: {
   /** Nothing to show: the trigger renders alone, in the same place, so adding a tooltip later never remounts it. */
   content: ReactNode | undefined
   shortcut?: string
+  /** A read-only card outside the text of its trigger. The child must forward a ref to its HTML element. */
+  variant?: 'preview'
   side?: 'top' | 'bottom'
   describe?: boolean
   /** One element; the tooltip listens to it and places itself next to it. */
@@ -57,20 +76,26 @@ export function Tooltip({
   const [open, setOpen] = useState(false)
   if (!active && open) setOpen(false)
   const layer = useRef<HTMLSpanElement>(null)
+  const preview = variant === 'preview'
+  const trigger = useRef<HTMLElement>(null)
+  const child = preview && isValidElement<{ ref?: Ref<HTMLElement> }>(children) ? children : undefined
+  const childRef = child?.props.ref
+  const attach = useCallback((node: HTMLElement | null) => mergeRefs(trigger, childRef)(node), [childRef])
+  const dismissPreview = useRef<() => void>(undefined)
   // Shown because a neighbour's tooltip had just gone: it glides from where that one stood.
   const glide = useRef(false)
 
   // Shown before it is placed: a hidden popover has no size to measure.
   useLayoutEffect(() => {
     const element = layer.current
-    const anchor = element?.previousElementSibling
+    const anchor = preview ? trigger.current : element?.previousElementSibling
     const shown = open && active && anchor?.getAttribute('aria-expanded') !== 'true'
     setPopover(element, shown)
     if (!shown || !element || !anchor) return undefined
     const shouldGlide = glide.current
     glide.current = false
     if (shouldGlide) element.dataset.glide = ''
-    const unpin = pinLayer(anchor, element, { align: 'center', side, gap: 6, watchContent: false })
+    const unpin = pinLayer(anchor, element, { align: preview ? 'start' : 'center', side, gap: 6, watchContent: preview })
     let anim: Animation | undefined
     if (shouldGlide && motionAllowed() && typeof element.animate === 'function') {
       const nextLeft = Number.parseFloat(element.style.left)
@@ -89,13 +114,34 @@ export function Tooltip({
       unpin()
       delete element.dataset.glide
     }
-  }, [open, active, side, content, shortcut])
+  }, [open, active, side, content, shortcut, preview])
+
+  // A preview only exists while open. Keep any descriptions the trigger already had.
+  const described = active && describe && (!preview || open)
+  useLayoutEffect(() => {
+    const anchor = preview ? trigger.current : layer.current?.previousElementSibling
+    if (!described || !anchor) return undefined
+    anchor.setAttribute('aria-describedby', [anchor.getAttribute('aria-describedby'), id].filter(Boolean).join(' '))
+    return () => {
+      const others =
+        anchor
+          .getAttribute('aria-describedby')
+          ?.split(' ')
+          .filter(token => token !== id) ?? []
+      if (others.length > 0) anchor.setAttribute('aria-describedby', others.join(' '))
+      else anchor.removeAttribute('aria-describedby')
+    }
+  }, [described, id, preview])
+
+  useLayoutEffect(() => {
+    if (!open || !preview || !trigger.current || !layer.current || !dismissPreview.current) return undefined
+    return watchPreview(trigger.current, layer.current, dismissPreview.current)
+  }, [open, preview])
 
   useEffect(() => {
     const element = layer.current
-    const anchor = element?.previousElementSibling
-    if (!active || !element || !(anchor instanceof HTMLElement)) return undefined
-    if (describe) anchor.setAttribute('aria-describedby', [anchor.getAttribute('aria-describedby'), id].filter(Boolean).join(' '))
+    const anchor = preview ? trigger.current : element?.previousElementSibling
+    if (!active || !(anchor instanceof HTMLElement)) return undefined
     watchPointer()
     let timer: ReturnType<typeof setTimeout> | undefined
     let holdTimer: ReturnType<typeof setTimeout> | undefined
@@ -150,8 +196,8 @@ export function Tooltip({
     }
     const show = (immediate: boolean) => {
       clearTimeout(timer)
-      if (anchor.getAttribute('aria-expanded') === 'true') return
-      glide.current = !immediate && isWarm()
+      if (anchor.getAttribute('aria-expanded') === 'true' || (preview && layer.current)) return
+      glide.current = !preview && !immediate && isWarm()
       if (immediate || glide.current) setOpen(true)
       else
         timer = setTimeout(() => {
@@ -161,7 +207,7 @@ export function Tooltip({
     /** `glideNext`: a neighbour hovered right after takes over from here; not when a scroll moved the trigger away. */
     const hide = (glideNext = true) => {
       clearTimeout(timer)
-      if (glideNext && element.matches(':popover-open')) markWarm(element)
+      if (glideNext && element?.matches(':popover-open')) markWarm(element)
       setOpen(false)
       stopDismissing()
     }
@@ -183,14 +229,18 @@ export function Tooltip({
       if (event.pointerType === 'touch' && held) return
       stopWait()
       document.removeEventListener('scroll', scrolled, true)
-      hide()
+      // An open preview stays while moving across to the card, handled by watchPreview.
+      if (!preview || !layer.current) hide()
       if (document.activeElement !== anchor) disengage()
     }
-    const outside = (event: Event) => {
-      if (event.type === 'pointerdown' && anchor.contains(event.target as Node)) return
+    const dismiss = () => {
       held = false
       hide()
-      disengage()
+      if (!preview || !anchor.matches(':hover')) disengage()
+    }
+    const outside = (event: Event) => {
+      if (event.type === 'pointerdown' && event.target instanceof Node && anchor.contains(event.target)) return
+      dismiss()
     }
     const stopDismissing = () => {
       document.removeEventListener('pointerdown', outside, true)
@@ -247,10 +297,12 @@ export function Tooltip({
         if (!anchor.matches(':hover')) disengage()
       }
     }
+    if (preview) dismissPreview.current = dismiss
     anchor.addEventListener('pointerenter', enter)
     anchor.addEventListener('pointerdown', down)
     anchor.addEventListener('focus', focus)
     return () => {
+      dismissPreview.current = undefined
       held = false
       start = null
       disengage()
@@ -262,26 +314,63 @@ export function Tooltip({
       anchor.removeEventListener('pointerenter', enter)
       anchor.removeEventListener('pointerdown', down)
       anchor.removeEventListener('focus', focus)
-      const others =
-        anchor
-          .getAttribute('aria-describedby')
-          ?.split(' ')
-          .filter(token => token !== id) ?? []
-      if (others.length > 0) anchor.setAttribute('aria-describedby', others.join(' '))
-      else anchor.removeAttribute('aria-describedby')
     }
-  }, [active, describe, id])
+  }, [active, preview])
 
+  const surface = active && (!preview || open) && (
+    <span ref={layer} id={id} popover="manual" role="tooltip" className="ui-tooltip" data-variant={variant}>
+      <TooltipText content={content} shortcut={shortcut} />
+    </span>
+  )
   return (
     <>
-      {children}
-      {active && (
-        <span ref={layer} id={id} popover="manual" role="tooltip" className="ui-tooltip">
-          <TooltipText content={content} shortcut={shortcut} />
-        </span>
-      )}
+      {child ? cloneElement(child, { ref: attach }) : children}
+      {preview && surface ? createPortal(surface, document.body) : surface}
     </>
   )
+}
+
+// Hovering a new link while another still has keyboard focus should leave just one card on screen.
+let dismissCurrentPreview: (() => void) | undefined
+
+/** Hover can cross onto the preview without giving it focus. Escape still belongs to it from elsewhere. */
+function watchPreview(anchor: HTMLElement, card: HTMLElement, dismiss: () => void) {
+  dismissCurrentPreview?.()
+  dismissCurrentPreview = dismiss
+  let crossing: ReturnType<typeof setTimeout> | undefined
+  const stay = () => clearTimeout(crossing)
+  const leave = (event: PointerEvent) => {
+    if (event.pointerType === 'touch') return
+    stay()
+    crossing = setTimeout(dismiss, CROSSING_DELAY)
+  }
+  const key = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+    event.preventDefault()
+    event.stopPropagation()
+    dismiss()
+  }
+  const scroll = (event: Event) => {
+    if (event.target instanceof Node && event.target.contains(anchor)) dismiss()
+  }
+  for (const node of [anchor, card]) {
+    node.addEventListener('pointerenter', stay)
+    node.addEventListener('pointerleave', leave)
+  }
+  window.addEventListener('keydown', key, true)
+  window.addEventListener('blur', dismiss)
+  document.addEventListener('scroll', scroll, true)
+  return () => {
+    if (dismissCurrentPreview === dismiss) dismissCurrentPreview = undefined
+    stay()
+    for (const node of [anchor, card]) {
+      node.removeEventListener('pointerenter', stay)
+      node.removeEventListener('pointerleave', leave)
+    }
+    window.removeEventListener('keydown', key, true)
+    window.removeEventListener('blur', dismiss)
+    document.removeEventListener('scroll', scroll, true)
+  }
 }
 
 function TooltipText({ content, shortcut }: { content: ReactNode; shortcut?: string }) {
@@ -298,9 +387,9 @@ function TooltipText({ content, shortcut }: { content: ReactNode; shortcut?: str
 }
 
 /** The tooltip's surface on its own, laid out in place: for a static sheet of the design system. */
-export function TooltipSurface({ content, shortcut }: { content: ReactNode; shortcut?: string }) {
+export function TooltipSurface({ content, shortcut, variant }: { content: ReactNode; shortcut?: string; variant?: 'preview' }) {
   return (
-    <span className="ui-tooltip" data-static="">
+    <span className="ui-tooltip" data-static="" data-variant={variant}>
       <TooltipText content={content} shortcut={shortcut} />
     </span>
   )

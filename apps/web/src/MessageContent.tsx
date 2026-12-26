@@ -39,6 +39,7 @@ import {
   resolveFileMediaCached,
 } from './preview/mediaCache.ts'
 import { InlineMedia } from './components/InlineMedia.tsx'
+import { MessageLink } from './components/MessageLink.tsx'
 import { KnownFilesContext, ReplySettled, useKnownFiles } from './components/FileReferences.tsx'
 import { ReplyFileIcon } from './components/ReplyFileIcon.tsx'
 import { hasHiddenCharacters, VisibleText } from './components/VisibleText.tsx'
@@ -1013,14 +1014,14 @@ export function replyComponents(id: string, onOpenFile: ((reference: string) => 
           chip
         )
       }
-      const external = target.kind === 'web'
+      if (target.kind === 'web')
+        return (
+          <MessageLink {...props} href={href} aria-describedby={describedBy} label={textOf(node).trim()}>
+            {label}
+          </MessageLink>
+        )
       return (
-        <a
-          {...props}
-          href={href}
-          aria-describedby={describedBy === 'footnote-label' ? `${id}-footnote-label` : describedBy}
-          target={external ? '_blank' : undefined}
-          rel={external ? 'noopener noreferrer' : undefined}>
+        <a {...props} href={href} aria-describedby={describedBy === 'footnote-label' ? `${id}-footnote-label` : describedBy}>
           {label}
         </a>
       )
@@ -1237,11 +1238,11 @@ const deliveredComponents: Components = {
     </div>
   ),
   img: ({ alt }) => <>{alt || COPY.image}</>,
-  a: ({ href, children }) =>
+  a: ({ href, children, node }) =>
     href ? (
-      <a href={href} target="_blank" rel="noopener noreferrer">
+      <MessageLink href={href} label={textOf(node).trim()}>
         {children}
-      </a>
+      </MessageLink>
     ) : (
       <>{children}</>
     ),

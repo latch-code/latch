@@ -338,8 +338,21 @@
     height: 32px;
     border-radius: var(--r-6);
     background: var(--sunken);
-    box-shadow: inset 0 0 0 1px var(--line);
     overflow: hidden;
+  }
+
+  .outputs-thumb-tile::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--line);
+    pointer-events: none;
+    transition: box-shadow var(--m-micro) var(--e-micro);
+  }
+
+  .outputs-row-hit:hover .outputs-thumb-tile::after {
+    box-shadow: inset 0 0 0 1px var(--line-strong);
   }
 
   .outputs-thumb-skeleton {
@@ -354,11 +367,11 @@
     height: 100%;
     object-fit: cover;
     opacity: 0;
-    transition: opacity var(--m-micro) var(--e-micro);
   }
 
-  .outputs-thumb-tile img[data-loaded] {
+  .outputs-thumb-tile img:where([data-loaded]) {
     opacity: 1;
+    transition: opacity var(--m-micro) var(--e-micro);
   }
 
   .outputs-thumb-tile img[data-instant] {
@@ -533,24 +546,24 @@
     height: 100%;
     object-fit: cover;
     opacity: 0;
-    transition: opacity var(--m-micro) var(--e-micro);
   }
 
-  .outputs-card-media img[data-loaded] {
+  .outputs-card-media img:where([data-loaded]) {
     opacity: 1;
+    transition: opacity var(--m-micro) var(--e-micro);
   }
 
   .outputs-card-media img[data-instant] {
     transition: none;
   }
 
-  :root[data-motion='reduce'] .outputs-thumb-tile img,
-  :root[data-motion='reduce'] .outputs-card-media img {
+  :root[data-motion='reduce'] :is(.outputs-thumb-tile img, .outputs-thumb-tile::after, .outputs-card-media img) {
     transition: none;
   }
 
   @media (prefers-reduced-motion: reduce) {
     .outputs-thumb-tile img,
+    .outputs-thumb-tile::after,
     .outputs-card-media img {
       transition: none;
     }
