@@ -700,12 +700,16 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
 
   it('marks a handoff that got no answer beside what was confirmed, across a restart, and takes off only that request’s mark', async () => {
     const { createHandoffTrail } = require('../src/handoff-trail.cjs') as {
-      createHandoffTrail(options: { directory: string }): { get(sourceKey: string): Promise<Record<string, unknown> | undefined> }
+      createHandoffTrail(options: { directory: string }): {
+        get(sourceKey: string): Promise<Record<string, unknown> | undefined>
+        settled(): Promise<void>
+      }
     }
     const { mkdtemp, readFile, rm } = await import('node:fs/promises')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
     const directory = await mkdtemp(join(tmpdir(), 'latch-handoff-unconfirmed-'))
+    const trails: Array<{ settled(): Promise<void> }> = []
     const ids = ['11111111-2222-3333-4444-555555555555', '22222222-2222-3333-4444-555555555555', '33333333-2222-3333-4444-555555555555']
     try {
       const running = (requestId: string) => ({ status: 200, body: { requestId, targetAgentId: AGENT_ID, status: 'running' } })
@@ -723,7 +727,11 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
         }),
       }
       const options = { senderOf: () => ({ kind: 'full' }), gestureOf: () => true, proxyFor: () => proxy, confirm: vi.fn(async () => true) }
-      const start = () => createSessionHandoffHandler({ ...options, trail: createHandoffTrail({ directory }) })
+      const start = () => {
+        const trail = createHandoffTrail({ directory })
+        trails.push(trail)
+        return createSessionHandoffHandler({ ...options, trail })
+      }
       const input = (requestId: string, sourceKey: string) => ({
         hostId: HOST_ID,
         mode: 'agent',
@@ -772,6 +780,8 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
       await vi.waitFor(async () => expect(await trailOf(later, 'sess-b')).not.toHaveProperty('unconfirmed'))
       expect(await trailOf(later, 'sess-b')).toMatchObject({ agentId: AGENT_ID })
     } finally {
+      // A trail answers before it has written: its folder goes only after its writes.
+      await Promise.all(trails.map(trail => trail.settled()))
       await rm(directory, { recursive: true, force: true })
     }
   })
