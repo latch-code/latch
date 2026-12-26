@@ -24,8 +24,15 @@ interface Trail {
   removeHost(hostId: string): Promise<number>
   settled(): Promise<void>
 }
-const { createHandoffTrail } = require('../src/handoff-trail.cjs') as {
+const trailModule = require('../src/handoff-trail.cjs') as {
   createHandoffTrail(options: { directory: string; now?: () => Date }): Trail
+}
+const trails: Trail[] = []
+/** A trail answers before it has written, so each one made here is kept to wait for its writes before its folder goes. */
+const createHandoffTrail: typeof trailModule.createHandoffTrail = options => {
+  const trail = trailModule.createHandoffTrail(options)
+  trails.push(trail)
+  return trail
 }
 const { createSessionHandoffHandler } = require('../src/session-handoff.cjs') as {
   createSessionHandoffHandler(
@@ -42,6 +49,7 @@ async function directory() {
   return made
 }
 afterEach(async () => {
+  await Promise.all(trails.splice(0).map(trail => trail.settled()))
   await Promise.all(directories.splice(0).map(made => rm(made, { recursive: true, force: true })))
 })
 
