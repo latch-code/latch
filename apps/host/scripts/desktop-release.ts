@@ -13,7 +13,7 @@ const run = promisify(execFile)
  * that started the Host, with this text, and Bonjour registrations of a type outside `NSBonjourServices` may be refused.
  */
 export const LOCAL_NETWORK_USAGE = '让附近已配对的手机找到并直接连接这台 Mac。'
-export const BONJOUR_SERVICES = ['_latch._tcp']
+export const BONJOUR_SERVICES = ['_latch._tcp', '_ssh._tcp']
 
 /** Electron's stock Info.plist asks for these in English; Latch uses none of them, so macOS must have nothing to offer. */
 const UNUSED_USAGE = [

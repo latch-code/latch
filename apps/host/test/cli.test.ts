@@ -174,7 +174,12 @@ describe('installed CLI', () => {
     const dataDir = join(await temporaryDirectory(), 'absent')
     const status = cli({ program: 'latch' })
     expect(await status.latch('status', '--json', '--data-dir', dataDir)).toBe(0)
-    expect(JSON.parse(status.output.stdout)).toEqual({ status: 'stopped', dataDir })
+    expect(JSON.parse(status.output.stdout)).toEqual({
+      status: 'stopped',
+      dataDir,
+      nodeVersion: process.versions.node,
+      nodeCompatible: true,
+    })
     const stop = cli({ program: 'latch' })
     expect(await stop.latch('stop', '--data-dir', dataDir)).toBe(0)
     expect(stop.output.stdout).toContain('没有正在运行的 Host')

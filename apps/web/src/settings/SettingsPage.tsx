@@ -750,6 +750,7 @@ export function SettingsPage({
                               snapshot={effectiveSnapshot}
                               access={effectiveAccess}
                               onChanged={changedTarget}
+                              {...(!isRemoteTarget && ids.includes('computers') ? { onOpenComputers: () => onSection('computers') } : {})}
                             />
                           )}
                           {panel === 'relays' && (

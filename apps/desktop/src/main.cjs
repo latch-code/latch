@@ -47,6 +47,7 @@ const { createLocalUi } = require('./local-ui.cjs')
 // Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
 const sshComputers = require('./ssh-computers.cjs')
 const sshControlMod = require('./ssh-control.cjs')
+const sshDiscoveryMod = require('./ssh-discovery.cjs')
 const { createSshTools, CHANNEL: SSH_TOOL_EVENT } = require('./ssh-tools.cjs')
 const {
   createComputers,
@@ -84,7 +85,8 @@ const { createFileActions } = require('./files.cjs')
 const { createEditors, readEditorChoice, writeEditorChoice } = require('./editors.cjs')
 const { execFile } = require('node:child_process')
 const { packagedHostDataDir, packagedLegacyHostDataDir, packagedNode, startPackagedHost } = require('./packaged.cjs')
-const { createCliLink } = require('./cli-link.cjs')
+const cliLinks = require('./cli-link.cjs')
+const sshReadinessMod = require('./ssh-readiness.cjs')
 const dictationRequests = require('./dictation.cjs')
 const { createNetworkSink } = require('./network.cjs')
 const { createPreviewBrowser, handleBrowserRequests } = require('./browser.cjs')
@@ -151,6 +153,7 @@ const {
   NOTIFICATION_SETTINGS,
   MICROPHONE_SETTINGS,
   SPEECH_SETTINGS,
+  SHARING_SETTINGS,
   unexpectedArguments,
 } = require('./proxy.cjs')
 const { handleOnboardingRequests } = require('./onboarding.cjs')
@@ -179,6 +182,7 @@ function trafficLights() {
 const HOST_SCRIPT = resolve(__dirname, '../../../dist/start.js')
 const DICTATION_HELPER = resolve(__dirname, '../../../dist/native/latch-dictation')
 const PACKAGED_CLI = resolve(__dirname, '../../../../bin/latch')
+const SOURCE_CLI = resolve(__dirname, '../../../dist/bin/latch')
 const CHECK_INTERVAL_MS = 5_000
 /** After a failed request: a short wait gathers the other requests failing with it into one check. */
 const LOST_CHECK_DELAY_MS = 100
@@ -931,19 +935,53 @@ const systemQuit = createSystemQuit()
  * answers the page's lifecycle requests (Settings › 通用). On macOS all of this goes on with no window open: the app
  * keeps running until it is quit. Returns whether macOS opened the app at login, and `watch`, which checks the Host
  * once and then keeps checking it (run after the window opens).
- * @param {{ supervisor: ReturnType<typeof hostSupervisor>, hooks: any, preferences: { keepAwake: boolean } }} input
+/**
+ * @param {{ supervisor: ReturnType<typeof hostSupervisor>, hooks: any, preferences: { keepAwake: boolean }, localHostId: string }} input
  */
-function startLifecycle({ supervisor, hooks, preferences }) {
-  const cli = createCliLink({ target: PACKAGED_CLI, available: app.isPackaged })
+function startLifecycle({ supervisor, hooks, preferences, localHostId }) {
+  const cliTarget = app.isPackaged ? PACKAGED_CLI : SOURCE_CLI
+  const appData = app.getPath('appData')
+  const cliAvailable = async () => {
+    if (app.isPackaged) return true
+    if (argument('latch-user-data')) return false
+    if (!(await sshReadinessMod.matchesDefaultHostDataDir({ hostStatePath, appData }))) return false
+    return lstat(SOURCE_CLI).then(
+      info => info.isFile(),
+      () => false,
+    )
+  }
+  const cli = cliLinks.createCliLink({ target: cliTarget, available: cliAvailable })
+  /** @type {ReturnType<typeof sshReadinessMod.createSshReadiness> | undefined} */
+  let sshReadiness
   ipcMain.handle('latch:cli:get', event => (trusted(event) ? cli.view() : undefined))
   ipcMain.handle('latch:cli:install', async event => {
     if (!trusted(event) || gestures.get(event.sender)?.take() !== true) return undefined
     try {
-      return await cli.install()
+      const installed = await cli.install()
+      sshReadiness?.invalidate?.()
+      return installed
     } catch {
+      sshReadiness?.invalidate?.()
       return { ...(await cli.view()), error: '无法创建命令行链接，请检查 ~/.local/bin 的权限。' }
     }
   })
+  if (process.platform === 'darwin') {
+    const readiness = sshReadinessMod.createSshReadiness({
+      cli,
+      packaged: app.isPackaged,
+      target: cliTarget,
+      appData,
+      localHostId,
+      hostStatePath,
+    })
+    sshReadiness = readiness
+    ipcMain.handle('latch:ssh-readiness:get', event => (trusted(event) ? readiness.inspect() : undefined))
+    ipcMain.handle('latch:ssh-readiness:open-sharing', event =>
+      trusted(event) && gestures.get(event.sender)?.take() === true
+        ? openExternal(SHARING_SETTINGS, mainWindow, { userGesture: true })
+        : false,
+    )
+  }
   const userData = app.getPath('userData')
   const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   let started = false
@@ -2025,6 +2063,38 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (senderOf(event) !== 'full') return refused
     return { ok: true, hosts: await sshComputers.readSshHosts({ home: sshHome() }).catch(() => []) }
   })
+  const sshDiscovery = sshDiscoveryMod.createSshDiscovery()
+  /** @type {Map<number, () => void>} */
+  const discoveryStops = new Map()
+  const stopDiscoveryFor = id => {
+    const stop = discoveryStops.get(id)
+    if (!stop) return
+    discoveryStops.delete(id)
+    stop()
+  }
+  app.on('will-quit', () => sshDiscovery.stopAll())
+  ipcMain.on('latch:computers:ssh-discover:start', event => {
+    if (senderOf(event) !== 'full' || event.senderFrame !== event.sender.mainFrame || !isDisplayedPage(event.sender)) return
+    const contents = event.sender
+    const id = contents.id
+    stopDiscoveryFor(id)
+    const release = sshDiscovery.subscribe(hosts => {
+      if (!contents.isDestroyed() && senderOf({ sender: contents, senderFrame: contents.mainFrame }) === 'full') {
+        contents.send('latch:computers:ssh-discovered', { hosts })
+      }
+    })
+    const cleanup = () => stopDiscoveryFor(id)
+    contents.once('destroyed', cleanup)
+    contents.once('did-start-navigation', cleanup)
+    discoveryStops.set(id, () => {
+      contents.removeListener('destroyed', cleanup)
+      contents.removeListener('did-start-navigation', cleanup)
+      release()
+    })
+  })
+  ipcMain.on('latch:computers:ssh-discover:stop', event => {
+    if (event.sender) stopDiscoveryFor(event.sender.id)
+  })
   ipcMain.handle(COMPUTER_CHANNELS.addSsh, async (event, rawTarget) => {
     if (senderOf(event) !== 'full') return refused
     const parsed = sshComputers.parseSshTarget(rawTarget)
@@ -2760,7 +2830,7 @@ async function start() {
     if (app.dock) app.dock.setBadge('')
     void notifications.close()
   })
-  const lifecycle = startLifecycle({ supervisor, hooks, preferences: lifecyclePreferences })
+  const lifecycle = startLifecycle({ supervisor, hooks, preferences: lifecyclePreferences, localHostId: state.hostId })
   const lifecycleOnChange = hooks.onChange
   let lastHostStatus = supervisor.view().status
   hooks.onChange = hostView => {

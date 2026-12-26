@@ -855,10 +855,11 @@ export const DEVICES_COPY = defineCopy(
     removeCascade: '由它连接的设备会降为只能查看，等你恢复。',
     removed: (name: string) => `已移除「${name}」`,
     about: '关于连接',
-    /** 「关于连接」: what the rows above do not say. No HTTPS entry: the installed app cannot open one yet. */
+    /** 「关于连接」: what the rows above do not say. Without an HTTPS entry, guide to 设置 › 电脑 over SSH. */
     aboutOtherComputerMissing: {
-      label: '另一台电脑：尚未实现',
-      detail: '要先有「让其他电脑连接这台 Mac」，今天的安装包打不开这个入口。',
+      label: '另一台电脑：未开链接入口，可在「设置 › 电脑」经 SSH 连接',
+      detail:
+        '「复制链接」需要先为这台 Mac 开启跨电脑加密链接入口（当前安装包默认未开启）；日常可在「设置 › 电脑」经 SSH 直接连接另一台电脑，或展开「这台 Mac › 经 SSH 被连」查看本机地址。',
     } satisfies Brief,
     aboutPhone: { label: '首次连接时，两台设备需要能互访，也可使用数据线热点。连接端到端加密。' } satisfies Brief,
     savedRelay: '已保存的中继',
@@ -925,8 +926,9 @@ export const DEVICES_COPY = defineCopy(
     removed: (name: string) => `Removed “${name}”`,
     about: 'About connections',
     aboutOtherComputerMissing: {
-      label: 'Other computers: not built yet',
-      detail: '“Let other computers connect to this Mac” has to come first; today’s installer cannot open that entry.',
+      label: 'Other computers: connect over SSH in Settings › Computers',
+      detail:
+        'Copy link requires an encrypted link entry on this Mac, which today’s app package does not open by default. Use Settings › Computers to connect over SSH, or check SSH access under This Mac.',
     },
     aboutPhone: { label: 'Pair over a reachable local network or a wired Personal Hotspot. Connections are end-to-end encrypted.' },
     savedRelay: 'Saved relays',
@@ -2753,6 +2755,10 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       label: '主机密钥变了',
       detail: '那台电脑的主机密钥和这台 Mac 记下的不同：可能重装过，也可能有人冒充。先在终端里查明原因，不要直接删掉旧记录。',
     },
+    'ssh-refused': {
+      label: '拒绝了 SSH',
+      detail: '那台电脑在线，但没有接受 SSH 连接。如果它是 Mac，请在那台电脑打开「系统设置 › 通用 › 共享 › 远程登录」后再试。',
+    },
     'ssh-unreachable': { label: '连不上', detail: '经 SSH 连不上那台电脑。检查它是否开机、在同一网络，以及 SSH 配置里的地址。' },
     'ssh-forward-failed': {
       label: 'SSH 转发被拒绝',
@@ -2766,7 +2772,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     'ssh-latch-missing': {
       label: '找不到 latch',
       detail:
-        '经 ssh 运行的 shell 在 PATH 上找不到 latch。在那台电脑的 Latch 里链接命令行，并让非交互 shell 也能找到它（如写进 ~/.zshenv）。',
+        '经 ssh 运行的 shell 在 PATH 上找不到 latch。如果它是 Mac，请把 Latch.app 放入「应用程序」，或在那台电脑的 设置 › 通用 里点「链接 latch」。',
     },
     'ssh-host-unavailable': {
       label: 'Latch 没有运行',
@@ -2883,6 +2889,11 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail:
         'That computer’s host key differs from the one this Mac recorded: it may have been reinstalled, or something may be impersonating it. Find out why in Terminal first; don’t just delete the old entry.',
     },
+    'ssh-refused': {
+      label: 'SSH refused',
+      detail:
+        'That computer is reachable, but refused the SSH connection. On a Mac, turn on System Settings › General › Sharing › Remote Login there and try again.',
+    },
     'ssh-unreachable': {
       label: 'Unreachable',
       detail: 'Couldn’t reach that computer over SSH. Check that it’s on, on the same network, and the address in your SSH config.',
@@ -2900,7 +2911,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     'ssh-latch-missing': {
       label: 'No latch command',
       detail:
-        'The shell ssh runs on that computer can’t find latch on its PATH. Link the command line in its Latch, and make sure a non-interactive shell finds it too (for example in ~/.zshenv).',
+        'The shell ssh runs on that computer can’t find latch on its PATH. On a Mac, move Latch.app to Applications, or link the command line in Settings › General there.',
     },
     'ssh-host-unavailable': {
       label: 'Latch isn’t running',

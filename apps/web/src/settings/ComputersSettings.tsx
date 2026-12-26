@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { rememberComputerStays } from '../preferences.ts'
 import { Activity, FileText, FolderPlus, Plus, RefreshCw, Server, SlidersHorizontal } from 'lucide-react'
 import { needsOwnWindow } from '@latch-code/protocol'
@@ -14,17 +14,21 @@ import {
   ModelGlyph,
   TerminalGlyph,
   Tooltip,
+  writeClipboard,
 } from '@latch-code/ui'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { describeAddFailure, describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'
 import {
+  currentShell,
   shellComputers,
   shellRemoteControlFor,
   type ComputerResult,
   type ComputersView,
   type ComputerView,
+  type DiscoveredSshHostView,
   type ShellComputers,
+  type ShellSshReadinessView,
   type SshHostView,
   type SshPromptView,
   type SystemdInstallStatus,
@@ -80,6 +84,8 @@ const COPY = defineCopy(
     keyLeftThere: (name: string) =>
       `${name} 的 ~/.ssh/authorized_keys 里还留着这台 Mac 的免密公钥（以 latch-desktop 结尾的那一行）。不再用 SSH 连它时，请在那台电脑上删掉这一行。`,
     sshHosts: 'SSH 主机',
+    sshNearbyBadge: (target: string) => `附近发现 · ${target}`,
+    sshFillTarget: '填入地址',
     sshCustomTitle: 'SSH 地址',
     sshCustomPlaceholder: 'user@host 或别名（可选 :端口）',
     sshConnect: '连接',
@@ -122,6 +128,45 @@ const COPY = defineCopy(
     sameVersion: '版本号相同，安装包内容有变化。',
     sshStartAndConnect: '启动并连接',
     installTitle: '此电脑还没有安装 Latch',
+    macosInstallTitle: '请在那台 Mac 准备 Latch',
+    macosInstallRetryTitle: '仍未找到 latch',
+    macosInstallLead: '已连上那台 Mac，但没有在标准目录找到 Latch：',
+    macosInstallApp: '应用版：把 Latch.app 拖入那台 Mac 的「应用程序」文件夹。',
+    macosInstallSource: '源码版：先完成构建，再在那台 Mac 的「设置 › 通用」下点「链接 latch」。',
+    macosInstallRetryHint: '还没有检测到 latch，请确认已在那台 Mac 完成上述步骤后再试。',
+    macosInstallAction: '已准备好，重试',
+    localSshToggle: '经 SSH 被连',
+    localSshChecking: '正在检查本机 SSH 状态…',
+    remoteLoginLabel: '远程登录（SSH）',
+    remoteLoginStateOn: '已开启',
+    remoteLoginStateOff: '未开启',
+    remoteLoginHint: '开启后，另一台电脑才能经 SSH 连入这台 Mac。',
+    openSharing: '打开共享设置',
+    localCliLabel: '命令行 latch',
+    localCliStateReady: '已就绪',
+    localCliStateUnlinked: '未链接',
+    localCliStateOccupied: '已被占用',
+    localCliStateHostMismatch: '数据目录不一致',
+    localCliStateRuntimeIncompatible: 'Node.js 不兼容',
+    localCliStateUnavailable: '尚未构建',
+    localCliHintUnlinked: '创建 ~/.local/bin/latch，供远端 SSH 会话调用。',
+    localCliHintOccupied: '~/.local/bin/latch 已被其他命令占用，请检查后再连接。',
+    localCliHintHostMismatch:
+      '当前窗口使用自定义数据目录；远端 SSH 运行 latch 时会访问默认目录（~/.latch/host），无法连入当前工作台。请改用默认数据目录启动后再连接。',
+    localCliHintRuntimeIncompatible: '命令行关联的 Node.js 版本低于要求，请使用兼容的 Node.js 重新构建后再试。',
+    localCliHintUnavailable: '请先运行构建生成命令行入口。',
+    linkCli: '链接 latch',
+    linkingCli: '正在链接…',
+    sshTargetHostname: '局域网主机名',
+    sshTargetLanIp: '局域网 IP',
+    sshTargetTailscale: 'Tailscale',
+    copySshAddress: '复制地址',
+    copiedSshAddress: '已复制',
+    localSshReadFailed: '未能检查本机 SSH 状态，请关闭后重新展开重试。',
+    localSshSharingFailed: '未能自动打开共享设置。请手动打开 macOS「系统设置 › 通用 › 共享」，开启「远程登录」。',
+    localSshLinkFailed: '未能创建 ~/.local/bin/latch，请检查 ~/.local 与 ~/.local/bin 的目录属主和写入权限后重试。',
+    localSshCopyFailed: '未能自动复制地址，请直接选中上方的 user@host 地址手动复制。',
+    localSshGuide: '在另一台电脑打开 设置 › 电脑 › 添加电脑，填入上方 SSH 地址即可连接。',
     updateTitle: '更新 Linux 上的 Latch',
     restartTitle: '需要重启远端 Latch',
     startTitle: '远端 Latch 未运行',
@@ -207,6 +252,8 @@ const COPY = defineCopy(
     keyLeftThere: (name: string) =>
       `${name} still has this Mac’s passwordless public key in ~/.ssh/authorized_keys (the line ending in latch-desktop). Delete that line on that computer if you no longer connect to it over SSH.`,
     sshHosts: 'SSH hosts',
+    sshNearbyBadge: (target: string) => `Nearby · ${target}`,
+    sshFillTarget: 'Fill address',
     sshCustomTitle: 'SSH address',
     sshCustomPlaceholder: 'user@host or alias (optional :port)',
     sshConnect: 'Connect',
@@ -252,6 +299,47 @@ const COPY = defineCopy(
     sameVersion: 'Same version number, different package contents.',
     sshStartAndConnect: 'Start & connect',
     installTitle: 'Latch is missing on this computer',
+    macosInstallTitle: 'Set up Latch on that Mac',
+    macosInstallRetryTitle: 'Still can’t find latch',
+    macosInstallLead: 'Connected to that Mac, but Latch was not found in the standard locations:',
+    macosInstallApp: 'Installed app: move Latch.app into Applications on that Mac.',
+    macosInstallSource: 'From source: build first, then select Link latch in Settings › General on that Mac.',
+    macosInstallRetryHint: 'Still could not find latch there. Finish one of the steps above on that Mac, then try again.',
+    macosInstallAction: 'Ready, retry',
+    localSshToggle: 'SSH access',
+    localSshChecking: 'Checking SSH status on this Mac…',
+    remoteLoginLabel: 'Remote Login (SSH)',
+    remoteLoginStateOn: 'On',
+    remoteLoginStateOff: 'Off',
+    remoteLoginHint: 'Turn it on in Sharing settings so another computer can connect over SSH.',
+    openSharing: 'Open Sharing Settings',
+    localCliLabel: 'Command line latch',
+    localCliStateReady: 'Ready',
+    localCliStateUnlinked: 'Not linked',
+    localCliStateOccupied: 'In use',
+    localCliStateHostMismatch: 'Different data directory',
+    localCliStateRuntimeIncompatible: 'Incompatible Node.js',
+    localCliStateUnavailable: 'Not built',
+    localCliHintUnlinked: 'Creates ~/.local/bin/latch so incoming SSH sessions can find it.',
+    localCliHintOccupied: '~/.local/bin/latch is used by another command. Check it before connecting.',
+    localCliHintHostMismatch:
+      'This window uses a custom data directory. Incoming SSH runs latch against the default directory (~/.latch/host), not this workbench. Restart with the default data directory to accept SSH connections.',
+    localCliHintRuntimeIncompatible: 'The Node.js runtime used by latch is below the minimum version. Rebuild with a supported Node.js.',
+    localCliHintUnavailable: 'Build Latch first to generate the command-line launcher.',
+    linkCli: 'Link latch',
+    linkingCli: 'Linking…',
+    sshTargetHostname: 'Local hostname',
+    sshTargetLanIp: 'Local IP',
+    sshTargetTailscale: 'Tailscale',
+    copySshAddress: 'Copy address',
+    copiedSshAddress: 'Copied',
+    localSshReadFailed: 'Couldn’t check SSH status on this Mac. Collapse and reopen to try again.',
+    localSshSharingFailed:
+      'Couldn’t open Sharing settings automatically. Open System Settings › General › Sharing and turn on Remote Login.',
+    localSshLinkFailed:
+      'Couldn’t create ~/.local/bin/latch. Check ownership and write permissions on ~/.local and ~/.local/bin, then try again.',
+    localSshCopyFailed: 'Couldn’t copy automatically. Select and copy the user@host address above.',
+    localSshGuide: 'On the other computer, open Settings › Computers › Add computer and paste an SSH address above.',
     updateTitle: 'Update Latch on Linux',
     restartTitle: 'Restart Latch on the remote computer',
     startTitle: 'Latch is stopped on the remote computer',
@@ -308,7 +396,7 @@ function host(origin: string): string {
 
 type Adding = NonNullable<ComputersView['adding']>
 /** Where an add started: 粘贴链接, 选择文件…, the custom SSH address field or an SSH host's 添加. */
-type Source = 'clipboard' | 'file' | 'ssh-custom' | `ssh:${string}` | `manage:${string}`
+type Source = 'clipboard' | 'file' | 'ssh-custom' | `ssh:${string}` | `bonjour:${string}` | `manage:${string}`
 /** How an add that started on a row ended, shown on that row until the next add there. */
 type Outcome =
   | { kind: 'added'; systemdStatus?: SystemdInstallStatus }
@@ -355,6 +443,13 @@ function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcom
   if (adding?.prompt) {
     if (adding.prompt.kind === 'host-key') {
       return <StatusWord tone="waiting">{COPY.sshHostKeyPending}</StatusWord>
+    }
+    if (adding.prompt.kind === 'macos-install') {
+      return (
+        <StatusWord tone={adding.prompt.retry ? 'failed' : 'waiting'} role={adding.prompt.retry ? 'alert' : undefined}>
+          {adding.prompt.retry ? COPY.macosInstallRetryTitle : COPY.macosInstallTitle}
+        </StatusWord>
+      )
     }
     if (
       adding.prompt.kind === 'install'
@@ -450,6 +545,7 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
   const feedback = failed ? <InlineNotice tone="error">{COPY.actionFailed}</InlineNotice> : null
   if (
     prompt.kind === 'install'
+    || prompt.kind === 'macos-install'
     || prompt.kind === 'update'
     || prompt.kind === 'start-host'
     || prompt.kind === 'restart-host'
@@ -458,13 +554,15 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
     const label =
       prompt.kind === 'install'
         ? COPY.installAction
-        : prompt.kind === 'update'
-          ? COPY.updateAction
-          : prompt.kind === 'restart-host'
-            ? COPY.restartAction
-            : prompt.kind === 'host-key'
-              ? COPY.sshTrustHost
-              : COPY.sshStartAndConnect
+        : prompt.kind === 'macos-install'
+          ? COPY.macosInstallAction
+          : prompt.kind === 'update'
+            ? COPY.updateAction
+            : prompt.kind === 'restart-host'
+              ? COPY.restartAction
+              : prompt.kind === 'host-key'
+                ? COPY.sshTrustHost
+                : COPY.sshStartAndConnect
     return (
       <div className="computers-ssh-prompt" data-ssh-prompt={prompt.kind}>
         <div className="computers-ssh-host-key" role="status">
@@ -472,6 +570,13 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
             <>
               <span>{COPY.sshHostKeyLead}</span>
               <code dir="ltr">{prompt.keyFingerprint}</code>
+            </>
+          ) : prompt.kind === 'macos-install' ? (
+            <>
+              <span>{COPY.macosInstallLead}</span>
+              <span>{COPY.macosInstallApp}</span>
+              <span>{COPY.macosInstallSource}</span>
+              {prompt.retry && <InlineNotice tone="warn">{COPY.macosInstallRetryHint}</InlineNotice>}
             </>
           ) : 'arch' in prompt ? (
             <>
@@ -583,23 +688,39 @@ function sshTarget(item: SshHostView): string | undefined {
  * `ssh -G`). Adding signs in over ssh, mints a key-bound link on that computer and connects over HTTPS when configured
  * and reachable, otherwise over a managed SSH tunnel. Hosts that look like code-hosting services wait behind 显示全部.
  */
+function extractSshHostPart(target: string | undefined): string {
+  if (!target) return ''
+  const withoutUser = target.includes('@') ? target.slice(target.indexOf('@') + 1) : target
+  const bracketClose = withoutUser.lastIndexOf(']')
+  const colon = withoutUser.lastIndexOf(':')
+  const hostOnly = colon > 0 && (bracketClose < 0 || colon > bracketClose) ? withoutUser.slice(0, colon) : withoutUser
+  return hostOnly.replace(/\.+$/u, '').toLowerCase()
+}
+
 function SshHosts({
   api,
+  active,
+  pairedSshTargets,
   adding,
   outcomes,
   start,
   focus,
 }: {
   focus: boolean
+  active: boolean
+  pairedSshTargets: readonly string[]
   api: ShellComputers
   adding: Adding | null
   outcomes: Partial<Record<Source, Outcome>>
   start: (source: Source, run: () => Promise<ComputerResult>) => void
 }) {
   const [hosts, setHosts] = useState<SshHostView[]>([])
+  const [discovered, setDiscovered] = useState<DiscoveredSshHostView[]>([])
   const [customTarget, setCustomTarget] = useState('')
   const [typedTarget, setTypedTarget] = useState(false)
+  const [discoveredRunningTarget, setDiscoveredRunningTarget] = useState<string>()
   const [showAll, setShowAll] = useState(false)
+  const customInputRef = useRef<HTMLInputElement | null>(null)
   const hiddenId = useId()
   useEffect(() => {
     if (!api.sshHosts) return undefined
@@ -614,16 +735,88 @@ function SshHosts({
       active = false
     }
   }, [api])
+  useEffect(() => {
+    if (!active || !api.subscribeDiscoveredSsh) {
+      setDiscovered([])
+      return undefined
+    }
+    return api.subscribeDiscoveredSsh(next => {
+      setDiscovered(next)
+    })
+  }, [active, api])
   if (!api.addOverSsh) return null
   const addOverSsh = api.addOverSsh
   const activeTarget = adding?.managing ? undefined : (adding?.sshTarget ?? adding?.alias)
+  const knownHostNames = new Set<string>([
+    ...pairedSshTargets.map(extractSshHostPart).filter(Boolean),
+    ...hosts.flatMap(item => [item.alias.toLowerCase(), extractSshHostPart(item.hostName)]).filter(Boolean),
+  ])
+  const visibleDiscovered = discovered.filter(item => !knownHostNames.has(item.hostName.toLowerCase()))
   const matchesAlias = !typedTarget && activeTarget !== undefined && hosts.some(item => item.alias === activeTarget)
-  const customRunning = adding && activeTarget !== undefined && !matchesAlias ? adding : null
+  const matchesDiscovered =
+    !typedTarget
+    && !matchesAlias
+    && activeTarget !== undefined
+    && discoveredRunningTarget === activeTarget
+    && visibleDiscovered.some(item => item.target === activeTarget)
+  const customRunning = adding && activeTarget !== undefined && !matchesAlias && !matchesDiscovered ? adding : null
   const trimmedCustom = customTarget.trim()
   const submitCustom = () => {
     if (!trimmedCustom || adding !== null) return
     setTypedTarget(true)
+    setDiscoveredRunningTarget(undefined)
     start('ssh-custom', () => addOverSsh(trimmedCustom))
+  }
+  const discoveredRow = (item: DiscoveredSshHostView) => {
+    const source: Source = `bonjour:${item.hostName.toLowerCase()}`
+    const running = matchesDiscovered && activeTarget === item.target ? adding : null
+    const outcome = outcomes[source]
+    const status = <AddStatus adding={running} outcome={outcome} />
+    return (
+      <Fragment key={`bonjour:${item.hostName}`}>
+        <ObjectRow
+          data={{ 'data-ssh-discovered': item.hostName }}
+          leading={<IconTile icon={LaptopGlyph} />}
+          title={item.name}
+          description={running || outcome ? status : COPY.sshNearbyBadge(item.target)}
+          label={item.name}
+          trailing={
+            running ? (
+              <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
+                {COPY.cancel}
+              </Button>
+            ) : (
+              <span className="computers-actions">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  data-ssh-discovered-fill=""
+                  disabled={adding !== null}
+                  onClick={() => {
+                    setCustomTarget(item.target)
+                    customInputRef.current?.focus()
+                  }}>
+                  {COPY.sshFillTarget}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-ssh-discovered-connect=""
+                  disabled={adding !== null}
+                  onClick={() => {
+                    setTypedTarget(false)
+                    setDiscoveredRunningTarget(item.target)
+                    start(source, () => addOverSsh(item.target))
+                  }}>
+                  {COPY.sshAdd}
+                </Button>
+              </span>
+            )
+          }
+        />
+        {running?.prompt && api.answerSshPrompt && <SshPromptPanel key={running.prompt.id} prompt={running.prompt} api={api} />}
+      </Fragment>
+    )
   }
   const row = (item: SshHostView) => {
     const source: Source = `ssh:${item.alias}`
@@ -653,6 +846,7 @@ function SshHosts({
                   disabled={adding !== null}
                   onClick={() => {
                     setTypedTarget(false)
+                    setDiscoveredRunningTarget(undefined)
                     start(source, () => addOverSsh(item.alias))
                   }}>
                   {COPY.sshAdd}
@@ -681,6 +875,7 @@ function SshHosts({
         trailing={
           <div className="computers-ssh-input-row">
             <input
+              ref={customInputRef}
               type="text"
               className="ui-input computers-ssh-field"
               aria-label={COPY.sshCustomTitle}
@@ -723,6 +918,7 @@ function SshHosts({
       {customRunning?.prompt && api.answerSshPrompt && (
         <SshPromptPanel key={customRunning.prompt.id} prompt={customRunning.prompt} api={api} />
       )}
+      {visibleDiscovered.map(discoveredRow)}
       {shown.map(row)}
       {hidden.length > 0 && (
         <>
@@ -768,6 +964,218 @@ function removeWarnings(computer: ComputerView, bound: readonly string[]): strin
   ].filter(Boolean)
 }
 
+function sameSshReadiness(a: ShellSshReadinessView | undefined, b: ShellSshReadinessView): boolean {
+  return Boolean(
+    a
+    && a.remoteLogin === b.remoteLogin
+    && a.cli === b.cli
+    && a.targets.length === b.targets.length
+    && a.targets.every((target, index) => target === b.targets[index]),
+  )
+}
+
+function classifySshTargetLabel(target: string): string {
+  if (/\.local$/iu.test(target)) return COPY.sshTargetHostname
+  if (/^[^@]+@100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./u.test(target)) return COPY.sshTargetTailscale
+  return COPY.sshTargetLanIp
+}
+
+type LocalSshActionError = 'localSshReadFailed' | 'localSshSharingFailed' | 'localSshLinkFailed' | 'localSshCopyFailed'
+
+function LocalSshDrawer({
+  id,
+  cached,
+  onUpdate,
+}: {
+  id: string
+  cached: ShellSshReadinessView | undefined
+  onUpdate: (next: ShellSshReadinessView) => void
+}) {
+  const shell = currentShell()
+  const readiness = shell?.sshReadiness
+  const cli = shell?.cli
+  const [linking, setLinking] = useState(false)
+  const [copiedTarget, setCopiedTarget] = useState('')
+  const [actionError, setActionError] = useState<LocalSshActionError>()
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== undefined) clearTimeout(copyTimer.current)
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (!readiness) return undefined
+    let active = true
+    const refresh = () => {
+      void readiness
+        .get()
+        .then(next => {
+          if (!active) return
+          if (next) {
+            setActionError(current => (current === 'localSshReadFailed' ? undefined : current))
+            onUpdate(next)
+          } else {
+            setActionError('localSshReadFailed')
+          }
+        })
+        .catch(() => {
+          if (active) setActionError('localSshReadFailed')
+        })
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => {
+      active = false
+      window.removeEventListener('focus', refresh)
+    }
+  }, [readiness, onUpdate])
+
+  if (!readiness) return null
+  if (!cached) {
+    return (
+      <div id={id} className="computers-ssh-drawer" data-local-ssh-drawer="">
+        {actionError ? (
+          <InlineNotice tone="error">{COPY[actionError]}</InlineNotice>
+        ) : (
+          <div className="computers-ssh-strip" role="status">
+            <StatusWord tone="running">{COPY.localSshChecking}</StatusWord>
+          </div>
+        )}
+      </div>
+    )
+  }
+  const state = cached
+  const cliReady = state.cli === 'bundled' || state.cli === 'linked'
+  const cliFailed = state.cli === 'occupied' || state.cli === 'host-mismatch' || state.cli === 'runtime-incompatible'
+  const cliStateText = cliReady
+    ? COPY.localCliStateReady
+    : state.cli === 'unlinked'
+      ? COPY.localCliStateUnlinked
+      : state.cli === 'occupied'
+        ? COPY.localCliStateOccupied
+        : state.cli === 'host-mismatch'
+          ? COPY.localCliStateHostMismatch
+          : state.cli === 'runtime-incompatible'
+            ? COPY.localCliStateRuntimeIncompatible
+            : COPY.localCliStateUnavailable
+  const cliHint = cliReady
+    ? undefined
+    : state.cli === 'unlinked'
+      ? COPY.localCliHintUnlinked
+      : state.cli === 'occupied'
+        ? COPY.localCliHintOccupied
+        : state.cli === 'host-mismatch'
+          ? COPY.localCliHintHostMismatch
+          : state.cli === 'runtime-incompatible'
+            ? COPY.localCliHintRuntimeIncompatible
+            : COPY.localCliHintUnavailable
+
+  return (
+    <div id={id} className="computers-ssh-drawer" data-local-ssh-drawer="">
+      <div className="computers-ssh-strip" role="status">
+        <div className="computers-ssh-item">
+          <div className="computers-ssh-item-head">
+            <span className="computers-ssh-item-title">{COPY.remoteLoginLabel}</span>
+            <StatusWord tone={state.remoteLogin === 'on' ? 'done' : 'warn'}>
+              {state.remoteLogin === 'on' ? COPY.remoteLoginStateOn : COPY.remoteLoginStateOff}
+            </StatusWord>
+          </div>
+          {state.remoteLogin === 'off' && <span className="computers-ssh-item-note">{COPY.remoteLoginHint}</span>}
+        </div>
+        {state.remoteLogin === 'off' && (
+          <Button
+            size="xs"
+            variant="secondary"
+            data-open-sharing-settings=""
+            onClick={() => {
+              setActionError(undefined)
+              void readiness
+                .openSharingSettings()
+                .then(opened => {
+                  if (!opened) setActionError('localSshSharingFailed')
+                })
+                .catch(() => setActionError('localSshSharingFailed'))
+            }}>
+            {COPY.openSharing}
+          </Button>
+        )}
+      </div>
+      <div className="computers-ssh-strip" role="status" data-local-ssh-cli-status={cliReady ? 'ready' : state.cli}>
+        <div className="computers-ssh-item">
+          <div className="computers-ssh-item-head">
+            <span className="computers-ssh-item-title">{COPY.localCliLabel}</span>
+            <StatusWord tone={cliReady ? 'done' : cliFailed ? 'failed' : 'warn'}>{cliStateText}</StatusWord>
+          </div>
+          {cliHint && <span className="computers-ssh-item-note">{cliHint}</span>}
+        </div>
+        {state.cli === 'unlinked' && cli && (
+          <Button
+            size="xs"
+            variant="secondary"
+            data-local-ssh-link-cli=""
+            disabled={linking}
+            onClick={() => {
+              setLinking(true)
+              setActionError(undefined)
+              void cli
+                .install()
+                .then(async installed => {
+                  const next = await readiness.get().catch(() => undefined)
+                  if (next) onUpdate(next)
+                  if (
+                    !installed
+                    || installed.error
+                    || (installed.status !== 'linked' && next?.cli !== 'linked' && next?.cli !== 'occupied')
+                  ) {
+                    setActionError('localSshLinkFailed')
+                  }
+                })
+                .catch(() => setActionError('localSshLinkFailed'))
+                .finally(() => setLinking(false))
+            }}>
+            {linking ? COPY.linkingCli : COPY.linkCli}
+          </Button>
+        )}
+      </div>
+      {state.targets.map(target => (
+        <div key={target} className="computers-ssh-strip">
+          <div className="computers-ssh-target-line">
+            <span className="computers-ssh-target-kind">{classifySshTargetLabel(target)}</span>
+            <code className="computers-ssh-address" dir="ltr">
+              {target}
+            </code>
+          </div>
+          <Button
+            size="xs"
+            variant="secondary"
+            icon={CopyGlyph}
+            data-copy-ssh-target={target}
+            onClick={() => {
+              setActionError(undefined)
+              void writeClipboard(target)
+                .then(() => {
+                  setCopiedTarget(target)
+                  if (copyTimer.current !== undefined) clearTimeout(copyTimer.current)
+                  copyTimer.current = setTimeout(() => {
+                    copyTimer.current = undefined
+                    setCopiedTarget(current => (current === target ? '' : current))
+                  }, 1800)
+                })
+                .catch(() => setActionError('localSshCopyFailed'))
+            }}>
+            {copiedTarget === target ? COPY.copiedSshAddress : COPY.copySshAddress}
+          </Button>
+        </div>
+      ))}
+      {actionError && <InlineNotice tone="error">{COPY[actionError]}</InlineNotice>}
+      <p className="computers-tools-outcome">{COPY.localSshGuide}</p>
+    </div>
+  )
+}
+
 export function ComputersSettings({
   onSwitched,
   initialAdd = false,
@@ -794,6 +1202,12 @@ export function ComputersSettings({
   const [view, setView] = useSectionRead('computers')
   const [listFailed, setListFailed] = useState(false)
   const [removedComputer, setNotice] = useState('')
+  const [localSshOpen, setLocalSshOpen] = useState(false)
+  const [localSshCached, setLocalSshCached] = useState<ShellSshReadinessView>()
+  const updateLocalSshCached = useRef((next: ShellSshReadinessView) => {
+    setLocalSshCached(prev => (sameSshReadiness(prev, next) ? prev : next))
+  }).current
+  const localSshId = useId()
   // One per computer removed in this visit: the second removal must not take the first one's warning away.
   const [keyLeftOn, setKeyLeftOn] = useState<string[]>([])
   const [expanded, setExpanded] = useState(initialComputer)
@@ -859,7 +1273,8 @@ export function ComputersSettings({
           const nextSystemd = result.systemdStatus
           setSystemdByHost(current => ({ ...current, [hostId]: nextSystemd }))
         }
-        if (result.ok && result.hostId && source.startsWith('ssh')) {
+        const isSshSource = source.startsWith('ssh') || source.startsWith('bonjour:')
+        if (result.ok && result.hostId && isSshSource) {
           setExpanded(result.hostId)
           const hostId = result.hostId
           void api
@@ -878,10 +1293,14 @@ export function ComputersSettings({
               }
             : QUIET.has(result.error ?? '')
               ? undefined
-              : { kind: 'failed', code: result.error || (source.startsWith('ssh') ? 'ssh-failed' : 'add-failed') },
+              : { kind: 'failed', code: result.error || (isSshSource ? 'ssh-failed' : 'add-failed') },
         )
       },
-      () => settle({ kind: 'failed', code: source.startsWith('ssh') ? 'ssh-failed' : 'add-failed' }),
+      () =>
+        settle({
+          kind: 'failed',
+          code: source.startsWith('ssh') || source.startsWith('bonjour:') ? 'ssh-failed' : 'add-failed',
+        }),
     )
   }
   const adding = view?.adding ?? null
@@ -1008,6 +1427,17 @@ export function ComputersSettings({
                 label={computer.local ? COPY.thisMac : computer.name}
                 trailing={
                   <span className="computers-actions">
+                    {computer.local && location.hostname === 'app' && currentShell()?.sshReadiness && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        aria-expanded={localSshOpen}
+                        aria-controls={localSshId}
+                        data-local-ssh-toggle=""
+                        onClick={() => setLocalSshOpen(value => !value)}>
+                        {COPY.localSshToggle}
+                      </Button>
+                    )}
                     {canManage && computer.state === 'offline' && (
                       <Button size="sm" variant="secondary" data-ssh-reconnect="" disabled={!!adding} onClick={reconnect}>
                         {COPY.retry}
@@ -1074,6 +1504,9 @@ export function ComputersSettings({
                   </span>
                 }
               />
+              {computer.local && location.hostname === 'app' && localSshOpen && (
+                <LocalSshDrawer id={localSshId} cached={localSshCached} onUpdate={updateLocalSshCached} />
+              )}
               {canManage && toolsOpen && (
                 <div className="computers-ssh-drawer" data-computer-tools={computer.hostId}>
                   {computer.sshAuth && (
@@ -1229,7 +1662,15 @@ export function ComputersSettings({
       </SettingsGroup>
       {api.add && (
         <Collapse open={panelOpen} id={panelId} lazy className="computers-add-panel" data-computers-add="">
-          <SshHosts api={api} adding={adding} outcomes={outcomes} start={start} focus={initialAdd} />
+          <SshHosts
+            api={api}
+            active={panelOpen}
+            pairedSshTargets={remote.flatMap(item => (item.sshTarget ? [item.sshTarget] : []))}
+            adding={adding}
+            outcomes={outcomes}
+            start={start}
+            focus={initialAdd}
+          />
           <SettingsGroup>
             {addRow('clipboard', CopyGlyph, COPY.link, COPY.linkTip, COPY.paste)}
             {addRow('file', FileGlyph, COPY.file, COPY.fileTip(`${LATCH_COMMAND} device invite --code-file`), COPY.chooseFile)}

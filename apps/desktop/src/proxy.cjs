@@ -406,7 +406,9 @@ const NOTIFICATION_SETTINGS = 'x-apple.systempreferences:com.apple.Notifications
 /** 系统设置 › 隐私与安全性 › 麦克风 / 语音识别, for 「打开系统设置」 after macOS refused dictation. */
 const MICROPHONE_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
 const SPEECH_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition'
-const SYSTEM_SETTINGS = new Set([LOCAL_NETWORK_SETTINGS, NOTIFICATION_SETTINGS, MICROPHONE_SETTINGS, SPEECH_SETTINGS])
+/** 系统设置 › 通用 › 共享, for 「打开共享设置」 when setting up Remote Login (SSH) on this Mac. */
+const SHARING_SETTINGS = 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'
+const SYSTEM_SETTINGS = new Set([LOCAL_NETWORK_SETTINGS, NOTIFICATION_SETTINGS, MICROPHONE_SETTINGS, SPEECH_SETTINGS, SHARING_SETTINGS])
 
 /**
  * Requested web/mail links use the system handler; unprompted requests are HTTPS-only with a confirmation.
@@ -1934,6 +1936,7 @@ module.exports = {
   NOTIFICATION_SETTINGS,
   MICROPHONE_SETTINGS,
   SPEECH_SETTINGS,
+  SHARING_SETTINGS,
   LOCAL_HOME,
   REMOTE_HOME,
   CLEARING_CODES,

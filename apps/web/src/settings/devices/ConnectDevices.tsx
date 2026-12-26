@@ -13,8 +13,16 @@ const OPENED_NOTE_MS = 15_000
 const COPIED_NOTE_MS = 10 * 60_000
 
 const PHONE_COPY = defineCopy(
-  { pairedNote: '在手机上的 Latch 里扫这台电脑的二维码' },
-  { pairedNote: 'Scan this computer’s QR code in Latch on the phone' },
+  {
+    pairedNote: '在手机上的 Latch 里扫这台电脑的二维码',
+    sshNote: '未配置链接入口；可在「电脑」中经 SSH 连接',
+    openComputers: '打开「电脑」',
+  },
+  {
+    pairedNote: 'Scan this computer’s QR code in Latch on the phone',
+    sshNote: 'Link entry isn’t enabled; connect over SSH in Computers',
+    openComputers: 'Open Computers',
+  },
 )
 
 type ShellAction = NonNullable<LatchShell['openInBrowser']>
@@ -106,6 +114,7 @@ export function ConnectNew({
   pairing,
   phoneKnown = false,
   onPair,
+  onOpenComputers,
 }: {
   /** The Latch app on this Mac, with 管理. */
   local: boolean
@@ -116,6 +125,7 @@ export function ConnectNew({
   /** A phone has paired with this Host before: its person has the iPhone app, so 连接手机 is not shown as unavailable. */
   phoneKnown?: boolean
   onPair: () => void
+  onOpenComputers?: () => void
 }) {
   if (!local)
     return (
@@ -132,7 +142,13 @@ export function ConnectNew({
     )
   return (
     <SettingsGroup title={COPY.connectTitle} secure bare>
-      <ConnectRows openInBrowser={openInBrowser} copyLink={copyLink} phoneKnown={phoneKnown} onPair={onPair} />
+      <ConnectRows
+        openInBrowser={openInBrowser}
+        copyLink={copyLink}
+        phoneKnown={phoneKnown}
+        onPair={onPair}
+        onOpenComputers={onOpenComputers}
+      />
       {!pairing && <WaitingDevices place="page" />}
     </SettingsGroup>
   )
@@ -143,11 +159,13 @@ function ConnectRows({
   copyLink,
   phoneKnown,
   onPair,
+  onOpenComputers,
 }: {
   openInBrowser: ShellAction | undefined
   copyLink: ShellAction | undefined
   phoneKnown: boolean
   onPair: () => void
+  onOpenComputers?: () => void
 }) {
   const browser = useShellAction(openInBrowser ?? missing, 'browser-open-failed', OPENED_NOTE_MS)
   const link = useShellAction(copyLink ?? missing, 'copy-link-failed', COPIED_NOTE_MS)
@@ -170,7 +188,7 @@ function ConnectRows({
             }
           />
         )}
-        {copyLink && (
+        {copyLink ? (
           <ConnectRow
             icon={LaptopGlyph}
             title={COPY.otherComputer}
@@ -186,6 +204,19 @@ function ConnectRows({
               </Button>
             }
           />
+        ) : (
+          onOpenComputers && (
+            <ConnectRow
+              icon={LaptopGlyph}
+              title={COPY.otherComputer}
+              note={PHONE_COPY.sshNote}
+              action={
+                <Button variant="secondary" data-open-computers-ssh="" onClick={onOpenComputers}>
+                  {PHONE_COPY.openComputers}
+                </Button>
+              }
+            />
+          )
         )}
         <ConnectRow
           icon={PhoneGlyph}

@@ -66,12 +66,13 @@ const CACHE_LIMIT = 8
  */
 const PATH_PROBE = [
   'if ! command -v latch >/dev/null 2>&1; then',
-  ' for p in "$HOME/.local/bin" "$HOME/.local/share/pnpm" "$HOME/.volta/bin" "$HOME/.asdf/shims" "$HOME/.mise/shims" "$HOME/.local/share/mise/shims" "$HOME/.fnm/current/bin" "$HOME/.local/share/fnm/aliases/default/bin" /home/linuxbrew/.linuxbrew/bin /opt/homebrew/bin /usr/local/bin; do',
+  ' for p in /usr/local/bin /opt/homebrew/bin /home/linuxbrew/.linuxbrew/bin /Applications/Latch.app/Contents/Resources/bin "$HOME/Applications/Latch.app/Contents/Resources/bin" "$HOME/.local/share/pnpm" "$HOME/.volta/bin" "$HOME/.asdf/shims" "$HOME/.mise/shims" "$HOME/.local/share/mise/shims" "$HOME/.fnm/current/bin" "$HOME/.local/share/fnm/aliases/default/bin"; do',
   ' [ -d "$p" ] && PATH="$p:$PATH";',
   ' done;',
   ' for p in "$HOME"/.nvm/versions/node/*/bin; do',
   ' [ -d "$p" ] && PATH="$p:$PATH";',
   ' done;',
+  ' [ -d "$HOME/.local/bin" ] && PATH="$HOME/.local/bin:$PATH";',
   ' export PATH;',
   ' fi;',
   // A managed installation can be on PATH even when sshd omits the version manager that supplied Node.
@@ -578,6 +579,7 @@ const FAILURES = {
   'ssh-login': '这台 Mac 无法免密码登录那台电脑。',
   'ssh-host-key-unknown': '这台 Mac 还没有记下那台电脑的主机密钥。',
   'ssh-host-key-changed': '那台电脑的主机密钥和这台 Mac 记下的不同。',
+  'ssh-refused': '那台电脑拒绝了 SSH 连接。',
   'ssh-unreachable': '无法经 SSH 连接到那台电脑。',
   'ssh-forward-failed': '那台电脑的 SSH 服务拒绝了本地转发。',
   'ssh-target-invalid': '请输入有效的 SSH 主机别名或 user@host[:端口]。',
@@ -606,6 +608,7 @@ function sshFailure(errors) {
   if (/host key verification failed|no .*host key is known/iu.test(errors)) return 'ssh-host-key-unknown'
   if (/permission denied|passphrase|password|too many authentication failures/iu.test(errors)) return 'ssh-login'
   if (/administratively prohibited|forwarding failed|cannot listen to port|streamlocal/iu.test(errors)) return 'ssh-forward-failed'
+  if (/connection refused/iu.test(errors)) return 'ssh-refused'
   return 'ssh-unreachable'
 }
 

@@ -35,6 +35,7 @@ const MAIN_CODES = [
   'ssh-login',
   'ssh-host-key-unknown',
   'ssh-host-key-changed',
+  'ssh-refused',
   'ssh-unreachable',
   'ssh-timeout',
   'ssh-latch-missing',
@@ -80,6 +81,7 @@ describe('why adding a computer did not work', () => {
       ['ssh-host-unavailable', 'ssh-no-https'],
       ['ssh-login', 'ssh-host-key-unknown'],
       ['ssh-host-key-unknown', 'ssh-host-key-changed'],
+      ['ssh-refused', 'ssh-unreachable'],
       ['computer-self', 'computer-added'],
       ['invalid-link', 'invalid-file'],
     ])

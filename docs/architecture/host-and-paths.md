@@ -23,6 +23,7 @@ sources:
   - apps/host/scripts/desktop.ts
   - apps/host/scripts/desktop-release.ts
   - apps/host/scripts/bundled-node.ts
+  - apps/host/scripts/source-cli-launcher.ts
   - apps/desktop/src/host.cjs
   - apps/desktop/src/lifecycle.cjs
   - apps/desktop/src/packaged.cjs
@@ -67,7 +68,7 @@ sources:
 
 ### 应用包与命令行
 
-- **macOS `Latch.app` 与内置/系统 Node 核验。** `pnpm package:desktop` 基于已构建的 `dist/web` 与满足 `MACOS_MINIMUM`（15.0）的 `dist/native` 打包，签名前关闭 Electron 的 `RunAsNode`、`NodeOptions` 与 `NodeCliInspect`，写入 `_latch._tcp` 本地网络声明与麦克风权限并剔除摄像头/蓝牙权限。原生入口 `Contents/Resources/bin/latch` 优先使用同目录按 `bundled-node.ts` 固定 SHA-256 下载并重签为仅带 JIT 权限的官方 Node；缺失时仅在固定 Homebrew / fnm / nvm 安装根内校验真实路径、属主、写权限与 Mach-O 头后探测安全版本（绝不查工作目录或任意 `PATH`），始终首参带 `--disable-sigusr1`。设置页创建 `~/.local/bin/latch` 仅在本机真实手势下于本用户私有非链接目录独占建链，绝不改写 shell 配置文件。`--release` 由内向外以 Developer ID 加固签名、公证装订、编入 `update-source.cjs` 并将 `devMode` 置为不可覆盖的 `false`（该正式发布流水线尚未由所有者实际运行，asar 完整性校验仍待实现）。
+- **macOS `Latch.app` 与内置/系统 Node 核验。** `pnpm package:desktop` 基于已构建的 `dist/web` 与满足 `MACOS_MINIMUM`（15.0）的 `dist/native` 打包，签名前关闭 Electron 的 `RunAsNode`、`NodeOptions` 与 `NodeCliInspect`，写入 `_latch._tcp` 与 `_ssh._tcp` 本地网络声明与麦克风权限并剔除摄像头/蓝牙权限。原生入口 `Contents/Resources/bin/latch` 优先使用同目录按 `bundled-node.ts` 固定 SHA-256 下载并重签为仅带 JIT 权限的官方 Node；缺失时仅在固定 Homebrew / fnm / nvm 安装根内校验真实路径、属主、写权限与 Mach-O 头后探测安全版本（绝不查工作目录或任意 `PATH`），始终首参带 `--disable-sigusr1`（源码构建的 `dist/bin/latch` 亦固定构建期 `realpath(process.execPath)` 并首参传 `--disable-sigusr1`）。设置页创建 `~/.local/bin/latch` 仅在本机真实手势下于本用户私有非链接目录独占建链，绝不改写 shell 配置文件。`--release` 由内向外以 Developer ID 加固签名、公证装订、编入 `update-source.cjs` 并将 `devMode` 置为不可覆盖的 `false`（该正式发布流水线尚未由所有者实际运行，asar 完整性校验仍待实现）。
 - **本机确认组件身份固定与源码复用（`presence-identity.ts`）。**
   - 开发与 ad-hoc 构建使用 `cdhash` 模式；`--release` 构建将 Developer ID 证书类别、Team ID 与 `codes.latch.presence` 编译为不可由环境或 `policy.json` 覆盖的固定 requirement（`mode: 'identity'`）。首次固定及停机运行 `pnpm latch presence repin` 迁移均先写审计并与 `policy.json` 双向核验（单侧缺失或团队不符均拒绝）。
   - macOS 源码版仅在 `policy.json` 的 `identityHash`、审计链最近一条 `presence.helper.identity-pinned` 与源码 `RELEASE_TEAM` 三者完全一致时，可复用 `/Applications/Latch.app`（或 `~/Applications/Latch.app`）同一非链接 `dist/native` 内的启动器与确认组件。

@@ -8,15 +8,16 @@ function createCliLink({ target, available, home = userInfo().homedir, uid = pro
   const bin = join(home, '.local', 'bin')
   const destination = join(bin, 'latch')
   const inPath = path.split(delimiter).some(entry => entry && resolve(entry) === bin)
+  const isAvailable = async () => (typeof available === 'function' ? Boolean(await available()) : Boolean(available))
   async function view() {
-    if (!available) return { status: 'unavailable', path: destination, target, inPath }
+    if (!(await isAvailable())) return { status: 'unavailable', path: destination, target, inPath }
     const info = await lstat(destination).catch(() => undefined)
     if (!info) return { status: 'unlinked', path: destination, target, inPath }
     const linked = info.isSymbolicLink() && info.uid === uid && (await readlink(destination).catch(() => '')) === target
     return { status: linked ? 'linked' : 'occupied', path: destination, target, inPath }
   }
   async function install() {
-    if (!available) return view()
+    if (!(await isAvailable())) return view()
     for (const directory of [join(home, '.local'), bin]) {
       await mkdir(directory, { mode: 0o755 }).catch(error => {
         if (error.code !== 'EEXIST') throw error

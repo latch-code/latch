@@ -1,7 +1,8 @@
 import { build } from 'esbuild'
-import { mkdir } from 'node:fs/promises'
+import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { hostBundleOptions, REPOSITORY_ROOT } from './host-bundle.ts'
+import { buildSourceCliLauncher } from './source-cli-launcher.ts'
 import { buildNetworkHelper } from './build-network.ts'
 import { buildNativeTlsHelper } from './build-native-tls.ts'
 import { buildFilesHelper } from './build-files.ts'
@@ -45,3 +46,10 @@ await buildHomeHelper(REPOSITORY_ROOT)
 await buildTerminalHelper(REPOSITORY_ROOT)
 await buildSimulatorHelper(REPOSITORY_ROOT)
 await buildDictationHelper(REPOSITORY_ROOT)
+
+const sourceCliDir = join(REPOSITORY_ROOT, 'dist', 'bin')
+const sourceCliPath = join(sourceCliDir, 'latch')
+const buildNodePath = await realpath(process.execPath)
+await mkdir(sourceCliDir, { recursive: true })
+await writeFile(sourceCliPath, buildSourceCliLauncher(buildNodePath), { mode: 0o755 })
+await chmod(sourceCliPath, 0o755)

@@ -1063,6 +1063,8 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
           ? JSON.stringify({
               status,
               dataDir,
+              nodeVersion: process.versions.node,
+              nodeCompatible: isCompatibleNodeVersion(process.versions.node),
               ...(info
                 ? {
                     version: info.version,
@@ -2848,6 +2850,7 @@ function isCliEntry(): boolean {
 }
 
 if (isCliEntry()) {
+  const builtCli = /[\\/]dist[\\/]latch\.js$/u.test(fileURLToPath(import.meta.url))
   process.exitCode = await runLatch(process.argv.slice(2), {
     stdout: process.stdout,
     stderr: process.stderr,
@@ -2857,5 +2860,6 @@ if (isCliEntry()) {
     readLine,
     env: process.env,
     cwd: process.cwd(),
+    ...(builtCli ? { program: 'latch' } : {}),
   })
 }

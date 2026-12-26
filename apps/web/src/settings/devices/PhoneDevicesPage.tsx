@@ -65,7 +65,17 @@ function useDevices(current: AppSnapshot['device'], admin: boolean) {
  * a page inside the section, at every width. It names no address, relay, scope or fingerprint, and never holds a link:
  * the Latch app's main process makes and hands them out, and the Host still enforces all of it.
  */
-export function PhoneDevicesPage({ snapshot, access, onChanged }: { snapshot: AppSnapshot; access: DeviceAccess; onChanged: () => void }) {
+export function PhoneDevicesPage({
+  snapshot,
+  access,
+  onChanged,
+  onOpenComputers,
+}: {
+  snapshot: AppSnapshot
+  access: DeviceAccess
+  onChanged: () => void
+  onOpenComputers?: () => void
+}) {
   const api = useApi()
   const { phone } = useContext(NavigationContext)
   const { devices, error, load } = useDevices(snapshot.device, access.admin)
@@ -163,6 +173,7 @@ export function PhoneDevicesPage({ snapshot, access, onChanged }: { snapshot: Ap
                 onPair={() => {
                   setPairing(true)
                 }}
+                onOpenComputers={onOpenComputers}
               />
               <AboutConnection entry={snapshot.host.tls !== null} />
             </div>

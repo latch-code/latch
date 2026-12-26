@@ -79,7 +79,7 @@ Latch 不自动下载或安装第三方 Agent，也不代为登录。在运行 H
 
 **下载的 Mac 应用**：获取 [`Latch-arm64.dmg`](https://github.com/latch-code/latch/releases/latest/download/Latch-arm64.dmg)（或从 [Releases](https://github.com/latch-code/latch/releases) 选择版本），拖入「应用程序」打开，应用自动启动内置 Host（数据存 `~/.latch/host`），侧栏支持一键就地更新并保留兼容插件。
 
-- 在「设置 › 通用 › 命令行」点「链接 latch」可在 `~/.local/bin` 创建 `latch` 链接（不改 shell 配置），本文的 `pnpm latch <命令>` 与 `pnpm stop` 即对应 `latch <命令>` 与 `latch stop`（详见 [CLI-INSTALL.md](CLI-INSTALL.md)）。
+- 在「设置 › 通用」（底部「这台 Mac」分组）点「链接 latch」可在 `~/.local/bin` 创建 `latch` 链接（不改 shell 配置；`pnpm build` 后的源码版 `pnpm desktop` 同样支持一键链接至 `dist/bin/latch`），本文的 `pnpm latch <命令>` 与 `pnpm stop` 即对应 `latch <命令>` 与 `latch stop`（详见 [CLI-INSTALL.md](CLI-INSTALL.md)）。
 - 若此前从源码运行过并共用 `~/.latch/host`，先在源码仓库运行 `pnpm stop`，执行 `/Applications/Latch.app/Contents/Resources/bin/latch presence repin` 迁移一次本机确认身份，再打开正式版应用。
 
 **从源码运行**：

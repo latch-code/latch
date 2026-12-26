@@ -123,6 +123,17 @@ export interface ShellLifecycle {
 
 export type ShellLifecycleResult = { ok: true; lifecycle: ShellLifecycle } | { ok: false; error: string; message: string }
 
+export interface ShellSshReadinessView {
+  remoteLogin: 'on' | 'off'
+  cli: 'bundled' | 'linked' | 'unlinked' | 'occupied' | 'host-mismatch' | 'runtime-incompatible' | 'unavailable'
+  targets: string[]
+}
+
+export interface ShellSshReadiness {
+  get(): Promise<ShellSshReadinessView | undefined>
+  openSharingSettings(): Promise<boolean>
+}
+
 export interface ShellCli {
   status: 'unavailable' | 'unlinked' | 'linked' | 'occupied'
   path: string
@@ -270,6 +281,7 @@ export type ComputerView = ComputerSummary
 
 export type SshPromptView =
   | { id: string; kind: 'start-host' | 'restart-host' }
+  | { id: string; kind: 'macos-install'; retry?: boolean }
   | {
       id: string
       kind: 'install' | 'update'
@@ -316,6 +328,14 @@ export interface SshHostView {
   hostName?: string
   /** It looks like a code-hosting service: listed behind 显示全部. */
   hidden?: true
+}
+
+/** A nearby computer advertising `_ssh._tcp` over Bonjour while 添加电脑 is open. */
+export interface DiscoveredSshHostView {
+  name: string
+  hostName: string
+  port: number
+  target: string
 }
 
 export type SystemdInstallStatus = 'enabled' | 'enabled-no-linger' | 'skipped-external' | 'unavailable' | 'failed'
@@ -617,6 +637,8 @@ export interface ShellComputers {
   cancelAdd?(): Promise<ComputerResult>
   /** This Mac's page: the SSH aliases main read from ~/.ssh/config (never a key path or another setting). */
   sshHosts?(): Promise<SshHostView[]>
+  /** This Mac's page: subscribes to nearby `_ssh._tcp` computers while 添加电脑 is open; cleanup stops discovery. */
+  subscribeDiscoveredSsh?(callback: (hosts: DiscoveredSshHostView[]) => void): () => void
   /** This Mac's page: main runs ssh to that alias or `user@host[:port]`, gets a one-time link and connects via HTTPS or SSH tunnel. */
   addOverSsh?(target: string): Promise<ComputerResult>
   manageSsh?(hostId: string, mode: 'reconnect' | 'update' | 'systemd'): Promise<ComputerResult>
@@ -896,6 +918,8 @@ export interface LatchShell {
    * before the guide.
    */
   localNetwork?: { openSettings(): Promise<boolean> }
+  /** macOS main window only: local SSH daemon, CLI visibility and copyable `user@host` addresses for incoming connections. */
+  sshReadiness?: ShellSshReadiness
   /** Absent in shells from before the desktop app ran the Host's lifecycle. */
   lifecycle?: {
     get(): Promise<ShellLifecycleResult>

@@ -85,7 +85,7 @@ it.skipIf(process.platform !== 'darwin')('writes the Local Network description a
     NSLocalNetworkUsageDescription: LOCAL_NETWORK_USAGE,
     NSBonjourServices: BONJOUR_SERVICES,
   })
-  expect(BONJOUR_SERVICES).toEqual(['_latch._tcp'])
+  expect(BONJOUR_SERVICES).toEqual(['_latch._tcp', '_ssh._tcp'])
 })
 
 it('lets only the app record, since macOS answers dictation’s helper by the app that started it', () => {

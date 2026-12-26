@@ -381,4 +381,92 @@ describe('Linux Host distribution over an authenticated master', () => {
       }),
     ).rejects.toMatchObject({ code: 'ssh-runtime-missing' })
   })
+
+  it('guides macOS remotes read-only on retry, requires explicit start-host consent when stopped, and skips start when already running', async () => {
+    // 1. Stopped remote macOS Host: retry finds `latch`, prompts `start-host`, and cancelling never runs `host start`.
+    const cancelPrompts: unknown[] = []
+    const cancelCommands: string[] = []
+    const cancelExecute = vi.fn<Setup['execute']>(async cmd => {
+      cancelCommands.push(cmd)
+      if (cancelCommands.length === 1) return { code: 0, output: 'latch-darwin' }
+      if (cancelCommands.length === 2) return { code: 3, output: '' }
+      if (cancelCommands.length === 3) return { code: 0, output: 'stopped' }
+      return { code: 0, output: JSON.stringify({ status: 'started', pid: 4242 }) }
+    })
+    await expect(
+      prepareRemote({
+        reason: 'ssh-latch-missing',
+        directory: '/tmp',
+        cache: '/tmp',
+        pathProbe: PATH_PROBE,
+        execute: cancelExecute,
+        onPrompt: async prompt => {
+          cancelPrompts.push(prompt)
+          return { accept: typeof prompt === 'object' && prompt !== null && Reflect.get(prompt, 'kind') !== 'start-host' }
+        },
+        onStep: vi.fn(),
+      }),
+    ).rejects.toMatchObject({ code: 'add-cancelled' })
+    expect(cancelPrompts).toEqual([{ kind: 'macos-install' }, { kind: 'macos-install', retry: true }, { kind: 'start-host' }])
+    expect(cancelCommands.some(cmd => cmd.includes('host start --daemon'))).toBe(false)
+
+    // 2. Accepting `start-host` after finding `latch` starts the remote Host and proceeds to pairing.
+    const prompts: unknown[] = []
+    const steps: Array<[string, number | undefined]> = []
+    const execute = vi
+      .fn<Setup['execute']>()
+      .mockResolvedValueOnce({ code: 0, output: 'latch-darwin' })
+      .mockResolvedValueOnce({ code: 0, output: 'stopped' })
+      .mockResolvedValueOnce({ code: 0, output: JSON.stringify({ status: 'started', pid: 4242 }) })
+    await prepareRemote({
+      reason: 'ssh-latch-missing',
+      directory: '/tmp',
+      cache: '/tmp',
+      pathProbe: PATH_PROBE,
+      execute,
+      onPrompt: async prompt => {
+        prompts.push(prompt)
+        return { accept: true }
+      },
+      onStep: (step, n) => steps.push([step, n]),
+    })
+    expect(prompts).toEqual([{ kind: 'macos-install' }, { kind: 'start-host' }])
+    expect(steps).toEqual([
+      ['starting', undefined],
+      ['pairing', undefined],
+    ])
+
+    // 3. When remote `latch` is already running, proceeds directly to pairing without prompting `start-host`.
+    const runningPrompts: unknown[] = []
+    const runningExecute = vi
+      .fn<Setup['execute']>()
+      .mockResolvedValueOnce({ code: 0, output: 'latch-darwin' })
+      .mockResolvedValueOnce({ code: 0, output: 'running' })
+    await prepareRemote({
+      reason: 'ssh-latch-missing',
+      directory: '/tmp',
+      cache: '/tmp',
+      pathProbe: PATH_PROBE,
+      execute: runningExecute,
+      onPrompt: async prompt => {
+        runningPrompts.push(prompt)
+        return { accept: true }
+      },
+      onStep: vi.fn(),
+    })
+    expect(runningPrompts).toEqual([{ kind: 'macos-install' }])
+
+    // 4. Direct `installLinuxHost` (such as Linux update checks) still rejects Darwin with `ssh-unsupported`.
+    const directExecute = vi.fn<Setup['execute']>().mockResolvedValueOnce({ code: 0, output: 'latch-darwin' })
+    await expect(
+      installLinuxHost({
+        directory: '/tmp',
+        cache: '/tmp',
+        pathProbe: 'true',
+        execute: directExecute,
+        onPrompt: vi.fn(),
+        onStep: vi.fn(),
+      }),
+    ).rejects.toMatchObject({ code: 'ssh-unsupported' })
+  })
 })

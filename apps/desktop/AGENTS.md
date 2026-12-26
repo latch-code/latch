@@ -5,7 +5,7 @@
 | `src/main.cjs`、`src/preload.cjs`、`src/startup-page.cjs` | 窗口前网络加固、协议与分区隔离、`latchShell` 窄桥、无脚本失败页 |
 | `src/host.cjs`、`src/proxy.cjs`、`src/credentials.cjs`、`src/lifecycle.cjs` | `host.json` + `host.sock` 核对、凭据加密存储、请求转发、常驻与电源锁 |
 | `src/computers.cjs`、`src/remote-proxy.cjs`、`src/local-ui.cjs`、`src/session-handoff.cjs` | 跨机连接池与证书固定、本机 UI 解耦、目录聚合与云端交接 |
-| `src/ssh-computers.cjs`、`src/ssh-control.cjs`、`src/ssh-pty.cjs`、`src/linux-host.cjs` | 托管 SSH 隧道、SSH 控制面、多标签 PTY/端口转发、Linux 无界面安装 |
+| `src/ssh-computers.cjs`、`src/ssh-readiness.cjs`、`src/ssh-discovery.cjs`、`src/ssh-control.cjs`、`src/ssh-pty.cjs`、`src/linux-host.cjs` | 托管 SSH 隧道、本机 SSH 就绪自检、按需 Bonjour 发现、SSH 控制面、多标签 PTY/端口转发、Linux 无界面安装 |
 | `src/folders.cjs`、`src/files.cjs`、`src/editors.cjs`、`src/browser.cjs`、`src/updater.cjs`、`src/notifications.cjs`、`src/tray.cjs` | 目录签名、白名单编辑器、预览浏览器、签名更新与通知/菜单栏 |
 
 ## 不可由静态检查替代的不变量

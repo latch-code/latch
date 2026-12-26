@@ -13,6 +13,8 @@ sources:
   - apps/desktop/src/remote-proxy.cjs
   - apps/desktop/src/local-ui.cjs
   - apps/desktop/src/ssh-computers.cjs
+  - apps/desktop/src/ssh-discovery.cjs
+  - apps/desktop/src/ssh-readiness.cjs
   - apps/desktop/src/ssh-control.cjs
   - apps/desktop/src/ssh-pty.cjs
   - apps/desktop/src/ssh-tools.cjs
@@ -63,7 +65,7 @@ sources:
 - **HTTPS 配对、连接池与 `POST /host-proof` 证书轮换。** 添加与移除须核验本机页 1 秒内真实手势，主进程从剪贴板或 `--code-file` 读 `https://<地址>/link/#pair=<码>`（页面不可见，配对成功后自动清空仍留着该链接的剪贴板；错误细分为 `invalid-link`、`invalid-file`、`file-unreadable`、`computer-self`、`computer-added`）。每次新 TLS 连接在写出任何请求或 `__Host-latch_<hostId8>` 前先核对 HMAC 密封的固定证书 SHA-256（无系统信任时不提供「仍然信任」；Keep-Alive 池每机最多 8 条、空闲 30s 关闭，复用连接遇对端关闭仅对 GET/HEAD/OPTIONS 换连接重试一次，写请求仅在收到 `renewal-required` 续期后重发一次，绝不盲目重放）。证书续期变更时，经用户确认后在新证书连接请求无凭据 `POST /host-proof { nonce }`，校验返回的 P-256 身份公钥哈希等于添加时的 `hostId` 且签名覆盖 `latch-cert-proof-v1\n<hostId>\n<nonce>\n<新证书 fingerprint256>`（共享向量 `security-v1.json`）后才固定新证书。
 - **经 SSH 添加、托管持久隧道与 SSH 控制面（`ssh-computers.cjs`、`ssh-control.cjs`）。**
   - **配置解析与免泄密认证**：读取 `~/.ssh/config` 及一层 `Include`（按 `(path, size, mtimeMs)` 缓存 `ssh -G` 结果，自动折叠 `git@` 与代码托管站别名；`--latch-user-data` 测试不读 `~/.ssh`）。调用 `/usr/bin/ssh` 时清空所有转发与 `PermitLocalCommand`、关闭 stdin，仅保留基础环境与指向本机 `0700` 临时目录内 POSIX 命名管道脚本的 `SSH_ASKPASS`（口令不进参数、环境、日志或磁盘；未知主机密钥提取指纹交本机手势确认，密钥变更直拒 `ssh-host-key-changed`；勾选配置免密时在 `<userData>/latch-ssh/` 生成随机 256 位口令加 `safeStorage` 保护的 `id_ed25519` 幂等写入远端 `authorized_keys` 并独立试登；移除该电脑时不改远端 `authorized_keys`，返回 `keyLeftThere` 提示用户）。
-  - **预批邀请与错误分类**：远端在 `mktemp -d` 目录调 `latch device invite --ssh --public-key <SPKI>` 经远端 `host.sock` 签发 2 分钟公钥绑定一次性邀请（活跃 L3 期间拒 409 `presence-blocked`）。SSH 退出码与远端退出码严格映射为主进程固定码（255 细分主机密钥/登录/转发/不可达；远端 3 `ssh-latch-missing`、5 `ssh-host-unavailable`、6 `ssh-no-https`、7 `ssh-invite-failed`、8 `presence-blocked`），原始输出不透传页面。
+  - **预批邀请与错误分类**：远端在 `mktemp -d` 目录调 `latch device invite --ssh --public-key <SPKI>`（`PATH_PROBE` 自动覆盖 `~/.local/bin`、`~/Applications/Latch.app`、`/Applications/Latch.app` 与常见 Node 版本管理器；源码版由 `build:host` 产出固定构建 Node 路径的 `dist/bin/latch` 供默认数据目录桌面端链接；打开「添加电脑」面板期间按需由 `ssh-discovery.cjs` 浏览局域网 `_ssh._tcp` 并在关闭面板时立即终止 `dns-sd`）经远端 `host.sock` 签发 2 分钟公钥绑定一次性邀请（活跃 L3 期间拒 409 `presence-blocked`）。SSH 退出码与远端退出码严格映射为主进程固定码（255 细分主机密钥/登录/转发/`ssh-refused` 端口拒绝/不可达；远端 3 `ssh-latch-missing` 在 macOS 上保留已认证 `ControlMaster` 展开行内准备与只读重检面板，若发现远端服务未运行则进入显式启动确认，5 `ssh-host-unavailable` 在 Linux/macOS 均可经确认后台启动，6 `ssh-no-https`、7 `ssh-invite-failed`、8 `presence-blocked`），原始输出不透传页面。本机「这台 Mac › 经 SSH 被连」（`ssh-readiness.cjs`）按需在主进程只读探测回环 `:22`、在精简 SSH 环境下核对 CLI 对应的 Host 身份与 Node 兼容性（自定义 `--data-dir` 时显式提示 `host-mismatch`）以及经校验的 `user@host` 地址，支持真实手势打开 `Sharing-Settings.extension`。
   - **托管 SSH 隧道（`kind: 'ssh'`）与 SSH 控制面**：无可用 HTTPS 时自动以 `-L /tmp/latch-ssh-XXXXXX/t.sock:127.0.0.1:<远端回环端口>` 将本机 `0600` Unix 套接字转发至远端 `loopback-tcp`（绝不触碰远端 `host.sock`、不开本机 TCP 端口，附加 `latch_<hostId8>` Cookie，共用隧道直到最后一个等待者离开才停启）。加密凭据密封了 `sshBinding` 的主机另开放 SSH 控制面：经独立 `0700` `ControlMaster` 与 1 秒真实手势调用远端 `latch` 固定子命令（stdin JSON 传可变配置与只写密钥，完成目录浏览、项目增删/克隆、官方预设启停与 Host 启停），HTTP 数据面保持非管理员边界。
 
 ### Linux 无界面安装、SSH 终端与端口转发

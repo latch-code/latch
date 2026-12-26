@@ -201,10 +201,10 @@ describe('设置 › 设备', () => {
       expect(await page.locator('.settings-group-head h3').allInnerTexts()).toEqual(['连到这台 Mac 的设备', '连接新设备', '关于连接'])
       expect(await page.getByRole('button', { name: '复制链接', exact: true }).count()).toBe(0)
       await page.getByText('在手机上的 Latch 里扫这台电脑的二维码', { exact: true }).waitFor()
-      const missing = page.locator('.ui-hint', { hasText: '另一台电脑：尚未实现' })
+      const missing = page.locator('.ui-hint', { hasText: '另一台电脑：未开链接入口，可在「设置 › 电脑」经 SSH 连接' })
       await missing.waitFor()
       // The reason is the label's tooltip: a hover, or a press and hold by touch.
-      expect(await tooltipText(page, missing.locator('.ui-hint-label'), phone)).toMatch(/今天的安装包打不开这个入口/u)
+      expect(await tooltipText(page, missing.locator('.ui-hint-label'), phone)).toMatch(/需要先为这台 Mac 开启跨电脑加密链接入口/u)
       await capture('list')
       // The ways to connect hand out links, so styles added to the page cannot hide, recolour or shrink them.
       if (size.label === 'desktop')
@@ -477,7 +477,7 @@ describe('设置 › 设备', () => {
       const said = page.locator('.device-connect-said')
       await said.getByText('已复制：10 分钟内有效，只能用一次', { exact: true }).waitFor()
       expect(await page.evaluate(() => document.documentElement.outerHTML)).not.toMatch(/#pair=|lpi1-|https:\/\/studio/u)
-      expect(await page.getByText('另一台电脑：尚未实现', { exact: true }).count()).toBe(0)
+      expect(await page.getByText('另一台电脑：未开链接入口，可在「设置 › 电脑」经 SSH 连接', { exact: true }).count()).toBe(0)
       await page.screenshot({ path: `${OUTPUT}/link-copied-desktop-light.png`, animations: 'disabled' })
       await context.close()
     })

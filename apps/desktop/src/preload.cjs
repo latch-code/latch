@@ -461,6 +461,10 @@ function sshPromptView(value) {
     return { id: value.id, kind: 'host-key', keyFingerprint: value.keyFingerprint }
   }
   if (value.kind === 'start-host' || value.kind === 'restart-host') return { id: value.id, kind: value.kind }
+  if (value.kind === 'macos-install') {
+    if (value.retry !== undefined && typeof value.retry !== 'boolean') return undefined
+    return { id: value.id, kind: 'macos-install', ...(value.retry === true ? { retry: true } : {}) }
+  }
   if (value.kind === 'install' || value.kind === 'update') {
     if (
       !['x64', 'arm64'].includes(value.arch)
@@ -857,6 +861,38 @@ function sshHostsView(value) {
   }
   return hosts
 }
+const SSH_READINESS_CLI = new Set(['bundled', 'linked', 'unlinked', 'occupied', 'host-mismatch', 'runtime-incompatible', 'unavailable'])
+const DISCOVERED_SSH_HOST = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.local$/iu
+function discoveredSshHostsView(value) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.hosts) || value.hosts.length > 16) return []
+  const hosts = []
+  for (const item of value.hosts) {
+    if (!item || typeof item !== 'object') return []
+    if (!oneLine(item.name, 64) || item.name.trim().length === 0) return []
+    if (typeof item.hostName !== 'string' || !DISCOVERED_SSH_HOST.test(item.hostName)) return []
+    if (!Number.isInteger(item.port) || item.port < 1 || item.port > 65535) return []
+    if (!sshTargetText(item.target)) return []
+    hosts.push({
+      name: item.name,
+      hostName: item.hostName,
+      port: item.port,
+      target: item.target,
+    })
+  }
+  return hosts
+}
+function sshReadinessState(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  if (value.remoteLogin !== 'on' && value.remoteLogin !== 'off') return undefined
+  if (!SSH_READINESS_CLI.has(value.cli)) return undefined
+  if (!Array.isArray(value.targets) || value.targets.length > 4 || !value.targets.every(sshTargetText)) return undefined
+  return {
+    remoteLogin: value.remoteLogin,
+    cli: value.cli,
+    targets: [...value.targets],
+  }
+}
+
 /** A refusal or an outcome from main, as plain fields. */
 function computerResult(value) {
   if (!value || typeof value !== 'object' || typeof value.ok !== 'boolean') return { ok: false, error: 'failed', message: '' }
@@ -1411,6 +1447,19 @@ function computersApi(full) {
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)
     /** The SSH aliases main read from ~/.ssh/config, resolved with ssh -G: names, users and host names only. */
     api.sshHosts = () => ipcRenderer.invoke('latch:computers:ssh-hosts').then(sshHostsView)
+    /** Subscribes to on-demand Bonjour `_ssh._tcp` discovery while the 添加电脑 panel is open; cleanup stops `dns-sd`. */
+    api.subscribeDiscoveredSsh = callback => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, value) => {
+        callback(discoveredSshHostsView(value))
+      }
+      ipcRenderer.on('latch:computers:ssh-discovered', listener)
+      ipcRenderer.send('latch:computers:ssh-discover:start')
+      return () => {
+        ipcRenderer.removeListener('latch:computers:ssh-discovered', listener)
+        ipcRenderer.send('latch:computers:ssh-discover:stop')
+      }
+    }
     /** Adds that SSH computer (alias or user@host[:port]): main runs ssh, gets a key-bound link and connects via HTTPS or SSH tunnel. */
     api.addOverSsh = target => {
       const trimmed = typeof target === 'string' ? target.trim() : ''
@@ -1914,6 +1963,14 @@ if (!REMOTE)
       localNetwork: Object.freeze({
         openSettings: () => ipcRenderer.invoke('latch:local-network:open-settings').then(value => value === true),
       }),
+      ...(process.platform === 'darwin'
+        ? {
+            sshReadiness: Object.freeze({
+              get: () => ipcRenderer.invoke('latch:ssh-readiness:get').then(sshReadinessState),
+              openSharingSettings: () => ipcRenderer.invoke('latch:ssh-readiness:open-sharing').then(value => value === true),
+            }),
+          }
+        : {}),
       // Login item, keeping the Mac awake and the Host's restarts (Settings › 通用); main owns all of them.
       lifecycle: Object.freeze({
         get: () => ipcRenderer.invoke('latch:lifecycle'),

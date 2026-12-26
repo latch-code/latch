@@ -195,7 +195,9 @@ async function ensureRuntime(arch, cache, signal, { fetch: fetchImpl = undefined
 }
 
 const PROBE = [
-  'test "$(uname -s)" = Linux || exit 30',
+  'os=$(uname -s 2>/dev/null || true)',
+  'if [ "$os" = Darwin ]; then echo latch-darwin; exit 0; fi',
+  'test "$os" = Linux || exit 30',
   'case "$(uname -m)" in x86_64|amd64) a=x64 ;; aarch64|arm64) a=arm64 ;; *) exit 30 ;; esac',
   'for c in tar gzip sha256sum mktemp readlink; do command -v "$c" >/dev/null 2>&1 || exit 30; done',
   'test -n "$HOME" && test -w "$HOME" || exit 30',
@@ -432,7 +434,70 @@ const INSTALL_ERRORS = {
 }
 
 /**
- * @typedef {{execute:(command:string,files?:any[],progress?:(percent:number)=>void)=>Promise<any>, onPrompt:(prompt:any)=>Promise<any>, onStep:(step:string,percent?:number)=>void, onSystemdStatus?:(status:string)=>void, pathProbe:string,cache:string,directory?:string,signal?:AbortSignal,expectedHost?:string,fetch?:(url:string,init?:any)=>Promise<any>,env?:NodeJS.ProcessEnv}} InstallOptions
+ * Prompts explicitly before starting or restarting a remote Latch Host daemon over SSH.
+ * @param {{ execute: (command: string) => Promise<any>, pathProbe: string, onPrompt: (prompt: any) => Promise<any>, onStep: (step: string, percent?: number) => void, signal?: AbortSignal, restart: boolean, expectedHost?: string, loopbackPort?: number }} options
+ */
+async function startOrRestartRemoteHost({ execute, pathProbe, onPrompt, onStep, signal, restart, expectedHost, loopbackPort }) {
+  if (expectedHost !== undefined && !/^[a-z2-7]{52}$/u.test(expectedHost)) throw failure('wrong-host')
+  if (loopbackPort !== undefined && (!expectedHost || !Number.isInteger(loopbackPort) || loopbackPort < 1 || loopbackPort > 65535))
+    throw failure('wrong-host')
+  const flags = (expectedHost ? ` --expect-host=${expectedHost}` : '') + (loopbackPort ? ` --port=${loopbackPort}` : '')
+  const permission = await onPrompt({ kind: restart ? 'restart-host' : 'start-host' })
+  if (!permission?.accept || signal?.aborted) throw failure('add-cancelled')
+  onStep('starting')
+  const response = await execute(command(`${pathProbe}; exec latch host ${restart ? 'restart' : 'start --daemon'} --json${flags}`))
+  if (response.code !== 0) throw failure('ssh-host-unavailable')
+  let status
+  try {
+    status = JSON.parse(response.output).status
+  } catch {}
+  if (status === 'busy') throw failure('ssh-host-busy')
+  if (!['started', 'already-running', 'restarted'].includes(status)) throw failure('ssh-host-unavailable')
+}
+
+/**
+ * Guides setup when `latch` is missing on a remote macOS target. Retrying only re-checks read-only liveness; if `latch`
+ * is found in a stopped or outdated state, starting or restarting reuses the explicit `start-host` / `restart-host`
+ * confirmation flow so cancelling never starts a remote daemon.
+ * @param {{ execute: (command: string, files?: any[], progress?: (percent: number) => void) => Promise<any>, pathProbe: string, onPrompt: (prompt: any) => Promise<any>, onStep?: (step: string, percent?: number) => void, signal?: AbortSignal }} options
+ */
+async function guideMacosLatch({ execute, pathProbe, onPrompt, onStep = (_step, _percent) => {}, signal }) {
+  let retry = false
+  for (;;) {
+    const permission = await onPrompt({ kind: 'macos-install', ...(retry ? { retry: true } : {}) })
+    if (!permission?.accept || signal?.aborted) throw failure('add-cancelled')
+    const check = await execute(
+      command(
+        [
+          ...(pathProbe ? [pathProbe] : []),
+          'command -v latch >/dev/null 2>&1 || exit 3',
+          'state=$(latch status --json </dev/null 2>/dev/null) || { case $? in 126|127) exit 37 ;; 9) exit 38 ;; *) exit 7 ;; esac; }',
+          'if echo "$state" | grep -q status.:.running; then if echo "$state" | grep -q needsRestart.:true; then echo needs-restart; else echo running; fi; else echo stopped; fi',
+        ].join('; '),
+      ),
+    )
+    if (check.code === 3) {
+      retry = true
+      continue
+    }
+    if (check.code === 37) throw failure('ssh-runtime-missing')
+    if (check.code === 38) throw failure('ssh-runtime-incompatible')
+    if (check.code !== 0) throw failure('ssh-host-unavailable')
+    if (check.output === 'running') return 'ready'
+    await startOrRestartRemoteHost({
+      execute,
+      pathProbe,
+      onPrompt,
+      onStep,
+      signal,
+      restart: check.output === 'needs-restart',
+    })
+    return 'ready'
+  }
+}
+
+/**
+ * @typedef {{execute:(command:string,files?:any[],progress?:(percent:number)=>void)=>Promise<any>, onPrompt:(prompt:any)=>Promise<any>, onStep:(step:string,percent?:number)=>void, onSystemdStatus?:(status:string)=>void, pathProbe:string,cache:string,directory?:string,signal?:AbortSignal,expectedHost?:string,allowMacosGuide?:boolean,fetch?:(url:string,init?:any)=>Promise<any>,env?:NodeJS.ProcessEnv}} InstallOptions
  * @param {InstallOptions} options
  */
 async function installLinuxHost({
@@ -445,10 +510,14 @@ async function installLinuxHost({
   directory,
   signal,
   expectedHost,
+  allowMacosGuide = false,
   fetch: fetchImpl,
   env = process.env,
 }) {
   const probe = await execute(command(`${pathProbe}; ${PROBE}`))
+  if (allowMacosGuide && !expectedHost && probe.code === 0 && probe.output === 'latch-darwin') {
+    return guideMacosLatch({ execute, pathProbe, onPrompt, onStep, signal })
+  }
   const match = /^latch-linux (arm64|x64) (none|[\d.]+)(?: ([01]))?$/u.exec(probe.output)
   if (probe.code !== 0 || !match) throw failure('ssh-unsupported')
   const arch = match[1]
@@ -557,24 +626,18 @@ async function prepareRemote({
   loopbackPort,
 }) {
   if (reason === 'ssh-latch-missing')
-    await installLinuxHost({ execute, pathProbe, onPrompt, onStep, onSystemdStatus, signal, cache, directory })
+    await installLinuxHost({ execute, pathProbe, onPrompt, onStep, onSystemdStatus, signal, cache, directory, allowMacosGuide: true })
   else {
-    const restart = reason === 'ssh-restart-required'
-    if (expectedHost !== undefined && !/^[a-z2-7]{52}$/u.test(expectedHost)) throw failure('wrong-host')
-    if (loopbackPort !== undefined && (!expectedHost || !Number.isInteger(loopbackPort) || loopbackPort < 1 || loopbackPort > 65535))
-      throw failure('wrong-host')
-    const flags = (expectedHost ? ` --expect-host=${expectedHost}` : '') + (loopbackPort ? ` --port=${loopbackPort}` : '')
-    const permission = await onPrompt({ kind: restart ? 'restart-host' : 'start-host' })
-    if (!permission?.accept || signal?.aborted) throw failure('add-cancelled')
-    onStep('starting')
-    const response = await execute(command(`${pathProbe}; exec latch host ${restart ? 'restart' : 'start --daemon'} --json${flags}`))
-    if (response.code !== 0) throw failure('ssh-host-unavailable')
-    let status
-    try {
-      status = JSON.parse(response.output).status
-    } catch {}
-    if (status === 'busy') throw failure('ssh-host-busy')
-    if (!['started', 'already-running', 'restarted'].includes(status)) throw failure('ssh-host-unavailable')
+    await startOrRestartRemoteHost({
+      execute,
+      pathProbe,
+      onPrompt,
+      onStep,
+      signal,
+      restart: reason === 'ssh-restart-required',
+      expectedHost,
+      loopbackPort,
+    })
   }
   onStep('pairing')
 }

@@ -2731,8 +2731,61 @@
     color: var(--red);
   }
 
+  .computers-actions .ui-button[aria-expanded='true'] {
+    background: var(--hover);
+    color: var(--ink);
+  }
+
   .computers-code {
     font-family: var(--mono);
+  }
+
+  .computers-ssh-item {
+    display: grid;
+    gap: var(--sp-2);
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  .computers-ssh-item-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+
+  .computers-ssh-item-title {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .computers-ssh-item-note {
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+
+  .computers-ssh-target-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-8);
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  .computers-ssh-target-kind {
+    color: var(--muted);
+  }
+
+  .computers-ssh-address {
+    padding: var(--sp-2) var(--sp-6);
+    border-radius: var(--r-6);
+    background: var(--hover);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: var(--fs-caption);
+    overflow-wrap: anywhere;
   }
 
   /* Flat recessed SSH management drawer inside the computer well (no card-inside-card). */

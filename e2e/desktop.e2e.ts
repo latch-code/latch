@@ -653,6 +653,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
             spaces: Object.keys(shell.spaces as object),
             settings: Object.keys(shell.settings as object),
             localNetwork: Object.keys(shell.localNetwork as object),
+            ...(shell.sshReadiness ? { sshReadiness: Object.keys(shell.sshReadiness as object) } : {}),
             lights: Object.fromEntries(Object.entries(shell.lights as object).map(([name, value]) => [name, typeof value])),
             diagnostics: Object.keys(shell.diagnostics as object),
             dictation: Object.keys(shell.dictation as object),
@@ -741,6 +742,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           'add',
           'cancelAdd',
           'sshHosts',
+          'subscribeDiscoveredSsh',
           'addOverSsh',
           'answerSshPrompt',
           'sshTools',
@@ -772,6 +774,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         spaces: ['onShow', 'setKeys'],
         settings: ['onShow'],
         localNetwork: ['openSettings'],
+        ...(process.platform === 'darwin' ? { sshReadiness: ['get', 'openSharingSettings'] } : {}),
         // Where the traffic lights end (a number) and whether the window is in full screen (a boolean out, nothing in).
         lights: { end: 'number', fullScreen: 'function', onFullScreen: 'function' },
         browser: [

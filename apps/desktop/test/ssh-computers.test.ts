@@ -1168,6 +1168,15 @@ describe('the SSH part of the computers preload', () => {
         prompt: { id: 'ask_2', kind: 'password', retry: true, canBootstrapKey: true },
       },
     })
+    local.invoke.mockResolvedValueOnce(
+      view({ stage: 'ssh', sshTarget: 'alice@mac-mini.local', prompt: { id: 'ask_3', kind: 'macos-install', retry: true } }),
+    )
+    expect(await local.computers.list!()).toMatchObject({
+      adding: {
+        stage: 'ssh',
+        prompt: { id: 'ask_3', kind: 'macos-install', retry: true },
+      },
+    })
     for (const badPrompt of [
       { stage: 'checking', sshTarget: 'ubuntu@10.0.0.12', prompt: { id: 'ask_1', kind: 'password' } },
       { stage: 'ssh', sshTarget: 'ubuntu@10.0.0.12', prompt: { id: 'bad', kind: 'password' } },
@@ -1196,6 +1205,13 @@ describe('the SSH part of the computers preload', () => {
     ).toMatchObject({ ok: false })
     expect(local.invoke).not.toHaveBeenCalled()
     expect((remotePage.computers as Record<string, unknown>).answerSshPrompt).toBeUndefined()
+    expect((remotePage.computers as Record<string, unknown>).subscribeDiscoveredSsh).toBeUndefined()
+
+    // PATH_PROBE orders user ~/.local/bin and version managers ahead of system /Applications and /opt/homebrew/bin.
+    const inviteScript = ssh.buildSshInviteCommand()
+    expect(inviteScript.indexOf('/opt/homebrew/bin')).toBeLessThan(inviteScript.indexOf('/Applications/Latch.app/Contents/Resources/bin'))
+    expect(inviteScript.indexOf('/Applications/Latch.app/Contents/Resources/bin')).toBeLessThan(inviteScript.indexOf('$HOME/.mise/shims'))
+    expect(inviteScript.indexOf('$HOME/.mise/shims')).toBeLessThan(inviteScript.indexOf('$HOME/.local/bin'))
   })
 
   it('bridges interactive host-key and password prompts via SSH_ASKPASS and bootstraps a safeStorage-encrypted Ed25519 key', async () => {
@@ -1325,5 +1341,45 @@ describe('the SSH part of the computers preload', () => {
     const sock = await tunnel.connect()
     expect((await lstat(sock)).isSocket()).toBe(true)
     tunnel.close()
+  })
+
+  it('probes standard macOS Latch.app bundle paths while letting ~/.local/bin override, and distinguishes Connection refused', async () => {
+    const root = await directory()
+    const fakeHome = join(root, 'home')
+    const userAppBin = join(fakeHome, 'Applications/Latch.app/Contents/Resources/bin')
+    const localBin = join(fakeHome, '.local/bin')
+    await mkdir(userAppBin, { recursive: true })
+    await writeFile(join(userAppBin, 'latch'), '#!/bin/sh\nprintf "from-user-app\\n"\n', { mode: 0o755 })
+
+    const cmd = ssh.buildSshInviteCommand()
+    expect(cmd).toContain('/Applications/Latch.app/Contents/Resources/bin')
+    expect(cmd).toContain('"$HOME/Applications/Latch.app/Contents/Resources/bin"')
+
+    // Execute PATH_PROBE in a minimal non-interactive shell: finds ~/Applications/Latch.app automatically,
+    // and prefers ~/.local/bin/latch when explicitly linked.
+    const { PATH_PROBE } = require('../src/ssh-computers.cjs') as { PATH_PROBE: string }
+    const runProbe = () =>
+      new Promise<string>((resolveProbe, rejectProbe) => {
+        execFile('/bin/sh', ['-c', `${PATH_PROBE}; latch`], { env: { HOME: fakeHome, PATH: '/usr/bin:/bin' } }, (err, stdout) =>
+          err ? rejectProbe(err) : resolveProbe(stdout.trim()),
+        )
+      })
+    expect(await runProbe()).toBe('from-user-app')
+
+    await mkdir(localBin, { recursive: true })
+    await writeFile(join(localBin, 'latch'), '#!/bin/sh\nprintf "from-local-bin\\n"\n', { mode: 0o755 })
+    expect(await runProbe()).toBe('from-local-bin')
+
+    // Port 22 actively refusing connections maps to `ssh-refused` instead of generic `ssh-unreachable`.
+    const refusedSsh = join(root, 'fake-refused-ssh')
+    await writeFile(refusedSsh, '#!/bin/sh\necho "ssh: connect to host mac-mini.local port 22: Connection refused" >&2\nexit 255\n', {
+      mode: 0o755,
+    })
+    await expect(
+      ssh.fetchSshInvitations({
+        target: 'alice@mac-mini.local',
+        sshPath: refusedSsh,
+      }),
+    ).rejects.toMatchObject({ code: 'ssh-refused' })
   })
 })

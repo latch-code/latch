@@ -1227,7 +1227,7 @@ function createComputers(options) {
       return refusal(409, 'prompt-expired', '')
     }
     if (!input || typeof input !== 'object') return refusal(400, 'invalid', '')
-    if (['host-key', 'install', 'update', 'start-host', 'restart-host'].includes(adding.prompt.kind)) {
+    if (['host-key', 'install', 'macos-install', 'update', 'start-host', 'restart-host'].includes(adding.prompt.kind)) {
       adding.resolvePrompt({
         accept: input.accept === true,
         ...(adding.prompt.kind === 'install' || adding.prompt.kind === 'update'
