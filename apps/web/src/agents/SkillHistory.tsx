@@ -164,6 +164,7 @@ interface Improvement {
 interface Actions extends Improvement {
   notes: Map<string, string>
   disabled: boolean
+  refreshing: boolean
   open: (id: string, message?: string) => void
   restore: (v: PersonalSkillVersion) => void
   owner: string
@@ -200,6 +201,7 @@ function UseRow({ use, label, actions }: { use: PersonalSkillUse; label?: string
           use={use}
           writes={actions.writes}
           disabled={actions.disabled}
+          refreshing={actions.refreshing}
         />
       ) : (
         <div className="agent-skill-line">
@@ -287,7 +289,7 @@ function Version({
       </HistoryFold>
       {item.fromVersion && <span className="agent-skill-hint">{COPY.restored(item.fromVersion)}</span>}
       {prior && (
-        <Button size="xs" disabled={actions.disabled} onClick={() => actions.restore(item)}>
+        <Button size="xs" disabled={actions.disabled || actions.refreshing} onClick={() => actions.restore(item)}>
           {COPY.restore(item.version)}
         </Button>
       )}
@@ -542,8 +544,10 @@ export function SkillHistory({
   const histories = match && value ? [match, ...value.histories.filter(row => row !== match)] : value?.histories
   // Keep edits local to this open panel, across filter switches and refreshes only.
   const [notes] = useState(() => new Map<string, string>())
+  const refreshing = read.state === 'loading' && !!value
   const actions: Actions = {
     notes,
+    refreshing,
     onImprove,
     improveSessionId,
     open,
@@ -551,7 +555,7 @@ export function SkillHistory({
     highlight,
     skillId,
     writes,
-    disabled: disabled || writes.saving || writes.held || writes.storageBlocked === true || read.state !== 'ready',
+    disabled: disabled || writes.saving || writes.held || writes.storageBlocked === true || (read.state !== 'ready' && !refreshing),
     restore: item => {
       if (value) setRestore({ item, revision: value.revision })
     },
@@ -566,7 +570,7 @@ export function SkillHistory({
   if (read.state === 'ready' && active !== filter) setFilter(active)
   const panel = useRef<HTMLElement>(null)
   const focused = useRef<{ control: HTMLElement; slot: number }>(undefined)
-  // A refresh temporarily unmounts the rows. Resume at the next pending use only if focus left with its control.
+  // When a reviewed row leaves the pending list, resume only if focus left with its control.
   useLayoutEffect(() => {
     const root = panel.current
     const last = focused.current
@@ -585,6 +589,7 @@ export function SkillHistory({
     <section
       className="agent-learning"
       aria-label={COPY.title}
+      aria-busy={read.state === 'loading'}
       ref={panel}
       onFocus={event => {
         const control = event.target

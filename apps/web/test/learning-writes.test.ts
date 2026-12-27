@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { act, createElement, useLayoutEffect } from 'react'
+import { act, createElement, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSkillUse, TaskDetail } from '@latch-code/protocol'
+import type { AgentLearning, AppSnapshot, SessionSkillUse, TaskDetail } from '@latch-code/protocol'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import { useTopicLearning } from '../src/agents/TopicLearning.tsx'
 import { useLearningWrites } from '../src/agents/useLearningWrites.ts'
@@ -13,6 +13,8 @@ import { storageScope } from '../src/core/apiHost.ts'
 import { storageDeviceKey } from '../src/core/deviceStorageScope.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import { fakeHostApi } from './host-api.ts'
+import { agentSnapshot } from './agentSnapshot.ts'
+import { useLearning } from '../src/agents/useAgentData.ts'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const deviceId = 'dev_' + 'a'.repeat(22)
@@ -37,10 +39,12 @@ function Profile({ owner, device, allowed }: { owner: string; device: string; al
   return null
 }
 
-const show = (owner = agent, device = deviceId, allowed = true, host = api) =>
+const renderAtHost = (children: ReactNode, host = api) =>
   act(async () => {
-    root.render(createElement(HostScope, { api: host, children: createElement(Profile, { owner, device, allowed }) }))
+    root.render(createElement(HostScope, { api: host, children }))
   })
+const show = (owner = agent, device = deviceId, allowed = true, host = api) =>
+  renderAtHost(createElement(Profile, { owner, device, allowed }), host)
 const close = () => act(async () => root.render(null))
 const submit = () => writes.run('learning:assess', path + 'assess', 'POST', rate)
 const submitRestore = () => writes.run('learning:restore', path + 'restore', 'POST', restore)
@@ -426,6 +430,98 @@ describe('schedule creation awaiting a Host receipt', () => {
   })
 })
 
+function heldRead() {
+  let release!: (value: AgentLearning) => void
+  const promise = new Promise<AgentLearning>(resolve => {
+    release = resolve
+  })
+  return { promise, resolve: release }
+}
+function LearningPanel({ owner, enabled, snapshot }: { owner: string; enabled: boolean; snapshot: AppSnapshot }) {
+  const { read, fresh } = useLearning(snapshot, owner, enabled)
+  return 'value' in read && read.value ? createElement('output', { 'aria-busy': !fresh }, read.value.revision) : null
+}
+function panel(revision: number, { owner = agent, enabled = true, allowed = true, profile = 1, chat = 'first' } = {}) {
+  const snapshot = agentSnapshot()
+  snapshot.customAgents = [
+    {
+      id: owner,
+      name: 'Reviewer',
+      description: '',
+      harnessId: 'standard',
+      mode: 'agent',
+      avatar: { kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'pine' },
+      revision: profile,
+      learningRevision: revision,
+      skillCount: 1,
+      memoryCount: 0,
+      sessionCount: 1,
+      available: true,
+      canAutomate: true,
+    },
+  ]
+  snapshot.agentChats = { [owner]: { state: 'ready', sessionId: chat } }
+  if (!allowed) snapshot.device.dataScope = 'work'
+  return renderAtHost(createElement(LearningPanel, { owner, enabled, snapshot }))
+}
+
+describe('skill history in an open profile', () => {
+  it('keeps the same controls while refreshing, rejects late reads and drops a denied response', async () => {
+    bindAllAuthorities('profile')
+    const slow = heldRead()
+    api.mockResolvedValueOnce({ revision: 1, histories: [] }).mockReturnValueOnce(slow.promise)
+    await panel(1)
+    const first = container.querySelector('output')!
+    expect(first.textContent).toBe('1')
+    await panel(2)
+    expect(container.querySelector('output')).toBe(first)
+    expect(first.getAttribute('aria-busy')).toBe('true')
+    api.mockResolvedValueOnce({ revision: 3, histories: [] })
+    await panel(3)
+    await act(async () => slow.resolve({ revision: 2, histories: [] }))
+    expect(container.querySelector('output')).toBe(first)
+    expect(first.getAttribute('aria-busy')).toBe('false')
+    expect(first.textContent).toBe('3')
+    api.mockRejectedValueOnce(new ApiError(403, 'scope-required', 'Denied'))
+    await panel(4)
+    expect(container.textContent).toBe('')
+    api.mockResolvedValueOnce({ revision: 5, histories: [] })
+    await panel(5)
+    expect(container.textContent).toBe('5')
+    api.mockRejectedValueOnce(new ApiError(403, 'agent-scope-required', 'Denied'))
+    await panel(6)
+    expect(container.textContent).toBe('')
+  })
+
+  it.each(['hidden', 'permission', 'authority', 'owner', 'profile', 'chat', 'closed'])(
+    'clears the old history on a change of %s',
+    async change => {
+      bindAllAuthorities('profile')
+      const next = heldRead()
+      api.mockResolvedValueOnce({ revision: 1, histories: [] }).mockReturnValueOnce(next.promise)
+      await panel(1)
+      expect(container.textContent).toBe('1')
+      if (change === 'authority') bindAllAuthorities('new-host')
+      if (change === 'closed') await close()
+      await panel(1, {
+        owner: change === 'owner' ? 'another' : agent,
+        profile: change === 'profile' ? 2 : 1,
+        enabled: change !== 'hidden',
+        allowed: change !== 'permission',
+        chat: change === 'chat' ? 'next' : 'first',
+      })
+      expect(container.textContent).toBe('')
+      if (change === 'hidden' || change === 'permission') {
+        expect(api).toHaveBeenCalledOnce()
+        await panel(1)
+        expect(container.textContent).toBe('')
+      }
+      await act(async () => next.resolve({ revision: 2, histories: [] }))
+      expect(container.textContent).toBe('2')
+    },
+  )
+})
+
 describe('skill feedback in the open chat', () => {
   const use: SessionSkillUse = {
     id: rate.useId,
@@ -461,10 +557,7 @@ describe('skill feedback in the open chat', () => {
     const key = inWindow ? use.messageId : 'another-turn'
     return placement?.([{ key }]).get(key) ?? null
   }
-  const chat = (active = true, inWindow = true) =>
-    act(async () => {
-      root.render(createElement(HostScope, { api, children: createElement(Chat, { active, inWindow }) }))
-    })
+  const chat = (active = true, inWindow = true) => renderAtHost(createElement(Chat, { active, inWindow }))
 
   it('keeps placement stable and never revives uses after the last skill is deleted', async () => {
     bindAllAuthorities('test-chat')
