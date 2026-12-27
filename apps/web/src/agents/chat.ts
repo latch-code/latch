@@ -46,11 +46,12 @@ export function personalChatModel(snapshot: AppSnapshot, task: TaskSummary | und
   return agent?.harnessId === task.harnessId ? agent.model : undefined
 }
 
-/** Where the profile panel opens: its top, 记忆, 即将进行, or the settings form. */
+/** Where the profile panel opens: its top, 记忆, 资料库, 即将进行, or the settings form. */
 export type ProfileSection =
   | { skillUse: string; skillId?: never }
   | { skillId: string; skillUse?: never }
   | 'memory'
+  | 'library'
   | 'schedules'
   | 'settings'
   | 'dispatch'

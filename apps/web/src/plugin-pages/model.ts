@@ -48,8 +48,12 @@ export function panelApps(snapshot: AppSnapshot): AppSummary[] {
 }
 
 /** Personal Agent sessions only offer panel pages belonging to plugins selected for that Agent. */
-export function offersPanelApp(page: Pick<AppSummary, 'pluginId'>, session: Pick<TaskSummary, 'personal' | 'pluginIds'>): boolean {
-  return !session.personal || session.pluginIds?.includes(page.pluginId) === true
+export function offersPanelApp(
+  page: Pick<AppSummary, 'pluginId'>,
+  session: Pick<TaskSummary, 'personal' | 'agent' | 'generalChat' | 'roomOf' | 'pluginIds'>,
+): boolean {
+  const isAgentSession = Boolean(session.personal || session.agent || session.generalChat || session.roomOf)
+  return !isAgentSession || session.pluginIds?.includes(page.pluginId) === true
 }
 
 /** A plugin's settings page, when it has one that is not disabled. */

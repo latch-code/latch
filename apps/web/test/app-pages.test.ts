@@ -24,7 +24,7 @@ import {
   SETTINGS_FRAME_MIN,
 } from '../src/plugin-pages/model.ts'
 import { panelChoices, parsePanelMemory } from '../src/panel/panelTabs.ts'
-import { surfaceKey, surfaceOf } from '../src/components/SessionPanels.tsx'
+import { offersPluginPanel, surfaceKey, surfaceOf } from '../src/components/SessionPanels.tsx'
 import { BRIDGE_LIMITS, createParentBridge, type ParentBridgeDeps } from '../src/plugin-pages/parentBridge.ts'
 import { secureSurfaceOpen } from '../src/plugin-pages/secureCover.ts'
 import { visibleEntries } from '../src/shell/routes.ts'
@@ -519,6 +519,35 @@ describe('the shell around pages', () => {
     expect(offersPanelApp(panel, task())).toBe(true)
     expect(offersPanelApp(panel, task({ personal: { assistantId: 'a1' }, pluginIds: ['other'] }))).toBe(false)
     expect(offersPanelApp(panel, task({ personal: { assistantId: 'a1' }, pluginIds: [panel.pluginId] }))).toBe(true)
+    expect(offersPanelApp(panel, task({ agent: { customAgentId: 'agt_1' }, pluginIds: ['other'] }))).toBe(false)
+    expect(offersPanelApp(panel, task({ agent: { customAgentId: 'agt_1' }, pluginIds: [panel.pluginId] }))).toBe(true)
+    expect(offersPanelApp(panel, task({ generalChat: true }))).toBe(false)
+    expect(
+      offersPluginPanel(
+        { id: 'ark-plan:quota', pluginId: 'ark-plan', pluginName: 'Ark', title: 'Ark 额度' },
+        task({ agent: { customAgentId: 'agt_1' }, pluginIds: ['other'] }),
+      ),
+    ).toBe(false)
+    expect(
+      offersPluginPanel(
+        { id: 'ark-plan:quota', pluginId: 'ark-plan', pluginName: 'Ark', title: 'Ark 额度' },
+        task({ agent: { customAgentId: 'agt_1' }, pluginIds: ['ark-plan'] }),
+      ),
+    ).toBe(true)
+    expect(
+      offersPluginPanel(
+        {
+          id: 'context-insights:insights',
+          pluginId: 'context-insights',
+          pluginName: 'Context',
+          title: '上下文',
+          context: true,
+          officialContext: true,
+          moduleHash: 'abc123',
+        },
+        task({ agent: { customAgentId: 'agt_1' } }),
+      ),
+    ).toBe(true)
     expect(panelChoices({ apps: [{ id: 'release-check/sidebar', title: '侧栏视图', icon: 'gauge' }] })[0]).toMatchObject({
       key: 'app:release-check/sidebar',
       label: '侧栏视图',

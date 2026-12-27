@@ -71,9 +71,25 @@
       padding-top: 0;
     }
     .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-profile .agent-profile-head {
+      position: relative;
       height: var(--title-row);
-      padding-inline-end: calc(var(--window-controls) + var(--sp-12));
+      padding-inline-end: calc(var(--window-controls) + var(--sp-16));
       border-bottom: 1px solid var(--line);
+    }
+    .app-shell:not([data-sidebar='collapsed'])
+      > .titlebar:has(> .titlebar-views:not(:empty))
+      ~ .agents-page[data-view='chat']
+      .agent-chat-profile
+      .agent-profile-head::after {
+      content: '';
+      position: absolute;
+      top: calc(var(--title-row) / 2);
+      inset-inline-end: calc(var(--window-controls) + var(--sp-8));
+      width: 1px;
+      height: 16px;
+      transform: translateY(-50%);
+      background: var(--line);
+      pointer-events: none;
     }
   }
   .app-shell > .agents-page[hidden] {
@@ -1003,6 +1019,9 @@
       background: var(--hover);
     }
   }
+  button.agent-frame-who[aria-expanded='true'] {
+    background: var(--hover);
+  }
   button.agent-frame-who:active {
     background: var(--press);
   }
@@ -1020,9 +1039,23 @@
   .agent-frame-profile-action {
     flex: none;
     color: var(--muted);
+    transition:
+      transform var(--m-micro) var(--e-micro),
+      color var(--m-micro) var(--e-micro);
   }
-  .agent-frame-who:is(:hover, :focus-visible) .agent-frame-profile-action {
+  .agent-frame-who:is(:hover, :focus-visible, [aria-expanded='true']) .agent-frame-profile-action {
     color: var(--ink);
+  }
+  .agent-frame:not([data-phone]) .agent-frame-who[aria-expanded='true'] .agent-frame-profile-action {
+    transform: rotate(90deg);
+  }
+  :root[data-motion='reduce'] .agent-frame-profile-action {
+    transition: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .agent-frame-profile-action {
+      transition: none;
+    }
   }
   .agent-frame-name {
     overflow: hidden;
@@ -1139,7 +1172,7 @@
     padding: var(--sp-16) var(--gutter);
   }
   .agent-chat-profile-slot {
-    --agent-profile-width: min(400px, 45cqi);
+    --agent-profile-width: min(var(--inspector-open-width, 400px), 45cqi);
     flex-shrink: 0;
     width: 0px;
     min-height: 0;
@@ -1274,9 +1307,24 @@
  */
   @media (min-width: 1280px) {
     .app-shell:not([data-inspector='sheet']) .inspector-column .agent-profile-head {
+      position: relative;
       height: var(--title-row);
-      padding-inline-end: calc(var(--window-controls) + var(--sp-12));
+      padding-inline-end: calc(var(--window-controls) + var(--sp-16));
       border-bottom: 1px solid var(--line);
+    }
+    .app-shell:not([data-inspector='sheet'])
+      > .titlebar:has(> .titlebar-views:not(:empty))
+      ~ .inspector-column:not([data-leaving])
+      .agent-profile-head::after {
+      content: '';
+      position: absolute;
+      top: calc(var(--title-row) / 2);
+      inset-inline-end: calc(var(--window-controls) + var(--sp-8));
+      width: 1px;
+      height: 16px;
+      transform: translateY(-50%);
+      background: var(--line);
+      pointer-events: none;
     }
     .agent-profile-head :is(button, [tabindex]) {
       -webkit-app-region: no-drag;
@@ -6033,6 +6081,7 @@
   .agent-profile-persona-line,
   .helper-tpl-persona-line {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-6);
     margin-top: var(--sp-4);
@@ -6112,12 +6161,13 @@
   }
   .agent-identity-trigger {
     display: inline-flex;
+    flex-shrink: 0;
     align-items: center;
     gap: var(--sp-4);
-    height: 26px;
-    padding: 0 var(--sp-8);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-6);
+    height: 22px;
+    padding: 0 var(--sp-6);
+    border: 1px solid var(--line);
+    border-radius: var(--r-4);
     background: var(--sunken);
     color: var(--ink-2);
     font-family: var(--mono);
@@ -6126,6 +6176,7 @@
     font-weight: 500;
     transition:
       background-color var(--m-micro) var(--e-micro),
+      border-color var(--m-micro) var(--e-micro),
       color var(--m-micro) var(--e-micro);
   }
   @media (hover: hover) {

@@ -217,8 +217,23 @@
     border-block-start: 0;
   }
   .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .session-panel-strip {
+    position: relative;
     height: var(--title-row);
-    padding-inline-end: calc(var(--window-controls) + var(--sp-8));
+    padding-inline-end: calc(var(--window-controls) + var(--sp-16));
+  }
+  .app-shell:not([data-inspector='sheet'])
+    > .titlebar:has(> .titlebar-views:not(:empty))
+    ~ .inspector-column:not([data-leaving])
+    .session-panel-strip::after {
+    content: '';
+    position: absolute;
+    top: calc(var(--title-row) / 2);
+    inset-inline-end: calc(var(--window-controls) + var(--sp-8));
+    width: 1px;
+    height: 16px;
+    transform: translateY(-50%);
+    background: var(--line);
+    pointer-events: none;
   }
   .session-panel-strip :is(button, [tabindex]),
   .inspector-resize {

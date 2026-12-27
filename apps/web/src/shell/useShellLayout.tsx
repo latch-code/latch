@@ -1041,14 +1041,27 @@ export function useShellLayout({
     && access.scopes.has('view')
     && draftFileContext !== null
   const contextKey = fileContext ? fileContextKey(fileContext) : ''
+  const isAgentSpaceSession = Boolean(summary && (spaceOf(summary) === 'agents' || summary.personal !== undefined))
+  const isAgentHomeSession = Boolean(
+    summary
+    && (summary.personal !== undefined
+      || (spaceOf(summary) === 'agents' && !(summary.automationId && summary.workspaceId && summary.workspaceId !== 'default'))),
+  )
   // A device without the data scope still gets the tab: it says why there is nothing to read, instead of a toggle that vanished.
-  const canViewChanges = catalog?.features?.changes === true && access.scopes.has('view') && !!summary && summary.mode !== 'chat'
-  const canViewOutputs = canViewChanges && readsProjectFiles(snapshot.device.dataScope)
+  const canViewChanges =
+    catalog?.features?.changes === true && access.scopes.has('view') && !!summary && summary.mode !== 'chat' && !isAgentHomeSession
+  const canViewOutputs =
+    catalog?.features?.changes === true
+    && access.scopes.has('view')
+    && !!summary
+    && summary.mode !== 'chat'
+    && readsProjectFiles(snapshot.device.dataScope)
   // Like 改动, a device without the data scope keeps the tab: it says the list is locked, and a commit and a push still work.
-  const canDeliver = catalog?.features?.gitDelivery === true && access.scopes.has('view') && !!summary && summary.mode !== 'chat'
+  const canDeliver =
+    catalog?.features?.gitDelivery === true && access.scopes.has('view') && !!summary && summary.mode !== 'chat' && !isAgentHomeSession
   const hasTerminal =
     catalog?.features?.terminal === true && access.local && access.scopes.has('run') && snapshot.device.dataScope === 'all'
-  const sessionTerminal = hasTerminal && !!summary && !summary.archived && !summary.personal
+  const sessionTerminal = hasTerminal && !!summary && !summary.archived && !isAgentSpaceSession
   const workspaceId = pageUnderMarket.projectId ?? choice.workspaceId ?? catalog?.defaults.workspaceId ?? 'default'
   const terminalWorkspace = catalog?.workspaces.find(item => item.id === workspaceId)
   const terminalWorkspaceId = hasTerminal && !pageUnderMarket.inbox && (hasStart || selectedId === null) ? workspaceId : undefined
@@ -1076,18 +1089,18 @@ export function useShellLayout({
   // Only the desktop app's own window on this Mac (`latchShell.browser` version 2), for a live session of a project.
   const browserShell = shellBrowser(api)
   const browserProject =
-    summary && catalog && access.local && !summary.archived && !summary.personal ? projectOf(summary, catalog.workspaces) : undefined
+    summary && catalog && access.local && !summary.archived && !isAgentSpaceSession ? projectOf(summary, catalog.workspaces) : undefined
   // Anywhere else (a phone, a browser, another computer), the session's tabs on the Mac as a read-only list.
   const browserList =
     browserShell === null
     && catalog?.features?.browserTabs === true
     && !!summary
     && !summary.archived
-    && !summary.personal
+    && !isAgentSpaceSession
     && projectOf(summary, catalog.workspaces) !== undefined
   const canBrowser = (browserShell !== null && browserProject !== undefined) || browserList
   // This Mac's simulators: the Host offers them only on host.sock to a device allowed what the terminal is; not on a phone.
-  const canDevice = catalog?.features?.simulators === true && !phone && !!summary && !summary.archived
+  const canDevice = catalog?.features?.simulators === true && !phone && !!summary && !summary.archived && !isAgentSpaceSession
   /** The session's terminals may stand in the right panel instead of the dock (not on a phone, which has neither). */
   const panelTerminal = terminalAvailable && !!summary && terminalTarget?.sessionId === summary.id
   // Module panels run as this page, so only this page's own Host offers them (`panelModuleUrl`).
@@ -1225,9 +1238,12 @@ export function useShellLayout({
   }, [deletedOwner, lostEvidence])
   /** The profile stands in the right panel's column beside a topic. */
   const profileColumn = profileShown !== null && route.entry === 'sessions' && !phone
+  /** Tracks a file preview launched from 资料 › 资料库 so closing that last file returns smoothly to 资料库. */
+  const fileFromProfile = useRef<string | null>(null)
   useLayoutEffect(() => {
     setSurfaceShown(false)
     lastFile.current = undefined
+    fileFromProfile.current = null
     emptyAsked.current = false
     setInfoPage(false)
     setFileExpanded(false)
@@ -1251,21 +1267,27 @@ export function useShellLayout({
   const homeInspectorOpen = homeInspector && draftFilesOpen
   const showingChanges = panelSelected === 'changes'
   const showingFileDiff = fileTabs.active?.target.view === 'changes'
+  const agentProfileSized =
+    !phone
+    && (profileShown !== null || profileRetained !== null)
+    && (route.entry === 'agents' || (route.entry === 'sessions' && !fileTabs.active && panelSelected === undefined))
   const panelWidth =
     preferences.rightPanel.width
     ?? (inspectedSubagentId
       ? RIGHT_PANEL_DEFAULT
-      : homeInspector
-        ? undefined
-        : showingChanges || showingFileDiff
-          ? changesPanelWidth(
-              windowWidth,
-              panelLeft,
-              showingChanges ? (preferences.diffTree ?? (changesTotals?.files ?? 0) >= TREE_FROM_FILES) : false,
-            )
-          : !fileTabs.active && (panelSelected === undefined || panelSelected === 'overview')
-            ? 400
-            : undefined)
+      : profileColumn || agentProfileSized
+        ? 400
+        : homeInspector
+          ? undefined
+          : showingChanges || showingFileDiff
+            ? changesPanelWidth(
+                windowWidth,
+                panelLeft,
+                showingChanges ? (preferences.diffTree ?? (changesTotals?.files ?? 0) >= TREE_FROM_FILES) : false,
+              )
+            : !fileTabs.active && (panelSelected === undefined || panelSelected === 'overview')
+              ? 400
+              : undefined)
   const placed = placeRightPanel({
     windowWidth,
     ...(panelWidth !== undefined ? { width: panelWidth } : {}),
@@ -1310,7 +1332,9 @@ export function useShellLayout({
           && (panelPageOpen
             || (hasRememberedSurface
               && placement.kind === 'column'
-              && (panelChoiceList.length > 0 || !!fileTabs.active || panelSelected !== undefined)))))
+              && ((!(profileOwner && profileReadable) && panelChoiceList.length > 0)
+                || !!fileTabs.active
+                || panelSelected !== undefined)))))
   const workspacePanelOpen = workspaceColumnOpen || (pageMode && panelPageOpen)
   const columnOpen = workspaceColumnOpen || (hasColumn && inspectedSubagentId !== null)
   const inspectorWidth = placement !== null && placement.kind !== 'page' ? placement.width : RIGHT_PANEL_DEFAULT
@@ -1412,6 +1436,10 @@ export function useShellLayout({
     const roots = task?.folders?.length ? task.folders : task?.cwd ? [{ id: 'default', path: task.cwd }] : []
     fileTabs.open(sessionFileTarget(target, roots))
     setInfoPage(true)
+  })
+  const openLibraryFile = useStableCallback((owner: string, target: ContextFileOpenTarget) => {
+    fileFromProfile.current = owner
+    openFile(target)
   })
   const toolDiffNonce = useRef(0)
   const openToolDiff = useStableCallback((target: ToolDiffTarget) => {
@@ -2332,27 +2360,40 @@ export function useShellLayout({
    * The profile of the Agent in view, at a section; again on the same section brings it back to the top. `prefill` opens
    * the schedule editor filled in from a schedule proposal.
    */
-  const openProfile = (owner: string, section?: ProfileSection, prefill?: SchedulePrefill) => {
+  const openProfile = useStableCallback((owner: string, section?: ProfileSection, prefill?: SchedulePrefill) => {
+    fileFromProfile.current = null
     setProfile(previous => ({ owner, ...(section ? { section } : {}), ...(prefill ? { prefill } : {}), nonce: (previous?.nonce ?? 0) + 1 }))
-  }
+  })
   /** Restore focus to the matching control when available, including after a change of viewport. */
-  const closeProfile = () => {
+  const closeProfile = useStableCallback(() => {
     const evidenceWasOpen = profileShown?.section === 'evidence'
+    fileFromProfile.current = null
     setProfile(null)
+    if (!phone && route.entry === 'sessions') {
+      lastFile.current = fileTabs.active?.id
+      setSurfaceShown(false)
+      fileTabs.select(undefined)
+      setFileExpanded(false)
+      setColumnOpen(false)
+      setInfoPage(false)
+    }
+    const back = panelReturn.current
+    panelReturn.current = null
     returnFocus(
       () =>
-        (evidenceWasOpen ? visibleProfileButton('button[data-agent-evidence]') : undefined)
+        (back?.isConnected ? back : undefined)
+        ?? (evidenceWasOpen ? visibleProfileButton('button[data-agent-evidence]') : undefined)
         ?? visibleProfileButton('button.agent-frame-who'),
     )
-  }
-  const toggleProfile = (owner: string) => {
+  })
+  const toggleProfile = useStableCallback((owner: string) => {
     if (profileShown) {
       closeProfile()
       return
     }
     if (!phone && route.entry === 'sessions' && placed.kind === 'sheet') setFindOpen(false)
     openProfile(owner)
-  }
+  })
   const handleAgentDeleted = useStableCallback((agentId: string, notice?: string) => {
     dropAgent(agentId)
     evictAgentData(api, agentId)
@@ -3109,6 +3150,7 @@ export function useShellLayout({
       if (isAutoPanelKey(key)) autoOpenGuard.current.clear(summary?.id, summary?.runId, key)
     }
     setProfile(null)
+    fileFromProfile.current = null
     emptyAsked.current = surface.kind === 'empty'
     if (key) changePanel(memory => setPanelOpen(openPanelTab(memory, key), true))
     else setColumnOpen(true)
@@ -3134,6 +3176,7 @@ export function useShellLayout({
   const closePanel = () => {
     setSubagentView(null)
     if (isAutoPanelKey(panelSelected)) autoOpenGuard.current.dismiss(summary?.id, summary?.runId, panelSelected)
+    fileFromProfile.current = null
     setProfile(null)
     lastFile.current = fileTabs.active?.id
     setSurfaceShown(false)
@@ -3145,11 +3188,21 @@ export function useShellLayout({
     panelReturn.current = null
     returnFocus(() => (back?.isConnected ? back : panelToggle.current))
   }
-  /** Closes one tab; the panel stays open on its neighbour, or on the choices once none is left. */
+  /** Closes one tab; the panel stays open on its neighbour, returns to 资料 on an Agent chat, or shows the choices. */
   const closePanelTabKey = (key: PanelKey) => {
     if (isAutoPanelKey(key)) autoOpenGuard.current.dismiss(summary?.id, summary?.runId, key)
-    changePanel(memory => closePanelTab(memory, key))
+    const remaining = shownPanelTabs(closePanelTab(panelMemory, key), panelAvailable).tabs.length
+    const returnToProfile = remaining === 0 && !fileTabs.active && !phone && Boolean(profileOwner && profileReadable)
+    changePanel(memory => {
+      const next = closePanelTab(memory, key)
+      return returnToProfile ? setPanelOpen(next, false) : next
+    })
     if (key === 'terminal') setTerminalIntent(undefined)
+    if (returnToProfile && profileOwner) {
+      setSurfaceShown(false)
+      setInfoPage(false)
+      openProfile(profileOwner)
+    }
   }
   /** Opens 浏览器 or 设备 automatically when the Agent acts in the session in view, unless the person dismissed it. */
   const autoRevealPanel = useStableCallback((panel: AutoPanelKey, sessionId: string) => {
@@ -3305,7 +3358,9 @@ export function useShellLayout({
     const press = () => panelAdd.current?.click()
     if (panelVisible) press()
     else {
-      showSurface(shownSurface())
+      const next = shownSurface()
+      if (!phone && profileOwner && profileReadable && next.kind === 'empty') openProfile(profileOwner)
+      else showSurface(next)
       requestAnimationFrame(() => requestAnimationFrame(press))
     }
   }
@@ -3359,19 +3414,53 @@ export function useShellLayout({
     if (showingTab('changes')) closePanel()
     else openChangesTab()
   }
+  const closeLastFileToProfile = useStableCallback((): boolean => {
+    const owner = fileFromProfile.current
+    fileFromProfile.current = null
+    if (!owner || phone || !profileReadable || profileOwner !== owner) return false
+    setSurfaceShown(false)
+    setColumnOpen(false)
+    setInfoPage(false)
+    openProfile(owner, 'library')
+    return true
+  })
   /** `keyboard`: opened from a key, so focus moves into the panel's strip and returns on close. */
   const togglePanel = (keyboard = false) => {
     if (inspectedSubagentId) {
       inspectSubagent(null)
       return
     }
-    const opening = !(columnOpen || (pageMode && infoPage)) || profileColumn
-    if (keyboard && opening && !pageMode) {
+    if (route.entry === 'agents') {
+      if (phone || !profileOwner || !profileReadable) return
+      if (profileShown) {
+        setProfile(null)
+        const back = panelReturn.current
+        panelReturn.current = null
+        returnFocus(() => (back?.isConnected ? back : panelToggle.current))
+        return
+      }
+      if (keyboard) {
+        panelReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            document
+              .querySelector<HTMLElement>('.agent-profile [role="tab"][aria-selected="true"], .agent-profile button')
+              ?.focus({ preventScroll: true }),
+          ),
+        )
+      }
+      openProfile(profileOwner)
+      return
+    }
+    const currentlyOpen = profileColumn || columnOpen || (pageMode && infoPage)
+    if (keyboard && !currentlyOpen && !pageMode) {
       panelReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       requestAnimationFrame(() =>
         requestAnimationFrame(() =>
           document
-            .querySelector<HTMLElement>('.inspector-column [role="tab"][aria-selected="true"], .inspector-column [role="tab"]')
+            .querySelector<HTMLElement>(
+              '.inspector-column [role="tab"][aria-selected="true"], .inspector-column [role="tab"], .inspector-column .agent-profile button',
+            )
             ?.focus({ preventScroll: true }),
         ),
       )
@@ -3381,13 +3470,21 @@ export function useShellLayout({
       if (homeInspectorOpen) returnFocus(() => panelToggle.current)
       return
     }
+    if (currentlyOpen) {
+      closePanel()
+      return
+    }
     if (!summary && canBrowseFiles && !filesVisible) {
       showSurface({ kind: 'files' })
       return
     }
-    // The profile stands in the panel's place: the toggle brings the panel back in its stead.
-    if (profileColumn || !(columnOpen || (pageMode && infoPage))) showSurface(shownSurface())
-    else closePanel()
+    const next = shownSurface()
+    if (!phone && profileOwner && profileReadable && next.kind === 'empty') {
+      if (placed.kind === 'sheet') setFindOpen(false)
+      openProfile(profileOwner)
+      return
+    }
+    showSurface(next)
   }
   const workbenchKeys = useStableCallback((event: KeyboardEvent) => {
     if (event.defaultPrevented) return
@@ -3467,7 +3564,9 @@ export function useShellLayout({
         || action === 'terminal'
         || paneKey
         || action === 'side-panel')
-    if ((route.entry !== 'sessions' || route.start || board) && !shortcutWorksOnPage(action) && !homeInputKey) return
+    const agentPanelKey =
+      !phone && !underSettings && route.entry === 'agents' && Boolean(profileOwner && profileReadable) && action === 'side-panel'
+    if ((route.entry !== 'sessions' || route.start || board) && !shortcutWorksOnPage(action) && !homeInputKey && !agentPanelKey) return
     if (typeof action === 'object') {
       // Held outside a field, or where the layout makes no character of it, the key is the app's even where it finds nothing.
       event.preventDefault()
@@ -3497,6 +3596,7 @@ export function useShellLayout({
         fileTabs.close(fileTabs.active.id, () => {
           setFileExpanded(false)
           if (last) {
+            if (closeLastFileToProfile()) return
             setInfoPage(false)
             // A shortcut can move focus into the composer before the deferred panel toggle runs.
             if (pageMode || !sessionPanelOpen) {
@@ -3573,11 +3673,11 @@ export function useShellLayout({
       return
     }
     if (action === 'side-panel') {
-      if (summary || canBrowseFiles || homeInspector) togglePanel(true)
+      if (agentPanelKey || summary || canBrowseFiles || homeInspector) togglePanel(true)
       return
     }
     if (action === 'panel-add') {
-      if (!homeInspector && !profileColumn) openPanelMenu()
+      if (!homeInspector) openPanelMenu()
       return
     }
     if (action === 'changes') {
@@ -3654,8 +3754,10 @@ export function useShellLayout({
     inspectorDragWidthRef.current = null
     setInspectorDrag(false)
     // Resizing is an explicit open intent, including when the chosen width turns the column into a sheet.
-    setInfoPage(true)
-    if (!hasStart) setColumnOpen(true)
+    if (!profileColumn) {
+      setInfoPage(true)
+      if (!hasStart) setColumnOpen(true)
+    }
     setPreference('rightPanel', { ...preferences.rightPanel, width })
   }
   const resetInspector = () => {
@@ -4778,6 +4880,7 @@ export function useShellLayout({
     outputsOpen,
     canDeliver,
     deliveryOpen,
+    hasTerminal,
     canTerminal,
     terminalOpen,
     terminalTarget,
@@ -4858,6 +4961,8 @@ export function useShellLayout({
     focusAfterToggle,
     saveSidebar,
     openFile,
+    openLibraryFile,
+    closeLastFileToProfile,
     startNew,
     startOnStage,
     startNewDraft,
@@ -4909,6 +5014,7 @@ export function useShellLayout({
     projectReturnLabel,
     returnToProjectWork,
     profileOwner,
+    profileReadable,
     profileShown,
     profileRetained,
     profileColumn,

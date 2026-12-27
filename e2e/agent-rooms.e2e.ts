@@ -589,8 +589,54 @@ it(
         expect(samples.every(frame => frame.panelWidth === expectedPanelWidth)).toBe(true)
       }
       await verifyProfileDrawerExit('.inspector-column', '.inspector-column .agent-profile-slot')
+
+      // Unified right-panel governance on Personal Agent 1:1 chat: no leaked Code git/terminal controls, and top-right
+      // 侧边面板 stays synced with 资料 (one click opens 资料, one click closes the open 资料 drawer without swapping to an empty launcher).
+      const sidePanelToggle = page.locator('.titlebar-views').getByRole('button', { name: '侧边面板', exact: true })
+      const whoButton = page.locator('.topbar-frame').getByRole('button', { name: '小满 的资料', exact: true })
+      expect(await page.locator('.topbar-frame').getByRole('button', { name: '改动', exact: true }).count()).toBe(0)
+      expect(await page.locator('.titlebar-views').getByRole('button', { name: '终端', exact: true }).count()).toBe(0)
+      await expect.poll(() => sidePanelToggle.getAttribute('aria-pressed')).toBe('false')
+      await whoButton.click()
+      const dmProfile = page.getByRole('region', { name: '小满 的资料', exact: true })
+      await dmProfile.waitFor({ state: 'visible', timeout: 5_000 })
+      await expect.poll(() => whoButton.getAttribute('aria-expanded')).toBe('true')
+      await expect.poll(() => sidePanelToggle.getAttribute('aria-pressed')).toBe('true')
+      await sidePanelToggle.click()
+      await dmProfile.waitFor({ state: 'detached', timeout: 5_000 })
+      await expect.poll(() => sidePanelToggle.getAttribute('aria-pressed')).toBe('false')
+      expect(await page.locator('.panel-empty').filter({ visible: true }).count()).toBe(0)
+      await sidePanelToggle.click()
+      await dmProfile.waitFor({ state: 'visible', timeout: 5_000 })
+      await expect.poll(() => sidePanelToggle.getAttribute('aria-pressed')).toBe('true')
+      // Session inspection panels remain reachable via 「+」 without Code-only 终端/改动/交付, and closing the last tab returns to 资料.
+      await dmProfile.getByRole('button', { name: '打开面板', exact: true }).click()
+      expect(await page.getByRole('menuitem', { name: '改动', exact: true }).count()).toBe(0)
+      expect(await page.getByRole('menuitem', { name: '交付', exact: true }).count()).toBe(0)
+      expect(await page.getByRole('menuitem', { name: '终端', exact: true }).count()).toBe(0)
+      await page.getByRole('menuitem', { name: '上下文', exact: true }).click()
+      const contextTab = page.locator('.inspector-column').getByRole('tab', { name: '上下文', exact: true })
+      await contextTab.waitFor({ state: 'visible' })
+      await contextTab.hover()
+      await page.locator('.inspector-column').getByRole('button', { name: '关闭上下文', exact: true }).click()
+      await dmProfile.waitFor({ state: 'visible', timeout: 5_000 })
+      await motionEnded(page)
+      // After WorkspacePanel's exit presence settles, ⌥⇧T (browser panel-add) still reaches AgentProfile's live 「+」 trigger.
+      await page.keyboard.press('Alt+Shift+KeyT')
+      await page.getByRole('menuitem', { name: '上下文', exact: true }).waitFor({ state: 'visible', timeout: 5_000 })
+      await page.keyboard.press('Escape')
+      await page.getByRole('menuitem', { name: '上下文', exact: true }).waitFor({ state: 'hidden', timeout: 5_000 })
+      await sidePanelToggle.click()
+      await dmProfile.waitFor({ state: 'detached', timeout: 5_000 })
+
       await page.locator('.topbar-frame').getByRole('radio', { name: '主页', exact: true }).click()
       await verifyProfileDrawerExit('.agent-chat-profile-slot', '.agent-chat-profile-slot > .agent-chat-profile')
+      await sidePanelToggle.click()
+      await dmProfile.waitFor({ state: 'visible', timeout: 5_000 })
+      await expect.poll(() => sidePanelToggle.getAttribute('aria-pressed')).toBe('true')
+      await sidePanelToggle.click()
+      await dmProfile.waitFor({ state: 'detached', timeout: 5_000 })
+      await expect.poll(() => sidePanelToggle.getAttribute('aria-pressed')).toBe('false')
 
       // Return to the room for rename + responsive checks.
       await page

@@ -40,12 +40,16 @@ import {
   PlusGlyph,
 } from '@latch-code/ui'
 import { newRequestId } from '../core/api.ts'
+import { currentShell } from '../core/shell.ts'
 import { withStartChoices } from '../composerChoice.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { isActive } from '../format.ts'
+import { PanelAddMenu } from '../panel/PanelChoices.tsx'
+import { closedFileName } from '../preview/useFileTabs.ts'
+import { shortcutKeys } from '../workbenchShortcuts.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentHome } from './AgentHome.tsx'
@@ -258,7 +262,7 @@ export function AgentProfile({
           : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
   const highlight = typeof section === 'object' ? section.skillUse : undefined
-  const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : 'memory')
+  const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : section === 'library' ? 'library' : 'memory')
   const [logOpen, setLogOpen] = useState(false)
   const [identityOpen, setIdentityOpen] = useState(false)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
@@ -320,6 +324,7 @@ export function AgentProfile({
   useLasting(() => {
     setView(viewOf(section))
     if (section === 'memory') setTab('memory')
+    else if (section === 'library') setTab('library')
     else if (typeof section === 'object') setTab('learning')
     body.current?.scrollTo({ top: 0 })
   }, [section, nonce])
@@ -505,8 +510,8 @@ export function AgentProfile({
       data-phone={phone ? '' : undefined}
       onKeyDown={event => {
         // Escape closes the panel, unless a menu, picker or dialog inside it takes it first.
-        if (phone || event.key !== 'Escape' || event.defaultPrevented) return
-        if (event.target instanceof Element && event.target.closest('dialog, [popover]')) return
+        if (phone || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+        if (event.target instanceof Element && event.target.closest('dialog, [popover], [role="menu"], [role="listbox"]')) return
         event.preventDefault()
         onClose()
       }}>
@@ -514,16 +519,19 @@ export function AgentProfile({
         <header className="agent-profile-head">
           {switchView ?? (view === 'main' ? <h2>{COPY.profile}</h2> : back)}
           <span className="agent-profile-head-actions">
-            {view === 'main' && !general && value && !summary?.workComputer && (
-              <button
-                type="button"
-                className="agent-identity-trigger"
-                onClick={() => {
-                  setIdentityOpen(true)
-                }}>
-                <FileGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-                <code>{COPY.identityDoc}</code>
-              </button>
+            {shell.profileColumn && (shell.panelChoiceList.length > 0 || shell.fileTabs.recent !== undefined) && (
+              <PanelAddMenu
+                choices={shell.panelChoiceList}
+                recent={
+                  shell.fileTabs.recent && {
+                    name: closedFileName(shell.fileTabs.recent, shell.summary?.folders ?? shell.workspaceForFiles?.folders),
+                    run: shell.fileTabs.reopen,
+                  }
+                }
+                onChoose={shell.choosePanel}
+                trigger={shell.panelAdd}
+                shortcut={shortcutKeys('panel-add', currentShell() !== null)}
+              />
             )}
             <IconButton label={AGENT_SPACE_COPY.closeProfile} icon={CloseGlyph} size="sm" onClick={onClose} />
           </span>
@@ -559,10 +567,21 @@ export function AgentProfile({
               <div className="agent-head-text">
                 <h3>{name}</h3>
                 {duty && <p>{duty}</p>}
-                {(personaStyleWord || persona?.voice) && (
+                {(personaStyleWord || persona?.voice || (!phone && !general && value && !summary?.workComputer)) && (
                   <div className="agent-profile-persona-line">
                     {personaStyleWord && <span className="agent-persona-badge">{personaStyleWord}</span>}
                     {persona?.voice && <span className="agent-persona-voice">{persona.voice}</span>}
+                    {!phone && !general && value && !summary?.workComputer && (
+                      <button
+                        type="button"
+                        className="agent-identity-trigger"
+                        onClick={() => {
+                          setIdentityOpen(true)
+                        }}>
+                        <FileGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+                        <code>{COPY.identityDoc}</code>
+                      </button>
+                    )}
                   </div>
                 )}
                 {summary && ((!summary.available && !summary.workComputer) || offline) && (
@@ -809,8 +828,7 @@ export function AgentProfile({
                       version={activityVersion(snapshot, owner)}
                       canOpen={catalog?.features?.filePreview === true && snapshot.device.dataScope === 'all'}
                       onOpenFile={target => {
-                        shell.closeProfile()
-                        shell.openFile(target)
+                        shell.openLibraryFile(owner, target)
                       }}
                       onOpenSession={shell.choose}
                     />

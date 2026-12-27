@@ -1,5 +1,5 @@
 import { closedFileName } from '../preview/useFileTabs.ts'
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
@@ -21,7 +21,7 @@ import {
   LazyGeneratedFilesPanel as GeneratedFilesPanel,
 } from '../panel/lazyPanels.tsx'
 import { errorMessage } from '../core/api.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, useLocale } from '../core/i18n.ts'
 import { shellFolders } from '../core/shell.ts'
 import { projectOf } from '../sessions.ts'
 import { SessionFacts, SessionFolders, frozenFolders, liveFolder } from './SessionEnvironment.tsx'
@@ -48,10 +48,15 @@ const COPY = defineCopy(
 )
 
 const RIGHT_PANEL_COPY = defineCopy(
-  { revealFailed: '找不到这个文件夹，请同步后重试。', quoteStale: (name: string) => `${name} 已更新，引用可能过时` },
+  {
+    revealFailed: '找不到这个文件夹，请同步后重试。',
+    quoteStale: (name: string) => `${name} 已更新，引用可能过时`,
+    profile: '资料',
+  },
   {
     revealFailed: 'Can’t find this folder. Sync and try again.',
     quoteStale: (name: string) => `${name} changed. The quote may be out of date.`,
+    profile: 'Profile',
   },
 )
 
@@ -105,6 +110,7 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
 }
 
 function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
+  const locale = useLocale()
   useShortcutBindings()
   const {
     current,
@@ -162,6 +168,17 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
   } = shell
   const panelVisible = shell.workspacePanelOpen && !shell.inspectedSubagentId
   const offline = connection === 'reconnecting' || connection === 'offline'
+  const profileAction = useMemo(
+    () =>
+      !phone && shell.profileOwner && shell.profileReadable
+        ? {
+            label: RIGHT_PANEL_COPY.profile,
+            run: () => shell.openProfile(shell.profileOwner!),
+          }
+        : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `locale` refreshes translated `RIGHT_PANEL_COPY.profile`.
+    [phone, shell.profileOwner, shell.profileReadable, shell.openProfile, locale],
+  )
   const onPanelEscape = useCallback(() => {
     if (pageMode && !document.querySelector('dialog[open], :popover-open')) shell.closeInfoPage()
   }, [pageMode, shell.closeInfoPage])
@@ -440,6 +457,7 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       recentFile={
         fileTabs.recent && { name: closedFileName(fileTabs.recent, summary?.folders ?? workspaceForFiles?.folders), run: fileTabs.reopen }
       }
+      {...(profileAction ? { profileAction } : {})}
       local={access.local}
       deviceId={snapshot.device.id}
       detail={access.scopes.has('view') ? current : null}
@@ -449,6 +467,7 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
         fileTabs.close(id, () => {
           setFileExpanded(false)
           if (last) {
+            if (shell.closeLastFileToProfile()) return
             setInfoPage(false)
             if (pageMode || !shell.sessionPanelOpen) returnFocus(() => panelToggle.current)
           }
