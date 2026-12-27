@@ -154,10 +154,15 @@ export function privateReferenceSource(
 }
 
 export class ConversationReferences {
+  private readonly targets = new Set<string>()
   private constructor(
     private readonly journal: AgentJournal<z.infer<typeof file>>,
     private readonly index: ReferenceIndex,
   ) {}
+  private syncTargets(targets: Iterable<string>): void {
+    this.targets.clear()
+    for (const target of targets) this.targets.add(target)
+  }
   static async open(dir: string): Promise<ConversationReferences> {
     const refs = new ConversationReferences(
       await AgentJournal.open(
@@ -170,6 +175,7 @@ export class ConversationReferences {
       new ReferenceIndex(join(dir, 'handoffs')),
     )
     await refs.pruneIndex()
+    refs.syncTargets(refs.journal.read(state => state.refs.flatMap(ref => (ref.target ? [ref.target] : []))))
     return refs
   }
   private async pruneIndex() {
@@ -183,7 +189,8 @@ export class ConversationReferences {
     return this.journal.close()
   }
   has(target: string): boolean {
-    return this.journal.read(state => state.refs.some(ref => ref.target === target))
+    if (this.journal.hasPending()) return this.journal.read(state => state.refs.some(ref => ref.target === target))
+    return this.targets.has(target)
   }
 
   owned(
@@ -216,7 +223,12 @@ export class ConversationReferences {
           draft.refs = draft.refs.filter(item => item !== removed)
           draft.revokedRequests = [...(draft.revokedRequests ?? []), sha256Hex(JSON.stringify([deviceId, removed.requestId]))].slice(-4096)
         }
-        return { value: !!removed && 'manifest' in removed, changed }
+        const targets = changed ? draft.refs.flatMap(ref => (ref.target ? [ref.target] : [])) : undefined
+        return {
+          value: !!removed && 'manifest' in removed,
+          changed,
+          ...(targets ? { afterPublish: () => this.syncTargets(targets) } : {}),
+        }
       },
       authorize,
     )
@@ -281,7 +293,8 @@ export class ConversationReferences {
             ...(includeToolOutputs ? { includeToolOutputs: true as const } : {}),
             ...(sourcePrivate ? { sourcePrivate: true as const } : {}),
           })
-          return { value: id }
+          const targets = draft.refs.flatMap(ref => (ref.target ? [ref.target] : []))
+          return { value: id, afterPublish: () => this.syncTargets(targets) }
         },
         authorize,
       )
@@ -339,7 +352,8 @@ export class ConversationReferences {
           ref.target = target
           ref.startHash = startHash
         }
-        return { value: undefined }
+        const targets = draft.refs.flatMap(ref => (ref.target ? [ref.target] : []))
+        return { value: undefined, afterPublish: () => this.syncTargets(targets) }
       },
       check,
     )
@@ -518,7 +532,8 @@ export class ConversationReferences {
       const kept = state.refs.filter(ref => ref.source !== id && ref.target !== id)
       const changed = kept.length !== state.refs.length
       state.refs = kept
-      return { value: changed, changed }
+      const targets = changed ? kept.flatMap(ref => (ref.target ? [ref.target] : [])) : undefined
+      return { value: changed, changed, ...(targets ? { afterPublish: () => this.syncTargets(targets) } : {}) }
     })
     if (needsPrune) await this.pruneIndex()
   }

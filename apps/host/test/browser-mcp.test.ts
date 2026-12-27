@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -149,6 +149,195 @@ describe('the browser tools of an external harness, through latch-browser and th
     expect(await read({ reference })).toBe(error(CONVERSATION_REFERENCE_ERRORS.missing))
     await device.json(`tasks/${sessionId}/conversation-references`, { method: 'DELETE', body: { reference } })
     expect(await read({ reference: marker })).toBe(error(CONVERSATION_REFERENCE_ERRORS.unavailable))
+  })
+
+  it('supports adding conversation references on later turns without a desktop provider, including personal agents and cold or unarchived sessions', async () => {
+    const host = await startTestHost()
+    cleanups.push(() => host.close())
+    const device = await host.enroll({ listener: 'unix' })
+    const harnessId = 'headless-agent'
+    await device.confirmedJson('agents', {
+      body: {
+        id: harnessId,
+        name: 'Headless Agent',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: { FAKE_ACP_MCP: 'dsh', FAKE_ACP_CAPS: 'resume', FAKE_ACP_STATE: join(host.dataDir, '..', 'headless-agent-state.json') },
+      },
+    })
+    const { sessionId: source } = await device.json<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), harnessId: 'standard', mode: 'agent', prompt: 'Earlier decision: keep strict retry receipts.' },
+    })
+    await settled(device, source)
+
+    // 1. Resumable ordinary Code ACP session started WITHOUT any first-turn conversation reference on a headless Host:
+    // Turn 1 spawns NO latch-browser process (`no latch-browser`), yet reports `canReferenceConversation: true` and
+    // seamlessly reloads to attach the limited `[read_conversation_reference]` lease when Turn 2 binds a reference.
+    const { sessionId: codeSession } = await device.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), harnessId, mode: 'agent', prompt: 'browser [{"tool":"browser_tabs"}]' },
+    })
+    const firstTurn = await settled(device, codeSession)
+    expect(firstTurn.messages.findLast(message => message.role === 'assistant')?.text).toBe('no latch-browser')
+    expect(firstTurn.canReferenceConversation).toBe(true)
+
+    const { reference: secondTurnRef } = await device.json<{ reference: string }>(`tasks/${codeSession}/conversation-references`, {
+      body: { source, history: 'all-settled', requestId: randomUUID() },
+    })
+    const marker = `[conversation-ref:${secondTurnRef}]`
+    await device.json(`tasks/${codeSession}/prompt`, {
+      body: {
+        requestId: randomUUID(),
+        prompt: `browser ${JSON.stringify([{ tool: 'read_conversation_reference', args: { reference: marker } }])}`,
+      },
+    })
+    const secondTurn = await settled(device, codeSession)
+    expect(secondTurn.messages.findLast(message => message.role === 'assistant')?.text).toContain(
+      'Earlier decision: keep strict retry receipts.',
+    )
+
+    await device.json(`tasks/${codeSession}/prompt`, {
+      body: { requestId: randomUUID(), prompt: 'mcp-list latch-browser' },
+    })
+    const listedTools = (await settled(device, codeSession)).messages.findLast(message => message.role === 'assistant')?.text
+    expect(listedTools).toContain('read_conversation_reference')
+    expect(listedTools).not.toMatch(/browser_tabs|browser_read|device_list|search_own_chat/u)
+
+    // 1b. Non-resumable ACP harness (`canAttachLater === false`): proactively leases `[read_conversation_reference]` on Turn 1
+    // so Turn 2+ conversation references still work without `session/resume` or `session/load`.
+    const nonResumableId = 'headless-non-resumable'
+    await device.confirmedJson('agents', {
+      body: {
+        id: nonResumableId,
+        name: 'Headless Non-Resumable',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: { FAKE_ACP_MCP: 'dsh' },
+      },
+    })
+    const { sessionId: nonResumableSession } = await device.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), harnessId: nonResumableId, mode: 'agent', prompt: 'echo turn 1 non-resumable' },
+    })
+    expect((await settled(device, nonResumableSession)).canReferenceConversation).toBe(true)
+    const { reference: nonResumableRef } = await device.json<{ reference: string }>(
+      `tasks/${nonResumableSession}/conversation-references`,
+      {
+        body: { source, history: 'all-settled', requestId: randomUUID() },
+      },
+    )
+    await device.json(`tasks/${nonResumableSession}/prompt`, {
+      body: {
+        requestId: randomUUID(),
+        prompt: `browser ${JSON.stringify([{ tool: 'read_conversation_reference', args: { reference: `[conversation-ref:${nonResumableRef}]` } }])}`,
+      },
+    })
+    expect((await settled(device, nonResumableSession)).messages.findLast(message => message.role === 'assistant')?.text).toContain(
+      'Earlier decision: keep strict retry receipts.',
+    )
+
+    // 2. Archive revokes the live lease (`hasSessionLease === false`); unarchiving keeps `canReferenceConversation: true`
+    // while no active lease exists yet, accepts a new reference grant, and restarts the resumable process on the next turn.
+    await device.json(`tasks/${codeSession}`, { method: 'PATCH', body: { archived: true } })
+    expect((await device.json<TaskDetail>(`tasks/${codeSession}`)).canReferenceConversation).toBeUndefined()
+    await device.json(`tasks/${codeSession}`, { method: 'PATCH', body: { archived: false } })
+    expect((await device.json<TaskDetail>(`tasks/${codeSession}`)).canReferenceConversation).toBe(true)
+
+    const { reference: afterUnarchiveRef } = await device.json<{ reference: string }>(`tasks/${codeSession}/conversation-references`, {
+      body: { source, history: 'all-settled', requestId: randomUUID() },
+    })
+    const afterUnarchiveMarker = `[conversation-ref:${afterUnarchiveRef}]`
+    await device.json(`tasks/${codeSession}/prompt`, {
+      body: {
+        requestId: randomUUID(),
+        prompt: `browser ${JSON.stringify([{ tool: 'read_conversation_reference', args: { reference: afterUnarchiveMarker } }])}`,
+      },
+    })
+    const resumedTurn = await settled(device, codeSession)
+    expect(resumedTurn.messages.findLast(message => message.role === 'assistant')?.text).toContain(
+      'Earlier decision: keep strict retry receipts.',
+    )
+
+    // 3. Personal Agent ("我的 Agent") 1:1 chat on an ACP harness without a desktop provider also supports Turn 2+ references.
+    const helper = await device.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: 'Headless helper',
+        description: '',
+        harnessId,
+        mode: 'agent',
+        instructions: '',
+        skills: [],
+      },
+    })
+    const { sessionId: helperSession } = await device.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), customAgentId: helper.id, prompt: 'echo hello helper' },
+    })
+    expect((await settled(device, helperSession)).canReferenceConversation).toBe(true)
+    const { reference: helperRef } = await device.json<{ reference: string }>(`tasks/${helperSession}/conversation-references`, {
+      body: { source, history: 'all-settled', requestId: randomUUID() },
+    })
+    await device.json(`tasks/${helperSession}/prompt`, {
+      body: {
+        requestId: randomUUID(),
+        prompt: `browser ${JSON.stringify([{ tool: 'read_conversation_reference', args: { reference: `[conversation-ref:${helperRef}]` } }])}`,
+      },
+    })
+    expect((await settled(device, helperSession)).messages.findLast(message => message.role === 'assistant')?.text).toContain(
+      'Earlier decision: keep strict retry receipts.',
+    )
+
+    // 4. Queuing a Turn 2 conversation reference while Turn 1 is actively running on a headless resumable ACP session:
+    // Turn 1 finishes undisturbed without `latch-browser`, then the queue automatically dispatches Turn 2, lazily reloads
+    // the process with `[read_conversation_reference]`, and reads the referenced conversation.
+    const queuedId = 'headless-queued-acp'
+    const replyQueueFile = join(host.dataDir, '..', 'headless-queued-replies.json')
+    const releaseTurnOneFile = join(host.dataDir, '..', 'release-turn-one')
+    await writeFile(replyQueueFile, JSON.stringify([{ text: 'turn one finished', until: releaseTurnOneFile }]))
+    await device.confirmedJson('agents', {
+      body: {
+        id: queuedId,
+        name: 'Headless Queued Agent',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: {
+          FAKE_ACP_MCP: 'dsh',
+          FAKE_ACP_CAPS: 'resume',
+          FAKE_ACP_STATE: join(host.dataDir, '..', 'headless-queued-state.json'),
+          FAKE_ACP_REPLY_QUEUE: replyQueueFile,
+        },
+      },
+    })
+    const { sessionId: queuedSession } = await device.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), harnessId: queuedId, mode: 'agent', prompt: 'echo turn one running' },
+    })
+    await expect.poll(async () => (await device.json<TaskDetail>(`tasks/${queuedSession}`)).summary.status).toBe('running')
+
+    const { reference: queuedRef } = await device.json<{ reference: string }>(`tasks/${queuedSession}/conversation-references`, {
+      body: { source, history: 'all-settled', requestId: randomUUID() },
+    })
+    const queuedMarker = `[conversation-ref:${queuedRef}]`
+    await device.json(`tasks/${queuedSession}/prompt`, {
+      body: {
+        requestId: randomUUID(),
+        queue: true,
+        prompt: `browser ${JSON.stringify([{ tool: 'read_conversation_reference', args: { reference: queuedMarker } }])}`,
+      },
+    })
+    const whileRunning = await device.json<TaskDetail>(`tasks/${queuedSession}`)
+    expect(whileRunning.queue).toHaveLength(1)
+    expect(whileRunning.queue?.[0]?.canSteer).toBeUndefined()
+
+    await writeFile(releaseTurnOneFile, 'ok')
+    const afterQueued = await settled(device, queuedSession)
+    await expect
+      .poll(async () => (await device.json<TaskDetail>(`tasks/${queuedSession}`)).messages.filter(m => m.role === 'assistant').length)
+      .toBe(2)
+    const completedQueued = await settled(device, queuedSession)
+    expect(afterQueued.canReferenceConversation).toBe(true)
+    expect(completedQueued.queue ?? []).toEqual([])
+    expect(completedQueued.messages.findLast(message => message.role === 'assistant')?.text).toContain(
+      'Earlier decision: keep strict retry receipts.',
+    )
   })
 
   it.each([false, true])('runs full-access reads/actions through the broker and refuses sensitive typing, helper %s', async helper => {
@@ -367,12 +556,19 @@ describe('the browser tools of an external harness, through latch-browser and th
     expect((await audit(t)).filter(record => record.action === 'browser.call')).toEqual([])
   })
 
-  it('attaches no server to a session opened without the desktop app, and says the window is not open once it closed', async () => {
+  it('attaches no server to a resumable session opened without the desktop app, exposes no browser tools on non-resumable ones, attaches none to review children, and says the window is not open once it closed', async () => {
     const t = await startTestHost({ demo: false })
     cleanups.push(() => t.close())
     const desktop = await t.enroll({ listener: 'unix' })
+    const logPath = join(t.dataDir, '..', 'headless-browser-check.log')
     await desktop.confirmedJson('agents', {
-      body: { id: 'browser-agent', name: 'Browser Agent', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_MCP: 'dsh' } },
+      body: {
+        id: 'browser-agent',
+        name: 'Browser Agent',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: { FAKE_ACP_MCP: 'dsh', FAKE_ACP_CAPS: 'resume', FAKE_ACP_LOG: logPath },
+      },
     })
     const start = async () => {
       const created = await desktop.confirmed('tasks', {
@@ -380,9 +576,33 @@ describe('the browser tools of an external harness, through latch-browser and th
       })
       const { sessionId } = (await created.json()) as { sessionId: string }
       const done = await settled(desktop, sessionId)
-      return done.messages.filter(message => message.role === 'assistant').at(-1)!.text
+      return { sessionId, text: done.messages.filter(message => message.role === 'assistant').at(-1)!.text }
     }
-    expect(await start()).toBe('no latch-browser')
+    const headless = await start()
+    expect(headless.text).toBe('no latch-browser')
+    // An ineligible cross-agent review child session opened without the desktop app gets no latch-browser server at all.
+    const reviewRes = await desktop.request(`tasks/${headless.sessionId}/reviews`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), reviewer: { kind: 'harness', harnessId: 'browser-agent' } },
+    })
+    expect(reviewRes.status).toBe(201)
+    const { review } = (await reviewRes.json()) as { review: { id: string; reviewSessionId?: string } }
+    const finishedReview = await waitFor(
+      async () =>
+        (
+          await desktop.json<{ reviews: Array<{ id: string; status: string; reviewSessionId?: string }> }>(
+            `tasks/${headless.sessionId}/reviews`,
+          )
+        ).reviews.find(item => item.id === review.id),
+      item => item?.status === 'completed',
+    )
+    const openedEntries = (await readFile(logPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line))
+      .filter(entry => entry.event === 'recv' && entry.method === 'session/new')
+    expect(openedEntries.at(-1)?.params?.mcpServers).toEqual([])
+    expect((await desktop.json<TaskDetail>(`tasks/${finishedReview!.reviewSessionId!}`)).canReferenceConversation).toBeUndefined()
     // Opened while the desktop app is the provider; the window closes before the call.
     const provider = await openProvider(desktop)
     const created = await desktop.confirmed('tasks', { body: { prompt: 'echo hi', requestId: randomUUID(), harnessId: 'browser-agent' } })

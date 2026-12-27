@@ -3698,7 +3698,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ? new ToolGatewayServer({
             socketPath: toolGatewayPath,
             // Without the desktop provider, lease only the tools this session needs.
-            admits: sessionId => {
+            admits: (sessionId, options) => {
               if (browserBroker.available()) return true
               if (hub?.projectCoordinatorOf(sessionId) || consultationTurns.startingProject())
                 return [PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name, ...CODE_DISPATCH_TOOLS.map(tool => tool.name)]
@@ -3720,15 +3720,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   WEB_FETCH_TOOL,
                   GITHUB_READ_TOOL,
                   DRAFT_DELIVERY_TOOL,
+                  REFERENCE_TOOL.name,
                 ]
               }
-              if (agentRooms.membershipOf(sessionId) || roomTurnCallers.has(sessionId) || roomTurnInput.getStore()) {
+              if (
+                agentRooms.membershipOf(sessionId)
+                || roomTurnCallers.has(sessionId)
+                || roomTurnInput.getStore()
+                || hub?.roomOf(sessionId)
+              ) {
                 return excerptReview(sessionId)
                   ? false
                   : [RECALL_MEMORY_TOOL, PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name, ROOM_ENTER_WORKTREE_TOOL.name]
               }
-              return conversationRefs.has(sessionId) ? [REFERENCE_TOOL.name] : false
+              if (!hub?.admitsConversationReference(sessionId)) return false
+              if (conversationRefs.has(sessionId)) return [REFERENCE_TOOL.name]
+              return options?.canAttachLater ? false : [REFERENCE_TOOL.name]
             },
+            needsAttachment: sessionId => conversationRefs.has(sessionId) && Boolean(hub?.admitsConversationReference(sessionId)),
             // The simulator tools join while the last list found Xcode on this Mac.
             tools: sessionId => {
               const owner = sessionId ? sessionOwner(sessionId) : hub?.startingAgentId()
@@ -13511,10 +13520,25 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         : harnessHub.trustOf(harness.id)?.kind === 'acp' && harness.skills === 'server' && toolGateway?.listening === true
     }
     function supportsConversationReference(summary: TaskSummary): boolean {
-      if (summary.mode !== 'agent' || summary.archived || summary.personal || summary.origin || summary.automationId) return false
-      return summary.harnessId === STANDARD
-        ? toolOwner(REFERENCE_TOOL.name) === undefined
-        : toolGateway?.hasToolLease(summary.id, REFERENCE_TOOL.name) === true
+      if (
+        summary.mode !== 'agent'
+        || summary.archived
+        || summary.personal
+        || summary.origin
+        || summary.automationId
+        || summary.reviewOf
+        || summary.roomOf
+        || summary.projectCoordinatorOf
+      )
+        return false
+      if (summary.harnessId === STANDARD) return toolOwner(REFERENCE_TOOL.name) === undefined
+      if (
+        harnessHub.trustOf(summary.harnessId)?.kind !== 'acp'
+        || harnessHub.skillsOf(summary.harnessId) !== 'server'
+        || toolGateway?.listening !== true
+      )
+        return false
+      return toolGateway.toolLeaseState(summary.id, REFERENCE_TOOL.name) !== 'denied'
     }
     function authorizeConversationReference(caller: DeviceCaller, source: string, target: string | null): void {
       recheck(caller, 'view')
@@ -13587,6 +13611,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || summary.runId !== runId
           || !ACTIVE_STATUSES.has(summary.status)
           || !supportsConversationReference(summary)
+          || (summary.harnessId !== STANDARD && toolGateway?.hasToolLease(summary.id, REFERENCE_TOOL.name) !== true)
         )
           throw unavailableReference()
         const prompt = messages.findLast(message => message.role === 'user' && !message.steered)
@@ -21910,6 +21935,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
+          ...(pageStart ? { pageStart: true as const } : {}),
           // Its agent may propose for the board, where the Harness takes the tools; never a plugin page's, review child's or room backing session.
           ...(!pageStart && !reviewStart && !roomMemberStart && canPropose(harness)
             ? { workProposals: true as const, ...(teamMember ? { teamMember: true as const } : {}) }

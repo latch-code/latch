@@ -10796,7 +10796,14 @@ describe('a new context in a session', () => {
  * call is stopped and the test releases it, optionally recording an unknown result; any other tool
  * answers at once with a tab. Every call records what `describe` said of it.
  */
-async function recordingToolGateway(options: { admit?: { now: boolean }; beforeStopReply?: () => Promise<void>; unknown?: boolean } = {}) {
+async function recordingToolGateway(
+  options: {
+    admit?: { now: boolean }
+    needsAttachment?: (sessionId: string) => boolean
+    beforeStopReply?: () => Promise<void>
+    unknown?: boolean
+  } = {},
+) {
   const firstCall = deferred()
   const admit = options.admit ?? { now: true }
   const directory = await mkdtemp(join(tmpdir(), 'lbt-'))
@@ -10862,6 +10869,7 @@ async function recordingToolGateway(options: { admit?: { now: boolean }; beforeS
   await new Promise<void>(resolve => server.listen(socketPath, resolve))
   cleanups.push(() => new Promise<void>(resolve => server.close(() => resolve())))
   const toolGateway: ToolGateway = {
+    ...(options.needsAttachment ? { needsAttachment: options.needsAttachment } : {}),
     open({ sessionId, describe }) {
       if (!admit.now) return undefined
       const token = `lbt1.${randomUUID().replaceAll('-', '').padEnd(43, 'x')}`
@@ -11092,6 +11100,93 @@ describe('the browser tools for ACP sessions', () => {
     expect(gateway.leases).toHaveLength(1)
     const servers = (received(await fixture.log(), 'session/new')[0]!.params as { mcpServers: Array<{ name: string }> }).mcpServers
     expect(servers.map(server => server.name).sort()).toEqual(['latch-browser', 'latch-skills'])
+  })
+
+  it('restarts a resumable warm process whose tool lease was revoked before sending the next turn', async () => {
+    const gateway = await recordingToolGateway()
+    const fixture = await setup({ FAKE_ACP_MCP: 'dsh', FAKE_ACP_CAPS: 'resume' }, {}, {}, { toolGateway: gateway.toolGateway })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'browser [{"tool":"browser_tabs"}]', requestId: rid() })
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe(`browser_tabs: ok: tab ${TAB}`)
+    expect(gateway.leases).toHaveLength(1)
+    gateway.leases[0]!.closed = true
+
+    await bridge.prompt(sessionId, 'browser [{"tool":"browser_tabs"}]', rid(), {})
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe(`browser_tabs: ok: tab ${TAB}`)
+    expect(gateway.leases).toHaveLength(2)
+    expect(gateway.leases[1]!.closed).toBe(false)
+    expect(browserEntry(received(await fixture.log(), 'session/resume')[0]!)!.args.at(-1)).toBe(gateway.leases[1]!.tokenFile)
+  })
+
+  it('reuses the warm process on freshContext when attaching tools for the first time, without an extra process restart', async () => {
+    const admit = { now: false }
+    const needs = new Set<string>()
+    const gateway = await recordingToolGateway({
+      admit,
+      needsAttachment: id => needs.has(id) && !gateway.leases.some(lease => lease.sessionId === id && !lease.closed),
+    })
+    const fixture = await setup({ FAKE_ACP_MCP: 'dsh', FAKE_ACP_CAPS: 'resume' }, {}, {}, { toolGateway: gateway.toolGateway })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'browser [{"tool":"browser_tabs"}]', requestId: rid() })
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('no latch-browser')
+    expect(gateway.leases).toHaveLength(0)
+
+    admit.now = true
+    needs.add(sessionId)
+    await bridge.prompt(sessionId, 'browser [{"tool":"browser_tabs"}]', rid(), { freshContext: true })
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe(`browser_tabs: ok: tab ${TAB}`)
+    const opens = received(await fixture.log(), 'session/new')
+    expect(opens).toHaveLength(2)
+    expect(new Set(opens.map(entry => entry.pid)).size).toBe(1)
+    expect(gateway.leases).toHaveLength(1)
+  })
+
+  it('reattaches when a reference grant lands during an in-flight warm, and refuses before recording if the lease fails', async () => {
+    const admit = { now: false }
+    const needs = new Set<string>()
+    const gateway = await recordingToolGateway({
+      admit,
+      needsAttachment: id => needs.has(id) && !gateway.leases.some(lease => lease.sessionId === id && !lease.closed),
+    })
+    const fixture = await setup(
+      { FAKE_ACP_MCP: 'dsh', FAKE_ACP_CAPS: 'resume', FAKE_ACP_RESUME_DELAY: '120' },
+      {},
+      {},
+      { toolGateway: gateway.toolGateway },
+    )
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo turn one', requestId: rid() })
+    await settled(bridge, sessionId)
+    await bridge.close()
+
+    const restored = await fixture.open()
+    // Start a cold background warm BEFORE any conversation reference is granted (`admit.now === false`).
+    const warming = restored.warm!(sessionId)
+    await vi.waitFor(async () => expect(received(await fixture.log(), 'session/resume')).toHaveLength(1))
+
+    // While `session/resume` is still in flight without `latch-browser`, a reference is authorized and Turn 2 is sent.
+    admit.now = true
+    needs.add(sessionId)
+    const marker = `[conversation-ref:${randomUUID()}]`
+    await restored.prompt(sessionId, `browser ${JSON.stringify([{ tool: 'browser_tabs', args: { reference: marker } }])}`, rid(), {})
+    await warming
+    expect(assistants(await settled(restored, sessionId)).at(-1)?.text).toBe(`browser_tabs: ok: tab ${TAB}`)
+    expect(gateway.leases).toHaveLength(1)
+
+    // Revoke the lease and make the gateway unable to mint a replacement: a prompt carrying an authorized reference marker
+    // is refused before acceptance without appending a stranded user message, while an ungranted example session is untouched.
+    gateway.leases[0]!.closed = true
+    admit.now = false
+    const beforeCount = (await restored.detail(sessionId)).messages.length
+    await expect(restored.prompt(sessionId, `${marker} follow-up`, rid(), {})).rejects.toMatchObject({
+      status: 409,
+      code: 'conversation-reference-unavailable',
+    })
+    expect((await restored.detail(sessionId)).messages).toHaveLength(beforeCount)
+
+    needs.delete(sessionId)
+    await restored.prompt(sessionId, `echo plain example ${marker}`, rid(), {})
+    expect(assistants(await settled(restored, sessionId)).at(-1)?.text).toContain('plain example')
   })
 })
 

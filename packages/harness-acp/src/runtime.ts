@@ -3,6 +3,7 @@ import {
   AUTO_CONTINUE_CONFIG_ID,
   CONTEXT_WINDOW_HISTORY_LIMIT,
   CONTINUATION_PROMPT,
+  codeContextStart,
   currentTurnPlan,
   fileMentionContext,
   GENERATIVE_UI_EXAMPLES,
@@ -360,6 +361,11 @@ import { WritePump } from './runtime/write-pump.ts'
 
 export { ownTool, proposalTurn } from './runtime/own-tools.ts'
 export { CLIENT_VERSION } from './runtime/types.ts'
+
+const promptMentionsConversationReference = (prompt: string): boolean => {
+  const quote = codeContextStart(prompt)
+  return /\[conversation-ref:[\da-f-]{36}\]/u.test(quote === undefined ? prompt : prompt.slice(0, quote))
+}
 
 /**
  * One agent process per Latch task, each with its own working directory, environment and temporary directory;
@@ -2053,9 +2059,31 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (matchingOwner && supplied?.note) this.task(sessionId).acp.note = supplied.note
         // Reattach and confirm the mode before recording, so a refused turn leaves no side effects. A stop meanwhile is no
         // refusal: the prompt is recorded as sent and stopped before it reached the agent, as a new session's is.
-        await this.attach(sessionId).catch((error: unknown) => {
+        let binding = await this.attach(sessionId).catch((error: unknown) => {
           if (!run.cancelRequested || this.closed || !(error instanceof AppError && error.code === 'cancelled-before-send')) throw error
+          return undefined
         })
+        // An earlier warm or setting attach may have bound the session before a conversation reference was authorized (or
+        // before its token was revoked). Reattach once so the tool gateway state is settled before recording the turn.
+        if (binding && !run.cancelRequested && this.toolsStaleOn(binding.live) && this.canReloadConfig(binding.live)) {
+          binding = await this.attach(sessionId).catch((error: unknown) => {
+            if (!run.cancelRequested || this.closed || !(error instanceof AppError && error.code === 'cancelled-before-send')) throw error
+            return undefined
+          })
+        }
+        if (
+          binding
+          && !run.cancelRequested
+          && !options.consultation
+          && this.takesMcpServers()
+          && promptMentionsConversationReference(prompt)
+          && !binding.live.tools?.active()
+          && this.options.toolGateway?.needsAttachment?.(sessionId) === true
+        ) {
+          if (!this.canReloadConfig(binding.live) && (binding.live.capabilities.resume || binding.live.capabilities.load))
+            throw new AppError(409, 'harness-busy', '当前会话仍有未结束的后台执行，请稍后再发送会话引用。')
+          throw new AppError(409, 'conversation-reference-unavailable', '会话引用工具不可用，未发送这条消息。')
+        }
         this.assertOpen()
         const current = this.task(sessionId)
         this.assertUsable(current)
@@ -3924,7 +3952,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const stale = this.lives.get(run.taskId)
       if (stale?.gateway && !stale.gateway.active() && !stale.wire.stopping) await stale.wire.stop('stop', this.limits.stopGraceMs)
       // Binding also confirms the permission mode, right before the prompt is written.
-      const binding = await this.attach(run.taskId)
+      let binding = await this.attach(run.taskId)
+      if (!run.cancelRequested && this.toolsStaleOn(binding.live) && this.canReloadConfig(binding.live))
+        binding = await this.attach(run.taskId)
       if (run.cancelRequested) {
         status = 'cancelled'
         return
@@ -4634,7 +4664,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (live?.initialized && !live.wire.stopping) {
         const configStale =
           !confirmed.route && live.configHash !== this.configHashNow(true, confirmed.account) && this.canReloadConfig(live)
-        if (live.consultationRun === consultationId && !configStale) return live
+        const toolsStale = this.toolsStaleOn(live) && this.canReloadConfig(live)
+        if (live.consultationRun === consultationId && !configStale && !toolsStale) return live
         await live.wire.stop('stop', this.limits.stopGraceMs)
       }
       // A process being stopped would drop new requests; start its successor only once it is gone.
@@ -5232,6 +5263,24 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await live.wire.stop('stop', this.limits.stopGraceMs)
   }
 
+  private gatewayNeedsAttachment(sessionId: string): boolean {
+    try {
+      return this.options.toolGateway?.needsAttachment?.(sessionId) === true
+    } catch (error) {
+      this.limits.log(`${this.agent.name} 会话 ${sessionId} 未能检查工具网关状态：${clip(this.redact(message(error)), 200)}`)
+      return false
+    }
+  }
+
+  private toolsStaleOn(live: Live): boolean {
+    const key = live.key
+    const task = Object.hasOwn(this.state.tasks, key) ? this.state.tasks[key] : undefined
+    // Without an `acpSessionId` (e.g. after `clearContext` on a reusable process, or before the first `session/new`),
+    // `session()` opens a fresh native session and calls `openTools` directly without restarting the warm process.
+    if (!task?.acp.acpSessionId || this.sessionCleanup.forgetting.has(key) || !this.takesMcpServers()) return false
+    return (live.tools !== undefined && !live.tools.active()) || (live.tools === undefined && this.gatewayNeedsAttachment(key))
+  }
+
   /**
    * Whether this harness takes MCP servers in `session/new`: every ACP agent does, except where its preset says it does
    * not (pi, whose RPC mode takes none).
@@ -5250,10 +5299,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     live.tools?.close()
     delete live.tools
     const gateway = this.options.toolGateway
-    if (!gateway || !this.takesMcpServers()) return undefined
+    if (!gateway || !this.takesMcpServers() || this.state.tasks[taskId]?.summary.mode === 'chat') return undefined
+    const canAttachLater = Boolean(live.capabilities.resume || (live.capabilities.load && !this.selection.profile?.loadResumesTurn))
     let lease: ToolGatewayLease | undefined
     try {
-      lease = gateway.open({ sessionId: taskId, describe: (tool, args) => this.describeToolCall(taskId, tool, args) })
+      lease = gateway.open({
+        sessionId: taskId,
+        canAttachLater,
+        describe: (tool, args) => this.describeToolCall(taskId, tool, args),
+      })
     } catch (error) {
       this.limits.log(`${this.agent.name} 会话 ${taskId} 没有拿到浏览器工具：${clip(this.redact(message(error)), 200)}`)
       return undefined

@@ -89,6 +89,8 @@ describe('the tool gateway', () => {
   it('mints an lbt1. token per lease, keeps only its hash, and checks it on every request', async () => {
     const { server, socketPath, calls } = await gateway()
     const lease = server.open({ sessionId: 'session-a' })!
+    expect(lease.limited).toBeUndefined()
+    expect(server.toolLeaseState('session-a', 'browser_tabs')).toBe('granted')
     expect(lease.token).toMatch(/^lbt1\.[A-Za-z0-9_-]{43}$/u)
     // Handed over in a private file beside the socket, gone when the lease ends.
     const file = await stat(lease.tokenFile)
@@ -123,6 +125,10 @@ describe('the tool gateway', () => {
   it('lists and accepts only the tools named by a limited lease', async () => {
     const { server, socketPath, calls } = await gateway(() => ['browser_tabs'])
     const lease = server.open({ sessionId: 'limited' })!
+    expect(lease.limited).toBe(true)
+    expect(server.toolLeaseState('limited', 'browser_tabs')).toBe('granted')
+    expect(server.toolLeaseState('limited', 'browser_wait')).toBe('denied')
+    expect(server.toolLeaseState('absent', 'browser_tabs')).toBe('none')
     expect(server.hasToolLease('limited')).toBe(false)
     expect(server.hasToolLease('limited', 'browser_tabs')).toBe(true)
     expect(server.hasToolLease('limited', 'browser_wait')).toBe(false)
