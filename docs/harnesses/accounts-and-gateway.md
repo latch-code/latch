@@ -8,6 +8,7 @@ sources:
   - packages/harness-acp/src/login.ts
   - packages/harness-acp/src/quota.ts
   - packages/harness-acp/src/update-command.ts
+  - packages/harness-acp/src/version.ts
   - packages/harness-acp/src/profiles/route-window.ts
   - apps/host/src/cli-quota.ts
   - apps/host/src/cli-usage.ts
@@ -95,4 +96,5 @@ Latch 绝不调用 `authenticate`、绝不读取钥匙串或 CLI 登录令牌文
 
 启动脚本开启 `harnessUpdates` 后，仅在 `admin` 设备读取 `GET /link/api/agents` 时按 6 小时内存缓存只读比对上游稳定版（Homebrew 查 `formulae.brew.sh` formula/cask JSON；pi 官方安装器查 `pi.dev/api/latest-version`；`~/.local/bin/agy` 查 Antigravity 平台 manifest；其余按 profile 配置查 `registry.npmjs.org/-/package/<包>/dist-tags`，其中 Claude 只读 `~/.claude/settings.json` `autoUpdatesChannel` 单个键区分 `stable` 与 `latest`），再按 `realpath` 布局纯本地推导升级命令（`brew upgrade` → `npm i -g <包>@latest` → `claude update` / `codex update` / `opencode upgrade` / `pi update --self` / `agy update`）。
 
+- **检测期间的更新提示。** 若工作台恰在重新检测时读取 Harness 列表，不会借用上次的版本执行更新。新版本号读出后，即使与上次相同，Host 也会通知工作台刷新这次缺少的提示。同一次检测中的多次读取只补一次通知，重叠检测以最后发起的结果为准。
 - **内置终端一键更新（`POST /link/api/harnesses/update-terminal`）**：限本机桌面端（`host.sock` + `admin` + `run` + `all`），客户端仅传 Harness ID，**执行命令完全由 Host 自行推导**（多行或含控制字符不提供按钮），先写 `agent.update.opened` 与 `terminal.open` 审计，再生成 `0700` 自删脚本于默认项目新终端执行（shell 初始化期先分离 stdio 避开 `oh-my-zsh` 等交互阻塞，脚本首行再接回 `/dev/tty` 供升级程序交互；「全部更新」将去重后的各命令顺序写入同一脚本串行执行防并发抢 `brew` 锁）。脚本退出后前端自动触发重新检测：升级成功自动关终端消条目，未成功标红保留「查看输出」，路径改变则转为「需要确认」新程序并关旧终端。
