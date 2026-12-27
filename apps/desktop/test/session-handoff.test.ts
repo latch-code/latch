@@ -791,6 +791,7 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
       createHandoffTrail(options: { directory: string }): {
         mark(input: Record<string, unknown>): Promise<unknown>
         put(input: Record<string, unknown>): Promise<unknown>
+        settled(): Promise<void>
       }
     }
     const { mkdtemp, rm } = await import('node:fs/promises')
@@ -803,6 +804,7 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
       agent: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
       lost: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
     }
+    const trail = createHandoffTrail({ directory })
     try {
       const asked: string[] = []
       let reachable = true
@@ -837,7 +839,6 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
           return new Response('not found', { status: 404 })
         }),
       }
-      const trail = createHandoffTrail({ directory })
       const handler = createSessionHandoffHandler({
         senderOf: () => ({ kind: 'full' }),
         gestureOf: () => true,
@@ -917,6 +918,7 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
       await trail.mark({ sourceKey: 'sess-gone', hostId: 'c'.repeat(52), hostName: 'x', mode: 'code', requestId: ids.lost })
       expect(await verify('sess-gone')).toEqual({ ok: true, outcome: 'unreachable' })
     } finally {
+      await trail.settled()
       await rm(directory, { recursive: true, force: true })
     }
   })
