@@ -121,6 +121,7 @@ export interface AgentRoomRouteDeps {
       worktree: boolean
       /** True while deferring worktree creation until the Agent enters a coding scenario. */
       worktreeDeferred?: boolean
+      authorizeMention: () => void
       prompt: string
       attachmentIds?: string[]
       requestId: string
@@ -137,6 +138,7 @@ export interface AgentRoomRouteDeps {
       model?: ModelRef
       attachmentIds?: string[]
       outsideContent?: boolean
+      authorizeMention?: () => void
       steer?: boolean
       queue?: boolean
     },
@@ -190,7 +192,7 @@ export interface AgentRoomRouteDeps {
       slots?: Array<{ sessionId: string; folderId: string; discard?: number; digest?: string; deleteBranch?: boolean }>
     },
   ) => Promise<WorktreeBatchRemovalResult | undefined>
-  cancelSession: (caller: DeviceCaller, sessionId: string, res: ServerResponse) => Promise<void>
+  cancelSession: (caller: DeviceCaller, sessionId: string, res: ServerResponse, runId?: string) => Promise<void>
   sessionBrief: (caller: DeviceCaller, sessionId: string) => Promise<RoomSessionRefBrief | undefined>
   sessionDeliverySummary?: (sessionId: string) => Promise<AgentRoomDeliverySummary | undefined>
   questionCount: (sessionId: string) => number
@@ -464,6 +466,7 @@ interface ActiveRun {
   relayDepth: number
   priorMessageIds: Set<string>
   phase: 'starting' | 'running'
+  startup?: Promise<void>
   waitingApproval: boolean
   cancelled: boolean
   liveText?: string
@@ -697,6 +700,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   const activateRun = (run: ActiveRun, sessionId: string, priorMessageIds: Set<string>): void => {
     run.phase = 'running'
+    delete run.startup
     run.sessionId = sessionId
     run.priorMessageIds = priorMessageIds
     run.liveActivity = undefined
@@ -711,16 +715,20 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     trackedCancelIds: Set<string>
     liveTextByMsgId: Map<string, string>
     sessionIds: Set<string>
+    startups: Set<ActiveRun>
   }
 
   /** Reference-counted message IDs currently between `detachLocalRuns` and their serialized `store.update` completion. */
   const cancellingMsgIds = new Map<string, number>()
+  // A repeated stop can arrive while the first is waiting, after the speaker left activeRuns.
+  const cancellingStarts = new Set<ActiveRun>()
 
   const makeDetachedRuns = (): DetachedLocalRuns => ({
     stoppedMsgIds: new Set<string>(),
     trackedCancelIds: new Set<string>(),
     liveTextByMsgId: new Map<string, string>(),
     sessionIds: new Set<string>(),
+    startups: new Set(),
   })
 
   const releaseDetachedRuns = (detached: DetachedLocalRuns): void => {
@@ -740,6 +748,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   const detachLocalRuns = (roomId: string, targets: 'all' | ReadonlySet<string>, into?: DetachedLocalRuns): DetachedLocalRuns => {
     const state: DetachedLocalRuns = into ?? makeDetachedRuns()
     if (targets !== 'all' && targets.size === 0) return state
+    if (!into) {
+      for (const pending of cancellingStarts) {
+        if (pending.roomId === roomId && (targets === 'all' || targets.has(pending.agentId))) state.startups.add(pending)
+      }
+    }
     const byAgent = roomRunsOf(roomId)
     if (!byAgent?.size) return state
     const matched: ActiveRun[] = []
@@ -760,6 +773,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const text = run.liveText?.trim() ?? ''
       if (text) state.liveTextByMsgId.set(run.messageId, text)
       if (run.sessionId) state.sessionIds.add(run.sessionId)
+      if (run.phase === 'starting' && run.startup) {
+        state.startups.add(run)
+        cancellingStarts.add(run)
+      }
       run.cancelled = true
       unregisterRun(run)
     }
@@ -822,6 +839,39 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const detached = detachLocalRuns(options.roomId, options.targets)
     const hadRunning = detached.stoppedMsgIds.size > 0
     const preCancelledIds = new Set(detached.sessionIds)
+
+    // Wait outside the store queue. A new session accepted before its ID was known is retired
+    // by the starter. A reused one might have accepted this prompt just after the first stop.
+    const settleStartups = async () => {
+      const pending = [...detached.startups]
+      detached.startups.clear()
+      const results = await Promise.allSettled(
+        pending.map(async run => {
+          try {
+            await run.startup
+            const { sessionId, turnRequestId } = run
+            if (!sessionId || !turnRequestId || !options.res) return
+            const { summary, messages } = await hub.detailRows(sessionId, { requestId: turnRequestId })
+            const { runId, status } = summary
+            if (
+              runId
+              && ACTIVE_TASK_STATUSES.has(status)
+              && messages.some(m => m.role === 'user' && m.requestId === turnRequestId && m.turnId === runId)
+            ) {
+              await deps.cancelSession(options.caller, sessionId, options.res, runId)
+            }
+          } finally {
+            cancellingStarts.delete(run)
+          }
+        }),
+      )
+      for (const result of results) {
+        // A starter may already have removed the session. Any other failed recheck cannot confirm a stop.
+        if (result.status === 'rejected' && !(result.reason instanceof AppError && result.reason.code === 'task-not-found')) {
+          throw new AppError(409, 'task-running', '尚未确认该成员已停止，请再试一次。')
+        }
+      }
+    }
     let hadActiveBackingSession = false
     try {
       if (options.members?.length && (!options.checkBackingOnlyWhenIdle || !preCancelledIds.size)) {
@@ -838,6 +888,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (preCancelledIds.size && options.res) {
         await Promise.allSettled([...preCancelledIds].map(sid => deps.cancelSession(options.caller, sid, options.res!).catch(() => {})))
       }
+      if (detached.startups.size) await settleStartups()
       const scope: CancelledLocalTargetScope = {
         detached,
         hadRunning,
@@ -858,6 +909,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       return await fn(scope)
     } finally {
       releaseDetachedRuns(detached)
+      // Include any additional starters detached by the serialized update.
+      if (detached.startups.size) await settleStartups()
     }
   }
 
@@ -1027,6 +1080,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   }
 
   const isRunCurrent = (run: ActiveRun): boolean => !closed && !run.cancelled && activeRuns.get(run.roomId)?.get(run.agentId) === run
+
+  // Checked again at the driver boundary, after asynchronous launch and permission checks.
+  const authorizeRun = (run: ActiveRun) => () => {
+    if (!isRunCurrent(run)) throw new AppError(409, 'cancelled-before-send', '该回应已停止。')
+  }
 
   const armWatchdog = (run: ActiveRun): void => {
     if (run.watchdog) clearTimeout(run.watchdog)
@@ -1384,6 +1442,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       }
 
       const started = await deps.startMemberSession(undefined, undefined, run.caller, {
+        authorizeMention: authorizeRun(run),
         roomId: room.id,
         roomTitle: room.title,
         agentId: run.agentId,
@@ -1528,6 +1587,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           || (telemetry.assistantText !== undefined && hasRoomEnterWorktreeMarker(telemetry.assistantText)))
       if (shouldUpgradeWorktree) {
         const upgradePromise = upgradeRunToWorktree(run)
+        run.startup = upgradePromise
         trackBackground(upgradePromise)
         await upgradePromise
         return
@@ -2051,8 +2111,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     bumpLiveRevision(input.roomId)
     scheduleRoomLive(input.roomId, true)
 
-    const launchTarget = async (plan: LocalPlaceholderPlan): Promise<void> => {
-      const run = runsByAgent.get(plan.agentId)!
+    const launchTarget = async (plan: LocalPlaceholderPlan, run: ActiveRun): Promise<void> => {
       if (run.cancelled || closed || !isRunCurrent(run)) return
       let turnAttachmentIds: string[] = []
       let newlyCreatedSessionId: string | undefined
@@ -2208,6 +2267,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           // Normal chat and read-only turns start immediately without creating a Git worktree; isolated worktrees are
           // provisioned on demand only when the Agent emits `[[LATCH_ENTER_WORKTREE]]` or calls `enter_worktree`.
           const started = await deps.startMemberSession(undefined, undefined, input.caller, {
+            authorizeMention: authorizeRun(run),
             roomId: room.id,
             roomTitle: room.title,
             agentId: plan.agentId,
@@ -2227,6 +2287,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           if (isRunCurrent(run)) run.sessionId = newlyCreatedSessionId
         } else {
           await deps.sendMemberPrompt(input.caller, sessionId, {
+            authorizeMention: authorizeRun(run),
             requestId: turnReqId,
             prompt,
             ...(resolved.model ? { model: resolved.model } : {}),
@@ -2366,13 +2427,18 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       }
     }
 
+    const start = (plan: LocalPlaceholderPlan): Promise<void> => {
+      const run = runsByAgent.get(plan.agentId)!
+      run.startup = launchTarget(plan, run)
+      return run.startup
+    }
     const executeAll = async (): Promise<void> => {
       if (input.attachments?.length && input.plans.length > 1) {
         for (const plan of input.plans) {
-          await launchTarget(plan)
+          await start(plan)
         }
       } else {
-        await Promise.allSettled(input.plans.map(launchTarget))
+        await Promise.allSettled(input.plans.map(start))
       }
     }
     trackBackground(executeAll())

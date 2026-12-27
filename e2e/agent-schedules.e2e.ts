@@ -6,9 +6,10 @@ import { expect, it } from 'vitest'
 import type { AppSnapshot, AutomationDetail, AutomationList, CustomAgentList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { TestDevice } from '@latch-code/testkit'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
+import { promptValue } from './helpers/prompt.ts'
+import { motionEnded, noHorizontalOverflow, reachable, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-schedules'
 
@@ -113,12 +114,14 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     page.setDefaultTimeout(15_000)
     await agentBrowser(page, host, owner, '定时 1440')
     await openSchedules(page)
+    const form = page.getByRole('form', { name: '新建定时任务' })
+    await form.getByRole('button', { name: '取消', exact: true }).click()
+    expect(await automations()).toHaveLength(0)
     await page.getByText('没有定时任务').waitFor()
     await page.screenshot({ path: `${OUT}/empty-1440.png` })
 
     // 新建: the work location is chosen by hand before it can be saved.
     await page.getByRole('button', { name: '新建定时', exact: true }).click()
-    const form = page.getByRole('form', { name: '新建定时任务' })
     const at = new Date(Date.now() + 5 * 60_000)
     const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`
     await form.getByLabel('名称').fill('汇率周报')
@@ -129,7 +132,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     await form.getByRole('button', { name: /^项目/u }).click()
     await choice(page, /notes/u).click()
     await page.screenshot({ path: `${OUT}/form-1440.png` })
-    await form.getByRole('button', { name: '创建', exact: true }).click()
+    await form.getByRole('button', { name: '创建并启用', exact: true }).click()
     await expect.poll(async () => (await automations()).length).toBe(1)
     const [saved] = await automations()
     expect(saved).toMatchObject({
@@ -142,6 +145,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     })
     const card = page.getByRole('listitem', { name: '汇率周报' })
     await card.getByText('已开启').waitFor()
+    await expect.poll(() => card.evaluate(row => row === document.activeElement)).toBe(true)
     await card.getByText('整理本周汇率').waitFor()
     await card.getByText(/下次 /u).waitFor()
 
@@ -243,6 +247,14 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     expect(current.sessionId).not.toBe(ran.sessionId)
     await page.getByRole('button', { name: '打开运行' }).first().waitFor()
     await page.screenshot({ path: `${OUT}/result-card-1440.png` })
+    const chatInput = page.locator('.composer .cm-content:visible')
+    await chatInput.fill('保留这份草稿')
+    await page.getByRole('button', { name: '打开运行' }).first().click()
+    const resume = page.getByRole('button', { name: '打开当前聊天', exact: true })
+    await reachable(resume)
+    await page.screenshot({ path: `${OUT}/run-history-1440.png` })
+    await resume.press('Enter')
+    await expect.poll(() => promptValue(chatInput)).toBe('保留这份草稿')
     await context.close()
     // Back to the real time, which a new browser's enrollment is checked against.
     shift = 0
@@ -313,6 +325,115 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
   }
 })
 
+it('turns the last direct request into an editable schedule, preserving the original and requiring activation', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ plugins: [scheduled] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<{ id: string }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '资料助手',
+        description: '整理资料',
+        harnessId: 'standard',
+        mode: 'agent',
+        model: { providerId: 'schedule-fixture', model: 'fixture' },
+      },
+    })
+    const prompt = '每次都核对当周版本的测试结果'
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt },
+    })
+    const current = () => owner.json<TaskDetail>('tasks/' + sessionId)
+    await expect.poll(async () => (await current()).summary.status).toBe('idle')
+    await expect.poll(async () => (await current()).messages.some(message => message.outputsPending)).toBe(false)
+    const before = (await current()).messages
+    const schedules = async () => (await owner.json<AutomationList>('automations')).automations
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    page.setDefaultTimeout(10_000)
+    await agentBrowser(page, host, owner, '复用任务')
+    await openSchedules(page)
+    const form = page.getByRole('form', { name: '新建定时任务' })
+    const input = form.getByLabel('每次的输入')
+    const copy = form.getByRole('button', { name: '填入上次要求', exact: true })
+    await copy.waitFor()
+    await input.fill('我的草稿')
+    expect(await copy.count()).toBe(0)
+    await input.fill('')
+    await copy.press('Enter')
+    expect(await input.inputValue()).toBe(prompt)
+    expect(await input.evaluate(el => el === document.activeElement)).toBe(true)
+    await form.getByRole('radio', { name: '每周', exact: true }).click()
+    await form.getByLabel('名称').fill('每周回归')
+    await form.getByLabel('名称').press('Enter')
+    expect(await schedules()).toEqual([])
+    await input.fill(prompt + '，按风险排序')
+    await page.screenshot({ path: OUT + '/review-last-input.png' })
+    // A lost receipt must survive closing the profile, even when its schedule has already appeared.
+    const requests: string[] = []
+    await page.route('**/link/api/automations', async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      requests.push(String(route.request().postDataJSON().requestId))
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      if (requests.length <= 2) return route.abort('timedout')
+      return route.fulfill({ response })
+    })
+    await form.getByRole('button', { name: '创建并启用', exact: true }).click()
+    const retry = page.getByRole('button', { name: '重试同一请求', exact: true })
+    await retry.click()
+    await expect.poll(() => requests.length).toBe(2)
+    await form.getByText('结果未知', { exact: true }).waitFor()
+    const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true })
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await profile.waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
+    await profile.getByRole('button', { name: '定时 (1)', exact: true }).click()
+    const create = profile.getByRole('button', { name: '新建定时', exact: true })
+    await create.waitFor()
+    expect(await create.isDisabled()).toBe(true)
+    await page.setViewportSize({ width: 320, height: 700 })
+    await retry.waitFor()
+    await motionEnded(page)
+    await noHorizontalOverflow(page, profile)
+    await reachable(retry)
+    const recovery = profile.locator('.agent-write-recovery')
+    const stopWaiting = recovery.getByRole('button', { name: '放弃等待', exact: true })
+    await reachable(stopWaiting)
+    for (const button of [retry, stopWaiting]) {
+      expect(await button.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
+    }
+    expect(
+      await recovery.locator('.ui-notice-text').evaluate(el => el.clientWidth / el.closest('.agent-write-recovery')!.clientWidth),
+    ).toBeGreaterThan(0.7)
+    const id = recovery.locator('summary')
+    await id.press('Enter')
+    expect(await recovery.locator('.agent-request-id').innerText()).toBe(requests[0])
+    await noHorizontalOverflow(page, recovery)
+    await id.press('Enter')
+    await id.blur()
+    await page.screenshot({ path: OUT + '/recover-create-320.png' })
+    await retry.click()
+    await retry.waitFor({ state: 'hidden' })
+    await expect.poll(() => create.isEnabled()).toBe(true)
+    const recovered = profile.getByRole('listitem', { name: '每周回归', exact: true })
+    await expect.poll(() => recovered.evaluate(row => row === document.activeElement)).toBe(true)
+    expect(requests).toHaveLength(3)
+    expect(new Set(requests).size).toBe(1)
+    await expect.poll(async () => (await schedules()).length).toBe(1)
+    const [row] = await schedules()
+    expect(row.schedule).toMatchObject({ kind: 'weekly', day: 1, time: '09:00' })
+    expect((await owner.json<AutomationDetail>('automations/' + row.id)).automation.prompt).toBe(prompt + '，按风险排序')
+    expect((await current()).messages).toEqual(before)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
 it('opens the exact scheduled result from the desktop and phone overviews', async () => {
   await mkdir(OUT, { recursive: true })
   let shift = 0
@@ -371,7 +492,52 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
     await results.getByRole('button', { name: /会议提纲.*查看这次结果/u }).click()
     await page.locator('.transcript-shell').getByText('echo: 整理明天例会的议题', { exact: true }).waitFor()
     expect(await page.locator('.transcript-shell').getByText('echo: 整理本周已经完成的三件事', { exact: true }).count()).toBe(0)
+    const back = page.getByRole('button', { name: '打开当前聊天', exact: true })
+    await reachable(back)
+    expect((await back.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: `${OUT}/run-history-390-dark.png` })
+    await back.click()
+    const fresh = page.getByRole('textbox', { name: '给回访发消息', exact: true })
+    await fresh.waitFor()
+    expect(await promptValue(fresh)).toBe('')
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]?.state).toBe('empty')
     await page.close()
+
+    // Only this second browser sees an unresolved start without a session and a confirmed quiet completion.
+    const review = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+    review.setDefaultTimeout(10_000)
+    await review.route('**/link/api/snapshot*', async route => {
+      const response = await fetchUnconditional(route)
+      if (!response.ok()) return route.fulfill({ response })
+      const snapshot: AppSnapshot = await response.json()
+      for (const record of snapshot.automations ?? []) {
+        const run = record.lastRun
+        if (!run || record.customAgentId !== agent.id) continue
+        if (record.name === '周报摘要') {
+          record.lastRun = { at: run.at, trigger: 'schedule', state: 'unknown' }
+          record.state = 'paused'
+          record.enabled = false
+          delete record.nextRunAt
+        } else if (record.name === '会议提纲') run.quiet = true
+      }
+      return fulfillModifiedJson(route, response, snapshot)
+    })
+    await agentBrowser(review, host, owner, '结果待核对')
+    const writes: string[] = []
+    review.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/run')) writes.push(request.method())
+    })
+    await review.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    const unresolved = review.getByRole('region', { name: '最近定时结果', exact: true })
+    const check = unresolved.getByRole('button', { name: /周报摘要.*结果未知.*查看定时记录/u })
+    await check.waitFor()
+    expect(await unresolved.getByRole('listitem').count()).toBe(1)
+    await noHorizontalOverflow(review, unresolved)
+    await check.click()
+    await review.getByRole('region', { name: '回访 的资料', exact: true }).getByRole('listitem', { name: '周报摘要' }).waitFor()
+    expect(writes).toEqual([])
+    await review.close()
   } finally {
     await browser.close()
     await host.close()

@@ -9,12 +9,14 @@ import {
   parseGitHubRepo,
   sessionWakeLink,
   type AgentWakeOn,
+  type CustomAgentSummary,
   type GitHubWakeFailure,
   type GitHubWakeSkip,
   type GitHubWakeStatus,
   type SessionWake,
 } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
+import type { AgentTemplate } from './templates.ts'
 
 export const WAKE_COPY = defineCopy(
   {
@@ -101,6 +103,17 @@ export interface WakeDraft {
 }
 
 export type WakeEvent = keyof AgentWakeOn
+
+/** The first chat can offer a shortcut to settings. A matching duty never grants repository access or starts a watch. */
+export function suggestedWake(
+  template: AgentTemplate | undefined,
+  agent: Pick<CustomAgentSummary, 'canUseGitHub' | 'wakeOn' | 'workComputer' | 'canAutomate' | 'available'> | undefined,
+): WakeEvent | undefined {
+  if (!agent?.available || !agent.canAutomate || agent.workComputer || !agent.canUseGitHub) return undefined
+  const id = template?.id
+  const event = id === 'pr-review' ? 'reviewRequested' : id === 'ci-watch' ? 'ciFailed' : id === 'issue-triage' ? 'issueLabel' : undefined
+  return event && agent.wakeOn?.[event] === undefined ? event : undefined
+}
 
 /** Whether an event can be switched on: GitHub is on and a repository is listed. Otherwise which of the two is missing. */
 export function wakeReadiness(draft: WakeDraft): 'ready' | 'github-off' | 'no-repo' {

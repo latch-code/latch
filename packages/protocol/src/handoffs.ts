@@ -57,7 +57,13 @@ export type HandoffEvidence =
   /** Kept on record, but the reader of this view may not read it; nothing about it is said. */
   | { kind: 'withheld' }
 
+export function handoffAcceptanceLine(locale: HandoffLocale, criteria: string) {
+  return locale === 'en' ? `Agreed acceptance (Done means): ${criteria}` : `约定验收标准：${criteria}`
+}
+
 export interface HandoffResult {
+  /** Only Host-written returns have the fixed status / optional criteria / facts header and a blank line before the reply. */
+  byHost?: true
   /** Absent with `summaryWithheld`: the reader may not read the target session. */
   summary?: string
   summaryWithheld?: true

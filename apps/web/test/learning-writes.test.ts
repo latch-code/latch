@@ -1,17 +1,20 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSkillUse, TaskDetail } from '@latch-code/protocol'
+import type { AgentLearning, AppSnapshot, SessionSkillUse, TaskDetail } from '@latch-code/protocol'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import { useTopicLearning } from '../src/agents/TopicLearning.tsx'
 import { useLearningWrites } from '../src/agents/useLearningWrites.ts'
+import { useScheduleCreation } from '../src/agents/useScheduleCreation.ts'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import { bindAllAuthorities } from '../src/core/authorityRegistry.ts'
 import { storageScope } from '../src/core/apiHost.ts'
 import { storageDeviceKey } from '../src/core/deviceStorageScope.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import { fakeHostApi } from './host-api.ts'
+import { agentSnapshot } from './agentSnapshot.ts'
+import { useLearning } from '../src/agents/useAgentData.ts'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const deviceId = 'dev_' + 'a'.repeat(22)
@@ -24,16 +27,24 @@ const settled = vi.fn()
 let root: Root
 let container: HTMLDivElement
 let writes: ReturnType<typeof useLearningWrites>
+let creation: ReturnType<typeof useScheduleCreation>
 
 function Profile({ owner, device, allowed }: { owner: string; device: string; allowed: boolean }) {
-  writes = useLearningWrites(owner, device, allowed, settled)
+  const learning = useLearningWrites(owner, device, allowed, settled)
+  const schedule = useScheduleCreation(owner, device, allowed, settled)
+  useLayoutEffect(() => {
+    writes = learning
+    creation = schedule
+  }, [learning, schedule])
   return null
 }
 
-const show = (owner = agent, device = deviceId, allowed = true, host = api) =>
+const renderAtHost = (children: ReactNode, host = api) =>
   act(async () => {
-    root.render(createElement(HostScope, { api: host, children: createElement(Profile, { owner, device, allowed }) }))
+    root.render(createElement(HostScope, { api: host, children }))
   })
+const show = (owner = agent, device = deviceId, allowed = true, host = api) =>
+  renderAtHost(createElement(Profile, { owner, device, allowed }), host)
 const close = () => act(async () => root.render(null))
 const submit = () => writes.run('learning:assess', path + 'assess', 'POST', rate)
 const submitRestore = () => writes.run('learning:restore', path + 'restore', 'POST', restore)
@@ -328,6 +339,189 @@ describe('skill assessments and restores awaiting a Host receipt', () => {
   })
 })
 
+const pendingKey = () => Object.keys(localStorage).find(key => key.startsWith('latch.agent-schedule.'))!
+
+describe('schedule creation awaiting a Host receipt', () => {
+  const data = {
+    customAgentId: agent,
+    name: '每日回归',
+    prompt: '检查上次未通过的用例',
+    projectId: 'private-project',
+    schedule: { kind: 'weekdays', time: '09:00' },
+    notify: true,
+  }
+  const create = () => creation.run('automation:new', 'automations', 'POST', data)
+
+  it('keeps only the receipt marker, separates owners, and replays the original request after closing the profile', async () => {
+    await show()
+    api.mockRejectedValueOnce(new ApiTimeoutError()).mockResolvedValueOnce({ id: 'saved' })
+    await act(async () => {
+      await create()
+    })
+    expect(creation.held).toBe(true)
+    expect(writes.held).toBe(false)
+    const key = pendingKey()
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+      scope: key,
+      key: 'automation:new',
+      body: { requestId: creation.state?.write.body.requestId },
+      privateNote: true,
+    })
+    const stale = creation
+    await close()
+    await show('general')
+    expect(creation.state).toBeNull()
+    await show(agent, deviceId, true, fakeHostApi('b'.repeat(52)))
+    expect(creation.state).toBeNull()
+    await show(agent, deviceId, false)
+    expect(creation.state).toBeNull()
+    await act(async () => {
+      await stale.abandonPending()
+      await stale.retry()
+      await create()
+    })
+    expect(api).toHaveBeenCalledOnce()
+    await show()
+    expect(creation.held).toBe(true)
+    await act(async () => {
+      creation.clear()
+      await create()
+      await creation.retry()
+    })
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(api.mock.calls[0]).toEqual(api.mock.calls[1])
+    expect(api.mock.calls[1]?.[1]?.body).toMatchObject(data)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(creation.held).toBe(false)
+  })
+
+  it('does not reconstruct a recurring prompt from a missing private body or modified browser storage', async () => {
+    await show()
+    await act(async () => {
+      await creation.run('automation:new', 'other', 'POST', data)
+      await creation.run('automation:new', 'automations', 'POST', { ...data, customAgentId: 'general' })
+      await creation.run('automation:new', 'automations', 'PUT', data)
+    })
+    expect(api).not.toHaveBeenCalled()
+    api.mockRejectedValueOnce(new ApiTimeoutError())
+    await act(async () => {
+      await create()
+    })
+    const key = pendingKey()
+    const marker = JSON.parse(localStorage.getItem(key)!)
+    await close()
+    bindAllAuthorities('other-authority')
+    for (const record of [marker, { ...marker, privateNote: false, body: { ...data, ...marker.body } }]) {
+      localStorage.setItem(key, JSON.stringify(record))
+      await show()
+      expect(creation.state).toMatchObject({ kind: 'unknown', unreplayable: true })
+      await act(async () => {
+        await creation.retry()
+        await create()
+      })
+      await close()
+    }
+    expect(api).toHaveBeenCalledOnce()
+    await show()
+    await act(async () => {
+      expect(await creation.abandonPending()).toBe(true)
+    })
+    expect(localStorage.getItem(key)).toBeNull()
+  })
+})
+
+function heldRead() {
+  let release!: (value: AgentLearning) => void
+  const promise = new Promise<AgentLearning>(resolve => {
+    release = resolve
+  })
+  return { promise, resolve: release }
+}
+function LearningPanel({ owner, enabled, snapshot }: { owner: string; enabled: boolean; snapshot: AppSnapshot }) {
+  const { read, fresh } = useLearning(snapshot, owner, enabled)
+  return 'value' in read && read.value ? createElement('output', { 'aria-busy': !fresh }, read.value.revision) : null
+}
+function panel(revision: number, { owner = agent, enabled = true, allowed = true, profile = 1, chat = 'first' } = {}) {
+  const snapshot = agentSnapshot()
+  snapshot.customAgents = [
+    {
+      id: owner,
+      name: 'Reviewer',
+      description: '',
+      harnessId: 'standard',
+      mode: 'agent',
+      avatar: { kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'pine' },
+      revision: profile,
+      learningRevision: revision,
+      skillCount: 1,
+      memoryCount: 0,
+      sessionCount: 1,
+      available: true,
+      canAutomate: true,
+    },
+  ]
+  snapshot.agentChats = { [owner]: { state: 'ready', sessionId: chat } }
+  if (!allowed) snapshot.device.dataScope = 'work'
+  return renderAtHost(createElement(LearningPanel, { owner, enabled, snapshot }))
+}
+
+describe('skill history in an open profile', () => {
+  it('keeps the same controls while refreshing, rejects late reads and drops a denied response', async () => {
+    bindAllAuthorities('profile')
+    const slow = heldRead()
+    api.mockResolvedValueOnce({ revision: 1, histories: [] }).mockReturnValueOnce(slow.promise)
+    await panel(1)
+    const first = container.querySelector('output')!
+    expect(first.textContent).toBe('1')
+    await panel(2)
+    expect(container.querySelector('output')).toBe(first)
+    expect(first.getAttribute('aria-busy')).toBe('true')
+    api.mockResolvedValueOnce({ revision: 3, histories: [] })
+    await panel(3)
+    await act(async () => slow.resolve({ revision: 2, histories: [] }))
+    expect(container.querySelector('output')).toBe(first)
+    expect(first.getAttribute('aria-busy')).toBe('false')
+    expect(first.textContent).toBe('3')
+    api.mockRejectedValueOnce(new ApiError(403, 'scope-required', 'Denied'))
+    await panel(4)
+    expect(container.textContent).toBe('')
+    api.mockResolvedValueOnce({ revision: 5, histories: [] })
+    await panel(5)
+    expect(container.textContent).toBe('5')
+    api.mockRejectedValueOnce(new ApiError(403, 'agent-scope-required', 'Denied'))
+    await panel(6)
+    expect(container.textContent).toBe('')
+  })
+
+  it.each(['hidden', 'permission', 'authority', 'owner', 'profile', 'chat', 'closed'])(
+    'clears the old history on a change of %s',
+    async change => {
+      bindAllAuthorities('profile')
+      const next = heldRead()
+      api.mockResolvedValueOnce({ revision: 1, histories: [] }).mockReturnValueOnce(next.promise)
+      await panel(1)
+      expect(container.textContent).toBe('1')
+      if (change === 'authority') bindAllAuthorities('new-host')
+      if (change === 'closed') await close()
+      await panel(1, {
+        owner: change === 'owner' ? 'another' : agent,
+        profile: change === 'profile' ? 2 : 1,
+        enabled: change !== 'hidden',
+        allowed: change !== 'permission',
+        chat: change === 'chat' ? 'next' : 'first',
+      })
+      expect(container.textContent).toBe('')
+      if (change === 'hidden' || change === 'permission') {
+        expect(api).toHaveBeenCalledOnce()
+        await panel(1)
+        expect(container.textContent).toBe('')
+      }
+      await act(async () => next.resolve({ revision: 2, histories: [] }))
+      expect(container.textContent).toBe('2')
+    },
+  )
+})
+
 describe('skill feedback in the open chat', () => {
   const use: SessionSkillUse = {
     id: rate.useId,
@@ -363,10 +557,7 @@ describe('skill feedback in the open chat', () => {
     const key = inWindow ? use.messageId : 'another-turn'
     return placement?.([{ key }]).get(key) ?? null
   }
-  const chat = (active = true, inWindow = true) =>
-    act(async () => {
-      root.render(createElement(HostScope, { api, children: createElement(Chat, { active, inWindow }) }))
-    })
+  const chat = (active = true, inWindow = true) => renderAtHost(createElement(Chat, { active, inWindow }))
 
   it('keeps placement stable and never revives uses after the last skill is deleted', async () => {
     bindAllAuthorities('test-chat')

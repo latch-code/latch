@@ -28,6 +28,7 @@ import { visualContext, VISUAL_TIME, type VisualViewport } from './helpers/visua
 const exec = promisify(execFile)
 const OUT = 'test-results/personal-agent-upgrade-ui'
 const firstReport = '已修复重试定时器，补充了超时重试的回归用例。'
+const retryCheck = '验证超时后只重试一次，附上测试记录。'
 const followUpReport = '已核对预览环境的重试参数。'
 const reviewPrompt = '帮我派发一个检查支付重试逻辑的任务。'
 const reviewGoal = '核对支付重试逻辑，列出缺失的回归用例。'
@@ -153,7 +154,7 @@ const plugin: HarnessPlugin = {
           yield { type: 'finish', reason: 'tool-calls' }
           return
         }
-        const dispatchMatch = last?.role === 'user' ? /dispatch:([A-Za-z0-9_-]+)/u.exec(lastUser) : null
+        const dispatchMatch = last?.role === 'user' ? /请修复「([A-Za-z0-9_-]+)」的重试风暴/u.exec(lastUser) : null
         if (dispatchMatch) {
           const projectId = dispatchMatch[1]!
           yield {
@@ -164,6 +165,7 @@ const plugin: HarnessPlugin = {
               arguments: {
                 projectId,
                 requirements: '修复重试幂等与超时告警：在独立工作树定位重试风暴并补齐单测。',
+                acceptance: retryCheck,
               },
             },
           }
@@ -252,7 +254,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
 
     const coordChat = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',
-      body: { requestId: randomUUID(), customAgentId: coordinator.id, mode: 'agent', prompt: `dispatch:${projectId}` },
+      body: { requestId: randomUUID(), customAgentId: coordinator.id, mode: 'agent', prompt: `请修复「${projectId}」的重试风暴` },
     })
     const dispatch = async () =>
       (await owner.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.sourceSessionId === coordChat.sessionId)
@@ -268,6 +270,68 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
     const chat = () => owner.json<TaskDetail>(`tasks/${coordChat.sessionId}`)
     await expect.poll(async () => (await chat()).summary.status).toBe('idle')
     const original = await chat()
+    // The Host clock is fixed. A running preview at the very same millisecond must still yield to the final reply.
+    await expect
+      .poll(async () => (await owner.json<AppSnapshot>('snapshot')).agentChats?.[coordinator.id])
+      .toMatchObject({
+        state: 'ready',
+        lastMessage: { role: 'assistant', preview: firstReport },
+      })
+    // The daily overview links the exact return without preloading any evidence or opening a project.
+    const daily = await visualContext(browser, { name: 'desktop', width: 1440, height: 900, touch: false })
+    const overview = await daily.newPage()
+    await enrollBrowser(overview, host, { name: 'daily-review' })
+    const reviewer = host.host.security.devices.list().find(device => device.name === 'daily-review')!
+    await owner.confirmedJson(`devices/${reviewer.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
+    await overview.reload()
+    await connected(overview)
+    let evidenceReads = 0
+    overview.on('request', request => {
+      if (new URL(request.url()).pathname.endsWith(`/handoffs/${firstDispatch.id}`)) evidenceReads++
+    })
+    await overview.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    const dailyRow = overview.locator('.agent-chat-return')
+    const showReport = dailyRow.getByRole('button', { name: /核对结果/u })
+    const report = dailyRow.getByRole('group', { name: '交回的结果', exact: true })
+    await reachable(showReport)
+    expect(await overview.locator('.agents-home').innerText()).not.toContain('start code session')
+    expect(await dailyRow.innerText()).toContain(coordinator.name)
+    expect(await report.count()).toBe(0)
+    expect(evidenceReads).toBe(0)
+    await showReport.press('Enter')
+    await report.getByText(firstReport, { exact: false }).waitFor()
+    expect(evidenceReads).toBe(1)
+    expect(await report.getAttribute('data-handoff-id')).toBe(firstDispatch.id)
+    await report.getByText(retryCheck, { exact: true }).waitFor()
+    expect((await report.innerText()).split(retryCheck)).toHaveLength(2)
+    await report.getByText('代码会话回复', { exact: true }).waitFor()
+    const proof = report.getByRole('button', { name: '代码会话里的一条消息', exact: true })
+    for (const [width, height] of [
+      [1440, 900],
+      [820, 1024],
+      [390, 844],
+    ] as const) {
+      await overview.setViewportSize({ width, height })
+      await settleShell(overview)
+      if (await showReport.isVisible()) await showReport.click()
+      await reachable(proof)
+      expect((await proof.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      await noHorizontalOverflow(overview, dailyRow)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await overview.emulateMedia({ colorScheme })
+        await capture(overview, `daily-return-${width}-${colorScheme}`)
+      }
+    }
+    await proof.click()
+    await overview.locator(`.transcript [data-message-id="${code.messages.at(-1)!.id}"]`).waitFor()
+    await overview.locator('.topbar .topbar-back').click()
+    await expect.poll(() => showReport.evaluate(element => document.activeElement === element)).toBe(true)
+    await showReport.click()
+    await report.waitFor()
+    await owner.confirmedJson(`devices/${reviewer.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
+    await expect.poll(() => dailyRow.count()).toBe(0)
+    expect((await chat()).messages.length).toBe(original.messages.length)
+    await daily.close()
     const { preset } = await owner.json<{ preset: TeamPreset }>('team-presets', {
       method: 'POST',
       body: {
@@ -353,6 +417,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
             .getByRole('button', { name: '我的 Agent', exact: true })
             .click()
         }
+        expect(await page.locator('.agent-chat-return').count()).toBe(0)
         if (name === 'phone') {
           const attention = page.locator('.agents-home [data-group="attention"]')
           await attention.getByRole('button', { name: '允许', exact: true }).waitFor()
@@ -591,8 +656,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
 
           await roster.locator(`[data-agent-id="${onCall.id}"]`).click()
           const acpProfile = await openProfile(page, onCall.name)
-          // The empty profile first opens the schedule list, then its creation form.
-          await acpProfile.getByRole('button', { name: '新建定时', exact: true }).click()
+          // One click must reach the editable form even for an external Agent.
           await acpProfile.getByRole('button', { name: '新建定时', exact: true }).click()
           const schedule = acpProfile.getByRole('form', { name: '新建定时任务', exact: true })
           await schedule.getByRole('radio', { name: '间隔', exact: true }).click()
@@ -1091,6 +1155,16 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         const requests = notice.locator('[data-delegated-session]')
         await summary.press('ArrowDown')
         await expect.poll(() => requests.count()).toBe(4)
+        const warning = notice.locator('.agent-shared-warning[data-secure]')
+        expect(await warning.count()).toBe(1)
+        expect(await warning.innerText()).toContain('高风险')
+        expect(await warning.innerText()).toContain('ui_gate_tool')
+        expect(await notice.innerText()).not.toContain('deploy preview')
+        expect(await toggle.innerText()).toContain('全部待处理')
+        for (const request of await requests.all()) {
+          expect(await request.getAttribute('aria-describedby')).toBe(await warning.getAttribute('id'))
+          expect(await request.innerText()).toContain('查看原请求')
+        }
         const focused = (item: Locator) => item.evaluate(el => el === document.activeElement)
         await expect.poll(() => focused(requests.first())).toBe(true)
         await page.keyboard.press('End')

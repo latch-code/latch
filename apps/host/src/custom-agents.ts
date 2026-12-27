@@ -2193,7 +2193,9 @@ export class CustomAgents {
   }
 
   learningOverview() {
-    return this.journal.read(state => learningOverview(state.general ? [state.general, ...state.agents] : state.agents, state.learning))
+    return this.journal.read(state =>
+      learningOverview(state.general ? [state.general, ...state.agents] : state.agents, state.learning, state.chats),
+    )
   }
 
   learning(owner: string) {
@@ -2239,11 +2241,7 @@ export class CustomAgents {
     }
     actor.authorize()
     return this.journal.read(state =>
-      skillEvidence(
-        state.learning?.[owner],
-        skillForTurn(recordOf(state, owner), input, state.learning?.[owner]),
-        action === 'history' ? sessionId : undefined,
-      ),
+      skillEvidence(state.learning?.[owner], skillForTurn(recordOf(state, owner), input, state.learning?.[owner]), { action, sessionId }),
     )
   }
 

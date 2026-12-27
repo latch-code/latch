@@ -51,6 +51,7 @@ import {
   roomMessageKey,
   roomPreviewBounds,
   roomSyncKeyOf,
+  sameRoomFileRead,
   shouldShowRoomTimeDivider,
   splitRoomMentions,
   subscribeRoomSessionRef,
@@ -82,6 +83,25 @@ const makeRoom = (overrides: Partial<AgentRoomSummary>): AgentRoomSummary => ({
 })
 
 describe('agent rooms web model', () => {
+  it('reuses a room file index only for the same read or a single acknowledgement of the same reply', () => {
+    const prior = { roomId: 'one', revision: 4, updatedAt: 'same', messageCount: 2, lastId: 'reply', opened: false, refresh: 0 }
+    const marked = { ...prior, revision: 5, opened: true }
+    expect(sameRoomFileRead(prior, prior)).toBe(true)
+    expect(sameRoomFileRead(prior, marked)).toBe(true)
+    for (const next of [
+      { ...marked, lastId: 'different' },
+      { ...marked, roomId: 'two' },
+      { ...marked, refresh: 1 },
+      { ...marked, revision: 6 },
+      { ...marked, updatedAt: 'newer' },
+      { ...marked, messageCount: 3 },
+      { ...marked, opened: false },
+    ])
+      expect(sameRoomFileRead(prior, next)).toBe(false)
+    // A later turn can change files even within the same clock tick.
+    expect(sameRoomFileRead(marked, { ...marked, revision: 6 })).toBe(false)
+  })
+
   it('keeps expanded file pages through member updates, dropping trimmed messages and stopping at gaps', () => {
     const page = (ids: string, included: string): AgentRoomFiles => ({
       sources: [],

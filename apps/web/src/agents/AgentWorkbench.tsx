@@ -59,6 +59,8 @@ import { ReachRequestRow } from './ReachRequestRow.tsx'
 import { ScheduleProposalRow } from './ScheduleProposalRow.tsx'
 import { TopicFrame } from './TopicFrame.tsx'
 import { UnaskedStop, UnaskedWord } from './UnaskedMark.tsx'
+import { firstSchedule, templateForDuty } from './templates.ts'
+import { AgentAvatar } from './AgentAvatar.tsx'
 import { proposalDraft } from './activity.ts'
 import { personalChat, topicOwner, topicWords } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
@@ -127,7 +129,11 @@ const COPY = defineCopy(
     threadExternal: '话题',
     lastReply: '上次回复',
     firstStepTitle: '暂无待跟进的任务',
-    firstStepHint: '从对话发起任务，在这里看进度和结果。',
+    firstTask: '第一件事',
+    draftTask: '起草消息',
+    inDraft: '有一条消息还没发出',
+    place: '工作位置',
+    firstStepHint: '从对话发起任务，在这里看进度。',
     openResult: '查看结果',
     showMore: (count: number) => `还有 ${formatNumber(count)} 项`,
     collapse: '收起',
@@ -186,7 +192,11 @@ const COPY = defineCopy(
     threadExternal: 'Thread',
     lastReply: 'Last reply',
     firstStepTitle: 'No tasks to follow up on',
-    firstStepHint: 'Start a task in chat and follow its progress and results here.',
+    firstTask: 'First task',
+    draftTask: 'Draft message',
+    inDraft: 'You have an unsent message',
+    place: 'Work location',
+    firstStepHint: 'Start a task in chat and track it here.',
     openResult: 'View result',
     showMore: (count: number) => plural(count, { one: '{n} more', other: '{n} more' }),
     collapse: 'Collapse',
@@ -242,12 +252,16 @@ function DelegatedRow({
   const delivery = agentDeliveryWords(handoff)
   // The safe way to hand it on now is the person's own message in the Agent's chat, which takes held results with it.
   const draftState = workbenchDraftState(shell, owner)
-  const mayHand = delivery?.carry && shell.connection === 'connected' && shell.access.scopes.has('run') && draftState.available
-  // One press does it only where that message would carry this result: the chat the result waits in, with no turn
-  // running. Anywhere else the button opens the chat with the sentence in its draft, as before.
+  // Only the source chat can carry the result. Its replacement must never get a misleading follow-up.
   const chat = personalChat(shell.snapshot, owner)
-  const handSession =
-    mayHand && chat?.state === 'ready' && chat.sessionId === handoff.sourceSessionId && !draftState.busy ? chat.sessionId : undefined
+  const mayHand =
+    delivery?.carry
+    && shell.connection === 'connected'
+    && shell.access.scopes.has('run')
+    && draftState.available
+    && chat?.state === 'ready'
+    && chat.sessionId === handoff.sourceSessionId
+  const handSession = mayHand && !draftState.busy ? handoff.sourceSessionId : undefined
   const handing = useHandNow(shell, handSession)
   const prompt = target && handoff.status === 'started' && item.bucket === 'attention' ? delegatedPrompt(shell, target) : undefined
   const source = !target && agentIndex(shell.snapshot).tasks.get(handoff.sourceSessionId)
@@ -517,6 +531,14 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     || data.returnedDelegated.length > 0
     || data.recentRuns.length > 0
 
+  const quietHome = overview && !hasAnyWork
+  const hasDraft =
+    quietHome
+    && canDraft
+    && (chat?.state === 'empty'
+      ? !!shell.firstChatDrafts.peek(owner, true).trim()
+      : chat?.state === 'ready' && shell.hasSessionDraft(chat.sessionId))
+  const starter = quietHome && canDraft && !hasDraft && chat?.state === 'empty' ? templateForDuty(agent?.description) : undefined
   const capabilityTags = [
     ...(agent?.canDispatchCode ? [COPY.capCode] : []),
     ...(agent?.canConsultAgents ? [AGENT_SPACE_COPY.consult] : []),
@@ -556,6 +578,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                   <div className="agent-wb-hero-meta">
                     <span className="agent-wb-place">
                       <Icon icon={FolderGlyph} size={14} />
+                      <span>{COPY.place}</span>
                       <VisibleText text={worksIn(catalog ?? undefined, agent?.defaultProjectId)} />
                     </span>
                     {harness && agent?.available && !agent.canAutomate && (
@@ -908,12 +931,52 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                 )}
                 {overview && <ExternalMessages key={owner} shell={shell} owner={owner} />}
 
-                {overview && !hasAnyWork && (
-                  <section className="agent-wb-empty" aria-label={lastReply ? COPY.lastReply : COPY.firstStepTitle}>
-                    <h3>{lastReply ? COPY.lastReply : COPY.firstStepTitle}</h3>
-                    <p className="agent-profile-quiet">{lastReply ? <VisibleText text={lastReply} /> : COPY.firstStepHint}</p>
-                    <Button size="sm" variant="primary" icon={MessageGlyph} onClick={openChat}>
-                      {COPY.openChat}
+                {quietHome && (
+                  <section
+                    className="agent-wb-empty"
+                    aria-label={lastReply ? COPY.lastReply : starter ? COPY.firstTask : COPY.firstStepTitle}>
+                    <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={48} still />
+                    <div className="agent-wb-resume">
+                      {lastReply && chat?.state === 'ready' && chat.lastMessage && (
+                        <span className="agent-profile-quiet">
+                          {COPY.lastReply} · <time dateTime={chat.lastMessage.at}>{whenWords(chat.lastMessage.at, now)}</time>
+                        </span>
+                      )}
+                      <h3>
+                        {lastReply && lastChat?.title && lastChat.title !== lastReply ? (
+                          <VisibleText text={lastChat.title} />
+                        ) : hasDraft ? (
+                          COPY.inDraft
+                        ) : (
+                          (starter?.firstStepLabel ?? (lastReply ? AGENT_SPACE_COPY.recentChat : COPY.firstStepTitle))
+                        )}
+                      </h3>
+                      {lastReply ? (
+                        <p>
+                          <VisibleText text={lastReply} />
+                        </p>
+                      ) : (
+                        !hasDraft && <p>{COPY.firstStepHint}</p>
+                      )}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={starter || hasDraft ? EditGlyph : MessageGlyph}
+                      onClick={() => {
+                        if (starter) shell.fillAgentDraft(owner, starter.firstStepPrompt)
+                        else {
+                          openChat()
+                          if (hasDraft && chat?.state === 'ready') shell.focusChatDraft?.()
+                        }
+                      }}>
+                      {starter
+                        ? COPY.draftTask
+                        : hasDraft
+                          ? AGENT_SPACE_COPY.continueDraft
+                          : lastReply
+                            ? AGENT_SPACE_COPY.continueChat
+                            : COPY.openChat}
                     </Button>
                   </section>
                 )}
@@ -977,7 +1040,15 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                               size="xs"
                               variant="ghost"
                               icon={data.schedules.length ? EditGlyph : PlusGlyph}
-                              onClick={() => shell.openProfile(owner, 'schedules')}>
+                              onClick={() =>
+                                shell.openProfile(
+                                  owner,
+                                  'schedules',
+                                  snapshot.automations && !data.schedules.length && !offline && agent?.available
+                                    ? firstSchedule(agent)
+                                    : undefined,
+                                )
+                              }>
                               {data.schedules.length ? COPY.manageSchedules : COPY.newSchedule}
                             </Button>
                           )}

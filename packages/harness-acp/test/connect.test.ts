@@ -10,12 +10,14 @@ import { FAKE_ACP_AGENT, FAKE_PI_AGENT } from '@latch-code/testkit'
 import {
   createAcpAgentPlugin,
   forgetCommandLookups,
+  onVersionChange,
   outdatedCommand,
   presetOffer,
   recheckVersions,
   resolveCommand,
   setCommandSearch,
   setLoginPrograms,
+  updateSource,
   type AcpAgentOptions,
   type AgentRecord,
 } from '../src/index.ts'
@@ -227,6 +229,40 @@ describe('a command older than its preset supports', () => {
     await expect(readFile(log, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
     // Refused for its version, it is not the harness's last error: an upgrade ends it.
     expect(driver.status?.()).toEqual({ status: 'unavailable', statusMessage: `DeepSeek Harness ${text}`, statusReason: 'outdated' })
+  })
+
+  it('refreshes a catalog that read the version mid-check even when the program stayed at the same version', async () => {
+    const { path } = await computer('dsh', '0.2.2')
+    const record = dsh({})
+    const changed = vi.fn()
+    onVersionChange(changed)
+    cleanups.push(() => onVersionChange(undefined))
+    const recheck = () => {
+      forgetCommandLookups()
+      return recheckVersions([record], 5_000)
+    }
+    await recheck()
+    const source = () => updateSource(record, path)
+    expect(source()?.current).toBe('0.2.2')
+    await recheck()
+    expect(changed).not.toHaveBeenCalled()
+
+    const pending = recheck()
+    // A catalog may have missed the update. An update action must not use a stale version while the check is pending.
+    expect(source()).toBeUndefined()
+    expect(source()).toBeUndefined()
+    await pending
+    expect(source()?.current).toBe('0.2.2')
+    expect(changed).toHaveBeenCalledTimes(1)
+    await recheck()
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    const first = recheck()
+    expect(source()).toBeUndefined()
+    const second = recheck()
+    await Promise.all([first, second])
+    expect(source()?.current).toBe('0.2.2')
+    expect(changed).toHaveBeenCalledTimes(2)
   })
 
   it('starts once upgraded, after 重新检测 reads the version again', async () => {

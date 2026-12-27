@@ -46,7 +46,7 @@ it('finds an earlier decision and opens the original message from the personal c
     const followup = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
     await followup.fill('我们约定的发布时间是什么？')
     await followup.press('Meta+Enter')
-    await page.getByText('我们定在周四。', { exact: true }).waitFor()
+    await page.getByLabel('会话记录').getByText('我们定在周四。', { exact: true }).waitFor()
     expect(await page.getByText('读取了引用的会话', { exact: true }).count()).toBe(0)
     await page.getByText('查看 1 条聊天原文', { exact: true }).click()
     const citation = page.getByRole('button', { name: '这个版本定在周四发布。', exact: true })
@@ -356,7 +356,11 @@ it('keeps personal and Agent requests separate in the collaboration view and ret
     const first = page.getByRole('textbox', { name: '给编辑发消息', exact: true })
     await first.fill(consultRequest)
     await first.press('Meta+Enter')
-    await page.getByText('评审意见已收到。我会把重连、幂等和冲突处理加入验收清单。', { exact: true }).waitFor()
+    // The fixed clock gives the running and settled snapshots the same timestamp. Both surfaces must show the final reply.
+    const answer = '评审意见已收到。我会把重连、幂等和冲突处理加入验收清单。'
+    await page.getByLabel('会话记录').getByText(answer, { exact: true }).waitFor()
+    const preview = page.locator(`button[data-agent-id="${source.id}"] .unified-im-preview`)
+    await expect.poll(() => preview.textContent()).toBe(answer)
     const [original] = await records()
     expect(original).toMatchObject({ initiator: 'agent', targetAgentId: target.id, reply: { text: reviewAnswer } })
 

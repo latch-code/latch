@@ -17,6 +17,7 @@ const COPY = defineCopy(
     note: '补充原因',
     editNote: '修改原因',
     save: '保存原因',
+    refreshing: '正在更新技能记录，完成后可以保存。',
     remove: '清除原因',
     label: '下次具体要改什么？',
     hint: 'Agent 可在原对话中查阅当前版本的最新原因。请勿填写凭据。',
@@ -36,6 +37,7 @@ const COPY = defineCopy(
     note: 'Add a reason',
     editNote: 'Edit reason',
     save: 'Save reason',
+    refreshing: 'You can save once the skill history finishes updating.',
     remove: 'Clear reason',
     label: 'What should change next time?',
     hint: 'In the original chat, the Agent can look up the latest reason for its current version. Leave out credentials.',
@@ -62,6 +64,7 @@ export function SkillFeedback({
   owner,
   writes,
   disabled,
+  refreshing = false,
   quick = false,
   profile = false,
   notes,
@@ -70,6 +73,7 @@ export function SkillFeedback({
   owner: string
   writes: AgentWrites
   disabled: boolean
+  refreshing?: boolean
   quick?: boolean
   profile?: boolean
   notes?: Map<string, string>
@@ -82,6 +86,9 @@ export function SkillFeedback({
   const hasNote = !!(use.hasCorrection || use.correction)
   const editing = mode === 'rating'
   const saving = disabled || writes.held || writes.saving
+  // A refresh must not blur an in-progress note, but its revision must be current before submitting it.
+  const canSubmit = !saving && !refreshing
+  const waitReason = refreshing ? COPY.refreshing : undefined
   const ratingButton = useRef<HTMLButtonElement>(null)
   const noteButton = useRef<HTMLButtonElement>(null)
   const returnTo = useRef<typeof mode>('closed')
@@ -99,7 +106,7 @@ export function SkillFeedback({
     returnTo.current = 'closed'
   }, [mode])
   const invalid = looksSecret(note) ? COPY.invalid : /[\p{Cc}\p{Cf}\p{Surrogate}\u2028\u2029]/u.test(note) ? COPY.hidden : undefined
-  const canSave = !saving && !invalid && !!note.trim() && note.trim() !== use.correction
+  const canSave = canSubmit && !invalid && !!note.trim() && note.trim() !== use.correction
   const save = async (next: SkillAssessment | null, reason?: string) => {
     if ((await submitSkillRating(writes, owner, use, next, reason)) !== undefined) close()
   }
@@ -161,13 +168,14 @@ export function SkillFeedback({
               variant={v === rated ? 'secondary' : 'ghost'}
               autoFocus={editing && (rated ? v === rated : index === 0)}
               aria-pressed={v === rated}
-              disabled={saving || v === rated}
+              disabled={!canSubmit || v === rated}
+              tooltip={waitReason}
               onClick={() => void save(v)}>
               {v === 'unrelated' ? COPY.exclude : COPY.assessment[v]}
             </Button>
           ))}
           {rated && (
-            <Button size="xs" variant="ghost" disabled={saving} onClick={() => void save(null)}>
+            <Button size="xs" variant="ghost" disabled={!canSubmit} tooltip={waitReason} onClick={() => void save(null)}>
               {COPY.clear}
             </Button>
           )}
@@ -204,14 +212,14 @@ export function SkillFeedback({
           />
           <div className="agent-feedback-options">
             {hasNote && (
-              <Button size="sm" variant="ghost" disabled={saving} onClick={() => void save(rated)}>
+              <Button size="sm" variant="ghost" disabled={!canSubmit} tooltip={waitReason} onClick={() => void save(rated)}>
                 {COPY.remove}
               </Button>
             )}
             <Button size="sm" variant="ghost" onClick={close}>
               {COPY.cancel}
             </Button>
-            <Button size="sm" disabled={!canSave} onClick={() => void save(rated, note.trim())}>
+            <Button size="sm" disabled={!canSave} tooltip={waitReason} onClick={() => void save(rated, note.trim())}>
               {COPY.save}
             </Button>
           </div>

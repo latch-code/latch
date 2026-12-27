@@ -4,6 +4,13 @@ import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { PAGE_BUILD, readServedBuild } from '../core/build.ts'
 import { defineCopy } from '../core/i18n.ts'
 
+/** Mount on the first visit and retain until the parent unmounts. Only this boundary remembers the visit. */
+export function AfterFirstVisit({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active)
+  if (active && !visited) setVisited(true)
+  return visited ? children : null
+}
+
 const COPY = defineCopy(
   {
     retry: '重试加载',

@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { waitKindOf, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
-import { Button, ChevronRightGlyph, ChevronDownGlyph, WaitingGlyph, Icon } from '@latch-code/ui'
+import { Button, ChevronRightGlyph, ChevronDownGlyph, ShieldAlertGlyph, WaitingGlyph, Icon } from '@latch-code/ui'
 import { toolHeading } from '../conversation.ts'
 import { APPROVAL_COPY } from '../core/securityCopy.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
@@ -22,7 +22,8 @@ const COPY = defineCopy(
     approvals: (count: number) => `待审批 ${formatNumber(count)}`,
     questions: (count: number) => `待回答 ${formatNumber(count)}`,
     other: (count: number) => `待查看 ${formatNumber(count)}`,
-    show: '查看任务',
+    show: '逐项查看',
+    showOne: '查看任务',
     hide: '收起',
     approval: '查看原请求',
     review: '待审批',
@@ -50,7 +51,8 @@ const COPY = defineCopy(
     approvals: (count: number) => plural(count, { one: '{n} needs approval', other: '{n} need approval' }),
     questions: (count: number) => plural(count, { one: '{n} needs an answer', other: '{n} need answers' }),
     other: (count: number) => `${formatNumber(count)} to review`,
-    show: 'View tasks',
+    show: 'Review tasks',
+    showOne: 'View task',
     hide: 'Collapse',
     approval: 'View original request',
     review: 'Approval needed',
@@ -162,7 +164,9 @@ export function delegatedPrompt(shell: RequestState & Pick<ShellState, 'gateFor'
     if (!summary.locations?.length && summary.diffs?.length === 1) summary.locations = [summary.diffs[0].path]
     const text = approval.plan ? COPY.plan : toolHeading(summary, approval.toolName, target.harnessId !== 'standard')
     const more = approvals && approvals.length > 1 ? COPY.moreRequests(approvals.length - 1) : undefined
-    return { action: COPY.approval, label, text, danger: gate.kind === 'R2', hint: gate.hint ?? gate.note?.label, more }
+    const bareTool =
+      !approval.plan && !approval.advisory && !summary.diffs?.length && !summary.locations?.length && text === approval.toolName
+    return { action: COPY.approval, label, text, danger: gate.kind === 'R2', hint: gate.hint ?? gate.note?.label, more, bareTool }
   }
   if (wait.kind === 'question') return { action: COPY.question, label: COPY.answer, question: true }
   if (wait.kind === 'failed') return { action: COPY.failed, label: COPY.failure, danger: true }
@@ -205,9 +209,44 @@ export function DelegatedPrompt({
   )
 }
 
-export function DelegatedAttention({ shell, task, inQueue = false }: { shell: ShellState; task: DelegatedTask; inQueue?: boolean }) {
+type RequestRow = { task: DelegatedTask; prompt: ReturnType<typeof delegatedPrompt> }
+
+/** Share only the repeated warning for a bare tool name. Parameters, permissions and decisions always belong to each request. */
+export function sharedWarning(rows: readonly RequestRow[]) {
+  const first = rows[0]?.prompt
+  if (rows.length < 2 || !first?.danger || !first.text || first.text.length > 48 || !first.label) return undefined
+  for (const { prompt, task } of rows) {
+    if (
+      !task.target.title
+      || task.target.harnessId !== 'standard'
+      || !prompt.danger
+      || prompt.more
+      || prompt.hint
+      || prompt.action !== COPY.approval
+      || prompt.label !== first.label
+      || prompt.text !== first.text
+      || !prompt.bareTool
+      || task.target.title === first.text
+    )
+      return undefined
+  }
+  return { label: first.label, text: first.text }
+}
+
+export function DelegatedAttention({
+  shell,
+  task,
+  inQueue = false,
+  prompt = delegatedPrompt(shell, task.target),
+  shared,
+}: {
+  shell: ShellState
+  task: DelegatedTask
+  inQueue?: boolean
+  prompt?: ReturnType<typeof delegatedPrompt>
+  shared?: string | undefined
+}) {
   const { owner, target, member } = task
-  const prompt = delegatedPrompt(shell, target)
   const title = (prompt.text || prompt.question) && target.title !== prompt.text ? target.title : undefined
   // In a single chat, repeating the same owner's name hides the title that distinguishes two otherwise identical requests.
   const heading = inQueue && title
@@ -218,6 +257,7 @@ export function DelegatedAttention({ shell, task, inQueue = false }: { shell: Sh
       variant="ghost"
       className="agents-home-schedule-row agent-request-row"
       data-titled={heading ? '' : undefined}
+      aria-describedby={shared}
       data-delegated-session={target.id}
       data-agent-session={target.id}
       onClick={event => shell.openAgentSession(target.id, event.currentTarget, 'request')}>
@@ -232,7 +272,7 @@ export function DelegatedAttention({ shell, task, inQueue = false }: { shell: Sh
               </span>
             )}
           </span>
-          <span className="agent-request-operation">{detail}</span>
+          {!shared && <span className="agent-request-operation">{detail}</span>}
         </>
       ) : (
         <>
@@ -286,6 +326,9 @@ export function DelegatedRequests({ shell, items }: { shell: ShellState; items: 
     setClosed(next ? undefined : singleKey)
   }
   const compact = expanded && !multiple
+  const rows = expanded ? Array.from(items.values(), task => ({ task, prompt: delegatedPrompt(shell, task.target) })) : []
+  const warning = sharedWarning(rows)
+  const warningId = useId()
   useLayoutEffect(() => {
     if (edge.current && expanded) {
       const buttons = list.current?.querySelectorAll<HTMLButtonElement>('[data-delegated-session]')
@@ -303,6 +346,7 @@ export function DelegatedRequests({ shell, items }: { shell: ShellState; items: 
       className="handoff-status handoff-delegated"
       data-single={compact ? '' : undefined}
       data-multiple={multiple ? '' : undefined}
+      data-shared-warning={warning ? '' : undefined}
       data-own-escape={expanded ? '' : undefined}
       onKeyDown={event => {
         if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
@@ -357,8 +401,16 @@ export function DelegatedRequests({ shell, items }: { shell: ShellState; items: 
               {summary && <span className="sr-only">{COPY.waiting(items.size)} </span>}
               {summary || COPY.waiting(items.size)}
             </span>
+            {warning && (
+              <span id={warningId} className="agent-shared-warning" data-secure="">
+                <span className="agent-request-kind" data-danger="">
+                  <Icon icon={ShieldAlertGlyph} size={14} /> {warning.label}
+                </span>
+                <VisibleText text={warning.text} />
+              </span>
+            )}
             <span className="agents-home-link">
-              {expanded ? COPY.hide : COPY.show}
+              {expanded ? COPY.hide : multiple ? COPY.show : COPY.showOne}
               <Icon icon={expanded ? ChevronDownGlyph : ChevronRightGlyph} size={14} />
             </span>
           </>
@@ -379,8 +431,16 @@ export function DelegatedRequests({ shell, items }: { shell: ShellState; items: 
             if (focused.current === previous) focused.current = null
           })
         }}>
-        {expanded
-          && [...items.values()].map(task => <DelegatedAttention key={task.target.id} task={task} shell={shell} inQueue={multiple} />)}
+        {rows.map(({ task, prompt }) => (
+          <DelegatedAttention
+            key={task.target.id}
+            task={task}
+            shell={shell}
+            inQueue={multiple}
+            prompt={prompt}
+            shared={warning ? warningId : undefined}
+          />
+        ))}
       </div>
     </div>
   )

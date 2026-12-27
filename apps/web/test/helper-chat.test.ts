@@ -7,7 +7,7 @@ import { Transcript } from '../src/components/Transcript.tsx'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import { draftPermission, permissionView } from '../src/composer/permission.ts'
-import { firstFace, helperCandidates, helperCard, helperMode } from '../src/agents/helpers.ts'
+import { firstFace, helperCandidates, helperCard, helperMode, suggestedHelperName } from '../src/agents/helpers.ts'
 import { helperRequest, HelperCreate } from '../src/agents/HelperCreate.tsx'
 import { speakerOf } from '../src/agents/model.ts'
 import { helperPermissionBlocked, mcpServer, permissionNote, personActivity, personStatus, toolWord } from '../src/agents/personWords.ts'
@@ -196,6 +196,18 @@ describe('a conversation of 我的 Agent reads as the helper', () => {
 })
 
 describe('creating a helper: 「用哪个 Harness 运行」', () => {
+  it('suggests a distinct editable name without shortening or copying sensitive labels', () => {
+    const names = [{ name: '审核 · Codex' }, { name: '审核 · CODEX 2' }]
+    expect(suggestedHelperName('审核', 'Codex', names)).toBe('审核 · Codex 3')
+    for (const label of ['', 'a@company', 'ab\ncd', 'ab\u202ecd', 'x'.repeat(79)]) {
+      expect(suggestedHelperName('审核', label, names)).toBe('')
+      expect(suggestedHelperName(label, 'Codex', names)).toBe('')
+    }
+    const long = 'x'.repeat(72)
+    expect(suggestedHelperName(long, 'Codex', [])).toHaveLength(80)
+    expect(suggestedHelperName(long, 'Codex', [{ name: long + ' · Codex' }])).toBe('')
+  })
+
   it('offers each ready Harness that can take an Agent, Latch 内置 first, and greys the rest with their reason', () => {
     const { ready, waiting } = helperCandidates(catalog())
     expect(ready.map(item => item.harness.id)).toEqual(['standard', 'codex', 'pi', 'fake-agent'])

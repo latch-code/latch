@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { promptInputOf } from '../composer/PromptEditor.tsx'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
-import { ArrowDownLeft, Users } from 'lucide-react'
+import { ArrowDownLeft, Columns2, Users } from 'lucide-react'
 import {
   Button,
   Collapse,
@@ -12,9 +12,12 @@ import {
   FoldHeader,
   ICON_STROKE,
   IconButton,
+  InlineNotice,
+  Loading,
   MessageGlyph,
   Scrim,
   ChevronLeftGlyph,
+  ChevronRightGlyph,
   CheckGlyph,
   CodeGlyph,
   FolderGlyph,
@@ -51,17 +54,17 @@ import { OpeningReach, OpeningSteps } from './OpeningFirstDay.tsx'
 import { AgentProfileAside } from './ProfileSlot.tsx'
 import { takeDelegateFocus } from './delegateFocus.ts'
 import { NewTopic } from './NewTopic.tsx'
-import { agentHarnesses, dutyLine, findAgent, readsAgents } from './model.ts'
+import { agentHarnesses, dutyLine, findAgent, readsAgents, scheduleWords } from './model.ts'
 import { voiceStyleLabel } from './PersonaStudio.tsx'
 import { LockedAgents } from './parts.tsx'
 import { ProjectQuestion } from './ProjectWork.tsx'
 import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { templateForDuty } from './templates.ts'
+import { suggestedWake } from './wakes.ts'
+import { firstSchedule, templateForDuty } from './templates.ts'
 import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
 import { useAgentDetail, useWaitingResults } from './useAgentData.ts'
-import { useAgentWrites } from './useAgentWrites.ts'
 import { unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
@@ -86,6 +89,14 @@ const COPY = defineCopy(
     recapRoom: (roomTitle: string) => `总结最近在「${roomTitle}」的结论`,
     recapRoomDraft: (roomTitle: string) => `帮我回顾并总结最近在聊天室「${roomTitle}」里的讨论结论与相关待办：`,
     moreFold: '更多建议与设置',
+    examples: '消息示例与设置',
+    readingResults: '正在读取定时结果…',
+    readFailed: '定时结果暂时无法读取',
+    retryRead: '重新读取',
+    schedule: (when: string) => `设置定时任务 · ${when}`,
+    scheduleHint: '先核对时间和任务，确认后才启用',
+    wake: { reviewRequested: '设置 PR 邀审跟进', ciFailed: '设置 CI 失败跟进', issueLabel: '设置 Issue 标签跟进' },
+    wakeHint: '打开 GitHub 设置。添加仓库并手动开启事件后才会自动查看和汇报。',
   },
   {
     opening: (name: string) => `Start with ${name}`,
@@ -108,10 +119,18 @@ const COPY = defineCopy(
     recapRoom: (roomTitle: string) => `Recap recent takeaways in “${roomTitle}”`,
     recapRoomDraft: (roomTitle: string) => `Recap the latest takeaways and action items from the “${roomTitle}” room: `,
     moreFold: 'More suggestions and settings',
+    examples: 'Message examples and settings',
+    readingResults: 'Loading schedule results…',
+    readFailed: 'Schedule results unavailable',
+    retryRead: 'Retry loading',
+    schedule: (when: string) => `Set up schedule · ${when}`,
+    scheduleHint: 'Review the time and instructions before enabling',
+    wake: { reviewRequested: 'Set up PR review requests', ciFailed: 'Set up CI failure checks', issueLabel: 'Set up issue label checks' },
+    wakeHint: 'Opens GitHub settings. Add a repository and enable the event to start automatic reports.',
   },
 )
 
-/** The three things `owner` offers before its first message, from what it can really do here. */
+/** The relevant examples `owner` offers before its first message, from what it can really do here. */
 export function agentOpening(shell: Pick<ShellState, 'api' | 'snapshot' | 'catalog'>, owner: string): OpeningAction[] {
   const { api, snapshot, catalog } = shell
   const agent = findAgent(snapshot, owner)
@@ -139,6 +158,8 @@ function suggestionIcon(id: string): IconComponent {
   if (id.startsWith('preset:')) return Users
   if (id.startsWith('schedule-')) return ScheduleGlyph
   switch (id) {
+    case 'compare':
+      return Columns2
     case 'dispatch-code':
       return CodeGlyph
     case 'github-read':
@@ -171,6 +192,7 @@ function Opening({
   owner,
   name,
   draft,
+  afterResult,
   disabled,
   onFill,
   onWrite,
@@ -179,6 +201,7 @@ function Opening({
   owner: string
   name: string
   draft: string
+  afterResult: boolean
   disabled: boolean
   onFill: (text: string) => void
   onWrite: () => void
@@ -189,6 +212,18 @@ function Opening({
   const [hidden, setHidden] = useState(() => stepsHidden.has(owner))
   const canRun = shell.access.scopes.has('run')
   const canAutomate = catalog?.features?.automations === true && agent?.canAutomate === true
+  const template = templateForDuty(agent?.description)
+  const initial =
+    !afterResult
+    && canRun
+    && !disabled
+    && canAutomate
+    && !agent?.workComputer
+    && snapshot.automations
+    && !snapshot.automations.some(item => item.customAgentId === owner)
+      ? firstSchedule(agent)
+      : undefined
+  const schedule = initial?.source === 'template' ? template?.suggestedSchedule : undefined
   const reach = reachRows({ canAutomate, canDispatchCode: Boolean(agent?.canDispatchCode) })
   const steps = hidden
     ? []
@@ -201,7 +236,7 @@ function Opening({
     if (id === 'connect') {
       if (shell.canBrowseMarketplace) shell.openMarketplace()
       else shell.openSettings('plugins')
-    } else if (id === 'schedule') shell.openProfile(owner, 'schedules')
+    } else if (id === 'schedule') shell.openProfile(owner, 'schedules', initial)
     else onWrite()
   }
   const presetActions =
@@ -219,12 +254,15 @@ function Opening({
     ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
   ]
   const canConfigure = Boolean(agent && !agent.workComputer && canRun && !disabled)
+  const wake =
+    !afterResult && canConfigure && catalog?.features?.agentWakes && shell.access.scopes.has('view')
+      ? suggestedWake(template, agent)
+      : undefined
   const [moreOpen, setMoreOpen] = useState(false)
   const detail = useAgentDetail(snapshot, owner)
   const savedPersona = detail.value?.detail.agent.persona
   const pinnedCount = moreOpen ? (detail.value?.detail.memories.filter(item => item.pinned).length ?? 0) : 0
   const duty = dutyLine(agent ?? {}).replace(/[。.！!？?]+$/u, '')
-  const template = templateForDuty(agent?.description)
   const styleWord = voiceStyleLabel(savedPersona?.style ?? agent?.voiceStyle ?? template?.persona?.style ?? 'colleague')
   const welcome = template && templateWelcome(template.id)
   const hint = welcome?.hint ?? savedPersona?.voice?.trim()
@@ -237,7 +275,22 @@ function Opening({
         text: COPY.recapRoomDraft(memberRooms[0].title),
       }
     : undefined
-  const { first, rest } = openingChoices(actions, roomAction, presetActions)
+  // Leave the primary example visible even with a team or room. Setup never adds a fourth action.
+  const showWake = wake && (!schedule || (!roomAction && !presetActions.length))
+  const wakeAction = wake && (
+    <Button variant="ghost" className="agent-opening-action" title={COPY.wakeHint} onClick={() => shell.openProfile(owner, `wake-${wake}`)}>
+      <Icon icon={PullRequestGlyph} size={16} />
+      <span>{COPY.wake[wake]}</span>
+      <Icon icon={ChevronRightGlyph} size={16} />
+    </Button>
+  )
+  const { first, rest } = openingChoices(
+    schedule ? actions.filter(item => item.id !== 'schedule-new') : actions,
+    roomAction,
+    presetActions,
+    3 - Number(!!schedule) - Number(!!showWake),
+  )
+  const more = afterResult ? [...first, ...rest] : rest
   const included = draft ? [...first, ...rest].filter(action => inOpeningDraft(draft, action.text)) : []
   const offer = (action: OpeningAction) => {
     const added = included.includes(action)
@@ -261,19 +314,36 @@ function Opening({
   return (
     <section className="agent-opening" aria-label={COPY.opening(name)}>
       <div className="agent-opening-turn">
-        <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={64} bare />
-        <div className="agent-opening-greeting">
-          <p className="agent-opening-greeting-lead">{welcome?.question ?? colleagueGreeting(name, duty, first)}</p>
-          {hint && <p className="agent-opening-greeting-sub">{hint}</p>}
-        </div>
-        <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
-          {first.map(offer)}
-        </div>
+        {!afterResult && (
+          <>
+            <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={64} bare />
+            <div className="agent-opening-greeting">
+              <p className="agent-opening-greeting-lead">{welcome?.question ?? colleagueGreeting(name, duty, first)}</p>
+              {hint && <p className="agent-opening-greeting-sub">{hint}</p>}
+            </div>
+            <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
+              {first.map(offer)}
+              {showWake && wakeAction}
+              {schedule && (
+                <Button
+                  variant="ghost"
+                  className="agent-opening-action"
+                  data-opening-schedule=""
+                  title={COPY.scheduleHint}
+                  onClick={() => shell.openProfile(owner, 'schedules', initial)}>
+                  <Icon icon={ScheduleGlyph} size={16} />
+                  <span>{COPY.schedule(scheduleWords(schedule.plan))}</span>
+                  <Icon icon={ChevronRightGlyph} size={16} />
+                </Button>
+              )}
+            </div>
+          </>
+        )}
         <div className="agent-opening-more">
           <FoldHeader open={moreOpen} onOpenChange={setMoreOpen}>
-            {COPY.moreFold}
+            {afterResult ? COPY.examples : COPY.moreFold}
           </FoldHeader>
-          {!disabled && (
+          {!disabled && (!afterResult || moreOpen) && ((!schedule && !wake) || included.length > 0) && (
             <span className="agent-opening-caption" role="status">
               {included.length > 0 ? COPY.inDraft : COPY.suggestedDrafts}
             </span>
@@ -282,7 +352,12 @@ function Opening({
       </div>
       <Collapse open={moreOpen} lazy>
         <div className="agent-opening-more-body">
-          {rest.length > 0 && <div className="agent-opening-actions">{rest.map(offer)}</div>}
+          {(more.length > 0 || (wake && !showWake)) && (
+            <div className="agent-opening-actions">
+              {more.map(offer)}
+              {!showWake && wakeAction}
+            </div>
+          )}
           <div className="agent-opening-eyebrow">
             {styleWord && <span className="agent-persona-badge">{styleWord}</span>}
             {memoryCount > 0 && (
@@ -355,10 +430,11 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   const name = agent?.name ?? ''
   const locked = !readsAgents(snapshot)
   // Results of its schedules while it has no topic: they stay here, and the next topic keeps them.
-  const { read: waitingRead } = useWaitingResults(snapshot, locked ? null : owner)
-  const waiting = 'value' in waitingRead && waitingRead.value ? waitingRead.value.results : []
-  const refreshShell = shell.refresh
-  const writes = useAgentWrites(useCallback(() => void refreshShell(), [refreshShell]))
+  // Absence inside an authoritative map means zero. Older Hosts can omit the map entirely.
+  const unbound = snapshot.agentResults && (snapshot.agentResults[owner]?.unbound ?? 0)
+  const readResults = !locked && !missing && !confirming && shell.access.scopes.has('view') && unbound !== 0
+  const { read: waitingRead, reload: reloadResults } = useWaitingResults(snapshot, readResults ? owner : null)
+  const waiting = waitingRead.state === 'ready' ? waitingRead.value.results : []
   // The overview shortcut asked for the input: it takes the keys once this Agent's view mounts.
   useEffect(() => {
     const id = requestAnimationFrame(() => {
@@ -388,6 +464,31 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   const hasMentions = !!(mentions?.rows.length || mentions?.readError || mentions?.before)
   const opening =
     !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere && !sendingHere
+  // An actual result belongs above onboarding. Keep quiet-only summaries and the first send in their usual places.
+  const pendingResult =
+    opening
+    && readResults
+    && !!unbound
+    && (waitingRead.state === 'loading' || waitingRead.state === 'confirming' || waitingRead.state === 'failed')
+  const resultFirst = pendingResult || (opening && waiting.some(result => !result.quiet))
+  const results = pendingResult ? (
+    waitingRead.state === 'failed' ? (
+      <InlineNotice
+        className="agent-chat-results"
+        tone="warn"
+        title={COPY.readFailed}
+        action={
+          <Button size="xs" onClick={reloadResults} disabled={offline}>
+            {COPY.retryRead}
+          </Button>
+        }
+      />
+    ) : (
+      <Loading className="agent-chat-results" label={COPY.readingResults} />
+    )
+  ) : (
+    waiting.length > 0 && <ResultStack shell={shell} owner={owner} results={waiting} className="agent-chat-results" />
+  )
   // The editor applies the draft in its layout effect. Focus in the same commit, before the user can select text.
   const [focusRequest, requestFocus] = useState(0)
   const write = useCallback(() => requestFocus(n => n + 1), [])
@@ -423,6 +524,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           <div className="agent-chat-body">
             {mentions && <EarlierMentions mentions={mentions} />}
             {mentions && <AgentMentionHistory mentions={mentions} snapshot={snapshot} open={shell.openMentionTarget} />}
+            {resultFirst && results}
             {opening && (
               <Opening
                 key={owner}
@@ -430,6 +532,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
                 owner={owner}
                 name={name}
                 draft={draft}
+                afterResult={resultFirst}
                 disabled={!shell.access.scopes.has('run') || sendingHere}
                 onFill={fill}
                 onWrite={write}
@@ -451,9 +554,9 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
               <EmptyState title={COPY.missing} description={COPY.maybeDeleted} action={<Button onClick={onBack}>{COPY.backList}</Button>} />
             ) : confirming ? (
               <EmptyState title={AGENT_SPACE_COPY.confirming} />
-            ) : waiting.length > 0 ? (
-              <ResultStack shell={shell} owner={owner} results={waiting} writes={writes} className="agent-chat-results" />
-            ) : null}
+            ) : (
+              !resultFirst && results
+            )}
           </div>
         )}
         {!locked && !missing && !confirming && (

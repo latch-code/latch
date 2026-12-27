@@ -5,6 +5,7 @@ import { draftOf, patchOf, rebaseDraft, type AgentDraft } from '../src/agents/mo
 import {
   orderedWake,
   toggleWake,
+  suggestedWake,
   wakeChip,
   wakeLabelProblem,
   wakeReadiness,
@@ -13,6 +14,8 @@ import {
   wakeThing,
   withWakeLabel,
 } from '../src/agents/wakes.ts'
+
+import { findAgentTemplate } from '../src/agents/templates.ts'
 
 afterEach(() => setLocale('zh-CN'))
 
@@ -35,6 +38,21 @@ const agent = (extra: Partial<CustomAgentDetail['agent']> = {}) =>
 const onGitHub = { canUseGitHub: true, githubRepos: ['octo-org/example'] }
 
 describe('「什么时候叫醒它」: the setting', () => {
+  it('suggests only a supported role event, without enabling it, inferring access or repeating an enabled event', () => {
+    const base = { available: true, canAutomate: true, canUseGitHub: true }
+    const template = findAgentTemplate('pr-review')
+    expect(suggestedWake(template, base)).toBe('reviewRequested')
+    expect(suggestedWake(findAgentTemplate('issue-triage'), base)).toBe('issueLabel')
+    expect(suggestedWake(findAgentTemplate('ci-watch'), base)).toBe('ciFailed')
+    expect(suggestedWake(findAgentTemplate('research'), base)).toBeUndefined()
+    expect(suggestedWake(undefined, base)).toBeUndefined()
+    expect(suggestedWake(template, { ...base, canUseGitHub: false })).toBeUndefined()
+    expect(suggestedWake(template, { ...base, available: false })).toBeUndefined()
+    expect(suggestedWake(template, { ...base, canAutomate: false })).toBeUndefined()
+    expect(suggestedWake(template, { ...base, wakeOn: { reviewRequested: true } })).toBeUndefined()
+    expect(base).not.toHaveProperty('wakeOn')
+  })
+
   it('needs GitHub on and a repository listed', () => {
     expect(wakeReadiness({})).toBe('github-off')
     expect(wakeReadiness({ canUseGitHub: false, githubRepos: ['octo-org/example'] })).toBe('github-off')

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AppSnapshot, LarkConversationPreview, TaskSummary } from '@latch-code/protocol'
 import { decidedLine, deciderControl, sourceChip, sourceChipLabel } from '../src/agents/conversationSource.ts'
-import { externalTopics, groupExternalTopics } from '../src/agents/ExternalMessages.tsx'
+import { externalTopics, groupExternalTopics, visibleInboxRuns } from '../src/agents/ExternalMessages.tsx'
 import { setLocale } from '../src/core/i18n.ts'
 
 afterEach(() => setLocale('zh-CN'))
@@ -174,6 +174,36 @@ describe('external conversation navigation', () => {
     expect(groups.at(-1)?.topics[0]).toMatchObject({ draftCount: 0, unknownCount: 0 })
     expect(groups[2]?.key).not.toBe(groups[3]?.key)
     expect(groups[0]?.title).toBe('同名')
+  })
+
+  it('combines running work only with a visible entry opening that same incoming topic and turn', () => {
+    const running = ['folded', 'unavailable', 'draft', 'held', 'old', 'new', 'plain'].map(id => ({
+      ...topic(id),
+      status: 'running' as const,
+      runId: 'turn',
+    }))
+    const groups = groupExternalTopics(inboxTopics(running), [
+      preview({ sessionId: 'new', conversationId: 'shared' }),
+      preview({ sessionId: 'old', conversationId: 'shared' }),
+      preview({ sessionId: 'draft', status: 'draft' }),
+      preview({ sessionId: 'unavailable', status: 'unavailable' }),
+    ])
+    const stopping = new Set(['held'])
+    expect(visibleInboxRuns(groups, running, stopping)).toEqual(new Set(['new', 'plain']))
+    expect(
+      visibleInboxRuns(
+        groups,
+        running.map(t => ({ ...t, runId: 'restarted' })),
+        stopping,
+      ),
+    ).toBeUndefined()
+    expect(
+      visibleInboxRuns(
+        groups,
+        running.filter(t => t.id !== 'new' && t.id !== 'plain'),
+        stopping,
+      ),
+    ).toBeUndefined()
   })
 
   it('uses a peer name only for direct conversations, never for a group, and keeps unidentified peers separate', () => {

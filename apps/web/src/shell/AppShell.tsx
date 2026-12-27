@@ -37,7 +37,7 @@ import { PhoneTabBar } from './PhoneTabBar.tsx'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
-import { preloadWhenIdle } from '../components/DeferredContent.tsx'
+import { AfterFirstVisit, preloadWhenIdle } from '../components/DeferredContent.tsx'
 import { preloadFileTypeIcons } from '../components/FileTypeIcon.tsx'
 import {
   AgentsPage,
@@ -328,14 +328,8 @@ export function AppShell({
   const hasConnectionStrip =
     !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.layer
   const agentsActive = route.entry === 'agents' && !shell.marketplace
-  const [agentsKeepAlive, setAgentsKeepAlive] = useState(agentsActive)
-  useEffect(() => {
-    if (agentsActive) setAgentsKeepAlive(true)
-    else if (phone || shell.marketplace || settings || shell.space === 'agents') setAgentsKeepAlive(false)
-  }, [agentsActive, phone, shell.marketplace, settings, shell.space])
-  // Keep desktop AgentsPage mounted when stepping from an AgentsPage view (overview/room/schedules) to Code for
-  // instant return, while unmounting cleanly on Agent chats, phones, Settings, or Marketplace without remounting on Code clicks.
-  const keepAgents = agentsActive || (!phone && agentsKeepAlive && shell.space === 'code' && !shell.marketplace && !settings)
+  // Retain a visited desktop overview, room or schedule only on the way back to Code.
+  const retainAgents = !phone && shell.space === 'code' && !shell.marketplace && !settings
   // Where another computer's workbench stands: beside the open sidebar, between the title row's lead and the status bar.
   const stageDocked =
     !layer
@@ -1022,10 +1016,12 @@ export function AppShell({
               {!layer && !phone && !sidebarInView && <div className="computer-feedback-float">{computerFeedback}</div>}
               {hasConnectionStrip && <WorkbenchConnection shell={shell} inert={drawer.open || !!settings} />}
               <OnStage away={offStage}>
-                {keepAgents && (
-                  <AttachmentDropTarget.Provider value={agentsDrop}>
-                    <AgentsPage shell={shell} active={agentsActive} />
-                  </AttachmentDropTarget.Provider>
+                {(agentsActive || retainAgents) && (
+                  <AfterFirstVisit active={agentsActive}>
+                    <AttachmentDropTarget.Provider value={agentsDrop}>
+                      <AgentsPage shell={shell} active={agentsActive} />
+                    </AttachmentDropTarget.Provider>
+                  </AfterFirstVisit>
                 )}
                 {route.entry === 'apps' && <AppsPage shell={shell} />}
                 {shell.showCreatorDraft && <SessionDraftEntry shell={shell} creator />}

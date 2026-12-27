@@ -1049,6 +1049,8 @@ describe('visual capture of the real product', () => {
     // waits, the Host's local confirmation serves only rejections.
     const execution = await startAgent(agent.id, 'permission')
     await pendingApproval(execution)
+    // Keep these live approvals in start order. With an identical clock the sidebar breaks ties by random session ID.
+    advance(1)
     const advisory = await startAgent(agent.id, 'plan-ask')
     await pendingApproval(advisory)
     await local.json(`tasks/${advisory}`, { method: 'PATCH', body: { title: '列出项目根目录' } })
@@ -1938,6 +1940,16 @@ describe('visual capture of the real product', () => {
           await noHorizontalOverflow(target, settings)
           await recorder.capture(target, viewport, 'settings-provider', 'a saved model service')
           await backToSection(settings)
+          // The checks above scroll the editor to Delete. Open the picker from the top of the list on both builds.
+          if (viewport.name === 'desktop') {
+            const panel = settings.locator('.settings-panel > .settings-scroll')
+            await panel.locator('.settings-title').waitFor()
+            await panel.evaluate(element => {
+              element.scrollTop = 0
+            })
+            await settleMotion(target)
+            expect(await panel.evaluate(element => element.scrollTop)).toBe(0)
+          }
           // Every model-service preset with its brand's icon (a custom service has the plug glyph).
           await settings.getByRole('button', { name: '添加模型服务', exact: true }).click()
           const sheet = target.getByRole('dialog', { name: '添加模型服务', exact: true })
@@ -2013,6 +2025,8 @@ describe('visual capture of the real product', () => {
       await expect.poll(() => tool.getAttribute('data-open')).not.toBeNull()
       expect(await tool.locator('.diff-view').count()).toBe(0)
       expect(await tool.innerText()).not.toContain('省略表示保留')
+      // Opening the edit keeps the reader on that step. Its return control appears after the viewport is measured.
+      if (viewport.name === 'desktop') await target.getByRole('button', { name: '回到最新', exact: true }).waitFor()
       await recorder.capture(target, viewport, 'session-diff-restricted', 'work-scoped device: edit status and path, no file diff')
       {
         const settings = await openSettings(target, '设置')
@@ -2185,6 +2199,7 @@ describe('visual capture of the real product', () => {
   // ---- Code in a reply ------------------------------------------------------------------------------------------
 
   it('captures code arriving and settled at each viewport', async () => {
+    advance(1) // This run also needs to start after the still-pending approvals.
     const id = await start(PROMPTS.code, 'chat')
     await expect.poll(async () => (await detail(id)).liveText.length, { timeout: 20_000 }).toBeGreaterThan(0)
     for (const viewport of VISUAL_VIEWPORTS) {

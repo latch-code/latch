@@ -119,6 +119,8 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 `apps/host/test/{native-replay,native,native-swift,native-push}.test.ts` 与 `e2e/native-swift-relay.e2e.ts` 覆盖：长中文/表情编码次数、7 条可见业务事件续接与超限 checkpoint、HTTP/2 32 帧突发与坏帧去旧游标、`replay-interrupted` 断流防迟到回执与零重绘续接、排队截图跨窗口去重与撤销拦截、选路冷却与错峰拨号，以及本地 HTTP/2 假 APNs 签名投递与失效令牌回退（真机锁屏与灵动岛见 [IOS-NOTIFICATIONS.md](../IOS-NOTIFICATIONS.md)）。长会话尾窗切分由 `task-content.test.ts`、`transcript-window.test.ts` 与 `native-swift.test.ts` 联合校验。
 
+Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟代理在每个方向分别排队，延迟 75 ms 后按接收顺序转发，避免系统时钟跨毫秒时让后一个数据块抢先到达。结果写入 `test-results/native-return/`。
+
 ### iOS 模拟器用例
 
 | 开关 | 用例文件 | 作用 |

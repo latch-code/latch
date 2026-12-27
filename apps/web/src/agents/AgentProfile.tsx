@@ -39,6 +39,7 @@ import {
 import { newRequestId } from '../core/api.ts'
 import { withStartChoices } from '../composerChoice.ts'
 import { useApi } from '../core/hostScope.tsx'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { isActive } from '../format.ts'
@@ -50,6 +51,7 @@ import { AgentForm, WriteNotice } from './AgentForm.tsx'
 import { AvatarPicker } from './AvatarPicker.tsx'
 import { personalChat, topicOwner, type ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
+import { firstSchedule } from './templates.ts'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
 import { useLearningWrites } from './useLearningWrites.ts'
 import { improvementDraft } from './improvementDraft.ts'
@@ -94,6 +96,7 @@ const COPY = defineCopy(
     next: (time: string) => `下次 ${time}`,
     enabled: (name: string) => `${name} 开启`,
     profile: '资料',
+    back: '返回资料',
     sourceSettings: '这里修改原电脑上的配置。要调整新委托使用的技能和工具，请打开工作电脑上的 Agent。',
     missing: '找不到这个 Agent',
     missingDetail: '它可能已在别处删除。',
@@ -121,6 +124,7 @@ const COPY = defineCopy(
     next: (time: string) => `Next ${time}`,
     enabled: (name: string) => `Enable ${name}`,
     profile: 'Profile',
+    back: 'Back to profile',
     sourceSettings:
       'These settings belong to the original computer. Open the Agent on its work computer to change the skills and tools for new requests.',
     missing: 'Agent not found',
@@ -211,7 +215,7 @@ export function AgentProfile({
   section?: ProfileSection | undefined
   /** Changes when a link asks for a section again. */
   nonce: number
-  /** Opens the schedule editor filled in from a schedule proposal. */
+  /** Opens a blank editor, a template suggestion or a pending schedule proposal. */
   prefill?: SchedulePrefill | undefined
   phone?: boolean
   onClose: () => void
@@ -235,10 +239,18 @@ export function AgentProfile({
     && shell.current?.summary.id === chat.sessionId
     && topicOwner(shell.current.summary) === owner
     && !shell.current.summary.archived
-      ? { key: JSON.stringify([snapshot.instanceId, snapshot.device.id, owner, chat.sessionId]), messages: shell.current.messages }
+      ? {
+          key: JSON.stringify([snapshotAuthority(snapshot), owner, chat.sessionId]),
+          summary: shell.current.summary,
+          messages: shell.current.messages,
+        }
       : undefined
   const viewOf = (wanted: ProfileSection | undefined): View =>
-    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
+    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' || (typeof wanted === 'string' && wanted.startsWith('wake-'))
+      ? 'settings'
+      : wanted === 'schedules'
+        ? 'schedules'
+        : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
   const highlight = typeof section === 'object' ? section.skillUse : undefined
   const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : 'memory')
@@ -258,26 +270,29 @@ export function AgentProfile({
     view === 'settings' || view === 'schedules' ? owner : null,
   )
   const refreshShell = shell.refresh
+  const { reload: reloadDetail } = detail
+  const { reload: reloadUser } = userProfile
+  const { reload: reloadHome } = home
   const settle = useCallback(() => {
     reloadList()
-    detail.reload()
+    reloadDetail()
     reloadProposals()
-    userProfile.reload()
+    reloadUser()
     reloadComputer()
-    home.reload()
+    reloadHome()
     void refreshShell()
-  }, [reloadList, detail.reload, reloadProposals, userProfile.reload, reloadComputer, home.reload, refreshShell])
+  }, [reloadList, reloadDetail, reloadProposals, reloadUser, reloadComputer, reloadHome, refreshShell])
   const settleAvatar = useCallback(() => {
-    detail.reload()
+    reloadDetail()
     void refreshShell()
-  }, [detail.reload, refreshShell])
+  }, [reloadDetail, refreshShell])
   const batchMemorySavingRef = useRef(false)
   const settleMemoryOnly = useCallback(() => {
     if (batchMemorySavingRef.current) return
-    detail.reload()
+    reloadDetail()
     reloadProposals()
     void refreshShell()
-  }, [detail.reload, reloadProposals, refreshShell])
+  }, [reloadDetail, reloadProposals, refreshShell])
   const writes = useAgentWrites(settle)
   const memoryWrites = useAgentWrites(settleMemoryOnly)
   const skillWrites = useLearningWrites(
@@ -289,12 +304,14 @@ export function AgentProfile({
       settleMemoryOnly()
     }, [learning.reload, settleMemoryOnly]),
   )
-  const scheduleWrites = useAgentWrites(
-    useCallback(() => {
-      reloadComputer()
-      void refreshShell()
-    }, [reloadComputer, refreshShell]),
-  )
+  const settleSchedule = useCallback(() => {
+    reloadComputer()
+    void refreshShell()
+  }, [reloadComputer, refreshShell])
+  const scheduleWrites = useAgentWrites(settleSchedule, undefined, {
+    deviceId: snapshot.device.id,
+    allowed: access.scopes.has('view') && access.scopes.has('run') && snapshot.device.dataScope === 'all',
+  })
   useLasting(() => {
     setView(viewOf(section))
     if (section === 'memory') setTab('memory')
@@ -309,11 +326,17 @@ export function AgentProfile({
   const value = detail.value
   const canLocateGrant = !!value && view === 'settings'
   useEffect(() => {
-    if (!canLocateGrant || (section !== 'dispatch' && section !== 'consult')) return
+    if (!canLocateGrant || typeof section !== 'string') return
+    const wake = section.startsWith('wake-')
+    if (section !== 'dispatch' && section !== 'consult' && !wake) return
     const frame = requestAnimationFrame(() => {
       const row = body.current?.querySelector<HTMLElement>(`.agent-grant-${section}`)
-      row?.scrollIntoView({ block: 'center' })
-      row?.querySelector<HTMLElement>('[role="switch"]')?.focus({ preventScroll: true })
+      const repos = !row && wake ? body.current?.querySelector<HTMLElement>('.agent-github') : undefined
+      const target = row ?? repos
+      target?.scrollIntoView({ block: 'center' })
+      const control =
+        repos?.querySelector<HTMLElement>('.agent-github-add input:enabled') ?? target?.querySelector<HTMLElement>('[role="switch"]')
+      control?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
   }, [canLocateGrant, section, nonce])
@@ -449,7 +472,7 @@ export function AgentProfile({
         writes.clear()
         setView('main')
       }}>
-      {name}
+      {phone ? COPY.back : name}
     </Button>
   )
   return (
@@ -561,7 +584,9 @@ export function AgentProfile({
                   variant="ghost"
                   icon={automations?.length ? EditGlyph : PlusGlyph}
                   onClick={() => {
-                    setView('schedules')
+                    if (automations?.length === 0 && !offline && summary?.available && !scheduleWrites.held && !scheduleWrites.saving)
+                      shell.openProfile(owner, 'schedules', firstSchedule(summary))
+                    else setView('schedules')
                   }}>
                   {automations?.length ? COPY.schedulesCount(automations.length) : COPY.newSchedule}
                 </Button>
@@ -820,7 +845,7 @@ export function AgentProfile({
             }}
             onReload={() => {
               writes.clear()
-              detail.reload()
+              reloadDetail()
               reloadComputer()
               void refreshShell()
             }}
@@ -846,8 +871,9 @@ export function AgentProfile({
             computerLabel={shell.layer ? shell.computer : undefined}
             onOpenSession={shell.choose}
             onReload={settle}
+            onCreated={settleSchedule}
             prefill={prefill}
-            nonce={nonce}
+            chatSource={summary && !summary.workComputer ? currentChat : undefined}
           />
         )}
       </div>
@@ -938,6 +964,10 @@ function AgentSettingsView({
         plugins={plugins}
         writes={shell.agentRemovals}
         disabled={readOnly}
+        onReuseRole={() => {
+          shell.closeProfile()
+          shell.setRoute({ entry: 'agents', myAgent: { id: 'new', roleFrom: owner } })
+        }}
         onOptionsRead={onOptionsRead}
         onDeleted={onDeleted}
         onReload={() => {

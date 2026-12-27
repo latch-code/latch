@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { promptTitle, type Automation, type AutomationRun } from '@latch-code/protocol'
+import { promptTitle, type Automation, type AutomationRun, type Message } from '@latch-code/protocol'
 import { ApiError } from '../src/core/api.ts'
 import { writeOutcome } from '../src/agents/model.ts'
 import { scheduleGroups } from '../src/agents/AgentSchedules.tsx'
@@ -10,6 +10,7 @@ import {
   CARRY_REPLY_CHARS,
   finalReply,
   inputLine,
+  lastScheduleInput,
   missedRuns,
   recentRunChange,
   nextRunClock,
@@ -26,6 +27,40 @@ import {
   scheduleWhere,
   whenWords,
 } from '../src/agents/scheduleModel.ts'
+
+it('reuses only a complete, direct and unmodified request from this chat’s most recent settled turn', () => {
+  const summary = { runId: 'run', status: 'idle', runOutcome: 'completed' } as const
+  const request: Message = {
+    id: 'original',
+    role: 'user',
+    text: '核对发版清单',
+    personalChatInput: 'direct',
+    turnId: 'run',
+    turn: { endedAt: '2026-06-01T10:00:00.000Z' },
+  }
+  const answer: Message = { id: 'reply', role: 'assistant', text: '来自助手的回复' }
+  expect(lastScheduleInput(summary, [request, answer])).toBe(request.text)
+  expect(lastScheduleInput(summary, [answer])).toBeUndefined()
+  expect(lastScheduleInput({ ...summary, runOutcome: 'failed' }, [request])).toBeUndefined()
+  expect(lastScheduleInput({ ...summary, status: 'running' }, [request])).toBeUndefined()
+  const invalid: Partial<Message>[] = [
+    { personalChatInput: 'other' },
+    { turnId: 'other' },
+    { turn: {} },
+    { steered: true },
+    { teamRequest: true },
+    { imported: true },
+    { clipped: ['text'] },
+    { text: '@小满 只看这次' },
+    { text: '/tool' },
+    { text: 'a'.repeat(16001) },
+    { text: '核对\u202e文本' },
+    { attachments: [{ id: 'note', name: 'note.txt', mime: 'text/plain', kind: 'text', size: 4, sha256: '0'.repeat(64) }] },
+    { fileRefs: [{ root: 'app', path: 'src/index.ts' }] },
+    { text: 'not for reuse: sk-' + 'm'.repeat(40) },
+  ]
+  for (const patch of invalid) expect(lastScheduleInput(summary, [request, { ...request, ...patch }, answer])).toBeUndefined()
+})
 
 const automation = (extra: Partial<Automation> = {}): Automation => ({
   id: 'auto_00000000-0000-4000-8000-000000000000',
@@ -71,6 +106,20 @@ it('shows settled scheduled runs and enabled next times from the Host', () => {
   ])
 })
 
+it('keeps unresolved runs visible before newer completions and suppresses only confirmed quiet successes', () => {
+  const latest = '2026-11-19T01:00:00.000Z'
+  const runs = [
+    automation({ id: 'routine', lastRun: run('completed', latest), quietWhenIdle: true }),
+    automation({ id: 'quiet', lastRun: { ...run('completed', latest), quiet: true }, nextRunAt: latest }),
+    automation({ id: 'unknown', lastRun: run('unknown') }),
+    automation({ id: 'failed', lastRun: { ...run('failed'), quiet: true } }),
+    automation({ id: 'interrupted', lastRun: run('interrupted', latest) }),
+  ]
+  const { results, upcoming } = scheduleOverview(runs)
+  expect(results.map(row => row.automation.id)).toEqual(['interrupted', 'unknown', 'failed', 'routine'])
+  expect(upcoming.map(row => row.automation.id)).toEqual(['quiet'])
+})
+
 it('omits deleted owners from daily schedules while keeping unknown outcomes and legacy schedules without an owner', () => {
   const nextRunAt = '2026-11-19T01:00:00.000Z'
   const legacy = automation({ id: 'legacy', lastRun: run('completed'), nextRunAt })
@@ -82,7 +131,7 @@ it('omits deleted owners from daily schedules while keeping unknown outcomes and
     automation({ id: 'check', customAgentId: 'gone', lastRun: run('unknown'), nextRunAt }),
   ]
   const { results, upcoming } = scheduleOverview(schedules, [], new Set(['agt_1']))
-  expect(results.map(item => item.automation.id)).toEqual(['mine', 'legacy', 'check'])
+  expect(results.map(item => item.automation.id)).toEqual(['check', 'mine', 'legacy'])
   expect(upcoming.map(item => item.automation.id)).toEqual(['mine', 'legacy'])
   expect(scheduleOverview(schedules).results).toHaveLength(4)
 })

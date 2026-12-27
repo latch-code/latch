@@ -8,7 +8,7 @@ import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
-import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-rooms'
 // The suite's own limit: a shared runner takes these cases past half a minute.
@@ -354,6 +354,9 @@ it(
       await page.emulateMedia({ colorScheme: 'light' })
       await page.screenshot({ path: join(OUT, 'desktop-light-drawer-resized.png') })
       await page.emulateMedia({ colorScheme: 'dark' })
+      // A system theme flip suppresses every transition for two frames, including the drawer's width and opacity.
+      await settleShell(page)
+      await page.locator(':root[data-theme-switching]').waitFor({ state: 'detached' })
       // Close and reopen: smooth track slide + fade without inner reflow, warm cache (zero duplicate /files fetch), and persisted width.
       let roomFilesReads = 0
       const countFilesRead = (req: { url(): string }) => {
@@ -815,6 +818,20 @@ it('browses attachments and generated files without opening the member session o
     await panel.getByText('群里还没有人发送附件。').waitFor()
     await panel.getByRole('button', { name: '关闭', exact: true }).click()
 
+    // Make the read receipt arrive after the file index instead of racing the drawer.
+    let acknowledge!: () => void
+    const held = new Promise<void>(resolve => {
+      acknowledge = resolve
+    })
+    const attendPath = `/link/api/${base}/attend`
+    await page.route(
+      '**' + attendPath,
+      async route => {
+        await held
+        await route.continue()
+      },
+      { times: 1 },
+    )
     const text = '本周联调检查项：重试、断线恢复和重复消息。'
     const bytes = Buffer.from(text)
     const { attachment } = await owner.json<{ attachment: AttachmentRef }>('attachments', {
@@ -839,8 +856,8 @@ it('browses attachments and generated files without opening the member session o
     const reply = page.locator('.agent-room-msg-agent[data-status="completed"]')
     await reply.getByText('查看过程', { exact: true }).waitFor()
     expect(await reply.getByRole('button', { name: '打开会话' }).count()).toBe(0)
-    const detail = await owner.json<AgentRoomDetail>(base)
-    const sessionId = detail.members[0]!.sessionId!
+    const beforeOpen = await owner.json<AgentRoomDetail>(base)
+    const sessionId = beforeOpen.members[0]!.sessionId!
     const memberPath = `/link/api/tasks/${sessionId}`
     const filePath = `/link/api/${base}/files`
     const reads: string[] = []
@@ -852,6 +869,13 @@ it('browses attachments and generated files without opening the member session o
     const file = panel.getByRole('button', { name: /^联调清单.txt/u })
     await file.waitFor()
     expect(reads).toEqual([filePath])
+    const marked = page.waitForResponse(response => new URL(response.url()).pathname === attendPath)
+    acknowledge()
+    expect((await marked).status()).toBe(200)
+    // The later paged history must be based on the acknowledged revision, just like the Host snapshot.
+    const detail = await owner.json<AgentRoomDetail>(base)
+    expect(detail.room.lastMessage?.opened).toBe(true)
+    expect(detail.room.revision).toBe(beforeOpen.room.revision + 1)
     const preview = page.getByRole('dialog', { name: '联调清单.txt', exact: true })
     await file.click()
     await preview.getByText(text).first().waitFor()
@@ -927,6 +951,11 @@ it('browses attachments and generated files without opening the member session o
     await page.keyboard.press('Escape')
     await report.waitFor({ state: 'hidden' })
     await panel.getByRole('radio', { name: '群附件' }).click()
+    expect(reads.filter(path => path === filePath)).toHaveLength(1)
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === filePath)
+    await panel.getByRole('button', { name: '刷新群文件', exact: true }).click()
+    expect((await refreshed).status()).toBe(200)
+    expect(reads.filter(path => path === filePath)).toHaveLength(2)
     expect(await page.getByRole('heading', { name: '文件联调', exact: true }).isVisible()).toBe(true)
     expect(reads.filter(path => path === memberPath)).toHaveLength(0)
 

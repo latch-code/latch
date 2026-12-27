@@ -29,6 +29,9 @@ interface Entry {
   epoch: number
   read: Promise<VersionVerdict>
   verdict?: VersionVerdict
+  /** Used only to compare notifications across overlapping reads, never as command evidence. */
+  previous: VersionVerdict | undefined
+  observedPending: boolean
 }
 
 const cache = new Map<string, Entry>()
@@ -36,8 +39,7 @@ let epoch = 0
 let learned: (() => void) | undefined
 
 /**
- * Called when a read finds a command too old, or no longer too old, so that clients holding a catalog read before it
- * learn that the harness changed. One listener: the Host's.
+ * Refreshes a catalog after a version change or a read that exposed a pending result. One listener: the Host's.
  */
 export function onVersionChange(listener: (() => void) | undefined): void {
   learned = listener
@@ -111,7 +113,7 @@ function entryFor(record: AgentRecord, path: string, fresh = false, own?: Gate):
   const key = keyOf(record, path, gate.minimum)
   const known = cache.get(key)
   if (!fresh && known && known.stamp === stamp && known.epoch === epoch) return known
-  const before = known?.verdict
+  const before = known?.verdict ?? known?.previous
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<undefined>(resolve => {
     const wait = setTimeout(() => resolve(undefined), READ_MS + 1_000)
@@ -121,13 +123,16 @@ function entryFor(record: AgentRecord, path: string, fresh = false, own?: Gate):
   const entry: Entry = {
     stamp,
     epoch,
+    previous: before,
+    observedPending: known?.observedPending === true && !known.verdict,
     read: Promise.race([readOwnVersion(record, path, { timeoutMs: READ_MS }, gate), deadline]).then(
       version => {
         clearTimeout(timer)
         const order = version === undefined ? undefined : compareVersions(version, gate.minimum)
         const verdict: VersionVerdict = { ...(version ? { version: version.slice(0, 64) } : {}), tooOld: order !== undefined && order < 0 }
         entry.verdict = verdict
-        if (before ? verdict.tooOld !== before.tooOld || verdict.version !== before.version : verdict.tooOld) learned?.()
+        const changed = before ? verdict.tooOld !== before.tooOld || verdict.version !== before.version : verdict.tooOld
+        if (cache.get(key) === entry && (changed || (entry.observedPending && verdict.version !== undefined))) learned?.()
         return verdict
       },
       () => {
@@ -158,7 +163,10 @@ export function knownVersion(record: AgentRecord, path: string): VersionVerdict 
 export function lastVersion(record: AgentRecord, path: string): VersionVerdict | undefined {
   const gate = gateOf(record, path)
   const known = gate ? cache.get(keyOf(record, path, gate.minimum)) : undefined
-  return known && known.stamp === stampOf(path) ? known.verdict : undefined
+  if (!known || known.stamp !== stampOf(path)) return undefined
+  // A catalog read during a recheck omits the update. Tell it to read again even when the version didn't change.
+  if (!known.verdict) known.observedPending = true
+  return known.verdict
 }
 
 /** Waits for the version of each, at most `timeoutMs`, so that a re-check answers with what it found. */

@@ -1,5 +1,6 @@
 import {
   INTERVAL_HOURS,
+  looksSecret,
   type Automation,
   type AutomationConfig,
   type AutomationDetail,
@@ -13,6 +14,7 @@ import {
   type ScheduleIntervalHours,
   type TaskSummary,
 } from '@latch-code/protocol'
+import { clock as localClock, daysBetween } from '../format.ts'
 import { worksIn } from './model.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
@@ -102,6 +104,30 @@ export function newScheduleDraft(): ScheduleDraft {
   return { ...NEW_SCHEDULE }
 }
 
+/** Never fall back to an older request or infer a recurring instruction from an assistant or relayed turn. */
+export function lastScheduleInput(summary: Pick<TaskSummary, 'runId' | 'runOutcome' | 'status'>, messages: readonly Message[]) {
+  if (summary.status !== 'idle' || summary.runOutcome !== 'completed' || !summary.runId) return undefined
+  const message = messages.findLast(row => row.role === 'user')
+  if (!message || message.turnId !== summary.runId || !message.turn?.endedAt || message.personalChatInput !== 'direct') return undefined
+  if (
+    message.origin
+    || message.steered
+    || message.teamRequest
+    || message.imported
+    || message.importContext
+    || message.accountSeed
+    || message.forkContext
+    || message.nativeFork
+    || message.clipped?.length
+    || message.attachments?.length
+    || message.fileRefs?.length
+  )
+    return undefined
+  const text = message.text.trim()
+  if (!text || text.length > 16_000 || looksSecret(text) || /[\p{Cf}\p{Surrogate}]/u.test(text) || /^[/@]/u.test(text)) return undefined
+  return text
+}
+
 export function scheduleDraftOf(
   automation: Pick<Automation, 'name' | 'schedule' | 'projectId' | 'prompt' | 'notify' | 'quietWhenIdle'>,
 ): ScheduleDraft {
@@ -166,22 +192,20 @@ export function schedulePatch(base: ScheduleDraft, next: ScheduleDraft): Omit<Au
   return patch
 }
 
-const pad = (value: number) => String(value).padStart(2, '0')
-const dayKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
-
 /** A time in this device's clock: 今天 09:00, 明天 09:00, 昨天 09:00 or 11月17日 09:00. */
 export function whenWords(at: string, now = Date.now()): string {
   const date = new Date(at)
   if (Number.isNaN(date.getTime())) return at
-  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const clock = localClock(date)
   const today = new Date(now)
-  const offset = (days: number) => dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days))
-  const key = dayKey(date)
-  if (key === offset(0)) return COPY.today(clock)
-  if (key === offset(1)) return COPY.tomorrow(clock)
-  if (key === offset(-1)) return COPY.yesterday(clock)
+  const days = daysBetween(date, today)
+  if (days === 0) return COPY.today(clock)
+  if (days === -1) return COPY.tomorrow(clock)
+  if (days === 1) return COPY.yesterday(clock)
   return COPY.date(date, clock, date.getFullYear() !== today.getFullYear())
 }
+
+export const needsReview = (run: AutomationRun) => run.state === 'unknown' || run.state === 'failed' || run.state === 'interrupted'
 
 /** The Host's run records and next times, with waiting sessions already represented by decision cards. */
 export function scheduleOverview(
@@ -196,10 +220,11 @@ export function scheduleOverview(
       const run = automation.lastRun
       if (!run || run.trigger !== 'schedule' || (run.sessionId && waiting.has(run.sessionId))) return []
       if (removed(automation) && run.state !== 'unknown') return []
+      if (run.state === 'completed' && run.quiet) return []
       if (run.state === 'running' || run.state === 'waiting' || run.state === 'missed' || run.state === 'skipped') return []
       return [{ automation, run }]
     })
-    .toSorted((a, b) => b.run.at.localeCompare(a.run.at))
+    .toSorted((a, b) => Number(needsReview(b.run)) - Number(needsReview(a.run)) || b.run.at.localeCompare(a.run.at))
   const upcoming = automations
     .flatMap(automation =>
       automation.enabled && automation.nextRunAt && !removed(automation) ? [{ automation, at: automation.nextRunAt }] : [],

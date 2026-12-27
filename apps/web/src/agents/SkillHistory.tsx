@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   SKILL_HISTORY_LIMITS,
+  personalSkillTransition,
   type PersonalSkillHistory,
   type PersonalSkillUse,
   type PersonalSkillVersion,
@@ -12,7 +13,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { MessageError } from '../core/api.ts'
 import { absoluteTime, messageTime } from '../format.ts'
 import { SkillFeedback } from './SkillFeedback.tsx'
-import { reviewable, skillOutcomes } from './skillOutcomes.ts'
+import { assessmentLabel, reviewable, skillOutcomes, transitionLabel } from './skillOutcomes.ts'
 import { SkillText } from './SkillProposalRow.tsx'
 import type { AgentRead } from './useAgentData.ts'
 import type { AgentWrites } from './useAgentWrites.ts'
@@ -64,12 +65,10 @@ const COPY = defineCopy(
     result: (pass: number, n: number) => `一次通过 ${formatNumber(pass)} / ${formatNumber(n)}`,
     small: `每版至少评价 ${SKILL_HISTORY_LIMITS.minRatings} 次同类任务，才比较一次通过率。`,
     delta: (value: number) =>
-      value === 0 ? '一次通过率与上版持平' : `一次通过率较上版${value > 0 ? '提高' : '下降'} ${formatNumber(Math.abs(value))} 个百分点`,
+      value === 0 ? '一次通过率与上版基本持平' : `一次通过率较上版${value > 0 ? '提高' : '下降'} ${formatNumber(Math.abs(value))} 个百分点`,
     note: '仅反映已评价的任务，任务难度也会影响结果。',
     recent: '采用记录',
-    assessment: { passed: '一次通过', reworked: '返工后通过', failed: '未通过', unrelated: '不参与对比' },
     first: '新版首次采用',
-    pair: (before: string, after: string) => `上版末次 · ${before} → 新版首次 · ${after}`,
     restore: (v: number) => `恢复 V${v}`,
     confirm: '恢复此版本',
     question: (v: number, name: string) => `将「${name}」恢复到 V${v}？`,
@@ -125,13 +124,11 @@ const COPY = defineCopy(
     small: `Rate at least ${SKILL_HISTORY_LIMITS.minRatings} comparable tasks on each version to compare first-pass rates.`,
     delta: (value: number) =>
       value === 0
-        ? 'First-pass rate unchanged'
+        ? 'First-pass rate about the same'
         : `First-pass rate ${value > 0 ? 'up' : 'down'} ${formatNumber(Math.abs(value))} percentage points`,
     note: 'Only rated tasks are included. Task difficulty may also affect results.',
     recent: 'Recorded uses',
-    assessment: { passed: 'First pass', reworked: 'After rework', failed: 'Failed', unrelated: 'Exclude from comparison' },
     first: 'First use after update',
-    pair: (before: string, after: string) => `Last use · ${before} → First use · ${after}`,
     restore: (v: number) => `Restore V${v}`,
     confirm: 'Restore version',
     question: (v: number, name: string) => `Restore “${name}” to V${v}?`,
@@ -154,15 +151,8 @@ function When({ at }: { at: string }) {
 export function skillComparison(row: PersonalSkillHistory) {
   const prior = row.previous[0]
   const { current: latest, previous, versions } = skillOutcomes(row)
-  // A retained use of the preceding version proves the first use of this one has not fallen out of the log.
-  const lastUse = prior?.version === row.current.version - 1 ? row.uses.find(use => use.version === prior.version) : undefined
-  const firstUse = lastUse && row.uses.findLast(use => use.version === row.current.version)
-  const lastRating = lastUse?.assessment
-  const nextRating = firstUse?.assessment
-  const pair =
-    lastRating && nextRating && lastRating !== 'unrelated' && nextRating !== 'unrelated'
-      ? COPY.pair(COPY.assessment[lastRating], COPY.assessment[nextRating])
-      : undefined
+  const { lastUse, firstUse, transition } = personalSkillTransition(row.uses, row.current.version, prior?.version)
+  const pair = transition && transitionLabel(transition)
   return { latest, previous, versions, delta: latest.delta, firstUse, lastUse, pair }
 }
 
@@ -174,11 +164,13 @@ interface Improvement {
 interface Actions extends Improvement {
   notes: Map<string, string>
   disabled: boolean
+  refreshing: boolean
   open: (id: string, message?: string) => void
   restore: (v: PersonalSkillVersion) => void
   owner: string
   writes: AgentWrites
   highlight?: string | undefined
+  skillId?: string | undefined
 }
 
 function UseRow({ use, label, actions }: { use: PersonalSkillUse; label?: string | undefined; actions: Actions }) {
@@ -209,10 +201,11 @@ function UseRow({ use, label, actions }: { use: PersonalSkillUse; label?: string
           use={use}
           writes={actions.writes}
           disabled={actions.disabled}
+          refreshing={actions.refreshing}
         />
       ) : (
         <div className="agent-skill-line">
-          {use.assessment ? COPY.assessment[use.assessment] : use.settled === false ? COPY.working : null}
+          {use.assessment ? assessmentLabel(use.assessment) : use.settled === false ? COPY.working : null}
         </div>
       )}
     </li>
@@ -296,7 +289,7 @@ function Version({
       </HistoryFold>
       {item.fromVersion && <span className="agent-skill-hint">{COPY.restored(item.fromVersion)}</span>}
       {prior && (
-        <Button size="xs" disabled={actions.disabled} onClick={() => actions.restore(item)}>
+        <Button size="xs" disabled={actions.disabled || actions.refreshing} onClick={() => actions.restore(item)}>
           {COPY.restore(item.version)}
         </Button>
       )}
@@ -379,7 +372,9 @@ function History({ row, actions, first }: { row: PersonalSkillHistory; actions: 
   const { current, previous: prior, uses } = row
   const selected = uses.find(use => use.id === actions.highlight)
   const selectedVersion = selected && prior.find(v => v.version === selected.version)
-  const focus = selected ?? (uses[0]?.version === current.version ? uses[0] : undefined)
+  // A link from the overview should open the exact pair it described, even if there are later uses.
+  const compared = actions.skillId === current.skill.id && pair && delta === undefined && !latest.advice ? firstUse : undefined
+  const focus = selected ?? compared ?? (uses[0]?.version === current.version ? uses[0] : undefined)
   // Only place these two records side by side when they are genuinely adjacent across the change.
   const before = focus && focus === firstUse ? lastUse : undefined
   const rest = uses.filter(use => use !== focus && use !== before)
@@ -399,7 +394,7 @@ function History({ row, actions, first }: { row: PersonalSkillHistory; actions: 
       <div className="agent-skill-log">
         {focus && (
           <ul className="agent-skill-uses">
-            <UseRow key={focus.id} use={focus} label={selected ? COPY.selected : COPY.latest} actions={actions} />
+            <UseRow key={focus.id} use={focus} label={selected ? COPY.selected : compared ? COPY.first : COPY.latest} actions={actions} />
           </ul>
         )}
         {selectedVersion && (
@@ -549,15 +544,18 @@ export function SkillHistory({
   const histories = match && value ? [match, ...value.histories.filter(row => row !== match)] : value?.histories
   // Keep edits local to this open panel, across filter switches and refreshes only.
   const [notes] = useState(() => new Map<string, string>())
+  const refreshing = read.state === 'loading' && !!value
   const actions: Actions = {
     notes,
+    refreshing,
     onImprove,
     improveSessionId,
     open,
     owner,
     highlight,
+    skillId,
     writes,
-    disabled: disabled || writes.saving || writes.held || writes.storageBlocked === true || read.state !== 'ready',
+    disabled: disabled || writes.saving || writes.held || writes.storageBlocked === true || (read.state !== 'ready' && !refreshing),
     restore: item => {
       if (value) setRestore({ item, revision: value.revision })
     },
@@ -572,7 +570,7 @@ export function SkillHistory({
   if (read.state === 'ready' && active !== filter) setFilter(active)
   const panel = useRef<HTMLElement>(null)
   const focused = useRef<{ control: HTMLElement; slot: number }>(undefined)
-  // A refresh temporarily unmounts the rows. Resume at the next pending use only if focus left with its control.
+  // When a reviewed row leaves the pending list, resume only if focus left with its control.
   useLayoutEffect(() => {
     const root = panel.current
     const last = focused.current
@@ -591,6 +589,7 @@ export function SkillHistory({
     <section
       className="agent-learning"
       aria-label={COPY.title}
+      aria-busy={read.state === 'loading'}
       ref={panel}
       onFocus={event => {
         const control = event.target

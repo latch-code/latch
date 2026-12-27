@@ -28,7 +28,7 @@ import { reachState } from './reach.ts'
 
 /** A read of the Agent routes: loading, what the Host returned, locked to this device, refused for now, or failed. */
 export type AgentRead<T> =
-  | { state: 'loading' }
+  | { state: 'loading'; value?: T }
   | { state: 'ready'; value: T }
   | { state: 'locked' }
   /** A write's result is still being confirmed; the Host refuses reads until then and retries by itself. */
@@ -117,19 +117,21 @@ function writeCachedAgent(key: string, version: string, value: unknown): void {
 }
 
 /**
- * Reads `path` and reads it again whenever `version` changes, keeping what it showed while it does. A device without the
- * full data scope is locked without asking: the Host would refuse. Cached reads under the same authority draw on Frame 0
- * when switching between Agents and skip redundant network calls when `version` is unchanged.
+ * Reads `path` again when `version` changes. Shared reads reuse a cache within this authority. A panel may instead
+ * retain its own visible rows during a refresh, without ever adding their contents to the shared cache. External
+ * requests and replies have no retention. A device without full data scope is locked without asking.
  */
 function useAgentRead<T>(
   snapshot: Pick<AppSnapshot, 'device'>,
   path: string | null,
   version: string,
-  cache = true,
+  retention: 'shared' | 'none' | { panel: string } = 'shared',
   shouldAdopt?: (previous: T | undefined, next: T) => boolean,
 ) {
   const api = useApi()
-  const key = path === null ? null : api.scope + path
+  const cache = retention === 'shared'
+  const panel = typeof retention === 'object' ? retention.panel : null
+  const key = path === null ? null : api.scope + path + (panel === null ? '' : '\0' + panel)
   const authority = agentDataAuthority
   const readScope = useRef({ authority, key })
   const completed = useRef<string | undefined>(undefined)
@@ -149,6 +151,7 @@ function useAgentRead<T>(
   const [attempt, setAttempt] = useState(0)
   const reloadToken = useRef(0)
   useEffect(() => {
+    const keepRows = panel !== null && authority !== null && readScope.current.authority === authority && readScope.current.key === key
     readScope.current = { authority, key }
     if (locked) {
       shown.current = undefined
@@ -157,6 +160,8 @@ function useAgentRead<T>(
     }
     if (path === null || key === null) {
       shown.current = undefined
+      if (panel !== null)
+        setRead(previous => (previous.state === 'loading' && previous.value === undefined ? previous : { state: 'loading' }))
       return undefined
     }
     const hit = cache ? readCachedAgent<T>(key) : undefined
@@ -166,9 +171,12 @@ function useAgentRead<T>(
       shown.current = hit.value
       setRead(previous => (previous.state === 'ready' && previous.value === hit.value ? previous : { state: 'ready', value: hit.value }))
       if (!manualReload && hit.version === version) return undefined
+    } else if (keepRows && shown.current !== undefined) {
+      const value = shown.current
+      setRead({ state: 'loading', value })
     } else {
       shown.current = undefined
-      setRead(previous => (previous.state === 'loading' ? previous : { state: 'loading' }))
+      setRead(previous => (previous.state === 'loading' && previous.value === undefined ? previous : { state: 'loading' }))
     }
     const controller = new AbortController()
     let retry: ReturnType<typeof setTimeout> | undefined
@@ -183,6 +191,8 @@ function useAgentRead<T>(
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || authority !== agentDataAuthority) return
+        // A private panel keeps its previous result only while the replacement is in flight.
+        if (panel !== null) shown.current = undefined
         if (lockedRead(error)) {
           agentReadCache.clear()
           shown.current = undefined
@@ -203,7 +213,7 @@ function useAgentRead<T>(
       controller.abort()
       clearTimeout(retry)
     }
-  }, [api, locked, path, key, version, attempt, cache, authority])
+  }, [api, locked, path, key, version, attempt, cache, panel, authority])
   const reload = useCallback(() => {
     setAttempt(value => value + 1)
   }, [])
@@ -281,7 +291,7 @@ export function useReachRequests(snapshot: Pick<AppSnapshot, 'device' | 'agentRe
     snapshot,
     path,
     `${state?.held ?? 0}:${state?.at ?? ''}:${state?.dropped ?? 0}`,
-    false,
+    'none',
   )
   // What was read stays in the hook after the last request is gone; the snapshot says when to stop showing it.
   const value = path !== null && 'value' in read ? read.value : undefined
@@ -346,7 +356,7 @@ function useReplyRead<T extends ReplyList | ReplyDetail>(
       .map(item => `${item.id}:${item.revision}`)
       .join() ?? ''
   // A draft can be both approved and sent while this screen is closed, leaving no item in the attention list.
-  const result = useAgentRead<T>(snapshot, path, `${sessionVersion}|${drafts}|${snapshot.sourceReplyRevision ?? ''}`, false)
+  const result = useAgentRead<T>(snapshot, path, `${sessionVersion}|${drafts}|${snapshot.sourceReplyRevision ?? ''}`, 'none')
   const value = 'value' in result.read ? result.read.value : undefined
   const rows = value && ('replies' in value ? value.replies : [value.reply])
   const own = rows?.filter(row => row.sessionId === sessionId)
@@ -380,7 +390,7 @@ export function useTranscriptSourceReply(device: AppSnapshot['device'], row: Plu
     { device },
     visible && device.scopes.includes('view') ? sourceReplyPath(row) : null,
     `${row.status}:${row.revision}`,
-    false,
+    'none',
   )
   return { read, reload }
 }
@@ -468,9 +478,11 @@ export function useLearning(
   const task = chat?.state === 'ready' ? snapshot.tasks.find(t => t.id === chat.sessionId) : undefined
   return useAgentRead<AgentLearning>(
     snapshot,
-    enabled ? `custom-agents/${encodeURIComponent(owner)}/learning` : null,
-    `${agent?.revision}:${agent?.learningRevision ?? 0}:${task?.runId}:${task?.status}`,
-    false,
+    enabled && agent && !agent.workComputer && snapshot.device.scopes.includes('view')
+      ? `custom-agents/${encodeURIComponent(owner)}/learning`
+      : null,
+    `${agent?.learningRevision ?? 0}:${task?.runId}:${task?.status}`,
+    { panel: JSON.stringify([snapshot.device.id, agent?.revision, chat?.state === 'ready' ? chat.sessionId : chat?.state]) },
   )
 }
 
@@ -531,7 +543,7 @@ export function useAgentDetail(
     snapshot,
     path,
     agentDetailVersion(snapshot, id),
-    true,
+    'shared',
     // Ignore stale in-flight GETs that resolve with an older revision than what was already adopted by a PATCH.
     (previous, next) => !previous || previous.agent.id !== next.agent.id || next.agent.revision >= previous.agent.revision,
   )

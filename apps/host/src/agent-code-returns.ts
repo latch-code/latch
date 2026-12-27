@@ -1,5 +1,5 @@
 import type { GitPrComment, GitPrStatus, HandoffLocale, PrFollowOutcome, TaskDetail, TaskSummary } from '@latch-code/protocol'
-import { HANDOFF_LIMITS, SESSION_PROMPT_CHARS } from '@latch-code/protocol'
+import { HANDOFF_LIMITS, SESSION_PROMPT_CHARS, handoffAcceptanceLine } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import {
@@ -34,7 +34,6 @@ const WORDS: Record<
   {
     intro: (sessionId: string | undefined) => string
     outcome: Record<HostReturnOutcome, string>
-    acceptance: (criteria: string) => string
     branch: (name: string) => string
     files: (files: number, added: number, removed: number) => string
     pr: (number: number) => string
@@ -52,7 +51,6 @@ const WORDS: Record<
       interrupted: '结果：已中断',
       unknown: '结果：已进入后续轮次，原任务结果未确认',
     },
-    acceptance: criteria => `约定验收标准：${criteria}`,
     branch: name => `分支 ${name}`,
     files: (files, added, removed) => `改动 ${files} 个文件，+${added} / -${removed} 行`,
     pr: number => `PR #${number}`,
@@ -69,7 +67,6 @@ const WORDS: Record<
       interrupted: 'Outcome: interrupted',
       unknown: 'Outcome: a later turn began before the original outcome was confirmed',
     },
-    acceptance: criteria => `Agreed acceptance (Done means): ${criteria}`,
     branch: name => `branch ${name}`,
     files: (files, added, removed) => `${files} files changed, +${added} / -${removed} lines`,
     pr: number => `PR #${number}`,
@@ -542,7 +539,7 @@ export class AgentCodeReturns {
     const lines = [words.outcome[outcome]]
     if (acceptance?.trim()) {
       const cleanAcceptance = oneLine(redactKnownSecrets(acceptance))
-      if (cleanAcceptance) lines.push(words.acceptance(cleanAcceptance))
+      if (cleanAcceptance) lines.push(handoffAcceptanceLine(locale, cleanAcceptance))
     }
     if (scope === 'summary-and-evidence' && boundary < 0) {
       const totals = await this.options.totals(targetSessionId).catch(() => undefined)

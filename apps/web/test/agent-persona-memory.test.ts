@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { placeSkillUses } from '../src/agents/TopicLearning.tsx'
 import { SkillText } from '../src/agents/SkillProposalRow.tsx'
 import { SkillFeedback } from '../src/agents/SkillFeedback.tsx'
-import { overviewVersion, updatePreview } from '../src/agents/LearningOverview.tsx'
+import { overviewVersion, updatePreview, visibleSkillCount } from '../src/agents/LearningOverview.tsx'
 import { skillOutcomes } from '../src/agents/skillOutcomes.ts'
 import { SkillHistory, skillComparison } from '../src/agents/SkillHistory.tsx'
 import type {
@@ -439,6 +439,10 @@ it('compares like rated tasks across adjacent skill versions, including regressi
   expect(skillComparison(row).delta).toBe(-33)
   row.uses.findLast(use => use.version === 2)!.assessment = 'unrelated'
   expect(skillComparison(row)).toMatchObject({ delta: undefined, pair: undefined })
+  row.uses.findLast(use => use.version === 2)!.assessment = 'passed'
+  row.current.version = 3
+  for (const use of row.uses) if (use.version === 2) use.version = 3
+  expect(skillComparison(row)).toMatchObject({ delta: undefined, pair: undefined })
 })
 
 it('keeps the adoption sample separate from comparable ratings and requires evidence from the version being reviewed', () => {
@@ -585,12 +589,12 @@ it('shows a correction beside the exact version change, preserving original link
       { ...task, id: 'prior', version: 1, messageId: 'm1', runId: 'r1', task: '周一', assessment: 'reworked', correction: '还要比较耗时' },
     ],
   }
-  const render = (row: PersonalSkillHistory, disabled = false) =>
+  const render = (row: PersonalSkillHistory, disabled = false, overview = false) =>
     act(() => {
       root.render(
         createElement(SkillHistory, {
           owner: 'agent',
-          highlight: 'selected',
+          ...(overview ? { skillId: skill.id } : { highlight: 'selected' }),
           open,
           reload: vi.fn(),
           read: { state: 'ready', value: { revision: 5, histories: [row] } },
@@ -625,6 +629,15 @@ it('shows a correction beside the exact version change, preserving original link
     expect(open).toHaveBeenCalledWith('s1', 'proposal')
     expand(container.querySelector<HTMLDetailsElement>('.agent-skill-log > details')!)
     expect(container.querySelector('.agent-prior-skill summary')?.getAttribute('aria-label')).toContain('发布检查 V1')
+
+    const later: PersonalSkillUse = { ...task, id: 'latest', version: 2, messageId: 'm3', runId: 'r3', task: '周三' }
+    render({ ...history, uses: [later, ...history.uses] }, false, true)
+    const linked = [...container.querySelectorAll('.agent-skill-use')].map(el => el.textContent)
+    expect(linked[0]).toContain('新版首次采用')
+    expect(linked[0]).toContain('周二')
+    expect(linked[1]).toContain('上版末次')
+    expect(linked[1]).toContain('周一')
+    expect(linked[2]).toContain('周三')
 
     const long = '逐条比对报表'.repeat(100)
     render(
@@ -891,6 +904,14 @@ describe('the daily learning summary', () => {
     }
     expect(updatePreview(item).text).toEqual(['从 V1 恢复', '这一版还没用过'])
     expect(updatePreview({ ...item, uses: 1 }).text).toContain('暂无可比评价')
+    const first = { ...item, uses: 1, focusUse: { kind: 'first-unrated' as const, id: 'first' } }
+    expect(updatePreview(first)).toMatchObject({ action: '查看首次采用', advice: undefined })
+    expect(updatePreview({ ...first, focusUse: { kind: 'unrated', id: 'second' } }).action).toBe('查看待评价记录')
+    const initial = { ...item, version: 1, origin: 'manual' as const }
+    expect(visibleSkillCount([first, initial, initial])).toBe(1)
+    expect(visibleSkillCount([first, item, initial])).toBe(3)
+    expect(visibleSkillCount([initial, initial, first])).toBe(3)
+    expect(visibleSkillCount([initial, initial, initial])).toBe(3)
     const few = { ...item, uses: 2, rated: 2, reworked: 2, corrections: 2 }
     expect(updatePreview(few)).toMatchObject({ action: '查看记录', text: ['采用 2 次', '一次通过 0 / 2', '返工后通过 2 次'] })
     const ready = { ...few, uses: 4, rated: 3, passed: 1 }
@@ -902,7 +923,8 @@ describe('the daily learning summary', () => {
     const mixed = { ...ready, passed: 0, failed: 1, corrections: 1, delta: -33 }
     expect(updatePreview(mixed)).toMatchObject({
       action: '对照上版',
-      text: ['采用 4 次', '一次通过 0 / 3', '返工后通过 2 次', '未通过 1 次', '一次通过率较上版下降 33 个百分点'],
+      text: ['采用 4 次', '一次通过 0 / 3', '返工后通过 2 次', '未通过 1 次'],
+      trend: '一次通过率较上版下降 33 个百分点',
       detail: '3 次可比评价 · 1 条纠正',
     })
     expect(updatePreview({ ...mixed, failed: 2, reworked: 1, delta: 0 }).action).toBe('核对未通过的任务')

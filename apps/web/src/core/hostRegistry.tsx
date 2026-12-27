@@ -98,7 +98,7 @@ export interface HostRegistryValue {
   readonly requestTick: number
   takeRequest(hostId: string): StageRequest | undefined
   settleRequest(hostId: string, id: number, answer: StageAnswer): void
-  /** Where each mounted workbench is, as it last said: the sidebar marks it. */
+  /** Last position of each remote workbench. This Mac's own sidebar reads its route directly. */
   readonly positions: ReadonlyMap<string, ComputerPosition>
   reportPosition(hostId: string, position: ComputerPosition | null): void
   /** This Mac's shell, for the workbench of another computer. */
@@ -458,26 +458,31 @@ export function HostRegistryProvider({
     waiting.settle(answer === 'opened' ? { ok: true } : { ok: false, error: `computer-target-${answer}` })
   }, [])
 
-  const reportPosition = useCallback((hostId: string, position: ComputerPosition | null) => {
-    setPositions(previous => {
-      const before = previous.get(hostId)
-      if (position === null) {
-        if (!before) return previous
-        const next = new Map(previous)
-        next.delete(hostId)
-        return next
-      }
-      if (
-        before
-        && before.space === position.space
-        && before.taskId === position.taskId
-        && before.agentId === position.agentId
-        && before.roomId === position.roomId
-      )
-        return previous
-      return new Map(previous).set(hostId, position)
-    })
-  }, [])
+  const reportPosition = useCallback(
+    (hostId: string, position: ComputerPosition | null) => {
+      // Publishing the local route would render every subscribed workbench again before paint.
+      if (hostId === localHostId) return
+      setPositions(previous => {
+        const before = previous.get(hostId)
+        if (position === null) {
+          if (!before) return previous
+          const next = new Map(previous)
+          next.delete(hostId)
+          return next
+        }
+        if (
+          before
+          && before.space === position.space
+          && before.taskId === position.taskId
+          && before.agentId === position.agentId
+          && before.roomId === position.roomId
+        )
+          return previous
+        return new Map(previous).set(hostId, position)
+      })
+    },
+    [localHostId],
+  )
 
   const hold = useCallback(
     (hostId: string) => {

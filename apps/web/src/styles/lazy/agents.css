@@ -914,6 +914,30 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .agent-write-recovery {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-8);
+  }
+  .agent-write-recovery .ui-notice-title {
+    display: block;
+    margin-block-end: var(--sp-4);
+  }
+  .agent-write-recovery summary {
+    cursor: pointer;
+    color: var(--muted);
+    align-content: center;
+    min-height: max(28px, var(--touch));
+  }
+  .agent-write-recovery .agent-form-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  @media (max-width: 767px), (pointer: coarse) {
+    .agent-write-recovery :is(.ui-button, summary) {
+      min-height: max(44px, var(--touch));
+    }
+  }
   .agent-request-id {
     font-family: var(--mono);
     color: var(--muted);
@@ -1401,6 +1425,10 @@
     border-radius: var(--r-12);
     background: var(--raised);
   }
+  .agent-schedule:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .agent-schedule-main {
     display: flex;
     align-items: flex-start;
@@ -1495,7 +1523,9 @@
     transform: rotate(180deg);
   }
   .agent-schedule-form {
+    container: schedule-form / inline-size;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-12);
     min-width: 0;
     padding: var(--sp-16);
@@ -1516,6 +1546,49 @@
   }
   .agent-schedule-time {
     width: 128px;
+  }
+  .agent-schedule-zone {
+    align-self: end;
+    flex: 1 1 7rem;
+    padding-block: var(--sp-8);
+    overflow-wrap: anywhere;
+  }
+  .agent-schedule-when > .ui-segmented {
+    width: 100%;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+  .agent-schedule-when .ui-segmented-option {
+    min-width: 0;
+    padding-inline: var(--sp-4);
+    height: max(var(--touch), 28px);
+  }
+  .agent-schedule-form > .agent-form-actions {
+    flex-wrap: wrap;
+  }
+  @container schedule-form (width < 360px) {
+    .agent-schedule-when:lang(en) > .ui-segmented {
+      grid-auto-flow: row;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .agent-schedule-form .agent-form-problem {
+      flex-basis: 100%;
+    }
+  }
+  @media (max-width: 767px), (pointer: coarse) {
+    .agent-schedule-when .ui-segmented-option {
+      height: max(var(--touch), 44px);
+    }
+    .agent-schedule-form {
+      gap: var(--sp-10);
+      padding: var(--sp-12);
+    }
+  }
+  .agent-schedule-source {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
   }
   .agent-schedule-label {
     color: var(--muted);
@@ -1709,6 +1782,14 @@
     align-items: center;
     justify-content: flex-end;
     gap: var(--sp-8);
+  }
+  @media (max-width: 767.98px), (pointer: coarse) {
+    .schedule-result-actions > .ui-button,
+    .agent-chat-results .ui-notice-action > .ui-button {
+      min-height: max(44px, var(--touch));
+      padding-inline: var(--sp-12);
+      font-size: var(--fs-ui);
+    }
   }
   .agent-chat-results {
     width: 100%;
@@ -2434,6 +2515,10 @@
   .helper-instructions-field textarea {
     min-height: 60px;
   }
+  .helper-reuse {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .helper-defaults-bar {
     display: flex;
     flex-wrap: wrap;
@@ -2662,21 +2747,21 @@
     }
   }
   @media (max-width: 767px) {
-    .agent-frame[data-phone]:has(.agent-frame-notices[data-unavailable], .agent-boundary-trigger.is-warn) {
+    .agent-frame[data-phone]:has(.agent-frame-notices[data-unavailable], .agent-boundary-trigger.is-warn, .agent-wake-chip) {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       row-gap: 0;
     }
-    .agent-frame-notices:is([data-unavailable], :has(.agent-boundary-trigger.is-warn)) {
+    .agent-frame-notices:is([data-unavailable], :has(.agent-boundary-trigger.is-warn, .agent-wake-chip)) {
       grid-column: 1 / -1;
       grid-row: 2;
       justify-self: start;
     }
-    .agent-frame-notices:is([data-unavailable], :has(.agent-boundary-trigger.is-warn)) + .agent-frame-actions {
+    .agent-frame-notices:is([data-unavailable], :has(.agent-boundary-trigger.is-warn, .agent-wake-chip)) + .agent-frame-actions {
       grid-column: 2;
       grid-row: 1;
     }
-    .topbar-frame[data-phone]:has(.agent-frame-notices[data-unavailable], .agent-boundary-trigger.is-warn) {
+    .topbar-frame[data-phone]:has(.agent-frame-notices[data-unavailable], .agent-boundary-trigger.is-warn, .agent-wake-chip) {
       height: auto;
       min-height: var(--topbar-height);
       padding-block: calc(env(safe-area-inset-top) + var(--sp-4)) var(--sp-4);
@@ -2736,7 +2821,7 @@
   .agents-page .settings-nav-pane[hidden] {
     display: none;
   }
-  .agents-home-content {
+  .agents-home-content:where(:not(.settings-content)) {
     width: 100%;
     max-width: var(--content-width);
     margin-inline: auto;
@@ -2826,6 +2911,33 @@
     margin: var(--sp-8) var(--sp-12);
     min-height: 44px;
   }
+  .space-list[data-page] .unified-chats-head:has(.agent-recent-chats, .ui-icon-button) {
+    height: auto;
+    min-height: max(44px, var(--touch));
+  }
+  .space-list[data-page] .unified-chats-head[data-search] {
+    min-height: max(var(--touch), 44px);
+    height: auto;
+    padding-inline: var(--sp-12);
+    margin-block: var(--sp-8);
+    gap: var(--sp-4);
+  }
+  .unified-chats-head[data-search] .agent-roster-search {
+    font-weight: 400;
+    flex: 1;
+    margin: 0;
+    min-width: 0;
+  }
+  .space-list[data-page] .unified-chats-head > .ui-icon-button {
+    min-width: max(44px, var(--touch));
+    min-height: max(44px, var(--touch));
+  }
+  .space-list[data-page] .agent-recent-chats {
+    min-height: max(44px, var(--touch));
+    margin-inline-end: auto;
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+  }
   .space-list[data-page] .agents-home-link[data-draft] {
     margin-inline-start: var(--sp-6);
     gap: var(--sp-4);
@@ -2909,7 +3021,7 @@
     padding-inline-end: var(--sp-12);
   }
   .space-list[data-page] .agent-row:has(.agent-row-more) {
-    padding-inline-end: var(--sp-32);
+    padding-inline-end: calc(max(44px, var(--touch)) + var(--sp-4));
   }
   .agent-row-action.ui-button {
     flex-shrink: 0;
@@ -2982,7 +3094,15 @@
   /* A phone's root page: what waits for you, the people, then the way to every topic. */
   .agents-root {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-16);
+  }
+  .agents-root.agents-home-content {
+    display: flow-root;
+  }
+  .agents-home-content > .agents-root-topics {
+    width: 100%;
+    margin-block-start: var(--sp-16);
   }
   .agents-root .space-list {
     flex: none;
@@ -3048,7 +3168,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* What woke the open topic: quiet words and the thing, never amber. The thing gives way first; a phone shows it alone. */
+  /* On phones keep the repository beside the permission notice, leaving the owner's row intact. */
   .agent-wake-chip {
     display: inline-flex;
     flex: 0 1 auto;
@@ -3071,7 +3191,12 @@
     white-space: nowrap;
   }
   .agent-frame[data-phone] .agent-wake-chip {
-    max-width: 132px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .agent-frame[data-phone] a.agent-wake-chip {
+    min-height: max(44px, var(--touch));
+    padding-inline: var(--sp-6);
   }
   .agent-frame[data-phone] .agent-wake-words {
     display: none;
@@ -3223,6 +3348,8 @@
     margin-inline-end: var(--sp-4);
   }
   .agent-roster[data-page] .agent-row-more {
+    min-width: max(44px, var(--touch));
+    min-height: max(44px, var(--touch));
     position: absolute;
     inset-inline-end: var(--sp-4);
     inset-block-start: 50%;
@@ -3750,7 +3877,7 @@
   }
   .helper-tpl-gallery {
     display: grid;
-    grid-template-columns: 204px minmax(0, 1fr);
+    grid-template-columns: minmax(204px, 36%) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     min-width: 0;
   }
@@ -3762,6 +3889,7 @@
   /* Both panes fill the gallery's body row and scroll inside it only when the popover hits its viewport max-height. */
   .helper-tpl-nav {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: var(--sp-2);
     min-height: 0;
@@ -3774,7 +3902,7 @@
   }
   .helper-tpl-item {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: var(--sp-8);
     width: 100%;
     min-width: 0;
@@ -3886,7 +4014,7 @@
   }
   .helper-tpl-row {
     display: grid;
-    grid-template-columns: minmax(0, 9em) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 6em) minmax(0, 1fr);
     align-items: baseline;
     gap: var(--sp-8);
     min-width: 0;
@@ -3918,8 +4046,6 @@
     line-height: var(--lh-caption);
   }
   .helper-tpl-instructions {
-    max-height: 132px;
-    overflow-y: auto;
     margin: 0;
     padding: var(--sp-8) var(--sp-10);
     border: 1px solid var(--line);
@@ -3936,7 +4062,13 @@
     flex: none;
     display: flex;
     justify-content: flex-end;
-    padding: var(--sp-8) var(--sp-16) var(--sp-16);
+    padding: var(--sp-12) var(--sp-16);
+    border-block-start: 1px solid var(--line);
+  }
+  .helper-tpl-detail-foot .ui-button {
+    min-height: max(var(--touch), 32px);
+    padding-inline: var(--sp-12);
+    font-size: var(--fs-ui);
   }
   .agent-wb-cap {
     display: inline-flex;
@@ -3963,7 +4095,14 @@
     .helper-tpl-filter {
       padding: 0 0 var(--sp-8);
     }
-    /* The sheet scrolls as one: the list stacks and the preview follows it. */
+    .helper-tpl-gallery[data-previewing] :is(.helper-tpl-filter, .helper-tpl-nav) {
+      display: none;
+    }
+    .helper-tpl-back.ui-button {
+      justify-self: start;
+      min-height: max(44px, var(--touch));
+      padding-inline: var(--sp-4);
+    }
     .helper-tpl-nav {
       gap: var(--sp-4);
       overflow-y: visible;
@@ -3975,11 +4114,25 @@
       border-top: 1px solid var(--line);
     }
     .helper-tpl-detail-body {
-      padding: 0;
+      padding: 0 0 var(--sp-12);
       overflow-y: visible;
     }
     .helper-tpl-detail-foot {
-      padding: var(--sp-12) 0 0;
+      position: sticky;
+      bottom: 0;
+      padding: var(--sp-8) 0;
+      background: var(--surface);
+    }
+    .helper-tpl-detail-foot .ui-button {
+      width: 100%;
+      min-height: max(44px, var(--touch));
+    }
+    .helper-tpl-row {
+      grid-template-columns: minmax(0, 5em) minmax(0, 1fr);
+    }
+    .helper-tpl-row:lang(en) {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--sp-2);
     }
     .helper-tpl-item {
       min-height: max(44px, var(--touch));
@@ -4460,43 +4613,44 @@
   }
   .agent-wb-empty {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-    gap: var(--sp-8);
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-16);
     min-width: 0;
-    padding: var(--sp-24) var(--sp-16);
+    padding: var(--sp-20);
     border: 1px solid var(--line);
-    border-radius: var(--r-12);
-    background: var(--card);
-    text-align: center;
+    border-radius: var(--r-16);
+    background: var(--raised);
+    box-shadow: var(--sh-1);
   }
-  .agent-wb-empty > h3 {
+  .agent-wb-resume {
+    display: grid;
+    gap: var(--sp-4);
+    color: var(--ink-2);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui-para);
+    overflow-wrap: anywhere;
+  }
+  .agent-wb-resume > h3 {
     margin: 0;
     color: var(--ink);
-    font-size: var(--fs-heading);
-    line-height: var(--lh-heading);
+    font-size: var(--fs-work-section);
+    line-height: var(--lh-work-section);
     font-weight: 600;
   }
-  .agent-wb-empty .agents-first-starters {
-    justify-content: center;
-    gap: var(--sp-6);
-    width: 100%;
-    min-width: 0;
-    margin-top: var(--sp-4);
+  .agent-wb-resume > p {
+    margin: 0;
   }
-  .agent-wb-empty .agent-opening-action.ui-button {
-    max-width: 100%;
-    min-width: 0;
-    height: auto;
-    min-height: 28px;
-    padding: var(--sp-6) var(--sp-10);
-    border-radius: var(--r-6);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    font-weight: 400;
-    white-space: normal;
-    text-align: start;
-    overflow-wrap: anywhere;
+  @media (max-width: 767.98px) {
+    .agent-wb-empty {
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: var(--sp-12);
+      padding: var(--sp-16);
+    }
+    .agent-wb-empty > .ui-button {
+      grid-column: 1 / -1;
+      min-height: max(44px, var(--touch));
+    }
   }
   .agents-batch-approve {
     margin-inline-start: auto;
@@ -5619,6 +5773,49 @@
     .unified-im-more.ui-icon-button {
       inline-size: 44px;
       block-size: 44px;
+    }
+  }
+  /* Reserve one column for time and menu when a narrow sidebar would hide the distinguishing part of a name. */
+  @container (max-width: 224px) {
+    .agent-roster:not([data-page]) .space-agent.unified-im-row {
+      position: relative;
+      gap: var(--sp-6);
+      padding-inline-start: var(--sp-4);
+    }
+    .agent-roster:not([data-page]) .unified-im-avatar-wrap > .agent-avatar {
+      width: 32px;
+      height: 32px;
+    }
+    @media (pointer: fine) {
+      /* A mouse menu stays on the name line, with the time beside the preview. */
+      .agent-roster:not([data-page]) .unified-im-item:has(.unified-im-more) .unified-im-time {
+        position: absolute;
+        inset-inline-end: var(--sp-4);
+        inset-block-end: calc(var(--sp-8) + (var(--lh-caption) - var(--lh-meta)) / 2);
+      }
+      .agent-roster:not([data-page]) .unified-im-item:has(.unified-im-more) .unified-im-body:has(.unified-im-time) .unified-im-bottom {
+        margin-inline-end: var(--sp-24);
+      }
+    }
+    @media (pointer: coarse) {
+      /* The larger touch target sits below the timestamp and leaves the entire name line readable. */
+      .agent-roster:not([data-page]) .unified-im-item:has(.unified-im-more) .space-agent.unified-im-row {
+        min-height: calc(44px + var(--lh-ui) + var(--sp-4));
+        padding-block: var(--sp-4) var(--sp-20);
+        padding-inline-end: 0;
+      }
+      .agent-roster:not([data-page]) .unified-im-item:has(.unified-im-more) .unified-im-top-tail {
+        min-width: 40px;
+        justify-content: center;
+      }
+      .agent-roster:not([data-page]) .unified-im-item:has(.unified-im-more) .unified-im-bottom {
+        margin-inline-end: 44px;
+      }
+      .agent-roster:not([data-page]) .unified-im-more.ui-icon-button {
+        align-self: end;
+        margin: 0;
+        padding-block-end: var(--sp-12);
+      }
     }
   }
   .unified-im-item[data-renaming] .unified-im-more {

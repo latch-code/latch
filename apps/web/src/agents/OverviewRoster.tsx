@@ -13,6 +13,7 @@ const COPY = defineCopy(
     all: (n: number) => `全部 Agent · ${formatNumber(n)}`,
     less: '收起名单',
     reply: '上次回复',
+    topic: '话题',
     unsent: '首条消息还没发出',
     search: '查找 Agent',
     hint: '搜全部名字、职责、话题或电脑',
@@ -26,6 +27,7 @@ const COPY = defineCopy(
     all: (n: number) => `All Agents · ${formatNumber(n)}`,
     less: 'Collapse list',
     reply: 'Last reply',
+    topic: 'Topic',
     unsent: 'First message not sent',
     search: 'Find an Agent',
     hint: 'All Agents · Name, role, topic or computer',
@@ -124,6 +126,7 @@ export function OverviewRoster({ entries, busy, label }: { entries: OverviewEntr
           <li
             className="agent-overview-card"
             key={(entry.remote ? 'remote:' : 'local:') + entry.id}
+            data-resume={focused && entry.recentTime ? '' : undefined}
             data-overview-agent={entry.remote ? undefined : entry.id}
             data-overview-remote-agent={entry.remote ? entry.id : undefined}>
             <div
@@ -139,8 +142,17 @@ export function OverviewRoster({ entries, busy, label }: { entries: OverviewEntr
                     </strong>
                     {entry.recentTime && <span className="agent-overview-time">{entry.recentTime}</span>}
                   </span>
+                  {focused && entry.reply && entry.reply !== line && (
+                    <span className="agent-overview-reply">
+                      <span>{COPY.reply} · </span>
+                      <span>
+                        <VisibleText text={entry.reply} />
+                      </span>
+                    </span>
+                  )}
                   {line && (
                     <span className="agent-overview-card-duty">
+                      {focused && entry.reply && entry.reply !== line && <span>{COPY.topic} · </span>}
                       {entry.computer && entry.computer !== line && (
                         <span>
                           <VisibleText text={entry.computer} /> ·{' '}
@@ -148,14 +160,6 @@ export function OverviewRoster({ entries, busy, label }: { entries: OverviewEntr
                       )}
                       <span className="agent-overview-topic">
                         <VisibleText text={line} />
-                      </span>
-                    </span>
-                  )}
-                  {focused && entry.reply && entry.reply !== line && (
-                    <span className="agent-overview-reply">
-                      <span>{COPY.reply} · </span>
-                      <span>
-                        <VisibleText text={entry.reply} />
                       </span>
                     </span>
                   )}

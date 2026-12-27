@@ -73,7 +73,7 @@ import { TeamEntry } from '../teams/TeamEntry.tsx'
 import { TeamStartComposer } from '../teams/TeamStartComposer.tsx'
 import { canHostAutoTeam, canStartTeam, supportsAutoTeam, supportsAutoTeamEdits, teamOpen, teamSpecialists } from '../teams/model.ts'
 import { isPersonalChat, topicOwner } from '../agents/chat.ts'
-import { agentDefaultChoice, delegationMode, findAgent } from '../agents/model.ts'
+import { agentDefaultChoice, chatOwnerForRun, delegationMode, findAgent, speakerOf } from '../agents/model.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
 import { MemberTile } from '../teams/teamPrimitives.tsx'
 import { TEAM_COPY, memberWords } from '../teams/copy.ts'
@@ -128,7 +128,6 @@ import {
   type SideQuestion,
 } from '../conversation/SideQuestion.tsx'
 import type { ShellState } from './useShellLayout.tsx'
-import { speakerOf } from '../agents/model.ts'
 import { RouteWarning } from '../agents/parts.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -136,6 +135,8 @@ const COMPOSER_COPY = defineCopy(
   {
     service: (harness: string) => `${harness} 用的模型服务`,
     privateChat: '私下聊',
+    runRecord: '记录只读，内容不会带入聊天',
+    currentChat: '打开当前聊天',
     rebuild: '第一条消息会把重建的对话文字一起发给',
     fork: (title: string) => `从「${title}」分叉`,
     moved: (title: string) => `接着「${title}」聊`,
@@ -173,6 +174,8 @@ const COMPOSER_COPY = defineCopy(
   {
     service: (harness: string) => `Model service used by ${harness}`,
     privateChat: 'Private chat',
+    runRecord: 'Read-only record. Its contents stay here.',
+    currentChat: 'Open current chat',
     rebuild: 'The first message sends the reconstructed conversation to',
     fork: (title: string) => `Fork from “${title}”`,
     moved: (title: string) => `Continue “${title}”`,
@@ -282,7 +285,7 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
           COMPOSER_COPY.ask
         )}
       </h2>
-      <p className="home-headline-sub">
+      <div className="home-headline-sub">
         {name ? (
           <button type="button" className="home-headline-skip" disabled={newChoicesLocked} onClick={() => chooseProject('default')}>
             {COMPOSER_COPY.skipProject}
@@ -302,7 +305,7 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
         ) : (
           <span className="home-headline-pick">{picker(COMPOSER_COPY.pickProject)}</span>
         )}
-      </p>
+      </div>
       {!name && firstProject && projectAsk.notice && <InlineNotice tone="error">{projectAsk.notice}</InlineNotice>}
     </div>
   )
@@ -1385,7 +1388,17 @@ export function SessionComposer({
     && !shell.snapshot.teams?.some(team => team.leadSessionId === current.summary.id && teamOpen(team))
     && !shell.agentMentions.targetId
     && !shell.agentMentions.attempt
-  const externalOwner = selectedId && historyHint ? shell.external?.bySession.get(selectedId)?.agentId : undefined
+  const runOwner =
+    !home
+    && selectedId
+    && !historyHint
+    && gate.kind === 'read-only'
+    && !base.rebuiltInto
+    && !base.retainedDetail
+    && base.connection === 'connected'
+      ? chatOwnerForRun(base.snapshot, selectedId)
+      : undefined
+  const chatOwner = selectedId && historyHint ? shell.external?.bySession.get(selectedId)?.agentId : runOwner
   const composer = (
     <>
       {references.picker}
@@ -1408,15 +1421,15 @@ export function SessionComposer({
               onClose={noteMode.end}
               returnFocus={() => composerRef.current?.focus({ preventScroll: true })}
             />
-          ) : historyHint && externalOwner && gate.kind === 'read-only' && !gate.reason && !editing && !submission.pending ? (
+          ) : chatOwner && gate.kind === 'read-only' && !gate.reason && !editing && !submission.pending ? (
             <div className="external-chat-footer">
               <span role="note" data-lock="">
                 <Icon icon={LockGlyph} size={14} />
-                {historyHint}
+                {historyHint ?? COMPOSER_COPY.runRecord}
               </span>
-              {findAgent(shell.snapshot, externalOwner) && (
-                <Button variant="outline" size="sm" icon={MessageGlyph} onClick={() => shell.openMyAgent({ id: externalOwner })}>
-                  {COMPOSER_COPY.privateChat}
+              {findAgent(shell.snapshot, chatOwner) && (
+                <Button variant="outline" size="sm" icon={MessageGlyph} onClick={() => shell.openMyAgent({ id: chatOwner })}>
+                  {runOwner ? COMPOSER_COPY.currentChat : COMPOSER_COPY.privateChat}
                 </Button>
               )}
             </div>

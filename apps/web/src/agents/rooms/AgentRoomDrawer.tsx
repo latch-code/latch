@@ -775,8 +775,7 @@ export function AgentRoomDrawer({
         {filesOpen ? (
           <RoomFiles
             open={active}
-            roomId={room.id}
-            revision={room.revision}
+            room={room}
             connected={shell.connection === 'connected'}
             canReadOutputs={catalog?.features?.changes === true}
             onPreview={target => onPreview(target)}

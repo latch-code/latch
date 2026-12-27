@@ -10,7 +10,7 @@ import {
   type WorkspaceInfo,
 } from '@latch-code/protocol'
 import { currentLocale, defineCopy } from '../core/i18n.ts'
-import { personalChat } from './chat.ts'
+import { isPersonalChat, personalChat } from './chat.ts'
 
 export const PROJECT_WORK_COPY = defineCopy(
   {
@@ -278,6 +278,48 @@ export function projectQueryAvailable(
   return harnessId === 'standard' && agent.mode !== 'chat'
 }
 
+function ambiguousName(project: Pick<WorkspaceInfo, 'name' | 'id'>) {
+  const requested = project.name.trim()
+  const lowerName = requested.toLowerCase()
+  // The Host resolves exact IDs before names. A name can also be another project's ID.
+  return (other: WorkspaceInfo) => other.id !== project.id && (other.id === requested || other.name.trim().toLowerCase() === lowerName)
+}
+
+/**
+ * A quiet overview can point out decisions in this Agent's own saved project. Mirror the Host's attention
+ * filter, without collecting titles or looking up session details. The agent and project names are data.
+ */
+export function projectAttention(snapshot: AppSnapshot, agent: CustomAgentSummary, current: TaskSummary, stopping: ReadonlySet<string>) {
+  const id = agent.defaultProjectId
+  if (
+    !id
+    || id === 'default'
+    || !snapshot.tasksComplete
+    || !isPersonalChat(snapshot, current)
+    || !projectQueryAvailable(snapshot, agent.id, current, agent)
+  )
+    return undefined
+  const projects = snapshot.catalog?.workspaces
+  const project = projects?.find(item => item.id === id)
+  if (
+    !project?.name.trim()
+    || project.name.trim() === 'default'
+    || projects?.some(ambiguousName(project))
+    || looksSecret(project.name)
+    || escapeSecurityText(project.name) !== project.name
+    || /[@「」“”\p{Cc}\p{Zl}\p{Zp}]/u.test(project.name)
+  )
+    return undefined
+  let count = 0
+  for (const task of snapshot.tasks) {
+    if (!task.archived && task.board?.group === 'attention' && projectSessionEligible(task, id)) {
+      if (stopping.has(task.id) || task.live?.activity === 'cancelling') return undefined
+      count++
+    }
+  }
+  return count ? { name: project.name, count } : undefined
+}
+
 export function projectQuestion(
   project: Pick<WorkspaceInfo, 'id' | 'name'>,
   index: ProjectWorkIndex,
@@ -287,10 +329,7 @@ export function projectQuestion(
   const safe = !looksSecret(project.name)
   const name = safe ? escapeSecurityText(project.name) : project.id
   const requested = project.name.trim()
-  const lowerName = requested.toLowerCase()
-  // The Host resolves exact IDs before names. A name can also be another project's ID.
-  const conflicts = (other: WorkspaceInfo) =>
-    other.id !== project.id && (other.id === requested || other.name.trim().toLowerCase() === lowerName)
+  const conflicts = ambiguousName(project)
   const includeId =
     safe
     && (name !== project.name

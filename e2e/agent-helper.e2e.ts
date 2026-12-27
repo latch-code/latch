@@ -80,6 +80,10 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })
     cleanup.unshift(() => context.close())
     const page = await context.newPage()
+    let unboundReads = 0
+    page.on('request', request => {
+      if (request.method() === 'GET' && new URL(request.url()).pathname.endsWith('/custom-agents/' + agent.id + '/results')) unboundReads++
+    })
     page.setDefaultTimeout(15_000)
     await enrollBrowser(page, host, { name: '助手' })
     const device = host.host.security.devices.list().find(item => item.name === '助手')!
@@ -105,6 +109,7 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     // A Harness Latch has no card for: what it is for, and what works on any Harness; never a folder or command it may lack.
     expect(await actions.allTextContents()).toEqual(['查资料，写成一页摘要', '记住一件事', '拆解下一步'])
     await shoot(page, 'chat-opening', SIZES)
+    expect(unboundReads).toBe(0)
 
     // A click fills the input and sends nothing.
     const input = page.getByRole('textbox', { name: '给小林发消息', exact: true })

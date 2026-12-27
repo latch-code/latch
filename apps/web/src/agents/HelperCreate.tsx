@@ -1,3 +1,4 @@
+import { useViewport } from '../breakpoints.ts'
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 
 import type {
@@ -31,7 +32,6 @@ import {
   TextAreaField,
   TextField,
   Tooltip,
-  motionAllowed,
   useLayerClose,
   useLayerOpen,
   FileGlyph,
@@ -43,6 +43,7 @@ import {
   WarningGlyph,
   type IconComponent,
 } from '@latch-code/ui'
+import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { ModelPicker, ProjectPicker } from '../components/Pickers.tsx'
 import { harnessName } from '../composerChoice.ts'
@@ -57,11 +58,13 @@ import { DraftAvatarPicker } from './AvatarPicker.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
 import {
   ABILITY_WORDS,
+  HELPER_NAME_LIMIT,
   firstFace,
   helperCandidates,
   helperCardLine,
   helperMode,
   isolationBrief,
+  suggestedHelperName,
   supportsDelegation,
   type HelperCandidate,
 } from './helpers.ts'
@@ -105,6 +108,11 @@ const COPY = defineCopy(
     abandon: '放弃等待',
     choose: '用哪个 Harness 运行',
     fixedHint: '建好后不可更换',
+    reused: (name: string) => `沿用「${name}」的职责。原对话、指令、记忆、技能和权限不会复制。`,
+    original: '原 Agent 使用',
+    suggested: '建议名字',
+    selectRuntime: '选择运行方式',
+    reuseName: '给新 Agent 起名',
     candidates: '候选',
     harnessFilterPlaceholder: '筛选 Harness…',
     harnessFilterLabel: '筛选 Harness',
@@ -148,6 +156,11 @@ const COPY = defineCopy(
     ownFolderDetail: '不是隔离：它仍能读写这台电脑上别处的文件。选了项目，首次聊天就在项目里做。',
     create: '创建',
     templatesTitle: '从场景模板开始',
+    templatesBack: '返回模板列表',
+    replaceTitle: '替换已编辑的内容？',
+    replaceDetail: (name: string) => `「${name}」将替换当前名字、职责、头像、风格、指令和能力选择。创建前仍然可以调整。`,
+    blankDetail: '名字、职责、风格和指令会清空，能力恢复默认，关注的仓库也会清空。',
+    replace: '替换内容',
     templatesHint: '填好职责、指令与能力，套用后可随时修改',
     templatesBrowse: '选择模板',
     templatesSwitch: '换模板',
@@ -167,7 +180,7 @@ const COPY = defineCopy(
     webSearch: '允许联网搜索与读取网页',
     webSearchBrief: '结果标为外部资料',
     webSearchDetail: '可使用「设置 › 模型服务」中配置的搜索服务并读取公开网页正文。',
-    scheduleHint: (name: string) => `定时建议「${name}」不会自动排上；创建后可在它的主页「新建定时」里添加。`,
+    scheduleHint: (name: string) => `「${name}」需在创建后单独确认。`,
     dispatchLevel: (level: string) => `派活：${level}（创建后可在设置里改）`,
   },
   {
@@ -187,6 +200,12 @@ const COPY = defineCopy(
     abandon: 'Stop waiting',
     choose: 'Which Harness should run your Agent?',
     fixedHint: 'Fixed after creation',
+    reused: (name: string) =>
+      `Reuse the role of “${name}”. Chats, instructions, memory, skills and permissions stay with the original Agent.`,
+    original: 'Original',
+    suggested: 'Suggested name',
+    selectRuntime: 'Choose a Harness',
+    reuseName: 'Name the new Agent',
     candidates: 'Available Harnesses',
     harnessFilterPlaceholder: 'Filter Harnesses…',
     harnessFilterLabel: 'Filter Harnesses',
@@ -230,6 +249,12 @@ const COPY = defineCopy(
     ownFolderDetail: 'The Agent can still read and write files elsewhere on this computer. Choose a project to start its first chat there.',
     create: 'Create',
     templatesTitle: 'Start from a template',
+    templatesBack: 'Back to templates',
+    replaceTitle: 'Replace your edits?',
+    replaceDetail: (name: string) =>
+      `“${name}” will replace the name, role, avatar, voice, instructions and capabilities. You can edit them before creating.`,
+    blankDetail: 'Clear the name, role, voice, instructions and watched repositories. Reset capabilities to their defaults.',
+    replace: 'Replace edits',
     templatesHint: 'Fills in role, instructions, and capabilities — editable after applying',
     templatesBrowse: 'Choose template',
     templatesSwitch: 'Switch',
@@ -249,8 +274,7 @@ const COPY = defineCopy(
     webSearch: 'Allow web search and page reading',
     webSearchBrief: 'Marked as external material',
     webSearchDetail: 'Uses the search service configured in Settings › Model services and reads public web pages.',
-    scheduleHint: (name: string) =>
-      `The suggested schedule “${name}” is not set up for you. Add it from the Agent’s home under “New schedule” after creating.`,
+    scheduleHint: (name: string) => `Confirm “${name}” separately after creating this Agent.`,
     dispatchLevel: (level: string) => `Dispatch: ${level} (change it in settings after creating)`,
   },
 )
@@ -288,11 +312,13 @@ function Abilities({ candidate }: { candidate: HelperCandidate }) {
  */
 function CandidateCard({
   candidate,
+  original,
   selected,
   disabled,
   onChoose,
 }: {
   candidate: HelperCandidate
+  original: boolean
   selected: boolean
   disabled: boolean
   onChoose: () => void
@@ -308,6 +334,7 @@ function CandidateCard({
         aria-pressed={selected}
         disabled={disabled}
         aria-label={name}
+        aria-description={original ? COPY.original : undefined}
         onClick={onChoose}>
         <span className="helper-card-head">
           <span className="helper-card-brand" aria-hidden="true">
@@ -315,6 +342,7 @@ function CandidateCard({
           </span>
           <span className="helper-card-name">
             <span className="helper-card-title">{name}</span>
+            {original && <StatusWord tone="neutral">{COPY.original}</StatusWord>}
             {candidate.unasked && (
               <StatusWord tone="warn" className="helper-unasked">
                 {COPY.unasked}
@@ -464,14 +492,31 @@ export function TemplateGalleryPanel({
   const [filter, setFilter] = useState<TemplateFilter>('all')
   const [previewId, setPreviewId] = useState<string>(() => selected ?? templates[0]?.id ?? '')
   const items = useRef(new Map<string, HTMLButtonElement>())
-  const detail = useRef<HTMLDivElement>(null)
+  const phone = useViewport() === 'phone'
+  const [showPreview, setShowPreview] = useState(false)
+  const back = useRef<HTMLButtonElement>(null)
+  const focusRow = useRef(false)
   // Keep the selection, but skip mounting all previews and avatars while the desktop popover is closed.
   const open = useLayerOpen()
+  if (showPreview && (open === false || !phone)) setShowPreview(false)
+  useLayoutEffect(() => {
+    if (open === false || !phone) return
+    if (showPreview) back.current?.focus()
+    else if (focusRow.current) {
+      focusRow.current = false
+      items.current.get(previewId)?.focus()
+    }
+  }, [open, phone, showPreview, previewId])
   if (open === false) return null
   const visible = templatesIn(filter, templates)
   const preview = visible.find(item => item.id === previewId) ?? visible[0]
+  const returnToList = () => {
+    focusRow.current = true
+    setShowPreview(false)
+  }
   const move = (event: KeyboardEvent<HTMLUListElement>) => {
-    const index = visible.findIndex(item => item.id === preview?.id)
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return
+    const index = visible.findIndex(item => items.current.get(item.id) === event.target)
     const steps: Partial<Record<string, number>> = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: visible.length - 1 }
     const next = steps[event.key]
     const target = next === undefined ? undefined : visible[next]
@@ -481,7 +526,22 @@ export function TemplateGalleryPanel({
     items.current.get(target.id)?.focus()
   }
   return (
-    <div className="helper-tpl-gallery">
+    <div
+      className="helper-tpl-gallery"
+      data-previewing={phone && showPreview ? '' : undefined}
+      data-own-escape={phone && showPreview ? '' : undefined}
+      onKeyDown={event => {
+        if (phone && showPreview && event.key === 'Escape' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.stopPropagation()
+          returnToList()
+        }
+      }}>
+      {phone && showPreview && (
+        <Button size="sm" ref={back} variant="ghost" className="helper-tpl-back" icon={ChevronLeftGlyph} onClick={returnToList}>
+          {COPY.templatesBack}
+        </Button>
+      )}
       <FilterPills
         className="helper-tpl-filter"
         label={COPY.templatesFilter}
@@ -503,22 +563,24 @@ export function TemplateGalleryPanel({
                 type="button"
                 className="helper-tpl-item"
                 data-template-id={template.id}
-                data-preview={focused ? '' : undefined}
+                data-preview={!phone && focused ? '' : undefined}
                 aria-pressed={active}
                 tabIndex={focused ? 0 : -1}
                 disabled={disabled}
-                onMouseEnter={() => setPreviewId(template.id)}
+                onMouseEnter={() => {
+                  if (!phone) setPreviewId(template.id)
+                }}
                 onFocus={() => setPreviewId(template.id)}
                 onClick={() => {
                   setPreviewId(template.id)
-                  // On a phone the preview sits below the list: bring it into view. Beside the list this moves nothing.
-                  detail.current?.scrollIntoView({ block: 'nearest', behavior: motionAllowed() ? 'smooth' : 'auto' })
+                  if (phone) setShowPreview(true)
                 }}>
-                <AgentAvatar avatar={templateAvatar(template)} size={24} />
+                <AgentAvatar avatar={templateAvatar(template)} size={phone ? 32 : 28} still />
                 <span className="helper-tpl-item-text">
                   <span className="helper-tpl-item-name">{template.name}</span>
                   <span className="helper-tpl-item-sub">{template.tagline}</span>
                 </span>
+                {phone && !active && <ChevronRightGlyph size={14} aria-hidden="true" />}
                 {active && (
                   <span className="helper-tpl-item-check" aria-hidden="true">
                     <CheckGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />
@@ -529,9 +591,9 @@ export function TemplateGalleryPanel({
           )
         })}
       </ul>
-      {preview && (
-        <div ref={detail} className="helper-tpl-detail" data-template-preview={preview.id}>
-          <div className="helper-tpl-detail-body">
+      {preview && (!phone || showPreview) && (
+        <div className="helper-tpl-detail" data-template-preview={preview.id}>
+          <div className="helper-tpl-detail-body" key={preview.id} data-layer-scroll="">
             <div className="helper-tpl-detail-head">
               <AgentAvatar avatar={templateAvatar(preview)} size={32} />
               <div className="helper-tpl-detail-title">
@@ -617,7 +679,7 @@ function TemplatePicker({
           <div className="helper-template-bar-actions">
             <Popover
               label={COPY.templatesTitle}
-              size="lg"
+              size="xl"
               frosted
               side="bottom"
               align="end"
@@ -652,7 +714,7 @@ function TemplatePicker({
           <div className="helper-template-bar-actions">
             <Popover
               label={COPY.templatesTitle}
-              size="lg"
+              size="xl"
               frosted
               side="bottom"
               align="end"
@@ -727,6 +789,7 @@ export function HelperCreate({
   onOptionsRead,
   workComputer,
   initialTemplate,
+  initialRole,
   hostName,
 }: {
   catalog: HostCatalog
@@ -748,16 +811,33 @@ export function HelperCreate({
   workComputer?: CustomAgentSummary['workComputer']
   /** Pre-fills the creation form from a template when opened via a quick-start template card. */
   initialTemplate?: string | undefined
+  initialRole?: Pick<CustomAgentSummary, 'name' | 'description' | 'harnessId'> | undefined
 }) {
   const { ready, waiting } = helperCandidates(catalog)
   const starting = findAgentTemplate(initialTemplate)
   const [templateId, setTemplateId] = useState<string | undefined>(() => starting?.id)
   const [name, setName] = useState(() => starting?.name ?? '')
-  const [description, setDescription] = useState(() => starting?.description ?? '')
-  const [draft, setDraft] = useState<Omit<HelperDraft, 'name' | 'description'> | null>(() => makeInitialDraft(ready[0], agents, starting))
+  const [description, setDescription] = useState(() => starting?.description ?? initialRole?.description ?? '')
+  const [reusing, setReusing] = useState(starting ? undefined : initialRole)
+  const [editedName, setEditedName] = useState(false)
+  const [draft, setDraft] = useState<Omit<HelperDraft, 'name' | 'description'> | null>(() =>
+    reusing
+      ? {
+          harnessId: '',
+          avatar: firstFace(undefined, agents),
+          instructions: '',
+          canConsultLocal: false,
+          canDispatchCode: false,
+          canSearchWeb: false,
+          canUseGitHub: false,
+        }
+      : makeInitialDraft(ready[0], agents, starting),
+  )
   const [requestedStep, setStep] = useState<1 | 2>(1)
   const [customize, setCustomize] = useState(false)
   const [editedPowers, setEditedPowers] = useState(false)
+  const editedIdentity = useRef(false)
+  const [replacement, setReplacement] = useState<AgentTemplate | 'blank'>()
   const [harnessQuery, setHarnessQuery] = useState('')
   const [abandon, setAbandon] = useState<AgentCreationToken>()
   const formRef = useRef<HTMLFormElement>(null)
@@ -785,6 +865,9 @@ export function HelperCreate({
 
   useEffect(() => {
     if (hadCreation.current && !writes.held && !writes.saving && state === null) {
+      setReusing(undefined)
+      setReplacement(undefined)
+      editedIdentity.current = false
       setTemplateId(undefined)
       setName('')
       setDescription('')
@@ -798,6 +881,7 @@ export function HelperCreate({
   }, [writes.held, writes.saving, state, ready, agents])
 
   const applyTemplate = (template: AgentTemplate) => {
+    editedIdentity.current = false
     setCustomize(false)
     setEditedPowers(false)
     setTemplateId(template.id)
@@ -809,6 +893,7 @@ export function HelperCreate({
   }
 
   const clearTemplate = () => {
+    editedIdentity.current = false
     setCustomize(false)
     setEditedPowers(false)
     setTemplateId(undefined)
@@ -826,11 +911,17 @@ export function HelperCreate({
     })
   }
 
+  const changeTemplate = (next: AgentTemplate | 'blank') => {
+    if (editedIdentity.current || editedPowers || (next === 'blank' && draft?.githubRepos?.length)) setReplacement(next)
+    else if (next === 'blank') clearTemplate()
+    else applyTemplate(next)
+  }
   const locked = disabled || writes.saving || writes.held
   // A local Harness is fixed at creation. Never transfer a draft's choices to a different one after a refresh.
   const selected = draft && ready.find(item => item.harness.id === draft.harnessId)
   const chosen = selected ?? (!draft || workComputer ? ready[0] : undefined)
-  const reselect = !chosen && ready.length > 0
+  const selecting = reusing && !draft?.harnessId
+  const reselect = !chosen && !selecting && ready.length > 0
   const step = chosen ? requestedStep : 1
   const activeTemplate = findAgentTemplate(templateId)
 
@@ -899,6 +990,7 @@ export function HelperCreate({
     })
   }
   const choose = (candidate: HelperCandidate) => {
+    if (reusing && !editedName) setName(suggestedHelperName(reusing.name, harnessName(candidate.harness), agents))
     setStep(1)
     setDraft(previous => ({
       ...(previous?.skills ? { skills: previous.skills } : {}),
@@ -942,6 +1034,7 @@ export function HelperCreate({
             onClose={() => setAbandon(undefined)}
             onConfirm={async () => {
               if (await writes.abandon?.(abandon)) {
+                setReusing(undefined)
                 setName('')
                 setDescription('')
                 setDraft(makeInitialDraft(ready[0], agents, undefined))
@@ -954,13 +1047,14 @@ export function HelperCreate({
   }
 
   const activeAvatar = draft?.avatar ?? (activeTemplate ? templateAvatar(activeTemplate) : firstFace(chosen?.card, agents))
-  const DutyField = activeTemplate ? TextAreaField : TextField
+  const DutyField = activeTemplate || reusing ? TextAreaField : TextField
   const identity = (
     <div className="helper-who">
       <DraftAvatarPicker
         avatar={activeAvatar}
         name={name.trim()}
         onPick={avatar => {
+          editedIdentity.current = true
           update({ avatar })
         }}
       />
@@ -969,11 +1063,13 @@ export function HelperCreate({
           className="helper-who-name"
           label={COPY.name}
           value={name}
-          maxLength={80}
-          placeholder={COPY.namePrompt}
+          maxLength={HELPER_NAME_LIMIT}
+          placeholder={reusing ? COPY.reuseName : COPY.namePrompt}
           required
           disabled={locked}
           onChange={event => {
+            editedIdentity.current = true
+            setEditedName(true)
             setName(event.target.value)
           }}
         />
@@ -985,6 +1081,7 @@ export function HelperCreate({
           placeholder={COPY.dutyPrompt}
           disabled={locked}
           onChange={(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+            editedIdentity.current = true
             setDescription(event.target.value.replaceAll('\n', ' '))
           }}
         />
@@ -1051,9 +1148,11 @@ export function HelperCreate({
   }
   const harness = chosen?.harness
   const problem = !harness
-    ? reselect
-      ? COPY.reselect
-      : COPY.empty
+    ? selecting
+      ? COPY.selectRuntime
+      : reselect
+        ? COPY.reselect
+        : COPY.empty
     : !name.trim()
       ? COPY.nameRequired
       : harness.skills
@@ -1083,7 +1182,7 @@ export function HelperCreate({
   ]
 
   const dispatchMode = canDelegateTools && effectiveDraft.canDispatchCode ? (effectiveDraft.dispatchMode ?? 'smart') : undefined
-  const chooseLabel = activeTemplate ? COPY.templateRuntime : COPY.choose
+  const chooseLabel = reusing ? COPY.selectRuntime : activeTemplate ? COPY.templateRuntime : COPY.choose
   const trimmedQuery = harnessQuery.trim().toLowerCase()
   const filteredReady = trimmedQuery
     ? ready.filter(candidate => {
@@ -1114,6 +1213,7 @@ export function HelperCreate({
         instructions={effectiveDraft.instructions}
         disabled={locked}
         onChange={persona => {
+          editedIdentity.current = true
           setDraft(previous => {
             const base = previous ?? effectiveDraft
             const { persona: _prev, ...rest } = base
@@ -1131,6 +1231,7 @@ export function HelperCreate({
         maxLength={32_000}
         disabled={locked}
         onChange={event => {
+          editedIdentity.current = true
           update({ instructions: event.target.value })
         }}
       />
@@ -1156,7 +1257,23 @@ export function HelperCreate({
       }}>
       {step === 1 && (
         <div className="helper-step-body">
-          <TemplatePicker selected={templateId} disabled={locked} onPick={applyTemplate} onClear={clearTemplate} />
+          {reusing ? (
+            <span className="agent-profile-quiet helper-reuse">{COPY.reused(escapeHiddenCharacters(reusing.name))}</span>
+          ) : (
+            <TemplatePicker selected={templateId} disabled={locked} onPick={changeTemplate} onClear={() => changeTemplate('blank')} />
+          )}
+          {replacement && !locked && (
+            <ConfirmDialog
+              title={COPY.replaceTitle}
+              message={replacement === 'blank' ? COPY.blankDetail : COPY.replaceDetail(replacement.name)}
+              confirmLabel={replacement === 'blank' ? COPY.templatesClear : COPY.replace}
+              onClose={() => setReplacement(undefined)}
+              onConfirm={async () => {
+                if (replacement === 'blank') clearTemplate()
+                else applyTemplate(replacement)
+              }}
+            />
+          )}
           {identity}
 
           <section className="agent-form-section helper-engine-section" aria-label={chooseLabel}>
@@ -1195,6 +1312,7 @@ export function HelperCreate({
                       <CandidateCard
                         key={candidate.harness.id}
                         candidate={candidate}
+                        original={reusing?.harnessId === candidate.harness.id}
                         selected={candidate.harness.id === harness?.id}
                         disabled={locked}
                         onChoose={() => {
@@ -1248,6 +1366,11 @@ export function HelperCreate({
 
           {harness && (
             <div className="helper-defaults-bar" role="group" aria-label={COPY.permissions}>
+              {reusing && !editedName && !!name && (
+                <span className="helper-reuse" role="status">
+                  <span className="helper-defaults-lead">{COPY.suggested}</span> <VisibleText text={name} />
+                </span>
+              )}
               <div className="helper-review-scope">
                 <span>{COPY.onComputer(computerLabel(access.local, hostName))}</span>
                 <BeforeActing harness={harness} mode={helperMode(harness)} choice={effectiveDraft.engineOptions} scopes={access.scopes} />
@@ -1276,8 +1399,10 @@ export function HelperCreate({
             </Button>
             <span className="agent-form-spacer" />
             <Button type="button" variant="outline" disabled={locked || !harness} className="helper-next-btn" onClick={() => goToStep(2)}>
-              <span>{activeTemplate ? COPY.reviewOptions : COPY.nextStep}</span>
-              {!activeTemplate && <ChevronRightGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />}
+              <span>{activeTemplate || reusing ? COPY.reviewOptions : COPY.nextStep}</span>
+              {!activeTemplate && !reusing && (
+                <ChevronRightGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+              )}
             </Button>
             <Button
               type="button"

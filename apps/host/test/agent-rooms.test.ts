@@ -56,6 +56,45 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+async function setupStopRoom(withPeer = false) {
+  const host = await startTestHost({ demo: true })
+  hosts.push(host)
+  const owner = await host.enroll({ listener: 'unix' })
+  const create = async (name: string) => {
+    const agent = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name, description: name, harnessId: 'standard', mode: 'agent', instructions: name, skills: [] },
+    })
+    return agent.id ?? agent.agent!.id
+  }
+  const agentId = await create('检查员')
+  const memberIds = withPeer ? [agentId, await create('记录员')] : [agentId]
+  const { room } = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+    method: 'POST',
+    body: { requestId: randomUUID(), title: '中止派发', memberIds },
+  })
+  const path = `agent-rooms/${room.room.id}`
+  const read = () => owner.json<AgentRoomDetail>(path)
+  const post = (text: string) =>
+    owner.json<{ room: AgentRoomDetail }>(`${path}/messages`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), text },
+    })
+  const stopRequest = () => ({ method: 'POST', body: { requestId: randomUUID(), action: 'stop', agentId } })
+  const stop = () => owner.request(`${path}/control`, stopRequest())
+  const stopMember = () => owner.json<AgentRoomDetail>(`${path}/control`, stopRequest())
+  const untilDetached = () => expect.poll(async () => (await read()).room.activeSpeakers ?? []).toEqual([])
+  return { bridge: host.host.bridge, owner, agentId, roomId: room.room.id, read, post, stop, stopMember, untilDetached }
+}
+
 async function waitFor<T>(fn: () => Promise<T | undefined>, timeoutMs = 12_000): Promise<T> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -2554,6 +2593,160 @@ describe('Host Agent Chat Rooms integration', () => {
     const settledFlip = observations.observe({ ...baseTask, status: 'idle', live: undefined }, [], facts, 3)
     expect(settledFlip.summaryChanged).toBe(true)
   })
+
+  it.each(['before', 'after'] as const)(
+    'acknowledges a room stop only after cleanup when stopped %s driver acceptance',
+    SLOW,
+    async timing => {
+      const { bridge, owner, agentId, roomId, post, stopMember, untilDetached } = await setupStopRoom()
+
+      // Hold the handoff on either side of the real driver. A stop must withdraw an unaccepted turn
+      // or wait for the newly accepted session to be retired, even though it has no room binding yet.
+      const held = deferred()
+      const release = deferred()
+      const create = bridge.createTask.bind(bridge)
+      const creation = vi.spyOn(bridge, 'createTask').mockImplementationOnce(async input => {
+        if (timing === 'before') {
+          held.resolve()
+          await release.promise
+        }
+        const result = await create(input)
+        if (timing === 'after') {
+          held.resolve()
+          await release.promise
+        }
+        return result
+      })
+      try {
+        const posted = await post('@检查员 请检查')
+        expect(posted.room.room.activeSpeakers?.some(s => s.agentId === agentId)).toBe(true)
+        await held.promise
+        const stopping = stopMember()
+        await untilDetached()
+        release.resolve()
+        const stopped = await stopping
+        expect(stopped.messages.find(m => m.author.kind === 'agent')?.status).toBe('cancelled')
+        const snapshot = await owner.json<AppSnapshot>('snapshot')
+        expect(snapshot.tasks.some(t => t.roomOf?.roomId === roomId)).toBe(false)
+        if (timing === 'before') {
+          await expect(creation.mock.results[0].value).rejects.toMatchObject({ code: 'cancelled-before-send' })
+        } else {
+          await expect(creation.mock.results[0].value).resolves.toHaveProperty('sessionId')
+        }
+      } finally {
+        release.resolve()
+        creation.mockRestore()
+      }
+    },
+  )
+
+  it('waits for a repeated stop without blocking another room member', SLOW, async () => {
+    const { bridge, post, agentId, read, stopMember, untilDetached } = await setupStopRoom(true)
+    const held = deferred()
+    const release = deferred()
+    const create = bridge.createTask.bind(bridge)
+    const creation = vi.spyOn(bridge, 'createTask').mockImplementationOnce(async input => {
+      const result = await create(input)
+      held.resolve()
+      await release.promise
+      return result
+    })
+    let returned = false
+    const stop = async () => {
+      const result = await stopMember()
+      returned = true
+      return result
+    }
+    try {
+      await post('@检查员 请检查')
+      await held.promise
+      const first = stop()
+      await untilDetached()
+      const again = stop()
+      await post('@记录员 请记录')
+      await waitFor(async () => {
+        const { messages } = await read()
+        return messages.find(m => m.author.kind === 'agent' && m.author.agentId !== agentId && m.status === 'completed')
+      })
+      expect(returned).toBe(false)
+      release.resolve()
+      for (const result of await Promise.all([first, again])) {
+        expect(result.messages.find(m => m.author.kind === 'agent' && m.author.agentId === agentId)?.status).toBe('cancelled')
+      }
+    } finally {
+      release.resolve()
+      creation.mockRestore()
+    }
+  })
+
+  it.each(['interrupted', 'newer', 'unconfirmed'] as const)(
+    'checks the exact room turn after an early stop when the reused session is %s',
+    SLOW,
+    async currentRun => {
+      const { bridge, post, read, stop, stopMember } = await setupStopRoom()
+      await post('请检查')
+      const sessionId = await waitFor(async () => {
+        const current = await read()
+        return current.messages.some(m => m.status === 'completed' && m.author.kind === 'agent') ? current.members[0]?.sessionId : undefined
+      })
+
+      // Hold the second submission at the driver boundary. The first stop sees no reserved run yet.
+      const accepted = deferred()
+      const firstStop = deferred()
+      const release = deferred()
+      const send = bridge.prompt.bind(bridge)
+      const cancelRun = bridge.cancel.bind(bridge)
+      const prompt = vi.spyOn(bridge, 'prompt').mockImplementationOnce(async (...args) => {
+        await send(...args)
+        accepted.resolve()
+        await release.promise
+      })
+      const cancel = vi.spyOn(bridge, 'cancel').mockImplementationOnce(async () => {
+        firstStop.resolve()
+        return false
+      })
+      try {
+        await post('请运行长任务')
+        await accepted.promise
+        const { runId } = await bridge.summary(sessionId)
+        expect(runId).toBeTruthy()
+        if (currentRun === 'unconfirmed') cancel.mockResolvedValueOnce(false)
+        const stopping = stop()
+        await firstStop.promise
+        if (currentRun === 'newer') {
+          await cancelRun(sessionId, { runId })
+          await send(sessionId, '运行另一个长任务', randomUUID())
+        }
+        release.resolve()
+        const response = await stopping
+        if (currentRun === 'unconfirmed') {
+          expect(response.status).toBe(409)
+          expect((await bridge.summary(sessionId)).status).toBe('running')
+          await stopMember()
+          expect((await bridge.summary(sessionId)).status).toBe('cancelled')
+          return
+        }
+        expect(response.status).toBe(200)
+        const stopped = await read()
+        expect(stopped.members[0]?.sessionId).toBe(sessionId)
+        expect(stopped.messages.at(-1)?.status).toBe('cancelled')
+        const summary = await bridge.summary(sessionId)
+        if (currentRun === 'newer') {
+          expect(summary.runId).not.toBe(runId)
+          expect(summary.status).toBe('running')
+          expect(cancel).toHaveBeenCalledTimes(1)
+          await cancelRun(sessionId)
+        } else {
+          expect(summary.status).toBe('cancelled')
+          expect(cancel).toHaveBeenLastCalledWith(sessionId, { runId })
+        }
+      } finally {
+        release.resolve()
+        prompt.mockRestore()
+        cancel.mockRestore()
+      }
+    },
+  )
 
   it(
     'returns HTTP 201 immediately with starting placeholders, streams scoped agent-room.live frames without leaking to narrow devices, and retires orphan sessions on mid-startup stop',

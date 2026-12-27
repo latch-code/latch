@@ -1802,6 +1802,7 @@ export function useShellLayout({
     }
     return recipients.toSorted((a, b) => (chats.get(b.id)?.updatedAt ?? '').localeCompare(chats.get(a.id)?.updatedAt ?? ''))
   }, [projectBrowserVisible, projectWorkAllowed, access, connection, snapshot, catalog])
+  const pushedDraft = useRef<string | null>(null)
   /**
    * Puts `text` in the draft of `owner`'s fixed chat and opens it, never sending: the first message's draft while the chat
    * is empty, after what the open chat's input holds otherwise.
@@ -1829,7 +1830,8 @@ export function useShellLayout({
         chat.sessionId,
         () => {
           onFilled?.()
-          focusNextFrame(composerRef)
+          if (phone) pushedDraft.current = chat.sessionId
+          else if (!coarse) focusNextFrame(composerRef)
         },
         { appendDraft: text },
       )
@@ -3181,7 +3183,9 @@ export function useShellLayout({
           setFileExpanded(false)
           if (last) {
             setInfoPage(false)
-            if (pageMode || !sessionPanelOpen) returnFocus(() => panelToggle.current)
+            // The composer can already own focus when the file shortcut runs. A delayed return would steal it back.
+            const input = (route.start ? homeComposerRef : composerRef).current
+            if ((pageMode || !sessionPanelOpen) && !input?.element.contains(document.activeElement)) returnFocus(() => panelToggle.current)
           }
         })
       }
@@ -4270,11 +4274,19 @@ export function useShellLayout({
   // away), so the page takes it at its way back, as a settings page does; focus already on the page, or in a dialog
   // still open, stays where it is.
   useEffect(() => {
+    const editing = pushedDraft.current === selectedId
+    pushedDraft.current = null
     if (!phone || selectedId === null || !pushed) return
     const focused = document.activeElement
     if (focused && (main.current?.contains(focused) || focused.closest('dialog[open]'))) return
+    // A keyboard user explicitly opening a draft can type immediately. Touch keeps the software keyboard down.
+    const input = composerRef.current
+    if (editing && !coarse && input && !input.disabled && main.current?.contains(input.element)) {
+      input.focus({ preventScroll: true })
+      return
+    }
     main.current?.querySelector<HTMLElement>('.topbar[data-phone] .topbar-back')?.focus({ preventScroll: true })
-  }, [phone, selectedId, pushed, main])
+  }, [phone, selectedId, pushed, main, composerRef, coarse])
 
   return {
     ...session,
