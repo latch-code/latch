@@ -310,7 +310,10 @@ describe('the browser tools of an external harness, through latch-browser and th
     const { sessionId: queuedSession } = await device.confirmedJson<{ sessionId: string }>('tasks', {
       body: { requestId: randomUUID(), harnessId: queuedId, mode: 'agent', prompt: 'echo turn one running' },
     })
-    await expect.poll(async () => (await device.json<TaskDetail>(`tasks/${queuedSession}`)).summary.status).toBe('running')
+    await waitFor(
+      () => device.json<TaskDetail>(`tasks/${queuedSession}`),
+      detail => detail.summary.status === 'running',
+    )
 
     const { reference: queuedRef } = await device.json<{ reference: string }>(`tasks/${queuedSession}/conversation-references`, {
       body: { source, history: 'all-settled', requestId: randomUUID() },
@@ -329,9 +332,10 @@ describe('the browser tools of an external harness, through latch-browser and th
 
     await writeFile(releaseTurnOneFile, 'ok')
     const afterQueued = await settled(device, queuedSession)
-    await expect
-      .poll(async () => (await device.json<TaskDetail>(`tasks/${queuedSession}`)).messages.filter(m => m.role === 'assistant').length)
-      .toBe(2)
+    await waitFor(
+      () => device.json<TaskDetail>(`tasks/${queuedSession}`),
+      detail => detail.messages.filter(m => m.role === 'assistant').length === 2,
+    )
     const completedQueued = await settled(device, queuedSession)
     expect(afterQueued.canReferenceConversation).toBe(true)
     expect(completedQueued.queue ?? []).toEqual([])
