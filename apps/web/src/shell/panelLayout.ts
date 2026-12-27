@@ -1,18 +1,21 @@
 import { MOTION } from '@latch-code/ui'
 
-/** A sheet leaves this much of the window beside it, so what is under it still shows. */
-const SHEET_GAP = 52
+/** Match the visible edge and outer margin of a floating inspector in layout.css. */
+const SHEET_GAP = 52 + 8
 /** A tablet's navigation rail in the 侧栏 layout. */
 export const TABLET_RAIL = 60
-/** The sidebar: 264 by default, 220 to 400, snapping shut when dragged narrower than 160. */
+/** The sidebar: 264 by default, snapping shut when dragged narrower than 160. */
 export const SIDEBAR_DEFAULT = 264
 export const SIDEBAR_MIN = 220
-export const SIDEBAR_MAX = 400
 const SIDEBAR_SNAP = 160
 /** How long a drag that snaps the panel shut or open lets its track slide: --m-panel and a frame. */
 export const SIDEBAR_SNAP_MS = MOTION.panel + 20
-/** The right panel: 520 by default, from 360 up to 70% of the window. */
+/** The right panel: 520 by default, taking at most the space left by the conversation. */
 export const RIGHT_PANEL_DEFAULT = 520
+/** Project tasks open beside the composer, independently of the last session's files or diff. */
+export const PROJECT_PANEL_DEFAULT = 400
+export const PROFILE_DEFAULT = 400
+export const AGENT_PANEL_MIN = 320
 export const RIGHT_PANEL_MIN = 360
 export const DOCK_DEFAULT = 220
 export const DOCK_MIN = 140
@@ -21,7 +24,6 @@ export const DOCK_MAX = 680
 const CHANGES_PANEL = 660
 const CHANGES_PANEL_TREE = 860
 const CHANGES_SHEET = 420
-const RIGHT_PANEL_MAX_SHARE = 0.7
 /**
  * The conversation, and with it the session's title in its head, stays at least this wide: the right panel gives way to
  * it down to its own minimum, and below that floats over it.
@@ -36,46 +38,55 @@ export interface SidebarPreference {
 }
 
 export interface RightPanelPreference {
-  /** Opened by the person; it starts closed. */
+  /** Whether to show the panel when it fits beside the conversation. */
   open: boolean
   /** The dragged width; absent means the default. */
   width?: number
 }
 
 const field = (value: unknown, key: string): unknown => (typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined)
-const wholeBetween = (value: unknown, min: number, max: number): number | undefined =>
-  typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : undefined
+/** Save the chosen size across displays. Only layout clamps it to the current window. */
+export const panelWidthPreference = (value: unknown, min: number): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= min ? value : undefined
 
 export function parseSidebarPreference(value: unknown): SidebarPreference {
-  const width = wholeBetween(field(value, 'width'), SIDEBAR_MIN, SIDEBAR_MAX)
+  const width = panelWidthPreference(field(value, 'width'), SIDEBAR_MIN)
   return { ...(width !== undefined ? { width } : {}), collapsed: field(value, 'collapsed') === true }
 }
 
-export function parseRightPanelPreference(value: unknown): RightPanelPreference {
-  const width = wholeBetween(field(value, 'width'), RIGHT_PANEL_MIN, 4096)
-  return { open: field(value, 'open') === true, ...(width !== undefined ? { width } : {}) }
+export function parseRightPanelPreference(value: unknown, defaultOpen = false): RightPanelPreference {
+  const open = field(value, 'open')
+  const width = panelWidthPreference(field(value, 'width'), RIGHT_PANEL_MIN)
+  return { open: typeof open === 'boolean' ? open : defaultOpen, ...(width !== undefined ? { width } : {}) }
 }
 
 /** The widest the sidebar may be: the conversation keeps its minimum and whatever stands on its far side. */
-export function sidebarMax(windowWidth: number, beside = 0): number {
-  return Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, windowWidth - CONVERSATION_MIN - beside))
+export function sidebarMax(windowWidth: number, beside = 0, mainMin = CONVERSATION_MIN): number {
+  return Math.max(SIDEBAR_MIN, windowWidth - mainMin - beside)
 }
 
-export function clampSidebar(width: number, windowWidth: number, beside = 0): number {
-  return Math.round(Math.min(Math.max(width, SIDEBAR_MIN), sidebarMax(windowWidth, beside)))
+export function clampSidebar(width: number, windowWidth: number, beside = 0, mainMin = CONVERSATION_MIN): number {
+  return Math.round(Math.min(Math.max(width, SIDEBAR_MIN), sidebarMax(windowWidth, beside, mainMin)))
 }
 
 /** What a drag position or key means for the panel: a width, or shut when dragged past the snap point. */
-export function sidebarAfterDrag(raw: number, windowWidth: number, beside = 0): { collapsed: true } | { collapsed: false; width: number } {
-  return raw < SIDEBAR_SNAP ? { collapsed: true } : { collapsed: false, width: clampSidebar(raw, windowWidth, beside) }
+export function sidebarAfterDrag(
+  raw: number,
+  windowWidth: number,
+  beside = 0,
+  mainMin = CONVERSATION_MIN,
+): { collapsed: true } | { collapsed: false; width: number } {
+  return raw < SIDEBAR_SNAP ? { collapsed: true } : { collapsed: false, width: clampSidebar(raw, windowWidth, beside, mainMin) }
 }
 
-export function rightPanelMax(windowWidth: number): number {
-  return Math.max(RIGHT_PANEL_MIN, Math.round(windowWidth * RIGHT_PANEL_MAX_SHARE))
+/** A docked column also leaves room for the sidebar and the conversation. */
+export function rightPanelMax(windowWidth: number, left = 0, min = RIGHT_PANEL_MIN): number {
+  const room = windowWidth - left - CONVERSATION_MIN
+  return room >= min ? room : Math.max(min, windowWidth - left - SHEET_GAP)
 }
 
-export function clampRightPanel(width: number, windowWidth: number): number {
-  return Math.round(Math.min(Math.max(width, RIGHT_PANEL_MIN), rightPanelMax(windowWidth)))
+export function clampRightPanel(width: number, windowWidth: number, left = 0, min = RIGHT_PANEL_MIN): number {
+  return Math.round(Math.min(Math.max(width, min), rightPanelMax(windowWidth, left, min)))
 }
 
 /** A short window lends the dock less space so the composer and a strip of dialogue remain reachable. */
@@ -102,10 +113,19 @@ export function changesPanelWidth(windowWidth: number, left: number, tree = fals
 }
 
 /** Where the open right panel goes; `left` is what stands beside the conversation on its other side (the sidebar). */
-export function placeRightPanel({ windowWidth, width, left }: { windowWidth: number; width?: number; left: number }): RightPanelPlacement {
+export function placeRightPanel({
+  windowWidth,
+  width,
+  left,
+  min = RIGHT_PANEL_MIN,
+}: {
+  windowWidth: number
+  width?: number
+  left: number
+  min?: number
+}): RightPanelPlacement {
   if (windowWidth < TABLET_FROM) return { kind: 'page' }
-  const wanted = clampRightPanel(width ?? RIGHT_PANEL_DEFAULT, windowWidth)
+  const wanted = clampRightPanel(width ?? RIGHT_PANEL_DEFAULT, windowWidth, left, min)
   const room = windowWidth - left - CONVERSATION_MIN
-  if (room >= RIGHT_PANEL_MIN) return { kind: 'column', width: Math.min(wanted, room) }
-  return { kind: 'sheet', width: Math.min(wanted, windowWidth - SHEET_GAP) }
+  return { kind: room >= min ? 'column' : 'sheet', width: wanted }
 }

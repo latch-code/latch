@@ -72,7 +72,9 @@ import { conversationShown } from '../composer/useArmed.ts'
 import {
   RIGHT_PANEL_DEFAULT,
   RIGHT_PANEL_MIN,
+  AGENT_PANEL_MIN,
   CONVERSATION_MIN,
+  PROFILE_DEFAULT,
   rightPanelMax,
   DOCK_DEFAULT,
   DOCK_MIN,
@@ -88,6 +90,7 @@ import {
   sidebarAfterDrag,
   sidebarMax,
 } from './panelLayout.ts'
+import { usePanelResize } from './usePanelResize.ts'
 import {
   backRoute,
   focusOverviewDraft,
@@ -127,7 +130,7 @@ import { useSessionHandoffs } from '../handoffs/useHandoffs.ts'
 import { writeFailure } from '../handoffs/model.ts'
 import { errorMessage, newRequestId, setErrorComputer } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
-import { useHostRegistry } from '../core/hostRegistry.tsx'
+import { useHostRegistry, type StageColumn } from '../core/hostRegistry.tsx'
 import { isActionRequiredEntry, mergeRemoteNotifications, projectReadKey, queueEntries } from '../core/notificationCenter.ts'
 import type { Handoff } from '@latch-code/protocol'
 import { inboxOf } from '../core/inbox.ts'
@@ -713,7 +716,6 @@ export function useShellLayout({
   /** The right panel's edge is being dragged; its width goes straight to the page. */
   const [inspectorDrag, setInspectorDrag] = useState(false)
   const inspectorDragWidthRef = useRef<number | null>(null)
-  const inspectorRafRef = useRef(0)
   const [dockDrag, setDockDrag] = useState(false)
   const dockDragHeightRef = useRef<number | null>(null)
   const dockRafRef = useRef(0)
@@ -762,7 +764,6 @@ export function useShellLayout({
       clearTimeout(snapTimer.current)
       clearTimeout(popTimer.current)
       cancelAnimationFrame(sidebarRafRef.current)
-      cancelAnimationFrame(inspectorRafRef.current)
       cancelAnimationFrame(dockRafRef.current)
     },
     [],
@@ -1252,7 +1253,11 @@ export function useShellLayout({
     setOutputsTarget(undefined)
   }, [contextKey, fileAuthority])
   const storedSidebar = preferences.sidebar.width ?? SIDEBAR_DEFAULT
-  const sidebarWidth = clampSidebar(storedSidebar, windowWidth)
+  // Projects, Agent profiles and rooms own their columns outside the session grid.
+  const [inlinePanel, setInlinePanel] = useState<StageColumn>()
+  const [stageColumn, setStageColumn] = useState<StageColumn>()
+  const adjacent = remoteStageActive ? stageColumn : onStage ? inlinePanel : undefined
+  const sidebarWidth = clampSidebar(storedSidebar, windowWidth, adjacent?.min, adjacent?.mainMin)
   // The window has one sidebar: a layer lays its title row out by whether this Mac's is open beside it.
   const sidebarCollapsed = layer ? (frame?.sidebarShut ?? false) : sidebarShut
   // What stands left of the conversation: the open sidebar, or a tablet's rail.
@@ -1267,16 +1272,13 @@ export function useShellLayout({
   const homeInspectorOpen = homeInspector && draftFilesOpen
   const showingChanges = panelSelected === 'changes'
   const showingFileDiff = fileTabs.active?.target.view === 'changes'
-  const agentProfileSized =
-    !phone
-    && (profileShown !== null || profileRetained !== null)
-    && (route.entry === 'agents' || (route.entry === 'sessions' && !fileTabs.active && panelSelected === undefined))
-  const panelWidth =
-    preferences.rightPanel.width
-    ?? (inspectedSubagentId
-      ? RIGHT_PANEL_DEFAULT
-      : profileColumn || agentProfileSized
-        ? 400
+  const profileWidth = preferences.agentProfileWidth ?? PROFILE_DEFAULT
+  const inspectorMin = profileColumn ? AGENT_PANEL_MIN : RIGHT_PANEL_MIN
+  const panelWidth = profileColumn
+    ? profileWidth
+    : (preferences.rightPanel.width
+      ?? (inspectedSubagentId
+        ? RIGHT_PANEL_DEFAULT
         : homeInspector
           ? undefined
           : showingChanges || showingFileDiff
@@ -1287,9 +1289,10 @@ export function useShellLayout({
               )
             : !fileTabs.active && (panelSelected === undefined || panelSelected === 'overview')
               ? 400
-              : undefined)
+              : undefined))
   const placed = placeRightPanel({
     windowWidth,
+    min: inspectorMin,
     ...(panelWidth !== undefined ? { width: panelWidth } : {}),
     left: panelLeft,
   })
@@ -1337,12 +1340,15 @@ export function useShellLayout({
                 || panelSelected !== undefined)))))
   const workspacePanelOpen = workspaceColumnOpen || (pageMode && panelPageOpen)
   const columnOpen = workspaceColumnOpen || (hasColumn && inspectedSubagentId !== null)
-  const inspectorWidth = placement !== null && placement.kind !== 'page' ? placement.width : RIGHT_PANEL_DEFAULT
+  // Keep the profile's layout stable until it has finished sliding out.
+  const inspectorWidth =
+    !workspacePanelOpen && profileRetained && route.entry === 'sessions'
+      ? clampRightPanel(profileWidth, windowWidth, panelLeft, AGENT_PANEL_MIN)
+      : placement !== null && placement.kind !== 'page'
+        ? placement.width
+        : RIGHT_PANEL_DEFAULT
   // Beside the conversation the panel widens only as far as the conversation keeps its minimum.
-  const inspectorMax =
-    placement?.kind === 'column'
-      ? Math.max(RIGHT_PANEL_MIN, Math.min(rightPanelMax(windowWidth), windowWidth - panelLeft - CONVERSATION_MIN))
-      : rightPanelMax(windowWidth)
+  const inspectorMax = rightPanelMax(windowWidth, panelLeft, inspectorMin)
   const drawer = useDrawer({
     enabled: drawerMode && !board,
     navigation,
@@ -2919,8 +2925,15 @@ export function useShellLayout({
     || attachmentDraft.preparing
     || (route.start ? session.homeComposerState.gate : gate).kind !== 'open'
   // The open column stands beside the conversation, which keeps its minimum width between the two.
-  const inspectorBeside = columnOpen && placement?.kind === 'column' && !marketplace ? inspectorWidth : 0
-  const sidebarLimit = sidebarMax(windowWidth, inspectorBeside)
+  const inspectorBeside =
+    adjacent?.width ?? (onStage && route.entry === 'sessions' && columnOpen && placement?.kind === 'column' ? inspectorWidth : 0)
+  const sidebarLimit = sidebarMax(windowWidth, inspectorBeside, adjacent?.mainMin)
+  const reportColumn = frame?.setStageColumn
+  useLayoutEffect(() => {
+    if (!reportColumn || !onStage || !inspectorBeside) return undefined
+    reportColumn(adjacent ?? { width: inspectorBeside, min: 0, mainMin: CONVERSATION_MIN })
+    return () => reportColumn(undefined)
+  }, [reportColumn, onStage, inspectorBeside, adjacent])
   const setSidebarShut = (shut: boolean) => {
     saveSidebar({ collapsed: shut })
   }
@@ -3040,6 +3053,7 @@ export function useShellLayout({
       returnFromInbox,
       ...(computerFocus ? { computerFocus } : {}),
       stageLeft: panelLeft,
+      setStageColumn,
       sidebarShut: frameShut,
       toggleSidebar: frameSidebar,
       openSettings: frameSettings,
@@ -3088,7 +3102,7 @@ export function useShellLayout({
     saveSidebar({ width: null, collapsed: false })
   }
   const resizeSidebar = (raw: number, step: ResizePhase) => {
-    const next = sidebarAfterDrag(raw, windowWidth, inspectorBeside)
+    const next = sidebarAfterDrag(raw, windowWidth, inspectorBeside, adjacent?.mainMin)
     if (step === 'drag') {
       const currentCollapsed = sidebarDragCollapsedRef.current ?? sidebarCollapsed
       // Passing the snap point either way slides the column; widths in between follow the pointer at 1 layout per vsync.
@@ -3129,6 +3143,7 @@ export function useShellLayout({
     sidebarDragCollapsedRef.current = null
     sidebarDragWidthRef.current = null
     setSidebarDrag(null)
+    if (!next.collapsed && !preferences.sidebar.collapsed && next.width === sidebarWidth) return
     saveSidebar(next.collapsed ? { collapsed: true } : { width: next.width, collapsed: false })
   }
   const setColumnOpen = (open: boolean) => {
@@ -3726,41 +3741,39 @@ export function useShellLayout({
   useEffect(() => {
     if (phone) setShortcutsOpen(false)
   }, [phone])
-  const startInspectorDrag = () => {
-    inspectorDragWidthRef.current = inspectorWidth
-    appShell.current?.setAttribute('data-resizing', '')
-    setInspectorDrag(true)
-  }
-  const resizeInspector = (raw: number, step: ResizePhase) => {
-    const width = Math.min(clampRightPanel(raw, windowWidth), inspectorMax)
-    if (step === 'drag') {
-      inspectorDragWidthRef.current = width
+  const inspectorResize = usePanelResize({
+    width: inspectorWidth,
+    min: inspectorMin,
+    max: inspectorMax,
+    begin() {
+      inspectorDragWidthRef.current = inspectorWidth
       appShell.current?.setAttribute('data-resizing', '')
-      if (!inspectorDrag) setInspectorDrag(true)
-      if (!inspectorRafRef.current) {
-        inspectorRafRef.current = requestAnimationFrame(() => {
-          inspectorRafRef.current = 0
-          const live = inspectorDragWidthRef.current
-          if (live === null || !appShell.current) return
-          // A sheet stands out of the grid, so its track stays shut until the drop places it.
-          if (placed.kind === 'column') appShell.current.style.setProperty('--inspector-width', `${live}px`)
-          appShell.current.style.setProperty('--inspector-open-width', `${live}px`)
-        })
+      setInspectorDrag(true)
+    },
+    paint(width, phase) {
+      if (phase === 'commit') {
+        inspectorDragWidthRef.current = null
+        setInspectorDrag(false)
+        return
       }
-      return
-    }
-    cancelAnimationFrame(inspectorRafRef.current)
-    inspectorRafRef.current = 0
-    inspectorDragWidthRef.current = null
-    setInspectorDrag(false)
-    // Resizing is an explicit open intent, including when the chosen width turns the column into a sheet.
-    if (!profileColumn) {
-      setInfoPage(true)
-      if (!hasStart) setColumnOpen(true)
-    }
-    setPreference('rightPanel', { ...preferences.rightPanel, width })
-  }
+      inspectorDragWidthRef.current = width
+      const style = appShell.current?.style
+      // A sheet stands outside the grid, so its track stays shut.
+      if (placed.kind === 'column') style?.setProperty('--inspector-width', width + 'px')
+      style?.setProperty('--inspector-open-width', width + 'px')
+    },
+    save(width) {
+      if (profileColumn) return setPreference('agentProfileWidth', width)
+      // A shortcut may already have closed the panel before its handle unmounted.
+      if (appShell.current?.hasAttribute('data-inspector')) {
+        setInfoPage(true)
+        if (!hasStart) setColumnOpen(true)
+      }
+      setPreference('rightPanel', { ...preferences.rightPanel, width })
+    },
+  })
   const resetInspector = () => {
+    if (profileColumn) return setPreference('agentProfileWidth', undefined)
     const { width: _width, ...rest } = preferences.rightPanel
     setPreference('rightPanel', rest)
   }
@@ -4822,7 +4835,6 @@ export function useShellLayout({
     setPushed,
     popTimer,
     inspectorDrag,
-    setInspectorDrag,
     sidebarShut,
     sidebarSnapping,
     setSidebarSnapping,
@@ -4955,7 +4967,6 @@ export function useShellLayout({
     pageMode,
     columnOpen,
     workspacePanelOpen,
-    inspectorWidth,
     sidebarCollapsed,
     drawer,
     focusAfterToggle,
@@ -5084,6 +5095,7 @@ export function useShellLayout({
     newChoicesLocked,
     canAddComputer,
     inspectorBeside,
+    setInlinePanel,
     sidebarLimit,
     sidebarWidth,
     liveSidebarWidth: sidebarDragWidthRef.current ?? sidebarWidth,
@@ -5095,11 +5107,9 @@ export function useShellLayout({
     resizeSidebar,
     setColumnOpen,
     togglePanel,
-    inspectorMax,
     conversationWidth: windowWidth - panelLeft - (columnOpen && placement?.kind === 'column' ? inspectorWidth : 0),
     workbenchKeys,
-    startInspectorDrag,
-    resizeInspector,
+    inspectorResize,
     revealContextRow,
     inspectedSubagentId,
     inspectSubagent,

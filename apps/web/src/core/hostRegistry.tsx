@@ -49,6 +49,13 @@ export interface RemoteProjectDialogRequest {
   readonly onAdded?: (workspaceId: string) => void
 }
 
+/** Only geometry crosses from the visible workbench to the window's shared sidebar. */
+export interface StageColumn {
+  width: number
+  min: number
+  mainMin: number
+}
+
 /**
  * What this Mac's shell does for another computer's workbench: the window has one sidebar, one Settings and one search,
  * and they are this Mac's page's own. A workbench on stage asks for them here instead of drawing its own.
@@ -60,6 +67,7 @@ export interface ShellFrame {
   readonly computerFocus?: string
   /** Width of what stands left of the stage: the open sidebar, a narrow window's rail, or nothing. */
   readonly stageLeft: number
+  setStageColumn(column: StageColumn | undefined): void
   /** The sidebar is shut, or a drawer: the workbench's title row then holds the way to open it. */
   readonly sidebarShut: boolean
   toggleSidebar(): void

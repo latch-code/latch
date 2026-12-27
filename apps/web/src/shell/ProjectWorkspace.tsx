@@ -1,20 +1,24 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, PanelRight, Plus, Terminal, MessagesSquare, X, FolderGit2, FilePenLine } from 'lucide-react'
-import { Button, IconButton, Menu, Modal, StatusPill, type MenuTriggerProps } from '@latch-code/ui'
+import { Button, IconButton, Menu, Modal, ResizeHandle, StatusPill, type MenuTriggerProps } from '@latch-code/ui'
 import type { WorkspaceInfo } from '@latch-code/protocol'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useVisualViewportFit } from '../hooks/useVisualViewportFit.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
+import { currentShell } from '../core/shell.ts'
+import { useShortcutBindings } from '../core/shortcutBindings.ts'
+import { readPreferences, setPreference } from '../preferences.ts'
+import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { ProjectIcon, projectName } from '../projects.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useProjectBranch } from '../components/projectTree.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { findAgent } from '../agents/model.ts'
 import { WorkBoardNew, type NewMode } from '../board/WorkBoardNew.tsx'
-import { placeRightPanel } from './panelLayout.ts'
+import { CONVERSATION_MIN, placeRightPanel, PROJECT_PANEL_DEFAULT, RIGHT_PANEL_MIN, rightPanelMax } from './panelLayout.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DraftFilePanel } from './DraftFilePanel.tsx'
 import { ProjectSettings, ProjectError, type ProjectSettingPage } from './ProjectSettings.tsx'
@@ -29,6 +33,7 @@ import { ProjectBrief } from './ProjectBrief.tsx'
 import { ProjectTasks } from './ProjectTasks.tsx'
 import { cardsInProject, type ProjectFocus, type ProjectPanelTab } from './projectCards.ts'
 import { useProjectController, type ProjectBuffers } from './useProjectController.ts'
+import { usePanelResize } from './usePanelResize.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import '../styles/lazy/project.css'
 
@@ -48,6 +53,7 @@ const COPY = defineCopy(
     changes: '改动',
     routines: '定时任务',
     panel: '项目面板',
+    panelWidth: '调整项目面板宽度',
     role: '指定统筹 Agent',
     roleTitle: '项目统筹与记忆',
     new: '新建任务',
@@ -96,6 +102,7 @@ const COPY = defineCopy(
     changes: 'Changes',
     routines: 'Schedules',
     panel: 'Project panel',
+    panelWidth: 'Resize project panel',
     role: 'Assign coordinator',
     roleTitle: 'Project coordinator and memory',
     new: 'New task',
@@ -140,8 +147,9 @@ interface Props {
 }
 
 export default function ProjectWorkspace({ shell, workspace, buffers, children, onBack }: Props) {
-  const { route, phone, snapshot, access } = shell
-  useVisualViewportFit(shell.appShell, shell.coarse && shell.onStage && !shell.layer && !shell.settings && !shell.board, true)
+  const { route, phone, snapshot, access, appShell, panelLeft, windowWidth } = shell
+  useShortcutBindings()
+  useVisualViewportFit(appShell, shell.coarse && shell.onStage && !shell.layer && !shell.settings && !shell.board, true)
   const id = workspace.id
   const name = projectName(workspace)
   const state = useProjectController(shell, id, buffers)
@@ -172,50 +180,71 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const [tab, setTab] = useState<ProjectPanelTab>('tasks')
   const [filter, setFilter] = useState<ProjectFilter>({})
   const [focus, setFocus] = useState<ProjectFocus | undefined>(route.projectItemId ? { id: route.projectItemId } : undefined)
-  const [panel, setPanel] = useState<boolean | undefined>(route.projectItemId ? true : undefined)
+  // Visiting a task or file can reveal the panel without overriding a hidden column on the next project.
+  const [revealed, setRevealed] = useState(!!route.projectItemId)
   const [compose, setCompose] = useState<{ mode: NewMode; since: ShellState['submission']['acceptedStartMessage'] }>()
-  const preference = shell.preferences.rightPanel.width
-  const place = placeRightPanel({ windowWidth: shell.windowWidth, left: shell.panelLeft, ...(preference ? { width: preference } : {}) })
+  const preference = shell.preferences.projectPanel
+  const place = placeRightPanel({ windowWidth, left: panelLeft, width: preference.width ?? PROJECT_PANEL_DEFAULT })
   const column = place.kind === 'column'
   const [lastPlace, setLastPlace] = useState(place.kind)
   if (lastPlace !== place.kind) {
     setLastPlace(place.kind)
     // Entering a narrower layout must never put a modal on top of a live conversation.
-    setPanel(undefined)
+    setRevealed(false)
   }
-  const open = lastPlace === place.kind ? (panel ?? column) : column
+  const open = (column && preference.open) || (lastPlace === place.kind && revealed)
   const takeOver = open && phone
   const phoneTasks = takeOver && tab !== 'files'
   const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose)
-  const topWidth = column && open && shell.windowWidth >= 1280 && !shell.sidebarCollapsed ? place.width : 0
-  const { draftFilesOpen, setDraftFilesOpen } = shell
+  const width = column && open ? place.width : 0
+  const maxWidth = rightPanelMax(windowWidth, panelLeft)
+  const wide = windowWidth >= 1280 && !shell.sidebarCollapsed && shell.onStage
+  const { draftFilesOpen, setDraftFilesOpen, setInlinePanel } = shell
+  const body = useRef<HTMLDivElement>(null)
+  const title = shell.titleSlot?.closest<HTMLElement>('.titlebar')
+  const paintWidth = useStableCallback((next: number) => {
+    // The grid and the title row share an edge. Keep the changing measure out of the rest of the shell.
+    if (!body.current?.hasAttribute('data-dual')) return
+    body.current.style.setProperty('--project-panel-width', next + 'px')
+    if (wide && title) title.style.setProperty('--project-panel-width', next + 'px')
+  })
+  const resizePanel = usePanelResize({
+    width,
+    min: RIGHT_PANEL_MIN,
+    max: maxWidth,
+    paint: paintWidth,
+    // A shortcut can close the column before the handle commits its last drag.
+    save: next => setPreference('projectPanel', { ...readPreferences().projectPanel, width: next }),
+  })
   useLayoutEffect(() => {
-    const frame = shell.titleSlot?.closest<HTMLElement>('.app-shell')
-    if (!frame || !topWidth || !shell.onStage) return undefined
-    frame.style.setProperty('--project-panel-width', topWidth + 'px')
-    frame.setAttribute('data-project-wide', '')
+    if (!width || !shell.onStage) return undefined
+    const frame = appShell.current
+    setInlinePanel({ width, min: 0, mainMin: CONVERSATION_MIN })
+    paintWidth(width)
+    if (wide) frame?.setAttribute('data-project-wide', '')
     return () => {
-      frame.style.removeProperty('--project-panel-width')
-      frame.removeAttribute('data-project-wide')
+      title?.style.removeProperty('--project-panel-width')
+      frame?.removeAttribute('data-project-wide')
+      setInlinePanel(undefined)
     }
-  }, [shell.titleSlot, topWidth, shell.onStage])
+  }, [appShell, title, shell.onStage, setInlinePanel, width, wide, paintWidth])
   const active = state.detail?.milestone
   const show = useStableCallback((next: ProjectPanelTab, where?: ProjectFocus) => {
-    setPanel(true)
+    setRevealed(true)
     setTab(next)
     setFilter({})
     setFocus(where)
   })
   const go = useStableCallback((where?: ProjectFocus) => show('tasks', where))
   const close = useStableCallback(() => {
-    setPanel(false)
+    setRevealed(false)
     setFocus(undefined)
   })
   const [lastRoute, setLastRoute] = useState(route)
   if (lastRoute !== route) {
     setLastRoute(route)
     if (route.projectItemId) {
-      setPanel(true)
+      setRevealed(true)
       setTab('tasks')
       setFilter({})
       setFocus({ id: route.projectItemId })
@@ -245,6 +274,11 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const panelButton = useRef<HTMLButtonElement>(null)
   const selectedTab = useRef<HTMLButtonElement>(null)
   const focusAfterPanel = useRef<'tab' | 'button' | 'input' | undefined>(undefined)
+  const togglePanel = () => {
+    focusAfterPanel.current = open ? 'button' : 'tab'
+    setRevealed(!column && !open)
+    if (column) setPreference('projectPanel', { ...preference, open: !open })
+  }
   const focusInput = useStableCallback(() => {
     if (lead) input.current?.focus()
     else if (!history && choiceMatches) shell.homeComposerRef.current?.focus()
@@ -284,18 +318,14 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       return true
     }
     if (action === 'files' && !shell.canBrowseDraftFiles) return false
-    if (open && (action === 'side-panel' || (action === 'changes' && tab === 'changes'))) {
-      focusAfterPanel.current = 'button'
-      setPanel(false)
+    if (action === 'side-panel' || (open && action === 'changes' && tab === 'changes')) {
+      togglePanel()
       return true
     }
     if (open && action === tab && !focus) selectedTab.current?.focus({ preventScroll: true })
     else focusAfterPanel.current = 'tab'
-    if (action === 'side-panel') setPanel(true)
-    else {
-      if (action === 'files') shell.draftFileTabs.select(undefined)
-      show(action)
-    }
+    if (action === 'files') shell.draftFileTabs.select(undefined)
+    show(action)
     return true
   })
   const newTask = (mode: NewMode) => {
@@ -421,8 +451,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             ref={panelButton}
             label={open ? COPY.hidden : COPY.show}
             icon={PanelRight}
-            aria-pressed={open}
-            onClick={() => setPanel(!open)}
+            shortcut={shortcutKeys('side-panel', currentShell() !== null) ?? undefined}
+            pressed={open}
+            onClick={togglePanel}
           />
         )}
       </div>
@@ -458,7 +489,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           {tab === 'tasks' && shell.canStart && !focus && (
             <IconButton size="sm" label={COPY.new} icon={Plus} onClick={() => newTask({ kind: 'new' })} />
           )}
-          {!column && <IconButton size="sm" label={COPY.panelClose} icon={X} onClick={close} />}
+          <IconButton size="sm" label={COPY.panelClose} icon={X} onClick={column ? togglePanel : close} />
         </div>
       )}
       {tab === 'tasks' || tab === 'changes' ? (
@@ -504,10 +535,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           {toggle('files', COPY.files)}
         </div>
       )}
-      <div
-        className="pj-body"
-        data-dual={open && column ? '' : undefined}
-        style={open && column ? { gridTemplateColumns: 'minmax(0,1fr) ' + place.width + 'px' } : undefined}>
+      <div ref={body} className="pj-body" data-dual={open && column ? '' : undefined}>
         <section className="pj-main" hidden={takeOver} aria-label={COPY.overview}>
           {state.available && !state.locked && state.detail && (
             <ProjectBrief
@@ -572,6 +600,14 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             </div>
           )}
         </section>
+        {open && column && (
+          <ResizeHandle
+            className="pj-resize"
+            label={COPY.panelWidth}
+            {...resizePanel}
+            onReset={() => setPreference('projectPanel', { open: preference.open })}
+          />
+        )}
         {open
           && (place.kind === 'sheet' ? (
             <Modal label={COPY.panel} variant="page" className="pj-sheet" onClose={close}>

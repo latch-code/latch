@@ -740,7 +740,8 @@
 .shelf-mark[data-state='failed'] {
   color: var(--red);
 }
-.shelf-head:is(:hover, :has(:focus-visible)) .shelf-mark:has(~ .shelf-actions) {
+.shelf-head:is(:hover, :has(:focus-visible), :has(.shelf-actions [aria-expanded='true']))
+  :is(.shelf-mark, .shelf-count, .project-attention):has(~ .shelf-actions) {
   opacity: 0;
 }
 .shelf-actions {
@@ -760,9 +761,6 @@
 .shelf-head:is(:hover, :has(:focus-visible)) .shelf-actions,
 .shelf-actions:has([aria-expanded='true']) {
   opacity: 1;
-}
-.shelf-head:is(:hover, :has(:focus-visible)) .shelf-count:has(+ .shelf-actions) {
-  opacity: 0;
 }
 /* A single track bounded by the list: a long nowrap title must not size the column. */
 .session-group ul {
@@ -1055,10 +1053,13 @@
   .session-list[data-scrolling] .shelf-head:hover:not(:focus-within, [data-folded]) .shelf-chevron {
     opacity: 0;
   }
-  .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) .shelf-actions {
+  .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible, .shelf-actions [aria-expanded='true'])) .shelf-actions {
     opacity: 0;
+    pointer-events: none;
   }
-  .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) :is(.shelf-mark, .shelf-count) {
+  .session-list[data-scrolling]
+    .shelf-head:hover:not(:has(:focus-visible, .shelf-actions [aria-expanded='true']))
+    :is(.shelf-mark, .shelf-count, .project-attention) {
     opacity: 1;
   }
   .session-list[data-scrolling] .device-section:not([data-active]) > .device-head:not(:has(.device-actions [aria-expanded='true'])):hover {

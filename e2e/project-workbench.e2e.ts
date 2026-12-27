@@ -2067,6 +2067,89 @@ it('keeps the dispatch warning and memory scope readable on a narrow English pro
   }
 }, 35_000)
 
+it('resizes and hides the project panel independently of the session inspector', async () => {
+  const { host, release } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({
+    viewport: { width: 1512, height: 950 },
+    locale: 'zh-CN',
+    colorScheme: 'dark',
+    reducedMotion: 'reduce',
+  })
+  page.setDefaultTimeout(6000)
+  try {
+    await page.addInitScript(() => {
+      if (!localStorage.getItem('latch.preferences'))
+        localStorage.setItem('latch.preferences', JSON.stringify({ sidebar: { width: 338 }, rightPanel: { width: 800 } }))
+    })
+    await enrollBrowser(page, host, { name: '项目面板布局', scopes: ['view', 'run'], dataScope: 'files' })
+    await button(page, '打开项目 ' + name).click()
+    const panel = page.getByRole('region', { name: '项目面板' })
+    const handle = page.getByRole('separator', { name: '调整项目面板宽度' })
+    const width = () => panel.evaluate(el => el.getBoundingClientRect().width)
+    await page.locator('.project-workspace .composer .cm-content:visible').waitFor()
+    await expect.poll(width).toBe(400)
+    await capture(page, 'project-panel-default')
+
+    const edge = (await panel.boundingBox())!
+    const y = edge.y + edge.height / 2
+    await page.mouse.move(edge.x, y)
+    await page.mouse.down()
+    await page.mouse.move(edge.x - 80, y, { steps: 4 })
+    await expect.poll(width).toBe(480)
+    expect(await page.locator('.titlebar-views').evaluate(el => el.getBoundingClientRect().right)).toBe(edge.x - 80)
+    await page.mouse.up()
+    await handle.press('Home')
+    await expect.poll(width).toBe(360)
+    await handle.press('End')
+    await expect.poll(width).toBe(734)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await expect.poll(width).toBe(502)
+    await handle.click()
+    // Opening space under a stationary pointer must not turn a press into a resize.
+    await handle.hover()
+    await page.mouse.down()
+    await page.keyboard.press('Alt+b')
+    await expect.poll(width).toBe(734)
+    await page.mouse.up()
+    await expect.poll(width).toBe(734)
+    await page.keyboard.press('Alt+b')
+    await expect.poll(width).toBe(502)
+    await page.setViewportSize({ width: 1512, height: 950 })
+    await expect.poll(width).toBe(734)
+    await handle.dblclick()
+    await expect.poll(width).toBe(400)
+    await handle.press('Shift+ArrowLeft')
+    await handle.press('ArrowRight')
+    await expect.poll(width).toBe(424)
+
+    await button(panel, '关闭项目面板').click()
+    await focused(button(page, '显示项目面板'))
+    await panel.waitFor({ state: 'hidden' })
+    await capture(page, 'project-panel-hidden')
+    await page.reload()
+    await connected(page)
+    await button(page, '打开项目 ' + other).click()
+    await page.locator('.pj-head h1').filter({ hasText: other }).waitFor()
+    await button(page, '显示项目面板').click()
+    await expect.poll(width).toBe(424)
+    await button(page, '隐藏项目面板').click()
+    await panel.waitFor({ state: 'hidden' })
+    await page.keyboard.press('Alt+Shift+b')
+    await handle.hover()
+    await page.mouse.down()
+    await page.keyboard.press('Alt+Shift+b')
+    await page.mouse.up()
+    await focused(button(page, '显示项目面板'))
+    const stored = await page.evaluate(() => localStorage.getItem('latch.preferences'))
+    expect(JSON.parse(stored!)).toMatchObject({ rightPanel: { width: 800 }, projectPanel: { open: false, width: 424 } })
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 35_000)
+
 it('keeps keyboard focus on the active project, including a new or hidden side panel', async () => {
   const { host, owner, path, agent, release } = await projectFixture()
   const browser = await chromium.launch(browserLaunchOptions())

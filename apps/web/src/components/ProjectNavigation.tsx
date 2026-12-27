@@ -261,6 +261,8 @@ const ProjectHeading = memo(function ProjectHeading({
   const lead = coordinator && escapeHiddenCharacters(coordinator)
   const pending = folded && hidden && (hidden.mark === 'waiting' || hidden.mark === 'failed') ? jump : undefined
   const open = openProject && project.id !== 'default' ? () => openProject(project.id) : undefined
+  const [labelRef, cut] = useCutText<HTMLSpanElement>(onFold && open ? name : undefined)
+  const hint = cut || lead || hidden?.words ? [name, lead, hidden?.words].filter(Boolean).join(COPY.separator) : undefined
   const links = useContext(ProjectShortcuts)
   const toggle = open && links?.toggle(links.home, 'project', project.id)
   const icon = <ProjectIcon project={project} size={14} className="shelf-lead" />
@@ -306,7 +308,7 @@ const ProjectHeading = memo(function ProjectHeading({
           <button type="button" className="project-fold" aria-expanded={!folded} aria-label={COPY.fold(name)} onClick={onFold}>
             <ChevronRightGlyph size={12} aria-hidden="true" />
           </button>
-          <Tooltip content={[name, lead, hidden?.words].filter(Boolean).join(COPY.separator)}>
+          <Tooltip content={hint}>
             <button
               type="button"
               className="shelf-toggle project-open"
@@ -318,7 +320,7 @@ const ProjectHeading = memo(function ProjectHeading({
               <span className="project-grip" title={COPY.reorder}>
                 {icon}
               </span>
-              <span className="shelf-label">
+              <span ref={labelRef} className="shelf-label">
                 <VisibleText text={rawName} />
               </span>
               {coordinator && (

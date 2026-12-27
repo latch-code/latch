@@ -1,4 +1,4 @@
-import { chromium, type Page } from '@playwright/test'
+import { chromium, type Locator, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -343,11 +343,16 @@ it(
       await handle.waitFor({ state: 'visible', timeout: 5_000 })
       const initialWidth = Math.round((await drawer.boundingBox())!.width)
       expect(initialWidth).toBe(360)
-      const handleBox = (await handle.boundingBox())!
-      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2)
-      await page.mouse.down()
-      await page.mouse.move(handleBox.x + handleBox.width / 2 - 220, handleBox.y + handleBox.height / 2, { steps: 6 })
-      await page.mouse.up()
+      const widen = async (separator: Locator, delta: number) => {
+        const box = (await separator.boundingBox())!
+        const x = box.x + box.width / 2
+        const y = box.y + box.height / 2
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        await page.mouse.move(x - delta, y, { steps: 6 })
+        await page.mouse.up()
+      }
+      await widen(handle, 220)
       const widenedWidth = Math.round((await drawer.boundingBox())!.width)
       expect(widenedWidth).toBeGreaterThanOrEqual(initialWidth + 200)
       await page.screenshot({ path: join(OUT, 'desktop-dark-drawer-resized.png') })
@@ -413,9 +418,18 @@ it(
       } finally {
         page.off('request', countFilesRead)
       }
-      // Double-clicking the handle resets back to the default width.
+      // On a wide screen 1800px exceeds both the old 1200px cap and 72% of the room.
+      const desktop = page.viewportSize()!
+      const wide = { width: 2560, height: desktop.height }
+      await page.setViewportSize(wide)
+      await settleShell(page)
+      await widen(handle, 1800 - widenedWidth)
+      await expect.poll(() => drawer.evaluate(el => el.getBoundingClientRect().width)).toBe(1800)
+      await page.screenshot({ path: join(OUT, 'desktop-dark-room-wide-2560.png') })
       await handle.dblclick()
       expect(Math.round((await drawer.boundingBox())!.width)).toBe(initialWidth)
+      await page.setViewportSize(desktop)
+      await settleShell(page)
       await page.getByRole('button', { name: '收起侧边面板', exact: true }).click()
       await drawer.waitFor({ state: 'hidden', timeout: 5_000 })
       await page.keyboard.press('Meta+Shift+Digit1')
@@ -553,6 +567,49 @@ it(
         const dmProfile = page.getByRole('region', { name: '小满 的资料', exact: true })
         await dmProfile.waitFor({ state: 'visible', timeout: 5_000 })
         await motionEnded(page)
+        if (slotSelector === '.inspector-column') {
+          // Closing the profile mid-drag must not overwrite the width of the session inspector.
+          const prefs = () => page.evaluate(() => JSON.parse(localStorage.getItem('latch.preferences')!))
+          const sessionPanel = (await prefs()).rightPanel
+          const edge = (await page.locator('.inspector-resize').boundingBox())!
+          const y = edge.y + edge.height / 2
+          await page.mouse.move(edge.x + 3, y)
+          await page.mouse.down()
+          await page.mouse.move(edge.x + 3 - 180, y, { steps: 6 })
+          await page.keyboard.press('Alt+Shift+b')
+          await dmProfile.waitFor({ state: 'hidden' })
+          await page.mouse.up()
+          expect((await prefs()).rightPanel).toEqual(sessionPanel)
+          expect((await prefs()).agentProfileWidth).toBe(580)
+          await page.keyboard.press('Alt+Shift+b')
+          await dmProfile.waitFor()
+          await motionEnded(page)
+          expect((await page.locator(slotSelector).boundingBox())!.width).toBe(580)
+        } else {
+          await page.setViewportSize(wide)
+          await settleShell(page)
+          const separator = page.getByRole('separator', { name: '调整 Agent 资料栏宽度', exact: true })
+          const width = () => page.locator(slotSelector).evaluate(el => el.getBoundingClientRect().width)
+          await expect.poll(width).toBe(580)
+          await widen(separator, 1220)
+          await expect.poll(width).toBe(1800)
+          await page.setViewportSize(desktop)
+          await settleShell(page)
+          await separator.click()
+          await page.setViewportSize(wide)
+          await settleShell(page)
+          await expect.poll(width).toBe(1800)
+          await separator.press('Shift+ArrowRight')
+          await expect.poll(width).toBe(1768)
+          await page.screenshot({ path: join(OUT, 'desktop-dark-profile-wide-2560.png') })
+          await separator.press('End')
+          await expect.poll(() => page.locator('.agent-chat-main').evaluate(el => el.getBoundingClientRect().width)).toBe(440)
+          await separator.dblclick()
+          await expect.poll(width).toBe(400)
+          await page.setViewportSize(desktop)
+          await settleShell(page)
+          await motionEnded(page)
+        }
         const expectedPanelWidth = await page.locator(panelSelector).evaluate(el => Math.round(el.getBoundingClientRect().width))
         const expectedSlotWidth = await page.locator(slotSelector).evaluate(el => Math.round(el.getBoundingClientRect().width))
         expect(expectedPanelWidth).toBeGreaterThan(280)
