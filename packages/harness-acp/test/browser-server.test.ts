@@ -40,8 +40,8 @@ async function fakeGateway(answer: (request: any, socket: Socket) => unknown) {
 }
 
 /** Starts the server as an agent would from its `mcpServers` entry, and speaks MCP to it over stdio. */
-function start(socketPath: string, tokenFile: string) {
-  const entry = browserServer({ socketPath, tokenFile })
+function start(socketPath: string, tokenFile: string, limited?: true) {
+  const entry = browserServer({ socketPath, tokenFile, ...(limited ? { limited } : {}) })
   const child: ChildProcessWithoutNullStreams = spawn(entry.command, entry.args, { env: {}, stdio: 'pipe' })
   cleanups.push(() => child.kill())
   const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)))
@@ -119,6 +119,14 @@ describe('the latch-browser MCP server', () => {
       { id: 2, token: TOKEN, method: 'tools/call', params: { name: 'browser_tabs', arguments: {} } },
     ])
     expect((await server.ask('resources/list').reply).error).toMatchObject({ code: -32601 })
+
+    // Limited (headless/session-scoped) leases omit the desktop browser and Xcode simulator instructions.
+    const limitedTokenFile = `${gateway.tokenFile}.limited`
+    await writeFile(limitedTokenFile, TOKEN, { mode: 0o600 })
+    const limitedServer = start(gateway.socketPath, limitedTokenFile, true)
+    const limitedInit = await limitedServer.ask('initialize', { protocolVersion: '2025-11-25', capabilities: {} }).reply
+    expect(limitedInit.result).toMatchObject({ protocolVersion: '2025-11-25', serverInfo: { name: 'latch-browser' } })
+    expect(limitedInit.result).not.toHaveProperty('instructions')
   })
 
   it('forwards a cancel of a call, and turns a refusal of the gateway into a failed call', async () => {

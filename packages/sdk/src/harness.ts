@@ -165,6 +165,8 @@ export interface ToolGatewayLease {
   socketPath: string
   tokenFile: string
   token: string
+  /** Set when the lease exposes only session-scoped Host tools rather than the desktop browser/simulator suite. */
+  limited?: true
   /** False once the token stops working. */
   active(): boolean
   /** Stops the calls this token has in flight, as a stop of the turn does; the token stays valid. */
@@ -216,8 +218,15 @@ export interface ToolGateway {
    */
   open(input: {
     sessionId: string
+    /** True when the driver can later reload this session (`session/resume` or safe `session/load`) to attach tools on demand. */
+    canAttachLater?: boolean
     describe?: (tool: string, args: Record<string, unknown>) => ToolGatewayCallContext
   }): ToolGatewayLease | undefined
+  /**
+   * True when `sessionId` currently holds no active tool lease but now has session-bound tools (such as an added
+   * conversation reference) that require reloading an idle resumable process before its next turn.
+   */
+  needsAttachment?(sessionId: string): boolean
   /**
    * The session's Latch MCP servers for one agent process, as the Host's definitions stand now: those switched on and
    * used in every session, in its Agent's or in its project's. One lease per server. `cwd` is the session's main folder,

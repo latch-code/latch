@@ -167,7 +167,9 @@ export interface McpGatewayHandlers {
 export interface ToolGatewayOptions {
   socketPath: string
   /** At process start: a full lease, no lease, or a lease restricted to these tools for its entire lifetime. */
-  admits?(sessionId: string): boolean | readonly string[]
+  admits?(sessionId: string, options?: { canAttachLater?: boolean }): boolean | readonly string[]
+  /** Whether an unleased session now holds newly bound Host tools (e.g. a later-turn conversation reference) requiring reload. */
+  needsAttachment?(sessionId: string): boolean
   /** The listing takes the binding's session; without it this is the fixed set of names allowed on the wire. */
   tools(sessionId?: string): GatewayTool[]
   /** One call; the Host classifies, audits and runs it. Never rejects with the token or the arguments in its words. */
@@ -256,20 +258,37 @@ export class ToolGatewayServer implements ToolGateway {
   private server: Server | undefined
   /** SHA-256 of each live token → what it is bound to. The token itself is never kept. */
   private readonly bindings = new Map<string, Binding>()
+  /** Non-MCP (`latch-browser`) live bindings indexed by `sessionId` for O(1), zero-allocation lease checks on detail reads. */
+  private readonly toolBindingsBySession = new Map<string, Set<Binding>>()
   /** SHA-256 of tokens revoked because their session was archived. */
   private readonly archived = new Set<string>()
   private readonly sockets = new Set<Socket>()
 
   constructor(private readonly options: ToolGatewayOptions) {}
 
+  toolLeaseState(sessionId: string, tool: string): 'granted' | 'denied' | 'none' {
+    const set = this.toolBindingsBySession.get(sessionId)
+    if (!set) return 'none'
+    let seen = false
+    for (const binding of set) {
+      if (binding.closed) continue
+      if (!binding.onlyTools || binding.onlyTools.includes(tool)) return 'granted'
+      seen = true
+    }
+    return seen ? 'denied' : 'none'
+  }
+
   hasToolLease(sessionId: string, tool?: string): boolean {
-    return [...this.bindings.values()].some(
-      binding =>
-        binding.sessionId === sessionId
-        && !binding.mcp
-        && !binding.closed
-        && (!binding.onlyTools || (tool !== undefined && binding.onlyTools.includes(tool))),
-    )
+    const set = this.toolBindingsBySession.get(sessionId)
+    if (!set) return false
+    for (const binding of set) {
+      if (!binding.closed && (!binding.onlyTools || (tool !== undefined && binding.onlyTools.includes(tool)))) return true
+    }
+    return false
+  }
+
+  needsAttachment(sessionId: string): boolean {
+    return !this.toolBindingsBySession.has(sessionId) && this.options.needsAttachment?.(sessionId) === true
   }
 
   get listening(): boolean {
@@ -310,6 +329,7 @@ export class ToolGatewayServer implements ToolGateway {
   async close(): Promise<void> {
     for (const binding of this.bindings.values()) this.end(binding)
     this.bindings.clear()
+    this.toolBindingsBySession.clear()
     const server = this.server
     this.server = undefined
     for (const socket of this.sockets) socket.destroy()
@@ -317,9 +337,11 @@ export class ToolGatewayServer implements ToolGateway {
     await rm(dirname(this.options.socketPath), { recursive: true, force: true })
   }
 
-  open(input: { sessionId: string; describe?: Binding['describe'] }): ToolGatewayLease | undefined {
+  open(input: { sessionId: string; canAttachLater?: boolean; describe?: Binding['describe'] }): ToolGatewayLease | undefined {
     if (!this.server) throw new AppError(503, 'tool-gateway-unavailable', 'Latch 的工具网关没有运行')
-    const allowed = this.options.admits?.(input.sessionId) ?? true
+    const allowed =
+      this.options.admits?.(input.sessionId, input.canAttachLater !== undefined ? { canAttachLater: input.canAttachLater } : undefined)
+      ?? true
     if (allowed === false) return undefined
     const { token, hash, binding } = this.bind({
       sessionId: input.sessionId,
@@ -330,6 +352,7 @@ export class ToolGatewayServer implements ToolGateway {
       socketPath: this.options.socketPath,
       tokenFile: binding.tokenFile,
       token,
+      ...(allowed === true ? {} : { limited: true as const }),
       active: () => this.bindings.get(hash) === binding && !binding.closed,
       cancel: () => {
         for (const call of binding.calls) call.abort()
@@ -433,6 +456,11 @@ export class ToolGatewayServer implements ToolGateway {
       sockets: new Set(),
     }
     this.bindings.set(hash, binding)
+    if (!binding.mcp) {
+      let set = this.toolBindingsBySession.get(binding.sessionId)
+      if (!set) this.toolBindingsBySession.set(binding.sessionId, (set = new Set()))
+      set.add(binding)
+    }
     return { token, hash, binding }
   }
 
@@ -455,6 +483,13 @@ export class ToolGatewayServer implements ToolGateway {
   private end(binding: Binding): void {
     const first = !binding.closed
     binding.closed = true
+    if (!binding.mcp) {
+      const set = this.toolBindingsBySession.get(binding.sessionId)
+      if (set) {
+        set.delete(binding)
+        if (!set.size) this.toolBindingsBySession.delete(binding.sessionId)
+      }
+    }
     for (const call of binding.calls) call.abort()
     rmSync(binding.tokenFile, { force: true })
     // A bridge whose connection ends stops its server's whole process group. (`latch-browser` keeps its connection and

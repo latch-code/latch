@@ -23,9 +23,11 @@ export const BROWSER_INSTRUCTIONS = [
  * to start otherwise, and read and deleted when the server first reaches the gateway. Not at start, since an agent may
  * start a throwaway copy first (DeepSeek Harness asks one copy for `server/discover`); the copy that lists tools takes it.
  */
-const SERVER_SOURCE = String.raw`
-const INSTRUCTIONS = ${JSON.stringify(BROWSER_INSTRUCTIONS)}
-const { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, unlinkSync } = require('node:fs')
+function serverSource(includeBrowserInstructions: boolean): string {
+  const instructionsLine = includeBrowserInstructions ? `const INSTRUCTIONS = ${JSON.stringify(BROWSER_INSTRUCTIONS)}\n` : ''
+  const instructionsField = includeBrowserInstructions ? '\n        instructions: INSTRUCTIONS,' : ''
+  return String.raw`
+${instructionsLine}const { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, unlinkSync } = require('node:fs')
 const { createConnection } = require('node:net')
 const socketPath = process.argv[1]
 const tokenFile = process.argv[2]
@@ -126,8 +128,7 @@ async function handle(request) {
       result: {
         protocolVersion: params?.protocolVersion ?? '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'latch-browser', version: '1' },
-        instructions: INSTRUCTIONS,
+        serverInfo: { name: 'latch-browser', version: '1' },${instructionsField}
       },
     })
   if (method === 'ping') return write({ id, result: {} })
@@ -161,13 +162,17 @@ process.stdin.on('data', chunk => {
 })
 process.stdin.on('end', () => process.exit(0))
 `
+}
+
+const FULL_SERVER_SOURCE = serverSource(true)
+const LIMITED_SERVER_SOURCE = serverSource(false)
 
 /**
  * The entry of `mcpServers` for a session's browser tools: the Host's own Node with the source above, the socket and the
  * token file's paths as its arguments, and no environment; the token itself is in neither. No `type`, as for
  * `latch-skills`.
  */
-export function browserServer(lease: Pick<ToolGatewayLease, 'socketPath' | 'tokenFile'>): {
+export function browserServer(lease: Pick<ToolGatewayLease, 'socketPath' | 'tokenFile' | 'limited'>): {
   name: string
   command: string
   args: string[]
@@ -176,7 +181,7 @@ export function browserServer(lease: Pick<ToolGatewayLease, 'socketPath' | 'toke
   return {
     name: 'latch-browser',
     command: process.execPath,
-    args: ['--disable-sigusr1', '-e', SERVER_SOURCE, lease.socketPath, lease.tokenFile],
+    args: ['--disable-sigusr1', '-e', lease.limited ? LIMITED_SERVER_SOURCE : FULL_SERVER_SOURCE, lease.socketPath, lease.tokenFile],
     env: [],
   }
 }

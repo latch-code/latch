@@ -126,6 +126,8 @@ export interface HubCreateInput extends CreateTaskInput {
   generalChat?: true
   /** Started from a 待办 whose 要求 came from outside content; kept in the Host's metadata, never sent to the driver. */
   outsideStart?: true
+  /** Started by a plugin page (`routes/apps.ts`); Host-only so creation-time gateway checks know before `recordOrigin` runs. */
+  pageStart?: true
   /** Only the plugin trigger service and a GitHub wake may start a reusable external conversation. */
   pluginTopic?: true
   /** The GitHub event that starts this session (`TaskSummary.wake`); kept in the Host's metadata, never sent to the driver. */
@@ -375,6 +377,8 @@ export class HarnessHub implements Bridge {
     reviewOf: SessionReviewMembership | undefined
     roomOf: AgentRoomMembership | undefined
     projectCoordinatorOf: ProjectCoordinatorMembership | undefined
+    pageOrigin: boolean
+    chatOnly: boolean
   }>()
   private readonly reviewMembers = new Map<string, SessionReviewMembership>()
   private readonly roomMembers = new Map<string, AgentRoomMembership>()
@@ -756,6 +760,11 @@ export class HarnessHub implements Bridge {
   info(id: string): HarnessInfo | undefined {
     const entry = this.entries.get(id)
     return entry && this.describe(entry)
+  }
+
+  /** Static `driver.skills` mode without building or cloning the full `HarnessInfo` catalogue on hot detail reads. */
+  skillsOf(id: string): HarnessDriver['skills'] {
+    return this.entries.get(id)?.driver.skills
   }
 
   /** Mounted drivers and drivers that failed to start, in mount order. */
@@ -1190,6 +1199,7 @@ export class HarnessHub implements Bridge {
       automationId,
       generalChat,
       outsideStart,
+      pageStart,
       pluginTopic,
       wake,
       authorizeMention,
@@ -1244,6 +1254,8 @@ export class HarnessHub implements Bridge {
             reviewOf,
             roomOf,
             projectCoordinatorOf,
+            pageOrigin: pageStart === true,
+            chatOnly: input.mode === 'chat',
           },
           () => {
             this.options.assertAgentWorksHere?.(input.agentContext?.agent?.customAgentId)
@@ -1418,14 +1430,34 @@ export class HarnessHub implements Bridge {
 
   /** Cross-agent review child membership, known synchronously from the moment creation starts. */
   reviewOf(sessionId: string): SessionReviewMembership | undefined {
-    const found = this.reviewMembers.get(sessionId) ?? this.meta.get(sessionId)?.reviewOf ?? this.options.reviewOf?.(sessionId)
+    const meta = this.meta.get(sessionId)
+    const found =
+      this.reviewMembers.get(sessionId)
+      ?? meta?.reviewOf
+      ?? this.options.reviewOf?.(sessionId)
+      ?? (meta === undefined ? this.creatingReviewOf(sessionId) : undefined)
     return found ? structuredClone(found) : undefined
+  }
+
+  private creatingReviewOf(sessionId: string): SessionReviewMembership | undefined {
+    const creating = this.creatingTask.getStore()
+    return creating?.reviewOf && !this.routes.has(sessionId) ? creating.reviewOf : undefined
   }
 
   /** Agent Chat Room backing session membership, known synchronously from creation and retroactively via the room store. */
   roomOf(sessionId: string): AgentRoomMembership | undefined {
-    const found = this.roomMembers.get(sessionId) ?? this.meta.get(sessionId)?.roomOf ?? this.options.roomOf?.(sessionId)
+    const meta = this.meta.get(sessionId)
+    const found =
+      this.roomMembers.get(sessionId)
+      ?? meta?.roomOf
+      ?? this.options.roomOf?.(sessionId)
+      ?? (meta === undefined ? this.creatingRoomOf(sessionId) : undefined)
     return found ? structuredClone(found) : undefined
+  }
+
+  private creatingRoomOf(sessionId: string): AgentRoomMembership | undefined {
+    const creating = this.creatingTask.getStore()
+    return creating?.roomOf && !this.routes.has(sessionId) ? creating.roomOf : undefined
   }
 
   /** An assistant's or a group's session; available even when the driver cannot list its tasks. */
@@ -1553,7 +1585,50 @@ export class HarnessHub implements Bridge {
 
   /** Started by a plugin page: it proposes nothing to the board. */
   pageOriginOf(sessionId: string): boolean {
-    return this.meta.get(sessionId)?.origin !== undefined
+    const meta = this.meta.get(sessionId)
+    if (meta?.origin !== undefined) return true
+    return meta === undefined && this.creatingTask.getStore()?.pageOrigin === true && !this.routes.has(sessionId)
+  }
+
+  /**
+   * Whether `sessionId` is an interactive `agent`-mode session eligible to lease `read_conversation_reference`
+   * (excludes `chat` mode, archived, legacy `personal`, plugin-page `origin`, unattended/scheduled runs,
+   * cross-agent `reviewOf` children, Agent Chat Room `roomOf`, and `projectCoordinatorOf` backing sessions),
+   * including before creation commits.
+   */
+  admitsConversationReference(sessionId: string): boolean {
+    const meta = this.meta.get(sessionId)
+    if (
+      meta?.archived
+      || meta?.personal
+      || meta?.origin
+      || meta?.automationId
+      || meta?.reviewOf
+      || meta?.roomOf
+      || meta?.projectCoordinatorOf
+      || this.personalOwners.has(sessionId)
+      || this.reviewMembers.has(sessionId)
+      || this.roomMembers.has(sessionId)
+      || this.projectMembers.has(sessionId)
+      || (this.unattendedTurns.get(sessionId) ?? 0) > 0
+      || this.options.reviewOf?.(sessionId) !== undefined
+      || this.options.roomOf?.(sessionId) !== undefined
+    )
+      return false
+    if (meta === undefined && !this.routes.has(sessionId)) {
+      const creating = this.creatingTask.getStore()
+      if (
+        creating
+        && (creating.chatOnly
+          || creating.automation
+          || creating.pageOrigin
+          || creating.reviewOf
+          || creating.roomOf
+          || creating.projectCoordinatorOf)
+      )
+        return false
+    }
+    return true
   }
   /** A conversation with 通用 in 我的 Agent; known before its record is written. */
   generalChatOf(sessionId: string): boolean {
