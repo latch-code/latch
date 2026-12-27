@@ -231,6 +231,8 @@ export interface AgentSkillUpdate {
   reworked: number
   failed: number
   corrections: number
+  /** An exact receipt in the current personal chat. No session ID, message ID or feedback text. */
+  focusUse?: { id: string; kind: 'first-unrated' | 'unrated' | 'correction' }
   /** Only field names, never the contents or the user's correction. Absent without an adjacent version. */
   changed?: Array<'name' | 'description' | 'content'>
   /** The denominators behind a comparable change. Under-sampled versions never get a comparison. */

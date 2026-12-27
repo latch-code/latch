@@ -739,7 +739,11 @@ describe("the Host's own return of an Agent's code task", () => {
     expect(state.events.filter(event => event.action === 'handoff.returned')).toHaveLength(1)
     expect(reopened.awaitingReturn()).toEqual([])
     const view = await reopened.get(callerOf('dev_owner'), made.value.id)
-    expect(view).toMatchObject({ status: 'returned', autoReturn: true, result: { summary: `结果：已完成\n\n${reply}`, evidence } })
+    expect(view).toMatchObject({
+      status: 'returned',
+      autoReturn: true,
+      result: { byHost: true, summary: `结果：已完成\n\n${reply}`, evidence },
+    })
     expect(reopened.summaries(new Set(['source']))).toMatchObject([{ status: 'returned', agentDispatched: true, autoReturn: true }])
     expect(reopened.deliveries()).toMatchObject([{ id: made.value.id, agentId: 'agt_1', deviceId: 'dev_owner', state: 'pending' }])
     // A delivery moves once from where it is, and the hourly count keeps what was sent.
@@ -757,7 +761,9 @@ describe("the Host's own return of an Agent's code task", () => {
     await service.returnResult(callerOf('dev_owner'), made.value.id, { requestId: 'return-request-71', summary: 'By hand', evidence: [] })
     expect(await service.returnByHost(made.value.id, { summary: 'By the Host', evidence: [], outcome: 'completed' })).toBe(false)
     expect(state.events.filter(event => event.action === 'handoff.returned')).toHaveLength(1)
-    expect((await service.get(callerOf('dev_owner'), made.value.id)).result?.summary).toBe('By hand')
+    const manual = await service.get(callerOf('dev_owner'), made.value.id)
+    expect(manual.result?.summary).toBe('By hand')
+    expect(manual.result?.byHost).toBeUndefined()
     expect(service.deliveries()).toMatchObject([{ id: made.value.id, summary: 'By hand', state: 'pending' }])
   })
 

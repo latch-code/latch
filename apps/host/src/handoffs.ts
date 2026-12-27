@@ -1735,6 +1735,7 @@ export class Handoffs {
         ? {
             result: {
               ...(targetReadable ? { summary: item.result.summary } : { summaryWithheld: true as const }),
+              ...(targetReadable && !item.contentRemoved && item.result.byHost ? { byHost: true as const } : {}),
               evidence: evidence(item.result.evidence),
               at: item.result.at,
               requestId: item.result.requestId,
