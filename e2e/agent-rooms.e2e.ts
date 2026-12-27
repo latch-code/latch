@@ -8,7 +8,7 @@ import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
-import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-rooms'
 // The suite's own limit: a shared runner takes these cases past half a minute.
@@ -354,6 +354,9 @@ it(
       await page.emulateMedia({ colorScheme: 'light' })
       await page.screenshot({ path: join(OUT, 'desktop-light-drawer-resized.png') })
       await page.emulateMedia({ colorScheme: 'dark' })
+      // A system theme flip suppresses every transition for two frames, including the drawer's width and opacity.
+      await settleShell(page)
+      await page.locator(':root[data-theme-switching]').waitFor({ state: 'detached' })
       // Close and reopen: smooth track slide + fade without inner reflow, warm cache (zero duplicate /files fetch), and persisted width.
       let roomFilesReads = 0
       const countFilesRead = (req: { url(): string }) => {
