@@ -153,10 +153,13 @@ import { computerLabel } from '../core/securityCopy.ts'
 import { deviceAccess, hostView, isHeadlessHost } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
 import { hostLine, useShellLifecycle } from '../core/shellLifecycle.ts'
+import type { BrowserPageCommand } from '../core/shell.ts'
 import { currentShell, shellBrowser, shellComputers, shellFolders, shellRemoteControl } from '../core/shell.ts'
 import { useComputerNavigation, useStageNavigation, openFailureText } from './useComputerNavigation.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
+import { useBrowserDirectory } from '../panel/browser/BrowserLinks.tsx'
+import { useDesignDraft } from '../panel/browser/useDesignDraft.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
 import { isAutoPanelKey, PanelAutoOpenGuard, type AutoPanelKey } from '../panel/panelAutoOpen.ts'
 import { useSimulatorEvents } from '../panel/device/useSimulatorEvents.ts'
@@ -1086,11 +1089,12 @@ export function useShellLayout({
   }, [terminalKey, route.entry])
   const dockHeight = clampDockHeight(preferences.dockHeight ?? DOCK_DEFAULT, windowHeight)
   const dockLimit = dockMax(windowHeight)
-  // Only the desktop app's own window on this Mac (`latchShell.browser` version 2), for a live session of a project.
+  // Only this Mac's desktop window can display a live project session's native web views.
   const browserShell = shellBrowser(api)
+  const designDraft = useDesignDraft(browserShell, submission.draftStore, summary?.id)
   const browserProject =
     summary && catalog && access.local && !summary.archived && !isAgentSpaceSession ? projectOf(summary, catalog.workspaces) : undefined
-  // Anywhere else (a phone, a browser, another computer), the session's tabs on the Mac as a read-only list.
+  // Other clients get tab metadata and, on eligible connections, a one-time field authorized on the Mac.
   const browserList =
     browserShell === null
     && catalog?.features?.browserTabs === true
@@ -1175,7 +1179,7 @@ export function useShellLayout({
   }, [terminalOpen, dockLimit])
   useEndedSessionTabs(browserShell, snapshot, snapshot.device.dataScope === 'all' && snapshot.device.scopes.includes('view'))
   /** A local service the terminal asked to open in the 浏览器 tab. */
-  const [browserRequest, setBrowserRequest] = useState<{ url?: string; nonce: number }>()
+  const [browserRequest, setBrowserRequest] = useState<{ url?: string; tabId?: string; command?: BrowserPageCommand; nonce: number }>()
   /** Another terminal asked for from 「+」 while the terminals already stand in the panel. */
   const [terminalRequest, setTerminalRequest] = useState(0)
   const [changesTarget, setChangesTarget] = useState<ChangesPanelTarget>()
@@ -3172,8 +3176,27 @@ export function useShellLayout({
     if (panelShown.active === undefined) return { kind: 'empty' }
     return surfaceOf(panelShown.active)
   }
+  const [floatingPage, setFloatingPage] = useState<{ sessionId: string; tabId: string }>()
+  const visiblePage = useRef<{ sessionId: string; tabId: string } | undefined>(undefined)
+  const trackBrowserPage = useStableCallback((tabId: string | undefined) => {
+    visiblePage.current = tabId && summary ? { sessionId: summary.id, tabId } : undefined
+    setFloatingPage(undefined)
+  })
+  const floatEnabled = (browserShell?.protocolVersion ?? 0) >= 5 && preferences.browserFloat !== false
+  const expandBrowserPage = useStableCallback((tabId: string, command?: BrowserPageCommand) => {
+    if (!browserShell || !browserProject || !summary) return
+    setBrowserRequest(previous => ({ tabId, ...(command ? { command } : {}), nonce: (previous?.nonce ?? 0) + 1 }))
+    showSurface({ kind: 'browser' })
+  })
+  const dismissBrowserPage = () => {
+    autoOpenGuard.current.dismiss(summary?.id, summary?.runId, 'browser')
+    setFloatingPage(undefined)
+  }
   /** Shuts the panel; its tabs and the selected one stay for the next opening. */
   const closePanel = () => {
+    if (showingTab('browser') && floatEnabled && visiblePage.current?.sessionId === summary?.id) {
+      setFloatingPage(visiblePage.current)
+    }
     setSubagentView(null)
     if (isAutoPanelKey(panelSelected)) autoOpenGuard.current.dismiss(summary?.id, summary?.runId, panelSelected)
     fileFromProfile.current = null
@@ -3205,7 +3228,7 @@ export function useShellLayout({
     }
   }
   /** Opens 浏览器 or 设备 automatically when the Agent acts in the session in view, unless the person dismissed it. */
-  const autoRevealPanel = useStableCallback((panel: AutoPanelKey, sessionId: string) => {
+  const autoRevealPanel = useStableCallback((panel: AutoPanelKey, sessionId: string, tabId?: string) => {
     const available = panel === 'browser' ? canBrowser && browserShell !== null : canDevice
     const hasModalDialog = typeof document !== 'undefined' && document.querySelector('dialog[open]') !== null
     if (
@@ -3221,63 +3244,45 @@ export function useShellLayout({
     )
       return
     if (showingTab(panel)) return
-    showSurface({ kind: panel }, { automatic: true })
-  })
-  const [browserAgentSessions, setBrowserAgentSessions] = useState<ReadonlySet<string>>(() => new Set())
-  useEffect(() => {
-    if (!browserShell) {
-      setBrowserAgentSessions(new Set())
+    if (panel === 'browser' && tabId && (browserShell?.protocolVersion ?? 0) >= 5) {
+      if (floatEnabled) setFloatingPage({ sessionId, tabId })
       return
     }
-    let alive = true
-    const tabs = new Map<string, { sessionId: string; active: boolean }>()
-    const sync = () => {
-      const next = new Set<string>()
-      for (const tab of tabs.values()) if (tab.active) next.add(tab.sessionId)
-      setBrowserAgentSessions(previous => {
-        if (previous.size === next.size && [...previous].every(id => next.has(id))) return previous
-        return next
-      })
+    showSurface({ kind: panel }, { automatic: true })
+  })
+  useEffect(() => {
+    if (!browserShell?.composing) return
+    let composing = false
+    const begin = () => {
+      composing = true
+      void browserShell.composing?.(true)
     }
-    const isActive = (state: { control?: 'agent' | 'person' | null; activity?: string | null }) =>
-      state.control === 'agent' || (typeof state.activity === 'string' && state.activity.length > 0)
-    void browserShell
-      .list()
-      .then(answer => {
-        if (!alive || !answer.ok) return
-        for (const tab of answer.tabs) tabs.set(tab.tabId, { sessionId: tab.sessionId, active: isActive(tab.state) })
-        sync()
-      })
-      .catch(() => undefined)
-    const stop = browserShell.subscribe(event => {
-      if (event.type === 'reveal-panel') {
-        autoRevealPanel('browser', event.sessionId)
-        return
-      }
-      if (event.type === 'opened') {
-        tabs.set(event.tabId, { sessionId: event.sessionId, active: isActive(event.state) })
-        sync()
-        return
-      }
-      if (event.type === 'state') {
-        const known = tabs.get(event.tabId)
-        if (!known) return
-        const active = isActive(event.state)
-        if (known.active === active) return
-        tabs.set(event.tabId, { ...known, active })
-        sync()
-        return
-      }
-      if (event.type === 'closed') {
-        if (tabs.delete(event.tabId)) sync()
-      }
-    })
+    const end = () => {
+      if (composing) void browserShell.composing?.(false)
+      composing = false
+    }
+    window.addEventListener('compositionstart', begin, true)
+    window.addEventListener('compositionend', end, true)
+    window.addEventListener('blur', end)
     return () => {
-      alive = false
-      stop()
+      end()
+      window.removeEventListener('compositionstart', begin, true)
+      window.removeEventListener('compositionend', end, true)
+      window.removeEventListener('blur', end)
     }
-  }, [browserShell, autoRevealPanel])
-  const browserAgentActive = !!summary && browserAgentSessions.has(summary.id)
+  }, [browserShell])
+  const { active: browserAgentActive, links: browserLinks } = useBrowserDirectory(
+    browserShell,
+    browserProject && !harness.retainedDetail ? summary?.id : undefined,
+    expandBrowserPage,
+    {
+      command(sessionId, tabId, command) {
+        if (conversationVisible && !underSettings && !profileColumn && sessionId === summary?.id) expandBrowserPage(tabId, command)
+      },
+      reveal: (sessionId, tabId) => autoRevealPanel('browser', sessionId, tabId),
+      close: tabId => setFloatingPage(page => (page?.tabId === tabId ? undefined : page)),
+    },
+  )
   const { deviceActivities, simulatorDevicesRevision } = useSimulatorEvents(
     catalog?.features?.simulators === true && !phone && access.local,
     sessionId => autoRevealPanel('device', sessionId),
@@ -4912,6 +4917,22 @@ export function useShellLayout({
     browserList,
     browserOpen,
     browserAgentActive,
+    browserLinks,
+    trackBrowserPage,
+    designDraft,
+    floatingPage:
+      floatEnabled
+      && conversationVisible
+      && !underSettings
+      && !profileColumn
+      && !inspectedSubagentId
+      && !showingTab('browser')
+      && browserProject
+      && floatingPage?.sessionId === summary?.id
+        ? floatingPage
+        : undefined,
+    expandBrowserPage,
+    dismissBrowserPage,
     deviceAgentActivity,
     deviceAgentActive,
     simulatorDevicesRevision,

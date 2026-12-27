@@ -151,6 +151,8 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     via: 'show',
   },
   'browser.provider.ended': {},
+  'browser.access': { sessionId: 'short', operation: 'show', projectHash: 'short', certificateHash: 'short' },
+  'browser.input': { sessionId: 'short', tabId: 'short', originHash: 'short', phase: 'show' },
   'browser.provider.registered': {},
   'change.discard': {
     sessionId: 'short',

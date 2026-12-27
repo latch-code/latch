@@ -92,6 +92,72 @@ const call = (input: Partial<BrowserCallInput>): BrowserCallInput => ({
 })
 
 describe('browser broker', () => {
+  it('preflights a single-tab batch, audits each step, and never replays a completed prefix', async () => {
+    const { broker, stream, order, tabs, audits } = setup()
+    tabs([{}])
+    const batch = (steps: unknown[]) => broker.call(call({ tool: 'browser_batch', args: { tabId: TAB, steps } }))
+    const click = { action: 'click', ref: 'e1' }
+    for (const steps of [
+      [],
+      Array.from({ length: 11 }, () => ({ ...click })),
+      [{ action: 'open', url: 'https://example.com' }],
+      [click, { ...click, tabId: OTHER_TAB }],
+      [{ action: 'key', key: 'X' }],
+    ]) {
+      expect(await batch(steps)).toMatchObject({ ok: false, error: 'invalid' })
+    }
+    expect(await batch([click, { action: 'type', ref: 'e2', text: 'redacted' }])).toMatchObject({
+      ok: false,
+      error: 'sensitive-field',
+      failedStep: 2,
+      dispatched: false,
+    })
+    expect(order).toEqual([])
+    const pending = batch([click, { action: 'scroll', direction: 'up' }, click])
+    const first = await stream.next('call')
+    expect(first).toMatchObject({ tool: 'browser_click', args: { tabId: TAB, ref: 'e1' }, risk: 'R1' })
+    broker.settle(DEVICE, { callId: first.callId, ok: true, text: 'done', dispatched: true })
+    const second = await stream.next('call', 1)
+    expect(second).toMatchObject({ tool: 'browser_scroll', risk: 'R0' })
+    broker.settle(DEVICE, { callId: second.callId, ok: false, error: 'stale-ref', dispatched: false })
+    expect(await pending).toMatchObject({ ok: false, error: 'stale-ref', failedStep: 2, dispatched: true })
+    expect(order).toEqual(['audit', 'call', 'audit', 'call'])
+    expect(audits[0]!.callId).not.toBe(audits[1]!.callId)
+    const success = batch([click])
+    const final = await stream.next('call', 2)
+    broker.settle(DEVICE, { callId: final.callId, ok: true, text: 'saved', dispatched: true })
+    expect(await success).toMatchObject({ ok: true, text: '1. saved' })
+  })
+
+  it('does not continue a batch on a replacement origin or after a grant is revoked while auditing', async () => {
+    const { broker, stream, tabs, order } = setup()
+    tabs([{}])
+    const steps = [
+      { action: 'click', ref: 'e1' },
+      { action: 'key', key: 'Enter' },
+    ]
+    const pending = broker.call(call({ tool: 'browser_batch', args: { tabId: TAB, steps } }))
+    const first = await stream.next('call')
+    tabs([{ url: 'http://localhost:9000/' }])
+    broker.settle(DEVICE, { callId: first.callId, ok: true, text: 'opened', dispatched: true })
+    expect(await pending).toMatchObject({ ok: false, error: 'origin-changed', failedStep: 2 })
+    expect(order).toEqual(['audit', 'call'])
+    const other = setup({
+      audit: async () => {
+        other.broker.setOriginAllowed('s1', 'https://example.com', false)
+      },
+    })
+    other.tabs([{ url: 'https://example.com/task' }])
+    other.broker.setOriginAllowed('s1', 'https://example.com', true)
+    expect(await other.broker.call(call({ tool: 'browser_batch', args: { tabId: TAB, steps } }))).toMatchObject({
+      ok: false,
+      error: 'not-local',
+      failedStep: 1,
+      dispatched: false,
+    })
+    expect(other.order).toEqual(['audit'])
+  })
+
   it('fails at once with browser-unavailable when no desktop app has registered, and never queues', async () => {
     const broker = new BrowserBroker({ auditCall: async () => {} })
     expect(broker.available()).toBe(false)
@@ -203,6 +269,21 @@ describe('browser broker', () => {
     await expect(click).resolves.toMatchObject({ ok: true })
   })
 
+  it('does not transfer a one-off screenshot approval to another origin while waiting for control', async () => {
+    const { broker, stream, tabs, audits } = setup()
+    tabs([{ control: 'person' }])
+    const approvedOrigin = broker.tabOrigin('s1', TAB)
+    expect(broker.tabOrigin('s2', TAB)).toBeUndefined()
+    expect(approvedOrigin).toBe('http://127.0.0.1:5173')
+    const pending = broker.call(
+      call({ tool: 'browser_screenshot', args: { tabId: TAB, confirmSensitive: true }, risk: 'R2', approvedOrigin: approvedOrigin! }),
+    )
+    tabs([{ url: 'http://127.0.0.1:5174/' }])
+    expect(await pending).toMatchObject({ ok: false, error: 'origin-changed', dispatched: false })
+    expect(audits).toHaveLength(0)
+    expect(stream.events.filter(item => item.event === 'call')).toHaveLength(0)
+  })
+
   it('holds a call while the person has the tab, as waiting time, and gives up after the takeover limit', async () => {
     const { broker, stream, tabs } = setup({ takeoverMs: 300 })
     tabs([{ control: 'person' }])
@@ -297,6 +378,8 @@ describe('browser risk', () => {
       'browser_viewport',
     ])
       expect(classifyBrowserCall(tool, {}, local), tool).toEqual({ risk: 'R0' })
+    expect(classifyBrowserCall('browser_screenshot', { confirmSensitive: true }, local)).toEqual({ risk: 'R2', reason: 'sensitive-field' })
+    expect(classifyBrowserCall('browser_screenshot', { annotate: true }, local)).toEqual({ risk: 'R0' })
     for (const tool of ['browser_open', 'browser_navigate', 'browser_click', 'browser_key', 'browser_select'])
       for (const origin of ['loopback', 'private', 'internet', 'none'] as const)
         expect(classifyBrowserCall(tool, {}, { tab: { origin, opener: 'agent' } }), `${tool} ${origin}`).toEqual({ risk: 'R1' })
@@ -324,6 +407,8 @@ describe('browser risk', () => {
     expect(originClass('http://[::1]:3000/')).toBe('loopback')
     expect(originClass('http://192.168.0.2/')).toBe('private')
     expect(originClass('http://printer.local/')).toBe('private')
+    for (const address of ['[::]', '[::ffff:192.168.1.100]', '[64:ff9b::a00:4]', '[ff00::1]', '[::127.0.0.1]', '198.19.1.2', '224.0.0.1'])
+      expect(originClass(`https://${address}/`), address).toBe('private')
     expect(originClass('https://example.com/')).toBe('internet')
     expect(originClass('about:blank')).toBe('none')
     // The same set as main's agentLocalHost: IPv4-mapped 127/8 is this Mac, 0.0.0.0 and :: are not.

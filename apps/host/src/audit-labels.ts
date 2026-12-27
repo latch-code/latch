@@ -225,6 +225,8 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'terminal.open': ['tools', '打开终端'],
   'browser.call': ['tools', 'Agent 使用浏览器'],
   'browser.origin.changed': ['tools', '变更浏览器外部站点授权'],
+  'browser.access': ['tools', '确认浏览器登录保留或本机证书'],
+  'browser.input': ['tools', '浏览器跨设备填写'],
   'browser.provider.registered': ['tools', '浏览器接入'],
   'browser.provider.ended': ['tools', '浏览器断开'],
   'simulator.action': ['tools', '模拟器操作'],

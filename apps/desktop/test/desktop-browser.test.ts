@@ -27,7 +27,7 @@ interface Controller {
   guard(contents: unknown): void
   blockHost(state: unknown, info?: unknown): void
   attach(window: unknown): void
-  open(input: { projectId: string; sessionId: string; url: string | null }): Result & { tabId?: string }
+  open(input: { projectId: string; sessionId: string; url: string | null; persistent?: true }): Result & { tabId?: string }
   list(): Result
   viewport(input: { tabId: string; preset: string; rotated: boolean }): Result
   colorScheme(input: { tabId: string; scheme: string }): Promise<Result>
@@ -92,6 +92,7 @@ const browser = require('../src/browser.cjs') as {
   handleBrowserRequests(options: {
     ipcMain: { handle(channel: string, handler: Handler): void }
     trusted(event: unknown): boolean
+    gesture?(event: unknown): boolean
     controller: object
   }): void
 }
@@ -99,7 +100,9 @@ type Handler = (event: unknown, input: unknown) => unknown
 /** `latchShell.browser` as the page sees it; arguments are unknown, since the preload checks them. */
 interface PreloadBrowser {
   protocolVersion: number
-  open(projectId?: unknown, sessionId?: unknown, url?: unknown): Promise<unknown>
+  find(tabId: unknown, text: unknown, direction?: unknown): Promise<unknown>
+  composing(value: unknown): Promise<unknown>
+  open(projectId?: unknown, sessionId?: unknown, url?: unknown, persistent?: unknown): Promise<unknown>
   list(): Promise<unknown>
   hitTest(tabId: unknown, point: unknown): Promise<unknown>
   setViewport(tabId: unknown, preset: unknown, rotated: unknown): Promise<unknown>
@@ -176,6 +179,10 @@ class FakeSession extends EventEmitter {
   permissionCheck?: () => boolean
   devicePermission?: () => boolean
   beforeRequest?: (details: { url: string; webContentsId?: number }, callback: (response: { cancel: boolean }) => void) => void
+  beforeHeaders?: (
+    details: { url: string; requestHeaders: Record<string, string> },
+    callback: (response: { requestHeaders?: Record<string, string> }) => void,
+  ) => void
   headersReceived?: (
     details: { resourceType: string; responseHeaders?: Record<string, string[]> },
     callback: (response: { responseHeaders?: Record<string, string | string[]> }) => void,
@@ -185,6 +192,9 @@ class FakeSession extends EventEmitter {
   webRequest = {
     onBeforeRequest: (listener: FakeSession['beforeRequest']) => {
       this.beforeRequest = listener
+    },
+    onBeforeSendHeaders: (listener: FakeSession['beforeHeaders']) => {
+      this.beforeHeaders = listener
     },
     onHeadersReceived: (listener: FakeSession['headersReceived']) => {
       this.headersReceived = listener
@@ -276,6 +286,7 @@ class FakeContents extends EventEmitter {
   inputs: unknown[] = []
   isolated: Array<{ world: number; code: string }> = []
   isolatedResult: unknown = null
+  privacy: Record<string, unknown> = {}
   captures: unknown[] = []
   captureImage = new FakeImage(500, 400)
   policy?: string
@@ -284,8 +295,15 @@ class FakeContents extends EventEmitter {
   devToolsWebContents: FakeContents | null = null
   devToolsOpen = false
   history = { back: 0, forward: 0, reload: 0, stop: 0 }
+  restored?: { index: number; entries: Array<{ title: string; url: string }> }
   mainFrame = { url: '', origin: '' }
   navigationHistory = {
+    getAllEntries: () => [{ url: this.url, title: this.title, pageState: 'must-not-survive' }],
+    getActiveIndex: () => 0,
+    restore: async (stack: { index: number; entries: Array<{ title: string; url: string }> }) => {
+      this.restored = stack
+      this.url = stack.entries[stack.index]!.url
+    },
     canGoBack: () => true,
     canGoForward: () => false,
     goBack: () => this.history.back++,
@@ -359,6 +377,10 @@ class FakeContents extends EventEmitter {
     )
   }
   executeJavaScriptInIsolatedWorld(world: number, scripts: Array<{ code: string }>) {
+    if (scripts[0]!.code.startsWith('(function inspectPrivacy(')) {
+      const task = JSON.parse(scripts[0]!.code.split(')(globalThis,').at(-1)!.slice(0, -1)) as { text?: string }
+      return Promise.resolve({ unsafe: false, tainted: false, boxes: [], text: task.text ?? '', echo: false, ...this.privacy })
+    }
     this.isolated.push({ world, code: scripts[0].code })
     return Promise.resolve(
       typeof this.isolatedResult === 'function' ? (this.isolatedResult as (code: string) => unknown)(scripts[0].code) : this.isolatedResult,
@@ -593,6 +615,7 @@ describe('preview browser addresses', () => {
       'http://127.0.0.1:5173/link%2Fapi/x',
       'http://127.0.0.1:5173//link//api',
       'http://127.0.0.1:5173/link/%61pi/x',
+      'http://127.0.0.1:5173/%256cink%252fapi/health',
       'http://127.0.0.1:5173/x/../link/api',
       'https://example.com/link/api/health',
       // The Host's router reads `//x/link/api` as the path `/link/api` of a host `x`.
@@ -872,14 +895,15 @@ describe('preview browser inputs', () => {
 })
 
 describe('preview browser tabs', () => {
-  it('opens a tab in its project’s in-memory partition without preload, Node or webviews, hidden until placed', () => {
+  it('opens a tab in its project’s in-memory partition with a fixed dialog-only preload, no Node or webviews, hidden until placed', () => {
     const { controller, sessions, window, open } = setup()
     const { tabId, view, contents } = open()
     expect(tabId).toMatch(/^brw_[A-Za-z0-9_-]{22}$/u)
     expect([...sessions.keys()]).toEqual(['latch-preview-alpha'])
     const preferences = view.options.webPreferences
     expect(preferences.session).toBe(sessions.get('latch-preview-alpha'))
-    expect(preferences).not.toHaveProperty('preload')
+    expect(preferences.preload).toBe(require.resolve('../src/browser-dialog-preload.cjs'))
+    expect(preferences.preload).not.toBe(require.resolve('../src/preload.cjs'))
     expect(preferences).not.toHaveProperty('partition')
     expect(preferences).toMatchObject({
       sandbox: true,
@@ -908,6 +932,59 @@ describe('preview browser tabs', () => {
     expect(controller.owns(window.webContents)).toBe(false)
   })
 
+  it('keeps application network rules across private subresources and only removes Electron from eligible request headers', () => {
+    const { open } = setup()
+    const { contents } = open()
+    const session = contents.session
+    const agent = 'Mozilla/5.0 Latch/1 Chrome/149 Electron/44.13.3 Safari/537.36'
+    const sent = (url: string) => {
+      const requestHeaders = { 'User-Agent': agent, Accept: 'text/html' }
+      let value = requestHeaders
+      session.beforeHeaders!({ url, requestHeaders }, result => {
+        if (result.requestHeaders) value = { ...value, ...result.requestHeaders }
+      })
+      return value
+    }
+    expect(sent('https://example.org/')).toEqual({ 'User-Agent': 'Mozilla/5.0 Latch/1 Chrome/149 Safari/537.36', Accept: 'text/html' })
+    expect(sent('https://accounts.google.com/signin')['User-Agent']).toBe(agent)
+    for (const resourceType of ['xhr', 'image', 'webSocket', 'subFrame']) {
+      const request = (from: string, to: string) => session.allows(to, contents.id, { resourceType, frame: { url: from } })
+      expect(request('https://example.com', 'http://10.0.0.1/')).toBe(false)
+      expect(request('https://example.com', 'ws://localhost:5173/')).toBe(false)
+      expect(request('http://localhost:5173/', 'http://192.168.1.20/')).toBe(false)
+      expect(request('http://localhost:5173/', 'ws://127.0.0.1:7000/')).toBe(true)
+    }
+    expect(browser.consoleText('failed https://example.org/page?code=fixture#private')).toBe('failed https://example.org/page')
+  })
+
+  it('requires an identified Host for saved sign-in, partitions by host and project and clears both kinds', async () => {
+    const { controller, open, window, sessions } = setup()
+    const saved = (projectId = 'alpha') => controller.open({ projectId, sessionId: 'ses_one', url: null, persistent: true })
+    expect(saved()).toMatchObject({ ok: false })
+    controller.blockHost({ hostId: 'first' })
+    const temporary = open()
+    expect(saved()).toMatchObject({ ok: true, state: { persistent: true } })
+    const first = window.children.at(-1)!.webContents.session
+    expect(first).not.toBe(temporary.contents.session)
+    expect(first.allows('http://localhost:4317/link/api/')).toBe(false)
+    saved()
+    expect(window.children.at(-1)!.webContents.session).toBe(first)
+    saved('Alpha')
+    const other = window.children.at(-1)!.webContents.session
+    expect(other).not.toBe(first)
+    expect([...sessions.keys()].filter(key => key.startsWith('persist:'))).toHaveLength(2)
+    expect(await controller.clearData({ projectId: 'alpha' })).toEqual({ ok: true })
+    expect(first.cleared).toContain('data')
+    expect(temporary.contents.session.cleared).toContain('data')
+    expect(other.cleared).toEqual([])
+    expect(window.children).toHaveLength(1)
+    controller.blockHost({ hostId: 'second' })
+    expect(window.children).toHaveLength(0)
+    saved()
+    expect(window.children.at(-1)!.webContents.session).not.toBe(first)
+    expect(browser.INPUTS.open({ projectId: 'alpha', sessionId: 'ses_one', url: null, persistent: 'persist:anything' })).toBeUndefined()
+  })
+
   it('counts a WebContents as a guest while it is being made, before the constructor returns', () => {
     const { controller, open } = setup()
     const seen: boolean[] = []
@@ -934,6 +1011,51 @@ describe('preview browser tabs', () => {
     for (let index = 0; index < browser.TAB_LIMIT; index++)
       expect(controller.open({ projectId: 'alpha', sessionId: `ses_${index % 2}`, url: null }).ok).toBe(true)
     expect(controller.open({ projectId: 'alpha', sessionId: 'ses_new', url: null })).toEqual({ ok: false, error: 'tab-limit' })
+  })
+
+  it('parks only a clean idle page past eight live tabs and restores the same tab without any Chromium form state', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { open, advance, controller, window, sessions, events } = setup()
+    const pages = Array.from({ length: 9 }, (_, index) => open(index === 6 ? 'localhost:5173/?search=keep' : `localhost:5173/${index}`))
+    for (const [index, { contents }] of pages.entries()) {
+      contents.privacy = {
+        unsafe: false,
+        tainted: index === 3,
+        boxes: [],
+        text: '',
+        dirty: index === 0,
+        opaque: index === 4,
+        designed: index === 5,
+      }
+    }
+    pages[1]!.contents.emit('media-started-playing')
+    controller.devTools({ tabId: pages[2]!.tabId })
+    sessions
+      .get('latch-preview-alpha')!
+      .allows('http://localhost:5173/7', pages[7]!.contents.id, { resourceType: 'mainFrame', method: 'POST' })
+    advance(14 * 60_000)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(window.children).toHaveLength(9)
+    advance(60_000)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(window.children).toHaveLength(8)
+    const { tabId, contents } = pages[8]!
+    expect(contents.destroyed).toBe(true)
+    expect(pages.slice(0, 8).every(item => !item.contents.destroyed)).toBe(true)
+    expect(events('closed')).toHaveLength(0)
+    expect(controller.state({ tabId })).toMatchObject({ ok: true, state: { url: contents.url, parked: true } })
+    expect(controller.list()).toMatchObject({ tabs: expect.arrayContaining([expect.objectContaining({ tabId })]) })
+    const bounds = { x: 0, y: 0, width: 200, height: 340 }
+    expect(controller.setBounds({ tabId, bounds })).toEqual({ ok: true })
+    expect(controller.setBounds({ tabId, bounds })).toEqual({ ok: true })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(window.children).toHaveLength(9)
+    const restored = window.children.at(-1)!.webContents
+    expect(restored.id).not.toBe(contents.id)
+    expect(restored.session).toBe(contents.session)
+    expect(restored.restored).toEqual({ entries: [{ url: contents.url, title: '' }], index: 0 })
+    expect(controller.state({ tabId })).toMatchObject({ ok: true, state: { url: contents.url } })
+    expect(events('opened')).toHaveLength(9)
   })
 
   it('refuses every permission, device, download and request to the Host in the partition, and says so quietly', () => {
@@ -1187,18 +1309,31 @@ describe('preview browser tabs', () => {
     expect(await controller.capture({ tabId })).toMatchObject({ ok: true, image: { width: 2000, height: 1600 } })
   })
 
+  it('drops a capture spanning a resize instead of applying a mask in an obsolete coordinate space', async () => {
+    const { controller, open } = setup()
+    const { tabId, contents } = open()
+    const bounds = { x: 0, y: 0, width: 640, height: 480 }
+    controller.setBounds({ tabId, bounds })
+    contents.capturePage = async () => {
+      controller.setBounds({ tabId, bounds: { ...bounds, width: 700 } })
+      return new FakeImage(1280, 960, 1000, 2)
+    }
+    expect(await controller.capture({ tabId })).toEqual({ ok: false, error: 'capture-failed' })
+  })
+
   it('lets the last occlusion call win when a frozen frame is still being captured', async () => {
     const { controller, open } = setup()
     const { tabId, view, contents } = open()
     controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 100, height: 100 } })
-    let finish: (image: FakeImage) => void = () => {}
+    let finish: ((image: FakeImage) => void) | undefined
     contents.capturePage = () =>
       new Promise<FakeImage>(done => {
         finish = done
       })
     const covering = controller.occlude({ tabId, occluded: true })
+    await vi.waitFor(() => expect(finish).toBeDefined())
     expect(await controller.occlude({ tabId, occluded: false })).toEqual({ ok: true, image: null })
-    finish(new FakeImage(100, 100))
+    finish!(new FakeImage(100, 100))
     expect(await covering).toMatchObject({ ok: true, image: { type: 'image/png', width: 100, height: 100 } })
     expect(view.visible).toBe(true)
   })
@@ -1473,10 +1608,8 @@ describe('preview browser, version 2', () => {
     expect(await controller.hitTest({ tabId, point: { x: 1, y: 1 } })).toEqual({ ok: false, error: 'busy' })
     finish({ tag: 'p', rect: { x: 0, y: 0, width: 2, height: 2 } })
     expect(await first).toMatchObject({ ok: true, target: { tag: 'p' } })
-    contents.executeJavaScriptInIsolatedWorld = (world: number, scripts: Array<{ code: string }>) => {
-      contents.isolated.push({ world, code: scripts[0]!.code })
-      return Promise.resolve({ tag: 'button', selector: '#save', text: '保存', rect: { x: 20, y: 40, width: 100, height: 20 } })
-    }
+    contents.executeJavaScriptInIsolatedWorld = FakeContents.prototype.executeJavaScriptInIsolatedWorld.bind(contents)
+    contents.isolatedResult = { tag: 'button', selector: '#save', text: '保存', rect: { x: 20, y: 40, width: 100, height: 20 } }
     const marked = await controller.annotate({ tabId, point: { x: 10, y: 20 } })
     expect(contents.isolated.at(-1)!.code).toContain('"x":20,"y":40')
     expect(marked).toMatchObject({ ok: true, target: { selector: '#save', rect: { x: 10, y: 20, width: 50, height: 10 } } })
@@ -1744,7 +1877,20 @@ describe('preview browser, version 2', () => {
       { features: [{ name: 'prefers-color-scheme', value: 'dark' }] },
     ])
     expect(controller.state({ tabId })).toMatchObject({ ok: true, state: { colorScheme: 'dark' } })
-    // The debugger going away (developer tools taking over) puts the tab back on the system's scheme.
+    // Opening DevTools explicitly yields the debugger. New choices wait and the last wins on close.
+    expect(controller.devTools({ tabId })).toEqual({ ok: true })
+    expect(contents.debugger.attached).toBe(false)
+    expect(controller.state({ tabId })).toMatchObject({ state: { colorScheme: 'dark', schemePaused: true } })
+    expect(await controller.colorScheme({ tabId, scheme: 'light' })).toMatchObject({ ok: true })
+    expect(contents.debugger.attached).toBe(false)
+    contents.closeDevTools()
+    contents.emit('devtools-closed')
+    await vi.waitFor(() => expect(contents.debugger.attached).toBe(true))
+    expect(contents.debugger.commands.at(-1)).toEqual([
+      'Emulation.setEmulatedMedia',
+      { features: [{ name: 'prefers-color-scheme', value: 'light' }] },
+    ])
+    // An unrequested debugger detachment still puts the tab back on the system's scheme.
     contents.debugger.attached = false
     contents.debugger.emit('detach', {}, 'replaced')
     expect(controller.state({ tabId })).toMatchObject({ ok: true, state: { colorScheme: 'system' } })
@@ -1891,6 +2037,7 @@ describe('preview browser IPC', () => {
       },
     )
     browser.handleBrowserRequests({
+      gesture: () => true,
       ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
       trusted: event => event === 'main-page',
       controller,
@@ -1968,6 +2115,10 @@ describe('preview browser IPC', () => {
     expect(api.protocolVersion).toBe(browser.PROTOCOL_VERSION)
     expect(Object.keys(api)).toEqual([
       'protocolVersion',
+      'previewStyle',
+      'inspector',
+      'find',
+      'composing',
       'open',
       'list',
       'close',
@@ -1991,6 +2142,9 @@ describe('preview browser IPC', () => {
       'state',
       'takeOver',
       'handBack',
+      'trustLocal',
+      'dialog',
+      'input',
       'showing',
       'subscribe',
     ])
@@ -1999,6 +2153,10 @@ describe('preview browser IPC', () => {
     const invalid = { ok: false, error: 'invalid' }
     for (const refused of [
       api.open('../x', 'ses_one'),
+      api.open('alpha', 'ses_one', null, 'persist:other'),
+      api.composing('yes'),
+      api.find(tabId, 'a'.repeat(257)),
+      api.find(tabId, 'a', 'code'),
       api.open('alpha'),
       api.open('alpha', '../ses'),
       api.open('alpha', 'ses_one', 42),
@@ -2025,6 +2183,9 @@ describe('preview browser IPC', () => {
     ])
       expect(await refused).toEqual(invalid)
     expect(invoke).not.toHaveBeenCalled()
+    await api.find(tabId, '保存')
+    await api.composing(true)
+    await api.open('alpha', 'ses_one', null, true)
     await api.open('alpha', 'ses_one')
     await api.open('alpha', 'ses_one', 'localhost:5173')
     await api.list()
@@ -2043,6 +2204,9 @@ describe('preview browser IPC', () => {
     await (api as unknown as { takeOver(tabId: unknown): Promise<unknown> }).takeOver(tabId)
     await (api as unknown as { handBack(tabId: unknown): Promise<unknown> }).handBack(tabId)
     expect(invoke.mock.calls).toEqual([
+      ['latch:browser:find', { tabId, text: '保存', direction: 'start' }],
+      ['latch:browser:composing', { active: true }],
+      ['latch:browser:open', { projectId: 'alpha', sessionId: 'ses_one', url: null, persistent: true }],
       ['latch:browser:open', { projectId: 'alpha', sessionId: 'ses_one', url: null }],
       ['latch:browser:open', { projectId: 'alpha', sessionId: 'ses_one', url: 'localhost:5173' }],
       ['latch:browser:list', {}],
@@ -2185,6 +2349,7 @@ function agentPage(html = AGENT_PAGE) {
     return hit === 'self' ? last : hit
   }
   const run = (code: string) => {
+    if (code.startsWith('(function drawCursor(')) return undefined
     const at = code.lastIndexOf(', {"kind"')
     const task = JSON.parse(code.slice(at + 2, -1))
     const epoch = Number(/\(globalThis, (\d+),/u.exec(code)![1])
@@ -2204,7 +2369,7 @@ describe('the Agent in the preview browser', () => {
   const CALL = '00000000-0000-4000-8000-00000000000'
   let calls = 0
   /** A tab of `ses_one` on localhost showing `html`, in sight, and the runner over the same controller. */
-  function agentSetup(html?: string, options?: { revealMs?: number }) {
+  function agentSetup(html?: string) {
     const base = setup()
     const tab = base.open('localhost:5173')
     tab.contents.url = tab.contents.loads.at(-1) ?? ''
@@ -2215,7 +2380,6 @@ describe('the Agent in the preview browser', () => {
       access: controller.agentAccess(),
       controller,
       now: () => 10_000,
-      ...(options?.revealMs !== undefined ? { revealMs: options.revealMs } : {}),
     })
     controller.showing({ sessionId: 'ses_one' })
     controller.setBounds({ tabId: tab.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
@@ -2252,6 +2416,7 @@ describe('the Agent in the preview browser', () => {
     const tabId = `brw_${'x'.repeat(22)}`
     expect(agent.AGENT_INPUTS.browser_click!({ tabId, ref: 'e1' })).toBe(true)
     expect(agent.AGENT_INPUTS.browser_click!({ tabId, ref: 'e1', script: 'alert(1)' })).toBe(false)
+    expect(agent.AGENT_INPUTS.browser_click!({ tabId, ref: 'e1', constructor: 'invalid' })).toBe(false)
     expect(agent.AGENT_INPUTS.browser_navigate!({ tabId, url: 'localhost:5173', action: 'back' })).toBe(false)
     expect(agent.AGENT_INPUTS.browser_key!({ tabId, key: 'Meta+Q' })).toBe(false)
     expect(agent.AGENT_INPUTS.browser_find!({ tabId, role: 'button', name: '保存' })).toBe(true)
@@ -2278,6 +2443,104 @@ describe('the Agent in the preview browser', () => {
       '',
     ])
       expect(agent.simpleSelector(selector), selector).toBe(false)
+  })
+
+  it('disambiguates same-name actions by the enclosing row without adding form values to hints', async () => {
+    const { call } = agentSetup(
+      '<table><tr><td>Alpha</td><td><button>Remove</button></td></tr><tr><td>Beta<input type="password" value="private-marker"></td><td><button>Remove</button></td></tr></table><button>Back</button>',
+    )
+    for (const answer of [
+      await call('browser_read', { interactive: true }),
+      await call('browser_find', { role: 'button', name: 'Remove' }),
+    ]) {
+      expect(answer?.text).toMatch(/button "Remove" \[e\d+\] hint="Alpha Remove"/u)
+      expect(answer?.text).toMatch(/button "Remove" \[e\d+\] hint="Beta Remove"/u)
+      expect(answer?.text).not.toMatch(/private-marker|Back.+hint=/u)
+    }
+  })
+  it('recognizes a sign-in gate without claiming that every missing page needs login', () => {
+    const { inspectPrivacy } = require('../src/browser-privacy.cjs') as {
+      inspectPrivacy(scope: unknown, task: object): { authRequired: boolean }
+    }
+    const { window } = agentPage('<h1>404</h1><p>Please sign in to view this project</p>')
+    expect(inspectPrivacy(window, { observeAuth: true }).authRequired).toBe(true)
+    window.document.body.textContent = '404 Not Found'
+    expect(inspectPrivacy(window, { observeAuth: true }).authRequired).toBe(false)
+  })
+
+  it('retains programmatically filled forms and tears down inspector observers on exit', () => {
+    const { window, byId } = agentPage('<input id="name" value="default"><input type="checkbox" id="choice">')
+    const { inspectPrivacy } = require('../src/browser-privacy.cjs') as { inspectPrivacy(scope: unknown, task: object): { dirty: boolean } }
+    const { refresh } = require('../src/browser-design.cjs') as { refresh(scope: unknown, task: object): { changed: boolean } | undefined }
+    expect(inspectPrivacy(window, { idle: true }).dirty).toBe(false)
+    byId('name').value = 'modified without an event'
+    expect(inspectPrivacy(window, { idle: true }).dirty).toBe(true)
+    expect(refresh(window, { handles: [], force: true })?.changed).toBe(true)
+    const watcher = window.__latchInspector
+    const stop = vi.spyOn(watcher.observer, 'disconnect')
+    const off = vi.spyOn(window, 'removeEventListener')
+    refresh(window, { stop: true })
+    expect(off).toHaveBeenCalledWith('scroll', watcher.dirty, true)
+    expect(off).toHaveBeenCalledWith('resize', watcher.dirty)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(window.__latchInspector).toBeUndefined()
+  })
+
+  it('keeps sensitive field values inside the isolated world, even after show password or a text echo', () => {
+    const { inspectPrivacy } = require('../src/browser-privacy.cjs') as {
+      inspectPrivacy(scope: any, task: object): { text: string; tainted: boolean; boxes: unknown[] }
+    }
+    const { window, byId } = agentPage('<input id="pw" type="password"><span id="echo"></span><input type="hidden" value="hidden-marker">')
+    const field = byId('pw')
+    inspectPrivacy(window, {})
+    field.value = 'private-marker'
+    field.dispatchEvent(new window.Event('input', { bubbles: true, composed: true }))
+    field.type = 'text'
+    byId('echo').textContent = field.value
+    const facts = inspectPrivacy(window, { text: 'echo private-marker and hidden-marker' })
+    expect(facts.tainted).toBe(true)
+    expect(facts.text).toBe('echo •••••••• and ••••••••')
+    expect(JSON.stringify(facts)).not.toContain('marker')
+    expect(facts.boxes).not.toHaveLength(0)
+    window.history.pushState(null, '', '/elsewhere')
+    expect(inspectPrivacy(window, {}).tainted).toBe(false)
+  })
+
+  it('applies screenshot masks after numbered reference boxes, including Retina and cropped captures', () => {
+    const { paintCapture } = require('../src/browser-image.cjs') as { paintCapture(options: object): Buffer }
+    const raw = Buffer.alloc(200 * 140 * 4, 255)
+    const image = { getSize: () => ({ width: 100, height: 70 }), toBitmap: () => Buffer.from(raw) }
+    const nativeImage = { createFromBitmap: (pixels: Buffer) => pixels }
+    const rendered = paintCapture({
+      image,
+      nativeImage,
+      ratio: 2,
+      zoom: 1,
+      crop: { x: 100, y: 50, width: 100, height: 70 },
+      boxes: [{ x: 120, y: 70, width: 20, height: 10 }],
+      labels: [{ x: 120, y: 70, width: 60, height: 30, id: 'e3' }],
+    })
+    const at = (x: number, y: number) => rendered.readUInt32LE((y * 200 + x) * 4)
+    expect(at(40, 40)).toBe(0xff323438)
+    expect(at(159, 80)).toBe(0xffcf2432)
+    expect(at(0, 0)).toBe(0xffffffff)
+    // Electron can tag a 2x bitmap as 1x. Reading its scale alone would expose part or all of the field.
+    const physical = { ...image, getSize: () => ({ width: 200, height: 140 }) }
+    const mask = { x: 34, y: 26, width: 18, height: 6 }
+    const pixelImage = paintCapture({
+      image: physical,
+      nativeImage,
+      ratio: 1,
+      zoom: 1.5,
+      view: { width: 100, height: 70 },
+      boxes: [mask],
+    })
+    expect(pixelImage.readUInt32LE((86 * 200 + 128) * 4)).toBe(0xff323438)
+    expect(pixelImage.readUInt32LE((43 * 200 + 64) * 4)).toBe(0xffffffff)
+    expect(() =>
+      paintCapture({ image: physical, nativeImage, ratio: 1, zoom: 1, view: { width: 90, height: 70 }, boxes: [mask] }),
+    ).toThrow()
+    expect(() => paintCapture({ image, nativeImage, ratio: 3, zoom: 1, boxes: [{ x: 0, y: 0, width: 10, height: 10 }] })).toThrow()
   })
 
   it('scans explicit labels once per read or find, in document order and with fresh page state', () => {
@@ -2331,6 +2594,17 @@ describe('the Agent in the preview browser', () => {
     expect(byRole.text).toMatch(/^- button "保存设置" \[e\d+\]$/u)
   })
 
+  it('does not expose or change credit card select values, including after the autocomplete cue is removed', async () => {
+    const { call, dom, refOf } = agentSetup(
+      '<select id="month" autocomplete="cc-exp-month" aria-label="Month"><option value="06">June</option><option value="07">July</option></select>',
+    )
+    const ref = await refOf('combobox "Month"')
+    const month = dom.byId('month')
+    month.removeAttribute('autocomplete')
+    expect((await call('browser_read', {}))?.text).not.toContain('value="June"')
+    expect(await call('browser_select', { ref, value: '07' })).toMatchObject({ ok: false, error: 'sensitive-field', dispatched: false })
+    expect(month.value).toBe('06')
+  })
   it('refuses a printable key into a password field, as browser_type would, but lets Enter and Tab through', async () => {
     const { call, dom, contents } = agentSetup()
     dom.byId('pw').focus()
@@ -2412,6 +2686,40 @@ describe('the Agent in the preview browser', () => {
     expect(await waiting).toMatchObject({ ok: false, error: 'not-local' })
   })
 
+  it('protects composition, skips animation in the background and accepts a real takeover during visible cursor travel', async () => {
+    const { call, contents, controller, tabId, refOf } = agentSetup()
+    const ref = await refOf('button "保存设置"')
+    controller.composing({ active: true })
+    const paused = call('browser_click', { ref })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(contents.inputs).toHaveLength(0)
+    controller.setBounds({ tabId, bounds: null })
+    controller.composing({ active: false })
+    expect(await paused).toMatchObject({ ok: true })
+    expect(contents.isolated.some(entry => entry.code.includes('function drawCursor'))).toBe(false)
+    const before = contents.inputs.length
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 640, height: 480 } })
+    const run = contents.executeJavaScriptInIsolatedWorld.bind(contents)
+    let release: (() => void) | undefined
+    vi.spyOn(contents, 'executeJavaScriptInIsolatedWorld').mockImplementation(async (world, scripts) => {
+      if (scripts[0]!.code.includes('function drawCursor') && scripts[0]!.code.includes('"move"')) {
+        await new Promise<void>(resolve => {
+          release = resolve
+        })
+      }
+      return run(world, scripts)
+    })
+    const approaching = call('browser_click', { ref })
+    await vi.waitFor(() => expect(release).toBeDefined())
+    contents.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left', x: 23, y: 35 })
+    release!()
+    expect(await approaching).toMatchObject({ ok: false, error: 'taken-over', dispatched: false })
+    expect(contents.inputs).toHaveLength(before)
+    expect(controller.state({ tabId })).toMatchObject({ state: { control: 'person' } })
+    controller.handBack({ tabId })
+    expect(await call('browser_click', { ref })).toMatchObject({ ok: false, error: 'stale-ref' })
+  })
+
   it('stops an action when the person takes the tab, and says the result is unknown once input reached the page', async () => {
     const { call, contents, controller, refOf, tabId } = agentSetup()
     const name = await refOf('textbox "名字"')
@@ -2433,6 +2741,51 @@ describe('the Agent in the preview browser', () => {
     // Handing back voids the references from before.
     expect(await call('browser_click', { ref: name })).toMatchObject({ ok: false, error: 'stale-ref' })
     expect((await call('browser_read', {}))!.text).toContain('人操作过这个页面')
+    expect(await refOf('textbox "名字"')).not.toBe(name)
+    expect(await call('browser_click', { ref: name })).toMatchObject({ ok: false, error: 'stale-ref' })
+  })
+
+  it('exposes only control structure on a protected page after the site removes the input and echoes the value', async () => {
+    const { call, contents, runner } = agentSetup(
+      '<p>private-marker</p><button aria-label="private-marker">private-marker</button><div role="private-marker" tabindex="0"></div>',
+    )
+    contents.privacy = { tainted: true }
+    contents.url = 'http://localhost:5173/private-marker'
+    contents.title = 'private-marker'
+    const response = await call('browser_read', {})
+    expect(response).toMatchObject({ ok: true })
+    expect(response!.text).toMatch(/- button \[e\d+\]/u)
+    expect(response!.text).toContain('仅列出控件类型和引用')
+    expect(JSON.stringify([response, runner.report(), await call('browser_tabs', {})])).not.toContain('private-marker')
+    expect(await call('browser_find', { text: 'marker' })).toMatchObject({ ok: false, error: 'private-page' })
+  })
+
+  it('blocks unapproved sensitive screenshots and tainted side channels, and rechecks after capture', async () => {
+    const { call, contents } = agentSetup()
+    contents.privacy = { tainted: true }
+    for (const tool of ['browser_console', 'browser_network', 'browser_wait', 'browser_screenshot']) {
+      expect(await call(tool, tool === 'browser_wait' ? { text: 'login' } : {})).toMatchObject({
+        ok: false,
+        error: 'private-page',
+        dispatched: false,
+      })
+    }
+    expect(await call('browser_screenshot', { confirmSensitive: true })).toMatchObject({ ok: false, error: 'private-page' })
+    expect(await call('browser_screenshot', {}, { risk: 'R2' })).toMatchObject({ ok: false, error: 'private-page' })
+    expect(contents.captures).toHaveLength(0)
+    expect(await call('browser_screenshot', { confirmSensitive: true }, { risk: 'R2' })).toMatchObject({ ok: true })
+    expect(contents.captures).toHaveLength(1)
+    contents.privacy = { tainted: true, echo: true }
+    expect(await call('browser_screenshot', { confirmSensitive: true }, { risk: 'R2' })).toMatchObject({ ok: false, error: 'private-page' })
+    expect(contents.captures).toHaveLength(1)
+    contents.privacy = { tainted: false }
+    contents.url = 'http://localhost:5173/next'
+    const capture = contents.capturePage.bind(contents)
+    contents.capturePage = rect => {
+      contents.privacy = { tainted: true }
+      return capture(rect)
+    }
+    expect(await call('browser_screenshot', {})).toMatchObject({ ok: false, error: 'capture-failed' })
   })
 
   it('treats this Mac as the Host’s broker does', () => {
@@ -2442,76 +2795,45 @@ describe('the Agent in the preview browser', () => {
       expect(browserLocal.agentLocalHost(host), host).toBe(false)
   })
 
-  it('works only in a tab in sight: opens the Agent’s tab where the panel shows the session and waits for the page to place it', async () => {
-    const { call, window, events, runner, controller, tabId } = agentSetup(undefined, { revealMs: 120 })
+  it('keeps the session tab live without a panel, even when the reading surface is covered', async () => {
+    const { call, window, events, runner, controller, tabId, view } = agentSetup()
     controller.showing({ sessionId: null })
-    expect(await call('browser_open', { url: '5173' }, {})).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
-    expect(await call('browser_read', { tabId })).toMatchObject({ ok: false, error: 'panel-closed' })
+    controller.setBounds({ tabId, bounds: null })
+    expect(await call('browser_open', { url: '5173' }, { origin: null })).toMatchObject({ ok: true, dispatched: true })
+    const opened = events('opened').at(-1)!
+    const other = window.children.at(-1)!
+    expect(other.visible).toBe(false)
+    expect(other.getBounds().width).toBeGreaterThan(0)
+    expect(other.webContents.loads).toEqual(['http://localhost:5173/'])
+    expect(other.webContents.throttled).toBe(true)
+    expect(await call('browser_read', { tabId })).toMatchObject({ ok: true })
+    expect(view.visible).toBe(false)
     expect(events('reveal-panel')).toEqual([
-      { type: 'reveal-panel', sessionId: 'ses_one' },
+      { type: 'reveal-panel', sessionId: 'ses_one', tabId: opened.tabId },
       { type: 'reveal-panel', sessionId: 'ses_one', tabId },
     ])
-    expect(window.children).toHaveLength(1)
-    expect(await call('browser_console', { tabId })).toMatchObject({ ok: true })
-    controller.showing({ sessionId: 'ses_one' })
-    const opening = runner.run({
-      callId: `${CALL}9`,
-      sessionId: 'ses_one',
-      projectId: 'alpha',
-      tool: 'browser_open',
-      args: { url: '5173' },
-      origin: null,
-      risk: 'R1',
-      deadline: 15_000,
-    })
-    await vi.waitFor(() => expect(events('opened')).toHaveLength(2))
-    const opened = events('opened').at(-1)!
-    const openedContents = window.children.at(-1)!.webContents
-    await vi.waitFor(() => expect(events('reveal').map(event => event.tabId)).toContain(opened.tabId))
-    expect(openedContents.throttled).toBe(false)
-    controller.setBounds({ tabId: opened.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
-    expect(await opening).toMatchObject({ ok: true, dispatched: true })
-    expect(openedContents.loads).toEqual(['http://localhost:5173/'])
-    expect(openedContents.throttled).toBe(true)
-    expect(events('opened').at(-1)).toMatchObject({ sessionId: 'ses_one', projectId: 'alpha', state: { opener: 'agent' } })
     expect(runner.report().at(-1)).toMatchObject({ opener: 'agent', url: 'http://localhost:5173/' })
-
-    const abandoned = call('browser_open', { url: '5174' })
-    await vi.waitFor(() => expect(events('opened')).toHaveLength(3))
-    const abandonedContents = window.children.at(-1)!.webContents
-    expect(abandonedContents.throttled).toBe(false)
-    controller.showing({ sessionId: null })
-    expect(await abandoned).toMatchObject({ ok: false, error: 'panel-closed' })
-    expect(abandonedContents.throttled).toBe(true)
-  })
-
-  it('auto-reveals the browser panel when closed on the active workbench, and refuses immediately while a remote workbench covers it', async () => {
-    const { call, events, controller, tabId } = agentSetup(undefined, { revealMs: 500 })
-    controller.showing({ sessionId: null })
-    // Renderer answers `reveal-panel` by opening the session's panel and placing the tab.
-    const reading = call('browser_read', { tabId })
-    await vi.waitFor(() => expect(events('reveal-panel')).toEqual([{ type: 'reveal-panel', sessionId: 'ses_one', tabId }]))
-    controller.showing({ sessionId: 'ses_one' })
-    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
-    expect(await reading).toMatchObject({ ok: true })
-
-    // `browser_open` also auto-reveals a closed panel, then waits for the newly opened tab to be placed.
-    controller.showing({ sessionId: null })
-    const opening = call('browser_open', { url: '5173' }, {})
-    await vi.waitFor(() => expect(events('reveal-panel')).toHaveLength(2))
-    controller.showing({ sessionId: 'ses_one' })
-    await vi.waitFor(() => expect(events('opened')).toHaveLength(2))
-    const opened = events('opened').at(-1)!
-    controller.setBounds({ tabId: opened.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
-    expect(await opening).toMatchObject({ ok: true, dispatched: true })
-
-    // While a remote workbench covers the local window, reveal-panel is never emitted and the call fails immediately.
-    const countBefore = events('reveal-panel').length
-    controller.showing({ sessionId: null })
-    controller.setWorkbenchVisible!(false)
+    expect(await call('browser_console', { tabId })).toMatchObject({ ok: true })
+    controller.setWorkbenchVisible(false)
     expect(await call('browser_open', { url: '5173' }, {})).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
     expect(await call('browser_read', { tabId })).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
-    expect(events('reveal-panel')).toHaveLength(countBefore)
+    expect(events('reveal-panel')).toHaveLength(2)
+  })
+
+  it('moves the same guest between the mini player and the panel, ignoring stale unmounts', () => {
+    const { controller, tabId, contents, view } = agentSetup()
+    const bounds = { x: 40, y: 30, width: 288, height: 184 }
+    controller.setBounds({ tabId, bounds, mini: true })
+    expect(contents.emulation.at(-1)).toMatchObject({ viewSize: { width: 720, height: 460 }, scale: 0.4 })
+    controller.setBounds({ tabId, bounds: null })
+    expect(view.visible).toBe(true)
+    controller.setBounds({ tabId, bounds })
+    expect(contents.emulation.at(-1)).toBeNull()
+    controller.setBounds({ tabId, bounds: null, mini: true })
+    expect(view.visible).toBe(true)
+    expect(contents.loads).toHaveLength(1)
+    expect(browser.INPUTS.bounds({ tabId, bounds, mini: 'yes' })).toBeUndefined()
+    expect(browser.INPUTS.bounds({ tabId, bounds, mini: true })).toEqual({ tabId, bounds, mini: true })
   })
 
   it('suspends the local preview and agent input while a remote workbench covers it, then restores the same panel', async () => {
@@ -2557,11 +2879,11 @@ describe('the Agent in the preview browser', () => {
     expect(result).not.toHaveProperty('image')
   })
 
-  it('says a layer of the page covers the shown tab, not that the panel is closed', async () => {
+  it('continues in a covered panel without uncovering the tab', async () => {
     const { call, controller, refOf, tabId } = agentSetup()
     const name = await refOf('textbox "名字"')
     await controller.occlude({ tabId, occluded: true })
-    expect(await call('browser_click', { ref: name })).toMatchObject({ ok: false, error: 'panel-covered', dispatched: false })
+    expect(await call('browser_click', { ref: name })).toMatchObject({ ok: true, dispatched: true })
     await controller.occlude({ tabId, occluded: false })
     expect(await call('browser_click', { ref: name })).toMatchObject({ ok: true })
   }, 10_000)
@@ -2714,10 +3036,15 @@ describe('the Agent in the preview browser', () => {
       state: { externalOrigin: 'https://docs.example.com', agentAllowed: true },
     })
 
+    // A grant alone cannot publish path or content before this call has passed the Host's outside-content gate.
+    const localScopeOnly = await view.call('browser_read', {}, { origin: 'https://docs.example.com', readsInternet: false })
+    expect(localScopeOnly).toMatchObject({ ok: false, error: 'not-local' })
+    const listed = await view.call('browser_tabs', {}, { origin: null, readsInternet: false })
+    expect(listed?.text).not.toContain('/guide')
     const readAllowed = await view.call(
       'browser_read',
       {},
-      { origin: 'https://docs.example.com', allowedOrigins: ['https://docs.example.com'] },
+      { origin: 'https://docs.example.com', readsInternet: true, allowedOrigins: ['https://docs.example.com'] },
     )
     expect(readAllowed).toMatchObject({ ok: true })
     expect(String(readAllowed!.text)).toContain('Continue')
@@ -2746,7 +3073,7 @@ describe('the Agent in the preview browser', () => {
     const revokedRead = await view.call(
       'browser_read',
       {},
-      { origin: 'https://docs.example.com', allowedOrigins: ['https://docs.example.com'] },
+      { origin: 'https://docs.example.com', readsInternet: true, allowedOrigins: ['https://docs.example.com'] },
     )
     expect(revokedRead).toMatchObject({ ok: false, error: 'not-local' })
   })
@@ -2803,22 +3130,11 @@ describe('the Agent in the preview browser', () => {
     }
   })
 
-  it('wakes immediately on layout changes and did-stop-loading instead of waiting on slow polling intervals', async () => {
-    const view = agentSetup(undefined, { revealMs: 500 })
+  it('settles on did-stop-loading without waiting for a panel to mount', async () => {
+    const view = agentSetup()
     const { controller, contents } = view
-    // Start with the panel closed; respond to `reveal-panel` after 5ms with `showing` and `setBounds`.
     controller.showing({ sessionId: null })
     controller.setBounds({ tabId: view.tabId, bounds: null })
-    const originalSend = view.window.webContents.send.bind(view.window.webContents)
-    view.window.webContents.send = (channel: string, payload: Record<string, unknown>) => {
-      originalSend(channel, payload)
-      if (payload?.type === 'reveal-panel') {
-        setTimeout(() => {
-          controller.showing({ sessionId: 'ses_one' })
-          controller.setBounds({ tabId: view.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
-        }, 5)
-      }
-    }
     // Simulate a navigation that stays loading for 10ms and then emits `did-stop-loading`.
     let loading = false
     contents.isLoading = () => loading
@@ -2836,7 +3152,7 @@ describe('the Agent in the preview browser', () => {
     const nav = await view.call('browser_navigate', { url: 'http://localhost:5173/fast' })
     const elapsed = performance.now() - started
     expect(nav).toMatchObject({ ok: true })
-    // Event-driven reveal + did-stop-loading settles far faster than the legacy 250ms+ polling path.
+    // did-stop-loading settles far faster than the legacy 250ms+ polling path.
     expect(elapsed).toBeLessThan(200)
   })
 })

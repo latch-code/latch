@@ -137,6 +137,15 @@ MCP 分为两半：Latch 托管定义的服务器（调用经 Latch 记录与核
 - **远程地址桥**：`mcp/launch` 返回 `remote: true` 并写 `mcp.server.started`，桥自身不联网、不起子进程，将 `initialize`、`tools/list`、`tools/call` 与取消经网关 `mcp/remote`、`mcp/cancel` 交由 Host 代理（请求头永不离开 Host）。
 - **容错降级**：启动失败、30 秒未完成握手或远端不可达时，桥自行应答空 `tools/list` 并上报失败状态，会话内写一行提示而不阻塞会话建立（含要求全部 MCP 成功的 DeepSeek Harness）；stdin 关闭、令牌失效或收 SIGTERM 时杀掉服务器整个进程组。
 
+### 桌面浏览器工具
+
+`latch-browser` 与内置执行循环共用 Host 的工具清单、授权、审批等级和调度器。桌面端只接受固定操作，没有通用脚本、Cookie、请求正文或调试接口。用户可以在面板和小窗之间切换，收起网页不会停止调用。用户接手或网页文档变化后，旧引用失效，应先执行 `browser_read`。
+
+- `browser_click`、`browser_type`、`browser_select` 和 `browser_navigate` 在普通操作后附带可观察到的元素变化、控制台错误、失败请求或登录提示。观察超时不重发操作。网页文字位于每次新生成的 128 位随机标识边界内。登录提示来自敏感输入框、访问状态或明确的登录提示文字，单独的 404 不判定为未登录。
+- `browser_read` 和 `browser_find` 为同名操作附加可用的行提示 `hint`。敏感输入保护期间只允许读取控件类型和引用，暂停查找、控制台、网络和条件等待。离开当前来源或路径，或保护期结束后再读取页面。
+- `browser_screenshot` 可选 `annotate: true`，把可交互元素的 `eN` 编号画入截图。同源框架按位置换算，跨源框架整体遮挡。受保护页面上的截图须单次同意，L3 外部 Harness 不能申请。密码、验证码与银行卡字段仍遮挡。
+- `browser_batch` 接受一个 `tabId` 和 1 到 10 个 `steps`，支持 `click`、`type`、`key`、`select` 和 `scroll`。同一标签、同一来源，逐步复核并审计。受保护字段不允许批量输入。失败的 `failedStep` 从 1 计数，前面的操作可能已经生效，先核对页面再继续。
+
 ### 提示
 
 仅本机命令声明 `prompts` 时由桥转发 `prompts/list` 与 `prompts/get`（远程桥一律拒绝）。取提示前 Host 复核定义与范围、写 `mcp.prompt.got`（含提示名哈希），并令当前 Driver 持久化会话外部内容来源标记（直到清空上下文前，该会话产出的记忆与定时提议均标为外部内容，运行中用户消息标「来自 MCP 提示」；任一前置失败即拒）。提示目录不自动并入斜杠菜单，仅显示 Harness 自身报告的命令（[会话命令](harnesses/sessions-and-mapping.md#会话命令)）。

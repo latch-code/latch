@@ -46,6 +46,9 @@ const COPY = defineCopy(
     remaining: (count: number) => plural(count, { other: '还有 {n} 行' }),
     writeFile: (value1: string) => `写入文件 ${value1}`,
     runCommand: '想运行一条命令',
+    sendScreenshot: '截取受保护的网页并发送给模型服务',
+    noScreenshotOrigin: '无法完整显示网站来源，已阻止截图。请在电脑上查看网页。',
+    screenshotNotice: '已识别的敏感输入框会被遮挡，网页其他位置仍可能显示个人信息。请先检查网页再决定。',
     editFile: (value1: string) => `想改 ${value1}`,
     perform: (value1: string) => `想执行：${value1}`,
     needsReview: DEFAULT_APPROVAL_REASON,
@@ -68,6 +71,10 @@ const COPY = defineCopy(
     remaining: (count: number) => plural(count, { one: '{n} more line', other: '{n} more lines' }),
     writeFile: (value1: string) => `Write file ${value1}`,
     runCommand: 'Wants to run a command',
+    sendScreenshot: 'Capture the protected page and send it to the model service',
+    noScreenshotOrigin: 'Capture blocked because the full site origin cannot be shown. Check the page on the computer.',
+    screenshotNotice:
+      'Recognized sensitive fields will be masked. Personal information may still appear elsewhere. Check the page before deciding.',
     editFile: (value1: string) => `Wants to change ${value1}`,
     perform: (value1: string) => `Wants to run ${value1}`,
     needsReview: 'This tool may change project files or have external side effects. Review the action before allowing it.',
@@ -538,9 +545,14 @@ function ApprovalPanel({
   const tool = message?.tool ?? approval.tool
   const toolName = message?.toolName ?? approval.toolName
   const headingPath = toolHeadingPath(tool)
-  // External titles and paths are the reported evidence. Only the built-in write verb has product copy.
-  const action =
-    builtin && toolName === 'write_file' && tool?.kind === 'edit' && tool.toolTitle === '写入文件' && headingPath !== undefined
+  // Only the built-in screenshot preview carries the Host's confirmed origin. External titles stay as reported.
+  const protectedCapture = builtin && toolName === 'browser_screenshot' && approval.risk === 'R2' && !approval.plugin && !approval.advisory
+  const captureOrigin = / · (https?:\/\/[^\s/?#@]+)$/u.exec(approval.tool?.title ?? '')?.[1]
+  const action = protectedCapture
+    ? captureOrigin
+      ? COPY.sendScreenshot + ' · ' + captureOrigin
+      : COPY.noScreenshotOrigin
+    : builtin && toolName === 'write_file' && tool?.kind === 'edit' && tool.toolTitle === '写入文件' && headingPath !== undefined
       ? COPY.writeFile(headingPath)
       : toolHeading(tool, toolName, !builtin)
   // Show the command carried by the approval in full, with its shell below and the Agent's description on hover.
@@ -595,7 +607,9 @@ function ApprovalPanel({
       }),
   )
   const previewOpen = hasPreview && open && !uncertain
-  const { reject, allow, more } = approvalChoices(gate.options)
+  const { reject, allow, more } = approvalChoices(
+    protectedCapture && !captureOrigin ? gate.options.filter(option => !isAllow(option)) : gate.options,
+  )
   const choose = (option: ApprovalOption) => {
     onDecide(approval, isAllow(option) ? 'allow' : 'reject', gate.explicit ? option.id : undefined)
   }
@@ -1018,6 +1032,11 @@ function ApprovalPanel({
                 </Button>
               )}
             </div>
+          )}
+          {protectedCapture && captureOrigin && (
+            <p className="approval-reason" role="note">
+              {COPY.screenshotNotice}
+            </p>
           )}
           {gate.note && (
             <Hint inline className="approval-note" lead={<Icon icon={WarningGlyph} size={12} />} label={gate.note.label}>

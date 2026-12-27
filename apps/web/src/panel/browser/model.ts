@@ -1,5 +1,6 @@
 import { CREDENTIAL_CARRIERS, CREDENTIAL_KEYS, LATCH_CREDENTIALS, escapeSecurityText } from '@latch-code/protocol'
 import type {
+  BrowserStyleChange,
   BrowserConsoleEntry,
   BrowserNetworkEntry,
   BrowserPreset,
@@ -26,6 +27,7 @@ const COPY = defineCopy(
     errors: (count: number) => `${formatNumber(count)} 个错误`,
     warnings: (count: number) => `${formatNumber(count)} 个警告`,
     newTab: '新标签',
+    previewStyle: '样式预览：',
     downloadBlocked: '页面想下载文件，已拦下',
     popupBlocked: '页面想打开新窗口，已拦下',
     certificateBlocked: '证书无效，已拒绝连接',
@@ -59,6 +61,7 @@ const COPY = defineCopy(
     errors: (count: number) => plural(count, { one: '{n} error', other: '{n} errors' }),
     warnings: (count: number) => plural(count, { one: '{n} warning', other: '{n} warnings' }),
     newTab: 'New tab',
+    previewStyle: 'Style preview: ',
     downloadBlocked: 'The page tried to download a file. Latch blocked it.',
     popupBlocked: 'The page tried to open a window. Latch blocked it.',
     certificateBlocked: 'Invalid certificate. Connection refused.',
@@ -82,7 +85,7 @@ const COPY = defineCopy(
 )
 
 /** As main keeps them (browser.cjs `TAB_LIMIT`): every tab of the window counts. */
-export const BROWSER_TAB_LIMIT = 8
+export const BROWSER_TAB_LIMIT = 64
 /** 选取元素 takes up to this many elements before it ends. */
 export const PICK_LIMIT = 5
 /** While a local address refuses the connection and the panel shows: a reload this often, for at most a minute. */
@@ -631,6 +634,7 @@ export type DesignPin =
       id: number
       kind: 'element'
       point: { x: number; y: number }
+      changes?: BrowserStyleChange[] | undefined
       target: BrowserTarget
       note: string
     }
@@ -650,7 +654,7 @@ export function elementDraft(
     BrowserTarget,
     'url' | 'tag' | 'label' | 'selector' | 'text' | 'rect' | 'classes' | 'attributes' | 'styles' | 'html' | 'sensitive' | 'source'
   >,
-  options?: { index?: number; scale?: number; note?: string },
+  options?: { index?: number; scale?: number; note?: string; changes?: BrowserStyleChange[] | undefined },
 ): {
   text: string
   redacted: boolean
@@ -682,7 +686,7 @@ export function elementDraft(
   const size = cssSizeOf(target.rect, options?.scale)
 
   const facts = [
-    `页面：${escapeSecurityText(pageLabel(target.url) || target.url)}`,
+    `页面：${cleanInline(pageLabel(target.url))}`,
     ...(sourceText ? [`源码：${sourceText}`] : []),
     `选择器：${selector}`,
     `标签：${target.tag}`,
@@ -691,6 +695,9 @@ export function elementDraft(
     ...(target.sensitive ? ['文字：[敏感字段已省略]'] : words ? [`文字：${words}`] : []),
     `尺寸：${size.width} × ${size.height}`,
     ...styleLines,
+    ...(options?.changes ?? []).map(
+      row => `${COPY.previewStyle}${row.property} · ${cleanInline(row.previousValue)} → ${cleanInline(row.value)}`,
+    ),
     ...(html ? [`结构：${html}`] : []),
   ]
   const points = [...words.replace(/\n/gu, ' ')]
@@ -718,7 +725,7 @@ export function regionDraft(
   const pos = cssSizeOf({ x: 0, y: 0, width: pin.rect.x, height: pin.rect.y }, options?.scale)
   const source = pin.target ? formatSourceHint(pin.target.source) : ''
   const facts = [
-    `页面：${escapeSecurityText(pageLabel(pin.url) || pin.url)}`,
+    `页面：${cleanInline(pageLabel(pin.url))}`,
     `区域：${size.width} × ${size.height}（位置 ${pos.width}, ${pos.height}）`,
     ...(source ? [`源码：${cleanInline(source)}`] : []),
     ...(pin.target ? [`区域内元素：${cleanInline(pin.target.selector)}`] : []),
@@ -731,7 +738,11 @@ export function regionDraft(
 }
 
 /** Serializes one or more staged pins into the composer draft cleanly, numbering multi-pin batches (`#1`, `#2`…). */
-export function designBatchDraft(pins: readonly DesignPin[], scale = 1): { text: string; redacted: boolean } | undefined {
+export function designBatchDraft(
+  pins: readonly DesignPin[],
+  scale = 1,
+): { text: string; redacted: boolean; excerpts: string[] } | undefined {
+  const excerpts: string[] = []
   if (pins.length === 0) return undefined
   const numbered = pins.length > 1
   let redacted = false
@@ -739,12 +750,13 @@ export function designBatchDraft(pins: readonly DesignPin[], scale = 1): { text:
     const index = numbered ? idx + 1 : undefined
     const built =
       pin.kind === 'element'
-        ? elementDraft(pin.target, { ...(index ? { index } : {}), scale, note: pin.note })
+        ? elementDraft(pin.target, { ...(index ? { index } : {}), scale, note: pin.note, changes: pin.changes })
         : regionDraft(pin, { ...(index ? { index } : {}), scale })
     if (built.redacted) redacted = true
+    excerpts.push(built.text.slice(0, built.text.indexOf('\n```', built.text.indexOf('```text') + 7) + 4))
     return built.text
   })
-  return { text: blocks.join('\n\n'), redacted }
+  return { text: blocks.join('\n\n'), redacted, excerpts }
 }
 
 /** 2D drawing subset for compositing monochrome numbered pins onto a frozen frame image (testable without a canvas). */
@@ -829,9 +841,10 @@ const recentKey = (deviceId: string, projectId: string) => `latch.browser-recent
 export function readRecent(deviceId: string, projectId: string): string[] {
   try {
     const value = JSON.parse(readStorage('localStorage', recentKey(deviceId, projectId)) ?? '[]') as unknown
-    return Array.isArray(value)
-      ? value.filter((item): item is string => typeof item === 'string' && /^https?:\/\//u.test(item)).slice(0, RECENT_LIMIT)
-      : []
+    if (!Array.isArray(value)) return []
+    return value
+      .slice(0, RECENT_LIMIT)
+      .reduceRight<string[]>((list, item) => (typeof item === 'string' ? withRecent(list, item) : list), [])
   } catch {
     return []
   }
@@ -840,8 +853,13 @@ export function readRecent(deviceId: string, projectId: string): string[] {
 /** The list with `url` (origin and path) first. */
 export function withRecent(list: readonly string[], url: string): string[] {
   const address = parsed(url)
-  if (!address || (address.protocol !== 'http:' && address.protocol !== 'https:')) return [...list]
+  if (!address || address.username || address.password || (address.protocol !== 'http:' && address.protocol !== 'https:')) return [...list]
   const entry = `${address.origin}${address.pathname}`
+  try {
+    if (entry.length > 2048 || redactText(entry).redacted || redactText(decodeURIComponent(entry)).redacted) return [...list]
+  } catch {
+    return [...list]
+  }
   return [entry, ...list.filter(item => item !== entry)].slice(0, RECENT_LIMIT)
 }
 
@@ -882,6 +900,33 @@ export function withEvent(
           withState({ tabId: event.tabId, sessionId: event.sessionId, projectId: event.projectId, state: event.state }, event.state, now),
         ]
   return tabs.map(tab => (tab.tabId === event.tabId ? withState(tab, event.state, now) : tab))
+}
+
+/** A request can finish after subsequent tab events. Apply the newest state per tab, including opens and closes. */
+export function reconcileBrowserTabs(
+  previous: readonly KnownTab[],
+  list: readonly KnownTab[],
+  updates: Iterable<Parameters<typeof withEvent>[1]>,
+  now: number,
+) {
+  const known = new Map(previous.map(item => [item.tabId, item]))
+  const tabs = new Map(
+    list.map(item => {
+      const before = known.get(item.tabId)
+      return [item.tabId, withState({ ...before, ...item }, item.state, now)]
+    }),
+  )
+  for (const event of updates) {
+    const item = tabs.get(event.tabId)
+    if (event.type === 'closed') tabs.delete(event.tabId)
+    else if (item) tabs.set(event.tabId, withState(item, event.state, now))
+    else if (event.type === 'opened')
+      tabs.set(
+        event.tabId,
+        withState({ tabId: event.tabId, projectId: event.projectId, sessionId: event.sessionId, state: event.state }, event.state, now),
+      )
+  }
+  return [...tabs.values()]
 }
 
 /** A tab with a new state; a refused local load starts (or keeps) the retry window, a success or another error ends it. */

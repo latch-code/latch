@@ -1,6 +1,8 @@
 import { _electron, type ElectronApplication, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer as httpsServer } from 'node:https'
+import { makeTestTls } from '@latch-code/testkit'
+import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -12,7 +14,7 @@ import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import type { ServerOptions } from '@latch-code/host'
 import { startTestHost } from './helpers/host.ts'
-import { promptValue } from './helpers/prompt.ts'
+import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 
 type Launch = NonNullable<NonNullable<ServerOptions['terminal']>['launch']>
 
@@ -74,13 +76,23 @@ async function listen(server: Server, port = 0) {
 /** The page under test: a button to pick, a console error and warning, a request that fails, and what the page sees. */
 const FIXTURE = `<!doctype html><html><head><meta charset="utf-8"><title>浏览器夹具</title>
 <meta name="viewport" content="width=device-width">
-<style>body{font:16px system-ui;margin:0;padding:24px}button{position:absolute;left:24px;top:80px;width:160px;height:40px}
-@media (prefers-color-scheme: dark){body{background:#111;color:#eee}}</style></head>
+<style>body{font:14px/1.5 system-ui;margin:0;padding:24px;min-height:220vh;color:#20242c;background:#fafbfc}
+h1{margin:6px 0 0;font-size:22px;line-height:30px;letter-spacing:-.5px}
+button{appearance:none;cursor:pointer;font:600 14px system-ui;position:absolute;left:24px;top:80px;width:160px;height:40px;border:1px solid #d4dbe4;color:inherit;background:white;border-radius:4px}
+#save{background:#246754;color:white;border-color:transparent}
+#facts{border-top:1px solid #80808033;padding-block:16px;font-family:ui-monospace,monospace}
+@media (prefers-color-scheme: dark){body{background:#181a1e;color:#eee}button{border-color:#3a414c;background:#25292f}}</style></head>
 <body><h1>本地开发页</h1><button id="save">保存设置</button><p id="facts" style="margin-top:96px"></p>
 <script>
 console.error('fixture error')
 console.warn('fixture warning')
 fetch('/api/missing?ref=never-shown')
+const signIn=document.createElement('button')
+signIn.textContent="登录项目"
+signIn.style.top='245px'
+signIn.onclick=()=>window.open('/login','project-sign-in','popup,width=440,height=540')
+document.body.append(signIn)
+window.addEventListener('message',event=>{if(event.origin===location.origin&&event.data==='fixture-signed-in')document.body.dataset.received='yes'})
 const facts = () => { document.getElementById('facts').textContent = innerWidth + ' · ' + (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') }
 facts(); addEventListener('resize', facts); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', facts)
 </script></body></html>`
@@ -91,6 +103,16 @@ function fixtureSite() {
     if (path === '/') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       response.end(FIXTURE)
+    } else if (path === '/frame') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      response.end(
+        '<style>body{margin:0;background:cyan}</style><input type="password"><script>parent.postMessage("fixture-frame-ready","*")</script>',
+      )
+    } else if (path === '/login') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      response.end(
+        '<title>不可信的页面标题</title><p>仅测试登录</p><script>window.opener?.postMessage("fixture-signed-in",location.origin)</script>',
+      )
     } else if (path === '/slow') {
       setTimeout(() => {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -185,6 +207,15 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
     const { host } = testHost
     const site = await listen(fixtureSite())
     sitePort = site.port
+    const tls = await makeTestTls(join(root, 'tls'))
+    let secureHits = 0
+    const secure = await listen(
+      httpsServer({ key: await readFile(tls.keyPath), cert: await readFile(tls.certPath) }, (request, response) => {
+        if (request.url === '/') secureHits++
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        response.end('<title>本机单次预览</title><p>本机开发页</p>')
+      }),
+    )
     // A port with nothing on it yet: the dev server that is still starting.
     const later = await listen(createServer())
     const laterPort = later.port
@@ -205,19 +236,21 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       })
       const info = await queryHostInfo(host.socketPath)
       expect(info.modelGatewayPort).toEqual(expect.any(Number))
-      application = await _electron.launch({
-        args: [
-          resolve('apps/desktop/src/main.cjs'),
-          `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
-          `--latch-user-data=${join(root, 'electron')}`,
-          '--latch-onboarding=done',
-          '--use-mock-keychain',
-        ],
-        cwd: process.cwd(),
-        env: shellEnvironment(),
-        timeout: 30_000,
-      })
-      const app = application
+      const launch = () =>
+        _electron.launch({
+          args: [
+            resolve('apps/desktop/src/main.cjs'),
+            `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
+            `--latch-user-data=${join(root, 'electron')}`,
+            '--latch-onboarding=done',
+            '--use-mock-keychain',
+          ],
+          cwd: process.cwd(),
+          env: shellEnvironment(),
+          timeout: 30_000,
+        })
+      application = await launch()
+      let app = application
       const page = await app.firstWindow()
       page.setDefaultTimeout(20_000)
       const resize = (width: number, height = 900) =>
@@ -303,6 +336,28 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(await foot.locator('[data-tone="warn"]').count()).toBe(1)
       await captureThemes(app, page, 'loaded--1440')
 
+      // In-page search belongs to this guest. The transcript and the composer do not receive search text.
+      await panel.getByRole('button', { name: '更多', exact: true }).click()
+      await page.getByRole('menuitem', { name: /在网页中查找/u }).click()
+      const find = panel.getByRole('textbox', { name: '在网页中查找' })
+      await inGuest(guestId, 'document.getElementById("save").textContent="保存设置 设置";true')
+      await find.fill('设置')
+      await panel.getByRole('search').getByText('1 / 2').waitFor()
+      await find.press('Enter')
+      await panel.getByRole('search').getByText('2 / 2').waitFor()
+      await find.press('Shift+Enter')
+      await panel.getByRole('search').getByText('1 / 2').waitFor()
+      await inGuest(guestId, 'document.getElementById("save").textContent="保存设置";true')
+      await find.fill('本地开发页')
+      await panel.getByRole('search').getByText('1 / 1').waitFor()
+      await find.fill('不存在的句子')
+      await panel.getByRole('search').getByText('无匹配').waitFor()
+      await find.fill('保存设置')
+      await panel.getByRole('search').getByText('1 / 1').waitFor()
+      await captureThemes(app, page, 'find--1440')
+      await find.press('Escape')
+      await find.waitFor({ state: 'hidden' })
+
       // Viewport presets, in ⋯: the page lays out at the preset's width, scaled into the panel; rotated; and back. A
       // viewport or appearance that is not the default shows as one tag at the end of the address.
       const width = () => inGuest<number>(guestId, 'innerWidth')
@@ -371,13 +426,20 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const shotName = `截图-127.0.0.1-${site.port}.png`
       await page.getByRole('button', { name: shotName, exact: true }).waitFor()
 
-      // 选取元素 freezes the frame (the view hides, the page shows the frame): hover shows HUD + box model,
+      // The live inspection frame follows scrolling while keeping pointer hits inside the overlay. Hover shows HUD + box model,
       // click opens the in-place inspector popover with ancestor stepping, multi-pin staging and drag region capture.
       await panel.getByRole('button', { name: '选取元素', exact: true }).click()
       const frame = panel.locator('img.browser-frame')
       await frame.waitFor()
       await waitFor(async () => (await viewOf(guestId))?.visible === false)
       const pick = panel.getByRole('application', { name: /^选取元素/u })
+      const firstFrame = await frame.getAttribute('src')
+      await pick.hover({ position: { x: 120, y: 160 } })
+      await page.mouse.wheel(0, 160)
+      await expect.poll(() => inGuest<number>(guestId, 'scrollY')).toBeGreaterThan(100)
+      await expect.poll(() => frame.getAttribute('src')).not.toEqual(firstFrame)
+      await page.mouse.wheel(0, -300)
+      await expect.poll(() => inGuest<number>(guestId, 'scrollY')).toEqual(0)
       await pick.hover({ position: { x: 100, y: 100 } })
       await panel.locator('.browser-pick-box').first().waitFor()
       await expect.poll(() => panel.locator('.browser-hud-pill').innerText()).toContain('button#save')
@@ -391,6 +453,17 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await expect.poll(() => popover.locator('.browser-popover-title').innerText()).toContain('body')
       await popover.getByRole('button', { name: '选子元素 (↓)', exact: true }).click()
       await expect.poll(() => popover.locator('.browser-popover-title').innerText()).toContain('button#save')
+      await popover.getByRole('button', { name: '下一个同级元素 (→)', exact: true }).click()
+      await expect.poll(() => popover.locator('.browser-popover-title').innerText()).toContain('p#facts')
+      await popover.getByRole('button', { name: '上一个同级元素 (←)', exact: true }).click()
+      await expect.poll(() => popover.locator('.browser-popover-title').innerText()).toContain('button#save')
+      const radius = () => inGuest<string>(guestId, 'document.getElementById("save").style.borderTopLeftRadius')
+      const originalRadius = await radius()
+      await popover.getByText('预览样式', { exact: true }).click()
+      await popover.getByRole('spinbutton', { name: '圆角' }).fill('8')
+      await expect.poll(radius).toBe('8px')
+      await expect.poll(() => popover.locator('.browser-style-change').innerText()).toContain('→ 8px')
+      await captureThemes(app, page, 'styles--1440')
       await popover.locator('.browser-popover-note').fill('把圆角调大到 8px')
       await captureThemes(app, page, 'popover--1440')
       // Pin #1 and drag a marquee region for #2, then commit both into the draft.
@@ -411,6 +484,19 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(composed).toContain('#1 把圆角调大到 8px')
       expect(composed).toContain('页面区域 · #2 ')
       expect(composed).toContain('#2 这里间距对齐')
+      expect(composed).toContain('样式预览：border-radius')
+      const anchors = draft.locator('.prompt-chip[data-kind="element"]')
+      await expect.poll(() => anchors.count()).toBe(2)
+      await expect.poll(() => anchors.first().evaluate(chip => chip.closest('.cm-line')?.textContent)).toContain('#1 把圆角调大到 8px')
+      await expect.poll(() => anchors.last().evaluate(chip => chip.closest('.cm-line')?.textContent)).toContain('#2 这里间距对齐')
+      expect(await radius()).toBe('8px')
+      await captureThemes(app, page, 'anchors--1440')
+      const end = composed.indexOf('\n```', composed.indexOf('```text') + 7) + 4
+      await setPromptSelection(draft, end)
+      await draft.press('Backspace')
+      await expect.poll(() => anchors.count()).toBe(1)
+      await expect.poll(radius).toBe(originalRadius)
+      expect(await promptValue(draft)).toContain('#2 这里间距对齐')
       await page.getByRole('button', { name: `标注总览-127.0.0.1-${site.port}.png`, exact: true }).waitFor()
       await page.getByRole('button', { name: `元素-127.0.0.1-${site.port}.png`, exact: true }).waitFor()
       await page.getByRole('button', { name: `区域-127.0.0.1-${site.port}.png`, exact: true }).waitFor()
@@ -456,6 +542,71 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await requests.getByText(`http://127.0.0.1:${info.modelGatewayPort}/v1/models`, { exact: true }).waitFor()
       await panel.getByRole('button', { name: /^控制台/u }).click()
 
+      // Both an opaque frame and a transformed frame with an input that switched to plain text must be covered.
+      const layout = await inGuest<{ width: number; height: number }>(
+        guestId,
+        `(async()=>{
+        const make = left => {
+          const frame = document.createElement('iframe')
+          frame.style.cssText='position:fixed;border:0;top:35px;left:'+left+'px;width:140px;height:60px;z-index:100'
+          frame.className='mask-test'
+          return frame
+        }
+        const other = make(12)
+        const arrived = new Promise(resolve=>window.addEventListener('message',event=>{
+          if(event.data==='fixture-frame-ready' && event.source===other.contentWindow)resolve()
+        }))
+        other.src='http://localhost:${site.port}/frame'
+        document.body.append(other)
+        const local = make(220)
+        local.style.transform='scale(1.2)'
+        local.srcdoc='<style>body{margin:0;background:yellow}</style><input type=password>'
+        const loaded = new Promise(resolve=>local.onload=resolve)
+        document.body.append(local)
+        await Promise.all([arrived,loaded])
+        return {width:innerWidth,height:innerHeight}
+      })()`,
+      )
+      const maskSample = () =>
+        page.evaluate(async ({ width, height }) => {
+          type Shell = {
+            browser: {
+              list(): Promise<{ tabs: Array<{ tabId: string }> }>
+              capture(tabId: string): Promise<{ ok: boolean; image?: { data: Uint8Array } }>
+            }
+          }
+          const api = (window as unknown as { latchShell: Shell }).latchShell.browser
+          const shot = await api.capture((await api.list()).tabs[0]!.tabId)
+          if (!shot.ok || !shot.image) return []
+          const bitmap = await createImageBitmap(new Blob([new Uint8Array(shot.image.data)], { type: 'image/png' }))
+          const canvas = document.createElement('canvas')
+          canvas.width = bitmap.width
+          canvas.height = bitmap.height
+          const context = canvas.getContext('2d')!
+          context.drawImage(bitmap, 0, 0)
+          bitmap.close()
+          return [
+            [18, 40],
+            [145, 89],
+            [210, 35],
+            [367, 95],
+            [190, 55],
+          ].map(([x, y]) =>
+            Array.from(
+              context.getImageData(Math.floor((x! * canvas.width) / width), Math.floor((y! * canvas.height) / height), 1, 1).data,
+            ).join(','),
+          )
+        }, layout)
+      const checkMasks = async () => {
+        const sampled = await maskSample()
+        expect(sampled.slice(0, 4)).toEqual(Array(4).fill('50,52,56,255'))
+        expect(sampled[4]).not.toBe('50,52,56,255')
+      }
+      await checkMasks()
+      await inGuest(guestId, `document.querySelectorAll('.mask-test')[1].contentDocument.querySelector('input').type='text';true`)
+      await checkMasks()
+      await inGuest(guestId, `document.querySelectorAll('.mask-test').forEach(frame=>frame.remove());true`)
+
       // An overlay of the page over the canvas: the view hides and its last frame stands in.
       await panel.getByRole('button', { name: '更多', exact: true }).click()
       await frame.waitFor()
@@ -491,6 +642,40 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await address.press('Enter')
       await waitFor(async () => (await viewOf(guestId))?.visible === true)
 
+      const secureAddress = `https://latch-test.localhost:${secure.port}/`
+      await address.fill(secureAddress)
+      await address.press('Enter')
+      const review = panel.getByRole('button', { name: '查看本机证书…' })
+      await review.click()
+      expect(secureHits).toBe(0)
+      const consent = page.getByRole('dialog', { name: '仅为这次访问接受自签证书？' })
+      expect(await consent.innerText()).toContain(new URL(secureAddress).origin)
+      await captureThemes(app, page, 'certificate--1440')
+      await consent.getByRole('button', { name: '仅打开一次' }).click()
+      const isolated = panel.getByRole('tab', { name: '本机单次预览', exact: true })
+      await isolated.waitFor()
+      await expect.poll(() => secureHits).toBe(1)
+      const exceptionId = (await guests()).find(item => item.id !== guestId && item.url === secureAddress)!.id
+      expect(
+        await app.evaluate(
+          ({ webContents }, [a, b]) => {
+            const temporary = webContents.fromId(a!)!.session
+            return !temporary.isPersistent() && temporary !== webContents.fromId(b!)!.session
+          },
+          [exceptionId, guestId],
+        ),
+      ).toBe(true)
+      await isolated.focus()
+      await page.keyboard.press('Delete')
+      await waitFor(async () => (await guests()).length === 1)
+      await address.fill(secureAddress)
+      await address.press('Enter')
+      await review.waitFor()
+      expect(secureHits).toBe(1)
+      await address.fill(local)
+      await address.press('Enter')
+      await waitFor(async () => (await viewOf(guestId))?.visible === true)
+
       // 1024: the same states fit a narrower panel.
       await resize(1024)
       await new Promise(done => setTimeout(done, 400))
@@ -499,6 +684,29 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await captureThemes(app, page, 'drawer--1024')
       await panel.getByRole('button', { name: /^控制台/u }).click()
       await resize(1440)
+
+      // A page request stays inline. The isolated dialog preload exposes no general-purpose IPC or shell API.
+      await inGuest(
+        guestId,
+        `document.querySelector('#save').onclick=()=>{document.body.dataset.response=prompt('为这份设置取个名字')};true`,
+      )
+      await app.evaluate(({ webContents }, id) => {
+        const guest = webContents.fromId(id)!
+        guest.focus()
+        for (const type of ['mouseDown', 'mouseUp'] as const) guest.sendInputEvent({ type, button: 'left', clickCount: 1, x: 80, y: 100 })
+      }, guestId)
+      const question = panel.getByRole('group', { name: '来自网页的提示' })
+      await question.getByText('为这份设置取个名字').waitFor()
+      expect(await question.innerText()).toContain(new URL(local).origin)
+      // The DOM prompt suspends the guest's renderer until answered. Capture the actual shell controls independently.
+      for (const scheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: scheme })
+        await question.screenshot({ path: join(CAPTURES, `dialog--1440--${scheme}.png`), animations: 'disabled' })
+      }
+      await page.emulateMedia({ colorScheme: 'light' })
+      await question.getByLabel('回复网页').fill('本地')
+      await question.getByRole('button', { name: '确定' }).click()
+      await expect.poll(() => inGuest(guestId, 'document.body.dataset.response')).toBe('本地')
 
       // A reload of the page keeps the tab: listed again and placed when the tab shows. The open session, its panel and
       // the panel's tabs come back with the page (remembered on this device since 382abe25), a moment after it connects:
@@ -513,6 +721,139 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await panel.getByRole('tab', { name: '新标签', exact: true }).waitFor()
       await captureThemes(app, page, 'blank-tab--1440')
 
+      // Only an explicit, confirmed tab can retain a site's login. Test a harmless marker, never an account.
+      const newSaved = async () => {
+        await more.click()
+        await page.getByText('新建保留登录的标签…', { exact: true }).click()
+        const confirm = page.getByRole('button', { name: '新建并保留登录', exact: true })
+        await confirm.waitFor()
+        await confirm.click()
+        await panel.getByRole('img', { name: '保留登录' }).waitFor()
+        await address.fill(local)
+        await address.press('Enter')
+        await waitFor(async () => (await guests()).filter(item => item.url === local).length >= 2)
+        const savedId = (await guests()).find(item => item.id !== guestId && item.url === local)!.id
+        await waitFor(async () => (await viewOf(savedId))?.visible === true)
+        return savedId
+      }
+      await inGuest(guestId, `document.cookie='theme=temporary; Path=/';true`)
+      const saved = await newSaved()
+      expect(await inGuest(saved, 'document.cookie.includes("theme=temporary")')).toBe(false)
+      await inGuest(saved, `document.cookie = 'theme=saved; Max-Age=3600; Path=/';true`)
+      expect(await inGuest(guestId, 'document.cookie.includes("theme=saved")')).toBe(false)
+      await captureThemes(app, page, 'saved--1440')
+      // An actual native click may open a sandboxed, origin-labelled child. Its opener is the page, never the app.
+      await app.evaluate(({ webContents }, id) => {
+        const guest = webContents.fromId(id)!
+        guest.focus()
+        guest.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 80, y: 262 })
+        guest.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 80, y: 262 })
+      }, saved)
+      const popup = () =>
+        app.evaluate(({ BaseWindow }, origin) => {
+          const child = BaseWindow.getAllWindows().find(window => window.getTitle() === origin)
+          return child?.contentView.children.map(view => ({
+            y: view.getBounds().y,
+            h: view.getBounds().height,
+            visible: view.getVisible(),
+          }))
+        }, new URL(local).origin)
+      await expect
+        .poll(popup)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ y: 0, h: 34 }), expect.objectContaining({ y: 34, visible: true })]))
+      await expect.poll(() => inGuest(saved, 'document.body.dataset.received')).toBe('yes')
+      const strip = await app.evaluate(async ({ BaseWindow, WebContentsView }, origin) => {
+        const child = BaseWindow.getAllWindows().find(window => window.getTitle() === origin)
+        const bar = child?.contentView.children.find(view => view.getBounds().y === 0)
+        if (!(bar instanceof WebContentsView)) throw new Error('Missing location strip')
+        const ui = bar.webContents
+        // JavaScript is disabled in the strip. Read what accessibility exposes, without running any page code.
+        ui.debugger.attach()
+        try {
+          const tree = (await ui.debugger.sendCommand('Accessibility.getFullAXTree')) as { nodes: Array<{ name?: { value?: string } }> }
+          return {
+            location: ui.getURL().split('/').at(-1),
+            display: tree.nodes.map(node => node.name?.value).filter(Boolean),
+            image: (await ui.capturePage()).toPNG().toString('base64'),
+          }
+        } finally {
+          ui.debugger.detach()
+        }
+      }, new URL(local).origin)
+      expect(strip.location).toBe('browser-origin.html')
+      await writeFile(join(CAPTURES, 'popup-origin.png'), Buffer.from(strip.image, 'base64'))
+      expect(strip.display).toContain(new URL(local).origin)
+      expect(strip.display).not.toContain('不可信的页面标题')
+      const auth = (await guests()).find(item => item.url === local + 'login')!.id
+      expect(await inGuest(auth, '[typeof require,typeof process,typeof window.latchShell,!!window.opener]')).toEqual([
+        'undefined',
+        'undefined',
+        'undefined',
+        true,
+      ])
+      expect(
+        await inGuest(auth, `fetch('http://127.0.0.1:${info.modelGatewayPort}/v1/models',{mode:'no-cors'}).then(()=>false,()=>true)`),
+      ).toBe(true)
+      await app.evaluate(
+        ({ BaseWindow }, origin) =>
+          BaseWindow.getAllWindows()
+            .find(window => window.getTitle() === origin)
+            ?.close(),
+        new URL(local).origin,
+      )
+      await expect.poll(popup).toBeUndefined()
+      await panel.getByRole('tab', { name: '浏览器夹具', exact: true }).last().focus()
+      await page.keyboard.press('Delete')
+      await waitFor(async () => (await guests()).length === 2)
+      const next = await newSaved()
+      expect(await inGuest(next, 'document.cookie.includes("theme=saved")')).toBe(true)
+      // Relaunch against the same temporary data directory. Default remains ephemeral across app restarts.
+      await app.close()
+      application = await launch()
+      app = application
+      const after = await app.firstWindow()
+      after.setDefaultTimeout(20_000)
+      await resize(1440)
+      const resume = after.getByRole('button', { name: '继续', exact: true })
+      const connected = after.locator('.app-shell[data-connection="connected"]')
+      await resume.or(connected).first().waitFor()
+      if (await resume.isVisible()) await resume.click()
+      await connected.waitFor()
+      await after.locator(`[data-task-id="${sessionId}"]`).click()
+      const again = after.getByRole('region', { name: '浏览器', exact: true })
+      if (!(await again.isVisible())) await after.keyboard.press('Meta+Shift+b')
+      await again.waitFor()
+      const newAddress = again.getByRole('textbox', { name: '地址', exact: true })
+      const newMenu = again.locator('.browser-toolbar').getByRole('button', { name: '更多', exact: true })
+      const loadGuest = async (savedSignIn = false) => {
+        if (savedSignIn) {
+          await newMenu.click()
+          await after.getByText('新建保留登录的标签…', { exact: true }).click()
+          await after.getByRole('button', { name: '新建并保留登录', exact: true }).click()
+          await again.getByRole('img', { name: '保留登录' }).waitFor()
+        }
+        const openIds = (await guests()).filter(item => item.url === local).map(item => item.id)
+        await newAddress.fill(local)
+        await newAddress.press('Enter')
+        await waitFor(async () => (await guests()).some(item => item.url === local && !openIds.includes(item.id)))
+        const id = (await guests()).filter(item => item.url === local).sort((a, b) => b.id - a.id)[0]!.id
+        await waitFor(async () => (await viewOf(id))?.visible === true)
+        return id
+      }
+      const normal = await loadGuest()
+      expect(await inGuest(normal, 'document.cookie.includes("theme=")')).toBe(false)
+      const restored = await loadGuest(true)
+      expect(await inGuest(restored, 'document.cookie.includes("theme=saved")')).toBe(true)
+      await newMenu.click()
+      await after.getByText('清除这个项目的浏览数据…', { exact: true }).click()
+      const clear = after.getByRole('button', { name: '清除', exact: true })
+      await clear.click()
+      await clear.waitFor({ state: 'hidden' })
+      await waitFor(async () => (await guests()).length === 0)
+      const cleanSaved = await loadGuest(true)
+      expect(await inGuest(cleanSaved, 'document.cookie.includes("theme=")')).toBe(false)
+      await again.getByRole('button', { name: '新标签', exact: true }).click()
+      await waitFor(async () => (await guests()).length === 2)
       // Archiving the session, on any device, closes its tabs.
       expect((await guests()).length).toBe(2)
       const archived = await owner.request('tasks/batch', { body: { action: 'archive', ids: [sessionId] } })
@@ -521,6 +862,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
     } finally {
       await application?.close()
       await starting?.close()
+      await secure.close()
       await site.close()
       await testHost.close()
       await rm(root, { recursive: true, force: true })

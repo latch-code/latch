@@ -12,6 +12,46 @@
   flex-direction: column;
   min-width: 0;
 }
+/* A live page link sits beside the disclosure, so expanding the results and opening a page are distinct actions. */
+.tool-tray[data-browser-link] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--sp-8);
+}
+.tool-tray[data-browser-link] > :is(.ui-collapse, .tool-failure, .tool-images, .tool-block-line, .command-tail) {
+  grid-column: 1/-1;
+}
+.browser-page-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-height: 24px;
+  padding: var(--sp-2) var(--sp-8);
+  border-radius: var(--r-full);
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.browser-page-link > span {
+  max-width: min(15vw, 156px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  font-family: var(--mono);
+}
+.browser-page-link:hover {
+  background: var(--hover);
+}
+@media (max-width: 1023px) {
+  .browser-page-link > span {
+    display: none;
+  }
+}
 /* An approval card names the call by the tool's own title, on one line (its type is in security.css). */
 .tool-card-title {
   min-width: 0;

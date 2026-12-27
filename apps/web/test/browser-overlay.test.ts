@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { overlayCovers } from '../src/panel/browser/BrowserPanel.tsx'
+import { overlayCovers } from '../src/panel/browser/surface.ts'
 
 type Box = { left: number; top: number; right: number; bottom: number; width: number; height: number }
 const box = (left: number, top: number, width: number, height: number): Box => ({

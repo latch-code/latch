@@ -1,10 +1,14 @@
 'use strict'
 
+const { cursorScript } = require('./browser-cursor.cjs')
 const { defineCopy } = require('./locale.cjs')
 
 const ACTIVITY_COPY = defineCopy(
   {
     opening: '正在打开页面',
+    protected: '输入受保护，等待用户操作',
+    login: '页面包含登录或验证字段，请由用户填写',
+    gated: '页面提示需要登录或没有访问权限，请由用户核对账号权限。',
     scrolling: '正在滚动页面',
     clicking: (target = '') => `正在点击${target}`,
     doubleClicking: (target = '') => `正在双击${target}`,
@@ -15,6 +19,9 @@ const ACTIVITY_COPY = defineCopy(
   },
   {
     opening: 'Opening page',
+    protected: 'Protected input. Wait for the user.',
+    login: 'The page has sign-in or verification fields. Ask the user to fill them.',
+    gated: 'This page may require sign-in or additional access. Ask the user to check their account.',
     scrolling: 'Scrolling page',
     clicking: (target = '') => (target ? `Clicking ${target}` : 'Clicking'),
     doubleClicking: (target = '') => (target ? `Double-clicking ${target}` : 'Double-clicking'),
@@ -62,8 +69,8 @@ const ACTIONS = new Set([
   'browser_type',
   'browser_scroll',
 ])
-/** Calls that need the page laid out and painted, so the tab in sight: the rest work from main's own records. */
-const IN_SIGHT = new Set([
+/** Page operations can run in a hidden tab, never across a switch to another computer. */
+const PAGE_TOOLS = new Set([
   'browser_open',
   'browser_navigate',
   'browser_read',
@@ -76,11 +83,8 @@ const IN_SIGHT = new Set([
   'browser_select',
   'browser_type',
 ])
-/** How long a call waits for the page to show a tab (or auto-open the 浏览器 panel) it asked to see. */
-const REVEAL_STEP_MS = 20
-const REVEAL_MS = 1_500
-const REVEAL_SETTLE_MS = 24
 /** Calls that may name a tab anywhere: every other call needs it on this Mac. */
+const OBSERVED = new Set(['browser_click', 'browser_navigate', 'browser_type', 'browser_select'])
 const ANYWHERE = new Set(['browser_tabs', 'browser_close'])
 const TAB_ID = /^brw_[A-Za-z0-9_-]{22}$/
 const REF = /^e[0-9]{1,6}$/
@@ -124,7 +128,7 @@ const oneOf = list => value => list.includes(value)
 /** Exactly these keys at most, each of its shape. */
 function shaped(args, spec) {
   if (!isPlainObject(args)) return false
-  for (const key of Object.keys(args)) if (!(key in spec)) return false
+  for (const key of Object.keys(args)) if (!Object.hasOwn(spec, key)) return false
   return Object.entries(spec).every(([key, check]) => check(args[key]))
 }
 const tab = value => typeof value === 'string' && TAB_ID.test(value)
@@ -153,7 +157,8 @@ const AGENT_INPUTS = Object.freeze({
     })
     && [args.text, args.selector, args.role].filter(value => value !== undefined).length === 1
     && (args.name === undefined || args.role !== undefined),
-  browser_screenshot: args => shaped(args, { tabId: required(tab), ref: optional(ref) }),
+  browser_screenshot: args =>
+    shaped(args, { tabId: required(tab), ref: optional(ref), annotate: optional(bool), confirmSensitive: optional(bool) }),
   browser_scroll: args =>
     shaped(args, {
       tabId: required(tab),
@@ -218,7 +223,18 @@ function callInput(raw) {
   if (origin !== null && !str(origin, 2048)) return { callId, invalid: true }
   if (!['R0', 'R1', 'R2'].includes(risk)) return { callId, invalid: true }
   const ms = Number.isInteger(deadline) && deadline > 0 && deadline <= 60_000 ? deadline : 15_000
-  return { invalid: /** @type {const} */ (false), callId, sessionId, projectId, tool, args, origin, risk, deadline: ms }
+  return {
+    invalid: /** @type {const} */ (false),
+    callId,
+    sessionId,
+    projectId,
+    tool,
+    args,
+    origin,
+    risk,
+    deadline: ms,
+    readsInternet: raw.readsInternet === true,
+  }
 }
 
 /** An address's origin, when it is http(s). */
@@ -349,10 +365,14 @@ function agentWorld(scope, epoch, limits, task) {
     own.__latchAgentRefs && own.__latchAgentRefs.epoch === epoch
       ? own.__latchAgentRefs
       : (own.__latchAgentRefs = { epoch, next: 1, refs: new Map(), ids: new WeakMap() })
+  // Carry the monotonically increasing counter across document changes and human hand-backs.
+  // The weak maps are local to one generation, so a new read must never reassign the old numbers.
+  state.next = Math.max(state.next, task.startRef ?? 1)
   const seenSensitive = own.__latchAgentSensitive || (own.__latchAgentSensitive = new WeakSet())
   const refOf = element => {
     let id = state.ids.get(element)
     if (!id) {
+      if (state.next > 999999) throw new Error('ref-limit')
       id = 'e' + state.next++
       state.ids.set(element, id)
       state.refs.set(id, new WeakRef(element))
@@ -366,12 +386,13 @@ function agentWorld(scope, epoch, limits, task) {
   const SENSITIVE_AUTOCOMPLETE = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:\s|$)/i
   const sensitiveNow = element => {
     const name = localName(element)
-    if (name !== 'input' && name !== 'textarea') return false
+    if (name !== 'input' && name !== 'textarea' && name !== 'select') return false
     if (name === 'input' && ['password', 'hidden'].includes(inputType(element))) return true
-    return SENSITIVE_AUTOCOMPLETE.test(getAttribute(element, 'autocomplete') || '')
+    const masking = viewOf(ownerOf(element))?.getComputedStyle(element)?.getPropertyValue('-webkit-text-security')
+    return Boolean(masking && masking !== 'none') || SENSITIVE_AUTOCOMPLETE.test(getAttribute(element, 'autocomplete') || '')
   }
   const sensitive = element => {
-    if (seenSensitive.has(element)) return true
+    if (seenSensitive.has(element) || own.__latchPrivacy?.sensitive(element)) return true
     if (!sensitiveNow(element)) return false
     seenSensitive.add(element)
     return true
@@ -558,17 +579,36 @@ function agentWorld(scope, epoch, limits, task) {
       return null
     }
   }
-  /** Where an element's document starts in the top frame's viewport: the boxes of the frames it sits in, inside their borders. */
-  const frameOffset = element => {
-    let x = 0
-    let y = 0
+  /** Project from a same-origin frame to the top view. A hit must also reach every containing frame.
+   * Non-axis-aligned or mirrored layouts cannot be projected safely with bounding rectangles.
+   */
+  const frameBox = (element, box, hit) => {
+    let { x, y, width, height } = box
     for (let view = viewOf(ownerOf(element)); view && view.frameElement; view = viewOf(ownerOf(view.frameElement))) {
       const frame = view.frameElement
-      const box = getBox(frame)
-      x += box.x + (clientLeft(frame) ?? 0)
-      y += box.y + (clientTop(frame) ?? 0)
+      const outer = ownerOf(frame)
+      const parent = viewOf(outer)
+      const bounds = getBox(frame)
+      const sx = bounds.width / getter(HTMLElement, 'offsetWidth')(frame)
+      const sy = bounds.height / getter(HTMLElement, 'offsetHeight')(frame)
+      if (![sx, sy].every(n => Number.isFinite(n) && n > 0)) return null
+      for (let node = frame; node; node = parentOf(node)) {
+        const style = parent.getComputedStyle(node)
+        if ((style.rotate && style.rotate !== 'none') || (style.perspective && style.perspective !== 'none') || style.scale?.includes('-'))
+          return null
+        if (style.transform && style.transform !== 'none') {
+          const matrix = new scope.DOMMatrixReadOnly(style.transform)
+          if (!matrix.is2D || matrix.b || matrix.c || matrix.a <= 0 || matrix.d <= 0) return null
+        }
+      }
+      const style = parent.getComputedStyle(frame)
+      x = bounds.x + (x + (clientLeft(frame) ?? 0) + (parseFloat(style.paddingLeft) || 0)) * sx
+      y = bounds.y + (y + (clientTop(frame) ?? 0) + (parseFloat(style.paddingTop) || 0)) * sy
+      width *= sx
+      height *= sy
+      if (hit && elementFromPoint(outer, x + width / 2, y + height / 2) !== frame) return null
     }
-    return { x, y }
+    return { x, y, width, height }
   }
   /** The element with the keyboard, through same-origin frames and open shadow roots. */
   const focused = () => {
@@ -582,9 +622,43 @@ function agentWorld(scope, epoch, limits, task) {
     return element
   }
 
+  // Use bounded row text to disambiguate repeated actions. Never read the value of a neighbouring form field.
+  const disambiguate = (lines, controls, budget) => {
+    const contexts = new Map()
+    let remaining = budget
+    for (const entries of controls.values()) {
+      if (entries.length < 2) continue
+      for (const [index, element] of entries) {
+        if (remaining < 14) return
+        let row = parentOf(element)
+        for (let i = 0; row && i < 6; i++, row = parentOf(row)) {
+          if (!['tr', 'li'].includes(localName(row)) && !['row', 'listitem'].includes(getAttribute(row, 'role'))) continue
+          if (!contexts.has(row)) contexts.set(row, ownText(row, 72))
+          const hint = contexts.get(row)
+          const suffix = ' hint=' + JSON.stringify(hint)
+          if (hint && suffix.length <= remaining) {
+            lines[index] += suffix
+            remaining -= suffix.length
+          }
+          break
+        }
+      }
+    }
+  }
+  const rememberControl = (controls, name, index, element) => {
+    const group = controls.get(name)
+    if (group) group.push([index, element])
+    else controls.set(name, [[index, element]])
+  }
+
   /** The accessibility tree of the main frame and its same-origin frames, with references. */
   const read = () => {
+    // The site may echo an input after removing the original field. Keep usable roles and references,
+    // but never copy site-controlled text or retain it in the change set while the input lock is active.
+    const structure = task.structure === true || own.__latchPrivacy?.until > Date.now()
     const lines = []
+    const controls = new Map()
+    const boxes = []
     const refs = {}
     let size = 0
     let cut = false
@@ -603,7 +677,7 @@ function agentWorld(scope, epoch, limits, task) {
         if (cut) return
         const type = nodeType(child)
         if (type === 3) {
-          if (task.interactive) continue
+          if (task.interactive || structure) continue
           const text = clean(textData(child), 300)
           if (text && !push('  '.repeat(depth) + '- text ' + JSON.stringify(text))) return
           continue
@@ -624,28 +698,55 @@ function agentWorld(scope, epoch, limits, task) {
                 location.href,
               ).origin
             } catch {}
-            push('  '.repeat(depth) + '- 外部框架 ' + JSON.stringify(origin || '未知'))
+            push('  '.repeat(depth) + (structure ? '- iframe' : '- 外部框架 ' + JSON.stringify(origin || '未知')))
             continue
           }
           push('  '.repeat(depth) + '- iframe')
           if (bodyOf(inner)) walk(bodyOf(inner), depth + 1)
           continue
         }
-        const role = roleOf(element)
+        let role = roleOf(element)
+        if (!role && !childrenOf(element).length && viewOf(ownerOf(element))?.getComputedStyle(element)?.cursor === 'pointer')
+          role = 'button'
         const acts = interactive(element, role)
-        if (role && (acts || !task.interactive)) {
+        if (role && (acts || (!structure && !task.interactive))) {
           const id = acts ? refOf(element) : null
-          if (id) refs[id] = sensitive(element)
-          if (!push('  '.repeat(depth) + '- ' + describe(element, role) + (id ? ' [' + id + ']' : ''))) return
+          if (id) {
+            refs[id] = sensitive(element)
+            if (task.annotate && !refs[id] && boxes.length < 100) {
+              const rect = frameBox(element, getBox(element), false)
+              if (rect && rect.width > 0 && rect.height > 0) boxes.push({ id, ...rect })
+            }
+          }
+          const description = structure
+            ? (INTERACTIVE.has(role) ? role : 'control') + (sensitive(element) ? ' （敏感字段）' : '')
+            : describe(element, role)
+          if (!push('  '.repeat(depth) + '- ' + description + (id ? ' [' + id + ']' : ''))) return
+          if (!structure && id && ['button', 'link', 'menuitem'].includes(role))
+            rememberControl(controls, description, lines.length - 1, element)
           if (['heading', 'button', 'link', 'option'].includes(role) || name === 'textarea') continue
           walk(element, task.interactive ? depth : depth + 1)
         } else walk(element, depth)
       }
     }
-    push('页面：' + JSON.stringify(clean(titleOf(document), 256)) + ' ' + location.origin + location.pathname)
-    if (bodyOf(document)) walk(bodyOf(document), 0)
+    push(
+      structure
+        ? '输入受保护，仅列出控件类型和引用。'
+        : '页面：' + JSON.stringify(clean(titleOf(document), 256)) + ' ' + location.origin + location.pathname,
+    )
+    const modal = Array.from(querySelectorAll(document, 'dialog[open],[aria-modal="true"]'))
+      .filter(node => !hidden(node))
+      .at(-1)
+    if (modal) {
+      push(structure ? '- dialog' : '- dialog ' + JSON.stringify(labelOf(modal)))
+      walk(modal, 0)
+    } else if (bodyOf(document)) walk(bodyOf(document), 0)
+    disambiguate(lines, controls, Math.min(3600, task.maxChars - size))
     if (cut) lines.push('…（已截断，可用 interactive 只看可操作的元素）')
-    return { text: lines.join('\n'), refs }
+    const actions = lines.filter(line => /\[e\d+\]/.test(line)).slice(0, 150)
+    const delta = task.effects ? actions.filter(line => !state.previous?.has(line)).slice(0, 12) : undefined
+    state.previous = new Set(actions)
+    return { text: lines.join('\n'), refs, structure, ...(task.annotate ? { boxes } : {}), ...(delta ? { delta } : {}) }
   }
 
   /**
@@ -688,12 +789,16 @@ function agentWorld(scope, epoch, limits, task) {
       if (bodyOf(document)) visit(bodyOf(document))
     }
     const refs = {}
-    const lines = found.map(element => {
+    const controls = new Map()
+    const lines = found.map((element, index) => {
       const id = refOf(element)
       refs[id] = sensitive(element)
       const role = roleOf(element) || localName(element)
-      return '- ' + describe(element, role) + ' [' + id + ']'
+      const description = describe(element, role)
+      if (['button', 'link', 'menuitem'].includes(role)) rememberControl(controls, description, index, element)
+      return '- ' + description + ' [' + id + ']'
     })
+    disambiguate(lines, controls, 1800)
     return { text: lines.length ? lines.join('\n') : '没有找到。', refs }
   }
 
@@ -716,6 +821,8 @@ function agentWorld(scope, epoch, limits, task) {
       const at = elementFromPoint(ownerOf(element), box.x + box.width / 2, box.y + box.height / 2)
       if (!at || !(at === element || contains(element, at))) return { error: 'obscured' }
     }
+    const rect = frameBox(element, box, task.hit)
+    if (!rect) return { error: 'obscured' }
     /** @type {{ target: boolean, sensitive: boolean } | null} */
     let focus = null
     if (task.focus) {
@@ -727,6 +834,7 @@ function agentWorld(scope, epoch, limits, task) {
     }
     if (task.option !== null && task.option !== undefined) {
       if (name !== 'select') return { error: 'not-select' }
+      if (sensitive(element)) return { error: 'sensitive-field' }
       const options = Array.from(selectOptions(element))
       const index = options.findIndex(item => optionValue(item) === task.option)
       const at = index >= 0 ? index : options.findIndex(item => clean(optionLabel(item), 500) === task.option)
@@ -735,23 +843,42 @@ function agentWorld(scope, epoch, limits, task) {
       method(EventTarget, 'dispatchEvent')(element, new Event('input', { bubbles: true }))
       method(EventTarget, 'dispatchEvent')(element, new Event('change', { bubbles: true }))
     }
-    const offset = frameOffset(element)
     return {
       tag: name,
       label,
       sensitive: sensitive(element),
       file,
       focus,
-      rect: { x: box.x + offset.x, y: box.y + offset.y, width: box.width, height: box.height },
+      rect,
     }
   }
 
   /** What has the keyboard now: whether it is a field whose value is never read, and whether it is `ref`. */
   const keyboard = () => {
     const now = focused()
-    return { sensitive: !!now && sensitive(now), target: typeof task.ref === 'string' && now === byRef(task.ref) }
+    return {
+      sensitive: !!now && (sensitive(now) || FRAMES.has(localName(now))),
+      target: typeof task.ref === 'string' && now === byRef(task.ref),
+    }
   }
 
+  if (task.kind === 'quiet') {
+    return new Promise(resolve => {
+      const observer = new scope.MutationObserver(() => {
+        scope.clearTimeout(idle)
+        idle = scope.setTimeout(done, 65)
+      })
+      const done = () => {
+        observer.disconnect()
+        scope.clearTimeout(idle)
+        scope.clearTimeout(limit)
+        resolve(true)
+      }
+      let idle = scope.setTimeout(done, 65)
+      const limit = scope.setTimeout(done, task.ms)
+      observer.observe(document, { childList: true, subtree: true, characterData: true })
+    })
+  }
   if (task.kind === 'read') return read()
   if (task.kind === 'find') return find()
   if (task.kind === 'target') return target()
@@ -767,8 +894,8 @@ function worldScript(epoch, task) {
 }
 
 /** The accessibility tree of the tab's main frame and its same-origin frames, with references. */
-function readScript({ epoch, interactive, maxChars }) {
-  return worldScript(epoch, { kind: 'read', interactive, maxChars })
+function readScript({ epoch, interactive, maxChars, annotate = false, startRef = 1, structure = false }) {
+  return worldScript(epoch, { kind: 'read', interactive, maxChars, annotate, startRef, structure })
 }
 
 /** Up to 20 elements by visible words, by role and name, or by a selector of tags, ids and classes. */
@@ -867,9 +994,8 @@ function restoreBackgroundThrottling(target) {
  * @param {ReturnType<ReturnType<typeof import('./browser.cjs').createPreviewBrowser>['agentAccess']>} options.access
  * @param {ReturnType<typeof import('./browser.cjs').createPreviewBrowser>} options.controller
  * @param {() => number} [options.now]
- * @param {number} [options.revealMs]
  */
-function createAgentRunner({ access, controller, now = Date.now, revealMs = REVEAL_MS }) {
+function createAgentRunner({ access, controller, now = Date.now }) {
   /** Calls in progress: how to stop each, and the tab it works in. */
   const running = new Map()
   // 接手 stops what the Agent is doing in that tab: each step checks, and waits end.
@@ -881,7 +1007,8 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
   const tabsOf = sessionId => access.tabs().filter(item => item.sessionId === sessionId)
 
   function allowedTarget(call, raw) {
-    return localOrBlank(raw) || Boolean(access.mayActOn?.(call.sessionId, raw))
+    if (raw === '' || raw === 'about:blank') return true
+    return (localOrBlank(raw) || call.readsInternet) && access.mayActOn(call.sessionId, raw)
   }
 
   /** The tab a call names, the session's own; refused when it is gone elsewhere or not on an allowed origin. */
@@ -889,96 +1016,35 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
     const found = access.tab(call.args.tabId)
     if (!found || found.sessionId !== call.sessionId) throw new AgentFailure('not-found')
     if (ANYWHERE.has(call.tool)) return found
-    const url = found.contents.getURL()
+    const url = found.parked?.state.url ?? found.contents.getURL()
     if (call.origin !== null && originOf(url) !== call.origin) throw new AgentFailure('origin-changed')
     if (!allowedTarget(call, url)) throw new AgentFailure('not-local')
-    if (found.control === 'person') throw new AgentFailure('taken-over')
+    if (found.dialog) throw new AgentFailure('dialog-pending')
+    if (found.control === 'person' || found.popup || found.handoff) throw new AgentFailure('taken-over')
     return found
   }
 
-  const inSightNow = target => target.bounds !== null && !target.occluded && !target.suspended
-
-  /**
-   * Waits until `ready()` returns true, waking immediately via `access.onLayout` when main receives `showing`,
-   * `setBounds`, `occlude`, or workbench visibility updates (falls back to short polling for mocks without `onLayout`).
-   */
-  async function waitForLayout(ready, timeoutMs, signal) {
-    if (ready()) return true
-    if (timeoutMs <= 0) return false
-    return new Promise(resolve => {
-      let settled = false
-      let unsubscribe = () => {}
-      let poll
-      const finish = value => {
-        if (settled) return
-        settled = true
-        clearTimeout(deadline)
-        clearInterval(poll)
-        signal?.removeEventListener('abort', onAbort)
-        unsubscribe()
-        resolve(value)
-      }
-      const check = () => {
-        if (ready()) finish(true)
-      }
-      const onAbort = () => finish(false)
-      const deadline = setTimeout(() => finish(ready()), timeoutMs)
-      signal?.addEventListener('abort', onAbort, { once: true })
-      if (typeof access.onLayout === 'function') unsubscribe = access.onLayout(check)
-      else poll = setInterval(check, REVEAL_STEP_MS)
-      check()
-    })
-  }
-
-  /**
-   * Asks the shell to open the session's 浏览器 panel when it is not yet showing (and the local workbench is visible),
-   * waiting briefly for the page to mount and report `showing(sessionId)`. Refuses with `panel-closed` if the person is
-   * on another session, dismissed the panel for this turn, or switched to another computer.
-   */
-  async function ensureShowing(sessionId, tabId, signal) {
-    if (access.workbenchVisible && !access.workbenchVisible()) throw new AgentFailure('panel-closed')
-    if (access.showing() === sessionId) return
-    if (!access.revealPanel || revealMs <= 0) throw new AgentFailure('panel-closed')
-    access.revealPanel(sessionId, tabId)
-    await waitForLayout(
-      () => access.showing() === sessionId || (access.workbenchVisible !== undefined && !access.workbenchVisible()),
-      revealMs,
-      signal,
-    )
-    if (signal?.aborted) throw new AgentFailure('cancelled')
-    if (access.workbenchVisible && !access.workbenchVisible()) throw new AgentFailure('panel-closed')
-    if (access.showing() !== sessionId) throw new AgentFailure('panel-closed')
-  }
-
-  /**
-   * A tab out of sight does not lay out, paint or take input, so the call needs it shown: in the session's panel, which
-   * the shell is asked to open and switch to it. Without the panel open on the session the call is refused with
-   * `panel-closed`, with a layer of the page over the shown tab with `panel-covered`, before anything happens.
-   */
-  async function inSight(target, sessionId, signal) {
-    await ensureShowing(sessionId, target.id, signal)
-    if (inSightNow(target)) return
-    access.reveal(target)
-    await waitForLayout(() => inSightNow(target) || access.showing() !== sessionId, revealMs, signal)
-    if (signal?.aborted) throw new AgentFailure('cancelled')
-    if (access.showing() !== sessionId) throw new AgentFailure('panel-closed')
-    // The panel is open on the session and placed the tab, but a layer of the page (a menu, a dialog, 选取元素) covers it.
-    if (!inSightNow(target)) throw new AgentFailure(target.bounds !== null && target.occluded ? 'panel-covered' : 'panel-closed')
-    // Its first frame after it was placed.
-    await sleep(REVEAL_SETTLE_MS, signal)
-    if (signal?.aborted) throw new AgentFailure('cancelled')
-    if (target.suspended) throw new AgentFailure('panel-closed')
+  function present(target) {
+    if (access.showing() === target.sessionId) {
+      if (target.bounds === null) access.reveal(target)
+    } else if (!target.mini || target.bounds === null) access.revealPanel?.(target.sessionId, target.id)
   }
 
   async function inWorld(target, code, ms) {
     let timer
     try {
-      return await Promise.race([
+      const response = await Promise.race([
         target.contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code }]),
         new Promise((_resolve, reject) => {
           timer = setTimeout(() => reject(new AgentFailure('timeout')), ms)
         }),
       ])
+      if (response?.refs) {
+        for (const id of Object.keys(response.refs)) {
+          if (REF.test(id)) target.nextRef = Math.max(target.nextRef ?? 1, Number(id.slice(1)) + 1)
+        }
+      }
+      return response
     } finally {
       clearTimeout(timer)
     }
@@ -1051,19 +1117,56 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
     }
   }
 
+  async function waitForComposition(signal) {
+    const until = Date.now() + 3000
+    while (access.composing?.()) {
+      if (signal.aborted) throw new AgentFailure('cancelled')
+      if (Date.now() >= until) throw new AgentFailure('composing')
+      await sleep(32)
+    }
+  }
+
+  // Wait for the animation promise in the isolated world, never for anything a page or another tab can send.
+  async function approach(target, found, signal, checkWorkbench) {
+    const point = { x: found.rect.x + found.rect.width / 2, y: found.rect.y + found.rect.height / 2 }
+    if (target.bounds && !target.occluded && !target.suspended) {
+      target.cursor = true
+      await inWorld(target, cursorScript(point, zoomOf(target), 'move'), 450).catch(() => {})
+    }
+    await waitForComposition(signal)
+    step(target, signal, checkWorkbench, false)
+    return point
+  }
+
   function mouse(target, point, kind, clicks) {
     const zoom = zoomOf(target)
     const x = Math.round(point.x * zoom)
     const y = Math.round(point.y * zoom)
-    target.contents.sendInputEvent({ type: 'mouseMove', x, y })
-    if (kind === 'hover') return
-    for (let count = 1; count <= clicks; count++) {
-      target.contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: count })
-      target.contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: count })
+    target.injecting = true
+    try {
+      target.contents.sendInputEvent({ type: 'mouseMove', x, y })
+      if (kind === 'hover') return
+      for (let count = 1; count <= clicks; count++) {
+        target.contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: count })
+        target.contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: count })
+      }
+    } finally {
+      target.injecting = false
+    }
+    if (target.cursor && target.bounds && !target.occluded) {
+      void inWorld(target, cursorScript(point, zoom, 'press'), 450).catch(() => {})
     }
   }
 
   function key(target, name) {
+    target.injecting = true
+    try {
+      sendKey(target, name)
+    } finally {
+      target.injecting = false
+    }
+  }
+  function sendKey(target, name) {
     const code = NAMED_KEYS[name]
     if (code) {
       target.contents.sendInputEvent({ type: 'keyDown', keyCode: code })
@@ -1076,9 +1179,19 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
     target.contents.sendInputEvent({ type: 'keyUp', keyCode: name })
   }
 
+  function sharedTitle(tab, title) {
+    if (tab.taintUntil > Date.now() || tab.handoff || !tab.checkedTitle || tab.checkedTitle !== cleanText(title, 256)) return ''
+    return tab.checkedTitle
+  }
+
+  function sharedUrl(tab, url) {
+    const origin = originOf(url)
+    return origin && (tab.taintUntil > Date.now() || tab.handoff) ? origin + '/' : shortUrl(url)
+  }
+
   function state(target) {
     const url = target.contents.getURL()
-    return { tabId: target.id, url: shortUrl(url), title: cleanText(target.contents.getTitle(), 256) }
+    return { tabId: target.id, url: sharedUrl(target, url), title: sharedTitle(target, target.contents.getTitle()) }
   }
 
   /**
@@ -1089,6 +1202,7 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
     if (target.control === 'person' || signal.reason === 'taken-over') throw new AgentFailure('taken-over', sent)
     if (signal.aborted) throw new AgentFailure('cancelled', sent)
     checkWorkbench(sent)
+    if (access.composing?.()) throw new AgentFailure('composing', sent)
   }
 
   /** What has the keyboard: refused when it is a field whose value is never read and the call was not approved at R2. */
@@ -1111,17 +1225,73 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
     const raw = await inWorld(target, targetScript({ epoch: target.refEpoch, ...args }), ms)
     const found = plainTarget(raw)
     if (!found) throw new AgentFailure('no-target')
-    if (['stale-ref', 'frame-target', 'obscured', 'invalid'].includes(found.error)) throw new AgentFailure(found.error)
+    if (['stale-ref', 'frame-target', 'obscured', 'invalid', 'sensitive-field'].includes(found.error)) throw new AgentFailure(found.error)
     if (found.error || !found.rect) throw new AgentFailure('no-target')
     return /** @type {any} */ (found)
+  }
+
+  async function privacyOf(target, text = '', sent = false, observeAuth = false) {
+    try {
+      return await access.inspect(target, { text, observeAuth })
+    } catch {
+      throw new AgentFailure(sent ? 'result-unknown' : 'privacy-unavailable', sent)
+    }
+  }
+
+  // This is observation only. Failure to observe must never cause an already dispatched write to be retried.
+  async function observe(target, before, signal, check) {
+    const until = Date.now() + 750
+    const guard = () => {
+      if (target.dialog) throw new AgentFailure('dialog-pending', true)
+      step(target, signal, check, true)
+      if (target.contents.isDestroyed() || !access.mayActOn(target.sessionId, target.contents.getURL()))
+        throw new AgentFailure('result-unknown', true)
+    }
+    guard()
+    while ((target.inflight || target.contents.isLoading()) && Date.now() + 80 < until) {
+      await sleep(32)
+      guard()
+    }
+    const ms = until - Date.now()
+    if (ms > 65) await inWorld(target, worldScript(target.refEpoch, { kind: 'quiet', ms }), ms + 20).catch(() => {})
+    guard()
+    const privacy = await privacyOf(target, '', true, true)
+    if (privacy.tainted || privacy.echo) return { text: '\n[effects] ' + JSON.stringify({ authNotice: ACTIVITY_COPY.protected }) }
+    const summary = await inWorld(
+      target,
+      worldScript(target.refEpoch, { kind: 'read', interactive: true, maxChars: 5000, effects: true, startRef: target.nextRef }),
+      800,
+    )
+    guard()
+    const recent = (log, previous) => lastOf(log, 50).filter(row => previous.log !== log || row.id >= previous.next)
+    const errors = recent(target.console, before.console)
+      .filter(row => row.level === 'error')
+      .slice(-5)
+      .map(row => row.text.slice(0, 240))
+    const failures = recent(target.network, before.network)
+      .filter(row => row.error || row.status >= 400)
+      .slice(-5)
+      .map(row => ({ method: row.method, status: row.status, error: row.error, url: row.url }))
+    const gated =
+      privacy.authRequired
+      || recent(target.network, before.network).some(row => row.type === 'mainFrame' && [401, 403].includes(row.status))
+    const effects = {
+      ...(Array.isArray(summary?.delta) && summary.delta.length ? { delta: summary.delta } : {}),
+      ...(errors.length ? { console: errors } : {}),
+      ...(failures.length ? { network: failures } : {}),
+      ...(privacy.login ? { authNotice: ACTIVITY_COPY.login } : gated ? { authNotice: ACTIVITY_COPY.gated } : {}),
+      ...(target.contents.isLoading() ? { loading: true } : {}),
+    }
+    return { text: Object.keys(effects).length ? '\n[effects] ' + JSON.stringify(effects) : '', refs: cleanRefs(summary?.refs ?? {}) }
   }
 
   const TOOLS = {
     async browser_tabs(call) {
       const lines = tabsOf(call.sessionId).map(item => {
         const facts = access.stateOf(item)
+        if (facts?.url && !allowedTarget(call, facts.url)) return `- ${item.id} ${originOf(facts.url) ?? ''} · 仅显示来源`
         const who = item.control === 'person' ? ' · 人在操作' : item.control === 'agent' ? ' · Agent 在操作' : ''
-        return `- ${item.id} ${JSON.stringify(facts?.title ?? '')} ${shortUrl(facts?.url ?? '')}${facts?.loading ? ' · 加载中' : ''}${who}${item.opener === 'agent' ? ' · Agent 打开' : ''}`
+        return `- ${item.id} ${JSON.stringify(sharedTitle(item, facts?.title))} ${sharedUrl(item, facts?.url ?? '')}${facts?.loading ? ' · 加载中' : ''}${who}${item.opener === 'agent' ? ' · Agent 打开' : ''}`
       })
       return { text: lines.length ? lines.join('\n') : '这个会话还没有标签。' }
     },
@@ -1133,21 +1303,20 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
         if (!target) throw new AgentFailure('invalid-url')
         if (!allowedTarget(call, target) || !access.verdict(target).ok) throw new AgentFailure('not-local')
       }
-      // The tab must show in the session's panel; ask the shell to open it when this session is in view.
-      await ensureShowing(call.sessionId, undefined, signal)
       // The session's tabs share a project partition: the person's tabs name it, the Host's record otherwise.
       const projectId = tabsOf(call.sessionId)[0]?.projectId ?? call.projectId
       const opened = controller.open({ projectId, sessionId: call.sessionId, url: null, opener: 'agent' })
       if (!opened.ok) throw new AgentFailure(opened.error === 'tab-limit' ? 'tab-limit' : 'unavailable')
       const created = access.tab(opened.tabId)
       if (!created) throw new AgentFailure('unavailable')
+      created.agentLocalOnly = !call.readsInternet
+      running.get(call.callId).tabId = created.id
+      present(created)
       if (!target) return { text: `已打开空白标签 ${created.id}。`, tab: state(created) }
       try {
         return await acting(created, ACTIVITY_COPY.opening, async () => {
           prepare(created)
           access.load(created, target)
-          // The page places the Agent's tab once it is no longer blank.
-          await inSight(created, call.sessionId, signal)
           await waitForLoad(created, signal, call.deadline - 2_500)
           const facts = state(created)
           return { text: `已在 ${created.id} 打开 ${facts.url}：${JSON.stringify(facts.title)}`, tab: facts, dispatched: true }
@@ -1189,11 +1358,17 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
       prepare(target)
       const raw = await inWorld(
         target,
-        readScript({ epoch: target.refEpoch, interactive: call.args.interactive === true, maxChars: call.args.maxChars ?? READ_CHARS }),
+        readScript({
+          epoch: target.refEpoch,
+          startRef: target.nextRef,
+          structure: target.taintUntil > Date.now(),
+          interactive: call.args.interactive === true,
+          maxChars: call.args.maxChars ?? READ_CHARS,
+        }),
         call.deadline - 500,
       )
       if (!isPlainObject(raw) || typeof raw.text !== 'string' || !isPlainObject(raw.refs)) throw new AgentFailure('no-target')
-      return { text: `${raw.text}${note(target)}`, tab: state(target), refs: cleanRefs(raw.refs) }
+      return { text: `${raw.text}${note(target)}`, tab: state(target), refs: cleanRefs(raw.refs), structure: raw.structure === true }
     },
     async browser_find(call) {
       const target = tabFor(call)
@@ -1202,6 +1377,7 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
         target,
         findScript({
           epoch: target.refEpoch,
+          startRef: target.nextRef,
           ...(call.args.text !== undefined ? { text: call.args.text } : {}),
           ...(call.args.selector !== undefined ? { selector: call.args.selector } : {}),
           ...(call.args.role !== undefined ? { role: call.args.role, name: call.args.name ?? '' } : {}),
@@ -1230,14 +1406,41 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
         rect = { x, y, width: right - x, height: bottom - y }
       }
       checkWorkbench()
+      const confirmed = call.risk === 'R2' && call.args.confirmSensitive === true
+      if (confirmed && (!call.origin || call.origin !== originOf(target.contents.getURL()))) throw new AgentFailure('origin-changed')
+      const privacy = await privacyOf(target)
+      if (privacy.echo || (privacy.tainted && !confirmed)) throw new AgentFailure('private-page')
+      const annotated = call.args.annotate
+        ? await inWorld(
+            target,
+            readScript({
+              epoch: target.refEpoch,
+              startRef: target.nextRef,
+              interactive: true,
+              maxChars: READ_CHARS,
+              annotate: true,
+              structure: privacy.tainted,
+            }),
+            1800,
+          )
+        : undefined
+      checkWorkbench()
       let image
       try {
-        image = await access.snapshot(target, rect, CAPTURE_LIMITS)
+        image = await access.snapshot(target, rect, CAPTURE_LIMITS, { agent: true, confirmed, labels: annotated?.boxes })
       } catch {
         image = undefined
       }
       if (!image) throw new AgentFailure('capture-failed')
-      return { text: `截图 ${image.width}×${image.height}，${state(target).url}${note(target)}`, tab: state(target), image }
+      if (confirmed && call.origin !== originOf(target.contents.getURL())) throw new AgentFailure('origin-changed')
+      return {
+        text:
+          `截图 ${image.width}×${image.height}，${state(target).url}${note(target)}`
+          + (annotated && !privacy.tainted ? '\n' + annotated.text : ''),
+        tab: state(target),
+        image,
+        ...(annotated && !privacy.tainted ? { refs: cleanRefs(annotated.refs) } : {}),
+      }
     },
     async browser_scroll(call) {
       const target = tabFor(call)
@@ -1322,12 +1525,17 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
         target.activity = label(targetName(found))
         access.changed(target, true)
         step(target, signal, checkWorkbench, false)
-        mouse(
-          target,
-          { x: found.rect.x + found.rect.width / 2, y: found.rect.y + found.rect.height / 2 },
-          call.args.hover ? 'hover' : 'click',
-          call.args.double ? 2 : 1,
+        const point = await approach(target, found, signal, checkWorkbench)
+        // A layout shift, navigation, or takeover during flight invalidates the click before it is sent.
+        const current = await element(target, { ref: call.args.ref, hit: true, scroll: false }, 1500)
+        if (current.file) throw new AgentFailure('file-input')
+        if (
+          Math.abs(current.rect.x + current.rect.width / 2 - point.x) > 1
+          || Math.abs(current.rect.y + current.rect.height / 2 - point.y) > 1
         )
+          throw new AgentFailure('obscured')
+        step(target, signal, checkWorkbench, false)
+        mouse(target, point, call.args.hover ? 'hover' : 'click', call.args.double ? 2 : 1)
         await sleep(30)
         return { text: `已${verb} ${targetName(found)}。${note(target)}`, tab: state(target), dispatched: true }
       })
@@ -1368,6 +1576,7 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
         target.activity = ACTIVITY_COPY.typing(targetName(peek))
         access.changed(target, true)
         step(target, signal, checkWorkbench, false)
+        await approach(target, peek, signal, checkWorkbench)
         const focused = await element(
           target,
           { ref: call.args.ref, scroll: false, focus: true, select: call.args.clear === true },
@@ -1411,7 +1620,8 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
       const stop = new AbortController()
       const revision = access.workbenchRevision()
       const checkWorkbench = (sent = false) => {
-        if (revision !== access.workbenchRevision()) throw new AgentFailure(sent ? 'result-unknown' : 'panel-closed', sent)
+        if (!access.workbenchVisible() || revision !== access.workbenchRevision())
+          throw new AgentFailure(sent ? 'result-unknown' : 'panel-closed', sent)
         if (call.args.tabId && !ANYWHERE.has(call.tool) && call.tool !== 'browser_navigate') {
           const tab = access.tab(call.args.tabId)
           const url = tab?.contents.getURL()
@@ -1421,14 +1631,78 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
         }
       }
       running.set(call.callId, { stop, tabId: typeof call.args.tabId === 'string' ? call.args.tabId : undefined })
+      let release
       try {
-        if (IN_SIGHT.has(call.tool) && call.tool !== 'browser_open') {
-          await inSight(tabFor(call), call.sessionId, stop.signal)
+        if (call.args.tabId && !ANYWHERE.has(call.tool)) {
+          const target = tabFor(call)
+          if (!access.workbenchVisible()) throw new AgentFailure('panel-closed')
+          target.agentLocalOnly = !call.readsInternet
+          release = access.pin(target)
+          if (target.parked || target.restoring) {
+            if (!(await access.wake(target))) throw new AgentFailure('unavailable')
+            if (stop.signal.aborted) throw new AgentFailure('cancelled')
+            tabFor(call)
+          }
+        }
+        if (PAGE_TOOLS.has(call.tool)) {
+          if (call.tool !== 'browser_open') tabFor(call)
+          if (['browser_click', 'browser_key', 'browser_select', 'browser_type'].includes(call.tool)) await waitForComposition(stop.signal)
+          checkWorkbench()
+          if (call.tool !== 'browser_open') present(tabFor(call))
+        }
+        if (['browser_network', 'browser_console', 'browser_wait', 'browser_find', 'browser_read'].includes(call.tool)) {
+          const privacy = await privacyOf(tabFor(call))
+          if ((privacy.tainted && call.tool !== 'browser_read') || (privacy.echo && call.tool !== 'browser_read'))
+            throw new AgentFailure('private-page')
           checkWorkbench()
         }
+        const observing = OBSERVED.has(call.tool) ? tabFor(call) : undefined
+        const before = observing
+          ? {
+              console: { log: observing.console, next: observing.console.next },
+              network: { log: observing.network, next: observing.network.next },
+            }
+          : undefined
         const result = await TOOLS[call.tool](call, stop.signal, checkWorkbench)
-        if (IN_SIGHT.has(call.tool) && !ACTIONS.has(call.tool)) checkWorkbench()
-        const text = (result.text ?? '').slice(0, RESULT_TEXT_LIMIT)
+        const interrupted = () => result.tab && access.tab(result.tab.tabId)?.dialog
+        const pending = () => ({ callId: call.callId, ok: true, dispatched: true, text: '[effects] {"dialog":"pending"}' })
+        if (interrupted() && result.dispatched) return pending()
+        if (observing && before && call.risk !== 'R2') {
+          try {
+            const effects = await observe(observing, before, stop.signal, checkWorkbench)
+            result.text += effects.text
+            if (effects.refs) result.refs = effects.refs
+          } catch (error) {
+            if (interrupted()) return pending()
+            if (error instanceof AgentFailure && error.code !== 'timeout') throw error
+            result.text += '\n[effects] {"unavailable":true}'
+          }
+        }
+        if (interrupted()) return pending()
+        let text = (result.text ?? '').slice(0, RESULT_TEXT_LIMIT)
+        if (result.tab && !ANYWHERE.has(call.tool) && result.tab.url && result.tab.url !== 'about:blank') {
+          const target = access.tab(result.tab.tabId)
+          const sent = result.dispatched === true
+          if (!target || !allowedTarget(call, target.contents.getURL())) throw new AgentFailure(sent ? 'result-unknown' : 'not-local', sent)
+          const privacy = await privacyOf(target, text, sent)
+          if (
+            privacy.tainted
+            && (['browser_console', 'browser_network', 'browser_wait', 'browser_find'].includes(call.tool)
+              || (call.tool === 'browser_read' && !result.structure))
+          )
+            throw new AgentFailure('private-page')
+          if (privacy.tainted && call.tool === 'browser_screenshot' && !(call.args.confirmSensitive && call.risk === 'R2'))
+            throw new AgentFailure('private-page')
+          result.tab.title = sharedTitle(target, target.contents.getTitle())
+          result.tab.url = sharedUrl(target, result.tab.url)
+          if (privacy.tainted && call.tool !== 'browser_read') {
+            text = ACTIVITY_COPY.protected
+            delete result.refs
+          } else text = privacy.text
+          if (target.control === 'person') throw new AgentFailure('taken-over', sent)
+        }
+        if (!ANYWHERE.has(call.tool)) checkWorkbench(result.dispatched === true)
+        if (stop.signal.aborted) throw new AgentFailure('cancelled', result.dispatched === true)
         return {
           callId: call.callId,
           ok: true,
@@ -1447,6 +1721,7 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
         else if (stop.signal.aborted) code = dispatched ? 'result-unknown' : 'cancelled'
         return { callId: call.callId, ok: false, dispatched, error: code }
       } finally {
+        release?.()
         running.delete(call.callId)
         // A tab out of sight goes back to sleeping between calls.
         if (typeof call.args.tabId === 'string') restoreBackgroundThrottling(access.tab(call.args.tabId))
@@ -1468,7 +1743,7 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
     turnEnded(sessionId) {
       for (const item of tabsOf(sessionId)) {
         item.touched = false
-        if (item.control === 'person') {
+        if (item.control === 'person' && !item.popup && !item.handoff) {
           item.control = null
           item.refEpoch++
           access.changed(item, true)
@@ -1482,8 +1757,8 @@ function createAgentRunner({ access, controller, now = Date.now, revealMs = REVE
         return {
           tabId: item.id,
           sessionId: item.sessionId,
-          title: cleanText(facts?.title ?? '', 256),
-          url: shortUrl(facts?.url ?? ''),
+          title: sharedTitle(item, facts?.title),
+          url: sharedUrl(item, facts?.url ?? ''),
           loading: facts?.loading === true,
           control: item.control,
           opener: item.opener,
@@ -1513,7 +1788,7 @@ function cleanRefs(raw) {
  * calls over host.sock, each answered with its result (a picture first, when it has one). It runs while the main window
  * exists; without it the Host has no provider and calls fail at once. A broken stream is opened again after a pause.
  * @param {object} options
- * @param {(method: string, path: string, body?: unknown) => Promise<{ status: number, json: any }>} options.request
+ * @param {(method: string, path: string, body?: unknown, options?: {signal:AbortSignal,timeoutMs:number}) => Promise<{ status: number, json: any }>} options.request
  * @param {(path: string, body: unknown, signal: AbortSignal) => Promise<Response>} options.stream
  * @param {(path: string, data: Uint8Array) => Promise<{ status: number }>} options.putImage
  * @param {(body: Record<string, unknown>) => string} options.sign
@@ -1657,6 +1932,39 @@ function createBrowserProvider({ request, stream, putImage, sign, runner, onTabs
   }
 
   return {
+    async authorize(details) {
+      const owner = providerId
+      if (!owner || !session || session.signal.aborted) return false
+      const response = await request(
+        'POST',
+        '/link/api/browser-provider/access',
+        { providerId: owner, ...details },
+        { signal: session.signal, timeoutMs: 10_000 },
+      )
+      return owner === providerId && response.status === 200 && response.json?.ok === true
+    },
+    /** Input is always person-to-page. A dedicated authenticated request outlives the workbench confirmation sheet. */
+    async exchange(offer, receive, signal) {
+      const owner = providerId
+      const current = session
+      if (!owner || !current) return 'expired'
+      const bound = AbortSignal.any([signal, current.signal])
+      await report()
+      if (bound.aborted || owner !== providerId) return 'expired'
+      const answer = await request(
+        'POST',
+        '/link/api/browser-provider/input',
+        { ...offer, providerId: owner },
+        { signal: bound, timeoutMs: 95_000 },
+      )
+      if (bound.aborted || owner !== providerId || answer.status !== 200 || typeof answer.json?.ciphertext !== 'string') return 'expired'
+      const result = await receive(answer.json.ciphertext)
+      if (owner === providerId)
+        await request('POST', '/link/api/browser-provider/input-result', { providerId: owner, handoffId: offer.handoffId, result }).catch(
+          () => {},
+        )
+      return result
+    },
     /** Registers and keeps the stream open until `stop`. */
     start() {
       if (active) return

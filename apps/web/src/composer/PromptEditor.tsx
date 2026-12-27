@@ -22,7 +22,7 @@ import { chipIcon, chipLabel, chipSpokenText, chipTip } from './PromptChip.tsx'
 import { promptChips, type PromptCatalogue, type PromptChip } from './prompt-tokens.ts'
 import { pendingReferences } from './referenceCompletion.ts'
 import { terminalExcerptField } from './terminalExcerptDecorations.tsx'
-import { referenceExcerptField } from './referenceExcerptDecorations.tsx'
+import { browserExcerpts, referenceExcerptField } from './referenceExcerptDecorations.tsx'
 
 /**
  * The message input as the rest of the page holds it: the draft, its selection in text offsets, focus, and an edit that
@@ -239,7 +239,11 @@ function chipDecorations(state: EditorState): DecorationSet {
   return Decoration.set(
     promptChips(text, catalogue, refs, state.field(referenceExcerptField).literal)
       .filter(chip => chip.end !== typing?.end || chip.start !== typing.start || chip.kind === 'quote' || chip.kind === 'conversation')
-      .filter(chip => !excerpts.some(block => chip.start < block.to && chip.end > block.from))
+      .filter(chip =>
+        chip.kind === 'element'
+          ? references.some(block => block.title.kind === 'element' && chip.start === block.from && chip.end === block.to)
+          : !excerpts.some(block => chip.start < block.to && chip.end > block.from),
+      )
       .map(chip =>
         Decoration.replace({
           widget: new ChipWidget(
@@ -481,6 +485,7 @@ export function PromptEditor(props: PromptEditorProps) {
         selection: { anchor: initial.value.length },
         extensions: [
           initialSource(chipSource(initial)),
+          browserExcerpts.compute([sourceField], state => state.field(sourceField).catalogue.browserAnchors),
           terminalExcerptField,
           referenceExcerptField,
           typingToken,
@@ -705,6 +710,7 @@ function sourceKey({ catalogue, refs, hint }: Pick<PromptEditorProps, 'catalogue
     catalogue.actions?.map(item => [item.name, item.description]),
     catalogue.members?.map(item => [item.token, item.name, item.title]),
     catalogue.figureIssues,
+    catalogue.browserAnchors?.map(item => [item.text, item.label, item.hasNote]),
     refs?.map(ref => [ref.root, ref.path, ref.directory]),
     hint,
   ])

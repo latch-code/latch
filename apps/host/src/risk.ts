@@ -192,15 +192,16 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
 }
 
 /**
- * The built-in browser tools. Looking is R0 and acting R1; typing into a password, one-time-code, card or hidden field,
- * or into a field never read, is R2. The broker refuses every tool but listing and closing on a tab that is not on this
- * Mac's own addresses (localhost, `*.localhost`, 127/8, ::1) or blank, whatever was approved, so an allowance for this
- * session never reaches another address. The class does not depend on where the tab is, which can change between the
- * classification and the call. Closing a tab the Agent opened is R0, one the person opened R1.
+ * Built-in browser calls are classified independently of the address, which may change before dispatch.
+ * The broker checks the destination again on each step. Typing into sensitive or previously unseen fields
+ * and explicitly requesting a protected screenshot require an individual approval. A batch is R1 and
+ * refuses sensitive inputs, even on an otherwise allowed origin.
  */
-export function classifyBrowserCall(tool: string, _args: unknown, facts: BrowserCallFacts): { risk: RiskLevel; reason?: RiskReason } {
+export function classifyBrowserCall(tool: string, args: unknown, facts: BrowserCallFacts): { risk: RiskLevel; reason?: RiskReason } {
   if (!isBrowserTool(tool)) return { risk: 'R2', reason: 'unlisted-tool' }
   if (tool === 'browser_close') return { risk: facts.tab && facts.tab.opener !== 'agent' ? 'R1' : 'R0' }
+  if (tool === 'browser_screenshot' && typeof args === 'object' && args && 'confirmSensitive' in args && args.confirmSensitive === true)
+    return { risk: 'R2', reason: 'sensitive-field' }
   if (BROWSER_READS.has(tool)) return { risk: 'R0' }
   if (tool === 'browser_type' && facts.sensitive !== false) return { risk: 'R2', reason: 'sensitive-field' }
   return { risk: 'R1' }

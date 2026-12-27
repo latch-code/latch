@@ -1,6 +1,29 @@
 import type { BoardGroup, BoardReason } from './board.ts'
 import type { TaskStatus, TaskSummary } from './sessions.ts'
 
+const trimPath = (path: string) => path.replace(/[\\/]+$/u, '') || path
+const within = (path: string, root: string) => {
+  const [inner, outer] = [trimPath(path), trimPath(root)]
+  return inner === outer || inner.startsWith(`${outer}/`) || inner.startsWith(`${outer}\\`)
+}
+
+/** Recorded project identity wins over overlapping paths; legacy sessions use the deepest primary. */
+export function projectForSession<T extends { id: string; path: string; folders?: readonly { path: string }[] }>(
+  task: Pick<TaskSummary, 'cwd' | 'workspaceId' | 'mode'>,
+  workspaces: readonly T[],
+): T | undefined {
+  if (task.mode === 'chat') return undefined
+  if (task.workspaceId !== undefined && task.workspaceId !== 'default') return workspaces.find(project => project.id === task.workspaceId)
+  const saved = workspaces.filter(project => project.id !== 'default')
+  if (task.workspaceId === 'default') {
+    return task.cwd === undefined
+      ? undefined
+      : saved.find(project => (project.folders ?? [{ path: project.path }]).some(folder => trimPath(folder.path) === trimPath(task.cwd!)))
+  }
+  if (task.cwd === undefined) return undefined
+  return saved.filter(project => within(task.cwd!, project.path)).toSorted((a, b) => trimPath(b.path).length - trimPath(a.path).length)[0]
+}
+
 export const PROJECT_SESSIONS_TOOL_NAME = 'list_project_sessions'
 export const CODE_SESSION_INSPECT_TOOL_NAME = 'inspect_code_session'
 export const PROJECT_SESSIONS_RESULT_SOURCE = 'Host Code project sessions: summary data'

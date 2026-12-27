@@ -25,13 +25,17 @@ function hostOf(url: string): string | undefined {
 
 /** `button "保存设置" [e1]` → e1 is 「"保存设置"」; an element with no name goes by its role. */
 function refLine(line: string): [string, string] | undefined {
-  const ref = /\[(e\d{1,6})\]/u.exec(line)?.[1]
+  // Use only the reference suffix, never an identifier embedded in a page's quoted name.
+  const suffix = /\s\[(e\d{1,6})\](?: hint=("(?:[^"\\]|\\.)*"))?$/u.exec(line)
+  if (!suffix) return undefined
+  const ref = suffix[1]
   if (!ref) return undefined
-  const body = line.replace(/^\s*-\s*/u, '').replace(/\s*\[e\d{1,6}\].*$/u, '')
-  const name = /"([^"]{1,200})"/u.exec(body)?.[1]
+  const body = line.slice(0, suffix.index).replace(/^\s*-\s*/u, '')
+  const name = /^[a-z]+ "([^"]{1,200})"/u.exec(body)?.[1]
   const role = /^[a-z]+/u.exec(body)?.[0]
   const words = name ? `"${clip(name)}"` : role
-  return words ? [ref, words] : undefined
+  const hint = suffix[2]?.slice(1, -1)
+  return words ? [ref, hint ? `${words}（"${clip(hint)}"）` : words] : undefined
 }
 
 /**
@@ -55,7 +59,7 @@ export class BrowserLabels {
   learn(tool: BrowserTool, args: Record<string, unknown>, text: string): void {
     const tabId = typeof args.tabId === 'string' ? args.tabId : undefined
     if (tool === 'browser_open') {
-      const opened = /(brw_[A-Za-z0-9_-]{22})\s*打开\s*(\S+?)[：:\s]/u.exec(text)
+      const opened = /^已在 (brw_[A-Za-z0-9_-]{22})\s*打开\s*(https?:\/\/[^：\s]+)/u.exec(text)
       if (opened) {
         const seen = this.tab(opened[1]!)
         seen.host = hostOf(opened[2]!) ?? seen.host
@@ -82,7 +86,7 @@ export class BrowserLabels {
       return
     }
     if (tool !== 'browser_read' && tool !== 'browser_find') return
-    const page = /https?:\/\/\S+/u.exec(text.split('\n').find(line => line.includes('页面：')) ?? '')?.[0]
+    const page = /^页面：.*\s(https?:\/\/\S+)$/u.exec(text.split('\n')[0] ?? '')?.[1]
     if (page) seen.host = hostOf(page) ?? seen.host
     // A new read starts the references afresh; a find adds to them.
     if (tool === 'browser_read') seen.refs.clear()
@@ -101,6 +105,16 @@ export class BrowserLabels {
     const where = seen?.host ? `在 ${seen.host} ` : ''
     const element = typeof args.ref === 'string' ? (seen?.refs.get(args.ref) ?? args.ref) : undefined
     switch (tool) {
+      case 'browser_batch': {
+        if (!Array.isArray(args.steps) || args.steps.length > 10) return undefined
+        const items: string[] = []
+        for (const step of args.steps) {
+          if (!step || typeof step !== 'object' || !['type', 'select', 'click', 'scroll', 'key'].includes(step.action)) return undefined
+          const name = `browser_${step.action}` as BrowserTool
+          items.push(this.summary(name, { ...step, tabId: args.tabId }) ?? '滚动页面')
+        }
+        return items.join(' → ')
+      }
       case 'browser_click':
         return element ? `${where}${args.hover === true ? '悬停在' : args.double === true ? '双击' : '点击'} ${element}` : undefined
       case 'browser_type': {

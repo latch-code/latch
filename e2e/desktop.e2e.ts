@@ -779,6 +779,10 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         lights: { end: 'number', fullScreen: 'function', onFullScreen: 'function' },
         browser: [
           'protocolVersion',
+          'previewStyle',
+          'inspector',
+          'find',
+          'composing',
           'open',
           'list',
           'close',
@@ -802,6 +806,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           'state',
           'takeOver',
           'handBack',
+          'trustLocal',
+          'dialog',
+          'input',
           'showing',
           'subscribe',
         ],
@@ -2531,7 +2538,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         return answer.ok && answer.state.title === '预览夹具'
       })
 
-      // The guest: its own in-memory partition, no preload, no Node, WebRTC only through a proxy.
+      // The guest: its own in-memory partition, no session preloads, no Node, WebRTC only through a proxy.
       expect(
         await app.evaluate(({ webContents, session }, id) => {
           const contents = webContents.fromId(id)!
@@ -2731,6 +2738,23 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await sleep(300)
       expect(await badge()).toEqual(badgeBefore)
 
+      // A native click can show one main-owned panel prompt, with no native sheet or app capability.
+      expect(
+        await inGuest(
+          guestId,
+          `(()=>{const b=document.getElementById('save');b.onclick=()=>document.body.dataset.confirm=String(confirm('同意继续吗？'));return !!b})()`,
+        ),
+      ).toBe(true)
+      await click(guestId, 50, 42)
+      await expect
+        .poll(async () => (await call('state', tabId)).state.dialog)
+        .toMatchObject({ kind: 'confirm', origin: local, message: '同意继续吗？' })
+      const dialogId = (await call('state', tabId)).state.dialog.id
+      expect(await call('dialog', tabId, dialogId, true)).toMatchObject({ ok: false, error: 'shell-refused' })
+      await page.mouse.click(35, 35)
+      expect(await call('dialog', tabId, dialogId, true)).toEqual({ ok: true })
+      await expect.poll(() => inGuest(guestId, 'document.body.dataset.confirm')).toBe('true')
+
       // A page never opens a window: without a click of the person's, window.open is dropped.
       const counts = () =>
         app.evaluate(({ BrowserWindow, webContents }) => [BrowserWindow.getAllWindows().length, webContents.getAllWebContents().length])
@@ -2757,6 +2781,15 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const answer = await call('state', tabId)
         return answer.ok && typeof answer.state.error === 'number' && answer.state.error < 0
       })
+      expect(secureRequests).toEqual([])
+      const secureAddress = `https://latch-test.localhost:${secure.port}`
+      const failed = (await call('state', tabId)).state
+      expect(failed).toMatchObject({ certificate: { origin: secureAddress, fingerprint: expect.stringMatching(/^[A-F0-9:]{95}$/u) } })
+      const grantId = failed.certificate.id
+      expect(await call('trustLocal', tabId, grantId)).toMatchObject({ ok: false, error: 'shell-refused' })
+      await page.mouse.click(36, 35)
+      // Even a click can't upgrade trust outside an authenticated project session.
+      expect(await call('trustLocal', tabId, grantId)).toMatchObject({ ok: false })
       expect(secureRequests).toEqual([])
 
       // Only http(s), never the Host; from the internet, no private address without a click, not even by redirect.
@@ -2881,7 +2914,10 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(await call('zoom', tabId, 'in')).toEqual({ ok: true, zoom: 1.1 })
       expect(await app.evaluate(({ webContents }, id) => webContents.fromId(id)!.getZoomFactor(), guestId)).toBeCloseTo(1.1)
       expect(await call('zoom', tabId, 'reset')).toEqual({ ok: true, zoom: 1 })
+      const forced = await app.evaluate(({ nativeTheme }) => (nativeTheme.shouldUseDarkColors ? 'light' : 'dark'))
+      expect(await call('setColorScheme', tabId, forced)).toMatchObject({ ok: true })
       expect(await call('devTools', tabId)).toEqual({ ok: true })
+      expect(await call('state', tabId)).toMatchObject({ state: { schemePaused: true, colorScheme: forced } })
       await waitFor(() =>
         app.evaluate(({ webContents }, id) => {
           const tools = webContents.fromId(id)!.devToolsWebContents
@@ -2901,6 +2937,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       }, guestId)
       await waitFor(() => app.evaluate(({ webContents }, id) => !webContents.fromId(id)!.isDevToolsOpened(), guestId))
 
+      await waitFor(async () => await inGuest<boolean>(guestId, `matchMedia('(prefers-color-scheme: ${forced})').matches`))
+      expect(await call('state', tabId)).toMatchObject({ state: { colorScheme: forced } })
+      expect(await call('setColorScheme', tabId, 'system')).toMatchObject({ ok: true })
       // Each project keeps its own storage, and 清除数据 empties it.
       expect(await call('navigate', tabId, `${local}/`)).toMatchObject({ ok: true })
       await settled(guestId, `${local}/`)
@@ -2912,11 +2951,18 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await settled(otherId, `${local}/`)
       expect(await inGuest(otherId, `[localStorage.getItem('latch-e2e'), document.cookie]`)).toEqual([null, ''])
       expect(await inGuest(guestId, `[localStorage.getItem('latch-e2e'), document.cookie]`)).toEqual(['alpha', 'latch-e2e=alpha'])
+      // Clearing site data closes every view using that project, and needs a real workbench gesture.
+      expect(await call('clearData', 'alpha')).toEqual({ ok: false, error: 'shell-refused' })
+      await page.mouse.click(354, 55)
       expect(await call('clearData', 'alpha')).toEqual({ ok: true })
-      expect(await call('reload', tabId)).toEqual({ ok: true })
-      await sleep(300)
-      await settled(guestId, `${local}/`)
-      expect(await inGuest(guestId, `[localStorage.getItem('latch-e2e'), document.cookie]`)).toEqual([null, ''])
+      await waitFor(async () => !(await guests()).some(guest => guest.id === guestId))
+      expect(await call('reload', tabId)).toEqual({ ok: false, error: 'not-found' })
+      const fresh = await call('open', 'alpha', 'ses_e2e', `${local}/`)
+      expect(fresh).toMatchObject({ ok: true })
+      await waitFor(async () => (await guests()).some(guest => guest.id !== otherId && guest.url === `${local}/`))
+      const cleanId = (await guests()).find(guest => guest.id !== otherId)!.id
+      await settled(cleanId, `${local}/`)
+      expect(await inGuest(cleanId, `[localStorage.getItem('latch-e2e'), document.cookie]`)).toEqual([null, ''])
       expect(await call('close', second.tabId)).toEqual({ ok: true })
       expect(await call('close', second.tabId)).toEqual({ ok: false, error: 'not-found' })
       await waitFor(async () => !(await guests()).some(guest => guest.id === otherId))
@@ -2924,9 +2970,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       // A tab lives with the window: reloading the page hides it and the page lists it again; closing the window ends it.
       await page.reload()
       await page.waitForLoadState('domcontentloaded')
-      expect((await guests()).map(guest => guest.id)).toEqual([guestId])
-      expect(await viewOf(guestId)).toMatchObject([{ visible: false }])
-      expect(await call('list')).toMatchObject({ ok: true, tabs: [{ tabId, projectId: 'alpha', sessionId: 'ses_e2e' }] })
+      expect((await guests()).map(guest => guest.id)).toEqual([cleanId])
+      expect(await viewOf(cleanId)).toMatchObject([{ visible: false }])
+      expect(await call('list')).toMatchObject({ ok: true, tabs: [{ tabId: fresh.tabId, projectId: 'alpha', sessionId: 'ses_e2e' }] })
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close())
       await waitFor(async () => (await guests()).length === 0)
       expect(hostTls.connections()).toBe(0)

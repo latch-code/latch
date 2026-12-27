@@ -1,20 +1,31 @@
 'use strict'
 // The preview browser behind the 浏览器 tab. Each tab is a WebContentsView laid over the page's right panel, in a
-// non-persistent partition of its project. A guest is untrusted web content: no preload and no Node, sandboxed with
-// context isolation; every permission is refused, downloads are cancelled, `<webview>` and new windows are refused and
+// temporary partition of its project, or a separate saved one on explicit opt-in. The only tab preload wraps DOM dialogs. No shell API or Node is exposed. We keep
+// context isolation and sandboxing, refuse permissions, downloads and nested webviews, restrict child windows, and
 // WebRTC sends UDP only through a proxy. Its requests never reach a Latch Host: main refuses the Host's listener
 // ports, every `h-<hostId>.localhost` name and every `/link/api` path, which also covers the `pnpm dev:web` proxy. A tab
 // goes only to http(s) addresses, and a page cannot send it to another private address unless the person clicked.
 // The page drives tabs through `latchShell.browser`; main answers only the main window's own page. A tab belongs to a
 // session of the page's: a reload of the page hides the tabs (the page lists them again), closing the window ends them.
 // The built-in harness's Agent drives them too, through browser-agent.cjs, with a fixed list of actions: its input never
-// counts as the person's click, and while it acts (and a second after) the tab's main frame goes nowhere but this Mac.
+// counts as the person's click. Its main frame stays on this Mac or an explicitly authorized public origin.
 // The exported helpers are pure so they can be unit-tested without Electron.
-const { randomBytes } = require('node:crypto')
+const { createHash, randomBytes } = require('node:crypto')
+const { join } = require('node:path')
+const { watchDialogs, dialogInput, endDialog, answerDialog } = require('./browser-dialog.cjs')
 const { isIP } = require('node:net')
+const { localCertificate, onePage } = require('./browser-certificate.cjs')
+const { inputHandoff } = require('./browser-input.cjs')
+const { idlePool } = require('./browser-idle.cjs')
+const { loginPopup, originFileUrl } = require('./browser-popup.cjs')
+const { isHandle, validStyle, designScript, refreshScript } = require('./browser-design.cjs')
+const { privacyScript } = require('./browser-privacy.cjs')
+const { paintCapture, decodedIconScript } = require('./browser-image.cjs')
+const { findInTab, installPageControls, perform } = require('./browser-page.cjs')
+const { cursorScript } = require('./browser-cursor.cjs')
 const { createExternalGesture } = require('./proxy.cjs')
 
-const PROTOCOL_VERSION = 4
+const PROTOCOL_VERSION = 5
 /** The IPC channels. preload.cjs names them literally: a sandboxed preload cannot load this file. */
 const CHANNELS = Object.freeze({
   open: 'latch:browser:open',
@@ -38,6 +49,13 @@ const CHANNELS = Object.freeze({
   takeOver: 'latch:browser:take-over',
   handBack: 'latch:browser:hand-back',
   showing: 'latch:browser:showing',
+  composing: 'latch:browser:composing',
+  input: 'latch:browser:input',
+  dialog: 'latch:browser:dialog',
+  trustLocal: 'latch:browser:trust-local',
+  find: 'latch:browser:find',
+  previewStyle: 'latch:browser:preview-style',
+  inspector: 'latch:browser:inspector',
   /** Main to the page: a tab's state, a notice about something refused, or the end of a tab. */
   event: 'latch:browser:event',
 })
@@ -58,6 +76,7 @@ const VIEWPORTS = Object.freeze({
   tablet: Object.freeze({ width: 820, height: 1180, scale: 2 }),
   desktop: Object.freeze({ width: 1280, height: 800, scale: 0 }),
 })
+const MINI_VIEWPORT = Object.freeze({ width: 720, height: 460 })
 const VIEWPORT_PRESETS = new Set(['fit', ...Object.keys(VIEWPORTS)])
 /** What `prefers-color-scheme` a tab's pages see: the system's, or light or dark as the person chose. */
 const COLOR_SCHEMES = new Set(['system', 'light', 'dark'])
@@ -87,7 +106,7 @@ const LATCH_OWN_WARNINGS = new Set([SANDBOX_WARNING, ELECTRON_CSP_WARNING])
 const latchOwnWarning = (level, message) => level === 'warning' && typeof message === 'string' && LATCH_OWN_WARNINGS.has(message)
 /** Request starts kept for their durations; a request that never ends is forgotten with the oldest. */
 const STARTS_LIMIT = 4096
-const TAB_LIMIT = 8
+const TAB_LIMIT = 64
 /** In-memory sessions live until the app quits, so the projects that get one are bounded too. */
 const PARTITION_LIMIT = 64
 /** What the address field and a page's new window may ask for; a tab's own address is reported up to the second. */
@@ -377,13 +396,23 @@ const routed = path => {
  * the router reads it, and decoded, each with its slashes merged and in lower case.
  */
 function isApiPath(pathname) {
-  const spellings = [pathname, routed(pathname), decoded(pathname), routed(decoded(pathname))]
-  return spellings.some(path =>
-    path
-      .replace(/[\\/]+/gu, '/')
-      .toLowerCase()
-      .startsWith('/link/api'),
-  )
+  // Electron, URL and a development proxy can each normalize a path. Stop on a fixed point, reject excessive nesting.
+  let current = pathname
+  for (let pass = 0; pass < 8; pass++) {
+    if (
+      [current, routed(current)].some(path =>
+        path
+          .replace(/[\\/]+/gu, '/')
+          .toLowerCase()
+          .startsWith('/link/api'),
+      )
+    )
+      return true
+    const next = decoded(current)
+    if (next === current) return false
+    current = next
+  }
+  return true
 }
 
 /**
@@ -481,7 +510,7 @@ function navigationVerdict({ url: raw, kind, from, gesture = false, frame = fals
 /**
  * Whether a guest session lets a request out: network schemes only, and nothing that reaches a Latch Host. The
  * developer tools that main opened for a tab (`devTools`, their WebContents IDs) may also load their own devtools: page.
- * @param {{ url: string, webContentsId?: number }} details
+ * @param {{ url: string, webContentsId?: number, frame?: {url?:string}, referrer?:string,resourceType?:string }} details
  * @param {ReadonlySet<number>} ports
  * @param {ReadonlySet<number>} devTools
  */
@@ -493,8 +522,20 @@ function requestAllowed(details, ports, devTools) {
     return false
   }
   if (url.protocol === 'devtools:') return typeof details.webContentsId === 'number' && devTools.has(details.webContentsId)
-  if (!REQUEST_SCHEMES.has(url.protocol)) return false
-  return url.protocol === 'data:' || url.protocol === 'blob:' || !reachesHost(url, ports)
+  if (!REQUEST_SCHEMES.has(url.protocol) || url.username || url.password) return false
+  if (url.protocol === 'data:' || url.protocol === 'blob:') return true
+  if (reachesHost(url, ports)) return false
+  // A public page must not reach private literals by using a fetch, image or WebSocket in place of a navigation.
+  if (details.resourceType && details.resourceType !== 'mainFrame' && isPrivateHost(url.hostname)) {
+    try {
+      const source = previewUrl(details.frame?.url || details.referrer, REPORTED_URL_LIMIT)
+      if (!source || !isPrivateHost(source.hostname) || addressOf(source.hostname) !== addressOf(url.hostname)) return false
+    } catch {
+      // A frame may have gone away between the request and the policy check.
+      return false
+    }
+  }
+  return true
 }
 
 const isTabId = value => typeof value === 'string' && TAB_ID.test(value)
@@ -512,6 +553,10 @@ function pointInput(input) {
 function annotateInput(input) {
   if (!isPlainObject(input) || !isTabId(input.tabId) || !hasOnlyKeys(input.point, ['x', 'y'])) return undefined
   const own = Reflect.ownKeys(input)
+  if (hasOnlyKeys(input, ['point', 'tabId', 'sibling', 'handle']) && isHandle(input.handle) && [1, -1].includes(input.sibling)) {
+    const base = pointInput({ point: input.point, tabId: input.tabId })
+    return base ? { ...base, handle: input.handle, sibling: input.sibling } : undefined
+  }
   const hasStep = own.includes('ancestorStep')
   if (own.length !== (hasStep ? 3 : 2) || !own.includes('tabId') || !own.includes('point')) return undefined
   const { x, y } = input.point
@@ -532,11 +577,12 @@ function rectInput(value) {
 /** Each IPC input: exactly its keys with values of its shape, copied; anything else is undefined (refused). */
 const INPUTS = Object.freeze({
   open: input =>
-    hasOnlyKeys(input, ['projectId', 'sessionId', 'url'])
+    (hasOnlyKeys(input, ['projectId', 'sessionId', 'url'])
+      || (hasOnlyKeys(input, ['projectId', 'sessionId', 'url', 'persistent']) && input.persistent === true))
     && isProjectId(input.projectId)
     && isSessionId(input.sessionId)
     && (input.url === null || (typeof input.url === 'string' && input.url.length <= ADDRESS_LIMIT))
-      ? { projectId: input.projectId, sessionId: input.sessionId, url: input.url }
+      ? { projectId: input.projectId, sessionId: input.sessionId, url: input.url, ...(input.persistent ? { persistent: true } : {}) }
       : undefined,
   tab: input => (hasOnlyKeys(input, ['tabId']) && isTabId(input.tabId) ? { tabId: input.tabId } : undefined),
   navigate: input =>
@@ -548,10 +594,11 @@ const INPUTS = Object.freeze({
       ? { tabId: input.tabId, action: input.action }
       : undefined,
   bounds: input => {
-    if (!hasOnlyKeys(input, ['tabId', 'bounds']) || !isTabId(input.tabId)) return undefined
-    if (input.bounds === null) return { tabId: input.tabId, bounds: null }
+    const mini = input?.mini === true
+    if (!hasOnlyKeys(input, mini ? ['tabId', 'bounds', 'mini'] : ['tabId', 'bounds']) || !isTabId(input.tabId)) return undefined
+    if (input.bounds === null) return { tabId: input.tabId, bounds: null, ...(mini ? { mini } : {}) }
     const bounds = rectInput(input.bounds)
-    return bounds ? { tabId: input.tabId, bounds } : undefined
+    return bounds ? { tabId: input.tabId, bounds, ...(mini ? { mini } : {}) } : undefined
   },
   occlude: input =>
     hasOnlyKeys(input, ['tabId', 'occluded']) && isTabId(input.tabId) && typeof input.occluded === 'boolean'
@@ -576,6 +623,64 @@ const INPUTS = Object.freeze({
       ? { tabId: input.tabId, direction: input.direction }
       : undefined,
   project: input => (hasOnlyKeys(input, ['projectId']) && isProjectId(input.projectId) ? { projectId: input.projectId } : undefined),
+  previewStyle: input => {
+    if (
+      !hasOnlyKeys(input, ['tabId', 'handle', 'patch'])
+      || !isTabId(input.tabId)
+      || !isHandle(input.handle)
+      || !isPlainObject(input.patch)
+    )
+      return
+    if (!Reflect.ownKeys(input.patch).every(key => typeof key === 'string' && validStyle(key, input.patch[key]))) return
+    return { tabId: input.tabId, handle: input.handle, patch: { ...input.patch } }
+  },
+  inspector: input => {
+    if (
+      !hasOnlyKeys(input, ['tabId', 'handles', 'scroll', 'force'])
+      || !isTabId(input.tabId)
+      || !Array.isArray(input.handles)
+      || input.handles.length > 6
+      || !input.handles.every(isHandle)
+      || typeof input.force !== 'boolean'
+    )
+      return
+    const s = input.scroll
+    if (
+      s !== null
+      && (!hasOnlyKeys(s, ['x', 'y', 'dx', 'dy'])
+        || !finite(s.x, 0, PANEL_LIMIT)
+        || !finite(s.y, 0, PANEL_LIMIT)
+        || !finite(s.dx, -4096, 4096)
+        || !finite(s.dy, -4096, 4096))
+    )
+      return
+    return { tabId: input.tabId, handles: [...input.handles], scroll: s, force: input.force }
+  },
+  find: input =>
+    hasOnlyKeys(input, ['tabId', 'text', 'direction'])
+    && isTabId(input.tabId)
+    && typeof input.text === 'string'
+    && input.text.length <= 256
+    && ['start', 'next', 'previous'].includes(input.direction)
+      ? { tabId: input.tabId, text: input.text, direction: input.direction }
+      : undefined,
+  dialog: dialogInput,
+  trustLocal: input =>
+    hasOnlyKeys(input, ['tabId', 'id']) && isTabId(input.tabId) && typeof input.id === 'string' && /^[0-9a-f-]{36}$/.test(input.id)
+      ? { tabId: input.tabId, id: input.id }
+      : undefined,
+  input: input => {
+    if (!hasOnlyKeys(input, ['tabId', 'action', 'challenge']) || !isTabId(input.tabId)) return
+    const { action, challenge, tabId } = input
+    if (
+      action === 'open'
+        ? typeof challenge !== 'string' || !/^[0-9a-f-]{36}$/.test(challenge)
+        : !['bind', 'cancel'].includes(action) || challenge !== null
+    )
+      return
+    return { tabId, action, challenge }
+  },
+  composing: input => (hasOnlyKeys(input, ['active']) && typeof input.active === 'boolean' ? { active: input.active } : undefined),
   showing: input =>
     hasOnlyKeys(input, ['sessionId']) && (input.sessionId === null || isSessionId(input.sessionId))
       ? { sessionId: input.sessionId }
@@ -640,6 +745,7 @@ function consoleText(value) {
   if (typeof value !== 'string') return ''
   return value
     .slice(0, CONSOLE_TEXT_LIMIT * 4)
+    .replace(/\b(?:https?|wss?):\/\/[^\s<>"']+/giu, value => logUrl(value))
     .split(/\r\n?|\n/u)
     .map(line => line.replace(UNPRINTABLE_ALL, ' ').trimEnd())
     .join('\n')
@@ -906,7 +1012,7 @@ function annotationOf(raw) {
     for (const [key, value] of Object.entries(raw.styles)) {
       if (!STYLE_KEY_SET.has(key) || typeof value !== 'string' || value.length > STYLE_VALUE_LIMIT * 2) return undefined
       const clean = cleanText(value, STYLE_VALUE_LIMIT)
-      if (clean) styles[key] = clean
+      if (clean && !/(?:url\s*\(|data:|https?:\/\/)/iu.test(clean)) styles[key] = clean
     }
     if (Object.keys(styles).length > 0) out.styles = styles
   }
@@ -964,8 +1070,9 @@ function annotationOf(raw) {
  * never reads form values or textarea contents, and skips password/hidden/OTP/card fields. All DOM members are called
  * through this world's prototypes to resist named-form-control shadowing.
  */
-function annotationScript(x, y, ancestorStep = 0) {
+function annotationScript(x, y, ancestorStep = 0, selection = {}) {
   const args = JSON.stringify({
+    ...selection,
     x,
     y,
     ancestorStep,
@@ -1030,8 +1137,9 @@ function annotationScript(x, y, ancestorStep = 0) {
   const SENSITIVE_AUTOCOMPLETE = /(?:^|\\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:\\s|$)/i
   const isSensitive = node => {
     if (!(node instanceof Element)) return false
+    if (globalThis.__latchPrivacy?.sensitive(node) || globalThis.__latchAgentSensitive?.has(node)) return true
     const name = localName(node)
-    if (name !== 'input' && name !== 'textarea') return false
+    if (name !== 'input' && name !== 'textarea' && name !== 'select') return false
     if (name === 'input') {
       const kind = String(inputTypeOf(node) || '').toLowerCase()
       if (kind === 'password' || kind === 'hidden') return true
@@ -1068,6 +1176,11 @@ function annotationScript(x, y, ancestorStep = 0) {
     const inner = shadow.elementFromPoint(options.x, options.y)
     if (!(inner instanceof Element) || inner === hit) break
     hit = inner
+  }
+  if(options.sibling) {
+    const tracked=globalThis.__latchDesign?.get(options.handle)?.target.deref()
+    if(!tracked || !tracked.isConnected)return null
+    hit=getter(Element,options.sibling===1?'nextElementSibling':'previousElementSibling')(tracked)
   }
   if (!(hit instanceof Element)) return null
   const chain = [hit]
@@ -1117,6 +1230,13 @@ function annotationScript(x, y, ancestorStep = 0) {
   let selector = parts.join(' > ')
   if (selector.length > options.selectorLimit) selector = escape(localName(element))
   const sensitive = isSensitive(element)
+  if(options.selectionId && !sensitive) {
+    const anchors=globalThis.__latchDesign??=new Map()
+    if(anchors.size>=128) {
+      for(const [id,item] of anchors) if(!item.target.deref()?.isConnected || !item.saved?.size) {anchors.delete(id);break}
+    }
+    if(anchors.size<128)anchors.set(options.selectionId,{target:new WeakRef(element)})
+  }
   const skipped = new Set(['script', 'style', 'noscript', 'template', 'textarea'])
   let text = ''
   if (!sensitive) {
@@ -1537,6 +1657,26 @@ function nextZoom(current, direction) {
   return ZOOM_FACTORS.findLast(factor => factor < current - 0.001) ?? ZOOM_FACTORS[0] ?? 1
 }
 
+/** Only an already available bitmap. Never ask the network for a tab icon on behalf of the workbench. */
+function cachedIcon(nativeImage, urls) {
+  if (!nativeImage || !Array.isArray(urls)) return undefined
+  for (const source of urls.slice(0, 8)) {
+    if (typeof source !== 'string' || source.length > 90_000 || !/^data:image\/png;base64,[a-z0-9+/]+=*$/i.test(source)) continue
+    try {
+      const bytes = Buffer.from(source.slice(source.indexOf(',') + 1), 'base64')
+      const size = pngSize(bytes)
+      if (!size || !size.width || !size.height || Math.max(size.width, size.height) > 512) continue
+      const image = nativeImage.createFromBuffer(bytes)
+      if (image.isEmpty()) continue
+      const png = image.resize({ width: 24, height: 24, quality: 'good' }).toPNG()
+      if (png.length <= 4096) return 'data:image/png;base64,' + png.toString('base64')
+    } catch {
+      /* A missing icon gets the local globe. */
+    }
+  }
+  return undefined
+}
+
 /** A tab's address for the page: long addresses lose their query, then their path, rather than being cut. */
 function reportedUrl(raw) {
   if (typeof raw !== 'string') return ''
@@ -1581,6 +1721,14 @@ function publicOriginOf(raw, ports) {
 }
 
 function stateOf(tab) {
+  if (tab.parked) {
+    const { state } = tab.parked
+    return {
+      ...state,
+      parked: true,
+      ...(state.externalOrigin ? { agentAllowed: !!tab.sessionOrigins?.get(tab.sessionId)?.has(state.externalOrigin) } : {}),
+    }
+  }
   const contents = tab.contents
   if (contents.isDestroyed()) return undefined
   const currentUrl = contents.getURL()
@@ -1597,8 +1745,18 @@ function stateOf(tab) {
     error: tab.error,
     viewport: { preset: tab.viewport.preset, rotated: tab.viewport.rotated },
     colorScheme: tab.scheme,
+    ...(tab.inspecting && tab.scheme !== 'system' ? { schemePaused: true } : {}),
     logs: { errors: tab.counts.errors, warnings: tab.counts.warnings, failed: tab.counts.failed },
     opener: tab.opener,
+    ...(tab.certificate
+      ? { certificate: { id: tab.certificate.id, origin: tab.certificate.origin, fingerprint: tab.certificate.fingerprint } }
+      : {}),
+    ...(tab.exception ? { localException: true } : {}),
+    ...(tab.dialog ? { dialog: tab.dialog.info } : {}),
+    ...(tab.taintUntil > Date.now() ? { protectedUntil: tab.taintUntil } : {}),
+    ...(tab.inputState ? { inputState: tab.inputState } : {}),
+    ...(tab.persistent ? { persistent: true } : {}),
+    ...(tab.icon ? { icon: tab.icon } : {}),
     control: tab.control,
     activity: tab.activity,
     ...(externalOrigin ? { externalOrigin, agentAllowed: Boolean(allowedSet && allowedSet.has(externalOrigin)) } : {}),
@@ -1665,18 +1823,98 @@ function devToolsMayGo(event) {
 /** The page sees a tab only while it has bounds and no overlay of the page covers it; a hidden tab gives up focus. */
 function applyVisibility(tab) {
   const visible = tab.bounds !== null && !tab.occluded && !tab.suspended
-  if (visible) tab.view.setBounds(tab.bounds)
+  if (tab.bounds && !tab.suspended) tab.view.setBounds(tab.bounds)
   tab.view.setVisible(visible)
   // A tab out of sight makes no sound; a frozen frame (an overlay, 选取元素) still counts as in sight.
   if (!tab.contents.isDestroyed()) tab.contents.setAudioMuted(tab.bounds === null || tab.suspended === true)
   if (!visible && !tab.contents.isDestroyed() && tab.contents.isFocused() && !tab.window.isDestroyed()) tab.window.webContents.focus()
 }
 
-/** A capture of the tab; a tab out of sight (the Agent's, the panel shut) stays hidden while it is taken. */
-async function snapshot(tab, rect, limits) {
+function pathKey(raw) {
+  try {
+    const url = new URL(raw)
+    return url.origin + url.pathname
+  } catch {
+    return ''
+  }
+}
+
+/** A document can outlive a URL change and a login can survive a same-path reload. */
+async function inspect(tab, task = {}) {
+  const { contents } = tab
+  if (contents.isDestroyed()) throw new Error('page-gone')
+  const url = contents.getURL()
+  const key = pathKey(url)
+  const epoch = tab.documentEpoch
+  const result = await withTimeout(contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code: privacyScript(task) }]), 1800)
+  if (
+    !result
+    || result.unsafe !== false
+    || !Array.isArray(result.boxes)
+    || result.boxes.length > 256
+    || typeof result.text !== 'string'
+    || typeof result.tainted !== 'boolean'
+    || contents.isDestroyed()
+    || tab.documentEpoch !== epoch
+    || contents.getURL() !== url
+  )
+    throw new Error('privacy-unavailable')
+  if (result.tainted) {
+    const now = Date.now()
+    if (tab.taintKey !== key || tab.taintUntil <= now) clearLogs(tab)
+    tab.taintKey = key
+    tab.taintUntil = Number.isFinite(result.until) ? Math.min(now + 15 * 60_000, result.until) : now + 15 * 60_000
+  }
+  const tainted = result.tainted || (tab.taintKey === key && Date.now() < tab.taintUntil)
+  const title = tainted ? '' : cleanText(result.title, TITLE_LIMIT)
+  if (tab.checkedTitle !== title || tab.reportedUntil !== tab.taintUntil) {
+    tab.checkedTitle = title
+    tab.reportedUntil = tab.taintUntil
+    tab.onPrivacy?.()
+  }
+  if (result.dirty) tab.dirty = true
+  return { ...result, tainted }
+}
+
+async function snapshot(tab, rect, limits, options = {}) {
   const shown = tab.bounds !== null && !tab.occluded && !tab.suspended
+  const epoch = tab.documentEpoch
+  const zoom = tab.contents.getZoomFactor() * tab.scale
+  const view = tab.view.getBounds()
+  const before = await inspect(tab, { capture: options.agent === true })
+  const permitted = info => !info.echo && (!options.agent || !info.tainted || options.confirmed)
+  if (!permitted(before)) return undefined
   const image = shown ? await tab.contents.capturePage(rect) : await tab.contents.capturePage(rect, { stayHidden: true })
-  return encodeImage(image, limits ?? (rect ? CROP_LIMITS : CAPTURE_LIMITS))
+  const after = await inspect(tab)
+  const current = tab.view.getBounds()
+  const moved =
+    before.boxes.length !== after.boxes.length
+    || before.boxes.some((box, index) => {
+      const other = after.boxes[index]
+      return ['x', 'y', 'width', 'height'].some(key => Math.abs(box[key] - other[key]) > 1)
+    })
+  if (
+    moved
+    || view.width !== current.width
+    || view.height !== current.height
+    || epoch !== tab.documentEpoch
+    || zoom !== tab.contents.getZoomFactor() * tab.scale
+    || !permitted(after)
+    || !image
+    || image.isEmpty()
+  )
+    return undefined
+  const safe = paintCapture({
+    image,
+    nativeImage: tab.nativeImage,
+    ratio: pixelScale(image),
+    view,
+    zoom,
+    crop: rect,
+    boxes: [...before.boxes, ...after.boxes],
+    labels: options.labels,
+  })
+  return encodeImage(safe, limits ?? (rect ? CROP_LIMITS : CAPTURE_LIMITS))
 }
 
 /** One capture or hit test at a time per tab. */
@@ -1693,6 +1931,10 @@ async function exclusive(tab, run) {
 /**
  * The preview tabs of the app's main window.
  * @param {object} options
+ * @param {(offer:object, receive:(ciphertext:string)=>Promise<string>, signal:AbortSignal)=>Promise<string>} [options.exchange]
+ * @param {typeof import('electron').BaseWindow} [options.BaseWindow]
+ * @param {typeof import('electron').Menu} [options.Menu]
+ * @param {typeof import('electron').nativeImage} [options.nativeImage]
  * @param {new (options: object) => any} options.WebContentsView  Electron's
  * @param {(partition: string) => any} options.fromPartition  e.g. session.fromPartition
  * @param {() => any} options.window  the main window, or undefined
@@ -1717,7 +1959,12 @@ function createPreviewBrowser(options) {
   const tabByContents = new WeakMap()
   /** @type {Map<string, any>} */
   const sessions = new Map()
+  let hostId
+  const clearing = new Set()
   const owned = new WeakSet()
+  const allowedPopups = new WeakMap()
+  let barSession
+  let exceptionCount = 0
   const guarded = new WeakSet()
   /** The developer tools pages of tabs, by WebContents ID; they alone may load devtools: URLs. */
   const devTools = new Set()
@@ -1765,22 +2012,8 @@ function createPreviewBrowser(options) {
       }
     }
   }
-  /** Who hears that panel visibility, tab bounds, occlusion, or workbench visibility changed (wakes browser-agent immediately). */
-  const layoutListeners = new Set()
-  function layoutChanged() {
-    for (const listener of layoutListeners) {
-      try {
-        listener()
-      } catch {
-        /* One listener cannot keep the others from hearing. */
-      }
-    }
-  }
-
-  /**
-   * The session whose 浏览器 panel the page shows now, or null. A tab out of sight neither lays out, paints nor takes
-   * input on macOS, so the Agent works only in a session whose panel is open, in a tab the panel shows.
-   */
+  // Only a switch away from this computer suspends execution. Panel visibility is presentation state.
+  let composing = false
   let showingSession = null
   let workbenchVisible = true
   let workbenchRevision = 0
@@ -1817,14 +2050,36 @@ function createPreviewBrowser(options) {
    * The person clicked or pressed a key in a tab the Agent has worked in this turn, while no Agent action ran: they
    * take it over, and the Agent's calls to it wait.
    */
-  function personActed(tab) {
-    if (!tab.touched || tab.control === 'person') return
+  function personActed(tab, explicit = false) {
+    if ((!explicit && !tab.touched && tab.opener !== 'agent') || tab.control === 'person') return
     tab.control = 'person'
+    tab.refEpoch++
+    if (tab.cursor) {
+      tab.cursor = false
+      void tab.contents
+        .executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code: cursorScript({ x: 0, y: 0 }, 1, 'hide') }])
+        .catch(() => {})
+    }
     tab.activity = null
     changed(tab)
     tabsChanged(true)
     controlChanged(tab)
   }
+
+  const handoffs = inputHandoff({
+    world: ANNOTATION_WORLD,
+    execute: withTimeout,
+    exchange: options.exchange,
+    changed,
+    personActed,
+    inspect,
+    canOffer: raw => {
+      const url = previewUrl(raw, REPORTED_URL_LIMIT)
+      return (
+        url && !reachesHost(url, ports) && (agentLocalHost(url.hostname) || (url.protocol === 'https:' && !isPrivateHost(url.hostname)))
+      )
+    },
+  })
 
   /** A quiet line for the chrome, at most once a second for each kind (and permission or reason). */
   function notice(tab, kind, detail) {
@@ -1842,7 +2097,7 @@ function createPreviewBrowser(options) {
   }
 
   /** Refused once per partition, before any page loads in it. */
-  function hardenSession(ses) {
+  function hardenSession(ses, exception = undefined) {
     ses.setPermissionRequestHandler((contents, permission, callback) => {
       callback(false)
       noticeFor(contents, 'permission', typeof permission === 'string' && PERMISSION_NAME.test(permission) ? permission : 'unknown')
@@ -1875,15 +2130,29 @@ function createPreviewBrowser(options) {
       noticeFor(contents, 'download')
     })
     ses.setSpellCheckerEnabled(false)
+    // Only the compatibility token changes. Do not alter the app's session or identity-provider requests.
+    ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      const headers = details.requestHeaders
+      const name = Object.keys(headers).find(key => key.toLowerCase() === 'user-agent')
+      const address = previewUrl(details.url, REPORTED_URL_LIMIT)
+      if (!name || typeof headers[name] !== 'string' || !address || /(^|\.)accounts\.google\.com$/.test(bareHost(address.hostname)))
+        return callback({})
+      const value = headers[name].replace(/(?:^|\s)Electron\/[^\s]+/gu, '').trim()
+      return value !== headers[name] ? callback({ requestHeaders: { ...headers, [name]: value } }) : callback({})
+    })
     ses.webRequest.onBeforeRequest((details, callback) => {
+      if (exception && !onePage(exception, details)) return callback({ cancel: true })
+      if (ses === barSession) return callback({ cancel: details.resourceType !== 'mainFrame' || details.url !== originFileUrl })
+      if (!requestAllowed(details, ports, devTools)) return callback({ cancel: true })
       if (typeof details.webContentsId === 'number' && tabByContentsId.has(details.webContentsId)) {
         if (starts.size >= STARTS_LIMIT) starts.delete(starts.keys().next().value)
         starts.set(details.id, details.timestamp)
         const tab = tabByContentsId.get(details.webContentsId)
+        if (details.resourceType === 'mainFrame' && details.method !== 'GET') tab.wrote = true
         tab.inflight++
         tab.quietSince = now()
       }
-      callback({ cancel: !requestAllowed(details, ports, devTools) })
+      callback({ cancel: false })
     })
     // The 网络 list: what each request came to, never its headers or bodies; the address without its query.
     const finished = (details, error) => {
@@ -1891,8 +2160,9 @@ function createPreviewBrowser(options) {
       starts.delete(details.id)
       const tab = typeof details.webContentsId === 'number' ? tabByContentsId.get(details.webContentsId) : undefined
       if (!tab || tabs.get(tab.id) !== tab) return
-      tab.inflight = Math.max(0, tab.inflight - 1)
+      if (started !== undefined) tab.inflight = Math.max(0, tab.inflight - 1)
       tab.quietSince = now()
+      if (tab.taintUntil > Date.now()) return
       const status = !error && Number.isInteger(details.statusCode) && details.statusCode > 0 ? details.statusCode : null
       const entry = {
         method: typeof details.method === 'string' && /^[A-Z]{1,16}$/u.test(details.method) ? details.method : 'GET',
@@ -1920,14 +2190,21 @@ function createPreviewBrowser(options) {
     })
   }
 
-  function previewSession(projectId) {
-    const known = sessions.get(projectId)
+  function previewSession(projectId, persistent = false) {
+    // Don't let a different local Host, a case-folded path or a renderer-supplied partition share a saved login.
+    if (persistent && !hostId) return undefined
+    const partition = persistent
+      ? 'persist:latch-preview-'
+        + createHash('sha256')
+          .update(JSON.stringify([hostId, projectId]))
+          .digest('hex')
+      : 'latch-preview-' + projectId
+    const known = sessions.get(partition)
     if (known) return known
     if (sessions.size >= PARTITION_LIMIT) return undefined
-    // No `persist:` prefix: the partition lives in memory and is gone when the app quits.
-    const ses = fromPartition(`latch-preview-${projectId}`)
+    const ses = fromPartition(partition)
     hardenSession(ses)
-    sessions.set(projectId, ses)
+    sessions.set(partition, ses)
     owned.add(ses)
     return ses
   }
@@ -1941,10 +2218,76 @@ function createPreviewBrowser(options) {
     page.sendInputEvent({ type: 'keyUp', keyCode: shortcut.keyCode, modifiers })
   }
 
-  /**
-   * A page's window.open, form or link with a target: never a new window. Without a click just before it, it is dropped.
-   * With one, a local address opens in this tab and an internet address in the system browser.
-   */
+  // All guests, including script-opened sign-in windows, get identical process and network constraints.
+  function guestPreferences(ses, devTools = true) {
+    return {
+      session: ses,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      nodeIntegrationInWorker: false,
+      nodeIntegrationInSubFrames: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
+      spellcheck: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      plugins: false,
+      disableDialogs: true,
+      disableBlinkFeatures: GUEST_BLINK_FEATURES_OFF,
+      focusOnNavigation: false,
+      devTools,
+    }
+  }
+
+  /** Preserve window.opener only for a visible, human-initiated popup. Never pass arbitrary window features through. */
+  function popup(tab, details) {
+    const url = previewUrl(details.url)
+    const source = previewUrl(tab.contents.getURL(), REPORTED_URL_LIMIT)
+    if (
+      !options.BaseWindow
+      || tab.exception
+      || !url
+      || !source
+      || details.postBody
+      || !tab.bounds
+      || tab.occluded
+      || tab.suspended
+      || agentWindow(tab)
+      || tab.popup
+    )
+      return
+    const allow = raw => {
+      const target = previewUrl(raw, REPORTED_URL_LIMIT)
+      if (!target || reachesHost(target, ports)) return false
+      if (agentLocalHost(target.hostname)) return source.origin === target.origin
+      return target.protocol === 'https:' && !isPrivateHost(target.hostname)
+    }
+    if (!allow(url.href)) return
+    if (!barSession) {
+      barSession = fromPartition('latch-origin-strip')
+      owned.add(barSession)
+      hardenSession(barSession)
+    }
+    handoffs.close(tab, 'expired')
+    personActed(tab, true)
+    return loginPopup({
+      tab,
+      origin: url.origin,
+      BaseWindow: options.BaseWindow,
+      WebContentsView,
+      barSession,
+      allow,
+      preferences: guestPreferences(tab.contents.session, false),
+      bind: contents => {
+        allowedPopups.set(contents, allow)
+        guard(contents)
+      },
+    })
+  }
+
+  /** A link in a new tab keeps the system-browser or local routing of a normal click. */
   function openFromPage(tab, details, gesture) {
     const url = previewUrl(details.url)
     if (!gesture || !url || details.postBody || reachesHost(url, ports)) {
@@ -1953,6 +2296,14 @@ function createPreviewBrowser(options) {
     }
     if (isPrivateHost(url.hostname)) load(tab, url.href)
     else void Promise.resolve(openExternal(url.href)).catch(() => log('无法在浏览器中打开预览页面的链接'))
+  }
+
+  function auxiliaryMayGo(contents, event) {
+    const permitted = allowedPopups.get(contents)
+    if (!permitted) return devToolsMayGo(event)
+    return event.isMainFrame
+      ? permitted(event.url)
+      : navigationVerdict({ url: event.url, kind: 'page', from: event.initiator?.origin, frame: true }, ports).ok
   }
 
   function refuseNavigation(contents, event, reason) {
@@ -1968,8 +2319,8 @@ function createPreviewBrowser(options) {
   function guard(contents) {
     if (guarded.has(contents)) return
     guarded.add(contents)
-    // Besides the tabs, the only pages Electron makes in a preview partition are the developer tools main opens for one.
-    if (!constructing && !tabOf(contents) && contents.getType() === 'remote') {
+    // A 'remote' DevTools frontend is the only surface that may use devtools:.
+    if (!constructing && !tabOf(contents) && contents.getType() === 'remote' && contents.session !== barSession) {
       const id = contents.id
       devTools.add(id)
       contents.once('destroyed', () => devTools.delete(id))
@@ -1979,11 +2330,24 @@ function createPreviewBrowser(options) {
     gestures.set(contents, gesture)
     /** Where each frame's navigation in flight has got to, for the redirects that follow. */
     const hops = new Map()
-    // While the Agent acts and a second after, input is the Agent's: never the person's click, never a takeover.
+    contents.on('media-started-playing', () => {
+      const tab = tabOf(contents)
+      if (tab) tab.playing = true
+    })
+    contents.on('media-paused', () => {
+      const tab = tabOf(contents)
+      if (tab) tab.playing = false
+    })
+    contents.on('dom-ready', () => {
+      const tab = tabOf(contents)
+      if (tab) void inspect(tab).catch(() => {})
+    })
+    // Only an input actually being injected is the Agent's. A real press still interrupts an in-flight action.
     contents.on('before-mouse-event', (_event, input) => {
       if (input.type !== 'mouseDown' && input.type !== 'mouseUp') return
       const tab = tabOf(contents)
       if (tab && agentWindow(tab)) {
+        if (!tab.injecting && input.type === 'mouseDown') personActed(tab)
         gesture.clear()
         return
       }
@@ -1993,10 +2357,13 @@ function createPreviewBrowser(options) {
     contents.on('before-input-event', (event, input) => {
       const tab = tabOf(contents)
       const shortcut = tab ? forwardedShortcut(input, platform) : undefined
+      if (tab && !tab.injecting && input.type === 'keyDown' && !shortcut) {
+        personActed(tab)
+        void inspect(tab, { input: true }).catch(() => {})
+      }
       if (tab && agentWindow(tab)) gesture.clear()
       else {
         gesture.key(input)
-        if (tab && !shortcut && input.type === 'keyDown') personActed(tab)
       }
       if (!shortcut) return
       event.preventDefault()
@@ -2005,17 +2372,28 @@ function createPreviewBrowser(options) {
     contents.on('blur', () => gesture.clear())
     contents.setWindowOpenHandler(details => {
       const tab = tabOf(contents)
-      if (tab) openFromPage(tab, details, gesture.take())
+      if (tab) {
+        const clicked = gesture.take()
+        if (clicked && details.disposition === 'new-window') {
+          const result = popup(tab, details)
+          if (result) return result
+          notice(tab, 'popup')
+        } else openFromPage(tab, details, clicked)
+      }
       return { action: 'deny' }
     })
     contents.on('will-attach-webview', event => event.preventDefault())
     contents.on('will-frame-navigate', event => {
       if (!tabOf(contents)) {
-        if (!devToolsMayGo(event)) event.preventDefault()
+        if (!auxiliaryMayGo(contents, event)) event.preventDefault()
         return
       }
       const tab = tabOf(contents)
-      if (event.isMainFrame && agentHolds(tab) && !agentMayGo(event.url, sessionOrigins.get(tab.sessionId), ports)) {
+      if (
+        event.isMainFrame
+        && agentHolds(tab)
+        && !agentMayGo(event.url, tab.agentLocalOnly ? undefined : sessionOrigins.get(tab.sessionId), ports)
+      ) {
         refuseNavigation(contents, event, 'not-local')
         return
       }
@@ -2034,11 +2412,11 @@ function createPreviewBrowser(options) {
     // will-frame-navigate decides first; this keeps the scheme and Host rules if a main-frame navigation only gets here.
     contents.on('will-navigate', event => {
       if (!tabOf(contents)) {
-        if (!devToolsMayGo(event)) event.preventDefault()
+        if (!auxiliaryMayGo(contents, event)) event.preventDefault()
         return
       }
       const tab = tabOf(contents)
-      if (agentHolds(tab) && !agentMayGo(event.url, sessionOrigins.get(tab.sessionId), ports)) {
+      if (agentHolds(tab) && !agentMayGo(event.url, tab.agentLocalOnly ? undefined : sessionOrigins.get(tab.sessionId), ports)) {
         refuseNavigation(contents, event, 'not-local')
         return
       }
@@ -2046,6 +2424,16 @@ function createPreviewBrowser(options) {
       if (!verdict.ok) refuseNavigation(contents, event, verdict.reason)
     })
     contents.on('did-start-navigation', details => {
+      if (details.isMainFrame) {
+        const tab = tabOf(contents)
+        if (tab) {
+          tab.certificate = undefined
+          if (tab.typedUrl !== details.url) tab.typedUrl = undefined
+          endDialog(tab)
+          handoffs.close(tab)
+          tab.inputState = undefined
+        }
+      }
       if (details.isSameDocument) return
       if (details.isMainFrame) {
         hops.clear()
@@ -2055,6 +2443,14 @@ function createPreviewBrowser(options) {
         const tab = tabOf(contents)
         if (tab) {
           tab.error = null
+          tab.icon = undefined
+          tab.checkedTitle = undefined
+          tab.tracking = false
+          tab.documentEpoch++
+          tab.refEpoch++
+          tab.dirty = false
+          tab.playing = false
+          tab.lastUsed = now()
           clearLogs(tab)
         }
       } else if (hops.size >= 64) hops.delete(hops.keys().next().value)
@@ -2062,12 +2458,16 @@ function createPreviewBrowser(options) {
     })
     contents.on('will-redirect', event => {
       if (!tabOf(contents)) {
-        if (!devToolsMayGo(event)) event.preventDefault()
+        if (!auxiliaryMayGo(contents, event)) event.preventDefault()
         return
       }
       const key = frameKey(event.frame, event.isMainFrame)
       const tab = tabOf(contents)
-      if (event.isMainFrame && agentHolds(tab) && !agentMayGo(event.url, sessionOrigins.get(tab.sessionId), ports)) {
+      if (
+        event.isMainFrame
+        && agentHolds(tab)
+        && !agentMayGo(event.url, tab.agentLocalOnly ? undefined : sessionOrigins.get(tab.sessionId), ports)
+      ) {
         refuseNavigation(contents, event, 'not-local')
         return
       }
@@ -2076,10 +2476,15 @@ function createPreviewBrowser(options) {
       else refuseNavigation(contents, event, verdict.reason)
     })
     contents.on('will-prevent-unload', event => event.preventDefault())
-    contents.on('certificate-error', (event, _url, _error, _certificate, callback) => {
+    contents.on('certificate-error', (event, raw, error, certificate, callback, main) => {
       event.preventDefault()
-      callback(false)
-      noticeFor(contents, 'certificate')
+      const url = previewUrl(raw)
+      const tab = tabOf(contents)
+      const eligible = !!url && agentLocalHost(url.hostname) && !reachesHost(url, ports)
+      const accepted = localCertificate({ contents, tab, url, error, certificate, main: main === true, eligible })
+      callback(accepted)
+      if (!accepted) noticeFor(contents, 'certificate')
+      if (tab) changed(tab)
     })
     contents.on('select-client-certificate', (event, _url, _list, callback) => {
       event.preventDefault()
@@ -2088,6 +2493,24 @@ function createPreviewBrowser(options) {
     contents.on('select-bluetooth-device', (event, _devices, callback) => {
       event.preventDefault()
       callback('')
+    })
+    let titleTimer
+    contents.on('page-title-updated', () => {
+      const tab = tabOf(contents)
+      if (!tab || titleTimer) return
+      titleTimer = setTimeout(() => {
+        titleTimer = undefined
+        if (tabOf(contents) === tab && !tab.dialog && !contents.isDestroyed()) void inspect(tab).catch(() => {})
+      }, 100)
+      titleTimer.unref?.()
+    })
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      const tab = tabOf(contents)
+      if (tab && isMainFrame && tab.taintKey !== pathKey(url)) {
+        tab.taintKey = undefined
+        tab.taintUntil = 0
+        clearLogs(tab)
+      }
     })
     for (const name of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']) {
       contents.on(name, () => {
@@ -2101,14 +2524,37 @@ function createPreviewBrowser(options) {
       tab.error = Number.isInteger(code) ? code : null
       changed(tab)
     })
+    contents.on('page-favicon-updated', (_event, urls) => {
+      const tab = tabOf(contents)
+      if (!tab || tabs.get(tab.id) !== tab) return
+      const epoch = tab.documentEpoch
+      const show = icon => {
+        if (tabOf(contents) !== tab || tab.documentEpoch !== epoch || tab.icon === icon) return
+        tab.icon = icon
+        changed(tab)
+      }
+      const icon = cachedIcon(tab.nativeImage, urls)
+      show(icon)
+      if (icon || tab.iconAttempt === epoch || tab.taintUntil > Date.now() || !Array.isArray(urls) || !urls.length) return
+      tab.iconAttempt = epoch
+      void withTimeout(contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code: decodedIconScript() }]), 500)
+        .then(data => {
+          if (!tab.icon && data) show(cachedIcon(tab.nativeImage, [data]))
+        })
+        .catch(() => {})
+    })
     contents.on('render-process-gone', () => {
       const tab = tabOf(contents)
-      if (tab) changed(tab)
+      if (tab) {
+        endDialog(tab)
+        handoffs.close(tab)
+        changed(tab)
+      }
     })
     // The 控制台 list: what the page logged, printable and cut to 500 characters.
     contents.on('console-message', event => {
       const tab = tabOf(contents)
-      if (!tab) return
+      if (!tab || tab.taintUntil > Date.now()) return
       const level = CONSOLE_LEVELS.has(event?.level) ? event.level : 'info'
       if (latchOwnWarning(level, event?.message)) return
       const evicted = pushLog(tab.console, {
@@ -2130,6 +2576,10 @@ function createPreviewBrowser(options) {
     contents.on('did-navigate', () => {
       const tab = tabOf(contents)
       if (!tab) return
+      if (tab.taintKey !== pathKey(contents.getURL())) {
+        tab.taintUntil = 0
+        tab.taintKey = undefined
+      }
       applyEmulation(tab)
       if (tab.scheme !== 'system') void queueScheme(tab).catch(() => {})
     })
@@ -2139,21 +2589,130 @@ function createPreviewBrowser(options) {
     })
   }
 
+  function mount(tab) {
+    const ses = tab.ses
+    let view
+    constructing = true
+    try {
+      view = new WebContentsView({ webPreferences: { ...guestPreferences(ses), preload: join(__dirname, 'browser-dialog-preload.cjs') } })
+    } finally {
+      constructing = false
+    }
+    const contents = view.webContents
+    tab.view = view
+    tab.contents = contents
+    tab.contentsId = contents.id
+    tab.lastUsed = now()
+    tab.onPrivacy = () => {
+      if (tabOf(contents) === tab) changed(tab)
+    }
+    tabByContents.set(contents, tab)
+    tabByContentsId.set(contents.id, tab)
+    contents.on('devtools-closed', () => {
+      if (!tab.inspecting || tabs.get(tab.id) !== tab) return
+      tab.inspecting = false
+      changed(tab)
+      if (tab.scheme !== 'system') void queueScheme(tab).catch(() => {})
+    })
+    contents.debugger.on('detach', () => {
+      if (contents === tab.contents && !tab.parked && tab.debugging) schemeLost(tab)
+    })
+    guard(contents)
+    watchDialogs(tab, {
+      allowed: () => gestures.get(contents)?.take() || agentWindow(tab),
+      clean: cleanText,
+      changed,
+      mark: target => {
+        target.taintKey = pathKey(contents.getURL())
+        target.taintUntil = Date.now() + 15 * 60_000
+        clearLogs(target)
+      },
+    })
+    installPageControls({ tab, Menu: options.Menu, emit, take: personActed, platform })
+    view.setVisible(false)
+    // A newly opened background tab needs a real viewport before the renderer has placed it.
+    view.setBounds({ x: 0, y: 0, ...MINI_VIEWPORT })
+    tab.window.contentView.addChildView(view)
+  }
+
+  // Keep tab identity and only the safe part of its GET history, never a live destroyed WebContents in the index.
+  function park(tab, stack) {
+    const state = stateOf(tab)
+    if (!state || state.crashed || state.error !== null) return
+    tab.parked = { state, stack }
+    tab.refEpoch++
+    tab.documentEpoch++
+    tab.debugging = false
+    tab.emulated = false
+    tab.mini = false
+    tab.cursor = false
+    tab.inflight = 0
+    tabByContents.delete(tab.contents)
+    tabByContentsId.delete(tab.contentsId)
+    if (!tab.window.isDestroyed()) tab.window.contentView.removeChildView(tab.view)
+    tab.contents.close()
+    clearLogs(tab)
+    changed(tab)
+  }
+
+  function restorable(raw) {
+    const url = previewUrl(raw, REPORTED_URL_LIMIT)
+    return !!url && !url.search && !url.hash && !reachesHost(url, ports) && (agentLocalHost(url.hostname) || !isPrivateHost(url.hostname))
+  }
+  const { schedule: scheduleRelease, stop: stopRelease } = idlePool({ tabs, now, allowed: restorable, inspect, park })
+
+  /** Restore once into the same session. Joining callers share the same load, including its failure. */
+  function wake(tab) {
+    tab.lastUsed = now()
+    if (!tab.parked) return tab.restoring
+    const { state, stack } = tab.parked
+    if (!stack.entries.every(entry => restorable(entry.url))) return false
+    mount(tab)
+    tab.parked = undefined
+    const c = tab.contents
+    if (state.zoom !== 1) c.setZoomFactor(state.zoom)
+    if (stack.entries.length) {
+      tab.restoring = Promise.resolve()
+        .then(() => c.navigationHistory.restore(stack))
+        .then(
+          () => true,
+          () => {
+            if (!c.isDestroyed() && c === tab.contents) tab.error ??= -2
+            return false
+          },
+        )
+        .finally(() => {
+          if (!c.isDestroyed() && c === tab.contents) {
+            tab.restoring = undefined
+            changed(tab)
+          }
+        })
+    }
+    scheduleRelease()
+    changed(tab)
+    return tab.restoring ?? true
+  }
+
   function drop(tab) {
     if (tabs.get(tab.id) !== tab) return
+    endDialog(tab)
+    handoffs.close(tab)
     tabs.delete(tab.id)
+    if (tab.popup && !tab.popup.isDestroyed()) tab.popup.destroy()
     tabByContentsId.delete(tab.contentsId)
     if (tab.timer !== undefined) clearTimeout(tab.timer)
-    if (!tab.window.isDestroyed()) tab.window.contentView.removeChildView(tab.view)
+    if (!tab.parked && !tab.window.isDestroyed()) tab.window.contentView.removeChildView(tab.view)
     if (!tab.contents.isDestroyed()) {
       if (tab.contents.isDevToolsOpened()) tab.contents.closeDevTools()
       tab.contents.close()
     }
+    if (tab.exception) void Promise.all([tab.ses.closeAllConnections(), tab.ses.clearData(), tab.ses.clearCache()]).catch(() => {})
     emit(tab, { type: 'closed' })
     tabsChanged(false)
   }
 
   function closeAll() {
+    stopRelease()
     for (const tab of tabs.values()) drop(tab)
   }
 
@@ -2162,21 +2721,32 @@ function createPreviewBrowser(options) {
    * lists them again and places them.
    */
   function hideAll() {
+    composing = false
     showingSession = null
     for (const tab of tabs.values()) {
+      endDialog(tab)
+      handoffs.close(tab)
+      if (tab.bounds) tab.lastUsed = now()
+      endInspection(tab)
       tab.bounds = null
       tab.occluded = false
       tab.occlusions++
       if (!tab.contents.isDestroyed()) applyVisibility(tab)
       emit(tab, { type: 'hidden' })
     }
-    layoutChanged()
+  }
+
+  function endInspection(tab) {
+    if (!tab.tracking) return
+    tab.tracking = false
+    if (tab.contents.isDestroyed()) return
+    void tab.contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code: refreshScript({ stop: true }) }]).catch(() => {})
   }
 
   /** Lays a preset's page out at its size, scaled into the view; 「适应面板」 lets the view's own size be the page's. */
   function applyEmulation(tab) {
     if (tab.contents.isDestroyed()) return
-    const size = viewportSize(tab.viewport)
+    const size = viewportSize(tab.viewport) ?? (tab.mini ? MINI_VIEWPORT : null)
     if (!size) {
       tab.scale = 1
       if (tab.emulated) tab.contents.disableDeviceEmulation()
@@ -2185,10 +2755,10 @@ function createPreviewBrowser(options) {
     }
     tab.scale = emulationScale(size, tab.bounds)
     tab.contents.enableDeviceEmulation({
-      screenPosition: tab.viewport.preset === 'desktop' ? 'desktop' : 'mobile',
+      screenPosition: ['desktop', 'fit'].includes(tab.viewport.preset) ? 'desktop' : 'mobile',
       screenSize: size,
       viewPosition: { x: 0, y: 0 },
-      deviceScaleFactor: VIEWPORTS[tab.viewport.preset].scale,
+      deviceScaleFactor: VIEWPORTS[tab.viewport.preset]?.scale ?? 0,
       viewSize: size,
       scale: tab.scale,
     })
@@ -2200,6 +2770,7 @@ function createPreviewBrowser(options) {
    * only while a scheme is chosen. Nothing else is ever sent over it.
    */
   async function applyScheme(tab) {
+    if (tab.inspecting) return
     const debug = tab.contents.debugger
     if (tab.scheme === 'system') {
       if (tab.debugging && debug.isAttached()) {
@@ -2232,6 +2803,7 @@ function createPreviewBrowser(options) {
         try {
           await applyScheme(tab)
         } catch (error) {
+          if (tab.inspecting) return
           schemeLost(tab)
           throw error
         }
@@ -2246,7 +2818,7 @@ function createPreviewBrowser(options) {
    */
   function schemeLost(tab) {
     const ours = tab.debugging
-    tab.scheme = 'system'
+    if (!tab.inspecting) tab.scheme = 'system'
     tab.debugging = false
     if (ours && !tab.contents.isDestroyed() && tab.contents.debugger.isAttached()) {
       try {
@@ -2280,6 +2852,10 @@ function createPreviewBrowser(options) {
      * the life of the app.
      */
     blockHost(state, info) {
+      if (typeof state?.hostId === 'string' && state.hostId) {
+        if (hostId && hostId !== state.hostId) closeAll()
+        hostId = state.hostId
+      }
       const gateway = info?.modelGatewayPort
       if (Number.isInteger(gateway) && gateway > 0 && gateway <= 65_535) ports.add(gateway)
       for (const origin of [state?.loopbackOrigin, state?.tlsOrigin]) {
@@ -2293,6 +2869,11 @@ function createPreviewBrowser(options) {
     },
     /** Tabs live as long as the window: a new document or a crash of its page hides them, closing the window ends them. */
     attach(window) {
+      window.on('swipe', (_event, direction) => {
+        if (direction !== 'left' && direction !== 'right') return
+        const active = [...tabs.values()].find(tab => !tab.contents.isDestroyed() && tab.contents.isFocused())
+        if (active) perform(active, direction === 'left' ? 'back' : 'forward', emit, personActed)
+      })
       window.on('closed', () => {
         showingSession = null
         closeAll()
@@ -2308,11 +2889,15 @@ function createPreviewBrowser(options) {
       workbenchVisible = visible
       if (!visible) workbenchRevision++
       for (const tab of tabs.values()) {
+        if (!visible) {
+          endDialog(tab)
+          handoffs.close(tab)
+        }
+        if (!visible && tab.popup && !tab.popup.isDestroyed()) tab.popup.destroy()
         tab.suspended = !visible
         if (!tab.contents.isDestroyed()) applyVisibility(tab)
       }
       tabsChanged(true)
-      layoutChanged()
     },
     /** Every tab of the window, with the session and project it belongs to, for a page that comes back. */
     list() {
@@ -2323,6 +2908,37 @@ function createPreviewBrowser(options) {
         if (state) listed.push({ tabId: tab.id, projectId: tab.projectId, sessionId: tab.sessionId, state })
       }
       return { ok: true, tabs: listed }
+    },
+    accessDetails(input) {
+      if (!workbenchVisible || !hostId) return
+      if (input.persistent) return { sessionId: input.sessionId, projectId: input.projectId }
+      const tab = tabFor(input)
+      const grant = tab?.certificate
+      if (!grant || grant.id !== input.id || grant.until <= Date.now() || tab.suspended || tab.touched) return
+      return {
+        sessionId: tab.sessionId,
+        projectId: tab.projectId,
+        certificateHash: createHash('sha256')
+          .update(grant.origin + ' ' + grant.fingerprint)
+          .digest('hex'),
+      }
+    },
+    trustLocal(input) {
+      const tab = tabFor(input)
+      const grant = tab?.certificate
+      if (
+        !grant
+        || grant.id !== input.id
+        || grant.until <= Date.now()
+        || tab.error !== -202
+        || tab.touched
+        || tab.suspended
+        || tab.contents.isLoading()
+      )
+        return failure('unavailable')
+      tab.certificate = undefined
+      changed(tab)
+      return this.open({ sessionId: tab.sessionId, projectId: tab.projectId, url: grant.url, exception: grant })
     },
     open(input) {
       const window = liveWindow()
@@ -2335,43 +2951,29 @@ function createPreviewBrowser(options) {
         const verdict = navigationVerdict({ url: target, kind: 'typed' }, ports)
         if (!verdict.ok) return { ok: false, error: 'blocked', reason: verdict.reason }
       }
-      const ses = previewSession(input.projectId)
+      if (clearing.has(input.projectId)) return failure('busy')
+      const persistent = input.persistent === true && input.opener !== 'agent'
+      let ses
+      if (input.exception) {
+        if (exceptionCount >= PARTITION_LIMIT) return failure('project-limit')
+        exceptionCount++
+        ses = fromPartition('latch-local-once-' + input.exception.id)
+        owned.add(ses)
+        hardenSession(ses, input.exception)
+      } else ses = previewSession(input.projectId, persistent)
       if (!ses) return failure('project-limit')
-      let view
-      constructing = true
-      try {
-        view = new WebContentsView({
-          webPreferences: {
-            session: ses,
-            sandbox: true,
-            contextIsolation: true,
-            nodeIntegration: false,
-            nodeIntegrationInWorker: false,
-            nodeIntegrationInSubFrames: false,
-            webviewTag: false,
-            navigateOnDragDrop: false,
-            spellcheck: false,
-            webSecurity: true,
-            allowRunningInsecureContent: false,
-            experimentalFeatures: false,
-            plugins: false,
-            // alert and confirm return at once (prompt throws): their sheets would sit on the Latch window as its own.
-            disableDialogs: true,
-            disableBlinkFeatures: GUEST_BLINK_FEATURES_OFF,
-            // A page that reloads itself (a dev server's full reload) must not take the keyboard from the composer.
-            focusOnNavigation: false,
-            devTools: true,
-          },
-        })
-      } finally {
-        constructing = false
-      }
-      const contents = view.webContents
       const tab = {
         id: newTabId(),
         projectId: input.projectId,
+        persistent,
         sessionId: input.sessionId,
-        contentsId: contents.id,
+        ses,
+        typedUrl: input.opener === 'agent' ? undefined : target,
+        exception: input.exception,
+        nativeImage: options.nativeImage,
+        documentEpoch: 0,
+        taintUntil: 0,
+        dirty: false,
         viewport: { preset: 'fit', rotated: false },
         scale: 1,
         emulated: false,
@@ -2383,9 +2985,8 @@ function createPreviewBrowser(options) {
         counts: { errors: 0, warnings: 0, failed: 0 },
         schemes: Promise.resolve(),
         window,
-        view,
-        contents,
         bounds: null,
+        mini: false,
         suspended: !workbenchVisible,
         occluded: false,
         occlusions: 0,
@@ -2411,14 +3012,8 @@ function createPreviewBrowser(options) {
         sessionOrigins,
       }
       tabs.set(tab.id, tab)
-      tabByContents.set(contents, tab)
-      tabByContentsId.set(contents.id, tab)
-      contents.debugger.on('detach', () => {
-        if (tab.debugging) schemeLost(tab)
-      })
-      guard(contents)
-      view.setVisible(false)
-      window.contentView.addChildView(view)
+      mount(tab)
+      scheduleRelease()
       if (target) load(tab, target)
       const state = stateOf(tab)
       // Every page hears of a new tab, so another session's list stays whole, and so does a tab the Agent opened.
@@ -2427,28 +3022,37 @@ function createPreviewBrowser(options) {
       return { ok: true, tabId: tab.id, state }
     },
     /** Which session's 浏览器 panel the page shows now, or null when it shows none. */
+    find(input) {
+      const tab = tabFor(input)
+      return tab ? findInTab(tab, input) : NOT_FOUND
+    },
+    dialog(input) {
+      return answerDialog(tabFor(input), input)
+    },
+    input(input) {
+      const tab = tabFor(input)
+      return tab && !tab.exception ? handoffs.start(tab, input.action, input.challenge) : NOT_FOUND
+    },
+    composing(input) {
+      composing = input.active
+      return { ok: true }
+    },
     showing(input) {
       showingSession = input.sessionId
-      layoutChanged()
       return { ok: true }
     },
     /** 接手: the person takes a tab; the Agent's calls to it wait until they hand it back. */
     takeOver(input) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
-      if (tab.control !== 'person') {
-        tab.control = 'person'
-        tab.activity = null
-        changed(tab)
-        tabsChanged(true)
-        controlChanged(tab)
-      }
+      personActed(tab, true)
       return { ok: true }
     },
     /** 交还给 Agent: the Agent's calls go on, and the references it holds are void (the person may have changed the page). */
     handBack(input) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
+      if (tab.popup || tab.handoff || tab.dialog) return failure('busy')
       if (tab.control === 'person') {
         tab.control = null
         tab.refEpoch++
@@ -2464,8 +3068,16 @@ function createPreviewBrowser(options) {
      */
     agentAccess() {
       return {
-        tabs: () => [...tabs.values()].filter(tab => !tab.contents.isDestroyed()),
-        tab: tabId => tabFor({ tabId }),
+        tabs: () => [...tabs.values()].filter(tab => !tab.exception && (tab.parked || !tab.contents.isDestroyed())),
+        tab: tabId => (tabs.get(tabId)?.exception ? undefined : tabs.get(tabId)?.parked ? tabs.get(tabId) : tabFor({ tabId })),
+        wake,
+        pin(tab) {
+          tab.pins = (tab.pins ?? 0) + 1
+          return () => {
+            tab.pins--
+            tab.lastUsed = now()
+          }
+        },
         stateOf,
         load,
         drop,
@@ -2495,7 +3107,9 @@ function createPreviewBrowser(options) {
           for (const tab of tabs.values()) changed(tab)
         },
         snapshot,
+        inspect,
         gesture: tab => gestures.get(tab.contents),
+        composing: () => composing,
         showing: () => (workbenchVisible ? showingSession : null),
         workbenchVisible: () => workbenchVisible,
         workbenchRevision: () => workbenchRevision,
@@ -2512,10 +3126,6 @@ function createPreviewBrowser(options) {
           tabListeners.add(listener)
           return () => tabListeners.delete(listener)
         },
-        onLayout: listener => {
-          layoutListeners.add(listener)
-          return () => layoutListeners.delete(listener)
-        },
       }
     },
     close(input) {
@@ -2531,6 +3141,7 @@ function createPreviewBrowser(options) {
       if (!url) return failure('invalid-url')
       const verdict = navigationVerdict({ url, kind: 'typed' }, ports)
       if (!verdict.ok) return { ok: false, error: 'blocked', reason: verdict.reason }
+      tab.typedUrl = url
       load(tab, url)
       return { ok: true, url }
     },
@@ -2545,16 +3156,34 @@ function createPreviewBrowser(options) {
       return { ok: true }
     },
     setBounds(input) {
+      const parked = tabs.get(input.tabId)
+      if (parked?.parked) {
+        if (input.bounds === null) return { ok: true }
+        if (!workbenchVisible || wake(parked) === false) return failure('unavailable')
+      }
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
+      // A panel unmounting after a move must never hide the mini player that now owns this view (and vice versa).
+      tab.lastUsed = now()
+      const mini = input.mini === true
+      if (input.bounds === null && mini !== tab.mini) return { ok: true }
+      if (input.bounds === null || mini) {
+        handoffs.close(tab)
+        endInspection(tab)
+      }
       if (input.bounds === null) tab.bounds = null
       else {
+        if (tab.mini !== mini) {
+          tab.mini = mini
+          tab.occlusions++
+          tab.occluded = false
+          tab.view.setBorderRadius?.(mini ? 8 : 0)
+        }
         const [width = 0, height = 0] = tab.window.getContentSize()
         tab.bounds = viewBounds(input.bounds, tab.window.webContents.getZoomFactor(), { width, height })
-        if (tab.emulated) applyEmulation(tab)
+        if (tab.emulated || mini) applyEmulation(tab)
       }
       applyVisibility(tab)
-      layoutChanged()
       return { ok: true }
     },
     /**
@@ -2565,10 +3194,10 @@ function createPreviewBrowser(options) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
       const call = ++tab.occlusions
+      if (!input.occluded) endInspection(tab)
       if (!input.occluded || tab.occluded || tab.bounds === null) {
         tab.occluded = input.occluded
         applyVisibility(tab)
-        layoutChanged()
         return { ok: true, image: null }
       }
       /** @type {ReturnType<typeof encodeImage> | null} */
@@ -2581,7 +3210,6 @@ function createPreviewBrowser(options) {
       if (tabs.get(tab.id) === tab && tab.occlusions === call) {
         tab.occluded = true
         applyVisibility(tab)
-        layoutChanged()
       }
       return { ok: true, image }
     },
@@ -2620,15 +3248,20 @@ function createPreviewBrowser(options) {
         const guestX = input.point.x * scale
         const guestY = input.point.y * scale
         const requestedStep = input.ancestorStep ?? 0
+        const selectionId = 'an_' + randomBytes(16).toString('base64url')
+        const epoch = tab.documentEpoch
         let raw
         try {
-          const code = annotationScript(guestX, guestY, requestedStep)
+          const code = annotationScript(guestX, guestY, requestedStep, {
+            selectionId,
+            ...(input.sibling ? { sibling: input.sibling, handle: input.handle } : {}),
+          })
           raw = await withTimeout(tab.contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code }]), SCRIPT_TIMEOUT_MS)
         } catch {
           return failure('no-target')
         }
         const target = annotationOf(raw)
-        if (!target || tabs.get(tab.id) !== tab || tab.contents.isDestroyed()) return failure('no-target')
+        if (!target || tabs.get(tab.id) !== tab || tab.contents.isDestroyed() || epoch !== tab.documentEpoch) return failure('no-target')
         let source = target.source
         const mainUrl = tab.contents.mainFrame.url
         let isLocalDev = false
@@ -2638,7 +3271,7 @@ function createPreviewBrowser(options) {
         } catch {
           isLocalDev = false
         }
-        if (isLocalDev && !target.sensitive && typeof tab.contents.executeJavaScript === 'function') {
+        if (!input.sibling && isLocalDev && !target.sensitive && typeof tab.contents.executeJavaScript === 'function') {
           try {
             const devCode = devSourceScript(guestX, guestY, target.step ?? requestedStep)
             const devRaw = await withTimeout(tab.contents.executeJavaScript(devCode, false), DEV_SOURCE_TIMEOUT_MS)
@@ -2653,7 +3286,7 @@ function createPreviewBrowser(options) {
         /** @type {ReturnType<typeof encodeImage> | null} */
         let image = null
         try {
-          image = crop ? ((await snapshot(tab, crop)) ?? null) : null
+          image = crop && !target.sensitive ? ((await snapshot(tab, crop)) ?? null) : null
         } catch {
           image = null
         }
@@ -2661,7 +3294,8 @@ function createPreviewBrowser(options) {
         return {
           ok: true,
           target: {
-            url: reportedUrl(mainUrl),
+            url: logUrl(mainUrl),
+            ...(!target.sensitive ? { handle: selectionId, canStyle: isLocalDev } : {}),
             tag: target.tag,
             ...(target.label ? { label: target.label } : {}),
             selector: target.selector,
@@ -2681,6 +3315,77 @@ function createPreviewBrowser(options) {
           },
         }
       })
+    },
+    async previewStyle(input) {
+      const tab = tabFor(input)
+      if (!tab) return NOT_FOUND
+      const epoch = tab.documentEpoch
+      const url = previewUrl(tab.contents.getURL(), REPORTED_URL_LIMIT)
+      const reset = Object.keys(input.patch).length === 0
+      if (!url || !agentLocalHost(url.hostname) || reachesHost(url, ports)) return failure('blocked')
+      if (!reset && (!tab.bounds || !tab.occluded || tab.suspended || tab.mini || tab.agentBusy)) return failure('hidden')
+      try {
+        const code = designScript(input.handle, input.patch)
+        const raw = await withTimeout(tab.contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code }]), SCRIPT_TIMEOUT_MS)
+        if (!raw || epoch !== tab.documentEpoch || !Array.isArray(raw.changes) || raw.changes.length > 5) return failure('no-target')
+        const changes = []
+        for (const row of raw.changes) {
+          if (!validStyle(row.property, row.value) || input.patch[row.property] !== row.value || typeof row.previousValue !== 'string')
+            return failure('no-target')
+          const previousValue = cleanText(row.previousValue, 80)
+          if (!/^(?:[a-z0-9#.,% ()/-]{0,80})$/i.test(previousValue) || /url\s*\(/i.test(previousValue)) return failure('no-target')
+          changes.push({ property: row.property, previousValue, value: row.value })
+        }
+        return { ok: true, changes }
+      } catch {
+        return failure('no-target')
+      }
+    },
+    async inspector(input) {
+      const tab = tabFor(input)
+      if (!tab) return NOT_FOUND
+      if (!tab.bounds || !tab.occluded || tab.suspended || tab.mini) return failure('hidden')
+      if (tab.refreshing) return failure('busy')
+      const rev = tab.occlusions
+      const epoch = tab.documentEpoch
+      const scale = tab.window.webContents.getZoomFactor() / (tab.contents.getZoomFactor() * tab.scale)
+      const s = input.scroll
+      tab.refreshing = true
+      tab.tracking = true
+      try {
+        const code = refreshScript({
+          handles: input.handles,
+          scroll: s ? { x: s.x * scale, y: s.y * scale, dx: s.dx * scale, dy: s.dy * scale } : null,
+          force: input.force,
+        })
+        const raw = await withTimeout(tab.contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code }]), SCRIPT_TIMEOUT_MS)
+        if (
+          !raw
+          || !Array.isArray(raw.rects)
+          || raw.rects.length !== input.handles.length
+          || !finite(raw.offsetX, -PANEL_LIMIT, PANEL_LIMIT)
+          || !finite(raw.offsetY, -PANEL_LIMIT, PANEL_LIMIT)
+        )
+          return failure('no-target')
+        const rects = raw.rects.map(value => {
+          const r = rectInput(value)
+          return r ? { x: r.x / scale, y: r.y / scale, width: r.width / scale, height: r.height / scale } : null
+        })
+        /** @type {ReturnType<typeof encodeImage> | null} */
+        let image = null
+        if (raw.changed) {
+          if (s) await new Promise(resolve => setTimeout(resolve, 20))
+          image = await snapshot(tab, undefined, FREEZE_LIMITS)
+          if (!image) return failure('capture-failed')
+        }
+        if (tabs.get(tab.id) !== tab || rev !== tab.occlusions || tab.documentEpoch !== epoch || !tab.occluded || tab.suspended)
+          return failure('hidden')
+        return { ok: true, image, rects, dx: raw.offsetX / scale, dy: raw.offsetY / scale }
+      } catch {
+        return failure('capture-failed')
+      } finally {
+        tab.refreshing = false
+      }
     },
     /** The element under a point as the person moves over a frozen frame: its tag, HUD label, rect and box model. */
     async hitTest(input) {
@@ -2757,24 +3462,47 @@ function createPreviewBrowser(options) {
     devTools(input) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
-      tab.contents.openDevTools({ mode: 'detach', activate: true })
+      // DevTools can replace the debugger. Yield before opening and keep the latest choice for devtools-closed.
+      handoffs.close(tab, 'expired')
+      tab.inspecting = true
+      if (tab.debugging) schemeLost(tab)
+      changed(tab)
+      try {
+        tab.contents.openDevTools({ mode: 'detach', activate: true })
+      } catch {
+        tab.inspecting = false
+        if (tab.scheme !== 'system') void queueScheme(tab).catch(() => {})
+        changed(tab)
+        return failure('emulation-failed')
+      }
       return { ok: true }
     },
     /** 清除数据: everything the project's partition holds (storage, cookies, cache, credentials, resolved names). */
     async clearData(input) {
-      const ses = sessions.get(input.projectId)
-      if (!ses) return { ok: true }
+      const { projectId } = input
+      if (clearing.has(projectId)) return failure('busy')
+      clearing.add(projectId)
       try {
-        await ses.clearData()
-        await Promise.all([ses.clearCache(), ses.clearAuthCache(), ses.clearHostResolverCache()])
+        const saved = hostId ? previewSession(projectId, true) : undefined
+        if (hostId && !saved) return failure('clear-failed')
+        const temporary = sessions.get('latch-preview-' + projectId)
+        // A live document can rewrite its storage after clearData, even before the promise settles.
+        for (const tab of tabs.values()) if (tab.projectId === projectId) drop(tab)
+        for (const ses of [temporary, saved]) {
+          if (!ses) continue
+          await ses.clearData()
+          await Promise.all([ses.clearCache(), ses.clearAuthCache(), ses.clearHostResolverCache(), ses.closeAllConnections?.()])
+        }
       } catch {
         log('无法清除预览浏览器的数据')
         return failure('clear-failed')
+      } finally {
+        clearing.delete(projectId)
       }
       return { ok: true }
     },
     state(input) {
-      const tab = tabFor(input)
+      const tab = tabs.get(input.tabId)
       const state = tab ? stateOf(tab) : undefined
       return state ? { ok: true, state } : NOT_FOUND
     },
@@ -2783,17 +3511,37 @@ function createPreviewBrowser(options) {
 
 /**
  * `latchShell.browser`: every channel answers only `trusted` senders (the main window's own top-level page), with
- * inputs of exactly the shape the preload sends; a guest has no preload and cannot send at all.
+ * inputs of exactly the shape the shell preload sends. Guest DOM dialogs have a separate, per-page channel.
  */
-function handleBrowserRequests({ ipcMain, trusted, controller }) {
+function handleBrowserRequests({ ipcMain, trusted, controller, gesture, authorize }) {
   const refused = failure('shell-refused')
   const route = (channel, parse, action) => {
     ipcMain.handle(channel, (event, input) => {
       if (!trusted(event)) return refused
       const value = parse(input)
-      return value === undefined ? INVALID : action(value)
+      if (value === undefined) return INVALID
+      if (
+        (value.persistent
+          || channel === CHANNELS.trustLocal
+          || channel === CHANNELS.clearData
+          || channel === CHANNELS.dialog
+          || (channel === CHANNELS.input && value.action !== 'cancel'))
+        && !gesture?.(event)
+      )
+        return refused
+      if (value.persistent || channel === CHANNELS.trustLocal) {
+        const details = controller.accessDetails(value)
+        if (!authorize || !details) return refused
+        return authorize(details)
+          .then(ok => (ok && trusted(event) ? action(value) : refused))
+          .catch(() => refused)
+      }
+      return action(value)
     })
   }
+  route(CHANNELS.trustLocal, INPUTS.trustLocal, input => controller.trustLocal(input))
+  route(CHANNELS.dialog, INPUTS.dialog, input => controller.dialog(input))
+  route(CHANNELS.input, INPUTS.input, input => controller.input(input))
   route(CHANNELS.open, INPUTS.open, input => controller.open(input))
   route(CHANNELS.close, INPUTS.tab, input => controller.close(input))
   route(CHANNELS.navigate, INPUTS.navigate, input => controller.navigate(input))
@@ -2814,11 +3562,16 @@ function handleBrowserRequests({ ipcMain, trusted, controller }) {
   route(CHANNELS.logs, INPUTS.tab, input => controller.logs(input))
   route(CHANNELS.takeOver, INPUTS.tab, input => controller.takeOver(input))
   route(CHANNELS.handBack, INPUTS.tab, input => controller.handBack(input))
+  route(CHANNELS.inspector, INPUTS.inspector, input => controller.inspector(input))
+  route(CHANNELS.previewStyle, INPUTS.previewStyle, input => controller.previewStyle(input))
+  route(CHANNELS.find, INPUTS.find, input => controller.find(input))
+  route(CHANNELS.composing, INPUTS.composing, input => controller.composing(input))
   route(CHANNELS.showing, INPUTS.showing, input => controller.showing(input))
 }
 
 module.exports = {
   PROTOCOL_VERSION,
+  cachedIcon,
   CHANNELS,
   TAB_LIMIT,
   ADDRESS_LIMIT,

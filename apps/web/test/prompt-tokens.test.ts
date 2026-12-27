@@ -160,6 +160,21 @@ describe('prompt chips', () => {
   ]
   const chips = (text: string) => promptChips(text, team, refs).map(chip => [chip.kind, text.slice(chip.start, chip.end), chip.name])
 
+  it('only folds registered complete browser excerpts, one per anchor, leaving notes and ordinary Markdown intact', () => {
+    const text = ['元素 · button「保存」（页面提供的内容）', '', '\u0060\u0060\u0060text', '选择器：#save', '\u0060\u0060\u0060'].join('\n')
+    const anchor = { text, label: '保存' }
+    const catalogue = { ...team, browserAnchors: [anchor] }
+    expect(promptChips(text, team)).toEqual([])
+    expect(promptChips(text + '\n\n请检查 @输出-1', catalogue)).toMatchObject([
+      { start: 0, end: text.length, kind: 'element', name: '保存' },
+      { kind: 'member' },
+    ])
+    expect(promptChips('~~~~\n' + text + '\n~~~~', catalogue)).toEqual([])
+    expect(promptChips(text.replace('#save', '#other'), catalogue)).toEqual([])
+    expect(promptChips(text + '\n\n' + text, catalogue)).toHaveLength(1)
+    expect(promptChips(text + '\n\n' + text, { browserAnchors: [anchor, anchor] })).toHaveLength(2)
+  })
+
   it('finds every kind in order, across Chinese text and lines, and keeps the text as written', () => {
     const text = '/compact 看看 @default:vitest.browser.config.ts\n请 @输出-1 @输出-4 用 $check 检查\n@default:vitest.browser.config.ts'
     expect(chips(text)).toEqual([
