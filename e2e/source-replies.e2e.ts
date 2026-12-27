@@ -10,7 +10,7 @@ import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 async function openReply(page: Page) {
-  await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+  await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
   await page
     .getByRole('navigation', { name: '我的 Agent', exact: true })
     .getByRole('button', { name: /^文档助手/u })
@@ -118,7 +118,8 @@ it('reviews the full reply to one bound message and checks an unknown delivery w
     await page.reload()
     await connected(page)
     const workbench = page.locator('[data-agent-workbench]')
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+    await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
     const home = page.locator('.agents-home:visible')
     const quick = home.getByRole('button', { name: /1 条待审回复.*审阅草稿/u })
     const dialog = page.getByRole('dialog', { name: '回复原消息' })

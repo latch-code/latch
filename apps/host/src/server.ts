@@ -95,6 +95,7 @@ import {
 import { PluginTriggers, type PluginTriggersOptions } from './plugin-triggers.ts'
 import { GitHubWakes } from './github-wakes.ts'
 import { Handoffs, type HandoffPrNews } from './handoffs.ts'
+import { prepareProjectWork, assertProjectWork, joinProjectWork, type ProjectWorkIntent } from './project-work.ts'
 import { prFollowLive, type PrFollowNews } from './pr-follow.ts'
 import {
   AgentCodeReturns,
@@ -118,6 +119,22 @@ import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
 import { agentDigest } from './agent-digest.ts'
 import { resultContent, sessionOwner as taskOwner } from './agent-activity.ts'
+import {
+  ProjectCoordinators,
+  coordinatorChanged,
+  projectMembership,
+  projectRequestId,
+  sameCoordinator,
+  type HostProjectMembership,
+  type ActiveProject,
+  type PendingProjectStart,
+} from './project-coordinators.ts'
+import { projectGuide, projectInstructions, projectLedger } from './project-brief.ts'
+import { ReviewChanges } from './work-item-review.ts'
+import { SessionFollows, sourceChanged } from './session-follows.ts'
+import { bindSessionFollows, type FollowDeps } from './routes/session-follows.ts'
+import type { CoordinatorDeps } from './routes/project-coordinators.ts'
+import type { ProjectCoordinatorInput, ProjectCoordinatorMembership } from '@latch-code/protocol'
 import { agentPluginRevision } from './agent-revisions.ts'
 import { executionBuildRevision } from './execution-build.ts'
 import {
@@ -156,6 +173,9 @@ import {
   type QuotaResetReceipt,
   githubRepoKey,
   parseGitHubRepo,
+  agentRoleInstructions,
+  sessionSourceTokens,
+  outstandingReviewNotes,
   projectSessionEligible,
   HOST_API_VERSION,
   type HostUiMode,
@@ -175,7 +195,7 @@ import {
   REFERENCE_TOOL,
   unavailableReference,
 } from './conversation-references.ts'
-import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor } from './prompt-queues.ts'
+import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor, type QueueOptions } from './prompt-queues.ts'
 import { Questions } from './questions.ts'
 import { buildDispatchProfiles } from './dispatch-profiles.ts'
 import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch } from './agent-dispatch.ts'
@@ -1051,6 +1071,7 @@ const createTaskSchema = promptSchema.extend({
  * (no board proposals). `outsideStart`: its first message came from outside content (a 待办 an agent proposed from it).
  */
 type SessionStart = z.infer<typeof createTaskSchema> & {
+  coordinatorStart?: { member: HostProjectMembership; context: AgentExecutionContext }
   /** Commit the device's creation receipt before releasing the project lock or marking this start settled. */
   recordCreation?: (sessionId: string) => Promise<void>
   privateFrom?: string
@@ -1119,6 +1140,7 @@ type AutoTeamTurn = AutoTeamInput & {
 }
 /** Devices other than the sender whose words an input carries; see `sendPrompt`. */
 type TurnWriters = {
+  projectTurn?: { authorize: () => void; context: AgentExecutionContext }
   coauthors?: readonly string[]
   narrower?: boolean
   authorizeTrigger?: () => void
@@ -2306,6 +2328,10 @@ async function settledWithin<T>(work: Promise<T>, ms: number, clock: () => numbe
   }
 }
 
+function projectInputRequired(): AppError {
+  return new AppError(409, 'project-input-required', '请在项目工作台发送统筹消息。')
+}
+
 /** One Host holds tasks while any number of clients reconnect, over host.sock, loopback and optional TLS. */
 export async function startServer(options: ServerOptions): Promise<StartedHost> {
   assertLoopbackHost(options.host)
@@ -2821,6 +2847,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     /** What the latest launch that reused this Host brought and did not apply (`HostView.ignoredLaunch`), in memory. */
     let ignoredLaunch: HostView['ignoredLaunch']
+    const itemReviewChanges = new ReviewChanges()
+    let followTouched: ((sessionId?: string) => void) | undefined
     let hub: HarnessHub | undefined
     const presence = new PresenceService({
       backend: options.presence ?? createPresenceBackend({ codeRoot, policy, onAvailabilityChange: () => queueChange() }),
@@ -3622,7 +3650,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const local = roomTurnInput.getStore()
       return local ? { roomId: local.roomId, agentId: local.agentId } : undefined
     }
+    const excerptReview = (sessionId: string) => !!(roomTurnCallers.get(sessionId)?.excerptOnly || roomTurnInput.getStore()?.excerptOnly)
     const canOfferRoomWorktreeUpgrade = (sessionId: string): boolean => {
+      if (excerptReview(sessionId)) return false
       const membership = roomMembershipForTurn(sessionId)
       if (!membership || sessionHasActiveWorktree(sessionId)) return false
       if (roomWorktreeBridge?.canRequest(sessionId, membership)) return true
@@ -3630,7 +3660,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return Boolean(room && !room.archived && room.worktree === true && room.workspaceId && room.workspaceId !== 'default')
     }
     const triggerRoomWorktreeUpgrade = (sessionId: string): string => {
-      const membership = roomMembershipForTurn(sessionId)
+      const membership = excerptReview(sessionId) ? undefined : roomMembershipForTurn(sessionId)
       if (!membership || !roomWorktreeBridge?.request(sessionId, membership)) {
         throw new AppError(409, 'worktree-upgrade-unavailable', '当前会话无需或无法切换独立工作树。')
       }
@@ -3670,6 +3700,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // Without the desktop provider, lease only the tools this session needs.
             admits: sessionId => {
               if (browserBroker.available()) return true
+              if (hub?.projectCoordinatorOf(sessionId) || consultationTurns.startingProject())
+                return [PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name, ...CODE_DISPATCH_TOOLS.map(tool => tool.name)]
               if (sessionOwner(sessionId) || hub?.startingAgentId()) {
                 return [
                   LIST_AGENTS,
@@ -3691,7 +3723,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ]
               }
               if (agentRooms.membershipOf(sessionId) || roomTurnCallers.has(sessionId) || roomTurnInput.getStore()) {
-                return [RECALL_MEMORY_TOOL, PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name, ROOM_ENTER_WORKTREE_TOOL.name]
+                return excerptReview(sessionId)
+                  ? false
+                  : [RECALL_MEMORY_TOOL, PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name, ROOM_ENTER_WORKTREE_TOOL.name]
               }
               return conversationRefs.has(sessionId) ? [REFERENCE_TOOL.name] : false
             },
@@ -3715,24 +3749,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                       CODE_SESSION_INSPECT_TOOL,
                       ROOM_ENTER_WORKTREE_TOOL,
                     ]
-                  : owner
-                    ? [
-                        ...CONSULT_TOOLS,
-                        ...CODE_DISPATCH_TOOLS,
-                        CHAT_HISTORY_TOOL,
-                        PERSONAL_SKILL_TOOL,
-                        RECALL_MEMORY_MCP_DEFINITION,
-                        PROJECT_SESSIONS_TOOL,
-                        CODE_SESSION_INSPECT_TOOL,
-                      ]
-                    : inRoom
+                  : hub?.projectCoordinatorOf(sessionId) || consultationTurns.startingProject()
+                    ? [...CODE_DISPATCH_TOOLS, PROJECT_SESSIONS_TOOL, CODE_SESSION_INSPECT_TOOL]
+                    : owner
                       ? [
+                          ...CONSULT_TOOLS,
+                          ...CODE_DISPATCH_TOOLS,
+                          CHAT_HISTORY_TOOL,
+                          PERSONAL_SKILL_TOOL,
                           RECALL_MEMORY_MCP_DEFINITION,
                           PROJECT_SESSIONS_TOOL,
                           CODE_SESSION_INSPECT_TOOL,
-                          ...(canOfferRoomWorktreeUpgrade(sessionId) ? [ROOM_ENTER_WORKTREE_TOOL] : []),
                         ]
-                      : []),
+                      : inRoom && !excerptReview(sessionId)
+                        ? [
+                            RECALL_MEMORY_MCP_DEFINITION,
+                            PROJECT_SESSIONS_TOOL,
+                            CODE_SESSION_INSPECT_TOOL,
+                            ...(canOfferRoomWorktreeUpgrade(sessionId) ? [ROOM_ENTER_WORKTREE_TOOL] : []),
+                          ]
+                        : []),
                 ...WEB_TOOLS.filter(tool => !sessionId || (canSearch && (tool.name !== WEB_SEARCH_TOOL || searchReady))),
                 // Without a session, the list a call is checked against: whether this session may read is decided at the call.
                 ...(!sessionId || githubOffered(owner) ? [GITHUB_READ_DEFINITION] : []),
@@ -4228,8 +4264,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const lifecycleListeners = sessionLifecycle.listenOnly()
     const autoTeamInput = new AsyncLocalStorage<AutoTeamInput | undefined>()
     const autoTeamTurns = new Map<string, AutoTeamTurn>()
-    const roomTurnInput = new AsyncLocalStorage<{ caller: DeviceCaller; roomId: string; agentId: string } | undefined>()
-    const roomTurnCallers = new Map<string, { caller: DeviceCaller; roomId: string; agentId: string; runId: string }>()
+    type RoomTurnAuthority = { caller: DeviceCaller; roomId: string; agentId: string; excerptOnly?: boolean }
+    const roomTurnInput = new AsyncLocalStorage<RoomTurnAuthority | undefined>()
+    const roomTurnCallers = new Map<string, RoomTurnAuthority & { runId: string }>()
     const teamReturnInput = new AsyncLocalStorage<TeamReturnInput | undefined>()
     const teamVerifications = new Map<string, TeamVerification>()
     lifecycleListeners.on('runStarted', ({ sessionId, runId }) => {
@@ -4347,10 +4384,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => sessionReviews.close())
     const agentRooms = await AgentRoomStore.open(dataDir, { now, log })
     startupCleanup.push(() => agentRooms.flush())
-    const agentPreviews = new AgentChatPreviews({
-      row: (id, index) => hub!.transcriptMessage(id, index),
-      detail: id => hub!.detail(id),
-    })
+    const sessionFollows = await SessionFollows.open(dataDir, now)
+    startupCleanup.push(() => sessionFollows.close())
+    const projectCoordinators = await ProjectCoordinators.open(dataDir, now)
+    startupCleanup.push(() => projectCoordinators.close())
     const teamPresets = await TeamPresetStore.open(dataDir, { now })
     startupCleanup.push(() => teamPresets.flush())
     const workThreads = await WorkThreadStore.open(dataDir, { now })
@@ -4428,6 +4465,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       roomOf: sessionId => agentRooms.membershipOf(sessionId),
       // A private session leaving by deletion must leave its 待办 private: written before the session goes.
       beforeRemove: async (sessionId, isPrivate) => {
+        const member = hub!.projectCoordinatorOf(sessionId)
+        if (member && savedProject(member.projectId) && projectCoordinators.source(member, sessionId))
+          throw new AppError(409, 'project-active-coordinator', '请先在项目里开启新一期或解除统筹，再删除这段对话。')
         const item = workItems.itemOf(sessionId)
         if (item && isPrivate && !item.private) await workItems.markPrivate(item.id)
         // Its teams too: once the lead is gone nothing else says they were private.
@@ -4456,9 +4496,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => fileTracking.close())
     const directoryReader = await FileDirectoryReader.open()
     // A file handle is usable only while the session's original folders remain available.
-    async function sessionRoots(sessionId: string): Promise<ProjectFolder[] | 'removed' | undefined> {
-      const task = await harnessHub.listedTask(sessionId)
+    async function sessionRoots(sessionId: string, purpose?: 'browse'): Promise<ProjectFolder[] | 'removed' | undefined> {
+      let task = await harnessHub.listedTask(sessionId)
       if (!task) return undefined
+      if (
+        purpose === 'browse'
+        && task.workspaceId
+        && task.workspaceId !== 'default'
+        && !savedProject(task.workspaceId)
+        && projectSessionEligible(task, task.workspaceId)
+        && !task.teamOf
+        && !task.worktree
+        && !task.sessionFolder
+        && !harnessHub.worktreesOf(sessionId).length
+      ) {
+        // Check this read against the newly registered folders, without changing the owner of the session.
+        const restored = await config.registeredFilesOf(task.workspaceId, sessionFolders(task, workspaceRoot)[0])
+        if (restored) task = { ...task, workspaceId: restored.id }
+      }
       try {
         await assertSessionWorkspace(sessionId, { task })
       } catch (error) {
@@ -4530,7 +4585,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       now,
       audit,
       limiter: limits.files,
-      sessionRoots,
+      sessionRoots: id => sessionRoots(id, 'browse'),
       recheck: (caller, scope) => {
         recheck(caller as Caller, scope)
         if (!caller.device || devices.get(caller.device.id)?.dataScope !== caller.device.dataScope)
@@ -4543,7 +4598,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       edits: {
         assertInput: (caller, id) => routeContext.assertSessionInput(caller as DeviceCaller, id),
         turnRunning: (id, realPath, wait) => changeRoutes.edits.turnRunning(id, realPath, wait),
-        writable: id => !harnessHub.personalOf(id),
+        writable: id => {
+          const project = harnessHub.projectOf(id)
+          return !harnessHub.personalOf(id) && (!project || project === 'default' || !!savedProject(project))
+        },
         record: (id, file, write) => changeRoutes.edits.record(id, file, write),
       },
       ...(options.fileHooks ? { hooks: options.fileHooks } : {}),
@@ -4878,7 +4936,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                     id: GENERAL_AGENT_ID,
                     name: general.name,
                     description: general.description,
-                    instructions: general.instructions,
+                    instructions: agentRoleInstructions(general),
                     harnessId: general.harnessId,
                     memories: memoriesOf(GENERAL_AGENT_ID),
                   },
@@ -4888,12 +4946,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               id: agent.id,
               name: agent.name,
               description: agent.description,
-              instructions: agent.instructions,
+              instructions: agentRoleInstructions(agent),
               harnessId: agent.harnessId,
               memories: memoriesOf(agent.id),
             })),
           ]
         },
+        projectContexts: () => projectCoordinators.export(),
         workItems: () =>
           workItems.list().map(item => ({
             id: item.id,
@@ -5060,6 +5119,61 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     for (const driver of registry.harnesses()) await mount(driver, driver.id === requiredHarness)
     await questions.reconcile(id => harnessHub.detail(id))
+    async function findProjectStart(
+      pending: PendingProjectStart,
+      proof: Awaited<ReturnType<HarnessHub['listTasksProven']>>,
+      purpose: 'recover' | 'review',
+    ) {
+      const { starting: start, projectId, milestone, agentId, personal } = pending
+      const matching = proof.tasks.filter(
+        task => task.projectCoordinatorOf?.projectId === projectId && task.projectCoordinatorOf.milestone === milestone,
+      )
+      if (!matching.length && purpose === 'review' && wholeListing(proof) && proof.listed.has(start.harnessId)) {
+        // A driver commits its private first turn before the Host writes project membership. A matching request
+        // without membership rules out abandonment, but cannot authorize exposing that session to the project.
+        for (const task of proof.tasks) {
+          if (
+            task.harnessId !== start.harnessId
+            || !task.agentPrivate
+            || task.projectCoordinatorOf
+            || task.generalChat
+            || task.agent
+            || task.personal
+            || task.roomOf
+            || task.reviewOf
+            // Primary-only ACP drivers may not retain the project ID in their own summary.
+            || (task.workspaceId !== undefined && task.workspaceId !== projectId)
+          )
+            continue
+          const first = await harnessHub.detailRows(task.id, 'first-user').catch(() => undefined)
+          const requestId = first?.messages[0]?.requestId
+          if (!requestId || requestId === start.requestId) return undefined
+        }
+        return { absent: true } as const
+      }
+      if (matching.length !== 1) return undefined
+      const id = matching[0].id
+      const origin = harnessHub.projectCoordinatorOf(id)
+      if (
+        harnessHub.ownerOf(id) !== start.harnessId
+        || origin?.startRequestId !== start.requestId
+        || origin.agentId !== agentId
+        || !!origin.personalMemoryTainted !== personal
+      )
+        return undefined
+      const first = await harnessHub.detailRows(id, 'first-user').catch(() => undefined)
+      return first?.messages[0]?.requestId === start.requestId ? { sessionId: id } : undefined
+    }
+
+    const unconfirmedProjects = projectCoordinators.starts()
+    if (unconfirmedProjects.length) {
+      // Recovery only reattaches a confirmed first turn. Abandoning a missing one requires an explicit request.
+      const proof = await harnessHub.listTasksProven()
+      for (const pending of unconfirmedProjects) {
+        const found = await findProjectStart(pending, proof, 'recover')
+        if (found?.sessionId) await projectCoordinators.confirmStart(pending.projectId, pending.starting.requestId, found.sessionId)
+      }
+    }
 
     let revision = 0
     const streams = new Map<ServerResponse, EventStream>()
@@ -5296,7 +5410,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             })
             .catch(error => logNoted('audit-write-failed', { error: error }, `审计记录写入失败：${errorText(error)}`))
       },
-      send: async (actor, sessionId, input) => {
+      // A completed turn can advance this queue from its event flush. Start with the Host's
+      // clean context so the new run only gets authority from its own rechecked writers.
+      send: AsyncLocalStorage.bind<QueueOptions['send']>(async (actor, sessionId, input) => {
         await checkQueuedPrompt(actor, sessionId, input.model, input.binding)
         if (input.itemId) {
           const seq = await audited({
@@ -5370,7 +5486,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           input.text,
           input.requestId,
         )
-      },
+      }),
       canSteer: (id, withAttachments) => harnessHub.supportsQueuedSteer(id, withAttachments),
       async steer(actor, sessionId, input) {
         await assertQueueable(sessionId, input.text)
@@ -5565,6 +5681,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       async assertSessionInput(caller, sessionId) {
         recheck(caller, 'run')
         await assertSessionAccess(caller, sessionId)
+        if (harnessHub.projectCoordinatorOf(sessionId)) throw projectInputRequired()
         assertWritable(sessionId)
         await assertSessionWorkspace(sessionId)
         recheck(caller, 'run')
@@ -5878,6 +5995,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       return true
     }
+    const followDeps: FollowDeps = {
+      store: sessionFollows,
+      project: id => (id === 'default' ? START_DIRECTORY : savedProject(id)?.name),
+      agent: id => {
+        if (customAgents.hasPending()) return 'suspend'
+        const agent = id === GENERAL_AGENT_ID ? customAgents.general() : customAgents.find(id)
+        if (!agent || agent.workComputer) return 'remove'
+        return agentPlans.unavailable(agent) ? 'suspend' : 'allow'
+      },
+      waiting: id => questions.waiting(id).map(q => q.id),
+      item: id => workItems.get(id),
+      files: id => changeRoutes.sessionFiles(id),
+      changed: refreshPrivate,
+    }
     const {
       native: nativeRoutes,
       terminal: terminalRoutes,
@@ -6026,6 +6157,56 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         archiveLabel: owner => archiveLabel(customAgents.list().find(agent => agent.id === owner)?.name),
         warm: (owner, caller) => warmAgentChat(owner, caller),
       },
+      sessionFollows: followDeps,
+      projectCoordinators: {
+        store: projectCoordinators,
+        projectReplies: (session, wanted) => handoffs.projectReplies(session, wanted),
+        exists: id => !!savedProject(id),
+        available: async id => {
+          const project = savedProject(id)
+          if (!project) throw coordinatorChanged()
+          await assertWorkspaceUsable(project)
+        },
+        idle: assertChatMovable,
+        agent: coordinatorAgent,
+        harness: coordinatorHarness,
+        role: id => {
+          const agent = customAgents.record(id)
+          const content = [
+            agentRoleInstructions(agent),
+            ...agent.skills,
+            ...(agent.ownSkills ?? []).map(skill => [skill.name, skill.description, skill.content].join('\n')),
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+          if (agent.workComputer || looksSecret(content) || redactKnownSecrets(content) !== content)
+            throw new AppError(409, 'agent-unavailable', '此角色暂不能共享，请检查角色指令和技能内容。')
+          return { agentId: agent.id, revision: agent.revision, content }
+        },
+        execute: executeProjectTurn,
+        async verifyStart(pending) {
+          const proof = await harnessHub.listTasksProven()
+          const result = await findProjectStart(pending, proof, 'review')
+          if (!result)
+            throw new AppError(409, 'project-start-unverified', '还不能核对首条消息。请在原设备重试，或恢复原 Harness 后再核对。')
+          return result.sessionId
+        },
+        async decisions(task, full) {
+          const pending = questions.view(task.id)
+          const approvals = await decorateAll(
+            harnessHub.approvals().filter(a => a.sessionId === task.id),
+            [task],
+          )
+          return {
+            ...(pending.length ? { questions: pending } : {}),
+            ...(approvals.length ? { approvals: approvals.map(a => (full ? allApproval(a) : filesApproval(a, insideSession(task)))) } : {}),
+          }
+        },
+        changed: () => {
+          pokeAgentCodeReturns?.()
+          refresh()
+        },
+      },
       agentRooms: {
         store: () => agentRooms,
         agentAccess: (caller, write) => agentAccess(caller, write),
@@ -6078,31 +6259,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             input.worktreeDeferred && !input.worktree && harness?.capabilities.models.owner === 'latch'
               ? [{ configId: MODE_CONFIG_ID, value: 'plan' }]
               : input.config
-          return roomTurnInput.run({ caller, roomId: input.roomId, agentId: input.agentId }, () =>
-            startPersonSession(
-              req,
-              caller,
-              createTaskSchema.parse({
-                requestId: input.requestId,
-                prompt: input.prompt,
-                harnessId: input.harnessId,
-                ...(input.model ? { model: input.model } : {}),
-                ...(effectiveConfig?.length ? { config: effectiveConfig } : {}),
-                workspaceId: input.workspaceId,
-                ...(input.worktree ? { worktree: true } : {}),
-                ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
-                mode,
-              }),
-              res,
-              false,
-              {
-                roomMemberStart: { roomId: input.roomId, agentId: input.agentId },
-                authorizeMention: input.authorizeMention,
-                outsideStart: true,
-                withoutDeviceGrant: true,
-                title: `${input.roomTitle} · ${input.agentName}`,
-              },
-            ),
+          return roomTurnInput.run(
+            { caller, roomId: input.roomId, agentId: input.agentId, ...(input.excerptOnly ? { excerptOnly: true } : {}) },
+            () =>
+              startPersonSession(
+                req,
+                caller,
+                createTaskSchema.parse({
+                  requestId: input.requestId,
+                  prompt: input.prompt,
+                  harnessId: input.harnessId,
+                  ...(input.model ? { model: input.model } : {}),
+                  ...(effectiveConfig?.length ? { config: effectiveConfig } : {}),
+                  workspaceId: input.workspaceId,
+                  ...(input.worktree ? { worktree: true } : {}),
+                  ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
+                  mode,
+                }),
+                res,
+                false,
+                {
+                  roomMemberStart: { roomId: input.roomId, agentId: input.agentId },
+                  authorizeMention: input.authorizeMention,
+                  outsideStart: true,
+                  withoutDeviceGrant: true,
+                  title: `${input.roomTitle} · ${input.agentName}`,
+                },
+              ),
           )
         },
         canCreateWorktree: workspaceId => projectWorktreeSupported(workspaceId),
@@ -6128,7 +6311,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               input.outsideContent ?? false,
               input.authorizeMention ? { authorizeMention: input.authorizeMention } : {},
             )
-          const answer = membership ? await roomTurnInput.run({ caller, ...membership }, runPrompt) : await runPrompt()
+          const answer = membership
+            ? await roomTurnInput.run({ caller, ...membership, ...(input.excerptOnly ? { excerptOnly: true } : {}) }, runPrompt)
+            : await runPrompt()
           return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
         },
         async prepareRoomAttachments(caller, roomId, attachmentIds, targets, requestId) {
@@ -6480,6 +6665,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       handoffs: { handoffs: () => handoffs },
       workItems: {
         store: workItems,
+        reviews: itemReviewChanges,
+        reviewBlocked(id, notesRevision) {
+          if (questions.count(id, 'blocking') || promptQueues.count(id)) return true
+          const notes = reviewNotes.countsFor(id)
+          return notes?.revision !== notesRevision || outstandingReviewNotes(notes) > 0
+        },
+        canReferenceRoom(roomId, messageId, projectId) {
+          const room = agentRooms.get(roomId)
+          if (!room || room.archived || (room.workspaceId && room.workspaceId !== projectId)) return false
+          const message = room.messages.find(m => m.id === messageId)
+          return (
+            !!message?.text.trim()
+            && (message.author.kind === 'person' || (message.author.kind === 'agent' && message.status === 'completed'))
+          )
+        },
         start: (
           req,
           caller,
@@ -8323,6 +8523,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       for (let attempt = 0; !own() && attempt < 50; attempt++) await new Promise(resolve => setTimeout(resolve, 100))
       if (!own() || hub!.pageOriginOf(input.sessionId) || hub!.personalOf(input.sessionId))
         throw new AppError(409, 'proposal-session', 'This session cannot propose to the board.')
+      const coordinator = hub!.projectCoordinatorOf(input.sessionId)
+      if (
+        coordinator
+        && (!input.todo
+          || (input.todo.project !== undefined && input.todo.project !== coordinator.projectId)
+          || !savedProject(coordinator.projectId)
+          || !projectCoordinators.source(coordinator, input.sessionId))
+      )
+        throw new AppError(409, 'proposal-project', '项目统筹只能在当前项目中提议待办。')
       const owner = sessionOwner(input.sessionId)
       const detail = input.todo ? await hub!.detail(input.sessionId).catch(() => undefined) : undefined
       const turnMessage =
@@ -8342,6 +8551,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || hub!.outsideStartOf(input.sessionId)
         || (!isolated && owner !== undefined && customAgents.hasOutsideMemories(owner))
       const split = turnMessage?.requestId ? splitTurns.get(turnMessage.requestId) : undefined
+      const proposalProject = coordinator?.projectId ?? hub!.projectOf(input.sessionId)
       const row = await workProposalRoutes.intake(
         {
           sessionId: input.sessionId,
@@ -8349,7 +8559,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(owner ? { customAgentId: owner } : {}),
           external,
           private: hub!.agentPrivate(input.sessionId),
-          ...(hub!.projectOf(input.sessionId) ? { projectId: hub!.projectOf(input.sessionId)! } : {}),
+          ...(proposalProject ? { projectId: proposalProject } : {}),
           ...(split
             ? {
                 teamSplit: true as const,
@@ -8489,9 +8699,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * memories, bounded. The query is counted in the owner's activity; a count that cannot be written fails nothing.
      */
     async function recallFromAgent(driver: HarnessDriver, input: MemoryRecallInput): Promise<MemoryRecallResult> {
+      const enforceSource = () => {
+        if (hub?.projectCoordinatorOf(input.sessionId) || excerptReview(input.sessionId))
+          throw new AppError(403, 'agent-recall-denied', '当前会话不能检索记忆。')
+      }
+      enforceSource()
       const { owner } = await proposingSession(driver, { sessionId: input.sessionId, external: false })
+      enforceSource()
       const result = customAgents.recall(owner, input.query, input.limit)
       await recalledByAgent(owner, { sessionId: input.sessionId, ...(input.messageId ? { messageId: input.messageId } : {}) })
+      enforceSource()
       return result
     }
     async function recalledByAgent(owner: string, turn: { sessionId: string; messageId?: string }): Promise<void> {
@@ -8656,12 +8873,167 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const { name: _, maxConcurrent: _limit, fallbacks: _fallbacks, ...execution } = record
       return executionBuildRevision(execution)
     }
+    function coordinatorAgent(id: string): ReturnType<CoordinatorDeps['agent']> {
+      const agent = customAgents.find(id)
+      if (!agent || agent.workComputer) return { name: agent?.name ?? '已删除的 Agent', canDispatch: false, unavailable: true }
+      return { name: agent.name, canDispatch: agent.canDispatchCode === true, agentRevision: agent.revision }
+    }
+
+    /** Only the active, untainted conversation can be acted on through its limited project projection. */
+    function sharedCoordinator(caller: DeviceCaller, id: string): boolean {
+      const member = hub!.projectCoordinatorOf(id)
+      return (
+        !!member
+        && !member.personalMemoryTainted
+        && !!savedProject(member.projectId)
+        && readsProjectFiles(devices.get(caller.device.id)?.dataScope)
+        && !!projectCoordinators.source(member, id)?.ready
+      )
+    }
+
+    function coordinatorHarness(id: string): string {
+      const { defaultProjectId: _default, ...agent } = customAgents.record(id)
+      const reason = agentPlans.unavailable(agent)
+      if (reason) throw new AppError(409, 'agent-unavailable', reason)
+      const harness = harnessHub.info(agent.harnessId)
+      if (!harness?.modes.includes('agent') || harnessHub.trustOf(agent.harnessId)?.kind === 'plugin')
+        throw new AppError(409, 'agent-unavailable', '请选择支持项目统筹的内置或 ACP Agent。')
+      return agent.harnessId
+    }
+
+    async function executeProjectTurn(
+      req: IncomingMessage,
+      res: ServerResponse,
+      caller: DeviceCaller,
+      project: ActiveProject,
+      input: ProjectCoordinatorInput,
+      replay: boolean,
+      authorize: () => void,
+    ): Promise<string> {
+      const { projectId, coordinator: slot } = project
+      const owner = slot.agentId
+      const id = slot.sessionId
+      const requestId = projectRequestId(projectId, project.milestone, caller.device.id, input.requestId)
+      const member = (id && harnessHub.projectCoordinatorOf(id)) || { ...projectMembership(project), startRequestId: requestId }
+      const record = requireProject(projectId)
+      const key = canonicalJson(record.folders)
+      const listing = await harnessHub.listTasksProven({ projectId, sourceSessionId: id ?? '' })
+      authorize()
+      if (replay) {
+        // A crash between the Harness receipt and the project journal must never open another slot.
+        const possible = listing.tasks.filter(task => task.projectCoordinatorOf && sameCoordinator(task.projectCoordinatorOf, project))
+        if (possible.length === 1) {
+          const first = (await harnessHub.detailRows(possible[0].id, 'first-user')).messages[0]
+          if (
+            first?.requestId === requestId
+            && first.text === input.prompt
+            && harnessHub.projectCoordinatorOf(possible[0].id)?.startRequestId === requestId
+          )
+            return possible[0].id
+        }
+        if (possible.length || !wholeListing(listing) || !slot.starting || !listing.listed.has(slot.starting.harnessId))
+          throw new AppError(503, 'project-start-unconfirmed', '无法核对项目统筹首条消息，请稍后重试。')
+      }
+      if (id) {
+        const source = harnessHub.projectCoordinatorOf(id)
+        if (!source || !sameCoordinator(source, project)) throw coordinatorChanged()
+        const sent = (await harnessHub.detailRows(id, { requestId })).messages[0]
+        if (sent) {
+          if (sent.text !== input.prompt) throw new AppError(409, 'request-conflict', '这条统筹消息的内容已变化。')
+          return id
+        }
+      }
+      const harnessId = coordinatorHarness(owner)
+      if (slot.starting && slot.starting.harnessId !== harnessId) throw coordinatorChanged()
+      const agent = customAgents.record(owner)
+      const context = agentPlans.projectContext(owner, harnessId, slot.sharePersonalMemory, slot.roleRevision)
+      const guard = () => {
+        authorize()
+        if (customAgents.definitionHash(owner) !== context.revision || canonicalJson(requireProject(projectId).folders) !== key)
+          throw coordinatorChanged()
+        if (id) {
+          const actual = harnessHub.projectCoordinatorOf(id)
+          if (!actual || !sameCoordinator(actual, project) || harnessHub.ownerOf(id) !== harnessId) throw coordinatorChanged()
+        }
+      }
+      const instructions = await projectInstructions(record.folders[0], guardedPaths, home)
+      const ledger = projectLedger(
+        projectId,
+        listing.tasks,
+        workItems.list(),
+        new Set(id && slot.sharePersonalMemory ? handoffs.dispatchedBy(id) : []),
+        session => boardDelivery.prState(session) === 'merged',
+      )
+      const guide = projectGuide(project, instructions, ledger)
+      if (!id) await bindUnconfirmedHarness(req, caller, harnessId)
+      guard()
+      return consultationTurns.prompt(
+        {
+          owner,
+          caller,
+          requestId,
+          project: member,
+          projectRead: true,
+          deviceScopeEpoch: devices.prFollowEpoch(caller.device.id),
+          ...(codeDispatchGrant(owner) ? { codeDispatch: true } : {}),
+        },
+        async () => {
+          if (id) {
+            const carried = await carryResults(caller, id, owner, requestId)
+            try {
+              await sendPrompt(caller, id, queuedPromptSchema.parse({ requestId, prompt: input.prompt }), false, false, {
+                narrower: true,
+                guide: carried ? guide + '\n\n' + carried.guide : guide,
+                projectTurn: {
+                  authorize: () => {
+                    guard()
+                    if (carried?.items.some(entry => !acceptsProjectResult(entry.item))) throw coordinatorChanged()
+                  },
+                  context,
+                },
+              })
+            } catch (error) {
+              if (carried)
+                await settleCarried(
+                  carried,
+                  error instanceof AppError && refusedBeforeAccepting(error.status, error.code) ? 'back' : undefined,
+                )
+              throw error
+            }
+            if (carried) await settleCarried(carried, 'taken')
+            return id
+          }
+          const selection = agentPlans.selection(agent, { workspaceId: projectId, mode: 'agent' })
+          const { sessionId } = await startSession(
+            caller,
+            {
+              ...selection,
+              requestId,
+              prompt: input.prompt,
+              workspaceId: projectId,
+              mode: 'agent',
+              title: record.name + ' · 项目统筹 ' + project.milestone,
+              withoutDeviceGrant: true,
+              turnGuide: guide,
+              coordinatorStart: { member, context },
+              authorizeMention: guard,
+            },
+            res,
+          )
+          return sessionId
+        },
+      )
+    }
+
     function checkPrivateSession(caller: Caller, id: string, write = false): void {
       recheck(caller)
       if (hub!.agentPrivate(id)) agentAccess(caller, write)
     }
     /** An assistant's or a group's session only opens to be read: nothing runs its private context any more. */
     function assertWritable(id: string): void {
+      const member = hub!.projectCoordinatorOf(id)
+      if (member && !projectCoordinators.source(member, id)?.ready)
+        throw new AppError(409, 'session-read-only', '这期项目统筹已结束，请回到项目继续。')
       if (hub!.personalOf(id)) throw new AppError(409, 'session-read-only', '这个会话来自已移除的 Agent，只能查看。')
       if (hub!.reviewOf(id)) throw new AppError(409, 'session-read-only', '审查子会话只能查看，不能继续发送消息或修改配置。')
       hub!.assertNotRebuilt(id)
@@ -9761,6 +10133,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     const handoffs = await Handoffs.open({
       dataDir,
+      async joinProjectWork(input) {
+        const member = harnessHub.projectCoordinatorOf(input.sourceSessionId)
+        if (!member || member.projectId !== input.projectId) return false
+        const target = await harnessHub.summary(input.sessionId)
+        if (target.workspaceId !== input.projectId) return false
+        return joinProjectWork(workItems, input, item => itemChanged(item, [input.sessionId]))
+      },
       audit,
       now,
       guardedPaths,
@@ -9770,6 +10149,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       recheck: (caller, scope) => recheck(caller, scope),
       dataScope: caller => devices.get(caller.device.id)?.dataScope,
       isPrivate: id => hub!.agentPrivate(id),
+      coordinatorOf: id => harnessHub.projectCoordinatorOf(id),
       async readSession(caller, id) {
         requireScope(caller, 'view')
         checkPrivateSession(caller, id)
@@ -9861,6 +10241,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
     startupCleanup.push(() => handoffs.close())
+    const agentPreviews = new AgentChatPreviews(
+      {
+        row: (id, index) => harnessHub.transcriptMessage(id, index),
+        detail: id => harnessHub.detail(id),
+      },
+      handoffs,
+    )
     agentBatches = await AgentBatches.open(dataDir, {
       check(caller, owner, session, write) {
         agentAccess(caller)
@@ -9868,6 +10255,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           agentAccess(caller, true)
           customAgents.assertWorksHere(owner)
         }
+        const member = harnessHub.projectCoordinatorOf(session)
+        if (member?.agentId === owner && projectCoordinators.source(member, session)) return
         const slot = customAgents.chats()[owner]
         if (slot?.state !== 'ready' || slot.sessionId !== session || sessionOwner(session) !== owner) throw staleDispatch()
       },
@@ -9893,6 +10282,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       changed: () => refresh(),
     })
     startupCleanup.push(() => agentBatches.close())
+    function sharedProjectTarget(projectId: string, id: string | undefined): boolean {
+      if (!id || harnessHub.projectOf(id) !== projectId || harnessHub.agentPrivate(id)) return false
+      const item = workItems.itemOf(id)
+      return !item || !itemIsPrivate(item, session => harnessHub.agentPrivate(session))
+    }
+    function acceptsProjectResult(item: AgentTurnItem): boolean {
+      const member = harnessHub.projectCoordinatorOf(item.sourceSessionId)
+      return !member || !!member.personalMemoryTainted || sharedProjectTarget(member.projectId, item.targetSessionId)
+    }
     const startingPresetRequests = new Set<string>()
     const agentCodeReturns = new AgentCodeReturns({
       handoffs,
@@ -9908,10 +10306,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const agent = customAgents.find(agentId)
         // An Agent that works on another computer takes nothing here; its old chat stays as it is.
         if (!agent || agent.workComputer) return 'gone'
+        const member = harnessHub.projectCoordinatorOf(sessionId)
+        if (member) {
+          const slot = member.agentId === agentId && projectCoordinators.source(member, sessionId)
+          return !slot || !savedProject(member.projectId) ? 'gone' : slot.ready ? 'ready' : 'later'
+        }
         const chat = customAgents.chats()[agentId]
         if (chat?.state === 'starting') return 'later'
         return chat?.state === 'ready' && chat.sessionId === sessionId && sessionOwner(sessionId) === agentId ? 'ready' : 'gone'
       },
+      accepts: acceptsProjectResult,
       newsLive: item => prNewsLive(item),
       idle: id => chatTakesTurn(id),
       authorize: delivery => authorizeResultTurn(delivery),
@@ -9946,8 +10350,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     async function authorizeResultTurn(delivery: AgentTurnItem): Promise<void> {
       authorizeAutomation(delivery.deviceId, { customAgentId: delivery.agentId }, 'schedule')
-      const reason = agentPlans.unavailable(customAgents.record(delivery.agentId))
-      if (reason) throw new AppError(409, 'agent-unavailable', reason)
+      const member = hub!.projectCoordinatorOf(delivery.sourceSessionId)
+      if (member) {
+        if (
+          member.agentId !== delivery.agentId
+          || !savedProject(member.projectId)
+          || !projectCoordinators.source(member, delivery.sourceSessionId)?.ready
+        )
+          throw coordinatorChanged()
+        coordinatorHarness(member.agentId)
+      } else {
+        const reason = agentPlans.unavailable(customAgents.record(delivery.agentId))
+        if (reason) throw new AppError(409, 'agent-unavailable', reason)
+      }
       const detail = await hub!.detailHead(delivery.sourceSessionId)
       const permission = detail.permission
       if (permission?.drift) throw new AppError(409, 'agent-code-result-mode', '聊天的权限模式与 Latch 的记录不一致，结果留到下一次对话。')
@@ -10000,6 +10415,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           release()
           return now
         }
+        const member = hub!.projectCoordinatorOf(id)
+        const writers: TurnWriters = { narrower: true }
+        if (member) {
+          const project = projectCoordinators.active(member, id)
+          if (!project || member.agentId !== item.agentId) throw coordinatorChanged()
+          const harnessId = coordinatorHarness(member.agentId)
+          const context = agentPlans.projectContext(
+            member.agentId,
+            harnessId,
+            project.coordinator.sharePersonalMemory,
+            project.coordinator.roleRevision,
+          )
+          writers.projectTurn = {
+            context,
+            authorize: () => {
+              checkCoordinatorSource(id, caller, item.agentId, member)
+              if (
+                devices.get(item.deviceId)?.dataScope !== 'all'
+                || hub!.ownerOf(id) !== harnessId
+                || customAgents.definitionHash(item.agentId) !== context.revision
+                || stopped()
+              )
+                throw coordinatorChanged()
+            },
+          }
+          writers.guide = projectGuide(project, '', '')
+        }
         await consultationTurns.prompt(undefined, () =>
           sendPrompt(
             caller,
@@ -10007,7 +10449,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             queuedPromptSchema.parse({ requestId: input.requestId, prompt: input.prompt }),
             false,
             true,
-            { narrower: true },
+            writers,
             true,
           ),
         )
@@ -13187,7 +13629,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const call = skillCall.safeParse(args)
       if (!call.success) throw new AppError(400, 'invalid-request', '请指定专属技能名称和使用方式。')
       const person = consultationTurns.personForRun(sessionId, runId)
-      if (!person?.skillBindings) throw historyUnavailable()
+      if (!person?.skillBindings || person.project || harnessHub.projectCoordinatorOf(sessionId) || excerptReview(sessionId))
+        throw historyUnavailable()
       const bindings = person.skillBindings
       const check = () => {
         signal.throwIfAborted()
@@ -13235,7 +13678,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     async function readOwnChat(sessionId: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
       const person = consultationTurns.personForRun(sessionId, runId)
-      if (!person) throw historyUnavailable()
+      if (!person || person.project || harnessHub.projectCoordinatorOf(sessionId) || excerptReview(sessionId)) throw historyUnavailable()
       const authorize = () => {
         signal.throwIfAborted()
         if (
@@ -13294,6 +13737,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               && !ACTIVE_STATUSES.has(task.status)
               && !task.automationId
               && !task.roomOf
+              && !task.projectCoordinatorOf
               && !task.reviewOf
               && !task.forkOf
               && !task.imported
@@ -13340,7 +13784,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     async function readAgentMemoryFromGateway(sessionId: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
       signal.throwIfAborted()
-      if (closing || customAgents.hasPending() || harnessHub.pageOriginOf(sessionId)) {
+      if (
+        closing
+        || customAgents.hasPending()
+        || harnessHub.pageOriginOf(sessionId)
+        || harnessHub.projectCoordinatorOf(sessionId)
+        || excerptReview(sessionId)
+      ) {
         throw new AppError(403, 'agent-recall-denied', '当前会话不能检索记忆。')
       }
       const parsed = z
@@ -13367,6 +13817,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           closing
           || customAgents.hasPending()
           || harnessHub.pageOriginOf(sessionId)
+          || harnessHub.projectCoordinatorOf(sessionId)
+          || excerptReview(sessionId)
+          || person?.project
           || consultationTurns.personForRun(sessionId, runId) !== person
           || roomTurnCallers.get(sessionId) !== roomTurn
           || harnessHub.unattended(sessionId) !== unattended
@@ -13418,7 +13871,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return !!agent && !agent.workComputer && !!agent.canReadProjectSessionsExternally
     }
 
+    function checkCoordinatorSource(sessionId: string, caller: DeviceCaller, owner: string, project: ProjectCoordinatorMembership) {
+      recheck(caller, 'view')
+      recheck(caller, 'run')
+      const member = harnessHub.projectCoordinatorOf(sessionId)
+      const scope = devices.get(caller.device.id)?.dataScope
+      if (
+        !member
+        || member.agentId !== owner
+        || canonicalJson(member) !== canonicalJson(project)
+        || !readsProjectFiles(scope)
+        || (member.personalMemoryTainted && scope !== 'all')
+        || !savedProject(project.projectId)
+        || customAgents.hasPending()
+      )
+        throw coordinatorChanged()
+      const slot = projectCoordinators.source(member, sessionId)
+      if (!slot) throw coordinatorChanged()
+      customAgents.assertWorksHere(owner)
+      return slot
+    }
+
     type ProjectSessionLookupAuth =
+      | { kind: 'project'; projectId: string; owner: string; actor: ReturnType<typeof actorOf>; externalOnly: false }
       | { kind: 'direct'; owner: string; actor: ReturnType<typeof actorOf>; externalOnly: false }
       | { kind: 'room'; owner: string; actor: ReturnType<typeof actorOf>; externalOnly: false }
       | { kind: 'external'; owner: string; actor: { listener: 'host' }; externalOnly: true; revocation: symbol | undefined }
@@ -13445,6 +13920,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || agentMentions.wasDispatched(person.owner, person.requestId)
         )
           throw projectSessionLookupDenied()
+        if (person.project) {
+          checkCoordinatorSource(sessionId, person.caller, person.owner, person.project)
+          return {
+            kind: 'project',
+            projectId: person.project.projectId,
+            owner: person.owner,
+            actor: actorOf(person.caller),
+            externalOnly: false,
+          }
+        }
         agentAccess(person.caller, true)
         agentAccess(person.caller)
         customAgents.assertWorksHere(person.owner)
@@ -13469,6 +13954,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (roomMembership && !harnessHub.unattended(sessionId)) {
         if (
           !roomTurn
+          || roomTurn.excerptOnly
           || roomTurn.runId !== runId
           || roomTurn.roomId !== roomMembership.roomId
           || roomTurn.agentId !== roomMembership.agentId
@@ -13525,8 +14011,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const auth = authorize()
       const query = parseProjectSessionLookup(args)
-      const resolveProject = () =>
-        selectProjectForSessionLookup([{ id: 'default', name: START_DIRECTORY }, ...config.settings().workspaces], query.project)
+      const resolveProject = () => {
+        if (auth.kind !== 'project')
+          return selectProjectForSessionLookup([{ id: 'default', name: START_DIRECTORY }, ...config.settings().workspaces], query.project)
+        const selected = selectProjectForSessionLookup([requireProject(auth.projectId)], query.project ?? auth.projectId)
+        if ('result' in selected) throw projectSessionLookupDenied()
+        return selected
+      }
       const selected = resolveProject()
       await audited({
         action: 'agent.chat.project-sessions-read',
@@ -13593,7 +14084,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const hinted = await harnessHub.summary(query.sessionId).catch(() => undefined)
       if (!hinted) throw codeSessionInspectUnavailable()
       const hintedProjectId = hinted.workspaceId ?? 'default'
-      if (!projectSessionEligible(hinted, hintedProjectId)) throw codeSessionInspectUnavailable()
+      if ((auth.kind === 'project' && hintedProjectId !== auth.projectId) || !projectSessionEligible(hinted, hintedProjectId))
+        throw codeSessionInspectUnavailable()
       const listing = await harnessHub.listTasksProven({ projectId: hintedProjectId, sourceSessionId: sessionId })
       authorize()
       const source = listing.tasks.find(task => task.id === sessionId)
@@ -13611,11 +14103,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const target = listing.tasks.find(task => task.id === query.sessionId)
       if (!target) throw codeSessionInspectUnavailable()
       const projectId = target.workspaceId ?? 'default'
-      if (!projectSessionEligible(target, projectId)) throw codeSessionInspectUnavailable()
+      if (projectId !== hintedProjectId || !projectSessionEligible(target, projectId)) throw codeSessionInspectUnavailable()
       const project =
         projectId === 'default' ? { id: 'default', name: START_DIRECTORY } : config.settings().workspaces.find(w => w.id === projectId)
       if (!project) throw codeSessionInspectUnavailable()
 
+      // A reference binds only this explicit request. It can restrict the existing reader, never grant access.
+      const direct = auth.kind === 'direct' ? await harnessHub.conversationText(sessionId, 'prompt') : undefined
+      authorize()
+      const prompt = direct?.messages.findLast(m => m.role === 'user' && !m.steered && m.turnId === runId)?.text
+      const selected = prompt ? sessionSourceTokens(prompt.slice(0, codeContextStart(prompt))) : []
+      if (
+        selected.length
+        && !selected.some(
+          row =>
+            row.sessionId === target.id
+            && row.projectId === projectId
+            && row.part === effectivePart
+            && (row.runId === undefined || row.runId === target.runId)
+            && Date.parse(row.updatedAt) === Date.parse(target.updatedAt),
+        )
+      )
+        throw sourceChanged()
       const [detail, files] = await Promise.all([
         harnessHub.detail(target.id).catch(() => undefined),
         effectivePart === 'changes' || effectivePart === 'summary'
@@ -13623,6 +14132,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           : Promise.resolve(undefined),
       ])
       authorize()
+      if (harnessHub.agentPrivate(target.id) || (detail && !projectSessionEligible(detail.summary, projectId)))
+        throw codeSessionInspectUnavailable()
+      // The receipt must identify the turn that actually supplied the messages, even without a pinned reference.
+      if (detail && detail.summary.runId !== target.runId) throw sourceChanged()
+      if (selected.length) {
+        const latest = await harnessHub.summary(target.id).catch(() => undefined)
+        authorize()
+        if (
+          !latest
+          || !projectSessionEligible(latest, projectId)
+          || harnessHub.agentPrivate(target.id)
+          || !detail
+          || latest.runId !== target.runId
+          || latest.updatedAt !== target.updatedAt
+          || detail.summary.updatedAt !== target.updatedAt
+        )
+          throw sourceChanged()
+      }
       return JSON.stringify(
         formatCodeSessionInspection({
           task: target,
@@ -13637,9 +14164,27 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function authorizeDelegationSource(
       sessionId: string,
-      { caller, owner, requestId }: { caller: DeviceCaller; owner: string; requestId: string },
+      {
+        caller,
+        owner,
+        requestId,
+        project,
+        deviceScopeEpoch,
+      }: { caller: DeviceCaller; owner: string; requestId: string; project?: ProjectCoordinatorMembership; deviceScopeEpoch?: string },
       denied: typeof consultDenied | typeof codeDispatchDenied,
     ) {
+      if (project) {
+        if (
+          deviceScopeEpoch !== devices.prFollowEpoch(caller.device.id)
+          || hub!.pageOriginOf(sessionId)
+          || hub!.automationOf(sessionId)
+          || hub!.unattended(sessionId)
+          || agentMentions.wasDispatched(owner, requestId)
+        )
+          throw denied('direct')
+        checkCoordinatorSource(sessionId, caller, owner, project)
+        return
+      }
       agentAccess(caller, true)
       agentAccess(caller)
       const chat = customAgents.chats()[owner]
@@ -13884,7 +14429,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!codeDispatchGrant(active.owner)) throw codeDispatchDenied('expired')
         return active
       }
-      const { caller, owner, requestId } = authorize()
+      const { caller, owner, requestId, project: lead } = authorize()
+      const binding = lead && checkCoordinatorSource(sessionId, caller, owner, lead)
+      const sharedProject = lead && !lead.personalMemoryTainted ? lead.projectId : undefined
+      const checkReviewer = (person: DeviceCaller) => {
+        if (lead) checkCoordinatorSource(sessionId, person, owner, lead)
+        else {
+          agentAccess(person)
+          agentAccess(person, true)
+        }
+      }
+      const priorDispatches = new Set(lead?.personalMemoryTainted ? handoffs.dispatchedBy(sessionId) : [])
+      const prepareWork = async (requirements: string, itemId?: string) => {
+        if (!lead) {
+          if (itemId) throw codeDispatchDenied('direct')
+          return undefined
+        }
+        return prepareProjectWork(workItems, lead.projectId, requirements, itemId, id => harnessHub.summary(id), priorDispatches)
+      }
+      const workTarget = (name: string, work?: ProjectWorkIntent) =>
+        name
+        + (work?.revision ? ' · 关联待办「' + work.title + '」' : '')
+        + (sharedProject ? ' · 普通 Code 会话，工作设备可见' : work?.revision ? ' · 关联后仅全部数据设备可见' : '')
+      const availablePresets = () =>
+        teamPresets.list().filter(preset => !lead || lead.personalMemoryTainted || !preset.roles.some(role => role.customAgentId))
+      const requireBoundProject = (id: string) => {
+        if (lead && id !== lead.projectId) throw codeDispatchDenied('direct')
+      }
       const sourceMessageId = await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
       const origin = { sourceAgentId: owner, sourceSessionId: sessionId, runId, sourceMessageId }
       authorize()
@@ -13894,7 +14465,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const infos = await projectInfos()
         const projects: Array<{ id: string; name: string; branch?: string; worktreeSupported: boolean }> = []
         for (const info of infos) {
-          if (info.unavailable) continue
+          if (info.unavailable || (lead && info.id !== lead.projectId)) continue
           const worktreeSupported = info.id === 'default' ? false : await projectWorktreeSupported(info.id)
           projects.push({
             id: info.id,
@@ -13907,14 +14478,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const harnesses = dispatchProfiles(caller).catalog.harnesses.map(driver => ({
           id: driver.id,
           label: driver.label,
-          default: driver.id === (customAgents.record(owner).dispatchPreferences?.profile?.harnessId ?? preferredHarness),
+          default:
+            driver.id
+            === (sharedProject
+              ? preferredHarness
+              : (customAgents.record(owner).dispatchPreferences?.profile?.harnessId ?? preferredHarness)),
           ...(driver.id === forHarness ? { models: driver.models.slice(0, 50).map(({ id, label }) => ({ id, label })) } : {}),
         }))
         authorize()
         return JSON.stringify({ projects, harnesses })
       }
       if (tool === LIST_TEAM_PRESETS) {
-        const presets = teamPresets.list().map(preset => ({
+        const presets = availablePresets().map(preset => ({
           id: preset.id,
           name: redactKnownSecrets(preset.name),
           ...(preset.description ? { description: redactKnownSecrets(preset.description) } : {}),
@@ -13944,13 +14519,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return JSON.stringify({ presets })
       }
       const agent = customAgents.record(owner)
-      const preferences: DispatchPreferences = agent.dispatchPreferences ?? { mode: 'smart' }
+      const preferences: DispatchPreferences = binding
+        ? { ...(sharedProject ? {} : agent.dispatchPreferences), mode: binding.dispatchMode }
+        : (agent.dispatchPreferences ?? { mode: 'smart' })
       const review = async (
         tasks: DispatchTask[],
         projects: string[],
         extraCheck?: (person: DeviceCaller) => void,
         peers?: ReturnType<typeof prepareConsultations>,
         appendTo?: string,
+        joinsExisting = false,
       ) => {
         // Continuing a session has no editable launch profile. Do not build or send the model catalogue.
         const continuation = tasks[0]!.continuation
@@ -13981,7 +14559,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           catalog,
           ...(peers ? { consultations: peers.consultations } : {}),
           ...(homogeneous && preferences.mode !== 'always' && !appendTo ? { allowAdditions: true as const } : {}),
-          canRemember: !peers && !appendTo && tasks.length === 1 && !base.team && !continuation,
+          canRemember: !lead && !peers && !appendTo && tasks.length === 1 && !base.team && !continuation,
         }
 
         if (!plan.catalog.harnesses.length && !tasks[0]?.continuation)
@@ -13993,6 +14571,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               caller.device.scopes,
               devices.prFollowEpoch(caller.device.id) ?? null,
               agent.id,
+              ...(lead ? [lead, projectCoordinators.source(lead, sessionId)?.revision ?? null] : []),
               defaultModelRef() ?? null,
               config.settings().agents.map(item => [item.id, item.confirmedCommand ?? null]),
             ]),
@@ -14006,8 +14585,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const validate = (selection: DispatchSelection, person: DeviceCaller, revalidate = true) => {
           current(person)
-          agentAccess(person)
-          agentAccess(person, true)
+          checkReviewer(person)
           checkSelection(plan, selection)
           const excluded = new Set(selection.excluded)
           for (const peer of peers?.consultations ?? []) if (!excluded.has(peer.id)) peers!.check(peer)
@@ -14048,7 +14626,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const keyFor = (scope: DispatchTask['returnScope']) =>
           execution ? sha256Hex(canonicalJson([identity, revision, profile, scope, execution])) : undefined
         const grantKey = keyFor(base.returnScope)
-        if (appendTo) {
+        if (appendTo && !joinsExisting) {
           // The original consent also covers sharing less of the new result.
           const scopes = ['none', 'summary', 'summary-and-evidence'] as const
           for (const scope of scopes.slice(scopes.indexOf(base.returnScope))) {
@@ -14059,7 +14637,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         const decision = dispatchConfirmations.review(
-          JSON.stringify([caller.device.id, owner]),
+          JSON.stringify(lead ? [caller.device.id, owner, sessionId] : [caller.device.id, owner]),
           preferences,
           homogeneous && !tasks.some(task => task.after?.length) ? [base] : tasks,
           identity,
@@ -14067,7 +14645,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           preferredHarness,
         )
         // The one start no card stands behind: a grant from 允许追加 above was given on a card.
-        if (!decision.ask && !peers && !appendTo) return { selection: initial, offers, check: current, unasked: true as const }
+        if (!decision.ask && !peers && !appendTo && !joinsExisting)
+          return { selection: initial, offers, check: current, unasked: true as const }
         const resume = waitForUser?.()
         const answer = await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.())
         const selection = answer.selection
@@ -14076,6 +14655,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         validate(selection, answer.caller)
         const first = selection.tasks[0]!
         if (selection.remember) {
+          if (lead) throw staleDispatch()
           const saved = await customAgents.patch(
             owner,
             {
@@ -14097,8 +14677,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const edits = selection.tasks.some(task => !skipped.has(task.id) && task.roles.some(role => role.profile.permission === 'rule'))
         const check = () => {
           current(answer.caller)
-          agentAccess(answer.caller)
-          agentAccess(answer.caller, true)
+          checkReviewer(answer.caller)
           if (edits) {
             recheck(caller, 'approve:standard')
             recheck(answer.caller, 'approve:standard')
@@ -14113,7 +14692,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (tool === CONTINUE_CODE_SESSION) {
         const parsed = continueCodeSessionInput.parse(args)
         if (parsed.acceptance && looksSecret(parsed.acceptance)) throw new AppError(422, 'dispatch-secret', '验收标准不能包含密钥或凭据。')
-        if (!handoffs.wasDispatchedByAgent(owner, parsed.sessionId))
+        const sameSource = (id: string) => (lead ? id === sessionId : !harnessHub.projectCoordinatorOf(id))
+        if (
+          !handoffs.wasDispatchedByAgent(owner, parsed.sessionId, sameSource)
+          || (sharedProject && !sharedProjectTarget(sharedProject, parsed.sessionId))
+        )
           throw new AppError(403, 'agent-code-dispatch-denied', '只能追问这位 Agent 之前派出的代码会话。')
         const target = await hub!.detailHead(parsed.sessionId).then(
           ({ summary, permission }) => ({ summary, permission }),
@@ -14131,6 +14714,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const tier = info?.tier ?? (mode && permission?.modeTiers ? 'never' : undefined)
         const scopes = tier ? modeScopes(tier) : []
         const projectId = targetSummary.workspaceId ?? 'default'
+        requireBoundProject(projectId)
         const approved = await review(
           [
             {
@@ -14153,6 +14737,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ],
           [projectId],
           person => {
+            if (sharedProject && !sharedProjectTarget(sharedProject, parsed.sessionId)) throw staleDispatch()
             for (const scope of scopes) {
               recheck(caller, scope)
               recheck(person, scope)
@@ -14188,7 +14773,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             {
               withoutDeviceGrant: true,
               agentId: owner,
-              authorize: approved.check,
+              ...(sharedProject ? { sharedProject } : {}),
+              authorize: () => {
+                approved.check()
+                if (sharedProject && !sharedProjectTarget(sharedProject, parsed.sessionId)) throw staleDispatch()
+              },
               ...('unasked' in approved ? { unasked: true } : {}),
             },
           ),
@@ -14205,7 +14794,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (tool === START_TEAM_PRESET) {
         const parsed = startTeamPresetInput.parse(args)
-        const allPresets = teamPresets.list()
+        requireBoundProject(parsed.projectId)
+        const work = await prepareWork(parsed.goal, parsed.workItemId)
+        const allPresets = availablePresets()
         const byId = allPresets.find(item => item.id === parsed.presetId)
         const byName = byId ? [byId] : allPresets.filter(item => item.name === parsed.presetId)
         if (byName.length > 1) throw new AppError(409, 'team-preset-ambiguous', '有多个同名团队编制，请传入具体的 presetId。')
@@ -14224,7 +14815,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const activeRoles = preset.roles.filter(role => !taskOverrides.get(role.id)?.skipped)
         if (!activeRoles.length) throw new AppError(400, 'invalid-input', '至少需要保留一个未轮空的角色。')
         const profiles = dispatchProfiles(caller, parsed.projectId)
-        const lead = parsed.leadHarnessId ?? preset.lead?.harnessId ?? preferredHarness
+        const leadHarness = parsed.leadHarnessId ?? preset.lead?.harnessId ?? preferredHarness
         const project = await dispatchProject(parsed.projectId)
         const linkedAgents = customAgents.list().filter(item => !item.workComputer)
         const linked = activeRoles.map(role => linkedAgents.find(a => a.id === role.customAgentId))
@@ -14232,19 +14823,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           [
             {
               id: 'team',
-              project: project.name,
+              project: workTarget(project.name, work),
               goal: redactKnownSecrets([parsed.goal, acceptance].filter(Boolean).join('\n')),
               team: redactKnownSecrets(preset.name),
               worktreeSupported: project.worktreeSupported,
               worktree: project.worktreeSupported,
               returnScope: parsed.returnScope ?? preferences.returnScope ?? 'summary-and-evidence',
               roles: [
-                { id: 'lead', name: '带队', profile: preset.lead ? profiles.fromPreset(preset.lead, lead) : { harnessId: lead } },
+                {
+                  id: 'lead',
+                  name: '带队',
+                  profile: preset.lead ? profiles.fromPreset(preset.lead, leadHarness) : { harnessId: leadHarness },
+                },
                 ...activeRoles.map((role, index) => ({
                   id: role.id,
                   name: redactKnownSecrets(role.name),
                   goal: redactKnownSecrets(taskOverrides.get(role.id)?.prompt ?? parsed.goal),
-                  profile: profiles.fromPreset(role, role.harnessId || linked[index]?.harnessId || lead),
+                  profile: profiles.fromPreset(role, role.harnessId || linked[index]?.harnessId || leadHarness),
                   after: (role.after ?? []).flatMap(id =>
                     activeRoles.filter(other => other.id === id).map(other => redactKnownSecrets(other.name)),
                   ),
@@ -14260,6 +14855,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             )
               throw staleDispatch()
           },
+          undefined,
+          undefined,
+          !!work?.revision,
         )
         if (!approved) return cancelled
         const chosen = approved.selection.tasks[0]!
@@ -14324,7 +14922,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 teamPreset: true,
                 withoutDeviceGrant: true,
                 agentId: owner,
-                authorize: approved.check,
+                ...(sharedProject ? { sharedProject } : {}),
+                ...(work ? { projectWork: work } : {}),
+                authorize: () => {
+                  approved.check()
+                  if (work) assertProjectWork(workItems, work)
+                },
                 execution: { ...execution, ...(leadProfile.permission === 'rule' ? { edits: true as const } : {}) },
               },
             ),
@@ -14366,6 +14969,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const { additionalTasks = [], consultations = [], appendTo, ...first } = startCodeSessionInput.parse(args)
       const inputs = [first, ...additionalTasks]
       const uniqueProjects = new Map<string, Awaited<ReturnType<typeof dispatchProject>>>()
+      for (const input of inputs) requireBoundProject(input.projectId)
+      if (lead && consultations.length) throw consultDenied('direct')
+      const namedItems = inputs.flatMap(input => (input.workItemId ? [input.workItemId] : []))
+      if (new Set(namedItems).size !== namedItems.length)
+        throw new AppError(400, 'duplicate-work-item', '同一批分工中，每条已有待办只能关联一次。')
+      const work = await Promise.all(inputs.map(input => prepareWork(input.requirements, input.workItemId)))
       for (const { projectId } of inputs)
         if (!uniqueProjects.has(projectId)) uniqueProjects.set(projectId, await dispatchProject(projectId))
       const projects = inputs.map(input => uniqueProjects.get(input.projectId)!)
@@ -14395,7 +15004,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return {
           id: `code-${index}`,
           ...(input.after?.length ? { after: input.after.map(n => 'code-' + (n - 1)) } : {}),
-          project: project.name,
+          project: workTarget(project.name, work[index]),
           goal: redactKnownSecrets(
             [input.requirements, ...(input.acceptance ? [`验收标准：${input.acceptance}`] : []), ...(input.decisions ?? [])].join('\n'),
           ),
@@ -14411,6 +15020,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         undefined,
         peers,
         appendTo,
+        namedItems.length > 0,
       )
       if (!approved) return cancelled
       const excluded = new Set(approved.selection.excluded)
@@ -14444,7 +15054,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             {
               withoutDeviceGrant: true,
               agentId: owner,
-              authorize: verify,
+              ...(sharedProject ? { sharedProject } : {}),
+              ...(work[i] ? { projectWork: work[i] } : {}),
+              authorize: () => {
+                verify()
+                if (work[i]) assertProjectWork(workItems, work[i])
+              },
               ...(batchId ? { batchId } : {}),
               ...('unasked' in approved ? { unasked: true } : {}),
               execution: { ...execution, ...(profile.permission === 'rule' ? { edits: true as const } : {}) },
@@ -14455,6 +15070,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           handoffId: handoff.id,
           status: handoff.status,
           targetSessionId: handoff.targetSessionId ?? null,
+          ...(handoff.workItemId ? { workItemId: handoff.workItemId } : {}),
           projectId: input.projectId,
           harnessId: profile.harnessId,
           worktree: task.worktree,
@@ -14648,6 +15264,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (
         runId
         && unattended === false
+        && !hub?.projectCoordinatorOf(sessionId)
+        && !excerptReview(sessionId)
         && consultationTurns.personForRun(sessionId, runId)
         && toolOwner(CHAT_HISTORY_TOOL.name) === undefined
       ) {
@@ -14661,6 +15279,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (
         runId
         && unattended === false
+        && !hub?.projectCoordinatorOf(sessionId)
+        && !excerptReview(sessionId)
         && consultationTurns.personForRun(sessionId, runId)?.skillBindings
         && toolOwner(PERSONAL_SKILL_TOOL.name) === undefined
       ) {
@@ -16953,7 +17573,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function takenIds(): string[] {
-      return ['default', ...config.settings().workspaces.map(item => item.id)]
+      return config.reservedWorkspaceIds(audit.recordedProjectIds())
     }
 
     /** Evaluated inside the settings write too: an allocation can finish while a folder picker or audit is awaiting. */
@@ -17199,7 +17819,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (draft.defaults.workspaceId === id) delete draft.defaults.workspaceId
       })
       await terminals.forgetWorkspace(id)
-      // A later project under this ID is checked afresh.
+      // This ID is retired with the settings change. Nothing in its folder cache can be reused.
       projectStates.delete(id)
       unusableProjects.delete(id)
     }
@@ -17463,6 +18083,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         pluginToolTrust: true,
         ...(makeOwnFolders ? { pluginCreation: true as const } : {}),
         singleAgentChat: true,
+        agentPersona: true,
         projectSessionLookup: true,
         usage: true,
         quotaReset: true,
@@ -18054,7 +18675,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!found) throw settled(approvalId, caller)
       const level = hub!.levelOf(found.harnessId)
       const session = await hub!.listedTask(found.approval.sessionId)
-      if (input.decision === 'allow' || input.note !== undefined) privateAccess(caller, session)
+      if ((input.decision === 'allow' || input.note !== undefined) && !sharedCoordinator(caller, found.approval.sessionId))
+        privateAccess(caller, session)
       if (input.decision === 'allow') assertWritable(found.approval.sessionId)
       const approval = await decorate(found.approval, level, session)
       const option = input.optionId ? approval.options?.find(item => item.id === input.optionId) : undefined
@@ -18084,7 +18706,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       function checkDecisionAccess(): void {
         recheck(caller, needed)
         if (note !== undefined) recheck(caller, 'run')
-        if (input.decision === 'allow' || note !== undefined)
+        if ((input.decision === 'allow' || note !== undefined) && !sharedCoordinator(caller, approval.sessionId))
           privateAccess(caller, session && !hub!.agentPrivate(approval.sessionId) ? session : { agentPrivate: true })
       }
       let previewHash: string | undefined
@@ -19287,6 +19909,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function queueChange(sessionId?: string): void {
+      followTouched?.(sessionId)
+      if (sessionId) itemReviewChanges.touch(sessionId)
       const nextRevision = ++revision
       if (sessionId) {
         pendingTasks.set(sessionId, nextRevision)
@@ -19330,6 +19954,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       for (const id of sessionIds) if (!isPrivate || hub!.agentPrivate(id)) refresh(id)
     }
     function itemChanged(item: WorkItemRecord, sessionIds: readonly string[]): void {
+      sessionFollows.itemChanged(item)
       const isPrivate = itemIsPrivate(item, id => hub!.agentPrivate(id))
       if (isPrivate) refreshPrivate()
       else refresh()
@@ -19339,6 +19964,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const interruptedNotices = await InterruptedNotices.open(dataDir)
     const notifications = new HostNotificationHub(id => harnessHub.agentPrivate(id), interruptedNotices)
     notificationHub = notifications
+    bindSessionFollows(routeContext, followDeps)
+    followTouched = id => sessionFollows.touch(id)
     let notificationReconcileInFlight: Promise<void> | undefined
     let notificationReconcileGeneration = 0
     let notificationReconcileStartedGen = 0
@@ -20752,6 +21379,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         seed,
         historyImport,
         turnGuide: originalGuide,
+        coordinatorStart,
         teamLeadWait,
         teamMember,
         teamFileEdits,
@@ -20950,6 +21578,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // A session that names no Agent carries no Agent's instructions or memories at all.
         const roomAgentContext: AgentExecutionContext | undefined = roomMemberStart
           ? (() => {
+              if (roomTurnInput.getStore()?.excerptOnly) return agentPlans.roomReviewContext(roomMemberStart.agentId, harnessId)
               if (roomMemberStart.agentId === GENERAL_AGENT_ID) {
                 const generalCtx = agentPlans.generalChatContext(harnessId, startScope)
                 if (!generalCtx) {
@@ -20977,7 +21606,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             })()
           : undefined
         const baseContext: AgentExecutionContext | undefined =
-          roomAgentContext
+          coordinatorStart?.context
+          ?? roomAgentContext
           ?? reviewAgentContext
           ?? (generalChat
             ? agentPlans.generalChatContext(harnessId, startScope)
@@ -21256,6 +21886,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(!fork && title ? { initialTitle: title } : {}),
           ...(reviewStart ? { reviewOf: { reviewId: reviewStart.reviewId, sourceSessionId: reviewStart.sourceSessionId } } : {}),
           ...(roomMemberStart ? { roomOf: { roomId: roomMemberStart.roomId, agentId: roomMemberStart.agentId } } : {}),
+          ...(coordinatorStart ? { projectCoordinatorOf: coordinatorStart.member } : {}),
           // A harness that forks its own record does so only for its own sessions; the text record stays in the prompt
           // for when it cannot.
           ...(fork?.resume
@@ -21348,15 +21979,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const checkStart = () => {
           authorizeMention?.()
           // A queued team member can reach its first prompt after the initiating device lost its editing grant.
-          if (teamMember || outsideStart) {
+          if (teamMember || outsideStart || coordinatorStart) {
             const modePick = modePickOf(input.config, harness)
             if (modePick) {
               const tier =
                 harness.capabilities.models.owner === 'latch'
                   ? builtinMode(modePick)
                   : (harness.permission?.modeTiers?.[modePick]?.tier
-                    ?? (roomMemberStart && harness.permission?.modeTiers ? 'never' : undefined))
-              if (roomMemberStart && tier) {
+                    ?? ((roomMemberStart || coordinatorStart) && harness.permission?.modeTiers ? 'never' : undefined))
+              if ((roomMemberStart || coordinatorStart) && tier) {
                 for (const scope of modeScopes(tier)) recheck(caller, scope)
               } else if (tier === 'rule') {
                 recheck(caller, 'approve:standard')
@@ -21374,7 +22005,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (devices.get(caller.device.id)?.dataScope !== 'all')
               throw new AppError(403, 'plugin-package-scope', '本机管理设备的数据范围已变化。')
           }
-          if (roomMemberStart) {
+          if (coordinatorStart) {
+            if (
+              !authorizeMention
+              || !agentContext
+              || customAgents.definitionHash(coordinatorStart.member.agentId) !== agentContext.revision
+            )
+              throw coordinatorChanged()
+          } else if (roomMemberStart) {
             agentAccess(caller, true)
             if (
               roomMemberStart.agentId !== GENERAL_AGENT_ID
@@ -21758,8 +22396,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       alreadyInFlight = false,
     ): Promise<PromptOutcome> {
       recheck(caller, 'run')
-      await assertSessionAccess(caller, id)
-      checkPrivateSession(caller, id, true)
+      const projectTurn = writers.projectTurn
+      const coordinator = hub!.projectCoordinatorOf(id)
+      if (projectTurn) {
+        if (!coordinator || input.queue || input.steer || input.attachmentIds?.length || input.fileRefs?.length) throw coordinatorChanged()
+        projectTurn.authorize()
+      } else {
+        await assertSessionAccess(caller, id)
+        checkPrivateSession(caller, id, true)
+        if (coordinator && !unattended) throw projectInputRequired()
+      }
       // A retry of a turn this Host accepted from this device gets its answer before any check that may have changed since
       // (the project, the Harness's version, the model, the data scope): a refusal now would tell the client a delivered
       // message was not, and it would send it again. Only the same device with the same body: another body under the
@@ -21917,7 +22563,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (!input.prompt && !input.attachmentIds?.length) throw new AppError(400, 'invalid-prompt', '请输入任务内容或添加附件。')
       recheck(caller, 'run')
-      checkPrivateSession(caller, id, true)
+      if (projectTurn) projectTurn.authorize()
+      else checkPrivateSession(caller, id, true)
       assertWritable(id)
       if (input.freshContext && !(await hub!.detailHead(id)).clearContext)
         throw new AppError(409, 'clear-context-unsupported', '这个会话不能清空上下文。')
@@ -21982,13 +22629,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       refuseOutdated(sessionHarness)
       const harnessId = sessionHarness,
         liveSync: { commit?: () => void } = {},
-        agentTurn = turnContext(
-          id,
-          harnessId,
-          withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope,
-          input.freshContext,
-          liveSync,
-        ),
+        agentTurn =
+          projectTurn?.context
+          ?? turnContext(
+            id,
+            harnessId,
+            withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope,
+            input.freshContext,
+            liveSync,
+          ),
         attachmentModel = input.model ?? agentTurn?.defaultModel,
         attachments = await promptAttachments(
           caller,
@@ -22024,7 +22673,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         assertWritable(id)
         if (codeContext !== undefined) authorizeCodeContext(caller, sessionOwner(id), id)
         if (fileRefs.length && !projectFiles(caller)) throw new AppError(403, 'file-scope', '此设备的数据范围已变化。')
-        if (agentTurn) agentAccess(caller, true)
+        if (projectTurn) projectTurn.authorize()
+        else if (agentTurn) agentAccess(caller, true)
         else checkPrivateSession(caller, id, true)
         writers.authorizeMention?.()
       }
@@ -22073,6 +22723,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(input.freshContext ? { freshContext: true as const } : {}),
                   ...(input.teamRequest ? { teamRequest: true } : {}),
                   ...(historyOwner ? { personalChatInput: directPersonalInput ? ('direct' as const) : ('other' as const) } : {}),
+                  ...(coordinator && unattended ? { personalChatInput: 'other' as const } : {}),
                   ...(turnGuide ? { turnGuide } : {}),
                   ...(!withoutPrivateContext && !writers.agentConsultation && sessionHarnessInfo && supportsGenerativeUi(sessionHarnessInfo)
                     ? { generativeUi: true as const }
@@ -22085,7 +22736,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(carriesOutsideContent ? { outsideContent: true as const } : {}),
                   ...(unattended ? { unattended: true as const } : {}),
                   ...(writers.keepMode ? { keepMode: true as const } : {}),
-                  ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
+                  ...(projectTurn
+                    ? {
+                        authorizeBuiltinMode: (mode: BuiltinMode) => {
+                          projectTurn.authorize()
+                          for (const scope of modeScopes(mode)) recheck(caller, scope)
+                        },
+                      }
+                    : authorizeBuiltinMode
+                      ? { authorizeBuiltinMode }
+                      : {}),
                 },
                 authorizeDispatch,
                 writers.authorizeTrigger ? 'plugin' : undefined,
@@ -22191,6 +22851,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       liveSync?: { commit?: () => void },
     ): AgentExecutionContext | undefined {
       const contextKind = hub!.info(harnessId)?.agentContext
+      const roomTurn = roomTurnInput.getStore()
+      if (roomTurn?.excerptOnly && contextKind === 'private') {
+        const member = agentRooms.membershipOf(sessionId)
+        if (!member || member.roomId !== roomTurn.roomId || member.agentId !== roomTurn.agentId)
+          throw new AppError(409, 'room-responder-changed', '回应人已变化，请重新核对。')
+        return agentPlans.roomReviewContext(member.agentId, harnessId)
+      }
       const isGeneral = hub!.generalChatOf(sessionId)
       const owner = hub!.agentOf(sessionId) ?? (isGeneral ? { customAgentId: GENERAL_AGENT_ID } : undefined)
       // An external engine keeps the original brief. Later turns carry deltas and the current skill snapshot.
@@ -22427,6 +23094,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return false
     }
 
+    const questionAnswerRoute = /^\/link\/api\/tasks\/([^/]+)\/questions\/([^/]+)\/answer$/u
     async function handleQuestion(
       req: IncomingMessage,
       res: ServerResponse,
@@ -22434,7 +23102,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       path: string,
       method: string,
     ): Promise<boolean> {
-      const match = path.match(/^\/link\/api\/tasks\/([^/]+)\/questions\/([^/]+)\/answer$/u)
+      const match = path.match(questionAnswerRoute)
       if (!match || method !== 'POST') return false
       requireScope(caller, 'run')
       const sessionId = safeDecode(match[1]!),
@@ -22443,7 +23111,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const authorize = async () => {
         recheck(caller, 'run')
         if (devices.get(caller.device.id)?.dataScope !== caller.device.dataScope) throw scopeRequired('run')
-        await assertSessionAccess(caller, sessionId)
+        if (sharedCoordinator(caller, sessionId)) recheck(caller, 'view')
+        else await assertSessionAccess(caller, sessionId)
         assertWritable(sessionId)
         await assertSessionWorkspace(sessionId)
         const detail = await harnessHub.detailHead(sessionId)
@@ -25373,7 +26042,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const privateTaskId = /^\/link\/api\/tasks\/([^/]+)/u.exec(path)?.[1]
       if (privateTaskId && !path.endsWith('/cancel')) {
         const taskId = safeDecode(privateTaskId)
-        if (hub!.agentPrivate(taskId)) agentAccess(caller)
+        if (hub!.agentPrivate(taskId)) {
+          if (method === 'POST' && questionAnswerRoute.test(path)) {
+            requireScope(caller, 'view')
+            if (!sharedCoordinator(caller, taskId)) agentAccess(caller)
+          } else agentAccess(caller)
+        }
       }
       if (await routes.route(authenticated)) return
       if ((path === '/link/api/presence/pending' && method === 'GET') || (path === '/link/api/presence/decide' && method === 'POST')) {
@@ -25875,7 +26549,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // Private task metadata is shown alongside its discussion, only within the native body window.
         const canReadPrivateItems = () => scope === 'all' && hasBodyWindow()
         const listedById = new Map(listing.tasks.map(task => [task.id, task]))
-        const items = (attentionOnly ? [] : workItems.list()).flatMap(record => {
+        if ((!attentionOnly || wantsDirectory) && hasBodyWindow() && !customAgents.hasPending()) {
+          let saved: Set<string> | undefined
+          const projects = projectCoordinators.summaries(
+            scope,
+            id => (saved ??= new Set(config.settings().workspaces.map(project => project.id))).has(id),
+            coordinatorAgent,
+            id => {
+              const task = listedById.get(id)
+              return task && questionSummary(task)
+            },
+          )
+          if (projects.length) snapshot.projectCoordinators = projects
+        }
+        const items = (attentionOnly && !wantsDirectory ? [] : workItems.list()).flatMap(record => {
           const isPrivate = itemIsPrivate(record, id => hub!.agentPrivate(id))
           if (isPrivate) workItems.notePrivate(record.id, log)
           if (isPrivate && !canReadPrivateItems()) return []
@@ -25895,6 +26582,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return [summary]
         })
         if (items.length) snapshot.items = items
+        if (!attentionOnly && canReadAgents() && !customAgents.hasPending()) {
+          const follows = sessionFollows.list(caller.device.id, taskById)
+          if (follows.length) snapshot.sessionFollows = follows
+        }
         if (!hasBodyWindow() || attentionOnly) {
           const itemIds = new Set(items.map(item => item.id))
           snapshot.tasks = snapshot.tasks.map(task => {
@@ -25926,7 +26617,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // never belong in ordinary session lists; omit them outside the native body window rather than stripping their
           // tags and exposing them as regular Code sessions.
           snapshot.tasks = snapshot.tasks
-            .filter(task => task.reviewOf === undefined && task.roomOf === undefined)
+            .filter(task => task.reviewOf === undefined && task.roomOf === undefined && task.projectCoordinatorOf === undefined)
             .map(({ teamOf: _team, ...task }) => task)
         }
         summarized(listing.tasks.length)
@@ -27088,6 +27779,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     ).catch(() => log('外部消息的原始会话暂未核实。'))
     await pluginTriggers.recoverSourceReceipts()
     recoveringTriggerReceipts = false
+    await handoffs.recoverProjectWork()
     listeners = await startListeners({
       hostId,
       socketPath: runtime.socketPath,
@@ -27234,6 +27926,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => sessionReviews.close(), timeoutMs: 5_000 },
             { run: () => agentRoomRoutes.close(), timeoutMs: 3_000 },
             { run: () => agentRooms.flush(), timeoutMs: 5_000, again: true },
+            { run: () => sessionFollows.close(), timeoutMs: 5_000, again: true },
+            { run: () => projectCoordinators.close(), timeoutMs: 5_000, again: true },
             { run: () => taskCreateReceipts.close(), timeoutMs: 5_000, again: true },
             { run: () => sessionLifecycle.hostStopping(), timeoutMs: 5_000 },
             // A clone under way ends and its folder goes: a half-made folder never becomes a project.

@@ -56,7 +56,8 @@ it('shows a receive-only external conversation on the Agents overview as soon as
     expect((await owner.confirmed(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
+    await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
 
     const title = '飞书私聊 · 周会纪要'
     const message = '请把昨天的周会纪要放进本周的文档。'
@@ -224,7 +225,8 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     await owner.confirmedJson('devices/' + device.id, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
+    await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
     const topic = page.getByRole('region', { name: '飞书对话', exact: true }).getByRole('button', { name: /编辑组/u })
     await topic.getByText(/^回复 · 交接已确认/u).waitFor()
     expect(await topic.count()).toBe(1)
@@ -367,7 +369,8 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
+    await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
     for (const viewport of VISUAL_VIEWPORTS) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height })
       await home.locator('[data-empty="agents"]').waitFor()

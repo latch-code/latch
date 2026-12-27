@@ -3,7 +3,7 @@ import { SHELL_COPY } from './copy.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { HistoryGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
-import { Store } from 'lucide-react'
+import { Store, Columns3, Flag } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import type { AppSnapshot } from '@latch-code/protocol'
 import {
@@ -44,6 +44,49 @@ export interface SpacesProps {
   space: Space | null
   onSpace: (space: Space) => void
   waits: Record<Space, boolean>
+  lens?: true
+}
+
+export const WORK_NAV = defineCopy(
+  {
+    inbox: '待你处理',
+    board: '全局看板',
+    all: '全部',
+    computers: '电脑范围',
+    code: '项目与代码',
+    agents: 'Agent 与聊天室',
+    filter: '浏览列表',
+    online: '在线',
+    offline: '离线',
+    here: '本机',
+    project: '项目',
+    clear: '返回工作台',
+  },
+  {
+    inbox: 'Needs you',
+    board: 'Global board',
+    all: 'All',
+    computers: 'Computers',
+    code: 'Projects',
+    agents: 'Agents & chats',
+    filter: 'Browse',
+    online: 'Online',
+    offline: 'Offline',
+    here: 'Here',
+    project: 'Projects',
+    clear: 'Back to workspace',
+  },
+)
+
+export interface WorkbenchLinks {
+  count: number
+  inbox: boolean
+  openInbox: () => void
+  openBoard: () => void
+  start: () => void
+  focus?: string | undefined
+  choose: (id: string | undefined) => void
+  primaryActive: boolean
 }
 
 /** The places' names and glyphs, wherever a way to them is drawn. */
@@ -61,12 +104,17 @@ const WAITS_TITLE = defineCopy<Record<Space, string>>(
 )
 
 /**
- * Code | 我的 Agent across the top of the sidebar: two places, not a filter. Choosing one changes the primary action, the
- * list and the home page with it. The place you are not in carries an amber dot while something waits there.
+ * The sidebar filters only its list. The compact navigation on a closed sidebar still opens a destination.
  */
-function SpaceSwitch({ space, onSpace, waits }: SpacesProps) {
+function SpaceSwitch({ space, onSpace, waits, lens }: SpacesProps) {
   const option = (value: Space) => {
     const dot = waits[value] && value !== space
+    if (lens)
+      return {
+        value,
+        label: WORK_NAV[value],
+        ...(dot ? { badge: <span className="space-dot" aria-hidden="true" />, title: WAITS_TITLE[value] } : {}),
+      }
     return {
       value,
       label: spaceLabel(value),
@@ -83,7 +131,7 @@ function SpaceSwitch({ space, onSpace, waits }: SpacesProps) {
   return (
     <SegmentedControl
       className="space-switch"
-      label={SHELL_COPY.spaces}
+      label={lens ? WORK_NAV.filter : SHELL_COPY.spaces}
       size="md"
       value={space}
       options={[option('code'), option('agents')]}
@@ -137,7 +185,7 @@ function HostName({ name }: { name: string }) {
 }
 
 /** The keys that press 新会话 or 搜索, as caps on the row; a drawer is for touch and narrow windows, so it has none. */
-function capsOf(id: 'new' | 'palette', drawer: boolean) {
+function capsOf(id: 'new' | 'palette' | 'view', drawer: boolean) {
   const keys = drawer ? null : shortcutButtonKeys(id, currentShell() !== null)
   return keys ? { keys } : {}
 }
@@ -216,6 +264,7 @@ function NewAgentRow({
  */
 export function NavTop({
   snapshot,
+  work,
   spaces,
   primary,
   onSearch,
@@ -227,6 +276,7 @@ export function NavTop({
   computerAtFoot = false,
 }: {
   snapshot: AppSnapshot
+  work?: WorkbenchLinks | undefined
   /** Absent where the Host has no 我的 Agent: there is only Code, and no switch. */
   spaces?: SpacesProps | undefined
   primary: ReactNode
@@ -241,45 +291,125 @@ export function NavTop({
 }) {
   useLocale()
   useShortcutBindings()
-  const { overview, nav } = links ?? {}
-  const moreRef = useRef<SidebarMoreHandle>(null)
   const computers = useComputers()
   const several = computers !== undefined && computers.computers.length > 1
   // 「这台电脑」 is only the Latch app on the Host's own socket; a loopback browser is told which computer it is reading.
   const remote = !deviceAccess(snapshot, currentShell(), useApi()).local
+  const search = (
+    <Button variant="ghost" className="sidebar-nav-row" aria-label={SHELL_COPY.search} {...capsOf('palette', drawer)} onClick={onSearch}>
+      <SearchGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+      <span>{SHELL_COPY.search}</span>
+    </Button>
+  )
   return (
     <div className={className ? `sidebar-top ${className}` : 'sidebar-top'}>
       {!computerAtFoot && (several || remote) && (computer ? computer(computers) : <HostName name={computerName(snapshot.hostName)} />)}
+      {work && (
+        <>
+          <div className="sidebar-nav-line">
+            <NewSessionRow onNew={work.start} active={work.primaryActive} drawer={drawer} />
+          </div>
+          {search}
+          <div className="sidebar-nav-line">
+            <Button
+              variant="ghost"
+              className="sidebar-nav-row"
+              aria-label={WORK_NAV.inbox}
+              aria-current={work.inbox ? 'page' : undefined}
+              onClick={work.openInbox}>
+              <Flag size={16} aria-hidden="true" />
+              <span>{WORK_NAV.inbox}</span>
+              {work.count > 0 && <span className="work-inbox-count">{work.count}</span>}
+            </Button>
+            {drawer && !spaces && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
+          </div>
+          <Button
+            variant="ghost"
+            className="sidebar-nav-row"
+            aria-label={WORK_NAV.board}
+            {...capsOf('view', drawer)}
+            onClick={work.openBoard}>
+            <Columns3 size={16} aria-hidden="true" />
+            <span>{WORK_NAV.board}</span>
+          </Button>
+          {several && computers && (
+            <div className="sidebar-computer-choices" role="group" aria-label={WORK_NAV.computers}>
+              <button type="button" aria-pressed={!work.focus} onClick={() => work.choose(undefined)}>
+                {WORK_NAV.all}
+              </button>
+              {computers.computers.map(c => (
+                <button
+                  type="button"
+                  key={c.hostId}
+                  aria-pressed={work.focus === c.hostId}
+                  onClick={() => work.choose(c.hostId)}
+                  title={c.name + ' · ' + (c.state === 'online' ? WORK_NAV.online : WORK_NAV.offline)}>
+                  <span className="sidebar-host-dot" data-live={c.state === 'online' ? '' : undefined} />
+                  <span>{c.local ? WORK_NAV.here : c.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
       {spaces && (
         <div className="sidebar-nav-line">
           <SpaceSwitch {...spaces} />
           {drawer && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
         </div>
       )}
+      {!work && <SidebarTools links={links} hasSpaces={!!spaces} primary={primary} drawer={drawer} onClose={onClose} search={search} />}
+    </div>
+  )
+}
+
+/** Keep list-specific destinations together, outside the shared switch and its scrollable results. */
+export function SidebarTools({
+  links,
+  hasSpaces,
+  primary,
+  drawer,
+  onClose,
+  search,
+}: {
+  links: SidebarLinks | undefined
+  hasSpaces: boolean
+  primary: ReactNode
+  drawer?: boolean
+  onClose?: (() => void) | undefined
+  search?: ReactNode
+}) {
+  useLocale()
+  const { overview, nav } = links ?? {}
+  const moreRef = useRef<SidebarMoreHandle>(null)
+  const compact = !search
+  if (compact && !overview && !nav?.available.length) return null
+  return (
+    <div
+      className={compact ? 'sidebar-quick' : 'sidebar-normal'}
+      data-custom={nav?.pinned.length && nav.pinned.length > 1 ? '' : undefined}>
       {overview ? (
         <div className="sidebar-nav-line sidebar-agent-actions">
-          <Button variant="ghost" className="sidebar-nav-row" aria-pressed={overview.active} onClick={overview.open}>
+          <Button variant="ghost" className="sidebar-nav-row" data-space-primary="" aria-pressed={overview.active} onClick={overview.open}>
             <Icon icon={OverviewGlyph} size={16} />
             <span>{SHELL_COPY.overview}</span>
           </Button>
-          {primary}
+          {!compact && primary}
         </div>
-      ) : (
+      ) : compact ? null : (
         <div className="sidebar-nav-line">
           {primary}
-          {drawer && onClose && !spaces && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
+          {drawer && onClose && !hasSpaces && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
         </div>
       )}
-      <Button variant="ghost" className="sidebar-nav-row" aria-label={SHELL_COPY.search} {...capsOf('palette', drawer)} onClick={onSearch}>
-        <SearchGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-        <span>{SHELL_COPY.search}</span>
-      </Button>
+      {search}
       {nav?.pinned.map(item => (
         <Button
           key={item.id}
           variant="ghost"
           className="sidebar-nav-row"
           aria-current={item.active ? 'page' : undefined}
+          title={item.label}
           data-marketplace-nav={item.marketplace ? '' : undefined}
           onClick={item.onSelect}
           onContextMenu={event => {
@@ -295,7 +425,8 @@ export function NavTop({
           <span>{item.label}</span>
         </Button>
       ))}
-      {nav && nav.available.length > 0 && <SidebarMore ref={moreRef} nav={nav} showSpaceName={spaces !== undefined} />}
+      {compact && overview && primary}
+      {nav && nav.available.length > 0 && <SidebarMore ref={moreRef} nav={nav} showSpaceName={hasSpaces} />}
     </div>
   )
 }
@@ -392,9 +523,8 @@ export function ShellNewAgent({
   size?: 'sm' | 'md'
   className?: string | undefined
 }) {
-  const stagedRemote = shell.remoteStageActive
-    ? shell.desktopComputers?.computers.find(item => !item.local && item.hostId === shell.settledHostId)
-    : undefined
+  const target = shell.computerFocus ?? (shell.remoteStageActive ? shell.settledHostId : undefined)
+  const stagedRemote = target ? shell.desktopComputers?.computers.find(item => !item.local && item.hostId === target) : undefined
   const canRun = stagedRemote
     ? Boolean(stagedRemote.canRun && stagedRemote.agents)
     : shell.access.scopes.has('run') && shell.snapshot.device.dataScope === 'all'
@@ -440,11 +570,21 @@ export function shellOverview(
 }
 
 /**
- * Keeps both spaces aligned by default (3 primary rows + 更多: 新会话/搜索/插件市场 in Code, 总览/搜索/定时任务 in 我的
- * Agent) while letting each device pin, hide or reorder secondary destinations per space.
+ * Each list has its own shortcuts. Reordering them must not move the list switch.
  */
-export function shellSidebarLinks(shell: ShellState) {
-  const overview = shellOverview(shell)
+export function shellSidebarLinks(shell: ShellState, lens?: Space) {
+  const overview = lens
+    ? lens === 'agents'
+      ? shellOverview({
+          space: 'agents',
+          route: { ...shell.route, start: false },
+          entries: shell.entries,
+          openMyAgent: shell.openMyAgent,
+          marketplace: shell.marketplace,
+          remoteStageActive: shell.remoteStageActive,
+        })
+      : undefined
+    : shellOverview(shell)
   const space: Space = overview ? 'agents' : 'code'
   const features = shell.catalog?.features
   const marketplace: SidebarNavItem | undefined = shell.canBrowseMarketplace

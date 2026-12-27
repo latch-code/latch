@@ -14,7 +14,7 @@ const OUT = 'test-results/session-reviews'
 const SLOW = { timeout: 25_000 }
 
 it('drives 1-click cross-agent review, live progress, multi-viewport light/dark layout, selective apply, read-only log modal, and /review re-check', async () => {
-  const host = await startTestHost({ demo: false })
+  const host = await startTestHost({ demo: false, hostName: '评审工作站' })
   const browser = await chromium.launch(browserLaunchOptions())
   await mkdir(OUT, { recursive: true })
   try {
@@ -159,6 +159,14 @@ it('drives 1-click cross-agent review, live progress, multi-viewport light/dark 
     // Hover the settled turn and click the 1-click zero-config review button.
     const firstTurn = page.locator('.turn').first()
     await firstTurn.hover()
+    await firstTurn.locator('[data-turn-actions]').click()
+    const choices = page.getByRole('group', { name: '选择其他审查方', exact: true })
+    await choices.getByRole('menuitem', { name: /Codex/u }).first().waitFor()
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: join(OUT, 'choose--1440--light.png'), animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await choices.waitFor({ state: 'hidden' })
+    await firstTurn.hover()
     const reviewBtn = firstTurn.getByRole('button', { name: '请 Claude Code 看一眼', exact: true })
     await reachable(reviewBtn)
     await reviewBtn.click()
@@ -167,6 +175,7 @@ it('drives 1-click cross-agent review, live progress, multi-viewport light/dark 
     const card = page.locator('.session-review-card').first()
     await card.waitFor({ state: 'visible' })
     await expect.poll(() => card.getAttribute('data-status'), SLOW).toBe('running')
+    await expect.poll(() => reviewBtn.count()).toBe(0)
     expect(await page.locator('[data-task-id]').filter({ visible: true }).count()).toBe(1)
     await page.screenshot({ path: join(OUT, 'running--1440--light.png'), animations: 'disabled' })
 
@@ -194,6 +203,9 @@ it('drives 1-click cross-agent review, live progress, multi-viewport light/dark 
     // On Phone (390x844), open the read-only review log sheet via `⋯` -> `查看审查过程`, verify no composer inside, and close.
     await page.emulateMedia({ colorScheme: 'light' })
     await card.getByRole('button', { name: '更多审查操作', exact: true }).click()
+    await page.getByRole('group', { name: '换其他审查方', exact: true }).getByRole('menuitem', { name: /Codex/u }).first().waitFor()
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: join(OUT, 'choose--390--light.png'), animations: 'disabled' })
     await page.getByRole('menuitem', { name: '查看审查过程', exact: true }).click()
     const logModal = page.getByRole('dialog', { name: 'Claude Code 的审查过程', exact: true })
     await logModal.waitFor({ state: 'visible' })

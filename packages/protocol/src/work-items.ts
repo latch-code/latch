@@ -1,3 +1,5 @@
+import type { TaskDetail } from './sessions.ts'
+import type { ReviewNoteCounts } from './review-notes.ts'
 import type { BoardGroup, BoardPriority, BoardReason } from './board.ts'
 import type { FileMention } from './file-refs.ts'
 import type { ModelRef } from './settings.ts'
@@ -14,8 +16,15 @@ export interface WorkItemPlace {
   postId?: string
 }
 
+/** A reviewed excerpt from a discussion. The link itself is private, even if the room is later removed. */
+export interface WorkItemRoomSource {
+  roomId: string
+  messageId: string
+}
+
 /** A 待办 as the snapshot lists it: everything but its prompt, which `GET /work/items/:id` and every write answer carry. */
 export interface WorkItemSummary {
+  roomSource?: WorkItemRoomSource
   /** `itm_` and 22 base64url characters. */
   id: string
   /** 1–120 code points, one line. */
@@ -36,12 +45,18 @@ export interface WorkItemSummary {
   note?: string
   /** An agent proposed it and a person accepted it: the proposing session, and whether its turn read outside content. */
   from?: WorkItemOrigin
+  /** An authorized dispatch, distinct from a proposed task. Only present to readers of the source. */
+  dispatchedFrom?: { sessionId: string; handoffId: string }
+  /** Only the members started by the project's coordinator. Contains no source or personal identity. */
+  dispatchedSessionIds?: string[]
   /** At most 16, in the order they joined. Code sessions only. */
   sessionIds: string[]
   /** Readable with the full data scope only: a session of it is or was private. Never cleared. */
   private?: true
   /** The person marked it done. */
   closedAt?: string
+  /** Explicit human acceptance of a checked set of session runs. */
+  reviewed?: { at: string; count: number }
   createdAt: string
   updatedAt: string
   /** Grows with every change, membership included; `PATCH` and `DELETE` name the one they were made on. */
@@ -66,6 +81,8 @@ export const WORK_ITEM_LIMITS = {
 
 /** `POST /link/api/work/items`: a 待办 that has not started. */
 export interface WorkItemCreateInput {
+  /** Full data only. Makes the new task permanently private. Does not start a session. */
+  roomSource?: WorkItemRoomSource
   /** 8–128 of `A–Z a–z 0–9 _ -`; a retry with the same body gets the same 待办. */
   requestId: string
   title: string
@@ -101,6 +118,21 @@ export interface WorkItemPatchInput {
   closed?: boolean
 }
 
+/** `POST /link/api/work/items/:id/review` binds the human decision to the results visible in the preview. */
+export interface WorkItemReviewInput {
+  requestId: string
+  baseRevision: number
+  threadRevision: number
+  projectId: string
+  /** Only a session that still has line feedback carries the revision visible to the person. */
+  sources: Array<{ sessionId: string; runId: string; updatedAt: string; notesRevision?: number }>
+}
+export interface WorkItemReviewReceipt {
+  requestId: string
+  itemId: string
+  at: string
+}
+
 /** `DELETE /link/api/work/items/:id`: the record only; its sessions stay. */
 export interface WorkItemDeleteInput {
   baseRevision: number
@@ -121,8 +153,9 @@ export interface WorkItemStartInput {
   mode?: 'chat' | 'agent'
   model?: ModelRef
   ownModel?: true
+  /** False explicitly chooses the project folder even when the item suggests a new worktree. */
   worktree?:
-    | true
+    | boolean
     | { from: 'head' }
     | { from: 'commit'; ref: string }
     | { from: 'branch'; branch: string }
@@ -262,4 +295,30 @@ export interface WorkItemStartAnswer {
   sessionId: string
   item?: WorkItem
   outside?: 'item-full' | 'item-gone'
+}
+
+/** Pending drafts, sent feedback, and an Agent's own claim all still require the person's attention. */
+export function outstandingReviewNotes(notes?: ReviewNoteCounts) {
+  return notes ? notes.pending + notes.sent + notes.claimed : 0
+}
+
+/** The user row owns the turn ID. Never reuse an older reply when the latest run produced no final answer. */
+export function reviewedReply(detail: Pick<TaskDetail, 'summary' | 'messages'>) {
+  const { summary, messages } = detail
+  if (summary.status !== 'idle' || summary.runOutcome !== 'completed' || !summary.runId) return undefined
+  const start = messages.findLastIndex(m => m.role === 'user' && !m.steered)
+  const request = messages[start]
+  if (!request || (request.turnId !== summary.runId && !(summary.mode === 'chat' && !request.turnId))) return undefined
+  const latest = messages.slice(start + 1)
+  if (request.outputsPending || latest.some(m => m.outputsPending || m.state === 'running')) return undefined
+  return latest.findLast(
+    m =>
+      m.role === 'assistant'
+      && !!m.text.trim()
+      && (!m.state || m.state === 'completed')
+      && m.codexPhase !== 'commentary'
+      && m.codexPhase !== 'partial_answer'
+      && m.codexPhase !== 'unconfirmed'
+      && m.codexPhase !== 'unknown',
+  )
 }

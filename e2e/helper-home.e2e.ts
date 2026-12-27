@@ -95,7 +95,7 @@ it('keeps the original approval on a real home write through responsive views be
     await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
     await page
       .getByRole('navigation', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /守家/u })
@@ -203,7 +203,7 @@ it.each(['native', 'chat'] as const)(
       const openGeneral = async () => {
         await page.reload()
         await connected(page)
-        await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+        await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
         await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').first().click()
       }
       for (let index = 0; index < 2; index++) {
@@ -282,7 +282,7 @@ it('keeps one profile, unsaved defaults, focus and an unknown write across deskt
     await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
     await page
       .getByRole('navigation', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /保留设置/u })
@@ -405,7 +405,7 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
     await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
     await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: '配置夹具', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })

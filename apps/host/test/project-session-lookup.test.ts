@@ -4,6 +4,8 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { expect, test, vi } from 'vitest'
 import {
   CODE_SESSION_INSPECT_TOOL_NAME,
+  sessionSourceMarker,
+  ROOM_ENTER_WORKTREE_TOOL_NAME,
   GENERAL_AGENT_ID,
   PROJECT_SESSIONS_TOOL_NAME,
   type AgentRoomDetail,
@@ -74,6 +76,10 @@ test('projects need exact membership and source rows carry bounded, redacted sum
     task('agent', { agent: { customAgentId: 'agt_fixture' } }),
     task('general', { generalChat: true }),
     task('derived', { agentPrivate: true }),
+    task('coordinator', { projectCoordinatorOf: { projectId: project.id, agentId: GENERAL_AGENT_ID, milestone: 1 } }),
+    task('retired-private', {
+      projectCoordinatorOf: { projectId: project.id, agentId: GENERAL_AGENT_ID, milestone: 2, personalMemoryTainted: true },
+    }),
     task('automation', { automationId: 'schedule' }),
     task('plugin-page', { origin: { app: 'fixture', requestId: 'page-request' } }),
     task('plugin-creation', { pluginCreation: true }),
@@ -413,8 +419,23 @@ test.each(['custom', 'general'] as const)('an ACP gateway lease can read a proje
   }
 })
 
+test('the latest conclusion never quotes a pending prompt or a partial answer as a result', () => {
+  const summary = formatCodeSessionInspection({
+    task: task('recent'),
+    project,
+    part: 'summary',
+    messages: [
+      { id: '1', role: 'assistant', text: 'confirmed', state: 'completed' },
+      { id: '2', role: 'user', text: 'unanswered' },
+      { id: '3', role: 'assistant', text: 'unfinished', state: 'running' },
+    ],
+  })
+  expect(summary.summary).toBe('confirmed')
+})
+
 test('formatCodeSessionInspection clamps external channels to summary-only without leaking paths or turns', () => {
   const sampleTask = task('code_inspect_1', {
+    runId: 'inspected-turn',
     title: '重构登录状态',
     status: 'running',
     worktree: { branch: 'feat/auth-refresh' },
@@ -432,6 +453,7 @@ test('formatCodeSessionInspection clamps external channels to summary-only witho
     externalOnly: false,
   })
   expect(full.branch).toBe('feat/auth-refresh')
+  expect(full.runId).toBe('inspected-turn')
   expect(full.changes?.paths).toEqual(['src/auth.ts'])
   expect(full.turns).toHaveLength(2)
   expect(full.externalClamped).toBeUndefined()
@@ -448,6 +470,7 @@ test('formatCodeSessionInspection clamps external channels to summary-only witho
     externalOnly: true,
   })
   expect(external.externalClamped).toBe(true)
+  expect(external).not.toHaveProperty('runId')
   expect(external.part).toBe('summary')
   expect(external.turns).toBeUndefined()
   expect(external.changes).toEqual({ files: 1, add: 42, del: 10, paths: [] })
@@ -458,6 +481,7 @@ test('Personal Agent direct chat, Agent Chat Room, and opt-in external channel c
   let bridge: PluginAgentBridge | undefined
   let codeSessionId = ''
   const seenToolNames: Record<string, string[]> = {}
+  let excerptContext = ''
   const provider: ModelProvider = {
     id: 'code-bridge-fixture',
     name: 'Code Bridge Fixture',
@@ -468,6 +492,21 @@ test('Personal Agent direct chat, Agent Chat Room, and opt-in external channel c
       const toolResults = input.messages.filter(m => m.role === 'tool')
       if (prompt.trim() === '创建代码样本') {
         yield { type: 'text', text: '已重构会话缓存模块，等待验收。' }
+        yield { type: 'finish', reason: 'stop' }
+        return
+      }
+      if (prompt.includes('核对精确来源') && input.messages.at(-1)?.role === 'user') {
+        yield {
+          type: 'tool-call',
+          call: { id: 'pinned_read', name: CODE_SESSION_INSPECT_TOOL_NAME, arguments: { sessionId: codeSessionId, part: 'recent_turns' } },
+        }
+        yield { type: 'finish', reason: 'tool-calls' }
+        return
+      }
+      if (prompt.includes('仅评审摘录')) {
+        seenToolNames.excerpt = names
+        excerptContext = JSON.stringify(input.messages)
+        yield { type: 'text', text: '已评审共享文字。' }
         yield { type: 'finish', reason: 'stop' }
         return
       }
@@ -574,6 +613,7 @@ test('Personal Agent direct chat, Agent Chat Room, and opt-in external channel c
       body: {
         requestId: randomUUID(),
         name: '进展官',
+        persona: { style: 'concise', response: 'evidence' },
         harnessId: 'standard',
         mode: 'agent',
         model: { providerId: provider.id, model: provider.model },
@@ -581,6 +621,10 @@ test('Personal Agent direct chat, Agent Chat Room, and opt-in external channel c
       },
     })
 
+    await desktop.json('custom-agents/' + agent.id + '/memories', {
+      method: 'POST',
+      body: { requestId: randomUUID(), content: 'private-only-reminder' },
+    })
     // 3. Direct chat can call inspect_code_session(recent_turns) and see full turns.
     const directStart = await desktop.json<{ sessionId: string }>('tasks', {
       method: 'POST',
@@ -596,6 +640,20 @@ test('Personal Agent direct chat, Agent Chat Room, and opt-in external channel c
     const directReply = directDone.messages.findLast(m => m.role === 'assistant')?.text ?? ''
     expect(directReply).toContain('重构会话缓存模块')
     expect(directReply).toContain('"part":"recent_turns"')
+
+    // Two runs can share a timestamp. Only the turn selected in the user's chip can supply this reply.
+    const pinned = (await waitIdle(codeSessionId)).summary
+    const chip = sessionSourceMarker(
+      { sessionId: codeSessionId, projectId: 'default', part: 'recent_turns', runId: 'superseded', updatedAt: pinned.updatedAt },
+      '核对精确来源',
+    )
+    expect(chip).toBeTruthy()
+    await desktop.json('tasks/' + directStart.sessionId + '/prompt', { method: 'POST', body: { requestId: randomUUID(), prompt: chip } })
+    const denied = await waitIdle(directStart.sessionId)
+    const messages = denied.messages.slice(denied.messages.findLastIndex(m => m.role === 'user'))
+    expect(messages.some(m => m.toolName === CODE_SESSION_INSPECT_TOOL_NAME)).toBe(true)
+    expect(messages.some(m => m.role === 'tool' && m.state === 'completed')).toBe(false)
+    expect(messages.map(m => m.text).join(' ')).not.toContain('重构会话缓存模块')
 
     // 4. Agent Chat Room member can ALSO call inspect_code_session on local Code sessions!
     const roomCreated = await desktop.json<{ room: AgentRoomDetail }>('agent-rooms', {
@@ -628,6 +686,70 @@ test('Personal Agent direct chat, Agent Chat Room, and opt-in external channel c
       .toContain('重构会话缓存模块')
     expect(seenToolNames.room).toContain(PROJECT_SESSIONS_TOOL_NAME)
     expect(seenToolNames.room).toContain(CODE_SESSION_INSPECT_TOOL_NAME)
+
+    // An excerpt is a narrower grant, even on an existing room session that could perform lookups last turn.
+    const excerptRequest = randomUUID()
+    await desktop.json('agent-rooms/' + roomId + '/messages', {
+      method: 'POST',
+      body: {
+        requestId: excerptRequest,
+        text: '仅评审摘录',
+        plan: { mode: 'single', responders: [agent.id], audience: [agent.id], workspaceId: null, excerptOnly: true },
+      },
+    })
+    await expect
+      .poll(
+        async () => {
+          const detail = await desktop.json<AgentRoomDetail>('agent-rooms/' + roomId)
+          const question = detail.messages.find(m => m.requestId === excerptRequest)
+          return detail.messages.find(m => m.author.kind === 'agent' && m.triggerMessageId === question?.id)?.text
+        },
+        { timeout: 10000 },
+      )
+      .toContain('已评审共享文字')
+    expect(seenToolNames.excerpt).not.toContain(PROJECT_SESSIONS_TOOL_NAME)
+    expect(seenToolNames.excerpt).not.toContain(CODE_SESSION_INSPECT_TOOL_NAME)
+    expect(seenToolNames.excerpt).not.toContain(ROOM_ENTER_WORKTREE_TOOL_NAME)
+    for (const name of ['recall_memory', 'search_own_chat', 'use_personal_skill']) expect(seenToolNames.excerpt).not.toContain(name)
+    expect(excerptContext).not.toContain('private-only-reminder')
+    expect(excerptContext).toContain('先区分已经验证的结果')
+
+    // Starting with a shared excerpt must not inherit the member's personal identity, memories or private tools.
+    const secondRoom = await desktop.json<{ room: AgentRoomDetail }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '只看本次分享', memberIds: [agent.id] },
+    })
+    const reviewRoomId = secondRoom.room.room.id
+    excerptContext = ''
+    await desktop.json('agent-rooms/' + reviewRoomId + '/messages', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        text: '仅评审摘录，先确认哪些信息缺失',
+        plan: { mode: 'single', responders: [agent.id], audience: [agent.id], workspaceId: null, excerptOnly: true },
+      },
+    })
+    await expect
+      .poll(
+        async () => {
+          const detail = await desktop.json<AgentRoomDetail>('agent-rooms/' + reviewRoomId)
+          return detail.messages.find(m => m.author.kind === 'agent' && m.status === 'completed')?.text
+        },
+        { timeout: 10000 },
+      )
+      .toContain('已评审共享文字')
+    expect(excerptContext).toContain('先区分已经验证的结果')
+    expect(excerptContext).not.toContain('private-only-reminder')
+    expect(excerptContext).not.toContain('代码进展室')
+    for (const name of [
+      'recall_memory',
+      'search_own_chat',
+      'use_personal_skill',
+      PROJECT_SESSIONS_TOOL_NAME,
+      CODE_SESSION_INSPECT_TOOL_NAME,
+      ROOM_ENTER_WORKTREE_TOOL_NAME,
+    ])
+      expect(seenToolNames.excerpt).not.toContain(name)
 
     // 5. External trigger is DENIED project-session tools by default (canReadProjectSessionsExternally off).
     const extDenied = await bridge!.trigger({

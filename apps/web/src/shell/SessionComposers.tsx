@@ -137,6 +137,7 @@ const COMPOSER_COPY = defineCopy(
     privateChat: '私下聊',
     runRecord: '记录只读，内容不会带入聊天',
     currentChat: '打开当前聊天',
+    queueNotice: '排队消息无法搜索聊天记录或项目会话。如需查询，请等本轮结束再发送。',
     rebuild: '第一条消息会把重建的对话文字一起发给',
     fork: (title: string) => `从「${title}」分叉`,
     moved: (title: string) => `接着「${title}」聊`,
@@ -145,7 +146,9 @@ const COMPOSER_COPY = defineCopy(
     askAfter: ' 里做什么？',
     ask: '想做什么？',
     skipProject: '不选项目直接开始',
+    directProject: '发送后将在此项目开启新的 Code 会话',
     pickProject: '选一个项目',
+    chooseDestination: '要在哪里继续？',
     addProject: '添加项目…',
     place: '在哪里开始',
     purpose: '模式',
@@ -176,6 +179,7 @@ const COMPOSER_COPY = defineCopy(
     privateChat: 'Private chat',
     runRecord: 'Read-only record. Its contents stay here.',
     currentChat: 'Open current chat',
+    queueNotice: 'Queued messages can’t search chat history or project sessions. To search, send after this turn ends.',
     rebuild: 'The first message sends the reconstructed conversation to',
     fork: (title: string) => `Fork from “${title}”`,
     moved: (title: string) => `Continue “${title}”`,
@@ -184,7 +188,9 @@ const COMPOSER_COPY = defineCopy(
     askAfter: '?',
     ask: 'What should we build?',
     skipProject: 'Start without a project',
+    directProject: 'Send to start a new Code session in this project',
     pickProject: 'Choose a project',
+    chooseDestination: 'Where would you like to continue?',
     addProject: 'Add project…',
     place: 'Where it starts',
     purpose: 'Mode',
@@ -252,6 +258,18 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
     )
   const project = catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const name = project ? escapeHiddenCharacters(project.name || basename(project.path)) : undefined
+  const missing = shell.homeComposerState.block?.kind === 'project-required'
+  if (!missing && name && shell.route.projectId === project?.id)
+    return (
+      <div className="home-headline" data-backdrop-clear="" data-project-direct="">
+        <h2 className="home-headline-ask">
+          {COMPOSER_COPY.askIn}
+          <span className="home-headline-project">{name}</span>
+          {COMPOSER_COPY.askAfter}
+        </h2>
+        <p className="home-headline-sub">{COMPOSER_COPY.directProject}</p>
+      </div>
+    )
   const firstProject = createProject && !catalog.workspaces.some(item => item.id !== 'default')
   const picker = (face: string | undefined) => (
     <ProjectPicker
@@ -264,7 +282,10 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
       harness={catalog.harnesses.find(item => item.id === choice.harnessId)}
       onManage={owner || shell.remoteControl ? () => openSettings('workspaces') : undefined}
       onCreate={createProject}
-      onChange={chooseProject}
+      onChange={id => {
+        chooseProject(id)
+        if (missing && shell.route.projectId) shell.showHome()
+      }}
       openRequest={projectAsk.request}
       notice={projectAsk.notice}
       onClosed={projectAsk.clearNotice}
@@ -272,6 +293,13 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
       {...(face !== undefined ? { face } : {})}
     />
   )
+  if (missing)
+    return (
+      <div className="home-headline" data-backdrop-clear="" data-missing-project="">
+        <h2 className="home-headline-ask">{COMPOSER_COPY.chooseDestination}</h2>
+        {picker(COMPOSER_COPY.pickProject)}
+      </div>
+    )
   return (
     <div className="home-headline" data-backdrop-clear="">
       <h2 className="home-headline-ask">
@@ -1205,6 +1233,7 @@ export function SessionComposer({
       {(teamAvailable || base.creatorAvailable || base.creator || base.teamMode) && !submission.fork && !base.board && (
         <span>
           <ValuePicker
+            lazy
             label={COMPOSER_COPY.purpose}
             value={base.creator ? 'creator' : base.teamMode ? 'team' : 'regular'}
             size="xs"
@@ -1760,6 +1789,7 @@ export function SessionComposer({
           abandonConfig,
         )}
         queueable={followUpQueueable}
+        queueNotice={personalAgentChat && summary?.mode === 'agent' ? COMPOSER_COPY.queueNotice : undefined}
         steerable={followUpSteerable}
         attachmentsHeld={
           hasAttachments
@@ -1810,6 +1840,7 @@ export function SessionComposer({
               ) : !personalAgentChat && runningInfo ? (
                 <ComposerControl name="harness">
                   <SessionHarnessControl
+                    lazy
                     harness={runningInfo}
                     admin={access.admin}
                     onNewSession={startNew}
@@ -1820,6 +1851,7 @@ export function SessionComposer({
               ) : null}
               <ComposerControl name="permission">
                 <ComposerPermission
+                  lazy
                   permission={composerPermission}
                   awaited={awaitingDetail}
                   submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
@@ -1829,6 +1861,7 @@ export function SessionComposer({
               <ComposerControl name="model">
                 {selectedId === null || awaitingSummary ? (
                   <DraftModelControl
+                    lazy
                     chooseAccount={!personalAgentChat}
                     withLevel
                     catalog={startingChoice?.catalog ?? delegationStart?.catalog ?? catalog}
@@ -1846,6 +1879,7 @@ export function SessionComposer({
                   />
                 ) : summary ? (
                   <SessionModelControl
+                    lazy
                     withLevel
                     // A service's model is the route's, which the start's picks do not name.
                     submitted={
@@ -1985,7 +2019,11 @@ export function SetupNotices({ shell }: { shell: ShellState }) {
           ))}
         </InlineNotice>
       )}
-      {shell.remoteControl && !owner && block ? (
+      {block?.kind === 'project-required' ? (
+        <InlineNotice className="project-destination-notice" tone="warn">
+          {block.message}
+        </InlineNotice>
+      ) : shell.remoteControl && !owner && block ? (
         <RemoteSetupCard
           block={block}
           computer={shell.computer}

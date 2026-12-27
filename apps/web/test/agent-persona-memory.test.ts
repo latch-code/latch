@@ -142,7 +142,7 @@ describe('Persona draft, template fill, and Identity.md preview', () => {
             createElement(PersonaStudioFields, {
               name: '专业 Reviewer',
               description: '代码与算法评审',
-              persona: { style: 'rigorous', voice: '克制敏锐' },
+              persona: { style: 'rigorous', response: 'evidence', voice: '克制敏锐' },
               instructions: '重点检查并发安全。',
               rooms: ['Eval 算法讨论交流群'],
               disabled: false,
@@ -151,7 +151,7 @@ describe('Persona draft, template fill, and Identity.md preview', () => {
             createElement(IdentityMarkdownSheet, {
               name: '专业 Reviewer',
               description: '代码与算法评审',
-              persona: { style: 'rigorous', voice: '克制敏锐', boundaries: '不越权合入' },
+              persona: { style: 'rigorous', response: 'evidence', voice: '克制敏锐', boundaries: '不越权合入' },
               instructions: '重点检查并发安全。',
               rooms: ['Eval 算法讨论交流群'],
             }),
@@ -163,6 +163,8 @@ describe('Persona draft, template fill, and Identity.md preview', () => {
       expect(pre).toContain('严谨审慎')
       expect(pre).toContain('克制敏锐')
       expect(pre).toContain('不越权合入')
+      expect(pre).toContain('先区分已经验证的结果')
+      expect(pre).not.toContain('第一人称，结论先行')
       expect(pre).toContain('「Eval 算法讨论交流群」')
       expect(pre).toContain('重点检查并发安全。')
 
@@ -171,7 +173,7 @@ describe('Persona draft, template fill, and Identity.md preview', () => {
       )
       expect(conciseBtn).toBeDefined()
       act(() => conciseBtn!.click())
-      expect(onChange).toHaveBeenCalledWith({ style: 'concise', voice: '克制敏锐' })
+      expect(onChange).toHaveBeenCalledWith({ style: 'concise', response: 'evidence', voice: '克制敏锐' })
     } finally {
       act(() => root.unmount())
     }
@@ -307,6 +309,7 @@ describe('MemoryTab shared user profile, core pinning, categories, and trusted b
     expect(colleagueGreeting('专业 Reviewer', '代码与算法评审搭档')).toBe('我是 专业 Reviewer，你的代码与算法评审搭档。')
     expect(colleagueGreeting('架构师', '专注并发竞态与存储边界审查')).toBe('我是 架构师，专注并发竞态与存储边界审查。')
     expect(colleagueGreeting('资料助手', '查资料，写成一页摘要')).toBe('我是 资料助手，主要帮你查资料，写成一页摘要。')
+    expect(colleagueGreeting('岚', '移动端体验与可用性评审')).toBe('我是 岚，负责移动端体验与可用性评审。')
     expect(colleagueGreeting('助手', '')).toBe('我是 助手，随时可以把接下来要推进的事交给我。')
 
     const roleActions = openingActions({

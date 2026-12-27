@@ -1,4 +1,5 @@
 import {
+  projectTreeOf,
   waitKindOf,
   type AgentRoomSummary,
   type AppSnapshot,
@@ -127,6 +128,7 @@ function roomRow(room: AgentRoomSummary): ComputerRoom {
   const waiting = room.attention?.kind
   return {
     id: room.id,
+    ...(room.workspaceId ? { workspaceId: room.workspaceId } : {}),
     title: room.title,
     status: waiting === 'failed' ? 'failed' : waiting ? 'waiting' : room.activeSpeaker || room.activeSpeakers?.length ? 'running' : 'idle',
     updatedAt: room.updatedAt,
@@ -150,6 +152,30 @@ export function computerDirectory(
   } = {},
 ) {
   const byId = new Map(snapshot.tasks.map(task => [task.id, task]))
+  const { children, grouped } = projectTreeOf({
+    tasks: snapshot.tasks,
+    items: snapshot.items,
+    agentRooms: undefined,
+    projectCoordinators: snapshot.device.scopes.includes('view')
+      ? snapshot.projectCoordinators?.filter(
+          project =>
+            snapshot.device.dataScope === 'all' || (snapshot.device.dataScope === 'files' && !project.coordinator?.sharePersonalMemory),
+        )
+      : undefined,
+  })
+  // Aggregate before cutting the session page. Only counts cross the directory boundary.
+  const projectActivity = [...children].flatMap(([id, row]) => {
+    const lead = row.coordinator?.coordinator
+    if (!row.attention && !row.running && !lead) return []
+    return [
+      {
+        id,
+        ...(row.attention ? { waiting: row.attention } : {}),
+        ...(row.running ? { running: row.running } : {}),
+        ...(lead ? { hasCoordinator: true as const } : {}),
+      },
+    ]
+  })
   const marks = new Map<string, string | undefined>()
   const markOf = ({ harnessId }: TaskSummary) => {
     if (!harnessId || !context.mark) return undefined
@@ -161,7 +187,9 @@ export function computerDirectory(
     snapshot.device.dataScope === 'all' && snapshot.device.scopes.includes('view') && snapshot.customAgents
       ? [...(snapshot.generalAgent ? [snapshot.generalAgent] : []), ...snapshot.customAgents].slice(0, MAX_NAMES)
       : undefined
-  const sessions = snapshot.tasks.filter(task => !task.archived && !task.agent && !task.generalChat && !task.reviewOf && !task.roomOf)
+  const sessions = snapshot.tasks.filter(
+    task => !task.archived && !task.agent && !task.generalChat && !task.reviewOf && !task.roomOf && !task.projectCoordinatorOf,
+  )
   sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
   const cursor = context.after ? sessions.findIndex(task => task.id === context.after) : undefined
   const offset = cursor === undefined ? 0 : cursor < 0 ? sessions.length : cursor + 1
@@ -180,6 +208,7 @@ export function computerDirectory(
         updatedAt: task.updatedAt,
         ...(needed ? { title: [...task.title].slice(0, 80).join('') } : {}),
         ...(mark ? { mark } : {}),
+        ...(grouped.has(task.id) ? { background: true as const } : {}),
         ...(task.archived ? { archived: true } : {}),
         ...(task.roomOf ? { roomOf: {} } : {}),
         ...(task.reviewOf ? { reviewOf: {} } : {}),
@@ -226,6 +255,7 @@ export function computerDirectory(
   const directory = {
     version: 1,
     sessionIds: page.map(task => task.id),
+    ...(projectActivity.length ? { projectActivity } : {}),
     hasMore: offset + PAGE_SIZE < sessions.length,
     ...(timezone ? { timezone } : {}),
     ...(agents

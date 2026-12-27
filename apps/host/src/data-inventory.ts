@@ -53,7 +53,7 @@ export function dataKinds(): Array<Omit<DataKind, 'bytes' | 'files' | 'truncated
     },
     memory: {
       label: '我的 Agent 与记忆',
-      entries: ['agents'],
+      entries: ['agents', 'projects'],
       retention: `一直保留，直到删除；删除的记忆可撤销 ${MEMORY_UNDO_DAYS} 天，之后文字删去`,
     },
     work: { label: '待办与讨论', entries: ['work'], retention: '一直保留，直到删除待办' },

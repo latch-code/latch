@@ -1071,7 +1071,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await background.getByText('保持唤醒中：有会话在运行', { exact: true }).waitFor()
       await closeSettings(general)
       // 显示 › 我的 Agent and Code move the window between the two places, as ⇧⌘2 and ⇧⌘1 do.
-      const place = (name: string) => page.getByRole('radio', { name, exact: true }).first()
+      const place = (name: string) =>
+        page.getByRole('radio', { name: name === 'Code' ? '项目与代码' : 'Agent 与聊天室', exact: true }).first()
       const shell = application!
       // The page has said it has the two places, so the items are on.
       await expect.poll(() => shell.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('space-agents')?.enabled)).toBe(true)

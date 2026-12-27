@@ -8,7 +8,7 @@ import { useFileMentions, type ConversationMentions, type FileMentionChoice, typ
 import type { AttachmentDraftController } from '../hooks/useAttachments.ts'
 import type { MenuSection } from '../components/overlays.tsx'
 import { AttachmentButton, AttachmentDrafts, pasteAttachments, dropAttachments } from './AttachmentDrafts.tsx'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AtSign, ListPlus, Slash } from 'lucide-react'
 import type { PromptTemplate, SessionCommand, SessionSkill, ShortcutChord } from '@latch-code/protocol'
 import { fromInput, type PendingSubmission } from '../core/api.ts'
@@ -49,6 +49,7 @@ import {
   DrawerStack,
   Kbd,
   Menu,
+  MenuFooterNote,
   type MenuTriggerProps,
 } from '@latch-code/ui'
 
@@ -244,6 +245,7 @@ export function Composer({
   confirmation,
   over,
   queueable = false,
+  queueNotice,
   steerable = false,
   attachmentsHeld = false,
   queueTray,
@@ -266,6 +268,8 @@ export function Composer({
   covered = false,
 }: {
   queueable?: boolean
+  /** What queuing would change for this conversation, while it is an available action. */
+  queueNotice?: string | undefined
   /** The running turn can take this draft immediately. */
   steerable?: boolean
   /** The running turn would take this draft without its attachments: why it waits, when it does. */
@@ -569,6 +573,8 @@ export function Composer({
           : round
             ? canSend && round.ready
             : canSend && !empty && (!run || queueDraft))
+  const queueNoticeId = useId()
+  const queueNote = queueNotice && queueable && queueDraft && sendable && !dictating ? { id: queueNoticeId, text: queueNotice } : undefined
   const dualDelivery = queueable && steerable && !!onQueue
   const chooseDelivery = queueDraft && dualDelivery
   const defaultQueue = !steerable || (chooseDelivery && followUpDefault === 'queue')
@@ -956,6 +962,7 @@ export function Composer({
       ) : chords ? (
         <FollowUpButton
           defaultQueue={defaultQueue}
+          queueNote={queueNote}
           held={heldAction === null ? undefined : heldAction === 'queue'}
           sendable={sendable}
           coarse={coarse}
@@ -1205,6 +1212,11 @@ export function Composer({
             </div>
           )}
           {input}
+          {queueNote && (
+            <p className="composer-queue-note" role="note" id={queueNote.id}>
+              {queueNote.text}
+            </p>
+          )}
           {showDictation && !covered && <ComposerDictationStatus dictation={dictation} />}
           {/* The text, then one line: 「+」, slash and the Harness at its start; the one entry, 「⋯」 and send at its end. */}
           <div className="composer-toolbar" data-dictating={dictating ? '' : undefined}>
@@ -1255,6 +1267,7 @@ export function Composer({
 
 function FollowUpButton({
   defaultQueue,
+  queueNote,
   held,
   sendable,
   coarse,
@@ -1266,6 +1279,7 @@ function FollowUpButton({
   choices,
 }: {
   defaultQueue: boolean
+  queueNote: { id: string; text: string } | undefined
   /** A modifier is held: what Enter with it does, queue (`true`) or send now; the button's name stays the default. */
   held?: boolean | undefined
   sendable: boolean
@@ -1286,6 +1300,7 @@ function FollowUpButton({
       type="submit"
       className="send-button queue-button"
       aria-label={defaultQueue ? COPY.queueSend : COPY.sendNow}
+      aria-describedby={queueNote?.id}
       aria-keyshortcuts={menu ? 'ArrowDown' : undefined}
       aria-disabled={!sendable || undefined}
       onClick={event => {
@@ -1336,6 +1351,7 @@ function FollowUpButton({
       align="end"
       size="sm"
       trigger={button}
+      footer={queueNote && <MenuFooterNote>{queueNote.text}</MenuFooterNote>}
       sections={[
         {
           id: 'delivery',

@@ -19,10 +19,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +40,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -64,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +87,8 @@ fun InboxAndBoardScreen(
   state: LatchUiState,
   onSelectSession: (sessionId: String, shelfId: String?) -> Unit,
   onSelectSubView: (CodeSubView) -> Unit,
+  onSelectProject: (String) -> Unit,
+  onPinProject: (String) -> Unit,
   onSearchChange: (String) -> Unit,
   onToggleBoardLayout: () -> Unit,
   onSwitchComputer: (String) -> Unit,
@@ -421,7 +427,7 @@ fun InboxAndBoardScreen(
     }
 
     // Window-free Pending Control Bar (`cancel` / `reject` awaiting Host receipt)
-    state.pendingControls.firstOrNull()?.let { ctrl ->
+    state.pendingControls.firstOrNull { it.requestId !in state.stopsInFlight }?.let { ctrl ->
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -457,6 +463,8 @@ fun InboxAndBoardScreen(
       SessionsGroupedList(
         state = state,
         onSelectSession = onSelectSession,
+        onSelectProject = onSelectProject,
+        onPinProject = onPinProject,
         onTogglePin = onTogglePin,
         onToggleArchive = onToggleArchive,
         onRequestRename = { renameTarget = it },
@@ -488,7 +496,8 @@ fun InboxAndBoardScreen(
       isZh = isZh,
       onOpenItem = { item ->
         notificationsSheetOpen = false
-        if (item.agentId != null) onOpenAgentFromNotification(item.agentId)
+        if (item.projectId != null) onSelectProject(item.projectId)
+        else if (item.agentId != null) onOpenAgentFromNotification(item.agentId)
         else if (item.sessionId != null) onSelectSession(item.sessionId, "waiting")
         else onSelectSubView(CodeSubView.BOARD)
       },
@@ -660,10 +669,12 @@ private data class InboxShelfModel(
   val collapsible: Boolean = false,
   val count: Int,
   val rows: List<ShelfRowEntry>,
+  val projectId: String? = null,
 )
 
 private fun buildInboxShelves(
   sessions: List<SessionSummaryItem>,
+  projects: List<Pair<String, String>>,
   query: String,
   showArchived: Boolean,
   collapsedTeams: Set<String>,
@@ -676,7 +687,7 @@ private fun buildInboxShelves(
       s.customAgentId == null &&
       (q.isEmpty() || s.title.lowercase().contains(q) || s.projectName.lowercase().contains(q) || s.harnessId.lowercase().contains(q))
   }
-  if (eligible.isEmpty()) return emptyList<InboxShelfModel>() to archivedTotal
+  if (eligible.isEmpty() && (projects.isEmpty() || showArchived)) return emptyList<InboxShelfModel>() to archivedTotal
 
   val membersByLead = eligible.filter { it.parentTeamLeadId != null }.groupBy { it.parentTeamLeadId!! }
   val leadIdsInList = eligible.map { it.id }.toSet()
@@ -760,23 +771,25 @@ private fun buildInboxShelves(
 
   val rest = eligible.filter { it.waitKind == null && !it.pinned && it.status != "running" }
   val unassignedLabel = if (isZh) "对话" else "Conversations"
-  val byProject = rest.groupBy { s ->
-    if (s.workspaceId == null && (s.projectName == "对话" || s.projectName == "默认工作区")) unassignedLabel else s.projectName
+  val saved = projects.filter { it.first != "default" }.distinctBy { it.first }
+  val grouped = rest.groupBy { it.workspaceId?.takeUnless { id -> id == "default" } }
+  val known = saved.mapTo(HashSet()) { it.first }
+  for ((projectId, name) in saved) {
+    val list = grouped[projectId].orEmpty()
+    if (list.isEmpty() && (showArchived || (q.isNotEmpty() && !name.lowercase().contains(q)))) continue
+    val shelfId = "project:" + projectId
+    shelves.add(InboxShelfModel(
+      id = shelfId, title = name, projectId = projectId, collapsible = list.isNotEmpty(), count = list.size,
+      rows = expandWithTeamChildren(shelfId, list),
+    ))
   }
-  for ((projName, list) in byProject) {
-    val shelfId = "proj:$projName"
-    val rows = expandWithTeamChildren(shelfId, list)
-    if (rows.isNotEmpty()) {
-      shelves.add(
-        InboxShelfModel(
-          id = shelfId,
-          title = projName,
-          collapsible = true,
-          count = list.size,
-          rows = rows,
-        ),
-      )
-    }
+  for ((projectId, list) in grouped) {
+    if (projectId != null && projectId in known) continue
+    val name = if (projectId == null) unassignedLabel else list.first().projectName
+    val shelfId = "unlisted:" + (projectId ?: "default")
+    shelves.add(InboxShelfModel(
+      id = shelfId, title = name, collapsible = true, count = list.size, rows = expandWithTeamChildren(shelfId, list),
+    ))
   }
   return shelves to archivedTotal
 }
@@ -784,6 +797,8 @@ private fun buildInboxShelves(
 @Composable
 private fun SessionsGroupedList(
   state: LatchUiState,
+  onSelectProject: (String) -> Unit,
+  onPinProject: (String) -> Unit,
   onSelectSession: (String, String?) -> Unit,
   onTogglePin: (SessionSummaryItem) -> Unit,
   onToggleArchive: (SessionSummaryItem) -> Unit,
@@ -799,6 +814,7 @@ private fun SessionsGroupedList(
   val isZh = state.isZh
   val (shelves, archivedCount) = remember(
     state.sessions,
+    state.availableProjects,
     state.searchQuery,
     state.showArchivedSessions,
     state.collapsedTeams,
@@ -806,6 +822,7 @@ private fun SessionsGroupedList(
   ) {
     buildInboxShelves(
       sessions = state.sessions,
+      projects = state.availableProjects,
       query = state.searchQuery,
       showArchived = state.showArchivedSessions,
       collapsedTeams = state.collapsedTeams,
@@ -813,6 +830,10 @@ private fun SessionsGroupedList(
     )
   }
 
+  val pinnedProjects = remember(state.projectPins, state.availableProjects) {
+    val names = state.availableProjects.toMap()
+    state.projectPins.orEmpty().mapNotNull { id -> names[id]?.let { id to it } }
+  }
   val listState = rememberLazyListState()
   val topVisibleSessionIds by remember(shelves) {
     derivedStateOf {
@@ -862,7 +883,13 @@ private fun SessionsGroupedList(
     contentPadding = PaddingValues(vertical = 6.dp),
   ) {
     val filtering = state.searchQuery.isNotBlank()
-    shelves.forEach { shelf ->
+    val pinIndex = if (shelves.firstOrNull()?.id == "waiting") 1 else 0
+    shelves.forEachIndexed { index, shelf ->
+      if (!filtering && !state.showArchivedSessions && pinnedProjects.isNotEmpty() && index == pinIndex) {
+        item(key = "project_shortcuts") {
+          ProjectShortcuts(pinnedProjects, state.projectId, isZh, onSelectProject)
+        }
+      }
       val collapsed = !filtering && shelf.collapsible && shelf.id in state.collapsedShelves
       item(key = "hdr_${shelf.id}", contentType = "shelf_header") {
         val hdrColor = when {
@@ -877,6 +904,13 @@ private fun SessionsGroupedList(
           collapsible = shelf.collapsible && !filtering,
           collapsed = collapsed,
           onToggle = { onToggleShelfCollapsed(shelf.id) },
+          onOpen = shelf.projectId?.let { id -> { onSelectProject(id) } },
+          onPin = shelf.projectId?.takeIf { state.projectPins != null }?.let { id -> { onPinProject(id) } },
+          pinned = shelf.projectId in state.projectPins.orEmpty(),
+          pinEnabled = !state.projectPinBusy && state.connectionState in listOf("direct", "relay"),
+          waiting = state.projectLeads[shelf.projectId]?.waiting == true,
+          current = shelf.projectId != null && shelf.projectId == state.projectId,
+          isZh = isZh,
         )
       }
       if (!collapsed) {
@@ -885,7 +919,7 @@ private fun SessionsGroupedList(
           key = { "${it.shelfId}_${it.session.id}" },
           contentType = { "session_row" },
         ) { entry ->
-          val isSelected = entry.session.id == state.selectedSessionId &&
+          val isSelected = state.projectId == null && entry.session.id == state.selectedSessionId &&
             (state.selectedShelfId == null || state.selectedShelfId == entry.shelfId)
           SessionRowCard(
             entry = entry,
@@ -927,6 +961,43 @@ private fun SessionsGroupedList(
 }
 
 @Composable
+private fun ProjectShortcuts(projects: List<Pair<String, String>>, current: String?, isZh: Boolean, open: (String) -> Unit) {
+  val colors = LocalLatchColors.current
+  Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp)) {
+    Text(if (isZh) "置顶项目" else "Pinned projects", color = colors.muted, style = MaterialTheme.typography.labelMedium,
+      modifier = Modifier.padding(start = 16.dp, bottom = 4.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      for ((id, title) in projects) {
+        Row(
+          Modifier.clip(RoundedCornerShape(12.dp)).background(if (current == id) colors.rowSelectedFill else colors.sunken)
+            .clickable { open(id) }.semantics { selected = current == id; contentDescription = (if (isZh) "打开置顶项目 " else "Open pinned project ") + title }
+            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+          verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          ProjectPin(true, colors.ink)
+          Text(title, style = MaterialTheme.typography.titleSmall, color = colors.ink, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ProjectPin(pinned: Boolean, color: Color) {
+  Canvas(Modifier.size(18.dp)) {
+    val u = size.minDimension / 18f
+    val pin = Path().apply {
+      moveTo(4.5f*u, 2*u); lineTo(13.5f*u, 2*u); lineTo(12*u, 4*u); lineTo(12*u, 8*u)
+      lineTo(15*u, 11.5f*u); lineTo(3*u, 11.5f*u); lineTo(6*u, 8*u); lineTo(6*u, 4*u); close()
+    }
+    if (pinned) drawPath(pin, color)
+    drawPath(pin, color, style = Stroke(1.3f*u))
+    drawLine(color, Offset(9*u, 12*u), Offset(9*u, 16*u), 1.4f*u, cap = StrokeCap.Round)
+  }
+}
+
+@Composable
 private fun ShelfHeaderRow(
   title: String,
   count: Int,
@@ -934,28 +1005,62 @@ private fun ShelfHeaderRow(
   collapsible: Boolean,
   collapsed: Boolean,
   onToggle: () -> Unit,
+  onOpen: (() -> Unit)? = null,
+  onPin: (() -> Unit)? = null,
+  pinned: Boolean = false,
+  pinEnabled: Boolean = false,
+  waiting: Boolean = false,
+  current: Boolean = false,
+  isZh: Boolean = true,
 ) {
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .then(if (collapsible) Modifier.clickable(onClick = onToggle) else Modifier)
-      .padding(horizontal = 16.dp, vertical = 6.dp),
+      .then(if (current) Modifier.padding(horizontal = 8.dp).clip(RoundedCornerShape(12.dp))
+        .background(LocalLatchColors.current.rowSelectedFill) else Modifier)
+      .then(if (collapsible && onOpen == null) Modifier.clickable(onClick = onToggle) else Modifier)
+      .padding(horizontal = if (onOpen != null && collapsible) 4.dp else 16.dp, vertical = if (onOpen == null) 6.dp else 0.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     if (collapsible) {
       Icon(
         imageVector = if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
-        contentDescription = null,
+        contentDescription = if (onOpen == null) null else if (isZh) (if (collapsed) "展开" else "折叠") + title else (if (collapsed) "Expand " else "Collapse ") + title,
         tint = color,
-        modifier = Modifier.size(16.dp),
+        modifier = if (onOpen != null) Modifier.size(48.dp).clickable(onClick = onToggle).padding(14.dp) else Modifier.size(16.dp),
       )
       Spacer(Modifier.width(3.dp))
     }
-    Text(
-      text = "$title ($count)",
-      style = MaterialTheme.typography.labelMedium,
-      color = color,
-    )
+    Row(
+      modifier = Modifier.weight(1f).then(if (onOpen != null) Modifier.clickable(onClick = onOpen)
+        .heightIn(min = 48.dp).semantics {
+          selected = current
+          contentDescription = (if (isZh) "打开项目 " else "Open project ") + title
+        } else Modifier),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = if (onOpen == null) "$title ($count)" else title,
+        style = if (onOpen == null) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+        color = if (onOpen == null) color else LocalLatchColors.current.ink,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false),
+      )
+      if (onOpen != null) Text(
+        text = if (waiting) (if (isZh) "等你处理" else "Action")
+          else if (isZh) "$count 个会话" else if (count == 1) "1 session" else "$count sessions",
+        style = MaterialTheme.typography.labelSmall, color = if (waiting) LocalLatchColors.current.amber else color,
+        modifier = Modifier.padding(horizontal = 8.dp),
+      )
+    }
+    if (onPin != null) {
+      val action = if (isZh) (if (pinned) "取消置顶项目 " else "置顶项目 ") else if (pinned) "Unpin project " else "Pin project "
+      IconButton(onClick = onPin, enabled = pinEnabled, modifier = Modifier.size(48.dp).semantics { contentDescription = action + title }) {
+        val palette = LocalLatchColors.current
+        ProjectPin(pinned, if (!pinEnabled) palette.faint else if (pinned) palette.ink else palette.muted)
+      }
+    }
   }
 }
 
@@ -1216,6 +1321,8 @@ private fun WorkBoardView(
           .padding(horizontal = 14.dp, vertical = 8.dp)
           .clip(RoundedCornerShape(12.dp))
           .background(colors.amberSoft)
+          .heightIn(max = 224.dp)
+          .verticalScroll(rememberScrollState())
           .border(1.dp, colors.amber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
           .padding(12.dp),
       ) {
@@ -1230,6 +1337,12 @@ private fun WorkBoardView(
             Column(modifier = Modifier.weight(1f)) {
               Text(prop.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.ink)
               Text(prop.summary, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 2)
+            }
+            if (prop.review != null) {
+              TextButton(onClick = { onResolveProposal(prop, true) }) {
+                Text(if (isZh) "审阅" else "Review")
+              }
+              return@Row
             }
             TextButton(onClick = { onResolveProposal(prop, false) }, modifier = Modifier.heightIn(min = 40.dp)) {
               Text(if (isZh) "忽略" else "Dismiss", color = colors.muted)
@@ -1491,7 +1604,7 @@ private fun NotificationCenterBottomSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WorkItemDetailBottomSheet(
+internal fun WorkItemDetailBottomSheet(
   item: WorkBoardItem,
   isZh: Boolean,
   onSave: (title: String, prompt: String, note: String) -> Unit,
@@ -1573,20 +1686,32 @@ private fun WorkItemDetailBottomSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NewSessionBottomSheet(
+internal fun NewSessionBottomSheet(
   state: LatchUiState,
   seedWorkItem: WorkBoardItem?,
+  initialProjectId: String? = null,
+  initialPrompt: String? = null,
+  onPrompt: ((String) -> Unit)? = null,
   onDismiss: () -> Unit,
   onCreate: (prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean, workItemId: String?) -> Unit,
 ) {
   val colors = LocalLatchColors.current
   val isZh = state.isZh
-  var prompt by rememberSaveable(seedWorkItem?.id) {
-    mutableStateOf(seedWorkItem?.prompt?.ifBlank { seedWorkItem.title } ?: state.drafts["new"].orEmpty())
+  var prompt by remember(seedWorkItem?.id, initialProjectId, state.activeHostId) {
+    mutableStateOf(seedWorkItem?.prompt?.ifBlank { seedWorkItem.title } ?: initialPrompt ?: if (initialProjectId != null) "" else state.drafts["new"].orEmpty())
   }
-  var selectedHarness by rememberSaveable { mutableStateOf(state.availableHarnesses.firstOrNull() ?: "standard") }
-  var selectedWorkspaceId by rememberSaveable { mutableStateOf(state.availableProjects.firstOrNull()?.first) }
-  var useWorktree by rememberSaveable { mutableStateOf(false) }
+  var selectedHarness by rememberSaveable(state.activeHostId, initialProjectId) {
+    mutableStateOf(state.projectAccess?.harness?.takeIf { it in state.availableHarnesses } ?: state.availableHarnesses.firstOrNull() ?: "standard")
+  }
+  var selectedWorkspaceId by rememberSaveable(state.activeHostId, initialProjectId, seedWorkItem?.id) {
+    mutableStateOf(initialProjectId ?: seedWorkItem?.projectId ?: state.availableProjects.firstOrNull()?.first)
+  }
+  val missingProject = selectedWorkspaceId in state.unavailableProjects ||
+    (selectedWorkspaceId != null && state.availableProjects.none { it.first == selectedWorkspaceId })
+  val treeAvailable = !missingProject && selectedWorkspaceId != null && selectedWorkspaceId != "default"
+  var useWorktree by rememberSaveable(state.activeHostId, initialProjectId, seedWorkItem?.id, selectedWorkspaceId) {
+    mutableStateOf(treeAvailable && seedWorkItem?.newWorktree == true)
+  }
 
   ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.raised, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
     Column(
@@ -1638,7 +1763,7 @@ private fun NewSessionBottomSheet(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          state.availableProjects.forEach { (id, name) ->
+          state.availableProjects.filter { initialProjectId == null || it.first == initialProjectId }.forEach { (id, name) ->
             val sel = id == selectedWorkspaceId
             Box(
               modifier = Modifier
@@ -1656,18 +1781,26 @@ private fun NewSessionBottomSheet(
         }
       }
 
+      if (missingProject) {
+        Text(
+          if (initialProjectId != null) {
+            if (isZh) "项目目录暂不可用，请在电脑上检查文件夹。" else "Project folder unavailable. Check the folder on the computer."
+          } else if (isZh) "原项目已移除或暂不可用，请重新选择项目。" else "The original project is unavailable. Choose another project.",
+          style = MaterialTheme.typography.bodySmall, color = colors.amber, modifier = Modifier.padding(top = 6.dp),
+        )
+      }
       Spacer(Modifier.height(10.dp))
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .clickable { useWorktree = !useWorktree }
+          .clickable(enabled = treeAvailable) { useWorktree = !useWorktree }
           .heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Checkbox(checked = useWorktree, onCheckedChange = { useWorktree = it })
+        Checkbox(checked = useWorktree, enabled = treeAvailable, onCheckedChange = { useWorktree = it })
         Spacer(Modifier.width(6.dp))
         Text(
-          text = if (isZh) "在独立 Git Worktree 中运行（不干扰主目录）" else "Isolate in a new Git worktree",
+          text = if (isZh) "在新的 Git 工作树中运行" else "Use a new Git worktree",
           style = MaterialTheme.typography.bodyMedium,
           color = colors.ink,
         )
@@ -1676,7 +1809,7 @@ private fun NewSessionBottomSheet(
       Spacer(Modifier.height(8.dp))
       OutlinedTextField(
         value = prompt,
-        onValueChange = { prompt = it },
+        onValueChange = { prompt = it; onPrompt?.invoke(it) },
         label = { Text(if (isZh) "任务描述或第一条指令" else "Prompt") },
         minLines = 3,
         maxLines = 6,
@@ -1689,7 +1822,8 @@ private fun NewSessionBottomSheet(
       Spacer(Modifier.height(14.dp))
       Button(
         onClick = { onCreate(prompt, selectedHarness, selectedWorkspaceId, useWorktree, seedWorkItem?.id) },
-        enabled = prompt.isNotBlank(),
+        enabled = prompt.isNotBlank() && !state.projectBusy && state.pendingWrite == null && selectedHarness in state.availableHarnesses &&
+          !missingProject,
         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
         shape = RoundedCornerShape(999.dp),
         modifier = Modifier

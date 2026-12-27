@@ -76,7 +76,7 @@ export function useComputerNavigation({ layer = false, onSettings, onLeave }: Co
   const position = remoteStageActive && settledHostId ? registry?.positions.get(settledHostId) : undefined
   const activeRemoteSession = useMemo(() => {
     if (optimistic?.destination?.kind === 'session') return { hostId: optimistic.hostId, taskId: optimistic.destination.taskId }
-    if (!remoteStageActive || !settledHostId || !position?.taskId) return null
+    if (!remoteStageActive || !settledHostId || !position?.taskId || position.workspaceId || position.inbox) return null
     return { hostId: settledHostId, taskId: position.taskId }
   }, [optimistic, settledHostId, remoteStageActive, position])
 
@@ -262,19 +262,21 @@ export function useStageNavigation(
 ) {
   const registry = useHostRegistry()
   const [incoming, setIncoming] = useState<Incoming | null>(null)
-  const { space, taskId, roomId, agentId } = position
+  const { space, taskId, roomId, agentId, workspaceId, inbox } = position
   const onStage = Boolean(registry && hostId && registry.stageHostId === hostId)
   const report = registry?.reportPosition
   useLayoutEffect(() => {
     if (!report || !hostId) return undefined
     report(hostId, {
       space,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(inbox ? { inbox } : {}),
       ...(taskId ? { taskId } : {}),
       ...(agentId ? { agentId } : {}),
       ...(roomId ? { roomId } : {}),
     })
     return undefined
-  }, [report, hostId, space, taskId, roomId, agentId])
+  }, [report, hostId, space, taskId, roomId, agentId, workspaceId, inbox])
   useLayoutEffect(() => (report && hostId ? () => report(hostId, null) : undefined), [report, hostId])
   const taken = useRef(0)
   const tick = registry?.requestTick

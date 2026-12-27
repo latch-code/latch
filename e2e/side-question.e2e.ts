@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { openSession, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSession, reachable, settleShell } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -27,6 +27,7 @@ describe('/btw', () => {
       async *stream({ messages, signal }) {
         const prompt = String(messages.at(-1)?.content ?? '')
         prompts.push(prompt)
+        if (prompt === '后台任务提醒') throw new Error('本地测试任务失败')
         if (prompt.includes('长任务') || prompt.includes('第一问慢慢答')) {
           yield { type: 'text', text: prompt.includes('第一问慢慢答') ? '第一问正在回答' : '正在处理长任务' }
           await new Promise<void>((done, fail) => {
@@ -50,6 +51,7 @@ describe('/btw', () => {
       },
     }
     const host = await startTestHost({
+      hostName: '提问验收电脑',
       uiDir: resolve(process.env.LATCH_E2E_UI_DIR ?? 'dist/web'),
       plugins: [plugin],
       providerId: provider.id,
@@ -208,7 +210,32 @@ describe('/btw', () => {
         await narrow.keyboard.press('Escape')
         await askAgain.waitFor({ state: 'hidden' })
         expect(await promptValue(box)).toBe('/btw 保留这条第二问')
-        if (width === 390) await narrow.getByRole('button', { name: '查看旁支提问', exact: true }).click()
+        if (width === 390) {
+          // A persistent notice from another session must not intercept the way back, even with the keyboard's shorter viewport.
+          await owner.json('tasks', { method: 'POST', body: { prompt: '后台任务提醒', mode: 'chat', requestId: randomUUID() } })
+          const notice = narrow.locator('.toast:not([data-leaving])').filter({ hasText: '另一个会话需要你查看' })
+          await notice.waitFor()
+          const resume = narrow.getByRole('button', { name: '查看旁支提问', exact: true })
+          for (const size of [
+            { width: 320, height: 568 },
+            { width: 390, height: 900 },
+          ]) {
+            await narrow.setViewportSize(size)
+            await settleShell(narrow)
+            await expect
+              .poll(async () => {
+                const [card, target] = await Promise.all([notice.boundingBox(), resume.boundingBox()])
+                return !!card && !!target && card.y >= 0 && card.y + card.height <= target.y
+              })
+              .toBe(true)
+            await reachable(resume, { touchTarget: true })
+            await noHorizontalOverflow(narrow)
+            await narrow.screenshot({ path: `${OUT}/resume-notice-${size.width}.png`, animations: 'disabled' })
+          }
+          await resume.click()
+          await reachable(side.getByRole('button', { name: '打开为会话', exact: true }))
+          await notice.locator('.ui-toast-close').click()
+        }
         await side.getByText('旁支回答：这是 Latch 的测试项目。').waitFor()
         await side.getByRole('button', { name: '关闭并归档', exact: true }).click()
         await side.waitFor({ state: 'detached' })

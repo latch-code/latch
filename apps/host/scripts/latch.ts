@@ -155,6 +155,7 @@ function runningMessage(program?: 'latch' | 'pnpm latch'): string {
   return `Host 正在运行，请先停止（${cliStopCommand(program)}）`
 }
 const PROJECT_RUNNING = 'Host 正在运行。请在 Latch 桌面端添加，或先停止 Host。'
+const PROJECT_REMOVAL = '项目文件和会话记录保留。已有会话不能继续，原统筹和记忆不再从工作台打开。重新添加会创建独立项目。'
 const PROJECT_REMOVE_RUNNING = 'Host 正在运行。请在 Latch 的「设置 → 项目」中移除，或先停止 Host。'
 const OFFLINE_WARNING = '离线连接依赖本机此刻没有恶意的同用户进程。只在无法使用本机确认时使用。'
 const UNPINNED = '本机确认组件尚未记录。请先在这台电脑上打开一次 Latch，或停止 Host 后重试。'
@@ -2205,13 +2206,13 @@ async function addProjectFolders(
     })
     for (const refusal of plan.refused) io.stderr.write(`没有加入 ${refusal.path}：${refusal.message}\n`)
     if (plan.added.length === 0) throw new CliError('选择的文件夹都没有加入')
-    const created = record
-      ? undefined
-      : newProject({
-          ...(name !== undefined ? { name } : {}),
-          folders: plan.folders,
-          taken: ['default', ...settings.workspaces.map(item => item.id)],
-        })
+    const makeProject = (history?: Iterable<string>) =>
+      newProject({
+        ...(name !== undefined ? { name } : {}),
+        folders: plan.folders,
+        taken: config.reservedWorkspaceIds(history),
+      })
+    let created = record ? undefined : makeProject()
     out(record ? `将把这些文件夹加入项目「${record.name}」（${record.id}）：` : `将用这些文件夹新建项目「${created!.name}」：`)
     for (const folder of plan.added) out(`  ${folder.path}${folder === plan.folders[0] ? '（主文件夹）' : ''}`)
     out('Latch 内置不经询问就能读取其中的文件，读到的内容会发给模型服务。')
@@ -2223,6 +2224,7 @@ async function addProjectFolders(
     await refuseRunningHost(dataDir, PROJECT_RUNNING)
     const audit = await AuditLog.open(join(dataDir, 'audit'))
     try {
+      if (created) created = makeProject(audit.recordedProjectIds())
       const seqs: number[] = []
       const failed = async () => {
         for (const refSeq of seqs) await audit.append({ action: 'action.failed', actor: CLI_ACTOR, detail: { refSeq } }).catch(() => {})
@@ -2332,6 +2334,7 @@ async function removeProjectFolder(
     if (live) {
       const ask = !fromStdin && io.stdout.isTTY ? io.confirm : undefined
       if (!fromStdin && !ask && !flags.has('--yes')) throw new CliError('移除需要确认：在终端中运行，或加上 --yes')
+      if (!fromStdin && !flags.has('--yes')) out(PROJECT_REMOVAL)
       if (!fromStdin && !flags.has('--yes') && !(await ask!(`确认移除项目 ${projectId}？[y/N] `))) {
         out('已取消，没有改动。')
         return false
@@ -2366,7 +2369,7 @@ async function removeProjectFolder(
       if (!verdict.ok) throw new CliError(verdict.error.message)
     }
     out(folder ? `将从项目「${record.name}」中移除 ${record.folders[index].path}。` : `将移除项目「${record.name}」（${record.id}）。`)
-    out('文件夹中的文件不会被删除；用到它的已有会话不能继续。')
+    out(folder ? '文件夹中的文件不会被删除；用到它的已有会话不能继续。' : PROJECT_REMOVAL)
     if (!flags.has('--yes') && !(await ask!('确认移除？[y/N] '))) {
       out('已取消，没有改动。')
       return false

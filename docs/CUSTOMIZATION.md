@@ -260,3 +260,9 @@ Host 的文档已经是默认外观时，按键与 `#safe` 不进入安全模式
 | 改键后的匹配与显示、默认键不变、记录、结果未知后重试同一请求 | `apps/web/test/shortcut-bindings.test.ts`、`apps/web/test/workbench-shortcuts.test.ts` |
 | 菜单的 Code 与我的 Agent 用聚焦窗口的键，保留键与页面一致 | `apps/desktop/test/menu-shortcuts.test.ts` |
 | 浏览器与桌面端里改键、使用、刷新后仍在、恢复默认 | `e2e/shortcuts-rebind.e2e.ts`、`e2e/desktop-shortcuts.e2e.ts` |
+
+## 项目导航偏好
+
+`latch.preferences.sidebarLens` 保存正在浏览的列表。`projectPinsByComputer` 以本机 Host、设备、目标 Host、目标类型与 ID 去重，最多 128 项。只保存标识，标题与可执行操作从当前有权读取的目录解析。默认目录不能置顶，当前电脑的会话仍使用 Host 的置顶。切换电脑或撤销权限不能靠偏好恢复旧内容。
+
+项目任务的上次查看时间按来源、设备、Host、项目和数据范围分开保存，使用完整列表的 Host 时间。它与 Agent 页手动设置的阅读标记互不覆盖。这些数据都不参与外观文档或插件配置。

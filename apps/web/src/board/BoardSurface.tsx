@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   CARD_NOTE_CHARS,
   escapeSecurityText,
+  isBackingSession,
   type BoardGroup,
   type ComputerSummary,
   type TaskSummary,
@@ -256,7 +257,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
       if (liveSnapshot) {
         const remoteWorkspaces = liveSnapshot.catalog?.workspaces ?? []
         for (const task of liveSnapshot.tasks) {
-          if (task.archived || task.reviewOf || task.roomOf || task.teamOf) continue
+          if (task.archived || isBackingSession(task) || task.teamOf) continue
           const syntheticId = `${computer.hostId}::${task.id}`
           const projectName = remoteWorkspaces.find(ws => ws.id === task.workspaceId && ws.id !== 'default')?.name
           meta.set(syntheticId, {

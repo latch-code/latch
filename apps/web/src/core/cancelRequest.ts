@@ -1,4 +1,13 @@
+import type { AppSnapshot } from '@latch-code/protocol'
 import { isUncertain, newRequestId } from './api.ts'
+
+/** Files-only readers see the coordinator run in the project summary, without its private backing task. */
+export function visibleRun(snapshot: Pick<AppSnapshot, 'tasks' | 'projectCoordinators'>, sessionId: string) {
+  return (
+    snapshot.tasks.find(task => task.id === sessionId)
+    ?? snapshot.projectCoordinators?.find(project => project.coordinator?.sessionId === sessionId)?.coordinator
+  )
+}
 
 type CancelBody = { requestId: string; runId?: string }
 
@@ -32,6 +41,27 @@ export class CancelRequests {
     else this.pending.delete(sessionId)
     return true
   }
+}
+
+/** A successful HTTP status cannot confirm an unrelated stop. Hosts predating receipts return only accepted. */
+export function confirmedCancel(value: unknown, sessionId: string, body: CancelBody): ReturnType<typeof cancelAnswer> {
+  if (typeof value === 'object' && value !== null && 'accepted' in value && value.accepted === true) {
+    if (!('receipt' in value)) return undefined
+    const row = value.receipt
+    const answer = cancelAnswer(value)
+    if (
+      answer
+      && typeof row === 'object'
+      && row !== null
+      && 'sessionId' in row
+      && row.sessionId === sessionId
+      && 'requestId' in row
+      && row.requestId === body.requestId
+      && ('runId' in row ? row.runId : undefined) === body.runId
+    )
+      return answer
+  }
+  throw new Error('Unconfirmed stop receipt')
 }
 
 /**

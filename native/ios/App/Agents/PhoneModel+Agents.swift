@@ -308,6 +308,10 @@ extension PhoneModel {
             pending.removeAll { $0.requestId == write.requestId }
             windowCache.invalidateAgentParts()
             _ = await refresh()
+            if current == generation, privateSnapshot.accepts(content), lease?.valid == true,
+               PhoneProject.projectId(write) != nil, response["auditMissing"].bool {
+                notifyWarning("项目更改已生效，但未写入审计记录。")
+            }
             // Only the actual creation receipt supplies this identity; a retry away from the form never navigates.
             if current == generation, privateSnapshot.accepts(content), lease?.valid == true,
                PhoneHelperCreate.isCreation(write), let id = try? PhoneHelperCreate.createdId(response, for: write) {

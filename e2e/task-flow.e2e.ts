@@ -17,7 +17,7 @@ import type {
 import { FAKE_ACP_AGENT, installFakeGh } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 import { switchView } from './helpers/workbench.ts'
 
@@ -219,6 +219,36 @@ it('recovers a private proposal, reads its precise Agent turn and opens evidence
     await captures(page, '任务回复', exact.getByRole('button', { name: '收起', exact: true }))
     const reply = (await posts()).posts.at(-1)!.reply!
     const original = exact.getByRole('button', { name: '查看原回复' })
+    // An unrelated error remains visible while the reader scrolls back to the reply actions and draft.
+    await owner.confirmedJson('tasks', {
+      method: 'POST',
+      body: { prompt: 'crash 后台校验', harnessId: 'fake', mode: 'agent', workspaceId: workspace.id, requestId: randomUUID() },
+    })
+    const alert = page.locator('.toast:not([data-leaving])').filter({ hasText: '另一个会话需要你查看' })
+    await alert.waitFor()
+    const discussionPane = itemPage.locator('.item-page-body')
+    for (const size of [{ width: 390, height: 844 }, { width: 768, height: 1024 }, WIDE]) {
+      await page.setViewportSize(size)
+      await discussionPane.evaluate(node => {
+        node.scrollTop = 0
+      })
+      await settleShell(page)
+      await discussionPane.evaluate(node => {
+        node.scrollTop = node.scrollHeight
+      })
+      await settleShell(page)
+      const field = thread.locator('.item-thread-input')
+      await expect
+        .poll(async () => {
+          const [card, draft, actions] = await Promise.all([alert.boundingBox(), field.boundingBox(), original.boundingBox()])
+          return !!card && !!draft && !!actions && card.y >= 0 && card.y + card.height <= Math.min(draft.y, actions.y)
+        })
+        .toBe(true)
+      await reachable(input)
+      await reachable(original)
+      await page.screenshot({ path: join(OUT, `讨论提醒--${size.width}.png`), animations: 'disabled' })
+    }
+    await alert.locator('.ui-toast-close').click()
     await original.focus()
     const readingOffset = () =>
       original.evaluate(control => control.getBoundingClientRect().top - control.closest('.item-page-body')!.getBoundingClientRect().top)

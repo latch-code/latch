@@ -1334,6 +1334,32 @@ describe('latch CLI', () => {
     expect(await gone.latch('project', 'remove', 'shop', '--data-dir', dataDir)).toBe(0)
     expect((await HostConfig.open(dataDir)).settings().workspaces).toEqual([])
     expect((await auditActions(dataDir)).some(record => record.action === 'workspace.removed')).toBe(true)
+    for (const [name, path, id] of [
+      ['extra', 'extra', extraId],
+      ['Shop', 'api', 'shop'],
+    ] as const) {
+      const fresh = cli({ cwd: root })
+      expect(await fresh.latch('project', 'add', path, '--name', name, '--yes', '--data-dir', dataDir)).toBe(0)
+      const next = (await HostConfig.open(dataDir)).settings().workspaces.find(row => row.name === name)
+      expect(next?.path).toBe(join(root, path))
+      expect(next?.id).not.toBe(id)
+    }
+    // Upgraded Hosts can have an audit trail without any retirement records in settings.
+    const audit = await AuditLog.open(join(dataDir, 'audit'))
+    try {
+      await audit.append({
+        action: 'workspace.removed',
+        actor: { listener: 'cli', via: 'cli' },
+        target: 'legacy',
+        stepup: 'offline',
+        detail: { workspaceId: 'legacy', pathHash: '0'.repeat(64) },
+      })
+    } finally {
+      await audit.close()
+    }
+    await mkdir(join(root, 'legacy'))
+    expect(await cli({ cwd: root }).latch('project', 'add', 'legacy', '--yes', '--data-dir', dataDir)).toBe(0)
+    expect((await HostConfig.open(dataDir)).settings().workspaces.find(row => row.name === 'legacy')?.id).toBe('legacy-2')
   })
 
   it('verifies the audit chain and reports a tampered line', async () => {

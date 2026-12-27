@@ -143,6 +143,7 @@ function FoldedGatewayBoard({ layout }: { layout?: 'sheet' }) {
   }
   return (
     <PickerBoard
+      lazy
       label="模型"
       levelsLabel="思考"
       layout={layout}

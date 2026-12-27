@@ -45,6 +45,7 @@ export function permissionControlTip(view: PermissionView): string {
 export function ComposerPermission({
   permission,
   submitted,
+  lazy = false,
   named = false,
   awaited = false,
 }: {
@@ -52,6 +53,7 @@ export function ComposerPermission({
   submitted?: { view: PermissionView; hint: string } | undefined
   /** A session not started yet: the mode is named beside its glyph whatever it is. */
   named?: boolean
+  lazy?: boolean
   /** The session's detail, which tells its mode, is still being read: the control keeps its place, empty. */
   awaited?: boolean
 }) {
@@ -68,6 +70,7 @@ export function ComposerPermission({
   const label = escapeHiddenCharacters(view.label)
   return (
     <Popover
+      lazy={lazy || (named && !submitted)}
       label={COPY.permissions}
       size="sm"
       side="auto"

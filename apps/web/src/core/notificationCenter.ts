@@ -9,6 +9,7 @@ import {
   type HostNotificationItem,
   type NotificationCategory,
   type NotificationKind,
+  type ProjectCoordinatorSummary,
   type RunEnd,
   type TaskSummary,
 } from '@latch-code/protocol'
@@ -59,6 +60,8 @@ export interface NotificationLedgerState {
 
 export interface NotificationCenterSummary {
   entries: NotificationCenterEntry[]
+  /** Actionable entries past the bell's display limit. They stay in the work queue. */
+  overflow?: NotificationCenterEntry[]
   /** Unresolved decisions waiting for user action (approvals, plans, questions, proposals, stuck). */
   decisionCount: number
   /** Unresolved or unread session problems (failures, abnormal interruptions, unknown outcomes, paused schedules). */
@@ -222,6 +225,32 @@ export function notificationRelativeTime(iso: string, nowMs: number): string {
   if (diffHr < 24) return COPY.hoursAgo(diffHr)
   const diffDays = Math.floor(diffHr / 24)
   return COPY.daysAgo(diffDays)
+}
+
+// A summary can arrive before its corresponding body, even for another turn of the same conversation.
+// While streaming, updatedAt can change with every append, even when no new decision or outcome has arrived.
+export function projectReadKey(lead: ProjectCoordinatorSummary['coordinator']): string | undefined {
+  if (!lead?.sessionId) return undefined
+  return JSON.stringify([lead.sessionId, lead.status, lead.runId, lead.pendingQuestions, lead.status === 'running' ? null : lead.updatedAt])
+}
+
+/** Suppress only a duplicate completion bubble. Never acknowledge a decision, a problem or an unread body here. */
+export function readyInProject(
+  item: { category: NotificationCategory; sessionId?: string; at?: string },
+  lead: string | undefined,
+  handoffs: AppSnapshot['handoffs'],
+): boolean {
+  if (!lead || item.category !== 'ready' || !item.sessionId) return false
+  return (
+    item.sessionId === lead
+    || !!handoffs?.some(
+      handoff =>
+        handoff.sourceSessionId === lead
+        && handoff.targetSessionId === item.sessionId
+        && handoff.autoReturn
+        && (handoff.status === 'started' || (handoff.status === 'returned' && item.at !== undefined && handoff.updatedAt >= item.at)),
+    )
+  )
 }
 
 export function notificationLedgerKey(api: HostRef, deviceId: string): string {
@@ -685,27 +714,31 @@ export function buildNotificationCenter(
     }
   }
 
-  return summarizeNotificationEntries([...byEventId.values()])
+  // Sort: live unresolved decisions & unverified outcomes first, then active/unread problems, then unread ready, then newest timestamp.
+  const ordered = [...byEventId.values()].toSorted(byUrgency)
+  return summarizeCenter(ordered)
 }
 
-function summarizeNotificationEntries(candidates: readonly NotificationCenterEntry[]): NotificationCenterSummary {
-  const entryUrgency = (entry: NotificationCenterEntry): number => {
-    if (isActionRequiredEntry(entry)) return 3
-    if (!entry.unread) return 0
-    if (entry.kind === 'room-mention') return 2
-    return 1
-  }
-  const entries = [...candidates]
-    .toSorted((a, b) => {
-      const aUrgent = entryUrgency(a)
-      const bUrgent = entryUrgency(b)
-      if (aUrgent !== bUrgent) return bUrgent - aUrgent
-      if (aUrgent > 0 && CATEGORY_PRIORITY[a.category] !== CATEGORY_PRIORITY[b.category]) {
-        return CATEGORY_PRIORITY[b.category] - CATEGORY_PRIORITY[a.category]
-      }
-      return (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)
-    })
-    .slice(0, MAX_CENTER_ITEMS)
+export function needsReview(entry: NotificationCenterEntry) {
+  return isActionRequiredEntry(entry) || (entry.category === 'problem' && entry.unread)
+}
+export function queueEntries(summary: NotificationCenterSummary) {
+  return summary.overflow ? [...summary.entries, ...summary.overflow] : summary.entries
+}
+
+function byUrgency(a: NotificationCenterEntry, b: NotificationCenterEntry) {
+  const priority = (entry: NotificationCenterEntry) =>
+    isActionRequiredEntry(entry) ? 3 : !entry.unread ? 0 : entry.kind === 'room-mention' ? 2 : 1
+  const left = priority(a)
+  const right = priority(b)
+  if (left !== right) return right - left
+  if (left > 0 && a.category !== b.category) return CATEGORY_PRIORITY[b.category] - CATEGORY_PRIORITY[a.category]
+  return (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)
+}
+
+function summarizeCenter(ordered: NotificationCenterEntry[]) {
+  const entries = ordered.length <= MAX_CENTER_ITEMS ? ordered : ordered.slice(0, MAX_CENTER_ITEMS)
+  const overflow = ordered.length > MAX_CENTER_ITEMS ? ordered.slice(MAX_CENTER_ITEMS).filter(needsReview) : undefined
 
   let decisionCount = 0
   let problemCount = 0
@@ -720,6 +753,7 @@ function summarizeNotificationEntries(candidates: readonly NotificationCenterEnt
 
   return {
     entries,
+    ...(overflow?.length ? { overflow } : {}),
     decisionCount,
     problemCount,
     readyUnreadCount,
@@ -765,7 +799,7 @@ export function mergeRemoteNotifications(
   const readSet = new Set(options.ledger.readIds)
   const dismissedSet = new Set(options.ledger.dismissedIds)
   const coveredLocalRooms = new Set<string>()
-  for (const entry of local.entries) {
+  for (const entry of queueEntries(local)) {
     if (entry.roomId && entry.category === 'decision' && entry.active) coveredLocalRooms.add(entry.roomId)
   }
 
@@ -785,7 +819,7 @@ export function mergeRemoteNotifications(
         ledger: options.ledger,
         isSessionUnread: task => readySessionIds.has(task.id),
       })
-      for (const entry of summary.entries) {
+      for (const entry of queueEntries(summary)) {
         if (!entry.active && !entry.unread) continue
         const eventId = `host:${computer.hostId}:${entry.eventId}`
         const actionRequired = isActionRequiredEntry(entry)
@@ -858,5 +892,6 @@ export function mergeRemoteNotifications(
 
   if (remoteEntries.length === 0) return local
 
-  return summarizeNotificationEntries([...local.entries, ...remoteEntries])
+  const ordered = [...queueEntries(local), ...remoteEntries].toSorted(byUrgency)
+  return summarizeCenter(ordered)
 }

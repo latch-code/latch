@@ -51,6 +51,8 @@ export type ComputerDestination =
   /** `messageId`: the turn to show in it. */
   | { kind: 'session'; taskId: string; messageId?: string }
   | { kind: 'new-session'; workspaceId?: string }
+  | { kind: 'project'; workspaceId: string; itemId?: string }
+  | { kind: 'inbox'; key?: string }
   | { kind: 'agent'; agentId: string; tab?: 'home' | 'memory' | 'schedules' | 'settings' | 'code' | 'collaboration' }
   | { kind: 'new-agent' }
   | { kind: 'room'; roomId: string }
@@ -61,6 +63,8 @@ export type ComputerDestination =
 /** The visible right stage. Settings and other transient surfaces keep the underlying location. */
 export interface ComputerPosition {
   space: 'code' | 'agents'
+  workspaceId?: string
+  inbox?: true
   /** The session open there, also while its start page or board covers it. */
   taskId?: string
   agentId?: string
@@ -70,6 +74,9 @@ export interface ComputerPosition {
 export interface ComputerProject {
   id: string
   name: string
+  waiting?: number
+  running?: number
+  hasCoordinator?: true
 }
 
 export interface ComputerAgent {
@@ -86,6 +93,7 @@ export interface ComputerAgent {
 
 export interface ComputerRoom {
   id: string
+  workspaceId?: string
   title: string
   status: ComputerSessionStatus
   updatedAt: string
@@ -112,6 +120,8 @@ export interface ComputerScheduleSummary {
  */
 export interface ComputerSession {
   taskId: string
+  /** Placed under the project's background work by this computer's Host. */
+  background?: true
   /** One line of at most 80 characters; empty for an untitled session. */
   title: string
   status: ComputerSessionStatus

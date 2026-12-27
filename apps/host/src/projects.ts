@@ -84,8 +84,8 @@ export async function planFolders(input: {
 }
 
 /**
- * A new project record around planned folders: its ID never reuses one in `taken` (saved projects and
- * `remote.workspaces`). The ID comes from `idBase`, else the name, else the primary folder's basename.
+ * A new project record around planned folders: its ID never reuses one in `taken` (active and retired
+ * project identifiers). The ID comes from `idBase`, else the name, else the primary folder's basename.
  */
 export function newProject(input: {
   name?: string

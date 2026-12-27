@@ -21,13 +21,18 @@ const COPY = defineCopy(
 )
 
 /** A new project's files stay apart from the conversation still being read under Home. */
-export function DraftFilePanel({ shell, inline = false }: { shell: ShellState; inline?: boolean }) {
-  const { draftFileContext: context, draftFileTabs: tabs, draftFilesOpen: open, setDraftFilesOpen } = shell
+export function DraftFilePanel({ shell, inline = false, project = false }: { shell: ShellState; inline?: boolean; project?: boolean }) {
+  const { draftFileContext: context, draftFileTabs: tabs, setDraftFilesOpen } = shell
+  const open = shell.draftFilesOpen || (project && shell.canBrowseDraftFiles)
   if (!context || context.kind !== 'workspace') return null
   const workspace = shell.catalog?.workspaces.find(item => item.id === context.workspaceId)
   const folders = shell.access.local && shell.access.admin ? shellFolders(shell.api) : null
   const canCompose =
-    shell.inputId === null && shell.homeComposerState.gate.kind === 'open' && !shell.submission.pending && !shell.submission.sending
+    (!project || shell.directProjectInput)
+    && shell.inputId === null
+    && shell.homeComposerState.gate.kind === 'open'
+    && !shell.submission.pending
+    && !shell.submission.sending
   const onClose = () => setDraftFilesOpen(false)
   const content = open ? (
     <SessionPanels
@@ -39,6 +44,7 @@ export function DraftFilePanel({ shell, inline = false }: { shell: ShellState; i
       fileSearch={shell.catalog?.features?.fileSearch === true}
       contentSearch={shell.catalog?.features?.fileContentSearch === true}
       onSearchFiles={shell.searchFiles}
+      integratedFiles={project}
       open={['files']}
       active="files"
       files={tabs.tabs}

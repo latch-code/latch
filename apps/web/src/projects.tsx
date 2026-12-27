@@ -1,5 +1,13 @@
 import { BookOpen, Database, Folders, PenTool, Server, TestTubeDiagonal, Wrench } from 'lucide-react'
-import type { AppSnapshot, HarnessInfo, ProjectGlyph, TaskSummary, WorkspaceFolder, WorkspaceInfo } from '@latch-code/protocol'
+import {
+  isBackingSession,
+  type AppSnapshot,
+  type HarnessInfo,
+  type ProjectGlyph,
+  type TaskSummary,
+  type WorkspaceFolder,
+  type WorkspaceInfo,
+} from '@latch-code/protocol'
 import { Icon, type IconComponent, CodeGlyph, FolderGlyph, GlobeGlyph, PhoneGlyph } from '@latch-code/ui'
 import type { Brief } from './core/securityCopy.ts'
 import { basename } from './format.ts'
@@ -223,8 +231,7 @@ export function projectSessionCount(project: WorkspaceInfo, tasks: readonly Task
   const paths = new Set(projectFolders(project).map(folder => folder.path))
   return tasks.filter(
     task =>
-      !task.reviewOf
-      && !task.roomOf
+      !isBackingSession(task)
       && (task.workspaceId === project.id
         || ((task.workspaceId === undefined || task.workspaceId === 'default') && task.cwd !== undefined && paths.has(task.cwd))),
   ).length

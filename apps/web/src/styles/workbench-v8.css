@@ -577,6 +577,22 @@
 .home-headline .project-inline > .ui-value-picker-chevron {
   display: none;
 }
+.home-headline[data-missing-project] .project-inline.ui-value-picker {
+  min-height: 44px;
+  padding-inline: var(--sp-16);
+  gap: var(--sp-8);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.home-headline[data-missing-project] .project-inline.ui-value-picker:hover {
+  background: var(--hover);
+}
+.home-headline[data-missing-project] .project-inline > .ui-value-picker-chevron {
+  display: block;
+  opacity: 1;
+}
 .home-headline-sub {
   min-height: var(--lh-ui);
   margin: 0;
@@ -1066,7 +1082,7 @@ button.overview-agent-line:hover {
   display: none;
 }
 /* Use the available height before asking the user to scroll through what is open here. Other notices keep their own height. */
-.code-home-input:has(.harness-found[data-open], .remote-setup-card, .setup-card-panel) {
+.code-home-input:has(.harness-found[data-open], .remote-setup-card, .setup-card-panel, .project-destination-notice) {
   max-height: 100%;
 }
 .code-home-notices:has(> .harness-found) {
@@ -1909,6 +1925,13 @@ button.overview-agent-line:hover {
   }
   .code-home-input .workbench-home-demo {
     margin: var(--sp-8) var(--sp-12);
+  }
+  .code-home-notices > .project-destination-notice {
+    margin-inline: var(--sp-12);
+  }
+  .home-headline[data-missing-project] .home-headline-ask {
+    white-space: normal;
+    text-wrap: balance;
   }
   .workbench-home > .work-overview {
     padding-top: var(--sp-20);

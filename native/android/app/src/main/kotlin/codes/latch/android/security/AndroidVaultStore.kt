@@ -18,6 +18,7 @@ import codes.latch.core.OutboxCodec
 import codes.latch.core.PendingControlRecord
 import codes.latch.core.PendingWriteRecord
 import codes.latch.core.PreparedNativeDevice
+import codes.latch.core.ProjectRequests
 import codes.latch.core.VerificationLease
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -120,9 +121,19 @@ class AndroidVaultStore(context: Context) {
     return NativeConnectionMode.fromWire(loadPreferences().connectionModes[hostId])
   }
 
+  @Synchronized
+  fun projectPins(lease: VerificationLease): List<String> =
+    ProjectRequests.pins(vaultForHost(lease.hostId), lease.deviceId)
+
+  @Synchronized
+  fun pinProject(lease: VerificationLease, project: String, enabled: Boolean): List<String> {
+    check(loadDevices().any { !it.prepared && it.hostId == lease.hostId && it.deviceId == lease.deviceId })
+    return ProjectRequests.pin(vaultForHost(lease.hostId), lease, project, enabled)
+  }
+
   fun cacheSnapshotMetadata(hostId: String, snapshot: JsonObject) {
     try {
-      vaultForHost(hostId).write("snapshot", NativeJson.encode(snapshot))
+      vaultForHost(hostId).write("snapshot", NativeJson.encode(ProjectRequests.withoutProjectBodies(snapshot)))
     } catch (_: Exception) {
     }
   }
@@ -134,7 +145,7 @@ class AndroidVaultStore(context: Context) {
       null
     } ?: return null
     return try {
-      NativeJson.decode(bytes) as? JsonObject
+      (NativeJson.decode(bytes) as? JsonObject)?.let(ProjectRequests::withoutProjectBodies)
     } catch (_: Exception) {
       null
     }
@@ -176,39 +187,22 @@ class AndroidVaultStore(context: Context) {
   // --- Encrypted Pending-Write Outbox (`pending-index` + lease-gated `body-pending-*`) ---
 
   @Synchronized
-  fun savePendingWrite(hostId: String, record: PendingWriteRecord, lease: VerificationLease?) {
-    runCatching {
-      val vault = vaultForHost(hostId)
-      val current = OutboxCodec.decodePendingIndex(vault.read("pending-index")).filterNot { it.requestId == record.requestId }
-      vault.write("pending-index", OutboxCodec.encodePendingIndex(current + record.metadataIndexCopy()))
-      if (lease != null && lease.isActive()) {
-        val bodyName = "body-pending_" + LinkBytes.sha256Hex(record.requestId.encodeToByteArray()).take(24)
-        vault.write(bodyName, OutboxCodec.encodePendingBody(record), lease)
-      }
-    }
+  fun savePendingWrite(hostId: String, record: PendingWriteRecord, lease: VerificationLease?): Boolean {
+    if (lease == null || !lease.isActive() || lease.hostId != hostId) return false
+    return runCatching {
+      if (loadDevices().none { it.hostId == hostId && it.deviceId == lease.deviceId && !it.prepared }) return false
+      vaultForHost(hostId).savePending(record, lease)
+    }.isSuccess
   }
 
   @Synchronized
   fun loadPendingWrites(hostId: String, lease: VerificationLease?): List<PendingWriteRecord> = runCatching {
-    val vault = vaultForHost(hostId)
-    val index = OutboxCodec.decodePendingIndex(vault.read("pending-index"))
-    index.map { meta ->
-      if (lease != null && lease.isActive()) {
-        val bodyName = "body-pending_" + LinkBytes.sha256Hex(meta.requestId.encodeToByteArray()).take(24)
-        runCatching { OutboxCodec.decodePendingBody(vault.read(bodyName, lease)) }.getOrNull() ?: meta
-      } else meta
-    }
+    vaultForHost(hostId).pending(lease)
   }.getOrDefault(emptyList())
 
   @Synchronized
   fun removePendingWrite(hostId: String, requestId: String) {
-    runCatching {
-      val vault = vaultForHost(hostId)
-      val remaining = OutboxCodec.decodePendingIndex(vault.read("pending-index")).filterNot { it.requestId == requestId }
-      vault.write("pending-index", OutboxCodec.encodePendingIndex(remaining))
-      val bodyName = "body-pending_" + LinkBytes.sha256Hex(requestId.encodeToByteArray()).take(24)
-      vault.delete(bodyName)
-    }
+    runCatching { vaultForHost(hostId).removePending(requestId) }
   }
 
   // --- Window-Free Control Actions (`cancel` & `reject`) ---
@@ -240,9 +234,10 @@ class AndroidVaultStore(context: Context) {
     }
   }
 
+  @Synchronized
   fun purgeBodyCaches(hostId: String) {
     try {
-      vaultForHost(hostId).purgeBodyRecords()
+      vaultForHost(hostId).purgeBodyCaches()
     } catch (_: Exception) {
     }
   }

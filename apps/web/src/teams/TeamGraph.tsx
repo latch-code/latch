@@ -20,7 +20,7 @@ import { harnessName } from '../core/harnessName.ts'
 import { useLocale } from '../core/i18n.ts'
 import { TEAM_COPY, endWords, keptWords, memberWords } from './copy.ts'
 import { endMark, memberAtWork, memberEnded, teamOpen } from './model.ts'
-import { MemberDiffBadge, MemberState, MemberTile, TeamPageContext, type TeamPage } from './teamPrimitives.tsx'
+import { blockerOf, waitWords, MemberDiffBadge, MemberState, MemberTile, TeamPageContext, type TeamPage } from './teamPrimitives.tsx'
 import { teamSummaryToPresetInput } from './presets.ts'
 import { useTeamDelete } from './start.ts'
 import { SaveTeamPresetDialog } from './TeamPresetBar.tsx'
@@ -40,8 +40,6 @@ import {
   useAgain,
   useTeamMemberOp,
 } from './RoundControls.tsx'
-
-export { MemberDiffBadge, MemberState, MemberTile, TeamPageContext, type TeamPage }
 
 const memberHarnessName = (harnessId: string, harnesses: readonly HarnessInfo[]): string => {
   const harness = harnesses.find(item => item.id === harnessId)
@@ -230,35 +228,6 @@ function StuckMark({ member }: { member: TeamMember }): ReactNode {
     <span className="team-stuck" title={member.stuck === 'failing' ? TEAM_COPY.stuckFailing : TEAM_COPY.stuckQuiet}>
       {TEAM_COPY.stuck}
     </span>
-  )
-}
-
-/**
- * What a queued member's row says: why it is held (the Host's reason, or the one it waits for that did not do its part),
- * else whom it waits for. `hold`: said in amber, for the person to decide.
- */
-export function waitWords(member: TeamMember, members: readonly TeamMember[]): { text: string; hold: boolean } | undefined {
-  if (member.state !== 'queued') return undefined
-  if (member.refusal) return { text: member.refusal, hold: true }
-  const before = (member.after ?? []).flatMap(itemId => members.filter(one => one.itemId === itemId))
-  const failed = before.find(one => memberEnded(one.state) && one.state !== 'done' && !one.held)
-  if (failed) return { text: TEAM_COPY.waitBlocked(failed.name || failed.title, memberWords(failed.state)), hold: true }
-  if (!before.length) return undefined
-  return { text: TEAM_COPY.waitsFor(before.map(one => `「${one.name || one.title}」`).join('')), hold: false }
-}
-
-/**
- * The blocker a member's agent wrote in its current turn (`team_note`, kind `blocker`): for the person to decide, so it
- * is shown on its row until the member's next turn starts.
- */
-export function blockerOf(team: Pick<TeamSummary, 'notes' | 'round'>, member: TeamMember): TeamNote | undefined {
-  const round = team.round ?? 1
-  return team.notes?.findLast(
-    note =>
-      note.itemId === member.itemId
-      && note.kind === 'blocker'
-      && note.round === round
-      && (member.startedAt === undefined || note.at >= member.startedAt),
   )
 }
 

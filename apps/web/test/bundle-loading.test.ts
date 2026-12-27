@@ -141,6 +141,7 @@ describe('production entry loading graph', () => {
       'panel/terminal/TerminalPanel.tsx',
       'onboarding/OnboardingFlow.tsx',
       'shell/SshToolsDialog.tsx',
+      'teams/TeamGraph.tsx',
     ]
     for (const optional of optionalModules) {
       expect(

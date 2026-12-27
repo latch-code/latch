@@ -437,18 +437,38 @@ describe('First-person persona, shared user profile, and live delta hot-sync', (
     expect(planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)).toBeUndefined()
 
     // Updating persona or shared userProfile emits identity sync once, and hides userProfile from work scope.
-    currentAgent = { ...currentAgent, revision: 2, persona: { style: 'concise', voice: '一针见血' } }
+    currentAgent = { ...currentAgent, revision: 2, persona: { style: 'concise', response: 'evidence', voice: '一针见血' } }
     profileContent = '更新后的个人偏好：单测用 Vitest。'
     const idDelta = planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)!
     const idDeltaText = idDelta.segments.map(s => s.text).join('\n')
     expect(idDeltaText).toContain('极简干练')
     expect(idDeltaText).toContain('一针见血')
+    expect(idDeltaText).toContain('先区分已经验证的结果')
+    expect(idDeltaText).not.toContain('首句直接给结论')
+    const freshIdentity = planner.agentContext(AGENT_ID, 'standard', 'all').instructions
+    expect(freshIdentity).toContain('先区分已经验证的结果')
+    expect(freshIdentity).not.toContain('第一人称，结论先行')
+    expect(freshIdentity).not.toContain('首句直接给结论')
+    const shared = planner.projectContext(AGENT_ID, 'standard', false, currentAgent.revision)
+    expect(shared.instructions).toContain('先区分已经验证的结果')
+    expect(shared.instructions).not.toMatch(/评审规则|算法讨论交流群|更新后的个人偏好|search_own_chat|recall_memory|use_personal_skill/u)
+    expect(shared.proposals).toBeUndefined()
+    const review = planner.roomReviewContext(AGENT_ID, 'fake')
+    const roleText = review.brief?.segments.map(s => s.text).join('\n')
+    expect(roleText).toContain('先区分已经验证的结果')
+    expect(roleText).toContain('聊天室')
+    expect(roleText).not.toMatch(/评审规则|算法讨论交流群|更新后的个人偏好|search_own_chat|recall_memory|use_personal_skill|长期搭档/u)
+    expect(review.proposals).toBeUndefined()
+    expect(review.note).toBeUndefined()
+    expect(review.skillBodies).toBeUndefined()
     expect(idDeltaText).toContain('更新后的个人偏好：单测用 Vitest。')
 
     // After 16 turns without sync, emits a lightweight persona re-anchor and resets counter.
     for (let i = 0; i < 15; i++) expect(planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)).toBeUndefined()
     const anchor = planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)!
     expect(anchor.segments[0]?.text).toContain('[身份锚点] 你是「专业 Reviewer」')
+    expect(anchor.segments[0]?.text).toContain('先区分已经验证的结果')
+    expect(anchor.segments[0]?.text).not.toContain('结论先行')
     expect(planner.liveSyncNote(AGENT_ID, 'fake', 'all', syncState)).toBeUndefined()
 
     // Pure `peekSessionLiveSyncNote` calls (e.g. 4 queued-prompt validation checks before dispatch) never consume pending deltas.

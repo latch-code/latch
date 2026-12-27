@@ -11,11 +11,12 @@ let resized: (target: Element, height: number) => void
 let host: HTMLElement
 let root: ReturnType<typeof createRoot>
 
-function Prompt({ name, height }: { name: string; height: number }) {
+function Prompt({ name, height, resize }: { name: string; height: number; resize?: boolean }) {
   const bubble = useRef<HTMLDivElement>(null)
-  const tall = useTallBubble(bubble, false, name)
+  const tall = useTallBubble(bubble, false, name, undefined, resize ? 'resize' : 'commit')
   useLayoutEffect(() => {
     Object.defineProperty(bubble.current!, 'scrollHeight', {
+      configurable: true,
       get() {
         log.push(`read ${name}`)
         return height
@@ -58,6 +59,17 @@ it('reads the prompts of a commit together, once all of them are on the page', a
   await show(['short', 40], ['long', 900])
   expect(log).toEqual(['put short', 'put long', 'read short', 'read long'])
   expect(clamped()).toEqual(['long'])
+})
+
+it('lets the first resize measure a new message before paint, but rechecks edits with the same clamped height', async () => {
+  drawn = true
+  await act(async () => root.render(createElement(Prompt, { name: 'new', height: 450, resize: true })))
+  expect(log).toEqual(['put new'])
+  await act(async () => resized(host.firstElementChild!, 450))
+  expect(clamped()).toEqual(['new'])
+  await act(async () => root.render(createElement(Prompt, { name: 'edited', height: 176, resize: true })))
+  expect(clamped()).toEqual([])
+  expect(log).toEqual(['put new', 'read new', 'put edited', 'read edited'])
 })
 
 it('leaves a prompt the browser skips unread until it is drawn, and cuts it in that same frame', async () => {

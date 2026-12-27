@@ -1,7 +1,7 @@
 import { closedFileName } from '../preview/useFileTabs.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useCallback, useMemo } from 'react'
-import { needsOwnWindow, readsProjectFiles } from '@latch-code/protocol'
+import { isBackingSession, needsOwnWindow, readsProjectFiles } from '@latch-code/protocol'
 import {
   ChartNoAxesColumn,
   ClipboardCopy,
@@ -42,6 +42,7 @@ import { harnessName } from '../composerChoice.ts'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { SessionRowGlyph, SessionStatus, statusLabel } from '../components/SessionStatus.tsx'
 import { relativeTime } from '../format.ts'
+import { projectName } from '../projects.tsx'
 import { currentShell, shellComputers } from '../core/shell.ts'
 import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference } from '../preferences.ts'
 import { movedFrom, projectOf, rowStatus, sessionBranch } from '../sessions.ts'
@@ -66,7 +67,9 @@ const COPY = defineCopy(
     nextAttention: '下一个等你处理的请求',
     agents: '我的 Agent',
     addComputer: '添加电脑',
-    startProject: '在项目中新建会话',
+    startProject: (project: string) => `在「${project}」中新建会话`,
+    openProject: '打开项目工作台',
+    changes: '查看项目改动',
     room: '聊天室',
     offline: '离线 · 管理连接',
     browser: '浏览器',
@@ -107,7 +110,9 @@ const COPY = defineCopy(
     nextAttention: 'Next request that needs you',
     agents: 'My Agents',
     addComputer: 'Add computer',
-    startProject: 'New session in project',
+    startProject: (project: string) => `New session in ${project}`,
+    openProject: 'Open project workspace',
+    changes: 'View project changes',
     room: 'Chat room',
     offline: 'Offline · Manage connection',
     browser: 'Browser',
@@ -193,9 +198,12 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   const selectLocalSession = choose
   const localCatalog = localSnapshot.catalog
   const now = useMinuteClock()
-  const fileContext = route.start ? shell.draftFileContext : readingFileContext
+  // The local session stays mounted behind these pages. It cannot be the target of a command labelled “current”.
+  const projectId = !remoteStageActive && !shell.board ? route.projectId : undefined
+  const parked = !!(remoteStageActive || route.projectId || route.inbox)
+  const fileContext = remoteStageActive || route.inbox ? null : route.start ? shell.draftFileContext : readingFileContext
   const fileTabs = route.start ? shell.draftFileTabs : readingFileTabs
-  const canBrowseFiles = route.start ? shell.canBrowseDraftFiles : canBrowseReadingFiles
+  const canBrowseFiles = !!fileContext && (route.start ? shell.canBrowseDraftFiles : canBrowseReadingFiles)
   const desktop = currentShell() !== null
   const keys = (id: ShortcutId) => {
     const value = shortcutKeys(id, desktop)
@@ -214,7 +222,8 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     catalog?.features?.fileSearch === true && catalog.features.filePreview === true && readsProjectFiles(snapshot.device.dataScope)
   const canDefineAgents = allowed.includes('engines')
 
-  const folders = route.start ? catalog?.workspaces.find(item => item.id === shell.choice.workspaceId)?.folders : summary?.folders
+  const folders =
+    fileContext?.kind === 'workspace' ? catalog?.workspaces.find(item => item.id === fileContext.workspaceId)?.folders : summary?.folders
   const fileRootName = useCallback(
     (root: string) =>
       folders
@@ -280,6 +289,15 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
           run: () => shell.openAgentRoom(room.id),
         }))
     : []
+  const projects: PaletteEntry[] = (localCatalog?.workspaces ?? [])
+    .filter(item => item.id !== 'default')
+    .map(item => ({
+      id: 'project:' + item.id,
+      label: projectName(item),
+      sub: shell.computer + ' · ' + COPY.openProject,
+      icon: glyph(FolderTree),
+      run: () => shell.showProject(item.id),
+    }))
   // These are already authorized, projected rows. Typing here never sends a query to other computers.
   const remote = useMemo(() => {
     const rows: PaletteEntry[] = []
@@ -315,16 +333,26 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
           icon: glyph(MessagesSquare),
           run: () => navigateComputer(hostId, { kind: 'room', roomId: room.id }),
         })
-      if (computer.canRun)
-        for (const project of computer.projects ?? [])
+      for (const project of computer.projects ?? []) {
+        if (project.id !== 'default')
           rows.push({
             id: `project:${hostId}:${project.id}`,
             label: project.name,
-            sub: `${name} · ${COPY.startProject}`,
+            sub: `${name} · ${COPY.openProject}`,
             keywords: name,
             icon: glyph(FolderTree),
+            run: () => navigateComputer(hostId, { kind: 'project', workspaceId: project.id }),
+          })
+        if (computer.canRun)
+          rows.push({
+            id: `new-in:${hostId}:${project.id}`,
+            label: COPY.startProject(project.name),
+            sub: name,
+            keywords: name,
+            icon: glyph(NewSessionGlyph),
             run: () => navigateComputer(hostId, { kind: 'new-session', workspaceId: project.id }),
           })
+      }
       for (const session of computer.sessions ?? []) {
         const sub = [name, session.project?.name].filter(Boolean).join(' · ')
         rows.push({
@@ -395,10 +423,10 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     frozen,
     now,
   ])
-  // A session its conversation left for another Harness is found as the one it went on in; hidden review and room backing sessions stay out.
+  // A session its conversation left for another Harness is found as the one it went on in; internal sessions stay out.
   const listed = useMemo(() => {
     const left = movedFrom(localSnapshot.tasks)
-    return localSnapshot.tasks.filter(task => !left.has(task.id) && !task.reviewOf && !task.roomOf)
+    return localSnapshot.tasks.filter(task => !left.has(task.id) && !isBackingSession(task))
   }, [localSnapshot.tasks])
   const hiddenBackingIds = useMemo(() => {
     const localRoomIds = new Set((localSnapshot.agentRooms ?? []).filter(r => !r.archived).map(r => r.id))
@@ -507,7 +535,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       shell.inputTarget === 'new' ? { ...shell, ...shell.homeComposerState, composerRef: shell.homeComposerRef } : shell,
       'palette',
     )
-      .filter(action => !action.unavailable)
+      .filter(action => !action.unavailable && (!parked || action.name === 'new' || (!!projectId && shell.directProjectInput)))
       .map(action => ({
         id: action.name,
         label: action.label,
@@ -528,9 +556,35 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         ),
         root: action.name === 'new' || action.name === 'changes',
         ...(action.name === 'new' || action.name === 'changes' ? keys(action.name) : {}),
-        run: inSession(() => action.run?.()),
+        run: !parked
+          ? inSession(() => action.run?.())
+          : action.name === 'new'
+            ? () => {
+                if (projectId && !shell.computerFocus) shell.startIn?.(projectId)
+                else shell.startOnStage()
+              }
+            : () => action.run?.(),
       })),
-    ...(canBrowser
+    ...(projectId && !phone
+      ? [
+          {
+            id: 'info',
+            label: COPY.sidePanel,
+            icon: glyph(PanelRightGlyph),
+            ...keys('side-panel'),
+            run: () => shell.projectKeys.current?.('side-panel'),
+          },
+          {
+            id: 'changes',
+            label: COPY.changes,
+            icon: glyph(DiffGlyph),
+            root: true,
+            ...keys('changes'),
+            run: () => shell.projectKeys.current?.('changes'),
+          },
+        ]
+      : []),
+    ...(!parked && canBrowser
       ? [
           {
             id: 'browser',
@@ -542,11 +596,13 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
           },
         ]
       : []),
-    ...(shell.canTerminal
-      ? [{ id: 'terminal', label: COPY.terminal, icon: glyph(TerminalGlyph), root: true, ...keys('terminal'), run: shell.toggleTerminal }]
-      : shell.openSshTools
-        ? [{ id: 'terminal', label: COPY.sshTools, icon: glyph(TerminalGlyph), root: true, ...keys('terminal'), run: shell.openSshTools }]
-        : []),
+    ...(remoteStageActive || route.inbox
+      ? []
+      : shell.canTerminal
+        ? [{ id: 'terminal', label: COPY.terminal, icon: glyph(TerminalGlyph), root: true, ...keys('terminal'), run: shell.toggleTerminal }]
+        : shell.openSshTools
+          ? [{ id: 'terminal', label: COPY.sshTools, icon: glyph(TerminalGlyph), root: true, ...keys('terminal'), run: shell.openSshTools }]
+          : []),
     ...(drawerMode && route.entry !== 'sessions'
       ? []
       : [{ id: 'sidebar', label: COPY.sidebar, icon: glyph(PanelLeftGlyph), root: true, ...keys('sidebar'), run: toggleSidebar }]),
@@ -590,7 +646,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
           },
         ]
       : []),
-    ...(selectedId
+    ...(!parked && selectedId
       ? [
           {
             id: 'find',
@@ -603,7 +659,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
           },
         ]
       : []),
-    ...(summary
+    ...(!parked && summary
       ? [
           {
             id: 'info',
@@ -653,7 +709,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
             : []),
         ]
       : []),
-    ...(fileTabs.recent && (!route.start || canBrowseFiles)
+    ...(fileContext && fileTabs.recent && (!route.start || canBrowseFiles)
       ? [
           {
             id: 'reopen-file',
@@ -672,7 +728,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
           },
         ]
       : []),
-    ...fileTabs.tabs.map(tab => ({
+    ...(fileContext ? fileTabs.tabs : []).map(tab => ({
       id: `file:${tab.id}`,
       label: COPY.switchFile(tab.file?.name ?? tab.target.reference),
       icon: glyph(FileGlyph),
@@ -735,6 +791,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       level={commandMode}
       recent={recent}
       sessions={sessions}
+      projects={projects}
       agents={agents}
       myAgents={[...myAgents, ...myRooms]}
       remote={remote}

@@ -26,10 +26,11 @@ const SLOW = { timeout: 60_000 }
 
 /** A Host with the fake ACP agent (which takes MCP servers) defined from this Mac. */
 async function fixture() {
-  const t = await startTestHost({ demo: false })
-  cleanups.push(() => t.close())
+  // Cleanups run in reverse. Stop the fake ACP writer before removing its state file.
   const root = await mkdtemp(join(tmpdir(), 'latch-work-proposals-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const t = await startTestHost({ demo: false })
+  cleanups.push(() => t.close())
   const owner = await t.enroll({ listener: 'unix' })
   await owner.confirmedJson('agents', {
     body: {

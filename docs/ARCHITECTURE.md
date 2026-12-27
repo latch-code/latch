@@ -184,6 +184,8 @@ Latch 的安全边界是**谁能让 Host 做什么**，而非对执行中 Agent 
 
 ### 个人 Agent 主动协作
 
+项目内的统筹与个人固定聊天分开存取。[项目统筹](architecture/project-coordination.md#项目统筹)说明如何换期、派发和恢复，[协作与跟进](architecture/project-coordination.md#会话依据跟进与聊天室协作)说明谁能查看会话、接力或作决定。
+
 人类直发回合绑定的 `consult_personal_agent` 跨 Agent 咨询、默认纯文字无工具接单隔离、45 秒流唤醒等待及代码派发状态索引，[详见个人 Agent 主动协作](architecture/agents-and-teams.md#个人-agent-主动协作)。
 
 ### 团队与交接

@@ -42,11 +42,15 @@ it('finds an earlier decision and opens the original message from the personal c
     const input = page.getByRole('textbox', { name: '给小管家发消息', exact: true })
     await input.fill('这个版本定在周四发布。')
     await input.press('Meta+Enter')
-    await page.getByLabel('会话记录').getByText('好的，我来整理。').waitFor()
+    const transcript = page.getByLabel('会话记录', { exact: true })
+    await transcript.getByText('好的，我来整理。', { exact: true }).waitFor()
     const followup = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
+    // A visible reply can still be streaming. Mod+Enter during a run queues a message,
+    // while only a direct personal turn may look up earlier conversations.
     await followup.fill('我们约定的发布时间是什么？')
+    await page.locator('form.composer:visible').getByRole('button', { name: '发送', exact: true }).waitFor()
     await followup.press('Meta+Enter')
-    await page.getByLabel('会话记录').getByText('我们定在周四。', { exact: true }).waitFor()
+    await transcript.getByText('我们定在周四。', { exact: true }).waitFor()
     expect(await page.getByText('读取了引用的会话', { exact: true }).count()).toBe(0)
     await page.getByText('查看 1 条聊天原文', { exact: true }).click()
     const citation = page.getByRole('button', { name: '这个版本定在周四发布。', exact: true })
@@ -75,6 +79,105 @@ it('finds an earlier decision and opens the original message from the personal c
     await citation.click()
     await expect.poll(originalVisible).toBe(true)
   } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('explains queued personal chat scope before sending and offers history again on a direct follow-up', async () => {
+  let release!: () => void
+  const held = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const offers: { prompt: string; lookup: boolean }[] = []
+  const plugin: HarnessPlugin = {
+    id: 'helper-fixture',
+    name: 'Helper fixture',
+    version: '1',
+    description: '',
+    activate(ctx) {
+      ctx.registerProvider({
+        id: 'helper-fixture',
+        name: 'Helper fixture',
+        model: 'fixture-one',
+        async *stream({ messages, tools }) {
+          const prompt = messages.at(-1)!.content
+          offers.push({ prompt, lookup: tools.some(tool => tool.name === 'search_own_chat') })
+          yield { type: 'text', text: prompt === '开始整理' ? '还在整理。' : '已收到：' + prompt }
+          if (prompt === '开始整理') await held
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({ plugins: [plugin], hostName: '聊天验收电脑' })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const page = await browser.newPage({ locale: 'zh-CN', reducedMotion: 'reduce' })
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await createPeer(owner, '小管家', '整理发布决定')
+    await fullScopeBrowser(page, host, owner, '排队与直接发送')
+    await place(page, '我的 Agent').click()
+    await page.locator(`button[data-agent-id="${agent.id}"]`).filter({ visible: true }).first().click()
+    const input = page.getByRole('textbox', { name: '给小管家发消息', exact: true })
+    await input.fill('开始整理')
+    await input.press('Meta+Enter')
+    const transcript = page.getByLabel('会话记录', { exact: true })
+    await transcript.getByText('还在整理。', { exact: true }).waitFor()
+    const composer = page.locator('form.composer:visible')
+    const followup = composer.getByRole('textbox', { name: '继续对话', exact: true })
+    const note = composer.getByRole('note').filter({ hasText: '排队消息无法搜索聊天记录或项目会话' })
+    await followup.waitFor()
+    expect(await note.count()).toBe(0)
+    await followup.fill('也请看一下回归清单')
+    await note.waitFor()
+    await mkdir(OUT, { recursive: true })
+    const send = composer.getByRole('button', { name: '立即发送', exact: true })
+    for (const [width, height] of [
+      [320, 568],
+      [390, 844],
+      [768, 1024],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await note.waitFor()
+        expect(await send.getAttribute('aria-describedby')).toBe(await note.getAttribute('id'))
+        expect(await promptValue(followup)).toBe('也请看一下回归清单')
+        await shoot(page, `queued-scope-${width}-${colorScheme}`)
+        const menu = page.getByRole('menu', { name: '选择发送方式' })
+        await send.press('ArrowDown')
+        await menu.waitFor()
+        await reachable(menu.getByRole('menuitem', { name: '排队发送', exact: true }))
+        const constraint = page.locator('.ui-menu-footer-note:visible')
+        expect(await constraint.allInnerTexts()).toContain(await note.innerText())
+        await shoot(page, `queued-menu-${width}-${colorScheme}`)
+        await page.mouse.move(0, 0)
+        await page.keyboard.press('Escape')
+        await menu.waitFor({ state: 'hidden' })
+        await followup.focus()
+      }
+    }
+    const mac = await page.evaluate(() => navigator.platform.startsWith('Mac'))
+    await followup.press(mac ? 'Meta+Enter' : 'Control+Enter')
+    await page.getByRole('region', { name: '排队发送', exact: true }).waitFor()
+    await note.waitFor({ state: 'detached' })
+    expect(offers).toEqual([{ prompt: '开始整理', lookup: true }])
+    release()
+    await transcript.getByText('已收到：也请看一下回归清单', { exact: true }).waitFor()
+    await followup.fill('查一下之前的发布时间')
+    await composer.getByRole('button', { name: '发送', exact: true }).waitFor()
+    expect(await note.count()).toBe(0)
+    await followup.press('Meta+Enter')
+    await transcript.getByText('已收到：查一下之前的发布时间', { exact: true }).waitFor()
+    expect(offers).toEqual([
+      { prompt: '开始整理', lookup: true },
+      { prompt: '也请看一下回归清单', lookup: false },
+      { prompt: '查一下之前的发布时间', lookup: true },
+    ])
+  } finally {
+    release()
     await browser.close()
     await host.close()
   }
@@ -172,7 +275,7 @@ it('addresses one other personal Agent from an empty or existing chat and reads 
     await page.reload()
     await connected(page)
     if (!(await field.isVisible())) {
-      await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+      await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
       await page.locator(`button[data-agent-id="${source.id}"]`).filter({ visible: true }).first().click()
     }
     await retry.click()
@@ -358,7 +461,7 @@ it('keeps personal and Agent requests separate in the collaboration view and ret
     await first.press('Meta+Enter')
     // The fixed clock gives the running and settled snapshots the same timestamp. Both surfaces must show the final reply.
     const answer = '评审意见已收到。我会把重连、幂等和冲突处理加入验收清单。'
-    await page.getByLabel('会话记录').getByText(answer, { exact: true }).waitFor()
+    await page.getByLabel('会话记录', { exact: true }).getByText(answer, { exact: true }).waitFor()
     const preview = page.locator(`button[data-agent-id="${source.id}"] .unified-im-preview`)
     await expect.poll(() => preview.textContent()).toBe(answer)
     const [original] = await records()
@@ -653,7 +756,7 @@ it('does not restore a revoked creation or clear a newer request when its old re
     const name = '创建撤权'
     await fullScopeBrowser(page, host, owner, name)
     const device = host.host.security.devices.list().find(item => item.name === name)!
-    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     const choose = () => page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
     await choose()
@@ -962,7 +1065,7 @@ it('keeps one topic and the same attachments when the first send reaches the Hos
       )
       .toBeTruthy()
     await fullScopeBrowser(page, host, owner, '助手附件')
-    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
@@ -1196,7 +1299,8 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   await connected(page)
 }
 
-const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
+const place = (page: Page, name: 'Code' | '我的 Agent') =>
+  page.getByRole('radio', { name: name === 'Code' ? '项目与代码' : 'Agent 与聊天室', exact: true }).first()
 
 /**
  * What a helper's conversation shows around its words: the frame, the author lines, the status and footer lines, and
@@ -1497,7 +1601,8 @@ it('creates a helper in one step with default capabilities, talks to it as a per
         view.setDefaultTimeout(15_000)
         await fullScopeBrowser(view, host, owner, `帮手 ${width} ${scheme}`)
         const phone = width < 768
-        if (phone) await view.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+        if (phone)
+          await view.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
         else await view.keyboard.press('Meta+Shift+Digit2')
         // Wherever the list stands at this width (the sidebar, a tablet's inline list, a phone's root page); the page in
         // front is last in the document, over the rail or sidebar it covers.

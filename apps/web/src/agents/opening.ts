@@ -40,6 +40,7 @@ const COPY = defineCopy(
     greetEmpty: (name: string) => `我是 ${name}，随时可以把接下来要推进的事交给我。`,
     greetRole: (name: string, role: string) => `我是 ${name}，你的${role}。`,
     greetClause: (name: string, clause: string) => `我是 ${name}，${clause}。`,
+    greetWork: (name: string, area: string) => `我是 ${name}，负责${area}。`,
     greetAction: (name: string, action: string) => `我是 ${name}，主要帮你${action}。`,
     rememberPrompt: '记住：',
     compare: '对比几份材料',
@@ -121,6 +122,7 @@ const COPY = defineCopy(
     greetEmpty: (name: string) => `I’m ${name}—hand over whatever you want to move forward next.`,
     greetRole: (name: string, role: string) => `I’m ${name}, your ${role}.`,
     greetClause: (name: string, clause: string) => `I’m ${name}—${clause}.`,
+    greetWork: (name: string, area: string) => `I’m ${name}. I handle ${area}.`,
     greetAction: (name: string, action: string) => `I’m ${name}—here to help you ${action}.`,
     rememberPrompt: 'Remember: ',
     compare: 'Compare sources',
@@ -231,6 +233,8 @@ export function colleagueGreeting(name: string, rawDuty: string | undefined, off
     const lowered = /^[A-Z][a-z]/u.test(duty) ? `${duty.charAt(0).toLowerCase()}${duty.slice(1)}` : duty
     return COPY.greetAction(name, lowered)
   }
+  if (/^[\p{L}\d ·、]+(?:评审|审查|验收|调研|测试|分析)$/u.test(duty) && !/^(?:帮你|协助你|替你)/u.test(duty))
+    return COPY.greetWork(name, duty)
   return COPY.greetAction(name, duty.replace(/^(?:帮你|协助你|替你)\s*/u, ''))
 }
 

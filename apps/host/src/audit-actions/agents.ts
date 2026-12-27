@@ -3,6 +3,22 @@ import { count, hex64, opaqueId } from './fields.ts'
 
 /** Engine definitions and their probes; 我的 Agent and 通用; 定时任务. */
 export const AGENT_ACTIONS = {
+  'project.coordinator.changed': z.strictObject({
+    projectId: opaqueId,
+    operation: z.enum(['bind', 'unbind', 'retire', 'abandon-start', 'settings', 'goal', 'memory-add', 'memory-remove']),
+    customAgentId: opaqueId.optional(),
+    sharePersonalMemory: z.boolean(),
+    roleRevision: count.optional(),
+    dispatchMode: z.enum(['always', 'smart', 'defaults']).optional(),
+    milestone: count,
+    revision: count,
+  }),
+  'project.coordinator.sent': z.strictObject({
+    projectId: opaqueId,
+    customAgentId: opaqueId,
+    milestone: count,
+    requestHash: hex64,
+  }),
   /** `recreated`: the Agent already had a home and nothing was at its path, so it is made again, new and empty. */
   'agent.home.assigned': z.strictObject({ homeHash: hex64, recreated: z.literal(true).optional() }),
   /**

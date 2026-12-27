@@ -96,6 +96,83 @@ public struct PhoneRoomLastMessage: Equatable, Sendable {
     public let preview: String
 }
 
+public struct PhoneRoomDecision: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let author: String?
+    public let preview: String?
+    public let earlier: [PhoneRoomDecision]
+    public var choices: [PhoneRoomDecision] { [self] + earlier }
+
+    init?(_ json: NativeJSON, primary: Bool = true) {
+        guard let id = json["id"].string, PhoneAgentRooms.validMessageId(id) else { return nil }
+        self.id = id
+        author = json["authorAgentId"].string
+        preview = json["preview"].string.map { String($0.prefix(100)) }
+        var seen: Set<String> = [id]
+        earlier = primary ? json["earlier"].array.prefix(7).compactMap { row -> PhoneRoomDecision? in
+            guard let question = PhoneRoomDecision(row, primary: false), seen.insert(question.id).inserted else { return nil }
+            return question
+        } : []
+    }
+}
+
+/** A frozen room audience. User text never changes who will respond to a reviewed post. */
+public struct PhoneRoomRound: Sendable, Equatable {
+    public enum Mode: String, CaseIterable, Sendable {
+        case single, parallel, relay, clarify, decision
+    }
+
+    public let roomId: String
+    public let project: String?
+    public let audience: [String]
+    public let mode: Mode
+    public let responders: [String]
+    public let replyTo: String?
+
+    public init?(room: PhoneRoomSummary, mode: Mode, responders: [String], questionId: String? = nil) {
+        guard !room.archived, !room.memberIds.isEmpty, room.memberIds.count <= 8,
+              Set(room.memberIds).count == room.memberIds.count, room.memberIds.allSatisfy(PhoneAgents.validId),
+              Set(responders).count == responders.count, Set(responders).isSubset(of: Set(room.memberIds)) else { return nil }
+        switch mode {
+        case .decision: guard responders.isEmpty, room.decision != nil else { return nil }
+        case .clarify: guard responders.count == 1, room.decision != nil else { return nil }
+        case .single: guard responders.count == 1 else { return nil }
+        case .parallel: guard responders.count >= 2 else { return nil }
+        case .relay: guard responders.count >= 2, room.autoRelay, room.pausedReason == nil else { return nil }
+        }
+        roomId = room.id
+        project = room.workspaceId
+        audience = room.memberIds
+        self.mode = mode
+        self.responders = responders
+        if mode == .decision || mode == .clarify {
+            guard let question = questionId ?? room.decision?.id,
+                  room.decision?.choices.contains(where: { $0.id == question }) == true else { return nil }
+            replyTo = question
+        } else {
+            guard questionId == nil else { return nil }
+            replyTo = nil
+        }
+    }
+
+    /** A decision and a clarification cannot share a draft, even for the same question. */
+    public func draftKey(_ roomKey: String) -> String {
+        guard let replyTo else { return roomKey }
+        return [roomKey, mode.rawValue, replyTo, project ?? "", audience.sorted().joined(separator: ","), responders.joined(separator: ",")].joined(separator: ":")
+    }
+
+    public func matches(_ room: PhoneRoomSummary) -> Bool {
+        self == PhoneRoomRound(room: room, mode: mode, responders: responders, questionId: replyTo)
+    }
+
+    public var fields: NativeJSON {
+        .object([
+            "mode": .string(mode.rawValue), "audience": .array(audience.map(NativeJSON.string)),
+            "workspaceId": project.map(NativeJSON.string) ?? .null, "responders": .array(responders.map(NativeJSON.string))
+        ])
+    }
+}
+
 public struct PhoneRoomSummary: Equatable, Sendable, Identifiable {
     public let id: String
     public let title: String
@@ -111,6 +188,7 @@ public struct PhoneRoomSummary: Equatable, Sendable, Identifiable {
     public let attention: PhoneRoomAttention?
     public let messageCount: Int
     public let lastMessage: PhoneRoomLastMessage?
+    public let decision: PhoneRoomDecision?
     public let pinnedAt: String?
     public let revision: Int
     public let liveRevision: Int
@@ -292,6 +370,7 @@ public enum PhoneAgentRooms {
             attention: attention,
             messageCount: Int(json["messageCount"].integer ?? 0),
             lastMessage: parseLastMessage(json["lastMessage"]),
+            decision: PhoneRoomDecision(json["decision"]),
             pinnedAt: json["pinnedAt"].string,
             revision: Int(json["revision"].integer ?? 1),
             liveRevision: Int(json["liveRevision"].integer ?? 0),

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { HarnessPlugin } from '@latch-code/sdk'
@@ -248,7 +248,8 @@ it.skipIf(process.env.LATCH_EVERYDAY_BENCH !== '1')(
         await press('new session page', named('.sidebar', '新建会话'), 1_000)
         await press('back to the session', row(first), 1_000)
         const views = page.locator('.titlebar .shell-view-switch [role="radio"]')
-        await press('open the board', views.nth(1), 1_200)
+        const board = named('.sidebar', '全局看板').or(views.nth(1)).filter({ visible: true }).first()
+        await press('open the board', board, 1_200)
         await press('leave the board', views.nth(0), 1_200)
       }
 
@@ -256,6 +257,104 @@ it.skipIf(process.env.LATCH_EVERYDAY_BENCH !== '1')(
       const report = { cpu, viewport: phone ? 'phone' : 'desktop', budget: BUDGET, over: over.map(item => item.name), steps }
       await writeFile(join(output, `${label}.json`), JSON.stringify(report, null, 2) + '\n')
       if (process.env.LATCH_EVERYDAY_ENFORCE_BUDGET === '1') expect(over).toEqual([])
+    } finally {
+      await browser.close()
+      await host.close()
+    }
+  },
+  180_000,
+)
+
+// Use the same enrolled device and saved folders on every navigation. Count only entry resources, leaving
+// idle preloads and the Host's background traffic out of the startup transfer measurement.
+it.skipIf(process.env.LATCH_EVERYDAY_ENTRY !== '1')(
+  'measures the first usable composer with and without the HTTP cache',
+  async () => {
+    const label = process.env.LATCH_EVERYDAY_LABEL ?? 'local'
+    if (!/^[a-z0-9-]{1,48}$/u.test(label)) throw new Error('Invalid benchmark label')
+    const host = await startTestHost({ demo: false, plugins: [plugin], uiDir })
+    const browser = await chromium.launch(browserLaunchOptions())
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      for (let i = 0; i < 12; i++) {
+        const name = '项目 ' + (i + 1)
+        const path = join(host.root, name)
+        await mkdir(path)
+        expect((await owner.addFolders({ paths: [path], name })).status).toBe(201)
+      }
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const page = await context.newPage()
+      page.setDefaultTimeout(10_000)
+      const errors: string[] = []
+      page.on('pageerror', error => errors.push(error.name))
+      await enrollBrowser(page, host, { name: '首屏测量', scopes: ['view', 'run'] })
+      const field = page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })
+      await field.waitFor()
+      const cdp = await context.newCDPSession(page)
+      await cdp.send('Network.enable')
+      await cdp.send('Performance.enable')
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu })
+      await page.addInitScript(() => {
+        const input = '.app-shell[data-connection="connected"] .workbench-home form.composer'
+        const ready = () => {
+          const form = document.querySelector(input)
+          if (!form?.querySelector('[contenteditable="true"], textarea:enabled') || form.closest('[inert]')) {
+            requestAnimationFrame(ready)
+            return
+          }
+          requestAnimationFrame(() => performance.mark('composer-ready'))
+        }
+        requestAnimationFrame(ready)
+      })
+      const html = await readFile(join(uiDir, 'index.html'), 'utf8')
+      const entryAssets = [...html.matchAll(/(?:src|href)="(\/link\/assets\/[^"]+\.(?:js|css))"/gu)].map(match => match[1])
+      expect(entryAssets.length).toBeGreaterThan(0)
+      const samples = []
+      for (let i = 0; i < 12; i++) {
+        await cdp.send('Network.clearBrowserCache')
+        for (const cached of [false, true]) {
+          await page.reload()
+          await page.waitForFunction(() => performance.getEntriesByName('composer-ready').length > 0)
+          const { metrics } = await cdp.send('Performance.getMetrics')
+          const sample = await page.evaluate(files => {
+            const navigation = performance.getEntriesByType('navigation')[0]
+            if (!(navigation instanceof PerformanceNavigationTiming)) throw new Error('No navigation timing')
+            const assets = new Set(files.map(file => new URL(file, location.origin).href))
+            const requests = performance
+              .getEntriesByType('resource')
+              .filter((item): item is PerformanceResourceTiming => item instanceof PerformanceResourceTiming && assets.has(item.name))
+            return {
+              readyMs: performance.getEntriesByName('composer-ready')[0].startTime,
+              htmlMs: navigation.responseEnd,
+              elements: document.getElementsByTagName('*').length,
+              listElements: document.querySelectorAll('#session-navigation *').length,
+              projectRows: document.querySelectorAll('.project-group-heading').length,
+              domMs: navigation.domContentLoadedEventEnd,
+              bundleMs: Math.max(...requests.map(entry => entry.responseEnd)),
+              resources: requests.length,
+              transferred: requests.reduce((size, entry) => size + entry.transferSize, 0),
+              decoded: requests.reduce((size, entry) => size + entry.decodedBodySize, 0),
+            }
+          }, entryAssets)
+          expect(sample.resources).toBe(entryAssets.length)
+          expect(await field.isEditable()).toBe(true)
+          const paintMs = await page.evaluate(() => performance.getEntriesByName('first-contentful-paint')[0]?.startTime)
+          samples.push({
+            cached,
+            ...sample,
+            paintMs,
+            timing: Object.fromEntries(
+              metrics
+                .filter(item => /Duration$|^(?:Nodes|LayoutCount|RecalcStyleCount)$/u.test(item.name))
+                .map(item => [item.name, item.value]),
+            ),
+          })
+        }
+      }
+      const output = resolve('test-results/everyday-performance')
+      await mkdir(output, { recursive: true })
+      await writeFile(join(output, label + '-entry.json'), JSON.stringify({ cpu, samples, errors }, null, 2) + '\n')
+      expect(errors).toEqual([])
     } finally {
       await browser.close()
       await host.close()

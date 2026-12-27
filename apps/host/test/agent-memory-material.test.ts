@@ -398,10 +398,13 @@ test('an ACP fixed chat keeps the first Code quote marked across the next turn',
   const next = '仍在上下文中的选区'
   await owner.json(`tasks/${sessionId}/prompt`, { body: { prompt: `propose ${next}`, requestId: randomUUID() } })
   await settled(owner, sessionId)
-  expect((await proposals(owner, agent.id)).proposals.find(item => item.content === next)).toMatchObject({
-    origin: 'agent',
-    external: true,
-  })
+  // The ACP turn can settle before the proposal journal publishes the corresponding record.
+  await expect
+    .poll(async () => (await proposals(owner, agent.id)).proposals.find(item => item.content === next), { timeout: 15_000 })
+    .toMatchObject({
+      origin: 'agent',
+      external: true,
+    })
 }, 90_000)
 
 test('an external topic still marks its proposals after the last imported memory it received is deleted', async () => {

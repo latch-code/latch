@@ -54,6 +54,10 @@ export interface RemoteProjectDialogRequest {
  * and they are this Mac's page's own. A workbench on stage asks for them here instead of drawing its own.
  */
 export interface ShellFrame {
+  readonly inbox?: readonly import('./inbox.ts').InboxEntry[]
+  markInboxRead?: (id: string) => void
+  returnFromInbox?: (current: string | undefined) => void
+  readonly computerFocus?: string
   /** Width of what stands left of the stage: the open sidebar, a narrow window's rail, or nothing. */
   readonly stageLeft: number
   /** The sidebar is shut, or a drawer: the workbench's title row then holds the way to open it. */
@@ -473,6 +477,8 @@ export function HostRegistryProvider({
         if (
           before
           && before.space === position.space
+          && before.workspaceId === position.workspaceId
+          && before.inbox === position.inbox
           && before.taskId === position.taskId
           && before.agentId === position.agentId
           && before.roomId === position.roomId

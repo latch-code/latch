@@ -1106,6 +1106,33 @@ describe('panel tabs add slot', () => {
 })
 
 describe('a popover', () => {
+  it('opens an on-demand panel from the keyboard and releases the content after focus returns', async () => {
+    const screen = await render(
+      <Popover
+        lazy
+        label="确认设置"
+        trigger={props => (
+          <button {...props} type="button">
+            设置
+          </button>
+        )}>
+        <button type="button" data-choice="">
+          每次确认
+        </button>
+      </Popover>,
+    )
+    const trigger = screen.getByRole('button', { name: '设置' })
+    for (let i = 0; i < 2; i++) {
+      expect(screen.container.querySelector('[data-choice]')).toBeNull()
+      trigger.element().focus()
+      await userEvent.keyboard('{ArrowDown}')
+      await expect.element(screen.getByRole('button', { name: '每次确认' })).toHaveFocus()
+      await userEvent.keyboard('{Escape}')
+      await expect.element(trigger).toHaveFocus()
+      await expect.poll(() => screen.container.querySelector('[data-choice]')).toBeNull()
+    }
+  })
+
   it('hands focus to its first meaningful control on opening, never to a close button, and back to its trigger', async () => {
     const screen = await render(
       <Popover
@@ -1603,6 +1630,19 @@ describe("a row's context menu", () => {
     await expect.element(page.getByRole('menuitem', { name: '重命名' })).toBeVisible()
     await userEvent.keyboard('{Escape}')
     expect(document.activeElement).toBe(row.querySelector('button'))
+  })
+
+  it('allows the very first context gesture immediately after a reload', async () => {
+    const screen = await render(<Row onRename={() => {}} onOpen={() => {}} />)
+    const target = screen.getByTestId('row').element()
+    const time = vi.spyOn(performance, 'now').mockReturnValue(120)
+    try {
+      target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 24, clientY: 24 }))
+    } finally {
+      time.mockRestore()
+    }
+    await expect.element(page.getByRole('menuitem', { name: '重命名' })).toBeVisible()
+    await userEvent.keyboard('{Escape}')
   })
 
   it('leaves the browser menu on text: a field, and a selection', async () => {

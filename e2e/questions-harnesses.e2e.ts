@@ -139,12 +139,18 @@ test("answers Codex's question after a reload, and the second device's stale ans
       await noHorizontalOverflow(second)
       await second.screenshot({ path: `${OUT}/choices-${width}-dark.png`, animations: 'disabled' })
     }
-    // With more than one option of its own, Codex's collaboration mode is a row under 「更多选项」.
-    await first.getByRole('button', { name: '更多选项', exact: true }).click()
+    // A non-personal session also offers auto-continue. Both settings live under More.
+    const more = first.getByRole('button', { name: '更多选项', exact: true })
+    await more.click()
+    const continuation = first.getByRole('switch', { name: /截断时自动续写/u })
+    const before = (await detail()).autoContinue
+    expect(await continuation.getAttribute('aria-checked')).toBe(String(!!before))
     await first.getByRole('button', { name: /协作模式/u }).click()
     await first.getByRole('radio', { name: /规划/u }).click()
+    if ((await more.getAttribute('aria-expanded')) === 'true') await first.keyboard.press('Escape')
     const mode = async () => (await detail()).config?.find(row => row.id === 'collaborationMode')?.currentValue
     await expect.poll(mode, SLOW).toBe('plan')
+    expect((await detail()).autoContinue).toBe(before)
     await prompt('native-plan')
     const prepare = first.getByRole('button', { name: '退出规划，起草执行指令' })
     await prepare.waitFor(SLOW)

@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Cpu, ExternalLink, FolderPlus, Network, SquareTerminal } from 'lucide-react'
+import { ProjectShortcuts, PIN_COPY } from './ProjectPins.tsx'
+import { memo, useContext, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { MessagesSquare, ListChecks, Cpu, ExternalLink, FolderPlus, Network, SquareTerminal } from 'lucide-react'
 import {
   ChevronRightGlyph,
   Collapse,
@@ -23,7 +24,6 @@ import {
 } from '@latch-code/ui'
 import type { AppSnapshot, Device } from '@latch-code/protocol'
 import { useApi } from '../core/hostScope.tsx'
-import { useMinuteClock } from '../core/hostClock.ts'
 import {
   ATTENTION_WORDS,
   CONNECTION_WORDS,
@@ -39,14 +39,13 @@ import {
 } from '../core/computers.ts'
 import type { ComputerDestination, ComputerSession } from '@latch-code/protocol'
 import { FoldMark, NoProjectMark, type FoldSummary } from './ProjectNavigation.tsx'
-import { SessionRowGlyph } from './SessionStatus.tsx'
+import { SessionAge, SessionRowGlyph } from './SessionStatus.tsx'
 import { useSidebarReorder, type ProjectReorder } from './useProjectReorder.ts'
 import type { SessionLayout } from '../preferences.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName, describeFailure, thisComputer } from '../core/securityCopy.ts'
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
-import { relativeTime } from '../format.ts'
 import type { RowStatus } from '../sessions.ts'
 import { listedDevices } from '../settings/devices/deviceRows.ts'
 import { Menu, rowOf } from './overlays.tsx'
@@ -459,24 +458,32 @@ function pageAddress(location: Location | undefined): string {
   return /^h-[a-z2-7]{52}\.localhost$/u.test(location.hostname) ? `localhost:${location.port}` : location.host
 }
 
+export function OtherWaitingTitle() {
+  return (
+    <span className="other-computers-label">
+      <span>{COPY.otherComputers}</span> · {COPY.waiting}
+    </span>
+  )
+}
+
 /**
  * 等你处理's rows from other computers, after this computer's own: a computer that answers lists its sessions, each with
  * its name on the second line, and clicking one switches the main window's stage to that session (⌘+click opens a
  * separate window). One that does not answer is a single grey row, 「离线前 N 项」: what waited before it went, not live.
  */
 export const OtherComputersWaiting = memo(function OtherComputersWaiting({
+  sharedShelf,
   others,
   now,
   onOpenSession,
   onSwitchComputer,
 }: {
+  sharedShelf: boolean
   others: readonly OtherWaiting[]
   now?: number | undefined
   onOpenSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
   onSwitchComputer?: ((hostId: string) => void) | undefined
 }) {
-  const minuteNow = useMinuteClock()
-  const effectiveNow = now ?? minuteNow
   const api = shellComputers()
   if (others.length === 0 || !api) return null
   const openWaiting = (hostId: string, taskId: string, separateWindow: boolean) => {
@@ -495,7 +502,7 @@ export const OtherComputersWaiting = memo(function OtherComputersWaiting({
   }
   return (
     <div className="other-computers" data-other-computers="">
-      <p className="other-computers-label">{COPY.otherComputers}</p>
+      {sharedShelf && <p className="other-computers-label">{COPY.otherComputers}</p>}
       <ul>
         {others.map(({ computer, items, live }) =>
           live ? (
@@ -513,7 +520,9 @@ export const OtherComputersWaiting = memo(function OtherComputersWaiting({
                         onClick={event => openWaiting(computer.hostId, item.taskId, event.metaKey)}>
                         <span className="session-line">
                           <span className="session-title">{title}</span>
-                          <span className="session-status ui-status-time">{relativeTime(item.since, new Date(effectiveNow))}</span>
+                          <span className="session-status ui-status-time">
+                            <SessionAge at={item.since} now={now} />
+                          </span>
                         </span>
                         <span className="session-meta" aria-hidden="true">
                           <span className="computer-dot session-computer-dot" data-state={computer.state} />
@@ -841,12 +850,11 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
   now?: number | undefined
   onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
 }) {
-  const minuteNow = useMinuteClock()
-  const effectiveNow = now ?? minuteNow
   const title = session.title || COPY.untitled
   const word = live ? SESSION_WORDS[session.status] : undefined
+  const links = useContext(ProjectShortcuts)
+  const pin = useMemo(() => links?.toggle(hostId, 'session', session.taskId), [links, hostId, session.taskId])
   const status = live ? session.status : 'idle'
-  const time = relativeTime(session.updatedAt, new Date(effectiveNow))
   const menuSections = useCallback(
     () => [
       {
@@ -858,6 +866,7 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
             leading: <Icon icon={LaptopGlyph} size={14} />,
             onSelect: () => onOpenSession(hostId, session.taskId, false),
           },
+          ...(pin ? [{ id: pin.id, label: pin.label, leading: <Icon icon={pin.icon} size={14} />, onSelect: pin.onSelect }] : []),
           {
             id: 'open-window',
             label: COPY.openSeparateWindow,
@@ -867,7 +876,7 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
         ],
       },
     ],
-    [hostId, session.taskId, onOpenSession],
+    [hostId, session.taskId, onOpenSession, pin],
   )
   return (
     <li className="session-entry">
@@ -877,7 +886,13 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
         }
         data-computer-item={hostId}
         data-stale={live ? undefined : ''}>
-        <Tooltip content={[title, word, time, projectName, hostName].filter(Boolean).join(' · ')} describe={false}>
+        <Tooltip
+          content={
+            <SessionAge at={session.updatedAt} now={now}>
+              {time => [title, word, time, projectName, hostName].filter(Boolean).join(' · ')}
+            </SessionAge>
+          }
+          describe={false}>
           <button
             type="button"
             className="session-item-main other-session-main"
@@ -1099,15 +1114,29 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
   reorder?: ProjectReorder
 }) {
   const projectActivity = useMemo(() => projectActivitySummary(project.sessions, live), [project.sessions, live])
+  const [expanded, expand] = useState(false)
+  const { direct, background } = useMemo(() => {
+    const grouped = project.sessions.filter(s => s.background)
+    return { background: grouped, direct: grouped.length ? project.sessions.filter(s => !s.background) : project.sessions }
+  }, [project.sessions])
   const cut = useMemo(
-    () => (limited ? cutRemoteSessions(project.sessions, whole ? null : activeTaskId) : { head: project.sessions, rest: [] }),
-    [limited, project.sessions, whole, activeTaskId],
+    () => (limited ? cutRemoteSessions(direct, whole ? null : activeTaskId) : { head: direct, rest: [] }),
+    [limited, direct, whole, activeTaskId],
   )
+  const waiting = live ? project.activity?.waiting : undefined
+  const busy = live && !!project.activity?.running
   const moreHidden = useMemo(
     () => (cut.rest.length > 0 && !whole && !projectShut ? projectActivitySummary(cut.rest, live) : undefined),
     [cut.rest, whole, projectShut, live],
   )
-  const projectHint = [project.name, projectActivity?.words].filter(Boolean).join(' · ')
+  const links = useContext(ProjectShortcuts)
+  const jump = project.id && links ? () => links.open(hostId, 'project', project.id!) : undefined
+  const selected = project.id && hostId === links?.activeHostId && links.active === project.id
+  const pin = project.id && links?.toggle(hostId, 'project', project.id)
+  const pinTrigger = (props: MenuTriggerProps) => <IconButton {...props} size="xs" label={COPY.actions(project.name)} icon={MoreGlyph} />
+  const projectHint = [project.name, hostName, project.activity?.hasCoordinator ? PIN_COPY.coordinated : undefined, projectActivity?.words]
+    .filter(Boolean)
+    .join(' · ')
   const icon =
     project.id !== null ? (
       <FolderGlyph className="shelf-lead other-project-icon" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
@@ -1120,13 +1149,28 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
       data-other-project={project.id ?? ''}
       data-flip-id={`remote-project:${hostId}:${project.id ?? 'none'}`}
       data-flip-scope="">
-      <div className="shelf-head other-project-head" data-folded={projectShut ? '' : undefined}>
+      <div
+        className={'shelf-head other-project-head' + (jump ? ' project-destination' : '')}
+        data-folded={projectShut ? '' : undefined}
+        data-active={selected ? '' : undefined}>
+        {jump && (
+          <button
+            type="button"
+            className="project-fold"
+            aria-expanded={!projectShut}
+            aria-label={PIN_COPY.fold(project.name)}
+            onClick={() => onFold(projectKey)}>
+            <ChevronRightGlyph size={12} aria-hidden="true" />
+          </button>
+        )}
         <Tooltip content={projectHint} describe={false}>
           <button
             type="button"
-            className="shelf-toggle other-project-toggle"
-            aria-expanded={!projectShut}
-            onClick={() => onFold(projectKey)}
+            className={'shelf-toggle other-project-toggle' + (jump ? ' project-open' : '')}
+            aria-expanded={jump ? undefined : !projectShut}
+            aria-label={jump ? PIN_COPY.open(project.name) : undefined}
+            aria-current={selected ? 'page' : undefined}
+            onClick={jump ?? (() => onFold(projectKey))}
             {...reorder}>
             {reorder ? (
               <span className="project-grip" title={COPY.reorderProject}>
@@ -1136,26 +1180,53 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
               icon
             )}
             <span className="shelf-label other-computer-project-name">{project.name}</span>
-            <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+            {!jump && (
+              <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+            )}
           </button>
         </Tooltip>
         <span className="shelf-tail">
-          {projectShut && projectActivity && <FoldMark mark={projectActivity.mark} />}
-          {projectShut && <span className="shelf-count">{project.sessions.length}</span>}
-          {live && start && project.id && (
+          {waiting ? (
+            <span className="project-attention">
+              <FoldMark mark="waiting" />
+              {waiting}
+            </span>
+          ) : busy ? (
+            <FoldMark mark="running" />
+          ) : (
+            projectShut && projectActivity && <FoldMark mark={projectActivity.mark} />
+          )}
+          {projectShut && !waiting && <span className="shelf-count">{project.sessions.length}</span>}
+          {(pin || (live && start && project.id)) && (
             <span className="shelf-actions">
-              <IconButton
-                size="xs"
-                label={COPY.projectStart(project.name, hostName)}
-                tooltip={COPY.newSession}
-                icon={PlusGlyph}
-                onClick={() => start(hostId, { kind: 'new-session', workspaceId: project.id! })}
-              />
+              {live && start && project.id && (
+                <IconButton
+                  size="xs"
+                  label={COPY.projectStart(project.name, hostName)}
+                  tooltip={COPY.newSession}
+                  icon={PlusGlyph}
+                  onClick={() => start(hostId, { kind: 'new-session', workspaceId: project.id! })}
+                />
+              )}
+              {pin && (
+                <Menu
+                  label={COPY.actions(project.name)}
+                  placement="bottom-end"
+                  context={rowOf('.other-project-head')}
+                  trigger={pinTrigger}
+                  sections={[
+                    {
+                      id: 'project',
+                      items: [{ id: pin.id, label: pin.label, leading: <Icon icon={pin.icon} size={14} />, onSelect: pin.onSelect }],
+                    },
+                  ]}
+                />
+              )}
             </span>
           )}
         </span>
       </div>
-      <Collapse open={!projectShut && project.sessions.length > 0} lazy className="other-project-collapse">
+      <Collapse open={!projectShut && (project.sessions.length > 0 || !!project.rooms?.length)} lazy className="other-project-collapse">
         <ul className="other-project-sessions">
           {cut.head.map(session => (
             <RemoteSessionRow
@@ -1196,6 +1267,48 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
                 {moreHidden && <FoldMark mark={moreHidden.mark} />}
               </button>
             </Tooltip>
+          </>
+        )}
+        {links
+          && project.rooms?.map(room => (
+            <button
+              type="button"
+              key={room.id}
+              className="project-child"
+              aria-current={links.activeHostId === hostId && links.room === room.id ? 'page' : undefined}
+              aria-label={PIN_COPY.room + ' ' + room.title}
+              onClick={() => links.openRoom(hostId, room.id)}>
+              <MessagesSquare aria-hidden="true" size={14} />
+              <span>{room.title}</span>
+              {live && room.status !== 'idle' && <FoldMark mark={room.status} />}
+            </button>
+          ))}
+        {!!background.length && (
+          <>
+            <button className="project-child project-workers" type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+              <ListChecks aria-hidden="true" size={14} />
+              <span>
+                {PIN_COPY.workers} · {background.length}
+              </span>
+              <ChevronRightGlyph aria-hidden="true" size={12} />
+            </button>
+            {expanded && (
+              <ul className="other-project-sessions">
+                {background.map(session => (
+                  <RemoteSessionRow
+                    key={session.taskId}
+                    hostId={hostId}
+                    hostName={hostName}
+                    projectName={project.name}
+                    session={session}
+                    live={live}
+                    selected={activeTaskId === session.taskId}
+                    now={now}
+                    onOpenSession={onOpenSession}
+                  />
+                ))}
+              </ul>
+            )}
           </>
         )}
       </Collapse>
@@ -1299,6 +1412,7 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
     ],
     [list.hostId, list.live, list.canRun, list.managed, onSwitchComputer, onStartOnComputer, onManageComputers],
   )
+  const focused = useContext(ProjectShortcuts)?.focus === list.hostId
   const handleFold = useCallback(() => onFold(id), [onFold, id])
   const handleSelect = useCallback(
     (separateWindow: boolean) => onSwitchComputer(list.hostId, separateWindow),
@@ -1365,22 +1479,31 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
       data-state={list.state}
       data-active={active ? '' : undefined}
       data-stale={list.live ? undefined : ''}>
-      <DeviceHeader
-        name={list.name}
-        hint={hint}
-        state={list.state}
-        stateText={stateText}
-        stateTone={list.live ? 'neutral' : list.stateTone}
-        active={active}
-        folded={shut}
-        onFold={handleFold}
-        onSelect={handleSelect}
-        count={list.count}
-        activity={activity}
-        actions={actions}
-        reorder={reorder}
-      />
-      <Collapse open={!shut} lazy>
+      {focused ? (
+        <div className="focused-computer-actions">
+          <span>
+            {list.name} · {list.stateWord}
+          </span>
+          {actions}
+        </div>
+      ) : (
+        <DeviceHeader
+          name={list.name}
+          hint={hint}
+          state={list.state}
+          stateText={stateText}
+          stateTone={list.live ? 'neutral' : list.stateTone}
+          active={active}
+          folded={shut}
+          onFold={handleFold}
+          onSelect={handleSelect}
+          count={list.count}
+          activity={activity}
+          actions={actions}
+          reorder={reorder}
+        />
+      )}
+      <Collapse open={focused || !shut} lazy>
         <div className="device-body other-computer-body">
           {!list.live && (
             <div className="other-computer-empty">
@@ -1531,8 +1654,6 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
   onReorderComputers?: ((ids: string[]) => void) | undefined
   onReorderRemoteProjects?: ((hostId: string, ids: string[]) => void) | undefined
 }) {
-  const minuteNow = useMinuteClock()
-  const effectiveNow = now ?? minuteNow
   const api = shellComputers()
   const computerIds = useMemo(() => lists.map(list => list.hostId), [lists])
   const computerReorder = useSidebarReorder({

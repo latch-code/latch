@@ -1,4 +1,13 @@
-import type { AppSnapshot, BoardReason, Message, TaskDetail, TaskSummary, WorkItemPlace, WorkItemSummary } from '@latch-code/protocol'
+import {
+  isBackingSession,
+  type AppSnapshot,
+  type BoardReason,
+  type Message,
+  type TaskDetail,
+  type TaskSummary,
+  type WorkItemPlace,
+  type WorkItemSummary,
+} from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { quotedExcerpt } from '../composer/quotedExcerpt.ts'
 import { GROUP_LABELS } from './model.ts'
@@ -14,7 +23,8 @@ export function itemOfSession(snapshot: Pick<AppSnapshot, 'items'>, sessionId: s
 }
 
 /** A session the Host lets join a 待办: a Code session (not 我的 Agent's, an assistant's or a schedule's). */
-export const codeSession = (task: TaskSummary): boolean => !task.agent && !task.generalChat && !task.personal && !task.automationId
+export const codeSession = (task: TaskSummary): boolean =>
+  !task.agent && !task.generalChat && !task.personal && !task.automationId && !isBackingSession(task)
 
 /** Sessions this device may add to a 待办: listed, Code, not archived, in no 待办. Newest first. */
 export function joinableSessions(snapshot: Pick<AppSnapshot, 'items' | 'tasks'>): TaskSummary[] {

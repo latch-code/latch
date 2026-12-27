@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { cleanNotificationExcerpt, type Approval, type ChangeList, type CurrentDevice, type TurnChanges } from '@latch-code/protocol'
@@ -18,6 +18,7 @@ import {
 } from '../src/composer/ImagePinAnnotate.tsx'
 import type { Turn } from '../src/conversation.ts'
 import { ChangesLinkContext } from '../src/conversation/changesLink.ts'
+import { TurnSummaryOptions } from '../src/conversation/summaryOptions.ts'
 import { pillLabels, TurnCards } from '../src/conversation/TurnCards.tsx'
 import { buildNotificationCenter, emptyNotificationLedger } from '../src/core/notificationCenter.ts'
 import { approvalActions } from '../src/core/permissions.ts'
@@ -91,7 +92,54 @@ function makeChangeList(turnId: string, count: number): ChangeList {
 
 const emptyTurn: Turn = { key: 'u1', replies: [] }
 
+function turnCardsWithRecords({ revision, active, ...props }: ComponentProps<typeof TurnCards> & { revision: string; active: boolean }) {
+  return createElement(
+    TurnSummaryOptions.Provider,
+    { value: { undo: 'open', records: { revision, active }, refresh: vi.fn() } },
+    createElement(TurnCards, props),
+  )
+}
+
 describe('TurnCards flat file chips for <= 3 changed files', () => {
+  it('withdraws an undo confirmation when the session starts work or the change list is refreshed', () => {
+    bindSessionCacheAuthority('host-2:dev-1:all')
+    const sessionId = 'sess-confirm'
+    const turnId = 'turn-confirm'
+    const record = makeTurnRecord(turnId, 2)
+    const key = sessionId + '\0' + new URLSearchParams({ scope: 'turn', turn: turnId }).toString()
+    changeListCache.set(key, { ...makeChangeList(turnId, 2), notCovered: ['generated.txt'] })
+    const draw = (active: boolean, revision: string) =>
+      turnCardsWithRecords({ sessionId, turn: emptyTurn, record, active, revision, engine: 'Test', outputs: undefined })
+    const view = mount(draw(false, 'one'))
+    try {
+      const ask = () => {
+        const button = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.changed-files-head button')).find(
+          b => b.textContent === '撤销本轮',
+        )
+        if (!button) throw new Error('Missing undo control')
+        act(() => button.click())
+      }
+      const canConfirm = () =>
+        Array.from(view.container.querySelectorAll<HTMLButtonElement>('.changed-files-confirm button')).some(
+          button => !button.disabled && !button.closest('[inert],[hidden]') && button.textContent === '撤销本轮',
+        )
+      ask()
+      expect(canConfirm()).toBe(true)
+      view.rerender(draw(true, 'one'))
+      expect(view.container.querySelector('.changed-files-why')).not.toBeNull()
+      expect(canConfirm()).toBe(false)
+      view.rerender(draw(false, 'one'))
+      expect(canConfirm()).toBe(false)
+      ask()
+      expect(canConfirm()).toBe(true)
+      view.rerender(draw(false, 'two'))
+      expect(canConfirm()).toBe(false)
+    } finally {
+      view.unmount()
+      bindSessionCacheAuthority(null)
+    }
+  })
+
   it('renders 1-click inline file pills when 1 to 3 files changed while preserving 显示文件 disclosure, and folds when >= 4 files', () => {
     const openChanges = vi.fn()
     bindSessionCacheAuthority('host-1:dev-1:all')
@@ -101,12 +149,11 @@ describe('TurnCards flat file chips for <= 3 changed files', () => {
       createElement(
         ChangesLinkContext.Provider,
         { value: { open: openChanges } },
-        createElement(TurnCards, {
+        turnCardsWithRecords({
           sessionId: 'sess-1',
           turn: emptyTurn,
           record: makeTurnRecord('turn-1', 2),
           revision: 'r1',
-          enabled: true,
           engine: 'Claude Code',
           active: false,
           outputs: undefined,
@@ -143,12 +190,11 @@ describe('TurnCards flat file chips for <= 3 changed files', () => {
         createElement(
           ChangesLinkContext.Provider,
           { value: { open: openChanges } },
-          createElement(TurnCards, {
+          turnCardsWithRecords({
             sessionId: 'sess-1',
             turn: emptyTurn,
             record: makeTurnRecord('turn-2', 4),
             revision: 'r2',
-            enabled: true,
             engine: 'Claude Code',
             active: false,
             outputs: undefined,
@@ -184,12 +230,11 @@ describe('a turn card whose files are still being read', () => {
         children: createElement(
           ChangesLinkContext.Provider,
           { value: { open: vi.fn() } },
-          createElement(TurnCards, {
+          turnCardsWithRecords({
             sessionId: 'sess-2',
             turn: emptyTurn,
             record: makeTurnRecord(turnId, files),
             revision: 'r1',
-            enabled: true,
             engine: 'Claude Code',
             active: false,
             outputs: undefined,

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { CheckGlyph, CopyGlyph } from './glyphs/index.tsx'
 import { IconButton } from './button.tsx'
 import { writeClipboard } from './clipboard.ts'
@@ -31,17 +31,7 @@ export function useCopy(copiedMs: number = COPIED_MS): { state: 'idle' | 'copied
   return { state: result?.state ?? 'idle', copy }
 }
 
-/**
- * Copies `text`. The icon morphs to a check over --m-micro and 「已复制」 stands anchored to the button for a second; a
- * failure says so there instead, so it never looks like a success. A polite status says the same to screen readers.
- */
-export function CopyButton({
-  text,
-  label = UI_COPY.copy,
-  className,
-  size,
-  tipSide = 'top',
-}: {
+interface CopyButtonProps {
   text: string
   label?: string
   className?: string
@@ -49,7 +39,28 @@ export function CopyButton({
   size?: 'xs' | 'sm'
   /** Preferred side for both the action's name and the result of copying. */
   tipSide?: 'top' | 'bottom'
-}) {
+}
+
+/**
+ * Copies `text`. The icon morphs to a check over --m-micro and 「已复制」 stands anchored to the button for a second; a
+ * failure says so there instead, so it never looks like a success. A polite status says the same to screen readers.
+ */
+export function CopyButton({ text, ...props }: CopyButtonProps) {
+  // A live reply changes on every publication. Keep the controls still and copy the last committed text.
+  const latest = useRef(text)
+  useLayoutEffect(() => {
+    latest.current = text
+  }, [text])
+  return <CopyControl {...props} latest={latest} />
+}
+
+const CopyControl = memo(function CopyControl({
+  latest,
+  label = UI_COPY.copy,
+  className,
+  size,
+  tipSide = 'top',
+}: Omit<CopyButtonProps, 'text'> & { latest: RefObject<string> }) {
   useUiLocale()
   const { state, copy } = useCopy()
   const button = useRef<HTMLButtonElement>(null)
@@ -72,7 +83,7 @@ export function CopyButton({
         size={size}
         className={className ? `ui-copy-button ${className}` : 'ui-copy-button'}
         onClick={() => {
-          void copy(text)
+          void copy(latest.current)
         }}
       />
       <span ref={bubble} popover="manual" className="ui-copied" aria-hidden="true">
@@ -83,4 +94,4 @@ export function CopyButton({
       </span>
     </>
   )
-}
+})

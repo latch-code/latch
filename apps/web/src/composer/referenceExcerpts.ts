@@ -1,5 +1,6 @@
-import type { Text } from '@codemirror/state'
+import { Text } from '@codemirror/state'
 import { defineCopy } from '../core/i18n.ts'
+import { hasFileQuoteStamp } from '../core/sessionDrafts.ts'
 import { dispatchAt, type DispatchBlock } from './dispatchDraft.ts'
 import { quoteHeading } from './quotedExcerpt.ts'
 
@@ -49,6 +50,22 @@ interface SourceExcerpt {
   lastLine: number
   format: 'quoted' | 'fenced' | 'title'
   title: Heading
+}
+
+/** Remove only complete file quotes inserted in this editor. The normal private draft checks still apply to the rest. */
+export function withoutFileQuotes(text: string, markers: ReadonlySet<string>): string {
+  if (!markers.size || !hasFileQuoteStamp(text)) return text
+  const doc = Text.of(text.split('\n'))
+  const kept: string[] = []
+  let from = 0
+  for (const block of readReferenceExcerpts(doc).excerpts) {
+    if (block.title.kind !== 'file' || !markers.has(doc.line(block.firstLine).text)) continue
+    kept.push(text.slice(from, block.from))
+    from = block.to + (text[block.to] === '\n' ? 1 : 0)
+  }
+  if (!kept.length) return text
+  const prefix = kept.join('')
+  return from === text.length ? prefix.trimEnd() : prefix + text.slice(from)
 }
 
 /** Source ranges serve both the renderer and the decision about whom a message goes to. */

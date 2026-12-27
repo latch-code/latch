@@ -36,6 +36,54 @@ const snapshotFor = (dataScope: AppSnapshot['device']['dataScope'], scopes: Devi
   }) as unknown as AppSnapshot
 
 describe('what a computer says of itself to another computer’s list', () => {
+  it('counts work once before paging and shares no coordinator identity, work descriptions or private indicators', () => {
+    const snapshot = snapshotFor('files', ['view'])
+    const board = { group: 'running', card: true } as const
+    snapshot.tasks = Array.from({ length: 65 }, (_, i) => session('s-' + String(i).padStart(3, '0'), { workspaceId: 'web', board }))
+    snapshot.items = [
+      {
+        id: 'secret-item',
+        title: 'private-title',
+        revision: 1,
+        createdAt: '2026-12-23T00:00:00.000Z',
+        updatedAt: '2026-12-23T00:00:00.000Z',
+        sessionIds: ['s-000', 's-064'],
+        dispatchedSessionIds: ['s-000', 's-064'],
+        board: { group: 'attention', reason: 'question' },
+      },
+    ]
+    snapshot.projectCoordinators = [
+      {
+        projectId: 'web',
+        revision: 1,
+        milestone: 2,
+        memoryCount: 0,
+        coordinator: {
+          agentId: 'private-agent',
+          name: 'private-name',
+          sharePersonalMemory: false,
+          dispatchMode: 'always',
+          canDispatch: false,
+        },
+      },
+    ]
+    const first = computerDirectory(snapshot)
+    const second = computerDirectory(snapshot, { after: 's-059' })
+    expect(first.directory.sessionIds).toHaveLength(60)
+    expect(second.directory.sessionIds).toHaveLength(5)
+    expect(first.directory.projectActivity).toEqual([{ id: 'web', running: 63, waiting: 1, hasCoordinator: true }])
+    expect(second.directory.projectActivity).toEqual(first.directory.projectActivity)
+    expect(first.tasks.find(t => t.id === 's-000')?.background).toBe(true)
+    expect(second.tasks.find(t => t.id === 's-064')?.background).toBe(true)
+    expect(JSON.stringify([first, second])).not.toMatch(/private-|secret-item/u)
+    const lead = snapshot.projectCoordinators[0].coordinator!
+    lead.sharePersonalMemory = true
+    lead.status = 'waiting-approval'
+    expect(computerDirectory(snapshot).directory.projectActivity).toEqual([{ id: 'web', running: 63, waiting: 1 }])
+    lead.sharePersonalMemory = false
+    snapshot.device.dataScope = 'work'
+    expect(computerDirectory(snapshot).directory.projectActivity).toEqual([{ id: 'web', running: 63, waiting: 1 }])
+  })
   it('names schedules only to a device that sees everything, and then only what a list shows', () => {
     const { directory } = computerDirectory(snapshotFor('all', ['view']))
     expect(directory.schedules).toEqual([

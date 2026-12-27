@@ -1,0 +1,53 @@
+import { createContext, useContext, useMemo, useState } from 'react'
+import { projectTreeOf, type AppSnapshot, type ProjectBranch, type TaskSummary } from '@latch-code/protocol'
+import { sameData } from '../conversation.ts'
+
+type Branches = ReturnType<typeof projectTreeOf>
+
+/** A text-only stream changes timestamps on the task list, not the project badges and menus. */
+export function shareProjectBranches(before: Branches | undefined, next: Branches): Branches {
+  if (!before || before.children.size !== next.children.size || before.grouped.size !== next.grouped.size) return next
+  for (const id of next.grouped) if (!before.grouped.has(id)) return next
+  for (const [id, row] of next.children) if (!sameData(before.children.get(id), row)) return next
+  return before
+}
+
+// This cache affects identity only. Never retain a task snapshot or reuse a branch from a different authority.
+function branchSelector() {
+  let last: { scope: string; value: Branches } | undefined
+  return (scope: string, source: Parameters<typeof projectTreeOf>[0]) => {
+    const value = shareProjectBranches(last?.scope === scope ? last.value : undefined, projectTreeOf(source))
+    last = { scope, value }
+    return value
+  }
+}
+
+export function useProjectBranches({ tasks, items, projectCoordinators, agentRooms }: AppSnapshot, scope: string) {
+  const [select] = useState(branchSelector)
+  return useMemo(
+    () => select(scope, { tasks, items, projectCoordinators, agentRooms }),
+    [select, scope, tasks, items, projectCoordinators, agentRooms],
+  )
+}
+
+export interface ProjectTree {
+  roomId?: string | undefined
+  open: (id: string, itemId?: string, settings?: boolean) => void
+  room: (id: string) => void
+  createRoom?: ((id: string) => void) | undefined
+  settings: boolean
+  children: ReadonlyMap<string, ProjectBranch>
+  grouped: ReadonlySet<string>
+}
+
+export const ProjectTreeContext = createContext<ProjectTree | null>(null)
+export function useProjectBranch(id?: string) {
+  const tree = useContext(ProjectTreeContext)
+  return { tree, row: id ? tree?.children.get(id) : undefined }
+}
+
+export function useDirectSessions(visible: TaskSummary[], byProject: boolean) {
+  const tree = useContext(ProjectTreeContext)
+  const grouped = byProject ? tree?.grouped : undefined
+  return useMemo(() => (grouped?.size ? visible.filter(t => !grouped.has(t.id)) : visible), [visible, grouped])
+}

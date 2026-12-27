@@ -159,6 +159,8 @@ describe('a team of sessions, in the page', () => {
     const id = await lead('排查登录超时')
     await open('排查登录超时')
     const entry = page.getByRole('button', { name: '用团队分工', exact: true }).filter({ visible: true })
+    await entry.waitFor()
+    expect(await page.locator('.codex-team-control .team-panel').count()).toBe(0)
     await entry.click()
     const panel = page.getByRole('dialog', { name: '团队分工', exact: true })
     const first = panel.getByRole('textbox', { name: '第 1 项', exact: true })
@@ -673,6 +675,45 @@ describe('a team of sessions, in the page', () => {
       'dismissed',
     ])
   }, 120_000)
+
+  it('recovers a missed team graph without dropping the session draft or reopening the conversation', async () => {
+    const target = await lead('核对两项结果')
+    const view = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    view.setDefaultTimeout(12_000)
+    try {
+      let requests = 0
+      await view.route('**/assets/TeamGraph-*.js', route => (++requests === 1 ? route.abort('failed') : route.continue()))
+      await enrollBrowser(view, host, { name: '团队图恢复', scopes: ['view', 'run'] })
+      await openSession(view, target)
+      const draft = view.getByRole('textbox', { name: '继续对话', exact: true })
+      const text = '等成员交回后再核对'
+      await draft.fill(text)
+      const before = await draft.elementHandle()
+      expect(requests).toBe(0)
+      const team = await startTeam(target, {
+        tasks: [
+          { title: '核对空历史', prompt: 'echo 空历史已核对', harnessId: 'alpha' },
+          { title: '核对撤回', prompt: 'echo 已检查撤回', harnessId: 'beta' },
+        ],
+      })
+      const retry = view.locator('.team-cards').getByRole('button', { name: '重试加载', exact: true })
+      await retry.waitFor()
+      expect(requests).toBe(1)
+      expect(await promptValue(draft)).toBe(text)
+      await teamIn(team.id, 'returned')
+      await retry.click()
+      await view.locator(`.team-card[data-team="${team.id}"]`).waitFor()
+      expect(requests).toBeGreaterThan(1)
+      expect(await before.evaluate(element => element.isConnected)).toBe(true)
+      expect(await promptValue(draft)).toBe(text)
+      expect((await snapshot()).teams?.filter(entry => entry.leadSessionId === target).map(entry => entry.id)).toEqual([team.id])
+      expect((await detail(target)).messages.some(entry => entry.role === 'user' && entry.text === text)).toBe(false)
+      await noHorizontalOverflow(view)
+    } finally {
+      await view.unrouteAll({ behavior: 'wait' })
+      await view.close()
+    }
+  })
 
   it('says in a member’s row why it did not start, and that row opens nothing', async () => {
     const id = await lead('整理发布说明')

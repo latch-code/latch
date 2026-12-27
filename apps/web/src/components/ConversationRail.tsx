@@ -6,7 +6,6 @@ import { ownTextStart, type Turn } from '../conversation.ts'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { escapeHiddenCharacters } from './VisibleText.tsx'
 import { loadAllHistory, loadOlderHistory } from '../core/sessionHistory.ts'
-import { readAfterCommit } from '../hooks/sharedResize.ts'
 
 const MIN_TURNS = 6
 const PREVIEW_LIMIT = 240
@@ -150,23 +149,25 @@ export const ConversationRail = memo(function ConversationRail({
       keepMarkerInView(scroller, current)
     }
   }, [])
-  // The rows are fixed-height. A reply can change the anchor lookup while leaving all marks in place.
-  useLayoutEffect(() => readAfterCommit(keepCurrentInView), [keepCurrentInView, viewIndex, markerOrder])
-  useEffect(() => {
+  // A new observation also runs after the next layout, before paint. Moving a mark should not force
+  // layout of the whole transcript in the same task as a send. Keyboard focus below still moves immediately.
+  useLayoutEffect(() => {
     const scroller = track.current
-    if (!visible || !scroller) return
+    if (!visible || !scroller) return undefined
     const observer = new ResizeObserver(keepCurrentInView)
     observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [keepCurrentInView, visible, viewIndex, markerOrder, earlierTurns])
+  useEffect(() => {
+    const scroller = track.current
+    if (!visible || !scroller) return undefined
     const pointerDown = (event: globalThis.PointerEvent) => {
       if (event.pointerType !== 'touch' || !(event.target instanceof Node)) return
       touchBrowsing.current = scroller.contains(event.target)
       if (!touchBrowsing.current) keepCurrentInView()
     }
     window.addEventListener('pointerdown', pointerDown, true)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('pointerdown', pointerDown, true)
-    }
+    return () => window.removeEventListener('pointerdown', pointerDown, true)
   }, [keepCurrentInView, visible])
 
   useLayoutEffect(() => {

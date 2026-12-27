@@ -60,7 +60,7 @@ class EncryptedVault(
 
   private fun checkBodyLease(name: String, lease: VerificationLease?, nowMs: Long) {
     if (name.startsWith("body-")) {
-      if (lease == null || !lease.isActive(nowMs)) {
+      if (lease == null || lease.hostId != binding || !lease.isActive(nowMs)) {
         throw NativeException(NativeFailureCode.EXPIRED, message = "Body cache requires active verification lease")
       }
     }
@@ -121,10 +121,51 @@ class EncryptedVault(
     File(directory, name).delete()
   }
 
-  fun purgeBodyRecords() {
+  /** Discard previews and abandoned temporary files. Only indexed, device-bound writes survive an ordinary lock. */
+  fun purgeBodyCaches() {
+    val keep = pendingIndex().filter { it.pendingDeviceId != null }.mapTo(mutableSetOf()) { OutboxCodec.bodyName(it.requestId) }
     directory.listFiles()?.forEach { file ->
-      if (file.name.startsWith("body-") || file.name.startsWith(".body-")) file.delete()
+      if ((file.name.startsWith("body-") || file.name.startsWith(".body-")) && file.name !in keep) file.delete()
     }
+  }
+
+  private fun pendingIndex() = OutboxCodec.decodePendingIndex(read("pending-index"))
+
+  /** The body must be durable before an in-flight request can be shown in the index. */
+  fun savePending(record: PendingWriteRecord, lease: VerificationLease) {
+    val bound = record.copy(pendingDeviceId = lease.deviceId)
+    val index = pendingIndex()
+    val prior = index.find { it.requestId == record.requestId }
+    if (prior != null && prior.pendingDeviceId != null && prior.pendingDeviceId != lease.deviceId)
+      throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
+    val rest = index.filterNot { it.requestId == record.requestId }
+    if (rest.size >= 16) throw NativeException(NativeFailureCode.STORAGE_UNAVAILABLE)
+    val name = OutboxCodec.bodyName(record.requestId)
+    if (prior != null) {
+      val original = OutboxCodec.decodePendingBody(read(name, lease))
+      if (original != null && original.copy(pendingDeviceId = lease.deviceId) != bound)
+        throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
+    }
+    write(name, OutboxCodec.encodePendingBody(bound), lease)
+    write("pending-index", OutboxCodec.encodePendingIndex(rest + bound))
+  }
+
+  fun pending(lease: VerificationLease?): List<PendingWriteRecord> {
+    val open = lease?.takeIf { it.hostId == binding && it.isActive() }
+    return pendingIndex().mapNotNull { item ->
+      if (open == null) return@mapNotNull item.metadataIndexCopy().copy(pendingDeviceId = null)
+      if (item.pendingDeviceId != null && open.deviceId != item.pendingDeviceId) return@mapNotNull null
+      val saved = runCatching { OutboxCodec.decodePendingBody(read(OutboxCodec.bodyName(item.requestId), open)) }.getOrNull()
+      val intact = saved != null && saved.requestId == item.requestId && saved.kind == item.kind &&
+        saved.path == item.path && saved.method == item.method && saved.pendingDeviceId == item.pendingDeviceId
+      (if (intact) requireNotNull(saved) else item.metadataIndexCopy()).copy(pendingDeviceId = null)
+    }
+  }
+
+  fun removePending(requestId: String) {
+    val rest = pendingIndex().filterNot { it.requestId == requestId }
+    write("pending-index", OutboxCodec.encodePendingIndex(rest))
+    delete(OutboxCodec.bodyName(requestId))
   }
 
   fun purgeAll() {

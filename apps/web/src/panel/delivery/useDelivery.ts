@@ -12,7 +12,8 @@ import { ApiError, errorMessage, isUncertain, newRequestId } from '../../core/ap
 import { useApi } from '../../core/hostScope.tsx'
 import { deliveryStateCache, workbenchDeliveryCache } from '../../core/sessionCache.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
-import { failureDetails, unknownAfter, writeEnd, type FailureDetails, type WriteEnd } from './model.ts'
+import { useGitWrites, useGitRequest } from '../gitWrites.tsx'
+import { failureDetails, writeEnd, type FailureDetails, type WriteEnd } from './model.ts'
 
 /** The Host gives a commit with its hooks 10 minutes, a push and a stage 2; the page waits a little longer than that. */
 const WAIT_MS = { stage: 150_000, commit: 630_000, push: 150_000, fetch: 150_000, pull: 300_000, abort: 150_000 } as const
@@ -44,6 +45,8 @@ export type SyncKind = 'fetch' | 'pull' | 'abort'
 
 /** A commit or push whose answer never came: the retry sends the same request, body and all. */
 export interface UnknownWrite {
+  /** Only the originating one-press action can continue to another step after a retry. */
+  origin?: symbol
   kind: 'commit' | 'push'
   requestId: string
   body: Record<string, unknown>
@@ -118,9 +121,12 @@ export function useDelivery(input: {
     [cacheKey],
   )
   const [queue, setQueue] = useState<Queued[]>([])
-  const [writing, setWriting] = useState<'commit' | 'push' | SyncKind | undefined>()
+  const [syncing, setSyncing] = useState<SyncKind>()
+  const [origin] = useState(() => Symbol())
+  const request = useGitRequest(useGitWrites().delivery, cacheKey)
+  const writing = request.sending?.kind ?? syncing
+  const unknown = request.unknown
   const [failure, setFailure] = useState<DeliveryFailure>()
-  const [unknown, setUnknown] = useState<UnknownWrite>()
   const [outcome, setOutcome] = useState<DeliveryOutcome>()
   const asked = useRef(0)
   const inflight = useRef<AbortController | null>(null)
@@ -132,7 +138,6 @@ export function useDelivery(input: {
   useLasting(() => {
     setQueue([])
     setFailure(undefined)
-    setUnknown(undefined)
     setOutcome(undefined)
   }, [cacheKey])
 
@@ -276,7 +281,7 @@ export function useDelivery(input: {
 
   const send = useCallback(
     async (write: UnknownWrite, retry = false) => {
-      setWriting(write.kind)
+      if (!request.begin(write, retry)) return 'unknown' as const
       setFailure(undefined)
       setOutcome(undefined)
       try {
@@ -285,12 +290,13 @@ export function useDelivery(input: {
           body: { requestId: write.requestId, ...write.body },
           timeoutMs: WAIT_MS[write.kind],
         })
-        setUnknown(previous => unknownAfter(previous, write, 'done'))
-        setOutcome(
-          write.kind === 'commit'
-            ? { kind: 'committed', result: result as GitCommitResult, at: Date.now() }
-            : { kind: 'pushed', result: result as GitPushResult, at: Date.now() },
-        )
+        request.finish(write, 'done')
+        if (request.current())
+          setOutcome(
+            write.kind === 'commit'
+              ? { kind: 'committed', result: result as GitCommitResult, at: Date.now() }
+              : { kind: 'pushed', result: result as GitPushResult, at: Date.now() },
+          )
         return 'done' as const
       } catch (cause) {
         const uncertain = uncertainWrite(cause)
@@ -306,23 +312,22 @@ export function useDelivery(input: {
               }
             : {}),
         })
-        setUnknown(previous => unknownAfter(previous, write, end))
+        request.finish(write, end)
         // 「这台电脑正在安装更新」 reads as a neutral line; a retry's unknown stays on screen with it, as does the refusal
         // that kept a retry unknown, under it.
-        if (end !== 'unknown' || !uncertain) setFailure(failureOf(write.kind, cause))
+        if (request.current() && (end !== 'unknown' || !uncertain)) setFailure(failureOf(write.kind, cause))
         return end
       } finally {
-        setWriting(undefined)
-        await load()
+        if (request.current()) await load()
       }
     },
-    [api, base, query, load],
+    [api, base, query, load, request],
   )
 
   /** 获取, 拉取 and 中止: each a new request; the state read after it shows what took, whatever the answer. */
   const sync = useCallback(
     async (kind: SyncKind, body: Record<string, unknown> = {}): Promise<'done' | 'failed'> => {
-      setWriting(kind)
+      setSyncing(kind)
       setFailure(undefined)
       setOutcome(undefined)
       try {
@@ -344,7 +349,7 @@ export function useDelivery(input: {
         setFailure(uncertainWrite(cause) ? { kind, code: 'sync-unanswered', text: '' } : failureOf(kind, cause))
         return 'failed'
       } finally {
-        setWriting(undefined)
+        setSyncing(undefined)
         await load()
       }
     },
@@ -359,15 +364,15 @@ export function useDelivery(input: {
       if (paths.length) setQueue(previous => [...previous, { kind: 'unstage', paths, requestId: newRequestId() }])
     },
     commit: (message, skipHooks) =>
-      send({ kind: 'commit', requestId: newRequestId(), body: { message, ...(skipHooks ? { skipHooks: true } : {}) } }),
-    push: () => send({ kind: 'push', requestId: newRequestId(), body: {} }),
+      send({ origin, kind: 'commit', requestId: newRequestId(), body: { message, ...(skipHooks ? { skipHooks: true } : {}) } }),
+    push: () => send({ origin, kind: 'push', requestId: newRequestId(), body: {} }),
     fetch: () => sync('fetch'),
     pull: () => sync('pull'),
     abort: operation => sync('abort', { operation }),
     retry: async () => (unknown ? send(unknown, true) : undefined),
     /** Lets go of the unknown result on this page only, so a new request can be made; the Host's receipt stays unknown. */
     abandon: () => {
-      setUnknown(undefined)
+      request.abandon()
       setFailure(undefined)
     },
   }
@@ -382,6 +387,8 @@ export function useDelivery(input: {
     writing,
     failure,
     unknown,
+    ownsUnknown: unknown?.origin === origin,
+    pendingCommit: (request.sending ?? unknown)?.kind === 'commit' ? (request.sending ?? unknown)?.body : undefined,
     outcome,
     writes,
     reload: load,

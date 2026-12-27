@@ -5,6 +5,8 @@ import {
   BUILTIN_MODE_TIERS,
   LADDER_MODE,
   isValidUserTokenBoundary,
+  resolveMentionDispatchTargets,
+  unknownRoomAddress,
   modeScopes,
   type AgentRoomActiveSpeaker,
   type AgentRoomControl,
@@ -18,6 +20,7 @@ import {
   type AgentRoomMessage,
   type AgentRoomNotificationMode,
   type AgentRoomPatch,
+  type AgentRoomPlan,
   type AgentRoomPost,
   type AgentRoomRemoteDispatchRef,
   type AgentRoomRemoteStatus,
@@ -141,8 +144,13 @@ export const ROOM_COPY = defineCopy(
     composerInterrupt: '发消息，@ 成员或 # 引用代码会话…发给正在回应的成员会打断它',
     send: '发送',
     interruptSend: '打断并发送',
+    interruptTitle: '打断当前回应？',
+    interruptedChanged: '回应或消息已变化，请返回核对。',
+    waitInstead: '继续等待',
     responderOne: (name: string) => `由 ${name} 回应`,
     responderParallel: (names: readonly string[]) => `${names.join('、')} 同时回应`,
+    ambiguousAddress: (name: string) => '有多位 @' + name + '。请从点名列表选择一位，或指定回应人。',
+    unknownAddress: (name: string) => '找不到 @' + name + '。请选择成员，或移除点名。',
     responderSequential: (first: string, rest: readonly string[]) => `${first} 先回应，写完后由它 @ ${rest.join('、')} 接手`,
     responderSequentialPaused: (first: string, rest: readonly string[]) =>
       `只有 ${first} 会回应：自动回应已暂停，它写完后不会交给 ${rest.join('、')}`,
@@ -379,8 +387,13 @@ export const ROOM_COPY = defineCopy(
     composerInterrupt: 'Message, @ mention or # link a session… sending to a member that is answering interrupts it',
     send: 'Send',
     interruptSend: 'Interrupt and send',
+    interruptTitle: 'Interrupt the current reply?',
+    interruptedChanged: 'The reply or draft changed. Go back and check before sending.',
+    waitInstead: 'Keep waiting',
     responderOne: (name: string) => `${name} will answer`,
     responderParallel: (names: readonly string[]) => `${names.join(', ')} will answer at the same time`,
+    ambiguousAddress: (name: string) => 'More than one @' + name + ' matched. Pick a name from the list or choose responders.',
+    unknownAddress: (name: string) => 'No match for @' + name + '. Select a member or remove the mention.',
     responderSequential: (first: string, rest: readonly string[]) => `${first} answers first, then hands off to ${rest.join(', ')}`,
     responderSequentialPaused: (first: string, rest: readonly string[]) =>
       `Only ${first} will answer: auto-reply is paused, so nothing is handed to ${rest.join(', ')}`,
@@ -523,6 +536,57 @@ export const ROOM_COPY = defineCopy(
     frozenCreateNotice: 'Room creation is unconfirmed. Retry the same request to recover the room without creating a duplicate.',
   },
 )
+
+/** Ignore late replies from earlier rounds. The room may only contain a page of recent messages. */
+export function latestRoomRound(messages: readonly AgentRoomMessage[]) {
+  const start = messages.findLastIndex(m => m.author.kind === 'person' && m.plan?.mode !== 'decision')
+  const prompt = messages[start]
+  const members = new Set(prompt ? [prompt.id] : [])
+  const replies: AgentRoomMessage[] = []
+  let decision: AgentRoomMessage | undefined
+  for (let i = start + 1; i < messages.length; i++) {
+    const msg = messages[i]
+    if (msg.author.kind === 'person' && msg.plan?.mode === 'decision') {
+      if (msg.replyToId && (members.has(msg.replyToId) || prompt?.replyToId === msg.replyToId || !prompt)) decision = msg
+      continue
+    }
+    if (msg.author.kind !== 'agent' || (prompt && msg.triggerMessageId && !members.has(msg.triggerMessageId))) continue
+    members.add(msg.id)
+    replies.push(msg)
+  }
+  const sources = messages.filter(
+    m =>
+      m.author.kind === 'person'
+      && (m.sessionRefs?.length || m.fileRefs?.length || m.attachments?.length || m.plan?.excerptOnly || m.plan?.mode === 'decision'),
+  )
+  const taskSource =
+    decision ?? replies.findLast(m => m.status === 'completed' && m.text.trim()) ?? (prompt?.text.trim() ? prompt : undefined)
+  return { prompt, replies, decision, sources, taskSource }
+}
+
+function matchesRoomIds(list: unknown, expected: readonly string[]) {
+  return Array.isArray(list) && list.length === expected.length && list.every((id, i) => id === expected[i])
+}
+
+/** Only a matching echo can settle a reviewed write. Audience and responder order are pinned. */
+export function matchesRoomPost(
+  message: AgentRoomMessage | undefined,
+  sent: { requestId: string; text: string; replyToId?: string; plan: AgentRoomPlan },
+) {
+  const { plan } = sent
+  const echo = message?.plan
+  return (
+    message?.author?.kind === 'person'
+    && message.requestId === sent.requestId
+    && message.text === sent.text
+    && message.replyToId === sent.replyToId
+    && echo?.mode === plan.mode
+    && echo.workspaceId === plan.workspaceId
+    && echo.excerptOnly === plan.excerptOnly
+    && matchesRoomIds(echo.audience, plan.audience)
+    && matchesRoomIds(echo.responders, plan.responders)
+  )
+}
 
 export const RELAY_LIMIT_STEPS = [2, 4, 6, 8, 12] as const
 export const ROOM_NOTIFICATION_OPTIONS: readonly AgentRoomNotificationMode[] = ['all', 'mentions', 'mute'] as const
@@ -1309,59 +1373,43 @@ export function filterMentionUnavailableRemotes(query: string, directRemotes: re
     .slice(0, 4)
 }
 
-function textMentionsName(text: string, name: string): boolean {
-  const trimmed = name.trim()
-  if (!trimmed || !text.includes('@')) return false
-  const lower = text.toLowerCase()
-  const needle = trimmed.toLowerCase()
-  const lastChar = trimmed[trimmed.length - 1]!
-  const asciiEnd = /[A-Za-z0-9_-]/u.test(lastChar)
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] !== '@') continue
-    if (i > 0 && /[A-Za-z0-9._+-]/u.test(text[i - 1]!)) continue
-    if (!lower.startsWith(needle, i + 1)) continue
-    const after = text[i + 1 + trimmed.length]
-    if (after && asciiEnd && /[A-Za-z0-9_-]/u.test(after)) continue
-    return true
-  }
-  return false
+/** A duplicate in a picker must remain identifiable even when the imported avatar is identical. */
+export function roomMemberLabel(
+  agent: Pick<CustomAgentSummary, 'id' | 'name' | 'description'>,
+  people: readonly Pick<CustomAgentSummary, 'id' | 'name' | 'description'>[],
+) {
+  const same = people.filter(other => other.id !== agent.id && other.name.trim().toLowerCase() === agent.name.trim().toLowerCase())
+  if (!same.length) return agent.name
+  const duty = agent.description.trim()
+  return agent.name + ' · ' + (duty && !same.some(other => other.description.trim() === duty) ? duty : agent.id.slice(-6))
 }
 
-/**
- * Resolves which unbound deliverable remote/SSH Agents are `@`-mentioned in outgoing room text so the composer can
- * bind them locally via `ensureWorkComputerAgent` right before posting (enabling one-step `@` auto-invite).
- */
-export function findMentionedDirectRemotes(
+/** A picker choice must apply both to the chip's avatar and to the delivery. */
+export function isPickedRecipient(name: string, id: string, picks: ReadonlyMap<string, string>) {
+  const picked = picks.get(name.trim().toLowerCase())
+  return picked === undefined || picked === id
+}
+
+/** Resolve local, already-bound, and eligible unbound recipients together. A displayed name never wins a tie. */
+export function roomRecipients(
   text: string,
   directRemotes: readonly DirectRemoteRoomAgent[],
-  pickedByLowerName: ReadonlyMap<string, DirectRemoteRoomAgent>,
-  existingAgents: readonly CustomAgentSummary[],
-): DirectRemoteRoomAgent[] {
-  if (!text.includes('@') || !directRemotes.length) return []
-  const deliverable = directRemotes.filter(item => item.deliverable)
-  if (!deliverable.length) return []
-  const existingNames = new Set(existingAgents.map(a => a.name.trim().toLowerCase()))
-  const pickedMatched: DirectRemoteRoomAgent[] = []
-  const seenKeys = new Set<string>()
-  const pickedNames = new Set<string>()
-  for (const [lowerName, picked] of pickedByLowerName) {
-    const live = deliverable.find(item => item.key === picked.key)
-    if (!live || !textMentionsName(text, live.agent.name)) continue
-    seenKeys.add(live.key)
-    pickedNames.add(lowerName)
-    pickedMatched.push(live)
-  }
-  const sorted = [...deliverable].toSorted((a, b) => b.agent.name.length - a.agent.name.length || a.key.localeCompare(b.key))
-  for (const item of sorted) {
-    const lowerName = item.agent.name.trim().toLowerCase()
-    if (seenKeys.has(item.key) || pickedNames.has(lowerName) || existingNames.has(lowerName)) continue
-    if (textMentionsName(text, item.agent.name)) {
-      seenKeys.add(item.key)
-      pickedNames.add(lowerName)
-      pickedMatched.push(item)
-    }
-  }
-  return pickedMatched
+  picks: ReadonlyMap<string, string>,
+  existingAgents: readonly Pick<CustomAgentSummary, 'id' | 'name'>[],
+) {
+  const live = directRemotes.filter(item => item.deliverable)
+  const candidates = [...existingAgents, ...live.map(item => ({ id: item.key, name: item.agent.name }))]
+  const selected = candidates.filter(item => isPickedRecipient(item.name, item.id, picks))
+  const resolved = resolveMentionDispatchTargets(text, selected)
+  const byKey = new Map(live.map(item => [item.key, item]))
+  const directs = resolved.mentions.flatMap(id => byKey.get(id) ?? [])
+  const pinned = selected.some(
+    item =>
+      resolved.mentions.includes(item.id)
+      && picks.has(item.name.trim().toLowerCase())
+      && candidates.some(other => other.id !== item.id && other.name.trim().toLowerCase() === item.name.trim().toLowerCase()),
+  )
+  return { ...resolved, directs, pinned, unknown: unknownRoomAddress(text, selected) }
 }
 
 function sessionMentionPriority(task: TaskSummary, preferWorkspaceId?: string): number {

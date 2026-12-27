@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AppSnapshot, RunLive, TaskSummary } from '@latch-code/protocol'
 import { AlertGlyph, CheckGlyph, Icon, Spinner, StatusGlyph, StatusSlot, WaitingGlyph, type SlotStatus } from '@latch-code/ui'
-import { useHostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useMinuteValue, useTicker } from '../core/hostClock.ts'
+import { relativeTime } from '../format.ts'
 import { currentLocale, defineCopy, plural, useLocale } from '../core/i18n.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { notificationDescription } from '../core/notificationCenter.ts'
@@ -86,6 +87,23 @@ export function ThinkingLine({ live, person = false }: { live: RunLive | undefin
   )
 }
 
+/** Keep the clock outside the row, including the accessible text and any open tooltip. */
+export function SessionAge({
+  at,
+  now,
+  prefix = '',
+  children,
+}: {
+  at: string
+  now?: number | undefined
+  prefix?: string
+  children?: (age: string) => ReactNode
+}) {
+  useLocale()
+  const age = useMinuteValue(time => relativeTime(at, new Date(now ?? time)))
+  return children ? children(age) : age ? prefix + age : null
+}
+
 const SLOT: Record<RowStatus['kind'], SlotStatus> = {
   waiting: 'waiting',
   stopping: 'running',
@@ -144,7 +162,7 @@ export function SessionStatus({
   /** A topic of 我的 Agent: its running words are a person's. */
   person?: boolean
   inWaitingShelf: boolean
-  time: string
+  time: ReactNode
   dateTime: string
   className?: string
 }) {
@@ -188,7 +206,7 @@ export function statusLabel(status: RowStatus, live: RunLive | undefined, person
 }
 
 /** Use only the classification of an existing approval. Never expose arguments, tool input or plan text in the list. */
-export function approvalSummary(snapshot: AppSnapshot, task: TaskSummary): string | undefined {
+export function approvalSummary(snapshot: Pick<AppSnapshot, 'approvals'>, task: TaskSummary): string | undefined {
   if (task.status !== 'waiting-approval') return
   const item = snapshot.approvals.find(entry => entry.sessionId === task.id)
   if (!item) return

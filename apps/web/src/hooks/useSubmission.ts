@@ -152,6 +152,7 @@ export interface SubmitOriginTarget {
 }
 
 export function useSubmission({
+  draftWorkspace,
   snapshot,
   detail,
   access,
@@ -169,6 +170,7 @@ export function useSubmission({
   onSettledElsewhere,
   onRefusedDraft,
 }: {
+  draftWorkspace?: string | null | undefined
   snapshot: AppSnapshot
   detail?: TaskDetail | null
   access: Pick<DeviceAccess, 'legacy' | 'local'>
@@ -304,8 +306,8 @@ export function useSubmission({
     stayRef.current = on
   }, [])
   /** A new session started now is another session of this 待办 (再开一个 on its page). */
-  const itemRef = useRef<{ id: string; revision: number } | null>(null)
-  const setItem = useCallback((item: { id: string; revision: number } | null) => {
+  const itemRef = useRef<{ id: string; revision: number; suggestedTree?: boolean } | null>(null)
+  const setItem = useCallback((item: { id: string; revision: number; suggestedTree?: boolean } | null) => {
     itemRef.current = item
   }, [])
   useLayoutEffect(() => {
@@ -347,11 +349,46 @@ export function useSubmission({
       return new Map(previous).set(target, { text, ...(code ? { code } : {}) })
     })
   }, [])
-  const [stored, setStored] = useState<Partial<ComposerChoice> | null>(() => readChoice(api, deviceId))
+  const [stored, setStored] = useState<Partial<ComposerChoice> | null>(() => {
+    const prior = readChoice(api, deviceId)
+    if (draftWorkspace) return { ...prior, workspaceId: draftWorkspace, projectSkipped: draftWorkspace === 'default' }
+    // Older drafts used the stored choice. Never silently discard it while their text survives.
+    if (
+      draftWorkspace === undefined
+      && prior?.workspaceId
+      && prior.workspaceId !== 'default'
+      && catalog
+      && !catalog.workspaces.some(row => row.id === prior.workspaceId && row.unavailable === undefined)
+    ) {
+      const { workspaceId: _removed, ...rest } = prior
+      return rest
+    }
+    return prior
+  })
   const [draftPick, setDraftPick] = useState<DraftPick | null>(null)
   const { legacy, local } = access
-  const start = useMemo(() => draftStart(catalog, stored, draftPick, { legacy, local }), [catalog, stored, draftPick, legacy, local])
-  const remembered = useMemo(() => resolveChoice(catalog, start), [catalog, start])
+  // Before an explicit choice, remember the automatic place that was visible when work began.
+  // Reading the live draft here does not subscribe the whole shell to each keystroke.
+  const intended = useMemo(
+    () =>
+      draftWorkspace && (!stored?.workspaceId || (stored.workspaceId === 'default' && !stored.projectSkipped))
+        ? { ...stored, workspaceId: draftWorkspace, projectSkipped: draftWorkspace === 'default' }
+        : stored,
+    [draftWorkspace, stored],
+  )
+  const start = useMemo(() => draftStart(catalog, intended, draftPick, { legacy, local }), [catalog, intended, draftPick, legacy, local])
+  // A catalog update is not consent to send this project's draft to the next available folder.
+  const missingWorkspace =
+    catalog
+    && intended?.workspaceId
+    && intended.workspaceId !== 'default'
+    && !catalog.workspaces.some(row => row.id === intended.workspaceId && row.unavailable === undefined)
+      ? intended.workspaceId
+      : undefined
+  const remembered = useMemo(() => {
+    const resolved = resolveChoice(catalog, start)
+    return missingWorkspace ? { ...resolved, workspaceId: missingWorkspace, projectSkipped: false } : resolved
+  }, [catalog, start, missingWorkspace])
   const borrowed = fork?.choice
   const forkSource = fork?.source
   const forked = useMemo(
@@ -449,7 +486,7 @@ export function useSubmission({
     // Keep the remembered model when a harness without host models is picked, so switching back restores it.
     const next = { ...stored, ...remembered, ...patch }
     setStored(next)
-    writeChoice(api, deviceId, resolveChoice(catalog, next))
+    writeChoice(api, deviceId, missingWorkspace && next.workspaceId === missingWorkspace ? next : resolveChoice(catalog, next))
   }
 
   useEffect(() => {
@@ -648,6 +685,7 @@ export function useSubmission({
     if (sendingTargetsRef.current.has(target) || (!retry && resend === undefined && !targetPrompt.trim() && !attachmentIds?.length))
       return false
     if (resend !== undefined && (targetSessionId === null || !resend.prompt.trim())) return false
+    if (!retry && targetSessionId === null && !pluginCreation && missingWorkspace && choice.workspaceId === missingWorkspace) return false
     if (
       originTarget?.conversationRefIds?.length
       && (targetSessionId !== null || fork || itemRef.current || pluginCreation || choice.mode !== 'agent')
@@ -701,7 +739,13 @@ export function useSubmission({
               ? (mode => (mode ? { startMode: mode } : {}))(cliStartMode(findHarness(catalog, choice.harnessId), choice.config))
               : {}),
             ...(!pluginCreation && worktree ? { worktree: worktree.from === 'head' ? (true as const) : worktree } : {}),
-            ...(itemRef.current && !fork ? { itemId: itemRef.current.id, itemRevision: itemRef.current.revision } : {}),
+            ...(itemRef.current && !fork
+              ? {
+                  itemId: itemRef.current.id,
+                  itemRevision: itemRef.current.revision,
+                  ...(itemRef.current.suggestedTree && !worktree ? { itemProjectFolder: true as const } : {}),
+                }
+              : {}),
             // Stored with the submission, so a start whose result stayed unknown still stays on the board after a reload.
             ...(stayRef.current ? { stay: true as const } : {}),
           }

@@ -156,7 +156,7 @@ export function summarizeProjectSessions({
       continue
     }
     totalMatched++
-    const branch = task.worktree?.branch ? shortText(task.worktree.branch, 80) : undefined
+    const branch = task.worktree?.branch || task.branch ? shortText(task.worktree?.branch || task.branch || '', 80) : undefined
     const lastActivity = task.live?.activity ? shortText(task.live.activity, 80) : undefined
     const row: ProjectSessionEntry = {
       sessionId: task.id,
@@ -213,14 +213,14 @@ export function formatCodeSessionInspection({
 }): CodeSessionInspectResult {
   const effectivePart: CodeSessionInspectPart = externalOnly ? 'summary' : part
   const at = Date.parse(task.updatedAt)
-  const branch = task.worktree?.branch ? shortText(task.worktree.branch, 80) : undefined
+  const branch = task.worktree?.branch || task.branch ? shortText(task.worktree?.branch || task.branch || '', 80) : undefined
   const lastActivity = task.live?.activity ? shortText(task.live.activity, 80) : undefined
 
   let latestSummary: string | undefined
   if (messages?.length) {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const msg = messages[i]!
-      if ((msg.role === 'assistant' || msg.role === 'user') && msg.state !== 'running' && msg.text.trim()) {
+      if (msg.role === 'assistant' && (!msg.state || msg.state === 'completed') && msg.text.trim()) {
         latestSummary = shortText(msg.text, externalOnly ? INSPECT_EXTERNAL_SUMMARY_CHARS : INSPECT_SUMMARY_CHARS)
         break
       }
@@ -271,6 +271,7 @@ export function formatCodeSessionInspection({
     title: shortLabel(safeLabel(task.title)),
     project: { id: project.id, name: shortLabel(safeLabel(project.name)) },
     sessionStatus: task.status,
+    ...(!externalOnly && task.runId && safeId(task.runId) ? { runId: task.runId } : {}),
     updatedAt: Number.isFinite(at) ? new Date(at).toISOString() : task.updatedAt,
     part: effectivePart,
     ...(externalOnly ? { externalClamped: true } : {}),

@@ -132,7 +132,22 @@ export interface AgentRoomAttendInput {
   upToMessageId?: string
 }
 
+/** A deliberate, local-only room action. Quoting @names in shared text must never change the recipients. */
+export interface AgentRoomPlan {
+  mode: 'single' | 'parallel' | 'relay' | 'clarify' | 'decision'
+  /** Frozen at preview time. The Host rechecks the entire audience, not just the selected speakers. */
+  audience: string[]
+  workspaceId: string | null
+  responders: string[]
+  /** Review only the shared text. Host Code lookup is disabled for these turns. */
+  excerptOnly?: true
+}
+
 export interface AgentRoomMessage {
+  /** Only set on human posts with a reviewed audience. Clarifications and decisions also have a replyToId. */
+  plan?: AgentRoomPlan
+  /** A completed, addressed question. Reading the message does not answer it. */
+  asksPerson?: true
   hasUi?: true
   id: string
   at: string
@@ -272,6 +287,13 @@ export interface AgentRoomSummary {
   lastMessage?: AgentRoomLastMessage
   /** Latest completed Agent `@用户` mention in the active round (after the newest person message). */
   lastMention?: AgentRoomLastMention
+  /** Latest unresolved question, independent of notification reads. */
+  decision?: AgentRoomLastMention & {
+    count: number
+    preview?: string
+    /** A bounded choice of other open questions, newest first. No answer or transcript is included. */
+    earlier?: Array<AgentRoomLastMention & { preview: string }>
+  }
   /** ISO timestamp when the user pinned this room into the unified top grid; absent when unpinned. */
   pinnedAt?: string
   revision: number
@@ -334,8 +356,25 @@ export interface AgentRoomPatch {
   archived?: boolean
 }
 
+/** Only an explicit decision to that exact question marks it handled. No unread state is involved. */
+export function roomQuestions(messages: readonly AgentRoomMessage[]) {
+  const resolved = new Set<string>()
+  const pending: AgentRoomMessage[] = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg.author.kind === 'person' && msg.plan?.mode === 'decision' && msg.replyToId) resolved.add(msg.replyToId)
+    if (msg.author.kind === 'agent' && msg.status === 'completed' && msg.asksPerson && !resolved.has(msg.id)) pending.push(msg)
+  }
+  return pending
+}
+
 export interface AgentRoomPost {
+  /** Only the currently visible replies the person explicitly agreed to interrupt. Empty means none. */
+  interruptMessageIds?: string[]
+  plan?: AgentRoomPlan
   requestId: string
+  /** A post from a project's discussion panel stays with that project and its current room members. */
+  expectedWorkspaceId?: string
   text: string
   targetAgentId?: string
   /** Optional explicit Agent IDs chosen via `@` autocomplete to disambiguate duplicate local/remote Agent names. */
@@ -407,42 +446,75 @@ export interface RoomMentionCandidate {
   name: string
 }
 
-/**
- * Extracts ordered unique Agent IDs addressed via `@<name>` in room text.
- * Longest names are matched first to avoid prefix collisions; skips email-like tokens (`a@b`).
- */
-export function parseRoomMentions(text: string, candidates: readonly RoomMentionCandidate[]): string[] {
-  if (!text.includes('@') || !candidates.length) return []
-  const sorted = [...candidates]
-    .filter(item => item.name.trim().length > 0)
-    .toSorted((a, b) => b.name.length - a.name.length || a.id.localeCompare(b.id))
-  const found: Array<{ index: number; id: string }> = []
-  const seen = new Set<string>()
-  const lower = text.toLowerCase()
+const ROOM_MENTION_CODE_RE = /```[\s\S]*?```|```[\s\S]*$|`[^`\n]*`/gu
 
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] !== '@') continue
-    if (i > 0 && /[A-Za-z0-9._+-]/u.test(text[i - 1]!)) continue
-    for (const candidate of sorted) {
-      const nameLower = candidate.name.toLowerCase()
-      if (!lower.startsWith(nameLower, i + 1)) continue
-      const after = text[i + 1 + candidate.name.length]
-      // For ASCII names, require a token boundary after the name so `@cod` does not match `@codex`.
-      if (after && /[A-Za-z0-9_-]/u.test(candidate.name[candidate.name.length - 1]!) && /[A-Za-z0-9_-]/u.test(after)) {
-        continue
+/** Examples and package/file references never invite a member. An ambiguous name is not a default recipient. */
+function scanRoomMentions(text: string, candidates: readonly RoomMentionCandidate[]) {
+  const found: Array<{ index: number; end: number; id: string }> = []
+  let ambiguous: string | undefined
+  const prose = text.includes('`') ? text.replace(ROOM_MENTION_CODE_RE, ' ') : text
+  if (!prose.includes('@') || !candidates.length) return { found, ambiguous, prose }
+  const names = new Map<string, string | null>()
+  for (const { name, id } of candidates) {
+    const word = name.trim().toLowerCase()
+    if (!word) continue
+    names.set(word, names.has(word) && names.get(word) !== id ? null : id)
+  }
+  const sorted = [...names.keys()].toSorted((a, b) => b.length - a.length)
+  const seen = new Set<string>()
+  const lower = prose.toLowerCase()
+  for (let i = 0; i < prose.length; i++) {
+    if (prose[i] !== '@' || (i > 0 && /[A-Za-z0-9._+-]/u.test(prose[i - 1]!))) continue
+    for (const name of sorted) {
+      if (!lower.startsWith(name, i + 1)) continue
+      const end = i + 1 + name.length
+      const after = prose[end]
+      if (after && /[\w-]$/u.test(name) && /[\w-]/u.test(after)) continue
+      if (
+        after === '/'
+        || (after === ':' && /[A-Za-z0-9._/-]/u.test(prose[end + 1] ?? ''))
+        || (after === '.' && /\w/u.test(prose[end + 1] ?? ''))
+      )
+        break
+      const id = names.get(name)
+      if (!id) ambiguous ??= prose.slice(i + 1, end)
+      else if (!seen.has(id)) {
+        seen.add(id)
+        found.push({ index: i, end, id })
       }
-      if (!seen.has(candidate.id)) {
-        seen.add(candidate.id)
-        found.push({ index: i, id: candidate.id })
-      }
-      i += candidate.name.length
+      i = end - 1
       break
     }
   }
-  return found.toSorted((a, b) => a.index - b.index).map(item => item.id)
+  return { found, ambiguous, prose }
 }
 
-const ROOM_MENTION_CODE_RE = /```[\s\S]*?```|```[\s\S]*$|`[^`\n]*`/gu
+/** Never wake an arbitrary namesake on an Agent's handoff. Explicit plans carry the exact member ids. */
+export function parseRoomMentions(text: string, candidates: readonly RoomMentionCandidate[]): string[] {
+  const { found, ambiguous } = scanRoomMentions(text, candidates)
+  return ambiguous ? [] : found.map(match => match.id)
+}
+
+/** A standalone address with no match must not route the message to the previous speaker.
+ * Explicit recipient plans can still quote names. Ignore code, email addresses, package and file markers. */
+export function unknownRoomAddress(text: string, candidates: readonly RoomMentionCandidate[]): string | undefined {
+  if (!text.includes('@')) return undefined
+  const prose = text.includes('`') ? text.replace(ROOM_MENTION_CODE_RE, ' ') : text
+  const lower = prose.toLowerCase()
+  const names = candidates.map(c => c.name.trim().toLowerCase()).filter(Boolean)
+  for (const match of prose.matchAll(/(?:^|[\s（(，,。！？!?、])@([\p{L}\p{N}_-]+)/gu)) {
+    const value = match[1]
+    const end = match.index + match[0].length
+    const start = end - value.length
+    if (prose[end] === '/' || prose[end] === ':' || (prose[end] === '.' && /\w/u.test(prose[end + 1] ?? ''))) continue
+    if (names.some(name => lower.startsWith(name, start) && (!/[\w-]$/u.test(name) || !/[\w-]/u.test(lower[start + name.length] ?? ''))))
+      continue
+    if (roomMessageMentionsUser('@' + value)) continue
+    return value
+  }
+  return undefined
+}
+
 /** Compound technical nouns immediately following `@用户` (e.g. `@用户名`, `@用户ID`, `@用户组`) are not user mentions. */
 const USER_COMPOUND_SUFFIX_RE = /^[名组表库侧端态池号群]|[A-Za-z0-9_-]/u
 
@@ -540,21 +612,11 @@ const SEQUENTIAL_CUE_RE =
 export function resolveMentionDispatchTargets(
   text: string,
   candidates: readonly RoomMentionCandidate[],
-): { mentions: string[]; targets: string[]; parallel: boolean } {
-  const mentions = parseRoomMentions(text, candidates)
+): { mentions: string[]; targets: string[]; parallel: boolean; ambiguous?: string } {
+  const { found, ambiguous, prose } = scanRoomMentions(text, candidates)
+  const mentions = found.map(m => m.id)
+  if (ambiguous) return { mentions, targets: [], parallel: false, ambiguous }
   if (mentions.length <= 1) return { mentions, targets: mentions, parallel: false }
-  const first = candidates.find(c => c.id === mentions[0])
-  const second = candidates.find(c => c.id === mentions[1])
-  if (first && second) {
-    const lower = text.toLowerCase()
-    const i1 = lower.indexOf(`@${first.name.toLowerCase()}`)
-    const i2 = lower.indexOf(`@${second.name.toLowerCase()}`, i1 >= 0 ? i1 + first.name.length + 1 : 0)
-    if (i1 >= 0 && i2 > i1) {
-      const between = text.slice(i1 + first.name.length + 1, i2)
-      if (SEQUENTIAL_CUE_RE.test(between)) {
-        return { mentions, targets: [mentions[0]!], parallel: false }
-      }
-    }
-  }
+  if (SEQUENTIAL_CUE_RE.test(prose.slice(found[0]!.end, found[1]!.index))) return { mentions, targets: [mentions[0]!], parallel: false }
   return { mentions, targets: mentions, parallel: true }
 }

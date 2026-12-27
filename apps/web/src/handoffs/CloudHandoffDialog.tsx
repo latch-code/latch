@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ComputerSummary, GitDeliveryState, HostReachability, SessionGitReposResponse } from '@latch-code/protocol'
+import type { ComputerSummary, GitDeliveryState, HostReachability, SessionGitReposResponse, TaskDetail } from '@latch-code/protocol'
 import { Button, Checkbox, Dialog, Icon, InfoGlyph, InlineNotice, SegmentedControl, Spinner, Tooltip } from '@latch-code/ui'
 import { AlertCircle, CheckCircle2, CloudOff, CloudUpload, ShieldAlert } from 'lucide-react'
 import { useApi } from '../core/hostScope.tsx'
@@ -279,11 +279,9 @@ const COPY = defineCopy(
 )
 
 /** Builds a clean, plain-text handoff brief from the currently open local session or Agent conversation. */
-function buildInitialBrief(shell: ShellState): string {
-  const detail = shell.current
-  const summary = detail?.summary ?? shell.summary
+function buildInitialBrief(shell: ShellState, detail: TaskDetail | undefined, summary: TaskDetail['summary'] | undefined): string {
   const title = summary?.title?.trim() || COPY.fallbackTitle
-  const workspace = shell.catalog?.workspaces.find(w => w.id === (summary?.workspaceId ?? shell.choice.workspaceId))
+  const workspace = shell.catalog?.workspaces.find(w => w.id === summary?.workspaceId)
   const branch = summary?.branch
   const messages = detail?.messages ?? []
   const lastUser = [...messages].reverse().find(m => m.role === 'user' && m.text.trim())
@@ -369,8 +367,12 @@ import { canOfferCloudHandoff, cloudHandoffSourceKey, pairedComputerIds } from '
 
 export { canOfferCloudHandoff }
 
-export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onClose: () => void }) {
-  const sourceKey = cloudHandoffSourceKey(shell)
+export function CloudHandoffDialog({ shell, source, onClose }: { shell: ShellState; source?: TaskDetail; onClose: () => void }) {
+  // Project details can be open on top of an unrelated conversation. Bind every read, stop and receipt to the same task.
+  const sourceKey = source?.summary.id ?? cloudHandoffSourceKey(shell)
+  const localSessionId = source?.summary.id ?? (shell.route.entry === 'sessions' ? (shell.selectedId ?? undefined) : undefined)
+  const detail = source ?? (shell.current && shell.current.summary.id === localSessionId ? shell.current : undefined)
+  const localSummary = detail?.summary ?? (shell.summary?.id === localSessionId ? shell.summary : undefined)
   const record = usePendingCloudHandoff(sourceKey)
   const [hydrating, setHydrating] = useState(() => record === undefined && Boolean(shellComputers()?.pendingCloudHandoff))
   useEffect(() => {
@@ -394,15 +396,14 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
     [computers],
   )
   const localWorkspaceId = useMemo(() => {
-    const id = shell.current?.summary.workspaceId ?? shell.summary?.workspaceId ?? shell.choice.workspaceId
+    const id = localSummary?.workspaceId ?? (source ? undefined : shell.choice.workspaceId)
     return id && id !== 'default' ? id : undefined
-  }, [shell.current?.summary.workspaceId, shell.summary?.workspaceId, shell.choice.workspaceId])
+  }, [localSummary?.workspaceId, source, shell.choice.workspaceId])
   const localProjectName = useMemo(() => {
     if (!localWorkspaceId) return undefined
     return shell.catalog?.workspaces.find(w => w.id === localWorkspaceId)?.name
   }, [shell.catalog?.workspaces, localWorkspaceId])
 
-  const initialBrief = useMemo(() => record?.brief ?? buildInitialBrief(shell), [])
   // The destination and manner of the last handoff from this device: the common case is the same one again.
   const remembered = useMemo(() => {
     const last = readPreferences().handoffTarget
@@ -418,7 +419,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
   const [harnessId, setHarnessId] = useState<string>(() => record?.harnessId ?? '')
   const [agentId, setAgentId] = useState<string>(() => record?.agentId ?? '')
   const [useWorktree, setUseWorktree] = useState<boolean>(() => record?.useWorktree ?? remembered?.worktree ?? true)
-  const [brief, setBrief] = useState<string>(initialBrief)
+  const [brief, setBrief] = useState<string>(() => record?.brief ?? buildInitialBrief(shell, detail, localSummary))
   const [inspected, setInspected] = useState<InspectedComputer | null>(null)
   const [inspecting, setInspecting] = useState(false)
   const [inspectError, setInspectError] = useState('')
@@ -712,7 +713,6 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
 
   // What the source repository holds that the handoff leaves here, read once: the dialog is short-lived.
   const api = useApi()
-  const localSessionId = shell.route.entry === 'sessions' ? (shell.selectedId ?? undefined) : undefined
   const [localWork, setLocalWork] = useState<SourceWork>()
   useEffect(() => {
     if (!localSessionId || !localWorkspaceId) return undefined
@@ -794,7 +794,6 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
     else shell.switchToComputer(trail.hostId)
   }, [trail, onClose, shell])
 
-  const localSummary = localSessionId ? (shell.current?.summary.id === localSessionId ? shell.current.summary : shell.summary) : undefined
   const localRunning = Boolean(localSummary && localSummary.id === localSessionId && isActive(localSummary.status))
   const [stopLocal, setStopLocal] = useState<'idle' | 'asking' | 'asked' | 'failed'>('idle')
   const stopLocalTurn = useCallback(() => {

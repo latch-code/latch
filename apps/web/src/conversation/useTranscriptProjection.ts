@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useState } from 'react'
 import type { Message, TaskDetail } from '@latch-code/protocol'
 import { projectTurns, sameData, type TranscriptProjection } from '../conversation.ts'
 import { useLocale, type Locale } from '../core/i18n.ts'
@@ -40,60 +40,54 @@ function stabilizeMessages(
     const prior = previousById.get(message.id)
     const kept = prior !== undefined ? stabilizeMessage(prior, message) : message
     if (kept !== message) reused = true
-    if (unchanged && kept !== previousMessages[index]) unchanged = false
+    if (unchanged && (kept !== prior || previousMessages[index]?.id !== message.id)) unchanged = false
     byId.set(kept.id, kept)
     return kept
   })
-  return { messages: unchanged ? (previousMessages as Message[]) : reused ? out : next, byId, unchanged }
+  return { messages: reused ? out : next, byId, unchanged }
 }
 
-const PROJECTION_CACHE_LIMIT = 16
-
 interface CachedProjection {
+  sessionId: string
   rawMessages: Message[]
-  messages: Message[]
   byId: Map<string, Message>
   locale: Locale
   projection: TranscriptProjection
+}
+
+// The detail store owns the memory budget. Each entry lives as long as its exact HTTP or stream body.
+// Only the committed transcript has a strong reference, to stabilize rows across successive deltas.
+class ProjectionCache {
+  private readonly entries = new WeakMap<Message[], CachedProjection>()
+  private last: CachedProjection | undefined
+
+  read(sessionId: string | undefined, messages: Message[] | undefined, locale: Locale): CachedProjection | undefined {
+    if (sessionId === undefined || !messages) return undefined
+    const hit = this.entries.get(messages)
+    if (hit?.sessionId === sessionId && hit.locale === locale) return hit
+    const previous = this.last?.sessionId === sessionId ? this.last : undefined
+    const stabilized = previous
+      ? stabilizeMessages(previous.byId, previous.rawMessages, messages)
+      : { messages, byId: new Map(messages.map(message => [message.id, message])), unchanged: false }
+    const projection =
+      previous && previous.locale === locale && stabilized.unchanged
+        ? previous.projection
+        : projectTurns(stabilized.messages, previous?.projection.turns)
+    return { sessionId, rawMessages: messages, byId: stabilized.byId, locale, projection }
+  }
+
+  commit(next: CachedProjection | undefined) {
+    this.last = next
+    if (next) this.entries.set(next.rawMessages, next)
+  }
 }
 
 /** Both the transcript and its navigation read the same committed turns. */
 export function useTranscriptProjection(detail: TaskDetail | null, messages = detail?.messages): TranscriptProjection {
   const sessionId = detail?.summary.id
   const locale = useLocale()
-  const cache = useRef<Map<string, CachedProjection>>(new Map())
-  return useMemo(() => {
-    if (sessionId === undefined || !messages) return EMPTY_PROJECTION
-    const previous = cache.current.get(sessionId)
-    // Fast O(1) hit when returning to a warm session with the exact cached messages array.
-    if (previous && previous.locale === locale && previous.rawMessages === messages) {
-      cache.current.delete(sessionId)
-      cache.current.set(sessionId, previous)
-      return previous.projection
-    }
-    const stabilized = previous
-      ? stabilizeMessages(previous.byId, previous.messages, messages)
-      : { messages, byId: new Map(messages.map(message => [message.id, message])), unchanged: false }
-    if (previous && previous.locale === locale && stabilized.unchanged) {
-      previous.rawMessages = messages
-      cache.current.delete(sessionId)
-      cache.current.set(sessionId, previous)
-      return previous.projection
-    }
-    const projection = projectTurns(stabilized.messages, previous?.projection.turns)
-    cache.current.delete(sessionId)
-    cache.current.set(sessionId, {
-      rawMessages: messages,
-      messages: stabilized.messages,
-      byId: stabilized.byId,
-      locale,
-      projection,
-    })
-    while (cache.current.size > PROJECTION_CACHE_LIMIT) {
-      const oldest = cache.current.keys().next().value
-      if (oldest === undefined) break
-      cache.current.delete(oldest)
-    }
-    return projection
-  }, [locale, messages, sessionId])
+  const [cache] = useState(() => new ProjectionCache())
+  const next = useMemo(() => cache.read(sessionId, messages, locale), [cache, locale, messages, sessionId])
+  useLayoutEffect(() => cache.commit(next), [cache, next])
+  return next?.projection ?? EMPTY_PROJECTION
 }

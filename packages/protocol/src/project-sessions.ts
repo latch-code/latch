@@ -52,6 +52,8 @@ export interface CodeSessionInspectResult {
   title: string
   project: ProjectSessionProject
   sessionStatus: TaskStatus
+  /** Local inspection only. Older tool receipts may only carry the timestamp. */
+  runId?: string
   updatedAt: string
   part: CodeSessionInspectPart
   /** True when called from an external channel (e.g. Lark): clamped to safe status & summary only. */
@@ -63,6 +65,8 @@ export interface CodeSessionInspectResult {
   pendingQuestions?: number
   lastActivity?: string
   summary?: string
+  /** The inspector could not read the files. This does not mean there are zero changes. */
+  changesUnavailable?: true
   changes?: CodeSessionInspectChanges
   turns?: CodeSessionInspectTurn[]
 }
@@ -100,7 +104,13 @@ type ProjectMembership = Pick<
   | 'imported'
   | 'reviewOf'
   | 'roomOf'
+  | 'projectCoordinatorOf'
 >
+
+/** An execution owned by another surface, never an ordinary conversation to list or hand work to. */
+export function isBackingSession(task: Pick<TaskSummary, 'roomOf' | 'reviewOf' | 'projectCoordinatorOf'>): boolean {
+  return task.reviewOf !== undefined || task.roomOf !== undefined || task.projectCoordinatorOf !== undefined
+}
 
 /** Match by saved ownership, including legacy sessions in the start directory. */
 export function projectSessionEligible(task: ProjectMembership, projectId: string): boolean {
@@ -114,8 +124,7 @@ export function projectSessionEligible(task: ProjectMembership, projectId: strin
     && !task.automationId
     && !task.pluginCreation
     && !task.imported
-    && !task.reviewOf
-    && !task.roomOf
+    && !isBackingSession(task)
   )
 }
 

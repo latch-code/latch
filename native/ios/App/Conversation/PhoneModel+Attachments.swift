@@ -307,9 +307,9 @@ extension PhoneModel {
         }
     }
     /** First-message editors have local fields. Freeze that exact value before the first suspension. */
-    func beginFirstAttachments(_ key: String, owner: UUID, prompt: String) -> Bool {
+    func beginFirstAttachments(_ key: String, owner: UUID, prompt: String, destination: PhoneStart.Destination? = nil) -> Bool {
         guard hasContentWindow, canRun, canBeginAttachmentSend(key) else { return false }
-        heldDrafts.set(prompt, for: key, opening: heldDrafts.opening, permitted: true)
+        heldDrafts.set(prompt, for: key, opening: heldDrafts.opening, permitted: true, destination: destination)
         return beginAttachmentSend(key, owner: owner, prompt: prompt)
     }
 

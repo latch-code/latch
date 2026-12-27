@@ -430,9 +430,22 @@ struct ProjectSessionSources: View {
                 ForEach(sources.rows) { row in
                     Button {
                         Task { await model.openProjectSession(row.reference, from: context, chat: chat) }
-                    } label: { PhoneNavigationLabel { ProjectSessionLabel(row: row, showsGroup: true, now: model.hostNow()) } }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("agents.project.source." + row.id)
+                    } label: {
+                        PhoneNavigationLabel {
+                            VStack(alignment: .leading, spacing: PhoneSpace.xs) {
+                                if let inspected = sources.inspected[row.id] {
+                                    Text("已查阅 · " + inspected.label + (inspected.changed ? " · 已有更新" : ""))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(inspected.changed ? PhoneTheme.amber : PhoneTheme.ink2)
+                                } else {
+                                    Text("仅列表").font(.caption).foregroundStyle(PhoneTheme.muted)
+                                }
+                                ProjectSessionLabel(row: row, showsGroup: true, now: model.hostNow())
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("agents.project.source." + row.id)
                 }
                 if sources.partial || sources.hasMissing {
                     Text("只显示部分会话来源").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)

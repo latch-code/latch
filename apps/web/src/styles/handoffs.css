@@ -277,6 +277,57 @@
   padding: 0 var(--sp-4);
 }
 
+/* Keep the machine input reachable at its original message anchor. The result card owns the evidence and actions. */
+.code-return-line {
+  margin-block: var(--sp-12);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.code-return-line > button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+  min-height: 28px;
+  max-width: 100%;
+  padding: var(--sp-4) var(--sp-6);
+  border-radius: var(--r-6);
+  overflow-wrap: anywhere;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.code-return-line > button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.code-return-line > button[aria-expanded='true'] > svg:last-child {
+  transform: rotate(90deg);
+}
+.code-return-raw {
+  margin-block: var(--sp-8);
+  background: var(--sunken);
+  border-radius: var(--r-8);
+  padding: var(--sp-12);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+}
+.code-return-raw header {
+  display: flex;
+  gap: var(--sp-6);
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  margin-bottom: var(--sp-8);
+}
+@media (pointer: coarse), (max-width: 767.98px) {
+  .code-return-line > button {
+    min-height: 44px;
+  }
+}
+
 /* 交回的结果: a record in the timeline, not a message; it sits where the result arrived. */
 .handoff-result {
   display: grid;

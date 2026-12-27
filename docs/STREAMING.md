@@ -135,6 +135,8 @@ Host 自启动起在内存中统计出站字节与事件循环健康度（[traff
 
 ## 客户端与原生传输索引
 
+统筹的独立投影、条件读取、草稿与原生待核对请求见[项目统筹的读取与恢复](streaming/clients-and-native.md#项目统筹的读取与恢复)。
+
 ### 桌面端的转发与流
 
 Electron 页面经 `latch://app/link/` 与主进程 `proxy.cjs` 的 `host.sock` 512 KiB 零拷贝流收发请求与附件分片，并通过 `snapshot?part=attention`（`x-latch-directory: v1`）与 `events?directory=1` 维护跨电脑轻量目录及 15 秒后台电脑流休眠。[详见客户端与原生流](streaming/clients-and-native.md#桌面端的转发与流)。

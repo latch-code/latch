@@ -2,14 +2,15 @@ import { useContext, useMemo, type ReactNode } from 'react'
 import { GitFork, RotateCcw, ScanSearch } from 'lucide-react'
 import { modelIdKey, type RoutedModel } from '@latch-code/protocol'
 import { turnRoute, turnText, turnTimes, turnTimeTip, turnUsage, type Turn, type TurnOutcome, type TurnRoute } from '../conversation.ts'
-import { TurnReviewContext } from '../conversation/sessionReviewModel.ts'
+import { TurnReviewContext, type TurnReviewActions } from '../conversation/sessionReviewModel.ts'
 import { HarnessTile } from './BrandTile.tsx'
 import { formatDuration, formatTokens, tokenAmount, tokenParts } from '../format.ts'
 import { TimeLabel } from './MessageRow.tsx'
-import { Menu } from './overlays.tsx'
+import { Menu, type MenuSection } from './overlays.tsx'
 import { budgetWords, turnCostWords } from '../settings/modelSpend.ts'
 import {
   Button,
+  type MenuTriggerProps,
   Icon,
   IconButton,
   Tooltip,
@@ -244,13 +245,11 @@ export function TurnFooter({
   /** The context an agent last reported, for the newest turn of a session without per-turn tokens. */
   context?: number
   onRetry?: () => void
-  actions?: { onFork?: () => void; onCopy: () => void; onHandoff?: () => void }
+  actions?: TurnActions
 }) {
-  const reviewControl = useContext(TurnReviewContext)
   const committedText = useMemo(() => turnText(turn), [turn])
   const text = copyText ?? (liveReply?.trim() ? (committedText ? `${committedText}\n\n${liveReply}` : liveReply) : committedText)
   if (live && !text) return null
-  const isLatestTurn = reviewControl?.latestTurnKey === turn.key
   return (
     <div className="turn-footer" data-pinned={pinned ? '' : undefined}>
       <div className="turn-footer-row">
@@ -262,94 +261,117 @@ export function TurnFooter({
         {text && <CopyButton text={text} label={COPY.copy} size="xs" tipSide="bottom" />}
         {!live && onRetry && <IconButton icon={RotateCcw} size="xs" label={COPY.retry} className="turn-retry" onClick={onRetry} />}
         {!live && actions?.onFork && <IconButton icon={GitFork} size="xs" label={COPY.fork} onClick={actions.onFork} />}
-        {!live && reviewControl && (
-          <IconButton
-            icon={ScanSearch}
-            size="xs"
-            className="turn-review"
-            label={
-              isLatestTurn ? COPY.reviewSession(reviewControl.defaultReviewer.name) : COPY.reviewTurn(reviewControl.defaultReviewer.name)
-            }
-            onClick={() => {
-              reviewControl.onStart({
-                scope: isLatestTurn ? 'session' : 'turn',
-                turnMessageId: turn.key,
-                reviewer: reviewControl.defaultReviewer.request,
-              })
-            }}
-          />
-        )}
-        {!live && actions && (
-          <Menu
-            label={COPY.actions}
-            placement="top-end"
-            sections={() => [
-              {
-                id: 'turn-actions',
-                items: [
-                  ...(reviewControl
-                    ? [
-                        ...(isLatestTurn
-                          ? [
-                              {
-                                id: 'review-session',
-                                label: COPY.reviewSession(reviewControl.defaultReviewer.name),
-                                leading: <Icon icon={ScanSearch} size={14} />,
-                                onSelect: () => {
-                                  reviewControl.onStart({
-                                    scope: 'session',
-                                    turnMessageId: turn.key,
-                                    reviewer: reviewControl.defaultReviewer.request,
-                                  })
-                                },
-                              },
-                            ]
-                          : []),
-                        {
-                          id: 'review-turn',
-                          label: COPY.reviewTurn(reviewControl.defaultReviewer.name),
-                          leading: <Icon icon={ScanSearch} size={14} />,
-                          onSelect: () => {
-                            reviewControl.onStart({
-                              scope: 'turn',
-                              turnMessageId: turn.key,
-                              reviewer: reviewControl.defaultReviewer.request,
-                            })
-                          },
-                        },
-                      ]
-                    : []),
-                  ...(actions.onHandoff
-                    ? [{ id: 'handoff', label: COPY.handoff, leading: <EnterGlyph size={14} />, onSelect: actions.onHandoff }]
-                    : []),
-                  { id: 'copy-history', label: COPY.transcript, leading: <CopyGlyph size={14} />, onSelect: actions.onCopy },
-                ],
-              },
-              ...(reviewControl && reviewControl.otherReviewers.length > 0
+        {!live && <ReviewActions turnKey={turn.key} actions={actions} />}
+      </div>
+    </div>
+  )
+}
+
+type TurnActions = { onFork?: () => void; onCopy: () => void; onHandoff?: () => void }
+
+function reviewMenu(actions: TurnActions, reviewControl: TurnReviewActions | null, turnKey: string): MenuSection[] {
+  const isLatestTurn = reviewControl?.latestTurnKey === turnKey
+  return [
+    {
+      id: 'turn-actions',
+      items: [
+        ...(reviewControl
+          ? [
+              ...(isLatestTurn
                 ? [
                     {
-                      id: 'turn-other-reviewers',
-                      heading: COPY.otherReviewers,
-                      items: reviewControl.otherReviewers.slice(0, 8).map(opt => ({
-                        id: `review-with:${opt.key}`,
-                        label: isLatestTurn ? COPY.reviewSession(opt.name) : COPY.reviewTurn(opt.name),
-                        ...(opt.harness ? { leading: <HarnessTile harness={opt.harness} size={14} /> } : {}),
-                        onSelect: () => {
-                          reviewControl.onStart({
-                            scope: isLatestTurn ? 'session' : 'turn',
-                            turnMessageId: turn.key,
-                            reviewer: opt.request,
-                          })
-                        },
-                      })),
+                      id: 'review-session',
+                      label: COPY.reviewSession(reviewControl.defaultReviewer.name),
+                      leading: <Icon icon={ScanSearch} size={14} />,
+                      onSelect: () => {
+                        reviewControl.onStart({
+                          scope: 'session',
+                          turnMessageId: turnKey,
+                          reviewer: reviewControl.defaultReviewer.request,
+                        })
+                      },
                     },
                   ]
                 : []),
-            ]}
-            trigger={props => <IconButton {...props} icon={MoreGlyph} size="xs" label={COPY.moreActions} data-turn-actions="" />}
-          />
-        )}
-      </div>
-    </div>
+              {
+                id: 'review-turn',
+                label: COPY.reviewTurn(reviewControl.defaultReviewer.name),
+                leading: <Icon icon={ScanSearch} size={14} />,
+                onSelect: () => {
+                  reviewControl.onStart({
+                    scope: 'turn',
+                    turnMessageId: turnKey,
+                    reviewer: reviewControl.defaultReviewer.request,
+                  })
+                },
+              },
+            ]
+          : []),
+        ...(actions.onHandoff
+          ? [{ id: 'handoff', label: COPY.handoff, leading: <EnterGlyph size={14} />, onSelect: actions.onHandoff }]
+          : []),
+        { id: 'copy-history', label: COPY.transcript, leading: <CopyGlyph size={14} />, onSelect: actions.onCopy },
+      ],
+    },
+    ...(reviewControl && reviewControl.otherReviewers.length > 0
+      ? [
+          {
+            id: 'turn-other-reviewers',
+            label: COPY.otherReviewers,
+            items: reviewControl.otherReviewers.slice(0, 8).map(opt => ({
+              id: `review-with:${opt.key}`,
+              label: isLatestTurn ? COPY.reviewSession(opt.name) : COPY.reviewTurn(opt.name),
+              ...(opt.harness ? { leading: <HarnessTile harness={opt.harness} size={14} /> } : {}),
+              onSelect: () => {
+                reviewControl.onStart({
+                  scope: isLatestTurn ? 'session' : 'turn',
+                  turnMessageId: turnKey,
+                  reviewer: opt.request,
+                })
+              },
+            })),
+          },
+        ]
+      : []),
+  ]
+}
+
+function turnMenuTrigger(props: MenuTriggerProps) {
+  return <IconButton {...props} icon={MoreGlyph} size="xs" label={COPY.moreActions} data-turn-actions="" />
+}
+
+// Starting a review changes the menu and the review button on each old turn.
+// Keep the time, copy and fork controls out of that subscription.
+function ReviewActions({ turnKey, actions }: { turnKey: string; actions: TurnActions | undefined }) {
+  const reviewControl = useContext(TurnReviewContext)
+  const isLatestTurn = reviewControl?.latestTurnKey === turnKey
+  return (
+    <>
+      {reviewControl && (
+        <IconButton
+          icon={ScanSearch}
+          size="xs"
+          className="turn-review"
+          label={
+            isLatestTurn ? COPY.reviewSession(reviewControl.defaultReviewer.name) : COPY.reviewTurn(reviewControl.defaultReviewer.name)
+          }
+          onClick={() => {
+            reviewControl.onStart({
+              scope: isLatestTurn ? 'session' : 'turn',
+              turnMessageId: turnKey,
+              reviewer: reviewControl.defaultReviewer.request,
+            })
+          }}
+        />
+      )}
+      {actions && (
+        <Menu
+          label={COPY.actions}
+          placement="top-end"
+          sections={() => reviewMenu(actions, reviewControl, turnKey)}
+          trigger={turnMenuTrigger}
+        />
+      )}
+    </>
   )
 }

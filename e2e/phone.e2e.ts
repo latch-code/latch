@@ -103,7 +103,7 @@ describe('the phone stack', () => {
         await home.waitFor()
         expect(await promptValue(input)).toBe('首页尚未发送的草稿')
         // Code's tab leads to its list, not to the start screen.
-        await page.locator('.phone-tabs').getByRole('button', { name: 'Code', exact: true }).click()
+        await page.locator('.phone-tabs').getByRole('button', { name: '项目', exact: true }).click()
         await list.waitFor()
         expect((await local.json<{ tasks: unknown[] }>('snapshot')).tasks.length).toBe(before)
         // 看板 covers the list; 对话 brings the same list back.

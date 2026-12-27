@@ -361,7 +361,7 @@ function usePrefill(shell: ShellState, item: WorkItemSummary | undefined): boole
           ...(full.model ? { model: full.model } : {}),
         })
         now.setSubmissionDraft(full.prompt)
-        now.submission.setItem({ id: full.id, revision: full.revision })
+        now.submission.setItem({ id: full.id, revision: full.revision, suggestedTree: full.worktree === 'new' })
         setRead({ id: full.id, revision: full.revision })
         requestAnimationFrame(() => {
           if (live) latest.current.submission.setWorktree(full.worktree === 'new' ? { from: 'head' } : undefined)

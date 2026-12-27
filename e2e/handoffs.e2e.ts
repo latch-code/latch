@@ -452,6 +452,7 @@ it('lets the person deliver what an Agent drafted for the Code session it dispat
   const project = { id: '' }
   const host = await startTestHost({
     demo: false,
+    hostName: '本机',
     providerId: 'draft-fixture',
     plugins: [draftingAgent(project)],
     gitDelivery: {
@@ -520,9 +521,164 @@ it('lets the person deliver what an Agent drafted for the Code session it dispat
     await enrollBrowser(page, host, { name: '交付草稿', scopes: ['admin'] })
     const deviceId = host.host.security.devices.list().find(device => device.name === '交付草稿')!.id
     expect((await owner.confirmed(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+    // The same worktree can be reviewed from its project. Viewing or drafting must not be a delivery.
+    await owner.json('workspaces/' + project.id + '/coordinator', {
+      method: 'PUT',
+      body: { requestId: randomUUID(), baseRevision: 0, agentId: lead.id },
+    })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('button', { name: '打开项目 example', exact: true }).click()
+    const projectScreen = page.locator('.project-workspace:visible')
+    const composer = projectScreen.getByRole('textbox', { name: '发给项目统筹' })
+    const discussion = '确认只修改重试逻辑，等待交付。'
+    await composer.fill(discussion)
+    const taskCard = projectScreen.locator(`[data-project-card="${target.summary.id}"] .pj-card-main`)
+    await projectScreen.locator('.pj-group-label').first().waitFor()
+    const done = projectScreen.locator('.pj-group[data-group="done"] .pj-group-label[aria-expanded="false"]')
+    if (await done.isVisible()) await done.click()
+    await taskCard.click()
+    const projectDetail = projectScreen.locator('.pj-detail')
+    const delivery = projectDetail.getByRole('button', { name: '交付', exact: true })
+    await delivery.click()
+    const pane = projectDetail.locator('.pj-git')
+    const commit = pane.getByLabel('提交信息', { exact: true })
+    const head = git(folder, 'rev-parse', 'HEAD')
+    const staged = () => git(folder, 'diff', '--cached', '--name-only')
+    const shot = async (label: string) => {
+      await settleShell(page)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, label + '.png'), animations: 'disabled' })
+    }
+    await pane.locator('.delivery-file-name').filter({ hasText: 'retry.ts' }).waitFor()
+    const prepare = pane.getByRole('button', { name: '起草提交信息', exact: true })
+    await prepare.waitFor()
+    expect(await commit.inputValue()).toBe('')
+    expect(staged()).toBe('')
+    await shot('project-delivery')
+    await prepare.click()
+    expect(await commit.inputValue()).toBe(DRAFT.commitMessage)
+    const edit = '保留同一任务的提交草稿'
+    await commit.fill(edit)
+    await shot('project-draft')
+    await pane.locator('.delivery-file-name').filter({ hasText: 'retry.ts' }).click()
+    await pane.locator('.diff-add', { hasText: 'startOnce' }).waitFor()
+    await shot('project-diff')
+    await pane.getByRole('button', { name: '打开文件', exact: true }).first().click()
+    const preview = page.getByRole('dialog', { name: 'retry.ts', exact: true })
+    await preview
+      .getByText(/startOnce/u)
+      .first()
+      .waitFor()
+    await shot('project-preview')
+    await page.keyboard.press('Escape')
+    await preview.waitFor({ state: 'hidden' })
+    await pane.locator('.diff-add', { hasText: 'startOnce' }).waitFor()
+    await delivery.click()
+    await expect.poll(() => commit.inputValue()).toBe(edit)
+    await projectDetail.getByRole('button', { name: '进展', exact: true }).click()
+    await delivery.click()
+    await expect.poll(() => commit.inputValue()).toBe(edit)
+    expect(staged()).toBe('')
+    await pane.getByRole('checkbox', { name: '暂存 retry.ts', exact: true }).click()
+    await expect.poll(staged).toBe('retry.ts')
+    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('')
+
+    // No answer in this worktree. Leaving its task must not replace the request or silently attempt a second commit.
+    const commitPath = /\/git\/commit(?:\?.*)?$/u
+    const attempts: { requestId: string; message: string }[] = []
+    await page.route(commitPath, async route => {
+      attempts.push(route.request().postDataJSON())
+      await route.abort('failed')
+    })
+    const primary = pane.locator('.delivery-foot .ui-button[data-variant="primary"]')
+    await expect.poll(() => primary.innerText()).toBe('提交 1 个文件')
+    await primary.click()
+    const unknown = pane.locator('.delivery-line', { hasText: '提交结果未知' })
+    await unknown.waitFor()
+    await projectDetail.getByRole('button', { name: '返回任务', exact: true }).click()
+    await taskCard.click()
+    await delivery.click()
+    await unknown.waitFor()
+    expect(await commit.inputValue()).toBe(edit)
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]).toMatchObject({ requestId: expect.any(String), message: edit })
+    const readable = () =>
+      expect
+        .poll(() =>
+          unknown.locator('.ui-hint-label').evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1),
+        )
+        .toBe(true)
+    await readable()
+    await shot('project-unconfirmed-commit')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await projectScreen.locator('.pj-phone-tabs').getByRole('button', { name: '任务', exact: true }).click()
+    await projectScreen.locator('.pj-group-label').first().waitFor()
+    if (await done.isVisible()) await done.click()
+    await taskCard.click()
+    await delivery.click()
+    await unknown.waitFor()
+    await readable()
+    expect(await commit.inputValue()).toBe(edit)
+    const readableTarget = () =>
+      expect
+        .poll(() =>
+          pane
+            .locator('.delivery-remote-name code')
+            .evaluateAll(
+              nodes =>
+                nodes.length === 2 && nodes.every(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1),
+            ),
+        )
+        .toBe(true)
+    const touchAction = () =>
+      expect
+        .poll(() =>
+          pane
+            .locator(
+              '.delivery-line[data-lock] button.ui-button, .delivery-hooks > .ui-button, .delivery-hooks .ui-hint-label, .delivery-switch, .delivery-foot .ui-split-more',
+            )
+            .evaluateAll(
+              nodes =>
+                nodes.length >= 6
+                && nodes.every(el => {
+                  const box = el.getBoundingClientRect()
+                  return box.width >= 44 && box.height >= 44
+                }),
+            ),
+        )
+        .toBe(true)
+    await readableTarget()
+    await touchAction()
+    await shot('project-unconfirmed-phone')
+    await page.setViewportSize({ width: 320, height: 600 })
+    await readable()
+    await readableTarget()
+    await touchAction()
+    const remoteName = pane.locator('.delivery-remote-name')
+    await remoteName.scrollIntoViewIfNeeded()
+    expect(
+      await remoteName.evaluate(node => {
+        const box = node.getBoundingClientRect()
+        return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+      }),
+    ).toBe(true)
+    await shot('project-unconfirmed-narrow')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await unknown.waitFor()
+    expect(attempts).toHaveLength(1)
+    await unknown.getByRole('button', { name: '重试同一请求', exact: true }).click()
+    await expect.poll(() => attempts.length).toBe(2)
+    expect(attempts[1]).toEqual(attempts[0])
+    await unknown.getByRole('button', { name: '放弃这次结果', exact: true }).click()
+    await unknown.waitFor({ state: 'detached' })
+    await page.unroute(commitPath)
+    await pane.getByRole('checkbox', { name: '取消暂存 retry.ts', exact: true }).click()
+    await expect.poll(staged).toBe('')
+    expect(git(folder, 'rev-parse', 'HEAD')).toBe(head)
+    expect(await gh.bodies()).toEqual([])
+    expect(await composer.inputValue()).toBe(discussion)
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${lead.id}"]`).click()
 
     const card = page.locator(`.handoff-result[data-handoff-id="${handoff.id}"]`)

@@ -987,6 +987,63 @@ public actor NativeWorkspace {
         }
         throw NativeFailure.invalidRecord
     }
+    /** Project text is never put in the list or a task cache. Read only inside the same verified window. */
+    public func projectDetail(_ project: PhoneProject, page: PhoneProject.Page? = nil, previous: NativeJSON? = nil, access: NativeFileAccess) async throws -> NativeJSON {
+        let base = previous.flatMap {
+            page == nil && project.accepts($0, full: metadata["device"]["dataScope"].string == "all")
+                && PhoneProject.tag($0) != nil ? $0 : nil
+        }
+        let query = page?.query ?? (base == nil ? "" : "?live=1")
+        let incoming = try await projectFiles(path: project.path + query, access: access, previous: base) { snapshot in
+            guard PhoneProject.offered(snapshot), let current = PhoneProject.all(snapshot).first(where: { $0.id == project.id }) else { return false }
+            guard let page else { return true }
+            return page.project == current.id && page.revision == current.summary["revision"].integer
+                && (!page.personal || snapshot["device"]["dataScope"].string == "all")
+        }
+        let full = metadata["device"]["dataScope"].string == "all"
+        let value = try PhoneProject.resolved(incoming, previous: base)
+        guard page?.accepts(value, full: full) ?? project.accepts(value, full: full) else { throw NativeFailure.changedElsewhere }
+        return value
+    }
+
+    public func projectRole(_ project: PhoneProject, agent: String, access: NativeFileAccess) async throws -> PhoneProject.Role {
+        guard PhoneAgents.validId(agent), let revision = PhoneAgents.record(metadata, id: agent)["revision"].integer else {
+            throw NativeFailure.changedElsewhere
+        }
+        let data = try await projectFiles(path: project.path + "/role?agentId=" + agent, access: access) { snapshot in
+            let entry = PhoneAgents.record(snapshot, id: agent)
+            return PhoneProject.offered(snapshot) && snapshot["device"]["dataScope"].string == "all"
+                && snapshot["device"]["scopes"].array.contains(.string("run"))
+                && PhoneProject.all(snapshot).contains { $0.id == project.id && $0.available }
+                && entry["available"].bool && entry["workComputer"] == .null && entry["revision"].integer == revision
+        }
+        guard data["agentId"].string == agent, data["revision"].integer == revision,
+              let content = data["content"].string else { throw NativeFailure.changedElsewhere }
+        return PhoneProject.Role(agent: agent, revision: revision, content: content)
+    }
+
+    private static func listsProject(_ snapshot: NativeJSON, _ id: String, _ harness: String) -> Bool {
+        PhoneWorkItems.canReadFiles(snapshot) && snapshot["catalog"]["features"]["fileTree"].bool
+            && snapshot["catalog"]["workspaces"].array.contains { $0["id"].string == id && !$0["unavailable"].bool }
+            && snapshot["catalog"]["harnesses"].array.contains { $0["id"].string == harness }
+    }
+    public func fileDirectory(project: String, harness: String, folder: PhoneFileFolder, access: NativeFileAccess) async throws -> PhoneFileDirectory {
+        let value = try await projectFiles(path: folder.path(project: project, harness: harness), access: access) {
+            Self.listsProject($0, project, harness)
+        }
+        return try PhoneFileDirectory(value, project: project, harness: harness, folder: folder)
+    }
+
+    public func projectFile(_ project: String, harness: String, folder: PhoneFileFolder, name: String, access: NativeFileAccess) async throws -> NativeJSON {
+        guard let root = folder.root, PhoneFileFolder.validName(name) else { throw NativeFailure.invalidRecord }
+        _ = try folder.path(project: project, harness: harness)
+        let input = try NativeJSON.object(["harnessId": .string(harness), "rootId": .string(root),
+                                           "paths": .array([.string(folder.appending(name))])]).encoded()
+        return try await projectFiles(path: "/link/api/workspaces/" + project + "/files/resolve", body: input, access: access) {
+            Self.listsProject($0, project, harness)
+        }
+    }
+
     /** Directory listings are private and tied to the same session, window and connection throughout. */
     public func fileDirectory(session: String, folder: PhoneFileFolder, access: NativeFileAccess) async throws -> PhoneFileDirectory {
         let value = try await projectFiles(path: folder.path(session: session), access: access) {
@@ -1015,10 +1072,12 @@ public actor NativeWorkspace {
         let value = try await projectFiles(path: path, body: NativeJSON.object(fields).encoded(), access: access, offered: scope.offered)
         return try PhoneFileMatches(value, forMentions: true)
     }
-    private func projectFiles(path: String, body: Data? = nil, access: NativeFileAccess, offered: (NativeJSON) -> Bool) async throws -> NativeJSON {
+    private func projectFiles(path: String, body: Data? = nil, access: NativeFileAccess, previous: NativeJSON? = nil, offered: (NativeJSON) -> Bool) async throws -> NativeJSON {
         guard offered(metadata) else { throw NativeFailure.forbidden }
         let device = metadata["device"], instance = self.instance
-        let value = try await getJSON(path, body: true, on: access.transport, post: body, access: access)
+        let headers = previous.flatMap(PhoneProject.tag).map { ["if-none-match": $0] } ?? [:]
+        let value = try await getJSON(path, body: true, on: access.transport, post: body, access: access,
+                                      headers: headers, notModified: previous)
         try Task.checkCancellation()
         guard installedTransport === access.transport, access.transport.valid, self.instance == instance,
               offered(metadata),
@@ -1027,7 +1086,7 @@ public actor NativeWorkspace {
         }
         return value
     }
-    private func getJSON(_ path: String, body: Bool, on expectedTransport: NativeTransportEpoch?, post: Data? = nil, access: NativeFileAccess? = nil, headers: [String: String] = [:]) async throws -> NativeJSON {
+    private func getJSON(_ path: String, body: Bool, on expectedTransport: NativeTransportEpoch?, post: Data? = nil, access: NativeFileAccess? = nil, headers: [String: String] = [:], notModified: NativeJSON? = nil) async throws -> NativeJSON {
         let (connection, current) = try transport()
         if let expectedTransport, expectedTransport !== installedTransport || !expectedTransport.valid { throw CancellationError() }
         let lease = await verification.currentLease()
@@ -1036,6 +1095,7 @@ public actor NativeWorkspace {
         let response = try await connection.request(post == nil ? .get : .post, path: path, body: post, headers: headers)
         guard epoch == current else { throw NativeFailure.unavailable }
         if body { try lease?.requireValid() }
+        if response.status == 304, let notModified, response.headers["etag"] == headers["if-none-match"] { return notModified }
         guard response.status == 200 else {
             if response.status == 503, (try? NativeJSON.decode(response.body))?["error"].string == "agent-write-unknown" {
                 throw NativeReadFailure.agentWriteUnknown
@@ -1759,6 +1819,13 @@ public actor NativeWorkspace {
         let decoded = try NativeJSON.decode(pending.body)
         let sourceReply = PhoneSourceReply.Write(pending)
         func sameReplyAccess() -> Bool { sourceReply.map { accessEpoch == access && $0.permitted(pending, in: metadata) } ?? true }
+        let follow = PhoneSessionFollows.recognizes(pending)
+        if follow && !PhoneSessionFollows.valid(pending, decoded) { throw NativeFailure.invalidRecord }
+        func sameFollowAccess() -> Bool {
+            !follow || (accessEpoch == access && revocation == nil && installedTransport?.valid == true && PhoneSessionFollows.enabled(metadata))
+        }
+        let project = PhoneProject.projectId(pending)
+        func sameProjectAccess() -> Bool { project == nil || (accessEpoch == access && PhoneProject.permits(pending, in: metadata)) }
         let sideQuestion = PhoneSideQuestions.recognizes(pending)
         func sameSideAccess() -> Bool { !sideQuestion || (accessEpoch == access && PhoneSideQuestions.available(metadata)) }
         let autoTeam = method == .post && decoded["autoTeam"].bool
@@ -1773,6 +1840,9 @@ public actor NativeWorkspace {
         let queueControl = PhoneQueueControl.action(method, pending.path)
         guard queueControl != nil || PhoneWorkChange.omitsRequestId(method, pending.path, decoded.object) || decoded["requestId"].string == pending.requestId else { throw NativeFailure.invalidRecord }
         let work = PhoneWorkChange(pending)
+        if pending.path.hasPrefix("/link/api/work/proposals/"), work?.isProposalWrite != true {
+            throw NativeFailure.invalidRecord
+        }
         func sameWorkAccess() -> Bool {
             guard let work else { return true }
             return revocation == nil && installedTransport?.valid == true && accessEpoch == access
@@ -1780,7 +1850,7 @@ public actor NativeWorkspace {
                 && (!work.isProposalWrite || PhoneWorkItems.supportsProposals(metadata))
         }
         func mayReadWorkAnswer() -> Bool {
-            (work == nil && sourceReply == nil) || (epoch == current && lease.valid && sameWorkAccess() && sameReplyAccess() && !Task.isCancelled)
+            (work == nil && sourceReply == nil && project == nil && !follow) || (epoch == current && lease.valid && sameWorkAccess() && sameReplyAccess() && sameProjectAccess() && sameFollowAccess() && !Task.isCancelled)
         }
         func settledWorkAnswer(_ value: NativeJSON) async throws -> NativeJSON {
             do { try await removePending(pending.requestId) } catch { throw NativeFailure.resultUnknown }
@@ -1792,7 +1862,8 @@ public actor NativeWorkspace {
         let retry = index.contains(pending.requestId)
         // A retry selected just before someone settled it cannot turn back into a first submission.
         guard !mustBePending || retry else { throw NativeFailure.changedElsewhere }
-        guard sameReplyAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
+        guard sameFollowAccess(), sameProjectAccess(), sameReplyAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
+        if follow && !retry && !PhoneSessionFollows.current(decoded, in: metadata) { throw NativeFailure.changedElsewhere }
         if work != nil {
             guard epoch == current, lease.valid, sameWorkAccess(), PhoneWorkItems.supported(metadata), metadata["device"]["scopes"].array.contains(.string("run")),
                   metadata["device"]["scopes"].array.contains(.string("view")) else { throw retry ? NativeFailure.resultUnknown : NativeFailure.forbidden }
@@ -1811,6 +1882,14 @@ public actor NativeWorkspace {
             guard let data = try await vault.body(name: "pending-" + pending.requestId, lease: lease) else { throw NativeFailure.storageUnavailable }
             let previous = try JSONDecoder().decode(NativePendingWrite.self, from: data)
             guard previous.method == pending.method, previous.path == pending.path, previous.body == pending.body, previous.teamRound == pending.teamRound else { throw NativeFailure.invalidRecord }
+            if follow {
+                let recorded: Bool
+                do { recorded = try await followRecorded(pending) } catch { throw NativeFailure.resultUnknown }
+                guard mayReadWorkAnswer() else { throw NativeFailure.resultUnknown }
+                if recorded {
+                    return try await settledWorkAnswer(.object(["requestId": .string(pending.requestId), "recorded": .bool(true)]))
+                }
+            }
             // Reposting an unknown delivery can ask the session to run again. Read only the original Host post as evidence.
             if case let .post(item, _, .some) = work {
                 guard let transport = installedTransport else { throw NativeFailure.resultUnknown }
@@ -1829,7 +1908,8 @@ public actor NativeWorkspace {
         guard index.contains(pending.requestId) || index.count < 64 else { throw NativeFailure.storageUnavailable }
         if !index.contains(pending.requestId) { index.append(pending.requestId) }
         try await vault.storeMetadata(JSONEncoder().encode(index), name: "pending-index")
-        guard epoch == current, lease.valid, sameReplyAccess(), sameWorkAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw NativeFailure.resultUnknown }
+        guard epoch == current, lease.valid, sameFollowAccess(), (!follow || PhoneSessionFollows.current(decoded, in: metadata)),
+              sameProjectAccess(), sameReplyAccess(), sameWorkAccess(), sameSideAccess(), sameAutoTeamAccess(retry: retry) else { throw NativeFailure.resultUnknown }
         let requestBody: Data? = work?.sendsEmptyBody == true ? nil : pending.body
         let response: NativeHTTPResponse
         do { response = try await connection.request(method, path: requestPath, body: requestBody, timeoutSeconds: timeoutSeconds) }
@@ -1838,6 +1918,16 @@ public actor NativeWorkspace {
         guard epoch == current else { throw NativeFailure.resultUnknown }
         if (200..<300).contains(response.status) {
             guard let value = try? NativeJSON.decode(response.body) else { throw NativeFailure.resultUnknown }
+            if follow {
+                guard mayReadWorkAnswer(), PhoneSessionFollows.confirms(pending, with: value) else { throw NativeFailure.resultUnknown }
+                return try await settledWorkAnswer(value)
+            }
+            if project != nil {
+                guard lease.valid, sameProjectAccess(), PhoneProject.confirms(pending, with: value, in: metadata) else {
+                    throw NativeFailure.resultUnknown
+                }
+                return try await settledWorkAnswer(value)
+            }
             if PhoneHistory.isImport(pending) {
                 guard lease.valid, accessEpoch == access, PhoneHistory.confirmedTask(value, for: pending) != nil else { throw NativeFailure.resultUnknown }
                 do { try await removePending(pending.requestId) } catch { throw NativeFailure.resultUnknown }
@@ -1884,7 +1974,7 @@ public actor NativeWorkspace {
         if NativeHostRefusal.leavesUnknown(status: response.status, body: response.body) { throw NativeFailure.resultUnknown }
         let refusal = NativeHostRefusal.parse(status: response.status, body: response.body)
         if refusal?.code == "steer-unknown" { throw NativeFailure.resultUnknown }
-        if work != nil || sourceReply != nil || sideQuestion || pending.teamRound != nil || PhoneTeamControl(pending) != nil, [401, 403, 404].contains(response.status) {
+        if follow || project != nil || work != nil || sourceReply != nil || sideQuestion || pending.teamRound != nil || PhoneTeamControl(pending) != nil, [401, 403, 404].contains(response.status) {
             // Work routes recheck access when presenting the result, after the change or delivery may have happened.
             _ = await responseFailure(response, lease: lease)
             if explain, mayReadWorkAnswer(), let refusal { throw NativeUnsettledRefusal(refusal: refusal) }
@@ -1916,6 +2006,22 @@ public actor NativeWorkspace {
         guard LinkBytes.matches(requestId, "[A-Za-z0-9_-]{16,80}"), !writes.contains(requestId) else { throw NativeFailure.invalidRecord }
         try await removePending(requestId)
     }
+    /** Read-only reconciliation. This route cannot turn a receipt lookup into a subscription. */
+    public func followRecorded(_ write: NativePendingWrite) async throws -> Bool {
+        let (connection, current) = try transport()
+        let stamp = accessEpoch
+        guard let lease = await verification.currentLease(), lease.valid, stamp == accessEpoch, current == epoch,
+              PhoneSessionFollows.enabled(metadata), let body = try? NativeJSON.decode(write.body), PhoneSessionFollows.valid(write, body)
+        else { throw NativeFailure.forbidden }
+        let query = NativeJSON.object(["kind": .string("follow"), "requestId": .string(write.requestId)])
+        let response = try await connection.request(.post, path: "/link/api/agent-context/receipt", body: query.encoded(), timeoutSeconds: 15)
+        guard response.status == 200, lease.valid, stamp == accessEpoch, epoch == current,
+              PhoneSessionFollows.enabled(metadata), let value = try? NativeJSON.decode(response.body),
+              value["kind"] == query["kind"], value["requestId"] == query["requestId"], case let .bool(recorded) = value["recorded"]
+        else { throw NativeFailure.resultUnknown }
+        return recorded
+    }
+
     /** User-confirmed release of a pending free control (`cancel` or `reject`) on this device while no control is in flight. */
     public func settlePendingControl() async throws {
         guard !controlBusy else { throw NativeFailure.invalidRecord }
@@ -1933,6 +2039,21 @@ public actor NativeWorkspace {
         guard revocation == nil, value.seen.count <= PhoneSeen.limit else { throw NativeFailure.invalidRecord }
         try await vault.storeMetadata(JSONEncoder().encode(value), name: "review-seen")
     }
+    public func projectPins() async throws -> PhoneProject.Pins {
+        guard revocation == nil else { throw NativeFailure.revoked }
+        return try await vault.projectPins(device: device.deviceId)
+    }
+
+    public func pinProject(_ id: String, enabled: Bool, transport: NativeTransportEpoch) async throws -> PhoneProject.Pins {
+        let access = accessEpoch
+        let lease = await verification.currentLease()
+        guard revocation == nil, accessEpoch == access, let lease, transport.valid,
+              installedTransport === transport, metadata["device"]["id"].string == device.deviceId,
+              metadata["device"]["scopes"].array.contains(.string("view")),
+              PhoneProject.all(metadata).contains(where: { $0.id == id }) else { throw NativeFailure.contextChanged }
+        return try await vault.pinProject(id, enabled: enabled, device: device.deviceId, transport: transport, lease: lease)
+    }
+
     public func projectMarks() async throws -> PhoneProjectMarks {
         guard revocation == nil else { throw NativeFailure.revoked }
         return try await vault.projectMarks()
@@ -1956,6 +2077,7 @@ public actor NativeWorkspace {
             let pending = try JSONDecoder().decode(NativePendingWrite.self, from: body)
             guard pending.requestId == id, pending.body.count <= 1_048_576 else { throw NativeFailure.storageUnavailable }
             // An earlier build's write for an assistant, group or routine: the Host refuses it now, and a retry's refusal stays unknown for good.
+            if PhoneSessionFollows.recognizes(pending), !PhoneSessionFollows.enabled(metadata) { continue }
             if let reply = PhoneSourceReply.Write(pending), !reply.permitted(pending, in: metadata) { continue }
             if PhoneSideQuestions.recognizes(pending) {
                 guard let sideSession, pending.path == PhoneSideQuestions.path(sideSession), PhoneSideQuestions.available(metadata) else { continue }
@@ -2010,6 +2132,15 @@ public actor NativeWorkspace {
             throw response.status >= 500 || response.status == 408 ? NativeFailure.resultUnknown : NativeFailure.unavailable
         }
         let value = try NativeJSON.decode(response.body)
+        if cancel {
+            // Prior Hosts returned only accepted. An unrelated receipt cannot release this pending stop.
+            guard value["accepted"].bool else { throw NativeFailure.resultUnknown }
+            if let receipt = value.object["receipt"] {
+                guard let session = receipt["sessionId"].string, path == "/link/api/tasks/" + session + "/cancel",
+                      receipt["requestId"].string == id, receipt.object["runId"] == fields["runId"],
+                      ["stopped", "ended"].contains(receipt["outcome"].string ?? "") else { throw NativeFailure.resultUnknown }
+            }
+        }
         try? await vault.remove(name: "control-pending", body: false)
         return value
     }
@@ -2966,7 +3097,7 @@ public actor NativeWorkspace {
         }
         var result: [String: NativeJSON] = ["instanceId": value["instanceId"], "revision": value["revision"], "approvals": .array([]),
             "device": select(value["device"], keys: ["id", "status", "scopes", "dataScope"]),
-            "tasks": .array(value["tasks"].array.map { select($0, keys: ["id", "title", "status", "updatedAt", "pinned", "archived", "pendingQuestions", "harnessId", "workspaceId", "runId", "level", "personal", "pluginIds", "mode", "branch", "runOutcome", "runEnd", "permissionDrift", "agent", "generalChat", "automationId", "origin", "reviewOf", "roomOf"]) }),
+            "tasks": .array(value["tasks"].array.filter { $0["projectCoordinatorOf"] == .null }.map { select($0, keys: ["id", "title", "status", "updatedAt", "pinned", "archived", "pendingQuestions", "harnessId", "workspaceId", "runId", "level", "personal", "pluginIds", "mode", "branch", "runOutcome", "runEnd", "permissionDrift", "agent", "generalChat", "automationId", "origin", "reviewOf", "roomOf"]) }),
             // Enough to draw the shelves, the tabs and the engine's name offline; paths, models and settings stay out.
             "catalog": .object(["workspaces": .array(value["catalog"]["workspaces"].array.map { select($0, keys: ["id", "name"]) }),
                 "harnesses": .array(value["catalog"]["harnesses"].array.map { .object(["id": $0["id"], "level": $0["level"], "capabilities": .object(["display": $0["capabilities"]["display"]])]) }),

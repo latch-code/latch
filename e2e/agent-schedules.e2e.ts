@@ -48,14 +48,14 @@ const pad = (value: number) => String(value).padStart(2, '0')
 async function openConversation(page: Page) {
   const tabs = page.locator('.phone-tabs')
   if (await tabs.isVisible().catch(() => false)) {
-    await tabs.getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await tabs.getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     await page
       .getByRole('list', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /^资料助手/u })
       .click()
     return
   }
-  const place = page.getByRole('radio', { name: '我的 Agent', exact: true }).first()
+  const place = page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first()
   await place.click()
   await expect.poll(() => place.getAttribute('aria-checked')).toBe('true')
   // The list stands in 我的 Agent's drawer on tablets, or in the persistent sidebar on desktop.
@@ -481,7 +481,8 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
       )
       .toBe(2)
     shift = 0
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('button', { name: '总览', exact: true }).first().click()
     const results = page.getByRole('region', { name: '最近定时结果', exact: true })
     await results.getByRole('button', { name: /周报摘要.*查看这次结果/u }).waitFor()
     await page.screenshot({ path: `${OUT}/overview-results-1440.png`, animations: 'disabled' })
@@ -528,7 +529,7 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
     review.on('request', request => {
       if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/run')) writes.push(request.method())
     })
-    await review.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await review.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     const unresolved = review.getByRole('region', { name: '最近定时结果', exact: true })
     const check = unresolved.getByRole('button', { name: /周报摘要.*结果未知.*查看定时记录/u })
     await check.waitFor()

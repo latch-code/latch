@@ -201,7 +201,12 @@ export function useSessionReviews({
     [sessionId, withBusy, upsert, onToast, api],
   )
 
-  const reviewerOptions = useMemo(() => listReviewerOptions(snapshot, catalog, detail?.summary), [snapshot, catalog, detail?.summary])
+  const [previousOptions, rememberOptions] = useState<ReturnType<typeof listReviewerOptions>>([])
+  const reviewerOptions = useMemo(
+    () => listReviewerOptions(snapshot, catalog, detail?.summary, previousOptions),
+    [snapshot, catalog, detail?.summary, previousOptions],
+  )
+  if (reviewerOptions !== previousOptions) rememberOptions(reviewerOptions)
 
   useEffect(() => {
     if (!enabled || !sessionId) return undefined

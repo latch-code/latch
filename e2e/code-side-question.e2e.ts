@@ -654,7 +654,12 @@ it('consults an Agent on selected evidence and from @ without steering Code, the
       await narrow.context().close()
     }
 
-    const switchSpace = (name: string) => page.getByRole('radio', { name, exact: true }).filter({ visible: true }).first().click()
+    const switchSpace = (name: string) =>
+      page
+        .getByRole('radio', { name: name === 'Code' ? '项目与代码' : 'Agent 与聊天室', exact: true })
+        .filter({ visible: true })
+        .first()
+        .click()
     await switchSpace('我的 Agent')
     await page.locator(`button[data-agent-id="${target.id}"]`).filter({ visible: true }).first().click()
     await page.locator('.message-user').getByText(PRIVATE_CHAT, { exact: true }).waitFor()

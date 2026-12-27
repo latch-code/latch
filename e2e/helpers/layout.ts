@@ -23,17 +23,63 @@ export async function motionEnded(page: Page): Promise<void> {
   })
 }
 
+/** A reachable tab can still wrap its label below the bottom of the phone. */
+export async function checkPhoneTabs(page: Page, expected: number) {
+  const bar = page.locator('.phone-tabs')
+  await bar.waitFor({ state: 'visible' })
+  const tabs = bar.getByRole('button')
+  await expect.poll(() => tabs.count()).toBe(expected)
+  const clipped = await tabs.evaluateAll(buttons =>
+    buttons.flatMap(button => {
+      const tab = button.getBoundingClientRect()
+      const label = button.querySelector(':scope > span:not([aria-hidden])')
+      if (!label) return ['missing label']
+      const text = label.getBoundingClientRect()
+      const hit = document.elementFromPoint(tab.left + tab.width / 2, tab.top + tab.height / 2)
+      const fits =
+        tab.width >= 44
+        && tab.height >= 44
+        && tab.left >= -1
+        && tab.right <= window.innerWidth + 1
+        && tab.bottom <= window.innerHeight + 1
+        && button.contains(hit)
+        && text.height <= Number.parseFloat(getComputedStyle(label).lineHeight) + 1
+        && text.width > 0
+        && text.height > 0
+        && label.scrollWidth <= label.clientWidth + 1
+        && text.left >= tab.left - 1
+        && text.right <= tab.right + 1
+        && text.top >= tab.top - 1
+        && text.bottom <= tab.bottom + 1
+      return fits ? [] : [button.getAttribute('data-entry')]
+    }),
+  )
+  expect(clipped).toEqual([])
+}
+
 /** Checks the actual visible hit target inside the viewport, allowing normal vertical scrolling. */
-export async function reachable(locator: Locator, options: { allowDisabled?: boolean } = {}): Promise<void> {
+export async function reachable(locator: Locator, options: { allowDisabled?: boolean; touchTarget?: boolean } = {}): Promise<void> {
   await locator.waitFor({ state: 'visible' })
   await locator.scrollIntoViewIfNeeded()
   const disabled = await locator.isDisabled()
   if (!options.allowDisabled) expect(disabled).toBe(false)
   if (!disabled) await locator.click({ trial: true })
-  const geometry = await locator.evaluate(element => {
+  const geometry = await locator.evaluate((element, checkTouch) => {
     const rect = element.getBoundingClientRect()
-    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+    const x = rect.x + rect.width / 2
+    const y = rect.y + rect.height / 2
+    const hit = document.elementFromPoint(x, y)
+    const touch = checkTouch && matchMedia('(pointer: coarse), (max-width: 767px)').matches
     return {
+      touch,
+      touchHit:
+        !touch
+        || [
+          [0, 20],
+          [0, -20],
+          [20, 0],
+          [-20, 0],
+        ].every(([dx, dy]) => element.contains(document.elementFromPoint(x + dx, y + dy))),
       left: rect.left,
       right: rect.right,
       top: rect.top,
@@ -44,7 +90,7 @@ export async function reachable(locator: Locator, options: { allowDisabled?: boo
       viewportHeight: innerHeight,
       hit: hit !== null && element.contains(hit),
     }
-  })
+  }, !!options.touchTarget)
   expect(geometry.width).toBeGreaterThan(0)
   expect(geometry.height).toBeGreaterThan(0)
   expect(geometry.left).toBeGreaterThanOrEqual(-1)
@@ -52,6 +98,11 @@ export async function reachable(locator: Locator, options: { allowDisabled?: boo
   expect(geometry.top).toBeGreaterThanOrEqual(-1)
   expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight + 1)
   if (!disabled) expect(geometry.hit).toBe(true)
+  if (options.touchTarget && geometry.touch) {
+    expect(geometry.width, locator.toString()).toBeGreaterThanOrEqual(44)
+    expect(geometry.height, locator.toString()).toBeGreaterThanOrEqual(44)
+    if (!disabled) expect(geometry.touchHit, locator.toString()).toBe(true)
+  }
 }
 
 /**
@@ -163,7 +214,7 @@ export async function openSession(page: Page, sessionId: string): Promise<void> 
   await settleShell(page)
   if ((await page.locator('.phone-tabs').count()) > 0) {
     if ((await page.locator('.app-shell').getAttribute('data-entry')) !== 'sessions')
-      await page.locator('.phone-tabs').getByRole('button', { name: 'Code', exact: true }).click()
+      await page.locator('.phone-tabs').getByRole('button', { name: '项目', exact: true }).click()
     await backToPhoneSessions(page)
     await page.locator('.phone-list:not([inert])').locator(`[data-task-id="${sessionId}"]`).click()
   } else {

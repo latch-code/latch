@@ -29,7 +29,7 @@ it('saves a Markdown procedure for one Agent without putting its contents in the
     await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
     await page
       .getByRole('navigation', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /文档助手/u })

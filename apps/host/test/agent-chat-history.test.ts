@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, vi } from 'vitest'
-import type { CustomAgent, Message, TaskDetail } from '@latch-code/protocol'
+import {
+  CODE_SESSION_INSPECT_TOOL_NAME,
+  PROJECT_SESSIONS_TOOL_NAME,
+  type CustomAgent,
+  type Message,
+  type TaskDetail,
+} from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { recallMemories } from '@latch-code/core/node-kit'
 import type { ModelProvider } from '@latch-code/sdk'
@@ -328,6 +334,105 @@ test('search returns dated sources from settled turns and omits private carried 
     'rm_self',
     'rm_user',
   ])
+})
+
+test('a queued personal reply never inherits the preceding direct turn’s chat and project lookup tools', async () => {
+  const offers: { prompt: string; tools: string[] }[] = []
+  let release!: () => void
+  const held = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const provider: ModelProvider = {
+    id: 'history-queue',
+    name: 'History',
+    model: 'test',
+    async *stream({ messages, tools }) {
+      const prompt = messages.at(-1)!.content
+      offers.push({ prompt, tools: tools.map(tool => tool.name) })
+      yield { type: 'text', text: 'Acknowledged.' }
+      if (prompt === 'first') await held
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+  const host = await startTestHost({
+    providerId: provider.id,
+    plugins: [
+      {
+        id: 'history-queue-fixture',
+        name: 'History',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider(provider)
+        },
+      },
+    ],
+  })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: 'Editor',
+        harnessId: 'standard',
+        mode: 'agent',
+        skills: [],
+        model: { providerId: provider.id, model: provider.model },
+      },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'first' },
+    })
+    const path = 'tasks/' + sessionId
+    const detail = () => owner.json<TaskDetail>(path)
+    const prompt = (text: string, queue: boolean) =>
+      owner.json(path + '/prompt', {
+        method: 'POST',
+        body: { requestId: randomUUID(), prompt: text, queue },
+      })
+    await expect.poll(() => offers.length).toBe(1)
+    // Let the queue entry reach the client first. The original turn's completion
+    // will trigger a separate event flush, which advances this queue.
+    const watching = new AbortController()
+    try {
+      const stream = await owner.request('events?sessionId=' + sessionId, {
+        signal: AbortSignal.any([watching.signal, AbortSignal.timeout(5000)]),
+      })
+      const reader = stream.body?.getReader()
+      if (!reader || !stream.ok) throw new Error('Expected a session stream')
+      await prompt('queued', true)
+      const item = (await detail()).queue?.[0]
+      if (item?.state !== 'waiting') throw new Error('Expected a waiting message')
+      const decoder = new TextDecoder()
+      let seen = ''
+      while (!seen.includes(item.id)) {
+        const next = await reader.read()
+        if (next.done) throw new Error('Session stream ended before the queue was shown')
+        seen += decoder.decode(next.value, { stream: true })
+      }
+    } finally {
+      watching.abort()
+    }
+    release()
+    await expect.poll(() => offers.length).toBe(2)
+    await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+    await prompt('direct', false)
+    await expect.poll(() => offers.length).toBe(3)
+    await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+    expect(offers.map(item => item.prompt)).toEqual(['first', 'queued', 'direct'])
+    for (const tool of [CHAT_HISTORY_TOOL.name, PROJECT_SESSIONS_TOOL_NAME, CODE_SESSION_INSPECT_TOOL_NAME]) {
+      expect(offers[0].tools).toContain(tool)
+      expect(offers[1].tools).not.toContain(tool)
+      expect(offers[2].tools).toContain(tool)
+    }
+    const inputs = (await detail()).messages.filter(message => message.role === 'user')
+    expect(inputs.map(row => row.personalChatInput === 'direct')).toEqual([true, false, true])
+  } finally {
+    release()
+    await host.close()
+  }
 })
 
 test('a direct personal turn searches only its own chat with no approval and revocation wins before execution', async () => {

@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { type ApiOptions, ApiError, pageApi } from '../src/core/api.ts'
 import { bindSessionCacheAuthority } from '../src/core/sessionCache.ts'
 import { useWorkbenchSession } from '../src/shell/useWorkbenchEvidence.ts'
+import { useProjectDecisionToast } from '../src/shell/useProjectDecisionToast.ts'
 
 vi.mock('../src/core/api.ts', async original => ({
   ...(await original<typeof import('../src/core/api.ts')>()),
@@ -90,6 +91,51 @@ afterEach(async () => {
   bindSessionCacheAuthority(null)
   api.mockReset()
   vi.unstubAllGlobals()
+})
+
+it('dismisses only the duplicate notification for the exact task and visible decision', async () => {
+  const dismissApprovalToast = vi.fn()
+  const notices: Array<(shown: boolean) => void> = []
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(changed: (items: Array<{ isIntersecting: boolean }>) => void) {
+        notices.push(isIntersecting => changed([{ isIntersecting }]))
+      }
+      observe() {}
+      disconnect() {}
+    },
+  )
+  function Prompt({ session, approval, active }: { session: string; approval?: string | undefined; active: boolean }) {
+    const panel = useRef<HTMLDivElement>(null)
+    useProjectDecisionToast(
+      {
+        onStage: active,
+        route: { projectId: 'star' },
+        approvalToast: { sessionId: 'request', eventId: 'ask:1', category: 'decision', kind: 'question', questionId: 'one' },
+        dismissApprovalToast,
+      },
+      panel,
+      session,
+      approval,
+      'one',
+    )
+    return createElement('div', { ref: panel })
+  }
+  const showRequest = (session: string, active = true, approval?: string) =>
+    act(async () => root.render(createElement(Prompt, { session, active, approval })))
+  await showRequest('other')
+  await showRequest('request', false)
+  await showRequest('request', true, 'first-approval')
+  expect(notices).toHaveLength(0)
+  await showRequest('request')
+  notices[0](false)
+  await showRequest('other')
+  notices[0](true)
+  expect(dismissApprovalToast).not.toHaveBeenCalled()
+  await showRequest('request')
+  notices[1](true)
+  expect(dismissApprovalToast).toHaveBeenCalledExactlyOnceWith('ask:1')
 })
 
 it('reads the newest page of a session, and once held only asks whether it changed', async () => {

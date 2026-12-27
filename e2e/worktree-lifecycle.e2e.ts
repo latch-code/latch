@@ -325,6 +325,20 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 30_000 })
       .toBe('idle')
 
+    const gitIn = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: 'pipe' })
+    const trees: string[] = []
+    for (const repo of [repoWeb, repoApi]) {
+      const paths = gitIn(repo, 'worktree', 'list', '--porcelain', '-z')
+        .split('\0')
+        .filter(line => line.startsWith('worktree '))
+        .map(line => line.slice(9))
+      expect(paths).toHaveLength(2)
+      const tree = paths[1]!
+      expect(await realpath(tree)).not.toBe(await realpath(repo))
+      await writeFile(join(tree, 'only-here.txt'), 'worktree only\n', { flag: 'wx' })
+      gitIn(tree, 'add', '--', 'only-here.txt')
+      trees.push(tree)
+    }
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
@@ -341,10 +355,38 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
       .first()
       .click()
     await page.locator('.topbar-crumb-repos').getByText('2 仓').waitFor({ timeout: 15_000 })
+    const panel = page.getByRole('group', { name: '工作台面板' }).getByRole('button', { name: '侧边面板' })
+    if ((await panel.getAttribute('aria-pressed')) !== 'true') await panel.click()
     await openPanelTab(page, '交付')
     await page.locator('.delivery-repo-bar').waitFor({ timeout: 15_000 })
     expect(await page.locator('.delivery-repo-pill').count()).toBe(2)
+    const tabs = page.locator('.delivery-repo-pill')
+    const skip = page.getByRole('switch', { name: '跳过钩子' })
+    const message = page.locator('.delivery-panel:visible').getByLabel('提交信息', { exact: true })
+    const chooseRepo = async (index: number) => {
+      await tabs.nth(index).click()
+      await expect.poll(() => tabs.nth(index).getAttribute('aria-selected')).toBe('true')
+      await message.waitFor()
+    }
+    await chooseRepo(0)
+    await message.fill('只提交第一个仓库的改动')
+    await skip.click()
+    await expect.poll(() => skip.getAttribute('aria-checked')).toBe('true')
+    await chooseRepo(1)
+    expect(await skip.getAttribute('aria-checked')).toBe('false')
+    expect(await message.inputValue()).toBe('')
+    await message.fill('只提交第二个仓库的改动')
+    await chooseRepo(0)
+    expect(await message.inputValue()).toBe('只提交第一个仓库的改动')
+    expect(await skip.getAttribute('aria-checked')).toBe('false')
     await page.screenshot({ path: `${OUT}/multi-delivery--1440--light.png` })
+    await chooseRepo(1)
+    expect(await message.inputValue()).toBe('只提交第二个仓库的改动')
+    for (const tree of trees) {
+      gitIn(tree, 'restore', '--staged', '--', 'only-here.txt')
+      await rm(join(tree, 'only-here.txt'))
+      expect(gitIn(tree, 'status', '--porcelain')).toBe('')
+    }
 
     // 2. Open selective multi-repo release modal -> screenshot desktop light/dark + 390px phone -> partially release 1 repo!
     await page.getByRole('button', { name: '会话操作' }).first().click()
@@ -394,7 +436,7 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
     await closeSettings(settings)
 
     // 5. Switch to 我的 Agent -> open 新建聊天室 -> select multi-stack -> verify 2-card Workspace Isolation selector (default Shared)!
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
     await page.getByRole('button', { name: '新建聊天室' }).first().click()
     const roomDialog = page.getByRole('dialog', { name: '新建聊天室' })
     await roomDialog.waitFor({ timeout: 15_000 })

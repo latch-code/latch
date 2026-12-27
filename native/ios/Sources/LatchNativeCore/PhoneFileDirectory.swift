@@ -30,12 +30,20 @@ public struct PhoneFileFolder: Hashable, Sendable {
             && !name.contains("/") && !name.contains("\\") && !name.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
     }
     public func path(session: String) throws -> String {
-        guard LinkBytes.matches(session, "[A-Za-z0-9_-]{1,160}"), dir.utf8.count <= 4096,
+        guard LinkBytes.matches(session, "[A-Za-z0-9_-]{1,160}") else { throw NativeFailure.invalidRecord }
+        return try address("/link/api/tasks/" + session + "/files/list", separator: "?")
+    }
+    public func path(project: String, harness: String) throws -> String {
+        guard PhoneProject.valid(project), !harness.isEmpty, harness.utf16.count <= 128 else { throw NativeFailure.invalidRecord }
+        let base = "/link/api/workspaces/" + project + "/files/list?harnessId=" + PhoneWorkItems.query(harness)
+        return try address(base, separator: "&")
+    }
+    private func address(_ base: String, separator: String) throws -> String {
+        guard dir.utf8.count <= 4096,
               dir.isEmpty || dir.components(separatedBy: "/").allSatisfy(Self.validName) else { throw NativeFailure.invalidRecord }
-        let base = "/link/api/tasks/" + session + "/files/list"
         guard let root else { guard dir.isEmpty else { throw NativeFailure.invalidRecord }; return base }
         guard LinkBytes.matches(root, "[A-Za-z0-9_-]{1,32}") else { throw NativeFailure.invalidRecord }
-        let path = base + "?rootId=" + root + (dir.isEmpty ? "" : "&dir=" + PhoneWorkItems.query(dir))
+        let path = base + separator + "rootId=" + root + (dir.isEmpty ? "" : "&dir=" + PhoneWorkItems.query(dir))
         guard path.utf8.count <= 4096 else { throw NativeFailure.invalidRecord }
         return path
     }
@@ -62,8 +70,17 @@ public struct PhoneFileDirectory: Sendable {
 
     public init(_ value: NativeJSON, session: String, folder: PhoneFileFolder) throws {
         _ = try folder.path(session: session)
-        guard value["context"]["kind"].string == "session", value["context"]["sessionId"].string == session,
-              case let .array(rootRows) = value["roots"], rootRows.count <= 8,
+        guard value["context"]["kind"].string == "session", value["context"]["sessionId"].string == session else { throw NativeFailure.invalidRecord }
+        try self.init(value, folder: folder)
+    }
+    public init(_ value: NativeJSON, project: String, harness: String, folder: PhoneFileFolder) throws {
+        _ = try folder.path(project: project, harness: harness)
+        guard value["context"]["kind"].string == "workspace", value["context"]["workspaceId"].string == project,
+              value["context"]["harnessId"].string == harness else { throw NativeFailure.invalidRecord }
+        try self.init(value, folder: folder)
+    }
+    private init(_ value: NativeJSON, folder: PhoneFileFolder) throws {
+        guard case let .array(rootRows) = value["roots"], rootRows.count <= 8,
               case let .array(rows) = value["entries"], rows.count <= 2000,
               case let .bool(truncated) = value["truncated"] else { throw NativeFailure.invalidRecord }
         roots = try rootRows.map { row in

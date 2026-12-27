@@ -429,7 +429,17 @@ extension PhoneModel {
 
     private var workListStamp: PhoneWorkReadStamp? {
         guard tab == .code, workItemsShown, workTransportReady else { return nil }
-        return PhoneWorkReadStamp(connected: connected, host: generation, connection: workConnection, transport: installedTransport,
+        return workReadStamp
+    }
+
+    func boardStamp(in project: PhoneProjectRoute?) -> PhoneWorkReadStamp? {
+        guard let project else { return boardListStamp }
+        guard project.current(self) != nil, workWindowOpen, offersWorkProposals else { return nil }
+        return workReadStamp
+    }
+
+    private var workReadStamp: PhoneWorkReadStamp? {
+        PhoneWorkReadStamp(connected: connected, host: generation, connection: workConnection, transport: installedTransport,
             network: networkGeneration, window: hasContentWindow ? privateSnapshot.epoch : nil, selection: workSelection, instance: snapshot["instanceId"].string)
     }
 
@@ -480,9 +490,15 @@ extension PhoneModel {
     }
 
     /** Board-level read (e.g., loading a WorkItem's prompt before starting, or a Proposal's full entries for review). */
-    func readBoardResource(_ read: PhoneWorkRead, stamp: PhoneWorkReadStamp) async throws -> NativeJSON {
+    func readBoardResource(_ read: PhoneWorkRead, stamp: PhoneWorkReadStamp, project: PhoneProjectRoute? = nil) async throws -> NativeJSON {
+        if let project {
+            guard case let .proposal(id) = read,
+                  boardSnapshot().todoProposals.contains(where: { $0.id == id && $0.scoped(to: project.id) != nil }) else {
+                throw NativeFailure.changedElsewhere
+            }
+        }
         func current() -> Bool {
-            !Task.isCancelled && stamp == boardListStamp
+            !Task.isCancelled && stamp == boardStamp(in: project)
         }
         guard current() else { throw CancellationError() }
         #if LATCH_SCREENS
@@ -546,8 +562,10 @@ extension PhoneModel {
     }
 
     /** Board-level write usable directly from the Kanban board (start, edit, complete, delete, join, leave, accept/dismiss proposal). */
-    func boardWorkChange(_ change: PhoneWorkChange, stamp: PhoneWorkReadStamp, requestId: String = UUID().uuidString.lowercased()) async -> PhoneWriteOutcome {
-        guard canRun, boardListStamp == stamp, let transport = stamp.transport, !busy, pending.isEmpty else {
+    func boardWorkChange(_ change: PhoneWorkChange, stamp: PhoneWorkReadStamp, requestId: String = UUID().uuidString.lowercased(),
+                         project: PhoneProjectRoute? = nil) async -> PhoneWriteOutcome {
+        guard canRun, project?.id == change.expectedProject, boardStamp(in: project) == stamp,
+              let transport = stamp.transport, !busy, pending.isEmpty else {
             return .failed(NativeFailure.forbidden)
         }
         if let id = change.itemId {
@@ -562,9 +580,9 @@ extension PhoneModel {
         let timeout: Int64 = if case .start = change { 60 } else { 15 }
         do {
             let outcome = await write(try change.request(requestId: requestId), timeout: timeout, refresh: false, on: transport) {
-                stamp == self.boardListStamp && self.canRun
+                stamp == self.boardStamp(in: project) && self.canRun
             }
-            if case .done = outcome, boardListStamp == stamp {
+            if case .done = outcome, boardStamp(in: project) == stamp {
                 if case let .delete(deletedId, _) = change {
                     workItemReadCache.removeValue(forKey: deletedId)
                     if workItemId == deletedId { selectWorkItem(nil) }
@@ -609,6 +627,8 @@ extension PhoneModel {
         fields.removeValue(forKey: "startMode")
         if worktreeNew && choice.workspaceId != nil {
             fields["worktree"] = .bool(true)
+        } else if item.worktree == "new" {
+            fields["worktree"] = .bool(false)
         }
         let change = PhoneWorkChange.start(item: item.id, revision: baseRevision ?? item.revision, fields: fields)
         let outcome = await boardWorkChange(change, stamp: stamp)

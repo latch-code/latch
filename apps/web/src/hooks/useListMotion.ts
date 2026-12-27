@@ -15,7 +15,7 @@ const reducedMotion = () => !motionAllowed()
  * only measure: the list is redrawn, not moved. Reduced motion and an active layout transition both skip list motion.
  */
 export function useListMotion(
-  root: RefObject<HTMLElement | null>,
+  rootRef: RefObject<HTMLElement | null>,
   context: string,
   signature: string,
   layoutMoving?: (container: HTMLElement) => boolean,
@@ -23,16 +23,36 @@ export function useListMotion(
   const positions = useRef<{ context: string; signature: string; tops: Map<string, number> } | null>(null)
   useLayoutEffect(() => {
     const last = positions.current
-    if (last?.context === context && last.signature === signature) return
-    const container = root.current
-    const previous = last?.context === context && container && !reducedMotion() && !layoutMoving?.(container) ? last.tops : null
-    positions.current = { context, signature, tops: measureRows(container, previous) }
-  }, [root, context, signature, layoutMoving])
+    const container = rootRef.current
+    if (!container || reducedMotion()) {
+      positions.current = null
+      return undefined
+    }
+    if (last?.context === context) {
+      if (last.signature !== signature)
+        positions.current = { context, signature, tops: measureRows(container, layoutMoving?.(container) ? null : last.tops) }
+      return undefined
+    }
+    // Nothing has moved yet. Sample after the browser lays out the list, before paint, so the
+    // first visit to a long shelf does not force an extra layout of the whole workbench.
+    positions.current = null
+    let current = true
+    const initial = new ResizeObserver(() => {
+      initial.disconnect()
+      if (current && container === rootRef.current && !reducedMotion())
+        positions.current = { context, signature, tops: measureRows(container, null) }
+    })
+    initial.observe(container)
+    return () => {
+      current = false
+      initial.disconnect()
+    }
+  }, [rootRef, context, signature, layoutMoving])
   // After content folds away, refresh the positions without moving anything.
   return useCallback(() => {
     const last = positions.current
-    if (last) positions.current = { ...last, tops: measureRows(root.current, null) }
-  }, [root])
+    if (last) positions.current = reducedMotion() ? null : { ...last, tops: measureRows(rootRef.current, null) }
+  }, [rootRef])
 }
 
 /** Past this many rows moving at once, the list just redraws: a reshuffle of the whole list reads better without motion. */

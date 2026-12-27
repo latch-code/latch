@@ -79,8 +79,13 @@ async function pickAvatar(page: Page, owner: TestDevice, agentId: string, row: '
   return agents.find(agent => agent.id === agentId)!.avatar
 }
 
-/** The switch at the top of the sidebar: Code or 我的 Agent. */
-const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
+/** Browsing either list leaves the foreground alone. Open 总览 explicitly when that is the destination. */
+const place = (page: Page, name: 'Code' | '我的 Agent') =>
+  page.getByRole('radio', { name: name === 'Code' ? '项目与代码' : 'Agent 与聊天室', exact: true }).first()
+const openAgentHome = async (page: Page) => {
+  await place(page, '我的 Agent').click()
+  await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
+}
 /** 我的 Agent's list in the sidebar. */
 const agentsNav = (page: Page) => page.getByRole('navigation', { name: '我的 Agent', exact: true })
 const agentRow = (page: Page, id: string) => agentsNav(page).locator(`[data-agent-id="${id}"]`)
@@ -200,7 +205,7 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
     const narrow = await phone.newPage()
     narrow.setDefaultTimeout(15_000)
     await fullScopeBrowser(narrow, host, owner, '资料入口手机')
-    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     await narrow.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
     for (const [width, height] of [
       [390, 844],
@@ -264,6 +269,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     // 我的 Agent is the other place beside Code; its list holds the 通用 kept here and nothing of the person's own yet.
     await place(page, '我的 Agent').click()
     await page.getByRole('list', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').waitFor()
+    await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
     const overview = page.locator('.agents-home')
     await overview.getByRole('button', { name: '开始聊天' }).waitFor()
     expect(await overview.getByRole('textbox').count()).toBe(0)
@@ -634,8 +640,8 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     narrow.setDefaultTimeout(15_000)
     await fullScopeBrowser(narrow, host, owner, '我的 Agent 390')
     const tabs = narrow.getByRole('navigation', { name: '主导航' })
-    await tabs.getByRole('button', { name: 'Code', exact: true }).waitFor()
-    await tabs.getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await tabs.getByRole('button', { name: '项目', exact: true }).waitFor()
+    await tabs.getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     await narrow.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).waitFor()
     await settled(narrow)
     await noHorizontalOverflow(narrow)
@@ -677,7 +683,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const scoped = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
     const limited = await scoped.newPage()
     await enrollBrowser(limited, host, { name: `工作范围 ${randomUUID().slice(0, 4)}` })
-    await place(limited, '我的 Agent').click()
+    await openAgentHome(limited)
     await limited.locator('.agents-home').getByText('这台设备看不到 Agent').waitFor()
     await agentsNav(limited).getByText('这台设备看不到 Agent').waitFor()
     expect(await limited.getByText('还没有自己的 Agent').count()).toBe(0)
@@ -751,7 +757,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '名册与队列')
     expect(await page.locator('.sidebar-top').getByRole('button', { name: '团队编制', exact: true }).count()).toBe(0)
-    await place(page, '我的 Agent').click()
+    await openAgentHome(page)
     // The space's own 总览 is where the place opens; the roster stands beside it and 团队编制 lives in the overview header.
     await expect.poll(() => page.locator('.agents-page').getAttribute('data-view')).toBe('home')
     const presets = page.locator('.agents-home').getByRole('button', { name: '团队编制', exact: true })
@@ -1029,7 +1035,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     const narrow = await phone.newPage()
     narrow.setDefaultTimeout(15_000)
     await fullScopeBrowser(narrow, host, owner, '名册 390')
-    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     const row = narrow.getByRole('list', { name: '我的 Agent', exact: true }).getByRole('button', { name: /^晨报/u })
     await row.waitFor()
     expect(await narrow.locator('.agents-root .agent-work-links').count()).toBe(0)
@@ -1156,6 +1162,8 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
 
     // (c) From 我的 Agent the Code conversation is covered: its protected card is inert and cannot be seen through the page.
     await place(page, '我的 Agent').click()
+    expect(await covered.isVisible()).toBe(true)
+    await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
     await expect.poll(() => page.locator('.agents-page').getAttribute('data-view')).toBe('home')
     const hidden = () =>
       covered.evaluate(card => {
@@ -1182,6 +1190,8 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     await page.screenshot({ path: `${OUT}/home-approval-1440.png` })
     // In Code no card shows it, so the toast does.
     await place(page, 'Code').click()
+    expect(await card.isVisible()).toBe(true)
+    await page.locator(`#session-navigation [data-task-id="${code}"]`).click()
     await toast.waitFor()
     await place(page, '我的 Agent').click()
     const overview = () => page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
@@ -1426,7 +1436,7 @@ it('keeps the second device’s first-message draft and explicitly opens the sha
     await fullScopeBrowser(first, host, owner, '首发设备')
     await fullScopeBrowser(second, host, owner, '草稿保留设备')
     await place(first, '我的 Agent').click()
-    await second.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await second.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     const row = (page: Page) => page.locator(`[data-agent-id="${agent.id}"]`).filter({ visible: true })
     await row(first).click()
     await row(second).click()
@@ -1504,7 +1514,7 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '我的 Agent 空')
-    await place(page, '我的 Agent').click()
+    await openAgentHome(page)
     const desktopEmpty = await shots(page, 1440)
     const moreTemplates = desktopEmpty.getByRole('button', { name: '再看 4 个模板' })
     await moreTemplates.focus()
@@ -1577,7 +1587,7 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     const narrow = await phone.newPage()
     narrow.setDefaultTimeout(15_000)
     await fullScopeBrowser(narrow, host, owner, '我的 Agent 空 390')
-    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     const narrowEmpty = await shots(narrow, 390)
     await narrow.emulateMedia({ colorScheme: 'light' })
     await narrowEmpty.getByRole('button', { name: '再看 4 个模板' }).click()
@@ -1654,7 +1664,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '模板与主页')
-    await place(page, '我的 Agent').click()
+    await openAgentHome(page)
 
     // Start from the empty state by clicking the 「研发统筹」 scenario pill directly into the single-screen creation form.
     const templateCard = page.locator('[data-onboard-template="chief"]').filter({ visible: true })
@@ -2513,7 +2523,7 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
       await route.continue()
     })
 
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
     await agentsNav(page).locator(`[data-agent-id="${agent.id}"]`).click()
     const input = page.getByRole('textbox', { name: '给值班交接发消息', exact: true })
     await input.waitFor()
@@ -2528,7 +2538,7 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
       const bubble = document.querySelector<HTMLElement>('.sending-message .user-bubble')!
       const composer = document.querySelector<HTMLElement>('.agent-chat-composer .composer')!
       const modelChip = composer.querySelector<HTMLElement>('.model-picker')
-      const viewSwitch = document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!
+      const viewSwitch = document.querySelector<HTMLElement>('#session-navigation [aria-label="全局看板"]')!
       const leadToggleEl = document.querySelector<HTMLElement>('.titlebar-lead button[aria-label="收起侧栏"]')
       const paneSidebarToggle = document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length
       const leadRect = leadToggleEl?.getBoundingClientRect()
@@ -2543,7 +2553,7 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
         peerBtn: composer.querySelectorAll('.composer-peer-trigger').length,
         controls: composer.querySelectorAll('.composer-control').length,
         modelText: modelChip?.textContent?.trim() ?? '',
-        viewSwitchLeft: Math.round(viewSwitch.getBoundingClientRect().left),
+        boardActionLeft: Math.round(viewSwitch.getBoundingClientRect().left),
         leadSidebarToggle: leadToggleEl ? 1 : 0,
         paneSidebarToggle,
         leadClickable,
@@ -2570,7 +2580,7 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
       const skeleton = document.querySelectorAll('main.workspace .transcript-skeleton').length
       const composer = document.querySelector<HTMLElement>('main.workspace .composer')!
       const modelChip = composer.querySelector<HTMLElement>('.model-picker')
-      const viewSwitch = document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!
+      const viewSwitch = document.querySelector<HTMLElement>('#session-navigation [aria-label="全局看板"]')!
       const leadSidebarToggle = document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length
       const paneSidebarToggle = document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length
       const topbar = document.querySelector<HTMLElement>('main.workspace .topbar.topbar-frame')
@@ -2588,7 +2598,7 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
         peerBtn: composer.querySelectorAll('.composer-peer-trigger').length,
         controls: composer.querySelectorAll('.composer-control').length,
         modelText: modelChip?.textContent?.trim() ?? '',
-        viewSwitchLeft: Math.round(viewSwitch.getBoundingClientRect().left),
+        boardActionLeft: Math.round(viewSwitch.getBoundingClientRect().left),
         leadSidebarToggle,
         paneSidebarToggle,
         topbarHeight: topbarRect ? Math.round(topbarRect.height) : -1,
@@ -2608,7 +2618,7 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
     expect(handoff.modelText).toBe(inFlight.modelText)
     expect(handoff.leadSidebarToggle).toBe(1)
     expect(handoff.paneSidebarToggle).toBe(0)
-    expect(handoff.viewSwitchLeft).toBe(inFlight.viewSwitchLeft)
+    expect(handoff.boardActionLeft).toBe(inFlight.boardActionLeft)
 
     // Stage 3: GET /tasks/:id completes and the real reply arrives.
     releaseDetail?.()
@@ -2705,7 +2715,7 @@ it('collapses and expands the 我的 Agent 置顶 dock and persists across reloa
     const narrow = await phone.newPage()
     narrow.setDefaultTimeout(15_000)
     await fullScopeBrowser(narrow, host, owner, '置顶折叠手机')
-    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
     const phonePins = narrow.locator('.unified-pins-section').filter({ visible: true }).first()
     const phoneToggle = phonePins.locator('.unified-pins-head-btn')
     await phoneToggle.waitFor()

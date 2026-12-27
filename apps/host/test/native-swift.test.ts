@@ -61,6 +61,7 @@ import {
   type SideQuestionList,
 } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
+import { mixedProjectProposal } from './helpers/project-proposal.ts'
 import { nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
 import { allTaskContent } from '../src/task-content.ts'
 import { transcriptResponse } from '../src/transcript-page.ts'
@@ -1161,6 +1162,49 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ask: { titles: ['prepare release'], partial: true, missing: true },
       next: { titles: [], partial: true, missing: true },
     }
+    const inspection = {
+      id: 'inspection',
+      role: 'tool',
+      state: 'completed',
+      toolName: 'mcp__latch-browser__inspect_code_session',
+      text: JSON.stringify({
+        source: 'Host Code session: read-only inspection data',
+        status: 'ok',
+        project: { id: 'release' },
+        sessionId: ready.id,
+        runId: 'same',
+        updatedAt: ready.updatedAt,
+        part: 'summary',
+      }),
+    }
+    const inspect = { ...entry, inspect: true, messages: [messages[0], messages[1], inspection] }
+    const inspected = { ...snapshot, tasks: snapshot.tasks.map(t => (t.id === ready.id ? { ...t, runId: 'same' } : t)) }
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        projectActivity: [
+          { ...inspect, snapshot: inspected },
+          {
+            ...inspect,
+            snapshot: inspected,
+            messages: [messages[0], inspection, ...[1, 2, 3, 4].map(i => ({ ...messages[1], id: 'repeat-' + String(i) }))],
+          },
+          { ...inspect, previous: { ...inspect, snapshot: inspected } },
+          { ...inspect, messages: [messages[0], { ...inspection, role: 'assistant' }] },
+          { ...inspect, messages: [messages[0], { ...inspection, state: 'running' }] },
+          { ...inspect, messages: [messages[0], { ...inspection, text: inspection.text.replace('summary', 'unknown') }] },
+        ],
+      }),
+    ).toEqual({
+      activity: [
+        { inspected: { ask: { [ready.id]: { part: 'summary', changed: false } } } },
+        { inspected: { ask: { [ready.id]: { part: 'summary', changed: false } } } },
+        { inspected: { ask: { [ready.id]: { part: 'summary', changed: true } } } },
+        { inspected: {} },
+        { inspected: {} },
+        { inspected: {} },
+      ],
+    })
     const extraRows = Array.from({ length: 1024 }, (_, index) => task('session ' + String(index).padStart(4, '0'), 'done'))
     const bulk = { ...snapshot, tasks: [...extraRows.map(task => ({ ...task, workspaceId: 'elsewhere' })), ...snapshot.tasks] }
     const moved = { ...snapshot, tasks: snapshot.tasks.map(task => (task.id === ready.id ? { ...task, workspaceId: 'elsewhere' } : task)) }
@@ -6938,6 +6982,59 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       expect((await owner.json<{ item: { private: boolean } }>(`work/items/${item.id}`)).item.private).toBe(true)
     } finally {
       nativeMalformedSuccess.delete(route)
+      await host.close()
+    }
+  }, 30_000)
+  it('keeps a Swift project conversation, request replay and file reads tied to the project and active verification window', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      nativeMalformedSuccess.add('POST /link/api/agent-context/follows')
+      const folder = join(host.root, 'swift-project')
+      await mkdir(folder)
+      await writeFile(join(folder, '项目记录.md'), 'Only the project file')
+      const { workspace }: { workspace: { id: string } } = await (await owner.addFolders({ paths: [folder] })).json()
+      await mixedProjectProposal(host, owner, workspace.id)
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '项目研发统筹',
+          mode: 'agent',
+          harnessId: 'standard',
+          skills: [],
+          instructions: '先列出需要核对的结论',
+        },
+      })
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      const result = await invoke({
+        operation: 'nativeWorkspace',
+        payload: invitation.payload,
+        port: host.host.nativePort,
+        desk: workspace.id,
+        deskAgent: agent.id,
+      })
+      expect(result).toMatchObject({
+        remembered: true,
+        sameReceipt: true,
+        reviewedPlan: true,
+        followVerified: true,
+        noLeak: true,
+        progress: true,
+        archived: true,
+        released: true,
+        text: 'Only the project file',
+        windowClosed: true,
+        protected: true,
+        staleRefused: true,
+        requestRejected: true,
+      })
+      const detail = await owner.json<{ messages: Array<{ role: string; text: string }> }>(
+        'workspaces/' + workspace.id + '/coordinator?milestone=1',
+      )
+      expect(detail.messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['iOS 项目统筹验证'])
+    } finally {
+      nativeMalformedSuccess.delete('POST /link/api/agent-context/follows')
       await host.close()
     }
   }, 30_000)
@@ -12755,14 +12852,14 @@ S4 -->|是\n继续| End["保留\\n"]`
       withoutGeneral: { ...snapshot, generalAgent: undefined },
     })
     expect(result.tabs).toEqual([
-      ['Code', '设置'],
-      ['Code', '我的 Agent', '应用', '设置'],
-      ['Code', '我的 Agent', '设置'],
-      ['Code', '我的 Agent', '应用', '设置'],
-      ['Code', '我的 Agent', '应用', '设置'],
-      ['Code', '我的 Agent', '应用', '设置'],
-      ['Code', '我的 Agent', '应用', '设置'],
-      ['Code', '我的 Agent', '应用', '设置'],
+      ['项目', '设置'],
+      ['项目', 'Agent 与群聊', '应用', '设置'],
+      ['项目', 'Agent 与群聊', '设置'],
+      ['项目', 'Agent 与群聊', '应用', '设置'],
+      ['项目', 'Agent 与群聊', '应用', '设置'],
+      ['项目', 'Agent 与群聊', '应用', '设置'],
+      ['项目', 'Agent 与群聊', '应用', '设置'],
+      ['项目', 'Agent 与群聊', '应用', '设置'],
     ])
     // The dot shows only away from Code, and a stop already asked for answers what waits.
     expect(result.dots).toEqual([

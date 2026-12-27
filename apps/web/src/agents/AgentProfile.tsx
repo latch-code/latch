@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { EvidenceRail, RAIL_COPY } from './collaboration/EvidenceRail.tsx'
+import { canReviewSessions } from './collaboration/evidence.ts'
 import { ProfileSlot } from './ProfileSlot.tsx'
 
 import {
@@ -29,6 +31,7 @@ import {
   Loading,
   MessageGlyph,
   Sheet,
+  SegmentedControl,
   Switch,
   Tabs,
   ChevronLeftGlyph,
@@ -147,7 +150,7 @@ const COPY = defineCopy(
   },
 )
 
-type View = 'main' | 'settings' | 'schedules'
+type View = 'main' | 'settings' | 'schedules' | 'evidence'
 type ProfileTab = 'memory' | 'library' | 'learning'
 
 function Upcoming({
@@ -246,11 +249,13 @@ export function AgentProfile({
         }
       : undefined
   const viewOf = (wanted: ProfileSection | undefined): View =>
-    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' || (typeof wanted === 'string' && wanted.startsWith('wake-'))
-      ? 'settings'
-      : wanted === 'schedules'
-        ? 'schedules'
-        : 'main'
+    wanted === 'evidence'
+      ? 'evidence'
+      : wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' || (typeof wanted === 'string' && wanted.startsWith('wake-'))
+        ? 'settings'
+        : wanted === 'schedules'
+          ? 'schedules'
+          : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
   const highlight = typeof section === 'object' ? section.skillUse : undefined
   const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : 'memory')
@@ -463,6 +468,22 @@ export function AgentProfile({
     [api, settle, canRun, offline, chat, snapshot.tasks, catalog, shell, refreshShell],
   )
 
+  const supportsEvidence = !!summary && !summary.workComputer && canReviewSessions(snapshot)
+  const switchView =
+    supportsEvidence && (view === 'main' || view === 'evidence') ? (
+      <SegmentedControl<'evidence' | 'main'>
+        label={RAIL_COPY.overview}
+        value={view}
+        size="sm"
+        onValueChange={next => {
+          if (next !== view) shell.openProfile(owner, next === 'evidence' ? 'evidence' : undefined)
+        }}
+        options={[
+          { value: 'evidence', label: RAIL_COPY.head },
+          { value: 'main', label: RAIL_COPY.profile },
+        ]}
+      />
+    ) : undefined
   const back = (
     <Button
       variant="ghost"
@@ -491,7 +512,7 @@ export function AgentProfile({
       }}>
       {!phone && (
         <header className="agent-profile-head">
-          {view === 'main' ? <h2>{COPY.profile}</h2> : back}
+          {switchView ?? (view === 'main' ? <h2>{COPY.profile}</h2> : back)}
           <span className="agent-profile-head-actions">
             {view === 'main' && !general && value && !summary?.workComputer && (
               <button
@@ -508,7 +529,7 @@ export function AgentProfile({
           </span>
         </header>
       )}
-      {phone && view !== 'main' && <div className="agent-profile-subhead">{back}</div>}
+      {phone && (switchView || view !== 'main') && <div className="agent-profile-subhead">{switchView ?? back}</div>}
       <div ref={body} className="agent-profile-body">
         {locked && <LockedAgents />}
         {!locked && detail.read.state === 'missing' && <EmptyState title={COPY.missing} description={COPY.missingDetail} />}
@@ -521,6 +542,9 @@ export function AgentProfile({
           <InlineNotice tone="warn" title={AGENT_SPACE_COPY.confirming}>
             {COPY.confirmingDetail}
           </InlineNotice>
+        )}
+        {!locked && view === 'evidence' && supportsEvidence && (
+          <EvidenceRail shell={shell} owner={owner} messages={currentChat?.messages} />
         )}
         {!locked && view === 'main' && detail.read.state !== 'missing' && (
           <>
@@ -955,6 +979,7 @@ function AgentSettingsView({
     <>
       {effective.workComputer && <InlineNotice>{COPY.sourceSettings}</InlineNotice>}
       <AgentForm
+        peers={[...(snapshot.customAgents ?? []), ...(snapshot.generalAgent ? [snapshot.generalAgent] : [])]}
         catalog={catalog}
         access={access}
         settingsQueue={settingsQueue}

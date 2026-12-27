@@ -43,6 +43,7 @@
 @import './workbench-sessions.css' layer(app.shell);
 @import './work-surface.css' layer(app.shell);
 @import './notifications.css' layer(app.post-shell);
+@import './project-navigation.css' layer(app.post-shell);
 @import './auth.css' layer(security);
 @import './confirm.css' layer(security);
 @import './security-approval.css' layer(security);

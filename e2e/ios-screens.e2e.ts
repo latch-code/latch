@@ -162,6 +162,22 @@ const typeScene = (scene: string) => /^type-(a\d)-(.+)$/.exec(scene)
 const SCENES = [
   'code',
   'inbox-first-rows',
+  'project-list-pinned',
+  'project-list-empty',
+  'project-desk',
+  'project-desk-tasks',
+  'project-desk-empty',
+  'project-desk-roles',
+  'project-desk-offline',
+  'project-desk-proposal',
+  'project-desk-dispatch',
+  'project-desk-pending',
+  'project-desk-pending-review',
+  'project-desk-unavailable',
+  'project-desk-running',
+  'project-desk-reading',
+  'project-desk-result',
+  'project-start',
   'inbox-attention',
   'inbox-attention-large',
   'inbox-attention-dot',
@@ -507,12 +523,12 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
       await run('/usr/bin/xcrun', ['swiftc', 'native/ios/Tools/InboxScreenshotRows.swift', '-o', textReader])
       // Vision can miss a word that is plainly drawn and read it from the same picture reversed: either reading counts.
       const readEither = async (file: string, words: string[], ...flags: string[]) => {
-        const [plain, inverted] = await Promise.all(
-          [[], ['--invert']].map(
-            async extra => JSON.parse((await run(textReader, [file, ...flags, ...extra, ...words])).stdout) as Record<string, number[]>,
-          ),
-        )
-        return Object.fromEntries(words.map(word => [word, plain![word]!.length ? plain![word]! : inverted![word]!]))
+        const recognize = async (...extra: string[]): Promise<Record<string, number[]>> =>
+          JSON.parse((await run(textReader, [file, ...flags, ...extra, ...words])).stdout)
+        const plain = await recognize()
+        if (words.every(word => plain[word]?.length)) return plain
+        const inverted = await recognize('--invert')
+        return Object.fromEntries(words.map(word => [word, plain[word]?.length ? plain[word] : inverted[word]]))
       }
       const captureReadableFrame = async (udid: string, scene: string, theme: string) => {
         await simctl('io', udid, 'screenshot', candidate)
@@ -568,6 +584,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             const fillProbe = scene === 'conversation-fill' || scene === 'conversation-fill-retry' ? randomUUID() : undefined
             const renderProbe = scene.startsWith('stream-bench') ? randomUUID() : undefined
             const scrollProbe = scene === 'scroll-bench' ? randomUUID() : undefined
+            const projectReading = scene === 'project-desk-reading' ? randomUUID() : undefined
             const uploadProbe = scene.startsWith('attach-upload-')
             const queueTransition = scene === 'prompt-queue-updated' || scene === 'prompt-queue-finished'
             const queueProbe = scene === 'prompt-queue' || scene === 'prompt-queue-paused' || queueTransition
@@ -592,6 +609,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               ...(fillProbe ? ['-LatchFillProbe', fillProbe] : []),
               ...(renderProbe ? ['-LatchRenderProbe', renderProbe] : []),
               ...(scrollProbe ? ['-LatchScrollBench', scrollProbe] : []),
+              ...(projectReading ? ['-LatchScrollBench', projectReading] : []),
               ...(composerProbe ? ['-LatchComposerProbe', composerProbe] : []),
               // The same build without pacing, for a before-and-after of how evenly the reply appears.
               ...(renderProbe && process.env.LATCH_IOS_REVEAL_OFF === '1' ? ['-LatchRevealOff', '1'] : []),
@@ -792,6 +810,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 reentry: {
                   reveal: Record<string, boolean>
                   movingPrepend: number[]
+                  delayedPrepend: number[]
                   foldedVisible: boolean
                   restoredY: number
                   partialGapPt: number
@@ -806,6 +825,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 stale_tail_offset: {
                   overshootPt: number
                   visibleText: boolean
+                  queueSettled: boolean
                   queueResizedViewport: boolean
                   queueExpanded: boolean
                   keptHistory: boolean
@@ -830,6 +850,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               expect(result.reentry).toMatchObject({ foldedVisible: true, recycledVisible: true, historyRequests: 1, historyY: 48 })
               expect(result.reentry.reveal).toEqual({ lastSelection: true, shortTail: true, longTail: true, gesture: true })
               expect(result.reentry.movingPrepend).toEqual([984, 96])
+              expect(result.reentry.delayedPrepend).toEqual([984, 96])
               expect(result.reentry.cacheGapPt).toBeLessThanOrEqual(0.5)
               expect(result.reentry.recycledDriftPt).toBeLessThanOrEqual(0.5)
               expect(Math.abs(result.reentry.restoredY - 35)).toBeLessThanOrEqual(0.5)
@@ -844,6 +865,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               expect(result.stale_tail_offset.overshootPt).toBeLessThanOrEqual(0.5)
               expect(result.stale_tail_offset).toMatchObject({
                 visibleText: true,
+                queueSettled: true,
                 queueResizedViewport: true,
                 queueExpanded: true,
                 keptHistory: true,
@@ -1842,6 +1864,117 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: account || scene.startsWith('start-') ? 60_000 : 20_000, interval: 500 },
               )
               if (frame !== shot) await copyFile(frame, shot)
+            } else if (scene.startsWith('project-list-')) {
+              const pinned = scene === 'project-list-pinned'
+              const labels = ['星图工作台', '桌面客户端', '置顶项目', '还没有会话']
+              let lastTop: number | undefined
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const rows = await readEither(candidate, labels, '--vertical', '--cpu')
+                  expect(rows['还没有会话']).toHaveLength(0)
+                  expect(rows['星图工作台']?.length).toBeGreaterThan(0)
+                  expect(rows['桌面客户端']?.length).toBeGreaterThan(0)
+                  expect(rows['置顶项目']).toHaveLength(pinned ? 1 : 0)
+                  const top = Math.min(...rows['桌面客户端']!)
+                  const before = lastTop
+                  lastTop = top
+                  expect(before !== undefined && Math.abs(top - before) < 0.02).toBe(true)
+                },
+                { timeout: 30_000, interval: 600 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'project-start') {
+              let lastPrompt: number | undefined
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const words = ['星图工作台', '核对项目改动', '先问你']
+                  const lines = await readEither(candidate, [...words, '未选 Harness'], '--vertical', '--cpu')
+                  for (const word of words) expect(lines[word]?.length, device.name + ' ' + word).toBeGreaterThan(0)
+                  expect(lines['未选 Harness']).toHaveLength(0)
+                  const prompt = lines['核对项目改动']![0]!
+                  const before = lastPrompt
+                  lastPrompt = prompt
+                  expect(before !== undefined && Math.abs(prompt - before) < 0.02).toBe(true)
+                },
+                { timeout: 30_000, interval: 600 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene.startsWith('project-desk')) {
+              if (projectReading) {
+                const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
+                const proof = join(container, 'tmp', `project-reading-${projectReading}.json`)
+                await vi.waitFor(() => stat(proof), { timeout: 25_000, interval: 250 })
+                await copyFile(proof, shot.replace('.png', '-reading.json'))
+                const result = JSON.parse(await readFile(proof, 'utf8')) as Record<string, number | boolean>
+                expect(result).toMatchObject({ stayed: true, unmounted: device.name !== 'ipad' })
+                expect(result.growth).toBeGreaterThan(150)
+                for (const key of ['initialGap', 'afterGrowth', 'drift', 'returned', 'finalGap']) {
+                  expect(result[key], key).toBeLessThanOrEqual(0.5)
+                }
+              }
+              const roleSheet = scene === 'project-desk-roles' || scene === 'project-desk-offline'
+              const modal = roleSheet || scene === 'project-desk-proposal'
+              const header = modal ? (roleSheet ? '项目统筹与记忆' : '审阅提议') : '星图工作台'
+              const checkStart = scene === 'project-desk-pending-review'
+              const markers = checkStart
+                ? ['若尚未启动', '星图工作台', '恢复原对话', '核对并处理', '取消']
+                : [
+                    header,
+                    ...(scene === 'project-desk-proposal'
+                      ? ['只处理', '核对离线重试']
+                      : scene === 'project-desk-offline'
+                        ? ['恢复每次确认', '统筹暂不可用']
+                        : scene === 'project-desk-roles'
+                          ? ['研发统筹', '读取个人跨项目记忆']
+                          : scene === 'project-desk-tasks'
+                            ? ['补齐离线重试', '草稿恢复', '跨端接力']
+                            : scene === 'project-desk-empty'
+                              ? ['新建项目会话', '指定统筹', '确认会话设置']
+                              : projectReading
+                                ? // The end of the sentence wraps on narrow phones. Match the unique last paragraph.
+                                  ['第14项已核对', '发给项目统筹', '有文件权限']
+                                : scene === 'project-desk-result'
+                                  ? ['交回的外部资料', '整理跨端接力', '校对多设备', '发给项目统筹']
+                                  : ['研发统筹', '交付断线', '发给项目统筹', '有文件权限']),
+                    ...(scene === 'project-desk-dispatch' ? ['直接派发'] : []),
+                    ...(scene === 'project-desk-unavailable' ? ['项目目录暂不可用'] : []),
+                    ...(scene === 'project-desk-running' ? ['停止'] : []),
+                    ...(scene === 'project-desk-pending' ? ['首条消息', '原设备'] : []),
+                    ...(device.name === 'ipad' && !modal && scene !== 'project-desk-tasks' ? ['补齐离线重试'] : []),
+                  ]
+              let prior: number[] | undefined
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const results = await readEither(candidate, markers, '--vertical', '--cpu')
+                  const positions = markers.map(word => Math.min(...(results[word] ?? [])))
+                  const previous = prior
+                  prior = positions
+                  if (checkStart) {
+                    expect(positions[0]).toBeLessThan(0.5)
+                    expect(positions[3]).toBeGreaterThan(positions[0]!)
+                  } else expect(positions[0]).toBeLessThan(modal && device.name === 'ipad' ? 0.34 : 0.18)
+                  if (scene === 'project-desk-offline') {
+                    const hidden = await readEither(candidate, ['读取个人跨项目记忆', '保存统筹设置'], '--vertical', '--cpu')
+                    expect(hidden['读取个人跨项目记忆']).toHaveLength(0)
+                    expect(hidden['保存统筹设置']).toHaveLength(0)
+                  }
+                  if (scene === 'project-desk-proposal') {
+                    const other = await readEither(candidate, ['其他目录'], '--vertical', '--cpu')
+                    expect(other['其他目录']).toHaveLength(0)
+                  }
+                  expect(
+                    markers.filter(word => !results[word]?.length),
+                    device.name + ' ' + theme + ' ' + scene,
+                  ).toEqual([])
+                  // A readable title may still be moving while a sheet is being presented.
+                  expect(previous && positions.every((y, i) => Math.abs(y - previous[i]!) < 0.02)).toBe(true)
+                },
+                { timeout: 30_000, interval: 600 },
+              )
+              await copyFile(candidate, shot)
             } else if (typeScene(scene)) {
               const words = LARGE_TYPE_WORDS[typeScene(scene)![2]!]!
               await vi.waitFor(

@@ -26,7 +26,7 @@ import { toolKind } from './icons.tsx'
 import { thinkingWord } from './composer/modelReasoning.ts'
 import { currentLocale, defineCopy, listText, plural } from './core/i18n.ts'
 import { bypassesComputer } from './conversation/computerBypass.ts'
-import { shownToolTitle } from './conversation/toolTitles.ts'
+import { sessionReadKind, shownToolTitle } from './conversation/toolTitles.ts'
 
 const COPY = defineCopy(
   {
@@ -55,6 +55,7 @@ const COPY = defineCopy(
     create: '新建',
     lines: (path: string, count: number) => `${path} · ${count} 行`,
     readFiles: (count: number) => `读取 ${count} 个文件`,
+    sessionQueries: (count: number) => `查询会话 ${count} 次`,
     listFolders: (count: number) => `列出 ${count} 个文件夹`,
     searches: (count: number) => `搜索 ${count} 次`,
     list: '列出',
@@ -138,6 +139,7 @@ const COPY = defineCopy(
     create: 'Create',
     lines: (path: string, count: number) => `${path} · ${count} lines`,
     readFiles: (count: number) => plural(count, { one: 'Read {n} file', other: 'Read {n} files' }),
+    sessionQueries: (count: number) => plural(count, { one: '{n} session lookup', other: '{n} session lookups' }),
     listFolders: (count: number) => plural(count, { one: 'Listed {n} folder', other: 'Listed {n} folders' }),
     searches: (count: number) => plural(count, { one: '{n} search', other: '{n} searches' }),
     list: 'List',
@@ -1140,18 +1142,18 @@ export function workSectionSummary(
   if (tools.length === 1 && !counts.execute) {
     const only = tools[0]!
     const label = (counts.edit ? diffLabel(only.tool, false) : undefined) ?? toolLabel(only)
-    if (label.verb || (counts.other && label.object)) {
+    if (label.verb || (counts.other && label.object) || (counts.session && only.tool?.toolTitle)) {
       return { words: label.verb ? `${label.verb} ${label.object}` : label.object, running: false }
     }
   }
   return { words: countWords(counts), running: false }
 }
 
-type StepCounts = Record<'edit' | 'read' | 'list' | 'search' | 'execute' | 'fetch' | 'other', number>
+type StepCounts = Record<'edit' | 'read' | 'session' | 'list' | 'search' | 'execute' | 'fetch' | 'other', number>
 
 /** What the steps did, each counted as it reports itself: a classified command by its actions, the rest once by kind. */
 function stepCounts(messages: readonly Message[]): StepCounts {
-  const counts: StepCounts = { edit: 0, read: 0, list: 0, search: 0, execute: 0, fetch: 0, other: 0 }
+  const counts: StepCounts = { edit: 0, read: 0, session: 0, list: 0, search: 0, execute: 0, fetch: 0, other: 0 }
   for (const message of messages) {
     if (isReview(message.tool)) counts.other++
     else if (message.tool?.diffs?.length) counts.edit++
@@ -1161,7 +1163,8 @@ function stepCounts(messages: readonly Message[]): StepCounts {
         for (const action of actions) counts[action.kind]++
       } else {
         const kind = toolKind(message)
-        counts[kind === 'move' || kind === 'delete' ? 'edit' : kind === 'think' ? 'other' : kind]++
+        if ((kind === 'read' || kind === 'search' || kind === 'other') && sessionReadKind(message.toolName)) counts.session++
+        else counts[kind === 'move' || kind === 'delete' ? 'edit' : kind === 'think' ? 'other' : kind]++
       }
     }
   }
@@ -1173,6 +1176,7 @@ function countWords(counts: StepCounts): string {
   const kinds = [
     [counts.edit, COPY.fileOperations],
     [counts.read, COPY.readFiles],
+    [counts.session, COPY.sessionQueries],
     [counts.list, COPY.listFolders],
     [counts.search, COPY.searches],
     [counts.execute, COPY.commands],

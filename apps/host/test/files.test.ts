@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import type { TestDevice } from '@latch-code/testkit'
@@ -653,7 +654,8 @@ describe('file routes', () => {
     const project = await temporary('latch-files-project-')
     await writeFile(join(project, 'notes.md'), '# 笔记\n')
     const added = await desktop.addFolders({ name: '笔记', paths: [project] })
-    const { workspace } = (await added.json()) as { workspace: { id: string } }
+    const registration = z.object({ workspace: z.object({ id: z.string().min(1) }) })
+    const { workspace } = registration.parse(await added.json())
     const { sessionId } = await desktop.json<{ sessionId: string }>('tasks', {
       method: 'POST',
       body: { prompt: 'hello', requestId: randomUUID(), mode: 'chat', workspaceId: workspace.id },
@@ -668,10 +670,43 @@ describe('file routes', () => {
       expect(await response.json()).toMatchObject({ error: 'file-folder-removed' })
     }
     expect(t.host.security.audit.head().seq).toBe(before)
-    // Registered again with the same identity and folder, the file resolves afresh; the old handle stays forgotten.
-    await desktop.addFolders({ name: '笔记', paths: [project] })
+    // Only a matching folder registration restores browsing. The workspace and handles still have new identities.
+    const register = async (path: string, name = '笔记') => {
+      const response = await desktop.addFolders({ name, paths: [path] })
+      expect(response.status).toBe(201)
+      const next = registration.parse(await response.json())
+      expect(next.workspace.id).not.toBe(workspace.id)
+      return next.workspace.id
+    }
+    const remove = async (id: string) => {
+      expect((await desktop.request('workspaces/' + id, { method: 'DELETE' })).status).toBe(200)
+    }
+    const elsewhere = await register(await temporary())
+    expect((await resolve(desktop, sessionId, ['notes.md'])).status).toBe(409)
+    await remove(elsewhere)
+    const renamed = await register(project, '资料库')
+    expect((await resolve(desktop, sessionId, ['notes.md'])).status).toBe(409)
+    await remove(renamed)
+    const back = await register(project)
     expect(await (await act(desktop, notes, sessionId, 'reveal')).json()).toMatchObject({ error: 'file-handle-expired' })
-    expect((await resolve(desktop, sessionId, ['notes.md'])).status).toBe(200)
+    const opened = await resolve(desktop, sessionId, ['notes.md'])
+    expect(opened.status).toBe(200)
+    const result = await opened.json()
+    expect(result).toMatchObject({ files: [{ status: 'ok', file: { actions: { preview: true, edit: false } } }] })
+    const resolved = z.object({ file: z.object({ handle: z.string().min(1) }) })
+    const current = z.object({ files: z.tuple([resolved]) }).parse(result).files[0].file.handle
+    expect((await act(desktop, current, sessionId, 'reveal')).status).toBe(200)
+    expect(
+      (await desktop.request('tasks/' + sessionId + '/prompt', { method: 'POST', body: { prompt: 'continue', requestId: randomUUID() } }))
+        .status,
+    ).toBe(409)
+    await remove(back)
+    await rename(project, join(await temporary(), 'old'))
+    await mkdir(project)
+    await writeFile(join(project, 'notes.md'), 'replacement')
+    await register(project)
+    expect((await act(desktop, current, sessionId, 'reveal')).status).toBe(409)
+    expect((await resolve(desktop, sessionId, ['notes.md'])).status).toBe(409)
   })
 
   it('answers 404 for an unknown or deleted session and 400 for too many references', async () => {

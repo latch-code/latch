@@ -136,12 +136,23 @@ export interface HostFeatures {
   agentDeliveryCancel?: true
   /** `/agent-rooms`: multi-Agent collaborative chat rooms with detached member sessions, live steering, and bounded `@` relay. */
   agentRooms?: true
+  /** Reviewed room plans, ordered handoffs and explicit human decisions. */
+  roomCollaboration?: true
+  /** A pending operation can check the original device's receipt without replaying its input. */
+  collaborationReceipts?: true
+  /** Explicit, version-bound read previews and private result notices. */
+  sessionFollows?: true
+  /** Structured response style and boundaries in create, detail, patch and transfers. */
+  agentPersona?: true
+  /** Project-scoped coordinator slots, goals, project notes and scoped conversations. */
+  projectCoordinators?: true
   /** `/agent-rooms/.../remote`: cross-computer (HTTPS & SSH) member receipts and multi-host dispatch orchestration. */
   agentRoomsRemote?: true
   /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
   sideQuestions?: true
   /** `/work/items`: 待办 with 0–16 sessions, started through the same path as `POST /tasks` (docs/ARCHITECTURE.md#待办). */
   workItems?: true
+  workItemReview?: true
   /** A pending create can look up its original receipt without creating another item. */
   workItemCreateReceipt?: true
   /** Exact work-discussion turns and bounded reply reads. */

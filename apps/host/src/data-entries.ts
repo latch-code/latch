@@ -13,6 +13,7 @@ export const PRIVATE_ENTRIES = [
   'audit',
   'policy.json',
   'agents',
+  'projects',
   'backups',
   'latch.db',
   'latch.db-wal',

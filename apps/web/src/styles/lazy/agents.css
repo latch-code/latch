@@ -3253,6 +3253,12 @@
     line-height: var(--lh-caption);
   }
   /* 导入: what the file holds, before anything is created. */
+  .agents-page .settings-layout[data-level='section'] .agent-import > .settings-title {
+    display: none;
+  }
+  .agent-import > .agent-form-section > .agent-import-text {
+    margin-block: 0;
+  }
   .agent-import-head {
     display: flex;
     flex-wrap: wrap;
@@ -3772,6 +3778,44 @@
     color: var(--muted);
     font-size: var(--fs-caption);
     overflow-wrap: anywhere;
+  }
+  .project-work-sources[data-read] {
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(0, 24%) minmax(0, 1fr);
+    gap: var(--sp-4) var(--sp-12);
+    margin-block: var(--sp-8);
+  }
+  .project-work-sources[data-read='inspected'] {
+    border-inline-start-color: var(--ink-2);
+  }
+  .project-work-sources[data-read] > p {
+    order: 1;
+    grid-column: 1 / -1;
+    margin-block: 0;
+  }
+  .project-work-sources[data-read] .project-work-sources-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-2);
+    margin: 0;
+    line-height: var(--lh-caption-para);
+  }
+  .project-work-sources[data-read] .project-session-list {
+    min-width: 0;
+    grid-column: 2;
+  }
+  .project-work-sources[data-read] .project-session-row.ui-button {
+    padding-block: var(--sp-4);
+  }
+  @media (max-width: 560px) {
+    .project-work-sources[data-read] {
+      display: block;
+    }
+    .project-work-sources[data-read] .project-work-sources-heading {
+      display: flex;
+      gap: var(--sp-8);
+    }
   }
   .project-work-sources-heading h3 {
     margin: 0;

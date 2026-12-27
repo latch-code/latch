@@ -1,17 +1,17 @@
 import { useApi } from '../core/hostScope.tsx'
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { originTitle } from '../plugin-pages/model.ts'
-import { ProjectGroupHeading, type ProjectNavigationActions } from './ProjectNavigation.tsx'
-import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { FolderGit2, Store } from 'lucide-react'
+import { ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } from './ProjectPins.tsx'
+import { useDirectSessions } from './projectTree.ts'
+import { ProjectChildren, ProjectGroupHeading, type ProjectNavigationActions } from './ProjectNavigation.tsx'
+import { memo, useContext, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { FolderGit2, Store, Flag, ChevronRight } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
 import { deviceAccess } from '../core/permissions.ts'
 import { useLocale } from '../core/i18n.ts'
-import { useMinuteClock } from '../core/hostClock.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { currentShell } from '../core/shell.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
-import { relativeTime } from '../format.ts'
 import { useListMotion, usePresence } from '../hooks/useListMotion.ts'
 import { projectName } from '../projects.tsx'
 import { TeamFold, useFoldedShelves } from './TeamFold.tsx'
@@ -35,9 +35,10 @@ import {
 import { MarkTile } from './BrandTile.tsx'
 import { BranchName } from './MiddleEllipsis.tsx'
 import { ActionSheet, type MenuSection } from './overlays.tsx'
-import { SessionStatus, approvalSummary, sessionReason, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
-import { taskHarness, type TaskHarness } from './Sidebar.tsx'
+import { SessionAge, SessionStatus, approvalSummary, sessionReason, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
+import { taskHarness } from './Sidebar.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
+import { WORK_NAV } from '../shell/SpaceNav.tsx'
 import { SHELL_COPY } from '../shell/copy.ts'
 import {
   Button,
@@ -125,7 +126,8 @@ function useHold(onHold: () => void) {
 const PhoneRow = memo(function PhoneRow({
   approvalHint,
   task,
-  harness,
+  harnessLabel,
+  harnessMark,
   project,
   inWaitingShelf,
   selected,
@@ -157,7 +159,8 @@ const PhoneRow = memo(function PhoneRow({
   from?: string | undefined
   approvalHint?: string | undefined
   task: TaskSummary
-  harness: TaskHarness
+  harnessLabel: string
+  harnessMark: string | undefined
   project: string | undefined
   inWaitingShelf: boolean
   selected: boolean
@@ -172,12 +175,8 @@ const PhoneRow = memo(function PhoneRow({
   onHold: (task: TaskSummary) => void
 }) {
   useLocale()
-  const minuteNow = useMinuteClock()
-  const effectiveNow = now ?? minuteNow
   const title = task.title || COPY.untitled
-  const time = relativeTime(task.updatedAt, new Date(effectiveNow))
   const status = rowStatus(task, { unread, stopping, frozen: frozen !== null })
-  const engine = harness.label
   const word = rowMeta(task, status, inWaitingShelf ? (project ?? COPY.noProject) : undefined)
   // A branch keeps the end that tells worktrees apart: its middle gives way first.
   const branch = word !== undefined && word === sessionBranch(task) ? word : undefined
@@ -187,7 +186,7 @@ const PhoneRow = memo(function PhoneRow({
   const strong =
     status.kind === 'waiting' || status.kind === 'failed' || showsUnread(status) || (status.kind === 'frozen' && waitsOnYou(task))
   const said = statusLabel(status, task.live)
-  const details = [engine, said, reason, handoffWaits && COPY.returnPending, time]
+  const details = [harnessLabel, said, reason, handoffWaits && COPY.returnPending]
     .filter(Boolean)
     .map(word => COPY.detailSeparator + word)
     .join('')
@@ -233,19 +232,19 @@ const PhoneRow = memo(function PhoneRow({
             status={status}
             live={task.live}
             inWaitingShelf={false}
-            time={time}
+            time={<SessionAge at={task.updatedAt} now={now} />}
             dateTime={task.updatedAt}
           />
         </span>
         <span className="phone-row-meta" aria-hidden="true">
           <span className="session-mark">
-            <MarkTile mark={harness.mark} size={16} bare />
+            <MarkTile mark={harnessMark} size={16} bare />
           </span>
           {branch === undefined ? (
-            <span className="phone-row-meta-text">{[engine, meta].filter(Boolean).join(' · ')}</span>
+            <span className="phone-row-meta-text">{[harnessLabel, meta].filter(Boolean).join(' · ')}</span>
           ) : (
             <span className="phone-row-meta-text phone-row-meta-branch">
-              {engine && <span className="phone-row-meta-part">{`${engine} · `}</span>}
+              {harnessLabel && <span className="phone-row-meta-part">{`${harnessLabel} · `}</span>}
               <BranchName branch={branch} />
               {meta && <span className="phone-row-meta-part">{` · ${meta}`}</span>}
             </span>
@@ -253,7 +252,10 @@ const PhoneRow = memo(function PhoneRow({
           {handoffWaits && <span className="session-handoff">{COPY.returnPending}</span>}
           {status.kind === 'frozen' && <span className="session-frozen">{frozen}</span>}
         </span>
-        <span className="sr-only">{details}</span>
+        <span className="sr-only">
+          {details}
+          <SessionAge at={task.updatedAt} now={now} prefix={COPY.detailSeparator} />
+        </span>
       </button>
       {members && !leaving && (
         <TeamFold className="phone-team-fold" count={members.count} folded={members.folded} onToggle={members.onToggle} />
@@ -281,6 +283,7 @@ function PhoneGroup({
   group,
   snapshot,
   context,
+  awaiting,
   settled,
   selectedId,
   heldId,
@@ -305,6 +308,7 @@ function PhoneGroup({
   group: SessionGroup
   snapshot: AppSnapshot
   context: string
+  awaiting: ReadonlySet<string>
   settled: () => void
   selectedId: string | null
   heldId: string | undefined
@@ -318,18 +322,13 @@ function PhoneGroup({
 }) {
   const shown = useMemo(() => foldMembers(group.tasks, group.members, foldedSet), [group.tasks, group.members, foldedSet])
   const rows = usePresence(shown.tasks, task => task.id, context, settled)
-  const awaiting = sessionsAwaitingReturn(snapshot)
   const workspaceId = group.workspaceId
   const waiting = group.id === 'waiting'
   const workspaces = snapshot.catalog?.workspaces
   return (
     <section className="phone-group" aria-label={group.label} data-shelf={group.id} data-flip-id={`group:${group.id}`} data-flip-scope="">
       {group.project ? (
-        <ProjectGroupHeading
-          project={group.project}
-          onNew={workspaceId && onNewIn ? () => onNewIn(workspaceId) : undefined}
-          onEditProject={onEditProject}
-        />
+        <ProjectGroupHeading project={group.project} onNewIn={workspaceId ? onNewIn : undefined} onEditProject={onEditProject} />
       ) : (
         <div className="phone-group-head">
           <h2 className="phone-group-label">{group.label}</h2>
@@ -352,6 +351,8 @@ function PhoneGroup({
       <ul className="phone-card">
         {rows.map(({ item: task, leaving }) => {
           const project = waiting && workspaces ? projectOf(task, workspaces) : undefined
+          const harness = taskHarness(snapshot, task)
+          const review = reviews?.get(task.id)
           return (
             <PhoneRow
               member={group.members?.has(task.id) === true}
@@ -371,7 +372,8 @@ function PhoneGroup({
               key={task.id}
               task={task}
               approvalHint={approvalSummary(snapshot, task)}
-              harness={taskHarness(snapshot, task)}
+              harnessLabel={harness.label}
+              harnessMark={harness.mark}
               project={project && projectName(project)}
               inWaitingShelf={waiting}
               selected={!leaving && task.id === selectedId}
@@ -383,12 +385,13 @@ function PhoneGroup({
               now={now}
               onSelect={onSelect}
               onHold={onHold}
-              review={reviews?.get(task.id)}
-              onReview={onReview}
+              review={review}
+              onReview={review ? onReview : undefined}
             />
           )
         })}
       </ul>
+      {group.project && <ProjectChildren id={group.project.id} />}
     </section>
   )
 }
@@ -427,9 +430,11 @@ export function PhoneSessionList({
   banners,
   host,
   notifications,
+  inbox,
   reviews,
   onReview,
 }: ProjectNavigationActions & {
+  inbox?: { count: number; label: string; open: () => void }
   onBrowseProjects?: () => void
   /** Rows whose changes wait on the person, with the words of their 「复核 N 处改动」. */
   reviews?: ReadonlyMap<string, string>
@@ -472,7 +477,10 @@ export function PhoneSessionList({
   const [held, setHeld] = useState<TaskSummary | null>(null)
   const api = useApi()
   const [foldedSet, toggleFold] = useFoldedShelves(shelvesKey(api, snapshot.device.id))
-  const empty = inSpace(snapshot.tasks, space).length === 0
+  const { tasks, handoffs, teams } = snapshot
+  const workspaces = snapshot.catalog?.workspaces
+  const sessions = useMemo(() => inSpace(tasks, space), [tasks, space])
+  const empty = sessions.length === 0
   const closeSearch = () => {
     onSearch('')
     onSearching(false)
@@ -481,15 +489,28 @@ export function PhoneSessionList({
   const frozen = useLastConfirmed(connection, snapshot)
   const archived = filter === 'archived'
   const listed = search.trim() ? undefined : space
-  const own = inSpace(snapshot.tasks, listed)
-  const visible = filterSessions(snapshot.tasks, filter, search, listed, snapshot.catalog?.workspaces)
+  const own = useMemo(() => (listed === space ? sessions : inSpace(tasks, listed)), [listed, space, sessions, tasks])
+  const visible = useMemo(() => filterSessions(tasks, filter, search, listed, workspaces), [tasks, filter, search, listed, workspaces])
+  const awaiting = useMemo(() => sessionsAwaitingReturn(handoffs ? { tasks, handoffs } : { tasks }), [tasks, handoffs])
   const browsing = !search && !archived
   const projectSections = snapshot.catalog?.projectFolders !== undefined && browsing
-  const groups = groupSessions(visible, snapshot.catalog?.workspaces, {
-    includeEmpty: projectSections,
-    teams: snapshot.teams,
-    ...(browsing ? { waitingFrom: own } : {}),
-  })
+  const direct = useDirectSessions(visible, projectSections)
+  const shortcuts = useContext(ProjectShortcuts)
+  const savedPins = shortcuts?.pins
+  const homeHost = shortcuts?.home
+  const pinned = useMemo(
+    () => (browsing && savedPins?.length ? resolvePins(savedPins, homeHost, snapshot.catalog?.workspaces, []) : []),
+    [browsing, savedPins, homeHost, snapshot.catalog?.workspaces],
+  )
+  const groups = useMemo(
+    () =>
+      groupSessions(direct, workspaces, {
+        includeEmpty: projectSections,
+        teams,
+        ...(browsing ? { waitingFrom: own } : {}),
+      }),
+    [direct, workspaces, projectSections, teams, browsing, own, locale],
+  )
   const archivedCount = own.filter(task => task.archived).length
   const context = `${filter}\u0000${search}`
   const signature = groups.map(group => `${group.id}:${group.tasks.map(task => task.id).join(',')}`).join('|')
@@ -507,7 +528,7 @@ export function PhoneSessionList({
           </p>
         ))}
       <header className="phone-list-head">
-        <h1>{COPY.sessions}</h1>
+        <h1>{WORK_NAV.project}</h1>
         {onBrowseProjects && <IconButton size="lg" label={COPY.browseProjects} icon={FolderGit2} onClick={onBrowseProjects} />}
         {onMarketplace && (
           <IconButton size="lg" label={SHELL_COPY.marketplace} icon={Store} data-marketplace-nav="" onClick={onMarketplace} />
@@ -546,9 +567,23 @@ export function PhoneSessionList({
             <span className="phone-archived-count">{archivedCount}</span>
           </button>
         )}
+        {inbox && inbox.count > 0 && !searching && !archived && (
+          <button type="button" className="phone-inbox" onClick={inbox.open}>
+            <Flag size={16} aria-hidden="true" />
+            {inbox.label}
+            <span className="work-inbox-count">{inbox.count}</span>
+            <ChevronRight aria-hidden="true" size={16} />
+          </button>
+        )}
         {archiveBatch}
         {searchResults}
         {banners}
+        {pinned.length > 0 && (
+          <section className="phone-pins" aria-label={PIN_COPY.shelf}>
+            <h2>{PIN_COPY.shelf}</h2>
+            <ProjectPins rows={pinned} />
+          </section>
+        )}
         <nav ref={list} className="phone-sessions" aria-label={COPY.navigation} data-session-filter={filter}>
           {groups.length === 0 ? (
             <div className="phone-empty">
@@ -569,6 +604,7 @@ export function PhoneSessionList({
                 group={group}
                 snapshot={snapshot}
                 context={context}
+                awaiting={awaiting}
                 settled={remeasure}
                 selectedId={selectedId}
                 heldId={heldTask?.id}

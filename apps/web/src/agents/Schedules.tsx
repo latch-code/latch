@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { AlarmClock, CirclePause, Play } from 'lucide-react'
 import {
   INTERVAL_HOURS,
@@ -272,7 +272,15 @@ function useAutomationDetails(automations: readonly AutomationSummary[]) {
 type ChatSource = { key: string; summary: TaskSummary; messages: readonly Message[] }
 
 /** 新建 / 编辑: the name, when, the work location (always chosen by hand), what each run receives, and notify. */
+interface ProjectSchedule {
+  id: string
+  create: boolean
+  finish: () => void
+  Ideas: ComponentType<{ base: ScheduleDraft; draft: ScheduleDraft; locked: boolean; apply: (draft: ScheduleDraft) => void }>
+  Summary: ComponentType<{ draft: ScheduleDraft; manual: boolean; timezone: string | undefined }>
+}
 function ScheduleForm({
+  project,
   catalog,
   harness,
   access,
@@ -293,6 +301,7 @@ function ScheduleForm({
   onAbandon,
   onReload,
 }: {
+  project: ProjectSchedule | undefined
   catalog: HostCatalog
   harness: HarnessInfo | undefined
   access: DeviceAccess
@@ -340,7 +349,7 @@ function ScheduleForm({
       onKeyDown={event => {
         // A prefilled schedule may already be valid. Enter in a text field must not grant unattended work.
         if (
-          (suggested || proposal || copiedFrom)
+          (project || suggested || proposal || copiedFrom)
           && event.key === 'Enter'
           && event.target instanceof HTMLInputElement
           && !event.nativeEvent.isComposing
@@ -353,6 +362,7 @@ function ScheduleForm({
         if (!problem && !locked) onSave(draft)
       }}>
       {suggested && <span className="agent-schedule-from">{COPY.template}</span>}
+      {project && !editing && !proposal && <project.Ideas base={base} draft={draft} locked={locked} apply={setDraft} />}
       <TextField
         label={COPY.name}
         value={draft.name}
@@ -418,7 +428,7 @@ function ScheduleForm({
           harness={harness}
           access={access}
           value={draft.location}
-          disabled={locked}
+          disabled={locked || !!project}
           onChange={location => {
             set({ location })
           }}
@@ -484,6 +494,7 @@ function ScheduleForm({
           set({ quietWhenIdle })
         }}
       />
+      {project && !problem && <project.Summary draft={draft} manual={manualOnly} timezone={timezone} />}
       <WriteNotice stacked state={state} onRetry={onRetry} onAbandon={onAbandon} onReload={onReload} />
       {!uncertain && (
         <div className="agent-form-actions">
@@ -743,6 +754,7 @@ function ScheduleCard({
  * with a requestId and a kept request when its result is unknown; a device or Agent that cannot is told why.
  */
 export function SchedulesTab({
+  project,
   catalog,
   access,
   agentId,
@@ -772,6 +784,8 @@ export function SchedulesTab({
   unreachable?: string | undefined
   onOpenSession: (id: string) => void
   onReload: () => void
+  /** The project surface already selected a location and can open directly on the form. */
+  project?: ProjectSchedule
   onCreated?: () => void
   /** An explicit request to open the editor. Only a proposal has an id to mark on save. */
   prefill?: SchedulePrefill | undefined
@@ -788,7 +802,7 @@ export function SchedulesTab({
     proposalId?: string
     external?: boolean
     suggested?: boolean
-  } | null>(null)
+  } | null>(() => (project?.create ? { base: { ...newScheduleDraft(), location: project.id } } : null))
   const canRun = access.scopes.has('run')
   const creation = useScheduleCreation(
     agentId,
@@ -839,7 +853,7 @@ export function SchedulesTab({
   const block = scheduleBlock({ offline, unreachable, canRun, agent })
   const runBlock = scheduleBlock({ offline, unreachable, canRun, agent, trigger: 'manual' })
   const harness = catalog?.harnesses.find(item => item.id === (agent?.harnessId ?? catalog.defaults.harnessId))
-  const canChangeCeiling = access.local && access.admin && !offline && harness?.level === 'L3'
+  const canChangeCeiling = !project && access.local && access.admin && !offline && harness?.level === 'L3'
   const reload = () => {
     writes.clear()
     details.reload()
@@ -876,14 +890,17 @@ export function SchedulesTab({
     setReturnTo(form?.automation?.id)
     editor.clear()
     setForm(null)
+    if (project?.create) project.finish()
   }
   const finish = (saved: Automation | undefined) => {
     if (!saved) return
     setReturnTo(saved.id)
     setForm(null)
+    if (project?.create) project.finish()
   }
   const retry = () => void editor.retry<Automation>().then(finish)
   const save = async (draft: ScheduleDraft) => {
+    if (project && (draft.location !== project.id || !catalog?.workspaces.some(workspace => workspace.id === project.id))) return
     const done = form?.automation
       ? await writes.run<Automation>(`automation:${form.automation.id}`, `automations/${encodeURIComponent(form.automation.id)}`, 'PATCH', {
           ...schedulePatch(form.base, draft),
@@ -942,7 +959,7 @@ export function SchedulesTab({
               {COPY.tightenExternalAction}
             </Button>
           )}
-          {canRun && !form && (
+          {!project && canRun && !form && (
             <Button
               ref={onNewButton}
               icon={PlusGlyph}
@@ -975,6 +992,7 @@ export function SchedulesTab({
       {form && catalog && (
         <ScheduleForm
           key={form.automation?.id ?? form.proposalId ?? 'new'}
+          project={project}
           catalog={catalog}
           harness={harness}
           access={access}

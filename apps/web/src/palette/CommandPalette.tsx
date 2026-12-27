@@ -146,6 +146,7 @@ export function CommandPalette({
   level: firstLevel,
   recent,
   sessions,
+  projects = NO_ENTRIES,
   agents,
   myAgents = NO_ENTRIES,
   remote = NO_ENTRIES,
@@ -161,6 +162,7 @@ export function CommandPalette({
   level: PaletteLevel
   recent: readonly PaletteEntry[]
   sessions: readonly PaletteEntry[]
+  projects?: readonly PaletteEntry[]
   agents: readonly PaletteEntry[]
   myAgents?: readonly PaletteEntry[]
   remote?: readonly PaletteEntry[]
@@ -264,6 +266,7 @@ export function CommandPalette({
       recent: pinned.local,
       sessions: pinned.local,
       matchedSessions: true,
+      projects,
       files,
       agents,
       myAgents,
@@ -278,6 +281,7 @@ export function CommandPalette({
     query,
     pinned,
     currentSearch,
+    projects,
     agents,
     myAgents,
     settings,

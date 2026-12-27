@@ -930,6 +930,17 @@
     .file-preview-body {
       min-height: 320px;
     }
+    /* Leave the controls in place when typing makes the clear button appear. */
+    .file-find {
+      gap: var(--sp-6);
+    }
+    .file-find > .ui-search {
+      flex: 1 1 96px;
+      min-width: 0;
+    }
+    .file-find > .file-line-jump {
+      max-width: 20%;
+    }
   }
 
   .file-preview-controls .file-line-jump {

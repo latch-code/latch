@@ -1,3 +1,7 @@
+import { CollaborationPending } from '../agents/collaboration/receipt.ts'
+import { projectRequestStorage } from '../core/projectRequestStorage.ts'
+import { storageScope } from '../core/apiHost.ts'
+import { canReviewSessions, type EvidenceSelection } from '../agents/collaboration/evidence.ts'
 import { openControlWhenShown } from '../composer/ComposerControl.tsx'
 import { SessionDrafts } from '../core/sessionDrafts.ts'
 import { changesTotalsCache } from '../core/sessionCache.ts'
@@ -84,7 +88,16 @@ import {
   sidebarAfterDrag,
   sidebarMax,
 } from './panelLayout.ts'
-import { backRoute, focusOverviewDraft, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
+import {
+  backRoute,
+  focusOverviewDraft,
+  initialRoute,
+  keepSwitchFocus,
+  readHomeProject,
+  readHomeShown,
+  useSpaces,
+  writeHomeShown,
+} from './spaces.ts'
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
 import { conversationRows, useExternalNavigation } from '../agents/externalNavigation.ts'
@@ -115,17 +128,15 @@ import { writeFailure } from '../handoffs/model.ts'
 import { errorMessage, newRequestId, setErrorComputer } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
-import {
-  buildNotificationCenter,
-  emptyNotificationLedger,
-  isActionRequiredEntry,
-  mergeRemoteNotifications,
-} from '../core/notificationCenter.ts'
+import { isActionRequiredEntry, mergeRemoteNotifications, projectReadKey, queueEntries } from '../core/notificationCenter.ts'
 import type { Handoff } from '@latch-code/protocol'
+import { inboxOf } from '../core/inbox.ts'
+import { sameData } from '../conversation.ts'
 
 import type { PaletteLevel } from '../palette/model.ts'
 import {
   projectOf,
+  projectForCoordinator,
   listedSessions,
   projectOrderKey,
   readFolded,
@@ -143,7 +154,7 @@ import { deviceAccess, hostView, isHeadlessHost } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
 import { hostLine, useShellLifecycle } from '../core/shellLifecycle.ts'
 import { currentShell, shellBrowser, shellComputers, shellFolders, shellRemoteControl } from '../core/shell.ts'
-import { useComputerNavigation, useStageNavigation } from './useComputerNavigation.ts'
+import { useComputerNavigation, useStageNavigation, openFailureText } from './useComputerNavigation.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
@@ -189,7 +200,11 @@ import { canEditPluginPackages, useIsRemoteManaged } from '../settings/pluginAss
 
 const COPY = defineCopy(
   {
+    backToWorkspace: (name: string) => '返回项目「' + name + '」',
     roomUnavailable: '聊天室已不可用，请刷新列表。',
+    originalDraft: '已打开原草稿，项目保持不变。需要换项目时，请在输入框上方选择。',
+    projectRemoved: '原项目已移除，请重新选择项目。',
+    noRunHere: '这台电脑未授予运行权限。请切换电脑或在设备设置中调整权限。',
     agentsWithheld: (computer: string) => `${computer} 的 Agent 已不可见`,
     missingFolder: '找不到所选项目的文件夹',
     sshToolsFailed: '无法打开 SSH 终端与端口。请在电脑设置中检查连接和项目权限。',
@@ -210,6 +225,9 @@ const COPY = defineCopy(
     remoteRestartedSyncing: '远端 Latch 已重启，正在重新连接…',
   },
   {
+    backToWorkspace: (name: string) => 'Back to ' + name,
+    originalDraft: 'Opened the existing draft in its original project. Use the picker above the input to change the project.',
+    projectRemoved: 'The project was removed. Choose a project to continue.',
     missingFolder: 'Can’t find the selected project’s folder',
     sshToolsFailed: 'Could not open SSH terminal and ports. Check the connection and project access in Computers.',
     openFolderFailed: 'Couldn’t open the folder. Try again in Settings › Projects.',
@@ -220,6 +238,7 @@ const COPY = defineCopy(
     endingUnknown: 'Ending the handoff is unconfirmed. Click again to retry the same request.',
     endHandoff: 'End handoff',
     roomUnavailable: 'The chat room is unavailable. Refresh the list.',
+    noRunHere: 'This computer has not granted run access. Switch computers or change access in device settings.',
     agentsWithheld: (computer: string) => `Agents on ${computer} are no longer available`,
     backToSessions: 'Back to sessions',
     backToAgentsHome: 'Back to Agents overview',
@@ -280,6 +299,10 @@ const FRAME_KEYS: ReadonlySet<string> = new Set(['sidebar', 'settings', 'shortcu
 const isFrameKey = (action: NonNullable<ReturnType<typeof workbenchShortcut>>): boolean =>
   typeof action === 'object' ? action.kind === 'space' : FRAME_KEYS.has(action)
 
+function visibleProfileButton(selector: string) {
+  return [...document.querySelectorAll<HTMLButtonElement>(selector)].find(button => button.checkVisibility() && !button.closest('[inert]'))
+}
+
 /** Everything the signed-in shell holds beside the open session: its columns, its pages, its keys and its lists. */
 export function useShellLayout({
   harness,
@@ -305,6 +328,15 @@ export function useShellLayout({
   const { selectedId, adoptAgent, dropAgent, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
   const proposalWrites = useProposalWrites(refresh, snapshot)
   const [projectBrowserOpen, setProjectBrowserOpen] = useState(false)
+  const [evidence, setEvidence] = useState<{ authority: string; selection: EvidenceSelection }>()
+  const evidenceAllowed = canReviewSessions(snapshot)
+  const openEvidence = useStableCallback((selection: EvidenceSelection) => {
+    if (evidenceAllowed) setEvidence({ authority: snapshotAuthority(snapshot), selection })
+  })
+  const closeEvidence = useCallback(() => setEvidence(undefined), [])
+  useEffect(() => {
+    if (evidence && (!evidenceAllowed || evidence.authority !== snapshotAuthority(snapshot))) closeEvidence()
+  }, [evidence, evidenceAllowed, snapshot, closeEvidence])
   const [projectWorkSelection, setProjectWorkSelection] = useState(DEFAULT_PROJECT_SELECTION)
   const [agentDraftSeed, setAgentDraftSeed] = useState<{ owner: string; text: string; scope: SessionDrafts; fromCode?: true }>()
   const [projectVisit, setProjectVisit] = useState<{
@@ -362,6 +394,11 @@ export function useShellLayout({
     onLeave: () => setSettings(null),
   })
   const { desktopComputers, activeHostId, remoteStageActive, navigateComputer } = computers
+  const [chosenComputer, chooseComputer] = useState<string>()
+  const requestedComputer = layer ? frame?.computerFocus : chosenComputer
+  const computerFocus =
+    requestedComputer && (layer || desktopComputers?.computers.some(c => c.hostId === requestedComputer)) ? requestedComputer : undefined
+  const focusRemote = !!computerFocus && computerFocus !== ownHostId && !layer
   /** What gave way here to another computer's workbench, until this Mac is back in front (`turnStage`). */
   const [givenWay, setGivenWay] = useState<{ board: boolean; marketplace: boolean; app?: ShellRoute } | null>(null)
   /** Whether this shell's workbench is the one on stage: only that one acts on the window's keys and title. */
@@ -411,6 +448,9 @@ export function useShellLayout({
     if (harness.startAtHome) return { entry: 'sessions', start: true }
     if (harness.restoredRoomId && snapshot.agentRooms?.some(room => room.id === harness.restoredRoomId && !room.archived))
       return { entry: 'agents', roomId: harness.restoredRoomId }
+    const projectId = readHomeProject(api, snapshot.device.id)
+    if (projectId && snapshot.catalog?.workspaces.some(w => w.id === projectId && w.id !== 'default'))
+      return { entry: 'sessions', start: true, projectId }
     return initialRoute(api, snapshot.device.id, agentsHere, !phone, selectedId !== null, readHomeShown(api, snapshot.device.id))
   })
   // Code without an open session is its start screen: 新会话 is its input, not a page of its own. A phone keeps its list.
@@ -440,9 +480,12 @@ export function useShellLayout({
   routeRef.current = route
   // Where Code was left: its start screen or the open session. A page over it (设置, 应用) returns there, and a reload of
   // this tab finds the start screen again when that was what showed.
-  const codePlace = useRef<Pick<ShellRoute, 'start'>>({})
-  if (pageUnderMarket.entry === 'sessions') codePlace.current = hasStart ? { start: true } : {}
+  const codePlace = useRef<Pick<ShellRoute, 'start' | 'projectId'>>({})
+  if (pageUnderMarket.entry === 'sessions')
+    codePlace.current = hasStart ? { start: true, ...(pageUnderMarket.projectId ? { projectId: pageUnderMarket.projectId } : {}) } : {}
   const homeShown = codePlace.current.start === true
+  const homeProject = codePlace.current.projectId
+  const [workspaceVisit, setWorkspaceVisit] = useState<{ id: string; taskId: string; itemId: string } | undefined>(undefined)
   const preferences = usePreferences()
   /** 看板 is this Mac's. Another computer's workbench has only the page of a 待办 of its own, in the conversation's place. */
   const [itemShown, setItemShown] = useState(false)
@@ -482,8 +525,8 @@ export function useShellLayout({
     requestBoard({ kind: 'new' })
   }
   useEffect(() => {
-    writeHomeShown(api, snapshot.device.id, homeShown)
-  }, [api, snapshot.device.id, homeShown])
+    writeHomeShown(api, snapshot.device.id, homeShown, homeProject)
+  }, [api, snapshot.device.id, homeShown, homeProject])
   const parkInput = useRef<() => boolean>(() => true)
   const setRoute: Dispatch<SetStateAction<ShellRoute>> = useCallback(
     next => {
@@ -550,7 +593,17 @@ export function useShellLayout({
   const sessionInFront = onStage && route.entry === 'sessions' && !hasStart && !board && !underSettings && !infoPage
   const roomInFront = onStage && route.entry === 'agents' && route.roomId !== undefined && !board && !underSettings
   const visibleRoomId = roomInFront ? (route.roomId ?? null) : null
+  const [readingProject, setReadingProject] = useState<{ sessionId: string; key: string }>()
+  const visibleLead =
+    onStage && route.projectId && readingProject && !board && !underSettings && !infoPage
+      ? snapshot.projectCoordinators?.find(p => p.projectId === route.projectId)?.coordinator
+      : undefined
+  const projectInFront = readingProject && visibleLead?.sessionId === readingProject.sessionId ? readingProject.sessionId : undefined
+  const visibleProjectSession = visibleLead && projectReadKey(visibleLead) === readingProject?.key ? projectInFront : undefined
   const session = useSessionController({
+    projectInFront,
+    visibleProjectSession,
+    onProjectSelect: id => showProject(id),
     board: keepBoard,
     harness,
     snapshot,
@@ -668,6 +721,9 @@ export function useShellLayout({
   const titlebar = useRef<HTMLDivElement>(null)
   const terminalDock = useRef<HTMLElement>(null)
   /** The open terminal panel's pane keys (split, next and previous pane); set by the panel while it is mounted. */
+  const projectKeys = useRef<((action: 'side-panel' | 'compose' | 'changes' | 'files' | 'file-search' | 'close-file') => boolean) | null>(
+    null,
+  )
   const terminalKeys = useRef<((action: TerminalPaneAction) => void) | null>(null)
   const terminalToggle = useRef<HTMLButtonElement>(null)
   /** The current entry, its section, and where a page puts its title. */
@@ -714,6 +770,7 @@ export function useShellLayout({
   const navigation = useRef<HTMLElement>(null)
   const main = useRef<HTMLElement>(null)
   const sidebarToggle = useRef<HTMLButtonElement>(null)
+  const tabletRail = useRef<HTMLElement>(null)
   /** The new-session page's 「添加 Agent」 tile, which the line under the input opens as well. */
   const setupTrigger = useRef<HTMLButtonElement>(null)
   /** The home's input, which starts a session; the open session's own input stays mounted under the home. */
@@ -729,7 +786,7 @@ export function useShellLayout({
   const showHome = useStableCallback(() => {
     closeMarketplace()
     drawer.setOpen(false)
-    if (!routeRef.current.start || routeRef.current.entry !== 'sessions') {
+    if (!routeRef.current.start || routeRef.current.entry !== 'sessions' || routeRef.current.projectId || routeRef.current.inbox) {
       routeRef.current = { entry: 'sessions', start: true }
       updateRoute(routeRef.current)
     }
@@ -758,6 +815,10 @@ export function useShellLayout({
   const contentSearch = useSessionSearch(search, snapshot.catalog?.features?.search === true)
   const [searchTarget, setSearchTarget] = useState<Pick<SearchHit, 'sessionId' | 'messageId'> | null>(null)
   const [filter, setFilter] = useState<SessionFilter>('all')
+  const focusComputer = useStableCallback((id: string | undefined) => {
+    setFilter('all')
+    chooseComputer(id)
+  })
   /** 我的 Agent's list: 已归档 or not, and whether 最近委托 shows 全部; the keys step through what it shows. */
   const [agentsFilter, setAgentsFilter] = useState<SessionFilter>('all')
   const [agentsExpanded, setAgentsExpanded] = useState(false)
@@ -795,6 +856,15 @@ export function useShellLayout({
   const projectWorkAllowed = readsAgents(snapshot) && access.scopes.has('view')
   // Search terms can contain private project names. Keep only the last list, in this authorized window.
   const sessionListScope = snapshotAuthority(snapshot)
+  const receiptOrigin = storageScope(api)
+  const createReceipts = () => ({
+    authority: sessionListScope,
+    origin: receiptOrigin,
+    pending: new CollaborationPending(projectRequestStorage(receiptOrigin, snapshot.device, ':collaboration:' + snapshot.host.hostId)),
+  })
+  const [receipts, setReceipts] = useState(createReceipts)
+  const receiptState = receipts.authority === sessionListScope && receipts.origin === receiptOrigin ? receipts : createReceipts()
+  if (receiptState !== receipts) setReceipts(receiptState)
   const [sessionList, setSessionList] = useState<{ scope: string; owner: string; view: AgentSessionView }>()
   const listValid = projectWorkAllowed && sessionList?.scope === sessionListScope && !!findAgent(snapshot, sessionList.owner)
   if (sessionList && !listValid) setSessionList(undefined)
@@ -812,9 +882,8 @@ export function useShellLayout({
   const activeFirstChatDrafts = useStableCallback(() => firstChatDrafts)
   const canBrowseCodeProjects =
     projectWorkAllowed
-    && route.entry === 'sessions'
+    && (route.entry === 'sessions' || route.entry === 'agents')
     && !board
-    && mentionSource === undefined
     && catalog?.workspaces.some(project => project.id !== 'default') === true
   const projectBrowserVisible = canBrowseCodeProjects && projectBrowserOpen
   const projectView = projectWorkAllowed && (projectBrowserVisible || mentionSource !== undefined)
@@ -841,8 +910,16 @@ export function useShellLayout({
       ? projectVisit
       : undefined
   const restoringProject = projectVisit?.phase === 'returning' && projectVisitAuthorized ? projectVisit : undefined
-  const projectReturnLabel =
-    projectReturn?.origin.kind === 'workbench' || projectReturn?.origin.kind === 'roster'
+  const workspaceReturn =
+    workspaceVisit && conversationVisible && workspaceVisit.taskId === selectedId
+      ? catalog?.workspaces.find(item => item.id === workspaceVisit.id)
+      : undefined
+  useEffect(() => {
+    if (workspaceVisit && workspaceVisit.taskId !== selectedId) setWorkspaceVisit(undefined)
+  }, [workspaceVisit, selectedId])
+  const projectReturnLabel = workspaceReturn
+    ? COPY.backToWorkspace(escapeSecurityText(workspaceReturn.name))
+    : projectReturn?.origin.kind === 'workbench' || projectReturn?.origin.kind === 'roster'
       ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), projectReturn.origin.owner)))
       : projectReturn?.origin.kind === 'chat'
         ? PROJECT_WORK_COPY.backToChat
@@ -904,7 +981,7 @@ export function useShellLayout({
       setRoute({ entry: 'sessions' })
       if (route.entry === 'agents' && !readsAgents(snapshot)) {
         const name = desktopComputers?.computers.find(item => item.hostId === ownHostId)?.name ?? snapshot.hostName
-        setToast({ text: COPY.agentsWithheld(escapeSecurityText(name)), tone: 'ok' })
+        setToast({ text: COPY.agentsWithheld(escapeSecurityText(name)), tone: 'ok', untilAgentsReturn: true })
       }
     }
     if (!entries.includes('settings')) closeSettings()
@@ -921,9 +998,17 @@ export function useShellLayout({
   const lifecycle = useShellLifecycle()
   const audit = useAuditCheckpoint(host?.hostId, connection === 'connected')
   const draftHarnessId = choice.harnessId ?? catalog?.defaults.harnessId
+  const fileProject = pageUnderMarket.inbox ? undefined : (pageUnderMarket.projectId ?? choice.workspaceId)
+  const directProjectInput =
+    !!route.projectId
+    && session.inputId === null
+    && choice.workspaceId === route.projectId
+    && !session.creator
+    && !submission.fork
+    && !snapshot.projectCoordinators?.some(project => project.projectId === route.projectId && project.coordinator)
   const draftFileContext: FileContext | null =
-    choice.workspaceId && choice.workspaceId !== 'default' && draftHarnessId
-      ? { kind: 'workspace', workspaceId: choice.workspaceId, harnessId: draftHarnessId }
+    fileProject && fileProject !== 'default' && draftHarnessId
+      ? { kind: 'workspace', workspaceId: fileProject, harnessId: draftHarnessId }
       : null
   const fileContext: FileContext | null = selectedId ? { kind: 'session', sessionId: selectedId } : draftFileContext
   const fileAuthority = JSON.stringify([sessionListScope, catalog?.features?.filePreview])
@@ -964,9 +1049,9 @@ export function useShellLayout({
   const hasTerminal =
     catalog?.features?.terminal === true && access.local && access.scopes.has('run') && snapshot.device.dataScope === 'all'
   const sessionTerminal = hasTerminal && !!summary && !summary.archived && !summary.personal
-  const workspaceId = choice.workspaceId ?? catalog?.defaults.workspaceId ?? 'default'
+  const workspaceId = pageUnderMarket.projectId ?? choice.workspaceId ?? catalog?.defaults.workspaceId ?? 'default'
   const terminalWorkspace = catalog?.workspaces.find(item => item.id === workspaceId)
-  const terminalWorkspaceId = hasTerminal && (hasStart || selectedId === null) ? workspaceId : undefined
+  const terminalWorkspaceId = hasTerminal && !pageUnderMarket.inbox && (hasStart || selectedId === null) ? workspaceId : undefined
   const terminalSessionId = !hasStart && sessionTerminal && summary.id === selectedId ? summary.id : undefined
   const terminalTarget = useMemo<TerminalTarget | undefined>(() => {
     if (terminalWorkspaceId !== undefined) return { workspaceId: terminalWorkspaceId }
@@ -1131,11 +1216,13 @@ export function useShellLayout({
   useEffect(() => {
     if (profile && profileOwner !== undefined && profile.owner !== profileOwner) setProfile(null)
   }, [profile, profileOwner])
-  // Deleting an Agent elsewhere closes its open profile panel cleanly instead of stranding it beside a retired chat.
+  // Avoid retaining a deleted profile, or session evidence after a scope change or move to another computer.
+  const profileAgent = profile ? findAgent(snapshot, profile.owner) : undefined
+  const deletedOwner = !!profile && snapshot.customAgents !== undefined && !profileAgent
+  const lostEvidence = profile?.section === 'evidence' && (!evidenceAllowed || !!profileAgent?.workComputer)
   useEffect(() => {
-    if (!profile || snapshot.customAgents === undefined) return
-    if (!findAgent(snapshot, profile.owner)) setProfile(null)
-  }, [profile, snapshot.customAgents, snapshot.generalAgent])
+    if (deletedOwner || lostEvidence) setProfile(null)
+  }, [deletedOwner, lostEvidence])
   /** The profile stands in the right panel's column beside a topic. */
   const profileColumn = profileShown !== null && route.entry === 'sessions' && !phone
   useLayoutEffect(() => {
@@ -1160,7 +1247,7 @@ export function useShellLayout({
       : viewport === 'tablet'
         ? TABLET_RAIL
         : 0
-  const homeInspector = hasStart && !phone && canBrowseDraftFiles
+  const homeInspector = hasStart && !phone && canBrowseDraftFiles && !pageUnderMarket.projectId && !pageUnderMarket.inbox
   const homeInspectorOpen = homeInspector && draftFilesOpen
   const showingChanges = panelSelected === 'changes'
   const showingFileDiff = fileTabs.active?.target.view === 'changes'
@@ -1238,11 +1325,33 @@ export function useShellLayout({
     inertWhenOpen: [
       { ref: main, base: route.entry !== 'sessions' || route.start === true || board },
       { ref: titlebar, base: false },
+      { ref: tabletRail, base: (route.entry !== 'sessions' && !marketplace) || board },
       { ref: terminalDock, base: !terminalOpen || board || marketplace },
       { ref: marketFocus, base: !marketplace },
     ],
     shut: sidebarCollapsed || board,
   })
+  useLayoutEffect(() => {
+    const id = route.projectId
+    if (!id || !catalog || routeRef.current.projectId !== id || catalog.workspaces.some(row => row.id === id)) return
+    // A removal underneath settings, the board or another computer must not take the focus away.
+    routeRef.current = { entry: 'sessions', start: true }
+    updateRoute(routeRef.current)
+    if (!onStage || underSettings || board || infoPage || drawer.open || projectEditor) return
+    if (session.homeComposerState.block?.kind !== 'project-required') setToast({ tone: 'ok', text: COPY.projectRemoved })
+    focusNextFrame(homeComposerRef)
+  }, [
+    route.projectId,
+    catalog,
+    onStage,
+    underSettings,
+    board,
+    infoPage,
+    drawer.open,
+    projectEditor,
+    session.homeComposerState.block?.kind,
+    setToast,
+  ])
   /** Where focus goes once the sidebar has opened or shut: after the drawer hook made the column usable or inert. */
   const focusAfterToggle = useRef<{ target: RefObject<HTMLElement | null>; shut: boolean } | null>(null)
   useEffect(() => {
@@ -1362,10 +1471,18 @@ export function useShellLayout({
   const startNewDraft = (intent?: SessionSelectionIntent, afterSelect?: () => void) => {
     if (remoteStageActive) returnToLocalStage()
     // A creator's private folder is only for authoring; the ordinary draft keeps the project the person picked.
-    const project = session.inputId === null || summary?.pluginCreation ? undefined : projectFor(catalog, summary)
+    const project =
+      !intent && routeRef.current.projectId && !session.homeComposerState.newChoicesLocked
+        ? routeRef.current.projectId
+        : session.inputId === null || summary?.pluginCreation
+          ? undefined
+          : projectFor(catalog, summary)
+    const keepDraft = !intent && session.hasStartDraft()
     const arrived = () => {
-      submission.setFork(null)
-      if (project) submission.updateChoice({ workspaceId: project })
+      if (!keepDraft) {
+        submission.setFork(null)
+        if (project) submission.updateChoice({ workspaceId: project })
+      }
       afterSelect?.()
       focusNextFrame(homeComposerRef)
     }
@@ -1382,7 +1499,7 @@ export function useShellLayout({
       return
     }
     drawer.setOpen(false)
-    if (!routeRef.current.start || routeRef.current.entry !== 'sessions') {
+    if (!routeRef.current.start || routeRef.current.entry !== 'sessions' || routeRef.current.projectId || routeRef.current.inbox) {
       setRoute({ entry: 'sessions', start: true })
       // A draft too large to park keeps the person where they are.
       if (!routeRef.current.start) return
@@ -1396,6 +1513,21 @@ export function useShellLayout({
    * this Mac only look starts none; the session is then this Mac's.
    */
   const startOnStage = useStableCallback(() => {
+    if (focusRemote && computerFocus) {
+      const chosen = desktopComputers?.computers.find(c => c.hostId === computerFocus)
+      if (!chosen || chosen.state !== 'online' || chosen.canRun === false) {
+        setToast({ text: chosen && chosen.state !== 'online' ? openFailureText(chosen) : COPY.noRunHere, tone: 'error' })
+        return
+      }
+      drawer.setOpen(false)
+      computers.startOnComputer(computerFocus)
+      return
+    }
+    if (computerFocus && computerFocus === ownHostId && !layer) {
+      returnToLocalStage()
+      startNew()
+      return
+    }
     const staged = remoteStageActive ? desktopComputers?.computers.find(item => item.hostId === computers.settledHostId) : undefined
     if (staged && staged.canRun !== false) {
       drawer.setOpen(false)
@@ -1411,7 +1543,7 @@ export function useShellLayout({
       returnToWorkItem()
       return
     }
-    if (projectReturn) {
+    if (projectReturn || workspaceReturn) {
       returnToProjectWork()
       return
     }
@@ -1495,6 +1627,42 @@ export function useShellLayout({
     },
   })
   const space = remoteStageActive ? (computers.position?.space ?? 'code') : localSpace
+  // Explicit navigation follows the destination. Browsing the other list leaves the stage, draft and stream alone.
+  const [lens, moveLens] = useState<'code' | 'agents'>(() =>
+    preferences.sidebarLens === 'collab' ? 'agents' : preferences.sidebarLens === 'projects' ? 'code' : space,
+  )
+  const setLens = useStableCallback((value: 'code' | 'agents') => {
+    moveLens(value)
+    const sidebar = value === 'code' ? 'projects' : 'collab'
+    if (!layer && sidebar !== readPreferences().sidebarLens) setPreference('sidebarLens', sidebar)
+  })
+  const sidebarLens = agentsHere ? lens : 'code'
+  const locationKey = remoteStageActive
+    ? [
+        activeHostId,
+        space,
+        computers.position?.workspaceId,
+        computers.position?.roomId,
+        computers.position?.agentId,
+        computers.position?.taskId,
+      ].join(':')
+    : [
+        ownHostId,
+        space,
+        pageUnderMarket.entry,
+        pageUnderMarket.projectId,
+        pageUnderMarket.roomId,
+        pageUnderMarket.myAgent?.id,
+        !!pageUnderMarket.start,
+        selectedId,
+      ].join(':')
+  const locationSeen = useRef(locationKey)
+  useLayoutEffect(() => {
+    // A remote stage may be provisional while it verifies that the destination still exists.
+    if (computers.feedbackPending || locationSeen.current === locationKey) return
+    locationSeen.current = locationKey
+    moveLens(space)
+  }, [space, locationKey, computers.feedbackPending])
   // Quietly pre-warm the top recent sessions (and top rooms in 我的 Agent) once the person has engaged with this page
   // and the view settles calmly with no active streaming, strictly obeying `mayReadAhead` and yielding to hover/select.
   const [warmEngaged, setWarmEngaged] = useState(false)
@@ -1518,6 +1686,8 @@ export function useShellLayout({
     if (
       phone
       || !warmEngaged
+      || route.projectId
+      || route.inbox
       || !onStage
       || remoteStageActive
       || connection !== 'connected'
@@ -1535,7 +1705,7 @@ export function useShellLayout({
     }
     const byId = new Map(snapshot.tasks.map(task => [task.id, task] as const))
     const recentCode = snapshot.tasks
-      .filter(task => !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && codeSession(task) && mayReadAhead(task, reader))
+      .filter(task => !task.archived && !task.teamOf && codeSession(task) && mayReadAhead(task, reader))
       .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map(task => task.id)
     const recentChats =
@@ -1572,6 +1742,8 @@ export function useShellLayout({
   }, [
     phone,
     warmEngaged,
+    route.projectId,
+    route.inbox,
     onStage,
     remoteStageActive,
     connection,
@@ -1622,12 +1794,13 @@ export function useShellLayout({
   }, [idleWarmPlan.key, harness.warmAhead, harness.hasWarmDetail, api])
   const { external, markExternalUnread } = useExternalNavigation(
     snapshot,
-    space === 'agents' && connection === 'connected',
+    (space === 'agents' || sidebarLens === 'agents') && connection === 'connected',
     appFocused && sessionInFront && !harness.cachedDetail && !harness.retainedDetail && connection === 'connected'
       ? current?.summary.id
       : undefined,
   )
   const goSpace = useStableCallback((target: 'code' | 'agents') => {
+    setLens(target)
     if (
       remoteStageActive
       && activeHostId
@@ -1701,7 +1874,10 @@ export function useShellLayout({
       requestAnimationFrame(() => {
         const shown = (selector: string) =>
           [...document.querySelectorAll<HTMLElement>(selector)].find(element => element.checkVisibility() && !element.closest('[inert]'))
-        const primary = shown('[data-space-primary]') ?? shown('.space-switch [aria-checked="true"], .space-buttons [aria-pressed="true"]')
+        const primary =
+          (target === 'agents' ? shown('.sidebar-agent-actions .sidebar-nav-row') : null)
+          ?? shown('[data-space-primary]')
+          ?? shown('.space-switch [aria-checked="true"], .space-buttons [aria-pressed="true"]')
         primary?.focus({ preventScroll: true })
       }),
     )
@@ -1738,6 +1914,7 @@ export function useShellLayout({
       search: phone ? search : '',
       folded: readFolded(shelvesKey(api, snapshot.device.id)),
       projectTree: !phone,
+      projectItems: !phone || catalog?.projectFolders ? snapshot.items : undefined,
       projectOrder,
       teams: snapshot.teams,
       layout: readPreferences().sessionLayout,
@@ -1762,12 +1939,16 @@ export function useShellLayout({
   /**
    * 我的 Agent opens its Host-selected chat. The first-message page also holds this device's unconfirmed receipt.
    */
-  const openMyAgent = (target?: MyAgentTarget) => {
-    if (target?.id === 'new' && !target.template && remoteStageActive) {
-      const staged = desktopComputers?.computers.find(item => item.hostId === computers.settledHostId)
+  const openMyAgent = (target?: MyAgentTarget, here = false) => {
+    if (!here && target?.id === 'new' && !target.template && (focusRemote || (!computerFocus && remoteStageActive))) {
+      const staged = desktopComputers?.computers.find(item => item.hostId === (computerFocus ?? computers.settledHostId))
       if (staged && staged.state === 'online' && staged.canRun && staged.agents) {
         drawer.setOpen(false)
         navigateComputer(staged.hostId, { kind: 'new-agent' })
+        return
+      }
+      if (focusRemote) {
+        setToast({ text: staged && staged.state !== 'online' ? openFailureText(staged) : COPY.noRunHere, tone: 'error' })
         return
       }
     }
@@ -2009,6 +2190,11 @@ export function useShellLayout({
     },
   )
   const returnToProjectWork = useStableCallback((): void => {
+    if (workspaceReturn && workspaceVisit) {
+      if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
+      showProject(workspaceVisit.id, workspaceVisit.itemId)
+      return
+    }
     if (!projectReturn) return
     const restore = () => setProjectVisit({ ...projectReturn, phase: 'returning' })
     if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
@@ -2149,13 +2335,14 @@ export function useShellLayout({
   const openProfile = (owner: string, section?: ProfileSection, prefill?: SchedulePrefill) => {
     setProfile(previous => ({ owner, ...(section ? { section } : {}), ...(prefill ? { prefill } : {}), nonce: (previous?.nonce ?? 0) + 1 }))
   }
-  /** Closing gives focus back to the Agent's profile button. */
+  /** Restore focus to the matching control when available, including after a change of viewport. */
   const closeProfile = () => {
+    const evidenceWasOpen = profileShown?.section === 'evidence'
     setProfile(null)
-    returnFocus(() =>
-      [...document.querySelectorAll<HTMLButtonElement>('button.agent-frame-who')].find(
-        button => button.checkVisibility() && !button.closest('[inert]'),
-      ),
+    returnFocus(
+      () =>
+        (evidenceWasOpen ? visibleProfileButton('button[data-agent-evidence]') : undefined)
+        ?? visibleProfileButton('button.agent-frame-who'),
     )
   }
   const toggleProfile = (owner: string) => {
@@ -2416,11 +2603,21 @@ export function useShellLayout({
       },
       {
         appFocused,
-        visibleSessionId: sessionInFront ? selectedId : null,
         visibleRoomId,
+        visibleSessionId: sessionInFront ? selectedId : (visibleProjectSession ?? null),
       },
     )
-  }, [snapshot.device.id, snapshot.notifications, snapshot.tasks, snapshot.teams, appFocused, sessionInFront, selectedId, visibleRoomId])
+  }, [
+    snapshot.device.id,
+    snapshot.notifications,
+    snapshot.tasks,
+    snapshot.teams,
+    appFocused,
+    sessionInFront,
+    selectedId,
+    visibleProjectSession,
+    visibleRoomId,
+  ])
   // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden,
   // unfocused or covered selected session settles or asks for input so the Host notification feed catches up at once.
   const selectedFeedKey =
@@ -2510,7 +2707,7 @@ export function useShellLayout({
   }
   const folders = shellFolders(api)
   const openSshTools =
-    remoteControl?.showTools && access.scopes.has('run') && snapshot.device.dataScope === 'all'
+    !pageUnderMarket.inbox && remoteControl?.showTools && access.scopes.has('run') && snapshot.device.dataScope === 'all'
       ? () => {
           // An existing session owns its project even when the next draft points somewhere else.
           const id =
@@ -2696,6 +2893,90 @@ export function useShellLayout({
     if (!drawerMode) setSidebarShut(!sidebarCollapsed)
     else if (route.entry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
   }
+  // The window has one notification list, this Mac's own and what the connected computers report. This Mac's shell
+  // builds it; a layer's title row shows that same list (`frameShell`).
+  const liveHosts = registry?.entries
+  const liveSnapshotsByHost = useMemo(() => {
+    const map = new Map<string, AppSnapshot | null>()
+    if (liveHosts && !layer) {
+      for (const [id, entry] of liveHosts) {
+        if (!entry.isLocal) map.set(id, entry.snapshot)
+      }
+    }
+    return map
+  }, [liveHosts, layer])
+  const localRoomTitles = useMemo(
+    () => new Map((snapshot.agentRooms ?? []).filter(room => !room.archived).map(room => [room.id, room.title] as const)),
+    [snapshot.agentRooms],
+  )
+  const unifiedNotificationCenter = useMemo(() => {
+    const base = session.notificationCenter
+    const list = desktopComputers?.computers ?? []
+    if (layer || list.length <= 1) return base
+    return mergeRemoteNotifications(base, {
+      localHostId: ownHostId,
+      computers: list,
+      liveSnapshots: liveSnapshotsByHost,
+      ledger: session.notificationLedger,
+      localRooms: localRoomTitles,
+    })
+  }, [
+    layer,
+    session.notificationLedger,
+    ownHostId,
+    session.notificationCenter,
+    desktopComputers?.computers,
+    liveSnapshotsByHost,
+    localRoomTitles,
+  ])
+  const inbox = useMemo(
+    () =>
+      layer && frame?.inbox
+        ? frame.inbox
+        : inboxOf(queueEntries(unifiedNotificationCenter), snapshot, desktopComputers?.computers ?? [], liveSnapshotsByHost),
+    [layer, frame?.inbox, unifiedNotificationCenter, snapshot, desktopComputers?.computers, liveSnapshotsByHost],
+  )
+  // One entry point for the window, with a private return route in each workbench. Never carry drafts between Hosts.
+  const inboxComputer = useRef<string | undefined>(undefined)
+  const inboxOrigin = useRef<ShellRoute | undefined>(undefined)
+  const restoreInboxRoute = useStableCallback(() => {
+    if (!routeRef.current.inbox) return
+    setRoute(inboxOrigin.current ?? { entry: 'sessions' })
+    if (!routeRef.current.inbox) inboxOrigin.current = undefined
+  })
+  const returnFromInbox = useStableCallback((fromHost: string | undefined) => {
+    const hostId = inboxComputer.current
+    inboxComputer.current = undefined
+    if (hostId && hostId !== fromHost) computers.switchToComputer(hostId)
+  })
+  const leaveInbox = useStableCallback(() => {
+    restoreInboxRoute()
+    if (routeRef.current.inbox) return
+    if (layer) frame?.returnFromInbox?.(ownHostId)
+    else returnFromInbox(ownHostId)
+  })
+  const showInbox = useStableCallback((key?: string) => {
+    if (!routeRef.current.inbox) inboxOrigin.current = routeRef.current
+    if (remoteStageActive) returnToLocalStage()
+    drawer.setOpen(false)
+    closeSettings()
+    leaveBoard()
+    setProfile(null)
+    setRoute({ entry: 'sessions', start: true, inbox: true, ...(key ? { inboxKey: key } : {}) })
+  })
+  const visitInbox = useStableCallback((key?: string) => {
+    if (!key && !layer && !(remoteStageActive ? computers.position?.inbox : routeRef.current.inbox))
+      inboxComputer.current = registry?.stageHostId ?? ownHostId
+    const target = key ? inbox.find(row => row.key === key) : inbox[0]
+    if (target?.hostId && target.hostId !== ownHostId) {
+      const from = routeRef.current
+      drawer.setOpen(false)
+      // Only retire the previous pane after the destination accepted the visit. A refused or superseded visit stays here.
+      navigateComputer(target.hostId, { kind: 'inbox', key: target.key }, undefined, () => {
+        if (from.inbox && routeRef.current === from) restoreInboxRoute()
+      })
+    } else showInbox(target?.key)
+  })
   // What this Mac's shell offers the workbench of another computer standing on its stage.
   const frameShut = sidebarColumn && sidebarCollapsed
   const frameSidebar = useStableCallback(toggleSidebar)
@@ -2705,9 +2986,18 @@ export function useShellLayout({
   const frameVisit = useStableCallback(computers.visitComputer)
   const canAddComputer = layer ? registry?.frame?.canAddComputer === true : entries.includes('settings') && access.admin
   const provideFrame = registry?.provideFrame
+  // Only mounted remote workbenches consume the shared queue. Publishing a fresh but equivalent array
+  // on each session heartbeat would force a second synchronous render of every shell in this window.
+  const previousInbox = registry?.frame?.inbox
+  const sharedInbox =
+    !layer && registry?.layers.length ? (previousInbox && sameData(previousInbox, inbox) ? previousInbox : inbox) : undefined
   useLayoutEffect(() => {
     if (layer || !provideFrame) return
     provideFrame({
+      ...(sharedInbox ? { inbox: sharedInbox } : {}),
+      markInboxRead: session.markNotificationRead,
+      returnFromInbox,
+      ...(computerFocus ? { computerFocus } : {}),
       stageLeft: panelLeft,
       sidebarShut: frameShut,
       toggleSidebar: frameSidebar,
@@ -2721,6 +3011,10 @@ export function useShellLayout({
   }, [
     layer,
     provideFrame,
+    sharedInbox,
+    returnFromInbox,
+    computerFocus,
+    session.markNotificationRead,
     panelLeft,
     frameShut,
     frameSidebar,
@@ -3056,7 +3350,7 @@ export function useShellLayout({
   }
   /** A local service from the terminal: in the 浏览器 tab where there is one. */
   const openInBrowser = (url: string) => {
-    if (!canBrowser || !browserShell) return false
+    if (hasStart || !canBrowser || !browserShell) return false
     setBrowserRequest(previous => ({ url, nonce: (previous?.nonce ?? 0) + 1 }))
     showSurface({ kind: 'browser' })
     return true
@@ -3102,7 +3396,7 @@ export function useShellLayout({
     const action = workbenchShortcut({ ...stroke(event), typing }, currentShell() !== null)
     if (!action) return
     // One shell answers each key: the window's own keys go to this Mac's shell, every other to the workbench on stage.
-    if (isFrameKey(action) ? layer : !onStage) return
+    if (isFrameKey(action) || (action === 'new' && computerFocus) ? layer : !onStage) return
     const paneKey = typeof action === 'object' && (action.kind === 'terminal-split' || action.kind === 'terminal-pane')
     // 看板 has no session list, panel, terminal or input of its own: their keys wait for 对话.
     if (
@@ -3121,12 +3415,27 @@ export function useShellLayout({
         || (typeof action === 'object' && action.kind === 'control'))
     )
       return
+    const projectKey =
+      !phone
+      && !underSettings
+      && route.entry === 'sessions'
+      && route.projectId
+      && (action === 'compose'
+        || action === 'side-panel'
+        || action === 'changes'
+        || action === 'files'
+        || action === 'file-search'
+        || action === 'close-file')
+        ? action
+        : undefined
     const dialogs = document.querySelectorAll('dialog[open]')
     const only = dialogs.length === 1 ? dialogs[0]! : null
     // An open dialog keeps the keys, but for the one key of what it is: ⌘/ closes the shortcuts it opened.
     const passes =
       (action === 'shortcuts' && only?.classList.contains('shortcuts-overlay'))
       || (action === 'usage' && only?.classList.contains('usage-surface'))
+      || ((projectKey === 'side-panel' || projectKey === 'close-file' || projectKey === 'file-search')
+        && only?.classList.contains('pj-sheet'))
     if (dialogs.length && !passes) return
     // Only the visible Agent overview owns this shortcut. Never fall through to the session underneath it.
     if (action === 'compose' && route.entry === 'agents') {
@@ -3143,11 +3452,17 @@ export function useShellLayout({
       if (focusOverviewDraft(appShell.current)) event.preventDefault()
       return
     }
+    // A project owns the visible composer and panel. The session parked below it must not receive their keys.
+    if (projectKey) {
+      if (drawer.open || projectKeys.current?.(projectKey)) event.preventDefault()
+      return
+    }
     // The home's input is the new session's: its four controls and its project's files keep their keys there.
     const homeInputKey =
       route.entry === 'sessions'
       && route.start === true
-      && ((typeof action === 'object' && action.kind === 'control')
+      && !route.inbox
+      && ((typeof action === 'object' && action.kind === 'control' && (!route.projectId || directProjectInput))
         || action === 'files'
         || action === 'terminal'
         || paneKey
@@ -3183,9 +3498,12 @@ export function useShellLayout({
           setFileExpanded(false)
           if (last) {
             setInfoPage(false)
-            // The composer can already own focus when the file shortcut runs. A delayed return would steal it back.
-            const input = (route.start ? homeComposerRef : composerRef).current
-            if ((pageMode || !sessionPanelOpen) && !input?.element.contains(document.activeElement)) returnFocus(() => panelToggle.current)
+            // A shortcut can move focus into the composer before the deferred panel toggle runs.
+            if (pageMode || !sessionPanelOpen) {
+              const input = route.start ? homeComposerRef : composerRef
+              const editing = () => input.current?.element.contains(document.activeElement)
+              if (!editing()) returnFocus(() => (editing() ? null : panelToggle.current))
+            }
           }
         })
       }
@@ -3238,6 +3556,9 @@ export function useShellLayout({
     if (action === 'new') {
       // 看板 starts a session from its own 新建, which holds the one new-session input while it is open.
       if (board) askBoardNew()
+      else if (computerFocus) startOnStage()
+      else if (routeRef.current.projectId) startInProject(routeRef.current.projectId)
+      else if (routeRef.current.inbox) startNew()
       else if (space === 'agents') delegate()
       else if (routeRef.current.entry === 'sessions' && routeRef.current.start) {
         returnToLocalStage()
@@ -3439,8 +3760,10 @@ export function useShellLayout({
         if (!rows?.length) return false
         if (scoped && rows.length !== 1) return true
         const row = rows[0]
+        // An automatic delivery keeps its anchor visible on the disclosure, with the original message inside it.
+        const body = row?.querySelector('[data-message-disclosure] > [hidden="until-found"]')
         for (
-          let hidden: Element | null = row?.closest('[hidden="until-found"]') ?? null;
+          let hidden: Element | null = body ?? row?.closest('[hidden="until-found"]') ?? null;
           hidden;
           hidden = hidden.parentElement?.closest('[hidden="until-found"]') ?? null
         ) {
@@ -3865,13 +4188,48 @@ export function useShellLayout({
         ]
       : titleMenu
   const canStart = catalog !== undefined && (access.legacy || access.scopes.has('run'))
+  // The open workspace can differ from the draft parked underneath it. A quick start cannot retarget that draft.
+  const startProjectId = choice.workspaceId ?? catalog?.defaults.workspaceId ?? 'default'
   const startInProject = useStableCallback((workspaceId: string) => {
+    const held = session.hasStartDraft()
     startNew()
-    submission.updateChoice({ workspaceId })
+    if (!routeRef.current.start || routeRef.current.projectId || routeRef.current.inbox) return
+    if (held || session.homeComposerState.newChoicesLocked) {
+      if (workspaceId !== startProjectId || session.creator || submission.fork) setToast({ text: COPY.originalDraft, tone: 'ok' })
+      return
+    }
+    submission.updateChoice({ workspaceId, projectSkipped: workspaceId === 'default' })
   })
-  const startUnassigned = useStableCallback(() => {
-    startNew()
-    submission.updateChoice({ workspaceId: 'default', projectSkipped: true })
+  const startUnassigned = useStableCallback(() => startInProject('default'))
+  const showProject = useStableCallback((id: string, itemId?: string, withSettings?: boolean) => {
+    if (!catalog?.workspaces.some(w => w.id === id && w.id !== 'default')) return
+    if (remoteStageActive) returnToLocalStage()
+    drawer.setOpen(false)
+    closeSettings()
+    setProfile(null)
+    leaveBoard()
+    setRoute({
+      entry: 'sessions',
+      start: true,
+      projectId: id,
+      ...(itemId ? { projectItemId: itemId } : {}),
+      ...(withSettings ? { projectSettings: true } : {}),
+    })
+    if (routeRef.current.projectId !== id) return
+    setWorkspaceVisit(undefined)
+    // Viewing the lead's discussion must not reconfigure a dormant Code composer or probe its attachment support.
+    if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) return
+    if (!session.hasStartDraft() && !session.homeComposerState.newChoicesLocked) submission.updateChoice({ workspaceId: id })
+  })
+  const promoteProjectSession = useStableCallback((taskId: string, itemId: string) => {
+    const id = routeRef.current.projectId
+    if (!id) return
+    choose(taskId, () => setWorkspaceVisit({ id, itemId, taskId }))
+  })
+  const showRemoteProject = useStableCallback((hostId: string, id: string, itemId?: string) => {
+    if (hostId === ownHostId) return showProject(id, itemId)
+    drawer.setOpen(false)
+    navigateComputer(hostId, { kind: 'project', workspaceId: id, ...(itemId ? { itemId } : {}) })
   })
   const startIn = canStart ? startInProject : undefined
   const startWithoutProject = canStart ? startUnassigned : undefined
@@ -3889,41 +4247,6 @@ export function useShellLayout({
       }
     })
   })
-  // The window has one notification list, this Mac's own and what the connected computers report. This Mac's shell
-  // builds it; a layer's title row shows that same list (`frameShell`).
-  const liveSnapshotsByHost = useMemo(() => {
-    const map = new Map<string, AppSnapshot | null>()
-    if (registry && !layer) {
-      for (const [id, entry] of registry.entries) {
-        if (!entry.isLocal) map.set(id, entry.snapshot)
-      }
-    }
-    return map
-  }, [registry?.entries, layer])
-  const localRoomTitles = useMemo(
-    () => new Map((snapshot.agentRooms ?? []).filter(room => !room.archived).map(room => [room.id, room.title] as const)),
-    [snapshot.agentRooms],
-  )
-  const unifiedNotificationCenter = useMemo(() => {
-    const base = session.notificationCenter
-    const list = desktopComputers?.computers ?? []
-    if (layer || list.length <= 1) return base
-    return mergeRemoteNotifications(base, {
-      localHostId: ownHostId,
-      computers: list,
-      liveSnapshots: liveSnapshotsByHost,
-      ledger: session.notificationLedger,
-      localRooms: localRoomTitles,
-    })
-  }, [
-    layer,
-    ownHostId,
-    session.notificationCenter,
-    session.notificationLedger,
-    desktopComputers?.computers,
-    liveSnapshotsByHost,
-    localRoomTitles,
-  ])
   const markAllUnifiedNotificationsRead = useStableCallback(() => {
     const remoteReadIds = unifiedNotificationCenter.entries
       .filter(entry => Boolean(entry.hostId) && !isActionRequiredEntry(entry) && entry.unread)
@@ -3958,6 +4281,8 @@ export function useShellLayout({
       ...(selectedId ? { taskId: selectedId } : {}),
       ...(profileOwner && !route.start ? { agentId: profileOwner } : {}),
       ...(activeRoom ? { roomId: activeRoom } : {}),
+      ...(route.projectId && !board ? { workspaceId: route.projectId } : {}),
+      ...(route.inbox && !board ? { inbox: true as const } : {}),
     },
     harness.failure === null,
     refresh,
@@ -3969,15 +4294,19 @@ export function useShellLayout({
         openSettings(target.section)
         return 'opened'
       }
+      if (target.kind === 'project' && !catalog?.workspaces.some(w => w.id === target.workspaceId && w.id !== 'default'))
+        return 'unavailable'
       if (target.kind === 'new-session' && target.workspaceId) {
         if (!catalog?.workspaces.some(item => item.id === target.workspaceId && !item.unavailable)) return 'unavailable'
-        if (workspaceId !== target.workspaceId && session.hasStartDraft()) return 'draft'
+        if (startProjectId !== target.workspaceId && session.hasStartDraft()) return 'draft'
       }
       if (target.kind === 'new-session' && (!canStart || session.homeComposerState.newChoicesLocked)) return 'busy'
       if (target.kind === 'session') {
         const hit = snapshot.tasks.find(task => task.id === target.taskId && !task.archived)
-        if (!hit || hit.reviewOf) return 'unavailable'
-        if (hit.roomOf && !snapshot.agentRooms?.some(room => room.id === hit.roomOf!.roomId && !room.archived)) return 'unavailable'
+        const destination = projectForCoordinator(snapshot, target.taskId)
+        if ((!destination && (!hit || hit.projectCoordinatorOf)) || hit?.reviewOf) return 'unavailable'
+        if (destination && !catalog?.workspaces.some(item => item.id === destination)) return 'unavailable'
+        if (hit?.roomOf && !snapshot.agentRooms?.some(room => room.id === hit.roomOf!.roomId && !room.archived)) return 'unavailable'
       }
       if (target.kind === 'agent' && !findAgent(snapshot, target.agentId)) return 'unavailable'
       if (target.kind === 'new-agent' && (!readsAgents(snapshot) || !access.scopes.has('run'))) return 'unavailable'
@@ -3991,11 +4320,22 @@ export function useShellLayout({
       leaveBoard()
       setProfile(null)
       switch (target.kind) {
+        case 'inbox':
+          showInbox(target.key)
+          break
+        case 'project':
+          showProject(target.workspaceId, target.itemId)
+          break
         case 'new-session':
           if (target.workspaceId) startInProject(target.workspaceId)
           else startNew()
           break
         case 'session': {
+          const destination = projectForCoordinator(snapshot, target.taskId)
+          if (destination) {
+            showProject(destination)
+            break
+          }
           const hit = snapshot.tasks.find(task => task.id === target.taskId && !task.archived)
           if (hit?.roomOf) {
             openAgentRoom(hit.roomOf.roomId)
@@ -4010,7 +4350,7 @@ export function useShellLayout({
           break
         }
         case 'new-agent':
-          openMyAgent({ id: 'new' })
+          openMyAgent({ id: 'new' }, true)
           break
         case 'agent':
           openMyAgent({
@@ -4037,11 +4377,17 @@ export function useShellLayout({
     target => {
       switch (target.kind) {
         case 'session': {
+          const destination = projectForCoordinator(snapshot, target.taskId)
+          if (destination) return route.projectId === destination
           const hit = snapshot.tasks.find(task => task.id === target.taskId && !task.archived)
           return hit?.roomOf ? activeRoom === hit.roomOf.roomId : activeTask === target.taskId
         }
+        case 'inbox':
+          return !!route.inbox && route.inboxKey === target.key
+        case 'project':
+          return route.projectId === target.workspaceId && (!target.itemId || route.projectItemId === target.itemId)
         case 'new-session':
-          return !!route.start && (!target.workspaceId || workspaceId === target.workspaceId)
+          return !route.projectId && !route.inbox && !!route.start && (!target.workspaceId || workspaceId === target.workspaceId)
         case 'agent':
           return !route.start && profileOwner === target.agentId
         case 'new-agent':
@@ -4153,6 +4499,10 @@ export function useShellLayout({
     })
   })
   const returnToFileInput = () => {
+    if (route.projectId) {
+      projectKeys.current?.('compose')
+      return
+    }
     if (draftFilesOpen && route.start) {
       setDraftFilesOpen(false)
       requestAnimationFrame(() => homeComposerRef.current?.focus())
@@ -4169,7 +4519,7 @@ export function useShellLayout({
     returnToFileInput()
   }
   const quoteFile = (quote: FileQuote) => {
-    const fromDraft = draftFilesOpen && route.start
+    const fromDraft = route.start && (draftFilesOpen || directProjectInput)
     const context = fromDraft ? draftFileContext : fileContext
     if (
       !context
@@ -4196,6 +4546,7 @@ export function useShellLayout({
     quoteSnapshots.current.set(quote.contextKey + '\n' + quote.file.root + '\n' + quote.file.path, {
       etag: quote.file.etag,
       marker: formatted.marker,
+      ...(directProjectInput && snapshot.device.dataScope === 'files' ? { transient: true as const } : {}),
     })
     returnToFileInput()
   }
@@ -4318,6 +4669,14 @@ export function useShellLayout({
     phoneBackLabel: itemReturn ? SHELL_COPY.backToItem : (projectReturnLabel ?? COPY.backToSessions),
     space,
     goSpace,
+    sidebarLens,
+    setLens,
+    inbox,
+    visitInbox,
+    leaveInbox,
+    showInbox,
+    focusComputer,
+    computerFocus,
     waits,
     delegate,
     titleSlot,
@@ -4328,6 +4687,7 @@ export function useShellLayout({
     returnToLocalStage,
     sidebarColumn,
     sidebarToggle,
+    tabletRail,
     resetInspector,
     harness,
     snapshot,
@@ -4403,6 +4763,7 @@ export function useShellLayout({
     savedFileTabs,
     draftFileContext,
     draftFileTabs,
+    directProjectInput,
     draftFilesOpen: draftFilesOpen && route.start === true && canBrowseDraftFiles,
     setDraftFilesOpen,
     canBrowseDraftFiles,
@@ -4425,6 +4786,7 @@ export function useShellLayout({
     terminalLocation,
     terminalRequested: terminalKey !== undefined && terminalIntent === terminalKey,
     terminalDock,
+    projectKeys,
     terminalKeys,
     terminalToggle,
     closeTerminal,
@@ -4512,6 +4874,10 @@ export function useShellLayout({
     projectWorkIndex,
     projectWorkSelection,
     setProjectWorkSelection,
+    collaborationPending: receiptState.pending,
+    evidence: evidenceAllowed && evidence?.authority === snapshotAuthority(snapshot) ? evidence.selection : undefined,
+    openEvidence,
+    closeEvidence,
     projectBrowserVisible,
     browseCodeProjects: canBrowseCodeProjects ? openProjectBrowser : undefined,
     closeProjectBrowser,
@@ -4655,6 +5021,11 @@ export function useShellLayout({
     handoffs,
     canStart,
     startIn,
+    showProject,
+    showRemoteProject,
+    promoteProjectSession,
+    panelLeft,
+    setReadingProject,
     connectionProblem,
     /** The connection as the page's indicators draw it (`useGrace`); writes and waits go by `connection`. */
     connectionShown,

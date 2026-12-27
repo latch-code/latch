@@ -94,23 +94,43 @@ async function fixture() {
   })
   return { host, owner, agent }
 }
-const settled = (owner: Awaited<ReturnType<TestHost['enroll']>>, id: string) =>
-  expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${id}`)).summary.status).toBe('idle')
+
+async function settled(host: TestHost, owner: Awaited<ReturnType<TestHost['enroll']>>, id: string) {
+  // A tool turn can outlive the default poll window. Listen before reading so even a fast settlement wakes us.
+  const { bridge } = host.host
+  let wake!: () => void
+  const unsubscribe = bridge.subscribe(changed => {
+    if (changed === id) wake()
+  })
+  try {
+    for (;;) {
+      const changed = new Promise<void>(resolve => {
+        wake = resolve
+      })
+      if ((await bridge.summary(id)).status !== 'running') break
+      await changed
+    }
+  } finally {
+    unsubscribe()
+  }
+  const detail = await owner.json<TaskDetail>(`tasks/${id}`)
+  expect(detail.summary.status).toBe('idle')
+  return detail
+}
 
 test('the built-in Harness proposes a schedule, an invalid plan is refused to it in English, and saving it marks the proposal', async () => {
-  const { owner, agent } = await fixture()
+  const { host, owner, agent } = await fixture()
   const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
     method: 'POST',
     body: { customAgentId: agent.id, prompt: 'schedule bad', requestId: randomUUID() },
   })
-  await settled(owner, sessionId)
-  const refused = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+  const refused = await settled(host, owner, sessionId)
   expect(JSON.stringify(refused.messages)).toContain('The plan must be')
   const list = () => owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
   expect((await list()).proposals).toEqual([])
 
   await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: 'schedule please', requestId: randomUUID() } })
-  await settled(owner, sessionId)
+  await settled(host, owner, sessionId)
   await expect.poll(async () => (await list()).proposals.length).toBe(1)
   const proposal = (await list()).proposals[0] as MemoryProposal
   expect(proposal).toMatchObject({
@@ -175,7 +195,7 @@ test('a run settles into the current topic as a card, and 动态, 资料库 and 
     method: 'POST',
     body: { customAgentId: agent.id, prompt: '你好', requestId: randomUUID() },
   })
-  await settled(owner, topic)
+  await settled(host, owner, topic)
   const automation = await owner.json<Automation>('automations', {
     method: 'POST',
     body: {
@@ -224,7 +244,7 @@ test('a run settles into the current topic as a card, and 动态, 资料库 and 
 })
 
 test('without a topic the card waits, and the next topic keeps it before its first message', async () => {
-  const { owner, agent } = await fixture()
+  const { host, owner, agent } = await fixture()
   const automation = await owner.json<Automation>('automations', {
     method: 'POST',
     body: {
@@ -247,7 +267,7 @@ test('without a topic the card waits, and the next topic keeps it before its fir
   expect((await waiting()).results).toEqual([])
   const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
   expect(detail.results?.map(card => card.name)).toEqual(['晚间'])
-  await settled(owner, sessionId)
+  await settled(host, owner, sessionId)
 })
 
 /** A schedule proposal in a topic of 资讯, ready to be saved. */
@@ -257,7 +277,7 @@ async function proposed() {
     method: 'POST',
     body: { customAgentId: agent.id, prompt: 'schedule please', requestId: randomUUID() },
   })
-  await settled(owner, sessionId)
+  await settled(host, owner, sessionId)
   const list = () => owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
   await expect.poll(async () => (await list()).proposals.length).toBe(1)
   const proposal = (await list()).proposals[0]!
@@ -406,7 +426,7 @@ test('a card bound to a session that is not private never reaches that session�
     method: 'POST',
     body: { prompt: 'hi', requestId: randomUUID(), model },
   })
-  await settled(owner, sessionId)
+  await settled(first, owner, sessionId)
   await first.close()
   // A card on a Code session, which no Host path makes: the detail must still leave it out.
   const path = join(where.dataDir, 'automations.json')

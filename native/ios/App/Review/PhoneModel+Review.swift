@@ -92,7 +92,7 @@ extension PhoneModel {
             return .refused(refusal)
         } catch {
             guard generation == current else { return .failed(error) }
-            if (error as? NativeFailure) == .resultUnknown { return .unknown(nil) }
+            if (error as? NativeFailure) == .resultUnknown || (mustBePending && PhoneSessionFollows.recognizes(request)) { return .unknown(nil) }
             pending.removeAll { $0.requestId == request.requestId }
             if (error as? NativeFailure) == .expired { report(error) }
             return .failed(error)
@@ -100,6 +100,10 @@ extension PhoneModel {
     }
     /** 重试这次提交: the same request; a Git, file or handoff write waits as long as the Host gives it and reads its receipt. */
     func retryPending(_ request: NativePendingWrite) async {
+        if PhoneSessionFollows.recognizes(request) {
+            if let words = await updateSessionFollow(request, retry: true) { error = words }
+            return
+        }
         if PhoneWorkChange(request) != nil {
             if let words = await retryWorkChange(request) { error = words }
             return

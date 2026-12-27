@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
+  reviewedReply,
   normalizeBoardTags,
   WORK_ITEM_LIMITS,
   type DataScope,
@@ -20,7 +21,9 @@ import {
   checkedTitle,
   fullItem,
   HARNESS_ID,
+  itemRoomSourceSchema,
   itemIsPrivate,
+  keepItemMembers,
   modelRefSchema,
   narrowerScope,
   newWorkItemId,
@@ -31,10 +34,14 @@ import {
   WORK_ITEMS_STORED,
 } from '../work-items.ts'
 import type { AuditEvent, DeviceCaller, RouteContext, RouteModule } from './registry.ts'
+import { confirmItemReview, itemReviewInput, type ReviewChanges } from '../work-item-review.ts'
 import type { WorkThreadRoutes } from './work-threads.ts'
 
 export interface WorkItemRouteDeps {
   store: WorkItemStore
+  reviews: ReviewChanges
+  reviewBlocked: (id: string, notesRevision?: number) => boolean
+  canReferenceRoom: (roomId: string, messageId: string, projectId: string) => boolean
   /**
    * `POST /tasks` without a custom Agent, exactly: the body is parsed with its schema, an empty prompt refused, an
    * unconfirmed Harness bound, then `startSession` (confirmations, L3 start audits, project queue, worktree, receipts).
@@ -71,7 +78,7 @@ export interface WorkItemRouteDeps {
 }
 
 const ROOT = '/link/api/work/items'
-const ONE = /^\/link\/api\/work\/items\/(itm_[A-Za-z0-9_-]{22})(?:\/(start|sessions)(?:\/([^/]+))?)?$/u
+const ONE = /^\/link\/api\/work\/items\/(itm_[A-Za-z0-9_-]{22})(?:\/(start|sessions|review)(?:\/([^/]+))?)?$/u
 /** 16,000 characters of prompt, with room for JSON escapes. */
 const ITEM_BODY_LIMIT = 256 * KIB
 const TAG_PROBLEMS = {
@@ -102,6 +109,7 @@ export interface WorkItemStartExtra {
   teamFileEdits?: () => void
 }
 const createSchema = z.strictObject({
+  roomSource: itemRoomSourceSchema.optional(),
   requestId,
   title: z.string().max(4 * KIB),
   prompt: z
@@ -276,6 +284,19 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
       return { item: visible(caller, prior.itemId), made: false }
     }
     if (lookupOnly) throw new AppError(409, 'item-create-unconfirmed', '未找到原创建回执，待办是否已保存仍待确认。')
+    const checkSource = () => {
+      if (!body.roomSource) return
+      context.recheck(caller, 'run')
+      context.recheck(caller, 'view')
+      if (!fullData(caller)) throw new AppError(403, 'agent-scope-required', '需要完整数据权限才能引用聊天室内容。')
+      if (
+        !body.projectId
+        || !deps.projectExists(body.projectId)
+        || !deps.canReferenceRoom(body.roomSource.roomId, body.roomSource.messageId, body.projectId)
+      )
+        throw new AppError(409, 'project-room-changed', '原发言或关联项目已变化。请回到聊天室核对。')
+    }
+    checkSource()
     const title = checkedTitle(body.title)
     const prompt = checkedPrompt(body.prompt ?? '')
     const tags = tagsOf(body.tags)
@@ -301,6 +322,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
         if (!existing) throw notFound()
         return { result: existing, changed: false }
       }
+      checkSource()
       // Counted over what this device can read, so a narrower device never learns how many private ones there are; the
       // file's own bound is a separate, coarse refusal.
       const readable = [...draft.items.values()].filter(item => fullData(caller) || !isPrivate(item)).length
@@ -320,7 +342,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
         sessionIds: [],
         startScope: scopeOf(caller),
         titleScope: scopeOf(caller),
-        ...(asPrivate ? { private: true as const } : {}),
+        ...(body.roomSource ? { private: true as const, roomSource: body.roomSource } : asPrivate ? { private: true as const } : {}),
         createdAt: at,
         updatedAt: at,
         revision: 1,
@@ -394,7 +416,10 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
       if (note === null) delete record.note
       else if (note !== undefined) record.note = note
       if (closed === true) record.closedAt ??= at
-      else if (closed === false) delete record.closedAt
+      else if (closed === false) {
+        delete record.closedAt
+        delete record.reviewed
+      }
       record.updatedAt = at
       record.revision++
       return { result: record, changed: true }
@@ -444,7 +469,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
     const summary = await readable(caller, sessionId)
     again(caller, id)
     readableNow(caller, sessionId)
-    if (summary.agent || summary.generalChat || summary.personal || summary.automationId)
+    if (summary.agent || summary.generalChat || summary.personal || summary.automationId || summary.projectCoordinatorOf)
       throw new AppError(409, 'item-session-kind', '只有代码会话可以加入待办。')
     const owner = store.itemOf(sessionId)
     if (owner && owner.id !== id) throw taken(caller, owner)
@@ -495,7 +520,10 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
       if (!record) throw notFound()
       if (!record.sessionIds.includes(sessionId)) return { result: record, changed: false }
       if (sessionPrivate(sessionId)) record.private = true
-      record.sessionIds = record.sessionIds.filter(member => member !== sessionId)
+      keepItemMembers(
+        record,
+        record.sessionIds.filter(member => member !== sessionId),
+      )
       record.updatedAt = at
       record.revision++
       return { result: record, changed: true }
@@ -552,6 +580,8 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
       ...(choices.worktree === undefined && current.worktree === 'new' ? { worktree: true } : {}),
     }
     const input: Record<string, unknown> = { ...finalInput, requestId: startRequestId(caller.device.id, id, request) }
+    // An explicit folder overrides an item's worktree suggestion. Ordinary starts only carry a worktree when it is used.
+    if (input.worktree === false) delete input.worktree
     const payloadHash = sha256Hex(
       canonicalJson({
         itemId: id,
@@ -605,7 +635,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
         withoutPrivateContext,
         ...(extra.withoutDeviceGrant ? { withoutDeviceGrant: true as const } : {}),
         ...(privateFrom ? { privateFrom } : {}),
-        ...(current.from?.external || extra.outsideStart ? { outsideStart: true } : {}),
+        ...(current.roomSource || current.from?.external || extra.outsideStart ? { outsideStart: true } : {}),
         ...(extra.turnGuide ? { turnGuide: extra.turnGuide } : {}),
         ...(extra.teamMember ? { teamMember: true as const } : {}),
         ...(extra.teamFileEdits ? { teamFileEdits: extra.teamFileEdits } : {}),
@@ -733,7 +763,7 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
   }
 
   const module: RouteModule = {
-    features: () => ({ workItems: true, workItemCreateReceipt: true }) satisfies HostFeatures,
+    features: () => ({ workItems: true, workItemReview: true, workItemCreateReceipt: true }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
       if (path !== ROOT && !path.startsWith(`${ROOT}/`)) return false
       context.requireScope(caller, 'view')
@@ -755,7 +785,42 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
         json(res, { item } satisfies WorkItemAnswer)
       } else if (!action && method === 'PATCH') await patch(req, res, caller, id)
       else if (!action && method === 'DELETE') await remove(req, res, caller, id)
-      else if (action === 'start' && member === undefined && method === 'POST') await start(req, res, caller, id)
+      else if (action === 'review' && member === undefined && method === 'POST') {
+        writing(caller)
+        const body = itemReviewInput.parse(await jsonBody(req, ITEM_BODY_LIMIT))
+        const receipt = await confirmItemReview(
+          {
+            store,
+            changes: deps.reviews,
+            starting: () => starting.has(id),
+            current: () => {
+              context.recheck(caller, 'view')
+              context.recheck(caller, 'run')
+              projectOf(body.projectId)
+              return visible(caller, id)
+            },
+            read: async sessionId => {
+              const detail = await context.hub.detail(sessionId).catch(() => undefined)
+              again(caller, id)
+              return detail && reviewedReply(detail) ? detail.summary : undefined
+            },
+            pending: (sessionId, notesRevision) =>
+              deps.reviewBlocked(sessionId, notesRevision) || context.hub.approvals().some(a => a.sessionId === sessionId),
+            thread: () => deps.threadRevision?.(id) ?? 0,
+            audit: async () => {
+              await context.audited(
+                { action: 'work.item.closed', actor: context.actorOf(caller), target: id, detail: { itemId: id, closed: true } },
+                res,
+              )
+            },
+            changed: record => deps.changed(record, record.sessionIds),
+          },
+          id,
+          caller.device.id,
+          body,
+        )
+        json(res, receipt)
+      } else if (action === 'start' && member === undefined && method === 'POST') await start(req, res, caller, id)
       else if (action === 'sessions' && member === undefined && method === 'POST') await join(req, res, caller, id)
       else if (action === 'sessions' && member !== undefined && method === 'DELETE') await leave(res, caller, id, member)
       else throw new AppError(404, 'not-found', '接口不存在。')

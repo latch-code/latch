@@ -290,6 +290,12 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
                 test: /[\\/]packages[\\/]protocol[\\/]src[\\/](?!generative-ui)/,
                 priority: 20,
               },
+              // Keep dependencies already needed by the entry together when a deferred project or inbox reuses them.
+              {
+                name: 'workbench',
+                test: /[\\/]apps[\\/]web[\\/]src[\\/]main\.tsx$/,
+                priority: 1,
+              },
             ],
           },
         },

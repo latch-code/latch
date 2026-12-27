@@ -1,0 +1,461 @@
+import { useState } from 'react'
+import { roomQuestions, type AgentRoomDetail, type AgentRoomMessage, type AgentRoomPlan } from '@latch-code/protocol'
+import { Button, Icon, SegmentedControl, StatusWord } from '@latch-code/ui'
+import { ArrowUpRight, CornerDownRight, MessageSquarePlus } from 'lucide-react'
+import { VisibleText } from '../../components/VisibleText.tsx'
+import { defineCopy, formatNumber } from '../../core/i18n.ts'
+import type { ShellState } from '../../shell/useShellLayout.tsx'
+import { AgentAvatar } from '../AgentAvatar.tsx'
+import { findAgent } from '../model.ts'
+import { latestRoomRound } from '../rooms/roomsModel.ts'
+import type { RoomResponseDrafts } from './roomResponseDrafts.ts'
+import { EXCHANGE_COPY as C, type ExchangeOrigin } from './RoomExchange.tsx'
+
+const COPY = defineCopy(
+  {
+    timeline: '本轮',
+    people: '成员',
+    material: '资料',
+    tabs: '协作详情',
+    readOnly: '只读',
+    latest: '最近发起',
+    locate: '定位发言',
+    pending: '等你决定',
+    nextQuestion: '下一条问题',
+    otherQuestions: (n: string) => '还有 ' + n + ' 条更早的问题，处理后可继续查看。',
+    ended: '已回应',
+    notStarted: '尚未开始',
+    speaking: '正在回应',
+    cancelled: '已停止',
+    failed: '未完成',
+    waiting: '等你处理',
+    paused: '已暂停',
+    ask: '查看原问题',
+    yours: '你的决定',
+    participant: '查看资料',
+    role: '参与讨论',
+    newRoom: '还没有发言。选择回应人，再告诉大家要讨论什么。',
+    noMaterial: '本室尚未分享会话或文件。',
+    source: '查看来源',
+    preceded: (name: string) => '接 ' + name + ' 的发言',
+    order: '按用户指定的顺序',
+    agentReply: '成员接力',
+    proposal: '带回项目',
+    project: '回到项目',
+    discuss: '发起讨论',
+    unknown: '核对投递结果',
+    files: '查看全部文件与附件',
+    excerpt: '分享的文字',
+    reply: '回复',
+    yoursOnly: '你的发言',
+    route: '交接记录',
+    unavailable: '请定位原问题，载入更早的消息。',
+    alt: '也可以继续追问。决定只留在本室。',
+    view: '回到发言',
+    attachment: '附件或文件',
+    askMe: '成员请你决定',
+    responseCount: (complete: number, total: number) => formatNumber(complete) + ' / ' + formatNumber(total) + ' 已回应',
+    yourTurn: '请你决定',
+    chooseQuestion: '选择待决定的问题',
+    recorded: '只记录决定，不会启动任务。',
+    visibility: '决定对全室可见，不会启动任务。',
+    backToPrompt: '查看发起内容',
+    routeStep: (i: string) => '第 ' + i + ' 位',
+    reviewQuestion: '当前提问',
+  },
+  {
+    timeline: 'Round',
+    people: 'People',
+    material: 'Sources',
+    tabs: 'Collaboration',
+    readOnly: 'Read only',
+    latest: 'Latest prompt',
+    locate: 'Locate reply',
+    pending: 'Your decision',
+    nextQuestion: 'Next question',
+    otherQuestions: (n: string) => n + ' earlier questions will be available after these.',
+    ended: 'Replied',
+    notStarted: 'Not started',
+    speaking: 'Responding',
+    cancelled: 'Stopped',
+    failed: 'Incomplete',
+    waiting: 'Needs you',
+    paused: 'Paused',
+    ask: 'Original question',
+    yours: 'Your decision',
+    participant: 'Open profile',
+    role: 'Room member',
+    newRoom: 'No messages yet. Choose who should respond and ask the room.',
+    noMaterial: 'No sessions or files have been shared yet.',
+    source: 'View source',
+    preceded: (name: string) => 'After ' + name,
+    order: 'In your chosen order',
+    agentReply: 'Handoff',
+    proposal: 'Take to project',
+    project: 'Open project',
+    discuss: 'Start discussion',
+    unknown: 'Check delivery',
+    files: 'All files and attachments',
+    excerpt: 'Shared text',
+    reply: 'Reply',
+    yoursOnly: 'Your message',
+    route: 'Handoff history',
+    unavailable: 'Locate the question to load earlier messages.',
+    alt: 'You can ask first. The decision stays in this room.',
+    view: 'Locate message',
+    attachment: 'Attachments or files',
+    askMe: 'A member needs your decision',
+    responseCount: (complete: number, total: number) => formatNumber(complete) + ' / ' + formatNumber(total) + ' replied',
+    yourTurn: 'Your decision',
+    chooseQuestion: 'Choose a pending question',
+    recorded: 'Records a decision. No work starts.',
+    visibility: 'Everyone can see the decision. No task starts.',
+    backToPrompt: 'View initial message',
+    routeStep: (i: string) => 'Responder ' + i,
+    reviewQuestion: 'Current question',
+  },
+)
+function stepLabel(message?: AgentRoomMessage) {
+  if (!message) return COPY.notStarted
+  const label: Record<NonNullable<AgentRoomMessage['status']>, string> = {
+    completed: COPY.ended,
+    failed: COPY.failed,
+    'waiting-approval': COPY.waiting,
+    unknown: COPY.unknown,
+    cancelled: COPY.cancelled,
+    sending: COPY.speaking,
+    running: COPY.speaking,
+  }
+  return label[message.status ?? 'running']
+}
+
+export function DecisionBar({
+  drafts,
+  question,
+  from,
+  act,
+  locate,
+}: {
+  drafts: RoomResponseDrafts
+  question: AgentRoomMessage
+  from?: string | undefined
+  act: (value: ExchangeOrigin) => void
+  locate: (id: string) => void
+}) {
+  return (
+    <div className="collab-decision">
+      <button className="collab-select" type="button" aria-label={COPY.ask} title={COPY.ask} onClick={() => locate(question.id)}>
+        <Icon icon={CornerDownRight} size={14} />
+        {from ? (
+          <>
+            <strong>
+              <VisibleText text={from} />
+            </strong>
+            {COPY.yourTurn}
+          </>
+        ) : (
+          COPY.ask
+        )}
+      </button>
+      <div className="collab-actions">
+        <Button size="sm" variant="outline" onClick={() => act({ kind: 'clarify', question })}>
+          {drafts.get(question.id, 'clarify') ? C.continueAsking : C.clarify}
+        </Button>
+        <Button size="sm" variant="primary" aria-description={COPY.recorded} onClick={() => act({ kind: 'decision', question })}>
+          {drafts.get(question.id, 'decision') ? C.continueDecision : C.decision}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function RoomRound({
+  drafts,
+  detail,
+  shell,
+  canWrite,
+  act,
+  locate,
+  onProfile,
+  onTask,
+  files,
+  selected,
+  chooseQuestion,
+}: {
+  drafts: RoomResponseDrafts
+  detail: AgentRoomDetail
+  shell: ShellState
+  canWrite: boolean
+  act: (value: ExchangeOrigin) => void
+  locate: (id: string) => void
+  onProfile: (id: string) => void
+  onTask?: (msg: AgentRoomMessage) => void
+  files: () => void
+  selected: string | undefined
+  chooseQuestion: (id: string | undefined) => void
+}) {
+  const [tab, show] = useState<'round' | 'people' | 'sources'>('round')
+  const { room, messages } = detail
+  const name = (id: string) => findAgent(shell.snapshot, id)?.name ?? C.other
+  const waiting = room.decision ? roomQuestions(messages) : []
+  const pendingIds = new Set(waiting.map(m => m.id))
+  const question = waiting.find(m => m.id === selected) ?? waiting.find(m => m.id === room.decision?.id)
+  const position = waiting.findIndex(m => m.id === question?.id)
+  const earlier = (room.decision?.count ?? 0) - waiting.length
+  const asker = question?.author.kind === 'agent' ? findAgent(shell.snapshot, question.author.agentId) : undefined
+  const { prompt, replies, decision, sources, taskSource } = latestRoomRound(messages)
+  const plan = prompt?.plan
+  const steps = replies.flatMap(msg => (msg.author.kind === 'agent' ? [{ id: msg.author.agentId, msg }] : []))
+  const ids = new Set(steps.map(x => x.id))
+  const route: Array<{ id: string; msg?: AgentRoomMessage }> = steps
+  if (plan?.mode === 'relay') for (const id of plan.responders) if (!ids.has(id)) route.push({ id })
+
+  const planNames: Record<AgentRoomPlan['mode'], string> = {
+    relay: C.relay,
+    parallel: C.parallel,
+    single: C.single,
+    clarify: C.clarify,
+    decision: C.decision,
+  }
+  const scope = plan
+    ? planNames[plan.mode]
+    : replies.some(m => m.relayDepth)
+      ? COPY.agentReply
+      : replies.some(m => m.dispatchGroupId) && replies.length > 1
+        ? C.parallel
+        : COPY.latest
+
+  return (
+    <div className="collab-round">
+      <SegmentedControl
+        label={COPY.tabs}
+        value={tab}
+        onValueChange={show}
+        options={[
+          { value: 'round', label: COPY.timeline },
+          { value: 'people', label: COPY.people },
+          { value: 'sources', label: COPY.material },
+        ]}
+      />
+      <div className="collab-scroll">
+        {tab === 'round' && (
+          <>
+            {room.decision && (
+              <section className="collab-cue">
+                <div className="collab-line">
+                  <div className="collab-person">
+                    {asker && <AgentAvatar avatar={asker.avatar} size={24} still />}
+                    {question?.author.kind === 'agent' && (
+                      <strong>
+                        <VisibleText text={name(question.author.agentId)} />
+                      </strong>
+                    )}
+                    <StatusWord tone="waiting">{COPY.pending}</StatusWord>
+                  </div>
+                  {question && waiting.length > 1 && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={COPY.nextQuestion}
+                      onClick={() => chooseQuestion(waiting[(position + 1) % waiting.length]?.id)}>
+                      {COPY.nextQuestion} · {formatNumber(position + 1)}/{formatNumber(waiting.length)}
+                    </Button>
+                  )}
+                </div>
+                {waiting.length > 1 && (
+                  <div className="collab-questions" role="group" aria-label={COPY.chooseQuestion}>
+                    {waiting.map((item, index) => (
+                      <button
+                        key={item.id}
+                        className="collab-select"
+                        type="button"
+                        aria-pressed={item.id === question?.id}
+                        onClick={() => chooseQuestion(item.id)}>
+                        {formatNumber(index + 1)} ·{' '}
+                        <VisibleText text={item.author.kind === 'agent' ? name(item.author.agentId) : C.other} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {question ? (
+                  <button type="button" className="collab-question" onClick={() => locate(question.id)}>
+                    <VisibleText text={question.text} />
+                  </button>
+                ) : (
+                  <Button size="sm" variant="ghost" onClick={() => locate(room.decision!.id)}>
+                    {COPY.unavailable}
+                  </Button>
+                )}
+                {question && earlier > 0 && <small>{COPY.otherQuestions(formatNumber(earlier))}</small>}
+                {question && canWrite && (
+                  <>
+                    <p className="collab-detail">{COPY.visibility}</p>
+                    <DecisionBar drafts={drafts} question={question} act={act} locate={locate} />
+                  </>
+                )}
+              </section>
+            )}
+            {prompt && (
+              <div className="collab-block collab-start">
+                <div className="collab-line">
+                  <h3>{scope}</h3>
+                  {route.length > 0 && (
+                    <span>{COPY.responseCount(route.filter(step => step.msg?.status === 'completed').length, route.length)}</span>
+                  )}
+                </div>
+                {question ? (
+                  <button className="collab-select" type="button" onClick={() => locate(prompt.id)}>
+                    {COPY.backToPrompt}
+                    <Icon icon={ArrowUpRight} size={14} />
+                  </button>
+                ) : (
+                  <button className="collab-quote" type="button" onClick={() => locate(prompt.id)}>
+                    <span>
+                      <VisibleText text={prompt.text || COPY.attachment} />
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+            {!prompt && !replies.length && <p className="collab-detail">{COPY.newRoom}</p>}
+            {route.map(({ id, msg }, i) => {
+              const agent = findAgent(shell.snapshot, id)
+              const source = msg?.triggerMessageId ? messages.find(m => m.id === msg.triggerMessageId) : undefined
+              return (
+                <div
+                  key={msg?.id ?? id}
+                  className="collab-step"
+                  data-pending={msg && pendingIds.has(msg.id) ? '' : undefined}
+                  data-planned={!msg ? '' : undefined}
+                  data-ordered={plan?.mode === 'relay' || msg?.relayDepth || route[i + 1]?.msg?.relayDepth ? '' : undefined}>
+                  <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={28} state={msg?.status === 'running' ? 'running' : 'idle'} />
+                  <div className="collab-step-main">
+                    <div className="collab-line">
+                      <strong>
+                        {plan?.mode === 'relay' && (
+                          <span className="collab-route-index" aria-label={COPY.routeStep(formatNumber(i + 1))}>
+                            {formatNumber(i + 1)}
+                          </span>
+                        )}
+                        <VisibleText text={agent?.name ?? (msg?.author.kind === 'agent' ? (msg.author.agentName ?? C.other) : C.other)} />
+                      </strong>
+                      <span>
+                        {msg && pendingIds.has(msg.id)
+                          ? msg.id === question?.id
+                            ? COPY.reviewQuestion
+                            : COPY.pending
+                          : !msg && (!room.autoRelay || decision || replies.some(r => r.asksPerson))
+                            ? COPY.paused
+                            : stepLabel(msg)}
+                      </span>
+                    </div>
+                    {source?.author.kind === 'agent' && (
+                      <button type="button" className="collab-select" onClick={() => locate(source.id)}>
+                        <Icon icon={CornerDownRight} size={14} />
+                        <VisibleText text={COPY.preceded(name(source.author.agentId))} />
+                      </button>
+                    )}
+                    {msg?.id !== question?.id && !!msg?.text && msg.status === 'completed' && !pendingIds.has(msg.id) && (
+                      <p className="collab-snippet">
+                        <VisibleText text={msg.text} />
+                      </p>
+                    )}
+                    {msg && pendingIds.has(msg.id) && msg.id !== question?.id && (
+                      <button type="button" className="collab-question-link collab-select" onClick={() => chooseQuestion(msg.id)}>
+                        <VisibleText text={msg.text} />
+                      </button>
+                    )}
+                    {msg && (
+                      <button type="button" className="collab-select" onClick={() => locate(msg.id)}>
+                        {COPY.locate}
+                        <Icon icon={ArrowUpRight} size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+            {decision && decision.id !== prompt?.id && (
+              <div className="collab-block">
+                <h3>{COPY.yours}</h3>
+                <button className="collab-quote" type="button" onClick={() => locate(decision.id)}>
+                  <VisibleText text={decision.text} />
+                </button>
+              </div>
+            )}
+          </>
+        )}
+        {tab === 'people' && (
+          <>
+            <h3>{C.audience}</h3>
+            {room.memberIds.map(id => {
+              const info = findAgent(shell.snapshot, id)
+              return (
+                <button key={id} className="collab-member-row" type="button" onClick={() => onProfile(id)} disabled={!info}>
+                  <AgentAvatar avatar={info?.avatar ?? 'unknown'} size={32} />
+                  <span>
+                    <strong>
+                      <VisibleText text={name(id)} />
+                    </strong>
+                    <small>
+                      <VisibleText text={info?.description || COPY.role} />
+                    </small>
+                  </span>
+                  <Icon icon={ArrowUpRight} size={16} />
+                </button>
+              )
+            })}
+            <p className="collab-detail">{C.whole}</p>
+          </>
+        )}
+        {tab === 'sources' && (
+          <>
+            <Button variant="outline" onClick={files}>
+              {COPY.files}
+            </Button>
+            {room.workspaceId && room.workspaceId !== 'default' && (
+              <Button variant="ghost" onClick={() => shell.showProject(room.workspaceId!)}>
+                {COPY.project}
+              </Button>
+            )}
+            {!sources.length && <p className="collab-detail">{COPY.noMaterial}</p>}
+            {sources.toReversed().map(msg => (
+              <button key={msg.id} type="button" className="collab-quote" onClick={() => locate(msg.id)}>
+                <strong>
+                  {msg.plan?.mode === 'decision'
+                    ? COPY.yours
+                    : msg.plan?.excerptOnly
+                      ? COPY.excerpt
+                      : msg.sessionRefs?.length
+                        ? COPY.source
+                        : COPY.attachment}
+                </strong>
+                <span className="collab-snippet">
+                  <VisibleText text={msg.text} />
+                </span>
+              </button>
+            ))}
+          </>
+        )}
+      </div>
+      {canWrite && (!question || tab !== 'round') && (
+        <div className="collab-footer">
+          {question ? (
+            <DecisionBar drafts={drafts} question={question} act={act} locate={locate} />
+          ) : (
+            <>
+              {taskSource && onTask && (
+                <Button size="sm" variant="outline" onClick={() => onTask(taskSource)}>
+                  {COPY.proposal}
+                </Button>
+              )}
+              <Button variant="outline" size="sm" icon={MessageSquarePlus} onClick={() => act({ kind: 'discuss' })}>
+                {C.plan}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

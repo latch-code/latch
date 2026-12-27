@@ -106,7 +106,7 @@ describe('saved projects', () => {
         await actions.click()
         const editItem = page.getByRole('menuitem', { name: '编辑项目…', exact: true })
         await editItem.waitFor()
-        expect(await page.getByRole('menuitem').allTextContents()).toEqual(['新会话', '编辑项目…'])
+        expect(await page.getByRole('menuitem').allTextContents()).toEqual(['新会话', '置顶项目', '项目统筹与记忆…', '编辑项目…'])
         await mkdir('test-results/projects', { recursive: true })
         await page.screenshot({ path: `test-results/projects/project-menu-${width}-${theme}.png`, animations: 'disabled' })
         await page.keyboard.press('Escape')
@@ -238,6 +238,9 @@ describe('saved projects', () => {
         if (width === 1440) {
           await editor.getByRole('button', { name: '移除项目', exact: true }).click()
           const confirmation = page.getByRole('dialog', { name: `移除项目「${name}」？`, exact: true })
+          await confirmation.getByText(/重新添加同一文件夹/u).waitFor()
+          await noHorizontalOverflow(page, confirmation)
+          await page.screenshot({ path: `test-results/projects/remove-project-${width}-${theme}.png`, animations: 'disabled' })
           await confirmation.getByRole('button', { name: '取消', exact: true }).click()
           const otherNotes = join(host.root, 'archive', 'notes')
           await mkdir(otherNotes, { recursive: true })

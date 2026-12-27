@@ -20,16 +20,18 @@ import { AGENT_ROOM_LIMITS, computerBadgeOf, directRemoteRoomAgentsOf, ROOM_COPY
 
 export function AgentRoomCreateDialog({
   shell,
+  initialWorkspaceId,
   onClose,
   onCreated,
 }: {
   shell: ShellState
+  initialWorkspaceId?: string
   onClose: () => void
   onCreated: (roomId: string) => void
 }) {
   const api = useApi()
   const computers = useComputers()
-  const draft = useRoomCreateDraft(shell.snapshot)
+  const draft = useRoomCreateDraft(shell.snapshot, initialWorkspaceId)
   const [discardId, setDiscardId] = useState<string>()
   const confirmingDiscard = draft.frozenAttempt && draft.frozenAttempt.requestId === discardId
   const agents = useMemo(() => roomAgentsOf(shell.snapshot), [shell.snapshot])

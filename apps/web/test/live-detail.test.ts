@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskDeltaEvent, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
 import { pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
-import { bodyOnlyChange, LiveDetail, useLiveDetail } from '../src/core/liveDetail.ts'
+import { bodyOnlyChange, LiveDetail, sameRunningListing, useLiveDetail } from '../src/core/liveDetail.ts'
 import { TaskStreamProjection } from '../src/core/taskStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import { newestTurnOf } from '../src/shell/ConversationHeader.tsx'
@@ -80,7 +80,51 @@ function received(stream: TaskStreamProjection, value: TaskStateEvent | TaskDelt
   return result.detail
 }
 
+const snapshot = (): AppSnapshot => ({
+  instanceId: 'host',
+  host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+  demo: true,
+  hostName: 'test',
+  revision: 1,
+  tasks: [summary],
+  tasksComplete: true,
+  approvals: [],
+  device: {
+    id: 'reader',
+    name: 'Reader',
+    current: true,
+    listener: 'loopback-tcp',
+    scopes: ['view'],
+    status: 'active',
+    dataScope: 'all',
+    renewAfter: '',
+    createdAt: '',
+    lastSeenAt: '',
+    credentialExpiresAt: '',
+    fingerprint: '',
+    pairedBy: { method: 'invitation' },
+  },
+})
+
 describe('text-only frames', () => {
+  it('coalesces only an unchanged running row, never another task, stale activity, a new wait, or a different device', () => {
+    const task = { ...summary, updatedAt: '2026-12-05T00:00:01.000Z' }
+    const peer = { ...summary, id: 'peer' }
+    const old = { ...snapshot(), tasks: [summary, peer], approvals: [] }
+    const next = { ...old, tasks: [task, peer] }
+    expect(sameRunningListing(old, next, task)).toBe(true)
+    expect(sameRunningListing(old, { ...next, tasks: [peer, task] }, task)).toBe(false)
+    expect(sameRunningListing(old, { ...next, tasks: [task, { ...peer, title: 'new' }] }, task)).toBe(false)
+    expect(sameRunningListing(old, { ...next, approvals: [] }, task)).toBe(false)
+    expect(sameRunningListing(old, { ...next, device: { ...old.device, id: 'another' } }, task)).toBe(false)
+    expect(sameRunningListing(old, next, { ...task, live: { ...task.live!, silent: true } })).toBe(false)
+    expect(sameRunningListing(old, next, { ...task, status: 'waiting-approval' })).toBe(false)
+    expect(sameRunningListing(old, next, { ...task, pendingQuestions: 1 })).toBe(false)
+    const pending = [{ id: 'approval', sessionId: task.id, toolName: 'write', reason: 'pending', requestedAt: time }]
+    expect(sameRunningListing({ ...old, approvals: pending }, { ...next, approvals: pending }, task)).toBe(false)
+    expect(sameRunningListing(old, next, { ...task, runId: 'replacement' })).toBe(false)
+  })
+
   it('count as a body change only while the reply grows', () => {
     const stream = new TaskStreamProjection('host', 'session')
     const first = received(stream, full(1, 1, 'a'))
@@ -115,6 +159,55 @@ describe('text-only frames', () => {
     expect(live.freshest(first)).toBe(second)
     const settled = { ...second, messages: [...second.messages, { id: 'live', role: 'assistant' as const, text: 'ab' }], liveText: '' }
     expect(live.freshest(settled)).toBe(settled)
+  })
+
+  it('never lets an old reader republish a settled, replaced or unseen body', () => {
+    const live = new LiveDetail()
+    const first = full(1, 1, 'body').detail
+    const second = full(2, 2, 'body changes').detail
+    const tick = vi.fn(() => true)
+    const publish = vi.fn()
+    const stop = live.subscribe(() => {})
+    const stale = live.watchReading('other', tick)
+    live.set(first, true)
+    expect(live.recordReading(first, publish)).toBe(false)
+    stale()
+    const leave = live.watchReading(summary.id, tick)
+    expect(live.recordReading(second, publish)).toBe(false)
+    expect(live.recordReading(first, publish)).toBe(true)
+    live.set(null, false)
+    leave()
+    expect(publish).not.toHaveBeenCalled()
+    expect(tick).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('marks only the body visible at a clock tick and flushes it once when the wider listing catches up', () => {
+    const live = new LiveDetail()
+    const stream = new TaskStreamProjection('host', 'session')
+    const first = received(stream, full(1, 1, 'a'))
+    const at = '2026-12-05T00:00:05.000Z'
+    const queued = received(stream, { ...delta(2, 1, 1, 'b'), updatedAt: at })
+    const tick = vi.fn(() => true)
+    const publish = vi.fn()
+    live.subscribe(() => {})
+    live.set(first, true)
+    const leave = live.watchReading('session', tick)
+    const sameCursor = { ...queued, cursor: first.cursor }
+    expect(live.recordReading({ ...sameCursor, liveText: 'different' }, publish)).toBe(false)
+    expect(live.recordReading({ ...sameCursor, sync: { instanceId: 'other', revision: 3 } }, publish)).toBe(false)
+    expect(live.recordReading({ ...sameCursor, sync: { instanceId: 'host', revision: 0 } }, publish)).toBe(false)
+    expect(live.recordReading({ ...sameCursor, cursor: 0 }, publish)).toBe(false)
+    expect(live.recordReading(sameCursor, publish)).toBe(true)
+    expect(tick).toHaveBeenCalledExactlyOnceWith(time)
+    expect(live.recordReading(queued, publish)).toBe(true)
+    expect(tick).toHaveBeenCalledWith(time)
+    live.set(queued, true)
+    expect(live.recordReading(queued, publish)).toBe(true)
+    expect(tick).toHaveBeenLastCalledWith(at)
+    live.flushReading()
+    leave()
+    expect(publish).toHaveBeenCalledOnce()
   })
 
   it('finds the newest turn and whether it wrote files', () => {
@@ -194,31 +287,6 @@ it('keeps the root detail and snapshot, which the shell and sidebar read, still 
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
-  const snapshot = (): AppSnapshot => ({
-    instanceId: 'host',
-    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
-    demo: true,
-    hostName: 'test',
-    revision: 1,
-    tasks: [summary],
-    tasksComplete: true,
-    approvals: [],
-    device: {
-      id: 'reader',
-      name: 'Reader',
-      current: true,
-      listener: 'loopback-tcp',
-      scopes: ['view'],
-      status: 'active',
-      dataScope: 'all',
-      renewAfter: '',
-      createdAt: '',
-      lastSeenAt: '',
-      credentialExpiresAt: '',
-      fingerprint: '',
-      pairedBy: { method: 'invitation' },
-    },
-  })
   api.mockImplementation(async path => (path === 'snapshot' ? snapshot() : full(1, 0, '').detail))
   let handlers!: EventStreamHandlers
   vi.mocked(connectEventStream).mockImplementation((_url, next) => {
@@ -266,10 +334,22 @@ it('keeps the root detail and snapshot, which the shell and sidebar read, still 
     await act(async () => vi.advanceTimersByTime(1000))
     expect(harness.detail?.liveText).toBe(text)
     expect(harness.detail).toBe(harness.liveDetail.get())
-    // A settled reply is not text-only: the root takes it at once, with the same message ID.
+    await act(async () => handlers.onEvent(message(delta(8, 6, text.length, '!'))))
+    await drawFrame()
+    expect(harness.detail?.liveText).toBe(text)
+    text += '!'
+    expect(harness.liveDetail.get()?.liveText).toBe(text)
+    // A settlement arriving while a paced refresh is pending must win, even after timers drain.
     const settled = [...history, { id: 'live', role: 'assistant' as const, text }]
-    await act(async () => handlers.onEvent(message(full(9, 7, '', settled))))
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+      handlers.onEvent(message(full(9, 8, '', settled)))
+    })
     expect(harness.detail?.messages.at(-1)).toMatchObject({ id: 'live', text })
+    expect(harness.liveDetail.get()).toBe(harness.detail)
+    await act(async () => vi.advanceTimersByTime(1000))
+    expect(harness.detail?.liveText).toBe('')
+    expect(harness.detail?.messages).toEqual(settled)
     expect(harness.liveDetail.get()).toBe(harness.detail)
   } finally {
     vi.useRealTimers()
@@ -285,31 +365,6 @@ it('publishes a message change at once, keeping the history objects it leaves al
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
-  const snapshot = (): AppSnapshot => ({
-    instanceId: 'host',
-    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
-    demo: true,
-    hostName: 'test',
-    revision: 1,
-    tasks: [summary],
-    tasksComplete: true,
-    approvals: [],
-    device: {
-      id: 'reader',
-      name: 'Reader',
-      current: true,
-      listener: 'loopback-tcp',
-      scopes: ['view'],
-      status: 'active',
-      dataScope: 'all',
-      renewAfter: '',
-      createdAt: '',
-      lastSeenAt: '',
-      credentialExpiresAt: '',
-      fingerprint: '',
-      pairedBy: { method: 'invitation' },
-    },
-  })
   api.mockImplementation(async path => (path === 'snapshot' ? snapshot() : full(1, 0, '').detail))
   let handlers!: EventStreamHandlers
   vi.mocked(connectEventStream).mockImplementation((_url, next) => {

@@ -42,6 +42,15 @@ import codes.latch.android.model.SettledTurnItem
 import codes.latch.android.model.ToolStepItem
 import codes.latch.android.model.TopTab
 import codes.latch.android.model.WorkBoardItem
+import codes.latch.android.model.ProjectAccess
+import codes.latch.android.model.ProjectAgent
+import codes.latch.android.model.ProjectDetail
+import codes.latch.android.model.ProjectLead
+import codes.latch.android.model.ProjectMessage
+import codes.latch.android.model.ProjectRoom
+import codes.latch.android.model.ProjectRoomPage
+import codes.latch.android.model.RoomPost
+import codes.latch.android.ui.ProjectRoomSheet
 import codes.latch.android.model.WorkProposalItem
 import codes.latch.android.security.DeviceIdentityManager
 import codes.latch.android.security.EditionBridge
@@ -129,6 +138,31 @@ object EditionHooks : EditionBridge {
       else if (darkFlag == "light") viewModel.updateAppearance(themeMode = ThemeModeChoice.LIGHT)
       if (!scene.isNullOrBlank()) {
         ScreensStage.applyCannedScene(scene, viewModel)
+        if (scene == "project-desk-reading") {
+          repeat(30) { step ->
+            delay(1_200)
+            viewModel.hydrateStageState { state ->
+              val detail = state.projectDetail ?: return@hydrateStageState state
+              val tail = detail.messages.lastOrNull()?.takeIf { it.id == "review" } ?: return@hydrateStageState state
+              val text = tail.text + "\n\n第 ${step + 1} 项已核对。切换设备后仍能继续查看之前的记录。"
+              state.copy(projectDetail = detail.copy(messages = detail.messages.dropLast(1) + tail.copy(text = text)))
+            }
+          }
+        }
+      }
+    }
+    if (scene == "project-desk-room") {
+      val state by viewModel.uiState.collectAsState()
+      val room = state.projectRooms.firstOrNull { it.id == state.projectRoomId }
+      if (room != null) {
+        ProjectRoomSheet(state, viewModel, room) { _, _ ->
+          ProjectRoomPage(listOf(
+            RoomPost("opening", true, null, "从待办返回代码会话时，怎样避免落到已删除的记录？", 0, null),
+            RoomPost("proposal", false, "研发统筹", "@你 保留上一个可访问的会话吗？", 0, "completed"),
+            RoomPost("question", false, "每日简报", "@你 没有历史时，回到项目首页吗？", 0, "completed", trigger = "proposal"),
+          ), false)
+        }
+        return true
       }
     }
     return false
@@ -290,6 +324,20 @@ object ScreensStage {
       ),
     )
 
+    val sourcesScene = scene == "agent-sources"
+    val agentScene = scene == "agents" || scene.startsWith("agent-")
+    val sourceTurns = if (sourcesScene) codes.latch.core.TranscriptTurnProjector.projectMessages(listOf(
+      buildJsonObject { put("id", "request"); put("role", "user"); put("text", "切换会话后，阅读位置能恢复了吗？") },
+      buildJsonObject {
+        put("id", "read"); put("role", "tool"); put("state", "completed"); put("toolName", "inspect_code_session")
+        put("text", """{"source":"Host Code session: read-only inspection data","status":"ok","project":{"id":"latch"},"sessionId":"sess-done","updatedAt":"2026-12-17T09:40:00Z","part":"summary"}""")
+      },
+      buildJsonObject {
+        put("id", "list"); put("role", "tool"); put("state", "completed"); put("toolName", "list_project_sessions")
+        put("text", """{"source":"Host Code project sessions: summary data","status":"ok","project":{"id":"latch"},"sessions":[{"sessionId":"sess-done"},{"sessionId":"sess-running"}]}""")
+      },
+      buildJsonObject { put("id", "reply"); put("role", "assistant"); put("text", "重新打开会话可以回到原来的消息。空历史和消息已删除的情况还需要核对。") }
+    )) else emptyList()
     val sampleTurns = listOf(
       SettledTurnItem(
         id = "t-1",
@@ -349,6 +397,39 @@ object ScreensStage {
       DiffLineItem("context", "  return combinedBlocks", 16, 17),
     )
 
+    val projectList = scene.startsWith("project-list")
+    val projectScene = projectList || scene.startsWith("project-desk")
+    val sampleRoom = if (scene == "project-desk-room") ProjectRoom("review", "latch", "返回体验评审", listOf("general", "daily"),
+      4, 1, relay = true, active = false, attention = true, collaboration = true,
+      decisions = listOf(
+        codes.latch.core.ProjectRequests.RoomQuestion("question", "daily", "没有历史时，回到项目首页吗？"),
+        codes.latch.core.ProjectRequests.RoomQuestion("proposal", "general", "保留上一个可访问的会话吗？")
+      )) else null
+    val bound = scene != "project-desk-empty"
+    val pending = scene == "project-desk-pending"
+    val coordinating = scene == "project-desk-running"
+    val offline = scene == "project-desk-offline"
+    val lead = ProjectLead(
+      "latch", if (bound) 4L else 0L, if (bound) 1L else 0L, if (bound) "general" else null, if (bound) "研发统筹" else null,
+      false, if (scene == "project-desk-dispatch" || offline) "defaults" else "always", offline,
+      if (bound && !pending) "project-chat" else null, "standard", if (pending) null else if (coordinating) "running" else "idle",
+      null, 0L, canDispatch = bound, startPending = pending, runId = if (coordinating) "first-run" else null,
+    )
+    val discussion = if (scene == "project-desk-result") listOf(
+      ProjectMessage("ask", "整理跨端接力的验收记录，交回结果。", true, false, false),
+      ProjectMessage("result", "电脑和手机的接力记录已整理。离线重试仍需你确认。", false, true, false, "sess-done"),
+      ProjectMessage("preview", "还可以查看这项待办。#itm_cccccccccccccccccccccc", false, false, false),
+    ) else if (scene == "project-desk-reading") {
+      (1..18).flatMap { n ->
+        listOf(
+          ProjectMessage("ask-$n", "第 $n 轮，跨端接力的测试进展怎么样？", true, false, false),
+          ProjectMessage("reply-$n", "已在电脑和手机两端核对会话。恢复连接后，之前的消息与任务记录都还在。", false, false, false),
+        )
+      } + ProjectMessage("review", "正在核对剩余用例。", false, false, true)
+    } else if (bound && !pending) listOf(
+      ProjectMessage("request", "回顾项目进度，告诉我下一步需要确认什么。", true, false, false),
+      ProjectMessage("response", "有 1 项需要你确认。建议先核对离线重试的用例，避免断线时重复写入。\n\n草稿恢复还在验证。跨端接力的记录已整理，等你验收。", false, false, false),
+    ) else emptyList()
     viewModel.hydrateStageState { prev ->
       prev.copy(
         pairedDevices = listOf(fakeMac),
@@ -357,13 +438,41 @@ object ScreensStage {
         contentWindowOpen = true,
         contentWindowExpiresAtMs = System.currentTimeMillis() + 600_000L,
         availableHarnesses = listOf("standard", "codex", "claude-agent", "cursor", "antigravity", "opencode"),
-        availableProjects = listOf("latch" to "latch", "plugins" to "latch-plugins"),
-        sessions = sampleSessions,
-        notifications = listOf(
+        availableProjects = listOf("latch" to (if (projectScene) "星图工作台" else "latch"), "plugins" to (if (projectScene) "桌面客户端" else "latch-plugins")),
+        projectPins = if (scene == "project-list-pinned") listOf("plugins", "latch") else if (projectScene) emptyList() else null,
+        projectAccess = if (projectScene || agentScene) ProjectAccess(fakeMac.hostId, fakeMac.deviceId, "sample", true, true, true, true, "standard", true, false, follows = sourcesScene) else null,
+        projectId = if (projectScene && !projectList) "latch" else null,
+        projectRoomId = sampleRoom?.id,
+        projectRooms = listOfNotNull(sampleRoom),
+        unavailableProjects = if (scene == "project-desk-unavailable") setOf("latch") else emptySet(),
+        projectLeads = if (projectScene && bound && scene != "project-list-empty") mapOf("latch" to lead) else emptyMap(),
+        sessionFollows = if (sourcesScene) listOf(codes.latch.core.SessionFollow("sample", "agt-1", "latch", listOf("sess-done"),
+          "both", "manual", false, listOf(codes.latch.core.SessionFollow.Notice("next", "sess-done", "run-done", "result", "2026-12-17T09:40:00Z")))) else emptyList(),
+        projectAgents = if (sourcesScene) listOf(ProjectAgent("agt-1", "安全审阅官", 1, false)) else if (projectScene && !offline) listOf(ProjectAgent("general", "研发统筹", 1, true), ProjectAgent("daily", "每日简报", 1, false)) else emptyList(),
+        projectDetail = if (projectScene) ProjectDetail(
+          lead, discussion, listOf("memory" to "流式消息在恢复连接后沿用原消息 ID"), "交付断线可恢复的跨设备工作台",
+          false, emptyList(), emptyList(),
+        ) else null,
+        sessions = if (scene == "project-list-empty") emptyList() else sampleSessions.mapNotNull { session ->
+          if (agentScene && session.id in setOf("sess-done", "sess-running")) session.copy(
+            workspaceId = "latch", evidenceProject = "latch", customAgentId = null, projectName = "星图工作台",
+            runId = if (session.id == "sess-done") "run-done" else "run-next",
+            title = if (session.id == "sess-done") "恢复阅读位置" else "验证空历史和被删记录")
+          else if (!projectScene) session.copy(workspaceId = "latch") else when (session.id) {
+            "sess-approval" -> session.copy(projectName = "星图工作台", workspaceId = "latch", title = "补齐离线重试的回归用例", boardGroup = "attention")
+            "sess-running" -> session.copy(projectName = "星图工作台", workspaceId = "latch", title = "核对任务切换时的草稿恢复",
+              boardGroup = "running", customAgentId = null, isTeamLead = false, teamMemberCount = 0)
+            "sess-done" -> session.copy(projectName = "星图工作台", workspaceId = "latch", title = "整理跨端接力的验收记录", boardGroup = "deliver")
+            else -> null
+          }
+        },
+        notifications = if (scene == "project-list-empty") emptyList() else if (projectScene) listOf(
+          NotificationBellItem("project-approval", "sess-approval", null, "补齐离线重试的回归用例", "等你批准操作", "approval")
+        ) else listOf(
           NotificationBellItem("n-1", "sess-approval", null, "升级 Android 双路径竞速与无抖动流式渲染", "等你批准操作", "approval"),
           NotificationBellItem("n-2", null, "agt-3", "架构协调官", "等你核对派发分工", "question"),
         ),
-        settledTurns = sampleTurns,
+        settledTurns = if (sourcesScene) emptyList() else sampleTurns, projectedTurns = sourceTurns,
         confirmedInlineFiles = setOf("ReconnectAndOutbox.kt", "ConversationProjection.kt"),
         changeTurns = listOf(
           ChangeTurnRecordItem("turn-1", "第 1 轮 · 协议竞速与重连状态机", 2, 412, 18, false, "done"),
@@ -380,7 +489,10 @@ object ScreensStage {
           QuotaMeterRow("cursor", "Cursor 快速额度", 28, "重置：19 天后", null, "normal"),
         ),
         usageTotalTokensText = "1,284,600 tokens",
-        workItems = listOf(
+        workItems = if (projectScene) listOf(
+          WorkBoardItem("itm_cccccccccccccccccccccc", "校对多设备切换的提示文案", "检查重连和权限变化的文案", "", "todo", null,
+            1, emptyList(), emptyList(), projectId = "latch"),
+        ) else listOf(
           WorkBoardItem("w-1", "验证 Android 双路径竞速与空闲升级", "连接临时 Host 跑通全链路", "已验证局域网直连胜出", "running", "high", 2, listOf("sess-running"), listOf("android"), 2),
           WorkBoardItem("w-2", "采集 StreamBench 与 ScrollBench 量化对比", "对照 765f117c 基线核查帧耗时", "", "todo", "mid", 1, emptyList(), listOf("perf"), 0),
           WorkBoardItem("w-3", "完成 :core 共享向量与新增单测", "", "JUnit 全部通过，0 警告", "done", "high", 3, listOf("sess-done"), listOf("protocol"), 1),
@@ -390,11 +502,20 @@ object ScreensStage {
         ),
         personalAgents = listOf(
           PersonalAgentItem("agt-3", "架构协调官", "统筹跨模块重构与并行代码派发", "先列边界影响，再给最小可验证切口", "claude-agent", "wisteria", "curly", "oval", 5, "sess-agt-chat", 2, "waiting", 1),
-          PersonalAgentItem("agt-1", "安全审阅官", "按 Latch 安全不变量核查 P0/P1 风险", "只报告可复现的边界缺陷，附文件行号", "codex", "pine", "square", "dot", 6, "sess-agt-chat", 1, "running", 1),
-          PersonalAgentItem("agt-2", "性能诊断师", "追踪流式重绘、帧耗时与中继吞吐表现", "输出 p50/p95 与重组次数定量对比", "antigravity", "slate", "angle", "arc", 4, null, 0, "idle", 0),
+          PersonalAgentItem("agt-1", "安全审阅官", "核查多设备接力时的权限与数据范围", "只报告可复现的边界缺陷，附文件行号", "codex", "pine", "square", "dot", 2, "sess-agt-chat", 2, "running", 1, dispatched = setOf("sess-done", "sess-running")),
+          PersonalAgentItem("agt-2", "性能诊断师", "检查输入响应与长会话的流畅度", "用数据说明变化。", "standard", "slate", "angle", "arc", 0, null, 0, "idle", 0,
+            phase = when (scene) {
+              "agent-starting" -> codes.latch.core.PersonalAgentChats.Phase.STARTING
+              "agent-unconfirmed" -> codes.latch.core.PersonalAgentChats.Phase.UNCONFIRMED
+              else -> codes.latch.core.PersonalAgentChats.Phase.EMPTY
+            }),
         ),
+        pendingWrite = if (scene == "agent-retry") codes.latch.android.model.PendingWriteBanner(
+          "sample", "首条消息待确认，请核对主聊天。", null, null, fromAgent = true,
+        ) else null,
         selectedAgentId = when (scene) {
-          "agent-chat", "agent-home" -> "agt-1"
+          "agent-first", "agent-starting", "agent-unconfirmed", "agent-retry" -> "agt-2"
+          "agent-chat", "agent-sources", "agent-home" -> "agt-1"
           else -> null
         },
         agentDetailTab = if (scene == "agent-home") AgentDetailTab.HOME else AgentDetailTab.CHAT,
@@ -402,11 +523,13 @@ object ScreensStage {
           AgentBatchItem(
             id = "batch-1",
             status = "running",
-            completedCount = 2,
+            revision = 2,
+            completedCount = 1,
             totalCount = 3,
             tasks = listOf(
-              AgentBatchTaskRow("bt-1", "核对 :core O(tail) 增量 Markdown", "running", "sess-team-child-1", "正在运行向量与长文档断言"),
-              AgentBatchTaskRow("bt-2", "多范围 Diff 与撤回接口联调", "done", "sess-done", "4 个文件改动已就绪"),
+              AgentBatchTaskRow("bt-1", "验证空历史与被删记录", "running", "sess-running", "正在核对恢复位置"),
+              AgentBatchTaskRow("bt-2", "恢复阅读位置", "completed", "sess-done", "4 个文件改动已就绪"),
+              AgentBatchTaskRow("bt-3", "整理验收清单", "queued", null, "等待前两项完成"),
             ),
           ),
         ),
@@ -420,7 +543,7 @@ object ScreensStage {
         automations = listOf(
           AutomationScheduleItem("auto-1", "每日供应链与边界巡检", "运行 check:quick 与 check:supply", "每天 09:00", true, "agt-1", "明天 09:00"),
         ),
-        appsCatalog = listOf(
+        appsCatalog = if (projectScene) emptyList() else listOf(
           AppCatalogItem(
             id = "release-guard:panel",
             pluginId = "release-guard",
@@ -437,7 +560,7 @@ object ScreensStage {
           AppInspectorDetail("release-guard:panel", documentCount = 12, storageBytes = 49_152L, diagnosticsSummary = null, diagnosticsCount = 0)
         } else null,
         topTab = when (scene) {
-          "agents", "agent-chat", "agent-home" -> TopTab.AGENTS
+          "agents", "agent-chat", "agent-sources", "agent-home", "agent-first", "agent-starting", "agent-unconfirmed", "agent-retry" -> TopTab.AGENTS
           "apps", "app-inspector" -> TopTab.APPS
           "settings" -> TopTab.SETTINGS
           else -> TopTab.CODE
@@ -447,7 +570,7 @@ object ScreensStage {
           "conversation", "approval", "question", "question-form", "dispatch" -> "sess-approval"
           "prompt-queue", "prompt-queue-paused" -> "sess-running"
           // Keep a different Code selection to exercise the Agent pane's own chat binding on tablets.
-          "agent-chat" -> "sess-approval"
+          "agent-chat", "agent-sources" -> "sess-approval"
           else -> null
         },
         queuedPrompts = promptQueue(scene),

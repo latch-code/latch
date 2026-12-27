@@ -51,7 +51,7 @@ describe('math syntax in replies', () => {
   })
 
   it('uses the full math path in its own live block and when the reply settles', () => {
-    const prefix = '`fixed`\n\n| 检查 | 结果 |\n| --- | --- |\n| 内容 | 正常 |\n\n'
+    const prefix = '`fixed`\n\n| 检查 | 结果 |\n| --- | --- |\n| 内容 | 正常 |\n\n| 项目 | 数量 |\n| --- | ---: |\n| 角色 | **四** |\n\n'
     const render = (text: string, streaming: boolean) => renderToStaticMarkup(createElement(MessageContent, { text, streaming }))
     markdown.mockClear()
     expect(render(prefix + '开始推导', true)).not.toContain('class="message-math"')
@@ -60,6 +60,9 @@ describe('math syntax in replies', () => {
     markdown.mockClear()
     const live = render(text, true)
     expect(markdown.mock.calls.map(([options]) => options.remarkPlugins?.includes(remarkMath))).toEqual([false, false, true])
+    expect(live.match(/<table>/gu)).toHaveLength(2)
+    expect(live).toContain('<td>正常</td>')
+    expect(live).toContain('<strong>四</strong>')
     expect(live).toContain('class="message-math"')
     markdown.mockClear()
     const settled = render(text, false)
@@ -116,6 +119,12 @@ describe('bounded rich rendering', () => {
     expect(line(`a${marks}${marks}`, `a${marks}`, marks)).toContain('hidden-char')
     expect(line(`a${marks}${marks}`, `a${marks}`, marks)).not.toContain('syn-keyword')
     expect(line('let\u202ex', 'let', '\u202ex')).toContain('\\u{202E}')
+    expect(line('let x', 'let', ' y')).not.toContain('syn-keyword')
+    expect(line('if (x < y)\t', 'if', ' (x < y)', '\t')).toContain('&lt;')
+    expect(line('a\x7fb', 'a', '\x7f', 'b')).toContain('\\u{007F}')
+    expect(line('a\rb', 'a', '\r', 'b')).toContain('\\u{000D}')
+    expect(line('a\u0000b', 'a', '\u0000', 'b')).toContain('\\u{0000}')
+    expect(line('a\u200bb', 'a', '\u200b', 'b')).toContain('\\u{200B}')
     expect(line('let x', 'let', ' x')).toContain('<span class="syn-keyword">let</span>')
   })
   it('accepts escaped TeX delimiters outside code and keeps currency and unclosed source readable', () => {

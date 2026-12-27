@@ -13,7 +13,7 @@ import type {
   SkillInfo,
   TaskSummary,
 } from '@latch-code/protocol'
-import { BUILTIN_DEFAULT_MODE, canPropose, GENERAL_AGENT_ID, outsideMemory } from '@latch-code/protocol'
+import { agentRoleInstructions, BUILTIN_DEFAULT_MODE, canPropose, GENERAL_AGENT_ID, outsideMemory } from '@latch-code/protocol'
 import { MODE_CONFIG_ID } from '@latch-code/core'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
@@ -377,6 +377,58 @@ export class AgentPlans {
     return this.build(agent, harnessId, scope === 'all', consultation)
   }
 
+  /** A room review receives the responding role, never the private chat's profile, memory, digest or skill journal. */
+  roomReviewContext(id: string, harnessId: string): AgentExecutionContext {
+    const agent = id === GENERAL_AGENT_ID ? this.options.agents.general() : this.options.agents.record(id)
+    if (!agent) throw new AppError(409, 'agent-unavailable', '这位成员已不可用，请重新核对回应人。')
+    assertAgentWorksHere(agent)
+    const harness = this.options.harness(harnessId)
+    if (!harness?.agentContext) throw new AppError(409, 'agent-unavailable', '这个 Harness 收不到评审指令。')
+    return agentContext({
+      delivery: harness.agentContext,
+      revision: this.options.agents.definitionHash(id),
+      ...(agent.tools ? { pluginIds: agent.tools } : {}),
+      skillIds: [],
+      brief: {
+        space: 'room-review',
+        agentName: agent.name,
+        engineName: harness.capabilities.display.label,
+        instructions: agentRoleInstructions(agent),
+        memories: [],
+        skillNames: [],
+      },
+    })
+  }
+
+  /** The project owns this conversation. No personal home, proposal channel, digest or fixed-chat owner follows it. */
+  projectContext(id: string, harnessId: string, personal: boolean, roleRevision?: number): AgentExecutionContext {
+    const agent = this.options.agents.record(id)
+    assertAgentWorksHere(agent)
+    if (agent.harnessId !== harnessId)
+      throw new AppError(409, 'project-harness-changed', '统筹 Agent 的 Harness 已改变，请在项目设置里开启新一期。')
+    if (personal || (roleRevision !== undefined && agent.revision === roleRevision)) {
+      const { agent: _agent, proposals: _proposals, ...context } = this.build(agent, harnessId, personal, false, true)
+      return context
+    }
+    const harness = this.options.harness(harnessId)
+    if (!harness?.agentContext) throw new AppError(409, 'agent-unavailable', '这个 Harness 收不到统筹指令。')
+    // Later personal edits have never been released to this project.
+    return agentContext({
+      delivery: harness.agentContext,
+      revision: this.options.agents.definitionHash(id),
+      ...(agent.tools ? { pluginIds: agent.tools } : {}),
+      skillIds: [],
+      brief: {
+        space: 'project',
+        agentName: agent.name,
+        engineName: harness.capabilities.display.label,
+        instructions: '你是本项目的统筹 Agent，名为「' + agent.name + '」。仅使用本项目的上下文。',
+        memories: [],
+        skillNames: [],
+      },
+    })
+  }
+
   /**
    * The explicit chat of the 通用 kept from an earlier version: its own context, and on a Harness that can call it,
    * `propose_memory`. Such a conversation records no `agent` (`TaskSummary.generalChat`), so its turns stay private.
@@ -520,7 +572,7 @@ export class AgentPlans {
     }
   }
 
-  private build(agent: CustomAgent, harnessId: string, personal: boolean, consultation = false): AgentExecutionContext {
+  private build(agent: CustomAgent, harnessId: string, personal: boolean, consultation = false, project = false): AgentExecutionContext {
     const harness = this.options.harness(harnessId)
     if (!harness?.agentContext) throw new AppError(409, 'agent-unavailable', '这个 Harness 收不到 Agent 的指令。')
     // 通用 kept its ID from before Agents had one of the shape sessions record, so its own sessions record none and
@@ -528,9 +580,11 @@ export class AgentPlans {
     const isNamedAgent = agent.id !== GENERAL_AGENT_ID
     const ref = isNamedAgent ? { agent: { customAgentId: agent.id } } : {}
     const facts =
-      personal && !agent.generalFactsOff && isNamedAgent ? generalFacts(this.generalMemories(), this.userProfileText()).facts : []
-    const digest = personal ? this.options.digest?.(agent.id) : undefined
-    const rooms = personal && isNamedAgent ? (this.options.roomsOf?.(agent.id) ?? []) : []
+      personal && !agent.generalFactsOff && isNamedAgent
+        ? generalFacts(this.generalMemories(), project ? undefined : this.userProfileText()).facts
+        : []
+    const digest = personal && !project ? this.options.digest?.(agent.id) : undefined
+    const rooms = personal && !project && isNamedAgent ? (this.options.roomsOf?.(agent.id) ?? []) : []
     const ownSkills = agent.ownSkills ?? []
     const methods =
       harness.skills === 'native'
@@ -549,19 +603,23 @@ ${skill.content}`,
       proposals: canPropose(harness),
       brief: {
         consultation,
-        identity: isNamedAgent,
+        ...(project ? { space: 'project' as const } : {}),
+        // Project roles contain only what the reviewed release showed, never a live private identity.
+        identity: isNamedAgent && !project,
         agentName: agent.name,
-        description: agent.description,
-        ...(agent.persona ? { persona: agent.persona } : {}),
+        ...(!project ? { description: agent.description } : {}),
+        ...(!project && agent.persona ? { persona: agent.persona } : {}),
         ...(rooms.length ? { rooms } : {}),
         engineName: harness.capabilities.display.label,
-        instructions: [agent.instructions, ...methods].filter(Boolean).join('\n\n'),
-        memories: this.options.agents.memories(agent.id),
+        instructions: [project ? agentRoleInstructions(agent) : agent.instructions, ...methods].filter(Boolean).join('\n\n'),
+        memories: project && !personal ? [] : this.options.agents.memories(agent.id),
         skillNames: harness.skills === 'server' ? [...this.skillNames(harness, agent.skills), ...ownSkills.map(skill => skill.name)] : [],
         ...(facts.length ? { facts } : {}),
         ...(digest ? { digest } : {}),
-        ...(agent.canUseGitHub && !agent.workComputer && !consultation ? { github: true } : {}),
-        ...(agent.canUseGitHub && agent.canDispatchCode && !agent.workComputer && !consultation ? { deliveryDraft: true } : {}),
+        ...((!project || personal) && agent.canUseGitHub && !agent.workComputer && !consultation ? { github: true } : {}),
+        ...((!project || personal) && agent.canUseGitHub && agent.canDispatchCode && !agent.workComputer && !consultation
+          ? { deliveryDraft: true }
+          : {}),
       },
     })
   }

@@ -7,7 +7,7 @@ import { latchEnv } from '@latch-code/host/env'
 import type { WorkItemAnswer, WorkThreadAnswer } from '@latch-code/protocol'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { checkPhoneTabs, noHorizontalOverflow, reachable } from './helpers/layout.ts'
 import { promptSelection, promptValue, setPromptSelection } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
@@ -70,7 +70,12 @@ it.each([320, 390, 768, 1100, 1440])('preserves the draft, caret and focus when 
     await enrollBrowser(page, testHost, { followSystemLanguage: true })
     await hasLanguage(page, 'en')
 
-    if (phone) await page.locator('.phone-list-head').getByRole('button', { name: 'New session', exact: true }).click()
+    if (phone) {
+      await checkPhoneTabs(page, 3)
+      await reachable(page.locator('.phone-tabs').getByRole('button', { name: 'Agents & chats', exact: true }))
+      await capture(page, width, 'en', 'navigation')
+      await page.locator('.phone-list-head').getByRole('button', { name: 'New session', exact: true }).click()
+    }
     const draft = page.locator('.workbench-home').getByRole('textbox').first()
     await draft.fill('draft to keep')
     const input = await draft.elementHandle()

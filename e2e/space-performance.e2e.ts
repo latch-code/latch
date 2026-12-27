@@ -11,35 +11,34 @@ import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, ful
 import { startTestHost } from './helpers/host.ts'
 import { showShelvesWhole } from './helpers/layout.ts'
 
-/** Measures frames after a real click, excluding Playwright's wait for a clickable button. */
-async function switchConversation(page: Page, control: Locator, text: string) {
+/** Shortcuts restore a conversation in both versions. A sidebar segment changes only the list now. */
+async function switchConversation(page: Page, control: Locator, text: string, code: boolean) {
   const timed = control.evaluate(
     (button, message) =>
       new Promise<{ switchMs: number; transcriptMs: number }>((resolve, reject) => {
-        button.addEventListener(
-          'click',
-          event => {
-            const start = event.timeStamp
-            let selectedAt: number | undefined
-            function measure() {
-              const elapsed = performance.now() - start
-              if (selectedAt === undefined && button.getAttribute('aria-checked') === 'true') selectedAt = elapsed
-              if (selectedAt !== undefined && document.querySelector('.transcript-shell')?.textContent?.includes(message)) {
-                const switchMs = selectedAt
-                requestAnimationFrame(() => resolve({ switchMs, transcriptMs: performance.now() - start }))
-              } else if (elapsed > 10_000) reject(new Error('The destination conversation did not appear'))
-              else requestAnimationFrame(measure)
-            }
-            requestAnimationFrame(measure)
-          },
-          { capture: true, once: true },
-        )
+        function pressed(event: KeyboardEvent) {
+          if (event.code !== 'Digit1' && event.code !== 'Digit2') return
+          document.removeEventListener('keydown', pressed, true)
+          const start = event.timeStamp
+          let selectedAt: number | undefined
+          function measure() {
+            const elapsed = performance.now() - start
+            if (selectedAt === undefined && button.getAttribute('aria-checked') === 'true') selectedAt = elapsed
+            if (selectedAt !== undefined && document.querySelector('.transcript-shell')?.textContent?.includes(message)) {
+              const switchMs = selectedAt
+              requestAnimationFrame(() => resolve({ switchMs, transcriptMs: performance.now() - start }))
+            } else if (elapsed > 10_000) reject(new Error('The destination conversation did not appear'))
+            else requestAnimationFrame(measure)
+          }
+          requestAnimationFrame(measure)
+        }
+        document.addEventListener('keydown', pressed, true)
         button.setAttribute('data-measuring-switch', '')
       }),
     text,
   )
   await page.locator('[data-measuring-switch]').waitFor({ state: 'attached' })
-  await control.click()
+  await page.keyboard.press(code ? 'Meta+Shift+Digit1' : 'Meta+Shift+Digit2')
   const result = await timed
   await control.evaluate(button => button.removeAttribute('data-measuring-switch'))
   return result
@@ -154,8 +153,8 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
       await page.locator('#session-navigation [data-task-id="' + sessionId + '"]').click()
       const transcript = page.locator('.transcript-shell')
       await transcript.getByText(codePrompt, { exact: true }).first().waitFor()
-      const control = (name: string) => page.getByRole('radio', { name, exact: true }).filter({ visible: true }).first()
-      await control('我的 Agent').click()
+      const control = (name: string) => page.locator('#session-navigation .space-switch [role="radio"]').nth(name === 'Code' ? 0 : 1)
+      await page.keyboard.press('Meta+Shift+Digit2')
       await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').first().click()
       const input = page.getByRole('textbox', { name: '给通用发消息', exact: true })
       await input.fill(generalPrompt)
@@ -173,7 +172,7 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
         await page.waitForTimeout(250)
         snapshots = 0
         details = 0
-        const result = await switchConversation(page, control(space), code ? codePrompt : generalPrompt)
+        const result = await switchConversation(page, control(space), code ? codePrompt : generalPrompt, code)
         await page.waitForTimeout(250)
         const rows = page.locator('#session-navigation .session-item')
         if (code) expect(await rows.count()).toBe(60)
@@ -186,7 +185,7 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
           heap.push({ switches: i + 1, usedSize, nodes, jsEventListeners })
         }
       }
-      await control('Code').click()
+      await page.keyboard.press('Meta+Shift+Digit1')
       await transcript.getByText(codePrompt, { exact: true }).first().waitFor()
       const keys = await measureTyping(page)
       const label = process.env.LATCH_SPACE_LABEL ?? 'local'

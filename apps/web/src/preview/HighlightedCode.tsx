@@ -26,7 +26,11 @@ export const hasHighlightedTokens = (source: string, language: string | undefine
 export function useHighlightedTokens(source: string, language?: string, enabled = true): SyntaxLines | undefined {
   // A grammar splits lines on either ending and keeps neither, and each line must read back as this text.
   const code = source.replaceAll('\r\n', '\n')
-  const [value, setValue] = useState<{ code: string; language: string; lines: SyntaxLines }>()
+  const [value, setValue] = useState<{ code: string; language: string; lines: SyntaxLines } | undefined>(() => {
+    if (!enabled || !language) return undefined
+    const lines = scheduler.peek(code, language)
+    return lines ? { code, language, lines } : undefined
+  })
   const asked = useRef(code)
   const current = value && value.code === code && value.language === language ? value.lines : undefined
   const known = enabled && language && !current ? scheduler.peek(code, language) : undefined
@@ -37,7 +41,11 @@ export function useHighlightedTokens(source: string, language?: string, enabled 
     let cancel: (() => void) | undefined
     const ask = () => {
       cancel = scheduler.request(code, language, lines => {
-        if (lines) setValue({ code, language, lines })
+        // A cache hit still refreshes recency. It need not redraw the same tokens.
+        if (lines)
+          setValue(previous =>
+            previous?.lines === lines && previous.code === code && previous.language === language ? previous : { code, language, lines },
+          )
       })
     }
     if (!changed) {
@@ -186,20 +194,20 @@ export function HighlightedCode({
  * A token boundary can cut a run of marks or an emoji sequence, which `VisibleText` must see whole to decide what to
  * mark. A line whose tokens would show anything else than the whole line stays whole.
  */
-const readsAsLine = (text: string, tokens: SyntaxLines[number]) =>
-  tokens.map(token => token.text).join('') === text
-  && tokens.map(token => escapeHiddenCharacters(token.text)).join('') === escapeHiddenCharacters(text)
-
 export function SyntaxLine({ text, tokens }: { text: string; tokens?: SyntaxLines[number] }) {
-  return tokens && readsAsLine(text, tokens) ? (
+  if (!tokens || tokens.map(token => token.text).join('') !== text) return <VisibleText text={text} />
+  // A split cannot hide anything in printable ASCII and tabs. Non-ASCII text and
+  // control characters still go through the full line and token-level checks.
+  const printable = /^[\t -~]*$/u.test(text)
+  if (!printable && tokens.map(token => escapeHiddenCharacters(token.text)).join('') !== escapeHiddenCharacters(text))
+    return <VisibleText text={text} />
+  return (
     <>
       {tokens.map((token, i) => (
         <span className={`syn-${token.role}`} key={i}>
-          <VisibleText text={token.text} />
+          {printable ? token.text : <VisibleText text={token.text} />}
         </span>
       ))}
     </>
-  ) : (
-    <VisibleText text={text} />
   )
 }

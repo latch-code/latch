@@ -57,6 +57,7 @@ import {
   type SteerOptions,
   type SteerOutcome,
 } from '@latch-code/sdk'
+import type { HostProjectMembership as ProjectCoordinatorMembership } from './project-coordinators.ts'
 import { notSentConfig } from './config-requests.ts'
 import { harnessFacts, trustOf, type HarnessKind, type HarnessTrust } from './harness-trust.ts'
 import { deepFreezePlain, isDeepFrozen } from './task-content.ts'
@@ -115,6 +116,7 @@ export interface HubCreateInput extends CreateTaskInput {
   reviewOf?: SessionReviewMembership
   /** Kept in the Host's session metadata so a room backing session is marked before its first SSE event leaves the hub. */
   roomOf?: AgentRoomMembership
+  projectCoordinatorOf?: ProjectCoordinatorMembership
   /** Host-only provenance, written with the seeded session's first metadata. */
   historyImport?: ImportedMeta
   initialTitle?: string
@@ -372,9 +374,11 @@ export class HarnessHub implements Bridge {
     automation: boolean
     reviewOf: SessionReviewMembership | undefined
     roomOf: AgentRoomMembership | undefined
+    projectCoordinatorOf: ProjectCoordinatorMembership | undefined
   }>()
   private readonly reviewMembers = new Map<string, SessionReviewMembership>()
   private readonly roomMembers = new Map<string, AgentRoomMembership>()
+  private readonly projectMembers = new Map<string, ProjectCoordinatorMembership>()
   /** Sessions with a turn nobody pressed on its way (`holdUnattended`), by how many holds are open. */
   private readonly unattendedTurns = new Map<string, number>()
   private readonly personalOwners = new Map<string, NonNullable<TaskSummary['personal']>>()
@@ -1180,6 +1184,7 @@ export class HarnessHub implements Bridge {
       forkOf,
       reviewOf,
       roomOf,
+      projectCoordinatorOf,
       historyImport,
       initialTitle,
       automationId,
@@ -1232,7 +1237,14 @@ export class HarnessHub implements Bridge {
     const result = await this.accept(entry as Member, bridge =>
       withHarnessPromptSource({ method: 'create', requestId: input.requestId, text: input.prompt }, () =>
         this.creatingTask.run(
-          { workspaceId, agentId: input.agentContext?.agent?.customAgentId, automation: automationId !== undefined, reviewOf, roomOf },
+          {
+            workspaceId,
+            agentId: input.agentContext?.agent?.customAgentId,
+            automation: automationId !== undefined,
+            reviewOf,
+            roomOf,
+            projectCoordinatorOf,
+          },
           () => {
             this.options.assertAgentWorksHere?.(input.agentContext?.agent?.customAgentId)
             authorizeMention?.()
@@ -1251,6 +1263,7 @@ export class HarnessHub implements Bridge {
     }
     if (reviewOf) this.reviewMembers.set(result.sessionId, structuredClone(reviewOf))
     if (roomOf) this.roomMembers.set(result.sessionId, structuredClone(roomOf))
+    if (projectCoordinatorOf) this.projectMembers.set(result.sessionId, structuredClone(projectCoordinatorOf))
     if (historyImport && reserved === result.sessionId) this.rememberImport(result.sessionId, historyImport)
     if (!input.seed && !input.teamLeadWait) this.options.onSessionActive?.(result.sessionId)
     // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
@@ -1315,6 +1328,7 @@ export class HarnessHub implements Bridge {
       || Boolean(forkOf)
       || Boolean(reviewOf)
       || Boolean(roomOf)
+      || Boolean(projectCoordinatorOf)
       || Boolean(historyImport)
     if (needsMetaWrite) {
       // Coalesce all create-time session metadata into one atomic write so starting a session does not stack fsyncs.
@@ -1378,6 +1392,9 @@ export class HarnessHub implements Bridge {
             ...(forkOf && !current.forkOf ? { forkOf, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
             ...(reviewOf && !current.reviewOf ? { reviewOf: structuredClone(reviewOf) } : {}),
             ...(roomOf && !current.roomOf ? { roomOf: structuredClone(roomOf) } : {}),
+            ...(projectCoordinatorOf && !current.projectCoordinatorOf
+              ? { projectCoordinatorOf: structuredClone(projectCoordinatorOf) }
+              : {}),
             ...(historyImport && !current.imported ? { imported: historyImport } : {}),
           }
         })
@@ -1387,7 +1404,7 @@ export class HarnessHub implements Bridge {
         .catch(error => {
           if (error instanceof AppError && error.code === 'request-conflict') throw error
           if (input.pluginCreation) throw new AppError(503, 'plugin-creation-unknown', '创造会话的归属尚未确认，请重试同一次提交。')
-          if (needsAgentWrite || needsGeneralWrite || forkOf || historyImport) throw error
+          if (needsAgentWrite || needsGeneralWrite || projectCoordinatorOf || forkOf || historyImport) throw error
           this.log(`会话 ${result.sessionId} 的元数据写入失败：${message(error)}`)
         })
     } else {
@@ -1432,12 +1449,19 @@ export class HarnessHub implements Bridge {
     await this.meta.update(sessionId, current => ({ ...current, personal: structuredClone(owner) }))
   }
 
+  projectCoordinatorOf(sessionId: string): ProjectCoordinatorMembership | undefined {
+    const member = this.projectMembers.get(sessionId) ?? this.meta.get(sessionId)?.projectCoordinatorOf
+    return member && { ...member }
+  }
+
   /** Whether reading the session takes the agent data scope, without asking the driver. */
   agentPrivate(sessionId: string): boolean {
     const meta = this.meta.get(sessionId)
     return (
       this.briefSessions.has(sessionId)
       || !!meta?.agentPrivate
+      || !!meta?.projectCoordinatorOf
+      || this.projectMembers.has(sessionId)
       // Brought in from outside Latch's authority: it may hold anything the person ever pasted there.
       || !!meta?.imported
       || !!meta?.automationId
@@ -2202,6 +2226,7 @@ export class HarnessHub implements Bridge {
     this.routes.delete(sessionId)
     this.reviewMembers.delete(sessionId)
     this.roomMembers.delete(sessionId)
+    this.projectMembers.delete(sessionId)
     this.dropImport(sessionId)
     // The session is already gone; a stale overlay entry is harmless, a reported failure would mislead.
     if (this.meta.has(sessionId)) await this.meta.remove(sessionId).catch(error => this.log(`会话设置清理失败：${message(error)}`))
@@ -2468,6 +2493,7 @@ export class HarnessHub implements Bridge {
       teamOf: _teamOf,
       reviewOf: _reviewOf,
       roomOf: _roomOf,
+      projectCoordinatorOf: _projectCoordinatorOf,
       runId,
       live,
       modelRoute,
@@ -2560,6 +2586,14 @@ export class HarnessHub implements Bridge {
     }
     const roomOf = this.roomOf(summary.id)
     if (roomOf) presented.roomOf = roomOf
+    if (creating?.projectCoordinatorOf && !this.projectMembers.has(summary.id) && !meta && !this.routes.has(summary.id))
+      this.projectMembers.set(summary.id, structuredClone(creating.projectCoordinatorOf))
+    const membership = this.projectMembers.get(summary.id) ?? meta?.projectCoordinatorOf
+    if (membership) {
+      const { startRequestId: _projectOrigin, ...visible } = membership
+      presented.projectCoordinatorOf = visible
+      presented.agentPrivate = true
+    }
     const board = this.options.board?.(presented, {
       ...(meta?.attended ? { attended: { ...meta.attended } } : {}),
       pr: meta?.pr !== undefined,

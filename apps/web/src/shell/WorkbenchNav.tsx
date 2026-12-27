@@ -1,10 +1,10 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { Store } from 'lucide-react'
+import { Store, Flag, Columns3 } from 'lucide-react'
+import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import type { ComponentProps } from 'react'
 import {
   Button,
-  OverviewGlyph,
-  ScheduleGlyph,
+  Count,
   IconButton,
   NewSessionGlyph,
   SearchGlyph,
@@ -22,7 +22,7 @@ import {
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
 import type { ConnectionStatus } from '../core/useHarness.ts'
-import { ShellNewAgent, SpaceButtons, shellOverview, shellSpaces } from './SpaceNav.tsx'
+import { WORK_NAV } from './SpaceNav.tsx'
 import { BrandMark } from '../components/ui.tsx'
 import { ComputerChip, SidebarComputerTrigger } from '../components/Computers.tsx'
 import { CONNECTION_WORDS, connectionTransport } from '../core/computers.ts'
@@ -33,7 +33,6 @@ import { computerName } from '../core/securityCopy.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
-import { ViewSwitch } from './ViewSwitch.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { SHELL_COPY } from './copy.ts'
@@ -41,10 +40,8 @@ import { SHELL_COPY } from './copy.ts'
 const COPY = defineCopy(
   {
     nav: '工作台导航',
-    overview: '总览',
     newSession: '新建会话',
     search: '搜索',
-    scheduled: '定时任务',
     sessions: '打开会话列表',
     settings: '设置',
     online: (count: number) => `${count} 台在线`,
@@ -52,10 +49,8 @@ const COPY = defineCopy(
   },
   {
     nav: 'Workbench navigation',
-    overview: 'Overview',
     newSession: 'New session',
     search: 'Search',
-    scheduled: 'Scheduled tasks',
     sessions: 'Open session list',
     settings: 'Settings',
     online: (count: number) => `${count} online`,
@@ -65,61 +60,63 @@ const COPY = defineCopy(
 
 /** On tablets the project tree is a drawer beside a persistent 60px navigation rail. */
 export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWaiting: number }) {
-  const spaces = shellSpaces(shell)
-  const home = shellOverview(shell)
-  const inAgents = spaces?.space === 'agents'
-  const showViewSwitch = !shell.board && shell.route.entry === 'sessions' && !shell.marketplace
+  const { tabletRail, sidebarToggle, route, marketplace, board, drawer, inbox, sidebarLens } = shell
+  const openList = (lens: 'code' | 'agents') => {
+    shell.setLens(lens)
+    drawer.show()
+  }
   return (
     // Under a page the rail's column is the page's own list: nothing here is in the focus order then.
     <nav
+      ref={tabletRail}
       className="workbench-tablet-rail"
       aria-label={COPY.nav}
-      inert={(shell.route.entry !== 'sessions' && !shell.marketplace) || shell.board || undefined}>
+      inert={(route.entry !== 'sessions' && !marketplace) || board || undefined}>
       <span className="workbench-rail-brand">
         <BrandMark size={24} />
       </span>
-      {showViewSwitch && (
-        <ViewSwitch
-          className="shell-view-switch tablet-rail-view-switch"
-          icons
-          value={shell.preferences.workView}
-          waiting={boardWaiting}
-          onView={shell.showView}
-        />
-      )}
-      {spaces && <SpaceButtons {...spaces} />}
-      {home && <IconButton label={COPY.overview} icon={OverviewGlyph} pressed={home.active} onClick={home.open} />}
-      {inAgents ? (
-        <ShellNewAgent shell={shell} compact />
-      ) : (
-        <IconButton label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startOnStage} />
-      )}
-      <IconButton label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
-      {inAgents && shell.catalog?.features?.automations && (
+      <IconButton
+        icon={Flag}
+        label={WORK_NAV.inbox}
+        pressed={!!route.inbox}
+        badge={inbox.length ? <Count tone="warn" value={inbox.length} /> : undefined}
+        onClick={() => shell.visitInbox()}
+      />
+      <IconButton
+        ref={sidebarToggle}
+        label={COPY.sessions}
+        tooltip={WORK_NAV.code}
+        icon={PanelLeftGlyph}
+        aria-controls="session-navigation"
+        aria-expanded={drawer.open && sidebarLens === 'code'}
+        onClick={() => openList('code')}
+      />
+      {shell.entries.includes('agents') && (
         <IconButton
-          label={COPY.scheduled}
-          icon={ScheduleGlyph}
-          pressed={shell.route.entry === 'agents' && shell.route.schedules === true}
-          onClick={shell.openAgentSchedules}
+          label={WORK_NAV.agents}
+          icon={AgentsGlyph}
+          aria-controls="session-navigation"
+          aria-expanded={drawer.open && sidebarLens === 'agents'}
+          onClick={() => openList('agents')}
         />
       )}
+      <IconButton
+        icon={Columns3}
+        label={WORK_NAV.board}
+        badge={boardWaiting ? <Count tone="warn" value={boardWaiting} /> : undefined}
+        onClick={() => shell.openBoard()}
+      />
+      <IconButton label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startOnStage} />
+      <IconButton label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
       {shell.canBrowseMarketplace && (
         <IconButton
           label={SHELL_COPY.marketplace}
           icon={Store}
-          aria-current={shell.marketplace ? 'page' : undefined}
+          aria-current={marketplace ? 'page' : undefined}
           data-marketplace-nav=""
           onClick={shell.openMarketplace}
         />
       )}
-      <IconButton
-        ref={shell.sidebarToggle}
-        label={COPY.sessions}
-        icon={PanelLeftGlyph}
-        aria-controls="session-navigation"
-        aria-expanded={shell.drawer.open}
-        onClick={() => shell.drawer.show()}
-      />
       <span className="workbench-rail-spacer" />
       {shell.access.scopes.has('view') && <UsageEntry />}
       {shell.entries.includes('settings') && (

@@ -26,7 +26,8 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   await page.reload()
   await connected(page)
 }
-const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
+const place = (page: Page, name: 'Code' | '我的 Agent') =>
+  page.getByRole('radio', { name: name === 'Code' ? '项目与代码' : 'Agent 与聊天室', exact: true }).first()
 const shot = async (page: Page, name: string) => {
   await motionEnded(page)
   await page.screenshot({ path: join(OUT, `${name}.png`) })
@@ -78,9 +79,12 @@ const jpeg = async (page: Page): Promise<Buffer> =>
 async function openProfile(page: Page, agent: CustomAgent, width: number) {
   const phone = width < 768
   if (phone)
-    await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
   else if (width < 1024)
-    await page.getByRole('navigation', { name: '工作台导航', exact: true }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    await page
+      .getByRole('navigation', { name: '工作台导航', exact: true })
+      .getByRole('button', { name: 'Agent 与聊天室', exact: true })
+      .click()
   else await place(page, '我的 Agent').click()
   const roster = page.getByRole('list', { name: '我的 Agent', exact: true })
   await roster.locator(`[data-agent-id="${agent.id}"]`).click()
@@ -188,8 +192,17 @@ it('an Agent is exported to a file after a look at what it holds, and imported f
         // A file that is not one is refused before anything is shown.
         await upload({ ...file, version: 2 })
         await expect.poll(() => importPage.textContent()).toContain('不能导入')
+        // Review all free text that affects future replies, including working boundaries, before deciding to import.
+        const persona = { style: 'concise', response: 'evidence', voice: '列出来源', boundaries: '未确认前不发布。' }
+        await upload({ ...file, version: 2, agent: { ...file.agent, instructions: '只引用已核实的材料。', persona } })
+        await expect.poll(() => importPage.textContent()).toContain(persona.boundaries)
+        for (const word of ['极简干练', '先区分已经验证的结果', persona.voice]) expect(await importPage.textContent()).toContain(word)
+        await noHorizontalOverflow(page)
+        expect(await page.getByRole('heading', { name: '导入 Agent', exact: true }).count()).toBe(1)
+        await shot(page, `import-role-${tag}`)
         // The real file: what it holds, then one write.
         await upload(file)
+        await expect.poll(() => importPage.textContent()).not.toContain(persona.boundaries)
         await expect.poll(() => importPage.textContent()).toContain('记忆 · 1')
         const text = (await importPage.textContent())!
         for (const words of ['资料助手', '先给结论', '项目都用 pnpm', '文件标注：用户', '定时 · 1', '导入后是关的', '已有同名，会新建一个'])

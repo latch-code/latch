@@ -2,7 +2,10 @@ import { useMemo, useState } from 'react'
 
 import {
   AGENT_VOICE_STYLES,
-  COLLEAGUE_COMMUNICATION_RULES,
+  AGENT_PERSONA_LIMITS,
+  colleagueCommunicationRules,
+  responseStyleGuide,
+  type CustomAgent,
   compileIdentityMarkdown,
   voiceStyleGuide,
   type AgentPersona,
@@ -24,7 +27,8 @@ import {
   useUiLocale,
 } from '@latch-code/ui'
 import { currentLocale, defineCopy, formatNumber } from '../core/i18n.ts'
-import { cleanPersona } from './model.ts'
+import type { TrialAccess } from './RoleAccess.tsx'
+import { RoleTrial } from './RoleTrial.tsx'
 
 function activeLang(): 'zh' | 'en' {
   return currentLocale().toLowerCase().startsWith('en') ? 'en' : 'zh'
@@ -47,6 +51,7 @@ const COPY = defineCopy(
     sameSourceBadge: '与会话指令同源',
     kvRole: '身份定位',
     kvTone: '沟通基调',
+    kvResponse: '回答顺序',
     kvVoice: '性格口吻',
     kvSpace: '所在空间',
     defaultSpace: '1v1 专属对话',
@@ -75,6 +80,7 @@ const COPY = defineCopy(
     sameSourceBadge: 'Synced with session instructions',
     kvRole: 'Role',
     kvTone: 'Speaking tone',
+    kvResponse: 'Response order',
     kvVoice: 'Voice',
     kvSpace: 'Active spaces',
     defaultSpace: '1-on-1 direct chat',
@@ -174,7 +180,7 @@ export function IdentityContractDialog({
   const agentName = name.trim() || COPY.unnamed
   const duty = description?.trim() ?? ''
   const effectiveStyle = persona?.style ?? 'colleague'
-  const styleGuide = voiceStyleGuide(effectiveStyle, locale)
+  const styleGuide = voiceStyleGuide(effectiveStyle, locale, persona?.response)
   const voice = persona?.voice?.trim() ?? ''
   const boundaries = persona?.boundaries?.trim() ?? ''
   const workInstructions = instructions?.trim() ?? ''
@@ -237,6 +243,12 @@ export function IdentityContractDialog({
           <dd>{duty ? `${agentName} · ${duty}` : agentName}</dd>
           <dt>{COPY.kvTone}</dt>
           <dd>{`${styleGuide.label} — ${styleGuide.rule}`}</dd>
+          {persona?.response && (
+            <>
+              <dt>{COPY.kvResponse}</dt>
+              <dd>{responseStyleGuide(persona.response, locale)}</dd>
+            </>
+          )}
           {voice && (
             <>
               <dt>{COPY.kvVoice}</dt>
@@ -251,7 +263,7 @@ export function IdentityContractDialog({
           <h4>{COPY.contractHead}</h4>
           <ul>
             {(locale === 'zh'
-              ? COLLEAGUE_COMMUNICATION_RULES.map(rule => rule.replace(/^-\s*/u, ''))
+              ? colleagueCommunicationRules(persona?.response).map(rule => rule.replace(/^-\s*/u, ''))
               : [
                   'Speak in first person as a real teammate; avoid narrating internal skill file paths, MCP server names, or mechanical filtering steps.',
                   'Check Latch collaborative room history via search_own_chat and recall_memory before guessing outside channels.',
@@ -302,6 +314,8 @@ export function PersonaStudioFields({
   instructions,
   rooms,
   disabled,
+  trialAvatar,
+  trialAccess,
   compact = false,
   onChange,
 }: {
@@ -311,6 +325,8 @@ export function PersonaStudioFields({
   instructions?: string | undefined
   rooms?: readonly string[] | undefined
   disabled: boolean
+  trialAvatar?: CustomAgent['avatar'] | 'unknown' | undefined
+  trialAccess?: TrialAccess | undefined
   compact?: boolean | undefined
   onChange: (next: AgentPersona | undefined) => void
 }) {
@@ -319,7 +335,7 @@ export function PersonaStudioFields({
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
   const activeStyle: AgentVoiceStyle = persona?.style ?? 'colleague'
-  const activeGuide = voiceStyleGuide(activeStyle, locale)
+  const activeGuide = voiceStyleGuide(activeStyle, locale, persona?.response)
   const styleOptions = useMemo(
     () =>
       AGENT_VOICE_STYLES.map(style => ({
@@ -330,8 +346,8 @@ export function PersonaStudioFields({
   )
   const patchPersona = (patch: Partial<AgentPersona>) => {
     const merged: AgentPersona = { ...persona, ...patch }
-    // Keep explicit 'colleague' only if user picked it or filled other fields; clearing everything returns undefined.
-    onChange(cleanPersona(merged))
+    // Preserve spaces and line breaks while typing. Forms normalize the draft before saving.
+    onChange(merged.style || merged.response || merged.voice || merged.boundaries ? merged : undefined)
   }
   const hasVoiceDetails = Boolean(persona?.voice?.trim() || persona?.boundaries?.trim())
   const compactMeta = !detailsOpen
@@ -361,6 +377,19 @@ export function PersonaStudioFields({
         />
       </div>
 
+      {trialAvatar && (
+        <RoleTrial
+          name={name}
+          description={description ?? ''}
+          instructions={instructions ?? ''}
+          avatar={trialAvatar}
+          access={trialAccess}
+          value={persona}
+          change={onChange}
+          disabled={disabled}
+        />
+      )}
+
       {compact ? (
         <div className="helper-fold agent-persona-fold">
           <FoldHeader
@@ -374,7 +403,7 @@ export function PersonaStudioFields({
               <TextField
                 label={COPY.voiceLabel}
                 value={persona?.voice ?? ''}
-                maxLength={160}
+                maxLength={AGENT_PERSONA_LIMITS.voice}
                 placeholder={COPY.voicePlaceholder}
                 disabled={disabled}
                 onChange={event => patchPersona({ voice: event.target.value.replaceAll('\n', ' ') })}
@@ -383,7 +412,7 @@ export function PersonaStudioFields({
                 label={COPY.boundariesLabel}
                 value={persona?.boundaries ?? ''}
                 rows={2}
-                maxLength={2000}
+                maxLength={AGENT_PERSONA_LIMITS.boundaries}
                 placeholder={COPY.boundariesPlaceholder}
                 disabled={disabled}
                 onChange={event => patchPersona({ boundaries: event.target.value })}
@@ -397,7 +426,7 @@ export function PersonaStudioFields({
           <TextField
             label={COPY.voiceLabel}
             value={persona?.voice ?? ''}
-            maxLength={160}
+            maxLength={AGENT_PERSONA_LIMITS.voice}
             placeholder={COPY.voicePlaceholder}
             disabled={disabled}
             onChange={event => patchPersona({ voice: event.target.value.replaceAll('\n', ' ') })}
@@ -406,7 +435,7 @@ export function PersonaStudioFields({
             label={COPY.boundariesLabel}
             value={persona?.boundaries ?? ''}
             rows={2}
-            maxLength={2000}
+            maxLength={AGENT_PERSONA_LIMITS.boundaries}
             placeholder={COPY.boundariesPlaceholder}
             disabled={disabled}
             onChange={event => patchPersona({ boundaries: event.target.value })}

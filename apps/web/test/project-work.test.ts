@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  CODE_SESSION_INSPECT_RESULT_SOURCE,
+  CODE_SESSION_INSPECT_TOOL_NAME,
   PROJECT_SESSIONS_LIMIT,
   PROJECT_SESSIONS_RESULT_SOURCE,
   PROJECT_SESSIONS_TOOL_NAME,
@@ -19,7 +21,14 @@ import {
   projectWorkIndex,
   recentProjectQuestion,
 } from '../src/agents/projectWork.ts'
-import { projectSessionResults } from '../src/conversation/ProjectSessionSources.tsx'
+import {
+  answerExcerpt,
+  currentTurnEvidence,
+  inlineSessionResults,
+  inspectionChanged,
+  projectSessionResults,
+} from '../src/conversation/projectSessionResults.ts'
+import { destinationChoices, destinationMatches } from '../src/agents/collaboration/sourcePresentation.ts'
 import { storageDeviceKey } from '../src/core/deviceStorageScope.ts'
 import {
   forgetProjectReadingMarks,
@@ -191,6 +200,109 @@ describe('project work', () => {
     expect(ids).toEqual(['visible', 'other', 'private', 'missing'])
     expect(ids.flatMap(sessionId => projectSourceTask(index, { projectId: project.id, sessionId })?.title ?? [])).toEqual(['visible'])
     expect(projectSourceTask(projectWorkIndex([], [project, other]), { projectId: project.id, sessionId: 'visible' })).toBeUndefined()
+  })
+
+  it('keeps the original scope and timestamp only for matching completed inspection tools', () => {
+    const inspected = {
+      source: CODE_SESSION_INSPECT_RESULT_SOURCE,
+      status: 'ok',
+      project: { id: project.id },
+      sessionId: 'visible',
+      part: 'recent_turns',
+      updatedAt: new Date(now).toISOString(),
+    }
+    const config = { toolName: CODE_SESSION_INSPECT_TOOL_NAME }
+    const rows = projectSessionResults([
+      tool(inspected),
+      tool(lookup('visible'), config),
+      tool({ ...inspected, part: 'future' }, config),
+      tool({ ...inspected, updatedAt: 'bad' }, config),
+      tool({ ...inspected, runId: [] }, config),
+      tool(inspected, { ...config, role: 'assistant' }),
+      tool(inspected, { ...config, state: 'running' }),
+      tool(inspected, { toolName: 'mcp__latch-browser__' + CODE_SESSION_INSPECT_TOOL_NAME }),
+    ])
+    expect(rows).toEqual([
+      {
+        messageId: 'tool:code',
+        projectId: project.id,
+        partial: false,
+        sessionIds: ['visible'],
+        inspection: { part: 'recent_turns', updatedAt: inspected.updatedAt },
+      },
+    ])
+    const current = { updatedAt: inspected.updatedAt, runId: 'new-turn' }
+    const receipt = projectSessionResults([tool({ ...inspected, runId: 'earlier-turn' }, config)])[0]!.inspection!
+    expect(inspectionChanged(current, receipt)).toBe(true)
+    expect(inspectionChanged(current, { ...receipt, runId: 'new-turn' })).toBe(false)
+    expect(inspectionChanged(current, rows[0]!.inspection!)).toBe(false)
+    expect(inspectionChanged({ ...current, updatedAt: new Date(now + 1).toISOString() }, rows[0]!.inspection!)).toBe(true)
+  })
+
+  it('separates a session opened this turn from sessions only seen in a later listing', () => {
+    const prompt = tool({}, { role: 'user' })
+    const inspect = tool(
+      {
+        source: CODE_SESSION_INSPECT_RESULT_SOURCE,
+        status: 'ok',
+        project: { id: project.id },
+        sessionId: 'seen',
+        part: 'summary',
+        summary: 'Known facts',
+        updatedAt: new Date(now).toISOString(),
+      },
+      { toolName: CODE_SESSION_INSPECT_TOOL_NAME },
+    )
+    const list = tool(lookup('listed', 'seen'))
+    expect(currentTurnEvidence([inspect, list]).sources).toEqual([])
+    const evidence = currentTurnEvidence([tool(lookup('prior')), prompt, inspect, list, list, list, list])
+    expect(evidence.sources).toMatchObject([
+      { sessionId: 'seen', inspection: { excerpt: 'Known facts' } },
+      { sessionId: 'listed', inspection: undefined },
+    ])
+    expect(evidence.truncated).toBe(false)
+    expect(inlineSessionResults([inspect, list]).map(r => r.sessionIds)).toEqual([['seen'], ['listed']])
+    expect(inlineSessionResults([list, inspect]).map(r => r.sessionIds)).toEqual([['listed'], ['seen']])
+    expect(inlineSessionResults([inspect, tool(lookup('seen'))])).toHaveLength(1)
+    const limited = inlineSessionResults([inspect, tool({ ...lookup('seen'), hasMore: true })])
+    expect(limited.at(-1)?.hasMore).toBe(true)
+    expect(limited.flatMap(r => r.sessionIds)).toEqual(['seen'])
+    const repeated = inlineSessionResults([inspect, list, list, list, list])
+    expect(repeated.map(r => r.sessionIds)).toEqual([['seen'], ['listed']])
+    expect(repeated[0]?.inspection?.part).toBe('summary')
+    const partial = inlineSessionResults([list, inspect, tool({ ...lookup('seen', 'listed', 'third'), partial: true })])
+    expect(partial.flatMap(r => r.sessionIds).toSorted()).toEqual(['listed', 'seen', 'third'])
+    expect(partial.some(r => r.partial)).toBe(true)
+    expect(currentTurnEvidence([prompt, inspect, prompt, list]).sources.every(row => !row.inspection)).toBe(true)
+    expect(currentTurnEvidence([prompt, tool({ ...lookup('listed'), hasMore: true })]).truncated).toBe(true)
+  })
+
+  it('keeps the room excerpt tied to the selected answer and flags mixed project context locally', () => {
+    const prompt = tool({}, { role: 'user' })
+    const response = (id: string) => tool({}, { role: 'assistant', id, text: '仅分享结论' })
+    const before = [prompt, tool(lookup('visible')), response('r1')]
+    const after = [...before, tool({ ...lookup('other'), project: { id: other.id } }), response('r2'), prompt, response('r3')]
+    expect(answerExcerpt(after, 'r1')).toEqual({ text: '仅分享结论', projectId: project.id })
+    expect(answerExcerpt(after, 'r2')).toEqual({ text: '仅分享结论', mixedProjects: true })
+    expect(answerExcerpt(after, 'r3')).toEqual({ text: '仅分享结论' })
+    expect(answerExcerpt(after, 'unknown')).toBeUndefined()
+    expect(answerExcerpt([...before, { ...response('still'), state: 'running' }], 'still')).toBeUndefined()
+  })
+
+  it('keeps the exact destination while disambiguating identical names and timestamps', () => {
+    const same = ['task-a-12345678', 'task-b-12345678', 'task-c-87654321'].map(id => tasks(id, { title: '继续' }))
+    const unique = tasks('task-other-12345678', { title: '继续', branch: 'release' })
+    const options = destinationChoices(undefined, [...same, unique], [])
+    expect(options.map(row => row.value)).toEqual([...same, unique].map(row => row.id))
+    expect(new Set(options.map(row => row.description)).size).toBe(4)
+    expect(options[2]?.description).toContain('#87654321')
+    expect(options[3]?.description).toContain('release')
+    expect(options[3]?.description).not.toContain('12345678')
+    const choice = options[3]
+    expect(destinationMatches(choice, '  RELeAse  继续 ')).toBe(true)
+    expect(destinationMatches(choice, 'task-other')).toBe(false)
+    expect(destinationMatches(choice, 'release 产品')).toBe(false)
+    expect(destinationMatches({ label: '待办 · 会话', description: 'main · Standard' }, '待办 standard')).toBe(true)
   })
 
   it('caps a result at the Host limit and keeps truncated or failed tool output out of source navigation', () => {

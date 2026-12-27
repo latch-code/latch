@@ -73,6 +73,46 @@ const sample = (overrides: Partial<AgentFile> = {}): AgentFile => ({
   ...overrides,
 })
 
+test('exports a versioned role without powers and keeps private role text out of summaries', async () => {
+  const { owner, host } = await fixture()
+  const persona = { style: 'concise', response: 'evidence', voice: '明确扼要', boundaries: '没有验收记录时先询问。' }
+  const agent = await create(owner, '验收角色', { persona, canDispatchCode: true })
+  expect(agent.persona).toEqual(persona)
+  const file = await owner.json<AgentFile>('custom-agents/' + agent.id + '/export')
+  expect(file).toMatchObject({ version: 2, agent: { persona } })
+  const peek = await owner.json('custom-agents/' + agent.id + '/export/preview')
+  expect(peek).toMatchObject({ personaVersion: 2 })
+  expect(JSON.stringify(peek)).not.toContain(persona.boundaries)
+  expect(file.agent).not.toHaveProperty('canDispatchCode')
+  const imported = await owner.json<AgentImportResult>('custom-agents/import', { method: 'POST', body: { requestId: randomUUID(), file } })
+  expect(imported.agent.persona).toEqual(persona)
+  expect(imported.agent.canDispatchCode).toBeFalsy()
+  const summary = await owner.json<CustomAgentList>('custom-agents')
+  expect(JSON.stringify(summary)).not.toContain(persona.boundaries)
+  expect(JSON.stringify(await auditLines(host))).not.toContain(persona.voice)
+  const patch = (value: unknown) =>
+    owner.request('custom-agents/' + agent.id, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, persona: value },
+    })
+  expect((await patch({ voice: SECRET })).ok).toBe(false)
+  expect((await patch({ response: 'grant' })).ok).toBe(false)
+  expect((await patch(null)).ok).toBe(true)
+  const cleared = await owner.json<AgentFile>('custom-agents/' + agent.id + '/export')
+  expect(cleared.version).toBe(1)
+  expect(cleared.agent.persona).toBeUndefined()
+  const prior = { style: 'warm', voice: '简单明了', boundaries: '保存前请先询问' }
+  const previous = await create(owner, '原有设置', { persona: prior })
+  const v1 = await owner.json<AgentFile>('custom-agents/' + previous.id + '/export')
+  expect(v1).toMatchObject({ version: 1, agent: { persona: prior } })
+  expect(await owner.json('custom-agents/' + previous.id + '/export/preview')).toMatchObject({ personaVersion: 1 })
+  const restored = await owner.json<AgentImportResult>('custom-agents/import', {
+    method: 'POST',
+    body: { requestId: randomUUID(), file: v1 },
+  })
+  expect(restored.agent.persona).toEqual(prior)
+})
+
 test('export carries the portable definition, confirmed memories and schedules with a limited field set', async () => {
   const { host, owner } = await fixture()
   const agent = await create(owner, '资料')
@@ -270,7 +310,9 @@ test('import refuses, creating nothing: a missing Harness, another version, unkn
   expect(await attempt(missing)).toMatchObject({ status: 409, body: { error: 'agent-import-harness' } })
 
   for (const [file, error, status] of [
-    [{ ...sample(), version: 2 }, 'agent-import-version', 400],
+    [{ ...sample(), version: 3 }, 'agent-import-version', 400],
+    [{ ...sample(), version: 2 }, 'agent-import-invalid', 400],
+    [{ ...sample(), agent: { ...sample().agent, persona: { response: 'answer' } } }, 'agent-import-invalid', 400],
     [{ ...sample(), version: 0 }, 'agent-import-version', 400],
     [{ ...sample(), version: '1' }, 'agent-import-version', 400],
     [{ ...sample(), format: 'latch-plugin' }, 'agent-import-invalid', 400],

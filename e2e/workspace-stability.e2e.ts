@@ -83,9 +83,9 @@ it.skipIf(process.env.LATCH_WORKSPACE_SOAK !== '1')(
         await palette.waitFor()
         await page.keyboard.press('Escape')
         await palette.waitFor({ state: 'hidden' })
-        await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+        await page.keyboard.press('Meta+Shift+Digit2')
         await page.locator('.agents-page').waitFor()
-        await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
+        await page.keyboard.press('Meta+Shift+Digit1')
         const market = page.getByRole('region', { name: '插件市场', exact: true })
         await page.locator('#session-navigation').getByRole('button', { name: '插件市场', exact: true }).click()
         await market.getByRole('searchbox').first().waitFor()
@@ -155,12 +155,21 @@ it.skipIf(process.env.LATCH_LARGE_HISTORY_BENCH !== '1')(
       const probe = await page.context().newCDPSession(page)
       await probe.send('Network.enable')
       const bodies = new Map<string, 'snapshot' | 'detail'>()
-      const samples = { snapshot: 0, detail: 0, detailWireBytes: 0 }
+      const samples = { snapshot: 0, detail: 0, detailWireBytes: 0, unchangedSnapshots: 0, unchangedDetails: 0 }
       let idle = false
       probe.on('Network.responseReceived', event => {
         if (!idle) return
         const path = new URL(event.response.url).pathname
-        if (path === taskPath || path === '/link/api/snapshot') bodies.set(event.requestId, path === taskPath ? 'detail' : 'snapshot')
+        if (path !== taskPath && path !== '/link/api/snapshot') return
+        const kind = path === taskPath ? 'detail' : 'snapshot'
+        // A header-only 304 can finish as ERR_ABORTED in Chromium. Its headers are the complete authority check.
+        if (event.response.status === 304) {
+          samples[kind]++
+          if (kind === 'detail') {
+            samples.unchangedDetails++
+            samples.detailWireBytes += event.response.encodedDataLength
+          } else samples.unchangedSnapshots++
+        } else if (event.response.status === 200) bodies.set(event.requestId, kind)
       })
       probe.on('Network.loadingFinished', event => {
         const kind = bodies.get(event.requestId)
@@ -178,6 +187,7 @@ it.skipIf(process.env.LATCH_LARGE_HISTORY_BENCH !== '1')(
       await expect.poll(() => samples.snapshot, { interval: 500, timeout: 125_000 }).toBeGreaterThanOrEqual(3)
       await page.waitForTimeout(2000)
       idle = false
+      expect(samples.detailWireBytes).toBeLessThan(Buffer.byteLength(payload))
       const input = page.locator('.composer-stack .cm-content:visible').first()
       await input.fill('空闲后仍可输入')
       expect(await input.textContent()).toBe('空闲后仍可输入')
@@ -205,10 +215,12 @@ it.skipIf(process.env.LATCH_LARGE_HISTORY_BENCH !== '1')(
   'does not keep two copies of a large conversation after switching away',
   async () => {
     const short = '切换到短会话'
-    // Four replies together exceed the warm detail cache's 4 MiB budget even before counting object overhead.
+    // Read an actual multi-megabyte transcript. Exercise both conditional hits and three forced full replacements.
     const paragraph = '用于检查会话切换的合成长正文，保留可读片段。'.repeat(64) + '\n\n'
     const payload = paragraph.repeat(512) + '这是这一轮的结尾。'
-    const host = await startHistoryHost(prompt => (prompt === short ? '短会话就绪。' : payload))
+    const host = await startHistoryHost(prompt =>
+      prompt === short ? '短会话就绪。' : prompt?.startsWith('追加') ? prompt + '已收到' : payload,
+    )
     const browser = await chromium.launch(browserLaunchOptions())
     try {
       const bridge = host.host.bridge
@@ -225,7 +237,7 @@ it.skipIf(process.env.LATCH_LARGE_HISTORY_BENCH !== '1')(
       const smallId = await start(short)
       await settle(smallId)
       const lastReply = async (id: string) => (await bridge.detail(id)).messages.findLast(message => message.role === 'assistant')!.id
-      const largeReply = await lastReply(largeId)
+      let largeReply = await lastReply(largeId)
       const smallReply = await lastReply(smallId)
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
       await page.addInitScript(taskPath => {
@@ -269,10 +281,37 @@ it.skipIf(process.env.LATCH_LARGE_HISTORY_BENCH !== '1')(
         await connected(page)
       }
       await open(smallId, smallReply)
-      for (let round = 1; round <= 3; round++) {
+      await open(largeId, largeReply)
+      expect((await copies()).reads).toBeGreaterThan(0)
+      await open(smallId, smallReply)
+      await open(largeId, largeReply)
+      await open(smallId, smallReply)
+      // A current ETag and a warm detail normally prevent another parse. Force a replacement without modifying
+      // the actual response or retaining a message array; the same check now also covers the warm cache.
+      await page.route(
+        url => url.pathname === '/link/api/tasks/' + largeId,
+        route => {
+          const { 'if-none-match': _etag, ...headers } = route.request().headers()
+          return route.continue({ headers })
+        },
+      )
+      const samples = []
+      for (let round = 1; round <= 5; round++) {
         const before = (await copies()).reads
+        if (round > 3) {
+          // A real change while another conversation is open must appear in the same history on return.
+          await bridge.prompt(largeId, '追加' + round, randomUUID())
+          await settle(largeId)
+          const fresh = await lastReply(largeId)
+          expect(fresh).not.toBe(largeReply)
+          largeReply = fresh
+        }
         await open(largeId, largeReply)
-        expect((await copies()).reads).toBeGreaterThan(before)
+        if (round > 3)
+          expect(await page.locator('.transcript [data-message-id="' + largeReply + '"] .message-text').textContent()).toContain(
+            '追加' + round + '已收到',
+          )
+        await expect.poll(async () => (await copies()).reads).toBeGreaterThan(before)
         expect((await copies()).alive).toBeGreaterThan(0)
         await open(smallId, smallReply)
         await expect
@@ -284,7 +323,12 @@ it.skipIf(process.env.LATCH_LARGE_HISTORY_BENCH !== '1')(
             { timeout: 5_000 },
           )
           .toBeLessThanOrEqual(1)
+        samples.push({ round, changed: round > 3, ...(await copies()) })
       }
+      const label = process.env.LATCH_SPACE_LABEL ?? 'local'
+      if (!/^[a-z0-9-]{1,48}$/u.test(label)) throw new Error('Invalid result label')
+      await mkdir('test-results/workspace-stability', { recursive: true })
+      await writeFile('test-results/workspace-stability/history-copies-' + label + '.json', JSON.stringify(samples, null, 2) + '\n')
     } finally {
       await browser.close()
       await host.close()

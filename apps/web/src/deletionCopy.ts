@@ -17,7 +17,8 @@ export const DELETION_COPY = defineCopy(
     keepFiles: '项目文件夹里的文件不受影响。',
     keepFilesByDefault: '项目文件夹里的文件默认保留。',
     sessionKept: '审计与用量记录保留。已发给模型服务的内容无法撤回。此操作无法撤销。',
-    projectRemoval: '只从项目列表移除。文件夹里的文件、项目的会话与改动快照都保留；已有会话仍可查看，但不能继续。',
+    projectRemoval:
+      '保留项目文件、会话记录和改动快照。已有会话不能继续，原统筹和项目记忆将无法从工作台打开。即使重新添加同一文件夹，也会创建独立项目。',
     folderRemoval: '文件夹里的文件不会删除。在这个项目中使用这个文件夹的已有会话仍可查看，但不能继续。',
     agent: '它的记忆会删除，聊天记录保留。',
     agentFolder: '它的记忆和文件夹会删除，文件夹无法恢复；聊天记录保留。',
@@ -38,7 +39,7 @@ export const DELETION_COPY = defineCopy(
     keepFilesByDefault: 'Files in the project folder are kept by default.',
     sessionKept: 'Audit and usage records are kept. Content sent to model services cannot be recalled. This action cannot be undone.',
     projectRemoval:
-      'Removes the project from the list. Files, sessions, and change snapshots are kept. Existing sessions become read-only.',
+      'Files, session records and change snapshots are kept. Existing sessions become read-only. The coordinator and project memory will no longer open in the workbench. Adding the same folder again creates a separate project.',
     folderRemoval: 'Files in this folder are kept. Existing sessions that used this folder in the project become read-only.',
     agent: 'The Agent’s memory is deleted. Its chat history is kept.',
     agentFolder: 'The Agent’s memory and folder are deleted, and the folder can’t be recovered. Its chat history is kept.',

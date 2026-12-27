@@ -2,6 +2,7 @@ import { codeContextStart, looksSecret } from '@latch-code/protocol'
 import { forgetSlashHistory } from './slashHistory.ts'
 import { forgetAgentCreations } from './agentCreation.ts'
 import { storageDeviceCurrent } from './deviceStorageScope.ts'
+import { bindProjectRequests } from './projectRequestStorage.ts'
 import { forgetProjectReadingMarks } from './projectReadingMarks.ts'
 import { forgetRoomDrafts } from './roomDrafts.ts'
 import { conversationIdsIn, isConversationRefIds } from './conversationReferences.ts'
@@ -9,6 +10,7 @@ import { conversationIdsIn, isConversationRefIds } from './conversationReference
 interface Draft {
   text: string
   conversationRefIds?: string[]
+  workspaceId?: string
   private: boolean
   /** When it was last written, so the oldest goes first when there are too many. */
   at: number
@@ -29,21 +31,28 @@ const forgottenKey = (origin: string): string => `latch.drafts-forgotten.${origi
 export const AGENT_ANSWER_HEADING = '我的 Agent 回答：'
 const agentAnswerBlock = /(?:^|\n\n|\n)我的 Agent 回答：\n>(?: [^\n]*)?(?:\n>(?: [^\n]*)?)*/gu
 
+/** File quote metadata is part of the saved draft format in every locale. */
+export function hasFileQuoteStamp(text: string): boolean {
+  return /^（引用时文件：\d+ bytes，更新于 .+）$/mu.test(text)
+}
+
 /** Project excerpts and private Agent answers can only be restored with the data scope `all`. */
 export function holdsExcerpt(text: string): boolean {
   const answer = AGENT_ANSWER_HEADING + '\n> '
   return (
     text.startsWith(answer)
     || text.includes('\n' + answer)
+    || text.includes('[inspect_code_session ')
     || codeContextStart(text) !== undefined
-    || (/^\[引用 [^\]\n]+\]\n> /mu.test(text) && text.includes('（引用时文件：'))
+    || /^\[引用 [^\n]+\]\n> /mu.test(text)
+    || hasFileQuoteStamp(text)
   )
 }
 
 export function removeAgentAnswers(text: string): string {
   const codeContext = codeContextStart(text)
   const plain = codeContext === undefined ? text : text.slice(0, codeContext).trimEnd()
-  return plain.replace(agentAnswerBlock, '')
+  return plain.replace(agentAnswerBlock, '').replace(/\[inspect_code_session [^\n\]]*\]?/gu, '')
 }
 
 /**
@@ -99,6 +108,7 @@ export function forgetStoredDrafts(origin: string, keep?: string): void {
   forgetAgentCreations(origin, keep)
   forgetProjectReadingMarks(origin, keep)
   forgetRoomDrafts(origin, keep)
+  if (!keep) bindProjectRequests(origin)
   if (keep === undefined) forgotten.set(origin, (forgotten.get(origin) ?? 0) + 1)
   try {
     if (keep === undefined) localStorage.setItem(forgottenKey(origin), `${Date.now()}.${Math.random().toString(36).slice(2)}`)
@@ -137,6 +147,10 @@ export function forgetRoomCreate(origin: string, deviceId: string): void {
   }
 }
 
+function draftWorkspace(id: DraftId, workspaceId: unknown) {
+  return id === '' && typeof workspaceId === 'string' && /^[a-z0-9][a-z0-9_-]{0,47}$/u.test(workspaceId) ? { workspaceId } : {}
+}
+
 function parse(value: string | null): Map<DraftId, Draft> {
   const drafts = new Map<DraftId, Draft>()
   if (value === null) return drafts
@@ -168,7 +182,8 @@ function parse(value: string | null): Map<DraftId, Draft> {
       const refs = selected && conversationIdsIn(draft.text).filter(id => selected.has(id))
       drafts.set(entry[0], {
         text: draft.text,
-        private: entry[0] === PLUGIN_CREATION_DRAFT || draft.private,
+        ...draftWorkspace(entry[0], draft.workspaceId),
+        private: entry[0] === PLUGIN_CREATION_DRAFT || draft.private || holdsExcerpt(draft.text),
         at: draft.at,
         ...(refs?.length ? { conversationRefIds: refs } : {}),
       })
@@ -189,8 +204,8 @@ function bounded(drafts: Map<DraftId, Draft>): Array<[DraftId, Draft]> {
 
 /**
  * Unsent text, isolated by globally unique session ID (`''` is the new-session draft). Kept in memory and, when storage
- * is given and works, in this device's browser storage, so it survives a reload or restart. New drafts also keep the IDs
- * of selected conversation chips. Attachments and file references stay in memory. Each window writes only the drafts it
+ * is given and works, in this device's browser storage, so it survives a reload or restart. New drafts also keep the
+ * project ID and the IDs of selected conversation chips. Attachments and file references stay in memory. Each window writes only the drafts it
  * changed, so one window does not undo another's.
  */
 export class SessionDrafts {
@@ -200,6 +215,8 @@ export class SessionDrafts {
   private characters = 0
   /** The open composer's text, kept for the next page load but not offered by `read`: the composer holds it. */
   private live: { id: DraftId; draft: Draft | null } | null = null
+  /** Attachment trays are memory-only. Their destination is kept even without text. */
+  private attachmentWorkspace: string | undefined
   /** Changes since the last write: a draft, or null for one removed. */
   private readonly changed = new Map<DraftId, Draft | null>()
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -223,6 +240,7 @@ export class SessionDrafts {
     this.changed.clear()
     this.characters = 0
     this.live = null
+    this.attachmentWorkspace = undefined
     this.storage = storage
     this.epoch = storage?.epoch?.() ?? 0
     if (!storage) return
@@ -247,7 +265,18 @@ export class SessionDrafts {
     return refs.length ? { conversationRefIds: refs } : {}
   }
 
-  save(id: DraftId, text: string, isPrivate: boolean): boolean {
+  setAttachmentWorkspace(workspaceId: string | undefined) {
+    this.attachmentWorkspace = workspaceId
+  }
+
+  /** Older drafts have no destination (null). A missing draft leaves the choice entirely open. */
+  newWorkspace(allowPrivate: boolean): string | null | undefined {
+    const draft = this.live?.id === '' ? this.live.draft : this.drafts.get('')
+    if (draft && (allowPrivate || !draft.private)) return draft.workspaceId ?? this.attachmentWorkspace ?? null
+    return this.attachmentWorkspace
+  }
+
+  save(id: DraftId, text: string, isPrivate: boolean, workspaceId?: string): boolean {
     if (text.length > MAX_CHARACTERS) return false
     isPrivate ||= id === PLUGIN_CREATION_DRAFT || holdsExcerpt(text)
     this.drop(id)
@@ -262,7 +291,7 @@ export class SessionDrafts {
       this.drop(oldest)
       this.note(oldest, null)
     }
-    const draft = { text, private: isPrivate, at: Date.now() }
+    const draft = { text, ...draftWorkspace(id, workspaceId), private: isPrivate, at: Date.now() }
     this.drafts.set(id, draft)
     this.characters += text.length
     this.note(id, draft)
@@ -294,9 +323,16 @@ export class SessionDrafts {
    * The open composer's text for `id`, written to storage a moment later. `read` does not offer it: until the composer
    * switches away, it is the composer's.
    */
-  keep(id: DraftId, text: string, isPrivate: boolean): void {
+  keep(id: DraftId, text: string, isPrivate: boolean, workspaceId?: string): void {
     if (text.length > MAX_CHARACTERS) return
-    const draft = text ? { text, private: id === PLUGIN_CREATION_DRAFT || isPrivate || holdsExcerpt(text), at: Date.now() } : null
+    const draft = text
+      ? {
+          text,
+          ...draftWorkspace(id, workspaceId),
+          private: id === PLUGIN_CREATION_DRAFT || isPrivate || holdsExcerpt(text),
+          at: Date.now(),
+        }
+      : null
     if (this.live?.id !== undefined && this.live.id !== id && !this.drafts.has(this.live.id)) this.note(this.live.id, null, false)
     this.live = { id, draft }
     this.note(id, draft, false)
@@ -325,6 +361,7 @@ export class SessionDrafts {
     this.drafts.clear()
     this.characters = 0
     this.live = null
+    this.attachmentWorkspace = undefined
     this.changed.clear()
     this.cancelWrite()
     this.write(() => null)

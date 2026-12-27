@@ -62,7 +62,7 @@ it('talks to a kept 通用 with no folder yet, sets its deleted home up again, a
     await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
     await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').first().click()
     const send = async (text: string) => {
       // The first message goes from 通用's new-chat input, later ones from the chat's own.
@@ -193,7 +193,7 @@ it('moves 通用’s chat to the home under a new start directory, and the page 
     const openGeneral = async () => {
       await page.reload()
       await connected(page)
-      await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+      await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
       await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').first().click()
     }
     const send = async (text: string) => {

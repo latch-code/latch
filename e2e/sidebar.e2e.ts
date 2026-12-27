@@ -344,8 +344,9 @@ describe('resizable sidebar', () => {
       const docsRow = await start(docs, '检查目录')
       expect(await order()).toEqual(['网站', '文档'])
 
-      const source = list.getByRole('button', { name: '文档', exact: true })
-      const target = list.getByRole('button', { name: '网站', exact: true })
+      const source = list.getByRole('button', { name: '打开项目 文档', exact: true })
+      const disclosure = list.getByRole('button', { name: '折叠或展开 文档', exact: true })
+      const target = list.getByRole('button', { name: '打开项目 网站', exact: true })
       const dragAbove = async () => {
         await source.hover()
         const box = (await target.boundingBox())!
@@ -356,13 +357,13 @@ describe('resizable sidebar', () => {
       await view.keyboard.press('Escape')
       await view.mouse.up()
       expect(await order()).toEqual(['网站', '文档'])
-      expect(await source.getAttribute('aria-expanded')).toBe('true')
+      expect(await disclosure.getAttribute('aria-expanded')).toBe('true')
 
       await dragAbove()
       await list.screenshot({ path: `${OUT}/project-drag.png` })
       await view.mouse.up()
       await expect.poll(order).toEqual(['文档', '网站'])
-      expect(await source.getAttribute('aria-expanded')).toBe('true')
+      expect(await disclosure.getAttribute('aria-expanded')).toBe('true')
       const siteRow = await start(site, '检查首页')
       expect(await order()).toEqual(['文档', '网站'])
       await view.reload()
@@ -371,12 +372,12 @@ describe('resizable sidebar', () => {
       await siteRow.click()
       await view.keyboard.press('Alt+1')
       await expect.poll(() => docsRow.getAttribute('aria-current')).toBe('page')
-      await source.click()
-      await expect.poll(() => source.getAttribute('aria-expanded')).toBe('false')
+      await disclosure.click()
+      await expect.poll(() => disclosure.getAttribute('aria-expanded')).toBe('false')
       await source.press('Alt+ArrowDown')
       await expect.poll(order).toEqual(['网站', '文档'])
       expect(await source.evaluate(button => document.activeElement === button)).toBe(true)
-      expect(await source.getAttribute('aria-expanded')).toBe('false')
+      expect(await disclosure.getAttribute('aria-expanded')).toBe('false')
     } finally {
       await view.close()
       await host.close()
@@ -469,11 +470,11 @@ describe('resizable sidebar', () => {
     await page.goto(new URL('/link/', page.url()).href)
     const first = page.locator('.session-group[data-shelf="project:first"]')
     const next = page.locator('.session-group[data-shelf="project:next"]')
-    await next.getByRole('button', { name: '项目二', exact: true }).waitFor()
+    await next.getByRole('button', { name: '打开项目 项目二', exact: true }).waitFor()
     // Ten sessions: shown whole, so the fold travels the full height.
     await showShelvesWhole(page)
     await first.locator('.session-rest[data-settled]').waitFor()
-    const toggle = first.getByRole('button', { name: '项目一', exact: true })
+    const toggle = first.getByRole('button', { name: '折叠或展开 项目一', exact: true })
 
     // Closing again after reopening caught the move back toward a position from before the last transition.
     for (const open of [false, true, false]) {
@@ -513,7 +514,7 @@ describe('resizable sidebar', () => {
 
   it('lists a project’s first five sessions, opens the rest from 展开显示 with the fold’s motion, and remembers it', async () => {
     const first = page.locator('.session-group[data-shelf="project:first"]')
-    const toggle = first.getByRole('button', { name: '项目一', exact: true })
+    const toggle = first.getByRole('button', { name: '折叠或展开 项目一', exact: true })
     if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
     const more = first.locator('button.session-more')
     const shown = () => first.locator('.session-item-main').filter({ visible: true }).count()

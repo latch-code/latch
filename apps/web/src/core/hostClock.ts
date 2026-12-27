@@ -107,6 +107,12 @@ function subscribeMinuteClock(listener: () => void): () => void {
 
 const getMinuteSnapshot = () => minuteNow
 
+/** A time label only redraws when its visible text or local calendar day changes. */
+export function useMinuteValue<T extends string | number>(select: (now: number) => T): T {
+  const read = () => select(minuteNow)
+  return useSyncExternalStore(subscribeMinuteClock, read, read)
+}
+
 /**
  * Shared minute-resolution clock via useSyncExternalStore. Subscribing in leaf time displays keeps
  * root shells free of 60-second tree-wide re-renders, and pauses automatically while the tab is hidden.

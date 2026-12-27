@@ -5,7 +5,15 @@ import { useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { appRef, listedApps, originTitle, panelApps } from '../plugin-pages/model.ts'
 import { MessageGlyph } from '@latch-code/ui'
 import { FolderGit2, GitCompare, ListTodo } from 'lucide-react'
-import { escapeSecurityText, type ChangeTotals, type HarnessInfo, type Message, type TaskSummary } from '@latch-code/protocol'
+import { canReviewSessions, EVIDENCE_COPY } from '../agents/collaboration/evidence.ts'
+import {
+  projectSessionEligible,
+  escapeSecurityText,
+  type ChangeTotals,
+  type HarnessInfo,
+  type Message,
+  type TaskSummary,
+} from '@latch-code/protocol'
 import { harnessName, usesDemoModel } from '../composerChoice.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import type { SendingMessage } from '../core/sendingMessage.ts'
@@ -166,7 +174,7 @@ function TitleMenu({ title, sections }: { title: string; sections: MenuSection[]
       label={HEADER_COPY.session(title)}
       title={title}
       placement="bottom-start"
-      sections={sections}
+      sections={() => sections}
       frosted
       trigger={props => (
         <Tooltip content={whole} describe={false}>
@@ -229,6 +237,7 @@ function ProjectCrumb({
   return (
     <span className="topbar-crumb">
       <Popover
+        lazy
         label={SHELL_COPY.project}
         size="sm"
         side="bottom"
@@ -635,7 +644,7 @@ export function SessionHeader({
         <Menu
           label={SHELL_COPY.sessionActions}
           placement="bottom-end"
-          sections={menu}
+          sections={() => menu}
           frosted
           trigger={props => <IconButton {...props} label={SHELL_COPY.sessionActions} icon={MoreGlyph} />}
         />
@@ -854,6 +863,16 @@ export function ConversationHeader({
       : []
     const localAgents = (listedAgents(snapshot) ?? []).filter(a => !a.workComputer && a.available).slice(0, 4)
     const items: MenuSection['items'] = [
+      ...(canReviewSessions(snapshot) && projectSessionEligible(summary, summary.workspaceId ?? 'default')
+        ? [
+            {
+              id: 'bridge-evidence',
+              label: EVIDENCE_COPY.manage,
+              icon: ListTodo,
+              onSelect: () => shell.openEvidence({ sessionId: summary.id }),
+            },
+          ]
+        : []),
       ...activeRooms.map(room => ({
         id: `bridge-room:${room.id}`,
         label: HEADER_COPY.bringToRoom(room.title),
@@ -957,7 +976,7 @@ export function ConversationHeader({
                         <Menu
                           label={SHELL_COPY.sessionActions}
                           placement="bottom-end"
-                          sections={combinedTopMenu}
+                          sections={() => combinedTopMenu}
                           trigger={props => <IconButton {...props} size="lg" label={SHELL_COPY.sessionActions} icon={MoreGlyph} />}
                         />
                       )}

@@ -121,7 +121,7 @@ export function TitleBar({
   const placed = spaces !== undefined && (sessions || route.entry === 'agents')
   const pendingStart =
     sessions && route.start && !board && Boolean(shell.catalog?.features?.messageIdentity && shell.submission.startingMessage)
-  const startContext = sessions && route.start && !shell.board && !pendingStart
+  const startContext = sessions && route.start && !route.projectId && !route.inbox && !shell.board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
   const showCloudHandoff = !embedded && Boolean(onOpenCloudHandoff) && canOfferCloudHandoff(shell)
   // The conversation that was already handed off says so on its own button, also after the app restarted.
@@ -176,7 +176,7 @@ export function TitleBar({
             </span>
           )}
           {/* 看板 is this Mac's: its switch stays with the window's lead and brings this Mac back on stage. */}
-          {!embedded && !shell.marketplace && !viewInTabletRail && (
+          {!embedded && !shell.marketplace && !viewInTabletRail && (board || shut || !sidebarColumn) && (
             <div className="titlebar-view-slot">
               <ViewSwitch
                 className="shell-view-switch"
@@ -365,7 +365,7 @@ export function TitleBar({
                 onClick={shell.openSshTools}
               />
             )}
-            {!itemPage && <WorkbenchPanes shell={shell} />}
+            {!itemPage && !route.projectId && !route.inbox && <WorkbenchPanes shell={shell} />}
           </div>
         </>
       )}

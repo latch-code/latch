@@ -12,9 +12,9 @@ public struct PhoneTabEntry: Equatable, Sendable, Identifiable {
 public enum PhoneTabs {
     /** Code, 我的 Agent where the Host has them, 应用 where plugin pages are applied, and 设置. */
     public static func entries(_ snapshot: NativeJSON, selected: PhoneTab? = nil) -> [PhoneTabEntry] {
-        var result = [PhoneTabEntry(id: .code, label: "Code", symbol: "chevron.left.forwardslash.chevron.right")]
+        var result = [PhoneTabEntry(id: .code, label: "项目", symbol: "folder")]
         if snapshot["catalog"]["features"]["customAgents"].bool || (snapshot == .null && selected == .agents) {
-            result.append(PhoneTabEntry(id: .agents, label: "我的 Agent", symbol: "person.crop.circle"))
+            result.append(PhoneTabEntry(id: .agents, label: "Agent 与群聊", symbol: "person.crop.circle"))
         }
         if !PhoneApps.listed(snapshot).isEmpty { result.append(PhoneTabEntry(id: .apps, label: "应用", symbol: "square.grid.2x2")) }
         result.append(PhoneTabEntry(id: .settings, label: "设置", symbol: "gearshape"))
@@ -47,6 +47,14 @@ public enum PhoneTabs {
             return waiting ? id : nil
         })
         var total = shown.count
+        if space != .agents {
+            let coordinatorIds = Set(snapshot["projectCoordinators"].array.compactMap { record -> String? in
+                let lead = record["coordinator"]
+                guard lead["status"].string == "waiting-approval" || (lead["pendingQuestions"].integer ?? 0) > 0 else { return nil }
+                return lead["sessionId"].string
+            })
+            total += coordinatorIds.subtracting(shown).subtracting(space == nil ? asking : []).count
+        }
         if space == .agents || space == nil {
             for room in snapshot["agentRooms"].array {
                 guard !room["archived"].bool else { continue }
@@ -82,7 +90,7 @@ public enum PhoneSpace: String, Equatable, Sendable { case code, agents }
 public enum PhoneSpaces {
     /** Hidden Host-managed backing sessions (`reviewOf` cross-agent review children and `roomOf` chat-room member sessions). */
     public static func isHiddenAuxiliary(_ task: NativeJSON) -> Bool {
-        task["reviewOf"] != .null || task["roomOf"] != .null
+        task["reviewOf"] != .null || task["roomOf"] != .null || task["projectCoordinatorOf"] != .null
     }
     public static func split(_ snapshot: NativeJSON) -> Bool { snapshot["catalog"]["features"]["customAgents"].bool }
     public static func of(_ task: NativeJSON) -> PhoneSpace {
@@ -381,7 +389,7 @@ public enum PhoneAgents {
     public static func withoutPrivate(_ snapshot: NativeJSON) -> NativeJSON {
         guard case var .object(value) = snapshot else { return snapshot }
         let roomIds = PhoneSpaces.roomSessionIds(in: snapshot)
-        for key in ["customAgents", "generalAgent", "agentChats", "agentRooms", "automations", "agentProposals", "agentResults", "pluginTopics", "sourceReplyAttention", "sourceReplyRevision", "computer"] { value.removeValue(forKey: key) }
+        for key in ["customAgents", "generalAgent", "agentChats", "agentRooms", "sessionFollows", "projectCoordinators", "automations", "agentProposals", "agentResults", "pluginTopics", "sourceReplyAttention", "sourceReplyRevision", "computer"] { value.removeValue(forKey: key) }
         if case let .array(tasks) = value["tasks"] {
             value["tasks"] = .array(tasks.filter { task in
                 guard !PhoneSpaces.isHiddenAuxiliary(task) else { return false }

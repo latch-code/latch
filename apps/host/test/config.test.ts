@@ -278,6 +278,36 @@ describe('HostConfig', () => {
     expect(config.settings().workspaces).toEqual([])
   })
 
+  it('reserves a removed project ID in the same settings write even without an audit entry', async () => {
+    const directory = await dataDir()
+    const config = await HostConfig.open(directory)
+    const project = { id: 'retired', name: 'Retired', path: directory, folders: [{ id: 'primary', path: directory }] }
+    await config.updateSettings(draft => {
+      draft.workspaces.push(project)
+    })
+    await expect(
+      config.updateSettings(
+        draft => {
+          draft.workspaces = []
+        },
+        async () => {
+          throw new Error('not published')
+        },
+      ),
+    ).rejects.toThrow('not published')
+    expect((await HostConfig.open(directory)).settings().workspaces[0]?.id).toBe(project.id)
+    await config.updateSettings(draft => {
+      draft.workspaces = []
+    })
+    const after = await HostConfig.open(directory)
+    await expect(
+      after.updateSettings(draft => {
+        draft.workspaces.push(project)
+      }),
+    ).rejects.toMatchObject({ code: 'invalid-settings' })
+    expect(after.settings().workspaces).toEqual([])
+  })
+
   it('aborts on a beforePublish failure without publishing or leaving temporary files', async () => {
     const directory = await dataDir()
     const config = await HostConfig.open(directory)

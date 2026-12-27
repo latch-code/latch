@@ -1,5 +1,7 @@
 import {
   escapeSecurityText,
+  isBackingSession,
+  projectTreeOf,
   waitKindOf,
   type AppSnapshot,
   type BoardGroup,
@@ -93,12 +95,17 @@ export type Space = 'code' | 'agents'
 export const spaceOf = (task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf'>): Space =>
   task.agent || task.generalChat || task.roomOf ? 'agents' : 'code'
 
-/** The sessions of one place; every session when no place is given. Ephemeral review and chat-room backing sessions stay out of the sidebar. */
-export function inSpace<T extends Pick<TaskSummary, 'agent' | 'generalChat' | 'reviewOf' | 'roomOf'>>(
+/** Only the current slot is a destination. Never point a late result at its successor. */
+export function projectForCoordinator(snapshot: Pick<AppSnapshot, 'projectCoordinators'>, sessionId: string) {
+  return snapshot.projectCoordinators?.find(project => project.coordinator?.sessionId === sessionId)?.projectId
+}
+
+/** The sessions of one place; every session when no place is given. Host-managed backing sessions stay out of the sidebar. */
+export function inSpace<T extends Pick<TaskSummary, 'agent' | 'generalChat' | 'reviewOf' | 'roomOf' | 'projectCoordinatorOf'>>(
   tasks: readonly T[],
   space: Space | undefined,
 ): T[] {
-  const visible = tasks.filter(task => task.reviewOf === undefined && task.roomOf === undefined)
+  const visible = tasks.filter(task => !isBackingSession(task))
   return space === undefined ? visible : visible.filter(task => spaceOf(task) === space)
 }
 
@@ -144,36 +151,41 @@ export function boardCounts(
   return counts
 }
 
-/**
- * How many sessions are in 等你处理, by the Host's group; what the window title, the title row and the place dots count.
- * An approval's session may be outside the list; with a place given, only that place's listed sessions count, so its dot
- * always has a row to point at. The desktop app's Dock badge counts only live waits (`attentionOf`).
- */
-export function waitingCount(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals'>, space?: Space): number {
-  const reviewIds = new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id))
-  const roomIds = new Set(snapshot.tasks.filter(task => task.roomOf !== undefined).map(task => task.id))
-  const stopping = new Set(snapshot.tasks.filter(task => liveNow(task)?.activity === 'cancelling').map(task => task.id))
-  const placed = new Map(snapshot.tasks.filter(task => !reviewIds.has(task.id)).map(task => [task.id, spaceOf(task)]))
-  // A place counts only what its own lists can show: room backing sessions belong to Agents and never count under Code.
-  const here = (id: string) => !reviewIds.has(id) && (space === undefined || placed.get(id) === space)
-  const asking = snapshot.approvals.map(approval => approval.sessionId).filter(id => !stopping.has(id) && here(id))
-  // For room backing sessions, only genuine live blocking waits (approval / question) count; failed/settled room states live in the room inbox.
-  // For archived, team-member, or legacy read-only sessions, only live waits count so settled/folded failures never leave ghost counts.
-  const waitingTasks = snapshot.tasks
-    .filter(task => {
-      if (!here(task.id)) return false
-      if (roomIds.has(task.id)) {
-        const wait = waitKindOf(task)
-        return wait === 'approval' || wait === 'question'
-      }
-      if (!inAttention(task)) return false
-      if (task.archived || task.teamOf !== undefined || task.personal !== undefined) {
-        return waitsOnYou(task)
-      }
-      return true
-    })
-    .map(task => task.id)
-  return new Set([...asking, ...waitingTasks]).size
+type WaitingSnapshot = Pick<AppSnapshot, 'tasks' | 'approvals'>
+type WaitCounts = Record<Space | 'total', number>
+
+// A Host listing is immutable. Share one pass across the title, both place dots and the phone tabs.
+// Neither a replacement listing nor a replacement approval list may reuse the other one's counts.
+const waitingByList = new WeakMap<WaitingSnapshot['tasks'], WeakMap<WaitingSnapshot['approvals'], WaitCounts>>()
+
+/** Counts by session, including unlisted approvals in the global count alone. */
+export function waitingCount({ tasks, approvals }: WaitingSnapshot, space?: Space): number {
+  let byApproval = waitingByList.get(tasks)
+  const cached = byApproval?.get(approvals)
+  if (cached) return cached[space ?? 'total']
+  const outside = new Set(approvals.map(approval => approval.sessionId))
+  const counts = { code: 0, agents: 0, total: 0 }
+  for (const task of tasks) {
+    const hasApproval = outside.delete(task.id)
+    if (task.reviewOf !== undefined) continue
+    // A pending approval can outlive the request to stop. An actual blocking room wait is
+    // counted under Agents, but a settled room failure belongs in the room inbox alone.
+    let waiting = hasApproval && liveNow(task)?.activity !== 'cancelling'
+    if (!waiting && task.roomOf !== undefined) {
+      const kind = waitKindOf(task)
+      waiting = kind === 'approval' || kind === 'question'
+    } else if (!waiting && inAttention(task)) {
+      waiting = (!task.archived && task.teamOf === undefined && task.personal === undefined) || waitsOnYou(task)
+    }
+    if (waiting) counts[spaceOf(task)]++
+  }
+  counts.total = counts.code + counts.agents + outside.size
+  if (!byApproval) {
+    byApproval = new WeakMap()
+    waitingByList.set(tasks, byApproval)
+  }
+  byApproval.set(approvals, counts)
+  return counts[space ?? 'total']
 }
 
 export function rowStatus(task: TaskSummary, { unread = false, stopping = false, frozen = false } = {}): RowStatus {
@@ -366,7 +378,7 @@ export function filterSessions(
   const needle = query.trim().toLocaleLowerCase()
   const left = movedFrom(tasks)
   return tasks.filter(task => {
-    if (task.reviewOf || task.roomOf) return false
+    if (isBackingSession(task)) return false
     if (left.has(task.id)) return false
     if (filter === 'archived' ? !task.archived : task.archived) return false
     if (space !== undefined && spaceOf(task) !== space) return false
@@ -673,6 +685,7 @@ export function listedSessions(
     space,
     expanded = false,
     projectTree = false,
+    projectItems,
     projectOrder,
     teams,
     layout,
@@ -688,6 +701,8 @@ export function listedSessions(
     /** 我的 Agent: 最近委托 shows every delegation (全部). */
     expanded?: boolean
     projectTree?: boolean
+    /** Work listed under its project instead of as individual session rows. */
+    projectItems?: AppSnapshot['items']
     projectOrder?: readonly string[] | undefined
     /** The sidebar's arrangement and order (`projectTree` only). */
     layout?: SessionLayout | undefined
@@ -698,14 +713,17 @@ export function listedSessions(
 ): TaskSummary[] {
   if (space === 'agents') return delegationRows(tasks, { filter, expanded }).rows
   const browsing = filter !== 'archived' && !search
-  const groups = groupSessions(filterSessions(tasks, filter, search, space, workspaces), workspaces, {
+  const visible = filterSessions(tasks, filter, search, space, workspaces)
+  const byProject = browsing && (!projectTree || !layout || layout === 'project')
+  const grouped = byProject && projectItems?.length ? projectTreeOf({ tasks, items: projectItems }).grouped : undefined
+  const direct = grouped?.size ? visible.filter(task => !grouped.has(task.id)) : visible
+  const groups = groupSessions(direct, workspaces, {
     ...(browsing && !projectTree ? { waitingFrom: inSpace(tasks, space) } : {}),
     ...(browsing && projectTree ? { pinnedShelf: true } : {}),
     ...(projectTree ? { layout, sort } : {}),
     teams,
   })
-  const shelves =
-    browsing && projectTree && (!layout || layout === 'project') ? orderProjectShelves(groups, workspaces, projectOrder ?? []) : groups
+  const shelves = byProject && projectTree ? orderProjectShelves(groups, workspaces, projectOrder ?? []) : groups
   const rows = shelves
     .filter(group => !folded.has(group.id))
     .flatMap(group => {

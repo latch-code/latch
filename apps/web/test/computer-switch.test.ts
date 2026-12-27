@@ -375,7 +375,12 @@ it('shows every paired computer with status, quick new session, in-window switch
             onSelect: onSelectLocal,
             onNew: onNewLocal,
           }),
-          createElement(OtherComputersWaiting, { others: waiting, now: Date.parse('2026-12-18T00:05:00.000Z'), onOpenSession }),
+          createElement(OtherComputersWaiting, {
+            sharedShelf: true,
+            others: waiting,
+            now: Date.parse('2026-12-18T00:05:00.000Z'),
+            onOpenSession,
+          }),
           createElement(OtherComputersSessions, {
             lists,
             now: Date.parse('2026-12-18T00:05:00.000Z'),
@@ -396,6 +401,7 @@ it('shows every paired computer with status, quick new session, in-window switch
     act(() => container.querySelector<HTMLButtonElement>('[data-local-computer] .ui-icon-button')!.click())
     expect(onNewLocal).toHaveBeenCalledTimes(1)
 
+    expect(container.querySelector('[data-other-computers] .other-computers-label')?.textContent).toBe('其他电脑')
     // Waiting item switches in-window on click and opens separate window on ⌘+click.
     const waitButton = container.querySelector<HTMLButtonElement>('[data-attention-task="task-1"]')!
     act(() => waitButton.click())

@@ -27,6 +27,12 @@ describe('starting a 待办 from the board', () => {
       path: `work/items/${ITEM}/start`,
       body: { prompt: 'echo 开始', requestId: 'same-request', mode: 'agent', harnessId: 'fake', baseRevision: 3 },
     })
+    writePending('pending', { ...input, itemProjectFolder: true })
+    expect(submissionRequest(readPending('pending')!).body).toMatchObject({ worktree: false, requestId: input.requestId })
+    values.set('pending', JSON.stringify({ ...input, itemProjectFolder: true, worktree: true }))
+    expect(readPending('pending')).toBeNull()
+    values.set('pending', JSON.stringify({ ...input, itemId: undefined, itemProjectFolder: true }))
+    expect(readPending('pending')).toBeNull()
     // A start without the revision it was bound to is never sent from storage.
     values.set('pending', JSON.stringify({ ...input, itemRevision: undefined }))
     expect(readPending('pending')).toBeNull()

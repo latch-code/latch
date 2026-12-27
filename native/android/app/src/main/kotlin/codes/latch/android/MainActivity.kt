@@ -17,6 +17,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -28,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -44,11 +52,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import codes.latch.android.model.LatchAppViewModel
 import codes.latch.android.model.LatchUiState
 import codes.latch.android.model.TopTab
+import codes.latch.android.model.followOwner
+import codes.latch.android.ui.AgentFollowButton
 import codes.latch.android.theme.LatchTheme
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.android.ui.AppsCatalogScreen
 import codes.latch.android.ui.ConversationScreen
 import codes.latch.android.ui.InboxAndBoardScreen
+import codes.latch.android.ui.ProjectWorkspaceScreen
 import codes.latch.android.ui.LatchFloatingToast
 import codes.latch.android.ui.PairingScreen
 import codes.latch.android.ui.PersonalAgentsScreen
@@ -95,6 +106,13 @@ class MainActivity : FragmentActivity() {
         accent = state.accentChoice,
         motion = state.motionChoice,
       ) {
+        val dark = LocalLatchColors.current.isDark
+        DisposableEffect(dark) {
+          val bars = WindowCompat.getInsetsController(window, window.decorView)
+          bars.isAppearanceLightStatusBars = !dark
+          bars.isAppearanceLightNavigationBars = !dark
+          onDispose {}
+        }
         Box(
           modifier = Modifier
             .fillMaxSize()
@@ -172,12 +190,13 @@ fun LatchAdaptiveRoot(
 
   val colors = LocalLatchColors.current
   val isZh = state.isZh
+  val agentLabel = if (isZh) "Agent 与聊天室" else "Agents & chats"
   val tabs = listOf(
-    TopTab.CODE to (if (isZh) "代码" else "Code"),
-    TopTab.AGENTS to (if (isZh) "我的 Agent" else "Agents"),
+    TopTab.CODE to (if (isZh) "项目" else "Projects"),
+    TopTab.AGENTS to (if (isZh) "协作" else "Agents"),
     TopTab.APPS to (if (isZh) "应用" else "Apps"),
     TopTab.SETTINGS to (if (isZh) "设置" else "Settings"),
-  )
+  ).filter { (tab, _) -> tab != TopTab.APPS || state.appsCatalog.isNotEmpty() || state.topTab == tab }
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val isTabletWide = maxWidth >= 600.dp
@@ -204,8 +223,8 @@ fun LatchAdaptiveRoot(
                 NavigationBarItem(
                   selected = state.topTab == tab,
                   onClick = { viewModel.selectTopTab(tab) },
-                  icon = { Text(tabGlyph(tab)) },
-                  label = { Text(label) },
+                  icon = { Icon(tabGlyph(tab), contentDescription = agentLabel.takeIf { tab == TopTab.AGENTS }) },
+                  label = { Text(label, maxLines = 1) },
                   colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = colors.ink,
                     selectedTextColor = colors.ink,
@@ -231,8 +250,8 @@ fun LatchAdaptiveRoot(
                 NavigationRailItem(
                   selected = state.topTab == tab,
                   onClick = { viewModel.selectTopTab(tab) },
-                  icon = { Text(tabGlyph(tab)) },
-                  label = { Text(label) },
+                  icon = { Icon(tabGlyph(tab), contentDescription = agentLabel.takeIf { tab == TopTab.AGENTS }) },
+                  label = { Text(label, maxLines = 1) },
                   colors = NavigationRailItemDefaults.colors(
                     selectedIconColor = colors.ink,
                     selectedTextColor = colors.ink,
@@ -267,6 +286,8 @@ fun LatchAdaptiveRoot(
                     showBackButton = false,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                   )
+                } else if (state.projectId != null) {
+                  ProjectWorkspaceScreen(state, viewModel, Modifier.weight(1f).fillMaxHeight())
                 } else {
                   Box(
                     modifier = Modifier.weight(1f).fillMaxHeight().background(colors.canvas),
@@ -288,6 +309,8 @@ fun LatchAdaptiveRoot(
                     showBackButton = true,
                     modifier = Modifier.fillMaxSize(),
                   )
+                } else if (state.projectId != null) {
+                  ProjectWorkspaceScreen(state, viewModel, Modifier.fillMaxSize())
                 } else {
                   WiredInboxPane(
                     state = state,
@@ -303,7 +326,11 @@ fun LatchAdaptiveRoot(
             TopTab.AGENTS -> PersonalAgentsScreen(
               state = state,
               onSelectAgent = viewModel::selectPersonalAgent,
+              onOpenRoom = viewModel.projects::openRoom,
               onSetDetailTab = viewModel::setAgentDetailTab,
+              onRefresh = viewModel::refreshPersonalAgents,
+              onRetry = viewModel::retryPendingWrite,
+              onAbandon = viewModel::abandonPendingWrite,
               onCreateAgent = viewModel::createPersonalAgent,
               onSendAgentPrompt = viewModel::sendPersonalAgentPrompt,
               onUpdateDraft = viewModel::updateDraft,
@@ -369,9 +396,14 @@ private fun WiredInboxPane(
   onOpenAddComputer: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  LaunchedEffect(state.projectAccess, state.contentWindowOpen, state.connectionState, state.privacyCurtainVisible, state.availableProjects.isNotEmpty()) {
+    if (state.contentWindowOpen && !state.privacyCurtainVisible) viewModel.projects.loadPins()
+  }
   InboxAndBoardScreen(
     state = state,
     onSelectSession = { sid, shelfId -> viewModel.openSession(sid, shelfId) },
+    onSelectProject = viewModel.projects::select,
+    onPinProject = viewModel.projects::togglePin,
     onSelectSubView = viewModel::selectCodeSubView,
     onSearchChange = viewModel::setSearchQuery,
     onToggleBoardLayout = viewModel::toggleBoardLayout,
@@ -417,6 +449,7 @@ private fun ConversationPane(
   modifier: Modifier = Modifier,
 ) {
   val returnAgentId = state.returnToAgentId
+  val follows = state.followOwner()
   ConversationScreen(
     state = state,
     liveStreamFlow = viewModel.liveStreamState,
@@ -461,6 +494,8 @@ private fun ConversationPane(
     onOpenInlineFilePreview = { path -> viewModel.openProjectFilePreview(sessionId, path) },
     onCloseFilePreview = viewModel::closeFilePreview,
     onOpenSubagentSession = { childSid -> viewModel.openSession(childSid) },
+    onOpenEvidence = viewModel::openSessionEvidence,
+    followButton = if (follows == null) null else { { AgentFollowButton(state, follows, viewModel) } },
     modifier = modifier,
   )
 }
@@ -485,9 +520,9 @@ private fun PrivacyCurtainOverlay(isZh: Boolean) {
   }
 }
 
-private fun tabGlyph(tab: TopTab): String = when (tab) {
-  TopTab.CODE -> "⌘"
-  TopTab.AGENTS -> "◈"
-  TopTab.APPS -> "⊞"
-  TopTab.SETTINGS -> "⚙"
+private fun tabGlyph(tab: TopTab) = when (tab) {
+  TopTab.CODE -> Icons.Outlined.Folder
+  TopTab.AGENTS -> Icons.Outlined.Forum
+  TopTab.APPS -> Icons.Outlined.Apps
+  TopTab.SETTINGS -> Icons.Outlined.Settings
 }

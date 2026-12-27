@@ -1,5 +1,6 @@
 import {
   LADDER_MODE,
+  normalizedPersona,
   consultationScope,
   type AgentAvatar,
   type AgentPersona,
@@ -242,17 +243,7 @@ function consultationPatch(scope: ConsultationScope) {
   return { canConsultAgents: true, canConsultLocalAgents: false, canConsultDeepSeek: scope === 'legacy-dsh' }
 }
 
-export function cleanPersona(persona: AgentPersona | null | undefined): AgentPersona | undefined {
-  if (!persona) return undefined
-  const voice = persona.voice?.replaceAll('\n', ' ').trim()
-  const boundaries = persona.boundaries?.trim()
-  const next: AgentPersona = {
-    ...(persona.style ? { style: persona.style } : {}),
-    ...(voice ? { voice } : {}),
-    ...(boundaries ? { boundaries } : {}),
-  }
-  return Object.keys(next).length > 0 ? next : undefined
-}
+export const cleanPersona = normalizedPersona
 
 /** What the form edits. */
 export interface AgentDraft {

@@ -20,6 +20,8 @@ import { FileOpenContext } from '../preview/fileContext.ts'
 import { clearPlainFileMedia } from '../preview/mediaCache.ts'
 import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
 import { wasSendingBubblePainted } from './SendingMessage.tsx'
+import { CodeReturnLine } from '../handoffs/CodeReturnLine.tsx'
+import { isCodeReturn } from '../handoffs/model.ts'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
 import {
@@ -65,12 +67,8 @@ import { TurnCards } from '../conversation/TurnCards.tsx'
 import { RunEndNote, StatusLine, type StatusLineProps } from '../conversation/StatusLine.tsx'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { ChatHistorySources, isChatHistoryResult } from '../conversation/ChatHistorySources.tsx'
-import {
-  ProjectSessionContext,
-  ProjectSessionSources,
-  isProjectSessionResult,
-  type ProjectSessionContextValue,
-} from '../conversation/ProjectSessionSources.tsx'
+import { ProjectSessionContext, ProjectSessionSources, type ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
+import { isProjectSessionResult } from '../conversation/projectSessionResults.ts'
 import { PlanRow } from '../conversation/PlanRow.tsx'
 import { TurnSummaryOptions, type TurnSummaryOptionsValue } from '../conversation/summaryOptions.ts'
 import { announceChangesWrite, UNREAD_TURN_CHANGES, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -571,6 +569,7 @@ interface TurnViewProps {
   outcome?: TurnOutcome
   /** The turn's message is a team's results, sent by the Host: the team, or `true` where the page has no record of it. */
   teamReturn?: TeamSummary | true
+  codeReturn?: true
   /** The page saw this turn arrive: its prompt rises in. */
   arrived: boolean
   /** True when `SendingMessage` already animated the user prompt, so confirmation keeps `data-arrived` without replaying `message-rise`. */
@@ -599,10 +598,6 @@ interface TurnViewProps {
   /** The failure steps this device can take, and how. */
   onFailureStep?: FailureSteps
   changes?: TurnChanges
-  /** A turn of this session runs, so no turn's undo can. */
-  sessionActive: boolean
-  changesRevision: string
-  changesEnabled: boolean
   onChangesError?: (error: unknown) => void
   /** Keep this tool row from the context contributor visible, including plan-update calls. */
   contextToolMessageId?: string
@@ -867,6 +862,43 @@ interface FailureSteps {
   take(step: FailureStep): void
 }
 
+// Row actions outlive the render that made them. Keep their closures out of the scope holding the transcript.
+function stepsFor(available: readonly FailureStep[] | undefined, take: FailureSteps['take']): FailureSteps | undefined {
+  return available?.length ? { has: step => available.includes(step), take } : undefined
+}
+
+/** Deliver changes in run state and undo eligibility directly to the file cards. */
+function useTurnSummaryOptions(
+  sessionId: string,
+  changes: TranscriptProps['changes'],
+  active: boolean,
+  cardsRevision: string,
+  loading: boolean,
+  refreshChanges: () => void,
+) {
+  const undo = changes?.undo ?? 'read-only'
+  const offline = changes?.offline === true
+  const tracksChanges = changes?.enabled === true
+  const unread = tracksChanges && !active && loading
+  return useMemo<TurnSummaryOptionsValue>(
+    () => ({
+      undo,
+      offline,
+      unread,
+      ...(tracksChanges ? { records: { active, revision: cardsRevision } } : {}),
+      refresh: refreshSummary(sessionId, refreshChanges),
+    }),
+    [undo, offline, tracksChanges, active, cardsRevision, unread, refreshChanges, sessionId],
+  )
+}
+
+function refreshSummary(sessionId: string, refresh: () => void) {
+  return () => {
+    refresh()
+    announceChangesWrite(sessionId, 'conversation')
+  }
+}
+
 function failureStep(
   message: Message,
   onStep: FailureSteps | undefined,
@@ -925,6 +957,7 @@ const TurnView = memo(function TurnView({
   hasInsert,
   outcome,
   teamReturn,
+  codeReturn,
   arrived,
   userArrivedSettled = false,
   status,
@@ -944,9 +977,6 @@ const TurnView = memo(function TurnView({
   checkUnknown,
   onFailureStep,
   changes,
-  sessionActive,
-  changesRevision,
-  changesEnabled,
   onChangesError,
   contextToolMessageId,
   newMarkId,
@@ -1103,6 +1133,8 @@ const TurnView = memo(function TurnView({
       {switched && !speaker && <TimelineDivider text={switched} />}
       {turn.user && teamReturn ? (
         <TeamResults message={turn.user} team={teamReturn === true ? undefined : teamReturn} />
+      ) : codeReturn && turn.user ? (
+        <CodeReturnLine message={turn.user} />
       ) : source && turn.user ? (
         <FeishuIncoming source={source} message={turn.user}>
           {userRow}
@@ -1259,10 +1291,7 @@ const TurnView = memo(function TurnView({
               sessionId={rowContext.sessionId}
               turn={turn}
               record={changes}
-              revision={changesRevision}
-              enabled={changesEnabled}
               engine={voice}
-              active={sessionActive}
               outputs={outputs}
               onError={onChangesError}
             />
@@ -1444,6 +1473,7 @@ interface TranscriptProps {
   placed?: (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => ReadonlyMap<string, ReactNode>
   /** The teams this session started: a message that is one's results shows as its members' results, not as a bubble. */
   teams?: readonly TeamSummary[] | undefined
+  codeReturns?: ReadonlySet<string> | undefined
   /** True while in-session find is open so any deferred closed disclosures mount on demand for search. */
   findOpen?: boolean | undefined
   /** A message ID currently being revealed so its enclosing deferred disclosure mounts immediately. */
@@ -1487,6 +1517,7 @@ export const Transcript = memo(function Transcript({
     onHandoff,
     placed,
     teams,
+    codeReturns,
     failureSteps,
     onFailureStep,
     checkUnknown,
@@ -1534,11 +1565,7 @@ export const Transcript = memo(function Transcript({
   const changesError = useStableCallback((error: unknown) => onCopyError?.(error))
   // Stable, so a settled turn does not draw again when the shell hands down a new function.
   const failureStepTaken = useStableCallback((step: FailureStep) => onFailureStep?.(step))
-  const steps = useMemo(
-    (): FailureSteps | undefined =>
-      failureSteps?.length ? { has: step => failureSteps.includes(step), take: failureStepTaken } : undefined,
-    [failureSteps, failureStepTaken],
-  )
+  const steps = useMemo(() => stepsFor(failureSteps, failureStepTaken), [failureSteps, failureStepTaken])
   const handoff = useStableCallback((messageIds: string[]) => onHandoff?.(messageIds))
   const leadKey = projection.turns.length ? undefined : tail?.key
   const turnIndex = useMemo(() => (leadKey ? [{ key: leadKey, at: undefined }] : projection.index), [projection, leadKey])
@@ -1585,18 +1612,7 @@ export const Transcript = memo(function Transcript({
   const recordsRead = useRef({ records, count: 0 })
   if (recordsRead.current.records !== records) recordsRead.current = { records, count: recordsRead.current.count + 1 }
   const cardsRevision = `${changesRevision}\n${recordsRead.current.count}`
-  const summaryOptions = useMemo<TurnSummaryOptionsValue>(
-    () => ({
-      undo: changes?.undo ?? 'read-only',
-      offline: changes?.offline === true,
-      unread: changes?.enabled === true && !active && records === UNREAD_TURN_CHANGES,
-      refresh: () => {
-        refreshChanges()
-        announceChangesWrite(sessionId, 'conversation')
-      },
-    }),
-    [changes?.undo, changes?.offline, changes?.enabled, active, records, refreshChanges, sessionId],
-  )
+  const summaryOptions = useTurnSummaryOptions(sessionId, changes, active, cardsRevision, records === UNREAD_TURN_CHANGES, refreshChanges)
   const frozen = frozenAt !== undefined
   const engine = demo ? COPY.demo : undefined
   const resendLatest = useStableCallback(() => {
@@ -1714,11 +1730,12 @@ export const Transcript = memo(function Transcript({
     // A helper has begun on it, not a Harness.
     const delivery = speaker && said && detail.summary.live?.activity !== 'starting' ? COPY.speakerStarted(speaker.name) : said
     const record = records.get(turn.key)
-    const hasChangeRecord = changes?.enabled === true && record !== undefined
     const teamReturn = turn.user && !speaker ? returnOf(turn.user, teams) : false
     const insert = inserts?.get(turn.key)
     const turnPlan = turn.user?.turn?.plan?.length ? turn.user.turn.plan : latest ? fallbackSessionPlan : undefined
     const hasLiveSubagent = committed.replies.some(hasActiveSubagent)
+    // Only failed system notes can use recovery steps. Retain earlier actions when a later turn starts.
+    const needsSteps = steps && committed.replies.some(message => message.role === 'system' && message.state === 'failed')
     const row = (
       <TurnView
         key={turn.key}
@@ -1757,6 +1774,7 @@ export const Transcript = memo(function Transcript({
         trailingLive={trailingLive}
         outcome={outcome}
         {...(teamReturn ? { teamReturn } : {})}
+        {...(isCodeReturn(turn.user, codeReturns) ? { codeReturn: true as const } : {})}
         arrived={latest && previousLast !== undefined && previousLast !== lastKey}
         userArrivedSettled={Boolean(turn.user?.requestId && wasSendingBubblePainted(turn.user.requestId))}
         {...(switches.has(turn.key) ? { switched: switches.get(turn.key)! } : {})}
@@ -1772,11 +1790,8 @@ export const Transcript = memo(function Transcript({
         {...(verified && onEditFrom ? { onEdit: editFrom } : {})}
         {...(onFork ? { onContinue: continueRun } : {})}
         {...(latest && checkUnknown ? { checkUnknown: true } : {})}
-        {...(steps ? { onFailureStep: steps } : {})}
+        {...(needsSteps ? { onFailureStep: steps } : {})}
         {...(record ? { changes: record } : {})}
-        sessionActive={active && hasChangeRecord}
-        changesRevision={hasChangeRecord ? cardsRevision : ''}
-        changesEnabled={changes?.enabled === true}
         onChangesError={changesError}
         {...(includesContextTool && contextToolMessageId ? { contextToolMessageId } : {})}
         {...(verified && onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
@@ -1812,7 +1827,6 @@ export const Transcript = memo(function Transcript({
     currentLiveId: liveId,
     records,
     inserts,
-    cardsRevision,
     steps,
   }
   const history = useRef<

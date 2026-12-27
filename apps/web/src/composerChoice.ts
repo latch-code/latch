@@ -56,6 +56,7 @@ const CHOICE_COPY = defineCopy(
     oldHostHint: '更新 Latch 并重新启动后再添加。',
     executionDown: '当前模型接口不可用，请检查模型插件状态。',
     noHarness: '没有可用的 Harness。',
+    missingProject: '原项目已移除或暂时不可用。请重新选择发送目标。',
     accountUnavailable: '原来选择的账号已停用或移除。请重新选择 Harness。',
     harnessDown: (name: string) => `${name} 暂不可用。`,
     projectTooBig: (count: number, name: string, max: number) => `这个项目有 ${count} 个文件夹，${name} 最多使用 ${max} 个。`,
@@ -76,6 +77,7 @@ const CHOICE_COPY = defineCopy(
     oldHostHint: 'Update Latch and restart it, then add one.',
     executionDown: 'The model interface is unavailable. Check the model plugin.',
     noHarness: 'No Harness available.',
+    missingProject: 'The original project is unavailable. Choose a destination before sending.',
     accountUnavailable: 'The selected account was disabled or removed. Choose a Harness to continue.',
     harnessDown: name => `${name} is unavailable.`,
     projectTooBig: (count, name, max) =>
@@ -879,6 +881,7 @@ export function listsFoundHarnesses(
  * missing (its address is not confirmed, or it has no key), so the card does not ask for another service.
  */
 export type StartBlock =
+  | { kind: 'project-required'; message: string }
   | { kind: 'harness-unavailable'; message: string }
   | { kind: 'model-required'; message: string; hint?: string; action?: string; settable?: false }
 
@@ -897,6 +900,12 @@ export function startBlock(snapshot: AppSnapshot, choice: ComposerChoice): Start
     if (snapshot.execution?.ready === false) return { kind: 'harness-unavailable', message: CHOICE_COPY.executionDown }
     return null
   }
+  if (
+    choice.workspaceId
+    && choice.workspaceId !== 'default'
+    && !catalog.workspaces.some(row => row.id === choice.workspaceId && row.unavailable === undefined)
+  )
+    return { kind: 'project-required', message: CHOICE_COPY.missingProject }
   const harness = catalog.harnesses.find(item => item.id === choice.harnessId)
   if (!harness) {
     const builtin = builtinHarness(catalog)

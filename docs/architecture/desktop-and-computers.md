@@ -85,6 +85,8 @@ sources:
 
 ### 单页多机切换、聚合视图、云端交接与跨机委托
 
+主窗口按来源电脑与项目 ID 组织已授权目录。项目活动只收当前目录里能找到的项目，数量限正整数，只有 `files` 与 `all` 可显示是否设有统筹。选择列表筛选只改变侧栏，项目入口保持原电脑归属。统筹、聊天室与审查的内部会话不作为普通 Code 会话重复列出，项目中的后台任务保留后台标志。跨机待处理只把用户带回来源电脑，审批与原文由有权的连接重新核对。
+
 - **`HostScope` 隔离、微任务合并与 ETag 轮询。** 主窗口每个工作台图层挂载时绑定唯一 `HostScope`（请求、缓存与草稿存储键均由此推出，无全局「当前电脑」；`registry.show` 切换在目标会话或新会话页确实打开前保持原舞台，全局仅保留一次在途切换，后次点击令前次以 `superseded` 静默让出，切换成功后通过 `computers.setActiveHost` 告知主进程当前前台电脑以抑制重复通知；菜单栏、系统通知与独立窗口跳转统一发 `latch:computers:shell-navigate` 驱动主窗口同一入口；后台图层用 React `Activity` 收起并由 `useLasting` 维持在途写入与上传）。主进程通过 `coalesce-changes.cjs` 微任务合并高频状态通知，轮询携带按凭据摘要隔离的 `ETag`（304 零重解析，配合前端 `shareComputersView` 引用复用）；单次 `host-timeout`（504）仅淘汰空闲连接而不判电脑离线，防止误关活跃 SSH 终端。
 - **跨电脑聚合与缩权清理。** 主进程对每台配对电脑拉取 `GET /snapshot?part=attention`，提取脱敏截断的 `waiting`（≤ 50 条）与未归档 Code `sessions`（≤ 60 条，不含正文、路径或模型参数；NFKC 同形或混写电脑名自动补 `hostId` 前 4 位），仅下发这台 Mac 主窗口供侧栏、看板（仅合并远端会话，不含远端待办）、通知中心、⌘K、我的 Agent 总览与定时聚合。远端缩权或撤权时立即关闭舞台上已打开的私有会话或 Agent 页并清空缓存。
 - **跨电脑云端交接（`session-handoff.cjs`、`handoff-trail.cjs`）。** 仅限本机主窗口顶层页经 1 秒手势发起：按需调目标 `GET /link/api/handoff-target`（需 `run`）核验 Harness、多仓 `repoKeys` + 实时 40 位 `fullCommit`（`repo-keys.ts` 不缓存 `HEAD`）及手机锁屏提醒可达态（`phonePaired` / `phoneAlerts`）；多 Git 目录强制显式选目录、缺 `fullCommit` 拒建工作树（绝不降级为无基线 `worktree: true`），经主进程原生对话框完整确认目标、基线（`verified-head` + `expectedCommit`）与未截断正文后，调用目标 `POST /tasks`（目标 `TaskCreateReceipts` 以 `0600` 追加日志持久保留最近 4,096 条创建回执）或 `POST /agent-deliveries?receipt=reference`。确认开始后在 `<userData>/handoff-trail.json`（`0600`，不含交接正文）记录去向；超时未获答复的请求记入 `unconfirmed`（主进程最多留 32 条在途记录，满额拒绝挤占），重启后提示先经只读 `verify` 查目标回执（凡回执已含 `sessionId` 无论终态如何均算已接手，防止重复执行）。

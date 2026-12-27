@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
+  AGENT_ROOM_ID_RE,
+  AGENT_ROOM_MESSAGE_ID_RE,
   BOARD_TAG_CHARS,
   BOARD_TAG_LIMIT,
   CARD_NOTE_CHARS,
@@ -79,41 +81,51 @@ export const modelRefSchema = z.strictObject({
 })
 
 // Every persisted field is listed and the objects are strict: a file this build cannot read whole is refused, not trimmed.
-const itemSchema = z.strictObject({
-  id: z.string().regex(ITEM_ID),
-  title: titleText,
-  prompt: promptText,
-  projectId: z.string().regex(PROJECT_ID).optional(),
-  harnessId: z.string().regex(HARNESS_ID).optional(),
-  model: modelRefSchema.optional(),
-  worktree: z.enum(['new', 'project']).optional(),
-  tags: z.array(tagText).min(1).max(BOARD_TAG_LIMIT).optional(),
-  priority: z.enum(['high', 'low']).optional(),
-  note: noteText.optional(),
-  from: originSchema.optional(),
-  sessionIds: z.array(sessionIdText).max(WORK_ITEM_LIMITS.sessions),
-  /**
-   * The narrowest data scope of the devices that wrote what a start takes from the 待办 (prompt, project, Harness, model,
-   * worktree). Below `all`, a start from it carries no private context, as a start by such a device itself would not.
-   */
-  startScope: z.enum(['work', 'files', 'all']),
-  /**
-   * The narrowest data scope of the devices that wrote its title, which a thread's delivery quotes. Absent on a 待办 from
-   * before it was kept: counted as narrower than the full scope. Never sent to a device.
-   */
-  titleScope: z.enum(['work', 'files', 'all']).optional(),
-  private: z.literal(true).optional(),
-  closedAt: isoTime.optional(),
-  createdAt: isoTime,
-  updatedAt: isoTime,
-  revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+export const itemRoomSourceSchema = z.strictObject({
+  roomId: z.string().regex(AGENT_ROOM_ID_RE),
+  messageId: z.string().regex(AGENT_ROOM_MESSAGE_ID_RE),
 })
+const itemSchema = z
+  .strictObject({
+    roomSource: itemRoomSourceSchema.optional(),
+    id: z.string().regex(ITEM_ID),
+    title: titleText,
+    prompt: promptText,
+    projectId: z.string().regex(PROJECT_ID).optional(),
+    harnessId: z.string().regex(HARNESS_ID).optional(),
+    model: modelRefSchema.optional(),
+    worktree: z.enum(['new', 'project']).optional(),
+    tags: z.array(tagText).min(1).max(BOARD_TAG_LIMIT).optional(),
+    priority: z.enum(['high', 'low']).optional(),
+    note: noteText.optional(),
+    from: originSchema.optional(),
+    dispatchedFrom: z.strictObject({ sessionId: sessionIdText, handoffId: z.string().regex(/^hof_[a-f0-9-]{36}$/u) }).optional(),
+    sessionIds: z.array(sessionIdText).max(WORK_ITEM_LIMITS.sessions),
+    dispatchedSessionIds: z.array(sessionIdText).max(WORK_ITEM_LIMITS.sessions).optional(),
+    /**
+     * The narrowest data scope of the devices that wrote what a start takes from the 待办 (prompt, project, Harness, model,
+     * worktree). Below `all`, a start from it carries no private context, as a start by such a device itself would not.
+     */
+    startScope: z.enum(['work', 'files', 'all']),
+    /**
+     * The narrowest data scope of the devices that wrote its title, which a thread's delivery quotes. Absent on a 待办 from
+     * before it was kept: counted as narrower than the full scope. Never sent to a device.
+     */
+    titleScope: z.enum(['work', 'files', 'all']).optional(),
+    private: z.literal(true).optional(),
+    closedAt: isoTime.optional(),
+    reviewed: z.strictObject({ at: isoTime, count: z.number().int().positive().max(WORK_ITEM_LIMITS.sessions) }).optional(),
+    createdAt: isoTime,
+    updatedAt: isoTime,
+    revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  })
+  .refine(item => (!item.roomSource || item.private === true) && (!item.reviewed || item.reviewed.at === item.closedAt))
 /**
  * What a create or a start answered, by device and request: a retry with the same body gets the same 待办 or session.
  * A start is `pending` from before the session is asked for until its membership is written with it.
  */
 const receiptSchema = z.strictObject({
-  kind: z.enum(['create', 'start', 'accept', 'dismiss']),
+  kind: z.enum(['create', 'start', 'accept', 'dismiss', 'review']),
   deviceId: z.string().min(1).max(64),
   requestId: requestIdText,
   /** Absent only on a proposal's receipt that made no 待办 (a dismiss, or an accepted change to a session's card). */
@@ -220,6 +232,11 @@ const fileSchema = z
   })
   .superRefine((file, ctx) => {
     if (new Set(file.items.map(item => item.id)).size !== file.items.length) ctx.addIssue({ code: 'custom', message: 'duplicate item' })
+    for (const item of file.items) {
+      const ids = item.dispatchedSessionIds
+      if (ids && (new Set(ids).size !== ids.length || ids.some(id => !item.sessionIds.includes(id))))
+        ctx.addIssue({ code: 'custom', message: 'invalid dispatched session' })
+    }
     const sessions = file.items.flatMap(item => item.sessionIds)
     // A session belongs to one 待办 at most, once.
     if (new Set(sessions).size !== sessions.length) ctx.addIssue({ code: 'custom', message: 'session in two items' })
@@ -337,8 +354,16 @@ export interface MemberFacts {
   postAttention?: WorkItemPostAttention
 }
 
+export function keepItemMembers(item: WorkItemRecord, members: string[]) {
+  item.sessionIds = members
+  if (item.dispatchedSessionIds) {
+    item.dispatchedSessionIds = item.dispatchedSessionIds.filter(id => members.includes(id))
+    if (!item.dispatchedSessionIds.length) delete item.dispatchedSessionIds
+  }
+}
+
 export function itemSummary(record: WorkItemRecord, facts: MemberFacts, isPrivate: boolean): WorkItemSummary {
-  const { prompt, private: _private, startScope: _scope, titleScope: _titleScope, ...rest } = record
+  const { prompt, private: _private, startScope: _scope, titleScope: _titleScope, dispatchedFrom, ...rest } = record
   const members: WorkItemMember[] = record.sessionIds.flatMap(id => {
     const place = facts.summary(id)?.board
     return place ? [{ place, prMerged: facts.prState(id) === 'merged' }] : []
@@ -352,6 +377,7 @@ export function itemSummary(record: WorkItemRecord, facts: MemberFacts, isPrivat
   return {
     ...structuredClone(rest),
     ...(from ? { from: structuredClone(from) } : {}),
+    ...(dispatchedFrom && facts.originVisible?.(dispatchedFrom.sessionId) !== false ? { dispatchedFrom: { ...dispatchedFrom } } : {}),
     sessionIds: [...record.sessionIds],
     ...(prompt ? { hasPrompt: true as const } : {}),
     ...(isPrivate ? { private: true as const } : {}),
@@ -526,7 +552,7 @@ export class WorkItemStore {
       for (const item of draft.items.values()) {
         const kept = item.sessionIds.filter(id => !sessionIds.has(id))
         if (kept.length === item.sessionIds.length) continue
-        item.sessionIds = kept
+        keepItemMembers(item, kept)
         item.updatedAt = at
         item.revision++
         left.push(item)

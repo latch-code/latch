@@ -16,6 +16,7 @@ import {
   MAX_SINGLE_DETAIL_COST,
   mergeCustomAgentSnapshot,
   mergeTaskSnapshot,
+  needsChatPreview,
   parseTaskState,
   ProjectionGuard,
   RECENT_DETAIL_BUDGET,
@@ -556,6 +557,39 @@ describe('authoritative stream projection', () => {
     expect(merged.tasks.find(task => task.id === 'B')).toEqual(snapshot.tasks[1])
     expect(merged.approvals).toEqual(newest.approvals)
     expect(mergeTaskSnapshot({ ...snapshot, revision: 30 }, newest).approvals).toEqual([])
+  })
+
+  it('requests the redacted list preview once when a selected personal chat settles, never on deltas or a late state', () => {
+    const active = detail('chat', 10)
+    active.summary.agent = { customAgentId: 'person' }
+    active.summary.runId = 'first'
+    const listing: AppSnapshot = {
+      instanceId: 'host',
+      revision: 10,
+      device: { ...device, dataScope: 'all' },
+      host,
+      hostName: 'node',
+      demo: false,
+      approvals: [],
+      tasks: [active.summary],
+      agentChats: { person: { state: 'ready', sessionId: 'chat' } },
+    }
+    const settled = detail('chat', 11)
+    settled.summary = { ...active.summary, status: 'idle', runOutcome: 'completed' }
+    expect(needsChatPreview(listing, active)).toBe(false)
+    expect(needsChatPreview(listing, { ...active, summary: { ...active.summary, status: 'waiting-approval' } })).toBe(false)
+    expect(needsChatPreview(listing, settled)).toBe(true)
+    const updated = mergeTaskSnapshot(listing, settled)
+    expect(needsChatPreview(updated, settled)).toBe(false)
+    expect(needsChatPreview(updated, { ...settled, summary: { ...settled.summary, runId: 'next' } })).toBe(true)
+    expect(needsChatPreview(listing, { ...settled, summary: { ...settled.summary, updatedAt: '2025-12-31' } })).toBe(false)
+    expect(needsChatPreview({ ...listing, revision: 12 }, settled)).toBe(false)
+    expect(needsChatPreview({ ...listing, device }, settled)).toBe(false)
+    expect(needsChatPreview({ ...listing, agentChats: {} }, settled)).toBe(false)
+    expect(needsChatPreview({ ...listing, agentChats: { person: { state: 'ready', sessionId: 'elsewhere' } } }, settled)).toBe(false)
+    expect(needsChatPreview(listing, { ...settled, summary: { ...settled.summary, agent: undefined } })).toBe(false)
+    const general = { ...settled, summary: { ...settled.summary, agent: undefined, generalChat: true as const } }
+    expect(needsChatPreview({ ...listing, agentChats: { general: { state: 'ready', sessionId: 'chat' } } }, general)).toBe(true)
   })
 
   it('keeps the listed summary, approvals and lists that a detail does not change', () => {

@@ -40,6 +40,17 @@ export interface ExportSources {
     harnessId?: string
     memories: Array<{ content: string; createdAt: string; updatedAt: string; origin: 'user' | 'agent' | 'imported'; external: boolean }>
   }>
+  projectContexts?: () => Array<{
+    projectId: string
+    goal?: string
+    privateGoals?: Record<string, string>
+    agentId?: string
+    sessionId?: string
+    sharePersonalMemory?: boolean
+    milestone: number
+    history: Array<{ milestone: number; sessionId: string; retiredAt: string; agentId: string; sharePersonalMemory: boolean }>
+    memories: Array<{ text: string; createdAt: string; outsideMemory?: true; privateFor?: string }>
+  }>
   workItems: () => Array<{
     id: string
     title: string
@@ -315,7 +326,8 @@ export class DataExports {
       const sessions = await sources.sessions()
       const owners = sources.owners()
       const items = sources.workItems()
-      job.state.progress.total = sessions.length * 2 + owners.length + (items.length ? 1 : 0) + 2
+      const projects = sources.projectContexts?.() ?? []
+      job.state.progress.total = sessions.length * 2 + owners.length + (projects.length ? 1 : 0) + (items.length ? 1 : 0) + 2
       for (const summary of sessions) {
         stop()
         let detail: TaskDetail
@@ -349,6 +361,35 @@ export class DataExports {
               updatedAt: memory.updatedAt,
             })),
           }),
+        )
+      if (projects.length)
+        await write(
+          'memory',
+          'projects.json',
+          json(
+            projects.map(p => ({
+              projectId: p.projectId,
+              agentId: p.agentId,
+              sessionId: p.sessionId,
+              sharePersonalMemory: p.sharePersonalMemory,
+              milestone: p.milestone,
+              goal: p.goal && clean(p.goal),
+              privateGoals: p.privateGoals && Object.fromEntries(Object.entries(p.privateGoals).map(([id, goal]) => [id, clean(goal)])),
+              history: p.history.map(h => ({
+                milestone: h.milestone,
+                agentId: h.agentId,
+                sessionId: h.sessionId,
+                retiredAt: h.retiredAt,
+                sharePersonalMemory: h.sharePersonalMemory,
+              })),
+              memories: p.memories.map(m => ({
+                text: clean(m.text),
+                createdAt: m.createdAt,
+                external: !!m.outsideMemory,
+                privateFor: m.privateFor,
+              })),
+            })),
+          ),
         )
       if (items.length)
         await write(

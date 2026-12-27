@@ -15,6 +15,7 @@ import {
 import { pageApi } from '../src/core/api.ts'
 import type { EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
+import { setPreference } from '../src/preferences.ts'
 import { AuthenticatedShell } from '../src/shell/AuthenticatedShell.tsx'
 
 /** The change stream each computer's page last opened, by its address. */
@@ -175,6 +176,7 @@ const settle = async () => {
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  setPreference('sidebarLens', 'projects')
   sent = []
   read = []
   silent = new Set()
@@ -322,7 +324,7 @@ it('brings a computer that stops sharing its Agents back to its Code, says so, a
   await act(async () => navigate(B, { kind: 'agent', agentId: HELPER }))
   await settle()
   expect(onStage()).toBe('bravo')
-  expect(place()).toBe('我的 Agent')
+  expect(place()).toBe('Agent 与聊天室')
   expect(layer()!.querySelector('.agents-page:not([hidden])')).not.toBeNull()
 
   const shared = hosts[B]!.snapshot
@@ -337,13 +339,15 @@ it('brings a computer that stops sharing its Agents back to its Code, says so, a
     })
     await settle()
     expect(onStage()).toBe('bravo')
-    expect(place()).toBe('Code')
+    expect(place()).toBe('项目与代码')
     expect(layer()!.querySelector('.agents-page:not([hidden])')).toBeNull()
     expect(layer()!.querySelector('.workbench-home')).not.toBeNull()
     expect(document.body.textContent).toContain('bravo 的 Agent 已不可见')
-    await press(button(mac().querySelector('.sidebar .space-switch')!, '我的 Agent'))
+    await press(button(mac().querySelector('.sidebar .space-switch')!, 'Agent 与聊天室'))
+    expect(onStage()).toBe('bravo')
+    await press(button(mac().querySelector('.sidebar .sidebar-quick')!, '总览'))
     expect(onStage()).toBe('mac')
-    expect(place()).toBe('我的 Agent')
+    expect(place()).toBe('Agent 与聊天室')
   } finally {
     hosts[B]!.snapshot = shared
   }
@@ -369,11 +373,12 @@ it('takes away what a computer withdrew while it stood behind this Mac, before a
 it('leaves the person where they asked from when the place is gone there, and tells a computer that cannot say', async () => {
   const place = () => mac().querySelector('.sidebar .space-switch [aria-checked="true"]')?.textContent
   const told = () => mac().querySelector<HTMLElement>('.computer-feedback[data-failed]')?.textContent
-  await press(button(mac().querySelector('.sidebar .space-switch')!, '我的 Agent'))
+  await press(button(mac().querySelector('.sidebar .space-switch')!, 'Agent 与聊天室'))
+  expect(place()).toBe('Agent 与聊天室')
   await act(async () => navigate(B, { kind: 'agent', agentId: HELPER.replace(/1$/u, '9') }))
   await settle()
   expect(onStage()).toBe('mac')
-  expect(place()).toBe('我的 Agent')
+  expect(place()).toBe('Agent 与聊天室')
   expect(told()).toContain('目标已移除或权限已变更')
   // Not here, and its Host does not answer: nothing says it is gone.
   silent.add(B)
@@ -436,8 +441,8 @@ it('remembers what the sidebar folds as this Mac’s, whichever computer is in f
   await goToB()
   const before = kept()
   const project = mac().querySelector<HTMLElement>('.sidebar [data-task-id="a1"]')!.closest('.session-group')!
-  await press(project.querySelector('.shelf-toggle'))
-  expect(project.querySelector('.shelf-toggle')!.getAttribute('aria-expanded')).toBe('false')
+  await press(project.querySelector('.project-fold'))
+  expect(project.querySelector('.project-fold')!.getAttribute('aria-expanded')).toBe('false')
   expect(kept()).not.toEqual(before)
   expect(Object.keys({ ...localStorage }).filter(key => key.includes(B) && /collaps|fold|group/iu.test(key))).toEqual([])
 })
@@ -559,7 +564,7 @@ it('leaves what is open on this Mac alone when this Mac is asked for by name', a
 
 it('shows 看板 again once this Mac is back in front, unless a place on it is asked for', async () => {
   const view = () => mac().dataset.view
-  const board = () => press(button(mac().querySelector('.titlebar-lead')!, '看板'))
+  const board = () => press(button(mac().querySelector('.sidebar')!, '全局看板'))
   await board()
   expect(view()).toBe('board')
   await act(async () => navigate(B, { kind: 'session', taskId: 'b1' }))

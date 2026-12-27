@@ -140,6 +140,26 @@ public actor EncryptedVault {
     public func storeMetadata(_ data: Data, name: String) throws { try store(data, name: name, body: false) }
     public func metadata(name: String) throws -> Data? { try read(name: name, body: false) }
 
+    func projectPins(device: String) throws -> PhoneProject.Pins {
+        guard let data = try metadata(name: "project-pins") else { return .init() }
+        let stored = try NativeJSON.decode(data)
+        guard stored["device"].string == device else { return .init() }
+        guard case let .array(ids) = stored["projects"], ids.count <= 128 else { throw NativeFailure.invalidRecord }
+        return PhoneProject.Pins(ids.compactMap(\.string))
+    }
+
+    func pinProject(_ project: String, enabled: Bool, device: String, transport: NativeTransportEpoch, lease: BodyLease) throws -> PhoneProject.Pins {
+        let previous = try projectPins(device: device)
+        let next = previous.setting(project, enabled: enabled)
+        try lease.requireValid()
+        guard transport.valid else { throw NativeFailure.contextChanged }
+        if next != previous {
+            let record = NativeJSON.object(["device": .string(device), "projects": .array(next.ids.map(NativeJSON.string))])
+            try storeMetadata(record.encoded(), name: "project-pins")
+        }
+        return next
+    }
+
     func projectMarks() throws -> PhoneProjectMarks {
         try metadata(name: "project-session-marks").map(PhoneProjectMarks.decode) ?? PhoneProjectMarks()
     }

@@ -7,6 +7,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type CDPSession, type Page } from '@playwright/test'
 import { describe, expect, it } from 'vitest'
+import type { WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { openSession } from './helpers/layout.ts'
@@ -44,7 +45,28 @@ const fence = !drawing
     ? '```mermaid\nflowchart LR\n  A[步骤 1] --> B[步骤 2] --> C[步骤 3] --> D[步骤 4]\n```\n\n'
     : `\`\`\`${drawing}\n<svg viewBox="0 0 680 120" xmlns="http://www.w3.org/2000/svg">\n${boxes}</svg>\n\`\`\`\n\n`
 const section = `### 可重复的工作记录\n\n${paragraph.repeat(8)}\n\n- 检查输入与上下文\n- 保留原始内容\n- 验证实际结果\n\n| 项目 | 结果 |\n| --- | --- |\n| 身份 | 稳定 |\n| 状态 | 已核对 |\n\n\`\`\`ts\nconst value = 1\nconst twice = value * 2\nconsole.log(twice)\n\`\`\`\n\n${fence}${paragraph.repeat(4)}\n\n`
-const liveText = Array.from({ length: Math.ceil(20_000 / section.length) }, () => section)
+// Vary every prose, heading, list, table and code block without changing block boundaries or payload size.
+const distinct = process.env.LATCH_STREAM_DISTINCT === '1'
+const projectAgents = process.env.LATCH_STREAM_PROJECTS === 'agent'
+const projectCount = projectAgents || process.env.LATCH_STREAM_PROJECTS === '1' ? 24 : 0
+const mode = projectAgents ? 'agent' : 'chat'
+const liveText = Array.from({ length: Math.ceil(20_000 / section.length) }, (_, index) => {
+  if (!distinct) return section
+  const digits = String(10 + index)
+  const sequence = digits
+    .split('')
+    .map(n => '零一二三四五六七八九'[Number(n)])
+    .join('')
+  const varied = section
+    .replace('可重复的', '编号' + sequence)
+    .replaceAll('一段固定', '编号' + sequence)
+    .replace('检查输入与上下文', '核对' + sequence + '组上下文')
+    .replace('| 稳定 |', '| ' + sequence + ' |')
+    .replaceAll('value', 'val' + digits)
+  if (varied.length !== section.length || Buffer.byteLength(varied) !== Buffer.byteLength(section))
+    throw new Error('Unmatched fixture size')
+  return varied
+})
   .join('')
   .slice(0, 20_000)
 const historyText = `${paragraph.repeat(18)}\n\n完成了本轮固定任务。`
@@ -373,12 +395,40 @@ describe.runIf(enabled)('stream performance baseline', () => {
       try {
         const owner = await host.enroll({ listener: 'unix' })
         const bridge = host.host.bridge
-        const { sessionId } = await bridge.createTask({
+        // Fix the older Code workload as well as what surrounds it. The same directory can be prepared on older Hosts.
+        const folders: string[] = []
+        for (let i = 0; i < projectCount; i++) {
+          const name = '开发项目 ' + (i + 1)
+          const path = join(host.root, name)
+          await mkdir(path)
+          const registration = await owner.addFolders({ name, paths: [path] })
+          expect(registration.status).toBe(201)
+          const { workspace }: { workspace: WorkspaceInfo } = await registration.json()
+          folders.push(workspace.id)
+          for (let j = 0; j < 2; j++) {
+            const item = await bridge.createTask({
+              prompt: name + ' 记录 ' + (j + 1),
+              requestId: randomUUID(),
+              workspaceId: workspace.id,
+              cwd: workspace.path,
+              folders: workspace.folders,
+              mode,
+              model: { providerId: 'stream-benchmark', model: 'fixture' },
+            })
+            await expect
+              .poll(async () => (await bridge.detail(item.sessionId)).summary.status, { interval: 10, timeout: 20_000 })
+              .toBe('idle')
+          }
+        }
+        const seed = {
           prompt: 'history-0',
           requestId: randomUUID(),
-          mode: 'chat',
+          mode: projectAgents ? ('agent' as const) : ('chat' as const),
           model: { providerId: 'stream-benchmark', model: 'fixture' },
-        })
+        }
+        const { sessionId } = folders.length
+          ? await owner.json<{ sessionId: string }>('tasks', { method: 'POST', body: { ...seed, workspaceId: folders[0] } })
+          : await bridge.createTask(seed)
         const settle = async () => {
           await expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { interval: 5, timeout: 20_000 }).toBe('idle')
         }
@@ -394,6 +444,14 @@ describe.runIf(enabled)('stream performance baseline', () => {
         const meter = await wireMeter(cdp)
         await enrollBrowser(page, host, { name: '流式性能', scopes: ['view', 'run'] })
         await openSession(page, sessionId)
+        if (projectCount && viewport.width >= 1024) {
+          expect(await page.locator('.project-group-heading').count()).toBeGreaterThanOrEqual(projectCount)
+          if (projectAgents) {
+            const shelves = page.locator('#session-navigation [data-shelf^="project:"]')
+            expect(await shelves.filter({ has: page.locator('[data-task-id]') }).count()).toBe(projectCount)
+            expect(await shelves.locator('[data-task-id]').count()).toBe(projectCount * 2 + 1)
+          }
+        }
         const input = page.getByRole('textbox', { name: '继续对话', exact: true })
         await input.waitFor()
         await page.evaluate(() => document.fonts.ready)
@@ -425,7 +483,15 @@ describe.runIf(enabled)('stream performance baseline', () => {
         })
         // The page sends through its normal composer; Host authority, stream parser and message identity stay real.
         await input.fill('benchmark-live')
-        await input.press('Meta+Enter')
+        if (projectCount) {
+          const [response] = await Promise.all([
+            page.waitForResponse(
+              r => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/tasks/' + sessionId + '/prompt'),
+            ),
+            input.press('Meta+Enter'),
+          ])
+          expect(response.status()).toBe(200)
+        } else await input.press('Meta+Enter')
         let keys: number[] | undefined
         if (typing) {
           await page.waitForFunction(() => (window.latchStreamProbe?.parses.at(-1)?.live ?? 0) >= 2_000, undefined, { timeout: 60_000 })
@@ -584,6 +650,10 @@ describe.runIf(enabled)('stream performance baseline', () => {
           concurrentLoad: { coordinatedQuietWindow: process.env.LATCH_STREAM_QUIET === '1', loadBefore, loadAfter: loadavg() },
           fixture: {
             drawing: drawing ?? null,
+            distinct,
+            projectCount,
+            mode,
+            surroundingSessions: projectCount * 2,
             liveCharacters: liveText.length,
             liveSha256: createHash('sha256').update(liveText).digest('hex'),
             historyCharactersPerReply: historyText.length,

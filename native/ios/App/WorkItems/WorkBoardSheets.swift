@@ -388,10 +388,13 @@ struct WorkProposalReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     let proposal: PhoneWorkProposalSummary
     let stamp: PhoneWorkReadStamp
+    var project: PhoneProjectRoute? = nil
+    private var currentStamp: PhoneWorkReadStamp? { model.boardStamp(in: project) }
     var onAccepted: (([String]) -> Void)? = nil
 
     private struct EditableEntry: Identifiable {
         let index: Int
+        let position: Int
         var id: Int { index }
         var selected: Bool
         var title: String
@@ -409,6 +412,10 @@ struct WorkProposalReviewSheet: View {
     @State private var writeFailure: String?
 
     private var selectedEntries: [EditableEntry] { entries.filter(\.selected) }
+    private var canDismiss: Bool {
+        !submitting && !loading && !model.busy && model.pending.isEmpty && detail != nil && currentStamp == stamp
+            && (project == nil || !selectedEntries.isEmpty)
+    }
     private var canAccept: Bool {
         !submitting && !loading && !selectedEntries.isEmpty
             && selectedEntries.allSatisfy {
@@ -416,12 +423,20 @@ struct WorkProposalReviewSheet: View {
                 return !t.isEmpty && t.unicodeScalars.count <= 120 && t.rangeOfCharacter(from: .newlines) == nil
                     && $0.prompt.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count <= 16_000
             }
-            && model.canRun && !model.busy && model.pending.isEmpty && model.boardListStamp == stamp
+            && model.canRun && !model.busy && model.pending.isEmpty && currentStamp == stamp
     }
 
     var body: some View {
         NavigationStack {
             Form {
+                if let name = project?.current(model)?.name {
+                    Section {
+                        Label(PhoneConversation.visible(name), systemImage: "folder")
+                            .font(.subheadline.weight(.medium))
+                        Text("只处理这个项目中选中的提议。其他项目的提议会保留。")
+                            .font(.footnote).foregroundStyle(PhoneTheme.ink2)
+                    }
+                }
                 if proposal.external {
                     Section {
                         HStack(alignment: .top, spacing: 10) {
@@ -453,12 +468,12 @@ struct WorkProposalReviewSheet: View {
                         Section {
                             if entries.count > 1 {
                                 Toggle(isOn: $entry.selected) {
-                                    Text("收下这一条").font(.subheadline.weight(.medium))
+                                    Text(project == nil ? "收下这一条" : "处理这一条").font(.subheadline.weight(.medium))
                                 }
                                 .tint(PhoneTheme.accent)
                             }
                             LocalTextEditor(text: $entry.title, placeholder: "标题", maximumLines: 2, minimumLines: 1)
-                            LocalTextEditor(text: $entry.prompt, placeholder: "要求", maximumLines: 8, minimumLines: 4)
+                            LocalTextEditor(text: $entry.prompt, placeholder: "要求", maximumLines: 8, minimumLines: project == nil ? 4 : 2)
                             if !entry.tags.isEmpty {
                                 HStack(spacing: 6) {
                                     ForEach(entry.tags, id: \.self) { tag in
@@ -470,7 +485,7 @@ struct WorkProposalReviewSheet: View {
                                 }
                             }
                         } header: {
-                            Text(entries.count > 1 ? "待办 \(entry.index + 1)" : "提议内容")
+                            Text(entries.count > 1 ? "待办 \(entry.position)" : "提议内容")
                         }
                     }
                 }
@@ -479,13 +494,28 @@ struct WorkProposalReviewSheet: View {
                 }
             }
             .disabled(submitting)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if project != nil && model.canRun {
+                    HStack(spacing: 12) {
+                        Button("拒绝 \(selectedEntries.count) 条", role: .destructive) { Task { await dismissProposal() } }
+                            .buttonStyle(PhoneActionStyle(.secondary))
+                            .disabled(!canDismiss)
+                        Spacer(minLength: 0)
+                        Button(entries.count > 1 ? "接受 \(selectedEntries.count) 条" : "接受为待办") { Task { await acceptProposal() } }
+                            .buttonStyle(PhoneActionStyle(.primary))
+                            .disabled(!canAccept)
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .background(PhoneTheme.canvas).overlay(alignment: .top) { Divider() }
+                }
+            }
             .navigationTitle("审阅提议").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(submitting) }
                 ToolbarItemGroup(placement: .bottomBar) {
-                    if model.canRun {
+                    if project == nil && model.canRun {
                         Button("不要", role: .destructive) { Task { await dismissProposal() } }
-                            .disabled(submitting || loading || model.busy || !model.pending.isEmpty)
+                            .disabled(!canDismiss)
                         Spacer()
                         Button(entries.count > 1 ? "接受 \(selectedEntries.count) 条" : "接受为待办") {
                             Task { await acceptProposal() }
@@ -497,23 +527,33 @@ struct WorkProposalReviewSheet: View {
             }
         }
         .interactiveDismissDisabled(submitting)
-        .onChange(of: model.boardListStamp) { _, current in
+        .onChange(of: currentStamp, initial: true) { _, current in
             if current != stamp { detail = nil; entries = []; readFailure = nil; writeFailure = nil; dismiss() }
         }
         .task { await loadDetail() }
     }
 
     private func loadDetail() async {
-        loading = true; readFailure = nil
+        loading = true; readFailure = nil; detail = nil; entries = []
         defer { loading = false }
         do {
-            let raw = try await model.readBoardResource(.proposal(proposal.id), stamp: stamp)
+            let raw = try await model.readBoardResource(.proposal(proposal.id), stamp: stamp, project: project)
             let parsed = try PhoneWorkProposalDetail(raw, proposalId: proposal.id, privateAllowed: model.mayReadPrivateWork)
-            guard !Task.isCancelled else { return }
-            detail = parsed.proposal
-            entries = parsed.proposal.pendingEntries.map { row in
+            guard !Task.isCancelled, stamp == currentStamp else { return }
+            let visible: PhoneWorkProposalSummary
+            if let project {
+                guard let scoped = parsed.proposal.scoped(to: project.id),
+                      scoped.revision == proposal.revision, scoped.external == proposal.external,
+                      scoped.isPrivate == proposal.isPrivate, scoped.pendingEntries.map(\.index) == proposal.pendingEntries.map(\.index),
+                      scoped.pendingEntries.allSatisfy({ $0.prompt != nil }) else { throw NativeFailure.changedElsewhere }
+                visible = scoped
+            } else {
+                visible = parsed.proposal
+            }
+            detail = visible
+            entries = visible.pendingEntries.enumerated().map { offset, row in
                 EditableEntry(
-                    index: row.index, selected: true, title: row.title,
+                    index: row.index, position: (project == nil ? row.index : offset) + 1, selected: true, title: row.title,
                     prompt: row.prompt ?? "", projectId: row.projectId, harnessId: row.harnessId, tags: row.tags
                 )
             }
@@ -537,8 +577,9 @@ struct WorkProposalReviewSheet: View {
             if !entry.tags.isEmpty { obj["tags"] = .array(entry.tags.map(NativeJSON.string)) }
             return .object(obj)
         }
-        let outcome = await model.boardWorkChange(.acceptProposal(proposal: current.id, revision: current.revision, entries: edited), stamp: stamp)
-        guard model.boardListStamp == stamp else { dismiss(); return }
+        let change = PhoneWorkChange.acceptProposal(proposal: current.id, revision: current.revision, entries: edited, project: project?.id)
+        let outcome = await model.boardWorkChange(change, stamp: stamp, project: project)
+        guard currentStamp == stamp else { dismiss(); return }
         switch outcome {
         case let .done(answer):
             let ids = answer["itemIds"].array.compactMap(\.string)
@@ -552,11 +593,13 @@ struct WorkProposalReviewSheet: View {
     }
 
     private func dismissProposal() async {
-        guard !submitting, let current = detail else { return }
+        guard canDismiss, let current = detail else { return }
         submitting = true; writeFailure = nil
         defer { submitting = false }
-        let outcome = await model.boardWorkChange(.dismissProposal(proposal: current.id, revision: current.revision, entries: nil), stamp: stamp)
-        guard model.boardListStamp == stamp else { dismiss(); return }
+        let indexes = project == nil ? nil : selectedEntries.map(\.index)
+        let change = PhoneWorkChange.dismissProposal(proposal: current.id, revision: current.revision, entries: indexes, project: project?.id)
+        let outcome = await model.boardWorkChange(change, stamp: stamp, project: project)
+        guard currentStamp == stamp else { dismiss(); return }
         switch outcome {
         case .done, .unknown: dismiss()
         default: writeFailure = workChangeFailure(outcome)

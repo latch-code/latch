@@ -460,20 +460,24 @@ import UIKit
         let detail = json(#"""
         {"room":{"id":"\#(room)","title":"发布前核对","workspaceId":"latch","memberIds":["\#(review)","\#(daily)"],"autoRelay":true,"relayLimit":6,
           "activeSpeakers":[{"agentId":"\#(review)","sessionId":"ses_room_review","messageId":"rmsg_screens000000005","startedAt":"{{-20}}","activity":"正在读取 RelayClient.swift","toolCount":3}],
+          "decision":{"id":"rmsg_screens000000003","authorAgentId":"\#(daily)","preview":"发布说明沿用现有版本吗？","count":1},
           "messageCount":5,"revision":7,"liveRevision":4,"createdAt":"{{-900}}","updatedAt":"{{-10}}"},
          "members":[{"agentId":"\#(review)","addedAt":"{{-900}}","sessionId":"ses_room_review"},{"agentId":"\#(daily)","addedAt":"{{-900}}","sessionId":"ses_room_daily"}],
          "messages":[
           {"id":"rmsg_screens000000001","at":"{{-600}}","author":{"kind":"person","deviceId":"dev_screens0000000000000000"},"text":"发布前核对一下重连的退避时间，再看看 CI。"},
           {"id":"rmsg_screens000000002","at":"{{-540}}","author":{"kind":"agent","agentId":"\#(review)","agentName":"代码审阅","harnessId":"codex","sessionId":"ses_room_review"},"sideSessionId":"ses_room_review","status":"completed","toolCount":6,"durationMs":42000,
            "text":"重连的退避时间写在一处，但没有上限。连续失败十次后要等十七分钟才会再试，手机回到前台时看起来就像一直离线。\n\n```swift\nlet delay = min(pow(2, Double(attempt)), 30)\ntry await Task.sleep(for: .seconds(delay))\n```\n\n建议把上限设为三十秒，并在网络恢复或回到前台时把次数清零。这样最坏的情况下，恢复网络后半分钟内一定会重试一次，也不会在离线时频繁唤醒。改动只涉及一个文件，现有的重连用例可以直接覆盖。"},
-          {"id":"rmsg_screens000000003","at":"{{-500}}","author":{"kind":"agent","agentId":"\#(daily)","agentName":"每日简报","harnessId":"standard","sessionId":"ses_room_daily"},"sideSessionId":"ses_room_daily","status":"completed","durationMs":3000,"text":"CI 今天全部通过。"},
+          {"id":"rmsg_screens000000003","at":"{{-500}}","author":{"kind":"agent","agentId":"\#(daily)","agentName":"每日简报","harnessId":"standard","sessionId":"ses_room_daily"},"sideSessionId":"ses_room_daily","status":"completed","durationMs":3000,"text":"CI 今天全部通过。@你 发布说明沿用现有版本吗？","asksPerson":true,"mentionsUser":true},
           {"id":"rmsg_screens000000004","at":"{{-60}}","author":{"kind":"person","deviceId":"dev_screens0000000000000000"},"text":"好，按三十秒改。"},
           {"id":"rmsg_screens000000005","at":"{{-20}}","author":{"kind":"agent","agentId":"\#(review)","agentName":"代码审阅","harnessId":"codex","sessionId":"ses_room_review"},"sideSessionId":"ses_room_review","status":"running","toolCount":3,"liveActivity":"正在读取 RelayClient.swift","text":"先确认退避时间的调用方"}]}
         """#)
         model.tab = .agents
         model.snapshot = patched(model.snapshot) { root in
             root["catalog"] = patched(root["catalog"]!) { catalog in
-                catalog["features"] = patched(catalog["features"]!) { $0["agentRooms"] = .bool(true) }
+                catalog["features"] = patched(catalog["features"]!) { features in
+                    features["agentRooms"] = .bool(true)
+                    features["roomCollaboration"] = .bool(true)
+                }
             }
             root["agentRooms"] = .array([detail["room"]])
             root["tasks"] = .array(root["tasks"]!.array + [
@@ -607,6 +611,29 @@ import UIKit
         model.verifiedUntil = .distantFuture
         _ = model.privateSnapshot.adopt(model.snapshot, captured: model.privateSnapshot.epoch, windowOpen: true)
         switch name {
+        case "project-desk", "project-desk-tasks", "project-desk-empty", "project-desk-roles", "project-desk-offline", "project-desk-proposal", "project-desk-dispatch", "project-desk-pending", "project-desk-pending-review", "project-desk-unavailable", "project-desk-running", "project-desk-reading", "project-desk-result":
+            model.tab = .code
+            model.snapshot = projectDeskSnapshot(value)
+        case "project-start":
+            model.tab = .code
+            model.snapshot = projectDeskSnapshot(startSnapshot(value))
+        case "project-list-pinned", "project-list-empty":
+            model.tab = .code
+            let desk = projectDeskSnapshot(value)
+            model.snapshot = patched(desk) { row in
+                var catalog = desk["catalog"].object
+                var workspaces = desk["catalog"]["workspaces"].array
+                workspaces.append(json(#"{"id":"desktop","name":"桌面客户端","path":"/work/desktop"}"#))
+                catalog["workspaces"] = .array(workspaces)
+                row["catalog"] = .object(catalog)
+                if name == "project-list-empty" {
+                    row["tasks"] = .array([])
+                    row["items"] = .array([])
+                    row["approvals"] = .array([])
+                    row["projectCoordinators"] = .array([])
+                }
+            }
+            model.projectPins = PhoneProject.Pins(name == "project-list-pinned" ? ["desktop", "latch"] : [])
         case "inbox-first-rows":
             stageFirstRows(model, base: value)
         case "inbox-attention", "inbox-attention-large", "inbox-attention-dot":
@@ -3365,6 +3392,7 @@ extension ScreensStage {
             return .object(["posts": .array([]), "revision": .number(0)])
         case .item: return .object(["item": workItemValue()])
         case let .proposal(id):
+            if scene == "project-desk-proposal" { return .object(["proposal": projectDeskProposal]) }
             return .object(["proposal": json(#"""
             {"id":"\#(id)","kind":"todo","from":{"sessionId":"\#(workSession)"},"revision":1,"createdAt":"{{-300}}","updatedAt":"{{-300}}",
              "entries":[{"index":0,"state":"pending","title":"补齐看板列切换的动效验证","prompt":"在真机和模拟器上验证列表视图与看板列视图切换时的滚动位置和焦点保持。","hasPrompt":true,"projectId":"latch","tags":["iOS","看板"]}]}
@@ -3399,6 +3427,97 @@ extension ScreensStage {
                 [上传截图]
                 已保存失败场景的截图。
                 """)])
+        }
+    }
+
+    static func projectReading(_ paragraphs: Int) -> NativeJSON {
+        var rows: [NativeJSON] = []
+        for n in 1...18 {
+            rows.append(.object(["id": .string("ask-\(n)"), "role": .string("user"),
+                                 "text": .string("第 \(n) 轮，跨端接力的测试进展怎么样？")]))
+            rows.append(.object(["id": .string("reply-\(n)"), "role": .string("assistant"),
+                                 "text": .string("已在电脑和手机两端核对会话。恢复连接后，之前的消息与任务记录都还在。")]))
+        }
+        let text = (0..<paragraphs).map { "第 \($0 + 1) 项已核对。切换设备后仍能继续查看之前的记录。" }.joined(separator: "\n\n")
+        rows.append(.object(["id": .string("review"), "role": .string("assistant"),
+                             "text": .string("正在核对剩余用例。\n\n" + text)]))
+        return patched(projectDeskDetail) { $0["messages"] = .array(rows) }
+    }
+
+    static var projectDeskDetail: NativeJSON {
+        if scene == "project-desk-pending" || scene == "project-desk-pending-review" {
+            return json(#"""
+            {"projectId":"latch","revision":4,"milestone":1,"coordinator":{"agentId":"\#(review)","name":"研发统筹",
+             "startPending":true,"sharePersonalMemory":false,"dispatchMode":"always","canDispatch":true},"memoryCount":0,
+             "goal":"交付断线可恢复的跨设备工作台","messages":[],"memories":[],"history":[]}
+            """#)
+        }
+        if scene == "project-desk-empty" {
+            return json(#"{"projectId":"latch","revision":0,"milestone":0,"memoryCount":0,"messages":[],"memories":[],"history":[]}"#)
+        }
+        let base = json(#"""
+        {"projectId":"latch","revision":4,"milestone":1,"coordinator":{"agentId":"\#(review)","name":"研发统筹","sessionId":"project-lead",
+          "harnessId":"standard","status":"\#(scene == "project-desk-running" ? "running" : "idle")","runId":"demo-run","sharePersonalMemory":false,"dispatchMode":"\#(["project-desk-dispatch", "project-desk-offline"].contains(scene) ? "defaults" : "always")","canDispatch":true},
+         "memoryCount":1,"memories":[{"id":"728ed532-3d8e-4564-bdcc-be2e4d7acccb","text":"流式消息在恢复连接后沿用原消息 ID"}],
+         "goal":"交付断线可恢复的跨设备工作台","history":[],"messages":[
+          {"id":"project-request","role":"user","text":"回顾项目进度，告诉我下一步需要确认什么。"},
+          {"id":"project-reply","role":"assistant","text":"有 1 项需要你确认。建议先核对离线重试的用例，避免断线时重复写入。\n\n草稿恢复还在验证。跨端接力的记录已整理，等你验收。"}]}
+        """#)
+        guard scene == "project-desk-result" else { return base }
+        return patched(base) { row in
+            row["messages"] = json(#"""
+            [{"id":"ask","role":"user","text":"整理跨端接力的验收记录，交回结果。"},
+             {"id":"result","role":"user","text":"电脑和手机的接力记录已整理。离线重试仍需你确认。","outside":true,"returnedSessionId":"project-done"},
+             {"id":"preview","role":"assistant","text":"还可以查看这项待办。#itm_cccccccccccccccccccccc"}]
+            """#)
+        }
+    }
+
+    private static var projectDeskProposal: NativeJSON {
+        json(#"""
+        {"id":"wpp_dddddddddddddddddddddd","kind":"todo","from":{"sessionId":"project-live"},"revision":1,"createdAt":"{{-300}}","updatedAt":"{{-300}}",
+         "entries":[{"index":0,"state":"pending","title":"其他目录","prompt":"保留未决","hasPrompt":true,"projectId":"site"},
+                    {"index":1,"state":"pending","title":"核对离线重试","prompt":"断网后重新连接，确认原任务只收到一次请求。","hasPrompt":true,"projectId":"latch"},
+                    {"index":2,"state":"pending","title":"记录草稿恢复时间","prompt":"切回项目检查输入框中的原文与光标位置。","hasPrompt":true,"projectId":"latch"}]}
+        """#)
+    }
+
+    private static func projectDeskSnapshot(_ base: NativeJSON) -> NativeJSON {
+        patched(base) { object in
+            object["hostName"] = .string("Mac Studio")
+            var catalog = base["catalog"].object, features = base["catalog"]["features"].object
+            for key in ["projectCoordinators", "workItems", "workItemTurns", "fileTree", "workProposals"] { features[key] = .bool(true) }
+            if scene == "project-desk-proposal" { object["workProposals"] = .array([projectDeskProposal]) }
+            catalog["features"] = .object(features)
+            catalog["workspaces"] = .array([scene == "project-desk-unavailable"
+                ? json(#"{"id":"latch","name":"星图工作台","path":"/work/latch","unavailable":"找不到项目文件夹"}"#)
+                : json(#"{"id":"latch","name":"星图工作台","path":"/work/latch"}"#)])
+            object["catalog"] = .object(catalog)
+            object["tasksComplete"] = .bool(true)
+            object["customAgents"] = .array(base["customAgents"].array.map { role in
+                if role["id"].string != review { return role }
+                return patched(role) { row in
+                    row["name"] = .string("研发统筹")
+                    row["canDispatchCode"] = .bool(true)
+                }
+            })
+            if scene == "project-desk-offline" {
+                object["customAgents"] = .array(base["customAgents"].array.map { role in
+                    patched(role) { $0["available"] = .bool(false) }
+                })
+                object.removeValue(forKey: "generalAgent")
+            }
+            if scene != "project-desk-empty" {
+                object["projectCoordinators"] = .array([patched(projectDeskDetail) { row in
+                    for key in ["messages", "goal", "history", "memories"] { row.removeValue(forKey: key) }
+                }])
+            }
+            object["tasks"] = json(#"""
+            [{"id":"project-write","title":"补齐离线重试的回归用例","status":"waiting-approval","harnessId":"standard","workspaceId":"latch","updatedAt":"{{-90}}","board":{"card":true,"group":"attention","reason":"approval"}},
+             {"id":"project-live","title":"核对任务切换时的草稿恢复","status":"running","harnessId":"standard","workspaceId":"latch","updatedAt":"{{-60}}","board":{"card":true,"group":"running"}},
+             {"id":"project-done","title":"整理跨端接力的验收记录","status":"idle","harnessId":"standard","workspaceId":"latch","updatedAt":"{{-360}}","board":{"card":true,"group":"deliver"}}]
+            """#)
+            object["items"] = .array([json(#"{"id":"itm_cccccccccccccccccccccc","title":"校对多设备切换的提示文案","projectId":"latch","sessionIds":[],"revision":1,"updatedAt":"{{-900}}","board":{"group":"todo"}}"#)])
         }
     }
 

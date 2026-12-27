@@ -1,3 +1,5 @@
+import { collaborationReceipts } from './collaboration-receipts.ts'
+import { createSessionFollowRoutes, type FollowDeps } from './session-follows.ts'
 import { createAgentLoginRoutes, type AgentLoginDeps, type AgentLoginRoutes } from './agent-login.ts'
 import { createAgentRoomRoutes, type AgentRoomRouteDeps, type AgentRoomRoutes } from './agent-rooms.ts'
 import { createAgentUpdateRoutes, type AgentUpdateDeps } from './agent-update.ts'
@@ -5,6 +7,7 @@ import { createAgentRoutes, type AgentRouteDeps } from './agents.ts'
 import { createAppRoutes, type AppPluginDeps, type AppRouteDeps, type AppRoutes } from './apps.ts'
 import { createAutomationRoutes, type AutomationRouteDeps } from './automations.ts'
 import { createBranchRoutes, type BranchRouteDeps } from './branches.ts'
+import { createCoordinatorRoutes, type CoordinatorDeps } from './project-coordinators.ts'
 import { createBrowserRoutes, type BrowserRouteDeps } from './browser.ts'
 import { createChangeRoutes, type ChangeRoutes } from './changes.ts'
 import { createCliAdminRoutes, type CliAdminRouteDeps } from './cli-admin.ts'
@@ -56,6 +59,8 @@ export interface RouteDeps {
   sessionReviews: SessionReviewRouteDeps
   git?: GitRouteOptions
   branches: BranchRouteDeps
+  sessionFollows: FollowDeps
+  projectCoordinators: CoordinatorDeps
   apps: AppRouteDeps
   browser: BrowserRouteDeps
   simulators: {
@@ -167,6 +172,9 @@ export function createRoutes(
       createSessionReviewRoutes(context, deps.sessionReviews, changes),
       createGitRoutes(context, deps.git),
       createBranchRoutes(context, deps.branches),
+      createSessionFollowRoutes(context, deps.sessionFollows),
+      collaborationReceipts(context, { rooms: deps.agentRooms.store, work: deps.workItems.store, follows: deps.sessionFollows.store }),
+      createCoordinatorRoutes(context, deps.projectCoordinators),
       terminal,
       createBrowserRoutes(context, deps.browser),
       simulators,

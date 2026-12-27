@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { asMacBrowser, browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { closeSettings, noHorizontalOverflow, openAppearanceFold, openSection, openSettings } from './helpers/layout.ts'
+import { closeSettings, noHorizontalOverflow, openAppearanceFold, openSection, openSettings, reachable } from './helpers/layout.ts'
 import { MAC_HOST, startTestHost } from './helpers/host.ts'
 import { homeInput } from './helpers/workbench.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -170,7 +170,7 @@ it.skipIf(!MAC_HOST).each([
       })
     },
   }
-  const host = await startTestHost({ plugins: [plugin], uiDir: resolve(process.env.LATCH_E2E_UI_DIR ?? 'dist/web') })
+  const host = await startTestHost({ hostName: '验收电脑', plugins: [plugin], uiDir: resolve(process.env.LATCH_E2E_UI_DIR ?? 'dist/web') })
   const browser = await chromium.launch(browserLaunchOptions())
   const owner = await host.enroll({ listener: 'unix' })
   const shot = (page: Page, state: string) => page.screenshot({ path: `${OUTPUT}/${state}-${width}-${theme}.png`, animations: 'disabled' })
@@ -400,7 +400,11 @@ it.skipIf(!MAC_HOST).each([
       expect(await content.boundingBox()).toEqual(before)
       const bar = (await find.boundingBox())!
       const pane = (await page.locator('.transcript-shell').boundingBox())!
-      expect(bar.width).toBe(Math.min(300, pane.width - 32))
+      // The source picker shares the floating bar with the query and match controls.
+      expect(bar.width).toBe(Math.min(364, pane.width - 32))
+      await reachable(find.getByRole('button', { name: /^消息来源/u }))
+      await reachable(query)
+      await noHorizontalOverflow(page, find)
       expect(bar.y - pane.y).toBe(10)
       expect(pane.x + pane.width - (bar.x + bar.width)).toBe(width < 768 ? 16 : 20)
       await query.fill('绝不会出现的词')
@@ -486,6 +490,22 @@ it.skipIf(!MAC_HOST).each([
       await expect.poll(currentMatchShown).toBe(true)
       await shot(page, 'find-live-append')
       ticking = false
+
+      // A live answer can still be absent from committed messages. Source filtering must
+      // include it once as a reply and never include it among the user's inputs.
+      const sources = find.getByRole('button', { name: /^消息来源/u })
+      for (const [label, count] of [
+        ['回复', '1/3'],
+        ['输入', '0/0'],
+        ['全部', '1/3'],
+      ] as const) {
+        await sources.click()
+        const option = { name: label, exact: true }
+        await page.getByRole('menuitemradio', option).or(page.getByRole('radio', option)).click()
+        await expect.poll(() => find.getByRole('status').textContent()).toBe(count)
+        expect(await query.inputValue()).toBe('流式匹配词')
+        if (label === '回复') await shot(page, 'find-live-reply')
+      }
 
       // Esc held down, or still falling after the find bar closed, does not stop the run.
       await query.press('Escape')

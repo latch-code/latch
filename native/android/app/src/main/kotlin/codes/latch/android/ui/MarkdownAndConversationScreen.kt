@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -130,6 +132,7 @@ import codes.latch.android.model.ComposerAttachmentItem
 import codes.latch.android.model.DiffLineItem
 import codes.latch.android.model.LatchUiState
 import codes.latch.android.model.LiveStreamSnapshot
+import codes.latch.android.model.PersonalAgentItem
 import codes.latch.android.model.ProjectFileEntry
 import codes.latch.android.model.QuestionCardItem
 import codes.latch.android.model.QueueStatus
@@ -143,6 +146,7 @@ import codes.latch.core.InlineRun
 import codes.latch.core.PacedTextReveal
 import codes.latch.core.ProjectedToolCall
 import codes.latch.core.ProjectedTurn
+import codes.latch.core.SessionEvidence
 import codes.latch.core.RichBlock
 import codes.latch.core.SlashMatcher
 import codes.latch.core.StreamingMarkdownSession
@@ -218,6 +222,8 @@ fun ConversationScreen(
   onOpenInlineFilePreview: (String) -> Unit = {},
   onCloseFilePreview: () -> Unit = {},
   onOpenSubagentSession: (String) -> Unit,
+  onOpenEvidence: (String, Long, SessionEvidence) -> Unit = { _, _, _ -> },
+  followButton: (@Composable () -> Unit)? = null,
   onSettledTurnComposed: (() -> Unit)? = null,
   onLiveTailComposed: ((parseMs: Double) -> Unit)? = null,
   listStateOverride: LazyListState? = null,
@@ -227,11 +233,16 @@ fun ConversationScreen(
   val isZh = state.isZh
   val session = state.selectedSession
   val sessionId = state.conversationId ?: return
+  val owner = state.chatOwner
+  val evidenceEnabled = state.hasAgentSources()
+  val sourceIndex = remember(evidenceEnabled, state.sessions) {
+    if (evidenceEnabled) state.sessions.filter { it.evidenceProject != null }.associateBy { it.id } else emptyMap()
+  }
   val draft = state.drafts[sessionId].orEmpty()
   val isRunning = session?.status == "running" || session?.status == "waiting-approval"
   val canEditCard = state.contentWindowOpen && session?.archived == false
-  val answerPending = state.sendingAnswerId != null || state.pendingWrite?.fromQuestion == true
-  val canSendCard = canEditCard && !isRunning && state.pendingWrite == null && !state.sendingCardPrompt && !answerPending
+  val answerPending = state.sendingAnswerId != null || state.pendingWrite != null || state.sendingPrompt || state.agentRequest != null || state.projectBusy
+  val canSendCard = canEditCard && !isRunning && state.pendingWrite == null && !state.sendingPrompt && !answerPending
   val attachments = state.composerAttachments[sessionId].orEmpty()
 
   val effectiveLiveFlow = liveStreamFlow ?: remember(sessionId, state.liveMessageId, state.liveText, state.liveReasoning, isRunning) {
@@ -326,6 +337,7 @@ fun ConversationScreen(
         onOpenChanges()
         changesSheetOpen = true
       },
+      followButton = followButton,
       onRetryPendingWrite = onRetryPendingWrite,
       onAbandonPendingWrite = onAbandonPendingWrite,
     )
@@ -440,6 +452,7 @@ fun ConversationScreen(
         ) { turn ->
           ProjectedTurnRow(
             turn = turn,
+            owner = owner,
             harnessId = session?.harnessId,
             modelLabel = session?.modelLabel,
             confirmedFiles = state.confirmedInlineFiles,
@@ -455,6 +468,11 @@ fun ConversationScreen(
             onForkTurn = { onForkFromTurn(turn.userText.ifBlank { turn.assistantText.take(200) }) },
             onComposed = onSettledTurnComposed,
           )
+          if (evidenceEnabled && turn.sessionEvidence.isNotEmpty()) {
+            AgentSources(turn.sessionEvidence, sourceIndex, isZh) { source ->
+              onOpenEvidence(sessionId, turn.contentVersion, source)
+            }
+          }
         }
 
         item(key = "live_streaming_tail", contentType = "live_tail") {
@@ -486,7 +504,7 @@ fun ConversationScreen(
     ConversationDecisions(
       state = state,
       sessionId = sessionId,
-      answerEnabled = state.contentWindowOpen && state.pendingWrite == null && !state.sendingCardPrompt && !answerPending,
+      answerEnabled = state.contentWindowOpen && state.pendingWrite == null && !state.sendingPrompt && !answerPending,
       onDecideApproval = onDecideApproval,
       onAnswerQuestion = onAnswerQuestion,
       onSubmitDispatchReview = onSubmitDispatchReview,
@@ -640,7 +658,7 @@ fun ConversationScreen(
       answerPending = answerPending,
       followUpSteerPreferred = state.followUpSteerPreferred,
       attachments = attachments,
-      engineName = engineDisplayName(session?.harnessId),
+      recipient = owner?.name ?: engineDisplayName(session?.harnessId),
       isZh = isZh,
       onDraftChange = onDraftChange,
       onToggleFollowUpMode = onToggleFollowUpMode,
@@ -891,7 +909,7 @@ private fun ConcentricPromptComposer(
   answerPending: Boolean,
   followUpSteerPreferred: Boolean,
   attachments: List<ComposerAttachmentItem>,
-  engineName: String,
+  recipient: String,
   isZh: Boolean,
   onDraftChange: (String) -> Unit,
   onToggleFollowUpMode: (Boolean) -> Unit,
@@ -1072,8 +1090,9 @@ private fun ConcentricPromptComposer(
         }
       }
 
-      // Quick `/` and `@` subtle inline triggers when draft is empty so e2e & one-tap discovery stay effortless
-      if (draft.isEmpty()) {
+      // The same file and command actions stay in the plus menu when the recipient needs this space.
+      val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() < 360.dp || fontScale > 1.15f }
+      if (draft.isEmpty() && !compact) {
         Row(
           modifier = Modifier.padding(bottom = 10.dp),
           horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1114,9 +1133,9 @@ private fun ConcentricPromptComposer(
       ) {
         if (draft.isEmpty()) {
           Text(
-            text = if (isZh) "回复 $engineName…" else "Reply to $engineName…",
+            text = if (isZh) "回复 $recipient…" else "Reply to $recipient…",
             style = MaterialTheme.typography.bodyLarge,
-            color = colors.faint,
+            color = colors.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -1129,6 +1148,7 @@ private fun ConcentricPromptComposer(
           maxLines = 6,
           modifier = Modifier
             .fillMaxWidth()
+            .semantics { contentDescription = if (isZh) "回复 $recipient" else "Reply to $recipient" }
             .testTag("composer_input"),
         )
       }
@@ -1407,6 +1427,7 @@ private fun PromptQueue(
 @Composable
 private fun ProjectedTurnRow(
   turn: ProjectedTurn,
+  owner: PersonalAgentItem?,
   harnessId: String?,
   modelLabel: String?,
   confirmedFiles: Set<String>,
@@ -1495,7 +1516,7 @@ private fun ProjectedTurnRow(
       turn.toolCalls.isNotEmpty() || turn.assistantAttachments.isNotEmpty() || turn.subagentLinks.isNotEmpty()
     if (!hasAssistantContent) return@Column
 
-    // 3. Author Header with real bundled EngineTile brand mark (tap to toggle turn actions)
+    // 3. Personal chats use the same identity as the composer. The header keeps the engine visible.
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -1504,14 +1525,19 @@ private fun ProjectedTurnRow(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-      EngineTile(harnessId = harnessId, size = 16.dp)
+      if (owner != null) AgentFace(hue = owner.hue, bracket = owner.bracket, eyes = owner.eyes, size = 22.dp)
+      else EngineTile(harnessId = harnessId, size = 16.dp)
       Text(
-        text = engineDisplayName(harnessId),
+        text = owner?.name ?: engineDisplayName(harnessId),
         style = MaterialTheme.typography.labelLarge,
         color = colors.ink2,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false),
       )
       if (!modelLabel.isNullOrBlank()) {
-        Text("· $modelLabel", style = MaterialTheme.typography.labelSmall, color = colors.faint, maxLines = 1)
+        Text("· $modelLabel", style = MaterialTheme.typography.labelSmall, color = colors.muted, maxLines = 1,
+          overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 148.dp))
       }
     }
 
@@ -2372,6 +2398,7 @@ private fun ConversationHeader(
   backLabelOverride: String?,
   onBack: () -> Unit,
   onFind: () -> Unit,
+  followButton: (@Composable () -> Unit)?,
   onOpenFiles: () -> Unit,
   onOpenChanges: () -> Unit,
   onRetryPendingWrite: () -> Unit,
@@ -2399,7 +2426,19 @@ private fun ConversationHeader(
         Text(backLabelOverride ?: (if (isZh) "← 返回" else "← Back"), color = colors.ink, maxLines = 1)
       }
     }
-    Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
+    if (state.chatOwner != null && followButton != null) {
+      Row(Modifier.weight(1f)) { followButton() }
+    } else if (state.chatOwner != null) {
+      val label = if (isZh) "主聊天" else "Main chat"
+      Text(
+        text = session?.projectName?.takeIf { it.isNotBlank() }?.let { "$label · $it" } ?: label,
+        style = MaterialTheme.typography.labelLarge,
+        color = colors.ink2,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+      )
+    } else Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
       Text(
         text = session?.title ?: (if (isZh) "会话详情" else "Conversation"),
         style = MaterialTheme.typography.titleSmall,
@@ -2442,7 +2481,8 @@ private fun ConversationHeader(
   HorizontalDivider(color = colors.line)
 
   // Unknown-result write retry/abandon bar (retains original `requestId`!)
-  state.pendingWrite?.let { pw ->
+  if (state.pendingWrite?.fromAgent == true) AgentPendingWrite(state, onRetryPendingWrite, onAbandonPendingWrite)
+  else state.pendingWrite?.let { pw ->
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -2451,12 +2491,12 @@ private fun ConversationHeader(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(pw.description, style = MaterialTheme.typography.bodySmall, color = colors.amber, modifier = Modifier.weight(1f))
-      TextButton(onClick = onAbandonPendingWrite, enabled = !state.sendingCardPrompt && state.sendingAnswerId == null, modifier = Modifier.heightIn(min = 40.dp)) {
+      TextButton(onClick = onAbandonPendingWrite, enabled = !state.sendingPrompt && state.sendingAnswerId == null, modifier = Modifier.heightIn(min = 40.dp)) {
         Text(if (isZh) "放弃" else "Abandon", color = colors.muted)
       }
       Button(
         onClick = onRetryPendingWrite,
-        enabled = !state.sendingCardPrompt && state.sendingAnswerId == null,
+        enabled = !state.sendingPrompt && state.sendingAnswerId == null,
         colors = ButtonDefaults.buttonColors(containerColor = colors.ink, contentColor = colors.canvas),
         modifier = Modifier.heightIn(min = 40.dp),
       ) {
@@ -2565,12 +2605,16 @@ private fun ConversationDecisions(
 }
 
 @Composable
-private fun ApprovalSecurityDrawer(
+internal fun ApprovalSecurityDrawer(
   approval: ApprovalCardItem,
   isZh: Boolean,
+  allow: Boolean = true,
+  canNote: Boolean = true,
+  ready: Boolean = true,
   onDecide: (decision: String, optionId: String?, note: String?) -> Unit,
 ) {
   val sec = LocalLatchColors.current.lockedForSecuritySurface()
+  val once = approval.options.firstOrNull { it.kind == "allow_once" }
   val isHighRisk = approval.riskLevel == "R2"
   var noteText by rememberSaveable(approval.id) { mutableStateOf("") }
   var showRejectNote by rememberSaveable(approval.id) { mutableStateOf(false) }
@@ -2610,7 +2654,7 @@ private fun ApprovalSecurityDrawer(
         Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = sec.ink)
       }
     }
-    if (showRejectNote) {
+    if (showRejectNote && canNote) {
       Spacer(Modifier.height(8.dp))
       OutlinedTextField(
         value = noteText,
@@ -2624,8 +2668,9 @@ private fun ApprovalSecurityDrawer(
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       OutlinedButton(
         onClick = {
-          onDecide("reject", null, if (showRejectNote) noteText.ifBlank { null } else null)
+          onDecide("reject", null, if (showRejectNote && canNote) noteText.ifBlank { null } else null)
         },
+        enabled = ready && (!showRejectNote || noteText.length <= 500),
         modifier = Modifier
           .weight(1f)
           .heightIn(min = 44.dp)
@@ -2633,14 +2678,15 @@ private fun ApprovalSecurityDrawer(
       ) {
         Text(if (isZh) "拒绝" else "Reject", color = sec.ink)
       }
-      TextButton(
+      if (canNote) TextButton(
         onClick = { showRejectNote = !showRejectNote },
         modifier = Modifier.heightIn(min = 44.dp),
       ) {
         Text(if (isZh) "说明" else "Note", color = sec.muted)
       }
       Button(
-        onClick = { onDecide("approve", approval.options.firstOrNull()?.id, null) },
+        onClick = { onDecide("approve", once?.id, null) },
+        enabled = ready && allow && (approval.options.isEmpty() || once != null),
         colors = ButtonDefaults.buttonColors(
           containerColor = if (isHighRisk) sec.redSolid else sec.ink,
           contentColor = if (isHighRisk) Color.White else sec.canvas,
@@ -2650,7 +2696,7 @@ private fun ApprovalSecurityDrawer(
           .heightIn(min = 44.dp)
           .testTag("approval_approve_btn"),
       ) {
-        Text(if (isZh) "批准执行" else "Approve")
+        Text(once?.label ?: if (isZh) "批准执行" else "Approve")
       }
     }
   }
@@ -2782,6 +2828,15 @@ fun AgentDispatchSecurityDrawer(
                   Column(modifier = Modifier.weight(1f)) {
                     Text(t.project, style = MaterialTheme.typography.titleSmall, color = sec.ink)
                     Text(t.goal, style = MaterialTheme.typography.bodySmall, color = sec.ink2)
+                    t.roleNotes?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = sec.muted) }
+                    t.warning?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = sec.amber) }
+                    if (t.after.isNotEmpty()) Text((if (isZh) "依赖 " else "After ") + t.after.joinToString(), color = sec.muted)
+                    val result = (t.plan?.get("returnScope") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    if (result != null) Text(when (result) {
+                      "summary-and-evidence" -> if (isZh) "交回摘要和证据" else "Return summary and evidence"
+                      "summary" -> if (isZh) "交回摘要" else "Return summary"
+                      else -> if (isZh) "不自动交回" else "No automatic return"
+                    }, style = MaterialTheme.typography.labelSmall, color = sec.muted)
                   }
                 }
                 if (checked) {
@@ -2790,7 +2845,8 @@ fun AgentDispatchSecurityDrawer(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
-                    availableHarnesses.forEach { h ->
+                    val choices = if (t.plan == null) availableHarnesses else if (t.harnessEditable) question.dispatchHarnesses else listOf(t.harnessId)
+                    choices.forEach { h ->
                       val hSel = h == chosenH
                       Row(
                         modifier = Modifier
@@ -2810,7 +2866,7 @@ fun AgentDispatchSecurityDrawer(
                   Spacer(Modifier.height(6.dp))
                   Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (isZh) "独立 Git Worktree" else "Isolated Worktree", style = MaterialTheme.typography.bodySmall, color = sec.ink2, modifier = Modifier.weight(1f))
-                    Switch(checked = chosenWt, onCheckedChange = { worktreeOverrides[t.id] = it })
+                    Switch(checked = chosenWt, enabled = t.plan == null || t.worktreeEditable, onCheckedChange = { worktreeOverrides[t.id] = it })
                   }
                 }
               }
@@ -2835,7 +2891,9 @@ fun AgentDispatchSecurityDrawer(
               sheetOpen = false
               onSubmit(true, selectedConsults, selectedTasks, harnessOverrides.toMap(), worktreeOverrides.toMap())
             },
-            enabled = totalSelected > 0,
+            enabled = totalSelected > 0 && question.dispatchTasks.none { task ->
+              task.id in selectedTasks && task.after.any { it !in selectedTasks && it !in selectedConsults }
+            },
             colors = ButtonDefaults.buttonColors(containerColor = sec.ink, contentColor = sec.canvas),
             modifier = Modifier.weight(1f).heightIn(min = 46.dp),
           ) {
@@ -2849,7 +2907,7 @@ fun AgentDispatchSecurityDrawer(
 }
 
 @Composable
-private fun QuestionSecurityDrawer(
+internal fun QuestionSecurityDrawer(
   question: QuestionCardItem,
   isZh: Boolean,
   enabled: Boolean,

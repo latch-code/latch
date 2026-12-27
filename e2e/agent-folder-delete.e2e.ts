@@ -94,8 +94,8 @@ it.skipIf(!MAC_HOST)('asks once before an Agent’s folder goes: export first on
     const nav = page.locator('nav[data-people="roster"]').filter({ visible: true }).first()
     const toAgents = async () => {
       if (await nav.isVisible()) return
-      const place = page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true })
-      const tab = page.getByRole('button', { name: '我的 Agent', exact: true }).filter({ visible: true })
+      const place = page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true })
+      const tab = page.getByRole('button', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true })
       if (await place.count()) await place.first().click()
       else if (await tab.count()) await tab.first().click()
     }

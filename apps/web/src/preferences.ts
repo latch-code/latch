@@ -118,6 +118,44 @@ export const PALETTE_CHOICES = appearanceOptions<PalettePreference>(['mono', 'gr
 export const ACCENT_CHOICES = appearanceOptions<AccentPreference>(['workbench', 'navy', 'teal', 'iris'])
 export const FLOATING_MATERIAL_CHOICES = appearanceOptions<FloatingMaterialPreference>(['solid', 'frosted', 'clear'])
 
+/** Shortcuts carry IDs only. Resolve labels and actions from the currently authorized catalog on each visit. */
+export interface ProjectPin {
+  home: string
+  device: string
+  hostId: string
+  kind: 'project' | 'session'
+  id: string
+}
+
+export function projectPinKey(pin: ProjectPin) {
+  return JSON.stringify([pin.home, pin.device, pin.hostId, pin.kind, pin.id])
+}
+
+const validPinId = (value: unknown): value is string => typeof value === 'string' && /^[\w.-]{1,128}$/u.test(value)
+const pinRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+export function projectPinsOf(input: unknown): ProjectPin[] {
+  if (!Array.isArray(input)) return []
+  const unique = new Map<string, ProjectPin>()
+  for (const row of input) {
+    if (!pinRecord(row)) continue
+    const { home, device, hostId, kind, id } = row
+    if (!validPinId(home) || !validPinId(device) || !validPinId(hostId) || !validPinId(id) || (kind !== 'project' && kind !== 'session'))
+      continue
+    if ((kind === 'project' && id === 'default') || (kind === 'session' && home === hostId)) continue
+    const target: ProjectPin = { home, device, hostId, kind, id }
+    unique.set(projectPinKey(target), target)
+    if (unique.size >= 128) break
+  }
+  return [...unique.values()]
+}
+
+export function setProjectPin(pin: ProjectPin, enabled: boolean) {
+  const key = projectPinKey(pin)
+  const rest = snapshot().projectPinsByComputer.filter(row => projectPinKey(row) !== key)
+  setPreference('projectPinsByComputer', enabled ? projectPinsOf([pin, ...rest]) : rest)
+}
+
 export interface Preferences {
   autoOpenDocuments: boolean
   diffLayout: 'unified' | 'split'
@@ -164,6 +202,8 @@ export interface Preferences {
   computerOrder: string[]
   /** Remote projects ordered per hostId on this device (local only, never sent to the Host). */
   remoteProjectOrder: Record<string, string[]>
+  projectPinsByComputer: ProjectPin[]
+  sidebarLens?: 'projects' | 'collab'
   /** Secondary destinations pinned in the sidebar top per space on this device; absent uses defaults. */
   sidebarNav?: SidebarNavPreference
   /** The card of words for people who come from chat bots was dismissed on this device; absent until then. */
@@ -251,6 +291,7 @@ const defaults: Preferences = {
   sessionSort: 'updated',
   computerOrder: [],
   remoteProjectOrder: {},
+  projectPinsByComputer: [],
 }
 
 /** Reads `key`, first moving a value saved under its name from before the rename (`readStorage`). */
@@ -323,6 +364,8 @@ export function parsePreferences(raw: string | null): Preferences {
         ? [...new Set(item.computerOrder.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, 64)
         : [],
       remoteProjectOrder: parseRemoteProjectOrder(item.remoteProjectOrder),
+      projectPinsByComputer: projectPinsOf(item.projectPinsByComputer ?? item.crossHostProjectPins),
+      ...(item.sidebarLens === 'projects' || item.sidebarLens === 'collab' ? { sidebarLens: item.sidebarLens } : {}),
       ...(sidebarNav ? { sidebarNav } : {}),
       ...(item.botWordsDismissed === true ? { botWordsDismissed: true } : {}),
       ...(handoffTarget ? { handoffTarget } : {}),

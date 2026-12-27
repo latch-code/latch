@@ -13,6 +13,7 @@ import { latchActionOf } from '../src/composer/latchActions.ts'
 import { SessionReviewCard } from '../src/conversation/SessionReviewCard.tsx'
 import {
   defaultReviewerFor,
+  chooseDefaultReviewer,
   formatFindingsForDraft,
   hasActiveSessionReview,
   listReviewerOptions,
@@ -107,6 +108,27 @@ const baseSnapshot = (
 })
 
 describe('session review selection and slash command model', () => {
+  it('retains equivalent reviewer choices but refreshes the target, availability and access', () => {
+    const source = { harnessId: 'codex' }
+    const catalog = baseCatalog([makeHarness('codex', 'Codex'), makeHarness('claude', 'Claude Code'), makeHarness('pi', 'pi')])
+    const first = listReviewerOptions(baseSnapshot(), catalog, source)
+    expect(listReviewerOptions(baseSnapshot(), structuredClone(catalog), source, first)).toBe(first)
+    expect(chooseDefaultReviewer(first, 'codex', 'pi')).toBe(first.find(choice => choice.id === 'pi'))
+    expect(chooseDefaultReviewer(first, 'pi', 'codex')).toBe(first.find(choice => choice.id === 'codex'))
+    const restricted = listReviewerOptions(baseSnapshot('files'), catalog, source, first)
+    expect(restricted).not.toBe(first)
+    expect(restricted.every(entry => entry.kind === 'harness')).toBe(true)
+    const another = listReviewerOptions(baseSnapshot(), catalog, { harnessId: 'pi' }, first)
+    expect(another).not.toBe(first)
+    expect(another.find(choice => choice.sameHarness)?.id).toBe('pi')
+    const hidden = baseSnapshot()
+    for (const agent of hidden.customAgents ?? []) agent.available = false
+    expect(listReviewerOptions(hidden, catalog, source, first).some(entry => entry.kind === 'agent')).toBe(false)
+    const renamed = baseSnapshot()
+    for (const agent of renamed.customAgents ?? []) agent.name = '新增审查人'
+    expect(listReviewerOptions(renamed, catalog, source, first).find(entry => entry.kind === 'agent')?.name).toBe('新增审查人')
+  })
+
   it('lists all ready Harnesses without plan-mode restriction plus local Personal Agents on full dataScope', () => {
     const codex = makeHarness('codex', 'Codex')
     const pi = makeHarness('pi', 'pi')

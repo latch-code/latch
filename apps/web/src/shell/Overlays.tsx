@@ -16,6 +16,8 @@ import { Button, CloseGlyph, Dialog, Icon, IconButton, MOTION, Toast, usePresenc
 import { settingsSections } from '../settings/sections.ts'
 import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
+import { ReceiptRecovery } from '../agents/collaboration/ReceiptRecovery.tsx'
+import { SessionEvidence } from '../agents/collaboration/SessionEvidence.tsx'
 import { LoginTerminalDialog } from '../panel/terminal/LoginTerminalDialog.tsx'
 import { FillTerminalDialog } from '../panel/terminal/FillTerminalDialog.tsx'
 import { RunOutputDialog } from '../panel/terminal/RunOutputDialog.tsx'
@@ -27,7 +29,7 @@ import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
 import { triggerNotificationCenter } from './NotificationCenter.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { spaceOf } from '../sessions.ts'
-import { canDelegate, listedAgentMap } from '../agents/model.ts'
+import { canDelegate, listedAgentMap, readsAgents } from '../agents/model.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const TOAST_COPY = defineCopy(
@@ -69,7 +71,13 @@ export function changesClearance(records: Iterable<Pick<MutationRecord, 'target'
   for (const { target } of records) {
     // The document itself has no `closest`.
     const element = target as Partial<Pick<Element, 'closest'>>
-    if (!element.closest?.('.transcript') && !element.closest?.('.agent-room-timeline')) return true
+    if (
+      !element.closest?.('.transcript')
+      && !element.closest?.('.agent-room-timeline')
+      && !element.closest?.('.pj-feed')
+      && !element.closest?.('.side-question-answer')
+    )
+      return true
   }
   return false
 }
@@ -84,13 +92,17 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
   const remeasure = useRef<() => void>(() => {})
   useLayoutEffect(() => {
     const root = document.documentElement
-    const composerInView = (composers: readonly HTMLElement[]) =>
+    const composerInView = (composers: readonly HTMLElement[], toastHeight: number) =>
       composers.find(element => {
         const box = element.getBoundingClientRect()
-        if (box.height === 0) return false
-        const top = document
-          .elementsFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-          .find(candidate => !candidate.closest('.toast'))
+        if (box.height === 0 || box.width === 0) return false
+        // A discussion scrolls independently. Its controls can be only partly on screen.
+        const pane = element.closest('.item-page-body')?.getBoundingClientRect()
+        if (pane && box.top < toastHeight + 24) return false
+        const start = Math.max(box.top, pane?.top ?? 0)
+        const end = Math.min(box.bottom, pane?.bottom ?? window.innerHeight)
+        if (start >= end) return false
+        const top = document.elementsFromPoint(box.left + box.width / 2, (start + end) / 2).find(candidate => !candidate.closest('.toast'))
         return top !== undefined && (element.contains(top) || top.contains(element))
       })
     const resized = new ResizeObserver(() => {
@@ -99,17 +111,36 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
     let watched: readonly HTMLElement[] = []
     const measure = () => {
       // A decision above the composer must also remain clickable when a different session raises a toast.
-      const composers = [...document.querySelectorAll<HTMLElement>('.handoff-delegated, .composer-stack, .agent-room-composer')]
-      if (composers.length !== watched.length || composers.some((element, index) => element !== watched[index])) {
+      const composers = [
+        ...document.querySelectorAll<HTMLElement>(
+          '.handoff-status, .collab-decision-strip, .collab-tools, .composer-stack, .agent-room-composer, .pj-compose, '
+            + '.side-question-resume, .side-question-actions, .item-thread-post:last-child .item-thread-reply-actions, .item-thread-input',
+        ),
+      ]
+      const notice = document.querySelector<HTMLElement>('.toast:not([data-leaving])')
+      const observed = [...composers, ...document.querySelectorAll<HTMLElement>('.side-question, .item-page-main')]
+      if (notice) observed.push(notice)
+      if (observed.length !== watched.length || observed.some((element, index) => element !== watched[index])) {
         resized.disconnect()
-        for (const element of composers) resized.observe(element)
-        watched = composers
+        for (const element of observed) resized.observe(element)
+        watched = observed
       }
-      const composer = composerInView(composers)
+      const size = notice?.getBoundingClientRect()
+      const composer = composerInView(composers, size?.height ?? 0)
       if (composer) {
-        const box = composer.getBoundingClientRect()
-        root.style.setProperty('--toast-clearance', `${window.innerHeight - box.top + 12}px`)
-        root.style.setProperty('--toast-center', `${box.left + box.width / 2}px`)
+        const wrapper = composer.closest<HTMLElement>('.project-workspace .code-home-input')
+        const box =
+          wrapper && wrapper.getBoundingClientRect().top > 160 ? wrapper.getBoundingClientRect() : composer.getBoundingClientRect()
+        const follow = composer.classList.contains('pj-compose') ? composer.querySelector('.pj-follow')?.getBoundingClientRect() : undefined
+        const side = composer.closest('.side-question:not([data-phone])')?.getBoundingClientRect()
+        const top = side && side.top >= (size?.height ?? 0) + 24 ? side.top : follow?.height ? Math.min(follow.top, box.top) : box.top
+        // A reply action can be only a few characters wide. Centre the notice over
+        // the thread and keep both ends on screen even when a pane is off-centre.
+        const lane = composer.closest('.item-thread')?.getBoundingClientRect() ?? box
+        const inset = Math.min(window.innerWidth / 2, (size?.width ?? 0) / 2 + 16)
+        const center = Math.max(inset, Math.min(lane.left + lane.width / 2, window.innerWidth - inset))
+        root.style.setProperty('--toast-clearance', `${window.innerHeight - top + 12}px`)
+        root.style.setProperty('--toast-center', `${center}px`)
       } else {
         root.style.removeProperty('--toast-center')
         // A phone's root pages keep their tab bar (and the safe area under it) at the bottom: the toast stands above it.
@@ -128,6 +159,9 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
           measure()
         })
     }
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Element && event.target.classList.contains('item-page-body')) later()
+    }
     remeasure.current = later
     // Pages, dialogs and popovers that open or close change what is in view without resizing anything.
     const changed = new MutationObserver(records => {
@@ -135,6 +169,7 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
     })
     changed.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] })
     document.addEventListener('toggle', later, true)
+    document.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', measure)
     return () => {
       cancelAnimationFrame(frame)
@@ -142,6 +177,7 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
       changed.disconnect()
       resized.disconnect()
       document.removeEventListener('toggle', later, true)
+      document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', measure)
       root.style.removeProperty('--toast-clearance')
       root.style.removeProperty('--toast-center')
@@ -154,16 +190,22 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
 }
 
 // Keep the reminder for work below the fold. Suppress it only while the same request is on screen.
-function useVisibleDecision(id: string | undefined) {
+function useVisibleDecision(id: string | undefined, hostId: string | undefined) {
   const [row, setRow] = useState<Element | null>(null)
   const [visible, setVisible] = useState<Element | null>(null)
   useLayoutEffect(() => {
     const session = id && CSS.escape(id)
-    const next = session
-      ? document.querySelector(
-          `.handoff-delegated [data-delegated-session="${session}"], .handoff-delegated [data-delegated-tasks~="${session}"], .agent-wb-sessions [data-work-session="${session}"]`,
-        )
-      : null
+    const inbox =
+      session && hostId
+        ? document.querySelector(`.inbox-list [data-inbox-host="${CSS.escape(hostId)}"][data-inbox-decision="${session}"]`)
+        : null
+    const next =
+      inbox
+      ?? (session
+        ? document.querySelector(
+            `.handoff-delegated [data-delegated-session="${session}"], .handoff-delegated [data-delegated-tasks~="${session}"], .agent-wb-sessions [data-work-session="${session}"]`,
+          )
+        : null)
     if (next !== row) setRow(next)
   })
   useLayoutEffect(() => {
@@ -235,9 +277,12 @@ export function Overlays({ shell }: { shell: ShellState }) {
     composerRef,
     access,
   } = shell
-  const [toast, dropToast] = useShownToast(raisedToast)
+  const [heldToast, dropToast] = useShownToast(raisedToast)
+  // A background computer can regain access before its permission notice is ever shown.
+  const toast = heldToast?.message.untilAgentsReturn && readsAgents(snapshot) ? null : heldToast
+  if (heldToast && !toast) dropToast()
   const toastTask = approvalToast?.sessionId ? snapshot.tasks.find(task => task.id === approvalToast.sessionId) : undefined
-  // A visible overview decision already points to the original request. Leave the toast for completed chats & work below the fold.
+  // A visible overview decision already points to the original request. Leave the toast for work below the fold.
   const homeDelegated = approvalToast && route.entry === 'agents' ? delegatedAttention(snapshot, shell.stopping) : undefined
   const onAgentsHome =
     route.entry === 'agents'
@@ -257,7 +302,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
   const toastRoomId = approvalToast?.roomId ?? toastTask?.roomOf?.roomId
   const onAgentsRoomReady =
     shell.appFocused && route.entry === 'agents' && route.roomId !== undefined && toastRoomId !== undefined && toastRoomId === route.roomId
-  const inlineDecision = useVisibleDecision(approvalToast?.category === 'decision' ? approvalToast.sessionId : undefined)
+  const inlineDecision = useVisibleDecision(approvalToast?.category === 'decision' ? approvalToast.sessionId : undefined, shell.ownHostId)
   // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
   const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
@@ -340,6 +385,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
   return (
     <>
+      {shell.evidence && <SessionEvidence key={JSON.stringify(shell.evidence)} shell={shell} selection={shell.evidence} />}
       {shell.projectBrowserVisible && (
         <Dialog
           open
@@ -514,6 +560,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
           }}
         />
       )}
+      {shell.catalog?.features?.collaborationReceipts && <ReceiptRecovery shell={shell} />}
       {(approval.toast || ordinary.toast) && <ToastClearance route={route} />}
       {ordinary.toast && (
         <Toast

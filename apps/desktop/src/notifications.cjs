@@ -430,7 +430,15 @@ function sessionsOf(snapshot, { limit = SESSION_LIMIT } = {}) {
   const ranked = []
   for (const task of Array.isArray(snapshot?.tasks) ? snapshot.tasks : []) {
     if (!listed(task) || typeof task.id !== 'string' || !SESSION_ID.test(task.id)) continue
-    if (task.archived === true || task.agent || task.generalChat === true || listed(task.reviewOf) || listed(task.roomOf)) continue
+    if (
+      task.archived === true
+      || task.agent
+      || task.generalChat === true
+      || listed(task.projectCoordinatorOf)
+      || listed(task.reviewOf)
+      || listed(task.roomOf)
+    )
+      continue
     const updated = stamp(task.updatedAt)
     if (updated === undefined) continue
     ranked.push({ task, updated })

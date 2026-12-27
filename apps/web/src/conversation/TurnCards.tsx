@@ -225,7 +225,7 @@ function FileRow({ file, onOpen }: { file: SummaryFile; onOpen: () => void }) {
 }
 
 type UndoAction = 'undo' | 'redo'
-type UndoPhase = 'idle' | 'confirm' | 'running' | 'uncertain'
+type UndoPhase = 'idle' | 'running' | 'uncertain' | { list: ChangeList; revision: string }
 
 /** A record that does not cover every file says so wherever the turn's files are shown. */
 function PartialNote({ list }: { list: ChangeList | undefined }) {
@@ -266,29 +266,24 @@ export function TurnCards({
   sessionId,
   turn,
   record,
-  revision,
-  enabled,
   engine,
-  active,
   outputs,
   onError,
 }: {
   sessionId: string
   turn: Turn
   record: TurnChanges | undefined
-  revision: string
-  /** The Host keeps per-turn records. Without them the card comes from the turn's own edits and has no undo. */
-  enabled: boolean
   engine: string
-  /** Another turn of the session runs. */
-  active: boolean
   outputs: Pick<Message, 'outputs' | 'outputsTruncated' | 'outputsUnavailable' | 'outputsReason'> | undefined
   onError?: ((error: unknown) => void) | undefined
 }) {
   const api = useApi()
-  const { undo: undoGate, offline = false, unread = false, refresh } = useContext(TurnSummaryOptions)
+  const { undo: undoGate, records, offline = false, unread = false, refresh } = useContext(TurnSummaryOptions)
   const link = useChangesLink()
-  const usable = enabled ? record : undefined
+  // Without Host records, only show the turn's own edits. No undo can be offered.
+  const usable = records ? record : undefined
+  const active = !!usable && !!records?.active
+  const revision = usable ? (records?.revision ?? '') : ''
   const { list, cardRef, awaited } = useTurnList(sessionId, usable, revision)
   const [open, setOpen] = useState(false)
   const [phase, setPhase] = useState<UndoPhase>('idle')
@@ -357,6 +352,10 @@ export function TurnCards({
   // the card cannot tell which of the two it is, so it offers nothing and says nothing more.
   const decision: TurnUndo =
     list && record && undoGate !== 'read-only' ? turnUndo(list, record, { canRun: true, active, offline }) : { kind: 'none' }
+  // A confirmation is for the exact list that disclosed the exceptions. Invalidate it
+  // permanently if that list changes or the session starts work, even if it later stops.
+  const confirming = typeof phase === 'object' && decision.kind === 'undo' && phase.list === list && phase.revision === revision
+  if (typeof phase === 'object' && !confirming) setPhase('idle')
   const why = decision.kind === 'why' ? decision.text : undefined
   if (undone) {
     const undoReceipt = receipt?.action === 'undo' ? receipt : undefined
@@ -456,8 +455,11 @@ export function TurnCards({
           data-lock={unknown ? '' : undefined}
           loading={phase === 'running'}
           onClick={() => {
-            if (exceptions.length > 0 && phase === 'idle') setPhase('confirm')
-            else act('undo')
+            if (exceptions.length && !unknown) {
+              if (phase === 'idle' && list) setPhase({ list, revision })
+              return
+            }
+            act('undo')
           }}>
           {unknown ? COPY.unknownRetry : COPY.undo}
         </Button>
@@ -465,7 +467,7 @@ export function TurnCards({
     </>
   )
   const confirm = (
-    <Collapse open={phase === 'confirm'}>
+    <Collapse open={confirming}>
       <div className="changed-files-confirm">
         <p className="changed-files-warning">{COPY.notRestored(exceptions.length)}</p>
         <ul>
@@ -487,8 +489,9 @@ export function TurnCards({
           <Button
             size="xs"
             variant="secondary"
+            disabled={!confirming}
             onClick={() => {
-              act('undo')
+              if (confirming) act('undo')
             }}>
             {COPY.undo}
           </Button>

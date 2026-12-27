@@ -29,6 +29,9 @@ sources:
 
 ### 数据目录文件清单
 
+- 格式修订号 7。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
+- 聊天室消息可附 `plan` 和 `asksPerson`，待办可附 `roomSource` 与 `reviewed`。共享摘要、普通快照、私有设备窗口与导出使用各自的投影，不能把个人角色或跟进记录并入项目摘要。
+
 数据目录本身权限 `0700`（非符号链接、属当前用户），所有私有目录与原子写入临时前缀登记于 `apps/host/src/data-entries.ts` 的 `PRIVATE_ENTRIES`。
 
 | 路径 | 职责与权限约束 |
@@ -133,6 +136,18 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `POST /tasks/:id/config`、`GET …/config-requests/:rid`、`POST …/check` | 修改与核对 `run`（放宽 Standard 档位另需对应批准权）；查回执限原设备 `view` | 会话配置变更与空闲只读核对 |
 | `POST /search`、`GET /prompts`、`PUT` / `DELETE /prompts/:id` | 搜索与读模板 `view`；写删模板 `admin` | 会话正文搜索与提示模板 |
 | `GET /workspaces/:id/(folder-)branches`、`POST …/branches/switch`、`/tasks/:id/worktree(s)…`、`/workspaces/:id/worktree(s)…`、`/worktree-cleanup-policy` | 读分支与策略 `view`，切换与工作树操作 `run`（除读策略外均需 `files`，私有工作树需 `all`） | 分支读取与安全切换、单仓/多仓工作树检查、释放与自动回收策略 |
+
+### 项目与协作路由
+
+以下路径均在 `/link/api` 下。功能探测使用 `projectCoordinators`、`sessionFollows`、`roomCollaboration`、`agentPersona` 与 `workItemReview`。具体检查见[项目统筹和个人协作](project-coordination.md#项目统筹)。
+
+| 路径 | 协议 |
+| --- | --- |
+| `/workspaces/:id/coordinator` | GET 读授权范围内的对话，PUT 指定或变更统筹，DELETE 解绑。子路由 GET `role` 预览角色，POST `messages` 发送，POST `retire` 换期或核对未确认的首条消息。 |
+| `/workspaces/:id/memories` | GET、POST、DELETE 读写项目记忆，个人和共享模式分开。 |
+| `/agent-context/inspect`、`/agent-context/follows` | POST 核对一次只读预览，或按 `requestId` 开始、停止、确认跟进。先审计读取和新增，再返回内容或开放持续观察。 |
+| `/work/items/:id/review` | POST 核对所有来源并记录人的验收。 |
+| `/agent-context/receipt` | POST 只读核对本设备原请求是否已有持久回执。仅返回请求号、操作种类和能否确认。聊天室、私有待办和跟进要求全部数据权限，项目验收还核对该待办对本设备是否可见。查不到回执保持未知。 |
 
 ### 领域模块与系统配置路由（`routes/*`、`server.ts`）
 

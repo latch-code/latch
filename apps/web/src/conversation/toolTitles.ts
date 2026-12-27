@@ -1,3 +1,4 @@
+import { CODE_SESSION_INSPECT_TOOL_NAME, PROJECT_SESSIONS_TOOL_NAME } from '@latch-code/protocol'
 import { currentLocale } from '../core/i18n.ts'
 
 /**
@@ -28,7 +29,8 @@ const TITLES: Readonly<Record<string, readonly [recorded: string, en: string]>> 
   start_team_preset: ['按编制派出团队', 'Dispatch team preset'],
   continue_code_session: ['追问代码会话', 'Continue code session'],
   search_own_chat: ['搜索自己的聊天记录', 'Search chat history'],
-  list_project_sessions: ['查看项目会话', 'Look up project sessions'],
+  [PROJECT_SESSIONS_TOOL_NAME]: ['查看项目会话', 'Look up project sessions'],
+  [CODE_SESSION_INSPECT_TOOL_NAME]: ['查看代码会话详情', 'Inspect code session'],
   web_search: ['联网搜索', 'Search the web'],
   web_fetch: ['读取外部网页', 'Read web page'],
   browser_tabs: ['列出浏览器标签', 'List browser tabs'],
@@ -65,6 +67,21 @@ const TITLES: Readonly<Record<string, readonly [recorded: string, en: string]>> 
 }
 
 const BY_RECORDED: ReadonlyMap<string, string> = new Map(Object.values(TITLES).map(([recorded, en]) => [recorded, en]))
+
+function registeredNames(name: string) {
+  return new Set([name, 'mcp__latch-browser__' + name, 'latch-browser.' + name, 'latch-browser: ' + name])
+}
+
+const inspections = registeredNames(CODE_SESSION_INSPECT_TOOL_NAME)
+const listings = registeredNames(PROJECT_SESSIONS_TOOL_NAME)
+
+/** Same registered names for the transcript summary and the source links below it. */
+export function sessionReadKind(name?: string) {
+  if (!name) return undefined
+  if (inspections.has(name)) return 'inspect'
+  if (listings.has(name)) return 'list'
+  return undefined
+}
 
 /**
  * A recorded tool title in the interface language. Only the exact title Latch's own tool records is translated: a

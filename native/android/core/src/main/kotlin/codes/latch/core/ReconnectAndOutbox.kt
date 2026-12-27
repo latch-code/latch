@@ -10,10 +10,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -482,6 +485,9 @@ data class AppliedSseCursor(
   val epoch: String,
   val seq: Long,
   val appliedRevision: Long = 0L,
+  // A clock-based default can equal its value during encoding, then change on restart.
+  @OptIn(ExperimentalSerializationApi::class)
+  @EncodeDefault
   val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -511,7 +517,7 @@ object EventCursorCodec {
 @Serializable
 data class PendingWriteRecord(
   val requestId: String,
-  val kind: String, // "prompt" | "card-prompt" | "create-session" | "answer-question" | "work-item"
+  val kind: String, // "prompt" | "card-prompt" | "create-session" | "answer-question" | "work-item" | "project" | "agent-command"
   val method: String,
   val path: String,
   val sessionId: String? = null,
@@ -522,9 +528,18 @@ data class PendingWriteRecord(
   val steer: Boolean = false,
   val harnessId: String? = null,
   val workspaceId: String? = null,
+  @OptIn(ExperimentalSerializationApi::class)
+  @EncodeDefault
   val createdAtMs: Long = System.currentTimeMillis(),
+  // A retry clears only the composer which started this request, even if two drafts have the same text.
+  val fromSessionList: Boolean = false,
+  // The backing conversation is private. Only the encrypted body may retain it for receipt verification.
+  val expectedProjectSessionId: String? = null,
+  // Added only by the encrypted outbox, and stripped when a matching device opens the record.
+  val pendingDeviceId: String? = null,
 ) {
-  fun metadataIndexCopy(): PendingWriteRecord = copy(bodyJson = null, promptPreview = null)
+  fun metadataIndexCopy(): PendingWriteRecord =
+    copy(bodyJson = null, promptPreview = null, fromSessionList = false, expectedProjectSessionId = null)
 
   // A card confirms its own text only. Retries must never borrow the current composer's attachments.
   val isCardPrompt: Boolean get() = kind == "card-prompt"
@@ -557,8 +572,19 @@ data class PendingControlRecord(
   val kind: String, // "cancel" | "reject"
   val targetId: String, // sessionId or approvalId
   val runId: String? = null,
+  @OptIn(ExperimentalSerializationApi::class)
+  @EncodeDefault
   val createdAtMs: Long = System.currentTimeMillis(),
-)
+) {
+  /** Older Hosts only replied with accepted. When present, a receipt must be for this exact request. */
+  fun confirmsStop(answer: JsonObject): Boolean {
+    if (kind != "cancel" || answer["accepted"] != JsonPrimitive(true)) return false
+    val entry = answer["receipt"] ?: return true
+    val receipt = entry as? JsonObject ?: return false
+    return receipt["sessionId"] == JsonPrimitive(targetId) && receipt["requestId"] == JsonPrimitive(requestId) &&
+      receipt["runId"] == runId?.let { JsonPrimitive(it) } && receipt["outcome"]?.strOrNull() in setOf("ended", "stopped")
+  }
+}
 
 object OutboxCodec {
   private val json = Json { ignoreUnknownKeys = true }
@@ -568,6 +594,8 @@ object OutboxCodec {
 
   @Serializable
   private data class ControlEnvelope(val items: List<PendingControlRecord> = emptyList())
+
+  internal fun bodyName(requestId: String) = "body-pending_" + LinkBytes.sha256Hex(requestId.encodeToByteArray()).take(24)
 
   fun encodePendingIndex(items: List<PendingWriteRecord>): ByteArray =
     json.encodeToString(
@@ -608,8 +636,7 @@ object OutboxCodec {
     if (messages != null) {
       val matchedMsg = messages.any { el ->
         val m = el as? JsonObject ?: return@any false
-        m["requestId"]?.strOrNull() == record.requestId ||
-          (!record.isCardPrompt && record.promptPreview != null && m["role"]?.strOrNull() == "user" && m["text"]?.strOrNull()?.trim() == record.promptPreview.trim())
+        m["requestId"]?.strOrNull() == record.requestId && m["role"]?.strOrNull() == "user"
       }
       if (matchedMsg) return true
     }
@@ -617,8 +644,7 @@ object OutboxCodec {
     if (queue != null) {
       val matchedQueue = queue.any { el ->
         val q = el as? JsonObject ?: return@any false
-        q["requestId"]?.strOrNull() == record.requestId ||
-          (!record.isCardPrompt && record.promptPreview != null && (q["text"]?.strOrNull() ?: q["prompt"]?.strOrNull())?.trim() == record.promptPreview.trim())
+        q["requestId"]?.strOrNull() == record.requestId
       }
       if (matchedQueue) return true
     }

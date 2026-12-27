@@ -181,18 +181,21 @@ it.each([
 
       await input.focus()
       fileSearches.length = 0
-      await page.keyboard.press('Alt+p')
-      const files = page.getByRole('dialog', { name: '搜索文件', exact: true })
-      const query = files.getByRole('searchbox', { name: '搜索文件名', exact: true })
-      await query.fill('keyboard-navigation.txt')
-      const result = files.getByRole('option', { name: 'keyboard-navigation.txt', exact: true })
-      await result.waitFor()
-      expect(await result.getAttribute('aria-selected')).toBe('true')
-      await query.press('Enter')
-      await files.waitFor({ state: 'hidden' })
       const preview = page.getByRole('region', { name: '文件预览', exact: true })
-      await preview.getByText('真实文件键盘预览，不触发模型。', { exact: true }).waitFor()
-      await page.getByRole('tab', { name: 'keyboard-navigation.txt', exact: true }).waitFor()
+      const openPreview = async () => {
+        await page.keyboard.press('Alt+p')
+        const files = page.getByRole('dialog', { name: '搜索文件', exact: true })
+        const query = files.getByRole('searchbox', { name: '搜索文件名', exact: true })
+        await query.fill('keyboard-navigation.txt')
+        const result = files.getByRole('option', { name: 'keyboard-navigation.txt', exact: true })
+        await result.waitFor()
+        expect(await result.getAttribute('aria-selected')).toBe('true')
+        await query.press('Enter')
+        await files.waitFor({ state: 'hidden' })
+        await preview.getByText('真实文件键盘预览，不触发模型。', { exact: true }).waitFor()
+        await page.getByRole('tab', { name: 'keyboard-navigation.txt', exact: true }).waitFor()
+      }
+      await openPreview()
       expect(fileSearches.length).toBeGreaterThan(0)
       expect(fileSearches.every(path => path === `/link/api/tasks/${neutralId}/files/search`)).toBe(true)
       await noHorizontalOverflow(page, preview)
@@ -214,6 +217,16 @@ it.each([
       await settleShell(page)
       expect(await input.evaluate(element => element === document.activeElement)).toBe(true)
       expect(await promptValue(input)).toBe(draft)
+      if (width === 1440) {
+        // The editor can already have focus in a split view. Closing the last preview must not take it away.
+        await openPreview()
+        await input.focus()
+        await page.keyboard.press('Alt+w')
+        await preview.waitFor({ state: 'hidden' })
+        await settleShell(page)
+        expect(await input.evaluate(element => element === document.activeElement)).toBe(true)
+        expect(await promptValue(input)).toBe(draft)
+      }
       expect(submissions).toEqual([])
       expect(modelCalls).toBe(callsBefore)
       for (const [index, detail] of details.entries()) {

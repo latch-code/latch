@@ -20,7 +20,7 @@ sources:
 
 e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载真实前端产物，遵守以下执行准则：
 
-- **先构建页面**：页面默认取自 `dist/web`（或 `LATCH_E2E_UI_DIR`），修改客户端后必须先运行 `pnpm build`，否则实际测的是旧页面。`apps/web/test/bundle-loading.test.ts` 使用正式分包配置核对入口依赖（登记页不预载媒体预览缓存，引导与已登录工作区不预载通用设置）；变更分包后还须运行 `e2e/{host-state,settings-loading,page-recovery}.e2e.ts`，验证旧窗口 404 手动重载、组件渲染异常就地重试、入口资源或 PDF 模块缺失恢复以及普通文字草稿保留。
+- **先构建页面**：页面默认取自 `dist/web`（或 `LATCH_E2E_UI_DIR`），修改客户端后必须先运行 `pnpm build`，否则实际测的是旧页面。`apps/web/test/bundle-loading.test.ts` 使用正式分包配置核对入口依赖（登记、工作区与常用设置可直接打开，团队流程图和重型渲染引擎按需加载）；变更分包后还须运行 `e2e/{host-state,settings-loading,page-recovery}.e2e.ts`，验证旧窗口 404 手动重载、组件渲染异常就地重试、入口资源或 PDF 模块缺失恢复以及普通文字草稿保留。
 - **浏览器引擎**：默认无头运行 Playwright 安装的 Chromium，或 `LATCH_BROWSER_PATH` 指定的本机 Chrome；WebKit 用例（`webkit.e2e.ts`、`preview-security-webkit.e2e.ts` 及 `slash.e2e.ts` 等的 WebKit 分支）需先安装 `pnpm --filter @latch-code/e2e exec playwright install webkit`，且不冒充真机 Safari 验收。
 - **Linux 上的范围**：Linux Host 没有文件树、Agent 文件夹与「运行新建的文件」，依赖它们的用例用 `helpers/host.ts` 的 `MAC_HOST` 跳过；按 Mac 字体量出的对齐与换行、依赖 Safari 同款 WebKit 焦点与滚动的用例用 `helpers/browser.ts` 的 `MAC_BROWSER` 跳过；`asMacBrowser` 让页面按 Mac 浏览器措辞（「这台 Mac」、⌘）。原生编辑键写 `ControlOrMeta`。`expect.poll` 在本套件默认等 5 秒。
 - **设备与正常入口**：每台浏览器设备使用独立 `BrowserContext` 并经 `enrollBrowser` 走真实连接页登记（手机经 HTTPS 与邀请的登记集中在 `enrollment.e2e.ts`；需要模拟本机桌面端或辅助设备时用 `testHost.enroll({ listener: 'unix' })` 等 API 设备直接驱动 Host）。打开会话等交互一律经真实控件或 `e2e/helpers/layout.ts` 的 `openSession` 驱动，禁止用 CSS 隐藏、直接调用内部函数或手填 DTO 绕过界面。
@@ -36,6 +36,8 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 - **我的 Agent 工作台、代码会话与团队协作**：`my-agents.e2e.ts` 核对窄侧栏长名、状态与菜单对齐、切换视图时「团队编制」可达、名单位置稳定、草稿保留与平板英文入口。触屏检查平板的命中区域与起草后焦点。切换到 Code 再返回时，核对展开状态、滚动位置和草稿。`shell-drafts.test.ts` 检查本机切换的渲染次数，`host-registry.test.ts` 核对远端位置更新与清除。鼠标和键盘检查首聊建议重复填入、展开位置、总览操作菜单与焦点归还、分收件人续写、聊天草稿与总览草稿独立、快捷键保留选区、手机返回后续写、六位 Agent 的名单收起与展开、查找和输入法选词，以及从委派审批返回总览的滚动与焦点。`personal-agent-upgrade.e2e.ts` 用临时 Git 仓库与假模型在三宽浅深色下验证四条审批的汇总、键盘定位与原请求回跳、工作树目标、混合分工、前置依赖勾选、本轮追加授权、跨设备追问、配置过期与提交结果未知时的原请求重试（配合 `agent-session-list.test.ts` 与 `agent-workbench.test.ts`）；`helper-chat.e2e.ts` 与 `team-auto.e2e.ts`（配合 `batch-approval.test.ts`、`handoffs.test.ts`、`agent-consultations.test.ts`）验证主动/人工联系、前置等待、跨入口审批与焦点恢复。
 
 - **日常回访与定时。** `my-agents.e2e.ts` 检查职责复用不继承权限、手机模板预览返回与替换确认、待办隐藏和撤销后的焦点、点击只打开原待办。八位 Agent 的关闭菜单不挂载选项，键盘和右键可打开，收起后恢复焦点。只读设备打开菜单后没有删除操作。定时建议覆盖 320、390、768、1440 像素的浅深色、窄屏中英文切换和重复周期控件命中。丢弃首次成功的保存响应，确认取回同一请求的回执后编辑器关闭且没有第二条定时。`agent-schedules.e2e.ts` 核对修改后的输入按提交内容保存、回车不误启用、原会话内容不变。连续丢弃两次保存响应后，关闭并重开资料面板再重试，三次请求须同号且只产生一个定时任务。窄屏可展开请求编号，重试成功后焦点回到该任务。`agent-activity.e2e.ts` 在滚动前检查中断卡首屏可见，延迟并中断一次读取，确认重读不会重跑任务。核对打开记录和再次执行的按钮尺寸及顺序，取消后没有新运行。故意丢弃一次手动运行的成功响应，重载后重试同一请求不重复启动。另一设备改派负责人后，原聊天的运行确认关闭，旧记录仍可查看。`agent-helper.e2e.ts` 断言没有待展示结果时不发起详情读取。
+
+- **固定聊天的排队与直接发送。** `helper-chat.e2e.ts` 先等到可以直接发送，再检查查找历史与定位原文。另用尚未结束的回复，在 320、390、768、1440 宽度和浅深色下核对排队提示及快捷键。检查排队消息与其前后两次直接发送的工具范围。与 `agent-chat-history.test.ts` 一起覆盖队列通过事件流送达后的自动执行。
 
 ### 个人 Agent 的学习与反馈
 
@@ -65,6 +67,8 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 - `packages/ui/test/gallery/` 为仅供测试构建的原语总览页，不进入 `dist/web`，同时供视觉截图采集。
 
 ## 视觉截图
+
+`e2e/project-workbench.e2e.ts` 与 `e2e/agent-collaboration.e2e.ts` 另外在 `test-results/project-workbench/` 与 `test-results/agent-collaboration/` 生成项目、角色、会话依据、跟进、多人提问与任务验收的业务截图。前者覆盖有无统筹、跨项目草稿恢复、任务状态、分工筛选、交接预览和项目文件。后者用 320 像素触屏核对点名与语言切换，另用方向键选择回填会话、切换中英文、用键盘确认后核对原草稿和实际写入次数。用手机、平板、桌面宽度检查浅深色、会话选择、多条验收、回执丢失和刷新后恢复。对选择回应人、接力排序、暂存、回填草稿和逐项核对等关键控件，检查窄屏下的尺寸和实际命中位置。它们不替代通用视觉索引。
 
 `e2e/visual.e2e.ts` 属于 `pnpm test:e2e`，驱动真实产品遍历浏览器可达的每个状态及原语总览页（`ui-gallery-<分组>`），在手机 `390×844`（模拟触控）、平板 `768×1024`（模拟触控）与桌面 `1440×900` 下以 `deviceScaleFactor: 1` 截取浅色与深色画面。技能 `latch-ui-check` 通过 `pnpm ui:check` 依次执行 `check:quick`、Web Node 单测、UI 浏览器单测（含触屏）、`pnpm build`、`design.e2e.ts` 与 `visual.e2e.ts`（`--plan` 仅列命令；`--boards`、`--baseline`、`--strict` 对应下方环境变量）。
 

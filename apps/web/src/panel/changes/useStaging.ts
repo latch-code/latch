@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   readsProjectFiles,
   type AppSnapshot,
@@ -11,7 +11,10 @@ import {
 } from '@latch-code/protocol'
 import { ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { useApi } from '../../core/hostScope.tsx'
+import { useMounted } from '../../hooks/useMounted.ts'
+import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { deliveryStateCache } from '../../core/sessionCache.ts'
+import { useGitWrites } from '../gitWrites.tsx'
 import { lineRefusal, retryEnds, selectionOf, STALE_CODES, type LinePick } from './staging.ts'
 
 /** The Host gives a staging write two minutes; the page waits a little longer. */
@@ -27,6 +30,7 @@ export type StagingRead =
 
 /** A write whose answer never came: the retry sends the same request, body and all. */
 export interface UnknownStaging {
+  versioned?: true
   path: string
   url: string
   body: Record<string, unknown>
@@ -40,7 +44,7 @@ export interface StagingNote {
 
 export type StagingEnd = 'done' | 'stale' | 'refused' | 'unknown'
 
-interface StagingWriteState {
+export interface StagingWriteState {
   busy?: string
   unknown?: UnknownStaging
   note?: StagingNote
@@ -49,37 +53,35 @@ interface StagingWriteState {
 /** The signed-in shell owns unanswered writes, so closing a panel cannot discard the request. */
 export function useStagingWrites(summary: TaskSummary | undefined, { host, device }: Pick<AppSnapshot, 'host' | 'device'>) {
   const api = useApi()
-  const [sessions, setSessions] = useState<ReadonlyMap<string, StagingWriteState>>(new Map())
+  const { staging, lines } = useGitWrites()
   const owner = JSON.stringify([host?.hostId, device.id])
-  const authority = useRef({ owner })
-  useLayoutEffect(() => {
-    if (authority.current.owner === owner) return
-    authority.current = { owner }
-    setSessions(new Map())
-  }, [owner])
 
   const sessionId = summary?.id
   const root = summary?.folders?.[0]?.path ?? summary?.cwd
   const key = readsProjectFiles(device.dataScope) && sessionId && root ? JSON.stringify([owner, sessionId, root]) : undefined
-  const state = key ? sessions.get(key) : undefined
-  const { busy, unknown, note } = state ?? {}
+  const local = useSyncExternalStore(staging.subscribe, () => (key ? staging.get(key) : undefined))
+  const selection = useSyncExternalStore(lines.subscribe, () => (key ? lines.get(key) : undefined))
+  const state = selection ?? local
+  const { busy, unknown } = state ?? {}
+  const note = local?.note
+  const mounted = useMounted()
+  const currentScope = useStableCallback((group: typeof staging, target: string) => mounted.current && group === staging && target === key)
   const base = `tasks/${encodeURIComponent(sessionId ?? '')}/git`
-  const remember = (id: string, write: StagingWriteState) => {
-    setSessions(previous => {
-      const next = new Map(previous)
-      if (write.busy || write.unknown || write.note) next.set(id, write)
-      else next.delete(id)
-      return next
-    })
-  }
-
   const send = async (write: UnknownStaging, retrying = false): Promise<StagingEnd> => {
-    if (!key || busy || (unknown && !retrying)) return 'refused'
-    const originalAuthority = authority.current
-    const finish = (state: StagingWriteState) => {
-      if (authority.current === originalAuthority) remember(key, state)
+    if (!key || !currentScope(staging, key)) return 'refused'
+    const current = lines.get(key) ?? staging.get(key)
+    if (current?.busy || (retrying ? current?.unknown !== write : !!current?.unknown)) return 'refused'
+    const pending = write.versioned ? lines : staging
+    const finish = (next: StagingWriteState) => {
+      if (write.versioned) {
+        // Feedback belongs to this grant only. A reply arriving after the panel closed
+        // can still resolve its one request, never start a new operation.
+        staging.put(key, next.note ? { note: next.note } : undefined)
+        lines.put(key, next.unknown ? { unknown: next.unknown } : undefined)
+      } else staging.put(key, next.unknown || next.note ? next : undefined)
     }
-    remember(key, { busy: write.path, ...(retrying ? { unknown: write } : {}) })
+    if (write.versioned && staging.get(key)?.note) staging.put(key, undefined)
+    pending.put(key, { busy: write.path, ...(retrying ? { unknown: write } : {}) })
     try {
       await api<GitStageLinesResult | { files: number }>(write.url, { method: 'POST', body: write.body, timeoutMs: WAIT_MS })
       finish({})
@@ -106,12 +108,19 @@ export function useStagingWrites(summary: TaskSummary | undefined, { host, devic
     unknown,
     note,
     writeLines: (kind: 'stage' | 'unstage', path: string, hunkBase: GitHunkBase, pick: LinePick) =>
-      send({ path, url: `${base}/${kind}-lines`, body: { requestId: newRequestId(), path, base: hunkBase, ...selectionOf(pick) } }),
+      send({
+        versioned: true,
+        path,
+        url: `${base}/${kind}-lines`,
+        body: { requestId: newRequestId(), path, base: hunkBase, ...selectionOf(pick) },
+      }),
     writeWhole: (kind: 'stage' | 'unstage', path: string) =>
       send({ path, url: `${base}/${kind}`, body: { requestId: newRequestId(), paths: [path] } }),
     retry: () => (unknown ? send(unknown, true) : Promise.resolve<StagingEnd>('done')),
     abandon: () => {
-      if (key && unknown && !busy) remember(key, {})
+      if (!key || !currentScope(staging, key) || !unknown || busy || (lines.get(key) ?? staging.get(key)) !== state) return
+      staging.put(key, undefined)
+      if (unknown.versioned) lines.put(key, undefined)
     },
   }
 }

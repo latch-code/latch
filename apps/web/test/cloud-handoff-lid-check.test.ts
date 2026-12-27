@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { GitDeliveryState } from '@latch-code/protocol'
+import type { GitDeliveryState, TaskDetail } from '@latch-code/protocol'
 import { ApiTimeoutError, type HostApi } from '../src/core/api.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import type { ComputersView } from '../src/core/shell.ts'
@@ -356,11 +356,16 @@ describe('CloudHandoffDialog', () => {
     })
     return Object.assign(call, { hostId: null, own: true, scope: '' }) as unknown as HostApi & typeof call
   }
-  const mount = async (shell: ShellState, api: HostApi) => {
+  const mount = async (shell: ShellState, api: HostApi, source?: TaskDetail) => {
     const container = document.body.appendChild(document.createElement('div'))
     const root = createRoot(container)
     await act(async () => {
-      root.render(createElement(HostScope, { api, children: createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }) }))
+      root.render(
+        createElement(HostScope, {
+          api,
+          children: createElement(CloudHandoffDialog, { shell, ...(source ? { source } : {}), onClose: vi.fn() }),
+        }),
+      )
     })
     return { container, root }
   }
@@ -594,6 +599,49 @@ describe('CloudHandoffDialog', () => {
     expect(canOfferCloudHandoff(makeShell(computers))).toBe(true)
     expect(canOfferCloudHandoff(makeShell(computers, { route: { entry: 'agents' } }))).toBe(false)
     expect(canOfferCloudHandoff(makeShell(computers, { route: { entry: 'agents', roomId: 'room-1' } }))).toBe(false)
+  })
+
+  it('offers only an explicit project task, and binds the brief, Git read and receipt to it while another chat is parked', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const cloudHandoffTrail = vi.fn(async (_source: string) => undefined)
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      computers: {
+        list: async () => ({ computers }),
+        subscribe: () => () => {},
+        inspectCloudHandoff: vi.fn(async (id: string) => inspected(id, {})),
+        cloudHandoff: vi.fn(),
+        cloudHandoffTrail,
+      },
+    } as unknown as typeof window.latchShell
+    const shell = makeShell(computers, { route: { entry: 'sessions', projectId: 'new-project' } })
+    const source: TaskDetail = {
+      summary: { ...shell.summary!, id: 'sess_project_2', title: '新项目任务', workspaceId: 'new-project' },
+      messages: [{ id: 'm2', role: 'user', text: '只交接这条', createdAt: '' }],
+      approvals: [],
+      cursor: 1,
+      liveText: '',
+    }
+    expect(canOfferCloudHandoff(shell)).toBe(false)
+    expect(canOfferCloudHandoff(shell, shell.summary)).toBe(false)
+    expect(canOfferCloudHandoff(shell, source.summary)).toBe(true)
+    expect(canOfferCloudHandoff(makeShell(computers, { route: { entry: 'sessions', inbox: true } }))).toBe(false)
+    const api = hostApi(undefined)
+    const { container, root } = await mount(shell, api, source)
+    try {
+      await act(async () => {})
+      const brief = container.querySelector<HTMLTextAreaElement>('#cloud-handoff-brief')!.value
+      expect(brief).toContain('新项目任务')
+      expect(brief).toContain('只交接这条')
+      expect(brief).not.toContain('继续完成任务')
+      expect(brief).not.toContain('本地会话')
+      expect(api.mock.calls[0]?.[0]).toBe('tasks/sess_project_2/git/repos')
+      expect(api.mock.calls.every(([url]) => url.startsWith('tasks/sess_project_2/'))).toBe(true)
+      expect(cloudHandoffTrail.mock.calls[0]?.[0]).toBe(source.summary.id)
+    } finally {
+      act(() => root.unmount())
+    }
   })
 
   it('keeps the background-service row after a relaunch, and says that a busy Agent will refuse before it does', async () => {

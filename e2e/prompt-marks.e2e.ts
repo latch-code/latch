@@ -310,6 +310,9 @@ it.each(['chromium', 'webkit'] as const)(
           await input.evaluate((element, text) => {
             const mac = /Mac/u.test(navigator.platform)
             const shortcut = { key: 'V', metaKey: mac, ctrlKey: !mac, shiftKey: true, bubbles: true, cancelable: true }
+            // On WebKit the editor can discard the first physical key after IME confirmation. Keep the paste in that same turn.
+            element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+            element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
             element.dispatchEvent(new KeyboardEvent('keydown', shortcut))
             const data = new DataTransfer()
             data.setData('text/plain', text)

@@ -494,12 +494,20 @@ describe("a turn's blocks and its fold", () => {
     })
     expect(summary(edited)).toBe('编辑 settings.ts')
     expect(summary(read)).toBe('读取 settings.ts')
+    const inspect = tool('inspect', { toolName: 'inspect_code_session', tool: { kind: 'read', toolTitle: '查看代码会话详情' } })
+    const list = tool('list', { toolName: 'mcp__latch-browser__list_project_sessions', tool: { kind: 'read' } })
+    expect(summary(inspect)).toBe('查看代码会话详情')
+    expect(summary(read, list)).toBe('读取 1 个文件，查询会话 1 次')
+    expect(summary(inspect, list)).toBe('查询会话 2 次')
+    expect(summary({ ...compound, toolName: 'inspect_code_session' })).toBe('运行 1 条命令')
     expect(summary(compound)).toBe('运行 1 条命令')
     // The most frequent kind first; ties keep the fixed order.
     expect(summary(classified, compound, read, edited)).toBe('搜索 2 次，1 次文件改动，另 3 项')
     setLocale('en')
     try {
       expect(summary(edited)).toBe('Edit settings.ts')
+      expect(summary(inspect)).toBe('Inspect code session')
+      expect(summary(inspect, list)).toBe('2 session lookups')
       expect(summary(classified, compound, read, edited)).toBe('2 searches, 1 file change, 3 more')
       expect(summary(compound, read)).toBe('Read 1 file, Ran 1 command')
     } finally {
