@@ -1,4 +1,5 @@
 import { ReferenceDrag } from '../conversation/referenceDrag.ts'
+import { AfterFirstVisit } from './DeferredContent.tsx'
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { isPersonalChat } from '../agents/chat.ts'
 import {
@@ -778,8 +779,8 @@ const SessionGroupView = memo(function SessionGroupView({
  * for what a computer takes back (`sharedKey`).
  */
 const FrozenSidebarPane = memo(
-  function FrozenSidebarPane({ children }: { active: boolean; shared: string; children: ReactNode }) {
-    return <>{children}</>
+  function FrozenSidebarPane({ active, children }: { active: boolean; shared: string; children: ReactNode }) {
+    return <AfterFirstVisit active={active}>{children}</AfterFirstVisit>
   },
   (prev, next) => !next.active && prev.shared === next.shared,
 )
@@ -903,13 +904,6 @@ export const Sidebar = memo(function Sidebar({
   hostProblem: { text: string } | null
 }) {
   const inAgents = spaces?.space === 'agents' && agents !== undefined
-  // Latch each space's list mounted after its first visit so Code ⇄ 我的 Agent swaps in <2ms and preserves scrollTop.
-  const [seenAgents, setSeenAgents] = useState(inAgents)
-  const [seenCode, setSeenCode] = useState(!inAgents)
-  useEffect(() => {
-    if (inAgents) setSeenAgents(true)
-    else setSeenCode(true)
-  }, [inAgents])
   const shared = sharedKey(computersView?.computers)
   const awake = keepAwake !== undefined && keepAwake !== '' && connection === 'connected'
   return (
@@ -928,55 +922,51 @@ export const Sidebar = memo(function Sidebar({
       {computerFeedback}
       {agents && (
         <div className="sidebar-space-pane" hidden={!inAgents} aria-hidden={!inAgents || undefined}>
-          {(inAgents || seenAgents) && (
-            <FrozenSidebarPane active={inAgents} shared={shared}>
-              {agents.list}
-            </FrozenSidebarPane>
-          )}
+          <FrozenSidebarPane active={inAgents} shared={shared}>
+            {agents.list}
+          </FrozenSidebarPane>
         </div>
       )}
       <div className="sidebar-space-pane" hidden={inAgents} aria-hidden={inAgents || undefined}>
-        {(!inAgents || seenCode) && (
-          <FrozenSidebarPane active={!inAgents} shared={shared}>
-            {archiveBatch}
-            <CodeList
-              projectTree={projectTree}
-              projectOrder={projectOrder}
-              onReorderProjects={onReorderProjects}
-              snapshot={snapshot}
-              selectedId={selectedId}
-              isUnread={isUnread}
-              cancelling={cancelling}
-              filter={filter}
-              onFilter={onFilter}
-              onSelect={onSelect}
-              onNew={onNew}
-              onNewHere={onNewHere}
-              onNewIn={onNewIn}
-              onNewWithoutProject={onNewWithoutProject}
-              onEditProject={onEditProject}
-              onCreateProject={onCreateProject}
-              onBrowseProjects={onBrowseProjects}
-              connection={connection}
-              sessionMenu={sessionMenu}
-              onPinSession={onPinSession}
-              onArchiveSession={onArchiveSession}
-              onRenameSession={onRenameSession}
-              clearing={clearing}
-              now={now}
-              space={spaces ? 'code' : undefined}
-              computersView={computersView}
-              activeHostId={activeHostId}
-              activeRemoteSession={activeRemoteSession}
-              onSwitchComputer={onSwitchComputer}
-              onOpenRemoteSession={onOpenRemoteSession}
-              onStartOnComputer={onStartOnComputer}
-              onManageComputers={onManageComputers}
-              onAddComputer={onAddComputer}
-            />
-            {archiveUndo}
-          </FrozenSidebarPane>
-        )}
+        <FrozenSidebarPane active={!inAgents} shared={shared}>
+          {archiveBatch}
+          <CodeList
+            projectTree={projectTree}
+            projectOrder={projectOrder}
+            onReorderProjects={onReorderProjects}
+            snapshot={snapshot}
+            selectedId={selectedId}
+            isUnread={isUnread}
+            cancelling={cancelling}
+            filter={filter}
+            onFilter={onFilter}
+            onSelect={onSelect}
+            onNew={onNew}
+            onNewHere={onNewHere}
+            onNewIn={onNewIn}
+            onNewWithoutProject={onNewWithoutProject}
+            onEditProject={onEditProject}
+            onCreateProject={onCreateProject}
+            onBrowseProjects={onBrowseProjects}
+            connection={connection}
+            sessionMenu={sessionMenu}
+            onPinSession={onPinSession}
+            onArchiveSession={onArchiveSession}
+            onRenameSession={onRenameSession}
+            clearing={clearing}
+            now={now}
+            space={spaces ? 'code' : undefined}
+            computersView={computersView}
+            activeHostId={activeHostId}
+            activeRemoteSession={activeRemoteSession}
+            onSwitchComputer={onSwitchComputer}
+            onOpenRemoteSession={onOpenRemoteSession}
+            onStartOnComputer={onStartOnComputer}
+            onManageComputers={onManageComputers}
+            onAddComputer={onAddComputer}
+          />
+          {archiveUndo}
+        </FrozenSidebarPane>
       </div>
       <NavFoot
         apps={apps}

@@ -156,7 +156,7 @@ const settle = async () => {
 }
 
 /** The whole app against a Host that answers with `host.snapshot` and each listed session's detail. */
-async function mountApp(tasks: TaskSummary[], selected: string) {
+async function mountApp(tasks: TaskSummary[], selected: string, options?: { agents: boolean }) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   // Nothing in these tests may reach the network.
   vi.stubGlobal(
@@ -164,6 +164,10 @@ async function mountApp(tasks: TaskSummary[], selected: string) {
     vi.fn(() => new Promise(() => {})),
   )
   const host = { snapshot: snapshotOf(tasks) }
+  if (options?.agents && host.snapshot.catalog?.features) {
+    host.snapshot.catalog.features.customAgents = true
+    host.snapshot.customAgents = []
+  }
   api.mockImplementation(async (path: string) => {
     if (path === 'snapshot') return host.snapshot
     const id = /^tasks\/([^/?]+)(?:\?.*)?$/u.exec(path)?.[1]
@@ -196,6 +200,14 @@ async function mountApp(tasks: TaskSummary[], selected: string) {
   }
 }
 
+function wideViewport() {
+  ;(window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({
+    width: 1600,
+    height: 1000,
+  })
+}
+
+const overview = () => container!.querySelector<HTMLElement>('.agents-page')
 const editor = (): EditorView => {
   const content = container!.querySelector<HTMLElement>('.cm-content')
   expect(content).not.toBeNull()
@@ -245,12 +257,24 @@ it("drops a private session's draft from storage once the device may no longer s
   expect(JSON.stringify(storedDrafts())).not.toContain('私密的草稿')
 })
 
+it('renders the title, sidebar and conversation only once per local Code and Agent switch', async () => {
+  wideViewport()
+  await mountApp([summary('s1')], 's1', { agents: true })
+  expect(overview()).toBeNull()
+  for (const index of [1, 0, 1]) {
+    const button = container!.querySelectorAll<HTMLButtonElement>('.space-switch [role="radio"]')[index]
+    renders.counts.clear()
+    await act(async () => button.click())
+    await settle()
+    expect(button.getAttribute('aria-checked')).toBe('true')
+    expect(overview()?.hidden).toBe(index === 0)
+    for (const part of ['TitleBar', 'Sidebar', 'ConversationView']) expect(renders.counts.get(part), part).toBe(1)
+  }
+})
+
 it('renders the composer for each keystroke, and the shell around it at most once', async () => {
   // Wide enough for the right panel to stand beside the conversation once opened.
-  ;(window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({
-    width: 1600,
-    height: 1000,
-  })
+  wideViewport()
   renders.counts.clear()
   await mountApp([summary('s1'), summary('s2')], 's1')
   expect(renders.counts.get('RightPanel')).toBeUndefined()
@@ -269,10 +293,7 @@ it('renders the composer for each keystroke, and the shell around it at most onc
 })
 
 it("keeps the right panel shut on untouched sessions and remembers each session's opened panel across switches", async () => {
-  ;(window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({
-    width: 1600,
-    height: 1000,
-  })
+  wideViewport()
   await mountApp([summary('s1'), summary('s2')], 's1')
   const panelStorageKeys = () => Object.keys(localStorage).filter(key => key.startsWith('latch.panel-tabs.'))
   const shell = () => container!.querySelector<HTMLElement>('.app-shell')!

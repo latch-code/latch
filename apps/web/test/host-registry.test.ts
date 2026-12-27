@@ -121,6 +121,21 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+it('marks the remote sidebar position without broadcasting local Code and Agent switches', async () => {
+  const initial = registry.positions
+  await act(async () => registry.reportPosition(MAC, { space: 'agents', agentId: 'local' }))
+  expect(registry.positions).toBe(initial)
+  await act(async () => registry.reportPosition(B, { space: 'agents', agentId: 'review', roomId: 'room' }))
+  const remote = registry.positions
+  expect(remote.get(B)).toEqual({ space: 'agents', agentId: 'review', roomId: 'room' })
+  await act(async () => registry.reportPosition(MAC, { space: 'code', taskId: 'other' }))
+  expect(registry.positions).toBe(remote)
+  await act(async () => registry.reportPosition(B, { space: 'code', taskId: 'remote' }))
+  expect(registry.positions.get(B)).toEqual({ space: 'code', taskId: 'remote' })
+  await act(async () => registry.reportPosition(B, null))
+  expect(registry.positions.size).toBe(0)
+})
+
 it('keeps the stage on this Mac until the other computer has answered, then hands it the request', async () => {
   let result: unknown
   await act(async () => void registry.show(B, { kind: 'session', taskId: 't1' }).then(value => (result = value)))
