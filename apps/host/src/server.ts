@@ -6162,6 +6162,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               false,
               {
                 roomMemberStart: { roomId: input.roomId, agentId: input.agentId },
+                authorizeMention: input.authorizeMention,
                 outsideStart: true,
                 withoutDeviceGrant: true,
                 title: `${input.roomTitle} · ${input.agentName}`,
@@ -6190,6 +6191,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               }),
               false,
               input.outsideContent ?? false,
+              input.authorizeMention ? { authorizeMention: input.authorizeMention } : {},
             )
           const answer = membership ? await roomTurnInput.run({ caller, ...membership }, runPrompt) : await runPrompt()
           return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
@@ -6438,8 +6440,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
           return { results, removedCount, keptCount, branchesDeleted }
         },
-        async cancelSession(caller, sessionId, res) {
-          await cancelTask(caller, sessionId, {}, res)
+        async cancelSession(caller, sessionId, res, runId) {
+          const { status } = await cancelTask(caller, sessionId, runId ? { runId } : {}, res)
+          if (runId && status && ACTIVE_STATUSES.has(status)) throw new AppError(409, 'task-running', '该成员仍在运行，请再试一次。')
         },
         async sessionBrief(caller, sessionId) {
           await assertSessionAccess(caller, sessionId)
