@@ -24,12 +24,20 @@ export function workbenchPanes(shell: ShellState) {
   // 看板 has no session list, panel or terminal of its own. The left-sidebar toggle always lives on the left inside
   // `.titlebar-lead` right above the sidebar it controls; `WorkbenchPanes` holds only bottom/right workspace panes.
   const code = shell.route.entry === 'sessions' && !shell.board
-  const right = code && !shell.phone && (shell.route.start ? shell.homeInspector : Boolean(shell.summary || shell.canBrowseFiles))
+  const agentProfile =
+    shell.route.entry === 'agents' && !shell.board && !shell.phone && Boolean(shell.profileOwner && shell.profileReadable)
+  const right =
+    (code && !shell.phone && (shell.route.start ? shell.homeInspector : Boolean(shell.summary || shell.canBrowseFiles))) || agentProfile
   const terminal = shell.canTerminal
   // A page without a terminal or a panel of its own keeps the toggles' places: going to a session or back moves nothing
   // beside them.
   const paged = !shell.phone && !shell.board
-  return { terminal, terminalPlace: !terminal && paged && shell.terminalTarget !== undefined, right, rightPlace: !right && paged }
+  return {
+    terminal,
+    terminalPlace: !terminal && paged && (shell.hasTerminal ?? shell.terminalTarget !== undefined),
+    right,
+    rightPlace: !right && paged,
+  }
 }
 
 export function WorkbenchPanes({ shell }: { shell: ShellState }) {
@@ -37,7 +45,8 @@ export function WorkbenchPanes({ shell }: { shell: ShellState }) {
   const panes = workbenchPanes(shell)
   if (!panes.terminal && !panes.terminalPlace && !panes.right && !panes.rightPlace) return null
   const desktop = currentShell() !== null
-  const panelOpen = (shell.columnOpen && !shell.profileColumn) || (shell.pageMode && shell.infoPage && !shell.route.start)
+  const agentPageProfile = shell.route.entry === 'agents' && !shell.phone && shell.profileShown !== null
+  const panelOpen = shell.columnOpen || (shell.pageMode && shell.infoPage && !shell.route.start) || agentPageProfile
   return (
     <div className="workbench-pane-controls" role="group" aria-label={COPY.panes}>
       {panes.terminal && (

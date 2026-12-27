@@ -1,6 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { Icon, IconButton, Kbd, Menu, PlusGlyph } from '@latch-code/ui'
-import { History } from 'lucide-react'
+import { History, UserRound } from 'lucide-react'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { PanelChoice, PanelKey } from './panelTabs.ts'
@@ -14,17 +14,23 @@ export interface ReopenFile {
   name: string
   run(): void
 }
+export interface ProfilePanelAction {
+  label: string
+  run(): void
+}
 
 /** The 「+」 at the end of the panel's tabs: everything that can be opened here, each with its letter. */
 export function PanelAddMenu({
   choices,
   recent,
+  profile,
   onChoose,
   trigger,
   shortcut,
 }: {
   choices: readonly PanelChoice[]
   recent?: ReopenFile
+  profile?: ProfilePanelAction
   onChoose(key: PanelKey): void
   /** The workbench's key presses it. */
   trigger?: RefObject<HTMLButtonElement | null>
@@ -38,16 +44,23 @@ export function PanelAddMenu({
       label={COPY.open}
       size="xs"
       sections={[
-        {
-          id: 'open',
-          items: choices.map(choice => ({
-            id: choice.key,
-            label: choice.label,
-            icon: choice.icon,
-            ...(choice.letter ? { accelerator: choice.letter } : {}),
-            onSelect: () => onChoose(choice.key),
-          })),
-        },
+        ...(profile
+          ? [{ id: 'profile', items: [{ id: 'agent-profile', label: profile.label, icon: UserRound, onSelect: profile.run }] }]
+          : []),
+        ...(choices.length > 0
+          ? [
+              {
+                id: 'open',
+                items: choices.map(choice => ({
+                  id: choice.key,
+                  label: choice.label,
+                  icon: choice.icon,
+                  ...(choice.letter ? { accelerator: choice.letter } : {}),
+                  onSelect: () => onChoose(choice.key),
+                })),
+              },
+            ]
+          : []),
         ...(recent
           ? [{ id: 'recent', items: [{ id: 'reopen', label: COPY.reopen(recent.name), icon: History, onSelect: recent.run }] }]
           : []),
@@ -56,8 +69,12 @@ export function PanelAddMenu({
         <IconButton
           {...props}
           ref={element => {
+            const previous = props.ref.current
             props.ref.current = element
-            if (trigger) trigger.current = element
+            if (trigger) {
+              if (element) trigger.current = element
+              else if (trigger.current === previous) trigger.current = null
+            }
           }}
           size="xs"
           icon={PlusGlyph}
@@ -75,12 +92,14 @@ export function PanelAddMenu({
 export function PanelEmpty({
   choices,
   recent,
+  profile,
   onChoose,
   takesFocus,
   children,
 }: {
   choices: readonly PanelChoice[]
   recent?: ReopenFile
+  profile?: ProfilePanelAction
   onChoose(key: PanelKey): void
   /** Whether the person just asked for the panel; anything else mounting it must not pull focus out of the composer. */
   takesFocus?: () => boolean
@@ -99,8 +118,16 @@ export function PanelEmpty({
   }
   return (
     <div className="panel-empty" ref={list} tabIndex={-1} onKeyDown={keydown}>
-      {choices.length > 0 && (
+      {(choices.length > 0 || recent || profile) && (
         <div className="panel-empty-choices" role="group" aria-label={COPY.open}>
+          {profile && (
+            <button type="button" className="panel-empty-choice" onClick={profile.run}>
+              <Icon icon={UserRound} size={16} />
+              <span>
+                <VisibleText text={profile.label} />
+              </span>
+            </button>
+          )}
           {choices.map(choice => (
             <button
               key={choice.key}

@@ -26,6 +26,17 @@ it('keeps the same places beside the bell in a session, on the start page and in
   expect(session).toEqual([true, true])
   expect(taken({ route: { entry: 'sessions', start: true }, summary: undefined, canTerminal: false })).toEqual(session)
   expect(taken({ route: { entry: 'agents', start: false }, canTerminal: false })).toEqual(session)
+  // Single Personal Agent pages (主页 / 代码会话 / 协作 / first-day chat) expose the right panel toggle for 资料 while keeping bell slots steady.
+  const agentHome = workbenchPanes(
+    shell({
+      route: { entry: 'agents', start: false },
+      canTerminal: false,
+      hasTerminal: true,
+      profileOwner: 'agt_1',
+      profileReadable: true,
+    }),
+  )
+  expect(agentHome).toEqual({ terminal: false, terminalPlace: true, right: true, rightPlace: false })
   // A device without a terminal has no toggle to keep a place for; 看板 and a phone have neither.
   expect(taken({ canTerminal: false, terminalTarget: undefined })).toEqual([false, true])
   expect(taken({ board: true, canTerminal: false })).toEqual([false, false])

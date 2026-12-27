@@ -27,7 +27,7 @@ import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from './VisibleText.tsx'
 import { ClientPluginPanel } from './ClientPluginPanel.tsx'
-import { PanelAddMenu, PanelEmpty, type ReopenFile } from '../panel/PanelChoices.tsx'
+import { PanelAddMenu, PanelEmpty, type ProfilePanelAction, type ReopenFile } from '../panel/PanelChoices.tsx'
 import { isBundledContextPanel, panelFace, type PanelChoice, type PanelKey } from '../panel/panelTabs.ts'
 import { referenceIcon } from '../fileReference.ts'
 import { SessionContextPanel } from '../panel/SessionContextPanel.tsx'
@@ -118,8 +118,9 @@ export function surfaceOf(key: PanelKey): PanelSurface {
 }
 
 export function offersPluginPanel(panel: UiPanelInfo, session: TaskSummary): boolean {
+  const isAgentSession = Boolean(session.personal || session.agent || session.generalChat || session.roomOf)
   return (
-    (!session.personal || session.pluginIds?.includes(panel.pluginId) === true)
+    (isBundledContextPanel(panel) || !isAgentSession || session.pluginIds?.includes(panel.pluginId) === true)
     && (panel.harnessIds === undefined || panel.harnessIds.includes(session.harnessId))
   )
 }
@@ -156,6 +157,7 @@ export const SessionPanels = memo(function SessionPanels({
   files = [],
   activeFile,
   recentFile,
+  profileAction,
   onCloseFile,
   onFileResolved,
   onExpand,
@@ -228,6 +230,7 @@ export const SessionPanels = memo(function SessionPanels({
   files?: FileTab[]
   activeFile?: FileTab
   recentFile?: ReopenFile
+  profileAction?: ProfilePanelAction
   onSurface?(surface: PanelSurface): void
   onCloseFile?(id: string): void
   onFileResolved?(id: string, file: FileMetadata): void
@@ -430,8 +433,19 @@ export const SessionPanels = memo(function SessionPanels({
             if (next.startsWith('file:')) onCloseFile?.(next.slice(5))
             else onCloseTab?.(next as PanelKey)
           }}
-          {...(choices && choices.length > 0 && onChoose
-            ? { add: <PanelAddMenu recent={recentFile} choices={choices} onChoose={choose} trigger={addTrigger} shortcut={addShortcut} /> }
+          {...(((choices && choices.length > 0) || recentFile || profileAction) && onChoose
+            ? {
+                add: (
+                  <PanelAddMenu
+                    recent={recentFile}
+                    profile={profileAction}
+                    choices={choices ?? []}
+                    onChoose={choose}
+                    trigger={addTrigger}
+                    shortcut={addShortcut}
+                  />
+                ),
+              }
             : {})}
           actions={
             !empty && onExpand ? (
@@ -563,6 +577,7 @@ export const SessionPanels = memo(function SessionPanels({
         ) : empty ? (
           <PanelEmpty
             recent={recentFile}
+            profile={profileAction}
             choices={choices ?? []}
             onChoose={choose}
             {...(emptyTakesFocus ? { takesFocus: emptyTakesFocus } : {})}>

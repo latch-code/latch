@@ -20,6 +20,7 @@ import {
   PlusGlyph,
   RunningGlyph,
   ScheduleGlyph,
+  Scrim,
   SegmentedControl,
   SettingsGlyph,
   StatusWord,
@@ -1135,6 +1136,14 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
           shell={shell}
           target={replyTarget}
           onClose={() => setReplyTarget(undefined)}
+        />
+      )}
+      {!phone && (
+        <Scrim
+          open={shell.profileShown?.owner === owner}
+          label={AGENT_SPACE_COPY.closeProfile}
+          className="agent-chat-profile-scrim"
+          onDismiss={shell.closeProfile}
         />
       )}
       {!phone && shell.profileRetained?.owner === owner && (
