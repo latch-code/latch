@@ -1473,15 +1473,20 @@ describe('the attach button and @ on every Harness', () => {
           await permission.getByRole('button', { name: '关闭', exact: true }).click()
           await permission.waitFor({ state: 'hidden' })
         }
-        // A browser on the work scope: @ says so instead of staying silent.
+        // Work access permits conversation references but must never send an @ query to project file search.
+        let fileSearches = 0
+        page.on('request', request => {
+          if (new URL(request.url()).pathname.endsWith('/files/search')) fileSearches++
+        })
         const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-        expect(await input.getAttribute('aria-placeholder')).toBe('输入消息 · / 选择命令')
+        expect(await input.getAttribute('aria-placeholder')).toBe('输入消息 · @ 引用会话 · / 选择命令')
         await input.fill('看看 @app')
         await page
           .getByRole('listbox', { name: '引用项目文件', exact: true })
           .getByText('这台设备看不到项目文件', { exact: true })
           .waitFor()
         await page.screenshot({ path: `${shots}/${width}-${theme}-at-hidden.png`, animations: 'disabled' })
+        expect(fileSearches).toBe(0)
         await input.fill('')
         if (!phone) {
           // The Host says an upload was released: not delivered, for certain. The text comes back, the row says so.
