@@ -67,7 +67,7 @@ export function parseRoomPromptTrigger(rawText: string): { speaker: string; body
   if (rawText.startsWith('[来自本机聊天室「')) {
     const handoffMatch = /^\[来自本机聊天室「[^」]*」@([^\s\]]+) 的协作交接\]\n([\s\S]*)$/u.exec(rawText)
     if (handoffMatch) {
-      return { speaker: handoffMatch[1]!, body: handoffMatch[2]!.trim() || '本轮对话上下文' }
+      return { speaker: handoffMatch[1]!, body: handoffMatch[2]!.trim() || ROOM_COPY.turnContext }
     }
   }
   if (rawText.startsWith('[协作房间「')) {
@@ -76,7 +76,7 @@ export function parseRoomPromptTrigger(rawText: string): { speaker: string; body
     const sepIdx = rawText.indexOf('\n\n')
     const tail = latestIdx >= 0 ? rawText.slice(latestIdx + latestMarker.length) : sepIdx >= 0 ? rawText.slice(sepIdx + 2) : rawText
     const stripped = tail.replace(/^\[引用 [^\]]+\]: [^\n]*\n\n/u, '').trim()
-    return { speaker: '用户', body: stripped || tail.trim() || '本轮对话上下文' }
+    return { speaker: ROOM_COPY.user, body: stripped || tail.trim() || ROOM_COPY.turnContext }
   }
   if (!rawText.startsWith('你正在协作房间') && !rawText.startsWith('房间「')) return undefined
   const fenceStart = rawText.indexOf('```text')
@@ -88,7 +88,7 @@ export function parseRoomPromptTrigger(rawText: string): { speaker: string; body
     .filter(line => /^\[[^\]]+\]\s+/u.test(line))
   const nonSystem = entries.filter(line => !line.startsWith('[系统]'))
   const picked = (nonSystem.length ? nonSystem : entries).at(-1)
-  if (!picked) return { speaker: '', body: '本轮对话上下文' }
+  if (!picked) return { speaker: '', body: ROOM_COPY.turnContext }
   const match = /^\[([^\]]+)\]\s*(.*)$/u.exec(picked)
   return match ? { speaker: match[1]!, body: match[2]! } : { speaker: '', body: picked }
 }
@@ -255,7 +255,7 @@ function RoomChangesTab({
                       </div>
                     ))
                   ) : (
-                    <p className="agent-room-diff-empty">（二进制、受限或无文本差异）</p>
+                    <p className="agent-room-diff-empty">{ROOM_COPY.emptyDiff}</p>
                   )}
                 </div>
               )}
@@ -892,14 +892,14 @@ export function AgentRoomDrawer({
                         kind === 'tool'
                           ? toolLabel
                           : kind === 'assistant'
-                            ? (activeEntry?.agentName ?? '回应')
+                            ? (activeEntry?.agentName ?? ROOM_COPY.response)
                             : kind === 'trigger'
                               ? trigger?.speaker
                                 ? ROOM_COPY.fromSpeaker(trigger.speaker)
-                                : '收到消息'
+                                : ROOM_COPY.receivedMessage
                               : kind === 'steer'
                                 ? ROOM_COPY.yourNote
-                                : '系统'
+                                : ROOM_COPY.system
                       return (
                         <li key={msg.id} className="agent-room-side-step" data-kind={kind}>
                           <span className="agent-room-side-rail" aria-hidden="true">

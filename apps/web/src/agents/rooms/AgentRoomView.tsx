@@ -71,6 +71,7 @@ import { isHostId } from '../../core/apiHost.ts'
 import { useRoomOpenedMark } from '../../core/attend.ts'
 import { useComputers } from '../../core/computers.ts'
 import { HostScope, useApi } from '../../core/hostScope.tsx'
+import { currentLocale, useLocale, type Locale } from '../../core/i18n.ts'
 import { currentShell, shellComputers } from '../../core/shell.ts'
 import { GenerativeUiActionContext, type GenerativeUiActions } from '../../generative-ui/actionContext.tsx'
 import { GenerativeUiStage } from '../../generative-ui/GenerativeUiStage.tsx'
@@ -769,7 +770,7 @@ const EMPTY_SESSION_REF_IDS: readonly string[] = []
 const SESSION_REF_RE = /(?:@#\[?code-session:|\[code-session:|@#)([A-Za-z0-9_-]{8,128})\]?/gu
 const surfaceKindCache = new WeakMap<AgentRoomMessage, { text: string; kind: RoomAgentSurfaceKind }>()
 const rawRefIdsCache = new WeakMap<AgentRoomMessage, { text: string; explicit: readonly string[] | undefined; ids: readonly string[] }>()
-const replyExcerptCache = new WeakMap<AgentRoomMessage, { text: string; attCount: number; excerpt: string }>()
+const replyExcerptCache = new WeakMap<AgentRoomMessage, { text: string; attCount: number; locale: Locale; excerpt: string }>()
 
 export function cachedRoomSurfaceKind(msg: AgentRoomMessage): RoomAgentSurfaceKind {
   const hit = surfaceKindCache.get(msg)
@@ -805,18 +806,19 @@ export function cachedRawReferencedSessionIds(msg: AgentRoomMessage): readonly s
   return ids
 }
 
-function cachedReplyExcerpt(msg: AgentRoomMessage): string {
+export function cachedReplyExcerpt(msg: AgentRoomMessage): string {
+  const locale = currentLocale()
   const attCount = msg.attachments?.length ?? 0
   const hit = replyExcerptCache.get(msg)
-  if (hit && hit.text === msg.text && hit.attCount === attCount) return hit.excerpt
+  if (hit && hit.text === msg.text && hit.attCount === attCount && hit.locale === locale) return hit.excerpt
   const excerpt = msg.text.trim()
     ? plainRoomQuoteExcerpt(msg.text, 120)
     : attCount > 0
       ? attCount === 1
-        ? `[附件] ${msg.attachments![0]!.name}`
-        : `[${attCount} 个附件]`
+        ? ROOM_COPY.attachmentExcerpt(msg.attachments![0]!.name)
+        : ROOM_COPY.attachmentsExcerpt(attCount)
       : ''
-  replyExcerptCache.set(msg, { text: msg.text, attCount, excerpt })
+  replyExcerptCache.set(msg, { text: msg.text, attCount, locale, excerpt })
   return excerpt
 }
 
@@ -1596,6 +1598,7 @@ export function AgentRoomView({
 }) {
   const api = useApi()
   const { snapshot, catalog, phone, connection } = shell
+  const locale = useLocale()
   const connected = connection === 'connected'
   const canWrite = shell.access.scopes.has('run') && connected
   const { detail, loading, loadingOlder, error, syncError, dismissSyncError, missing, setDetail, reload, loadOlder } = useAgentRoomDetail(
@@ -2091,7 +2094,7 @@ export function AgentRoomView({
     const agentSlice = { customAgents: snapshot.customAgents, generalAgent: snapshot.generalAgent }
     const previewOf = (msg: AgentRoomMessage | undefined): QuotedPreview | undefined => {
       if (!msg) return undefined
-      if (msg.author.kind === 'person') return { messageId: msg.id, speaker: '你', text: cachedReplyExcerpt(msg) }
+      if (msg.author.kind === 'person') return { messageId: msg.id, speaker: ROOM_COPY.you, text: cachedReplyExcerpt(msg) }
       if (msg.author.kind === 'agent') {
         const info = agentById.get(msg.author.agentId) ?? findAgent(agentSlice, msg.author.agentId)
         return {
@@ -2190,18 +2193,13 @@ export function AgentRoomView({
     computersView?.computers,
     taskById,
     workspaceNameById,
+    locale,
   ])
 
   const replyBanner = useMemo<QuotedPreview | undefined>(() => {
     if (!replyTarget) return undefined
-    const excerpt = replyTarget.text.trim()
-      ? plainRoomQuoteExcerpt(replyTarget.text, 120)
-      : replyTarget.attachments?.length
-        ? replyTarget.attachments.length === 1
-          ? `[附件] ${replyTarget.attachments[0]!.name}`
-          : `[${replyTarget.attachments.length} 个附件]`
-        : ''
-    if (replyTarget.author.kind === 'person') return { messageId: replyTarget.id, speaker: '你', text: excerpt }
+    const excerpt = cachedReplyExcerpt(replyTarget)
+    if (replyTarget.author.kind === 'person') return { messageId: replyTarget.id, speaker: ROOM_COPY.you, text: excerpt }
     if (replyTarget.author.kind === 'agent') {
       const info = agentById.get(replyTarget.author.agentId) ?? findAgent(snapshot, replyTarget.author.agentId)
       return {
@@ -2212,7 +2210,7 @@ export function AgentRoomView({
       }
     }
     return undefined
-  }, [replyTarget, agentById, snapshot])
+  }, [replyTarget, agentById, snapshot, locale])
 
   const roomBlockKeys = useMemo(
     () =>
@@ -2666,7 +2664,7 @@ export function AgentRoomView({
     const loadingHeader = (
       <>
         <div className="agent-room-header-left">
-          {phone && <IconButton label="返回" icon={ChevronLeftGlyph} onClick={onBack} />}
+          {phone && <IconButton label={ROOM_COPY.backToList} icon={ChevronLeftGlyph} onClick={onBack} />}
           {snapshotRoom ? (
             <>
               <RoomAvatarCollage
@@ -2872,7 +2870,7 @@ export function AgentRoomView({
   const headerContent = (
     <>
       <div className="agent-room-header-left">
-        {phone && <IconButton label="返回" icon={ChevronLeftGlyph} onClick={onBack} />}
+        {phone && <IconButton label={ROOM_COPY.backToList} icon={ChevronLeftGlyph} onClick={onBack} />}
         <RoomAvatarCollage
           avatars={headerAvatars}
           signature={headerAvatarSig}

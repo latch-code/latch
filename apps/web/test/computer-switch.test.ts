@@ -23,6 +23,7 @@ import { AgentsHome } from '../src/agents/AgentsHome.tsx'
 import { resetRoomCreateStore } from '../src/agents/rooms/roomCreateStore.ts'
 import { directRemoteRoomAgentsOf, evictCachedRoom, remoteRoomDeliverability } from '../src/agents/rooms/roomsModel.ts'
 import { pageApi, type HostApi } from '../src/core/api.ts'
+import { currentLocale, setLocale } from '../src/core/i18n.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
@@ -2746,5 +2747,31 @@ it('hides roomOf waiting items from Code otherWaiting, parses remote room prompt
     container.remove()
     delete window.latchShell
     vi.unstubAllGlobals()
+  }
+})
+
+it('localizes room prompt fallback copy without changing the Host prompt recognition or message text', () => {
+  const previous = currentLocale()
+  const latest = '[协作房间「Room」]\n\n最新消息：\n[引用 Assistant]: Earlier text\n\nKeep 原文'
+  const emptyLatest = '[协作房间「Room」]\n\n最新消息：\n'
+  const emptyHandoff = '[来自本机聊天室「Room」@Assistant 的协作交接]\n'
+  const emptyTranscript = '你正在协作房间「Room」\n```text\n\n```'
+  const transcript = '你正在协作房间「Room」\n```text\n[Assistant] Keep 原文\n[系统] Internal notice\n```'
+  try {
+    setLocale('en')
+    expect(parseRoomPromptTrigger(latest)).toEqual({ speaker: 'User', body: 'Keep 原文' })
+    expect(parseRoomPromptTrigger(emptyLatest)).toEqual({ speaker: 'User', body: 'Current turn context' })
+    expect(parseRoomPromptTrigger(emptyHandoff)).toEqual({ speaker: 'Assistant', body: 'Current turn context' })
+    expect(parseRoomPromptTrigger(emptyTranscript)).toEqual({ speaker: '', body: 'Current turn context' })
+    expect(parseRoomPromptTrigger(transcript)).toEqual({ speaker: 'Assistant', body: 'Keep 原文' })
+    expect(parseRoomPromptTrigger('An ordinary message')).toBeUndefined()
+
+    setLocale('zh-CN')
+    expect(parseRoomPromptTrigger(latest)).toEqual({ speaker: '用户', body: 'Keep 原文' })
+    expect(parseRoomPromptTrigger(emptyLatest)).toEqual({ speaker: '用户', body: '本轮对话上下文' })
+    expect(parseRoomPromptTrigger(emptyHandoff)).toEqual({ speaker: 'Assistant', body: '本轮对话上下文' })
+    expect(parseRoomPromptTrigger(emptyTranscript)).toEqual({ speaker: '', body: '本轮对话上下文' })
+  } finally {
+    setLocale(previous)
   }
 })

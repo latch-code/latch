@@ -3,7 +3,8 @@ import { act, createElement, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AgentRoomMessage } from '@latch-code/protocol'
-import { cachedRawReferencedSessionIds, cachedRoomSurfaceKind } from '../src/agents/rooms/AgentRoomView.tsx'
+import { currentLocale, setLocale } from '../src/core/i18n.ts'
+import { cachedRawReferencedSessionIds, cachedReplyExcerpt, cachedRoomSurfaceKind } from '../src/agents/rooms/AgentRoomView.tsx'
 import {
   clearRoomBlockHeights,
   ROOM_WINDOW_FROM_BLOCKS,
@@ -94,6 +95,31 @@ function makeAgentMessage(overrides: Partial<AgentRoomMessage> = {}): AgentRoomM
 }
 
 describe('AgentRoomView WeakMap per-message caches', () => {
+  it('refreshes cached attachment-only quote excerpts when the interface language changes', () => {
+    const previous = currentLocale()
+    const attachment = { id: 'attachment', name: 'report.txt', kind: 'text', mime: 'text/plain', size: 1, sha256: 'a'.repeat(64) } as const
+    const single = makeAgentMessage({ text: '', attachments: [attachment] })
+    const multiple = makeAgentMessage({ text: '', attachments: [attachment, { ...attachment, id: 'second' }] })
+    const messageWithText = makeAgentMessage({ text: '**Original text**', attachments: [attachment] })
+    try {
+      setLocale('zh-CN')
+      expect(cachedReplyExcerpt(single)).toBe('[附件] report.txt')
+      expect(cachedReplyExcerpt(multiple)).toBe('[2 个附件]')
+      expect(cachedReplyExcerpt(messageWithText)).toBe('Original text')
+
+      setLocale('en')
+      expect(cachedReplyExcerpt(single)).toBe('[Attachment] report.txt')
+      expect(cachedReplyExcerpt(multiple)).toBe('[2 attachments]')
+      expect(cachedReplyExcerpt(messageWithText)).toBe('Original text')
+
+      setLocale('zh-CN')
+      expect(cachedReplyExcerpt(single)).toBe('[附件] report.txt')
+      expect(cachedReplyExcerpt(multiple)).toBe('[2 个附件]')
+    } finally {
+      setLocale(previous)
+    }
+  })
+
   it('memoizes surface kind and referenced session IDs per message object identity', () => {
     const first = makeAgentMessage()
     const kindA = cachedRoomSurfaceKind(first)
