@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { MessageSquareText, RefreshCw } from 'lucide-react'
-import type { AgentRoomFiles, FileOpenTarget, SessionOutputsList } from '@latch-code/protocol'
+import type { AgentRoomFiles, AgentRoomSummary, FileOpenTarget, SessionOutputsList } from '@latch-code/protocol'
 import { Button, IconButton, InlineNotice, SegmentedControl, Skeleton } from '@latch-code/ui'
 import { FileTypeIcon } from '../../components/FileTypeIcon.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -8,7 +8,7 @@ import { ApiError, errorMessage } from '../../core/api.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 import { formatSize } from '../../format.ts'
-import { formatRoomTimeDivider, mergeRoomFiles, ROOM_COPY } from './roomsModel.ts'
+import { formatRoomTimeDivider, mergeRoomFiles, ROOM_COPY, sameRoomFileRead, type RoomFileRead } from './roomsModel.ts'
 
 const COPY = defineCopy(
   {
@@ -185,19 +185,21 @@ function Generated({ sources, active, ...actions }: { sources: AgentRoomFiles['s
 
 export const RoomFiles = memo(function RoomFiles({
   open = true,
-  roomId,
-  revision,
+  room,
   connected,
   canReadOutputs,
   ...actions
-}: { open?: boolean; roomId: string; revision: number; connected: boolean; canReadOutputs: boolean } & FileActions) {
+}: { open?: boolean; room: AgentRoomSummary; connected: boolean; canReadOutputs: boolean } & FileActions) {
   const api = useApi()
+  const { id: roomId, revision, updatedAt, messageCount } = room
+  const lastId = room.lastMessage?.id
+  const opened = room.lastMessage?.opened === true
   const [category, setCategory] = useState<'attachments' | 'generated'>('attachments')
   const [index, setIndex] = useState<AgentRoomFiles>()
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [refresh, setRefresh] = useState(0)
-  const lastRead = useRef<number | undefined>(undefined)
+  const lastRead = useRef<RoomFileRead | undefined>(undefined)
   const controller = useRef<AbortController | undefined>(undefined)
   const queued = useRef(false)
 
@@ -237,14 +239,13 @@ export const RoomFiles = memo(function RoomFiles({
       }
     }
   }
-  const readKeyRef = useRef('')
   const wasOpenRef = useRef(false)
   useEffect(
     () => () => {
       controller.current?.abort()
       controller.current = undefined
       queued.current = false
-      readKeyRef.current = ''
+      lastRead.current = undefined
     },
     [roomId, connected],
   )
@@ -252,21 +253,23 @@ export const RoomFiles = memo(function RoomFiles({
     const justOpened = open && !wasOpenRef.current
     wasOpenRef.current = open
     if (!open || !connected) return
-    const key = `${roomId}:${revision}:${refresh}`
-    if (readKeyRef.current === key) return
+    const next = { roomId, revision, updatedAt, messageCount, lastId, opened, refresh }
+    if (lastRead.current && sameRoomFileRead(lastRead.current, next)) {
+      lastRead.current = next
+      return
+    }
     // Coalesce member starts and settlements while open; read at once on first open, reopen after a change, or manual refresh.
     const run = () => {
-      readKeyRef.current = key
-      lastRead.current = refresh
+      lastRead.current = next
       void read(roomId)
     }
-    const immediate = justOpened || lastRead.current !== refresh || readKeyRef.current === ''
+    const immediate = justOpened || lastRead.current?.refresh !== refresh
     const timer = immediate ? undefined : window.setTimeout(run, 250)
     if (timer === undefined) run()
     return () => {
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [api, open, roomId, revision, connected, refresh])
+  }, [api, open, roomId, revision, updatedAt, messageCount, lastId, opened, connected, refresh])
 
   const attachments = useMemo(
     () =>

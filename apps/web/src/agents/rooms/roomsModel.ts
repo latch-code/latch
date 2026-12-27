@@ -976,6 +976,31 @@ export function applyRoomLiveEvent(previous: AgentRoomDetail | undefined, event:
   }
 }
 
+export interface RoomFileRead {
+  roomId: string
+  revision: number
+  updatedAt: string
+  messageCount: number
+  lastId: string | undefined
+  opened: boolean
+  refresh: number
+}
+
+export function sameRoomFileRead(previous: RoomFileRead, next: RoomFileRead) {
+  if (previous.roomId !== next.roomId || previous.refresh !== next.refresh) return false
+  if (previous.revision === next.revision) return true
+  // Only /attend marks the same reply opened without touching updatedAt. A gap can also contain a file change.
+  return (
+    next.revision === previous.revision + 1
+    && next.updatedAt === previous.updatedAt
+    && next.messageCount === previous.messageCount
+    && previous.lastId !== undefined
+    && next.lastId === previous.lastId
+    && !previous.opened
+    && next.opened
+  )
+}
+
 /** Pages never split a message. Keep the contiguous, still-visible history across a new first page or an older page. */
 export function mergeRoomFiles(previous: AgentRoomFiles | undefined, page: AgentRoomFiles, older: boolean): AgentRoomFiles {
   const ids = page.attachmentMessageIds
