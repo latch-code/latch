@@ -7,7 +7,8 @@ import { defineCopy } from '../core/i18n.ts'
 import type { OtherComputerList } from '../core/computers.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { projectName } from '../projects.tsx'
-import { VisibleText } from './VisibleText.tsx'
+import { useCutText } from './MiddleEllipsis.tsx'
+import { escapeHiddenCharacters, VisibleText } from './VisibleText.tsx'
 
 export const PIN_COPY = defineCopy(
   {
@@ -145,35 +146,56 @@ export function ProjectPins({ rows }: { rows: ReturnType<typeof resolvePins> }) 
   if (!links || !rows.length) return null
   return (
     <div className="project-pins">
-      {rows.map(({ pin, name, computer, offline }) => {
+      {rows.map(row => {
+        const { pin } = row
         const project = pin.hostId === links.home ? local : links.active
         const active = links.activeHostId === pin.hostId && (pin.kind === 'project' ? project : links.task) === pin.id
-        const title = [name, computer, offline ? PIN_COPY.offline : undefined].filter(Boolean).join(' · ')
-        return (
-          <div className="project-pin" key={projectPinKey(pin)} data-pinned-host={pin.hostId}>
-            <Tooltip content={title} describe={false}>
-              <button
-                type="button"
-                className="project-child"
-                aria-label={title}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => links.open(pin.hostId, pin.kind, pin.id)}>
-                <Icon icon={pin.kind === 'project' ? FolderGlyph : MessageSquare} size={14} />
-                <span>
-                  <VisibleText text={name} />
-                </span>
-                {computer && (
-                  <small>
-                    <VisibleText text={computer} />
-                    {offline ? ' · ' + PIN_COPY.offline : ''}
-                  </small>
-                )}
-              </button>
-            </Tooltip>
-            <IconButton size="xs" icon={PinOff} label={PIN_COPY.remove(name)} onClick={() => setProjectPin(pin, false)} />
-          </div>
-        )
+        return <PinnedRow key={projectPinKey(pin)} row={row} active={active} open={links.open} />
       })}
+    </div>
+  )
+}
+
+function PinnedRow({
+  row: { pin, name, computer, offline },
+  active,
+  open,
+}: {
+  row: ReturnType<typeof resolvePins>[number]
+  active: boolean
+  open: Shortcuts['open']
+}) {
+  const title = escapeHiddenCharacters([name, computer, offline ? PIN_COPY.offline : undefined].filter(Boolean).join(' · '))
+  const [ref, cut] = useCutText<HTMLButtonElement>(title)
+  return (
+    <div className="project-pin" data-pinned-host={pin.hostId}>
+      <Tooltip content={cut ? title : undefined} describe={false}>
+        <button
+          ref={ref}
+          type="button"
+          className="project-child"
+          aria-label={title}
+          aria-current={active ? 'page' : undefined}
+          onClick={() => open(pin.hostId, pin.kind, pin.id)}>
+          <Icon icon={pin.kind === 'project' ? FolderGlyph : MessageSquare} size={14} />
+          <span>
+            <VisibleText text={name} />
+          </span>
+          {computer && (
+            <small>
+              <VisibleText text={computer} />
+              {offline ? ' · ' + PIN_COPY.offline : ''}
+            </small>
+          )}
+        </button>
+      </Tooltip>
+      <IconButton
+        className="project-unpin"
+        size="xs"
+        icon={PinOff}
+        label={PIN_COPY.remove(escapeHiddenCharacters(name))}
+        onClick={() => setProjectPin(pin, false)}
+      />
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ExternalLink, FileDiff, FolderGit2, GitBranch, Hash, Terminal } from 'lucide-react'
 import type {
   AgentRoomDetail,
@@ -21,7 +21,6 @@ import {
   SegmentedControl,
   SendGlyph,
   Skeleton,
-  type ResizePhase,
 } from '@latch-code/ui'
 import { errorMessage, hostApi, newRequestId } from '../../core/api.ts'
 import { isHostId } from '../../core/apiHost.ts'
@@ -31,7 +30,7 @@ import { onAgentRoomLive } from '../../core/roomEvents.ts'
 import { primePanelEnter } from '../ProfileSlot.tsx'
 import { currentShell, shellComputers } from '../../core/shell.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
-import { storageGet, storageSet } from '../../preferences.ts'
+import { useAgentPanelWidth } from '../useAgentPanelWidth.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { RemoveWorktreeDialog, batchRemovalWords, removalWords } from '../../components/RemoveWorktreeDialog.tsx'
 import { workStatus } from '../../sessions.ts'
@@ -268,31 +267,6 @@ function RoomChangesTab({
   )
 }
 
-const ROOM_DRAWER_WIDTH_KEY = 'latch:agent-room-drawer-width'
-const ROOM_DRAWER_DEFAULT = 360
-const ROOM_DRAWER_MIN = 320
-const ROOM_DRAWER_MAX_HARD = 1200
-const ROOM_CHAT_MIN = 340
-const ROOM_OVERLAY_GAP = 52
-
-function readRoomDrawerWidth(): number | undefined {
-  const raw = storageGet(ROOM_DRAWER_WIDTH_KEY)
-  if (!raw) return undefined
-  const parsed = Number(raw)
-  return Number.isInteger(parsed) && parsed >= ROOM_DRAWER_MIN && parsed <= ROOM_DRAWER_MAX_HARD ? parsed : undefined
-}
-
-function computeRoomDrawerMax(containerWidth: number): number {
-  if (containerWidth <= 0) return 680
-  if (typeof window !== 'undefined' && window.innerWidth <= 960) {
-    return Math.max(ROOM_DRAWER_MIN, Math.min(ROOM_DRAWER_MAX_HARD, Math.floor(containerWidth - ROOM_OVERLAY_GAP)))
-  }
-  return Math.max(
-    ROOM_DRAWER_MIN,
-    Math.min(ROOM_DRAWER_MAX_HARD, Math.round(containerWidth * 0.72), Math.floor(containerWidth - ROOM_CHAT_MIN)),
-  )
-}
-
 export type RoomDrawerMode = 'round' | 'files' | 'structured' | 'changes' | 'logs'
 
 interface BoundRoomSession {
@@ -341,85 +315,13 @@ export function AgentRoomDrawer({
   const api = useApi()
   const { snapshot, catalog, phone } = shell
   const room = detail.room
-  const slotRef = useRef<HTMLDivElement>(null)
+  const { slotRef, style, handle } = useAgentPanelWidth(shell, 'room', inline && active)
   const asideRef = useRef<HTMLElement>(null)
-  const dragWidthRef = useRef<number | null>(null)
-  const dragRafRef = useRef(0)
   const primedInlineRef = useRef(false)
-  const [storedWidth, setStoredWidth] = useState<number | undefined>(() => readRoomDrawerWidth())
-  const [shellWidth, setShellWidth] = useState<number>(() => (typeof window === 'undefined' ? 1200 : window.innerWidth))
   const roundOpen = viewMode === 'round'
   const filesOpen = viewMode === 'files' || roundOpen
   const showSteps = viewMode === 'structured' || viewMode === 'logs'
   const canProxyRemote = shellComputers() !== null && !currentShell()?.remote
-
-  useEffect(
-    () => () => {
-      cancelAnimationFrame(dragRafRef.current)
-    },
-    [],
-  )
-
-  useEffect(() => {
-    const parent = asideRef.current?.closest<HTMLElement>('.agent-room-shell') ?? asideRef.current?.parentElement
-    if (!parent) return undefined
-    const apply = (rawWidth: number) => {
-      const next = Math.round(rawWidth)
-      if (next > 0) setShellWidth(prev => (prev === next ? prev : next))
-    }
-    apply(parent.getBoundingClientRect().width)
-    if (typeof ResizeObserver !== 'function') return undefined
-    const observer = new ResizeObserver(entries => {
-      const width = entries[0]?.contentRect.width
-      if (width !== undefined) apply(width)
-    })
-    observer.observe(parent)
-    return () => observer.disconnect()
-  }, [])
-
-  const drawerMax = computeRoomDrawerMax(shellWidth)
-  const drawerWidth = Math.round(Math.min(Math.max(storedWidth ?? ROOM_DRAWER_DEFAULT, ROOM_DRAWER_MIN), drawerMax))
-  const liveDrawerWidth = dragWidthRef.current ?? drawerWidth
-  const widthHost = () => slotRef.current ?? asideRef.current
-
-  const handleDragStart = () => {
-    dragWidthRef.current = drawerWidth
-    slotRef.current?.setAttribute('data-resizing', '')
-  }
-
-  const handleResize = (raw: number, phase: ResizePhase) => {
-    const next = Math.round(Math.min(Math.max(raw, ROOM_DRAWER_MIN), drawerMax))
-    if (phase === 'drag') {
-      dragWidthRef.current = next
-      slotRef.current?.setAttribute('data-resizing', '')
-      if (!dragRafRef.current) {
-        dragRafRef.current = requestAnimationFrame(() => {
-          dragRafRef.current = 0
-          const live = dragWidthRef.current
-          if (live !== null) widthHost()?.style.setProperty('--room-drawer-width', `${live}px`)
-        })
-      }
-      return
-    }
-    cancelAnimationFrame(dragRafRef.current)
-    dragRafRef.current = 0
-    dragWidthRef.current = null
-    slotRef.current?.removeAttribute('data-resizing')
-    widthHost()?.style.setProperty('--room-drawer-width', `${next}px`)
-    setStoredWidth(next)
-    storageSet(ROOM_DRAWER_WIDTH_KEY, String(next))
-  }
-
-  const handleResetWidth = () => {
-    cancelAnimationFrame(dragRafRef.current)
-    dragRafRef.current = 0
-    dragWidthRef.current = null
-    slotRef.current?.removeAttribute('data-resizing')
-    if (slotRef.current) slotRef.current.style.setProperty('--room-drawer-width', `${ROOM_DRAWER_DEFAULT}px`)
-    else asideRef.current?.style.removeProperty('--room-drawer-width')
-    setStoredWidth(undefined)
-    storageSet(ROOM_DRAWER_WIDTH_KEY, null)
-  }
 
   const [loaded, setSideDetail] = useState<{ key: string; detail: TaskDetail } | undefined>(undefined)
   const [loadingSide, setLoadingSide] = useState(false)
@@ -725,7 +627,6 @@ export function AgentRoomDrawer({
       ref={asideRef}
       className="agent-room-drawer"
       data-hue={activeHue}
-      style={!phone && !inline ? ({ '--room-drawer-width': `${liveDrawerWidth}px` } as CSSProperties) : undefined}
       onKeyDown={event => {
         if (event.key === 'Escape' && !event.defaultPrevented && !phone && !shell.drawerMode) {
           event.stopPropagation()
@@ -735,19 +636,7 @@ export function AgentRoomDrawer({
       aria-label={
         filesOpen || isCodeSession ? drawerTitle : activeEntry ? ROOM_COPY.processTitle(activeEntry.agentName) : ROOM_COPY.viewProcess
       }>
-      {!phone && !shell.drawerMode && (
-        <ResizeHandle
-          className="agent-room-drawer-resize"
-          label={ROOM_COPY.drawerWidth}
-          edge="start"
-          value={drawerWidth}
-          min={ROOM_DRAWER_MIN}
-          max={drawerMax}
-          onDragStart={handleDragStart}
-          onResize={handleResize}
-          onReset={handleResetWidth}
-        />
-      )}
+      {inline && <ResizeHandle className="agent-room-drawer-resize" label={ROOM_COPY.drawerWidth} {...handle} />}
       <header className="agent-room-drawer-head">
         <div className="agent-room-drawer-title">
           {filesOpen ? null : isCodeSession ? (
@@ -1015,12 +904,7 @@ export function AgentRoomDrawer({
 
   if (!inline) return drawerNode
   return (
-    <div
-      ref={slotRef}
-      className="agent-room-drawer-slot"
-      data-open={open ? '' : undefined}
-      inert={!open || undefined}
-      style={{ '--room-drawer-width': `${liveDrawerWidth}px` } as CSSProperties}>
+    <div ref={slotRef} className="agent-room-drawer-slot" data-open={open ? '' : undefined} inert={!open || undefined} style={style}>
       {drawerNode}
     </div>
   )

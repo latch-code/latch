@@ -1172,16 +1172,23 @@
     padding: var(--sp-16) var(--gutter);
   }
   .agent-chat-profile-slot {
-    --agent-profile-width: min(var(--inspector-open-width, 400px), 45cqi);
+    position: relative;
     flex-shrink: 0;
     width: 0px;
     min-height: 0;
-    overflow: hidden;
+    clip-path: inset(0 0 0 -4px);
     transition: width calc(var(--m-panel) * 0.7) var(--e-exit);
   }
   .agent-chat-profile-slot[data-open] {
     width: var(--agent-profile-width);
     transition: width var(--m-panel) var(--e-panel);
+  }
+  .agent-chat-profile-slot[data-resizing] {
+    transition: none;
+  }
+  .agent-chat-profile-resize {
+    inset: 0 auto 0 -3px;
+    -webkit-app-region: no-drag;
   }
   .agent-chat-profile {
     flex-shrink: 0;
@@ -1213,7 +1220,7 @@
       inset: 0 0 0 auto;
       z-index: 2;
       width: min(400px, 100%);
-      overflow: visible;
+      clip-path: none;
       transition: none;
     }
     .agent-chat-profile {

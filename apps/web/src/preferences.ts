@@ -7,6 +7,8 @@ import { readStorage } from './core/storageKeys.ts'
 import {
   parseRightPanelPreference,
   parseSidebarPreference,
+  panelWidthPreference,
+  AGENT_PANEL_MIN,
   DOCK_MAX,
   DOCK_MIN,
   type RightPanelPreference,
@@ -187,6 +189,10 @@ export interface Preferences {
   followUpDefault: FollowUpDefault
   /** The right panel: whether it is open and its dragged width (local only). */
   rightPanel: RightPanelPreference
+  /** Project workspaces share their own docked width and visibility on this device. */
+  projectPanel: RightPanelPreference
+  /** Shared by the Agent's home, first chat and active conversations. */
+  agentProfileWidth?: number
   /** The panel next to the rail: its dragged width and whether it is shut (local only, never sent to the Host). */
   sidebar: SidebarPreference
   /** The terminal dock's dragged height; absent means the default. */
@@ -284,6 +290,7 @@ const defaults: Preferences = {
   sendKey: 'enter',
   followUpDefault: 'steer',
   rightPanel: { open: false },
+  projectPanel: { open: true },
   sidebar: { collapsed: false },
   dockOpen: false,
   foldedShelves: [],
@@ -325,6 +332,7 @@ export function parsePreferences(raw: string | null): Preferences {
     const sidebarNav = parseSidebarNav(item.sidebarNav)
     const handoffTarget = parseHandoffTarget(item.handoffTarget)
     const computerStays = parseComputerStays(item.computerStays)
+    const agentProfileWidth = panelWidthPreference(item.agentProfileWidth, AGENT_PANEL_MIN)
     return {
       autoOpenDocuments: typeof item.autoOpenDocuments === 'boolean' ? item.autoOpenDocuments : defaults.autoOpenDocuments,
       diffLayout: item.diffLayout === 'split' ? 'split' : 'unified',
@@ -347,6 +355,8 @@ export function parsePreferences(raw: string | null): Preferences {
       sendKey: item.sendKey === 'mod-enter' ? 'mod-enter' : 'enter',
       followUpDefault: item.followUpDefault === 'queue' ? 'queue' : defaults.followUpDefault,
       rightPanel: parseRightPanelPreference(item.rightPanel),
+      projectPanel: parseRightPanelPreference(item.projectPanel, defaults.projectPanel.open),
+      ...(agentProfileWidth !== undefined ? { agentProfileWidth } : {}),
       sidebar: parseSidebarPreference(item.sidebar),
       dockOpen: item.dockOpen === true,
       ...(typeof item.dockHeight === 'number'

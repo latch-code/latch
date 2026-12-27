@@ -70,6 +70,16 @@ describe('对话 or 看板 on this device', () => {
     expect(parsePreferences('{"rightPanel":{"open":true,"width":460}}').rightPanel).toEqual({ open: true, width: 460 })
   })
 
+  it('remembers the project column separately from a wide session panel', () => {
+    const rightPanel = { open: false, width: 800 }
+    expect(parsePreferences(null).projectPanel).toEqual({ open: true })
+    for (const projectPanel of [undefined, { open: 'false', width: 359 }, { width: 400.5 }]) {
+      expect(parsePreferences(JSON.stringify({ rightPanel, projectPanel })).projectPanel).toEqual({ open: true })
+    }
+    const projectPanel = { open: false, width: 464 }
+    expect(parsePreferences(JSON.stringify({ rightPanel, projectPanel }))).toMatchObject({ rightPanel, projectPanel })
+  })
+
   it('reads either saved view without changing the other preferences', () => {
     for (const workView of ['chat', 'board']) {
       expect(parsePreferences(JSON.stringify({ workView, theme: 'dark', sendKey: 'mod-enter' }))).toMatchObject({

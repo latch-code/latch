@@ -3,7 +3,6 @@ import {
   changesPanelWidth,
   CONVERSATION_MIN,
   RIGHT_PANEL_DEFAULT,
-  SIDEBAR_MAX,
   SIDEBAR_MIN,
   clampRightPanel,
   clampDockHeight,
@@ -28,9 +27,11 @@ describe('the terminal dock', () => {
 })
 
 describe('the panel next to the rail', () => {
-  it('stays between 220 and 400, and leaves the conversation its minimum', () => {
+  it('uses the full space left by the conversation and the visible column', () => {
     expect(clampSidebar(100, 1440)).toBe(SIDEBAR_MIN)
-    expect(clampSidebar(900, 1440)).toBe(SIDEBAR_MAX)
+    expect(clampSidebar(900, 1440)).toBe(900)
+    expect(sidebarAfterDrag(2000, 2560, 800)).toEqual({ collapsed: false, width: 1320 })
+    expect(sidebarAfterDrag(2000, 2560, 800, 340)).toEqual({ collapsed: false, width: 1420 })
     expect(sidebarMax(800)).toBe(800 - CONVERSATION_MIN)
     expect(sidebarMax(1024, 400)).toBe(SIDEBAR_MIN)
   })
@@ -43,7 +44,8 @@ describe('the panel next to the rail', () => {
 
   it('reads only a whole width in range', () => {
     expect(parseSidebarPreference({ width: 300, collapsed: true })).toEqual({ width: 300, collapsed: true })
-    expect(parseSidebarPreference({ width: 900 })).toEqual({ collapsed: false })
+    expect(parseSidebarPreference({ width: 900 })).toEqual({ width: 900, collapsed: false })
+    expect(parseSidebarPreference({ width: Number.MAX_VALUE })).toEqual({ collapsed: false })
     expect(parseSidebarPreference({ width: 300.5, collapsed: 'yes' })).toEqual({ collapsed: false })
     expect(parseSidebarPreference(null)).toEqual({ collapsed: false })
   })
@@ -56,10 +58,17 @@ describe('the right panel', () => {
     expect(parseRightPanelPreference({ width: 100 })).toEqual({ open: false })
   })
 
-  it('stays between 360 and 70% of the window', () => {
+  it('can grow beyond 70% on wide displays, leaving the conversation its minimum', () => {
     expect(clampRightPanel(100, 1440)).toBe(360)
     expect(clampRightPanel(5000, 1440)).toBe(rightPanelMax(1440))
-    expect(rightPanelMax(1440)).toBe(1008)
+    expect(rightPanelMax(1440)).toBe(1000)
+    expect(rightPanelMax(1512, 338)).toBe(734)
+    expect(rightPanelMax(2000, 0)).toBe(1560)
+    expect(placeRightPanel({ windowWidth: 2560, left: 264, width: 1900 })).toEqual({ kind: 'column', width: 1856 })
+    expect(placeRightPanel({ windowWidth: 800, left: 60, width: 1900 })).toEqual({ kind: 'sheet', width: 680 })
+    expect(placeRightPanel({ windowWidth: 1440, left: 1000, width: 1800 })).toEqual({ kind: 'sheet', width: 380 })
+    expect(placeRightPanel({ windowWidth: 1024, left: 264, min: 320 })).toEqual({ kind: 'column', width: 320 })
+    expect(parseRightPanelPreference({ width: 5100 })).toEqual({ open: false, width: 5100 })
   })
 
   it('narrows to leave the conversation its minimum, and overlays it once it would go under 360', () => {

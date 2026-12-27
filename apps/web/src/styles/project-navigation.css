@@ -75,13 +75,7 @@
 }
 .project-destination .shelf-actions {
   padding-left: 0;
-  border-radius: var(--r-6);
-}
-.project-destination:is(:hover, :focus-within) .shelf-actions {
-  opacity: 1;
-}
-.project-destination:is(:hover, :focus-within) .project-attention {
-  visibility: hidden;
+  background: transparent;
 }
 .project-attention {
   display: inline-flex;
@@ -92,23 +86,31 @@
   font-variant-numeric: tabular-nums;
   padding-right: var(--sp-4);
 }
-.project-fold:hover,
-.project-child:hover,
-.phone-project-open:hover {
-  background: var(--hover);
-  color: var(--ink);
+/* The sticky shelf's opaque backing must switch immediately as rows pass under it. */
+.project-destination:has(.shelf-actions [aria-expanded='true']):not([data-active]) {
+  background-image: linear-gradient(var(--hover) 0 0);
 }
-.project-open:hover .shelf-label {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .session-list:not([data-scrolling]) .project-destination:not([data-active]):hover {
+    background-image: linear-gradient(var(--hover) 0 0);
+  }
+  :where(.session-list:not([data-scrolling])) .project-pin:hover,
+  .project-fold:hover,
+  .project-child:hover,
+  .phone-project-open:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .project-open:hover .shelf-label {
+    color: var(--ink);
+  }
 }
 .sidebar .shelf-head.project-destination[data-active],
+.project-pin:has(> .project-child[aria-current]),
 .project-child[aria-current] {
   background: var(--selected);
   box-shadow: var(--selected-ring);
   color: var(--ink);
-}
-.project-destination[data-active] .shelf-actions {
-  background: var(--selected);
 }
 .project-destination[data-active] .shelf-label {
   color: var(--ink);
@@ -169,6 +171,10 @@
     opacity: 1;
     position: static;
     pointer-events: auto;
+  }
+  .project-destination .shelf-actions .ui-icon-button {
+    min-width: 44px;
+    min-height: 44px;
   }
   .project-destination .project-attention,
   .project-destination .shelf-count {
@@ -292,19 +298,36 @@
   min-width: 0;
   gap: var(--sp-4);
 }
+/* The whole row owns its fill. Keep the action in flow so the text never shifts under the pointer. */
+.project-pin {
+  gap: 0;
+  padding-inline-end: var(--sp-4);
+  border-radius: var(--r-8);
+  color: var(--ink-2);
+  transition: background-color var(--m-micro) var(--e-micro);
+}
 .project-pin > .project-child {
   flex: 1;
+  color: inherit;
+  background: transparent;
+  box-shadow: none;
 }
-.project-pin {
-  position: relative;
+.project-pin > .project-child:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
-.project-pin > .ui-icon-button {
-  position: absolute;
-  right: 0;
-  background: var(--sidebar);
-}
-.project-pin:is(:hover, :focus-within) .project-child {
-  padding-right: var(--sp-32);
+@media (hover: hover) and (pointer: fine) {
+  /* Scrolling invalidates this selector. Only the unpin buttons should be restyled. */
+  .session-list .project-unpin {
+    transition:
+      opacity var(--m-micro) var(--e-micro),
+      color var(--m-micro) var(--e-micro);
+  }
+  .session-list .project-pin:not(:hover, :has(:focus-visible)) > .project-unpin,
+  .session-list[data-scrolling] .project-pin:not(:has(:focus-visible)) > .project-unpin {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .project-pin small,
 .focused-computer-actions span:first-child {
@@ -320,22 +343,11 @@
   max-width: 50%;
   font-size: var(--fs-meta);
 }
-.project-pin:not(:hover, :focus-within) .ui-icon-button {
-  opacity: 0;
-}
 .focused-computer-actions {
   padding: var(--sp-6) var(--sp-4);
 }
 .focused-computer-actions > span:first-child {
   margin-right: auto;
-}
-@media (pointer: coarse) {
-  .project-pin:not(:hover, :focus-within) .ui-icon-button {
-    opacity: 1;
-  }
-  .project-pin .project-child {
-    padding-right: var(--sp-32);
-  }
 }
 
 .sidebar-computer-choices > button:nth-child(3):last-child {
@@ -343,9 +355,6 @@
   min-width: 0;
 }
 
-.app-shell[data-project] {
-  --project-panel-width: 0px;
-}
 .app-shell .workbench-home.project-workspace {
   display: flex;
   grid-row: 2 / 3;
@@ -471,8 +480,7 @@
   min-height: 44px;
   font-size: var(--fs-heading);
 }
-.phone-pins .project-pin > .ui-icon-button {
-  position: static;
-  opacity: 1;
-  background: transparent;
+.phone-pins .project-unpin {
+  min-width: 44px;
+  min-height: 44px;
 }
