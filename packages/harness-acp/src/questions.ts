@@ -4,7 +4,17 @@
  * here is untrusted and parsed tolerantly; a shape Latch cannot show is not asked.
  */
 import { z } from 'zod'
-import { questionNumber, type AgentQuestion, type QuestionResult } from '@latch-code/protocol'
+import {
+  asyncQuestionStart,
+  formatQuestionReply,
+  looksSecret,
+  questionNumber,
+  type AgentQuestion,
+  type QuestionResult,
+} from '@latch-code/protocol'
+import { AppError, type PromptOptions } from '@latch-code/sdk'
+import type { RuntimeContext } from './runtime/context.ts'
+import type { AcpTask } from './runtime/types.ts'
 import { isRecord } from './wires/process.ts'
 
 export const ELICITATION_METHOD = 'elicitation/create'
@@ -48,7 +58,11 @@ export function privateQuestion(params: unknown): boolean {
   return isRecord(schema) && (markedPrivate(schema) || (isRecord(schema.properties) && Object.values(schema.properties).some(privateField)))
 }
 
-/** Async items offer editable replies. They have no question IDs and no response channel. */
+/** Codex correlates an async reply by the tool call ID and the zero-based question position. */
+export const suggestedItemId = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{1,200}$/u)
+  .refine(value => !looksSecret(value))
 export const suggestedQuestions = z
   .array(
     z.object({
@@ -63,6 +77,69 @@ export const suggestedQuestions = z
   .min(1)
   .max(QUESTIONS)
   .refine(items => JSON.stringify(items).length <= 32000)
+
+/** Restore the provider's own ID from the original row, never from a client-supplied title, ID, or quoted prompt. */
+export function codexQuestionReply(
+  ctx: RuntimeContext,
+  task: AcpTask,
+  reply: NonNullable<PromptOptions['questionReply']>,
+  target: string,
+  prompt: string,
+  source: string | undefined,
+): string {
+  // A later accepted answer supersedes this group only. Replays already returned from their own receipt.
+  const at = task.messages.findLastIndex(
+    row => row.id === reply.messageId || (row.role === 'user' && row.questionReplyTo === reply.messageId),
+  )
+  const row = task.messages[at]
+  const questions = row?.suggestedQuestions
+  const start = asyncQuestionStart(task.messages, task.summary.runId)
+  if (
+    ctx.selection.profile?.wire !== 'codex'
+    || task.acp.contextCleared
+    || target !== reply.target
+    || !questions
+    || row.role !== 'assistant'
+    || row.imported
+    || start < 0
+    || start >= at
+  )
+    throw new AppError(409, 'question-target-changed', '当前轮次已变化，请重新确认回答。')
+  const itemId = row.suggestedItemId
+  const seen = new Set<number>()
+  const invalid = () => new AppError(400, 'question-invalid', '请选择有效选项或填写回答。')
+  if (!reply.answers.length || reply.answers.length > questions.length) throw invalid()
+  const entries = reply.answers.map(({ index, answer }) => {
+    const question = questions[index]
+    if (
+      !Number.isInteger(index)
+      || !question
+      || seen.has(index)
+      || !answer.trim()
+      || answer.length > PROMPT_LIMIT
+      || looksSecret(answer)
+      || ctx.redact(answer) !== answer
+    )
+      throw invalid()
+    seen.add(index)
+    return { index, question: question.title, answer }
+  })
+  if (formatQuestionReply(entries) !== (source ?? prompt)) throw invalid()
+  // Keep any Host prefix. The older storage format has no native ID, so retain the readable quotation.
+  const prefix = source ? prompt.slice(0, -source.length) : ''
+  // Codex scans raw text for skills and mentions. Neither a model-written question nor an option may invoke one.
+  const inert = (value: string) => value.replaceAll('$', '\\u0024').replaceAll('@', '\\u0040').replaceAll('<', '\\u003c')
+  if (!itemId) return prefix + inert(source ?? prompt)
+  // Match Codex's 512-byte bound on the wire only, without splitting a code point.
+  const encoder = new TextEncoder()
+  const bytes = new Uint8Array(512)
+  const payload = entries.map(({ index, question, answer }) => ({
+    answer,
+    question: question.slice(0, encoder.encodeInto(question, bytes).read).replaceAll('\r', ' '),
+    questionItemId: JSON.stringify(['request_user_input_async', itemId, index]),
+  }))
+  return prefix + `<send_user_message_question_reply>\n${inert(JSON.stringify(payload))}\n</send_user_message_question_reply>`
+}
 
 /** Whether the card fits the Host's limits as the agent wrote it. */
 function fits(prompt: string, questions: AgentQuestion['questions']): boolean {

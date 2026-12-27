@@ -46,6 +46,33 @@ class OverhaulCoreTest {
   }
 
   @Test
+  fun asyncQuestionReceiptsKeepQuestionIdentityEvenWhenTextIsUnchanged() {
+    fun message(text: String, answered: Boolean) = buildJsonObject {
+      put("id", "m")
+      put("role", "assistant")
+      put("text", text)
+      put("suggestedQuestions", buildJsonArray {
+        add(buildJsonObject { put("title", "First?") })
+        add(buildJsonObject { put("title", "Second?") })
+      })
+      if (answered) put("suggestedAnswer", buildJsonObject {
+        put("answers", buildJsonArray {
+          add(buildJsonObject { put("questionId", "q1"); put("other", "Other\u202E") })
+        })
+      })
+    }
+    val text = "First?\n\nSecond?"
+    val before = TranscriptTurnProjector.projectMessages(listOf(message(text, false)))
+    val after = TranscriptTurnProjector.projectMessages(listOf(message(text, true)), previousTurns = before)
+    assertEquals("", after.single().assistantText)
+    assertNotEquals(before.single().contentVersion, after.single().contentVersion)
+    assertEquals(null, after.single().suggestedReplies.first().answer)
+    assertEquals("Other\\u{202E}", after.single().suggestedReplies.last().answer)
+    val prose = "$text\nWork continues."
+    assertEquals(prose, TranscriptTurnProjector.projectMessages(listOf(message(prose, true))).single().assistantText)
+  }
+
+  @Test
   fun fastTimeParsesIso8601ToExactEpochMillis() {
     val samples = listOf(
       "2026-12-17T09:23:52Z",

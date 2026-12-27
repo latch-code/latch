@@ -873,9 +873,10 @@ export function useSessionController({
   const effectiveModel = submission.override ?? personalChatModel(snapshot, summary) ?? sessionModel(summary)
   const attachmentModel = selectedId === null ? choice.model : effectiveModel
   const connectionReported = harness.connection === 'offline' || harness.connection === 'reconnecting'
+  const toolQuestions = useMemo(() => current?.questions?.filter(question => !question.asyncReply) ?? [], [current?.questions])
   const steerable = (refersToConversation: boolean, hasAttachments: boolean) =>
     steer
-    && !current?.questions?.length
+    && !toolQuestions.length
     && !submission.override
     && !refersToConversation
     && (!hasAttachments || current?.steerAttachments === true)
@@ -2742,7 +2743,7 @@ export function useSessionController({
   // A plain Code draft belongs to the editor. When a decision arrives, read the current text in
   // that same render so Enter cannot consume text typed before the question or approval appeared.
   const personalOwner = topicOwner(summary)
-  const watchingText = stopCode !== undefined || approvals.length > 0 || !!current?.questions?.length || personalOwner !== undefined
+  const watchingText = stopCode !== undefined || approvals.length > 0 || !!toolQuestions.length || personalOwner !== undefined
   const draftWritten = useDraftSelect(draftStore, text => watchingText && written(text))
   const stopRetry =
     stopCode === undefined || stopLocksInput(stopCode)
@@ -2816,8 +2817,8 @@ export function useSessionController({
   const shownApproval = approvals[approvalIndex]
   const earlierDraft = useEarlierDraft(
     useMemo(
-      () => (inputTarget === 'new' ? [] : [...approvals.map(item => item.id), ...(current?.questions ?? []).map(item => item.id)]),
-      [approvals, current?.questions, inputTarget],
+      () => (inputTarget === 'new' ? [] : [...approvals.map(item => item.id), ...toolQuestions.map(item => item.id)]),
+      [approvals, toolQuestions, inputTarget],
     ),
     draftWritten,
   )
@@ -2982,7 +2983,7 @@ export function useSessionController({
     }
     void resend(queuedRetry.prompt, queuedRetry.teamRequest)
   }, [queuedRetry, inputId, current, retry, harness.connection])
-  const askedQuestion = current?.questions?.[0]?.state === 'answering' ? undefined : current?.questions?.[0]
+  const askedQuestion = toolQuestions[0]?.state === 'answering' ? undefined : toolQuestions[0]
   const startWords = mode === 'chat' ? COPY.ask : COPY.prompt
   // A topic of a conversation in 我的 Agent says whom the message goes to.
   const topicName = selectedId !== null && summary ? sessionAgent(snapshot, summary)?.name : undefined

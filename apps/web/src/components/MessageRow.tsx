@@ -1,3 +1,4 @@
+import { QuestionRecord } from '../composer/QuestionDrawer.tsx'
 import { UserText } from './MentionedText.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
 import { createContext, Fragment, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -297,55 +298,28 @@ export const AuthorLine = memo(function AuthorLine({
 
 export const TurnEditLocked = createContext(false)
 
-export const ReplyDraftActions = createContext<
-  | {
-      fill(text: string): void
-      planId?: string
-      leavePlan(text: string): void
-    }
-  | undefined
->(undefined)
+export const PlanDraftActions = createContext<{ planId: string; leavePlan(text: string): void } | undefined>(undefined)
 
-function ReplySuggestions({ message }: { message: Message }) {
-  const actions = useContext(ReplyDraftActions)
-  if (message.proposedPlan)
-    return actions?.planId === message.id ? (
-      <div className="reply-choice-row">
-        <Button size="sm" variant="outline" onClick={() => actions.leavePlan(COPY.planInstruction)}>
-          {COPY.planDraft}
-        </Button>
-      </div>
-    ) : null
+function PlanDraft({ id }: { id: string }) {
+  const actions = useContext(PlanDraftActions)
+  if (actions?.planId !== id) return null
   return (
-    <div className="reply-suggestions">
-      {message.suggestedQuestions?.map(({ title, options }, index) => (
-        <div role="group" aria-label={title} key={index}>
-          {title !== message.text.trim() && (
-            <p>
-              <VisibleText text={title} />
-            </p>
-          )}
-          <div className="reply-choice-row">
-            {options.map((option, at) => (
-              <Button
-                key={at}
-                size="sm"
-                variant="outline"
-                disabled={!actions}
-                onClick={() => actions?.fill(COPY.suggestion(title, option))}>
-                <VisibleText text={option} />
-              </Button>
-            ))}
-            {!options.length && actions && (
-              <Button size="sm" variant="outline" onClick={() => actions.fill(COPY.suggestion(title, ''))}>
-                {COPY.replyQuestion}
-              </Button>
-            )}
-          </div>
-        </div>
-      ))}
-      {actions && <p className="reply-suggestions-hint">{COPY.draftSuggestion}</p>}
+    <div className="reply-choice-row">
+      <Button size="sm" variant="outline" onClick={() => actions.leavePlan(COPY.planInstruction)}>
+        {COPY.planDraft}
+      </Button>
     </div>
+  )
+}
+
+/** Suppress only the two verbatim fallbacks emitted alongside structured questions. */
+function repeatsQuestions(message: Message): boolean {
+  const questions = message.suggestedQuestions
+  if (!questions?.length) return false
+  const text = message.text.trim()
+  return (
+    text === questions.map(question => question.title).join('\n')
+    || text === questions.map(({ title, options }) => [title, ...options.map(option => `- ${option}`)].join('\n')).join('\n\n')
   )
 }
 
@@ -626,6 +600,7 @@ function AssistantMessage({
     return undefined
   }, [personalBubble, isStreaming, message.text.length])
   const surfaceKind = personalBubble && message.text ? roomAgentSurfaceKind(message.text) : undefined
+  const showText = !!message.text && (streaming || !repeatsQuestions(message))
   return (
     <article
       className={`message message-assistant ${isStreaming ? 'is-live' : ''}`}
@@ -634,7 +609,7 @@ function AssistantMessage({
       aria-label={streaming ? COPY.live : undefined}>
       <MessageAttachments attachments={message.attachments} output inline />
       {message.proposedPlan && <Badge className="message-proposed-plan">{COPY.proposedPlan}</Badge>}
-      {message.text && (
+      {showText && (
         <div
           ref={stream}
           className={personalBubble ? 'message-text agent-dm-bubble' : 'message-text'}
@@ -644,8 +619,11 @@ function AssistantMessage({
           <MessageContent text={text} streaming={streaming} messageId={message.id} messageAt={message.createdAt} />
         </div>
       )}
-      {message.text && <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={stream} ask={!frozen} />}
-      {!streaming && (message.suggestedQuestions || message.proposedPlan) && <ReplySuggestions message={message} />}
+      {showText && <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={stream} ask={!frozen} />}
+      {!streaming && message.proposedPlan && <PlanDraft id={message.id} />}
+      {!streaming && (message.suggestedQuestions || message.suggestedAnswer) && (
+        <QuestionRecord questions={message.suggestedQuestions} result={message.suggestedAnswer} />
+      )}
     </article>
   )
 }
@@ -765,6 +743,7 @@ export const MessageRow = memo(
     && a.message.fileRefs === b.message.fileRefs
     && a.message.origin === b.message.origin
     && a.message.suggestedQuestions === b.message.suggestedQuestions
+    && a.message.suggestedAnswer === b.message.suggestedAnswer
     && a.message.proposedPlan === b.message.proposedPlan
     && a.message.steered === b.message.steered
     && a.message.steerDelivery === b.message.steerDelivery,

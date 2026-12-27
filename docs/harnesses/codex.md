@@ -63,6 +63,12 @@ Codex `turn/interrupt` 中断轮次后不会自动杀掉该轮已派出的后台
 
 仅经 `app-server` 协议只读采集，绝不写 `~/.codex/config.toml` 或调 `mcpServer/oauth/login`：thread 打开/恢复后调 `mcpServerStatus/list`（带 `threadId`、`detail: toolsAndAuthOnly`，≤ 4 页 / 200 项）并订阅 `mcpServer/startupStatus/updated`，排除 Latch 注入桥后写入内存态 `HarnessInfo.ownMcp`（仅留名称、状态、工具数与远程 `httpOrigin`）；同时经 `hooks/list` 汇总最多 100 条钩子的触发事件、来源、受管强制标记、启用与信任状态（不取命令与路径）展示于「设置 › 扩展」（[MCP.md](../MCP.md#harness-自己的-mcp)）。手动点「读取」（`POST /link/api/agents/:id/mcp`）在临时空目录起无 thread 的 `codex app-server`（60 秒上限，写 `agent.mcp.requested`/`read` 审计；无 thread 仅得名字时标 `namesOnly` 不覆盖已有会话状态）。
 
+### 异步提问
+
+直连 `request_user_input_async` 会产生一条带 `questions` 的 `agentMessage`，工具立即返回。驱动将题面和经过格式及脱敏检查的原生条目 ID 保存在同一助手行。Host 按消息与题序确认答复，只把人能读的题干和答案写进用户消息，另存 `questionReplyTo` 关联原行。发送给 Codex 时按原生格式生成 `<send_user_message_question_reply>`，每题的 `questionItemId` 由工具名、原生条目 ID 和从零开始的题号组成。题干在原生报文内最多 512 字节。旧记录没有安全的 ID 时发送引用题干和回答的文本，不猜 ID。
+
+只允许 Host 校验后的 `questionReply` 生成关联。回答中引用的题面和选项不能触发技能、授予会话引用或夹带输入框里的附件。回答开启的新轮按混合来源记录，不能从题面取得本人直发回合专属的项目、聊天历史或 GitHub 读取授权。运行中按指定轮次走 `turn/steer`，确认已空闲后才走 `turn/start`。有原请求的 `item/tool/requestUserInput`（包括 `isBlocking: false`）继续按问题 ID 返回原请求。
+
 ## Codex 的 Agent 团队
 
 直连 Codex 开启原生 `multi_agent` 时，在对话内自行派生、通信与汇总子 Agent（概要中一律归入「子 Agent」而非 Latch「团队成员」，无单成员停止按钮；旧版团队面板留下的 `teamRequest: true` 仅在重试时保留去重）：

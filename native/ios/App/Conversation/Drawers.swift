@@ -393,10 +393,16 @@ struct QuestionDrawer: View {
     @State private var choices: [String: Set<String>] = [:]
     @State private var other: [String: String] = [:]
     @State private var writing = false
+    @State private var collapsed = false
+    private var asyncReply: String? { question["asyncReply"].string }
     private var questionId: String? { question["id"].string }
     private var items: [NativeJSON] { question["questions"].array }
-    private var mayEditAnswers: Bool { (work == nil && room == nil) || model.canRun }
+    private var mayEditAnswers: Bool {
+        if asyncReply != nil { return model.canRun && !model.detailCached && !awaitingThisAnswer }
+        return (work == nil && room == nil) || model.canRun
+    }
     private var awaitingThisAnswer: Bool {
+        if asyncReply != nil && question["state"].string == "answering" { return true }
         guard let questionId else { return false }
         return model.writesAwaitingConfirmation.contains { PhonePending.questionAnswerTarget($0)?.questionId == questionId }
     }
@@ -411,12 +417,13 @@ struct QuestionDrawer: View {
     private var ordinary: some View {
         let item = items.indices.contains(page) ? items[page] : .null
         let id = item["id"].string ?? ""
-        let canRespond = model.transportReady && model.pending.isEmpty && !awaitingThisAnswer
+        let canRespond = model.transportReady && model.pending.isEmpty && !awaitingThisAnswer && mayEditAnswers
             && !model.busy && question["state"].string == "pending" && model.canRun
         let submitLabel: String = {
             if awaitingThisAnswer { return "等待确认回答" }
             if !model.transportReady { return model.restoringTransport ? "重连后可提交" : "离线暂不可提交" }
             if !model.pending.isEmpty { return "先确认待处理提交" }
+            if asyncReply == "new-turn" { return "发送并开始新一轮" }
             return "提交回答"
         }()
         return DrawerCard {
@@ -426,51 +433,71 @@ struct QuestionDrawer: View {
                 Text(PhoneConversation.visible(asker) + " 想问你").foregroundStyle(PhoneTheme.amber).scaledFont(14, weight: .medium).lineLimit(1)
                 if items.count > 1 { Text("\(page + 1)/\(items.count)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
-                if page > 0 {
-                    Button { page -= 1; persistDraft() } label: {
+                if page > 0 && !collapsed {
+                    Button { writing = false; page -= 1; persistDraft() } label: {
                         Label("上一题", systemImage: "chevron.backward").labelStyle(.iconOnly)
                             .font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-            }
-            if question["nonBlocking"].bool {
-                Text("不影响当前执行，Agent 可随时撤回提问").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            }
-            if let prompt = question["prompt"].string, !prompt.isEmpty, prompt != item["label"].string, page == 0 {
-                CappedScroll(limit: promptLimit) {
-                    Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                if asyncReply != nil {
+                    Button { collapsed.toggle(); persistDraft() } label: {
+                        Label(collapsed ? "展开提问" : "收起提问", systemImage: collapsed ? "chevron.down" : "chevron.up")
+                            .labelStyle(.iconOnly).font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
             }
-            Text(PhoneConversation.visible(item["label"].string ?? "") + (item["optional"].bool ? "（选填）" : ""))
-                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-            BoundedScroll(limit: 240) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
-                    if mayEditAnswers && item["input"].string != "options" { textAnswer(item, id: id) }
+            if collapsed && asyncReply != nil {
+                Text(PhoneConversation.visible(item["label"].string ?? "")).font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.ink2).lineLimit(1)
+            } else {
+                if asyncReply != nil && awaitingThisAnswer {
+                    Text("正在确认回答是否送达。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                } else if let asyncReply {
+                    Text(asyncReply == "new-turn" ? "本轮已结束，提交回答将开始新一轮。" : "仍在执行，提交回答会追加到本轮。")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                } else if question["nonBlocking"].bool {
+                    Text("不影响当前执行，Agent 可随时撤回提问").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 }
-            }
-            if !model.connected && !model.showsReconnectingBanner {
-                Text("\(model.currentComputerName) 不在线，已选内容会保留，连上后可提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if !mayEditAnswers {
-                Text("回答需要运行权限").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                if question["canDecline"].bool && mayEditAnswers {
-                    Button("整组不回答") { answer(decline: true) }.buttonStyle(PhoneActionStyle(.secondary))
-                        .disabled(!canRespond)
+                if let prompt = question["prompt"].string, !prompt.isEmpty, prompt != item["label"].string, page == 0 {
+                    CappedScroll(limit: promptLimit) {
+                        Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }
                 }
-                Spacer()
-                if page < items.count - 1 {
-                    Button(item["optional"].bool && (choices[id] ?? []).isEmpty && (other[id] ?? "").isEmpty ? "跳过" : "下一题") {
-                        writing = false; page += 1; persistDraft()
-                    }.buttonStyle(PhoneActionStyle(.secondary))
-                        .disabled(mayEditAnswers && !answered(item))
-                } else if mayEditAnswers {
-                    Button(submitLabel) { answer() }.buttonStyle(PhoneActionStyle(.primary))
-                        .disabled(!canRespond || !items.allSatisfy(answered))
+                BoundedScroll(limit: 280) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(PhoneConversation.visible(item["label"].string ?? "") + (item["optional"].bool ? "（选填）" : ""))
+                            .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                        ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
+                        if mayEditAnswers && item["input"].string != "options" { textAnswer(item, id: id) }
+                        else if asyncReply != nil && awaitingThisAnswer, let text = other[id], !text.isEmpty {
+                            Text(PhoneConversation.visible(text)).font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                        }
+                    }
+                }.id(id)
+                if !model.connected && !model.showsReconnectingBanner {
+                    Text("\(model.currentComputerName) 不在线，已选内容会保留，连上后可提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if !mayEditAnswers && !awaitingThisAnswer {
+                    Text(model.detailCached ? "会话同步后可以回答" : "回答需要运行权限").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    if question["canDecline"].bool && mayEditAnswers {
+                        Button("整组不回答") { answer(decline: true) }.buttonStyle(PhoneActionStyle(.secondary))
+                            .disabled(!canRespond)
+                    }
+                    Spacer()
+                    if page < items.count - 1 {
+                        Button(item["optional"].bool && (choices[id] ?? []).isEmpty && (other[id] ?? "").isEmpty ? "跳过" : "下一题") {
+                            writing = false; page += 1; persistDraft()
+                        }.buttonStyle(PhoneActionStyle(.secondary))
+                            .disabled(mayEditAnswers && !answered(item))
+                    } else if mayEditAnswers || awaitingThisAnswer {
+                        Button(submitLabel) { answer() }.buttonStyle(PhoneActionStyle(.primary))
+                            .disabled(!canRespond || PhoneQuestionField.submission(question, choices: choices, other: other, decline: false) == nil)
+                    }
                 }
             }
         }
@@ -478,9 +505,10 @@ struct QuestionDrawer: View {
         .onAppear { restoreDraft(for: questionId) }
         .onChange(of: questionId) { _, next in restoreDraft(for: next) }
     }
+    private var asyncSession: String? { asyncReply == nil ? nil : sessionId }
     private func restoreDraft(for id: String?) {
-        guard let id, let saved = model.questionDrafts[id] else {
-            page = 0; choices = [:]; other = [:]; writing = false
+        guard let id, let saved = model.questionDrafts[id], saved.asyncSession == asyncSession else {
+            page = 0; choices = [:]; other = [:]; writing = false; collapsed = false
             for item in items {
                 if let key = item["id"].string, let initial = item["initialText"].string, item["input"].string != "options" {
                     other[key] = initial
@@ -492,10 +520,14 @@ struct QuestionDrawer: View {
         choices = saved.choices
         other = saved.other
         writing = saved.writing
+        collapsed = saved.collapsed
     }
     private func persistDraft() {
         guard let questionId else { return }
-        model.questionDrafts[questionId] = PhoneQuestionDraft(page: page, choices: choices, other: other, writing: writing)
+        if asyncReply != nil {
+            guard model.hasContentWindow, model.hasScope("run"), model.sessionId == sessionId || room != nil || work != nil else { return }
+        }
+        model.questionDrafts[questionId] = PhoneQuestionDraft(asyncSession: asyncSession, page: page, choices: choices, other: other, writing: writing, collapsed: collapsed)
     }
     private func optionRow(_ option: NativeJSON, question item: NativeJSON) -> some View {
         let id = item["id"].string ?? "", optionId = option["id"].string ?? "", on = choices[id]?.contains(optionId) == true
@@ -506,6 +538,7 @@ struct QuestionDrawer: View {
             if !value.isEmpty && !item["multiple"].bool && item["input"].string != "note" {
                 other[id] = nil
                 writing = false
+                if asyncReply != nil && page < items.count - 1 { page += 1 }
             }
             persistDraft()
         } label: {
@@ -551,14 +584,7 @@ struct QuestionDrawer: View {
         return item["optional"].bool || !(choices[id] ?? []).isEmpty || !text.isEmpty
     }
     private func answer(decline: Bool = false) {
-        guard let id = question["id"].string else { return }
-        let answers = decline ? [] : items.compactMap { value -> NativeJSON? in
-            guard let id = value["id"].string else { return nil }
-            var fields: [String: NativeJSON] = ["questionId": .string(id), "optionIds": .array((choices[id] ?? []).sorted().map(NativeJSON.string))]
-            if let text = other[id], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields["other"] = .string(text) }
-            return .object(fields)
-        }
-        let payload: [String: NativeJSON] = decline ? ["answers": .array([]), "decline": .bool(true)] : ["answers": .array(answers)]
+        guard let id = questionId, let payload = PhoneQuestionField.submission(question, choices: choices, other: other, decline: decline) else { return }
         Task { await model.mutate(.post, path: "/link/api/tasks/\(sessionId)/questions/\(id)/answer", fields: payload, context: room ?? work?.decision(in: model)) }
     }
 }

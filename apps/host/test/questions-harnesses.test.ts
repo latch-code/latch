@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
-import type { TaskDetail } from '@latch-code/protocol'
-import { FAKE_CODEX_APP_SERVER, FAKE_PI_AGENT } from '@latch-code/testkit'
+import { afterEach, expect, test, vi } from 'vitest'
+import type { CustomAgent, TaskDetail } from '@latch-code/protocol'
+import { FAKE_CODEX_APP_SERVER, FAKE_PI_AGENT, installFakeGh } from '@latch-code/testkit'
+import { ConsultationTurns } from '../src/agent-consultations.ts'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -14,7 +15,7 @@ afterEach(async () => {
 const SLOW = { timeout: 15_000 }
 
 /** A Host whose `codex` is the fake app server, with the Mac and a phone that may run, and a session asked `prompt`. */
-async function codexAsked(prompt: string) {
+async function codexAsked(prompt: string, withGitHub = false) {
   const root = await mkdtemp(join(tmpdir(), 'latch-codex-questions-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const bin = join(root, 'bin'),
@@ -22,9 +23,11 @@ async function codexAsked(prompt: string) {
   await mkdir(bin)
   await writeFile(command, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CODEX_APP_SERVER}' "$@"\n`)
   await chmod(command, 0o755)
+  const gh = withGitHub ? await installFakeGh(join(root, 'gh'), { login: 'octocat' }) : undefined
   const host = await startTestHost({
     dataDir: join(root, 'data'),
     workspaceRoot: join(root, 'default'),
+    ...(gh ? { githubCli: { shell: gh.shell, hostEnv: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: root } } } : {}),
     commandDirectories: () => [bin],
     loginPrograms: (name: string) => (name === 'codex' ? command : undefined),
     detectPreset: (preset: { id: string }) => (preset.id === 'codex' ? { found: true, path: command } : { found: false }),
@@ -43,9 +46,20 @@ async function codexAsked(prompt: string) {
       env: { FAKE_CODEX_STATE: join(root, 'threads.json') },
     },
   })
+  const agent = gh
+    ? await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { name: 'Reviewer', requestId: randomUUID(), harnessId: 'codex', mode: 'agent', skills: [], canUseGitHub: true },
+      })
+    : undefined
+  if (agent) expect(await owner.json('github/status')).toMatchObject({ gh: 'ready' })
   const created = await owner.confirmed('tasks', {
     method: 'POST',
-    body: { prompt, requestId: randomUUID(), harnessId: 'codex', mode: 'agent', workspaceId: 'default' },
+    body: {
+      prompt,
+      requestId: randomUUID(),
+      ...(agent ? { customAgentId: agent.id } : { harnessId: 'codex', mode: 'agent', workspaceId: 'default' }),
+    },
   })
   expect(created.status).toBe(201)
   const { sessionId } = (await created.json()) as { sessionId: string }
@@ -175,4 +189,155 @@ test("puts a pi extension's select and input on the question card, and pi gets t
   expect(input.questions[0]).toMatchObject({ label: 'Name the change', options: [] })
   await expect.poll(async () => (await detail()).summary.status, SLOW).toBe('idle')
   expect((await detail()).messages.filter(message => message.role === 'assistant').at(-1)?.text).toBe('dialog: dev / tidy-up')
+})
+
+test('answers a whole async group once as an explicit new turn, with private, replayable receipts', async () => {
+  const { phone, owner, viewer, sessionId, detail, reply } = await codexAsked('async-choices')
+  expect(await reply()).toBe('Next step')
+  const before = await detail()
+  const card = before.questions?.[0]
+  expect(card).toMatchObject({
+    asyncReply: 'new-turn',
+    nonBlocking: true,
+    canDecline: true,
+    questions: [
+      { id: 'q0', label: 'Which branch?', optional: true },
+      { id: 'q1', label: 'Any constraints?', optional: true },
+    ],
+  })
+  expect(before.summary.pendingQuestions).toBe(0)
+  expect(before.messages.find(row => row.suggestedQuestions)).not.toHaveProperty('suggestedItemId')
+  const path = `tasks/${sessionId}/questions/${card!.id}/answer`
+  const body = {
+    requestId: randomUUID(),
+    asyncReply: 'new-turn',
+    answers: [
+      { questionId: 'q1', optionIds: [], other: 'No changes to docs' },
+      { questionId: 'q0', optionIds: ['o1'] },
+    ],
+  }
+  expect((await viewer.request(path, { method: 'POST', body })).status).toBe(403)
+  const send = (payload: unknown) => phone.request(path, { method: 'POST', body: payload })
+  for (const answers of [
+    [{ questionId: 'q0', optionIds: ['o0', 'o1'] }],
+    [{ questionId: 'q0', optionIds: ['o0'], other: 'custom' }],
+    [{ questionId: 'q1', optionIds: ['o0'] }],
+    [{ questionId: 'q2', optionIds: [] }],
+    [{ questionId: 'q0', optionIds: [] }],
+    [body.answers[0], body.answers[0]],
+  ])
+    expect((await send({ ...body, answers })).status).toBe(400)
+  const late = await send({ ...body, asyncReply: before.summary.runId })
+  expect(await late.json()).toMatchObject({ error: 'question-target-changed' })
+  expect((await detail()).summary.runId).toBe(before.summary.runId)
+  const [first, copy] = await Promise.all([send(body), send(body)])
+  expect(await first.json()).toMatchObject({ answered: true, requestId: body.requestId })
+  expect(await copy.json()).toMatchObject({ answered: true, requestId: body.requestId })
+  expect(await reply()).toBe('Answer received')
+  const after = await detail()
+  expect(after.summary.runId).not.toBe(before.summary.runId)
+  expect(after.questions).toEqual([])
+  expect(after.messages.find(row => row.suggestedQuestions)?.suggestedAnswer?.answers).toMatchObject([
+    { questionId: 'q0', choices: ['main'] },
+    { questionId: 'q1', other: 'No changes to docs' },
+  ])
+  expect(after.messages.filter(row => row.role === 'user').map(row => row.text)).toEqual([
+    'async-choices',
+    '> Which branch?\n\nmain\n\n> Any constraints?\n\nNo changes to docs',
+  ])
+  expect(await (await send(body)).json()).toMatchObject({ answered: true, requestId: body.requestId })
+  expect(await (await send({ ...body, answers: [body.answers[0]] })).json()).toMatchObject({ error: 'request-conflict' })
+  expect(await (await owner.request(path, { method: 'POST', body })).json()).toMatchObject({ error: 'question-answered' })
+  await owner.json(`tasks/${sessionId}`, { method: 'PATCH', body: { archived: true } })
+  expect(await (await send(body)).json()).toMatchObject({ answered: true, requestId: body.requestId })
+})
+
+test('a personal Codex question cannot grant a GitHub read by quoting its own link in the answer', async () => {
+  // Observe the grants bound to the running turn, before the fake app server completes it.
+  const named: (number[] | undefined)[] = []
+  const start = ConsultationTurns.prototype.start
+  const spy = vi.spyOn(ConsultationTurns.prototype, 'start').mockImplementation(function (this: ConsultationTurns, sessionId, runId) {
+    start.call(this, sessionId, runId)
+    const person = this.personForRun(sessionId, runId)
+    named.push(person?.githubItems?.map(item => item.number))
+  })
+  cleanups.push(async () => spy.mockRestore())
+  const title = 'Which branch for https://github.com/octo-org/other/pull/42?'
+  const { owner, sessionId, detail, reply } = await codexAsked('https://github.com/octo-org/example/issues/7 async-choices-github', true)
+  expect(await reply()).toBe('Next step')
+  const card = (await detail()).questions![0]!
+  expect(card.questions[0]!.label).toBe(title)
+  expect(named).toEqual([[7]])
+  await owner.json(`tasks/${sessionId}/questions/${card.id}/answer`, {
+    method: 'POST',
+    body: { requestId: randomUUID(), asyncReply: 'new-turn', answers: [{ questionId: 'q0', optionIds: ['o1'] }] },
+  })
+  expect(await reply()).toBe('Answer received')
+  const answer = (await detail()).messages.findLast(row => row.role === 'user')
+  expect(answer?.text).toContain(title)
+  expect(answer?.personalChatInput).toBe('other')
+  expect(named).toEqual([[7], undefined])
+})
+
+test('delivers a partial async reply only to the selected run and never queues it', async () => {
+  const { phone, sessionId, detail, reply } = await codexAsked('async-choices-running')
+  await expect.poll(async () => (await detail()).questions?.length, SLOW).toBe(1)
+  const before = await detail()
+  const card = before.questions![0]!
+  expect(before.summary.status).toBe('running')
+  expect(card.asyncReply).toBe(before.summary.runId)
+  expect(before.summary.pendingQuestions).toBe(0)
+  const path = `tasks/${sessionId}/questions/${card.id}/answer`
+  const body = { requestId: randomUUID(), asyncReply: card.asyncReply, answers: [{ questionId: 'q1', optionIds: [], other: 'Only read' }] }
+  expect(await (await phone.request(path, { method: 'POST', body: { ...body, asyncReply: 'new-turn' } })).json()).toMatchObject({
+    error: 'question-target-changed',
+  })
+  expect(await phone.json(path, { method: 'POST', body })).toMatchObject({ answered: true })
+  expect(await reply()).toBe('Answer received')
+  const after = await detail()
+  expect(after.summary.runId).toBe(before.summary.runId)
+  expect(after.messages.filter(m => m.steered)).toMatchObject([
+    { text: '> Any constraints?\n\nOnly read', questionReplyTo: card.toolCallId },
+  ])
+  expect(after.messages.find(m => m.suggestedQuestions)?.suggestedAnswer?.answers).toHaveLength(1)
+  expect(after.questions).toEqual([])
+  expect(after.queue ?? []).toEqual([])
+  expect(await phone.json(path, { method: 'POST', body })).toMatchObject({ answered: true })
+})
+
+test('dismissing async questions does not send input or start a new turn', async () => {
+  const { phone, sessionId, detail, reply } = await codexAsked('async-choices')
+  await reply()
+  const before = await detail()
+  const card = before.questions![0]!
+  const path = `tasks/${sessionId}/questions/${card.id}/answer`
+  const body = { requestId: randomUUID(), asyncReply: card.asyncReply, decline: true, answers: [] }
+  expect(await phone.json(path, { method: 'POST', body })).toMatchObject({ answered: true })
+  const after = await detail()
+  expect(after.questions).toEqual([])
+  expect(after.summary.runId).toBe(before.summary.runId)
+  expect(after.messages).toHaveLength(before.messages.length)
+  expect(after.messages.find(m => m.suggestedQuestions)?.suggestedAnswer).toEqual({ answers: [], declined: true })
+})
+
+test('a dismissed queue request cannot be reused to answer a finished async turn', async () => {
+  const { phone, sessionId, detail, reply } = await codexAsked('async-choices-running')
+  await expect.poll(async () => (await detail()).questions?.length, SLOW).toBe(1)
+  const root = `tasks/${sessionId}`
+  const requestId = randomUUID()
+  const { queued } = await phone.json<{ queued: { id: string } }>(root + '/prompt', {
+    method: 'POST',
+    body: { queue: true, prompt: 'Wait', requestId },
+  })
+  await phone.json(root + '/queue/' + queued.id, { method: 'DELETE' })
+  await phone.json(root + '/prompt', { method: 'POST', body: { steer: true, prompt: 'Finish', requestId: randomUUID() } })
+  await reply()
+  const before = await detail()
+  const card = before.questions![0]
+  expect(card.asyncReply).toBe('new-turn')
+  const path = root + '/questions/' + card.id + '/answer'
+  const body = { requestId, asyncReply: card.asyncReply, answers: [{ questionId: 'q0', optionIds: ['o1'] }] }
+  expect(await (await phone.request(path, { method: 'POST', body })).json()).toMatchObject({ error: 'request-conflict' })
+  expect((await detail()).summary.runId).toBe(before.summary.runId)
+  expect((await detail()).questions?.[0].state).toBe('pending')
 })

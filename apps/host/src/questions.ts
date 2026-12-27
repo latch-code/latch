@@ -5,6 +5,8 @@ import { z } from 'zod'
 import {
   TEAM_LIMITS,
   looksSecret,
+  refusedBeforeAccepting,
+  type Message,
   questionNumber,
   type AgentQuestion,
   type DispatchReview,
@@ -14,8 +16,18 @@ import {
   type TaskDetail,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, maskKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import { canonicalJson, frozenRows, maskKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import type { DeviceCaller } from './routes/registry.ts'
+import {
+  ASYNC_QUESTION,
+  asyncQuestion,
+  asyncQuestionId,
+  asyncDelivery,
+  asyncFields,
+  targetChanged,
+  type AsyncDelivery,
+} from './async-questions.ts'
+import { isDeepFrozen } from './task-content.ts'
 import { dispatchProfileSchema } from './custom-agents.ts'
 
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/u)
@@ -81,6 +93,53 @@ export const questionSubmissionSchema = z
       .max(10),
   })
   .refine(value => (value.decline ? !value.answers.length && !value.dispatch : value.answers.length > 0))
+const asyncSubmission = questionSubmissionSchema.safeExtend({ asyncReply: z.string().min(1).max(128), dispatch: z.never().optional() })
+
+function checkedResult(
+  input: z.infer<typeof questionSubmissionSchema>,
+  questions: AgentQuestion['questions'],
+  canDecline?: boolean,
+): QuestionResult {
+  const answers = new Map(input.answers.map(answer => [answer.questionId, answer]))
+  if (input.decline && !canDecline) throw new AppError(400, 'question-invalid', '这个问题不能跳过')
+  const fields: AgentQuestion['questions'] = input.decline ? [] : questions
+  if (
+    answers.size !== input.answers.length
+    || input.answers.some(answer => !fields.some(field => field.id === answer.questionId))
+    || fields.some(field => !field.optional && !answers.has(field.id))
+  )
+    throw new AppError(400, 'question-invalid', '请回答每一道问题')
+  return {
+    kind: 'latch.question-result',
+    requestId: input.requestId,
+    ...(input.decline ? { declined: true as const } : {}),
+    answers: fields.flatMap(question => {
+      const answer = answers.get(question.id)
+      if (question.optional && (!answer || (!answer.optionIds.length && !answer.other))) return []
+      if (
+        !answer
+        || new Set(answer.optionIds).size !== answer.optionIds.length
+        || (!question.multiple && answer.optionIds.length + (answer.other && question.input !== 'note' ? 1 : 0) > 1)
+        || (question.input === 'options' && answer.other !== undefined)
+        || answer.optionIds.length + (answer.other ? 1 : 0) === 0
+        || answer.optionIds.some(id => !question.options.some(option => option.id === id))
+      )
+        throw new AppError(400, 'question-invalid', '请选择有效选项；选择其他时请填写内容')
+      if ((question.input === 'integer' || question.input === 'number') && questionNumber(question, answer.other) === undefined)
+        throw new AppError(400, 'question-invalid', question.input === 'integer' ? '请填写范围内的整数' : '请填写范围内的数字')
+      if (answer.other && (looksSecret(answer.other) || maskKnownSecrets(answer.other) !== answer.other))
+        throw new AppError(400, 'question-invalid', '回答可能含有密钥或凭据，请移除后再提交')
+      return {
+        questionId: question.id,
+        label: question.label,
+        optionIds: [...answer.optionIds],
+        choices: answer.optionIds.map(id => question.options.find(option => option.id === id)!.label),
+        ...(answer.other ? { other: answer.other } : {}),
+      }
+    }),
+  }
+}
+
 const recordSchema = z.strictObject({
   id,
   sessionId: id,
@@ -95,9 +154,41 @@ const recordSchema = z.strictObject({
     .optional(),
   result: z.string().max(100_000).optional(),
 })
+const JOURNAL_BYTES = 128 * 1024 * 1024
 // Each record is read on its own: one that cannot be read is skipped, never a reason the Host cannot start.
 const fileSchema = z.strictObject({ version: z.literal(1), items: z.array(z.unknown()).max(100_000) })
 type Record = z.infer<typeof recordSchema>
+/** Only retain the selected IDs and user text. Reconstruct labels from the matching row, never from a client. */
+function savedReply(item: Record, row: Message) {
+  if (!item.result || !row.suggestedQuestions || row.id !== item.toolCallId) return undefined
+  try {
+    const input = asyncSubmission.parse(JSON.parse(item.result))
+    if (input.requestId !== item.requestId || sha256Hex(canonicalJson(input)) !== item.hash) return undefined
+    return { target: input.asyncReply, value: checkedResult(input, asyncFields(row.suggestedQuestions), true) }
+  } catch {
+    return undefined
+  }
+}
+
+/** Recover only from a durable, explicitly correlated user row. Text alone is not evidence of delivery. */
+function replyRecorded(messages: Message[], item: Record): boolean {
+  const at = messages.findIndex(row => row.id === item.toolCallId && row.role === 'assistant')
+  if (at < 0) return false
+  const prior = savedReply(item, messages[at])
+  if (!prior || prior.value.declined) return false
+  const sent = messages.find((row, i) => i > at && row.role === 'user' && row.requestId === item.requestId)
+  if (
+    !sent
+    || sent.questionReplyTo !== item.toolCallId
+    || Boolean(sent.steered) !== (prior.target !== 'new-turn')
+    || sent.steerDelivery === 'unknown'
+    || sent.steerDelivery === 'not-delivered'
+  )
+    return false
+  const { prompt } = asyncDelivery(item.toolCallId, prior.target, prior.value)
+  return sent.text === prompt || sent.text.endsWith('\n\n' + prompt)
+}
+
 interface Accepted {
   caller: DeviceCaller
   requestId: string
@@ -133,6 +224,7 @@ export class Questions {
   private readonly active = new Map<string, Record[]>()
   private serial: Promise<void> = Promise.resolve()
   private readonly flights = new Map<string, Flight>()
+  private readonly replyFlights = new Map<string, Promise<QuestionReceipt>>()
   private readonly receipts = new Map<string, ReceiptFlight>()
   private stopped = false
   private constructor(
@@ -157,7 +249,7 @@ export class Questions {
     let items: Record[] = []
     const path = join(options.dataDir, 'questions.json')
     try {
-      if ((await stat(path)).size > 128 * 1024 * 1024) throw new Error('question file too large')
+      if ((await stat(path)).size > JOURNAL_BYTES) throw new Error('question file too large')
       const seen = new Set<string>()
       let skipped = 0
       for (const raw of fileSchema.parse(JSON.parse(await readFile(path, 'utf8'))).items) {
@@ -182,6 +274,15 @@ export class Questions {
       const next = new Map(this.items)
       for (const item of next.values()) {
         if (item.state !== 'pending' && item.state !== 'answering') continue
+        if (item.id.startsWith(ASYNC_QUESTION)) {
+          if (
+            await detail(item.sessionId)
+              .then(task => replyRecorded(task.messages, item))
+              .catch(() => false)
+          )
+            next.set(item.id, { ...item, state: 'answered' })
+          continue
+        }
         let committed = false
         if (item.state === 'answering' && item.result) {
           const message = await detail(item.sessionId)
@@ -211,6 +312,53 @@ export class Questions {
       })
     }
     return background.length ? blocking.concat(background) : blocking
+  }
+
+  private history = new WeakMap<Message[], { sessionId: string; messages: Message[] }>()
+  private readonly replies = new WeakMap<Message, { sessionId: string; questionId: string; item?: Record; visible: Message }>()
+
+  /** Preserve unchanged row identities across appends. Only the matched receipt can change a frozen row's answer. */
+  private visibleReply(sessionId: string, row: Message, immutable: boolean): Message {
+    const previous = this.replies.get(row)
+    const questionId = previous?.sessionId === sessionId ? previous.questionId : asyncQuestionId(sessionId, row.id)
+    const item = this.items.get(questionId)
+    if (previous?.questionId === questionId && previous.item === item) return previous.visible
+    const saved = item?.state === 'answered' && item.sessionId === sessionId ? savedReply(item, row) : undefined
+    if (!saved && !row.suggestedItemId) return row
+    const { suggestedItemId: _native, ...visible } = row
+    if (saved) {
+      const { answers, declined } = saved.value
+      visible.suggestedAnswer = { answers, ...(declined ? { declined } : {}) }
+    }
+    if (immutable) this.replies.set(row, { sessionId, questionId, item, visible })
+    return visible
+  }
+
+  /** Attach committed replies to the original message, including when reading older pages. */
+  withReplies(sessionId: string, rows: Message[]): Message[] {
+    const previous = this.history.get(rows)
+    if (previous?.sessionId === sessionId) return previous.messages
+    const immutable = isDeepFrozen(rows)
+    let updated: Message[] | undefined
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]
+      if (!row.suggestedQuestions?.length || row.role !== 'assistant') continue
+      const visible = this.visibleReply(sessionId, row, immutable)
+      if (visible === row) continue
+      updated ??= rows.slice()
+      updated[index] = visible
+    }
+    if (!immutable) return updated ?? rows
+    // Preserve the pagination and delta fast path, including the new answer's nested arrays.
+    const messages = updated ? (frozenRows(updated, rows) as Message[]) : rows
+    this.history.set(rows, { sessionId, messages })
+    return messages
+  }
+
+  replyCard(detail: TaskDetail): AgentQuestion | undefined {
+    const card = asyncQuestion(detail, questionId => this.items.get(questionId)?.state === 'answered')
+    if (card && this.items.get(card.id)?.state === 'answering') card.state = 'answering'
+    return card
   }
 
   /** List and board reads need the wait count, never a deep copy of the private question contents. */
@@ -381,44 +529,7 @@ export class Questions {
       const producer = this.flights.get(questionId)
       if (this.stopped || item.state !== 'pending' || !item.input || !producer || producer.signal.aborted)
         throw new AppError(409, 'question-closed', '本次提问已结束')
-      const answers = new Map(input.answers.map(answer => [answer.questionId, answer]))
-      if (input.decline && !producer.form?.canDecline) throw new AppError(400, 'question-invalid', '这个问题不能跳过')
-      const fields: AgentQuestion['questions'] = input.decline ? [] : (producer.form ?? item.input).questions
-      if (
-        answers.size !== input.answers.length
-        || input.answers.some(answer => !fields.some(field => field.id === answer.questionId))
-        || fields.some(field => !field.optional && !answers.has(field.id))
-      )
-        throw new AppError(400, 'question-invalid', '请回答每一道问题')
-      const value: QuestionResult = {
-        kind: 'latch.question-result',
-        requestId: input.requestId,
-        ...(input.decline ? { declined: true as const } : {}),
-        answers: fields.flatMap(question => {
-          const answer = answers.get(question.id)
-          if (question.optional && (!answer || (!answer.optionIds.length && !answer.other))) return []
-          if (
-            !answer
-            || new Set(answer.optionIds).size !== answer.optionIds.length
-            || (!question.multiple && answer.optionIds.length + (answer.other && question.input !== 'note' ? 1 : 0) > 1)
-            || (question.input === 'options' && answer.other !== undefined)
-            || answer.optionIds.length + (answer.other ? 1 : 0) === 0
-            || answer.optionIds.some(id => !question.options.some(option => option.id === id))
-          )
-            throw new AppError(400, 'question-invalid', '请选择有效选项；选择其他时请填写内容')
-          if ((question.input === 'integer' || question.input === 'number') && questionNumber(question, answer.other) === undefined)
-            throw new AppError(400, 'question-invalid', question.input === 'integer' ? '请填写范围内的整数' : '请填写范围内的数字')
-          if (answer.other && (looksSecret(answer.other) || maskKnownSecrets(answer.other) !== answer.other))
-            throw new AppError(400, 'question-invalid', '回答可能含有密钥或凭据，请移除后再提交')
-          return {
-            questionId: question.id,
-            label: question.label,
-            optionIds: [...answer.optionIds],
-            choices: answer.optionIds.map(id => question.options.find(option => option.id === id)!.label),
-            ...(answer.other ? { other: answer.other } : {}),
-          }
-        }),
-      }
+      const value = checkedResult(input, (producer.form ?? item.input).questions, producer.form?.canDecline)
       const choice = input.dispatch as DispatchSelection | undefined
       if (producer.review) {
         if (!respondent || respondent.device.id !== deviceId) throw new AppError(403, 'question-invalid', '未能确认回答设备')
@@ -471,6 +582,104 @@ export class Questions {
       return { wait }
     })
     return prepared.wait
+  }
+
+  /** Reserve one answer before starting any I/O with the agent. Do not hold the question lock across a prompt. */
+  async answerMessage(
+    sessionId: string,
+    questionId: string,
+    deviceId: string,
+    raw: unknown,
+    authorize: () => Promise<void>,
+    audit: () => Promise<void>,
+    send: (input: AsyncDelivery) => Promise<void>,
+  ): Promise<QuestionReceipt> {
+    const input = asyncSubmission.parse(raw)
+    const hash = sha256Hex(canonicalJson(input))
+    const prepared = await this.lock(async (): Promise<{ wait: Promise<QuestionReceipt> }> => {
+      await authorize()
+      const prior = this.items.get(questionId)
+      if (prior) {
+        if (prior.sessionId !== sessionId) throw new AppError(404, 'question-not-found', '该问题不存在')
+        if (prior.deviceId !== deviceId || prior.requestId !== input.requestId) {
+          if (prior.state === 'answering') throw new AppError(409, 'question-answering', '上一份回答正在确认，请保留本次回答并稍后重试。')
+          throw new AppError(409, 'question-answered', '该问题已由另一份回答接收')
+        }
+        if (prior.hash !== hash) throw new AppError(409, 'request-conflict', '同一次回答不能提交不同内容')
+        const flight = this.replyFlights.get(questionId)
+        if (flight) return { wait: flight }
+        if (prior.state !== 'answered') {
+          if (!replyRecorded((await this.options.detail(sessionId)).messages, prior))
+            throw new AppError(503, 'question-result-unknown', '回答结果尚未确认，请核对会话记录。')
+          await this.commit(new Map(this.items).set(questionId, { ...prior, state: 'answered' }))
+          this.options.changed(sessionId)
+        }
+        return { wait: Promise.resolve(this.receipt(prior)) }
+      }
+      if (this.stopped) throw new AppError(503, 'host-closing', 'Host 正在停止')
+      if (this.items.size >= 100_000) throw new AppError(409, 'questions-full', '问答记录已满，请删除不需要的旧会话后重试')
+      const detail = await this.options.detail(sessionId)
+      const card = this.replyCard(detail)
+      if (!card || card.id !== questionId) throw new AppError(409, 'question-closed', '本次提问已结束')
+      if (card.asyncReply !== input.asyncReply) throw targetChanged()
+      const value = checkedResult(input, card.questions, true)
+      const delivery = input.decline ? undefined : asyncDelivery(card.toolCallId, input.asyncReply, value)
+      const result = JSON.stringify(input)
+      if (result.length > 100_000) throw new AppError(400, 'question-invalid', '回答过长，请缩短后提交。')
+      await audit()
+      await authorize()
+      const item: Record = {
+        id: questionId,
+        sessionId,
+        toolCallId: card.toolCallId,
+        deviceId,
+        requestId: input.requestId,
+        hash,
+        result,
+        state: delivery ? 'answering' : 'answered',
+      }
+      await this.commit(new Map(this.items).set(questionId, item))
+      this.options.changed(sessionId)
+      if (!delivery) return { wait: Promise.resolve(this.receipt(item)) }
+      const wait = this.deliverReply(item, delivery, authorize, send).finally(() => this.replyFlights.delete(questionId))
+      this.replyFlights.set(questionId, wait)
+      return { wait }
+    })
+    return prepared.wait
+  }
+
+  private async deliverReply(
+    item: Record,
+    input: AsyncDelivery,
+    authorize: () => Promise<void>,
+    send: (input: AsyncDelivery) => Promise<void>,
+  ): Promise<QuestionReceipt> {
+    let started = false
+    try {
+      await authorize()
+      const current = this.replyCard(await this.options.detail(item.sessionId))
+      if (current?.id !== item.id || current.asyncReply !== input.questionReply.target) throw targetChanged()
+      started = true
+      await send(input)
+    } catch (error) {
+      // A timed-out delivery can still settle. Only a certain refusal frees the card for a different submission.
+      if (!started || (error instanceof AppError && refusedBeforeAccepting(error.status, error.code))) {
+        await this.lock(async () => {
+          if (this.items.get(item.id) !== item) return
+          const next = new Map(this.items)
+          next.delete(item.id)
+          await this.commit(next)
+          this.options.changed(item.sessionId)
+        })
+      }
+      throw error
+    }
+    await this.lock(async () => {
+      if (this.items.get(item.id) !== item) return
+      await this.commit(new Map(this.items).set(item.id, { ...item, state: 'answered' }))
+      this.options.changed(item.sessionId)
+    })
+    return this.receipt(item)
   }
 
   async resultCommitted(context: { sessionId: string; callId: string; state: 'completed' | 'failed' | 'cancelled' }): Promise<void> {
@@ -556,8 +765,12 @@ export class Questions {
     })
   }
   private async commit(items: Map<string, Record>): Promise<void> {
-    await writeFileAtomic(join(this.options.dataDir, 'questions.json'), JSON.stringify({ version: 1, items: [...items.values()] }))
+    const text = JSON.stringify({ version: 1, items: [...items.values()] })
+    // A file that the next startup refuses would strand all other sessions' decision receipts.
+    if (Buffer.byteLength(text) > JOURNAL_BYTES) throw new AppError(409, 'questions-full', '问答记录已满，请删除不需要的旧会话后重试')
+    await writeFileAtomic(join(this.options.dataDir, 'questions.json'), text)
     this.items = items
+    this.history = new WeakMap()
     this.indexActive()
   }
   private lock<T>(operation: () => Promise<T>): Promise<T> {

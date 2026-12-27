@@ -245,18 +245,20 @@ object ScreensStage {
       signedAddressBook = "LATCHBOOK1.stage",
       keyAliasPrefix = "stage",
     )
+    val asyncQuestions = scene == "question-async" || scene == "question-async-finished"
+    val finished = scene == "question-async-finished"
     val sampleSessions = listOf(
       SessionSummaryItem(
         id = "sess-approval",
         title = "升级 Android 双路径竞速与无抖动流式渲染",
-        status = if (scene == "question") "running" else "waiting-approval",
+        status = if (finished) "idle" else if (scene == "question" || asyncQuestions) "running" else "waiting-approval",
         harnessId = "codex",
         projectName = "latch",
         updatedAt = "2026-12-17T09:50:00Z",
         relativeTime = "2m",
         pinned = false,
         archived = false,
-        waitKind = when (scene) { "question" -> null; "question-form" -> "question"; else -> "approval" },
+        waitKind = when (scene) { "question", "question-async", "question-async-finished" -> null; "question-form" -> "question"; else -> "approval" },
         pendingQuestions = if (scene == "question-form") 1 else 0,
         unread = true,
       ),
@@ -440,7 +442,7 @@ object ScreensStage {
         availableHarnesses = listOf("standard", "codex", "claude-agent", "cursor", "antigravity", "opencode"),
         availableProjects = listOf("latch" to (if (projectScene) "星图工作台" else "latch"), "plugins" to (if (projectScene) "桌面客户端" else "latch-plugins")),
         projectPins = if (scene == "project-list-pinned") listOf("plugins", "latch") else if (projectScene) emptyList() else null,
-        projectAccess = if (projectScene || agentScene) ProjectAccess(fakeMac.hostId, fakeMac.deviceId, "sample", true, true, true, true, "standard", true, false, follows = sourcesScene) else null,
+        projectAccess = if (projectScene || agentScene || asyncQuestions) ProjectAccess(fakeMac.hostId, fakeMac.deviceId, "sample", true, true, true, true, "standard", true, false, follows = sourcesScene) else null,
         projectId = if (projectScene && !projectList) "latch" else null,
         projectRoomId = sampleRoom?.id,
         projectRooms = listOfNotNull(sampleRoom),
@@ -567,7 +569,7 @@ object ScreensStage {
         },
         codeSubView = if (scene == "board") CodeSubView.BOARD else CodeSubView.SESSIONS,
         selectedSessionId = when (scene) {
-          "conversation", "approval", "question", "question-form", "dispatch" -> "sess-approval"
+          "conversation", "approval", "question", "question-async", "question-async-finished", "question-form", "dispatch" -> "sess-approval"
           "prompt-queue", "prompt-queue-paused" -> "sess-running"
           // Keep a different Code selection to exercise the Agent pane's own chat binding on tablets.
           "agent-chat", "agent-sources" -> "sess-approval"
@@ -589,6 +591,19 @@ object ScreensStage {
           )
         } else emptyList(),
         activeQuestions = when (scene) {
+          "question-async", "question-async-finished" -> listOf(
+            QuestionCardItem(
+              id = "q-async", sessionId = "sess-approval", title = "", canDecline = true,
+              nonBlocking = true, asyncReply = if (finished) "new-turn" else "current-run",
+              prompts = listOf(
+                QuestionPromptItem("q0", "现有执行器支持读取、点击、输入和截图。是否引入新的长期依赖？", false,
+                  listOf(ApprovalOptionItem("o0", "沿用现有执行器，补齐能力和防护（推荐）"),
+                    ApprovalOptionItem("o1", "引入并维护新工具，保留权限和安全验证")), optional = true),
+                QuestionPromptItem("q1", "退出后默认保留项目登录吗？", false,
+                  listOf(ApprovalOptionItem("o0", "默认清除，允许用户主动选择保留"), ApprovalOptionItem("o1", "默认保留，提供清除入口")), optional = true),
+              ),
+            ),
+          )
           "question-form" -> listOf(
             QuestionCardItem(
               id = "q-form",

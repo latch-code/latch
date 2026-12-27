@@ -242,12 +242,26 @@ data class QuestionCardItem(
   val prompts: List<QuestionPromptItem>,
   val canDecline: Boolean = false,
   val nonBlocking: Boolean = false,
+  val asyncReply: String? = null,
+  val answering: Boolean = false,
   val dispatchConsultations: List<DispatchConsultationDraft> = emptyList(),
   val dispatchTasks: List<DispatchTaskDraft> = emptyList(),
   val dispatchHarnesses: List<String> = emptyList(),
 ) {
   val isDispatchReview: Boolean
     get() = dispatchConsultations.isNotEmpty() || dispatchTasks.isNotEmpty()
+
+  fun answers(selections: Map<String, List<String>>, otherNotes: Map<String, String>): List<LatchWorkspaceClient.QuestionAnswerItem>? {
+    if (answering) return null
+    val items = prompts.mapNotNull { q ->
+      val picked = selections[q.id].orEmpty()
+      val other = otherNotes[q.id]?.trim()?.takeIf { it.isNotEmpty() }
+      if (!q.answered(picked, other.orEmpty())) return null
+      if (asyncReply != null && picked.isEmpty() && other == null) return@mapNotNull null
+      LatchWorkspaceClient.QuestionAnswerItem(questionId = q.id, optionIds = picked, other = other)
+    }
+    return items.takeIf { it.isNotEmpty() }
+  }
 }
 
 /** Order is the priority of the single status shown when the queue is collapsed. */
@@ -2223,7 +2237,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun submitQuestionAnswers(
     sessionId: String,
-    questionId: String,
+    displayed: QuestionCardItem,
     selections: Map<String, List<String>>,
     otherNotes: Map<String, String>,
     decline: Boolean = false,
@@ -2232,21 +2246,21 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val state = _uiState.value
     if (!state.contentWindowOpen || state.pendingWrite != null) return
     val cards = if (state.conversationId == sessionId) state.activeQuestions else activeProjectQuestions(state, sessionId)
+    val questionId = displayed.id
     val card = cards.firstOrNull { it.id == questionId && it.sessionId == sessionId && !it.isDispatchReview } ?: return
-    if (decline && !card.canDecline) return
-    val items = if (decline) emptyList() else card.prompts.map { q ->
-      if (!q.answered(selections[q.id].orEmpty(), otherNotes[q.id].orEmpty())) return
-      LatchWorkspaceClient.QuestionAnswerItem(
-        questionId = q.id,
-        optionIds = selections[q.id].orEmpty(),
-        other = otherNotes[q.id]?.takeIf { it.isNotBlank() },
-      )
+    // Never reinterpret a tap drawn for a previous run as consent to start another.
+    if (displayed != card) {
+      postToast(if (state.isZh) "提问已更新，请核对后重新提交。" else "Question updated. Review your answers and submit again.", true)
+      return
     }
+    if (card.answering || (card.asyncReply != null && state.projectAccess?.writable != true)) return
+    if (decline && !card.canDecline) return
+    val items = if (decline) emptyList() else card.answers(selections, otherNotes) ?: return
     val requestId = UUID.randomUUID().toString()
     sendQuestion(PendingWriteRecord(
       requestId = requestId, kind = "answer-question", method = "POST", sessionId = sessionId,
       path = "/link/api/tasks/$sessionId/questions/$questionId/answer",
-      bodyJson = client.questionAnswerBody(items, requestId, decline).toString(),
+      bodyJson = client.questionAnswerBody(items, requestId, decline, card.asyncReply).toString(),
       description = if (state.isZh) "回答结果未确认，请核对或重试原回答。" else "Answer unconfirmed. Check the conversation or retry.",
     ))
   }
@@ -2289,7 +2303,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         }
       } catch (e: NativeException) {
         val closed = e.hostErrorCode in setOf("question-answered", "question-closed", "question-not-found")
-        if (!closed && (retry || e.code == NativeFailureCode.RESULT_UNKNOWN || e.code == NativeFailureCode.UNAVAILABLE)) {
+        val changed = e.httpStatus == 409 && e.hostErrorCode == "question-target-changed"
+        val answering = e.httpStatus == 409 && e.hostErrorCode == "question-answering"
+        val invalid = e.httpStatus == 400 && e.hostErrorCode == "question-invalid"
+        if (!closed && !changed && !answering && (retry || e.hostErrorCode == "steer-unknown" || e.code == NativeFailureCode.RESULT_UNKNOWN ||
+            (e.code == NativeFailureCode.UNAVAILABLE && !invalid))) {
           if (workspaceClient === client && _uiState.value.contentWindowOpen) {
             _uiState.update { it.copy(pendingWrite = PendingWriteBanner(record.requestId, record.description, sessionId, null, fromQuestion = true)) }
           }
@@ -2297,11 +2315,17 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, record.requestId) }
           if (workspaceClient !== client) return@launch
           clearPendingWrite(record.requestId)
-          if (closed && _uiState.value.conversationId == sessionId) loadSessionDetail(sessionId)
+          if ((closed || changed || answering) && _uiState.value.conversationId == sessionId) loadSessionDetail(sessionId)
         }
         if (workspaceClient === client) postToast(
-          if (!closed) e.message else if (state.isZh) "该提问已结束，请查看会话。" else "This question has closed. Check the conversation.",
-          isError = !closed,
+          when {
+            answering -> if (state.isZh) "另一份回答正在提交，请等候确认。" else "Another answer is being submitted."
+            changed -> if (state.isZh) "执行状态已变化，请核对后重新提交回答。" else "Run changed. Review your answers and submit again."
+            closed -> if (state.isZh) "该提问已结束，请查看会话。" else "This question has closed. Check the conversation."
+            invalid -> if (state.isZh) "请检查回答并移除可能的密钥后重新提交。" else "Check your answer and remove any credentials before submitting."
+            else -> e.message
+          },
+          isError = !closed && !answering,
         )
       } finally {
         _uiState.update { if (it.sendingAnswerId == record.requestId) it.copy(sendingAnswerId = null) else it }
@@ -3444,7 +3468,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   internal fun questionsOf(sid: String, questArr: JsonArray?) = questArr?.mapNotNull { el ->
       val q = el as? JsonObject ?: return@mapNotNull null
-      if (q["state"]?.str() != null && q["state"]?.str() != "pending") return@mapNotNull null
+      // Keep the same drawer mounted while a competing answer is in flight.
+      val asyncReply = q["asyncReply"]?.str()?.takeIf { it.isNotBlank() }
+      val state = q["state"]?.str()
+      val answering = asyncReply != null && state == "answering"
+      if (state != null && state != "pending" && !answering) return@mapNotNull null
       val qid = q["id"]?.str() ?: return@mapNotNull null
       val dispatchObj = q["dispatch"] as? JsonObject
       val consultations = (dispatchObj?.get("consultations") as? JsonArray)?.mapNotNull { cel ->
@@ -3509,6 +3537,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         prompts = qItems,
         canDecline = q["canDecline"]?.bool() == true,
         nonBlocking = q["nonBlocking"]?.bool() == true,
+        asyncReply = asyncReply,
+        answering = answering,
         dispatchConsultations = consultations,
         dispatchTasks = dTasks,
         dispatchHarnesses = ((dispatchObj?.get("catalog") as? JsonObject)?.get("harnesses") as? JsonArray)

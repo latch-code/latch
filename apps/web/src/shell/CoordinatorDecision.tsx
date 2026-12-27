@@ -43,12 +43,16 @@ export function CoordinatorDecision({
   const approvals = detail?.approvals ?? []
   const enabled = shell.connection === 'connected' && shell.onStage
   const canAnswer = enabled && control.canWrite
-  const asked = useQuestionDrawer(detail?.questions?.[0], coordinator?.sessionId ?? '', {
-    deviceId: shell.snapshot.device.id,
-    canAnswer,
-    onChanged: control.refresh,
-    onSettledElsewhere: text => shell.setToast({ text, tone: 'ok' }),
-  })
+  const asked = useQuestionDrawer(
+    detail?.questions?.find(item => !item.asyncReply),
+    coordinator?.sessionId ?? '',
+    {
+      deviceId: shell.snapshot.device.id,
+      canAnswer,
+      onChanged: control.refresh,
+      onSettledElsewhere: text => shell.setToast({ text, tone: 'ok' }),
+    },
+  )
   const panel = useRef<HTMLDivElement>(null)
   const requested = approvalId ? approvals.findIndex(a => a.id === approvalId) : -1
   const position = Math.min(index ?? Math.max(0, requested), approvals.length - 1)

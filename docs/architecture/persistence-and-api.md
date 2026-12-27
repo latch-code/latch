@@ -47,7 +47,7 @@ sources:
 | `mcp/servers.json`、`mcp/secrets.json`、`mcp-ended.json` | MCP 服务器定义、秘密值与登出待清理标记（`0700`/`0600`） |
 | `sessions-meta.json`、`session-folders.json`、`general-home.json`、`history-imports.json`、`task-create-receipts.json(.log)` | 跨 Harness 会话元数据与审批/取消/交付/配置回执、自有会话文件夹映射、通用家迁移记录、历史接入回执、最近 4,096 条跨机建会话回执日志 |
 | `sessions/runtime-store/`（`runtime.lock`）、`harnesses/<id>/acp-store/`（`acp.lock`） | Standard 与 ACP 的每会话单文件存储：`index.json`（顺序、删除墓碑与建会话回执）+ `sessions/<id>.json`；另含 `harnesses/quota-resets.json`（额度重置幂等回执） |
-| `queues.json`、`questions.json`、`review-notes/`、`session-reviews/`、`snapshots/`、`attachments/`、`file-references/` | 排队输入、阻塞提问、行级反馈、跨 Agent 会话审查、每轮文件快照、分片附件私有存储、会话提及路径索引 |
+| `queues.json`、`questions.json`、`review-notes/`、`session-reviews/`、`snapshots/`、`attachments/`、`file-references/` | 排队输入、提问与异步回答回执、行级反馈、跨 Agent 会话审查、每轮文件快照、分片附件私有存储、会话提及路径索引 |
 | `agents/`（`custom.json`、`mentions.json`、`agent-batches.json`、`plugin-triggers.json`、`plugin-replies.json`、`github-wakes.json`、`rooms/`、`avatars/`）、`automations.json`、`handoffs/handoffs.json`、`work/`（`items.json`、`threads/`、`teams.json`、`team-presets.json`）、`native/` | 我的 Agent 生态、定时、交接、待办/讨论/团队/编制以及手机中继配置与目录信任 |
 
 ### 启动次序、单会话增量落盘与崩溃恢复
@@ -129,7 +129,7 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | --- | --- | --- |
 | `GET /snapshot(?part=attention)`、`GET /events`、`GET /tasks/:id`、`GET /tasks/:id/history` | `view`（按 `dataScope` 与正文窗口实时裁剪投影） | 全局快照、40ms 合并 SSE 事件流、会话详情与游标分段历史 |
 | `POST /tasks`、`GET /tasks/by-request/:requestId`、`GET /handoff-target` | `run`（`pluginCreation` 限本机 `admin` + `all`；私有来源分叉/编辑另需 `all`） | 创建会话（L3 写启动审计）、跨机创建回执核对、云端交接目标探测 |
-| `POST /tasks/:id/prompt`、`/tasks/:id/queue…`、`/tasks/:id/questions/:qid/answer` | `run`（读排队编辑正文另需 `view`；私有会话另需 `all`） | 发送或入队消息、队列增删改调序与 `steer` 追加、回答阻塞提问 |
+| `POST /tasks/:id/prompt`、`/tasks/:id/queue…`、`/tasks/:id/questions/:qid/answer` | `run`（读排队编辑正文另需 `view`；私有会话另需 `all`） | 发送或入队消息、队列增删改调序与 `steer` 追加、回答表单或提交异步回答（携带所见的 `asyncReply`） |
 | `PATCH` / `DELETE /tasks/:id`、`POST /tasks/batch`、`POST /tasks/:id/attend` | `run`（`attend` 的 `opened` 仅需 `view`；私有会话另需 `all`） | 元数据修改、带可选临时产物/工作树释放的删除、批处理与看板已读核对 |
 | `POST /tasks/:id/cancel`、`…/stop-subagent`、`…/keep-waiting`、`…/computer-stop` | `view` | 停止运行、停子 Agent、推迟静默提示、停止本机操控工具 |
 | `POST /approvals/:id` | 拒绝 `view`；批 R1 `approve:standard`；批 R2 `approve:elevated`；批 L3 `run` | 串行审批决定与可选拒绝附言 |

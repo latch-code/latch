@@ -249,12 +249,16 @@ function RemoteRoomDecisionInner({
 
   const canAnswerQuestion =
     canRunOnRemote && (remoteDevice === null || (remoteDevice.scopes.includes('view') && remoteDevice.scopes.includes('run')))
-  const asked = useQuestionDrawer(taskDetail?.questions?.[0], target.sessionId, {
-    deviceId: remoteSnapshot?.device.id ?? shell.snapshot.device.id,
-    canAnswer: canAnswerQuestion,
-    onChanged: syncAfterDecision,
-    onSettledElsewhere: text => shell.setToast({ text, tone: 'ok' }),
-  })
+  const asked = useQuestionDrawer(
+    taskDetail?.questions?.find(item => !item.asyncReply),
+    target.sessionId,
+    {
+      deviceId: remoteSnapshot?.device.id ?? shell.snapshot.device.id,
+      canAnswer: canAnswerQuestion,
+      onChanged: syncAfterDecision,
+      onSettledElsewhere: text => shell.setToast({ text, tone: 'ok' }),
+    },
+  )
 
   const unknownIndex = taskDetail?.approvals.findIndex(item => statuses.get(item.id)?.uncertain) ?? -1
   const position = index ?? Math.max(0, unknownIndex)

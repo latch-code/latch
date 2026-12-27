@@ -1,6 +1,7 @@
 package codes.latch.android.model
 
 import codes.latch.android.ui.ConversationScrollMemory
+import codes.latch.android.ui.asyncQuestionDraft
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -18,6 +19,42 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class QueuedPromptAndCoalescingTest {
+
+  @Test
+  fun asyncQuestionsKeepTheSelectedAnswerPerFieldAndSkipBlankFields() {
+    val prompts = (0..2).map { QuestionPromptItem("q$it", "Which?", false, emptyList(), optional = true) }
+    val question = QuestionCardItem("id", "session", "", prompts, asyncReply = "run-a")
+    assertNull(question.answers(emptyMap(), mapOf("q0" to " ")))
+    assertNull(question.copy(answering = true).answers(mapOf("q0" to listOf("o0")), emptyMap()))
+    assertNull(question.answers(mapOf("q0" to listOf("o0", "o1")), emptyMap()))
+    assertNull(question.answers(mapOf("q0" to listOf("o0")), mapOf("q0" to "Other")))
+    val answers = question.answers(mapOf("q0" to listOf("o1")), mapOf("q2" to "Other"))!!
+    assertEquals(listOf("q0", "q2"), answers.map { it.questionId })
+    assertEquals(listOf("o1"), answers.first().optionIds)
+    assertEquals("Other", answers.last().other)
+    assertEquals(3, question.copy(asyncReply = null).answers(emptyMap(), emptyMap())!!.size)
+  }
+
+  @Test
+  fun toolFormsOnlyCoverTheSameAsyncQuestionDraft() {
+    val prompts = (0..1).map { QuestionPromptItem("q$it", "Which?", false, emptyList(), optional = true) }
+    val question = QuestionCardItem("id", "session", "", prompts, asyncReply = "run-a")
+    val tool = question.copy(id = "tool", asyncReply = null)
+    val draft = asyncQuestionDraft(listOf(question))!!
+    draft.step.value = 1
+    draft.selected["q0"] = listOf("o1")
+    draft.other["q1"] = "Other"
+    draft.collapsed.value = true
+    val covered = asyncQuestionDraft(listOf(tool), draft)
+    val restored = asyncQuestionDraft(listOf(question.copy(asyncReply = "new-turn")), covered)!!
+    assertEquals(1, restored.step.value)
+    assertTrue(restored.collapsed.value)
+    assertEquals(listOf("o1"), restored.selected["q0"])
+    assertEquals("Other", restored.other["q1"])
+    assertNull(asyncQuestionDraft(emptyList(), covered))
+    assertTrue(asyncQuestionDraft(listOf(question.copy(id = "next")), covered)!!.other.isEmpty())
+    assertTrue(asyncQuestionDraft(listOf(question.copy(sessionId = "other")), covered)!!.selected.isEmpty())
+  }
 
   @Test
   fun queuedPromptFromJsonPreservesStatusPriorityAndEscapesSecurityText() {

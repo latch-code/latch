@@ -1946,6 +1946,10 @@ public actor NativeWorkspace {
                 guard lease.valid, sameReplyAccess() else { throw CancellationError() }
                 return value
             }
+            if let target = PhonePending.questionAnswerTarget(pending), decoded["asyncReply"] != .null {
+                guard value["answered"].bool, value["questionId"].string == target.questionId,
+                      value["requestId"].string == pending.requestId else { throw NativeFailure.resultUnknown }
+            }
             if PhoneAgentMentions.owner(of: pending) != nil, !PhoneAgentMentions.confirms(value, write: pending) {
                 throw NativeFailure.resultUnknown
             }

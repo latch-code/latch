@@ -24,7 +24,7 @@ import { JumpLatest } from '../components/JumpLatest.tsx'
 import { ConversationRail } from '../components/ConversationRail.tsx'
 import { Transcript } from '../components/Transcript.tsx'
 import { FilePeek } from '../components/FilePeek.tsx'
-import { ReplyDraftActions } from '../components/MessageRow.tsx'
+import { PlanDraftActions } from '../components/MessageRow.tsx'
 import { MoveHistory } from '../conversation/HarnessMove.tsx'
 import { FillPlace } from '../panel/terminal/fills.ts'
 import { isLive, liveMessageId } from '../conversation.ts'
@@ -202,19 +202,8 @@ function useHandoffSelection(enabled: boolean) {
 }
 
 // These callbacks live for the session. Capturing the view's render environment would keep old transcripts alive.
-function replyActions(
-  id: string,
-  planId: string | undefined,
-  fill: (id: string, text: string) => void,
-  leave: (id: string, plan: string, text: string) => Promise<void>,
-) {
-  return {
-    fill: (text: string) => fill(id, text),
-    planId,
-    leavePlan: (text: string) => {
-      if (planId) void leave(id, planId, text)
-    },
-  }
+function planActions(id: string, planId: string, leave: (session: string, plan: string, text: string) => Promise<void>) {
+  return { planId, leavePlan: (text: string) => void leave(id, planId, text) }
 }
 
 function quoteSource(id: string, find: ShellState['findReveal'], container: ShellState['reading']['containerRef']) {
@@ -528,9 +517,9 @@ export function ConversationView({
     if (selectedId !== id || !planning || planId !== messageId || shell.configBusy.has(id)) return
     if (await shell.setConfig(planning.id, 'default')) fillReply(id, text)
   })
-  const replyDraftActions = useMemo(
-    () => (canFillGenUi && selectedId && frozenAt === undefined ? replyActions(selectedId, planId, fillReply, leavePlan) : undefined),
-    [canFillGenUi, selectedId, frozenAt, planId, fillReply, leavePlan],
+  const planDraftActions = useMemo(
+    () => (selectedId && planId && frozenAt === undefined ? planActions(selectedId, planId, leavePlan) : undefined),
+    [selectedId, frozenAt, planId, leavePlan],
   )
   const shellPreviews = currentShell()?.previews
   const canRunWidgetScripts = access.local && shellPreviews?.protocolVersion === 1 && shellPreviews?.widgets === true
@@ -1144,7 +1133,7 @@ export function ConversationView({
                                         />
                                       )}
                                       <ReplyQuoteSource.Provider value={replyQuoteSource!}>
-                                        <ReplyDraftActions.Provider value={replyDraftActions}>
+                                        <PlanDraftActions.Provider value={planDraftActions}>
                                           <SentCatalogue.Provider value={sentCatalogue}>
                                             <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
                                               <FilePeek
@@ -1211,7 +1200,7 @@ export function ConversationView({
                                               </FilePeek>
                                             </BatchProvider>
                                           </SentCatalogue.Provider>
-                                        </ReplyDraftActions.Provider>
+                                        </PlanDraftActions.Provider>
                                       </ReplyQuoteSource.Provider>
                                       {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
                                       {mentions?.readError && (

@@ -3,6 +3,7 @@ import { forgetSlashHistory } from './slashHistory.ts'
 import { forgetAgentCreations } from './agentCreation.ts'
 import { storageDeviceCurrent } from './deviceStorageScope.ts'
 import { bindProjectRequests } from './projectRequestStorage.ts'
+import { bindPrivateQuestionDrafts } from './privateQuestionDrafts.ts'
 import { forgetProjectReadingMarks } from './projectReadingMarks.ts'
 import { forgetRoomDrafts } from './roomDrafts.ts'
 import { conversationIdsIn, isConversationRefIds } from './conversationReferences.ts'
@@ -108,7 +109,10 @@ export function forgetStoredDrafts(origin: string, keep?: string): void {
   forgetAgentCreations(origin, keep)
   forgetProjectReadingMarks(origin, keep)
   forgetRoomDrafts(origin, keep)
-  if (!keep) bindProjectRequests(origin)
+  if (!keep) {
+    bindProjectRequests(origin)
+    bindPrivateQuestionDrafts(origin)
+  }
   if (keep === undefined) forgotten.set(origin, (forgotten.get(origin) ?? 0) + 1)
   try {
     if (keep === undefined) localStorage.setItem(forgottenKey(origin), `${Date.now()}.${Math.random().toString(36).slice(2)}`)
@@ -117,10 +121,12 @@ export function forgetStoredDrafts(origin: string, keep?: string): void {
   }
   try {
     const prefix = `${KEY_PREFIX}${origin}.`
+    const questions = `latch.questions.${origin}.`
     const stale: string[] = []
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index)
       if (key?.startsWith(prefix) && (keep === undefined || key !== draftsKey(origin, keep))) stale.push(key)
+      if (key?.startsWith(questions) && (keep === undefined || !key.startsWith(`${questions}${keep}.`))) stale.push(key)
     }
     for (const key of stale) localStorage.removeItem(key)
   } catch {

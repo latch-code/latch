@@ -149,7 +149,7 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 | `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`（需 JDK 21 `JAVA_HOME`）：TLS 1.3 mTLS、六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、看板、个人 Agent、窗口续期与撤销墓碑 |
 | `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 等测试符号 |
 
-模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room>` 与 `--es latch_theme <light|dark>` 验收布局与运行时字节码。
+模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|question-async|question-async-finished|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room>` 与 `--es latch_theme <light|dark>` 验收布局与运行时字节码。
 
 ## 性能测量
 

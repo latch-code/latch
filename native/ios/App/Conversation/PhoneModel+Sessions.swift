@@ -8,10 +8,12 @@ struct PhoneDecisionContext {
 }
 
 struct PhoneQuestionDraft {
+    let asyncSession: String?
     var page = 0
     var choices: [String: Set<String>] = [:]
     var other: [String: String] = [:]
     var writing = false
+    var collapsed = false
 }
 
 extension PhoneModel {
@@ -475,8 +477,11 @@ extension PhoneModel {
         }
         do {
             beginSubmission(request, promptSession: promptSession, control: control, retry: retried)
-            let value = try await workspace.submit(request, explain: attached || control != nil || PhoneDispatchReview.isAnswer(request),
-                retryAnswered: { attached && $0.code == "attachment-released" }, mustBePending: retried && control != nil)
+            let asyncAnswer = PhonePending.questionAnswerTarget(request) != nil && (try? NativeJSON.decode(request.body))?["asyncReply"].string != nil
+            let value = try await workspace.submit(request, explain: attached || control != nil || asyncAnswer || PhoneDispatchReview.isAnswer(request),
+                retryAnswered: { (attached && $0.code == "attachment-released") ||
+                    (asyncAnswer && $0.status == 409 && ["question-target-changed", "question-answering", "question-answered", "question-closed"].contains($0.code)) },
+                mustBePending: retried && (control != nil || asyncAnswer))
             guard generation == current else { return false }
             // Keep the submitting row until the refreshed transcript can take its place.
             if promptSession == nil { pending.removeAll { $0.requestId == request.requestId } }
@@ -550,6 +555,18 @@ extension PhoneModel {
             if let update, let queueIssue {
                 guard selected == sessionId, contentGeneration == reading else { return false }
                 queueIssue(update, refusal.code)
+                await refresh()
+                return false
+            }
+            if let target = PhonePending.questionAnswerTarget(request), refusal.status == 409 {
+                switch refusal.code {
+                case "question-target-changed": notify("执行状态已变化，请核对后重新提交回答。")
+                case "question-answering": notify("另一份回答正在提交，请等候确认。")
+                case "question-answered", "question-closed":
+                    questionDrafts.removeValue(forKey: target.questionId)
+                    notify("这组提问已结束，请查看会话。")
+                default: attachmentRefused(request, refusal: refusal, retried: retried); return false
+                }
                 await refresh()
                 return false
             }

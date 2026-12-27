@@ -476,7 +476,7 @@ private fun ConversationPane(
     onRetryPendingWrite = viewModel::retryPendingWrite,
     onAbandonPendingWrite = viewModel::abandonPendingWrite,
     onDecideApproval = viewModel::decideApproval,
-    onAnswerQuestion = { qid, sel, notes, decline -> viewModel.submitQuestionAnswers(sessionId, qid, sel, notes, decline) },
+    onAnswerQuestion = { card, sel, notes, decline -> viewModel.submitQuestionAnswers(sessionId, card, sel, notes, decline) },
     onSubmitDispatchReview = { qid, ok, cIds, tIds, hOv, wOv ->
       viewModel.submitDispatchReview(sessionId, qid, ok, cIds, tIds, hOv, wOv)
     },

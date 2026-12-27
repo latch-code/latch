@@ -116,7 +116,9 @@ ACP 与内置驱动均声明 `teamLeadWait`（[团队与交接](../architecture/
 `src/questions.ts` 将外部提问统一接入 `askUser` / `questionSettled` 卡片（`POST /tasks/:id/questions/:qid/answer`，`run`，落盘后回执；提问协议均不支持附带文件）：
 
 - **ACP `elicitation/create`**：仅支持表单模式（URL 模式、> 10 字段或超长说明/题目/选项直接回 `-32602` 且 URL 内容不入会话）；支持单选/多选/布尔/字符串/上下界数值与 `required` 选填；相邻非必填 `<key>_custom` 或 `<key>_other` 自动合并为该选项题的「其他…」输入框；**检测到密码、敏感或只写标记（含 Codex `isSecret`）时在入库前整组跳过/回空答案，绝不收集或落盘秘密**。
-- **各 CLI 适配**：Claude `AskUserQuestion` 与 MCP `onElicitation`（支持单选附加 `annotations` 说明）；Codex `item/tool/requestUserInput`（支持 `isBlocking: false` 非阻塞提问不改运行态与计时，`isOther: false` 禁填自由文字，`agentMessage.questions` 仅提供填草稿按钮）；Cursor `cursor/ask_question`；pi 扩展 `select`/`input`/`editor`/`confirm`。
+- **各 CLI 适配**：Claude `AskUserQuestion` 与 MCP `onElicitation`（支持单选附加 `annotations` 说明）；Codex `item/tool/requestUserInput`（支持 `isBlocking: false` 非阻塞提问不改运行态与计时，`isOther: false` 禁填自由文字）；Cursor `cursor/ask_question`；pi 扩展 `select`/`input`/`editor`/`confirm`。
+
+Codex 直连的 `agentMessage.questions` 来自异步消息。它与上述表单共用答题界面，通过普通发送或运行中追加交付答案，详见 [Codex 异步提问](codex.md#异步提问)。
 
 ## 不支持的请求
 

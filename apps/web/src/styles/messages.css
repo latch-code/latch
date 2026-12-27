@@ -218,14 +218,6 @@
   align-self: flex-start;
   width: fit-content;
 }
-.reply-suggestions {
-  display: grid;
-  gap: var(--sp-12);
-  margin-block-start: var(--sp-12);
-  border-inline-start: 2px solid var(--line-strong);
-  padding-inline-start: var(--sp-12);
-  overflow-wrap: anywhere;
-}
 .reply-choice-row {
   display: flex;
   flex-wrap: wrap;
@@ -238,11 +230,6 @@
   padding-block: var(--sp-6);
   white-space: normal;
   overflow-wrap: anywhere;
-}
-.reply-suggestions-hint {
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption-para);
 }
 /* How far the prompt has got: quiet and small under the bubble, gone once the agent answers. */
 .message-delivery {

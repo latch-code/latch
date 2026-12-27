@@ -33,7 +33,7 @@ import {
 import { browserServer } from './browser-server.ts'
 import { mcpBridgeServer } from './mcp-bridge.ts'
 import type { AttachmentRef, PlanEntry } from '@latch-code/protocol'
-import { suggestedQuestions } from './questions.ts'
+import { codexQuestionReply, suggestedItemId, suggestedQuestions } from './questions.ts'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -1948,7 +1948,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const fresh = options.freshContext === true
     // The new context joins the hash only when asked, so receipts written before it existed still match.
     const payloadHash = digest(
-      attachments.length || fileRefs.length || fresh || options.teamRequest || options.consultation || options.turnGuide
+      attachments.length
+        || fileRefs.length
+        || fresh
+        || options.teamRequest
+        || options.consultation
+        || options.turnGuide
+        || options.questionReply
         ? {
             prompt,
             ...(options.consultation ? { consultation: true } : {}),
@@ -1958,6 +1964,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             ...(fresh ? { freshContext: true } : {}),
             ...(options.teamRequest ? { teamRequest: true } : {}),
             ...(options.turnGuide ? { turnGuide: digest(options.turnGuide) } : {}),
+            ...(options.questionReply ? { questionReply: options.questionReply } : {}),
           }
         : options.model
           ? { prompt, model: options.model }
@@ -1992,6 +1999,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (answered) return answered
     const task = this.task(sessionId)
     if (this.runs.has(sessionId) || task.summary.status === 'running' || task.summary.status === 'waiting-approval') {
+      if (options.questionReply) throw new AppError(409, 'question-target-changed', '当前轮次已变化，请重新确认回答。')
       throw new AppError(409, 'task-running', '任务仍在运行，请等待完成或先取消')
     }
     this.assertNotChecking(sessionId)
@@ -2011,6 +2019,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     } catch {
       throw new AppError(400, 'file-reference-invalid', '文件引用无效。')
     }
+    if (options.questionReply) {
+      if (fresh || attachments.length || fileRefs.length) throw new AppError(400, 'question-invalid', '请单独提交回答。')
+      context = codexQuestionReply(this.context, task, options.questionReply, 'new-turn', prompt, userText)
+    }
     // A seeded session's first message carries its seed: sending it is what sends the seed.
     const seed = fresh ? '' : (task.acp.seed ?? '')
     const seedFrom = seed ? task.acp.seedFrom : undefined
@@ -2018,7 +2030,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const leadAttachments = fresh ? undefined : task.acp.leadAttachments
     context = seed + (waitingLead ? `用户开始团队时的总任务：\n${waitingLead}\n\n` : '') + context
     options.authorizeConsultation?.()
-    const run = this.reserve(sessionId, task.acp.turnSeq + 1, context, userText)
+    const run = this.reserve(sessionId, task.acp.turnSeq + 1, context, options.questionReply ? undefined : userText)
     if (options.turnGuide) run.turnGuide = options.turnGuide
     run.authorizeConsultation = options.authorizeConsultation
     if (options.consultation) run.recordConsultationGuard = options.recordConsultationGuard
@@ -2076,6 +2088,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           && !run.cancelRequested
           && !options.consultation
           && this.takesMcpServers()
+          && !options.questionReply
           && promptMentionsConversationReference(prompt)
           && !binding.live.tools?.active()
           && this.options.toolGateway?.needsAttachment?.(sessionId) === true
@@ -2104,6 +2117,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           id: run.userMessageId,
           role: 'user',
           text: seed + prompt,
+          ...(options.questionReply ? { questionReplyTo: options.questionReply.messageId } : {}),
           ...(freshContext ? { freshContext: true as const } : {}),
           ...(seedFrom !== undefined ? { accountSeed: { from: seedFrom, prefixLength: seed.length } } : {}),
           ...(options.teamRequest ? { teamRequest: true } : {}),
@@ -6734,6 +6748,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
               options: question.options.map(option => this.redact(option)),
             })),
           ).data
+          if (row.suggestedQuestions) row.suggestedItemId = suggestedItemId.safeParse(this.redact(update.messageId)).data
         }
         staticUnchanged = true
         break

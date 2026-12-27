@@ -211,7 +211,7 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
       <OverviewAgentSection rows={roster.children} unread={earlierAgents} onShowAll={() => setAllAgents(true)} {...agentSection} />
       <OverviewPendingSection
         approvals={approvals}
-        questions={detail?.questions ?? []}
+        questions={detail?.questions?.filter(item => !item.asyncReply) ?? []}
         proposals={proposals}
         onApproval={id => {
           shell.selectApproval(id)

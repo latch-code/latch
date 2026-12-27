@@ -25,6 +25,17 @@ import { startTestHost } from './helpers/host.ts'
 const { setKnownSecrets } = files
 
 describe('explicit on-demand conversation references', () => {
+  it('never treats quoted async question text as a grant or falls back to a past turn', () => {
+    const marker = referenceMarker(randomUUID())
+    const rows: Message[] = [
+      { id: 'prompt', role: 'user', text: marker, turnId: 'first' },
+      { id: 'question', role: 'assistant', text: marker },
+      { id: 'answer', role: 'user', text: '> ' + marker + '\n\nYes', questionReplyTo: 'question', turnId: 'next' },
+    ]
+    expect(selectConversationText(rows, 'prompt')).toEqual([])
+    expect(selectConversationText(rows, 'all')).toHaveLength(3)
+    expect(selectConversationText(rows.slice(0, 2), 'prompt')).toMatchObject([{ id: 'prompt' }])
+  })
   it('keeps source privacy from the personal or agent identity, even without a separate private flag', () => {
     const ordinary = { id: 'source' }
     const publicAtHost = () => false
