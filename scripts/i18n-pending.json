@@ -1,1 +1,16 @@
-{}
+{
+  "apps/web/src/agents/AgentsPage.tsx": 1,
+  "apps/web/src/agents/rooms/AgentRoomComposer.tsx": 1,
+  "apps/web/src/agents/rooms/AgentRoomCreateDialog.tsx": 1,
+  "apps/web/src/agents/rooms/AgentRoomDeleteDialog.tsx": 2,
+  "apps/web/src/agents/rooms/AgentRoomDrawer.tsx": 8,
+  "apps/web/src/agents/rooms/AgentRoomView.tsx": 8,
+  "apps/web/src/agents/rooms/roomsModel.ts": 6,
+  "apps/web/src/components/RemoteProviderForm.tsx": 1,
+  "apps/web/src/settings/AboutSettings.tsx": 1,
+  "apps/web/src/settings/TeamPresetsSettings.tsx": 4,
+  "apps/web/src/shell/ConversationHeader.tsx": 2,
+  "apps/web/src/shell/useShellLayout.tsx": 1,
+  "apps/web/src/teams/presets.ts": 4,
+  "apps/desktop/src/ssh-control.cjs": 2
+}
