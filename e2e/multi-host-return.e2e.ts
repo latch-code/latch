@@ -257,6 +257,10 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect(await mac.locator('.transcript').innerText()).not.toContain('已休眠')
       await shell.screenshot({ path: join(SHOTS, 'widget-after.png'), animations: 'disabled' })
 
+      // A fresh conversation starts with its side panel closed.
+      const toggle = mac.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
+      if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
+      await expect.poll(() => toggle.getAttribute('aria-pressed')).toBe('true')
       // A plugin's page beside the conversation runs on too.
       await mac.getByRole('button', { name: '打开面板', exact: true }).filter({ visible: true }).click()
       await shell.getByRole('menu', { name: '打开面板', exact: true }).getByRole('menuitem', { name: '计数面板' }).click()
