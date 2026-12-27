@@ -60,7 +60,7 @@ export type Left =
       schedules?: boolean | undefined
       topics?: boolean | undefined
     }
-  | { kind: 'start' }
+  | { kind: 'start'; projectId?: string }
 
 /**
  * Going to a place: back to the session it was left on while that session is still its own and not archived (Code also
@@ -88,7 +88,8 @@ export function spaceMove({
     left?.kind === 'session' ? tasks.find(task => task.id === left.id && spaceOf(task) === target && !task.archived) : undefined
   const opening = (id: string | null) => (id === selectedId ? {} : { choose: id })
   if (target === 'code') {
-    if (left?.kind === 'start') return { route: { entry: 'sessions', start: true } }
+    if (left?.kind === 'start')
+      return { route: { entry: 'sessions', start: true, ...(left.projectId ? { projectId: left.projectId } : {}) } }
     const here = selected && spaceOf(selected) === 'code' ? selected.id : undefined
     return { route: { entry: 'sessions' }, ...opening(here ?? session?.id ?? null) }
   }
@@ -146,6 +147,14 @@ export function focusOverviewDraft(frame: HTMLElement | null): boolean {
 /** Whether the home was showing over the open session when this tab last drew Code; kept for the tab, per device. */
 const homeKey = (api: HostRef, deviceId: string) => `latch.home.${storageScope(api)}.${deviceId}`
 
+export function readHomeProject(api: HostRef, deviceId: string): string | undefined {
+  try {
+    return sessionStorage.getItem(homeKey(api, deviceId) + '.project') || undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function readHomeShown(api: HostRef, deviceId: string): boolean {
   try {
     return sessionStorage.getItem(homeKey(api, deviceId)) === '1'
@@ -154,8 +163,10 @@ export function readHomeShown(api: HostRef, deviceId: string): boolean {
   }
 }
 
-export function writeHomeShown(api: HostRef, deviceId: string, shown: boolean): void {
+export function writeHomeShown(api: HostRef, deviceId: string, shown: boolean, projectId?: string): void {
   try {
+    if (shown && projectId) sessionStorage.setItem(homeKey(api, deviceId) + '.project', projectId)
+    else sessionStorage.removeItem(homeKey(api, deviceId) + '.project')
     if (shown) sessionStorage.setItem(homeKey(api, deviceId), '1')
     else sessionStorage.removeItem(homeKey(api, deviceId))
   } catch {
@@ -221,7 +232,7 @@ export function useSpaces({
   useEffect(() => {
     if (!agents) return
     if (route.start) {
-      left.current.code = { kind: 'start' }
+      left.current.code = { kind: 'start', ...(route.projectId ? { projectId: route.projectId } : {}) }
       return
     }
     if (route.entry === 'sessions' && selectedId !== null) left.current[space] = { kind: 'session', id: selectedId }
@@ -235,7 +246,7 @@ export function useSpaces({
         topics: route.topics,
       }
     }
-  }, [agents, space, route.entry, route.myAgent, route.roomId, route.schedules, route.topics, route.start, selectedId])
+  }, [agents, space, route.entry, route.myAgent, route.roomId, route.schedules, route.topics, route.start, route.projectId, selectedId])
   const goSpace = (target: Space) => {
     if (target === 'agents' && !agents) return
     leave()

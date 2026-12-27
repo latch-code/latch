@@ -531,6 +531,13 @@ button.prompt-chip {
   align-items: center;
   gap: var(--sp-6);
 }
+.composer-queue-note {
+  margin: 0;
+  padding: 0 var(--sp-12) var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
 .composer-command-hint {
   color: var(--muted);
 }
@@ -937,6 +944,30 @@ button.prompt-chip {
     padding-inline: var(--sp-2);
     gap: var(--sp-2);
     font-size: var(--fs-caption);
+  }
+}
+/* An unconfirmed permission keeps its whole label. Lose the model arrow and unused spacing first. */
+@container composer-stack (width < 400px) {
+  .composer-toolbar .composer-permission[data-amber] {
+    padding-inline: var(--sp-4);
+    gap: var(--sp-2);
+  }
+  .composer-toolbar:has(.composer-permission[data-amber]) .entry-picker:has(> .ui-value-picker-trail) {
+    padding-inline: var(--sp-2);
+    gap: var(--sp-2);
+  }
+  .composer-toolbar:has(.composer-permission[data-amber])
+    .entry-picker:has(> .ui-value-picker-trail)
+    > :is(.ui-value-picker-chevron, .ui-value-picker-lead, .ui-value-picker-value) {
+    display: none;
+  }
+}
+@container composer-stack (width < 360px) {
+  .composer-toolbar:has(.composer-permission[data-amber]) .composer-control[data-composer-control='harness'] {
+    min-width: 26px;
+  }
+  .composer-toolbar:has(.composer-permission[data-amber]) .model-level {
+    gap: var(--sp-2);
   }
 }
 @media (pointer: coarse) {
@@ -1475,6 +1506,8 @@ button.prompt-chip {
  * Each sits in a disclosure, which keeps its 8 above it only while it is open.
  */
 .composer-stack > .ui-collapse {
+  /* A stretched, closed row would still catch taps in the negative margin above the stack. */
+  align-self: start;
   margin-top: calc(-1 * var(--stack-gap));
 }
 .composer-stack > .ui-collapse > .ui-collapse-inner > :first-child {

@@ -161,7 +161,7 @@ function readAttempt(api: HostRef, deviceId: string, key: string, hostId: string
   }
 }
 
-export function useRoomCreateDraft(snapshot?: AppSnapshot): RoomCreateDraftState {
+export function useRoomCreateDraft(snapshot?: AppSnapshot, initialWorkspaceId?: string): RoomCreateDraftState {
   const api = useApi()
   const owner = storageOwner(api, snapshot)
   const deviceId = owner?.deviceId
@@ -177,7 +177,13 @@ export function useRoomCreateDraft(snapshot?: AppSnapshot): RoomCreateDraftState
     }
     if (!deviceId || !key || !hostId || store.state.saving || store.state.frozenAttempt) return
     const attempt = readAttempt(api, deviceId, key, hostId)
-    if (!attempt) return
+    if (!attempt) {
+      // A pending create, including one recovered after a reload, owns its original destination.
+      const current = store.state
+      if (initialWorkspaceId && !current.workspaceId && !current.title && current.selected === null)
+        updateRoomCreateDraft(api, { workspaceId: initialWorkspaceId })
+      return
+    }
     setState(api, current => ({
       ...current,
       frozenAttempt: attempt,
@@ -187,7 +193,7 @@ export function useRoomCreateDraft(snapshot?: AppSnapshot): RoomCreateDraftState
       worktree: attempt.worktree,
       syncRemoteReplies: attempt.syncRemoteReplies ?? true,
     }))
-  }, [api, authority, deviceId, key, hostId])
+  }, [api, authority, deviceId, key, hostId, initialWorkspaceId])
   return useSyncExternalStore(
     subscribe,
     () => storeOf(api).state,

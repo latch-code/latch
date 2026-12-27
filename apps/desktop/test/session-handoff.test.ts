@@ -839,6 +839,10 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
           return new Response('not found', { status: 404 })
         }),
       }
+      // Only the file survives a restart. The handler must recover the request id from a fresh trail.
+      const previous = createHandoffTrail({ directory })
+      await previous.mark({ sourceKey: 'sess-code', hostId: HOST_ID, hostName: '云端', mode: 'code', requestId: ids.code })
+      await previous.settled()
       const handler = createSessionHandoffHandler({
         senderOf: () => ({ kind: 'full' }),
         gestureOf: () => true,
@@ -856,7 +860,7 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
       expect(asked).toEqual([])
 
       // It did arrive: the mark becomes where it went, session and all.
-      await mark('sess-code', ids.code)
+      expect(await trailOf('sess-code')).toMatchObject({ unconfirmed: true })
       const arrived = await verify('sess-code')
       expect(arrived).toMatchObject({ ok: true, outcome: 'arrived', trail: { hostId: HOST_ID, mode: 'code', sessionId: 'sess_arrived' } })
       expect(await trailOf('sess-code')).not.toHaveProperty('unconfirmed')

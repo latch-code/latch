@@ -18,6 +18,7 @@ import {
   LiveChanges,
   Menu,
   MenuPanel,
+  Popover,
   PanelTabs,
   SegmentedControl,
   SelectButton,
@@ -73,6 +74,11 @@ function Actions() {
         </Cell>
       </Row>
       <Row label="悬停菜单">
+        <Cell caption="展开时挂载">
+          <Popover lazy label="项目操作" trigger={props => <Button {...props}>项目操作</Button>}>
+            <Button variant="ghost">查看任务</Button>
+          </Popover>
+        </Cell>
         <Cell caption="聚焦或悬停预览">
           <Menu
             previewOnHover

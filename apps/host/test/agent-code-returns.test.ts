@@ -177,6 +177,12 @@ test("a dispatched Code session's result comes back to the Agent's chat by itsel
   expect(turn.text).toContain('Retry timer fixed; tests pass.')
   // Not the person's own words, and the session now counts as having read outside content.
   expect(turn.personalChatInput).toBe('other')
+  await expect
+    .poll(async () => (await user.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.id === handoff.id)?.resultTurnRequestId)
+    .toBe(turn.requestId)
+  const limited = await host.enroll({ listener: 'unix', dataScope: 'files', scopes: ['view'] })
+  const shown = (await limited.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.id === handoff.id)
+  expect(shown?.resultTurnRequestId).toBeUndefined()
   expect(await readOutside(host, chat.sessionId)).toBe(true)
   // Nothing only a person's own turn may use is offered to it.
   expect(resultTurnTools).toHaveLength(1)
@@ -284,6 +290,7 @@ test("without a harnessId the Code session runs on the Host default, and a ceili
   expect(first.text).toContain('Retry timer fixed; tests pass.')
   expect(await deliveryState(host, handoff.id)).toBe('carried')
   expect(await held()).toMatchObject({ state: 'carried' })
+  expect((await user.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.id === handoff.id)?.resultTurnRequestId).toBeUndefined()
   expect((await held())?.reason).toBeUndefined()
   expect((await audit(host)).filter(record => record.action === 'handoff.delivered').map(record => record.detail.via)).toEqual(['person'])
 

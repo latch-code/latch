@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import { ExternalLink, FileDiff, FolderGit2, GitBranch, Hash, Terminal } from 'lucide-react'
 import type {
   AgentRoomDetail,
@@ -38,6 +38,7 @@ import { workStatus } from '../../sessions.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { findAgent } from '../model.ts'
+import { EXCHANGE_COPY } from '../collaboration/RoomExchange.tsx'
 import { RoomFiles } from './RoomFiles.tsx'
 import { RoomPersonText } from './RoomMessageText.tsx'
 import { RoomRemoteBadge } from './RoomRichCards.tsx'
@@ -292,7 +293,7 @@ function computeRoomDrawerMax(containerWidth: number): number {
   )
 }
 
-export type RoomDrawerMode = 'files' | 'structured' | 'changes' | 'logs'
+export type RoomDrawerMode = 'round' | 'files' | 'structured' | 'changes' | 'logs'
 
 interface BoundRoomSession {
   key: string
@@ -312,6 +313,7 @@ export function AgentRoomDrawer({
   inline = false,
   shell,
   detail,
+  collaboration,
   computers,
   selectedTarget,
   viewMode,
@@ -326,6 +328,7 @@ export function AgentRoomDrawer({
   inline?: boolean
   shell: ShellState
   detail: AgentRoomDetail
+  collaboration?: ReactNode
   computers?: readonly ComputerSummary[] | undefined
   selectedTarget: RoomInspectTarget | undefined
   viewMode: RoomDrawerMode
@@ -345,7 +348,8 @@ export function AgentRoomDrawer({
   const primedInlineRef = useRef(false)
   const [storedWidth, setStoredWidth] = useState<number | undefined>(() => readRoomDrawerWidth())
   const [shellWidth, setShellWidth] = useState<number>(() => (typeof window === 'undefined' ? 1200 : window.innerWidth))
-  const filesOpen = viewMode === 'files'
+  const roundOpen = viewMode === 'round'
+  const filesOpen = viewMode === 'files' || roundOpen
   const showSteps = viewMode === 'structured' || viewMode === 'logs'
   const canProxyRemote = shellComputers() !== null && !currentShell()?.remote
 
@@ -695,13 +699,15 @@ export function AgentRoomDrawer({
     { value: 'logs' as const, label: ROOM_COPY.viewLogs },
   ]
 
-  const drawerTitle = filesOpen
-    ? ROOM_COPY.roomFiles
-    : isCodeSession
-      ? activeTask?.title || activeTask?.id || ROOM_COPY.codeSessionBadge
-      : activeEntry
-        ? activeEntry.agentName
-        : ROOM_COPY.viewProcess
+  const drawerTitle = roundOpen
+    ? EXCHANGE_COPY.route
+    : filesOpen
+      ? ROOM_COPY.roomFiles
+      : isCodeSession
+        ? activeTask?.title || activeTask?.id || ROOM_COPY.codeSessionBadge
+        : activeEntry
+          ? activeEntry.agentName
+          : ROOM_COPY.viewProcess
   const drawerSub = filesOpen
     ? ''
     : isCodeSession
@@ -764,7 +770,7 @@ export function AgentRoomDrawer({
           </div>
         </div>
         <div className="agent-room-drawer-head-actions">
-          {(activeSid || !filesOpen) && (
+          {!roundOpen && (activeSid || !filesOpen) && (
             <SegmentedControl label={ROOM_COPY.viewMode} size="xs" value={viewMode} options={modeOptions} onValueChange={setViewMode} />
           )}
           <IconButton size="xs" icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={onClose} />
@@ -772,7 +778,9 @@ export function AgentRoomDrawer({
       </header>
 
       <div className="agent-room-drawer-body">
-        {filesOpen ? (
+        {roundOpen ? (
+          collaboration
+        ) : filesOpen ? (
           <RoomFiles
             open={active}
             room={room}

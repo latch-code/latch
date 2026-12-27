@@ -1,5 +1,5 @@
 import type { FileMention } from './file-refs.ts'
-import type { TaskMode } from './sessions.ts'
+import type { Message, TaskMode } from './sessions.ts'
 import type { ModelRef } from './settings.ts'
 
 /** What one handoff may carry. Text is counted in UTF-8 bytes by the Host. */
@@ -14,6 +14,13 @@ export const HANDOFF_LIMITS = {
   summaryChars: 16_000,
   evidence: 32,
 } as const
+
+/** A candidate still needs a Host delivery receipt for this source session. Referenced human input may also be marked other. */
+export function candidateResultRequestId(message: Message | undefined): string | undefined {
+  return message?.role === 'user' && message.personalChatInput === 'other' && !message.steered && !message.imported && !message.queuedAt
+    ? message.requestId
+    : undefined
+}
 
 /** SHA-256 of the UTF-8 text of a message, or of a file's bytes, in lowercase hex: the version the handoff names. */
 export type HandoffHash = string
@@ -74,6 +81,7 @@ export interface HandoffResult {
 
 /** A handoff as one reader sees it: fields of a session this reader may not read are left out. */
 export interface Handoff {
+  workItemId?: string
   id: string
   requestId: string
   sourceSessionId: string
@@ -175,6 +183,7 @@ export interface HandoffAgentDelivery {
 
 /** What the snapshot carries for handoffs of sessions the reader can see. */
 export interface HandoffSummary {
+  workItemId?: string
   id: string
   sourceSessionId: string
   targetSessionId?: string
@@ -190,5 +199,7 @@ export interface HandoffSummary {
   hasDeliveryDraft?: true
   /** For a Code session an Agent dispatched, once its result is back: whether the Agent has it yet. */
   agentDelivery?: HandoffAgentDelivery
+  /** Only when both ends are visible and the Host delivered a separate automatic input, never with a person's own message. */
+  resultTurnRequestId?: string
   updatedAt: string
 }

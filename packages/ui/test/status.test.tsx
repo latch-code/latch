@@ -398,6 +398,8 @@ describe('the status slot', () => {
       { duration: '0.12s', easing: token('--e-micro') },
     ])
     await screen.rerender(slot(1, 'time'))
+    expect(element().hasAttribute('data-shift')).toBe(true)
+    expect(element().querySelector('.ui-status-leaving > .ui-status-unread')).not.toBeNull()
     expect(element().querySelector('.ui-status-shown > .ui-status-time')).not.toBeNull()
     // A switch of session or a resynchronization changes the slot at once.
     await screen.rerender(slot(2, 'running'))

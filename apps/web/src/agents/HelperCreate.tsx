@@ -51,6 +51,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { computerLabel, computerName } from '../core/securityCopy.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { AgentCreationToken } from '../core/agentCreation.ts'
+import { conflictingAgentName } from './RoleTrial.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { PersonalSkills, personalSkillProblem } from './PersonalSkills.tsx'
 import { AgentCapabilities, DELEGATION_COPY, WriteNotice } from './AgentForm.tsx'
@@ -1048,6 +1049,7 @@ export function HelperCreate({
 
   const activeAvatar = draft?.avatar ?? (activeTemplate ? templateAvatar(activeTemplate) : firstFace(chosen?.card, agents))
   const DutyField = activeTemplate || reusing ? TextAreaField : TextField
+  const conflict = !workComputer ? conflictingAgentName(name, agents) : undefined
   const identity = (
     <div className="helper-who">
       <DraftAvatarPicker
@@ -1073,6 +1075,11 @@ export function HelperCreate({
             setName(event.target.value)
           }}
         />
+        {conflict && (
+          <p className="collab-warn" role="alert">
+            {conflict}
+          </p>
+        )}
         <DutyField
           className="helper-who-duty"
           label={COPY.duty}
@@ -1155,9 +1162,11 @@ export function HelperCreate({
         : COPY.empty
     : !name.trim()
       ? COPY.nameRequired
-      : harness.skills
-        ? personalSkillProblem(effectiveDraft.ownSkills ?? [])
-        : undefined
+      : conflict
+        ? conflict
+        : harness.skills
+          ? personalSkillProblem(effectiveDraft.ownSkills ?? [])
+          : undefined
   const isolation = harness ? isolationBrief(harness) : undefined
   const defaults: AgentDraft | undefined = harness
     ? {
@@ -1206,6 +1215,13 @@ export function HelperCreate({
   const customFields = (
     <>
       <PersonaStudioFields
+        trialAvatar={catalog.features?.agentPersona && !workComputer ? activeAvatar : undefined}
+        trialAccess={{
+          project: catalog.workspaces.find(p => p.id === effectiveDraft.defaultProjectId)?.name,
+          dispatch: dispatchMode,
+          consult: canDelegateTools && effectiveDraft.canConsultLocal ? 'local' : 'off',
+          external: false,
+        }}
         compact
         name={name}
         description={description}

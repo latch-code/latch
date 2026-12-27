@@ -15,6 +15,8 @@ import {
 } from './handoffs.ts'
 import { FEEDBACK_CHECK_CHARS, FEEDBACK_CHECKS, FEEDBACK_COMMENT_CHARS, FEEDBACK_COMMENTS, type PrFollowNews } from './pr-follow.ts'
 import { derivedUuid } from './teams.ts'
+import { batchResultRequestId, resultRequestId } from './agent-return-id.ts'
+export { resultRequestId } from './agent-return-id.ts'
 
 /** Turns an Agent's chat is given its code results in, in any hour; beyond them the result waits for the person's turn. */
 export const MAX_RESULT_TURNS_PER_HOUR = 12
@@ -255,12 +257,6 @@ export function newsRequestId(handoffId: string, noticeAt: string): string {
   return derivedUuid(['agent-pr-news', handoffId, noticeAt])
 }
 
-/** The request ID the result turn is sent with: fixed per handoff, so a retry or a restart finds the turn it sent. */
-export function resultRequestId(handoffId: string): string {
-  const hex = sha256Hex(canonicalJson(['agent-code-result', handoffId]))
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
-}
-
 /** What an Agent is handed as a turn of its own: a returned result, or news of its Code session's pull request. */
 export type AgentTurnItem = HandoffDelivery | HandoffPrNews
 /** What waits for the person's next turn in an Agent's chat. */
@@ -284,11 +280,11 @@ interface Turn {
 }
 
 /** Carry is claimed by the person's own turn, independently per result. A sending group is reconciled before any fresh work. */
-function resultTurns(handoffs: Handoffs): Turn[] {
+function resultTurns(handoffs: Handoffs, accepts: AgentCodeReturnsOptions['accepts']): Turn[] {
   const groups = new Map<string, HandoffDelivery[]>()
   for (const item of handoffs.deliveries()) {
     const key =
-      item.batchId && item.state !== 'carry'
+      item.batchId && item.state !== 'carry' && accepts?.(item) !== false
         ? canonicalJson([item.batchId, item.agentId, item.deviceId, item.sourceSessionId, item.state])
         : item.id
     const group = groups.get(key)
@@ -300,9 +296,7 @@ function resultTurns(handoffs: Handoffs): Turn[] {
     const batch = item.state === 'carry' ? undefined : item.batchId
     const ids = items.map(entry => entry.id)
     // Deletion can remove even the first member while the answer is unknown. The remaining receipts still name the same turn.
-    const requestId = batch
-      ? derivedUuid(['agent-code-result-batch', batch, item.agentId, item.deviceId, item.sourceSessionId])
-      : resultRequestId(item.id)
+    const requestId = batch ? batchResultRequestId(batch, item.agentId, item.deviceId, item.sourceSessionId) : resultRequestId(item.id)
     return {
       item,
       key: batch ? 'batch:' + requestId : 'result:' + item.id,
@@ -312,6 +306,8 @@ function resultTurns(handoffs: Handoffs): Turn[] {
       carry: (personTurnId, step) => handoffs.carryDelivery(item.id, personTurnId, step),
       ...(batch ? { batchId: batch } : {}),
       live: sending => {
+        // Re-check the entire batch right up to the send. Regroup on the next pass if one sibling became private.
+        if (accepts && !items.every(accepts)) return items.length > 1 ? 'later' : 'gone'
         if (!batch || !sending) return 'ready'
         if (handoffs.batchWaiting(batch)) return 'later'
         const present = new Set(
@@ -342,6 +338,8 @@ export interface AgentCodeReturnsOptions {
    * is no more, or it works on another computer; `later` the Host cannot tell yet.
    */
   chat(agentId: string, sessionId: string): 'ready' | 'gone' | 'later'
+  /** A later turn or reassignment can make a previously shareable target private. */
+  accepts?: (item: AgentTurnItem) => boolean
   /**
    * Whether PR news may still go to its Agent at all: `gone` once its GitHub switch is off or the follow it was read
    * under is off or no longer live; `later` while the Host cannot tell.
@@ -423,7 +421,11 @@ export class AgentCodeReturns {
   carryFor(sessionId: string, agentId: string): CarriedItem[] {
     const { handoffs } = this.options
     const waits = (item: AgentTurnItem) =>
-      item.state === 'carry' && item.turn === undefined && item.sourceSessionId === sessionId && item.agentId === agentId
+      item.state === 'carry'
+      && item.turn === undefined
+      && item.sourceSessionId === sessionId
+      && item.agentId === agentId
+      && this.options.accepts?.(item) !== false
     return [
       ...handoffs
         .deliveries()
@@ -472,7 +474,7 @@ export class AgentCodeReturns {
     }
     const { handoffs } = this.options
     const turns: Turn[] = [
-      ...resultTurns(handoffs),
+      ...resultTurns(handoffs, this.options.accepts),
       ...handoffs.prNewsDeliveries().map(item => ({
         item,
         key: `news:${item.id}`,
@@ -481,7 +483,7 @@ export class AgentCodeReturns {
         move: (from: readonly HandoffDeliveryState[], to: HandoffDeliveryState) =>
           handoffs.movePrNews(item.id, item.news.noticeAt, from, to),
         carry: (requestId: string, step: CarryStep) => handoffs.carryPrNews(item.id, item.news.noticeAt, requestId, step),
-        live: () => this.options.newsLive(item),
+        live: () => (this.options.accepts?.(item) === false ? ('gone' as const) : this.options.newsLive(item)),
         what: 'PR 消息',
       })),
     ]

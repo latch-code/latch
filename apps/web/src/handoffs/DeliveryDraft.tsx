@@ -340,6 +340,15 @@ function LiveDraft({
   const busy = !!state?.running || delivery.writing !== undefined || delivery.pending.size > 0 || pull.creating
   const unknown = !!delivery.unknown || !!pull.unknown
   const locked = running !== undefined || unknown
+  const original = delivery.unknown?.kind === 'commit' ? delivery.unknown.body.message : undefined
+  const heldText = unknown
+    ? {
+        ...text,
+        commitMessage: typeof original === 'string' ? original : text.commitMessage,
+        prTitle: pull.unknown?.body.title ?? text.prTitle,
+        prBody: pull.unknown?.body.body ?? text.prBody,
+      }
+    : text
   const hold = state ? deliveryHold(state) : undefined
   // The repository could not be read, or this device may not read its files: nothing can be pressed, and this says why.
   const unread = delivery.read.kind === 'denied' ? 'file-scope' : delivery.read.kind === 'failed' ? delivery.read.code : undefined
@@ -406,7 +415,7 @@ function LiveDraft({
   const retry = async () => {
     const kind = delivery.unknown?.kind
     const end = await delivery.writes.retry()
-    if (end === 'done' && kind) await press(kind === 'commit' ? 'push' : 'pr')
+    if (end === 'done' && kind && delivery.ownsUnknown) await press(kind === 'commit' ? 'push' : 'pr')
   }
 
   const prRow = pr && (
@@ -567,7 +576,7 @@ function LiveDraft({
   return (
     <DraftFields
       draft={draft}
-      text={text}
+      text={heldText}
       locked={locked}
       lines={lines}
       actions={actions}

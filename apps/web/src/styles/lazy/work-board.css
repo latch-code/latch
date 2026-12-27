@@ -1121,6 +1121,18 @@
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
   }
+  .work-board-proposal-line.work-board-proposal-target {
+    color: var(--ink-2);
+    padding: var(--sp-8) var(--sp-12);
+    background: var(--sunken);
+    border-radius: var(--r-8);
+    overflow-wrap: anywhere;
+  }
+  .work-board-proposal-target strong {
+    font-weight: 500;
+    color: var(--ink);
+    min-width: 0;
+  }
   .work-board-card[data-kind='proposal'] > .work-board-proposal-line {
     flex-wrap: nowrap;
     padding: 0 var(--sp-12) var(--sp-6);

@@ -69,6 +69,20 @@ export interface LayerPlacement {
   anchor?: ((trigger: HTMLElement) => HTMLElement) | undefined
 }
 
+// The stable trigger callbacks must not close over an old owner's listener and the app state it captured.
+function useLayerNotifications(open: boolean, onOpenChange?: (open: boolean) => void) {
+  const notify = useRef(onOpenChange)
+  useLayoutEffect(() => {
+    notify.current = onOpenChange
+  })
+  const reported = useRef(false)
+  useEffect(() => {
+    if (reported.current === open) return
+    reported.current = open
+    notify.current?.(open)
+  }, [open])
+}
+
 /**
  * Open state of a layer pinned to a trigger: it is shown in the top layer (so no scrolling list or dialog clips it),
  * placed 6px from the trigger, and closed by a press outside, a scroll that moves the trigger (not one that only
@@ -87,16 +101,7 @@ function useLayer(
   // under the row, from the keyboard). Focus goes back to what had it in the row.
   const [from, setFrom] = useState<{ row: HTMLElement; point?: { x: number; y: number }; focus: HTMLElement | null } | null>(null)
   // The owner hears every opening and closing, whatever caused it (the trigger, a choice, a press outside, Escape).
-  const notify = useRef(onOpenChange)
-  useLayoutEffect(() => {
-    notify.current = onOpenChange
-  })
-  const reported = useRef(false)
-  useEffect(() => {
-    if (reported.current === open) return
-    reported.current = open
-    notify.current?.(open)
-  }, [open])
+  useLayerNotifications(open, onOpenChange)
   // Shown before it is placed: a hidden popover has no size to measure.
   useLayoutEffect(() => {
     const element = layer.current
@@ -178,7 +183,8 @@ function useContextGesture(
     let start: { x: number; y: number } | null = null
     let held = false
     // A press and hold also fires contextmenu on some touch browsers, and the key fires it after keydown.
-    let opened = 0
+    // The first gesture can arrive within 600 ms of page creation. Only suppress a real duplicate.
+    let opened = Number.NEGATIVE_INFINITY
     const focusIn = () =>
       document.activeElement instanceof HTMLElement && row.contains(document.activeElement) ? document.activeElement : null
     const open = (point: { x: number; y: number } | undefined, focus: HTMLElement | null) => {
@@ -1718,6 +1724,7 @@ export function PickerSheetBody<T extends string>({
 export function Popover({
   label,
   title,
+  lazy = false,
   trigger,
   children,
   size = 'sm',
@@ -1729,6 +1736,8 @@ export function Popover({
   /** The sheet's title on phones, for example the label with a count. */
   title?: ReactNode
   trigger: (props: MenuTriggerProps) => ReactNode
+  /** Mount a stateless choice panel when opened and release it after the closing transition. */
+  lazy?: boolean
   /** The content; a control in it that is done closes the layer with useLayerClose. */
   children: ReactNode
   /** The layer's width, a step of the scale. */
@@ -1739,7 +1748,8 @@ export function Popover({
 }) {
   const phone = useMediaQuery(PHONE_QUERY)
   const { trigger: triggerRef, layer, open, setOpen, close } = useLayer(placement, onOpenChange)
-  const content = (
+  const { present } = usePresence(!lazy || open, phone ? MOTION.sheetExit : MOTION.enterExit)
+  const content = present && (
     <LayerClose.Provider
       value={() => {
         close(true)

@@ -97,13 +97,22 @@ public struct PhoneWorkProposalSummary: Equatable, Sendable, Identifiable {
     public let external: Bool
     public let isPrivate: Bool
     public let goal: String?
-    public let entries: [PhoneWorkProposalEntry]
+    public private(set) var entries: [PhoneWorkProposalEntry]
     public let change: PhoneWorkCardChangeProposal?
     public let revision: UInt64
     public let updatedAt: Date
 
     public var pendingEntries: [PhoneWorkProposalEntry] {
         entries.filter { $0.state == "pending" }
+    }
+
+    /** Keep Host indexes unchanged. They identify the original slots even when other projects are hidden. */
+    public func scoped(to project: String) -> Self? {
+        guard kind == .todo, PhoneProject.valid(project),
+              Set(entries.map(\.index)).count == entries.count else { return nil }
+        var scoped = self
+        scoped.entries = pendingEntries.filter { $0.projectId == project }
+        return scoped.entries.isEmpty ? nil : scoped
     }
 
     public var displayTitle: String {

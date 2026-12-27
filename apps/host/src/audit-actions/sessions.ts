@@ -12,6 +12,20 @@ const attachmentEvent = z.strictObject({
 
 /** Sessions: prompts, queue, questions, attachments, approvals, cancels and full-access starts. */
 export const SESSION_ACTIONS = {
+  'agent.session.inspected': z.strictObject({
+    customAgentId: opaqueId,
+    projectId: opaqueId,
+    targetSessionId: opaqueId,
+    part: z.enum(['summary', 'changes', 'recent_turns']),
+  }),
+  'agent.session.follow': z.strictObject({
+    customAgentId: opaqueId,
+    projectId: opaqueId,
+    operation: z.enum(['start', 'stop', 'ack']),
+    count,
+    events: z.enum(['result', 'attention', 'both']),
+    duration: z.enum(['once', 'task', 'manual']),
+  }),
   'agent.chat.history-searched': z.strictObject({ sessionId: opaqueId }),
   'agent.chat.project-sessions-read': z.strictObject({ sessionId: opaqueId, projectId: opaqueId.optional() }),
   'agent.chat.code-session-inspected': z.strictObject({
@@ -34,6 +48,7 @@ export const SESSION_ACTIONS = {
 
   /** A handoff is on record before its target starts; the materials and requirements are only counted and hashed. */
   'handoff.created': z.strictObject({
+    itemId: opaqueId.optional(),
     handoffId: opaqueId,
     sourceSessionId: opaqueId,
     target: z.enum(['new-session', 'session']),

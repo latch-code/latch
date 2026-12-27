@@ -11,6 +11,7 @@ import {
   type SessionReviewerRequest,
   type TaskSummary,
 } from '@latch-code/protocol'
+import { sameData } from '../conversation.ts'
 import { harnessName } from '../composerChoice.ts'
 
 export interface ReviewerOption {
@@ -53,8 +54,9 @@ export function listReviewerOptions(
   snapshot: Pick<AppSnapshot, 'demo' | 'device' | 'customAgents' | 'generalAgent'>,
   catalog: HostCatalog | null | undefined,
   source: Pick<TaskSummary, 'harnessId' | 'providerId' | 'model' | 'agent' | 'generalChat'> | null | undefined,
+  previous?: ReviewerOption[],
 ): ReviewerOption[] {
-  if (!catalog || !source) return []
+  if (!catalog || !source) return previous?.length === 0 ? previous : []
   const options: ReviewerOption[] = []
 
   for (const harness of catalog.harnesses) {
@@ -101,7 +103,9 @@ export function listReviewerOptions(
     }
   }
 
-  return options
+  // Recompute with the current authority first. Reuse only identical choices, down to
+  // the actual request and the harness metadata shown by an already open menu.
+  return previous && sameData(options, previous) ? previous : options
 }
 
 /** Zero-config default reviewer: prefers another ready Harness family before falling back to an isolated fresh context. */
@@ -110,12 +114,18 @@ export function defaultReviewerFor(
   catalog: HostCatalog | null | undefined,
   source: Pick<TaskSummary, 'harnessId' | 'providerId' | 'model' | 'agent' | 'generalChat'> | null | undefined,
 ): ReviewerOption | undefined {
-  const options = listReviewerOptions(snapshot, catalog, source)
-  if (!options.length || !source) return undefined
+  return chooseDefaultReviewer(listReviewerOptions(snapshot, catalog, source), source?.harnessId, catalog?.defaults?.harnessId)
+}
+
+export function chooseDefaultReviewer(
+  options: readonly ReviewerOption[],
+  sourceId: string | undefined,
+  defaultId: string | undefined,
+): ReviewerOption | undefined {
+  if (!options.length) return undefined
   const harnessOptions = options.filter(option => option.kind === 'harness')
-  const others = harnessOptions.filter(option => option.harnessId !== source.harnessId)
+  const others = harnessOptions.filter(option => option.harnessId !== sourceId)
   if (others.length) {
-    const defaultId = catalog?.defaults?.harnessId
     return (
       (defaultId ? others.find(option => option.harnessId === defaultId) : undefined)
       ?? others.find(option => option.harness?.capabilities.models.owner !== 'latch')

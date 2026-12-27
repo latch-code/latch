@@ -115,6 +115,8 @@ export interface WorkProposalEntryEdit {
  * edited, become unstarted 待办 in one write. A change: it is made to its card.
  */
 export interface WorkProposalAcceptInput {
+  /** A project view may act only on entries belonging to that same project. */
+  expectedWorkspaceId?: string
   requestId: string
   baseRevision: number
   entries?: WorkProposalEntryEdit[]
@@ -122,6 +124,8 @@ export interface WorkProposalAcceptInput {
 
 /** `POST /link/api/work/proposals/:id/dismiss`: the entries named, or (absent) everything still pending. */
 export interface WorkProposalDismissInput {
+  /** Refuse a stale project view even when the proposal contains entries in several projects. */
+  expectedWorkspaceId?: string
   requestId: string
   baseRevision: number
   entries?: number[]

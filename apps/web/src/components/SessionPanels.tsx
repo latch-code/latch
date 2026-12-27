@@ -138,6 +138,7 @@ function useStarted(showing: boolean): boolean {
  * files, then 「+」 with everything else this session can open. With no tab open it shows those choices.
  */
 export const SessionPanels = memo(function SessionPanels({
+  integratedFiles = false,
   open = [],
   active,
   choices,
@@ -194,6 +195,8 @@ export const SessionPanels = memo(function SessionPanels({
 }: {
   /** The tabs open here, in order; only those this session can show. */
   open?: readonly PanelKey[]
+  /** The enclosing project tab already names the tree. Open files still get their own strip. */
+  integratedFiles?: boolean
   /** The selected one; an active file stands over it. */
   active?: PanelKey | undefined
   /** What 「+」 and the empty panel offer; without it there is no 「+」. */
@@ -416,25 +419,32 @@ export const SessionPanels = memo(function SessionPanels({
     && !showingApp
   return (
     <div className="session-panels">
-      <PanelTabs
-        label={COPY.tabs}
-        className="session-panel-strip"
-        value={value}
-        tabs={tabs}
-        onValueChange={next => onSurface?.(next.startsWith('file:') ? { kind: 'file', id: next.slice(5) } : surfaceOf(next as PanelKey))}
-        onClose={next => {
-          if (next.startsWith('file:')) onCloseFile?.(next.slice(5))
-          else onCloseTab?.(next as PanelKey)
-        }}
-        {...(choices && choices.length > 0 && onChoose
-          ? { add: <PanelAddMenu recent={recentFile} choices={choices} onChoose={choose} trigger={addTrigger} shortcut={addShortcut} /> }
-          : {})}
-        actions={
-          !empty && onExpand ? (
-            <IconButton size="xs" icon={expanded ? Minimize2 : Maximize2} label={expanded ? COPY.restore : COPY.fill} onClick={onExpand} />
-          ) : undefined
-        }
-      />
+      {(!integratedFiles || tabs.length !== 1 || !showing('files')) && (
+        <PanelTabs
+          label={COPY.tabs}
+          className="session-panel-strip"
+          value={value}
+          tabs={tabs}
+          onValueChange={next => onSurface?.(next.startsWith('file:') ? { kind: 'file', id: next.slice(5) } : surfaceOf(next as PanelKey))}
+          onClose={next => {
+            if (next.startsWith('file:')) onCloseFile?.(next.slice(5))
+            else onCloseTab?.(next as PanelKey)
+          }}
+          {...(choices && choices.length > 0 && onChoose
+            ? { add: <PanelAddMenu recent={recentFile} choices={choices} onChoose={choose} trigger={addTrigger} shortcut={addShortcut} /> }
+            : {})}
+          actions={
+            !empty && onExpand ? (
+              <IconButton
+                size="xs"
+                icon={expanded ? Minimize2 : Maximize2}
+                label={expanded ? COPY.restore : COPY.fill}
+                onClick={onExpand}
+              />
+            ) : undefined
+          }
+        />
+      )}
       {changes && changesStarted && (
         <div className="session-panel-changes" hidden={!showing('changes')}>
           {changes}

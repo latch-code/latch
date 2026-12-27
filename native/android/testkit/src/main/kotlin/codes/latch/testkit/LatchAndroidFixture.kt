@@ -28,6 +28,11 @@ import codes.latch.core.TranscriptTurnProjector
 import codes.latch.core.P256Certificate
 import codes.latch.core.P256Crypto
 import codes.latch.core.PreparedNativeDevice
+import codes.latch.core.ProjectRequests
+import codes.latch.core.FollowSource
+import codes.latch.core.SessionFollows
+import codes.latch.core.PersonalAgentChats
+import codes.latch.core.AgentCommand
 import codes.latch.core.RelayPassCodec
 import codes.latch.core.RelayTransportProfile
 import kotlinx.coroutines.CompletableDeferred
@@ -37,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -100,6 +106,60 @@ fun main() {
     val operation = input["operation"]?.jsonPrimitive?.content ?: ""
     val output: JsonObject = runBlocking {
       when (operation) {
+        "outboxTimes" -> {
+          val stop = requireNotNull(ProjectRequests.stopTarget("running", "project-session", "first-run"))
+          var controls = true
+          var writes = true
+          var indexes = true
+          var cursors = true
+          var sameRequest = true
+          // Exercise both an immediate save (dynamic default equals the new value) and an older timestamp.
+          for (offset in listOf(0L, 2500L)) repeat(16) {
+            val control = stop.request(emptyList()).let { it.copy(createdAtMs = it.createdAtMs - offset) }
+            val action = OutboxCodec.encodeControls(listOf(control))
+            val writing = PendingWriteRecord("request", "prompt", "POST", "/link/api/tasks/case/prompt", "case", "Draft",
+              bodyJson = "{}", createdAtMs = System.currentTimeMillis() - offset)
+            val index = OutboxCodec.encodePendingIndex(listOf(writing))
+            val body = OutboxCodec.encodePendingBody(writing)
+            val cursor = codes.latch.core.AppliedSseCursor("case", "epoch", 12, updatedAtMs = System.currentTimeMillis() - offset)
+            val saved = codes.latch.core.EventCursorCodec.encode(listOf(cursor))
+            val recovered = stop.request(OutboxCodec.decodeControls(action))
+            controls = controls && "createdAtMs" in action.decodeToString() && recovered == control
+            sameRequest = sameRequest && recovered.copy(createdAtMs = control.createdAtMs) == control
+            indexes = indexes && "createdAtMs" in index.decodeToString() && OutboxCodec.decodePendingIndex(index).single() == writing.metadataIndexCopy()
+            writes = writes && "createdAtMs" in body.decodeToString() && OutboxCodec.decodePendingBody(body) == writing
+            cursors = cursors && "updatedAtMs" in saved.decodeToString() && codes.latch.core.EventCursorCodec.decode(saved)["case"] == cursor
+          }
+          val old = """{"items":[{"requestId":"legacy","kind":"cancel","targetId":"project-session","runId":"first-run"}]}"""
+          buildJsonObject {
+            put("controls", controls)
+            put("writes", writes)
+            put("indexes", indexes)
+            put("cursors", cursors)
+            put("sameRequest", sameRequest)
+            put("legacy", stop.request(OutboxCodec.decodeControls(old.encodeToByteArray())).requestId == "legacy")
+          }
+        }
+        "sessionEvidence" -> {
+          val original = input["messages"]!!.jsonArray.map { it.jsonObject }
+          val before = TranscriptTurnProjector.projectMessages(original)
+          val next = input["revised"]!!.jsonArray.map { it.jsonObject }
+          val current = TranscriptTurnProjector.projectMessages(next, previousTurns = before).single()
+          buildJsonObject {
+            put("replaced", current.contentVersion != before.single().contentVersion)
+            put("stable", TranscriptTurnProjector.projectMessages(next, listOf(current)).single() === current)
+            put("sessions", JsonArray(current.sessionEvidence.map { source ->
+              buildJsonObject {
+                put("id", source.sessionId)
+                put("part", source.part ?: "listed")
+                put("changed", source.changed("2026-12-03T23:00:00Z", "next"))
+              }
+            }))
+            put("eligible", JsonArray(input["candidates"]!!.jsonArray.map {
+              JsonPrimitive(codes.latch.core.SessionEvidence.eligible(it.jsonObject))
+            }))
+          }
+        }
         "questionProjection" -> {
           val gate = ConversationProjectionGate()
           val frames = input["frames"]!!.jsonArray.map { it.jsonObject }
@@ -234,7 +294,10 @@ fun main() {
     } else {
       listOfNotNull(e::class.simpleName, e.message, e.cause?.message).joinToString(":")
     }
-    System.err.println("Android native fixture rejected input ($stage,$reason)")
+    // Distinguish the individual assertions without logging request bodies or local paths.
+    val line = e.stackTrace.firstOrNull { it.fileName == "LatchAndroidFixture.kt" && it.lineNumber > 0 }?.lineNumber
+    val location = line?.let { " at LatchAndroidFixture.kt:$it" }.orEmpty()
+    System.err.println("Android native fixture rejected input ($stage,$reason)$location")
     exitProcess(1)
   }
 }
@@ -400,6 +463,357 @@ private fun handleTaskStream(input: JsonObject): JsonObject {
   }
 }
 
+private fun exercisesProjectProgress(view: JsonObject): Boolean {
+  val head = "\"pj-" + "a".repeat(32) + "-"
+  fun tail(words: String) = buildJsonObject {
+    put("id", "reply")
+    put("role", "assistant")
+    put("streaming", true)
+    put("text", words)
+  }
+  val rows = view["messages"]!!.jsonArray
+  val current = JsonObject(view + mapOf(
+    "readTag" to JsonPrimitive(head + "b".repeat(32) + "\""),
+    "messages" to buildJsonArray { rows.forEach { add(it) }; add(tail("一")) },
+  ))
+  val patch = JsonObject(view + mapOf(
+    "progress" to JsonPrimitive(true),
+    "readTag" to JsonPrimitive(head + "c".repeat(32) + "\""),
+    "messages" to buildJsonArray { add(tail("一二")) },
+  ))
+  val updated = ProjectRequests.resolved(current, patch)
+  val stop = requireNotNull(ProjectRequests.stopTarget("running", "project-session", "first-run"))
+  val original = stop.request(emptyList())
+  val recovered = OutboxCodec.decodeControls(OutboxCodec.encodeControls(listOf(original)))
+  check(stop.request(recovered) == original)
+  fun answer(run: String) = buildJsonObject {
+    put("accepted", true)
+    put("receipt", buildJsonObject {
+      put("runId", run)
+      put("sessionId", stop.session)
+      put("requestId", original.requestId)
+      put("outcome", "ended")
+    })
+  }
+  check(original.confirmsStop(answer("first-run")) && !original.confirmsStop(answer("next-run")))
+  check(!original.confirmsStop(buildJsonObject { put("accepted", false) }))
+  check(original.confirmsStop(buildJsonObject { put("accepted", true) }))
+  val next = requireNotNull(ProjectRequests.stopTarget("waiting-approval", "project-session", "next-run"))
+  check(next.pending(recovered) == null && next.request(recovered).requestId != original.requestId)
+  val targets = setOf("ses_here", "itm_review", "ses_other")
+  val mentionText = "Check #ses_here, #ses_here, #ses_here_more and #itm_review. #ses_hidden"
+  check(ProjectRequests.references(mentionText, false, null, targets) == ProjectRequests.References(
+    "Check #1, #1, #ses_here_more and #2. #ses_hidden", listOf("ses_here", "itm_review")
+  ))
+  check(ProjectRequests.references(mentionText, true, "ses_other", targets) == ProjectRequests.References(mentionText, listOf("ses_other")))
+  check(ProjectRequests.references(mentionText, true, "ses_hidden", targets).ids.isEmpty())
+  check(ProjectRequests.references(mentionText, true, null, targets).ids.isEmpty())
+  check(ProjectRequests.stopTarget("idle", "project-session", "first-run") == null)
+  check(ProjectRequests.stopTarget("running", "project-session", null) == null)
+  check(ProjectRequests.stopTarget("running", "project/session", "first-run") == null)
+  fun rejected(changed: JsonObject): Boolean = try {
+    ProjectRequests.resolved(current, changed)
+    false
+  } catch (failure: NativeException) { failure.code == NativeFailureCode.CHANGED_ELSEWHERE }
+  val lead = JsonObject(patch["coordinator"]!!.jsonObject + ("runId" to JsonPrimitive("another-run")))
+  return updated["messages"]!!.jsonArray == rows + tail("一二") && updated["memories"] == view["memories"] &&
+    rejected(JsonObject(patch + ("projectId" to JsonPrimitive("other")))) &&
+    rejected(JsonObject(patch + ("milestone" to JsonNull))) &&
+    rejected(JsonObject(patch + ("coordinator" to lead))) &&
+    rejected(JsonObject(patch + ("messages" to buildJsonArray { add(tail("一")); add(tail("二")) })))
+}
+
+private suspend fun exerciseProject(
+  workspace: LatchWorkspaceClient, project: String, input: JsonObject, harnessId: String,
+  agentId: String, workId: String, workPatched: JsonObject,
+): JsonObject {
+  fun plan(value: JsonObject) = ProjectRequests.plans(value["workProposals"]!!.jsonArray.first().jsonObject, setOf(project), true).single()
+  val pending = plan(workspace.getSnapshot())
+  val entries = workspace.projectPlan(pending)
+  val accept = entries.decision(setOf(1), true, "核对接受提议")
+  val answer = workspace.submitProject(accept)
+  val replayed = workspace.submitProject(accept)
+  val remaining = plan(workspace.getSnapshot())
+  val dismissal = workspace.projectPlan(remaining).decision(setOf(2), false, "核对忽略提议")
+  workspace.submitProject(dismissal)
+  workspace.submitProject(dismissal)
+  val states = workspace.getSnapshot()["workProposals"]!!.jsonArray.first().jsonObject["entries"]!!.jsonArray
+    .map { it.jsonObject["state"]!!.jsonPrimitive.content }
+  val reviewed = pending.entries.map { it.index } == listOf(1, 2) && pending.entries.all { it.prompt == null } &&
+    entries.entries.first().prompt == "核对手机重试" && answer["proposal"] == replayed["proposal"] &&
+    remaining.entries.single().index == 2 && states == listOf("pending", "accepted", "dismissed") &&
+    ProjectRequests.payload(accept.copy(workspaceId = "another")) == null && ProjectRequests.payload(dismissal.copy(path = accept.path)) == null
+  val discussion = input["discussion"]!!.jsonPrimitive.content
+  val roomBefore = workspace.projectRoom(project, discussion)
+  val post = ProjectRequests.roomMessage(project, discussion, buildJsonObject {
+    put("requestId", UUID.randomUUID().toString())
+    put("text", "核对项目交付记录")
+    put("targetAgentId", input["member"]!!)
+  }, "消息待核对")
+  val member = input["member"]!!.jsonPrimitive.content
+  val round = ProjectRequests.roomRound(project, discussion, listOf(member), listOf(member), "single", null, "核对项目交付记录", "核对发言")
+  val firstQuestion = "rmsg_" + "a".repeat(16)
+  val lastQuestion = "rmsg_" + "b".repeat(16)
+  val decisions = ProjectRequests.openQuestions(buildJsonObject {
+    put("id", lastQuestion)
+    put("authorAgentId", member)
+    put("earlier", JsonArray(listOf(
+      buildJsonObject { put("id", firstQuestion); put("authorAgentId", member); put("preview", "前一条") },
+      buildJsonObject { put("id", lastQuestion) },
+      buildJsonObject { put("id", "invalid") }
+    )))
+  })
+  check(decisions.map { it.id } == listOf(lastQuestion, firstQuestion))
+  val answerPrior = ProjectRequests.roomRound(project, discussion, listOf(member), emptyList(), "decision", decisions.last().id, "核对选择", "决定")
+  check(ProjectRequests.payload(answerPrior)?.get("replyToId") == JsonPrimitive(firstQuestion))
+  val resolvedKey = ProjectRequests.draftKey(discussion, requireNotNull(ProjectRequests.payload(answerPrior)))
+  check(resolvedKey == ProjectRequests.draftKey(discussion, "decision", firstQuestion))
+  check(resolvedKey != ProjectRequests.draftKey(discussion, "clarify", firstQuestion))
+  check(resolvedKey != ProjectRequests.draftKey(discussion, "decision", lastQuestion))
+  check(resolvedKey != ProjectRequests.draftKey(discussion, "single", firstQuestion))
+  val checkedRound = OutboxCodec.decodePendingBody(OutboxCodec.encodePendingBody(round))!!
+  check(ProjectRequests.payload(checkedRound)?.get("plan")?.jsonObject?.get("responders") == JsonArray(listOf(JsonPrimitive(member))))
+  check(ProjectRequests.payload(checkedRound.copy(workspaceId = "elsewhere")) == null)
+  val bad = requireNotNull(checkedRound.bodyJson).replace("\"single\"", "\"decision\"")
+  check(ProjectRequests.payload(checkedRound.copy(bodyJson = bad)) == null)
+  check(ProjectRequests.payload(post)?.get("targetAgentId") == input["member"])
+  val accepted = workspace.submitProject(round)
+  val againPost = workspace.submitProject(checkedRound)
+  val posted = workspace.projectRoom(project, discussion)["messages"]!!.jsonArray
+  val discussionSent = accepted["message"] == againPost["message"] &&
+    roomBefore["messages"]!!.jsonArray.none { it.jsonObject["text"] == JsonPrimitive("不能写到其他项目") } &&
+    posted.count { it.jsonObject["text"] == JsonPrimitive("核对项目交付记录") } == 1 &&
+    ProjectRequests.payload(post.copy(workspaceId = "elsewhere")) == null
+  val folders = workspace.projectDirectory(project, harnessId, null, "")
+  val root = folders["roots"]!!.jsonArray.single().jsonObject["id"]!!.jsonPrimitive.content
+  val page = workspace.projectDirectory(project, harnessId, root, "")
+  check(page["entries"]!!.jsonArray.any { it.jsonObject["name"]?.jsonPrimitive?.content == "项目记录.md" })
+  val text = workspace.projectText(project, harnessId, root, "", "项目记录.md")
+  fun write(revision: Int, method: String, path: String, fields: JsonObject) = ProjectRequests.write(project, method, path,
+    JsonObject(fields + mapOf("requestId" to JsonPrimitive(UUID.randomUUID().toString()), "baseRevision" to JsonPrimitive(revision))), "项目操作待确认")
+  val abandon = write(1, "POST", "coordinator/retire", buildJsonObject { put("abandonStart", true) })
+  val retry = OutboxCodec.decodePendingBody(OutboxCodec.encodePendingBody(abandon))!!
+  check(ProjectRequests.payload(retry)?.get("abandonStart") == JsonPrimitive(true))
+  check(ProjectRequests.payload(retry.copy(method = "DELETE", path = ProjectRequests.base(project) + "/coordinator")) == null)
+  check(ProjectRequests.payload(retry.copy(bodyJson = requireNotNull(retry.bodyJson).replace("true", "false"))) == null)
+  fun start(id: String, item: String?) = ProjectRequests.start(id, item, buildJsonObject {
+    put("requestId", UUID.randomUUID().toString())
+    put("mode", "agent")
+    put("workspaceId", id)
+    put("harnessId", harnessId)
+    put("prompt", "逐条核对")
+    if (item != null) put("worktree", false)
+    if (item != null) put("baseRevision", workPatched["item"]!!.jsonObject["revision"]!!)
+  }, "结果待确认")
+  val direct = start("default", null).copy(fromSessionList = true)
+  val recovered = OutboxCodec.decodePendingBody(OutboxCodec.encodePendingBody(direct))!!
+  check(recovered.fromSessionList && !OutboxCodec.decodePendingIndex(OutboxCodec.encodePendingIndex(listOf(direct))).single().fromSessionList)
+  val fromItem = start(project, workId)
+  val directId = workspace.submitProject(direct)["sessionId"]
+  val itemSession = workspace.submitProject(fromItem)["sessionId"]
+  val repeatedDirect = workspace.submitProject(recovered)["sessionId"]
+  val repeatedItem = workspace.submitProject(fromItem)["sessionId"]
+  val active = workspace.getSnapshot()
+  val linked = active["items"]!!.jsonArray.single { it.jsonObject["id"] == JsonPrimitive(workId) }.jsonObject["sessionIds"]!!.jsonArray
+  val placed = active["tasks"]!!.jsonArray.single { it.jsonObject["id"] == itemSession }.jsonObject["workspaceId"]
+  val startsReconciled = directId != null && itemSession != null && directId != itemSession && directId == repeatedDirect &&
+    itemSession == repeatedItem && linked.single() == itemSession && placed == JsonPrimitive(project) &&
+    ProjectRequests.payload(fromItem.copy(path = "/link/api/tasks")) == null && ProjectRequests.payload(direct.metadataIndexCopy()) == null
+  val chatVerified = exercisePersonalChat(workspace, agentId, harnessId)
+  val revision = input["scheduleVersion"]!!.jsonPrimitive.int.toLong()
+  val schedule = AgentCommand.Schedule(member, input["schedule"]!!.jsonPrimitive.content, revision, false)
+  val device = requireNotNull(workspace.currentLease).deviceId
+  val disable = schedule.pending(device, "等待确认")
+  val off = workspace.submitAgentCommand(disable)
+  check(off["enabled"] == JsonPrimitive(false) && off["revision"] == JsonPrimitive(revision + 1))
+  check(workspace.submitAgentCommand(disable) == off)
+  val conflict = runCatching { workspace.submitAgentCommand(schedule.copy(enabled = true).pending(device, "等待确认")) }.exceptionOrNull()
+  check((conflict as? NativeException)?.code == NativeFailureCode.CHANGED_ELSEWHERE)
+  val followVerified = exerciseFollow(workspace, agentId, project, requireNotNull(itemSession).jsonPrimitive.content)
+  val initial = workspace.projectDetail(project)
+  val preview = workspace.projectRole(project, agentId)
+  check(preview.keys == setOf("agentId","revision","content"))
+  val role = write(initial["revision"]!!.jsonPrimitive.int, "PUT", "coordinator", buildJsonObject {
+    put("roleRevision", preview["revision"]!!)
+    put("agentId", agentId)
+    put("sharePersonalMemory", false)
+    put("dispatchMode", "defaults")
+  })
+  workspace.submitProject(role)
+  val savedRole = ProjectRequests.payload(role) ?: error("No role")
+  check(ProjectRequests.payload(role.copy(bodyJson = JsonObject(savedRole + ("sharePersonalMemory" to JsonPrimitive(true))).toString())) == null)
+  val automatic = workspace.projectDetail(project)
+  check(automatic["coordinator"]!!.jsonObject["dispatchMode"] == JsonPrimitive("defaults"))
+  val ask = write(automatic["revision"]!!.jsonPrimitive.int, "PUT", "coordinator", buildJsonObject { put("dispatchMode", "always") })
+  val askBody = requireNotNull(ProjectRequests.payload(ask))
+  check(ProjectRequests.payload(ask.copy(bodyJson = JsonObject(askBody + ("dispatchMode" to JsonPrimitive("defaults"))).toString())) == null)
+  val change = workspace.submitProject(ask)
+  check(workspace.submitProject(ask) == change)
+  check(!ProjectRequests.confirmsWrite(ask, askBody, JsonObject(change + ("revision" to automatic["revision"]!!))))
+  check(!ProjectRequests.confirmsWrite(ask, askBody, JsonObject(change + ("revision" to JsonPrimitive("99")))))
+  check(!ProjectRequests.confirmsWrite(ask, askBody, JsonObject(change + ("auditMissing" to JsonPrimitive(false)))))
+  check(ProjectRequests.confirmsWrite(ask, askBody, JsonObject(change + ("auditMissing" to JsonPrimitive(true)))))
+  check(ProjectRequests.confirmsWrite(retry, requireNotNull(ProjectRequests.payload(retry)), buildJsonObject {
+    put("requestId", retry.requestId)
+    put("revision", 1)
+  }))
+  val bound = workspace.projectDetail(project)
+  check(bound["coordinator"]!!.jsonObject["dispatchMode"] == JsonPrimitive("always") && bound["milestone"] == automatic["milestone"])
+  val entry = write(bound["revision"]!!.jsonPrimitive.int, "POST", "memories", buildJsonObject { put("text", "仅本项目使用") })
+  workspace.submitProject(entry)
+  val updated = workspace.projectDetail(project)
+  val send = write(updated["revision"]!!.jsonPrimitive.int, "POST", "coordinator/messages", buildJsonObject {
+    put("milestone", updated["milestone"]!!)
+    put("prompt", "项目统筹验证")
+  })
+  val receipt = workspace.submitProject(send)
+  val session = receipt["sessionId"]!!.jsonPrimitive.content
+  val known = send.copy(expectedProjectSessionId = session)
+  val decoded = requireNotNull(OutboxCodec.decodePendingBody(OutboxCodec.encodePendingBody(known)))
+  check(decoded.expectedProjectSessionId == session && decoded.metadataIndexCopy().expectedProjectSessionId == null)
+  check(ProjectRequests.payload(ask.copy(expectedProjectSessionId = session)) == null)
+  val again = workspace.submitProject(decoded)
+  check(!ProjectRequests.confirmsWrite(decoded, requireNotNull(ProjectRequests.payload(decoded)), JsonObject(receipt + ("milestone" to JsonPrimitive(99)))))
+  val unconfirmed = try {
+    workspace.submitProject(decoded.copy(expectedProjectSessionId = "other"))
+    false
+  } catch (failure: NativeException) { failure.code == NativeFailureCode.RESULT_UNKNOWN }
+  check(unconfirmed)
+  var visible = workspace.projectDetail(project)
+  for (i in 0 until 100) {
+    if (visible["coordinator"]!!.jsonObject["status"] != JsonPrimitive("running")) break
+    delay(50)
+    visible = workspace.projectDetail(project)
+  }
+  val retire = write(visible["revision"]!!.jsonPrimitive.int, "POST", "coordinator/retire", buildJsonObject {})
+  workspace.submitProject(retire)
+  val next = workspace.projectDetail(project)
+  val prior = ProjectRequests.Page.history(next, true).single()
+  val past = workspace.projectDetail(project, prior)
+  val recent = JsonObject(past + mapOf("messages" to buildJsonArray { add(past["messages"]!!.jsonArray.last()) }, "hasOlder" to JsonPrimitive(true)))
+  val before = ProjectRequests.Page.older(recent) ?: error("No project history cursor")
+  val previous = workspace.projectDetail(project, before)
+  val archived = previous["messages"]!!.jsonArray.first().jsonObject["text"] == JsonPrimitive("项目统筹验证") &&
+    past["memories"]!!.jsonArray.isEmpty() && next["messages"]!!.jsonArray.isEmpty() && !prior.matches(next)
+  val mismatched = try {
+    workspace.projectDetail(project, prior.copy(project = "elsewhere"))
+    false
+  } catch (failure: NativeException) { failure.code == NativeFailureCode.INVALID_RECORD }
+  val cached = ProjectRequests.withoutProjectBodies(workspace.getSnapshot())
+  return buildJsonObject {
+    put("text", text)
+    put("archived", archived && mismatched)
+    put("progress", exercisesProjectProgress(visible))
+    put("released", preview["content"] == JsonPrimitive("简洁回答并先给结论") &&
+      bound["coordinator"]!!.jsonObject["sharedRole"] == JsonPrimitive("current"))
+    put("startsReconciled", startsReconciled)
+    put("chatVerified", chatVerified)
+    put("scheduleGuard", true)
+    put("followVerified", followVerified)
+    put("reviewedPlan", reviewed)
+    put("discussionSent", discussionSent)
+    put("remembered", visible["memories"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content == "仅本项目使用")
+    put("sameReceipt", receipt == again && receipt["requestId"] == JsonPrimitive(send.requestId))
+    put("expectedProject", visible["projectId"] == JsonPrimitive(project) && visible["coordinator"]!!.jsonObject["agentId"] == JsonPrimitive(agentId))
+    put("noLeak", cached["projectCoordinators"] == null && cached["agentRooms"] == null && cached["tasks"]!!.jsonArray.none { it.jsonObject["id"] == receipt["sessionId"] })
+    put("rejectedMixedRoute", ProjectRequests.payload(send.copy(workspaceId = "another")) == null &&
+      ProjectRequests.payload(send.copy(method = "PUT")) == null && ProjectRequests.payload(send.copy(requestId = UUID.randomUUID().toString())) == null)
+  }
+}
+
+private suspend fun exercisePersonalChat(workspace: LatchWorkspaceClient, agent: String, harness: String): Boolean {
+  val initial = workspace.getSnapshot()
+  check(PersonalAgentChats.slots(initial)[agent]?.phase == PersonalAgentChats.Phase.EMPTY)
+  val device = requireNotNull(workspace.currentLease).deviceId
+  val first = AgentCommand.First(agent, harness, "确认这次对话")
+  val send = first.pending(device, "等待确认")
+  check(AgentCommand.recover(send.metadataIndexCopy(), device) == null)
+  check(AgentCommand.recover(send, UUID.randomUUID().toString()) == null)
+  check(AgentCommand.recover(send.copy(requestId = UUID.randomUUID().toString()), device) == null)
+  check(AgentCommand.recover(send.copy(path = "/link/api/tasks/another/prompt"), device) == null)
+  check(AgentCommand.recover(send.copy(method = "DELETE"), device) == null)
+  val extra = JsonObject(NativeJson.decodeString(send.bodyJson!!).jsonObject + ("workspaceId" to JsonPrimitive("default")))
+  check(AgentCommand.recover(send.copy(bodyJson = extra.toString()), device) == null)
+  val restore = requireNotNull(OutboxCodec.decodePendingBody(OutboxCodec.encodePendingBody(send)))
+  val snapshot = workspace.submitAgentCommand(send)
+  val session = requireNotNull(PersonalAgentChats.slots(snapshot)[agent]?.sessionId)
+  check(PersonalAgentChats.slots(workspace.submitAgentCommand(restore))[agent]?.sessionId == session)
+  val task = snapshot["tasks"]!!.jsonArray.single { it.jsonObject["id"] == JsonPrimitive(session) }.jsonObject
+  val receipt = buildJsonObject { put("sessionId", session) }
+  check(!first.confirmed(send.requestId, JsonObject(receipt + ("requestId" to JsonPrimitive("different"))), snapshot))
+  check(!first.confirmed(send.requestId, buildJsonObject { put("sessionId", "elsewhere") }, snapshot))
+  val fakeId = UUID.randomUUID().toString()
+  val newer = JsonObject(task + ("id" to JsonPrimitive(fakeId)))
+  fun changed(key: String, value: kotlinx.serialization.json.JsonElement) = JsonObject(snapshot + (key to value))
+  check(PersonalAgentChats.slots(changed("tasks", JsonArray(listOf(newer, task))))[agent]?.sessionId == session)
+  check(PersonalAgentChats.slots(changed("tasks", JsonArray(listOf(newer))))[agent]?.phase == PersonalAgentChats.Phase.UNCONFIRMED)
+  for (probe in listOf("automationId", "roomOf", "reviewOf", "projectCoordinatorOf", "forkOf")) {
+    val hidden = JsonObject(task + (probe to JsonPrimitive("other")))
+    check(PersonalAgentChats.slots(changed("tasks", JsonArray(listOf(hidden))))[agent]?.sessionId == null)
+  }
+  val swapped = JsonObject(task + ("agent" to buildJsonObject { put("customAgentId", "agt-" + fakeId) }))
+  check(!first.confirmed(send.requestId, receipt, changed("tasks", JsonArray(listOf(swapped)))))
+  val starting = changed("agentChats", buildJsonObject { put(agent, buildJsonObject { put("state", "starting") }) })
+  check(PersonalAgentChats.slots(starting)[agent]?.phase == PersonalAgentChats.Phase.STARTING)
+  check(PersonalAgentChats.slots(JsonObject(snapshot - "agentChats")).isEmpty())
+  check(PersonalAgentChats.slots(JsonObject(snapshot - "catalog")).isEmpty())
+  val limited = changed("device", JsonObject(snapshot["device"]!!.jsonObject + ("dataScope" to JsonPrimitive("files"))))
+  check(PersonalAgentChats.slots(limited).isEmpty())
+  val cached = ProjectRequests.withoutProjectBodies(snapshot)
+  check("agentChats" !in cached && "customAgents" !in cached && cached["tasks"]!!.jsonArray.none { it.jsonObject["id"] == JsonPrimitive(session) })
+  val remember = AgentCommand.Remember(agent, "先列变化，再给结论。").pending(device, "等待确认")
+  val memory = workspace.submitAgentCommand(remember)["id"]!!.jsonPrimitive.content
+  check(workspace.submitAgentCommand(remember)["id"] == JsonPrimitive(memory))
+  check(workspace.getPersonalAgentDetail(agent)["memories"]!!.jsonArray.count { it.jsonObject["id"] == JsonPrimitive(memory) } == 1)
+  val (profile, proposals, dispatches) = workspace.agentProfile(agent)
+  check(profile["agent"]!!.jsonObject["id"] == JsonPrimitive(agent) && proposals["proposals"] is JsonArray && dispatches["batches"] is JsonArray)
+  val remove = AgentCommand.Remove(agent, memory).pending(device, "等待确认")
+  check(AgentCommand.recover(remove.copy(method = "POST"), device) == null)
+  check(workspace.submitAgentCommand(remove)["id"] == JsonPrimitive(memory))
+  val batch = AgentCommand.Batch(agent, session, UUID.randomUUID().toString(), 7, "stop")
+  check(AgentCommand.recover(batch.pending(device, "待确认"), device) == batch)
+  check(AgentCommand.recover(batch.copy(action = "cancel").pending(device, "待确认"), device) == null)
+  check(AgentCommand.recover(batch.copy(revision = 0).pending(device, "待确认"), device) == null)
+  val (chat, _) = workspace.getTaskDetail(session, useConditionalEtag = false)
+  return chat["messages"]!!.jsonArray.count { it.jsonObject["role"] == JsonPrimitive("user") } == 1
+}
+
+private suspend fun exerciseFollow(workspace: LatchWorkspaceClient, agent: String, project: String, id: String): Boolean {
+  val task = withTimeout(10_000) {
+    var found: JsonObject?
+    do {
+      val row = workspace.getSnapshot()["tasks"]!!.jsonArray.single { it.jsonObject["id"] == JsonPrimitive(id) }.jsonObject
+      found = row.takeIf { it["runId"] != null && it["status"] != JsonPrimitive("running") }
+      if (found == null) delay(50)
+    } while (found == null)
+    requireNotNull(found)
+  }
+  val source = FollowSource(id, task["updatedAt"]!!.jsonPrimitive.content, task["runId"]!!.jsonPrimitive.content)
+  val start = SessionFollows.start(agent, project, source, "both", "manual", "待确认")
+  val body = requireNotNull(ProjectRequests.payload(start))
+  check(ProjectRequests.payload(start.copy(workspaceId = "different")) == null)
+  check(ProjectRequests.payload(start.copy(method = "DELETE")) == null)
+  check(ProjectRequests.payload(start.copy(bodyJson = JsonObject(body + ("text" to JsonPrimitive("hidden"))).toString())) == null)
+  check(ProjectRequests.payload(start.metadataIndexCopy()) == null && SessionFollows.single(body) == source)
+  val retry = OutboxCodec.decodePendingBody(OutboxCodec.encodePendingBody(start))!!
+  check(!workspace.followRecorded(start.requestId))
+  val receipt = workspace.submitProject(start)
+  check(workspace.followRecorded(start.requestId) && workspace.submitProject(retry) == receipt)
+  check(!SessionFollows.confirms(body, JsonObject(receipt + ("requestId" to JsonPrimitive("mismatch")))))
+  val snapshot = workspace.getSnapshot()
+  val matching = mapOf(id to project)
+  val row = SessionFollows.visible(snapshot, setOf(agent), matching).single()
+  check(row.sessions == listOf(id) && row.notices.isEmpty() && row.id == receipt["id"]!!.jsonPrimitive.content)
+  check(SessionFollows.visible(snapshot, emptySet(), matching).isEmpty())
+  check(SessionFollows.visible(snapshot, setOf(agent), mapOf(id to "elsewhere")).isEmpty())
+  check("sessionFollows" !in ProjectRequests.withoutProjectBodies(snapshot))
+  val stop = SessionFollows.change(row, null, "待确认")
+  val result = workspace.submitProject(stop)
+  check(!SessionFollows.confirms(requireNotNull(ProjectRequests.payload(stop)), JsonObject(result + ("id" to JsonPrimitive(UUID.randomUUID().toString())))))
+  return workspace.followRecorded(stop.requestId) && result["id"] == receipt["id"] &&
+    SessionFollows.visible(workspace.getSnapshot(), setOf(agent), matching).isEmpty()
+}
+
 private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject {
   val payload = input["payload"]!!.jsonPrimitive.content
   val deviceName = input["deviceName"]?.jsonPrimitive?.content ?: "Android Pixel 9"
@@ -540,12 +954,46 @@ private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject 
       val workRev = workItem["revision"]!!.jsonPrimitive.int
       val workPatched = workspace.patchWorkItem(workId, baseRevision = workRev, note = "Android Kotlin 已更新")
 
-      val agentCreated = workspace.createPersonalAgent(
-        name = "Android 巡检助手",
-        instructions = "简洁回答并先给结论",
-        harnessId = harnessId,
-      )
+      val createAgent = AgentCommand.Create("Android 巡检助手", "简洁回答并先给结论", "核对项目动态", harnessId, "pine")
+      val agentCreated = workspace.submitAgentCommand(createAgent.pending(lease.deviceId, "待确认"))
+      check(agentCreated["avatar"]!!.jsonObject["hue"] == JsonPrimitive("pine"))
       val agentId = (agentCreated["agent"] as? JsonObject ?: agentCreated)["id"]!!.jsonPrimitive.content
+      val desk = input["desk"]?.jsonPrimitive?.content?.let { project ->
+        val unavailable = buildJsonArray {
+          add(buildJsonObject { put("id", project); put("unavailable", "找不到项目文件夹") })
+          add(buildJsonObject { put("id", "available") })
+        }
+        check(ProjectRequests.unavailableProjects(unavailable) == setOf(project))
+        val pins = EncryptedVault.fromRawKey(vaultDir, paired.hostId, ByteArray(32) { 7 })
+        check(ProjectRequests.pin(pins, lease, project, true) == listOf(project))
+        check(ProjectRequests.pin(pins, lease, project, true) == listOf(project))
+        check(ProjectRequests.pins(pins, lease.deviceId) == listOf(project))
+        check(ProjectRequests.pins(pins, "another").isEmpty())
+        check(runCatching { ProjectRequests.pin(pins, lease, "default", true) }.isFailure)
+        check(runCatching { ProjectRequests.pin(pins, lease.copy(expiresAtMs = 0), project, false) }.isFailure)
+        check(ProjectRequests.pins(pins, lease.deviceId) == listOf(project))
+        check(ProjectRequests.pin(pins, lease, project, false).isEmpty())
+        val pending = AgentCommand.First(agentId, harnessId, "保留首条消息正文").pending(lease.deviceId, "等待确认")
+        pins.savePending(pending, lease)
+        pins.write("body-detail", "preview".encodeToByteArray(), lease)
+        pins.write("body-pending_orphan", "never delivered".encodeToByteArray(), lease)
+        pins.purgeBodyCaches()
+        check(pins.read("body-detail", lease) == null && pins.read("body-pending_orphan", lease) == null)
+        check(pins.pending(null).single() == pending.metadataIndexCopy())
+        check(pins.pending(lease.copy(expiresAtMs = 0)).single().bodyJson == null)
+        check(pins.pending(lease.copy(hostId = "other")).single().bodyJson == null)
+        check(pins.pending(lease.copy(deviceId = "other")).isEmpty())
+        check(runCatching { pins.savePending(pending.copy(bodyJson = "{}"), lease) }.isFailure)
+        val reopened = EncryptedVault.fromRawKey(vaultDir, paired.hostId, ByteArray(32) { 7 })
+        check(reopened.pending(lease).single() == pending)
+        reopened.removePending(pending.requestId)
+        check(reopened.pending(lease).isEmpty())
+        val removable = EncryptedVault.fromRawKey(java.io.File(vaultDir, "temporary-profile"), paired.hostId, ByteArray(32) { 8 })
+        removable.savePending(pending, lease)
+        removable.purgeAll()
+        check(removable.pending(lease).isEmpty())
+        exerciseProject(workspace, project, input, harnessId, agentId, workId, workPatched)
+      }
 
       var resumedOnSecondConnection = false
       dial().use { secondTransport ->
@@ -574,6 +1022,7 @@ private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject 
         put("workItemId", workId)
         put("workItemPatchedRevision", workPatched["item"]?.jsonObject?.get("revision")?.jsonPrimitive?.int ?: 0)
         put("agentId", agentId)
+        if (desk != null) put("project", desk)
         put("resumedWithoutBiometricPrompt", resumedOnSecondConnection)
         put("pathKind", if (useRelay) "relay" else "direct")
       }

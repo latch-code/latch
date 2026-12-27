@@ -349,7 +349,7 @@ export function ComposerMicrophone({ dictation, disabled }: { dictation: Dictati
       size="sm"
       selection
       footer={<p className="dictation-device-note">{dictationMicrophoneNote()}</p>}
-      sections={[
+      sections={() => [
         {
           id: 'dictation-language',
           items: DICTATION_LANGUAGES.map(language => ({

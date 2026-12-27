@@ -2,6 +2,7 @@ import {
   TEAM_LIMITS,
   TEAM_RETURN_HEADING,
   canPropose,
+  isBackingSession,
   type CustomAgentSummary,
   type DeviceScope,
   type FileMention,
@@ -35,7 +36,10 @@ export const teamsOf = (teams: readonly TeamSummary[] | undefined, sessionId: st
  * team still open. The Host checks again (`team-lead`, `team-open`).
  */
 export function canStartTeam(
-  summary: Pick<TaskSummary, 'id' | 'agent' | 'generalChat' | 'personal' | 'archived' | 'teamOf' | 'reviewOf' | 'roomOf' | 'origin'>,
+  summary: Pick<
+    TaskSummary,
+    'id' | 'agent' | 'generalChat' | 'personal' | 'archived' | 'teamOf' | 'reviewOf' | 'roomOf' | 'projectCoordinatorOf' | 'origin'
+  >,
   teams: readonly TeamSummary[] | undefined,
 ): boolean {
   if (
@@ -44,8 +48,7 @@ export function canStartTeam(
     || summary.personal
     || summary.archived
     || summary.teamOf
-    || summary.reviewOf
-    || summary.roomOf
+    || isBackingSession(summary)
     || summary.origin
   )
     return false

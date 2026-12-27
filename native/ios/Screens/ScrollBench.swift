@@ -22,6 +22,13 @@ import UIKit
         return value
     }
 
+    static func projectReading(_ model: PhoneModel, update: @MainActor (Int) -> Void, tasks: @MainActor (Bool) -> Void) async {
+        guard let nonce else { return }
+        let report = await Runner(model: model, detail: .null).measureProjectReading(update: update, tasks: tasks)
+        guard !Task.isCancelled, let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) else { return }
+        try? data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("project-reading-\(nonce).json"), options: .atomic)
+    }
+
     static func stage(_ model: PhoneModel) {
         model.tab = .code
         model.sessionId = session
@@ -294,6 +301,58 @@ import UIKit
             streamTask = nil
         }
 
+        func measureProjectReading(update: @MainActor (Int) -> Void, tasks: @MainActor (Bool) -> Void) async -> [String: Any] {
+            func active() -> (UIScrollView, ConversationScrollStabilizer)? {
+                guard let sv = findConversationScrollView(), let reader = findStabilizer(in: sv),
+                      reader.tailTurnId == "review" else { return nil }
+                return (sv, reader)
+            }
+            func position(_ id: String, in sv: UIScrollView) -> CGRect? {
+                func find(_ view: UIView) -> CGRect? {
+                    if let marker = view as? TurnAnchorMarker.MarkerView, marker.turnId == id,
+                       marker.window != nil, marker.bounds.height > 0 {
+                        return marker.convert(marker.bounds, to: sv).offsetBy(dx: 0, dy: -sv.bounds.minY - sv.adjustedContentInset.top)
+                    }
+                    for child in view.subviews {
+                        if let frame = find(child) { return frame }
+                    }
+                    return nil
+                }
+                return find(sv)
+            }
+            func tailGap(_ sv: UIScrollView) -> CGFloat {
+                let h = sv.bounds.height - sv.adjustedContentInset.top - sv.adjustedContentInset.bottom
+                return abs(h - (position("review", in: sv)?.maxY ?? -1000) - TurnAnchorMarker.endInset)
+            }
+            await waitFrames(54)
+            guard !Task.isCancelled, let (sv, reader) = active() else { return ["stage": "entry"] }
+            let initialGap = tailGap(sv)
+            let offset = sv.bounds.minY
+            update(8)
+            await waitFrames(24)
+            let growth = sv.bounds.minY - offset
+            let afterGrowth = tailGap(sv)
+            reader.setAway(true)
+            sv.setContentOffset(CGPoint(x: 0, y: sv.bounds.minY * 0.42), animated: false)
+            await waitFrames(24)
+            guard let saved = reader.currentSavedAnchor() else { return ["stage": "history"] }
+            update(14)
+            await waitFrames(18)
+            let drift = abs((position(saved.turnId, in: sv)?.minY ?? -1000) - saved.screenY)
+            tasks(true)
+            await waitFrames(18)
+            let unmounted = sv.window == nil
+            tasks(false)
+            await waitFrames(36)
+            guard !Task.isCancelled, let (restored, current) = active() else { return ["stage": "return"] }
+            let returned = abs((position(saved.turnId, in: restored)?.minY ?? -1000) - saved.screenY)
+            let stayed = current.isAway
+            current.jumpToBottom(animated: false)
+            await waitFrames(24)
+            return ["initialGap": initialGap, "growth": growth, "afterGrowth": afterGrowth, "drift": drift,
+                    "unmounted": unmounted, "returned": returned, "stayed": stayed, "finalGap": tailGap(restored)]
+        }
+
         func findConversationScrollView() -> UIScrollView? {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             var candidates: [UIScrollView] = []
@@ -386,7 +445,7 @@ import UIKit
             defer { scroll.removeFromSuperview() }
             // The list grows before the old row is remounted. The next pan update can precede
             // the run loop's beforeWaiting callback, especially when layout missed a frame.
-            func movingPrepend() -> [CGFloat] {
+            func movingPrepend(sameFrameCommits: Int = 0) -> [CGFloat] {
                 let reader = ConversationScrollStabilizer()
                 let marker = TurnAnchorMarker.MarkerView(frame: CGRect(x: 0, y: 480, width: 320, height: 200))
                 marker.turnId = "visible"
@@ -403,12 +462,15 @@ import UIKit
                 reader.setAway(true)
                 reader.setInteracting(true)
                 reader.markPrependPending()
+                // The main run loop can wake repeatedly before SwiftUI has laid out the page.
+                for _ in 0..<sameFrameCommits { reader.reconcileBeforeRender(isPreCommit: true) }
                 marker.removeFromSuperview()
                 content.frame.size.height += 600
                 scroll.contentSize = content.bounds.size
                 reader.contentDidLayout()
                 scroll.contentOffset.y -= 16
                 let first = scroll.contentOffset.y
+                for _ in 0..<sameFrameCommits { reader.reconcileBeforeRender(isPreCommit: true) }
                 marker.frame.origin.y += 608
                 content.addSubview(marker)
                 scroll.contentSize.height += 8
@@ -518,12 +580,14 @@ import UIKit
                         "gesture": abs(scroll.bounds.minY - 410) <= 0.5]
             }
             let moving = movingPrepend()
+            let delayed = movingPrepend(sameFrameCommits: 12)
             let late = lateHistory()
             let folded = probe(-980, end: 780)
             let stable = probe(35, end: 780)
             let partial = probe(nil, end: 1260)
             let recycled = probe(nil, end: 780, hidden: true)
             return ["historyRequests": late.requests, "historyY": late.y, "reveal": reveal(), "movingPrepend": moving,
+                    "delayedPrepend": delayed,
                     "cacheGapPt": afterRevalidation(recycle: false), "recycledDriftPt": afterRevalidation(recycle: true),
                     "foldedVisible": folded.visible, "restoredY": stable.y,
                     "partialGapPt": partial.gap, "recycledVisible": recycled.visible]
@@ -832,6 +896,9 @@ import UIKit
                 ?? startVisible.first
             let anchorKey = anchor?.key
             let anchorStartY = anchor?.screenY
+            let offsetBefore = sv.contentOffset.y
+            let heightBefore = sv.contentSize.height
+            let automaticPrepends = model.earlierPrepends - prependsBefore
 
             var maxJump: CGFloat = 0
             var finalDrift: CGFloat = 0
@@ -864,6 +931,10 @@ import UIKit
             return summarizeFrames(frameTimes, extra: [
                 "prependsDelta": model.earlierPrepends - prependsBefore,
                 "anchorTracked": anchorKey != nil,
+                "anchorKey": anchorKey ?? "",
+                "startOffsetY": round1(offsetBefore),
+                "automaticPrepends": automaticPrepends,
+                "addedHeight": round1(sv.contentSize.height - heightBefore),
                 "endOffsetY": round1(sv.contentOffset.y),
                 "maxAnchorJumpPt": round1(maxJump),
                 "finalDriftPt": round1(finalDrift),
@@ -987,16 +1058,48 @@ import UIKit
             }
             let beforeQueue = position()
             let fullHeight = sv.bounds.height
+            // A sleeping task can wake before SwiftUI has committed the queue's layout. Wait for
+            // the measured drawer and the viewport to agree. Do not wait on the scroll offset under test.
+            var queueTimings: [String: Double] = [:]
+            func presented(_ phase: String, when ready: () -> Bool) async -> Bool {
+                let start = CACurrentMediaTime()
+                var previous = sv.bounds.height
+                var matches = 0
+                repeat {
+                    await waitFrames(1)
+                    let height = sv.bounds.height
+                    let elapsed = (CACurrentMediaTime() - start) * 1000
+                    if ready() {
+                        if queueTimings[phase + "FirstMs"] == nil { queueTimings[phase + "FirstMs"] = round1(elapsed) }
+                        matches = abs(height - previous) < 0.1 ? matches + 1 : 0
+                        if matches >= 3 {
+                            queueTimings[phase + "StableMs"] = round1(elapsed)
+                            return true
+                        }
+                    } else {
+                        matches = 0
+                    }
+                    previous = height
+                } while CACurrentMediaTime() - start < 2
+                return false
+            }
             var parked = detail.object
             parked["queue"] = .array([.object([
                 "id": .string("queue-one"), "state": .string("parked"),
                 "text": .string("复查附件和排队内容"), "attachmentCount": .number(1),
             ])])
             model.stagePublishedDetail(.object(parked), session: ScrollBench.session)
-            try? await Task.sleep(for: .milliseconds(500))
+            let folded = await presented("insert") {
+                ScreensStage.toggleQueue != nil && ScreensStage.queueSize.height > 0
+                    && abs(fullHeight - sv.bounds.height - ScreensStage.queueSize.height) <= 1
+            }
             let collapsedHeight = sv.bounds.height
+            let foldedQueue = ScreensStage.queueSize.height
             ScreensStage.toggleQueue?()
-            try? await Task.sleep(for: .milliseconds(500))
+            let expanded = await presented("expand") {
+                ScreensStage.queueSize.height > foldedQueue
+                    && abs(fullHeight - sv.bounds.height - ScreensStage.queueSize.height) <= 1
+            }
             let reducedHeight = sv.bounds.height
             let withQueue = position()
 
@@ -1036,14 +1139,20 @@ import UIKit
             await waitFrames(8)
             let readingHistory = position()
             ScreensStage.toggleQueue?()
-            try? await Task.sleep(for: .milliseconds(500))
+            let collapsed = await presented("collapse") {
+                abs(sv.bounds.height - collapsedHeight) <= 0.5 && ScreensStage.queueSize.height == foldedQueue
+            }
             let afterCollapse = position()
             model.stagePublishedDetail(detail, session: ScrollBench.session)
-            try? await Task.sleep(for: .milliseconds(500))
+            let removed = await presented("remove") {
+                ScreensStage.toggleQueue == nil && abs(sv.bounds.height - fullHeight) <= 0.5
+            }
             let keptHistory = stabilizer.isAway && bottom() - sv.contentOffset.y > 24
             let afterQueue = position()
             stabilizer.jumpToBottom(animated: false)
             return [
+                "queueTimings": queueTimings,
+                "queueSettled": folded && expanded && collapsed && removed,
                 "positions": ["beforeQueue": beforeQueue, "withQueue": withQueue, "afterCorrection": afterCorrection,
                               "readingHistory": readingHistory, "afterCollapse": afterCollapse, "afterQueue": afterQueue],
                 "overshootPt": round1(overshoot),

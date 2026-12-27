@@ -1,0 +1,629 @@
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { ChevronDown, ChevronLeft, PanelRight, Plus, Terminal, MessagesSquare, X, FolderGit2, FilePenLine } from 'lucide-react'
+import { Button, IconButton, Menu, Modal, StatusPill, type MenuTriggerProps } from '@latch-code/ui'
+import type { WorkspaceInfo } from '@latch-code/protocol'
+import { useBackLayer } from '../hooks/backStack.ts'
+import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useVisualViewportFit } from '../hooks/useVisualViewportFit.ts'
+import { defineCopy } from '../core/i18n.ts'
+import { hostNow } from '../core/hostClock.ts'
+import { ProjectIcon, projectName } from '../projects.tsx'
+import { VisibleText } from '../components/VisibleText.tsx'
+import { useProjectBranch } from '../components/projectTree.ts'
+import { AgentAvatar } from '../agents/AgentAvatar.tsx'
+import { findAgent } from '../agents/model.ts'
+import { WorkBoardNew, type NewMode } from '../board/WorkBoardNew.tsx'
+import { placeRightPanel } from './panelLayout.ts'
+import { SHELL_COPY } from './copy.ts'
+import { DraftFilePanel } from './DraftFilePanel.tsx'
+import { ProjectSettings, ProjectError, type ProjectSettingPage } from './ProjectSettings.tsx'
+import { useProjectVisit } from './useProjectVisit.ts'
+import { ProjectConversation, type ProjectPage } from './ProjectConversation.tsx'
+import ProjectRoutines, { ProjectRoutineManager, type RoutineTarget } from './ProjectRoutines.tsx'
+import { TaskReview } from './ProjectReview.tsx'
+import { snapshotAuthority } from '../core/useHarness.ts'
+import type { ProjectFilter } from './ProjectTaskSearch.tsx'
+import { ProjectHandoff } from './ProjectHandoff.tsx'
+import { ProjectBrief } from './ProjectBrief.tsx'
+import { ProjectTasks } from './ProjectTasks.tsx'
+import { cardsInProject, type ProjectFocus, type ProjectPanelTab } from './projectCards.ts'
+import { useProjectController, type ProjectBuffers } from './useProjectController.ts'
+import type { ShellState } from './useShellLayout.tsx'
+import '../styles/lazy/project.css'
+
+const COPY = defineCopy(
+  {
+    project: '项目工作台',
+    lead: '统筹',
+    start: '开始',
+    views: '任务视图',
+    view: '视图',
+    tasks: '任务态势',
+    compactTasks: '任务',
+    phase: (n: number) => '第 ' + n + ' 期',
+    taskCounts: (all: number, need: number) => '共 ' + all + ' 项任务，' + need + ' 项等你处理',
+    files: '文件',
+    quotePolicy: '切换会话后，保留你写的文字，移除文件摘录。',
+    changes: '改动',
+    routines: '定时任务',
+    panel: '项目面板',
+    role: '指定统筹 Agent',
+    roleTitle: '项目统筹与记忆',
+    new: '新建任务',
+    newCode: '新建直连 Code 会话',
+    room: '讨论室',
+    createRoom: '新建项目讨论室',
+    terminal: '终端',
+    locked: '这台设备没有浏览项目文件的权限。',
+    notFound: '项目已不可用，请回到会话列表重新选择。',
+    hidden: '隐藏项目面板',
+    show: '显示项目面板',
+    noAgent: '直接开始 Code 会话，或指定一位 Agent 持续跟进这个项目。',
+    review: '每次先确认',
+    smart: '熟活直接派',
+    direct: '派发不先问',
+    missing: '工作目录当前不可用。',
+    draft: '另一份新会话草稿已保留。先处理原草稿，避免把内容发到错误的项目。',
+    returnDraft: '返回原草稿',
+    held: '新会话草稿已保留',
+    heldAt: '原草稿所在项目',
+    heldHelp: '先回到原草稿发送或清空内容，再在这里新建会话。',
+    continue: '在此项目新建会话',
+    readonly: '你可以查看项目状态。这台设备没有发起会话的权限。',
+    local: '本机',
+    unavailable: '当前无法打开项目设置',
+    overview: '项目会话',
+    tasksTitle: '项目任务',
+    panelClose: '关闭项目面板',
+    edit: '编辑项目',
+    scope: '每次派发都会先等待你的确认',
+    back: '返回',
+    other: '更多项目操作',
+  },
+  {
+    project: 'Project workspace',
+    lead: 'Lead',
+    start: 'Start',
+    views: 'Task views',
+    view: 'View',
+    tasks: 'Tasks',
+    compactTasks: 'Tasks',
+    phase: (n: number) => 'Milestone ' + n,
+    taskCounts: (all: number, need: number) => 'Total tasks ' + all + ', needing attention ' + need,
+    files: 'Files',
+    quotePolicy: 'Switching conversations keeps your text and removes file excerpts.',
+    changes: 'Changes',
+    routines: 'Schedules',
+    panel: 'Project panel',
+    role: 'Assign coordinator',
+    roleTitle: 'Project coordinator and memory',
+    new: 'New task',
+    newCode: 'New direct Code session',
+    room: 'Discussions',
+    createRoom: 'New project discussion',
+    terminal: 'Terminal',
+    locked: 'This device cannot browse project files.',
+    notFound: 'Project unavailable. Go back to the session list to choose a project.',
+    hidden: 'Hide project panel',
+    show: 'Show project panel',
+    noAgent: 'Start a Code session or assign an agent to coordinate ongoing work.',
+    review: 'Review every time',
+    smart: 'Auto if familiar',
+    direct: 'Auto-dispatch',
+    missing: 'Working directory unavailable.',
+    draft: 'A new session draft for another project has been kept. Finish it before starting here.',
+    returnDraft: 'Return to draft',
+    held: 'New session draft saved',
+    heldAt: 'Original project',
+    heldHelp: 'Send or clear the draft before starting a session here.',
+    continue: 'Start in this project',
+    readonly: 'You can review this project. This device cannot start a session.',
+    local: 'Here',
+    unavailable: 'Project settings unavailable',
+    overview: 'Project conversation',
+    tasksTitle: 'Project tasks',
+    panelClose: 'Close project panel',
+    edit: 'Edit project',
+    scope: 'You review every dispatch',
+    back: 'Back',
+    other: 'More project actions',
+  },
+)
+
+interface Props {
+  shell: ShellState
+  workspace: WorkspaceInfo
+  buffers: ProjectBuffers
+  children: ReactNode
+  onBack: () => void
+}
+
+export default function ProjectWorkspace({ shell, workspace, buffers, children, onBack }: Props) {
+  const { route, phone, snapshot, access } = shell
+  useVisualViewportFit(shell.appShell, shell.coarse && shell.onStage && !shell.layer && !shell.settings && !shell.board, true)
+  const id = workspace.id
+  const name = projectName(workspace)
+  const state = useProjectController(shell, id, buffers)
+  const { row, tree } = useProjectBranch(id)
+  const lead = state.coordinator
+  const agent = lead && findAgent(snapshot, lead.agentId)
+  const dispatchLabel =
+    lead?.canDispatch && lead.dispatchMode !== 'always' ? (lead.dispatchMode === 'defaults' ? COPY.direct : COPY.smart) : undefined
+  const cards = useMemo(() => cardsInProject(snapshot, id, hostNow(shell.api)), [snapshot, id, shell.api])
+  // Keep the same review and receipt outside the responsive panel. Resizing must not discard an in-flight request.
+  const [handoff, setHandoff] = useState<string>()
+  const authority = snapshotAuthority(snapshot)
+  const [routine, manage] = useState<{ project: string; scope: string; target: RoutineTarget }>()
+  const editingRoutine =
+    routine
+    && routine.project === id
+    && routine.scope === authority
+    && snapshot.device.dataScope === 'all'
+    && shell.catalog?.features?.automations
+  if (routine && !editingRoutine) manage(undefined)
+  const closeRoutine = useStableCallback(() => manage(undefined))
+  const handing = !!handoff && handoff === authority && snapshot.device.dataScope === 'all' && state.available && !state.locked
+  if (handoff && !handing) setHandoff(undefined)
+  const [review, setReview] = useState<{ id: string; scope: string }>()
+  const reviewing = review && review.scope === snapshotAuthority(snapshot) ? cards.byId.get(review.id) : undefined
+  const [settings, setSettings] = useState<ProjectSettingPage | undefined>(route.projectSettings ? 'role' : undefined)
+  const [history, setHistory] = useState<ProjectPage>()
+  const [tab, setTab] = useState<ProjectPanelTab>('tasks')
+  const [filter, setFilter] = useState<ProjectFilter>({})
+  const [focus, setFocus] = useState<ProjectFocus | undefined>(route.projectItemId ? { id: route.projectItemId } : undefined)
+  const [panel, setPanel] = useState<boolean | undefined>(route.projectItemId ? true : undefined)
+  const [compose, setCompose] = useState<{ mode: NewMode; since: ShellState['submission']['acceptedStartMessage'] }>()
+  const preference = shell.preferences.rightPanel.width
+  const place = placeRightPanel({ windowWidth: shell.windowWidth, left: shell.panelLeft, ...(preference ? { width: preference } : {}) })
+  const column = place.kind === 'column'
+  const [lastPlace, setLastPlace] = useState(place.kind)
+  if (lastPlace !== place.kind) {
+    setLastPlace(place.kind)
+    // Entering a narrower layout must never put a modal on top of a live conversation.
+    setPanel(undefined)
+  }
+  const open = lastPlace === place.kind ? (panel ?? column) : column
+  const takeOver = open && phone
+  const phoneTasks = takeOver && tab !== 'files'
+  const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose)
+  const topWidth = column && open && shell.windowWidth >= 1280 && !shell.sidebarCollapsed ? place.width : 0
+  const { draftFilesOpen, setDraftFilesOpen } = shell
+  useLayoutEffect(() => {
+    const frame = shell.titleSlot?.closest<HTMLElement>('.app-shell')
+    if (!frame || !topWidth || !shell.onStage) return undefined
+    frame.style.setProperty('--project-panel-width', topWidth + 'px')
+    frame.setAttribute('data-project-wide', '')
+    return () => {
+      frame.style.removeProperty('--project-panel-width')
+      frame.removeAttribute('data-project-wide')
+    }
+  }, [shell.titleSlot, topWidth, shell.onStage])
+  const active = state.detail?.milestone
+  const show = useStableCallback((next: ProjectPanelTab, where?: ProjectFocus) => {
+    setPanel(true)
+    setTab(next)
+    setFilter({})
+    setFocus(where)
+  })
+  const go = useStableCallback((where?: ProjectFocus) => show('tasks', where))
+  const close = useStableCallback(() => {
+    setPanel(false)
+    setFocus(undefined)
+  })
+  const [lastRoute, setLastRoute] = useState(route)
+  if (lastRoute !== route) {
+    setLastRoute(route)
+    if (route.projectItemId) {
+      setPanel(true)
+      setTab('tasks')
+      setFilter({})
+      setFocus({ id: route.projectItemId })
+    }
+    if (route.projectSettings) setSettings('role')
+  }
+  useEffect(() => {
+    if (draftFilesOpen) {
+      show('files')
+      setDraftFilesOpen(false)
+    }
+  }, [draftFilesOpen, setDraftFilesOpen, show])
+  useBackLayer(phone && open && shell.onStage, close)
+  useBackLayer(phoneTasks && tab !== 'tasks' && shell.onStage, () => go())
+  useBackLayer(phone && open && !!focus && shell.onStage, () => setFocus(undefined))
+  useBackLayer(phone && !!history && shell.onStage, () => setHistory(undefined))
+  const count = cards.groups.attention.length
+  const taskTotal = Object.values(cards.groups).reduce((sum, group) => sum + group.length, 0)
+  const routines = snapshot.automations?.filter(a => a.projectId === id).length ?? 0
+  const choiceMatches = shell.choice.workspaceId === id && !shell.creator && !shell.submission.fork
+  const blockedDraft = !choiceMatches && shell.hasStartDraft()
+  const draftOrigin =
+    blockedDraft && !shell.creator && !shell.submission.fork
+      ? shell.catalog?.workspaces.find(p => p.id === shell.choice.workspaceId && p.id !== 'default')
+      : undefined
+  const input = useRef<HTMLTextAreaElement>(null)
+  const panelButton = useRef<HTMLButtonElement>(null)
+  const selectedTab = useRef<HTMLButtonElement>(null)
+  const focusAfterPanel = useRef<'tab' | 'button' | 'input' | undefined>(undefined)
+  const focusInput = useStableCallback(() => {
+    if (lead) input.current?.focus()
+    else if (!history && choiceMatches) shell.homeComposerRef.current?.focus()
+  })
+  // Hand off focus in the panel commit. A later animation frame can steal it back from the next shortcut.
+  useLayoutEffect(() => {
+    const target = focusAfterPanel.current
+    if (!target) return
+    focusAfterPanel.current = undefined
+    if (target === 'input') {
+      focusInput()
+      return
+    }
+    const next = target === 'button' ? panelButton : selectedTab
+    next.current?.focus({ preventScroll: true })
+  })
+  useImperativeHandle(shell.projectKeys, () => action => {
+    if (action === 'compose') {
+      if (open && !column) {
+        focusAfterPanel.current = 'input'
+        close()
+      } else {
+        focusAfterPanel.current = undefined
+        focusInput()
+      }
+      return true
+    }
+    if (action === 'close-file') {
+      const file = shell.draftFileTabs.active
+      if (!open || tab !== 'files' || !file) return false
+      shell.draftFileTabs.close(file.id)
+      return true
+    }
+    if (action === 'file-search') {
+      if (!shell.canBrowseDraftFiles || !shell.catalog?.features?.fileSearch) return false
+      shell.searchFiles()
+      return true
+    }
+    if (action === 'files' && !shell.canBrowseDraftFiles) return false
+    if (open && (action === 'side-panel' || (action === 'changes' && tab === 'changes'))) {
+      focusAfterPanel.current = 'button'
+      setPanel(false)
+      return true
+    }
+    if (open && action === tab && !focus) selectedTab.current?.focus({ preventScroll: true })
+    else focusAfterPanel.current = 'tab'
+    if (action === 'side-panel') setPanel(true)
+    else {
+      if (action === 'files') shell.draftFileTabs.select(undefined)
+      show(action)
+    }
+    return true
+  })
+  const newTask = (mode: NewMode) => {
+    if (blockedDraft) {
+      shell.setToast({ text: COPY.draft, tone: 'error' })
+      return
+    }
+    if (!choiceMatches) shell.submission.updateChoice({ workspaceId: id })
+    setCompose({ mode, since: shell.submission.acceptedStartMessage })
+  }
+  const roomCount = row?.rooms.length ?? 0
+  const roomTrigger = (props: MenuTriggerProps) => (
+    <IconButton {...props} size="sm" label={COPY.room + (roomCount ? ' · ' + roomCount : '')} icon={MessagesSquare} />
+  )
+  const viewTrigger = (props: MenuTriggerProps) => (
+    <button {...props} type="button" className="pj-task-view" aria-label={COPY.views}>
+      {tab === 'tasks' ? COPY.view : COPY[tab]}
+      <ChevronDown size={14} />
+    </button>
+  )
+  const header = (
+    <div className="pj-head">
+      {phone && <IconButton size="lg" label={SHELL_COPY.backToSessions} icon={ChevronLeft} onClick={onBack} />}
+      <span className="pj-name">
+        <ProjectIcon size={16} project={workspace} />
+        <h1 title={name}>
+          <VisibleText text={name} />
+        </h1>
+      </span>
+      {!phone && shell.renderProjectSummary(workspace)}
+      {(shell.layer || (shell.desktopComputers?.computers.length ?? 0) > 1) && (
+        <span className="pj-host">
+          <VisibleText text={shell.computer || COPY.local} />
+        </span>
+      )}
+      {!phoneTasks
+        && state.available
+        && !state.locked
+        && (lead ? (
+          <button
+            type="button"
+            className="pj-assignee"
+            aria-label={COPY.roleTitle}
+            aria-description={dispatchLabel}
+            disabled={!state.detail}
+            onClick={() => setSettings('role')}>
+            <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={18} still />
+            <span className={dispatchLabel ? 'pj-assignee-mode' : undefined}>
+              <VisibleText text={lead.name} />
+              {dispatchLabel && <span className="pj-compact-dispatch">{dispatchLabel}</span>}
+            </span>
+            <small>{COPY.phase(active ?? row?.coordinator?.milestone ?? 1)}</small>
+            <ChevronDown size={13} />
+          </button>
+        ) : (
+          state.canManage && (
+            <Button className="pj-assign" variant="outline" size="sm" icon={Plus} onClick={() => setSettings('role')}>
+              {COPY.role}
+            </Button>
+          )
+        ))}
+      {dispatchLabel && (
+        <button type="button" className="pj-dispatch-label" disabled={!state.detail} onClick={() => setSettings('role')}>
+          <StatusPill tone={lead?.dispatchMode === 'defaults' ? 'warn' : 'neutral'}>{dispatchLabel}</StatusPill>
+        </button>
+      )}
+      {!phoneTasks && Boolean(roomCount || tree?.createRoom) && (
+        <Menu
+          label={COPY.room}
+          align="end"
+          trigger={roomTrigger}
+          sections={[
+            {
+              id: 'project-rooms',
+              items: [
+                ...(row?.rooms ?? []).map(room => ({
+                  id: room.id,
+                  label: room.title,
+                  icon: MessagesSquare,
+                  onSelect: () => shell.openAgentRoom(room.id),
+                })),
+                ...(tree?.createRoom ? [{ id: 'new', label: COPY.createRoom, icon: Plus, onSelect: () => tree.createRoom?.(id) }] : []),
+              ],
+            },
+          ]}
+        />
+      )}
+
+      <div className="pj-head-tools">
+        {phoneTasks && !focus && (
+          <>
+            {tab === 'tasks' && shell.canStart && <IconButton label={COPY.new} icon={Plus} onClick={() => newTask({ kind: 'new' })} />}
+            <Menu
+              label={COPY.views}
+              selection
+              trigger={viewTrigger}
+              sections={() => [
+                {
+                  id: 'project-views',
+                  items: (['tasks', 'changes', 'routines'] as const).map(value => ({
+                    id: value,
+                    label: COPY[value],
+                    checked: tab === value,
+                    onSelect: () => show(value),
+                  })),
+                },
+              ]}
+            />
+          </>
+        )}
+        {!phoneTasks && lead && shell.canStart && (
+          <IconButton
+            label={blockedDraft ? COPY.returnDraft : COPY.newCode}
+            icon={blockedDraft ? FilePenLine : Plus}
+            onClick={() => (blockedDraft ? shell.showHome() : shell.startIn?.(id))}
+          />
+        )}
+        {!phone && shell.canTerminal && !shell.openSshTools && (
+          <IconButton label={COPY.terminal} icon={Terminal} aria-pressed={shell.terminalOpen} onClick={shell.toggleTerminal} />
+        )}
+        {!phone && (
+          <IconButton
+            ref={panelButton}
+            label={open ? COPY.hidden : COPY.show}
+            icon={PanelRight}
+            aria-pressed={open}
+            onClick={() => setPanel(!open)}
+          />
+        )}
+      </div>
+    </div>
+  )
+  const toggle = (to: ProjectPanelTab | 'primary', label: string, badge?: number) => {
+    const selected = to === 'primary' ? !open : open && (tab === to || (phone && to === 'tasks' && tab !== 'files'))
+    return (
+      <button
+        type="button"
+        key={to}
+        ref={!phone && selected ? selectedTab : undefined}
+        aria-label={label}
+        aria-description={to === 'tasks' ? COPY.taskCounts(taskTotal, count) : undefined}
+        title={to === 'tasks' ? COPY.taskCounts(taskTotal, count) : undefined}
+        aria-pressed={selected}
+        onClick={() => (to === 'primary' ? close() : show(to))}>
+        {label}
+        {!!badge && <span data-wait={to === 'tasks' && count ? '' : undefined}>{badge}</span>}
+      </button>
+    )
+  }
+  const panelContent = (
+    <section className="pj-panel" aria-label={COPY.panel}>
+      {!phone && (
+        <div className="pj-panel-head">
+          <div className="pj-tabs" role="group" aria-label={COPY.tasksTitle}>
+            {toggle('tasks', COPY.tasks, count)}
+            {toggle('changes', COPY.changes)}
+            {toggle('files', COPY.files)}
+            {toggle('routines', COPY.routines, routines)}
+          </div>
+          {tab === 'tasks' && shell.canStart && !focus && (
+            <IconButton size="sm" label={COPY.new} icon={Plus} onClick={() => newTask({ kind: 'new' })} />
+          )}
+          {!column && <IconButton size="sm" label={COPY.panelClose} icon={X} onClick={close} />}
+        </div>
+      )}
+      {tab === 'tasks' || tab === 'changes' ? (
+        <ProjectTasks
+          shell={shell}
+          cards={cards}
+          filter={filter}
+          setFilter={setFilter}
+          lastVisit={lastVisit}
+          changes={tab === 'changes'}
+          focus={focus}
+          select={setFocus}
+          review={item => setReview({ id: item, scope: snapshotAuthority(snapshot) })}
+          compose={newTask}
+        />
+      ) : tab === 'routines' ? (
+        <ProjectRoutines shell={shell} id={id} manage={target => manage({ target, project: id, scope: authority })} />
+      ) : shell.canBrowseDraftFiles ? (
+        <div className="pj-files">
+          {shell.directProjectInput && snapshot.device.dataScope === 'files' && shell.draftFileTabs.active && (
+            <p role="note" className="pj-quote-notice">
+              {COPY.quotePolicy}
+            </p>
+          )}
+          <DraftFilePanel shell={shell} inline project />
+        </div>
+      ) : (
+        <div className="pj-empty">
+          <FolderGit2 size={24} />
+          {COPY.locked}
+        </div>
+      )}
+    </section>
+  )
+  const roleKey = [id, state.milestone, lead?.agentId].join(':')
+  return (
+    <>
+      {phone ? header : shell.titleSlot ? createPortal(header, shell.titleSlot) : null}
+      {phone && (
+        <div className="pj-tabs pj-phone-tabs" role="group" aria-label={COPY.project}>
+          {toggle('primary', lead ? COPY.lead : COPY.start)}
+          {toggle('tasks', COPY.compactTasks, taskTotal)}
+          {toggle('files', COPY.files)}
+        </div>
+      )}
+      <div
+        className="pj-body"
+        data-dual={open && column ? '' : undefined}
+        style={open && column ? { gridTemplateColumns: 'minmax(0,1fr) ' + place.width + 'px' } : undefined}>
+        <section className="pj-main" hidden={takeOver} aria-label={COPY.overview}>
+          {state.available && !state.locked && state.detail && (
+            <ProjectBrief
+              detail={state.detail}
+              groups={cards.groups}
+              settings={setSettings}
+              handoff={snapshot.device.dataScope === 'all' && taskTotal > 0 && !history ? () => setHandoff(authority) : undefined}
+              show={stage => {
+                const items = cards.groups[stage]
+                if (items.length === 1) go({ id: items[0].id, ...(items[0].kind === 'proposal' ? { proposal: true } : {}) })
+                else {
+                  go()
+                  setFilter({ group: stage })
+                }
+              }}
+            />
+          )}
+          {workspace.unavailable && <p className="pj-notice">{workspace.unavailable}</p>}
+          {lead || history ? (
+            <ProjectConversation
+              key={roleKey}
+              input={input}
+              shell={shell}
+              control={state}
+              visible={
+                !shell.drawer.open && !takeOver && !settings && !handing && !editingRoutine && !compose && !(open && place.kind === 'sheet')
+              }
+              cards={cards}
+              focus={go}
+              settings={setSettings}
+              history={history}
+              browse={setHistory}
+            />
+          ) : (
+            <div className="pj-direct code-home">
+              <ProjectError control={state} />
+              {blockedDraft ? (
+                <div className="pj-empty">
+                  <FilePenLine aria-hidden="true" size={26} />
+                  <h3>{COPY.held}</h3>
+                  {draftOrigin && (
+                    <p aria-label={COPY.heldAt}>
+                      <VisibleText text={shell.computer || COPY.local} /> · <VisibleText text={projectName(draftOrigin)} />
+                    </p>
+                  )}
+                  <p>{COPY.heldHelp}</p>
+                  <Button variant="outline" onClick={shell.showHome}>
+                    {COPY.returnDraft}
+                  </Button>
+                </div>
+              ) : !access.scopes.has('run') ? (
+                <div className="pj-empty">{COPY.readonly}</div>
+              ) : choiceMatches && !compose ? (
+                children
+              ) : (
+                <div className="pj-empty">
+                  <Button variant="outline" onClick={() => shell.startIn?.(id)}>
+                    {COPY.continue}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+        {open
+          && (place.kind === 'sheet' ? (
+            <Modal label={COPY.panel} variant="page" className="pj-sheet" onClose={close}>
+              {panelContent}
+            </Modal>
+          ) : (
+            panelContent
+          ))}
+      </div>
+      {editingRoutine && <ProjectRoutineManager shell={shell} projectId={id} target={routine.target} close={closeRoutine} />}
+      {handing && <ProjectHandoff shell={shell} cards={cards} id={id} name={name} close={() => setHandoff(undefined)} />}
+      {reviewing?.kind === 'item' && (
+        <TaskReview
+          shell={shell}
+          item={reviewing.item}
+          tasks={reviewing.sessions}
+          inspect={sessionId => {
+            setReview(undefined)
+            go({ id: sessionId, surface: 'diff' })
+          }}
+          close={() => {
+            setReview(undefined)
+            if (!open) go({ id: reviewing.id })
+          }}
+        />
+      )}
+      {settings && state.available && !state.locked && (
+        <ProjectSettings
+          key={roleKey}
+          shell={shell}
+          control={state}
+          initial={settings}
+          close={() => setSettings(undefined)}
+          history={value => {
+            setSettings(undefined)
+            const source = state.detail?.history.find(item => item.milestone === value)
+            if (source) setHistory({ milestone: value, sessionId: source.sessionId })
+            if (phone) close()
+          }}
+        />
+      )}
+      {compose && (
+        <WorkBoardNew
+          shell={shell}
+          open
+          mode={compose.mode}
+          since={compose.since}
+          onClose={() => setCompose(undefined)}
+          onStarted={sessionId => go({ id: sessionId })}
+          onKept={itemId => go({ id: itemId })}
+        />
+      )}
+    </>
+  )
+}

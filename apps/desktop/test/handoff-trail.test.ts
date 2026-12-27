@@ -272,6 +272,7 @@ describe('Cloud Handoff bridge and the trail', () => {
     gesture = true
     expect(await handler(makeEvent(), 'forget-trail', { sourceKey: 'sess-local' })).toEqual({ ok: true })
     expect(await trail.get('sess-local')).toBeUndefined()
+    await trail.settled()
   })
 
   it('leaves no trail for a delivery the destination Agent failed, and keeps unknown phone state unknown', async () => {

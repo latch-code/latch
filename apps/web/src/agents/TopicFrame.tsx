@@ -12,6 +12,8 @@ import {
   SegmentedControl,
   StatusWord,
 } from '@latch-code/ui'
+import { BookOpen } from 'lucide-react'
+import { canReviewSessions } from './collaboration/evidence.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -40,6 +42,7 @@ const COPY = defineCopy(
     viewOnly: '这台设备只能查看',
     afterTurn: '这一轮结束后可用',
     confirmingOptions: '正在确认会话选项',
+    evidence: '查看本次依据',
     viewSwitch: '视图切换',
     chatTab: '对话',
     homeTab: '主页',
@@ -50,6 +53,7 @@ const COPY = defineCopy(
     viewOnly: 'This device is read only',
     afterTurn: 'Available after this turn',
     confirmingOptions: 'Confirming session options',
+    evidence: 'Show sources for this turn',
     viewSwitch: 'Switch view',
     chatTab: 'Chat',
     homeTab: 'Home',
@@ -210,6 +214,7 @@ export function TopicFrame({
         : shell.route.entry === 'agents' && shell.route.myAgent?.work === 'collaboration'
           ? 'collaboration'
           : 'overview'
+  const evidenceOpen = shell.profileShown?.section === 'evidence'
   // A topic GitHub started says so beside its title, with the way out to what woke it.
   const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
   const wakeSource = woken?.href ? (
@@ -255,8 +260,8 @@ export function TopicFrame({
       }
       topic={external ? undefined : title}
       phone={phone}
-      profileOpen={shell.profileShown !== null}
-      onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
+      profileOpen={shell.profileShown !== null && !evidenceOpen}
+      onProfile={canReadProfile ? () => (evidenceOpen ? shell.openProfile(owner) : shell.toggleProfile(owner)) : undefined}
       actions={
         <>
           {external && canReadProfile && !phone && (
@@ -311,6 +316,16 @@ export function TopicFrame({
                 if (next === 'home') shell.openMyAgent({ id: owner, tab: 'home' })
                 else shell.openMyAgent({ id: owner, tab: 'delegate' })
               }}
+            />
+          )}
+          {canReadProfile && !phone && !external && viewMode === 'chat' && !found?.workComputer && canReviewSessions(snapshot) && (
+            <IconButton
+              icon={BookOpen}
+              size="sm"
+              label={COPY.evidence}
+              data-agent-evidence=""
+              pressed={evidenceOpen}
+              onClick={() => (evidenceOpen ? shell.closeProfile() : shell.openProfile(owner, 'evidence'))}
             />
           )}
           {canReadProfile && phone && (

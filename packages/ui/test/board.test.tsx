@@ -92,9 +92,11 @@ describe('the mode strip', () => {
 })
 
 function Board({
+  lazy = false,
   onLevel = () => {},
   onItem = () => {},
 }: {
+  lazy?: boolean
   onLevel?: (item: string | undefined, level: string) => void
   onItem?: (item: string) => void
 }) {
@@ -108,6 +110,7 @@ function Board({
       width="lg"
       panel={
         <PickerBoard
+          lazy={lazy}
           label="模型"
           levelsLabel="思考"
           sources={GALLERY_SOURCES}
@@ -130,6 +133,19 @@ const board = () => document.querySelector<HTMLElement>('.ui-board')!
 const levelNames = () => Array.from(document.querySelectorAll('.ui-board-level'), level => level.getAttribute('aria-label'))
 
 describe('the picker board', () => {
+  it('does not mount a closed lazy board and reopens on the selected model with keyboard focus', async () => {
+    const screen = await render(<Board lazy />)
+    const trigger = screen.getByRole('button', { name: /^模型/u })
+    expect(board()).toBeNull()
+    await trigger.click()
+    await expect.element(screen.getByRole('menuitemradio', { name: 'beta' })).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+    await expect.poll(() => board()).toBeNull()
+    await expect.element(trigger).toHaveFocus()
+    await trigger.click()
+    await expect.element(screen.getByRole('menuitemradio', { name: 'gamma' })).toHaveFocus()
+  })
+
   it('shows named sources sharing one icon and reports which source the person chose', async () => {
     const onSourceChange = vi.fn()
     const sources = ['Work', 'Personal'].map(name => ({

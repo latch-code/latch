@@ -1,5 +1,13 @@
 import { useCallback, useSyncExternalStore } from 'react'
-import { isLoopbackHost, type AttentionItem, type AttentionKind, type ComputerSession, type ComputerSummary } from '@latch-code/protocol'
+import {
+  isLoopbackHost,
+  type AttentionItem,
+  type AttentionKind,
+  type ComputerRoom,
+  type ComputerProject,
+  type ComputerSession,
+  type ComputerSummary,
+} from '@latch-code/protocol'
 import { shellComputers, type ComputersView, type ShellComputers } from './shell.ts'
 import { currentLocale, defineCopy, formatNumber } from './i18n.ts'
 
@@ -357,6 +365,8 @@ export interface OtherProject {
   id: string | null
   name: string
   sessions: ComputerSession[]
+  activity?: Pick<ComputerProject, 'waiting' | 'running' | 'hasCoordinator'>
+  rooms?: ComputerRoom[]
 }
 /** Another computer's part of the unified list: its sessions by project, live only while it answers. */
 export interface OtherComputerList {
@@ -467,8 +477,16 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
       }
       project.sessions.push(session)
     }
-    for (const { id, name } of computer.projects ?? []) {
-      if (id !== 'default' && !byProject.has(`p:${id}`)) byProject.set(`p:${id}`, { id, name, sessions: [] })
+    for (const row of computer.projects ?? []) {
+      const { id, name } = row
+      if (id === 'default') continue
+      const project: OtherProject = byProject.get('p:' + id) ?? { id, name, sessions: [] }
+      if (row.waiting || row.running || row.hasCoordinator) project.activity = row
+      byProject.set('p:' + id, project)
+    }
+    for (const room of computer.rooms ?? []) {
+      const project = room.workspaceId ? byProject.get('p:' + room.workspaceId) : undefined
+      if (project) (project.rooms ??= []).push(room)
     }
     for (const project of byProject.values()) project.sessions.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
     // Projects by their newest session; 无项目 last, as on the computer's own page.

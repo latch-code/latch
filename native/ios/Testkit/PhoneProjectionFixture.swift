@@ -282,6 +282,11 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             cache.observe(item["messages"], replacing: previous["messages"])
             cache.updateList(snapshot, replacing: previous["snapshot"])
             let sources = cache.sources(snapshot)
+            if item["inspect"].bool {
+                return ["inspected": sources.mapValues { rows in
+                    rows.inspected.mapValues { record -> [String: Any] in ["part": record.part, "changed": record.changed] }
+                }]
+            }
             return [
                 "rows": view.rows.map(\.id),
                 "hasMore": view.hasMore,

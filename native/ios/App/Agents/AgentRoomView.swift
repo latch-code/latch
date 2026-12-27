@@ -576,6 +576,18 @@ struct AgentRoomView: View {
 
                         if let wsId = activeDetail.room.workspaceId, !wsId.isEmpty {
                             let ws = model.snapshot["catalog"]["workspaces"].array.first { $0["id"].string == wsId }
+                            if ws != nil, PhoneProject.valid(wsId) {
+                                Button {
+                                    guard model.privateSnapshot.confirmed, model.hasContentWindow,
+                                          model.agentRoomSummary(roomId)?.workspaceId == wsId else { return }
+                                    model.showWorkItems(false)
+                                    model.tab = .code
+                                    model.requestedProject = PhoneProjectRoute(id: wsId, host: model.generation,
+                                        window: model.privateSnapshot.epoch, scope: model.snapshot["device"]["dataScope"].string)
+                                } label: {
+                                    Label("打开项目「\(PhoneConversation.visible(index.workspaceNameById[wsId] ?? wsId))」", systemImage: "folder")
+                                }
+                            }
                             let gitRepos = ws.map { PhoneWorktreeSlots.gitRepoCount($0).git } ?? 0
                             let nextWt = !activeDetail.room.worktree
                             Button {
@@ -1307,7 +1319,66 @@ private struct AgentRoomComposerView: View {
     @State private var showSpinner = false
     @State private var spinnerTask: Task<Void, Never>?
     @State private var pendingSendRequestId: String?
-    @State private var unknownOutcomePayload: (requestId: String, text: String, replyTo: PhoneRoomMessage?, refs: [(id: String, title: String)])?
+    @State private var unknownOutcomePayload: (requestId: String, text: String, replyTo: PhoneRoomMessage?, refs: [(id: String, title: String)], round: PhoneRoomRound?, attachments: [String])?
+    @State private var planningRoom: PhoneRoomSummary?
+    @State private var round: PhoneRoomRound?
+
+    private var localPeople: [PhoneAgentEntry] {
+        detail.room.memberIds.compactMap { index.agentById[$0] }.filter { $0.available && $0.destination == .local }
+    }
+
+    private var roundAvailable: Bool {
+        model.snapshot["catalog"]["features"]["roomCollaboration"].bool && model.hasContentWindow && canWrite
+    }
+
+    private var acceptsRound: Bool {
+        guard let round else { return true }
+        return roundAvailable && round.matches(detail.room) && replyTo == nil && sessionRefs.isEmpty && !model.hasAttachments(attachKey)
+            && round.responders.allSatisfy { id in localPeople.contains { $0.id == id } }
+    }
+
+    private var pendingDecision: PhoneRoomDecision? {
+        guard let pinned = round?.replyTo else { return detail.room.decision }
+        return detail.room.decision?.choices.first { $0.id == pinned }
+    }
+
+    @ViewBuilder private var roundControl: some View {
+        if unknownOutcomePayload == nil, roundAvailable, (round != nil || replyTo == nil && sessionRefs.isEmpty && !model.hasAttachments(attachKey)) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let question = pendingDecision, let preview = question.preview {
+                    let from = question.author.flatMap { index.agentById[$0]?.name } ?? ""
+                    Text(PhoneConversation.visible([from, "等你决定", preview].filter { !$0.isEmpty }.joined(separator: " · ")))
+                        .lineLimit(2).foregroundStyle(PhoneTheme.ink)
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        focused = false
+                        planningRoom = detail.room
+                    } label: {
+                        Label(round?.mode.roomLabel ?? "选择回应人", systemImage: "person.2").frame(minHeight: 44)
+                    }
+                    .disabled(sending)
+                    Spacer(minLength: 0)
+                    if let round {
+                        let names = round.responders.compactMap { index.agentById[$0]?.name }.joined(separator: round.mode == .relay ? " → " : "、")
+                        Text(!acceptsRound ? "请重选或移除本轮安排" : round.mode == .decision ? "全室可见，只记录" : PhoneConversation.visible(names)).lineLimit(2)
+                        Button { chooseRound(nil) } label: {
+                            Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                        }.accessibilityLabel("移除本轮安排").disabled(sending)
+                    } else { Text("全室可见") }
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(PhoneTheme.ink2)
+            .padding(.horizontal, 12)
+            .sheet(item: $planningRoom) { frozen in
+                RoomRoundPicker(room: frozen, people: localPeople, round: round?.matches(frozen) == true ? round : nil) { next in
+                    chooseRound(next)
+                    focused = true
+                }
+            }
+        }
+    }
     @State private var openedHost: UUID?
     @State private var openedWindow: UUID?
     @State private var editorSelection = NSRange(location: 0, length: 0)
@@ -1319,6 +1390,28 @@ private struct AgentRoomComposerView: View {
     @StateObject private var dictation = LocalDictation()
 
     private var attachKey: String { PhoneModel.roomTray(roomId) }
+    private var draftKey: String { round?.draftKey(attachKey) ?? attachKey }
+
+    private func chooseRound(_ next: PhoneRoomRound?) {
+        guard !sending, unknownOutcomePayload == nil, model.generation == openedHost,
+              model.privateSnapshot.epoch == openedWindow, model.hasContentWindow else { return }
+        guard next == nil || next?.matches(detail.room) == true else {
+            externalError = "提问或参与成员已变化，请重新选择。"
+            return
+        }
+        let key = next?.draftKey(attachKey) ?? attachKey
+        if key != draftKey {
+            dictation.cancel()
+            model.holdDraft(draft, for: draftKey)
+            let text = model.takeDraft(for: key) ?? ""
+            let caret = NSRange(location: (text as NSString).length, length: 0)
+            editorSelection = caret
+            editorSelectionRequest = EditorSelectionRequest(text: text, range: caret)
+            draft = text
+        }
+        round = next
+        pendingSendRequestId = nil
+    }
 
     private func resolveLocalAttachmentTarget() -> (harnessId: String, model: PhoneModelChoice?, hasLocal: Bool) {
         let memberById = Dictionary(detail.members.map { ($0.agentId, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -1464,8 +1557,9 @@ private struct AgentRoomComposerView: View {
         let hasDraft = !trimmed.isEmpty
         let hasAttachments = model.hasAttachments(attachKey)
         let hasContent = hasDraft || hasAttachments
-        let canDictate = canWrite && !sending && attachSource == nil
+        let canDictate = canWrite && !sending && unknownOutcomePayload == nil && attachSource == nil
         let canSend = dictation.phase == .idle
+            && acceptsRound && unknownOutcomePayload == nil
             && !editorComposing
             && canWrite
             && !sending
@@ -1484,6 +1578,7 @@ private struct AgentRoomComposerView: View {
                     return "正在恢复连接，稍后可发消息…"
                 }
             }
+            if let round { return round.mode == .decision ? "回复你的决定，不会派发任务" : "输入要发给聊天室的消息" }
             if let responder = resolveDefaultResponderName(), !responder.isEmpty {
                 return "发给 \(PhoneConversation.visible(responder))，@ 成员或 # 会话…"
             }
@@ -1505,6 +1600,7 @@ private struct AgentRoomComposerView: View {
         }()
 
         VStack(spacing: 8) {
+            roundControl
             if let unknown = unknownOutcomePayload {
                 PendingWriteCard(title: "上次发送结果待确认", detail: "重试沿用原请求，不会重复发送") {
                     Button("放弃等待", role: .destructive) {
@@ -1520,8 +1616,8 @@ private struct AgentRoomComposerView: View {
                             replyTo = unknown.replyTo
                             sessionRefs = unknown.refs
                             pendingSendRequestId = unknown.requestId
-                            unknownOutcomePayload = nil
-                            await sendMessage()
+                            round = unknown.round
+                            await sendMessage(retry: true)
                         }
                     }
                     .buttonStyle(PhoneChipStyle(.amber))
@@ -1624,6 +1720,7 @@ private struct AgentRoomComposerView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("取消引用")
+                    .disabled(sending || unknownOutcomePayload != nil)
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 6)
@@ -1634,6 +1731,7 @@ private struct AgentRoomComposerView: View {
             }
 
             AttachmentRows(key: attachKey, selection: resolvedSelection)
+                .disabled(sending || unknownOutcomePayload != nil)
 
             DictationInputSurface(dictation: dictation, focused: $focused, expandedLayout: expandedComposer) {
                 HStack(spacing: 0) {
@@ -1649,7 +1747,7 @@ private struct AgentRoomComposerView: View {
                         }
                         DictationLanguageMenu()
                     }
-                    .disabled(!canWrite || sending)
+                    .disabled(!canWrite || sending || unknownOutcomePayload != nil)
 
                     if expandedComposer {
                         Button {
@@ -1662,7 +1760,7 @@ private struct AgentRoomComposerView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(!canWrite || sending)
+                        .disabled(!canWrite || sending || unknownOutcomePayload != nil)
                         .accessibilityLabel("提及成员")
 
                         Button {
@@ -1675,7 +1773,7 @@ private struct AgentRoomComposerView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(!canWrite || sending)
+                        .disabled(!canWrite || sending || unknownOutcomePayload != nil)
                         .accessibilityLabel("引用代码会话")
                     }
                 }
@@ -1717,7 +1815,7 @@ private struct AgentRoomComposerView: View {
                         },
                         onPasteImages: makeImagePasteHandler(hasLocal: attachTarget.hasLocal, selection: resolvedSelection, harness: resolvedHarness)
                     )
-                    .disabled(!canWrite || sending)
+                    .disabled(!canWrite || sending || unknownOutcomePayload != nil)
                 }
             } microphone: {
                 if canWrite {
@@ -1766,7 +1864,7 @@ private struct AgentRoomComposerView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(showsStop ? sending : !canSend)
-                .accessibilityLabel(showsStop ? "停止回应" : "发送消息")
+                .accessibilityLabel(showsStop ? "停止回应" : round?.mode == .decision ? "只记录决定" : "发送消息")
             }
         }
         .padding(.top, 6)
@@ -1776,7 +1874,7 @@ private struct AgentRoomComposerView: View {
         .onAppear {
             openedHost = model.generation
             openedWindow = model.privateSnapshot.epoch
-            if draft.isEmpty, let held = model.takeDraft(for: attachKey) {
+            if draft.isEmpty, let held = model.takeDraft(for: draftKey) {
                 draft = held
             }
         }
@@ -1789,9 +1887,9 @@ private struct AgentRoomComposerView: View {
             }
             if !sending, model.generation == openedHost, model.privateSnapshot.epoch == openedWindow, model.hasContentWindow {
                 if next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    model.clearHeldDraft(for: attachKey)
+                    model.clearHeldDraft(for: draftKey)
                 } else {
-                    model.holdDraft(next, for: attachKey)
+                    model.holdDraft(next, for: draftKey)
                 }
             }
         }
@@ -1802,6 +1900,11 @@ private struct AgentRoomComposerView: View {
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             dictation.cancel()
+            planningRoom = nil
+            round = nil
+            draft = ""
+            sessionRefs = []
+            editorSelectionRequest = nil
             pendingSendRequestId = nil
             unknownOutcomePayload = nil
         }
@@ -1811,11 +1914,11 @@ private struct AgentRoomComposerView: View {
             spinnerTask = nil
             let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedWindow && model.hasContentWindow
             if !sending && sameWindow && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                model.holdDraft(draft, for: attachKey)
+                model.holdDraft(draft, for: draftKey)
             }
         }
         .onChange(of: insertion, initial: true) { _, next in
-            guard let next else { return }
+            guard !sending, unknownOutcomePayload == nil, let next else { return }
             switch next.kind {
             case let .prefixText(token):
                 if !draft.hasPrefix(token) {
@@ -2019,19 +2122,26 @@ private struct AgentRoomComposerView: View {
         .padding(.horizontal, 12)
     }
 
-    private func sendMessage() async {
-        let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachmentCount = model.attachmentCount(attachKey)
+    private func sendMessage(retry: Bool = false) async {
+        guard retry ? unknownOutcomePayload != nil : unknownOutcomePayload == nil && acceptsRound else { return }
+        let current = model.generation, window = model.privateSnapshot.epoch
+        func isCurrent() -> Bool {
+            model.generation == current && model.hasContentWindow && model.privateSnapshot.accepts(window)
+        }
+        guard isCurrent() else { return }
+        let original = retry ? unknownOutcomePayload : nil
+        let savedRound = retry ? original?.round : round
+        let clean = original?.text ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachmentCount = original?.attachments.count ?? model.attachmentCount(attachKey)
         let hasAttachments = attachmentCount > 0
         guard (!clean.isEmpty || hasAttachments), !sending, canWrite, dictation.phase == .idle else { return }
         dictation.cancel()
-        let savedReply = replyTo
-        let replyId = savedReply?.id
+        let savedReply = retry ? original?.replyTo : replyTo
+        let replyId = savedRound?.replyTo ?? savedReply?.id
         // Prune any sessionRefs whose `@#<title>` marker the user already deleted from the draft.
-        let activeRefs = sessionRefs.filter { draft.contains("@#\($0.title)") }
-        let refs = activeRefs.map(\.id)
-        let savedRefs = sessionRefs
-        let requestId = pendingSendRequestId ?? UUID().uuidString.lowercased()
+        let savedRefs = original?.refs ?? sessionRefs
+        let refs = savedRefs.filter { clean.contains("@#\($0.title)") }.map(\.id)
+        let requestId = original?.requestId ?? pendingSendRequestId ?? UUID().uuidString.lowercased()
         pendingSendRequestId = requestId
         let replyPreview: PhoneRoomReplyPreview? = savedReply.map { ref in
             let authorName: String
@@ -2052,9 +2162,15 @@ private struct AgentRoomComposerView: View {
         }
         externalError = nil
 
-        var attachmentIds: [String] = []
+        defer {
+            spinnerTask?.cancel()
+            spinnerTask = nil
+            showSpinner = false
+            sending = false
+        }
+        var attachmentIds = original?.attachments ?? []
         var sendOwner: UUID?
-        if hasAttachments {
+        if hasAttachments && !retry {
             let owner = UUID()
             guard model.beginFirstAttachments(attachKey, owner: owner, prompt: clean) else {
                 spinnerTask?.cancel()
@@ -2066,6 +2182,7 @@ private struct AgentRoomComposerView: View {
             }
             sendOwner = owner
             let result = await model.attachmentsToSend(attachKey, target: nil, owner: owner, expected: attachmentCount)
+            guard isCurrent() else { return }
             switch result {
             case let .success(ids):
                 attachmentIds = ids
@@ -2084,7 +2201,7 @@ private struct AgentRoomComposerView: View {
         }
 
         draft = ""
-        model.clearHeldDraft(for: attachKey)
+        model.clearHeldDraft(for: draftKey)
         replyTo = nil
         sessionRefs = []
         unknownOutcomePayload = nil
@@ -2094,38 +2211,37 @@ private struct AgentRoomComposerView: View {
                 roomId: roomId,
                 text: clean,
                 replyToId: replyId,
+                round: savedRound,
                 sessionRefs: refs,
                 attachmentIds: attachmentIds,
                 requestId: requestId
             )
+            guard isCurrent() else { return }
             pendingSendRequestId = nil
             unknownOutcomePayload = nil
-            if let owner = sendOwner {
-                model.endAttachmentSend(attachKey, owner: owner)
-                model.attachmentsSent(attachKey)
-            }
+            round = nil
+            if savedRound?.replyTo != nil, draft.isEmpty, let previous = model.takeDraft(for: attachKey) { draft = previous }
+            if let owner = sendOwner { model.endAttachmentSend(attachKey, owner: owner) }
+            if hasAttachments { model.attachmentsSent(attachKey) }
             onDetailUpdated(next)
         } catch {
+            guard isCurrent() else { return }
             if let owner = sendOwner {
                 model.endAttachmentSend(attachKey, owner: owner)
             }
             onOptimisticSend(nil)
             draft = clean
-            if model.hasContentWindow { model.holdDraft(clean, for: attachKey) }
+            if model.hasContentWindow { model.holdDraft(clean, for: savedRound?.draftKey(attachKey) ?? attachKey) }
             replyTo = savedReply
             sessionRefs = savedRefs
-            if (error as? NativeFailure) == .resultUnknown {
-                unknownOutcomePayload = (requestId: requestId, text: clean, replyTo: savedReply, refs: savedRefs)
+            if retry || (error as? NativeFailure) == .resultUnknown {
+                unknownOutcomePayload = (requestId: requestId, text: clean, replyTo: savedReply, refs: savedRefs, round: savedRound, attachments: attachmentIds)
                 externalError = nil
             } else {
                 pendingSendRequestId = nil
                 externalError = error.localizedDescription
             }
         }
-        spinnerTask?.cancel()
-        spinnerTask = nil
-        showSpinner = false
-        sending = false
     }
 }
 
@@ -3922,6 +4038,149 @@ struct AgentRoomDeleteSheet: View {
         } catch {
             self.error = error.localizedDescription
             busy = false
+        }
+    }
+}
+
+private extension PhoneRoomRound.Mode {
+    var roomLabel: String {
+        switch self {
+        case .single: "只问一位"
+        case .parallel: "同时回应"
+        case .relay: "依次接力"
+        case .clarify: "先追问"
+        case .decision: "回复决定"
+        }
+    }
+}
+
+private struct RoomRoundPicker: View {
+    let room: PhoneRoomSummary
+    let people: [PhoneAgentEntry]
+    let onApply: (PhoneRoomRound) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var mode: PhoneRoomRound.Mode
+    @State private var selected: [String]
+    @State private var questionId: String?
+
+    init(room: PhoneRoomSummary, people: [PhoneAgentEntry], round: PhoneRoomRound?, onApply: @escaping (PhoneRoomRound) -> Void) {
+        self.room = room
+        self.people = people
+        self.onApply = onApply
+        _mode = State(initialValue: round?.mode ?? .single)
+        _selected = State(initialValue: round?.responders ?? [])
+        _questionId = State(initialValue: round?.replyTo ?? room.decision?.id)
+    }
+
+    private var multiple: Bool { mode == .parallel || mode == .relay }
+    private var planned: PhoneRoomRound? {
+        guard selected.allSatisfy({ id in people.contains { $0.id == id } }) else { return nil }
+        return PhoneRoomRound(room: room, mode: mode, responders: selected,
+                              questionId: mode == .decision || mode == .clarify ? questionId : nil)
+    }
+
+    private var choices: [PhoneRoomRound.Mode] {
+        var result: [PhoneRoomRound.Mode] = [.single]
+        if room.decision != nil { result += [.clarify, .decision] }
+        if people.count > 1 {
+            result.append(.parallel)
+            if room.autoRelay, room.pausedReason == nil { result.append(.relay) }
+        }
+        return result
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let pending = room.decision {
+                    Section("等你决定") {
+                        ForEach(pending.choices) { question in
+                            Button {
+                                questionId = question.id
+                                if mode == .clarify { selected = people.filter { $0.id == question.author }.map(\.id) }
+                                else { mode = .decision }
+                            } label: {
+                                HStack(alignment: .top, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        if let person = people.first(where: { $0.id == question.author }) {
+                                            Text(PhoneConversation.visible(person.name)).font(.subheadline.weight(.semibold))
+                                        }
+                                        Text(PhoneConversation.visible(question.preview ?? "请查看聊天室中的原问题。"))
+                                            .font(.body)
+                                    }
+                                    Spacer(minLength: 0)
+                                    if questionId == question.id { Image(systemName: "checkmark") }
+                                }
+                                .foregroundStyle(PhoneTheme.ink)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityAddTraits(questionId == question.id ? .isSelected : [])
+                        }
+                    }
+                }
+                Section {
+                    Picker("回应方式", selection: $mode) {
+                        ForEach(choices, id: \.self) { choice in Text(choice.roomLabel).tag(choice) }
+                    }
+                    .onChange(of: mode) { _, next in
+                        if next == .decision { selected = [] }
+                        else if next == .clarify {
+                            let author = room.decision?.choices.first(where: { $0.id == questionId })?.author
+                            selected = people.filter { $0.id == author }.map(\.id)
+                        } else if next == .single { selected = Array(selected.prefix(1)) }
+                    }
+                } footer: {
+                    Text(mode == .decision ? "只记录决定，不派发任务或批准写入。" : mode == .clarify
+                         ? "本次只追问，原问题会保留。" : "消息全室可见。只由选中的本机成员回应，正文里的 @ 不会邀请其他成员。")
+                }
+                if mode != .decision {
+                    Section(multiple ? "依次选择至少两位成员" : "选择一位成员") {
+                        ForEach(people) { person in
+                            let position = selected.firstIndex(of: person.id)
+                            Button {
+                                if let position { selected.remove(at: position) }
+                                else if multiple { selected.append(person.id) }
+                                else { selected = [person.id] }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(PhoneConversation.visible(person.name)).foregroundStyle(PhoneTheme.ink)
+                                        if !person.duty.isEmpty {
+                                            Text(PhoneConversation.visible(person.duty)).font(.caption).foregroundStyle(PhoneTheme.ink2)
+                                        }
+                                    }
+                                    Spacer()
+                                    if let position {
+                                        if mode == .relay { Text("\(position + 1)").monospacedDigit() }
+                                        else { Image(systemName: "checkmark") }
+                                    }
+                                }
+                                .frame(minHeight: 44)
+                            }
+                            .accessibilityAddTraits(position == nil ? [] : .isSelected)
+                        }
+                        if people.isEmpty { Text("没有可回应的本机成员。") }
+                    }
+                    if mode == .relay, selected.count > 1 {
+                        Section("接力顺序") {
+                            Text(selected.compactMap { id in people.first { $0.id == id }?.name }.map { PhoneConversation.visible($0) }.joined(separator: " → "))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("本轮协作")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用到草稿") {
+                        guard let planned else { return }
+                        onApply(planned)
+                        dismiss()
+                    }.disabled(planned == nil)
+                }
+            }
         }
     }
 }

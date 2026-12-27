@@ -237,13 +237,28 @@ public enum PhoneStart {
               ownModels(harness).contains(where: { $0.configId == model.configId && $0.value == model.value }) else { return nil }
         return model.value
     }
+    /** The draft owns its destination. Resolve the current engine and model there, even when the project has disappeared. */
+    public struct Destination: Equatable, Sendable, Codable {
+        public let workspaceId: String?
+        public init(workspaceId: String?) { self.workspaceId = workspaceId }
+        var valid: Bool { workspaceId.map { $0 == "default" || PhoneProject.valid($0) } ?? true }
+        public func choice(_ catalog: NativeJSON) -> PhoneStartChoice {
+            let engine = PhoneStart.defaultHarness(catalog)
+            return PhoneStartChoice(harnessId: engine, workspaceId: workspaceId,
+                                    model: PhoneStart.newSessionModel(catalog, harnessId: engine, workspaceId: workspaceId))
+        }
+    }
+
+    private static func defaultHarness(_ catalog: NativeJSON) -> String? {
+        let engines = engines(catalog)
+        return engines.first { $0.id == catalog["defaults"]["harnessId"].string }?.id ?? engines.first?.id
+    }
     public static func defaults(_ catalog: NativeJSON) -> PhoneStartChoice {
-        let engines = engines(catalog), defaults = catalog["defaults"]
-        let harnessId = engines.first { $0.id == defaults["harnessId"].string }?.id ?? engines.first?.id
+        let defaults = catalog["defaults"]
         let projects = projects(catalog)
         let chat = defaults["mode"].string == "chat"
         let workspaceId = chat ? nil : projects.first { $0.id == defaults["workspaceId"].string }?.id ?? projects.first?.id
-        return PhoneStartChoice(harnessId: harnessId, workspaceId: workspaceId, model: newSessionModel(catalog, harnessId: harnessId, workspaceId: workspaceId))
+        return Destination(workspaceId: workspaceId).choice(catalog)
     }
     /** The default for starts that only use Latch's built-in model picker. */
     public static func defaultModel(_ catalog: NativeJSON, harnessId: String?) -> PhoneModelChoice? {

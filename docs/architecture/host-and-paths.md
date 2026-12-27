@@ -59,6 +59,8 @@ sources:
   - 修订 2 增加聊天室远端派发与回复同步。修订 3 为 `agents/mentions.json` 的跨机聊天室投递记录增加 `roomId`。
   - 修订 4 为聊天室与消息的严格记录增加通知模式、`seenNotificationIds` 和 `mentionsUser`。
   - 修订 5 在飞书插件资产中区分 SSH 授权，并在审计中记录开启与关闭自动回复两种操作。
+  - 修订 6 增加个人技能版本、使用记录与用户纠正意见。
+  - 修订 7 保留项目历史身份，增加统筹交接、回答顺序、协作轮次与验收记录。
 
 ### Host 的生命周期
 
@@ -101,6 +103,9 @@ sources:
 - **macOS 默认数据目录一次性同盘迁移（`data-home.ts`）。** 仅在启动 Host 入口检测旧默认位置 `~/Library/Application Support/Latch/Host`：确认无活跃 Host、持原目录锁且新旧同卷后，原子改名至 `0700` `~/.latch/host` 并在原处留下普通占位文件阻止旧版误建空数据与新身份；两处均有数据（409 `data-dir-both`）、在运行（`data-dir-move-busy`）、跨卷（`data-dir-move-volume`）或为符号链接时拒绝覆盖。路径比较统一剥离 macOS 别名前缀（`/System/Volumes/Data` 等）、做 NFC/小写归一化并同时比对 `dev:ino`。
 
 ### 项目与文件夹规则
+
+- **项目 ID 不再分配给新项目。** 移除时，Host 和离线 CLI 通过同一笔 `settings.json` 原子写入把旧 ID 加入 `retiredWorkspaces`。审计失败时也记录。添加、克隆和从会话保存项目时，还排除审计中出现过的添加与移除 ID，兼容已有历史。原项目文件、会话、统筹记录和改动快照保留，项目移除后不再从工作台提供原统筹和记忆。再添加相同目录也分配新 ID，不能沿用旧请求、派发、置顶或定时关联。
+- **历史会话打开文件。** 移除时能够核对目录的，另存名称及有序目录身份（实际路径、设备号、inode 与创建时间）的摘要。只有重新登记的名称和全部目录身份仍一致时，原普通会话才可按原根目录重新解析文件，重新核对设备权限和引用范围。文件句柄必须重取，不能从旧会话编辑或恢复执行。更换文件夹、工作树、统筹或私有会话不能用这个途径恢复。
 
 项目（`settings.json` 的 `workspaces`，最多 100 个）含名称与 1–8 个有序文件夹（首项为主文件夹与新会话 `cwd`，镜像存于 `path`，不一致则标 `invalid` 停用；`default` 启动目录单列且不可增改删 409 `workspace-default`）。添加文件夹或克隆建项目等同授权，**仅限本机进行**：桌面端主进程经 `host.sock` + `admin` 取 `POST /folder-grants` nonce 并用设备私钥签名提交；离线 `pnpm latch project` 持 `host.lock` 读 `0600` `project-context.json` 核验。每个候选文件夹按固定规则检查（`paths.ts` 的 `checkFolderCandidate`，实际执行时第 8、9 项排在第 2 项前）：
 

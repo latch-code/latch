@@ -255,6 +255,24 @@ describe('keyGlyphs and the tooltip words', () => {
 })
 
 describe('CopyButton', () => {
+  it('copies the latest committed text as a reply grows, including during feedback for the previous copy', async () => {
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    try {
+      const screen = await render(<CopyButton text="原文" label="复制回复" />)
+      const button = screen.getByRole('button', { name: '复制回复' })
+      const first = button.element()
+      await button.click()
+      await expect.element(screen.getByRole('status')).toHaveTextContent('已复制')
+      await screen.rerender(<CopyButton text="原文**续" label="复制回复" />)
+      await screen.rerender(<CopyButton text="原文**续写**" label="复制回复" />)
+      expect(button.element()).toBe(first)
+      await button.click()
+      expect(writeText.mock.calls).toEqual([['原文'], ['原文**续写**']])
+    } finally {
+      writeText.mockRestore()
+    }
+  })
+
   it('morphs to a check and says 已复制 anchored to the button for a second', async () => {
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
     try {

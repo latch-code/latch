@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail, ProviderSettings } from '@latch-code/protocol'
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { openSection, openSettings } from './helpers/layout.ts'
+import { checkPhoneTabs, openSection, openSettings } from './helpers/layout.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const OUTPUT = 'test-results/app-pages'
@@ -84,7 +84,9 @@ function Page({ latch, ui }) {
   return h('div', null,
     h('p', { id: 'state' }, offline ? 'offline' : 'online'),
     h('p', { id: 'count' }, String(tasks.length)),
-    h('ul', { id: 'tasks' }, tasks.map(task => h('li', { key: task.id, 'data-keys': Object.keys(task).sort().join(',') }, task.title))),
+    h('ul', { id: 'tasks' }, tasks.map(task => h('li', {
+      key: task.id, 'data-session': task.id, 'data-origin': task.originApp, 'data-keys': Object.keys(task).sort().join(','),
+    }, task.title))),
     h(ui.Button, { variant: 'primary', onClick: () => start('页面开始的检查') }, '开始会话'),
     h(ui.Button, { onClick: () => start('生成需要审批的报告') }, '开始需要审批的会话'),
     h(ui.Button, { onClick: read }, '读回复'),
@@ -217,7 +219,11 @@ describe('plugin pages in their opaque frame', () => {
     await expect.poll(async () => (await host.host.bridge.detail(sessionId)).summary.status, { timeout: 15_000 }).toBe('idle')
     // The list it is fed is the shell's synced snapshot, with only the whitelisted fields.
     await expect.poll(() => frame.locator('#count').textContent()).toBe('1')
-    expect(await frame.locator('#tasks li').first().getAttribute('data-keys')).toMatch(
+    // Session creation and recordOrigin publish separate snapshots. Check the actual source before reading the projection.
+    const startedRow = frame.locator('#tasks li')
+    await expect.poll(() => startedRow.getAttribute('data-origin')).toBe(PLUGIN + '/main')
+    expect(await startedRow.getAttribute('data-session')).toBe(sessionId)
+    expect(await startedRow.getAttribute('data-keys')).toMatch(
       /^harnessId,id,originApp,(projectId,)?(projectName,)?(runOutcome,)?running,status,title,updatedAt$/u,
     )
     await frame.getByRole('button', { name: '读回复', exact: true }).click()
@@ -328,8 +334,39 @@ describe('plugin pages in their opaque frame', () => {
     await expect.poll(() => host.host.bridge.approvals().length, { timeout: 15_000 }).toBe(0)
   })
 
+  it('fits four phone tabs in both languages at 320', async () => {
+    const context = await browser.newContext({
+      viewport: { width: 320, height: 740 },
+      hasTouch: true,
+      isMobile: true,
+      locale: 'zh-CN',
+      reducedMotion: 'reduce',
+      colorScheme: 'light',
+    })
+    contexts.push(context)
+    const page = await context.newPage()
+    await enrollBrowser(page, host, { followSystemLanguage: true })
+    const tabs = page.locator('.phone-tabs')
+    await tabs.getByRole('button', { name: 'Agent 与聊天室', exact: true }).waitFor()
+    const captureTabs = async (language: string) => {
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await checkPhoneTabs(page, 4)
+        await page.screenshot({ path: `${OUTPUT}/phone-tabs-${language}-320-${colorScheme}.png`, animations: 'disabled' })
+      }
+    }
+    await captureTabs('zh')
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US', 'zh-CN'] })
+      window.dispatchEvent(new Event('languagechange'))
+    })
+    await tabs.getByRole('button', { name: 'Agents & chats', exact: true }).waitFor()
+    await captureTabs('en')
+  })
+
   it('opens from the phone tab bar at 390', async () => {
     const page = await connectedPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    await checkPhoneTabs(page, 4)
     await page.locator('.phone-tabs').getByRole('button', { name: '应用', exact: true }).click()
     await page
       .locator('.apps-list')

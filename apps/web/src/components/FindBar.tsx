@@ -18,6 +18,8 @@ import {
 const CLEARANCE = 'margin-block-start'
 const clearanceOn = (content: HTMLElement) => Number.parseFloat(content.style.getPropertyValue(CLEARANCE)) || 0
 const TOOL_OUTPUT = '.tool-output'
+// Finding in a long conversation mounts the entire history. Never rescan it on every token.
+const LIVE_RESCAN_MS = 200
 
 const COPY = defineCopy(
   {
@@ -72,6 +74,7 @@ type Found = Scanned & { key: string }
 export function FindBar({
   sessionId,
   revision,
+  liveId,
   messages,
   complete = true,
   focusRequest = 0,
@@ -81,6 +84,8 @@ export function FindBar({
 }: {
   sessionId: string
   revision: number
+  /** The assistant row in the transcript before its message joins the committed history. */
+  liveId?: string | undefined
   messages: readonly Message[]
   /** False while older history is still being read: the count can still grow. */
   complete?: boolean
@@ -97,7 +102,7 @@ export function FindBar({
     [found, setFound] = useState<Found[]>([]),
     [index, setIndex] = useState(0),
     [materialized, setMaterialized] = useState<Array<{ key: string; range: Range }>>([]),
-    [recoloured, setRecoloured] = useState(0),
+    [textVersion, setTextVersion] = useState(0),
     [outputVersion, setOutputVersion] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const bar = useRef<HTMLDivElement>(null)
@@ -134,6 +139,7 @@ export function FindBar({
     }
     // Scope before applying the result limit so a long command cannot crowd out a later reply.
     const ids = source === 'all' ? undefined : new Set(messages.filter(message => message.role === source).map(message => message.id))
+    if (source === 'assistant' && liveId) ids?.add(liveId)
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT),
       matches: Scanned[] = [],
       codes = new Set<Element>()
@@ -175,13 +181,15 @@ export function FindBar({
       setIndex(0)
       setMaterialized([])
     }
-  }, [query, source, sessionId, revision, messages, recoloured, locale])
+  }, [query, source, sessionId, revision, liveId, messages, textVersion, locale])
   useEffect(() => {
     const root = document.querySelector('.transcript-content')
     if (!root || !query) return
     // A lazy output can mount after the reveal frame. Syntax colouring can replace text nodes after either kind of
     // range was built. Output matches already have stable keys, so those changes only need to refresh their ranges.
     let frame = 0
+    let pendingText: ReturnType<typeof setTimeout> | undefined
+    const trackReply = liveId && (source === 'all' || source === 'assistant')
     let codeChanged = false
     let outputChanged = false
     const element = (node: Node) => (node instanceof Element ? node : node.parentElement)
@@ -191,13 +199,25 @@ export function FindBar({
       || [...addedNodes, ...removedNodes].some(
         node => node instanceof Element && (node.matches(TOOL_OUTPUT) || node.querySelector(TOOL_OUTPUT)),
       )
+    const inReply = ({ target }: MutationRecord) => element(target)?.closest<HTMLElement>('[data-message-id]')?.dataset.messageId === liveId
+    const rescan = () => {
+      pendingText = undefined
+      if (scanned.current.sessionId === sessionId) setTextVersion(value => value + 1)
+    }
     const observer = new MutationObserver(changes => {
       codeChanged ||= changes.some(inCode)
       outputChanged ||= changes.some(touchesOutput)
+      // Body-only frames reach the transcript without publishing the root's revision.
+      // Observe what was actually drawn, including a deferred Markdown update. A steady
+      // stream must never postpone the scan until the reply ends.
+      if (trackReply && !codeChanged && pendingText === undefined && changes.some(inReply)) pendingText = setTimeout(rescan, LIVE_RESCAN_MS)
       if (frame || (!codeChanged && !outputChanged)) return
       frame = requestAnimationFrame(() => {
         frame = 0
-        if (codeChanged) setRecoloured(value => value + 1)
+        if (codeChanged) {
+          clearTimeout(pendingText)
+          rescan()
+        }
         if (outputChanged) setOutputVersion(value => value + 1)
         codeChanged = false
         outputChanged = false
@@ -206,9 +226,10 @@ export function FindBar({
     observer.observe(root, { childList: true, characterData: true, subtree: true })
     return () => {
       observer.disconnect()
+      clearTimeout(pendingText)
       cancelAnimationFrame(frame)
     }
-  }, [query, sessionId])
+  }, [query, sessionId, source, liveId])
   useEffect(() => {
     if ('highlights' in CSS && typeof Highlight !== 'undefined') {
       const ranges = [...found.flatMap(item => (item.range ? [item.range] : [])), ...materialized.map(item => item.range)]

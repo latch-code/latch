@@ -61,6 +61,17 @@ interface ChipSource {
   openReference?: ((token: string) => void) | undefined
 }
 
+// CodeMirror keeps the initial extension as long as the editor exists. Chips need labels, never the
+// command handlers that close over the full shell (including the previous session's history).
+function chipSource({ catalogue, refs, hint, openReference }: PromptEditorProps): ChipSource {
+  const actions = catalogue.actions?.map(({ name, description }) => (description ? { name, description } : { name }))
+  return { catalogue: { ...catalogue, actions }, refs: refs ?? [], hint, openReference }
+}
+
+function initialSource(source: ChipSource) {
+  return sourceField.init(() => source)
+}
+
 const setSource = StateEffect.define<ChipSource>()
 const sourceField = StateField.define<ChipSource>({
   create: () => ({ catalogue: {}, refs: [] }),
@@ -469,12 +480,7 @@ export function PromptEditor(props: PromptEditorProps) {
         doc: initial.value,
         selection: { anchor: initial.value.length },
         extensions: [
-          sourceField.init(() => ({
-            catalogue: initial.catalogue,
-            refs: initial.refs ?? [],
-            hint: initial.hint,
-            openReference: initial.openReference,
-          })),
+          initialSource(chipSource(initial)),
           terminalExcerptField,
           referenceExcerptField,
           typingToken,
@@ -490,20 +496,12 @@ export function PromptEditor(props: PromptEditorProps) {
           attributes.of(contentAttributes(initial.attributes)),
           editable.of(editability(initial.disabled)),
           placeholder.of(placeholderText(initial.placeholder)),
-          EditorView.domEventObservers({ keyup: clearPlainPaste, blur: clearPaste, contextmenu: clearPaste, pointerdown: clearPaste }),
+          EditorView.domEventObservers({ blur: clearPaste, contextmenu: clearPaste, pointerdown: clearPaste }),
           Prec.highest(
             EditorView.domEventHandlers({
               keydown: event => {
-                clearPaste()
                 const handled = latest.current.onKeyDown?.(event) ?? false
-                plainPaste =
-                  !handled
-                  && !event.isComposing
-                  && event.keyCode !== 229
-                  && (event.key.toLowerCase() === 'v' || (event.altKey && event.metaKey && event.code === 'KeyV'))
-                  && event.shiftKey
-                  && event.metaKey !== event.ctrlKey
-                  && (!event.altKey || event.metaKey)
+                if (handled || event.defaultPrevented) clearPlainPaste()
                 return handled
               },
               paste: (event, activeView) => {
@@ -532,6 +530,22 @@ export function PromptEditor(props: PromptEditorProps) {
         ],
       }),
     })
+    // CodeMirror suppresses the first key after compositionend in WebKit. Observe the modifier here without
+    // handling the key, so IME confirmation still follows CodeMirror's path and the paste remains a single edit.
+    const rememberPaste = (event: KeyboardEvent) => {
+      clearPaste()
+      plainPaste =
+        event.shiftKey
+        && event.metaKey !== event.ctrlKey
+        && !event.defaultPrevented
+        && !event.isComposing
+        && !editor.compositionStarted
+        && event.keyCode !== 229
+        && (!event.altKey || event.metaKey)
+        && (event.key.toLowerCase() === 'v' || (event.altKey && event.metaKey && event.code === 'KeyV'))
+    }
+    editor.contentDOM.addEventListener('keydown', rememberPaste, true)
+    editor.contentDOM.addEventListener('keyup', clearPlainPaste, true)
     editor.contentDOM.addEventListener('latch:plain-paste', () => {
       // Expire the menu's intent if native paste does not produce an event (for example, with an empty clipboard).
       desktopPasteUntil = performance.now() + 500
@@ -592,6 +606,8 @@ export function PromptEditor(props: PromptEditorProps) {
       if (latest.current.inputRef.current === input) latest.current.inputRef.current = null
       inputHandle.current = null
       view.current = null
+      editor.contentDOM.removeEventListener('keydown', rememberPaste, true)
+      editor.contentDOM.removeEventListener('keyup', clearPlainPaste, true)
       editor.destroy()
     }
   }, [])
@@ -623,13 +639,16 @@ export function PromptEditor(props: PromptEditorProps) {
         : main.empty && main.head >= change.from && main.head <= change.to
           ? change.from + change.insert.length
           : undefined
-    editor.dispatch({
+    // Two states clear the old history field. Publish them as one view update so a sent draft
+    // cannot be undone and plugins never see a partially reset input.
+    const cleared = editor.state.update({
       changes: change,
       ...(caret === undefined ? {} : { selection: { anchor: caret } }),
+      effects: undo.reconfigure([]),
       annotations: [outside.of(true), Transaction.addToHistory.of(false)],
     })
-    editor.dispatch({ effects: undo.reconfigure([]), annotations: outside.of(true) })
-    editor.dispatch({ effects: undo.reconfigure(history()), annotations: outside.of(true) })
+    const restored = cleared.state.update({ effects: undo.reconfigure(history()), annotations: outside.of(true) })
+    editor.update([cleared, restored])
   }, [props.value])
 
   useLayoutEffect(() => {
@@ -644,9 +663,7 @@ export function PromptEditor(props: PromptEditorProps) {
     if (props.placeholder !== done.placeholder) effects.push(placeholder.reconfigure(placeholderText(props.placeholder)))
     const source = sourceKey(props)
     if (source !== done.source || editor.state.field(sourceField).openReference !== props.openReference)
-      effects.push(
-        setSource.of({ catalogue: props.catalogue, refs: props.refs ?? [], hint: props.hint, openReference: props.openReference }),
-      )
+      effects.push(setSource.of(chipSource(props)))
     if (!effects.length) return
     applied.current = { attributes: attributeKey, disabled: props.disabled, placeholder: props.placeholder, source }
     editor.dispatch({ effects })

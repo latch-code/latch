@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Button, IconButton, SearchField, TextField, useCopy, CloseGlyph } from '@latch-code/ui'
 
 import { SyntaxLine, useHighlightedTokens } from './HighlightedCode.tsx'
@@ -68,21 +68,13 @@ export function TextPreview({
   const [start, setStart] = useState(Math.max(0, line - 1)),
     [query, setQuery] = useState(''),
     [wrap, setWrap] = useState(false),
-    [finding, setFinding] = useState(false)
+    [findRequest, setFindRequest] = useState(0)
   const copied = useCopy()
-  const openFind = () => {
-    if (search.current) {
-      search.current.focus({ preventScroll: true })
-      return
-    }
-    setFinding(true)
-    requestAnimationFrame(() => {
-      const field = search.current
-      // Opening the row must not steal focus from a control the person already chose in it.
-      if (!field || field.closest('.file-find')?.contains(document.activeElement)) return
-      field.focus({ preventScroll: true })
-    })
-  }
+  const openFind = () => setFindRequest(request => request + 1)
+  // Focus as the menu closes, after the phone sheet returns focus and before further input can choose another control.
+  useLayoutEffect(() => {
+    if (findRequest) search.current?.focus({ preventScroll: true })
+  }, [findRequest])
   useViewerMenu([
     { id: 'find', label: paged ? COPY.findInPart : COPY.find, onSelect: openFind },
     {
@@ -179,7 +171,7 @@ export function TextPreview({
           openFind()
         }
       }}>
-      {finding && (
+      {findRequest > 0 && (
         <div className="file-preview-controls file-find">
           <SearchField
             ref={search}
@@ -192,7 +184,7 @@ export function TextPreview({
               if (event.key === 'Escape') {
                 event.stopPropagation()
                 setQuery('')
-                setFinding(false)
+                setFindRequest(0)
               }
             }}
           />
@@ -218,7 +210,7 @@ export function TextPreview({
             icon={CloseGlyph}
             onClick={() => {
               setQuery('')
-              setFinding(false)
+              setFindRequest(0)
             }}
           />
         </div>

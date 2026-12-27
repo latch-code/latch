@@ -7,7 +7,7 @@ import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { CodeSideTextQuestion } from '../conversation/CodeSideQuestions.tsx'
 import { ownTextStart, reasoningSections, type ReasoningSection } from '../conversation.ts'
-import { parseDuration, parseTime, useHostNow, useTicker } from '../core/hostClock.ts'
+import { parseDuration, parseTime, useHostNow, useMinuteValue, useTicker } from '../core/hostClock.ts'
 import { useLocale } from '../core/i18n.ts'
 import { absoluteTime, formatDuration, messageTime } from '../format.ts'
 import { useHeightTransition } from '../hooks/useHeightTransition.ts'
@@ -55,7 +55,7 @@ export interface LiveReasoning {
  */
 export function TimeLabel({ at, tip }: { at: number; tip?: (now: number) => ReactNode }) {
   useLocale()
-  const now = useTicker('minute')
+  const now = useMinuteValue(time => new Date(time).setHours(0, 0, 0, 0))
   return (
     <Tooltip content={tip?.(now) ?? absoluteTime(at)}>
       <time dateTime={new Date(at).toISOString()} tabIndex={0}>
@@ -207,7 +207,15 @@ export interface Speaker {
 }
 
 /** A helper's turn opens with its face and name, and nothing of the Harness or the model that ran it. */
-export function SpeakerLine({ speaker, demo = false, live = false }: { speaker: Speaker; demo?: boolean; live?: boolean }) {
+export const SpeakerLine = memo(function SpeakerLine({
+  speaker,
+  demo = false,
+  live = false,
+}: {
+  speaker: Speaker
+  demo?: boolean
+  live?: boolean
+}) {
   useLocale()
   return (
     <div className="assistant-meta assistant-meta-person">
@@ -220,13 +228,13 @@ export function SpeakerLine({ speaker, demo = false, live = false }: { speaker: 
       {demo && <span className="assistant-meta-model">{COPY.demo}</span>}
     </div>
   )
-}
+})
 
 /**
  * The line that opens every agent turn. The word is the Agent, and the engine that ran it follows as secondary text with
  * the model that answered, when the Host recorded one.
  */
-export function AuthorLine({
+export const AuthorLine = memo(function AuthorLine({
   name,
   engine,
   harness,
@@ -285,7 +293,7 @@ export function AuthorLine({
       {status && <span className="assistant-meta-status">{status}</span>}
     </div>
   )
-}
+})
 
 export const TurnEditLocked = createContext(false)
 
@@ -406,7 +414,7 @@ function UserMessage({
     && !message.importContext
     && !message.accountSeed
     && !message.fileRefs?.length
-  const tall = useTallBubble(bubble, alwaysFits, message.text, sourceText)
+  const tall = useTallBubble(bubble, alwaysFits, message.text, sourceText, 'resize')
   return (
     <article
       className="message message-user"

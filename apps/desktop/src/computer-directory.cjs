@@ -23,6 +23,7 @@ const SCHEDULE_RUN_STATES = new Set([
 const validTime = value => typeof value === 'string' && value.length <= 40 && Number.isFinite(Date.parse(value))
 const validId = (value, pattern) => typeof value === 'string' && pattern.test(value)
 const vector = value => typeof value === 'string' && /^[a-z]{1,12}$/u.test(value)
+const activityCount = value => Number.isSafeInteger(value) && value > 0 && value <= 1000000
 const list = value => (Array.isArray(value) ? value.slice(0, 256) : [])
 
 function avatarOf(value) {
@@ -45,10 +46,21 @@ function directoryOf(snapshot, hostId, deviceId) {
     return
   const directory = snapshot.directory
   if (directory?.version !== 1 || !Array.isArray(directory.sessionIds) || directory.sessionIds.length > SESSION_LIMIT) return
+  const activity = new Map()
+  for (const item of list(directory.projectActivity)) if (validId(item?.id, PROJECT)) activity.set(item.id, item)
   const projects = list(snapshot.catalog?.workspaces).flatMap(item => {
     const name = attentionTitle(item?.name)
     if (!name || !validId(item?.id, PROJECT) || item.id === 'default') return []
-    return [{ id: item.id, name }]
+    const row = activity.get(item.id)
+    return [
+      {
+        id: item.id,
+        name,
+        ...(activityCount(row?.waiting) ? { waiting: row.waiting } : {}),
+        ...(activityCount(row?.running) ? { running: row.running } : {}),
+        ...(row?.hasCoordinator === true && (device.dataScope === 'files' || device.dataScope === 'all') ? { hasCoordinator: true } : {}),
+      },
+    ]
   })
   const apiVersion = Number.isSafeInteger(snapshot.apiVersion) && snapshot.apiVersion > 0 ? snapshot.apiVersion : undefined
   const uiMode = snapshot.uiMode === 'bundled' || snapshot.uiMode === 'headless' ? snapshot.uiMode : undefined
@@ -96,12 +108,14 @@ function directoryOf(snapshot, hostId, deviceId) {
       },
     ]
   })
+  const projectIds = new Set(projects.map(item => item.id))
   const rooms = list(directory.rooms).flatMap(item => {
     const title = attentionTitle(item?.title)
     if (!title || !validId(item?.id, ROOM) || !STATUSES.has(item.status) || !validTime(item.updatedAt)) return []
     return [
       {
         id: item.id,
+        ...(projectIds.has(item.workspaceId) ? { workspaceId: item.workspaceId } : {}),
         title,
         status: item.status,
         updatedAt: item.updatedAt,
@@ -147,7 +161,8 @@ function directorySessions(snapshot) {
   // The cursor is the final ID in the Host's stable order, including timestamp ties.
   const wanted = new Set(snapshot.directory.sessionIds.slice(0, SESSION_LIMIT))
   const rows = sessionsOf({ catalog: snapshot.catalog, tasks: snapshot.tasks.filter(task => wanted.has(task?.id)) })
-  const byId = new Map(rows.map(row => [row.taskId, row]))
+  const background = new Set(snapshot.tasks.filter(task => task?.background === true).map(task => task.id))
+  const byId = new Map(rows.map(row => [row.taskId, background.has(row.taskId) && row.project ? { ...row, background: true } : row]))
   return [...wanted].flatMap(id => byId.get(id) ?? [])
 }
 

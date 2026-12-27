@@ -43,6 +43,19 @@ describe('palette groups', () => {
     expect(groups[1]!.rows.map(row => row.id)).toEqual(['new'])
   })
 
+  it('finds local projects by name and preserves the selected session as the first match', () => {
+    const projects = [entry('project:1', '星图'), entry('project:2', '桌面')]
+    const source = { ...none, projects, sessions: [entry('session:1', '修复', { keywords: '星图' })] }
+    expect(paletteGroups({ ...source, level: 'root', query: '' })).toEqual([])
+    const hits = paletteGroups({ ...source, level: 'root', query: '星图' })
+    expect(hits.map(group => [group.label, group.rows[0]?.id])).toEqual([
+      ['会话', 'session:1'],
+      ['项目', 'project:1'],
+    ])
+    expect(paletteGroups({ ...source, level: 'computers', query: '星图' })).toEqual([])
+    expect(paletteGroups({ ...source, level: 'root', query: '桌面' })[0]?.rows[0]?.id).toBe('project:2')
+  })
+
   it('puts commands named by the words above settings sections found only by a word on their page', () => {
     const groups = (settings: PaletteEntry[]) =>
       paletteGroups({

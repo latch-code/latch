@@ -1,11 +1,11 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from 'react'
 import { AtSign, CornerUpLeft, FileText, Hash, Square } from 'lucide-react'
 import {
-  resolveMentionDispatchTargets,
   type AgentRoomDetail,
   type AgentRoomFileRef,
   type AgentRoomMember,
   type AgentRoomMessage,
+  type AgentRoomPost,
   type AppSnapshot,
   type AttachmentRef,
   type AttachmentSelection,
@@ -14,7 +14,7 @@ import {
   type FileContext,
   type TaskSummary,
 } from '@latch-code/protocol'
-import { Button, CloseGlyph, ICON_STROKE, Icon, IconButton, InlineNotice, SendGlyph, Spinner, Swap, Tooltip } from '@latch-code/ui'
+import { Button, Dialog, CloseGlyph, ICON_STROKE, Icon, IconButton, InlineNotice, SendGlyph, Spinner, Swap, Tooltip } from '@latch-code/ui'
 import { AttachmentButton, AttachmentDrafts, dropAttachments, pasteAttachments } from '../../composer/AttachmentDrafts.tsx'
 import {
   CancelDictationButton,
@@ -38,6 +38,7 @@ import { useMentionFileSearch } from '../../hooks/useMentionFileSearch.ts'
 import { useDelayedFlag } from '../../hooks/useSteady.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
 import { peekLocalAttachmentRefs } from '../../preview/mediaCache.ts'
+import { EXCHANGE_COPY, type ExchangeOrigin } from '../collaboration/RoomExchange.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { RemoteAgentAvatar } from '../ComputerAgents.tsx'
 import { RoomRemoteBadge } from './RoomRichCards.tsx'
@@ -49,7 +50,9 @@ import {
   filterMentionDirectRemotes,
   filterMentionSessions,
   filterMentionUnavailableRemotes,
-  findMentionedDirectRemotes,
+  roomRecipients,
+  roomMemberLabel,
+  isPickedRecipient,
   insertMentionToken,
   postAgentRoomMessage,
   ROOM_COPY,
@@ -61,6 +64,7 @@ import {
 } from './roomsModel.ts'
 
 export interface AgentRoomComposerHandle {
+  clearIfUnchanged: (draft: string) => void
   insertStarterMention: (agentName: string) => void
   setDraftText: (text: string, append?: boolean) => void
   focus: () => void
@@ -78,6 +82,24 @@ type SuggestEntry =
   | { kind: 'file'; ref: AgentRoomFileRef; name: string }
   | { kind: 'session'; task: TaskSummary }
 
+function boundAgentSummary(target: DirectRemoteRoomAgent, id: string): CustomAgentSummary {
+  return {
+    id,
+    name: target.agent.name,
+    description: '',
+    avatar: target.agent.avatar ?? { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'slate' },
+    harnessId: 'standard',
+    mode: 'agent',
+    revision: 1,
+    skillCount: 0,
+    memoryCount: 0,
+    sessionCount: 0,
+    available: true,
+    canAutomate: false,
+    workComputer: { hostId: target.hostId, agentId: target.agent.id },
+  }
+}
+
 function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'failed' | 'idle'; label: string } {
   if (task.status === 'waiting-approval' || (task.pendingQuestions ?? 0) > 0) {
     return { tone: 'waiting', label: ROOM_COPY.sessionStatusWaiting }
@@ -87,12 +109,14 @@ function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'fail
   return { tone: 'idle', label: ROOM_COPY.sessionStatusIdle }
 }
 
+type RoomAddress = Pick<AgentRoomPost, 'targetAgentId' | 'targetAgentIds'>
+
 interface PendingUnknownRoomSend {
+  interruptMessageIds?: string[]
   requestId: string
   text: string
-  targetAgentId?: string
-  targetAgentIds?: string[]
-  mentionedDirects?: DirectRemoteRoomAgent[]
+  /** Reuse the same recipients when either the binding or posting receipt is lost. */
+  address: () => Promise<RoomAddress>
   sessionRefs: string[]
   fileRefs: AgentRoomFileRef[]
   attachmentIds: string[]
@@ -107,6 +131,7 @@ interface PendingUnknownRoomSend {
  */
 export const AgentRoomComposer = memo(function AgentRoomComposer({
   composerRef,
+  plan,
   deviceId,
   tasks,
   sendKey,
@@ -116,6 +141,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   members,
   activeSpeakerCount,
   speakingLocalIds,
+  localReplies = '',
   relayPaused,
   allRoomAgents,
   directRemotes,
@@ -141,6 +167,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   onToast,
 }: {
   composerRef: Ref<AgentRoomComposerHandle>
+  plan?: ((value: ExchangeOrigin) => void) | undefined
   deviceId: string
   tasks: readonly TaskSummary[]
   sendKey: SendKey
@@ -151,6 +178,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   activeSpeakerCount: number
   /** Comma-joined ids of local members answering right now. A string so streaming updates never re-render the composer. */
   speakingLocalIds: string
+  /** Stable pairs of local member and message IDs, excluding streamed text. */
+  localReplies?: string
   /** The person paused auto-reply: a member's @ wakes nobody, so a hand-off written into the draft will not happen. */
   relayPaused: boolean
   allRoomAgents: readonly CustomAgentSummary[]
@@ -186,9 +215,11 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const [sessionRefs, setSessionRefs] = useState<Array<{ id: string; title: string }>>([])
   const [fileRefs, setFileRefs] = useState<AgentRoomFileRef[]>([])
   const [sending, setSending] = useState(false)
+  const [confirming, confirmInterrupt] = useState<string>()
   const [pendingUnknown, setPendingUnknown] = useState<PendingUnknownRoomSend | null>(null)
   const sendingRef = useRef(false)
-  const pickedDirectRemotesRef = useRef(new Map<string, DirectRemoteRoomAgent>())
+  // Picks belong only to this draft. After a reload an ambiguous address must be chosen again.
+  const [picks, setPicks] = useState(() => new Map<string, string>())
   const bindingRequestIdsRef = useRef(new Map<string, string>())
   const resolvedBindingsRef = useRef(new Map<string, string>())
   const bindingScopeRef = useRef(api.scope)
@@ -196,7 +227,6 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     bindingScopeRef.current = api.scope
     bindingRequestIdsRef.current.clear()
     resolvedBindingsRef.current.clear()
-    pickedDirectRemotesRef.current.clear()
   }
   // Optimistic user bubble is already visible at 0ms; wait 450ms before swapping the send button to a spinner so normal local/cold-start POSTs never strobe.
   const showSpinner = useDelayedFlag(sending, 450)
@@ -246,11 +276,11 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     setPendingUnknown(null)
   }, [pendingUnknown, optimisticStatus, attachments])
 
-  // Clear stale unknown-outcome state and picked remote hints if switching to a different room.
+  // Do not carry an address choice or a pending send over to a different room or computer.
   useLasting(() => {
     setPendingUnknown(null)
-    pickedDirectRemotesRef.current.clear()
-  }, [roomId])
+    setPicks(new Map())
+  }, [roomId, api.scope])
 
   const dictationScope = `room:${roomId}`
   const showDictation = canWrite
@@ -288,6 +318,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   useImperativeHandle(
     composerRef,
     () => ({
+      clearIfUnchanged(text: string) {
+        if ((inputRef.current?.value ?? draftRef.current) === text) applyDraftEdit('', 0)
+      },
       insertStarterMention(agentName: string) {
         const token = `@${agentName} `
         const current = inputRef.current?.value ?? draftRef.current
@@ -317,18 +350,22 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const composerCatalogue = useMemo<PromptCatalogue>(
     () => ({
       members: [
-        ...allRoomAgents.map(agent => ({
-          token: `@${agent.name}`,
-          name: agent.name,
-          title: agent.description || agent.name,
-          media: <AgentAvatar avatar={agent.avatar} size={18} bare />,
-        })),
-        ...deliverableDirectRemotes.map(item => ({
-          token: `@${item.agent.name}`,
-          name: item.agent.name,
-          title: `${item.agent.name} · ${item.computerName}`,
-          media: <RemoteAgentAvatar agent={item.agent} size={18} state="idle" />,
-        })),
+        ...allRoomAgents
+          .filter(agent => isPickedRecipient(agent.name, agent.id, picks))
+          .map(agent => ({
+            token: `@${agent.name}`,
+            name: agent.name,
+            title: agent.description || agent.name,
+            media: <AgentAvatar avatar={agent.avatar} size={18} bare />,
+          })),
+        ...deliverableDirectRemotes
+          .filter(item => isPickedRecipient(item.agent.name, item.key, picks))
+          .map(item => ({
+            token: `@${item.agent.name}`,
+            name: item.agent.name,
+            title: `${item.agent.name} · ${item.computerName}`,
+            media: <RemoteAgentAvatar agent={item.agent} size={18} state="idle" />,
+          })),
         ...sessionRefs.map(ref => ({
           token: `@#${ref.title}`,
           name: ref.title,
@@ -337,7 +374,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         })),
       ],
     }),
-    [allRoomAgents, deliverableDirectRemotes, sessionRefs],
+    [allRoomAgents, deliverableDirectRemotes, sessionRefs, picks],
   )
 
   const fileSearchContext = useMemo<FileContext | undefined>(
@@ -387,6 +424,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
   const handleDraftChange = useCallback((value: string, caret: number | null) => {
     setDraft(value)
+    setPicks(previous => {
+      if (!previous.size) return previous
+      const lower = value.toLowerCase()
+      const kept = [...previous].filter(([word]) => lower.includes('@' + word))
+      return kept.length === previous.size ? previous : new Map(kept)
+    })
     setFileRefs(prev => (prev.length ? prev.filter(ref => value.includes(mentionMarker(ref))) : prev))
     setSessionRefs(prev => (prev.length ? prev.filter(ref => value.includes(`@#${ref.title}`)) : prev))
     const trigger = caret !== null ? detectMentionTrigger(value, caret, knownMentionNamesRef.current) : null
@@ -405,14 +448,14 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     const entry = suggestEntries[index]
     if (!entry) return
     if (entry.kind === 'agent') {
-      pickedDirectRemotesRef.current.delete(entry.agent.name.trim().toLowerCase())
+      setPicks(previous => new Map(previous).set(entry.agent.name.trim().toLowerCase(), entry.agent.id))
       const next = insertMentionToken(draft, mentionTrigger.start, mentionTrigger.end, `@${entry.agent.name}`)
       setMentionTrigger(null)
       applyDraftEdit(next.text, next.caret)
       return
     }
     if (entry.kind === 'direct-remote') {
-      pickedDirectRemotesRef.current.set(entry.remote.agent.name.trim().toLowerCase(), entry.remote)
+      setPicks(previous => new Map(previous).set(entry.remote.agent.name.trim().toLowerCase(), entry.remote.key))
       const next = insertMentionToken(draft, mentionTrigger.start, mentionTrigger.end, `@${entry.remote.agent.name}`)
       setMentionTrigger(null)
       applyDraftEdit(next.text, next.caret)
@@ -477,19 +520,26 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   }
 
   const hasContent = Boolean(draft.trim() || attachments.items.length > 0)
-  const sendable = canWrite && !sending && !steering && !dictating && !attachments.preparing && hasContent
+  const recipients = useMemo(() => roomRecipients(draft, directRemotes, picks, allRoomAgents), [draft, directRemotes, picks, allRoomAgents])
+  const addressProblem = recipients.ambiguous
+    ? ROOM_COPY.ambiguousAddress(recipients.ambiguous)
+    : recipients.unknown && plan
+      ? ROOM_COPY.unknownAddress(recipients.unknown)
+      : undefined
+  const sendable =
+    !pendingUnknown && !addressProblem && canWrite && !sending && !steering && !dictating && !attachments.preparing && hasContent
 
   // Who the Host will start for this draft, worked out with the Host's own addressing rules, so the person sees it
   // before sending: the default responder, several members at once, or one member first. It also says when sending
   // interrupts a member that is still answering.
   const responder = useMemo(() => {
     if (!canWrite || !members.length || !draft.trim()) return null
-    if (findMentionedDirectRemotes(draft, directRemotes, pickedDirectRemotesRef.current, allRoomAgents).length > 0) return null
-    const nameOf = (id: string) => allRoomAgents.find(agent => agent.id === id)?.name ?? id
-    const resolved = resolveMentionDispatchTargets(
-      draft,
-      allRoomAgents.map(agent => ({ id: agent.id, name: agent.name })),
-    )
+    if (addressProblem || recipients.directs.length) return null
+    const nameOf = (id: string) => {
+      const person = allRoomAgents.find(agent => agent.id === id)
+      return person ? roomMemberLabel(person, allRoomAgents) : id
+    }
+    const resolved = recipients
     const targets = resolved.targets.length ? resolved.targets : defaultResponder ? [defaultResponder.id] : []
     if (!targets.length) return null
     const speaking = new Set(speakingLocalIds ? speakingLocalIds.split(',') : [])
@@ -509,10 +559,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       interrupted.length === 1 && targets.length === 1 ? members.find(member => member.agentId === interrupted[0])?.sessionId : undefined
     return {
       line,
+      interrupted,
+      targets,
       interrupts: interrupted.length ? ROOM_COPY.responderInterrupts(interrupted.map(nameOf)) : undefined,
       steer: steerSessionId ? { sessionId: steerSessionId, name: nameOf(interrupted[0]!) } : undefined,
     }
-  }, [canWrite, members, draft, directRemotes, allRoomAgents, defaultResponder, speakingLocalIds, relayPaused])
+  }, [canWrite, members, draft, recipients, addressProblem, allRoomAgents, defaultResponder, speakingLocalIds, relayPaused])
   const canSteer = Boolean(responder?.steer) && sendable && attachments.items.length === 0 && sessionRefs.length === 0 && !replyTarget
 
   /** Sends the draft into the running member's own turn, so what it has done so far is kept. */
@@ -527,6 +579,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     try {
       await steerAgentRoomSession(api, roomId, target.sessionId, clean)
       setDraft('')
+      setPicks(new Map())
       setFileRefs([])
       setMentionTrigger(null)
       onToast({ text: ROOM_COPY.steerSent, tone: 'ok' })
@@ -539,9 +592,21 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     }
   }
 
-  const submitMessage = async (event?: FormEvent) => {
+  const interruptMessageIds = plan
+    ? localReplies.split(',').flatMap(pair => {
+        const [id, messageId] = pair.split(':')
+        return id && messageId && responder?.interrupted.includes(id) ? [messageId] : []
+      })
+    : undefined
+  const confirmationKey = JSON.stringify([responder?.targets, interruptMessageIds, replyTarget?.id, draft])
+  const submitMessage = async (event?: FormEvent, confirmed = false) => {
     event?.preventDefault()
-    if (!canWrite || sendingRef.current || dictating) return
+    if (!canWrite || sendingRef.current || dictating || addressProblem || pendingUnknown) return
+    if (plan && responder?.interrupts && !confirmed) {
+      confirmInterrupt(confirmationKey)
+      return
+    }
+    if (confirmed && confirmationKey !== confirming) return
     const clean = draft.trim()
     if (!clean && attachments.items.length === 0) return
 
@@ -565,8 +630,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         })()
       : []
 
-    const savedPickedDirectRemotes = new Map(pickedDirectRemotesRef.current)
-    const mentionedDirects = findMentionedDirectRemotes(clean, directRemotes, savedPickedDirectRemotes, allRoomAgents)
+    const mentionedDirects = recipients.directs
     const requestId = newRequestId()
     const savedSessionRefs = sessionRefs
     const refs = savedSessionRefs.map(r => r.id)
@@ -579,7 +643,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     setDraft('')
     setSessionRefs([])
     setFileRefs([])
-    pickedDirectRemotesRef.current.clear()
+    setPicks(new Map())
     onClearReply()
     setMentionTrigger(null)
     const optimisticBase: AgentRoomMessage = {
@@ -596,29 +660,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       requestId,
     }
     onOptimisticMessage(optimisticBase)
-    const notifyBoundAgent = (target: DirectRemoteRoomAgent, boundId: string) => {
-      if (!onAgentBound) return
-      onAgentBound({
-        id: boundId,
-        name: target.agent.name,
-        description: '',
-        avatar: target.agent.avatar ?? { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'slate' },
-        harnessId: 'standard',
-        mode: 'agent',
-        revision: 1,
-        skillCount: 0,
-        memoryCount: 0,
-        sessionCount: 0,
-        available: true,
-        canAutomate: false,
-        workComputer: { hostId: target.hostId, agentId: target.agent.id },
-      })
-    }
 
-    let targetAgentId: string | undefined
-    let targetAgentIds: string[] | undefined
-    try {
-      if (mentionedDirects.length > 0) {
+    // Scope the choice to this send. Resolving again by display name during a retry could pick a different Agent.
+    let bound: RoomAddress | undefined
+    const address = async (): Promise<RoomAddress> => {
+      if (bound) return bound
+      if (mentionedDirects.length > 0 || recipients.pinned) {
         const boundIds = await Promise.all(
           mentionedDirects.map(async target => {
             const reqKey = api.scope + target.key
@@ -631,31 +678,25 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
               requestId: bindReqId,
               resolvedCache: resolvedBindingsRef.current,
             })
-            notifyBoundAgent(target, boundId)
+            onAgentBound?.(boundAgentSummary(target, boundId))
             return { target, id: boundId }
           }),
         )
-        // Disambiguate when any explicitly picked direct-remote shares a name with an existing local Agent.
-        const collided = boundIds.some(({ target }) =>
-          allRoomAgents.some(a => a.name.trim().toLowerCase() === target.agent.name.trim().toLowerCase()),
-        )
-        if (collided) {
-          const pickedRemoteNames = new Set(boundIds.map(({ target }) => target.agent.name.trim().toLowerCase()))
-          const otherMentionedIds = allRoomAgents
-            .filter(
-              a => !pickedRemoteNames.has(a.name.trim().toLowerCase()) && clean.toLowerCase().includes(`@${a.name.trim().toLowerCase()}`),
-            )
-            .map(a => a.id)
-          const resolvedIds = [...new Set([...boundIds.map(b => b.id), ...otherMentionedIds])]
-          if (resolvedIds.length === 1) targetAgentId = resolvedIds[0]
-          else if (resolvedIds.length > 1) targetAgentIds = resolvedIds
+        if (recipients.pinned) {
+          const ids = new Map(boundIds.map(({ target, id }) => [target.key, id]))
+          const targets = [...new Set(recipients.targets.map(id => ids.get(id) ?? id))]
+          bound = targets.length === 1 ? { targetAgentId: targets[0] } : { targetAgentIds: targets }
         }
       }
+      return (bound ??= {})
+    }
+    try {
+      const targets = await address()
       const result = await postAgentRoomMessage(api, roomId, {
         requestId,
+        ...(interruptMessageIds ? { interruptMessageIds } : {}),
         text: clean,
-        ...(targetAgentId ? { targetAgentId } : {}),
-        ...(targetAgentIds ? { targetAgentIds } : {}),
+        ...targets,
         ...(refs.length ? { sessionRefs: refs } : {}),
         ...(activeFiles.length ? { fileRefs: activeFiles } : {}),
         ...(attachmentIds.length ? { attachmentIds } : {}),
@@ -683,10 +724,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         // and never duplicate text back into the composer when Host may already have accepted the turn.
         setPendingUnknown({
           requestId,
+          ...(interruptMessageIds ? { interruptMessageIds } : {}),
           text: clean,
-          ...(targetAgentId ? { targetAgentId } : {}),
-          ...(targetAgentIds ? { targetAgentIds } : {}),
-          ...(mentionedDirects.length ? { mentionedDirects } : {}),
+          address,
           sessionRefs: refs,
           fileRefs: activeFiles,
           attachmentIds,
@@ -701,7 +741,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         setDraft(current => joinDraft(clean, current))
         setSessionRefs(savedSessionRefs)
         setFileRefs(activeFiles)
-        pickedDirectRemotesRef.current = savedPickedDirectRemotes
+        setPicks(current => new Map([...picks, ...current]))
         onToast({ text: errorMessage(cause), tone: 'error' })
       }
     } finally {
@@ -730,35 +770,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     }
     onOptimisticMessage(optimisticBase)
     try {
-      let resolvedTargetId = payload.targetAgentId
-      if (payload.mentionedDirects?.length) {
-        for (const target of payload.mentionedDirects) {
-          const reqKey = api.scope + target.key
-          let bindReqId = bindingRequestIdsRef.current.get(reqKey)
-          if (!bindReqId) {
-            bindReqId = newRequestId()
-            bindingRequestIdsRef.current.set(reqKey, bindReqId)
-          }
-          const boundId = await ensureWorkComputerAgent(api, agentSnapshot, target, {
-            requestId: bindReqId,
-            resolvedCache: resolvedBindingsRef.current,
-          })
-          if (!resolvedTargetId && payload.mentionedDirects.length === 1) {
-            const hasCollision = allRoomAgents.some(a => a.name.trim().toLowerCase() === target.agent.name.trim().toLowerCase())
-            const otherAgentsMentioned = allRoomAgents.some(
-              a =>
-                a.name.trim().toLowerCase() !== target.agent.name.trim().toLowerCase()
-                && payload.text.toLowerCase().includes(`@${a.name.toLowerCase()}`),
-            )
-            if (hasCollision && !otherAgentsMentioned) resolvedTargetId = boundId
-          }
-        }
-      }
+      const targets = await payload.address()
       const result = await postAgentRoomMessage(api, roomId, {
         requestId: payload.requestId,
+        ...(payload.interruptMessageIds ? { interruptMessageIds: payload.interruptMessageIds } : {}),
         text: payload.text,
-        ...(resolvedTargetId ? { targetAgentId: resolvedTargetId } : {}),
-        ...(payload.targetAgentIds ? { targetAgentIds: payload.targetAgentIds } : {}),
+        ...targets,
         ...(payload.sessionRefs.length ? { sessionRefs: payload.sessionRefs } : {}),
         ...(payload.fileRefs.length ? { fileRefs: payload.fileRefs } : {}),
         ...(payload.attachmentIds.length ? { attachmentIds: payload.attachmentIds } : {}),
@@ -782,15 +799,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         onRefresh()
       }
     } catch (cause) {
-      if (isUncertain(cause)) {
-        onOptimisticMessage({ ...optimisticBase, status: 'unknown' })
-      } else {
-        setPendingUnknown(null)
-        onOptimisticMessage(null)
-        setDraft(current => joinDraft(payload.text, current))
-        setFileRefs(payload.fileRefs)
-        onToast({ text: errorMessage(cause), tone: 'error' })
-      }
+      // A later rejection cannot settle a write whose first receipt never arrived.
+      onOptimisticMessage({ ...optimisticBase, status: 'unknown' })
+      if (!isUncertain(cause)) onToast({ text: errorMessage(cause), tone: 'error' })
     } finally {
       sendingRef.current = false
       setSending(false)
@@ -853,6 +864,52 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
   return (
     <footer className="agent-room-composer-wrap" data-backdrop-clear={backdropClear ? '' : undefined}>
+      {confirming && canWrite && (
+        <Dialog
+          open
+          title={ROOM_COPY.interruptTitle}
+          onClose={() => confirmInterrupt(undefined)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => confirmInterrupt(undefined)}>
+                {ROOM_COPY.waitInstead}
+              </Button>
+              {canSteer && (
+                <Button
+                  variant="outline"
+                  disabled={confirming !== confirmationKey}
+                  onClick={() => {
+                    confirmInterrupt(undefined)
+                    void steerRunningMember()
+                  }}>
+                  {ROOM_COPY.steerInstead}
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                disabled={!sendable || confirming !== confirmationKey || !responder?.interrupts}
+                onClick={() => {
+                  confirmInterrupt(undefined)
+                  void submitMessage(undefined, true)
+                }}>
+                {ROOM_COPY.interruptSend}
+              </Button>
+            </>
+          }>
+          <div className="collab-stack">
+            <p>
+              {confirming !== confirmationKey || !responder?.interrupts ? (
+                ROOM_COPY.interruptedChanged
+              ) : (
+                <VisibleText text={responder.interrupts} />
+              )}
+            </p>
+            <blockquote className="collab-quote">
+              <VisibleText text={draft} />
+            </blockquote>
+          </div>
+        </Dialog>
+      )}
       <div className="composer-stack agent-room-composer-inner">
         {showSuggestPopover && (
           <div ref={suggestListRef} className="agent-room-suggest" role="listbox" aria-label={ROOM_COPY.mentionPick}>
@@ -899,7 +956,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                           }}>
                           <AgentAvatar avatar={entry.agent.avatar} size={20} />
                           <span className="agent-room-suggest-name">
-                            <VisibleText text={entry.agent.name} />
+                            <VisibleText text={roomMemberLabel(entry.agent, allRoomAgents)} />
                           </span>
                           {entry.agent.workComputer && (
                             <RoomRemoteBadge badge={computerBadgeOf(entry.agent.workComputer.hostId, computers)!} />
@@ -1020,7 +1077,31 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
           </InlineNotice>
         )}
 
-        {responder && (
+        {plan
+          && canWrite
+          && !dictating
+          && !sessionRefs.length
+          && !fileRefs.length
+          && !attachments.items.length
+          && !replyTarget
+          && !pendingUnknown && (
+            <div className="collab-composer-target">
+              <button
+                type="button"
+                className="collab-select"
+                disabled={sending || steering}
+                onClick={() => plan({ kind: 'discuss', draft })}>
+                {EXCHANGE_COPY.plan}
+              </button>
+              <span>{EXCHANGE_COPY.audience}</span>
+            </div>
+          )}
+        {addressProblem && !(showSuggestPopover && mentionTrigger?.kind === 'agent' && mentionCount > 0) && (
+          <p className="collab-warn collab-address" role="status">
+            <VisibleText text={addressProblem} />
+          </p>
+        )}
+        {!addressProblem && responder && (
           <div className="agent-room-responder-hint" data-interrupts={responder.interrupts ? '' : undefined} aria-live="polite">
             <span className="agent-room-responder-line">
               <VisibleText text={responder.line} />

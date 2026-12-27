@@ -468,6 +468,15 @@ function TeamPanel({
   )
 }
 
+// A session can stream and accept typing without ever opening the team editor. Once opened, keep
+// the editor and its submission state across closes, including a still-unconfirmed team start.
+function TeamContent(props: TeamEntryProps) {
+  const open = useLayerOpen()
+  const [visited, setVisited] = useState(false)
+  if (open && !visited) setVisited(true)
+  return visited ? <TeamPanel {...props} /> : null
+}
+
 /** Open the composer-width team panel on desktop/tablet, or bottom sheet on phone. */
 export function TeamEntry(props: TeamEntryProps) {
   useLocale()
@@ -485,7 +494,7 @@ export function TeamEntry(props: TeamEntryProps) {
             <span className="codex-team-label">{TEAM_COPY.useTeam}</span>
           </Button>
         )}>
-        <TeamPanel {...props} />
+        <TeamContent {...props} />
       </Popover>
     </div>
   )

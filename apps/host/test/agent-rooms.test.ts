@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  unknownRoomAddress,
   ROOM_ENTER_WORKTREE_MARKER,
   ROOM_ENTER_WORKTREE_TOOL_NAME,
   type AgentRoomDetail,
@@ -20,6 +21,7 @@ import {
 import type { ModelProvider } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { findGit } from '../src/changes/git.ts'
+import { roomTurnScope, checkReviewedRetry, reviewedRoomTargets } from '../src/room-collaboration.ts'
 import {
   AgentRoomStore,
   buildRoomTurnPrompt,
@@ -106,6 +108,33 @@ async function waitFor<T>(fn: () => Promise<T | undefined>, timeoutMs = 12_000):
 }
 
 describe('agent-rooms helpers and persistence', () => {
+  it('does not quietly redirect a mistyped address or interpret references as people', () => {
+    const audience = [
+      { id: 'a', name: 'Alex' },
+      { id: 'b', name: '小乔' },
+    ]
+    expect(unknownRoomAddress('@alex @小乔 请检查', audience)).toBeUndefined()
+    expect(unknownRoomAddress('先问 @Alexx 复核', audience)).toBe('Alexx')
+    expect(unknownRoomAddress('@Alex，请 @小桥 核对', audience)).toBe('小桥')
+    expect(unknownRoomAddress('hi@there.test @#会话 @root:file `@unk` @org/module @你 确认', audience)).toBeUndefined()
+  })
+  it('resolves only actual recipients, not code examples, package paths or ambiguous names', () => {
+    const agents = [
+      { id: 'one', name: 'Alex' },
+      { id: 'two', name: 'alex' },
+      { id: 'qa', name: '检查' },
+      { id: 'org', name: 'org' },
+    ]
+    expect(resolveMentionDispatchTargets('@Alex 请检查', agents)).toMatchObject({ ambiguous: 'Alex', targets: [] })
+    expect(parseRoomMentions('@Alex 继续，@检查 接手', agents)).toEqual([])
+    expect(parseRoomMentions('`@Alex` @org/package @org:file.ts @检查 开始', agents)).toEqual(['qa'])
+    expect(resolveMentionDispatchTargets('示例 `@检查 完成后 @org`，@org 和 @检查 一起做', agents)).toEqual({
+      mentions: ['org', 'qa'],
+      targets: ['org', 'qa'],
+      parallel: true,
+    })
+    expect(parseRoomMentions('@检查 ```\n@org\n```', agents)).toEqual(['qa'])
+  })
   it('parses Chinese and ASCII @mentions longest-first, skips emails, and preserves mention order', () => {
     const candidates = [
       { id: 'agt_1', name: '小满' },
@@ -114,6 +143,39 @@ describe('agent-rooms helpers and persistence', () => {
     ]
     const found = parseRoomMentions('请 @小满Pro 先看接口，然后让 @Reviewer 复查，发到 dev@小满.com 不算，最后 @小满 汇总。', candidates)
     expect(found).toEqual(['agt_2', 'agt_3', 'agt_1'])
+  })
+
+  it('keeps excerpt limits on nested clarification, retry and pending relays', () => {
+    const plan = { mode: 'relay' as const, responders: ['a', 'b'], audience: ['a', 'b'], workspaceId: null }
+    const person: AgentRoomMessage = {
+      id: 'start',
+      at: '',
+      text: 'excerpt',
+      author: { kind: 'person', deviceId: 'd' },
+      plan: { ...plan, excerptOnly: true },
+    }
+    const reply: AgentRoomMessage = {
+      id: 'first',
+      at: '',
+      text: 'first',
+      author: { kind: 'agent', agentId: 'a', harnessId: 'h', sessionId: 's' },
+      triggerMessageId: 'start',
+      status: 'completed',
+    }
+    const room = { autoRelay: true, members: plan.audience.map(agentId => ({ agentId })), messages: [person, reply] }
+    const local = () => true
+    expect(reviewedRoomTargets(room, 'first', ['unselected'], local)).toEqual(['b'])
+    expect(reviewedRoomTargets({ ...room, members: [...room.members, { agentId: 'c' }] }, 'first', ['b'], local)).toEqual([])
+    const follow: AgentRoomMessage = { ...person, id: 'follow', plan: { ...plan, mode: 'clarify', responders: ['a'] }, replyToId: 'first' }
+    room.messages.push(follow, { ...reply, id: 'second', triggerMessageId: 'follow' }, { ...follow, id: 'again', replyToId: 'second' })
+    expect(roomTurnScope(room.messages, 'again')).toEqual({ reviewed: true, excerptOnly: true })
+    expect(reviewedRoomTargets(room, 'first', ['b'], local)).toEqual([])
+    expect(() => checkReviewedRetry(room, reply.id, 'a', local)).toThrow()
+    room.messages.push({ ...reply, id: 'failed', triggerMessageId: 'again', status: 'failed' })
+    expect(() => checkReviewedRetry(room, 'failed', 'a', local)).not.toThrow()
+    expect(() => checkReviewedRetry(room, 'failed', 'b', local)).toThrow()
+    expect(() => checkReviewedRetry(room, 'failed', 'a', () => false)).toThrow()
+    expect(() => checkReviewedRetry({ ...room, workspaceId: 'other' }, 'failed', 'a', local)).toThrow()
   })
 
   it('classifies structured room letters accurately', () => {
@@ -400,6 +462,128 @@ describe('agent-rooms helpers and persistence', () => {
 })
 
 describe('Host Agent Chat Rooms integration', () => {
+  it('pins a reviewed audience, relays in order and lets only an explicit decision close a human question', SLOW, async () => {
+    const host = await startTestHost({ demo: false })
+    hosts.push(host)
+    const owner = await host.enroll({ listener: 'unix' })
+    const create = async (id: string, name: string, answers: string[]) => {
+      const file = join(host.root, id + '-answers.json')
+      await writeFile(file, JSON.stringify(answers))
+      const harness = await owner.confirmed('agents', {
+        method: 'POST',
+        body: {
+          id,
+          name,
+          command: process.execPath,
+          args: [FAKE_ACP_AGENT],
+          env: { FAKE_ACP_REPLY_QUEUE: file },
+        },
+      })
+      expect(harness.status).toBe(201)
+      const response = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name,
+          description: '评审',
+          harnessId: id,
+          mode: 'agent',
+          instructions: '检查边界条件。',
+          skills: [],
+        },
+      })
+      expect(response.status).toBeLessThan(300)
+      const result = (await response.json()) as { id?: string; agent?: { id: string } }
+      return result.id ?? result.agent!.id
+    }
+    const a = await create('ux-acp', '阿岚', ['我建议保留语境。@旁观 请检查。', '只回答自己的问题。'])
+    const b = await create('qa-acp', '阿白', ['@你 回退到前一条还是下一条？ @阿岚 请继续。', '前后都没有时显示空状态。'])
+    const other = await create('observer-acp', '旁观', ['不应出现在讨论里。'])
+    // A duplicate outside this room must not be silently selected or invited by an unqualified mention.
+    await create('also-qa-acp', '阿白', ['同名的另一位不应被邀请。'])
+    const audience = [a, b]
+    const created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '验收讨论', memberIds: audience },
+    })
+    const path = 'agent-rooms/' + created.room.room.id
+    const room = () => owner.json<AgentRoomDetail>(path)
+    const send = (body: unknown) => owner.request(path + '/messages', { method: 'POST', body })
+    const plan = { mode: 'relay', audience, responders: [a, b], workspaceId: null }
+    expect((await send({ requestId: randomUUID(), text: '@找不到 请回复' })).status).toBe(409)
+    const ambiguous = await send({ requestId: randomUUID(), text: '@阿白 请核对。' })
+    expect(ambiguous.status).toBe(409)
+    expect(await ambiguous.json()).toMatchObject({ error: 'room-address-ambiguous' })
+    const post = { requestId: randomUUID(), plan, text: '引文里提到 @旁观 和 @阿白，不要邀请其他人。请按指定顺序回应。' }
+    expect((await send({ ...post, plan: { ...plan, audience: [a, b, other] } })).status).toBe(409)
+    expect((await send({ ...post, plan: { ...plan, responders: [a, a] } })).status).toBe(400)
+    expect((await send({ ...post, sessionRefs: ['foreign'] })).status).toBe(400)
+    expect((await room()).messages).toHaveLength(0)
+    expect((await send(post)).status).toBe(201)
+    const waiting = await waitFor(async () => {
+      const row = await room()
+      return row.room.decision ? row : undefined
+    })
+    expect(waiting.room.memberIds).toEqual(audience)
+    const messages = waiting.messages.filter(m => m.author.kind === 'agent')
+    expect(messages.map(m => m.author.kind === 'agent' && m.author.agentId)).toEqual([a, b])
+    expect(messages[1]).toMatchObject({ asksPerson: true, triggerMessageId: messages[0]!.id })
+    const id = messages[1]!.id
+    expect(waiting.room.decision).toMatchObject({ id, count: 1, authorAgentId: b })
+    expect((await send(post)).status).toBe(200)
+    expect((await owner.request(path + '/attend', { method: 'POST', body: { opened: true, messageIds: [id] } })).ok).toBe(true)
+    expect((await room()).room.decision?.id).toBe(id)
+    const follow = {
+      requestId: randomUUID(),
+      text: '如果两边都不存在呢？',
+      replyToId: id,
+      plan: { ...plan, mode: 'clarify', responders: [b] },
+    }
+    expect((await send(follow)).status).toBe(201)
+    const again = await waitFor(async () => {
+      const row = await room()
+      return row.messages.some(m => m.text.includes('空状态')) ? row : undefined
+    })
+    expect(again.room.decision?.id).toBe(id)
+    const save = {
+      requestId: randomUUID(),
+      text: '回到前一条。@旁观 只是引用。',
+      replyToId: id,
+      plan: { ...plan, mode: 'decision', responders: [] },
+    }
+    const both = await Promise.all([send(save), send(save)])
+    expect(both.every(x => x.ok)).toBe(true)
+    const rows = await room()
+    expect(rows.room.decision).toBeUndefined()
+    expect(rows.messages.filter(m => m.plan?.mode === 'decision')).toHaveLength(1)
+    expect(rows.messages.at(-1)?.text).toBe(save.text)
+    const lookup = (body: unknown) => owner.json('agent-context/receipt', { method: 'POST', body })
+    const identify = { kind: 'post', requestId: save.requestId, roomId: rows.room.id, mode: 'decision', replyToId: id }
+    expect(await lookup(identify)).toEqual({ kind: 'post', requestId: save.requestId, recorded: true })
+    expect(await lookup({ ...identify, mode: 'clarify' })).toMatchObject({ recorded: false })
+    expect(await lookup({ ...identify, replyToId: messages[0]!.id })).toMatchObject({ recorded: false })
+    const task = { requestId: randomUUID(), roomId: rows.room.id, messageId: rows.messages.at(-1)!.id }
+    await owner.json('work/items', {
+      method: 'POST',
+      body: {
+        requestId: task.requestId,
+        title: '回退规则',
+        projectId: 'default',
+        roomSource: { roomId: task.roomId, messageId: task.messageId },
+      },
+    })
+    expect(await lookup({ ...task, kind: 'task' })).toEqual({ kind: 'task', requestId: task.requestId, recorded: true })
+    expect(await lookup({ ...task, kind: 'task', messageId: id })).toMatchObject({ recorded: false })
+    expect(rows.messages.filter(m => m.author.kind === 'agent')).toHaveLength(3)
+    expect(rows.room.memberIds).toEqual(audience)
+    expect((await send({ ...save, requestId: randomUUID() })).status).toBe(409)
+    expect((await send({ ...save, text: '其他决定' })).status).toBe(409)
+    expect(
+      (await owner.request(path + '/control', { method: 'POST', body: { action: 'retry', agentId: b, requestId: randomUUID() } })).status,
+    ).toBe(409)
+    expect((await room()).messages).toHaveLength(rows.messages.length)
+  })
+
   it(
     'supports group chat rooms, auto-invite, detached private sessions, @mention auto-relay, anti-loop limit, mid-task handoff, live steer, dataScope gating, and secret-free audit',
     SLOW,

@@ -24,6 +24,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -896,7 +897,7 @@ class LatchWorkspaceClient(
 ) : AutoCloseable {
   @Volatile var epoch: NativeTransportEpoch = NativeTransportEpoch()
     private set
-  var currentLease: VerificationLease? = null
+  @Volatile var currentLease: VerificationLease? = null
     private set
   private var recoveryReceipt: Pair<String, String>? = null // appOpenId to lnp1...
   private val detailEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
@@ -1197,6 +1198,192 @@ class LatchWorkspaceClient(
     val res = transport.requestJson("GET", "/link/api/snapshot")
     requireOk(res)
     return res.json!!.jsonObject
+  }
+
+  private fun projectLease(): VerificationLease =
+    currentLease?.takeIf { it.isActive() && it.hostId == profile.hostId && it.deviceId == profile.deviceId }
+      ?: throw NativeException(NativeFailureCode.EXPIRED)
+
+  private fun requireProjectLease(opened: VerificationLease, connection: NativeTransportEpoch) {
+    val current = projectLease()
+    if (epoch !== connection || current.windowToken != opened.windowToken || current.appOpenId != opened.appOpenId) {
+      throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
+    }
+  }
+
+  suspend fun projectDetail(projectId: String, page: ProjectRequests.Page? = null, previous: JsonObject? = null): JsonObject {
+    val opened = projectLease()
+    val connection = epoch
+    val held = previous?.takeIf { page == null && it["projectId"] == JsonPrimitive(projectId) }
+    val tag = ProjectRequests.tag(held)
+    val query = page?.query(projectId) ?: if (tag != null) "?live=1" else ""
+    val response = transport.requestJson("GET", ProjectRequests.base(projectId) + "/coordinator" + query,
+      extraHeaders = if (tag == null) emptyMap() else mapOf("if-none-match" to tag))
+    requireProjectLease(opened, connection)
+    if (response.status == 304 && held != null && tag != null && response.headers["etag"] == tag) return held
+    requireOk(response)
+    val incoming = response.json as? JsonObject ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val value = ProjectRequests.resolved(held, incoming)
+    if (value["projectId"]?.strOrNull() != projectId || value["messages"] !is JsonArray || value["memories"] !is JsonArray) {
+      throw NativeException(NativeFailureCode.INVALID_RECORD)
+    }
+    if (page != null && !page.matches(value)) throw NativeException(NativeFailureCode.CHANGED_ELSEWHERE)
+    return value
+  }
+
+  suspend fun projectRole(projectId: String, agentId: String): JsonObject {
+    if (!ProjectRequests.validAgent(agentId)) throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val opened = projectLease()
+    val connection = epoch
+    val response = transport.requestJson("GET", ProjectRequests.base(projectId) + "/coordinator/role?agentId=$agentId")
+    requireOk(response)
+    requireProjectLease(opened, connection)
+    val role = response.json as? JsonObject ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    if (role["agentId"] != JsonPrimitive(agentId) || role["content"]?.strOrNull() == null ||
+      ((role["revision"] as? JsonPrimitive)?.longOrNull ?: 0L) <= 0L) throw NativeException(NativeFailureCode.INVALID_RECORD)
+    return role
+  }
+
+  suspend fun projectRoom(project: String, room: String, before: String? = null): JsonObject {
+    if (!ProjectRequests.valid(project) || !ProjectRequests.validRoom(room) ||
+      (before != null && !before.matches(Regex("rmsg_[A-Za-z0-9_-]{16,32}")))) throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val opened = projectLease()
+    val connection = epoch
+    val response = transport.requestJson("GET", "/link/api/agent-rooms/$room?limit=32" + (before?.let { "&before=$it" } ?: ""))
+    requireOk(response)
+    requireProjectLease(opened, connection)
+    val detail = response.json as? JsonObject ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val summary = detail["room"] as? JsonObject
+    if (summary?.get("id")?.strOrNull() != room || summary["workspaceId"]?.strOrNull() != project ||
+      summary["archived"] == JsonPrimitive(true) || detail["messages"] !is JsonArray) {
+      throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
+    }
+    return detail
+  }
+
+  suspend fun projectPlan(plan: ProjectRequests.Plan): ProjectRequests.Plan {
+    val opened = projectLease()
+    val connection = epoch
+    val response = transport.requestJson("GET", plan.path)
+    requireProjectLease(opened, connection)
+    requireOk(response)
+    return plan.verify(response.json as? JsonObject ?: throw NativeException(NativeFailureCode.INVALID_RECORD))
+  }
+
+  suspend fun submitProject(record: PendingWriteRecord): JsonObject {
+    val body = ProjectRequests.payload(record) ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val opened = projectLease()
+    val connection = epoch
+    val response = try {
+      transport.requestJson(record.method, record.path, body, timeoutMs = 45_000)
+    } catch (err: CancellationException) {
+      throw err
+    } catch (err: Exception) {
+      throw NativeException(NativeFailureCode.RESULT_UNKNOWN, cause = err)
+    }
+    requireOk(response)
+    val value = response.json as? JsonObject ?: throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    val roomId = ProjectRequests.roomOf(record)
+    if (roomId != null) {
+      val room = (value["room"] as? JsonObject)?.get("room") as? JsonObject
+      val message = value["message"] as? JsonObject
+      if (room?.get("id")?.strOrNull() != roomId || room["workspaceId"]?.strOrNull() != record.workspaceId ||
+        message?.get("id")?.strOrNull().isNullOrEmpty() || message["text"] != body["text"] ||
+        ("plan" in body && (message["requestId"] != body["requestId"] || message["plan"] != body["plan"] || message["replyToId"] != body["replyToId"])) ||
+        (message["author"] as? JsonObject)?.get("kind")?.strOrNull() != "person") throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    } else if (record.path == SessionFollows.path) {
+      if (!SessionFollows.confirms(body, value)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    } else if (ProjectRequests.planOf(record) != null) {
+      if (!ProjectRequests.decided(record, body, value)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    } else if (ProjectRequests.isApproval(record)) {
+      val receipt = value["receipt"] as? JsonObject
+      if (value["accepted"] != JsonPrimitive(true) || receipt?.get("approvalId")?.strOrNull() != record.path.substringAfterLast('/') ||
+        receipt["decision"] != body["decision"] || receipt["optionId"] != body["optionId"]
+      ) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    } else if (ProjectRequests.isStart(record)) {
+      if (value["sessionId"]?.strOrNull().isNullOrEmpty() ||
+        (value["requestId"] != null && value["requestId"] != body["requestId"])
+      ) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    } else if (!ProjectRequests.confirmsWrite(record, body, value)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    requireProjectLease(opened, connection)
+    return value
+  }
+
+  suspend fun followRecorded(requestId: String): Boolean {
+    val opened = projectLease()
+    val connection = epoch
+    val query = buildJsonObject { put("kind", "follow"); put("requestId", requestId) }
+    val response = transport.requestJson("POST", "/link/api/agent-context/receipt", query, timeoutMs = 15_000)
+    requireOk(response)
+    requireProjectLease(opened, connection)
+    val answer = response.json as? JsonObject ?: throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    if (answer["requestId"] != query["requestId"] || answer["kind"] != query["kind"])
+      throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    return when (answer["recorded"]) {
+      JsonPrimitive(true) -> true
+      JsonPrimitive(false) -> false
+      else -> throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    }
+  }
+
+  private fun projectPath(project: String, harness: String, rootId: String?, dir: String): String {
+    if (harness.isBlank() || harness.length > 128 || (rootId != null && !rootId.matches(Regex("[A-Za-z0-9_-]{1,32}"))) ||
+      (dir.isNotEmpty() && (rootId == null || dir.length > 4096 || dir.split('/').any { !validFileName(it) }))) {
+      throw NativeException(NativeFailureCode.INVALID_RECORD)
+    }
+    return ProjectRequests.base(project) + "/files/"
+  }
+
+  private fun validFileName(name: String) = name.length in 1..256 && name != "." && name != ".." &&
+    name.none { it == '/' || it == '\\' || it.code < 32 || it.code == 127 }
+
+  suspend fun projectDirectory(project: String, harness: String, rootId: String?, dir: String): JsonObject {
+    val opened = projectLease()
+    val connection = epoch
+    val path = projectPath(project, harness, rootId, dir)
+    val query = buildString {
+      append("?harnessId=" + java.net.URLEncoder.encode(harness, Charsets.UTF_8))
+      if (rootId != null) append("&rootId=" + rootId)
+      if (dir.isNotEmpty()) append("&dir=" + java.net.URLEncoder.encode(dir, Charsets.UTF_8))
+    }
+    val response = transport.requestJson("GET", path + "list" + query)
+    requireOk(response)
+    requireProjectLease(opened, connection)
+    val value = response.json as? JsonObject ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val context = value["context"] as? JsonObject
+    if (context?.get("kind")?.strOrNull() != "workspace" || context["workspaceId"]?.strOrNull() != project ||
+      context["harnessId"]?.strOrNull() != harness || value["rootId"]?.strOrNull() != rootId ||
+      value["dir"]?.strOrNull().orEmpty() != dir || value["entries"] !is JsonArray || value["roots"] !is JsonArray
+    ) throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
+    return value
+  }
+
+  suspend fun projectText(project: String, harness: String, rootId: String, dir: String, name: String): String {
+    val opened = projectLease()
+    val connection = epoch
+    val path = projectPath(project, harness, rootId, dir)
+    if (!validFileName(name)) throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val reference = if (dir.isEmpty()) name else dir + "/" + name
+    val response = transport.requestJson("POST", path + "resolve", buildJsonObject {
+      put("harnessId", harness)
+      put("rootId", rootId)
+      put("paths", buildJsonArray { add(JsonPrimitive(reference)) })
+    })
+    requireOk(response)
+    requireProjectLease(opened, connection)
+    val entry = ((response.json as? JsonObject)?.get("files") as? JsonArray)?.singleOrNull() as? JsonObject
+    val file = entry?.get("file") as? JsonObject ?: throw NativeException(NativeFailureCode.FORBIDDEN)
+    val handle = file["handle"]?.strOrNull()
+    val etag = file["etag"]?.strOrNull()
+    val size = (file["size"] as? JsonPrimitive)?.content?.toIntOrNull()
+    if (entry["status"]?.strOrNull() != "ok" || handle == null || !handle.matches(Regex("[a-zA-Z0-9_-]{22}")) ||
+      etag == null || !etag.matches(Regex("\"[a-f0-9]{32}\"")) || size == null || size !in 0..1_048_576
+    ) throw NativeException(NativeFailureCode.UNSUPPORTED)
+    val bytes = if (size == 0) ByteArray(0) else readFileRange(handle, etag, 0L, size)
+    requireProjectLease(opened, connection)
+    if (bytes.size != size || bytes.any { it == 0.toByte() }) throw NativeException(NativeFailureCode.UNSUPPORTED)
+    return runCatching { bytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
+      ?: throw NativeException(NativeFailureCode.UNSUPPORTED)
   }
 
   fun clearDetailCache() {
@@ -1609,51 +1796,31 @@ class LatchWorkspaceClient(
   }
 
   // Personal Agents
-  suspend fun listPersonalAgents(): JsonObject {
-    val res = transport.requestJson("GET", "/link/api/custom-agents")
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun createPersonalAgent(
-    name: String,
-    instructions: String,
-    harnessId: String,
-    description: String? = null,
-    mode: String = "agent",
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/custom-agents",
-      buildJsonObject {
-        put("requestId", requestId)
-        put("name", name)
-        put("instructions", instructions)
-        put("harnessId", harnessId)
-        put("mode", mode)
-        description?.let { put("description", it) }
-      },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun startOrSendAgentChat(
-    agentId: String,
-    harnessId: String,
-    prompt: String,
-    existingSessionId: String? = null,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject = if (existingSessionId != null) {
-    sendPrompt(sessionId = existingSessionId, prompt = prompt, requestId = requestId)
-  } else {
-    createSession(
-      prompt = prompt,
-      harnessId = harnessId,
-      customAgentId = agentId,
-      requestId = requestId,
-    )
+  /** A transport success alone cannot determine which private chat this phone may open. */
+  suspend fun submitAgentCommand(record: PendingWriteRecord): JsonObject {
+    val opened = projectLease()
+    val command = AgentCommand.recover(record, opened.deviceId) ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val connection = epoch
+    val reply = try {
+      transport.requestJson(record.method, command.path(), command.payload(record.requestId), timeoutMs = 45_000)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      throw NativeException(NativeFailureCode.RESULT_UNKNOWN, cause = failure)
+    }
+    requireOk(reply)
+    try {
+      requireProjectLease(opened, connection)
+      val value = reply.json as? JsonObject ?: throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+      val snapshot = if (command is AgentCommand.First) getSnapshot() else null
+      requireProjectLease(opened, connection)
+      if (command.confirmed(record.requestId, value, snapshot)) return snapshot ?: value
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      throw NativeException(NativeFailureCode.RESULT_UNKNOWN, cause = failure)
+    }
+    throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
   }
 
   // Project Files & Git Review / Delivery
@@ -2085,123 +2252,18 @@ class LatchWorkspaceClient(
     return res.json!!.jsonObject
   }
 
-  suspend fun controlAgentBatch(
-    agentId: String,
-    batchId: String,
-    action: String, // "pause" | "resume" | "stop" | "revoke-additions"
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/custom-agents/$agentId/batches/$batchId",
-      buildJsonObject {
-        put("requestId", requestId)
-        put("action", action)
-      },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun createAgentMemory(
-    agentId: String,
-    text: String,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/custom-agents/$agentId/memories",
-      buildJsonObject {
-        put("requestId", requestId)
-        put("text", text)
-      },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun patchAgentMemory(
-    agentId: String,
-    memoryId: String,
-    text: String,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "PATCH",
-      "/link/api/custom-agents/$agentId/memories/$memoryId",
-      buildJsonObject {
-        put("requestId", requestId)
-        put("text", text)
-      },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun deleteAgentMemory(
-    agentId: String,
-    memoryId: String,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "DELETE",
-      "/link/api/custom-agents/$agentId/memories/$memoryId",
-      buildJsonObject { put("requestId", requestId) },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun decideMemoryProposal(
-    agentId: String,
-    proposalId: String,
-    save: Boolean,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val verb = if (save) "save" else "dismiss"
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/custom-agents/$agentId/proposals/$proposalId/$verb",
-      buildJsonObject { put("requestId", requestId) },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun listAutomations(): JsonObject {
-    val res = transport.requestJson("GET", "/link/api/automations")
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun setAutomationEnabled(
-    automationId: String,
-    enabled: Boolean,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/automations/$automationId/enabled",
-      buildJsonObject {
-        put("requestId", requestId)
-        put("enabled", enabled)
-      },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
-  suspend fun runAutomationNow(
-    automationId: String,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/automations/$automationId/run",
-      buildJsonObject { put("requestId", requestId) },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
+  suspend fun agentProfile(owner: String): Triple<JsonObject, JsonObject, JsonObject> {
+    if (!ProjectRequests.validAgent(owner)) throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val lease = projectLease()
+    val connection = epoch
+    val detail = getPersonalAgentDetail(owner)
+    requireProjectLease(lease, connection)
+    val proposals = transport.requestJson("GET", "/link/api/custom-agents/$owner/proposals")
+    requireOk(proposals)
+    requireProjectLease(lease, connection)
+    val batches = listAgentBatches(owner)
+    requireProjectLease(lease, connection)
+    return Triple(detail, proposals.json as? JsonObject ?: throw NativeException(NativeFailureCode.INVALID_RECORD), batches)
   }
 
   suspend fun listPromptTemplates(): JsonObject {

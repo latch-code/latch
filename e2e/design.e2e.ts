@@ -7,6 +7,7 @@ import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {
   backToPhoneSessions,
+  checkPhoneTabs,
   closeSettings,
   composerEntry,
   noHorizontalOverflow,
@@ -105,6 +106,7 @@ describe('responsive workspace controls', () => {
         await page.locator('.phone-list-host').waitFor()
         expect(await page.getByRole('button', { name: '同步最新状态', exact: true }).count()).toBe(0)
         await noHorizontalOverflow(page)
+        await checkPhoneTabs(page, 3)
         await capture(page, `${label}-navigation`)
         await head.getByRole('button', { name: '新建会话', exact: true }).click()
         await page.locator('.workbench-home').waitFor()

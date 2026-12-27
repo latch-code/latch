@@ -8,6 +8,8 @@ import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import { setLocale } from '../src/core/i18n.ts'
 import {
   awaitsReturn,
+  codeReturnRequests,
+  isCodeReturn,
   createBody,
   defaultSummary,
   evidenceChoices,
@@ -228,6 +230,26 @@ describe('handoff states', () => {
     returnScope: 'summary',
     updatedAt: '2026-11-12T10:00:00.000Z',
     ...patch,
+  })
+
+  it('collapses only a separately delivered code result with matching source and Host provenance', () => {
+    const row = summary({
+      status: 'returned',
+      agentDispatched: true,
+      resultTurnRequestId: 'auto',
+      agentDelivery: { state: 'sent', since: 'now' },
+    })
+    const input: Message = { id: 'message', role: 'user', text: 'start_code_session', personalChatInput: 'other', requestId: 'auto' }
+    const actual = codeReturnRequests([row, row], 'source')
+    expect(actual?.size).toBe(1)
+    expect(isCodeReturn(input, actual)).toBe(true)
+    expect(isCodeReturn({ ...input, personalChatInput: 'direct' }, actual)).toBe(false)
+    expect(isCodeReturn({ ...input, requestId: 'manual' }, actual)).toBe(false)
+    expect(isCodeReturn({ ...input, steered: true }, actual)).toBe(false)
+    expect(isCodeReturn({ ...input, imported: true }, actual)).toBe(false)
+    expect(isCodeReturn(input, codeReturnRequests([row], 'other'))).toBe(false)
+    expect(isCodeReturn(input, codeReturnRequests([{ ...row, agentDelivery: { state: 'carried', since: 'now' } }], 'source'))).toBe(false)
+    expect(isCodeReturn(input, undefined)).toBe(false)
   })
 
   it('cancels obsolete reads and resumes once the conversation returns', async () => {

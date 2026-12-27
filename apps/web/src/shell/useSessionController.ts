@@ -22,6 +22,7 @@ import {
   isActionRequiredEntry,
   notificationLedgerKey,
   readNotificationLedger,
+  readyInProject,
   writeNotificationLedger,
   type NotificationCenterEntry,
   type NotificationLedgerState,
@@ -65,7 +66,7 @@ import {
 } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
-import { cancelAnswer, CancelRequests } from '../core/cancelRequest.ts'
+import { confirmedCancel, CancelRequests, visibleRun } from '../core/cancelRequest.ts'
 import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
 import {
   browserDraftStorage,
@@ -114,11 +115,12 @@ import { mayReadAhead, privateSession, windowTitle } from './frontSession.ts'
 import { sessionMenuSections, type BoardMarkActions, type SessionPatch } from '../sessionMenu.ts'
 import { askJoinItem, leaveItem } from '../board/ItemPageJoin.tsx'
 import { codeSession, itemOfSession } from '../board/items.ts'
-import { isUnread, markSeen, markUnread, inAttention, waitingCount, waitsOnYou, projectOf } from '../sessions.ts'
+import { isUnread, markSeen, markUnread, inAttention, waitingCount, waitsOnYou, projectOf, projectForCoordinator } from '../sessions.ts'
 import { useNewContentMark, useReadingPosition } from '../core/useReadingPosition.ts'
 import { useWindowedReading } from '../hooks/useWindowedReading.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
 import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
+import { withoutFileQuotes } from '../composer/referenceExcerpts.ts'
 import { useRejectionNote } from '../composer/useRejectionNote.ts'
 import { useDraftSelect } from '../hooks/draftStore.ts'
 import { firstMessageReferences } from '../conversation/conversationDraft.ts'
@@ -248,6 +250,12 @@ function prewarmContent(api: HostApi, detail: TaskDetail): void {
   prewarmFileReferences(api, detail)
 }
 
+interface QuoteMark {
+  etag: string
+  marker: string
+  transient?: true
+}
+
 /** Session IDs are never empty. */
 const NEW_SESSION_DRAFT = ''
 /** A reference to another conversation travels with a new turn only: such a draft cannot steer a running one. */
@@ -257,7 +265,7 @@ const draftKeyToTarget = (key: string | null): SubmissionTargetKey =>
   key === null || key === NEW_SESSION_DRAFT ? 'new' : key === PLUGIN_CREATION_DRAFT ? 'creator' : `session:${key}`
 
 type Harness = ReturnType<typeof useHarness>
-type ToastMessage = { text: string; tone: 'ok' | 'error' }
+type ToastMessage = { text: string; tone: 'ok' | 'error'; untilAgentsReturn?: true }
 /** Results of session actions belong to the session they were made in, not whichever is open when they settle. */
 type ActionError = { sessionId: string; text: string }
 type TrackedApprovalStatus = ApprovalStatus & { sessionId: string }
@@ -267,16 +275,20 @@ export interface SessionSelectionIntent {
   consumeDraft?: { inputId: string | null; text: string }
   draft?: string
   appendDraft?: string | ((previous: string) => string)
+  /** A reviewed draft can outlive both its target turn and the authority that selected it. */
+  destination?: { matches: (snapshot: AppSnapshot, selected: string | null) => boolean; unavailable: string }
 }
 
 export interface AttentionToast {
   sessionId?: string
   roomId?: string
   targetId?: string
+  at?: string
   eventId: string
   category: NotificationCategory
   kind: NotificationKind
   approvalId?: string
+  questionId?: string
   sessionTitle?: string
   projectName?: string
   agentName?: string
@@ -302,10 +314,12 @@ function toAttentionToast(item: HostNotificationItem): AttentionToast | undefine
     ...(item.sessionId ? { sessionId: item.sessionId } : {}),
     ...(item.roomId ? { roomId: item.roomId } : {}),
     ...(item.targetId ? { targetId: item.targetId } : {}),
+    at: item.at,
     eventId: item.eventId,
     category: item.category,
     kind: item.kind,
     ...((item.kind === 'approval' || item.kind === 'plan-approval') && item.targetId ? { approvalId: item.targetId } : {}),
+    ...(item.kind === 'question' && item.targetId ? { questionId: item.targetId } : {}),
     ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
     ...(item.projectName ? { projectName: item.projectName } : {}),
     ...(item.agentName ? { agentName: item.agentName } : {}),
@@ -356,6 +370,9 @@ export function useSessionController({
   inFront = true,
   appFocused = true,
   visibleRoomId = null,
+  projectInFront,
+  visibleProjectSession,
+  onProjectSelect,
   onStage = true,
   board,
   atStart,
@@ -374,6 +391,10 @@ export function useSessionController({
   appFocused?: boolean
   /** The Agent Chat Room currently displayed in front, if any. */
   visibleRoomId?: string | null
+  /** This project is on screen. Only the matching committed turn below can move its reading position. */
+  projectInFront?: string | undefined
+  visibleProjectSession?: string | undefined
+  onProjectSelect?: (projectId: string) => void
   /** Whether this controller's workbench is the one on the window's stage: only that one names the window and takes its keys. */
   onStage?: boolean
   board: boolean
@@ -415,6 +436,21 @@ export function useSessionController({
     return new SessionDrafts(browserDraftStorage(origin, snapshot.device.id))
   })
   const sessionDrafts = useRef(initialDrafts)
+  const sessionQuotes = useRef(new Map<string, QuoteMark>())
+  const newQuotes = useRef(new Map<string, QuoteMark>())
+  const quoteSnapshots = inputId === null ? newQuotes : sessionQuotes
+  useLayoutEffect(() => {
+    sessionQuotes.current.clear()
+    newQuotes.current.clear()
+  }, [snapshot.device.id, snapshot.device.dataScope])
+  const parkDraft = (key: string | null, text: string, hidden: boolean) => {
+    if (key === NEW_SESSION_DRAFT && !hidden && snapshot.device.dataScope === 'files' && newQuotes.current.size) {
+      const markers = new Set<string>()
+      for (const quote of newQuotes.current.values()) if (quote.transient) markers.add(quote.marker)
+      return sessionDrafts.current.save(key, withoutFileQuotes(text, markers), hidden, submission.choice.workspaceId)
+    }
+    return sessionDrafts.current.save(key, text, hidden, submission.choice.workspaceId)
+  }
   const [creatorSelected, setCreator] = useState(() => creatorAllowed && pendingCreator() !== null)
   const draftDevice = useRef(snapshot.device.id)
   const creator = creatorAllowed && creatorSelected && draftDevice.current === snapshot.device.id && !board
@@ -598,12 +634,14 @@ export function useSessionController({
       clearAttachmentTray(api, 'new')
       sessionDrafts.current.newConversationRefs.clear()
       setNewMentions([])
+      newQuotes.current.clear()
       return
     }
     clearAttachmentTray(api, `session:${sent.sessionId}`)
     clearSessionMentions(sent.sessionId)
   }
   const submission = useSubmission({
+    draftWorkspace: initialDrafts.newWorkspace(privateVisible),
     creating,
     creatorAllowed: creatorAvailable,
     snapshot,
@@ -642,6 +680,7 @@ export function useSessionController({
           home,
           sent.prompt,
           sent.sessionId !== undefined && privateSession(snapshot.tasks.find(task => task.id === sent.sessionId)),
+          sent.workspaceId,
         )
     },
     onSettledElsewhere: settled => {
@@ -657,6 +696,7 @@ export function useSessionController({
           refused.prompt,
           refused.pluginCreation === true
             || (refused.sessionId !== undefined && privateSession(snapshot.tasks.find(task => task.id === refused.sessionId))),
+          refused.workspaceId,
         )
     },
   })
@@ -743,13 +783,13 @@ export function useSessionController({
     }
     const hidden = inputId !== null && (summary === undefined || privateSession(summary) || privateDraftId.current === inputId)
     if (hidden && !privateVisible) return
-    sessionDrafts.current.keep(inputKey, draft, hidden || inputKey === PLUGIN_CREATION_DRAFT)
+    sessionDrafts.current.keep(inputKey, draft, hidden || inputKey === PLUGIN_CREATION_DRAFT, submission.choice.workspaceId)
   }
   // Typing does not render this hook: a write is judged by the newest render's input, privacy and pending submission.
   const keepDraftNow = useRef(keepDraft)
   keepDraftNow.current = keepDraft
   useLayoutEffect(() => draftStore.subscribe(() => keepDraftNow.current()), [draftStore])
-  useEffect(() => keepDraft(), [inputKey, submission.pending])
+  useEffect(() => keepDraftNow.current(), [inputKey, submission.pending, submission.choice.workspaceId])
   // A session a whole listing no longer has was deleted, here or elsewhere: its text goes with it. A partial listing,
   // or one this device sees only part of, drops nothing.
   useEffect(() => {
@@ -768,7 +808,7 @@ export function useSessionController({
     ) {
       const draft = draftStore.get()
       const text = isInFlightDraftForKey(previous, draft) ? '' : draft
-      sessionDrafts.current.save(previous, text, previous === PLUGIN_CREATION_DRAFT || privateSession(task))
+      parkDraft(previous, text, previous === PLUGIN_CREATION_DRAFT || privateSession(task))
     } else sessionDrafts.current.remove(previous)
     draftSessionId.current = inputKey
     const restored =
@@ -884,6 +924,8 @@ export function useSessionController({
     },
     locked: submission.isTargetBusy(homeTarget) || preparingTargets.has(homeTarget),
   })
+  const attachmentWorkspace = newAttachments.items.length || newAttachments.preparing ? choice.workspaceId : undefined
+  useLayoutEffect(() => initialDrafts.setAttachmentWorkspace(attachmentWorkspace), [initialDrafts, attachmentWorkspace])
   const attachmentDraft = inputId === null ? newAttachments : sessionAttachments
   const homePending = submission.pendingFor(homeTarget)
   const homeSending = submission.sendingFor(homeTarget)
@@ -930,7 +972,7 @@ export function useSessionController({
   const chooseCreator = (next: boolean, seed?: string): boolean => {
     if (homeSending || homePreparing || homePending || (next && (!creatorAvailable || creatorBlockedReason))) return false
     const draft = draftStore.get()
-    if (inputId === null && !sessionDrafts.current.save(inputKey, draft, creator)) {
+    if (inputId === null && !parkDraft(inputKey, draft, creator)) {
       setToast({ text: COPY.draftLimit, tone: 'error' })
       return false
     }
@@ -949,9 +991,6 @@ export function useSessionController({
     setTeamMode(next)
     return true
   }
-  const sessionQuotes = useRef(new Map<string, { etag: string; marker: string }>())
-  const newQuotes = useRef(new Map<string, { etag: string; marker: string }>())
-  const quoteSnapshots = inputId === null ? newQuotes : sessionQuotes
   const mentionScope = `${choice.workspaceId ?? ''}:${choice.harnessId ?? ''}:${choice.mode}:${snapshot.device.dataScope}`
   /**
    * 从这里编辑: the file references and attachments of the message being edited, for the new session's composer. They are
@@ -1006,13 +1045,13 @@ export function useSessionController({
     if (draftSessionId.current === targetKey && inputKey === targetKey) {
       const existing = draftStore.get()
       const merged = existing.trim() && existing.trim() !== incoming.trim() ? `${existing.trimEnd()}\n${incoming}` : incoming
-      if (!sessionDrafts.current.save(targetKey, merged, secret)) return false
+      if (!sessionDrafts.current.save(targetKey, merged, secret, submission.choice.workspaceId)) return false
       setSubmissionDraft(merged)
       return true
     }
     const existing = sessionDrafts.current.peek(targetKey, privateVisible)
     const merged = existing.trim() && existing.trim() !== incoming.trim() ? `${existing.trimEnd()}\n${incoming}` : incoming
-    return sessionDrafts.current.save(targetKey, merged, secret)
+    return sessionDrafts.current.save(targetKey, merged, secret, submission.choice.workspaceId)
   })
   const mentionHarness = inputId === null ? findHarness(catalog, choice.harnessId) : harnessInfo
   const mentionable =
@@ -1302,6 +1341,7 @@ export function useSessionController({
           home,
           dropped.text,
           dropped.sessionId !== null && privateSession(snapshot.tasks.find(task => task.id === dropped.sessionId)),
+          targetPending.workspaceId,
         )
     } finally {
       setAbandoningId(targetPending.requestId, false)
@@ -1345,6 +1385,7 @@ export function useSessionController({
     snapshot.tasks,
     current?.summary,
     inFront && pageVisible && appFocused,
+    harness.connection === 'connected' && !cachedDetail && !retainedDetail ? harness.liveDetail : undefined,
   )
   const ledgerKey = notificationLedgerKey(api, snapshot.device.id)
   const [notificationLedger, setNotificationLedger] = useState<NotificationLedgerState>(() => readNotificationLedger(ledgerKey))
@@ -1416,7 +1457,14 @@ export function useSessionController({
       notificationCenter.readyUnreadCount > 0
       || snapshot.tasks.some(
         task =>
-          !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && !task.personal && task.status === 'idle' && unread(task),
+          !task.archived
+          && !task.reviewOf
+          && !task.roomOf
+          && !task.projectCoordinatorOf
+          && !task.teamOf
+          && !task.personal
+          && task.status === 'idle'
+          && unread(task),
       ),
     [notificationCenter.readyUnreadCount, snapshot.tasks, unread],
   )
@@ -1432,11 +1480,15 @@ export function useSessionController({
 
   useEffect(() => {
     // The list can pass over a settlement: a newer run is not the one being stopped.
-    const running = (id: string) =>
-      snapshot.tasks.some(task => {
-        const stopped = stoppedRuns.current.get(id)
-        return task.id === id && isActive(task.status) && (stopped === undefined || task.runId === undefined || task.runId === stopped)
-      })
+    const running = (id: string) => {
+      const target = visibleRun(snapshot, id)
+      const cancelledRunId = stoppedRuns.current.get(id)
+      return (
+        !!target
+        && isActive(target.status)
+        && (cancelledRunId === undefined || target.runId === undefined || target.runId === cancelledRunId)
+      )
+    }
     setCancelling(previous => {
       const next = new Set([...previous].filter(running))
       return next.size === previous.size ? previous : next
@@ -1479,21 +1531,36 @@ export function useSessionController({
   const hiddenBackingIds = useMemo(() => {
     const ids = new Set<string>()
     for (const task of snapshot.tasks) {
-      if (task.reviewOf !== undefined || (task.roomOf !== undefined && !roomBySession.has(task.id))) ids.add(task.id)
+      if (task.projectCoordinatorOf || task.reviewOf !== undefined || (task.roomOf !== undefined && !roomBySession.has(task.id)))
+        ids.add(task.id)
     }
     return ids
   }, [snapshot.tasks, roomBySession])
   // A member session identifies the execution, never a second place to type into the room.
   const openMember = (sessionId: string, approvalId?: string) => {
+    const projectId = projectForCoordinator(snapshot, sessionId)
+    if (projectId && onProjectSelect) {
+      onProjectSelect(projectId)
+      return true
+    }
     const roomId = roomBySession.get(sessionId)
     if (!roomId) return false
     onRoomSelect(roomId, { sessionId, ...(approvalId ? { approvalId } : {}) })
     return true
   }
   const choose = useStableCallback((id: string | null, afterSelect?: () => void, intent?: SessionSelectionIntent): void => {
+    const destinationTarget = targetKeyFor(id, false)
+    if (
+      intent?.destination
+      && (!intent.destination.matches(snapshot, id)
+        || submission.isTargetBusy(destinationTarget)
+        || preparingTargetsRef.current.has(destinationTarget))
+    ) {
+      setToast({ text: intent.destination.unavailable, tone: 'error' })
+      return
+    }
     if (id && openMember(id)) return
     if (id && hiddenBackingIds.has(id)) return
-    const destinationTarget = targetKeyFor(id, false)
     const sourceTarget = intent?.consumeDraft ? targetKeyFor(intent.consumeDraft.inputId, false) : null
     if (
       intent
@@ -1533,7 +1600,7 @@ export function useSessionController({
           })
           return
         }
-      } else if (id !== null && !sessionDrafts.current.save(newDraftKey, outgoing, creator)) {
+      } else if (id !== null && !parkDraft(newDraftKey, outgoing, creator)) {
         setToast({
           get text() {
             return COPY.draftLimit
@@ -1544,7 +1611,7 @@ export function useSessionController({
       }
       // 新会话 pressed on 新会话 starts over; coming back from a session finds what was being written.
       if (inputId === null && id === null && inputKey === targetDraftKey) sessionDrafts.current.remove(targetDraftKey)
-      else if (inputId === null && id === null) sessionDrafts.current.save(inputKey, outgoing, creator)
+      else if (inputId === null && id === null) parkDraft(inputKey, outgoing, creator)
       const restored =
         intent?.draft
         ?? (targetDraftKey === PLUGIN_CREATION_DRAFT ? pendingCreator()?.prompt : undefined)
@@ -1605,15 +1672,16 @@ export function useSessionController({
   const { reveal, jumpToLatest } = reading
   /** The session that waits longest: its oldest request, or a run still waiting for another kind of input. */
   const openApprovals = () => {
+    const reachable = (id: string) => !hiddenBackingIds.has(id) || !!projectForCoordinator(snapshot, id)
     const oldest = snapshot.approvals
-      .filter(approval => !hiddenBackingIds.has(approval.sessionId))
+      .filter(approval => reachable(approval.sessionId))
       .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
     if (oldest) {
       openApproval(oldest.sessionId, oldest.id)
       return
     }
     const awaiting = snapshot.tasks
-      .filter(task => !hiddenBackingIds.has(task.id) && waitsOnYou(task))
+      .filter(task => reachable(task.id) && waitsOnYou(task))
       .toSorted((a, b) => (a.live?.lastEventAt ?? '').localeCompare(b.live?.lastEventAt ?? ''))[0]
     // Else the newest session the Host keeps in 等你处理: a failure not yet opened, results not yet checked.
     const settled = snapshot.tasks
@@ -1623,7 +1691,7 @@ export function useSessionController({
     if (next) choose(next.id)
   }
 
-  const visibleSessionId = inFront ? selectedId : null
+  const visibleSessionId = inFront ? selectedId : (visibleProjectSession ?? null)
   const focusedSessionId = appFocused ? visibleSessionId : null
   const focusedRoomId = appFocused ? visibleRoomId : null
   const attendedProblemSent = useRef(new Set<string>())
@@ -1735,8 +1803,9 @@ export function useSessionController({
     if (!matched.length) return
     const toRead = matched.map(entry => entry.eventId)
     updateNotificationLedger(previous => {
-      const nextRead = addLedgerIds(previous.readIds, toRead)
-      return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
+      // Appending to a full ledger also evicts its oldest entry.
+      if (toRead.every(id => previous.readIds.includes(id))) return previous
+      return { ...previous, readIds: addLedgerIds(previous.readIds, toRead) }
     })
     if (matched.some(entry => entry.kind === 'failed')) {
       const task = snapshot.tasks.find(item => item.id === focusedSessionId)
@@ -1797,16 +1866,20 @@ export function useSessionController({
     }
   })
   const markNotificationRead = useStableCallback((eventId: string) => {
-    const entry = notificationCenter.entries.find(item => item.eventId === eventId)
+    const entry =
+      notificationCenter.entries.find(item => item.eventId === eventId)
+      ?? notificationCenter.overflow?.find(item => item.eventId === eventId)
     if (entry && isActionRequiredEntry(entry)) return
     updateNotificationLedger(previous => {
       const nextRead = addLedgerIds(previous.readIds, [eventId])
-      return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
+      return previous.readIds.includes(eventId) ? previous : { ...previous, readIds: nextRead }
     })
     syncAcknowledgedEntry(entry)
   })
   const dismissNotification = useStableCallback((eventId: string) => {
-    const entry = notificationCenter.entries.find(item => item.eventId === eventId)
+    const entry =
+      notificationCenter.entries.find(item => item.eventId === eventId)
+      ?? notificationCenter.overflow?.find(item => item.eventId === eventId)
     if (entry && isActionRequiredEntry(entry)) return
     updateNotificationLedger(previous => ({
       readIds: addLedgerIds(previous.readIds, [eventId]),
@@ -1932,6 +2005,7 @@ export function useSessionController({
         }
         if (!item.sessionId || (visibleSessionId && item.sessionId === visibleSessionId) || reviewSessionIds.has(item.sessionId))
           return false
+        if (readyInProject(item, projectInFront, snapshot.handoffs)) return false
         if (roomBySession.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
         return true
@@ -1968,6 +2042,8 @@ export function useSessionController({
     snapshot.tasks,
     snapshot.teams,
     appFocused,
+    snapshot.handoffs,
+    projectInFront,
     visibleSessionId,
     visibleRoomId,
     activeRoomIds,
@@ -2009,6 +2085,7 @@ export function useSessionController({
         }
         if (!item.sessionId || (focusedSessionId && item.sessionId === focusedSessionId) || reviewSessionIds.has(item.sessionId))
           return false
+        if (readyInProject(item, projectInFront, snapshot.handoffs)) return false
         if (roomBySession.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
         if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived && !task.reviewOf)) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
@@ -2020,6 +2097,8 @@ export function useSessionController({
     focusedSessionId,
     focusedRoomId,
     activeRoomIds,
+    projectInFront,
+    snapshot.handoffs,
     snapshot.tasks,
     snapshot.teams,
     snapshot.approvals,
@@ -2197,12 +2276,10 @@ export function useSessionController({
     [refresh, approvalStatuses],
   )
 
-  const cancelTarget = useStableCallback((id: string) =>
-    current?.summary.id === id ? current.summary : snapshot.tasks.find(task => task.id === id),
-  )
-  const cancelSession = useStableCallback(async (id: string) => {
-    // The run on screen: a stop that arrives after it ended must not stop the next one.
-    const runId = cancelTarget(id)?.runId
+  const cancelTarget = useStableCallback((id: string) => (current?.summary.id === id ? current.summary : visibleRun(snapshot, id)))
+  const cancelSession = useStableCallback(async (id: string, displayedRunId?: string) => {
+    // Project detail can be ahead of or behind the list. Stop only the run that was on screen.
+    const runId = displayedRunId ?? cancelTarget(id)?.runId
     if (stoppedRuns.current.get(id) === runId && cancelling.has(id) && !cancelUncertain.has(id)) return
     const body = cancels.current.begin(id, runId)
     if (!body) return
@@ -2211,10 +2288,10 @@ export function useSessionController({
     setCancelling(previous => new Set(previous).add(id))
     setCancelUncertain(previous => without(previous, id))
     clearAction(id)
-    const matches = (task: TaskSummary | undefined) => runId === undefined || task?.runId === undefined || task.runId === runId
-    let answer: ReturnType<typeof cancelAnswer>
+    const matches = (task: { runId?: string } | undefined) => runId === undefined || task?.runId === undefined || task.runId === runId
+    let answer: ReturnType<typeof confirmedCancel>
     try {
-      answer = cancelAnswer(await api<unknown>(`tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body }))
+      answer = confirmedCancel(await api<unknown>(`tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body }), id, body)
     } catch (cause) {
       if (!cancels.current.settle(id, body, cause)) return
       const latest = cancelTarget(id)
@@ -2662,8 +2739,11 @@ export function useSessionController({
     stopCode === 'permission-unverified' && refusedInput?.from === 'config'
       ? NOTICE_COPY.configUnverified
       : stopCode && SESSION_STOP_LABEL[stopCode]
-  // Only whether there is text decides what 重试 sends.
-  const draftWritten = useDraftSelect(draftStore, written)
+  // A plain Code draft belongs to the editor. When a decision arrives, read the current text in
+  // that same render so Enter cannot consume text typed before the question or approval appeared.
+  const personalOwner = topicOwner(summary)
+  const watchingText = stopCode !== undefined || approvals.length > 0 || !!current?.questions?.length || personalOwner !== undefined
+  const draftWritten = useDraftSelect(draftStore, text => watchingText && written(text))
   const stopRetry =
     stopCode === undefined || stopLocksInput(stopCode)
       ? undefined
@@ -2689,7 +2769,6 @@ export function useSessionController({
   }
   // Rebuilt as text into another session: this one stays to read, and links there.
   const rebuiltInto = summary ? rebuiltFrom(snapshot.tasks, summary.id) : undefined
-  const personalOwner = topicOwner(summary)
   const gate =
     rebuiltInto !== undefined
       ? { kind: 'read-only' as const, text: COPY.rebuiltReadOnly }
@@ -2971,7 +3050,7 @@ export function useSessionController({
       }
       const draft = draftStore.get()
       const text = isInFlightDraftForKey(inputKey, draft) ? '' : draft
-      if (sessionDrafts.current.save(inputKey, text, hidden || inputKey === PLUGIN_CREATION_DRAFT)) return true
+      if (parkDraft(inputKey, text, hidden || inputKey === PLUGIN_CREATION_DRAFT)) return true
       setToast({
         get text() {
           return COPY.draftLimit
@@ -3064,7 +3143,7 @@ export function useSessionController({
       && draftDevice.current === snapshot.device.id
       && !preparingTargets.has(`session:${id}`)
       && !submission.isTargetBusy(`session:${id}`)
-      && (id === inputId ? draftWritten : written(initialDrafts.peek(id, true))),
+      && (id === inputId ? written(draftStore.get()) : written(initialDrafts.peek(id, true))),
     sessionDrafts,
     draftSessionId,
     draftDevice,

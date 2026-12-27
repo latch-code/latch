@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
-import type { TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
 
 const hasText = (text: string | undefined) => text !== undefined && text.length > 0
 
@@ -14,6 +14,37 @@ function sameExcept<T extends object>(a: T, b: T, omit: ReadonlySet<string>): bo
 const BODY_FIELDS = new Set(['liveText', 'liveReasoning', 'cursor', 'sync', 'lastOutputAt', 'summary'])
 const BODY_SUMMARY_FIELDS = new Set(['updatedAt', 'live'])
 const BODY_LIVE_FIELDS = new Set(['lastEventAt', 'lastOutputAt'])
+const LIST_FIELDS = new Set(['tasks'])
+
+/** A running row shows the elapsed run clock, not its last update time. Only fold changes
+ * to that clock when the same row stays put and all other facts on the page are unchanged. */
+export function sameRunningListing(previous: AppSnapshot, next: AppSnapshot, task: TaskSummary): boolean {
+  const live = task.live
+  if (
+    task.status !== 'running'
+    || live?.activity !== 'model'
+    || live.silent
+    || live.unrecognized
+    || task.pendingQuestions
+    || next.approvals.some(approval => approval.sessionId === task.id)
+  )
+    return false
+  if (!sameExcept(previous, next, LIST_FIELDS) || previous.tasks.length !== next.tasks.length) return false
+  const index = next.tasks.findIndex(item => item.id === task.id)
+  const before = previous.tasks[index]
+  const after = next.tasks[index]
+  if (
+    !before?.live
+    || !after?.live
+    || before.id !== task.id
+    || after.updatedAt !== task.updatedAt
+    || after.runId !== task.runId
+    || !sameExcept(before, after, BODY_SUMMARY_FIELDS)
+    || !sameExcept(before.live, after.live, BODY_LIVE_FIELDS)
+  )
+    return false
+  return previous.tasks.every((row, i) => i === index || row === next.tasks[i])
+}
 
 /**
  * True when `after` differs from `before` only in what a text-only frame changes: the reply and thinking grow, and their
@@ -44,6 +75,44 @@ export class LiveDetail {
   private detail: TaskDetail | null = null
   private readonly listeners = new Set<() => void>()
 
+  private reader: { id: string; tick: (updatedAt: string) => boolean } | undefined
+  private catchUp: (() => void) | undefined
+
+  /** While the active transcript is drawing the body itself, its read marker can consume
+   * a clock-only tick. Leaving it immediately restores the full page's latest projection. */
+  watchReading(id: string, tick: (updatedAt: string) => boolean): () => void {
+    const reader = { id, tick }
+    this.reader = reader
+    return () => {
+      if (this.reader !== reader) return
+      this.reader = undefined
+      this.flushReading()
+    }
+  }
+
+  /** A fresh listing or leaving the active session needs its latest matching detail as well. */
+  flushReading(): void {
+    const publish = this.catchUp
+    this.catchUp = undefined
+    publish?.()
+  }
+
+  recordReading(next: TaskDetail, publish: () => void): boolean {
+    const shown = this.detail
+    if (!shown || !this.listeners.size || this.reader?.id !== next.summary.id) return false
+    // A delta may still be queued for the next frame. Mark only the body already handed to the transcript.
+    if (shown !== next) {
+      // The history cursor need not advance with every output chunk. A pending append
+      // of the same reply may share its cursor, but never mark the extra text as read.
+      if (shown.cursor > next.cursor || !bodyOnlyChange(shown, next)) return false
+      if (shown.sync?.instanceId !== next.sync?.instanceId || (shown.sync?.revision ?? 0) > (next.sync?.revision ?? 0)) return false
+      if (!next.liveText.startsWith(shown.liveText) || !(next.liveReasoning ?? '').startsWith(shown.liveReasoning ?? '')) return false
+    }
+    if (!this.reader.tick(shown.summary.updatedAt)) return false
+    this.catchUp = publish
+    return true
+  }
+
   readonly get = (): TaskDetail | null => this.detail
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -55,6 +124,7 @@ export class LiveDetail {
 
   /** `notify`: draw it now (a text-only frame); otherwise the root's next render carries it. */
   set(next: TaskDetail | null, notify: boolean): void {
+    if (!notify) this.catchUp = undefined
     if (next === this.detail) return
     this.detail = next
     if (notify) for (const listener of [...this.listeners]) listener()

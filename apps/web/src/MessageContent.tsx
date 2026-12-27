@@ -46,6 +46,7 @@ import { hasHiddenCharacters, VisibleText } from './components/VisibleText.tsx'
 import { codePathCandidate, linkTarget, namesPath, referenceName, referenceText, urlScheme } from './fileReference.ts'
 import { exceedsMarkdownNesting, MAX_TREE_DEPTH, treeDepth } from './markdownNesting.ts'
 import { createStreamingMarkdown, useStreamingMarkdown } from './markdown/renderBlocks.tsx'
+import { plainBlock } from './markdown/plainBlocks.ts'
 import { quotedEmphasis } from './markdown/quotedEmphasis.ts'
 import { TerminalFillButton } from './components/TerminalFillButton.tsx'
 import { isShellLanguage } from './panel/terminal/fill.ts'
@@ -281,8 +282,8 @@ const CodeBlock = memo(function CodeBlock({
   const pre = useRef<HTMLPreElement>(null)
   const prepareHeight = useHeightTransition(pre)
   const viewport = useContext(ReplyViewport)
-  const seen = useSeen(pre, viewport)
   const held = useMemo(() => closed && hasHighlightedTokens(code, language), [closed, code, language])
+  const seen = useSeen(pre, viewport, !!language && !held)
   const mounted = useMounted()
   const resetTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const lines = useMemo(() => (code ? code.split('\n').length - (code.endsWith('\n') ? 1 : 0) : 0), [code])
@@ -399,14 +400,23 @@ const FrameRenderer = createContext<((input: FrameInput) => ReactNode) | undefin
  * anything follows it. Inside a list item or a quote, every line of a fence carries that container's prefix.
  */
 function codeClosed(source: string, start: number, end: number): boolean {
-  const block = source.slice(start)
-  const marker = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/u.exec(block)?.[1]
-  if (!marker) return source.slice(end).trim() !== ''
+  const marker = /^ {0,3}(`{3,}|~{3,})[^\r\n]*(?:\r|\n)/u.exec(source.slice(start, end))?.[1]
+  return marker ? fenceClosed(source, start, end, marker) : source.slice(end).trim() !== ''
+}
+
+/** Check only the last line of the parser's node. Unicode spaces belong to its content. */
+function fenceClosed(source: string, start: number, end: number, marker: string) {
+  const block = source.slice(start, end)
+  const breakAt = Math.max(block.lastIndexOf('\n'), block.lastIndexOf('\r'))
+  if (breakAt < marker.length) return false
+  const ending = /^([ \t>]*)(`{3,}|~{3,}|\${2,})[ \t]*$/u.exec(block.slice(breakAt + 1))
+  if (!ending || ending[2][0] !== marker[0] || ending[2].length < marker.length) return false
+  if (!start || source[start - 1] === '\n' || source[start - 1] === '\r') return /^ {0,3}$/u.test(ending[1])
   const container = source
-    .slice(source.lastIndexOf('\n', start - 1) + 1, start)
-    .replace(/[^>\s]/gu, ' ')
+    .slice(Math.max(source.lastIndexOf('\n', start - 1), source.lastIndexOf('\r', start - 1)) + 1, start)
+    .replace(/[^> \t]/gu, ' ')
     .replace(/> /gu, '> ?')
-  return new RegExp(`\\n${container} {0,3}${marker[0]}{${marker.length},}[^\\S\\n]*(?:\\n|$)`, 'u').test(block)
+  return new RegExp(`^${container} {0,3}$`, 'u').test(ending[1])
 }
 function ClosedCode({ code, language, start, end }: { code: string; language?: string; start?: number; end?: number }) {
   const renderFrame = useContext(FrameRenderer)
@@ -441,10 +451,8 @@ function ClosedCode({ code, language, start, end }: { code: string; language?: s
 
 function ClosedMath({ code, start, end }: { code: string; start?: number; end?: number }) {
   const { source } = useContext(SourceText)
-  const block = start === undefined || end === undefined ? '' : source.slice(start, end)
-  const marker = /^\${2,}/u.exec(block)?.[0]
-  const ending = /\n[^\S\n]*(?:>[^\S\n]*)*(\${2,})[^\S\n]*$/u.exec(block.trimEnd())?.[1]
-  const closed = marker !== undefined && ending !== undefined && ending.length >= marker.length
+  const marker = start === undefined ? undefined : /^\${2,}/u.exec(source.slice(start, end))?.[0]
+  const closed = start !== undefined && end !== undefined && !!marker && fenceClosed(source, start, end, marker)
   return closed ? <MathFormula tex={code.trimEnd()} block /> : <CodeBlock code={code} language="math" closed={false} />
 }
 
@@ -852,25 +860,33 @@ function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: 
   )
 }
 
+function ReplyTable({ node: _node, ...props }: ComponentProps<'table'> & { node?: unknown }) {
+  return (
+    <div className="message-table-scroll" tabIndex={0} role="region" aria-label={COPY.table}>
+      <table {...props} />
+    </div>
+  )
+}
+
 // Component identities stay stable as tokens arrive, preserving code-block focus,
 // expanded state, and the reader's scroll position.
 const components = {
   p: Paragraph,
-  li({ node, children, ...props }) {
+  li(this: void, { node, children, ...props }) {
     return (
       <li {...props}>
         <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
       </li>
     )
   },
-  td({ node, children, ...props }) {
+  td(this: void, { node, children, ...props }) {
     return (
       <td {...props}>
         <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
       </td>
     )
   },
-  th({ node, children, ...props }) {
+  th(this: void, { node, children, ...props }) {
     return (
       <th {...props}>
         <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
@@ -974,13 +990,7 @@ const components = {
       return <ClosedMath code={code} start={node?.position?.start.offset} end={node?.position?.end.offset} />
     return <ClosedCode code={code} language={language} start={node?.position?.start.offset} end={node?.position?.end.offset} />
   },
-  table({ node: _node, ...props }) {
-    return (
-      <div className="message-table-scroll" tabIndex={0} role="region" aria-label={COPY.table}>
-        <table {...props} />
-      </div>
-    )
-  },
+  table: ReplyTable,
 } satisfies Components
 
 /**
@@ -1100,9 +1110,46 @@ export function renderReplyMarkdown(
   })
 }
 
-// An ordinary, single line of prose has only one paragraph. Exclude ASCII dots within the line (GFM links),
-// indentation, entities and every inline marker. Anything else goes through the full Markdown pipeline.
-const PLAIN_PARAGRAPH = /^(\p{L}[\p{L}\p{M}\p{N} ,!?;:'"()，。！？；：、…“”‘’（）—-]*\.?)\n*$/u
+function plainReplyBlock(source: string, reply: Components): ReactNode | undefined {
+  const block = plainBlock(source)
+  if (!block) return undefined
+  if (block.type === 'paragraph') return <Paragraph>{block.text}</Paragraph>
+  // Use the same components and tag-occurrence keys as the Markdown renderer. A later
+  // formatted item or the final document parse must not replace unchanged DOM nodes.
+  if (block.type === 'heading') {
+    const Tag = reply[block.tag] ?? block.tag
+    return <Tag>{block.text}</Tag>
+  }
+  if (block.type === 'list') {
+    // The same separators as a tight list from the Markdown pipeline.
+    const children: ReactNode[] = ['\n']
+    for (const [index, text] of block.items.entries()) children.push(<components.li key={`li-${index}`}>{text}</components.li>, '\n')
+    return <ul>{children}</ul>
+  }
+  // Use the ordinary scroll region so a row arriving later can require full Markdown
+  // without replacing the focused region, its scroll position or its accessible name.
+  const [head, ...rows] = block.rows
+  return (
+    <ReplyTable>
+      <thead key="thead-0">
+        <tr key="tr-0">
+          {head.map((text, i) => (
+            <components.th key={`th-${i}`}>{text}</components.th>
+          ))}
+        </tr>
+      </thead>
+      <tbody key="tbody-0">
+        {rows.map((row, i) => (
+          <tr key={`tr-${i}`}>
+            {row.map((text, j) => (
+              <components.td key={`td-${j}`}>{text}</components.td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </ReplyTable>
+  )
+}
 
 export const MessageContent = memo(function MessageContent({
   text,
@@ -1153,15 +1200,10 @@ export const MessageContent = memo(function MessageContent({
       createStreamingMarkdown(
         (source, settled) => {
           if (!settled && path === undefined) {
-            const line = PLAIN_PARAGRAPH.exec(source)?.[1]
-            if (line && !line.endsWith(' ')) return <Paragraph>{line}</Paragraph>
+            const simple = plainReplyBlock(source, messageComponents)
+            if (simple !== undefined) return simple
           }
-          const draw = () =>
-            renderReplyMarkdown(source, { document: path !== undefined, remarkRehypeOptions, components: messageComponents })
-          // The elements carry this row's link handler and its footnotes' ids; without either they are any row's.
-          return settled && onOpenFile === undefined && !source.includes('[^')
-            ? settledDrawing(`${path === undefined ? 'reply' : 'document'}\n${footnoteLabel}\n${source}`, draw)
-            : draw()
+          return renderReplyMarkdown(source, { document: path !== undefined, remarkRehypeOptions, components: messageComponents })
         },
         (source, child, index, blockSettled, offset) => (
           <BlockSettled.Provider key={index} value={blockSettled}>
@@ -1170,6 +1212,13 @@ export const MessageContent = memo(function MessageContent({
             </SourceText.Provider>
           </BlockSettled.Provider>
         ),
+        undefined,
+        // Cache the final blocks with their original source offsets. A custom link handler
+        // or a footnote ID belongs to this particular row and can never be shared.
+        (source, draw) =>
+          onOpenFile === undefined && !source.includes('[^')
+            ? settledDrawing(`${path === undefined ? 'reply' : 'document'}\n${footnoteLabel}\n${source}`, draw)
+            : draw(),
       ),
     [path, remarkRehypeOptions, messageComponents, onOpenFile, footnoteLabel],
   )

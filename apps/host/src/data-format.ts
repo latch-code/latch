@@ -20,8 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  // Older strict journal readers cannot read skill versions, recorded uses or their human corrections.
-  revision: 6,
+  // Revision 7 adds project roles, room plans, response preferences and review receipts after skill history (v6).
+  revision: 7,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

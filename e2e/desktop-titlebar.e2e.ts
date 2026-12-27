@@ -327,7 +327,7 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
           skills: [],
         },
       })
-      await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+      await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
       await page
         .getByRole('navigation', { name: '我的 Agent', exact: true })
         .getByRole('button', { name: /文档助手/u })

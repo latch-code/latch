@@ -17,6 +17,7 @@ import {
   type HandoffMaterial,
   type HandoffSummary,
   type HandoffTarget,
+  type ProjectCoordinatorMembership,
   type TaskDetail,
   type TaskSummary,
   type DataScope,
@@ -25,8 +26,10 @@ import {
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
+import { batchResultRequestId, resultRequestId } from './agent-return-id.ts'
 import { looksSecret } from './custom-agents.ts'
 import { projectIdOf } from './session-lifecycle.ts'
+import type { ProjectWorkIntent, ProjectWorkResult } from './project-work.ts'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { checkedFileMentions } from './file-mentions.ts'
 import { ProtectedPaths, realRoots, resolveRecorded, type FileRoot } from './files/resolve.ts'
@@ -222,6 +225,8 @@ const record = z.strictObject({
   projectId: z.string().min(1).max(64).optional(),
   /** Once private, always: a deleted session or a restart without its driver must not make its content readable. */
   sourcePrivate: z.boolean(),
+  /** Whether even the source ID belongs to a restricted project conversation. Survives removal of its materials. */
+  coordinatorScope: z.enum(['files', 'all']).optional(),
   targetPrivate: z.boolean(),
   /** One of the two sessions was deleted, and the materials, requirements, decisions and result went with it. */
   contentRemoved: z.literal(true).optional(),
@@ -252,6 +257,14 @@ const record = z.strictObject({
    */
   agentId: z.string().min(1).max(128).optional(),
   batchId: z.string().uuid().optional(),
+  projectWork: z
+    .strictObject({
+      itemId: z.string().regex(/^itm_[A-Za-z0-9_-]{22}$/u),
+      title: z.string().min(1).max(240),
+      revision: z.number().int().positive().optional(),
+      state: z.enum(['pending', 'linked', 'separate']),
+    })
+    .optional(),
   /** With `agentId` only: the dispatch started under the Agent's saved level, with no review card. */
   unasked: z.literal(true).optional(),
   /** `turn`: the request ID of the person's turn that claimed it while `carry` (`CarryStep`). */
@@ -353,6 +366,10 @@ function mergedNews(older: PrNews, newer: PrNews): PrNews {
     bodies: [...older.bodies, ...newer.bodies].slice(-8),
   }
 }
+function deliveryRequest(item: HandoffRecord) {
+  if (!item.agentId || item.status !== 'returned' || !item.result || item.contentRemoved || !item.targetSessionId) return undefined
+  return item.batchId ? batchResultRequestId(item.batchId, item.agentId, item.deviceId, item.sourceSessionId) : resultRequestId(item.id)
+}
 function isAgentDispatch(item: HandoffRecord): boolean {
   return item.agentId !== undefined && !item.contentRemoved && (item.status === 'started' || item.status === 'returned')
 }
@@ -380,6 +397,7 @@ function carriesPrompt(text: string, item: Pick<HandoffRecord, 'promptHash' | 'p
 
 /** Nothing more can happen to it, so it may be pruned. A result still on its way to an Agent is not done. */
 function finished(item: HandoffRecord): boolean {
+  if (item.projectWork?.state === 'pending' && item.status !== 'start-failed' && item.status !== 'withdrawn') return false
   if (
     item.delivery?.state === 'pending'
     || item.delivery?.state === 'sending'
@@ -534,6 +552,7 @@ export async function hashFile(path: string): Promise<string | undefined> {
 }
 
 export interface HandoffOptions {
+  joinProjectWork?: (input: ProjectWorkResult) => Promise<boolean>
   dataDir: string
   audit: Pick<AuditLog, 'append'>
   now?: () => number
@@ -548,6 +567,7 @@ export interface HandoffOptions {
   dataScope(caller: DeviceCaller): DataScope | undefined
   /** Whether a session holds private context: reading it takes data scope `all`. */
   isPrivate(sessionId: string): boolean
+  coordinatorOf?(sessionId: string): ProjectCoordinatorMembership | undefined
   /** The detail of a session the caller may read; throws as `GET /tasks/:id` does. */
   readSession(caller: DeviceCaller, sessionId: string): Promise<TaskDetail>
   /** What a device must pass to send new input to a session. */
@@ -602,6 +622,8 @@ export class Handoffs {
   /** Deleted sessions whose handoffs are not stripped yet. */
   private readonly deletions = new Set<string>()
   private deletionRetry?: ReturnType<typeof setTimeout>
+  private workRetry?: ReturnType<typeof setTimeout>
+  private readonly joining = new Map<string, Promise<void>>()
   private closed = false
   private constructor(
     private readonly options: HandoffOptions,
@@ -642,30 +664,42 @@ export class Handoffs {
   /** Summaries for the snapshot: handoffs whose source or target the reader can see. Only IDs and states. */
   summaries(visible: Pick<ReadonlySet<string>, 'has'>): HandoffSummary[] | undefined {
     if (this.journal.hasPending()) return undefined
-    return this.journal
-      .read()
-      .handoffs.filter(
-        item => visible.has(item.sourceSessionId) || (item.targetSessionId !== undefined && visible.has(item.targetSessionId)),
-      )
-      .map(item => ({
-        id: item.id,
-        sourceSessionId: item.sourceSessionId,
-        ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
-        status: item.status,
-        returnScope: item.returnScope,
-        ...(isAgentDispatch(item) && visible.has(item.sourceSessionId) ? { agentDispatched: true as const } : {}),
-        ...(returnsItself(item) ? { autoReturn: true as const } : {}),
-        ...(startedUnasked(item) && visible.has(item.sourceSessionId) ? { unasked: true as const } : {}),
-        ...(item.deliveryDraft
-        && !item.contentRemoved
-        && (item.status === 'started' || item.status === 'returned')
-        && item.targetSessionId !== undefined
-        && visible.has(item.targetSessionId)
-          ? { hasDeliveryDraft: true as const }
-          : {}),
-        ...(item.agentId && item.delivery && !item.contentRemoved ? { agentDelivery: agentDeliveryOf(item.delivery) } : {}),
-        updatedAt: item.updatedAt,
-      }))
+    return this.journal.read(state =>
+      state.handoffs
+        .filter(
+          item =>
+            visible.has(item.sourceSessionId)
+            || (!item.coordinatorScope && item.targetSessionId !== undefined && visible.has(item.targetSessionId)),
+        )
+        .map(item => ({
+          id: item.id,
+          sourceSessionId: item.sourceSessionId,
+          ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
+          ...(item.projectWork?.state === 'linked' && item.targetSessionId && visible.has(item.targetSessionId)
+            ? { workItemId: item.projectWork.itemId }
+            : {}),
+          status: item.status,
+          returnScope: item.returnScope,
+          ...(isAgentDispatch(item) && visible.has(item.sourceSessionId) ? { agentDispatched: true as const } : {}),
+          ...(returnsItself(item) ? { autoReturn: true as const } : {}),
+          ...(startedUnasked(item) && visible.has(item.sourceSessionId) ? { unasked: true as const } : {}),
+          ...(item.deliveryDraft
+          && !item.contentRemoved
+          && (item.status === 'started' || item.status === 'returned')
+          && item.targetSessionId !== undefined
+          && visible.has(item.targetSessionId)
+            ? { hasDeliveryDraft: true as const }
+            : {}),
+          ...(item.agentId && item.delivery && !item.contentRemoved ? { agentDelivery: agentDeliveryOf(item.delivery) } : {}),
+          ...(item.delivery?.state === 'sent'
+          && visible.has(item.sourceSessionId)
+          && item.targetSessionId
+          && visible.has(item.targetSessionId)
+            ? { resultTurnRequestId: deliveryRequest(item) }
+            : {}),
+          updatedAt: item.updatedAt,
+        })),
+    )
   }
 
   /** Handoffs with this session as source or target, as this caller may read them. */
@@ -720,6 +754,9 @@ export class Handoffs {
       agentId?: string
       batchId?: string
       teamPreset?: true
+      projectWork?: ProjectWorkIntent
+      /** Scoped Host dispatch only. No transcript, personal context or materials pass into a regular Code task. */
+      sharedProject?: string
       /** The Agent's dispatch started with no review card. Kept only with `agentId`. */
       unasked?: boolean
       execution?: DispatchExecution
@@ -728,6 +765,7 @@ export class Handoffs {
   ): Promise<{ value: Handoff; created: boolean }> {
     const input = (options?.teamPreset ? teamCreateSchema : createSchema).parse(body)
     const execution = options?.execution && executionSchema.parse(options.execution)
+    const work = options?.agentId && input.target.kind === 'new-session' ? options.projectWork : undefined
     const unasked = options?.unasked === true && !!options.agentId
     const authorize = () => {
       this.options.recheck(caller, 'run')
@@ -751,8 +789,39 @@ export class Handoffs {
     if (!input.materials.length && !input.requirements.trim()) throw new AppError(400, 'handoff-empty', '请至少选一项材料或写下要求。')
     if (input.target.kind === 'session' && input.target.sessionId === input.sourceSessionId)
       throw new AppError(400, 'handoff-same-session', '不能交接给来源会话自己。')
-    const source = await this.options.readSession(caller, input.sourceSessionId)
-    const privateSource = this.options.isPrivate(input.sourceSessionId)
+    // A shared coordinator is a private backing session with an explicitly shared *text-only* projection.
+    // Its tools can hand over requirements in the same project. No API consumer can set these Host options.
+    const shared = options?.sharedProject
+    const member = this.options.coordinatorOf?.(input.sourceSessionId)
+    // Only a dispatch authorized by this project's current coordinator can start from its internal conversation.
+    if (
+      member
+      && (!options?.authorize
+        || !options.withoutDeviceGrant
+        || options.agentId !== member.agentId
+        || (!member.personalMemoryTainted && shared !== member.projectId))
+    )
+      throw notFound()
+    if (shared) {
+      if (
+        !options?.agentId
+        || member?.projectId !== shared
+        || member.agentId !== options.agentId
+        || member.personalMemoryTainted
+        || !options.authorize
+        || !options.withoutDeviceGrant
+        || input.materials.length
+        || !readsProjectFiles(this.options.dataScope(caller))
+        || (input.target.kind === 'new-session'
+          ? !work || input.target.projectId !== shared
+          : !this.wasDispatchedByAgent(options.agentId, input.target.sessionId, id => id === input.sourceSessionId))
+      )
+        throw new AppError(403, 'handoff-project-required', '只能派发本项目的代码任务。')
+      authorize()
+    }
+    const source = shared ? undefined : await this.options.readSession(caller, input.sourceSessionId)
+    const privateSource = !!member || this.options.isPrivate(input.sourceSessionId)
+    const carriesPrivate = privateSource && !shared
     const files = input.materials.filter(item => item.kind === 'file')
     if (files.length && !readsProjectFiles(this.options.dataScope(caller)))
       throw new AppError(403, 'file-scope', '此设备不能浏览项目文件。')
@@ -766,10 +835,11 @@ export class Handoffs {
         )
     } else {
       await this.options.assertSessionInput(caller, input.target.sessionId)
-      if (privateSource && !this.options.isPrivate(input.target.sessionId))
+      if (shared && this.options.isPrivate(input.target.sessionId)) throw notFound()
+      if (carriesPrivate && !this.options.isPrivate(input.target.sessionId))
         throw new AppError(403, 'handoff-private-target', '来源会话含私有内容，只能交给新会话，或同样私有的会话。')
     }
-    const composed = await this.materials(input.materials, source, input.sourceSessionId, input.target)
+    const composed = source ? await this.materials(input.materials, source, input.sourceSessionId, input.target) : []
     const language = input.locale ?? 'zh-CN'
     const prompt = handoffPrompt(language, {
       requirements: input.requirements,
@@ -780,7 +850,7 @@ export class Handoffs {
     // Under the names the target's Harness uses for its folders.
     const fileRefs = composed.flatMap(item => (item.kind === 'file' ? [item.file] : []))
     const title = input.target.kind === 'new-session' ? handoffTitle(input.requirements, composed) : undefined
-    const targetPrivate = input.target.kind === 'session' ? this.options.isPrivate(input.target.sessionId) : privateSource
+    const targetPrivate = input.target.kind === 'session' ? this.options.isPrivate(input.target.sessionId) : carriesPrivate
     this.options.recheck(caller, 'run')
     const id = `hof_${randomUUID()}`,
       stamp = this.stamp()
@@ -800,6 +870,7 @@ export class Handoffs {
           target: id,
           detail: {
             handoffId: id,
+            ...(work ? { itemId: work.itemId } : {}),
             sourceSessionId: input.sourceSessionId,
             target: input.target.kind,
             ...(input.target.kind === 'session' ? { targetSessionId: input.target.sessionId } : {}),
@@ -827,6 +898,7 @@ export class Handoffs {
               }
             : {}),
           sourcePrivate: privateSource,
+          ...(member ? { coordinatorScope: member.personalMemoryTainted ? ('all' as const) : ('files' as const) } : {}),
           targetPrivate,
           materials: input.materials,
           requirements: input.requirements,
@@ -835,6 +907,7 @@ export class Handoffs {
           returnScope: input.returnScope,
           ...(options?.agentId ? { agentId: options.agentId } : {}),
           ...(options?.batchId && options.agentId ? { batchId: options.batchId } : {}),
+          ...(work ? { projectWork: { ...work, state: 'pending' as const } } : {}),
           ...(unasked ? { unasked: true as const } : {}),
           locale: language,
           status: 'starting',
@@ -845,7 +918,7 @@ export class Handoffs {
             ...(options?.withoutDeviceGrant || composed.some(item => item.kind === 'message' && item.role === 'user')
               ? { withoutDeviceGrant: true as const }
               : {}),
-            ...(privateSource ? { privateFrom: input.sourceSessionId } : {}),
+            ...(carriesPrivate ? { privateFrom: input.sourceSessionId } : {}),
             ...(title ? { title } : {}),
           },
           createdAt: stamp,
@@ -1013,11 +1086,35 @@ export class Handoffs {
   }
 
   /** Whether this Agent previously dispatched `targetSessionId` and the handoff record is still intact. */
-  wasDispatchedByAgent(agentId: string, targetSessionId: string): boolean {
+  wasDispatchedByAgent(agentId: string, targetSessionId: string, from: (id: string) => boolean): boolean {
     if (this.journal.hasPending()) return false
-    return this.journal
-      .read()
-      .handoffs.some(item => item.agentId === agentId && item.targetSessionId === targetSessionId && isAgentDispatch(item))
+    return this.journal.read(state =>
+      state.handoffs.some(
+        item => item.agentId === agentId && item.targetSessionId === targetSessionId && from(item.sourceSessionId) && isAgentDispatch(item),
+      ),
+    )
+  }
+
+  /** The source chat can already contain the automatic input before the delivery moves from sending to sent. */
+  isResultTurn(sourceSessionId: string, requestId: string): boolean {
+    if (this.journal.hasPending()) return false
+    return this.journal.read(state =>
+      state.handoffs.some(
+        item =>
+          item.sourceSessionId === sourceSessionId
+          && (item.delivery?.state === 'sent' || item.delivery?.state === 'sending')
+          && deliveryRequest(item) === requestId,
+      ),
+    )
+  }
+
+  dispatchedBy(sourceSessionId: string): string[] {
+    if (this.journal.hasPending()) return []
+    return this.journal.read(state =>
+      state.handoffs.flatMap(item =>
+        item.sourceSessionId === sourceSessionId && item.targetSessionId && isAgentDispatch(item) ? [item.targetSessionId] : [],
+      ),
+    )
   }
 
   /** Agent handoffs whose target started and has no result yet: the Host returns each once its target settles. */
@@ -1142,6 +1239,24 @@ export class Handoffs {
           runId: item.result?.runId,
           delivery: item.delivery?.state,
         })),
+    )
+  }
+
+  /** Restrict cloning to the single-session returns actually present in a project page. */
+  projectReplies(session: string, wanted: (id: string) => boolean) {
+    if (this.journal.hasPending()) return []
+    return this.journal.read(state =>
+      state.handoffs.flatMap(item =>
+        item.sourceSessionId === session
+        && !item.batchId
+        && item.targetSessionId
+        && !item.contentRemoved
+        && item.result?.byHost
+        && item.delivery
+        && wanted(item.id)
+          ? [{ id: item.id, targetSessionId: item.targetSessionId, locale: item.locale, summary: item.result.summary }]
+          : [],
+      ),
     )
   }
 
@@ -1437,6 +1552,7 @@ export class Handoffs {
           delete item.failure
           delete item.prNews
           delete item.deliveryDraft
+          delete item.projectWork
           item.contentRemoved = true
           item.updatedAt = this.stamp()
           changed = true
@@ -1457,7 +1573,9 @@ export class Handoffs {
   async close(): Promise<void> {
     this.closed = true
     clearTimeout(this.deletionRetry)
+    clearTimeout(this.workRetry)
     await Promise.allSettled([...this.starting.values()])
+    await Promise.allSettled(this.joining.values())
     await this.journal.close()
   }
 
@@ -1664,10 +1782,86 @@ export class Handoffs {
         item.updatedAt = this.stamp()
         return { value: [item.sourceSessionId, ...(item.targetSessionId ? [item.targetSessionId] : [])] }
       })
+      if (changed && outcome.targetSessionId && this.journal.read(state => !!state.handoffs.find(row => row.id === id)?.projectWork))
+        await this.linkProjectWork(id)
       if (changed) this.options.changed(changed)
     } catch (error) {
+      this.retryProjectWork()
       this.options.log(`交接 ${id} 的开始结果未能写入，读取时会重新查找：${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+
+  /** A start and a card live in different journals. Reconcile the saved answer, never replay execution. */
+  async recoverProjectWork(): Promise<void> {
+    if (!this.options.joinProjectWork || this.closed) return
+    try {
+      await this.journal.recover()
+      const ids = this.journal.read(state =>
+        state.handoffs.flatMap(h => (h.projectWork?.state === 'pending' && (h.targetSessionId || this.unresolved(h)) ? [h.id] : [])),
+      )
+      for (const id of ids) {
+        if (this.closed) return
+        await this.lookup(id)
+        await this.linkProjectWork(id)
+      }
+    } catch {
+      this.retryProjectWork()
+    }
+  }
+
+  private retryProjectWork(): void {
+    if (this.closed || this.workRetry || !this.options.joinProjectWork) return
+    this.workRetry = setTimeout(() => {
+      this.workRetry = undefined
+      void this.recoverProjectWork()
+    }, 5000)
+    this.workRetry.unref()
+  }
+
+  private linkProjectWork(id: string) {
+    const pending = this.joining.get(id)
+    if (pending) return pending
+    const task = this.linkOnce(id)
+      .catch(() => {
+        this.options.log('统筹派出的代码会话等待关联待办，将在本机重新核对。')
+        this.retryProjectWork()
+      })
+      .finally(() => this.joining.delete(id))
+    this.joining.set(id, task)
+    return task
+  }
+
+  private async linkOnce(id: string) {
+    const item = this.journal.read(state => state.handoffs.find(row => row.id === id))
+    if (
+      !item
+      || !item.targetSessionId
+      || !item.harnessId
+      || !item.projectId
+      || item.target.kind !== 'new-session'
+      || item.projectWork?.state !== 'pending'
+      || item.contentRemoved
+      || !this.options.joinProjectWork
+    )
+      return
+    const linked = await this.options.joinProjectWork({
+      intent: item.projectWork,
+      handoffId: id,
+      projectId: item.projectId,
+      sourceSessionId: item.sourceSessionId,
+      sessionId: item.targetSessionId,
+      requirements: item.requirements,
+      harnessId: item.harnessId,
+      worktree: !!item.target.worktree,
+      private: item.targetPrivate,
+    })
+    await this.journal.change('project-item:' + id, digest([id, linked]), draft => {
+      const row = draft.handoffs.find(h => h.id === id)
+      if (row?.projectWork?.state !== 'pending') return { value: undefined, changed: false }
+      row.projectWork.state = linked ? 'linked' : 'separate'
+      return { value: undefined }
+    })
+    this.options.changed([item.sourceSessionId, item.targetSessionId])
   }
 
   /** A start with no answer and none on its way: one whose record or answer was not written, or from before a restart. */
@@ -1698,9 +1892,9 @@ export class Handoffs {
       targetReadable =
         item.targetSessionId !== undefined && this.canRead(caller, item.targetSessionId, item.targetPrivate || item.sourcePrivate, live),
       files = readsProjectFiles(this.options.dataScope(caller))
-    // A handoff whose sessions are gone is still the caller's own record: IDs and state, nothing else.
-    const own = item.deviceId === caller.device.id
-    if (!source && !targetReadable && !own) return undefined
+    // A device keeps its own ordinary receipt even if both sides are gone. A coordinator's ID has its own scope.
+    if (item.coordinatorScope && (!files || (item.coordinatorScope === 'all' && this.options.dataScope(caller) !== 'all'))) return undefined
+    if (!source && !targetReadable && item.deviceId !== caller.device.id) return undefined
     const evidence = (list: NonNullable<HandoffRecord['result']>['evidence']): HandoffEvidence[] =>
       list.map(entry => (targetReadable && (entry.kind !== 'file' || files) ? entry : { kind: 'withheld' as const }))
     return {
@@ -1708,6 +1902,7 @@ export class Handoffs {
       requestId: item.requestId,
       sourceSessionId: item.sourceSessionId,
       target: item.target as HandoffTarget,
+      ...(item.projectWork?.state === 'linked' && targetReadable ? { workItemId: item.projectWork.itemId } : {}),
       ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
       ...((source || targetReadable) && !item.contentRemoved && item.acceptance ? { acceptance: item.acceptance } : {}),
       ...(source && !item.contentRemoved

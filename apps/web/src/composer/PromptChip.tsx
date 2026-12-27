@@ -21,6 +21,7 @@ export function chipTip(chip: PromptChip): string {
   if (chip.kind === 'image') return chip.description ?? chip.name
   if (chip.kind === 'file') return escapeSecurityText(`${chip.root}:${chip.path}`)
   if (chip.kind === 'quote') return COPY.quote + '\n' + escapeHiddenCharacters(chip.name)
+  if (chip.kind === 'inspection') return escapeSecurityText(chip.name + '\n' + (chip.description ?? ''))
   if (chip.kind === 'conversation') return COPY.conversation + ' · ' + escapeSecurityText(chip.name)
   const head = (chip.kind === 'skill' ? COPY.skill : chip.kind === 'member' ? COPY.member : COPY.command) + chip.name
   return chip.description ? `${escapeSecurityText(head)}\n${escapeSecurityText(chip.description)}` : escapeSecurityText(head)
@@ -29,7 +30,7 @@ export function chipTip(chip: PromptChip): string {
 /** Read references by their meaning; their serialized source IDs are for the Host. */
 export function chipSpokenText(chip: PromptChip, token: string): string {
   if (chip.kind === 'quote') return chipTip(chip)
-  if (chip.kind === 'conversation') return chipLabel(chip)
+  if (chip.kind === 'conversation' || chip.kind === 'inspection') return chipLabel(chip)
   return escapeSecurityText(token)
 }
 
@@ -41,6 +42,7 @@ export function chipIcon(chip: PromptChip): ReactNode {
   }
   if (chip.kind === 'file') return <FileTypeIcon path={chip.path} mention />
   if (chip.kind === 'quote') return <Icon icon={Quote} size={14} />
+  if (chip.kind === 'inspection') return <Icon icon={CodeGlyph} size={14} />
   if (chip.kind === 'conversation') return <Icon icon={MessageSquare} size={14} />
   if (chip.kind === 'skill') return <Icon icon={BookOpen} size={14} />
   if (chip.kind === 'command') return <Icon icon={CodeGlyph} size={14} />

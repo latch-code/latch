@@ -23,7 +23,8 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   return id
 }
 
-const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
+const place = (page: Page, name: 'Code' | '我的 Agent') =>
+  page.getByRole('radio', { name: name === 'Code' ? '项目与代码' : 'Agent 与聊天室', exact: true }).first()
 const proposalRow = (page: Page, text: string) => page.getByRole('group', { name: '记忆提议' }).filter({ hasText: text })
 const latestTurn = (page: Page) => page.locator('.transcript .turn').last()
 const opacity = (row: Locator) => row.evaluate(element => getComputedStyle(element).opacity)
@@ -206,14 +207,14 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
         view.setDefaultTimeout(15_000)
         await fullScopeBrowser(view, host, owner, `记忆 ${width} ${scheme}`)
         if (width < 768) {
-          await view.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+          await view.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
           await view
             .getByRole('list', { name: '我的 Agent', exact: true })
             .getByRole('button', { name: /^资料助手/u })
             .click()
         } else if (width < 1024) {
           // A tablet starts with the sidebar shut: the navigation rail's 我的 Agent, then the Agent's row.
-          await view.getByRole('button', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+          await view.getByRole('button', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
           await view
             .getByRole('list', { name: '我的 Agent', exact: true })
             .getByRole('button', { name: /^资料助手/u })
@@ -365,11 +366,14 @@ it('shapes persona and 身份.md, edits shared 关于你 without 通用, filters
       await fullScopeBrowser(page, host, owner, `人格 ${width} ${scheme}`)
 
       if (phone)
-        await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+        await page
+          .getByRole('navigation', { name: '主导航', exact: true })
+          .getByRole('button', { name: 'Agent 与聊天室', exact: true })
+          .click()
       else if (width < 1024)
         await page
           .getByRole('navigation', { name: '工作台导航', exact: true })
-          .getByRole('button', { name: '我的 Agent', exact: true })
+          .getByRole('button', { name: 'Agent 与聊天室', exact: true })
           .click()
       else await place(page, '我的 Agent').click()
 
@@ -668,7 +672,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
         await fullScopeBrowser(view, host, owner, '技能记录 ' + width)
         await view
           .getByRole('navigation', { name: width === 390 ? '主导航' : '工作台导航', exact: true })
-          .getByRole('button', { name: '我的 Agent', exact: true })
+          .getByRole('button', { name: 'Agent 与聊天室', exact: true })
           .click()
         const boundary = view.getByRole('region', { name: '最近的技能' }).locator('[data-skill-update]')
         await boundary.getByText('上版末次 · 返工后通过 → 新版首次 · 一次通过', { exact: true }).waitFor()

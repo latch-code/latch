@@ -1073,20 +1073,23 @@ describe('visual capture of the real product', () => {
     'captures every surface at $name width and keeps its controls reachable',
     async viewport => {
       const target = page(viewport)
-      // A person who has looked at every session but one: that one keeps its unread mark. On the desktop, a session
-      // read while the page watches cross-fades its row's check into its time.
-      const settles: boolean[] = []
+      // The desktop shows unread on the Harness glyph. The trailing status slot is hidden by the
+      // workbench stylesheet. Check the visible mark and the accessible state on the same row.
+      let readMarks = 0
       for (const seen of Object.values(sessions).filter(id => id !== sessions.unread)) {
         const row = target.locator(`#session-navigation [data-task-id="${seen}"]`)
-        const wasUnread = viewport.name === 'desktop' && (await row.locator('.ui-status-unread').count()) > 0
+        const mark = row.locator('.session-row-state[data-state="unread"]')
+        const wasUnread = viewport.name === 'desktop' && (await mark.isVisible())
+        if (wasUnread) expect(await row.locator('.sr-only').textContent()).toContain('有新内容')
         await openSession(target, viewport, seen)
-        if (wasUnread && (await row.locator('.ui-status-shown > .ui-status-time').count()) > 0)
-          settles.push((await row.locator('.ui-status-slot[data-shift]').count()) > 0)
+        if (wasUnread) {
+          await mark.waitFor({ state: 'detached' })
+          expect(await row.getAttribute('aria-current')).toBe('page')
+          expect(await row.locator('.sr-only').textContent()).not.toContain('有新内容')
+          readMarks++
+        }
       }
-      if (viewport.name === 'desktop') {
-        expect(settles.length).toBeGreaterThan(0)
-        expect(new Set(settles)).toEqual(new Set([true]))
-      }
+      if (viewport.name === 'desktop') expect(readMarks).toBeGreaterThan(0)
       await home(target)
       await expect
         .poll(() =>
@@ -1362,12 +1365,30 @@ describe('visual capture of the real product', () => {
         expect(await row(sessions.unread).locator('..').getAttribute('class')).toContain('is-unread')
         expect(await row(sessions.unread).locator('.sr-only').textContent()).toContain('有新内容')
         await row(sessions.plan).locator('.session-row-glyph[data-tone="neutral"]').waitFor()
-        // The rows above the list are ghost rows: the open session's neutral selection is the column's only resting fill.
-        const fills = await sidebar
-          .locator('.sidebar-nav-row[aria-label="搜索"], .shelf-head')
-          .evaluateAll(items => items.map(item => getComputedStyle(item).backgroundColor))
-        expect(fills.length).toBeGreaterThanOrEqual(2)
-        for (const fill of fills) expect(fill).toBe('rgba(0, 0, 0, 0)')
+        // Opening a lower row can push the shelf header past the list's padding. Its sticky
+        // background then covers the rows underneath. At rest it must be transparent again.
+        const list = sidebar.locator('nav.session-list:visible')
+        const top = await list.evaluate(node => node.scrollTop)
+        const ground = await sidebar.evaluate(node => getComputedStyle(node).backgroundColor)
+        const checkFills = async () => {
+          const shelfHeld = await list.evaluate(node => node.scrollTop > Number.parseFloat(getComputedStyle(node).paddingTop))
+          await expect.poll(() => list.evaluate(node => node.hasAttribute('data-shelf-held'))).toBe(shelfHeld)
+          const headers = await list
+            .locator('.session-group > .shelf-head')
+            .evaluateAll(items => items.map(item => getComputedStyle(item).backgroundColor))
+          expect(headers.length).toBeGreaterThan(0)
+          for (const color of headers) expect(color).toBe(shelfHeld ? ground : 'rgba(0, 0, 0, 0)')
+          expect(
+            await sidebar.locator('.sidebar-nav-row[aria-label="搜索"]').evaluate(node => getComputedStyle(node).backgroundColor),
+          ).toBe('rgba(0, 0, 0, 0)')
+        }
+        await checkFills()
+        if (top > 0) {
+          await list.evaluate(node => node.scrollTo({ top: 0, behavior: 'instant' }))
+          await checkFills()
+          await list.evaluate((node, y) => node.scrollTo({ top: y, behavior: 'instant' }), top)
+          await checkFills()
+        }
         expect(await sidebar.locator('.session-item.is-selected').evaluate(item => getComputedStyle(item).backgroundColor)).not.toBe(
           'rgba(0, 0, 0, 0)',
         )

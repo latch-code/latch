@@ -771,8 +771,35 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "createdAt": .string("2026-12-18T10:00:00.000Z"),
         "updatedAt": .string("2026-12-18T10:01:00.000Z"),
     ])
+    let waitingRoom = PhoneAgentRooms.parseSummary(.object(roomSummaryJson.object.merging([
+        "decision": .object(["id": .string(m2Id), "preview": .string("确认返回规则？"), "authorAgentId": .string(agentDocId)])
+    ]) { _, new in new }))
+    let many = PhoneAgentRooms.parseSummary(.object(roomSummaryJson.object.merging([
+        "decision": .object([
+            "id": .string(m2Id), "authorAgentId": .string(agentDocId),
+            "earlier": .array([
+                .object(["id": .string(m1Id), "authorAgentId": .string(agentRecId), "preview": .string("是否留在项目？")]),
+                .object(["id": .string(m2Id)]), .object(["id": .string("invalid")])
+            ])
+        ])
+    ]) { _, new in new }))
+    let prior = many.flatMap { PhoneRoomRound(room: $0, mode: .decision, responders: [], questionId: m1Id) }
+    let distinct = many?.decision?.choices.map(\.id) == [m2Id, m1Id]
+        && prior?.replyTo == m1Id && many.map { prior?.matches($0) == true } == true
+        && waitingRoom.map { prior?.matches($0) == false } == true
+    let ordered = waitingRoom.flatMap { PhoneRoomRound(room: $0, mode: .relay, responders: [agentRecId, agentDocId]) }
+    let recording = waitingRoom.flatMap { PhoneRoomRound(room: $0, mode: .decision, responders: []) }
+    let clarification = many.flatMap { PhoneRoomRound(room: $0, mode: .clarify, responders: [agentRecId], questionId: m1Id) }
+    let separateDrafts = prior?.draftKey(roomId) != recording?.draftKey(roomId)
+        && prior?.draftKey(roomId) != clarification?.draftKey(roomId)
+        && ordered?.draftKey(roomId) == roomId
+    let roundPinned = distinct && separateDrafts && ordered?.fields["responders"] == .array([.string(agentRecId), .string(agentDocId)])
+        && recording?.replyTo == m2Id && recording?.fields["responders"] == .array([])
+        && waitingRoom.flatMap { PhoneRoomRound(room: $0, mode: .decision, responders: [agentRecId]) } == nil
+        && waitingRoom.flatMap { PhoneRoomRound(room: $0, mode: .parallel, responders: [agentDocId, agentDocId]) } == nil
     let roomSnap: NativeJSON = .object([
         "catalog": .object(["features": .object(["customAgents": .bool(true), "agentRooms": .bool(true)])]),
+        "sessionFollows": .array([.object(["agentId": .string(agentDocId)])]),
         "tasks": .array([
             .object(["id": .string("s_code_keep"), "title": .string("Normal Code"), "status": .string("idle")]),
             .object(["id": .string("s_room_hidden"), "title": .string("群聊 · 助手"), "status": .string("running"), "roomOf": .object(["roomId": .string(roomId), "agentId": .string(agentDocId)])]),
@@ -877,7 +904,7 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
     let formatAgentMdOk = formattedAgentMd == "已检查 `# 重构 Auth 模块`。\n```\n[code-session:sess_code_002]\n```"
     let agentRoomsOk = parsedSummaries.count == 1
         && parsedSummaries[0].remoteHosts == [sshHost]
-        && roomStripped["agentRooms"] == .null
+        && roomStripped["agentRooms"] == .null && roomStripped["sessionFollows"] == .null && roundPinned
         && roomStrippedHidesAux
         && codeTasksExcludeRoomIds
         && anchor == m1Id

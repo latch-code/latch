@@ -2,9 +2,10 @@
 import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { TaskSummary } from '@latch-code/protocol'
+import type { TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { useReadMarkers } from '../src/hooks/useReadMarkers.ts'
-import { markUnread } from '../src/sessions.ts'
+import { LiveDetail } from '../src/core/liveDetail.ts'
+import { markUnread, readSeen } from '../src/sessions.ts'
 
 const NOW = Date.parse('2026-12-01T00:00:00Z')
 const row = (minute: number): TaskSummary => ({
@@ -19,10 +20,11 @@ let commits: boolean[]
 let markers: ReturnType<typeof useReadMarkers>
 let root: ReturnType<typeof createRoot>
 
-function Row({ task, viewing }: { task: TaskSummary; viewing: boolean }) {
-  markers = useReadMarkers('origin', 'device', [task], task, viewing)
-  const unread = markers.unread(task)
+function Row({ task, viewing, live, device = 'device' }: { task: TaskSummary; viewing: boolean; live?: LiveDetail; device?: string }) {
+  const current = useReadMarkers('origin', device, [task], task, viewing, live)
+  const unread = current.unread(task)
   useLayoutEffect(() => {
+    markers = current
     commits.push(unread)
   })
   return null
@@ -59,6 +61,35 @@ it('keeps the open session unread once it is marked so, until something new is r
   expect(commits).toEqual([true])
   await show(row(2))
   expect(commits).toEqual([false])
+})
+
+it('records an observed body without rerendering, releases the newest clock on blur and isolates another device', async () => {
+  const live = new LiveDetail()
+  const publish = vi.fn()
+  const task = row(1)
+  const next: TaskDetail = { summary: row(2), cursor: 0, liveText: '', approvals: [], messages: [] }
+  const render = (viewing: boolean, device = 'device') => act(async () => root.render(createElement(Row, { task, viewing, live, device })))
+  commits = []
+  await render(true)
+  live.set(next, true)
+  // No transcript has subscribed yet.
+  expect(live.recordReading(next, publish)).toBe(false)
+  const dispose = live.subscribe(() => {})
+  expect(live.recordReading(next, publish)).toBe(true)
+  expect(readSeen(markers.seenKey)?.seen.open).toBe(next.summary.updatedAt)
+  expect(commits).toEqual([false])
+  await render(false)
+  expect(publish).toHaveBeenCalledOnce()
+  expect(live.recordReading(next, publish)).toBe(false)
+  expect(markers.unread(row(2))).toBe(false)
+  expect(markers.unread(row(3))).toBe(true)
+  await render(false, 'another')
+  expect(markers.unread(task)).toBe(true)
+  await render(true)
+  await act(async () => markers.setSeen(previous => markUnread(previous, 'open')))
+  expect(live.recordReading(next, publish)).toBe(false)
+  expect(markers.unread(task)).toBe(true)
+  dispose()
 })
 
 it('leaves a session unread while nobody looks, and reads it on return', async () => {

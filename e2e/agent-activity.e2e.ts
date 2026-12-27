@@ -39,15 +39,15 @@ async function openConversation(page: Page, width: number, name = '资讯') {
   // Anchored: the row's 「更多操作：…」 button (3ac5770a) also carries the name.
   const agent = new RegExp(`^${name}`, 'u')
   if (width < 768) {
-    const tab = page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true })
+    const tab = page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true })
     if (await tab.isVisible().catch(() => false)) await tab.click()
     await page.getByRole('list', { name: '我的 Agent', exact: true }).getByRole('button', { name: agent }).click()
   } else if (width < 1024) {
     // A tablet starts with the sidebar shut: the navigation rail's 我的 Agent opens its list.
-    await page.getByRole('button', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('button', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
     await page.getByRole('list', { name: '我的 Agent', exact: true }).getByRole('button', { name: agent }).first().click()
   } else {
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
     await page.getByRole('navigation', { name: '我的 Agent', exact: true }).getByRole('button', { name: agent }).first().click()
   }
   await page.locator('.agent-frame').first().waitFor()

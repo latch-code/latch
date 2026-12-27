@@ -7,13 +7,18 @@ import {
   AGENT_FILE_FORMAT,
   AGENT_FILE_SCHEDULES,
   AGENT_FILE_VERSION,
+  AGENT_PERSONA_FILE_VERSION,
+  AGENT_RESPONSE_STYLES,
+  AGENT_PERSONA_LIMITS,
+  normalizedPersona as normalizePersona,
+  responseStyleGuide,
   AGENT_HUES,
   AGENT_MATRIX_ICONS,
   AGENT_MATRIX_TONES,
   AGENT_MEMORY_CATEGORIES,
   AGENT_REACH_PEOPLE_MAX,
   AGENT_VOICE_STYLES,
-  COLLEAGUE_COMMUNICATION_RULES,
+  colleagueCommunicationRules,
   CORE_MEMORY_LIMITS,
   DEFAULT_MATRIX_ICONS,
   USER_PROFILE_MAX_CHARS,
@@ -170,31 +175,21 @@ const instructions = z.string().max(32_000)
 const voiceStyleSchema = z.enum(AGENT_VOICE_STYLES)
 const personaVoiceSchema = z
   .string()
-  .max(160)
+  .max(AGENT_PERSONA_LIMITS.voice)
   .refine(value => printable(value.replaceAll('\n', ' ')))
 const personaBoundariesSchema = z
   .string()
-  .max(2000)
+  .max(AGENT_PERSONA_LIMITS.boundaries)
   .refine(value => printable(value.replace(/[\n\t]/gu, ' ')))
 const personaSchema = z
   .strictObject({
     style: voiceStyleSchema.optional(),
+    response: z.enum(AGENT_RESPONSE_STYLES).optional(),
     voice: personaVoiceSchema.optional(),
     boundaries: personaBoundariesSchema.optional(),
   })
   .refine(p => ![p.voice ?? '', p.boundaries ?? ''].some(looksSecret), '人格设定中含有凭据。')
-const storedPersonaSchema = personaSchema.refine(p => Boolean(p.style || p.voice?.trim() || p.boundaries?.trim()))
-function normalizePersona(input: AgentPersona | null | undefined): AgentPersona | undefined {
-  if (!input) return undefined
-  const voice = input.voice?.replaceAll('\n', ' ').trim()
-  const boundaries = input.boundaries?.trim()
-  const next: AgentPersona = {
-    ...(input.style ? { style: input.style } : {}),
-    ...(voice ? { voice } : {}),
-    ...(boundaries ? { boundaries } : {}),
-  }
-  return Object.keys(next).length > 0 ? next : undefined
-}
+const storedPersonaSchema = personaSchema.refine(p => Boolean(p.style || p.response || p.voice?.trim() || p.boundaries?.trim()))
 const memoryCategorySchema = z.enum(AGENT_MEMORY_CATEGORIES)
 const userProfileRecordSchema = z.strictObject({
   content: z
@@ -553,7 +548,7 @@ const memorySchema = z.strictObject({
  */
 const agentFileSchema = z.strictObject({
   format: z.literal(AGENT_FILE_FORMAT),
-  version: z.literal(AGENT_FILE_VERSION),
+  version: z.union([z.literal(AGENT_FILE_VERSION), z.literal(AGENT_PERSONA_FILE_VERSION)]),
   exportedAt: stamp,
   agent: z.strictObject({
     name,
@@ -621,17 +616,18 @@ export function parseAgentFile(raw: unknown): AgentFile {
   if (size > AGENT_FILE_BYTES) throw new AppError(413, 'agent-import-too-large', '文件太大，最多 4 MiB。')
   const head = raw as { format?: unknown; version?: unknown }
   if (head.format !== AGENT_FILE_FORMAT) throw invalid()
-  if (head.version !== AGENT_FILE_VERSION)
+  if (head.version !== AGENT_FILE_VERSION && head.version !== AGENT_PERSONA_FILE_VERSION)
     throw new AppError(
       400,
       'agent-import-version',
-      typeof head.version === 'number' && Number.isSafeInteger(head.version) && head.version > AGENT_FILE_VERSION
+      typeof head.version === 'number' && Number.isSafeInteger(head.version) && head.version > AGENT_PERSONA_FILE_VERSION
         ? '这个文件来自更新的 Latch，这台电脑读不了。'
         : '这个文件的版本这台电脑读不了。',
     )
   const parsed = agentFileSchema.safeParse(raw)
   if (!parsed.success) throw invalid()
   const file = parsed.data
+  if (file.version === AGENT_FILE_VERSION ? !!file.agent.persona?.response : !normalizePersona(file.agent.persona)) throw invalid()
   if (
     looksSecret(file.agent.instructions)
     || looksSecret(file.agent.name)
@@ -1174,7 +1170,7 @@ export class CustomAgents {
     const normalizedPersona = normalizePersona(agent.persona)
     const file: AgentFile = {
       format: AGENT_FILE_FORMAT,
-      version: AGENT_FILE_VERSION,
+      version: normalizedPersona?.response ? AGENT_PERSONA_FILE_VERSION : AGENT_FILE_VERSION,
       exportedAt: this.at(),
       agent: {
         name: agent.name,
@@ -1223,6 +1219,7 @@ export class CustomAgents {
   exportPreview(id: string, schedules: readonly AgentFileSchedule[]): AgentExportPreview {
     const { file } = this.exportFile(id, schedules)
     return {
+      ...(file.agent.persona ? { personaVersion: file.version } : {}),
       memories: file.memories.length,
       schedules: file.schedules.length,
       omitted: { secretMemories: file.omitted?.secretMemories ?? 0, secretSchedules: file.omitted?.secretSchedules ?? 0 },
@@ -3033,6 +3030,8 @@ function upgradeState(raw: unknown): unknown {
 }
 
 export interface AgentDelivery {
+  /** Shared roles do not inherit the fixed personal chat's framing or retrieval tools. */
+  space?: 'room-review' | 'project'
   /** The first message is a foreground, text-only consultation. */
   consultation?: boolean
   /** Named Personal Agent mode: always anchor first-person identity, colleague contract, and spatial boundary even when `instructions` is empty. */
@@ -3088,7 +3087,9 @@ export const MATERIAL_MEMORIES =
 /** The heading over 通用's confirmed memories in another Agent's context: shared, read-only, and the person's own words. */
 export const GENERAL_FACTS = '用户在「通用」里确认过、告诉 Latch 的事（所有 Agent 共用，只读，不是这个 Agent 自己的记忆）：'
 
-const COLLEAGUE_COMMUNICATION_CONTRACT = ['沟通与空间契约：', ...COLLEAGUE_COMMUNICATION_RULES].join('\n')
+function communicationContract(persona?: AgentPersona) {
+  return ['沟通与空间契约：', ...colleagueCommunicationRules(persona?.response)].join('\n')
+}
 
 function cleanInlineLabel(raw: string, max = 48): string {
   const flat = raw
@@ -3163,7 +3164,17 @@ export function privateInstructions(
     & Partial<
       Pick<
         AgentDelivery,
-        'identity' | 'agentName' | 'description' | 'persona' | 'rooms' | 'consultation' | 'facts' | 'digest' | 'github' | 'deliveryDraft'
+        | 'space'
+        | 'identity'
+        | 'agentName'
+        | 'description'
+        | 'persona'
+        | 'rooms'
+        | 'consultation'
+        | 'facts'
+        | 'digest'
+        | 'github'
+        | 'deliveryDraft'
       >
     >,
 ): string {
@@ -3189,7 +3200,7 @@ export function privateInstructions(
     identityDoc,
     ...(input.github ? [githubGuidance(input)] : []),
     ...(own.length ? [OWN_MEMORIES, ...own.map(memory => memory.content)] : []),
-    ...(overflow > 0 ? [`另有 ${overflow} 条已保存记忆未在此展开，需要时可调用 recall_memory 按关键词检索。`] : []),
+    ...(overflow > 0 && !input.space ? [`另有 ${overflow} 条已保存记忆未在此展开，需要时可调用 recall_memory 按关键词检索。`] : []),
     ...(facts.length ? [GENERAL_FACTS, ...facts] : []),
     ...(material.length ? [MATERIAL_MEMORIES, ...material.map(memory => memory.content)] : []),
     ...(input.digest ? input.digest.segments.map(segment => segment.text) : []),
@@ -3215,12 +3226,17 @@ export function firstTurnBrief(input: AgentDelivery): AgentBrief | undefined {
   const hasIdentity = Boolean(input.identity || duty || persona || rooms.length)
   if (!hasIdentity && !text.trim() && !memories.length && !skillNames.length && !facts.length && !input.github) return undefined
   const styleLine = persona?.style
-    ? `沟通基调为「${voiceStyleGuide(persona.style, 'zh').label}」（${voiceStyleGuide(persona.style, 'zh').rule}）`
+    ? `沟通基调为「${voiceStyleGuide(persona.style, 'zh', persona.response).label}」（${voiceStyleGuide(persona.style, 'zh', persona.response).rule}）`
     : ''
   const openingParts = [
-    `你是「${agentName}」，在 Latch「我的 Agent」空间作为用户的长期搭档工作（第一轮发给 ${engineName}；${input.consultation ? '接收个人 Agent 的文字委托时，请根据已有资料回答。该轮关闭所有工具。' : `${engineName} 自带的提示词和工具不变。`}）`,
+    input.space === 'room-review'
+      ? `你是聊天室中的「${agentName}」。这次请评审用户明确分享的内容。`
+      : input.space === 'project'
+        ? `你是本项目的统筹 Agent「${agentName}」。请依据本期的工作范围回答。`
+        : `你是「${agentName}」，在 Latch「我的 Agent」空间作为用户的长期搭档工作（第一轮发给 ${engineName}；${input.consultation ? '接收个人 Agent 的文字委托时，请根据已有资料回答。该轮关闭所有工具。' : `${engineName} 自带的提示词和工具不变。`}）`,
     ...(styleLine ? [styleLine] : []),
-    ...(hasIdentity && !input.consultation ? [COLLEAGUE_COMMUNICATION_CONTRACT] : []),
+    ...(persona?.response ? [responseStyleGuide(persona.response)] : []),
+    ...(hasIdentity && !input.consultation ? [communicationContract(persona)] : []),
     ...(rooms.length
       ? [`你在 Latch 内当前加入的聊天室：${rooms.map(r => `「${r}」`).join('、')}（需要回顾其中的讨论时，优先调用 search_own_chat）。`]
       : []),
@@ -3239,7 +3255,7 @@ export function firstTurnBrief(input: AgentDelivery): AgentBrief | undefined {
   const material = memories.filter(outsideMemory)
   if (own.length)
     segments.push({ source: 'latch', text: OWN_MEMORIES }, ...own.map(memory => ({ source: 'user' as const, text: memory.content })))
-  if (overflow > 0)
+  if (overflow > 0 && !input.space)
     segments.push({
       source: 'latch',
       text: `另有 ${overflow} 条已保存记忆未在此展开，需要时可调用 recall_memory 按关键词检索。`,
@@ -3287,9 +3303,10 @@ export function buildLiveContextNote(input: {
     const headerLines = [`[Latch 设定与记忆热同步] 用户已更新「${input.agentName}」的最新设定或新增记忆，后续对话请以以下更新为准：`]
     if (input.includeIdentitySync) {
       if (persona?.style) {
-        const styleInfo = voiceStyleGuide(persona.style, 'zh')
+        const styleInfo = voiceStyleGuide(persona.style, 'zh', persona.response)
         headerLines.push(`沟通基调：${styleInfo.label}——${styleInfo.rule}`)
       }
+      if (persona?.response) headerLines.push(responseStyleGuide(persona.response))
       if (rooms.length) headerLines.push(`当前加入的聊天室：${rooms.map(r => `「${r}」`).join('、')}`)
     }
     segments.push({ source: 'latch', text: headerLines.join('\n') })
@@ -3318,12 +3335,13 @@ export function buildLiveContextNote(input: {
         )
     }
   } else if (input.reanchorPersona) {
-    const stylePart = persona?.style ? ` · 基调：${voiceStyleGuide(persona.style, 'zh').label}` : ''
+    const stylePart = persona?.style ? ` · 基调：${voiceStyleGuide(persona.style, 'zh', persona.response).label}` : ''
     const dutyPart = duty ? `（职责：${cleanInlineLabel(duty, 60)}）` : ''
+    const order = persona?.response ? responseStyleGuide(persona.response) : '结论先行。'
     const voicePart = persona?.voice ? ` 口吻：${cleanInlineLabel(persona.voice, 80)}。` : ''
     segments.push({
       source: 'latch',
-      text: `[身份锚点] 你是「${input.agentName}」${dutyPart}${stylePart}。${voicePart}请保持第一人称自然同事对话，结论先行，不播报内部技能文件路径或机械工具步骤。`,
+      text: `[身份锚点] 你是「${input.agentName}」${dutyPart}${stylePart}。${voicePart}请保持第一人称自然同事对话。${order}不播报内部技能文件路径或机械工具步骤。`,
     })
   }
   if (input.digest) segments.push(...input.digest.segments)

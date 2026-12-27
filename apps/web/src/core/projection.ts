@@ -687,7 +687,7 @@ export function mergeCustomAgentSnapshot(snapshot: AppSnapshot, agent: CustomAge
   if (existing && !needsChat) return snapshot
   let customAgents = snapshot.customAgents
   if (!existing) {
-    const { instructions: _i, skills, ownSkills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
+    const { persona: _persona, instructions: _i, skills, ownSkills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
     const harness = snapshot.catalog?.harnesses.find(item => item.id === agent.harnessId)
     const available = !agent.workComputer && (harness ? harness.status === 'ready' && harness.agentContext !== undefined : true)
     const summary: CustomAgentSummary = {
@@ -720,6 +720,32 @@ export function listedAgentMap(snapshot: AgentList): ReadonlyMap<string, CustomA
   if (snapshot.generalAgent) index.set(snapshot.generalAgent.id, snapshot.generalAgent)
   listedById.set(snapshot, index)
   return index
+}
+
+/** The selected session receives its detail instead of a list invalidation. Only the Host may compose its redacted preview. */
+export function needsChatPreview(snapshot: AppSnapshot, detail: TaskDetail): boolean {
+  const task = detail.summary
+  if (task.status === 'running' || task.status === 'waiting-approval' || task.roomOf || task.reviewOf || task.automationId || task.archived)
+    return false
+  const owner = task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
+  const slot = owner && snapshot.agentChats?.[owner]
+  if (
+    !slot
+    || slot.state !== 'ready'
+    || slot.sessionId !== task.id
+    || snapshot.device.dataScope !== 'all'
+    || !snapshot.device.scopes.includes('view')
+    || !detailOwnsSummary(snapshot, detail)
+  )
+    return false
+  const prior = snapshot.tasks.find(t => t.id === task.id)
+  if (!prior || collator.compare(prior.updatedAt, task.updatedAt) > 0) return false
+  return (
+    prior.status !== task.status
+    || prior.runId !== task.runId
+    || prior.runOutcome !== task.runOutcome
+    || (!task.runId && prior.updatedAt !== task.updatedAt)
+  )
 }
 
 /** Manual history stays readable. Only a known, settled, standalone chat can leave everyday shortcuts. */
@@ -767,6 +793,10 @@ export function dropCustomAgentSnapshot(snapshot: AppSnapshot, agentId: string):
   const agentResults = omitRecordKey(snapshot.agentResults, agentId)
   if (agentResults !== snapshot.agentResults) changed = true
 
+  const sessionFollows = snapshot.sessionFollows?.some(row => row.agentId === agentId)
+    ? snapshot.sessionFollows.filter(row => row.agentId !== agentId)
+    : snapshot.sessionFollows
+  if (sessionFollows !== snapshot.sessionFollows) changed = true
   let agentRooms = snapshot.agentRooms
   if (
     agentRooms?.some(
@@ -837,6 +867,7 @@ export function dropCustomAgentSnapshot(snapshot: AppSnapshot, agentId: string):
     ...(agentProposals !== undefined ? { agentProposals } : {}),
     ...(agentReach !== undefined ? { agentReach } : {}),
     ...(agentResults !== undefined ? { agentResults } : {}),
+    ...(sessionFollows !== undefined ? { sessionFollows } : {}),
     ...(agentRooms !== undefined ? { agentRooms } : {}),
     ...(teamPresets !== undefined ? { teamPresets } : {}),
   }

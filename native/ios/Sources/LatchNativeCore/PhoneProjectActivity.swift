@@ -38,6 +38,11 @@ public enum PhoneProjectActivity {
         "latch-browser.list_project_sessions", "latch-browser: list_project_sessions"
     ]
 
+    private static let inspections: Set<String> = [
+        "inspect_code_session", "mcp__latch-browser__inspect_code_session",
+        "latch-browser.inspect_code_session", "latch-browser: inspect_code_session"
+    ]
+
     public enum Group: Int, CaseIterable, Equatable, Sendable {
         case attention, running, delivery, recent, archived
 
@@ -94,8 +99,22 @@ public enum PhoneProjectActivity {
         public var hasMore: Bool { page + 1 < pageCount }
     }
 
+    public struct Inspection: Equatable, Sendable {
+        public let part: String
+        public let changed: Bool
+
+        public var label: String {
+            switch part {
+            case "changes": "改动"
+            case "recent_turns": "最近对话"
+            default: "摘要"
+            }
+        }
+    }
+
     public struct Sources: Equatable, Sendable {
         public var rows: [Row] = []
+        public var inspected: [String: Inspection] = [:]
         public var partial = false
         public var needsProject = false
         public var hasResult = false
@@ -201,6 +220,9 @@ public enum PhoneProjectActivity {
         let project: String?
         let sessions: [String]
         let partial: Bool
+        var part: String? = nil
+        var at: Date? = nil
+        var run: String? = nil
     }
 
     public struct SourceCache {
@@ -242,9 +264,22 @@ public enum PhoneProjectActivity {
         for turn in turns {
             let found = turn.replies.compactMap { message -> Receipt? in
                 guard message["role"].string == "tool", message["state"].string == "completed",
-                      let tool = message["toolName"].string, tools.contains(tool),
+                      let tool = message["toolName"].string, tools.contains(tool) || inspections.contains(tool),
                       let output = message["tool"]["output"].string ?? message["text"].string, output.utf8.count <= 32_768,
-                      let decoded = try? NativeJSON.decode(Data(output.utf8)), decoded["source"].string == source else { return nil }
+                      let decoded = try? NativeJSON.decode(Data(output.utf8)) else { return nil }
+                if inspections.contains(tool) {
+                    guard decoded["source"].string == "Host Code session: read-only inspection data",
+                          decoded["status"].string == "ok",
+                          let project = decoded["project"]["id"].string, !project.isEmpty, project.utf8.count <= 256,
+                          let session = decoded["sessionId"].string, !session.isEmpty, session.utf8.count <= 256,
+                          let part = decoded["part"].string, ["summary", "changes", "recent_turns"].contains(part),
+                          let date = PhoneTime.parse(decoded["updatedAt"]) else { return nil }
+                    let run = decoded["runId"].string
+                    if decoded["runId"] != .null && (run?.isEmpty != false || (run?.utf8.count ?? 0) > 256) { return nil }
+                    return Receipt(project: project, sessions: [session], partial: decoded["partial"].bool,
+                                   part: part, at: date, run: run)
+                }
+                guard decoded["source"].string == source else { return nil }
                 if decoded["status"].string == "choose-project" {
                     return Receipt(project: nil, sessions: [], partial: decoded["partial"].bool)
                 }
@@ -253,7 +288,11 @@ public enum PhoneProjectActivity {
                 return Receipt(project: project, sessions: hits.prefix(limit).compactMap { $0["sessionId"].string },
                     partial: decoded["partial"].bool || decoded["hasMore"].bool || hits.count > limit)
             }
-            if !found.isEmpty { result[turn.id] = Array(found.suffix(3)) }
+            if !found.isEmpty {
+                // A later listing does not erase the evidence, even when the list is fetched repeatedly.
+                let reads = found.filter { $0.part != nil }
+                result[turn.id] = reads + found.filter { $0.part == nil }
+            }
         }
         return result
     }
@@ -279,16 +318,21 @@ public enum PhoneProjectActivity {
                 for session in receipt.sessions {
                     guard let task = tasks[session], task["id"].string?.utf8.elementsEqual(session.utf8) == true,
                           let row = row(task, project: project, approvals: approvals) else { found.hasMissing = true; continue }
-                    guard seen.insert(row.reference).inserted else { continue }
-                    if found.rows.count < limit { found.rows.append(row) }
-                    else { found.partial = true }
+                    if seen.insert(row.reference).inserted {
+                        if found.rows.count < limit { found.rows.append(row) }
+                        else { found.partial = true }
+                    }
+                    if let part = receipt.part, found.rows.contains(where: { $0.reference == row.reference }) {
+                        let changed = row.updatedAt != receipt.at || (receipt.run != nil && task["runId"].string != receipt.run)
+                        found.inspected[session] = Inspection(part: part, changed: changed)
+                    }
                 }
             }
             return found
         }
     }
 
-    private static func row(_ task: NativeJSON, project: String, approvals: Set<String>) -> Row? {
+    static func row(_ task: NativeJSON, project: String, approvals: Set<String>) -> Row? {
         let workspace = task["workspaceId"].string ?? "default"
         guard workspace.utf8.elementsEqual(project.utf8), let id = task["id"].string, !id.isEmpty,
               PhoneSpaces.of(task) == .code, !PhoneSpaces.isHiddenAuxiliary(task), task["personal"] == .null, !task["agentPrivate"].bool,

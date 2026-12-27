@@ -8,6 +8,8 @@ import { ErrorBoundary } from '../src/components/ErrorBoundary.tsx'
 import { exceedsMarkdownNesting, MAX_LINE_CONTAINERS, MAX_OPEN_DELIMITERS, MAX_TREE_DEPTH } from '../src/markdownNesting.ts'
 import { nonIconHrefs } from './file-icon-markup.ts'
 
+const markText = (chunk: string) => createElement('mark', null, chunk)
+
 function render(text: string, streaming = false) {
   return renderToStaticMarkup(createElement(MessageContent, { text, streaming }))
 }
@@ -400,6 +402,16 @@ describe('message markdown', () => {
     const allIds = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1])
     expect(new Set(allIds).size).toBe(allIds.length)
     for (const match of html.matchAll(/aria-describedby="([^"]+)"/g)) expect(allIds).toContain(match[1])
+  })
+
+  it('decorates a heading and each item in a tight list the same way before and after settling', () => {
+    const text = '### 进展\n\n- 已完成\n- 待确认\n\n后续安排'
+    const draw = (streaming: boolean) =>
+      renderToStaticMarkup(
+        createElement(MessageInlineTextContext.Provider, { value: markText }, createElement(MessageContent, { text, streaming })),
+      ).replace(' aria-busy="true"', '')
+    expect(draw(true)).toBe(draw(false))
+    expect(draw(true)).toContain('<li><mark>待确认</mark></li>')
   })
 
   it('applies MessageInlineTextContext to prose without touching code, links, or file chips', () => {

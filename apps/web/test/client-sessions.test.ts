@@ -451,6 +451,13 @@ describe('等你处理', () => {
       task('f', at(21), { status: 'failed', board: { group: 'attention', reason: 'failed' } }),
     ]
     expect(waitingCount({ tasks, approvals: [approval('a'), approval('a')] })).toBe(3)
+    const pending = [approval('outside'), approval('outside'), approval('b')]
+    const mix = { tasks, approvals: pending }
+    expect(waitingCount(mix)).toBe(5)
+    expect(waitingCount(mix, 'agents')).toBe(0)
+    expect(waitingCount(mix, 'code')).toBe(4)
+    expect(waitingCount({ tasks, approvals: [] })).toBe(3)
+    expect(waitingCount({ tasks: tasks.slice(0, 1), approvals: pending }, 'code')).toBe(1)
     expect(waitingCount({ tasks: [], approvals: [approval('outside')] })).toBe(1)
     expect(waitingCount({ tasks: tasks.slice(2, 4), approvals: [] })).toBe(0)
     // A stop already asked for answers it: the row says 正在停止 and has left the shelf.

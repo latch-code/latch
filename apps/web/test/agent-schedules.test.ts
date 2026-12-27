@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { promptTitle, type Automation, type AutomationRun, type Message } from '@latch-code/protocol'
 import { ApiError } from '../src/core/api.ts'
+import { projectScheduleIdea } from '../src/shell/ProjectScheduleIdeas.tsx'
 import { writeOutcome } from '../src/agents/model.ts'
 import { scheduleGroups } from '../src/agents/AgentSchedules.tsx'
 import type { RosterRow } from '../src/agents/roster.ts'
@@ -79,6 +80,27 @@ const automation = (extra: Partial<Automation> = {}): Automation => ({
 })
 
 const run = (state: AutomationRun['state'], at = '2026-11-10T01:00:00.000Z'): AutomationRun => ({ at, state, trigger: 'schedule' })
+
+it('prefills only a blank project schedule and undoes only an intact example without touching user preferences', () => {
+  const base = { ...newScheduleDraft(), location: 'web' }
+  const before = { ...base, notify: true }
+  const handoff = projectScheduleIdea(base, before, 'handoff')!
+  expect(handoff).toMatchObject({ kind: 'weekly', time: '17:00', day: 5, location: 'web', notify: true })
+  expect(handoff.prompt).toContain('近七天')
+  expect(scheduleCreate(handoff, 'agent')).toMatchObject({
+    customAgentId: 'agent',
+    projectId: 'web',
+    schedule: { kind: 'weekly', day: 5, time: '17:00' },
+  })
+  expect(projectScheduleIdea(base, { ...handoff, quietWhenIdle: true }, 'reset')).toEqual({ ...before, quietWhenIdle: true })
+  expect(projectScheduleIdea(base, { ...handoff, prompt: 'my changes' }, 'reset')).toBeUndefined()
+  expect(projectScheduleIdea(base, { ...before, time: '08:00' }, 'morning')).toBeUndefined()
+  expect(projectScheduleIdea(base, { ...before, prompt: 'in progress' }, 'morning')).toBeUndefined()
+  expect(projectScheduleIdea(base, { ...before, location: 'other' }, 'checks')).toBeUndefined()
+  expect(projectScheduleIdea(NEW_SCHEDULE, NEW_SCHEDULE, 'checks')).toBeUndefined()
+  expect(projectScheduleIdea(base, before, 'checks')).toMatchObject({ kind: 'weekdays', time: '16:00' })
+  expect(projectScheduleIdea(base, before, 'morning')).toMatchObject({ kind: 'weekdays', time: '09:00' })
+})
 
 it('shows settled scheduled runs and enabled next times from the Host', () => {
   const today = '2026-11-18T01:00:00.000Z'

@@ -111,6 +111,8 @@ pnpm desktop
 
 ## 桌面工作台、Agent 协作与远程接入
 
+从[在项目里工作](usage/workbench-and-remote.md#在项目里工作)了解如何指定统筹、查看任务和恢复草稿。[从会话请人评审](usage/workbench-and-remote.md#从会话请人评审)介绍让 Agent 跟进会话、交给聊天室和验收。
+
 桌面端日常操作（>50 MB 附件断点续传、运行中排队与引导快捷键、本机离线/Apple 语音听写、插件市场审阅更新、正式版 Developer ID 签名公证与 `pnpm release` 发布流、以及一键 SSH 连接 Linux 工作区与云端合盖交接）[详见桌面工作台与远程接入](usage/workbench-and-remote.md)。以下保留高频入口索引：
 
 ### 我的 Agent 工作台、团队编制与通知中心

@@ -504,7 +504,7 @@ export function SessionReviewCard({
 
     return [
       ...(primaryItems.length ? [{ id: 'review-actions', items: primaryItems }] : []),
-      ...(switchItems.length ? [{ id: 'review-switch', heading: COPY.otherReviewers, items: switchItems }] : []),
+      ...(switchItems.length ? [{ id: 'review-switch', label: COPY.otherReviewers, items: switchItems }] : []),
     ]
   }
 

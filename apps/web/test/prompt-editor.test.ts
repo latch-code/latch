@@ -374,6 +374,18 @@ describe('the prompt editor', () => {
     expect(state.changes).toEqual(['first!'])
     view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ...mod, bubbles: true, cancelable: true }))
     expect(input().value).toBe('first! from elsewhere')
+    act(() => view.dispatch({ changes: { from: 0, insert: 'new ' }, userEvent: 'input.type' }))
+    expect(input().value).toBe('new first! from elsewhere')
+    act(() => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ...mod, bubbles: true, cancelable: true }))
+    })
+    expect(input().value).toBe('first! from elsewhere')
+    state.draft = ''
+    render()
+    act(() => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ...mod, bubbles: true, cancelable: true }))
+    })
+    expect(input().value).toBe('')
   })
 
   it('puts the caret after a draft that fills an empty input, as ↑ recalls the last message', () => {
@@ -447,6 +459,21 @@ describe('the prompt editor', () => {
     })
     paste('log '.repeat(1024))
     expect(onPaste).toHaveBeenCalledTimes(4)
+    expect(state.changes).toEqual([])
+  })
+
+  it('does not retain a plain-paste intention when the IME or another binding owns the shortcut', () => {
+    const onPaste = vi.fn(() => true)
+    const { state, key, paste, render } = mount('draft', { onPaste })
+    const shortcut = { ...mod, shiftKey: true }
+    key('V', { ...shortcut, isComposing: true })
+    paste('during composition')
+    key('V', { ...shortcut, keyCode: 229 })
+    paste('IME key')
+    render({ onKeyDown: () => true })
+    key('V', shortcut)
+    paste('claimed by another binding')
+    expect(onPaste).toHaveBeenCalledTimes(3)
     expect(state.changes).toEqual([])
   })
 

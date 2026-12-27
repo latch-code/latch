@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, CircleHelp, FolderGit2, GitPullRequest, MessageSquarePlus, RefreshCw, Upload, Webhook } from 'lucide-react'
 import type {
   GitDeliveryState,
@@ -29,6 +29,7 @@ import {
   WarningGlyph,
 } from '@latch-code/ui'
 import { useApi } from '../../core/hostScope.tsx'
+import { useGitWrites } from '../gitWrites.tsx'
 import { RemoveWorktreeDialog, removalWords } from '../../components/RemoveWorktreeDialog.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { computerName, SETUP_COPY } from '../../core/securityCopy.ts'
@@ -346,37 +347,28 @@ export { FailureLine, HookCard, UnknownLine }
 
 /** The right panel's 交付 tab: stage, commit and push the session's repository. */
 export function DeliveryPanel(props: DeliveryPanelProps) {
+  const { owner, access } = useGitWrites()
+  return <SessionDelivery key={JSON.stringify([owner, access, props.summary.id, props.canReadFiles, props.canRun])} {...props} />
+}
+
+interface RepoDraft {
+  message: string
+  prForm: PrForm
+}
+const emptyDraft: RepoDraft = { message: '', prForm: { title: '', body: '', base: '', draft: false } }
+
+/** Only unsent words survive a repository switch. The one-commit hook choice and all operation UI stay with their repository. */
+function SessionDelivery(props: DeliveryPanelProps) {
+  const { summary, open, offline, revision } = props
   const api = useApi()
-  const {
-    summary,
-    revision,
-    open,
-    canRun,
-    hostName,
-    offline,
-    phone,
-    onOpenFile,
-    onCompose,
-    onOutcome,
-    onWorktreeChanged,
-    sync = false,
-    agentDraft,
-  } = props
+  const [drafts, setDrafts] = useState(() => new Map<string, RepoDraft>())
   const multiFolder = (summary.folders?.length ?? 0) > 1 || (summary.worktrees?.length ?? 0) > 1
   const [repos, setRepos] = useState<SessionGitRepoSummary[]>([])
   const [selectedFolderId, setSelectedFolderId] = useState<string | undefined>(() => {
     const activeWt = summary.worktrees?.find(slot => !slot.removed)
     return activeWt?.folderId ?? summary.folders?.[0]?.id
   })
-  const lastSessionIdRef = useRef(summary.id)
-  useEffect(() => {
-    if (lastSessionIdRef.current === summary.id) return
-    lastSessionIdRef.current = summary.id
-    const activeWt = summary.worktrees?.find(slot => !slot.removed)
-    setSelectedFolderId(activeWt?.folderId ?? summary.folders?.[0]?.id)
-  }, [summary.id, summary.worktrees, summary.folders])
-  const [releasingWorktree, setReleasingWorktree] = useState(false)
-  const [repoRefreshTick, setRepoRefreshTick] = useState(0)
+  const [repoRefreshTick, refreshRepos] = useReducer((tick: number) => tick + 1, 0)
 
   useEffect(() => {
     if (!multiFolder || !open || offline) return
@@ -398,22 +390,74 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
   }, [api, multiFolder, open, offline, summary.id, revision, repoRefreshTick])
 
   const activeFolderId = multiFolder ? selectedFolderId : undefined
+  const key = activeFolderId ?? ''
+  const edit = (patch: Partial<RepoDraft>) =>
+    setDrafts(previous => {
+      const current = previous.get(key) ?? emptyDraft
+      return new Map(previous).set(key, { ...current, ...patch })
+    })
+  return (
+    <RepositoryDelivery
+      key={key}
+      {...props}
+      repos={repos}
+      activeFolderId={activeFolderId}
+      selectFolder={setSelectedFolderId}
+      refreshRepos={refreshRepos}
+      draft={drafts.get(key) ?? emptyDraft}
+      edit={edit}
+    />
+  )
+}
+
+function RepositoryDelivery(
+  props: DeliveryPanelProps & {
+    activeFolderId: string | undefined
+    repos: SessionGitRepoSummary[]
+    selectFolder: (id: string) => void
+    refreshRepos: () => void
+    draft: RepoDraft
+    edit: (patch: Partial<RepoDraft>) => void
+  },
+) {
+  const {
+    summary,
+    revision,
+    open,
+    canRun,
+    hostName,
+    offline,
+    phone,
+    onOpenFile,
+    onCompose,
+    onOutcome,
+    onWorktreeChanged,
+    sync = false,
+    agentDraft,
+    activeFolderId,
+    repos,
+    selectFolder,
+    refreshRepos,
+    draft: { message, prForm },
+    edit,
+  } = props
+  const [releasingWorktree, setReleasingWorktree] = useState(false)
+  const setMessage = (value: string) => edit({ message: value })
+  const setPrForm = (value: PrForm) => edit({ prForm: value })
   const delivery = useDelivery({ sessionId: summary.id, folderId: activeFolderId, status: summary.status, revision, open, offline })
   const { pending, writing, failure, unknown, outcome, writes } = delivery
   const read = props.canReadFiles ? delivery.read : ({ kind: 'denied' } as const)
   useEffect(() => {
     if (outcome?.kind === 'committed' || outcome?.kind === 'pushed') {
-      setRepoRefreshTick(v => v + 1)
+      refreshRepos()
       onOutcome?.(outcome.kind)
     }
-  }, [outcome, onOutcome])
+  }, [outcome, onOutcome, refreshRepos])
   const [aborting, setAborting] = useState(false)
   /** 保持原样 on the diverged card: hidden until the counts change. */
   const [leftAt, setLeftAt] = useState<string>()
-  const [message, setMessage] = useState('')
   const [skipHooks, setSkipHooks] = useState(false)
   const [showOutput, setShowOutput] = useState(false)
-  const [prForm, setPrForm] = useState<PrForm>({ title: '', body: '', base: '', draft: false })
   const turnRunning = ACTIVE.has(summary.status)
   const readOnly = summary.personal !== undefined
   const canWrite = canRun && !readOnly
@@ -423,6 +467,9 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
   const blocked = offline || !canWrite || !!state?.gitOperation
   const fileWrites = !blocked && !turnRunning && !hostRunning
   const frozen = writing === 'commit' || unknown?.kind === 'commit'
+  const original = delivery.pendingCommit
+  const shownMessage = typeof original?.message === 'string' ? original.message : message
+  const shownSkip = original ? original.skipHooks === true : skipHooks
   const limits: WriteLimits = { offline, canWrite: canRun, readOnly, busy, turnRunning }
   const divergedKey = state ? `${state.ahead}:${state.behind}:${state.fetchedAt ?? ''}` : ''
   const divergedShown =
@@ -463,7 +510,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
       read={pull.read}
       head={state?.head}
       branch={state?.branch}
-      form={prForm}
+      form={pull.unknown?.body ?? prForm}
       onForm={setPrForm}
       canWrite={canWrite}
       canReadFiles={props.canReadFiles}
@@ -516,6 +563,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
     const wasCommit = unknown?.kind === 'commit'
     const end = await writes.retry()
     if (wasCommit && (end === 'done' || end === 'failed')) setSkipHooks(false)
+    if (wasCommit && end === 'done' && message.trim() === unknown?.body.message) setMessage('')
   }
 
   /** 提交并推送 or 提交、推送并开 PR under way: the steps run one by one through the same writes as each button. */
@@ -592,7 +640,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
   const gitRepos = repos.filter(r => !r.notGit)
   const visibleRepos = gitRepos.length > 0 ? gitRepos : repos
   const repoSwitcher =
-    multiFolder && visibleRepos.length > 1 ? (
+    activeFolderId && visibleRepos.length > 1 ? (
       <div className="delivery-repo-bar" role="tablist" aria-label={COPY.repoSwitchLabel}>
         {visibleRepos.map(repo => {
           const active = repo.folderId === activeFolderId
@@ -603,11 +651,8 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
               role="tab"
               aria-selected={active}
               className="delivery-repo-pill"
-              onClick={() => {
-                setSelectedFolderId(repo.folderId)
-                setMessage('')
-                setPrForm({ title: '', body: '', base: '', draft: false })
-              }}>
+              disabled={!!writing || pending.size > 0 || !!chained || pull.creating}
+              onClick={() => selectFolder(repo.folderId)}>
               <VisibleText text={repo.name} />
               {repo.worktree?.removed ? (
                 <span className="delivery-count">{COPY.repoReleased}</span>
@@ -682,10 +727,13 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
         <UnknownLine
           unknown={unknown}
           busy={writing === unknown.kind}
-          disabled={offline || (busy && writing !== unknown.kind)}
+          disabled={offline || !canWrite || (busy && writing !== unknown.kind)}
           onRetry={() => void retry()}
           onAbandon={() => {
-            if (unknown.kind === 'commit') setSkipHooks(false)
+            if (unknown.kind === 'commit') {
+              setSkipHooks(false)
+              if (!message && shownMessage) setMessage(shownMessage)
+            }
             writes.abandon()
           }}
         />
@@ -759,7 +807,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
         label={COPY.commitMessage}
         className="delivery-message"
         rows={phone ? 3 : 2}
-        value={message}
+        value={shownMessage}
         placeholder={COPY.messagePlaceholder}
         readOnly={frozen}
         disabled={!canWrite}
@@ -779,13 +827,13 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
             {COPY.draftMessage}
           </Button>
         )}
-        <Hint lead={<Webhook size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />} label={skipHooks ? COPY.skipOnce : COPY.runHooks}>
+        <Hint lead={<Webhook size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />} label={shownSkip ? COPY.skipOnce : COPY.runHooks}>
           {state ? hooksDetail(state) : hooksUnlisted()}
         </Hint>
         <span className="delivery-space" />
         <label className="delivery-switch">
           <span>{COPY.skipHooks}</span>
-          <Switch label={COPY.skipHooks} checked={skipHooks} disabled={frozen || !canWrite} onCheckedChange={setSkipHooks} />
+          <Switch label={COPY.skipHooks} checked={shownSkip} disabled={frozen || !canWrite} onCheckedChange={setSkipHooks} />
         </label>
       </div>
     </section>
@@ -812,7 +860,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
               {...footSize}
               loading={writing === 'push'}
               loadingLabel={COPY.pushing}
-              disabled={offline || busy || unknown?.kind === 'push'}
+              disabled={offline || busy || !!unknown}
               onClick={() => void writes.push()}>
               {COPY.push}
             </Button>
@@ -825,7 +873,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
                 {...footSize}
                 loading={writing === 'commit'}
                 loadingLabel={COPY.committing}
-                disabled={offline || busy || !message.trim() || unknown?.kind === 'commit'}
+                disabled={offline || busy || !message.trim() || !!unknown}
                 tooltip={!message.trim() ? COPY.messageFirst : undefined}
                 onClick={() => void commit()}>
                 {COPY.commitStaged}
@@ -876,7 +924,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
       icon={Upload}
       loading={writing === 'push'}
       loadingLabel={COPY.pushing}
-      disabled={blocked || busy || unknown?.kind === 'push' || pushOff !== undefined}
+      disabled={blocked || busy || !!unknown || pushOff !== undefined}
       tooltip={pushOff}
       onClick={() => void writes.push()}>
       {pushLabel(state)}
@@ -888,7 +936,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
     || (primary?.kind === 'push' && pushOff !== undefined)
     || (primary?.kind !== 'push' && turnRunning)
     || (primary?.kind === 'commit' && (!message.trim() || state.conflicted.length > 0))
-    || unknown?.kind === primary?.kind
+    || (!!unknown && (primary?.kind === 'commit' || primary?.kind === 'push'))
     || chained !== undefined
   const pushUnsettled = unsettledFor('push')
   const prUnsettled = unsettledFor('pr')
@@ -979,7 +1027,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
             )}
           </div>
         )}
-        {(stagedTotal(state) > 0 || frozen) && messageBox}
+        {(stagedTotal(state) > 0 || frozen || (canWrite && agentDraft && changedCount(state) > 0)) && messageBox}
         <section className="delivery-section" aria-label={COPY.push}>
           {!state.branch ? (
             <FailureCopyLine code="git-detached" />
@@ -1039,7 +1087,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
           onClose={() => setReleasingWorktree(false)}
           onRemoved={result => {
             setReleasingWorktree(false)
-            setRepoRefreshTick(v => v + 1)
+            refreshRepos()
             onWorktreeChanged?.(removalWords(result))
           }}
         />

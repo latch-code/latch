@@ -83,7 +83,7 @@ describe('the shell', () => {
     const strip = await box(page, '.workbench-connection')
     expect(strip.top + strip.height).toBe(900)
     expect(await page.getByRole('button', { name: '验收电脑', exact: true }).count()).toBe(1)
-    expect((await box(page, '#session-navigation .space-switch')).top).toBeLessThan(
+    expect((await box(page, '#session-navigation .space-switch')).top).toBeGreaterThan(
       (await box(page, '#session-navigation .sidebar-top .sidebar-nav-row >> nth=0')).top,
     )
     await page.locator('.workbench-home').waitFor()
@@ -99,7 +99,7 @@ describe('the shell', () => {
     expect(Math.abs(before.x + before.width / 2 - (page1440.x + page1440.width / 2))).toBeLessThanOrEqual(2)
     expect((await page.locator('.start-counts').boundingBox())!.height).toBeGreaterThan(0)
     expect(await page.locator('.start-count').count()).toBe(0)
-    // 看板 covers 对话 under the title row; the status bar stays, and so does the one switch.
+    // The board covers the workspace. Its return control lives above it.
     await switchView(page, 'board')
     await page.locator('.board-surface').waitFor()
     expect(await page.getByRole('textbox', { name: '新会话消息', exact: true }).count()).toBe(0)
@@ -110,19 +110,19 @@ describe('the shell', () => {
     await computer.waitFor()
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.screenshot({ path: `${CONNECTION_SHOTS}/board-1440-dark.png`, animations: 'disabled' })
-    await switchView(page, 'chat')
     const fill = (element: Element) => getComputedStyle(element).backgroundColor
-    for (const group of [page.locator('#session-navigation .space-switch'), page.locator('.shell-view-switch')]) {
+    const checkTrack = async (group: Locator) => {
       expect(await group.evaluate(fill)).toBe('rgb(0, 0, 0)')
       await expect.poll(() => group.getByRole('radio', { checked: true }).evaluate(fill)).toBe('rgb(12, 12, 12)')
     }
+    await checkTrack(page.locator('.shell-view-switch'))
+    await switchView(page, 'chat')
+    await checkTrack(page.locator('#session-navigation .space-switch'))
     // Back in 对话 the input stands exactly where it stood.
     expect(await composer.boundingBox()).toEqual(before)
-    // 对话 | 看板 lives on the left inside the sidebar's title zone, compactly sized, while the right keeps pane toggles only.
-    const viewSwitchBox = await box(page, '.titlebar-lead .shell-view-switch')
-    expect(viewSwitchBox.left + viewSwitchBox.width).toBeLessThanOrEqual(264)
-    expect(viewSwitchBox.width).toBeLessThan(120)
-    expect(await page.locator('.titlebar-views .shell-view-switch').count()).toBe(0)
+    const boardBox = await box(page, '#session-navigation [aria-label="全局看板"]')
+    expect(boardBox.left + boardBox.width).toBeLessThanOrEqual(264)
+    expect(await page.locator('.titlebar .shell-view-switch').count()).toBe(0)
     await page.context().setOffline(true)
     await expect.poll(() => page.locator('.app-shell').getAttribute('data-connection')).toMatch(/^(reconnecting|offline)$/u)
     await expect.poll(() => connection.locator('.ui-status-strip-fact').first().textContent()).toMatch(/(正在重连|离线)$/u)
@@ -135,74 +135,58 @@ describe('the shell', () => {
     await page.context().close()
   })
 
-  it('keeps 对话 | 看板 in the left title zone, adapts between text and icons by available width, and stays mounted through view switches', async () => {
+  it('keeps the board action in reach across a narrow sidebar, window controls, keyboard navigation and a collapsed sidebar', async () => {
     const page = await open(1440, 900, '左栏视图切换')
+    const board = page.getByRole('button', { name: '全局看板', exact: true })
+    const toggle = page.getByRole('button', { name: '收起侧栏', exact: true })
+    const sidebar = page.locator('#session-navigation')
+    await board.waitFor()
+    const node = await sidebar.elementHandle()
     const sw = page.locator('.titlebar-lead .shell-view-switch')
-    await sw.waitFor()
-    const node = await sw.elementHandle()
-    // Without traffic lights, the 264px sidebar header shows compact words rather than icons.
-    const textIconVisible = () =>
-      sw
-        .locator('.ui-segmented-option > svg')
-        .first()
-        .evaluate(el => getComputedStyle(el).display !== 'none')
-    expect(await textIconVisible()).toBe(false)
-    expect((await box(page, '.titlebar-lead .shell-view-switch')).width).toBeLessThan(110)
-
-    // Focus and the same DOM element survive 对话 ⇄ 看板.
-    const boardRadio = sw.getByRole('radio', { name: /^看板/u })
-    await boardRadio.click()
-    await expect.poll(() => page.locator('.app-shell').getAttribute('data-view')).toBe('board')
-    expect(await node?.evaluate(el => el.isConnected)).toBe(true)
-    expect(await boardRadio.evaluate(el => el === document.activeElement)).toBe(true)
+    await board.focus()
+    await page.keyboard.press('Enter')
+    await page.locator('.board-surface').waitFor()
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.board-surface,.titlebar'))).toBe(true)
     await switchView(page, 'chat')
     expect(await node?.evaluate(el => el.isConnected)).toBe(true)
-
-    // Simulate macOS traffic lights inset (76px -> 88px lead inset) to exercise adaptive icon & narrow-wordmark tiers.
     await page.evaluate(() => {
       const bar = document.querySelector<HTMLElement>('.titlebar')!
       bar.dataset.lights = ''
       bar.style.setProperty('--lights-end', '76px')
     })
-    await expect.poll(textIconVisible).toBe(true)
-    const iconBox = await box(page, '.titlebar-lead .shell-view-switch')
-    const leadBox = await box(page, '.titlebar-lead')
-    expect(iconBox.width).toBe(60)
-    expect(iconBox.left + iconBox.width).toBeLessThanOrEqual(leadBox.left + leadBox.width)
-    expect(await page.locator('.titlebar-wordmark-text').isVisible()).toBe(true)
-
-    // Drag sidebar to minimum width (220px): wordmark text hides so the 60px icon switch still fits cleanly.
-    const handle = (await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).boundingBox())!
-    await page.mouse.move(handle.x + handle.width / 2, handle.y + 200)
-    await page.mouse.down()
-    await page.mouse.move(220, handle.y + 200, { steps: 4 })
-    await page.mouse.up()
-    await settleShell(page)
-    await expect.poll(() => page.locator('.titlebar-wordmark-text').isVisible()).toBe(false)
-    const minSwitch = await box(page, '.titlebar-lead .shell-view-switch')
-    const minLead = await box(page, '.titlebar-lead')
-    expect(minLead.width).toBe(220)
-    expect(minSwitch.width).toBe(60)
-    expect(minSwitch.left + minSwitch.width).toBeLessThanOrEqual(minLead.left + minLead.width)
-
-    // Drag sidebar wider (320px): wordmark text and text segments both return.
-    const minHandle = (await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).boundingBox())!
-    await page.mouse.move(minHandle.x + minHandle.width / 2, minHandle.y + 200)
-    await page.mouse.down()
-    await page.mouse.move(320, minHandle.y + 200, { steps: 4 })
-    await page.mouse.up()
-    await settleShell(page)
-    await expect.poll(() => page.locator('.titlebar-wordmark-text').isVisible()).toBe(true)
-    await expect.poll(textIconVisible).toBe(false)
-    const wideSwitch = await box(page, '.titlebar-lead .shell-view-switch')
-    const wideLead = await box(page, '.titlebar-lead')
-    expect(wideSwitch.left + wideSwitch.width).toBeLessThanOrEqual(wideLead.left + wideLead.width)
+    for (const width of [220, 320]) {
+      const handle = (await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).boundingBox())!
+      await page.mouse.move(handle.x + handle.width / 2, handle.y + 200)
+      await page.mouse.down()
+      await page.mouse.move(width, handle.y + 200, { steps: 4 })
+      await page.mouse.up()
+      await settleShell(page)
+      const lead = await box(page, '.titlebar-lead')
+      expect(lead.width).toBe(width)
+      expect((await toggle.boundingBox())!.x + (await toggle.boundingBox())!.width).toBeLessThanOrEqual(width)
+      expect((await board.boundingBox())!.x + (await board.boundingBox())!.width).toBeLessThanOrEqual(width)
+      const lens = sidebar.locator('.space-switch')
+      expect(await lens.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+      await board.click({ trial: true })
+      await toggle.click({ trial: true })
+      await noHorizontalOverflow(page)
+    }
+    await toggle.click()
+    await sw.waitFor()
+    const radio = sw.getByRole('radio', { name: /^看板/u })
+    await radio.click()
+    await page.locator('.board-surface').waitFor()
+    expect(await radio.evaluate(el => el === document.activeElement)).toBe(true)
+    await switchView(page, 'chat')
+    await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
+    await board.waitFor()
     await page.context().close()
   })
 
   it('switches cleanly between 我的 Agent and 看板 across desktop and tablet without leaving AgentsPage covering the board', async () => {
     const page = await open(1440, 900, 'Agent 看板切换')
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).click()
+    await page.getByRole('button', { name: '总览', exact: true }).first().click()
     await page.locator('.agents-page').waitFor({ state: 'visible' })
 
     // Switching to 看板 from 我的 Agent hides and inerts AgentsPage so BoardSurface is visible and interactive on top.
@@ -626,7 +610,7 @@ describe('the shell', () => {
     expect(await page.locator('.workbench-connection').count()).toBe(0)
     const tabs = page.getByRole('navigation', { name: '主导航', exact: true })
     // 额度与用量 is no place: it opens as a sheet from the home's header and from the composer.
-    expect(await tabs.getByRole('button').allTextContents()).toEqual(['Code', '我的 Agent', '设置'])
+    expect(await tabs.getByRole('button').allTextContents()).toEqual(['项目', 'Agent 与聊天室', '设置'])
     const bar = await box(page, '.phone-tabs')
     expect(bar.top + bar.height).toBe(844)
     await mkdir(CONNECTION_SHOTS, { recursive: true })
@@ -673,19 +657,21 @@ describe('the shell', () => {
     await guest.context().close()
   })
 
-  it('aligns Code and 我的 Agent sidebar tops at 3 rows plus 更多, and persists per-space sidebar customization', async () => {
+  it('keeps global commands fixed while browsing either list and remembers each list’s customization', async () => {
     const page = await open(1440, 900, '侧栏自定义')
     await allData(page)
-    const top = page.locator('#session-navigation .sidebar-top')
+    const top = page.locator('#session-navigation')
     const rowLabels = () =>
-      top.locator(':scope > .sidebar-nav-row, :scope > .sidebar-nav-line .sidebar-nav-row').evaluateAll(elements =>
+      top.locator('.sidebar-nav-row').evaluateAll(elements =>
         elements.map(element =>
           [...element.childNodes]
             .filter(
               node =>
                 !(
                   node instanceof HTMLElement
-                  && (node.classList.contains('ui-button-keys') || node.classList.contains('sidebar-more-active-name'))
+                  && (node.classList.contains('ui-button-keys')
+                    || node.classList.contains('sidebar-more-active-name')
+                    || node.classList.contains('work-inbox-count'))
                 ),
             )
             .map(node => node.textContent ?? '')
@@ -694,24 +680,34 @@ describe('the shell', () => {
         ),
       )
 
-    // Code default: 新会话, 搜索, 插件市场 + 更多.
-    expect(await rowLabels()).toEqual(['新会话', '搜索', '插件市场', '更多'])
+    const commands = ['新会话', '搜索', '待你处理', '全局看板']
+    const positions = async () => {
+      const tools = await box(page, '#session-navigation .sidebar-quick')
+      const list = await box(page, '#session-navigation .sidebar-space-pane:not([hidden])')
+      const switcher = await box(page, '#session-navigation .space-switch')
+      expect(switcher.top + switcher.height).toBeLessThanOrEqual(list.top + 1)
+      expect(list.top + list.height).toBeLessThanOrEqual(tools.top + 1)
+      return switcher.top
+    }
+    const switchTop = await positions()
+    expect(await rowLabels()).toEqual([...commands, '插件市场', '更多'])
     const codeHeight = (await box(page, '#session-navigation .sidebar-top')).height
     const codeSearchTop = (await box(page, '#session-navigation .sidebar-top [aria-label="搜索"]')).top
 
-    // 我的 Agent default: 总览, 搜索, 定时任务 + 更多, matching Code's exact height and 搜索 row position.
-    const codeRadio = page.locator('#session-navigation').getByRole('radio', { name: 'Code', exact: true })
-    const agentsRadio = page.locator('#session-navigation').getByRole('radio', { name: '我的 Agent', exact: true })
+    // The list changes without moving the commands or changing the stage.
+    const codeRadio = page.locator('#session-navigation').getByRole('radio', { name: '项目与代码', exact: true })
+    const agentsRadio = page.locator('#session-navigation').getByRole('radio', { name: 'Agent 与聊天室', exact: true })
     await agentsRadio.click()
-    expect(await rowLabels()).toEqual(['总览', '搜索', '定时任务', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '定时任务', '更多'])
+    expect(await positions()).toBe(switchTop)
     expect((await box(page, '#session-navigation .sidebar-top')).height).toBe(codeHeight)
     expect((await box(page, '#session-navigation .sidebar-top [aria-label="搜索"]')).top).toBe(codeSearchTop)
 
-    // Warm space switching stays instantaneous (< 80ms per switch on desktop).
+    // Time a warm list change.
     await codeRadio.click()
     const switchStarted = await page.evaluate(() => performance.now())
     await agentsRadio.click()
-    await page.locator('#session-navigation .sidebar-top').getByRole('button', { name: '定时任务', exact: true }).waitFor()
+    await top.locator('.sidebar-quick').getByRole('button', { name: '定时任务', exact: true }).waitFor()
     const switchMs = await page.evaluate(start => performance.now() - start, switchStarted)
     // A shared runner's clock says nothing about it.
     if (!process.env.CI) expect(switchMs).toBeLessThan(150)
@@ -741,7 +737,7 @@ describe('the shell', () => {
     const marketSwitch = popover.getByRole('switch', { name: '在侧栏显示 插件市场', exact: true })
     await marketSwitch.click()
     await popover.getByRole('button', { name: '上移 插件市场', exact: true }).click()
-    expect(await rowLabels()).toEqual(['总览', '搜索', '插件市场', '定时任务', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
     await expect
       .poll(() => popover.evaluate(element => element.contains(document.activeElement) && document.activeElement !== document.body))
       .toBe(true)
@@ -752,9 +748,9 @@ describe('the shell', () => {
 
     await marketSwitch.focus()
     await page.keyboard.press('Alt+ArrowDown')
-    expect(await rowLabels()).toEqual(['总览', '搜索', '定时任务', '插件市场', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '定时任务', '插件市场', '更多'])
     await page.keyboard.press('Alt+ArrowUp')
-    expect(await rowLabels()).toEqual(['总览', '搜索', '插件市场', '定时任务', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
 
     // Pinning every item makes 更多 open straight into Customize, and unpinning one stays inside Customize.
     await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
@@ -765,18 +761,18 @@ describe('the shell', () => {
     await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).waitFor()
     await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).click()
     await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
-    expect(await rowLabels()).toEqual(['总览', '搜索', '插件市场', '定时任务', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
 
     // Customization persists across reload; 恢复默认 restores 3 aligned rows while keeping focus inside the popover.
     await page.keyboard.press('Escape')
     await page.reload()
     await connected(page)
     await agentsRadio.click()
-    expect(await rowLabels()).toEqual(['总览', '搜索', '插件市场', '定时任务', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
     await more.click()
     await popover.getByRole('button', { name: '自定义侧边栏', exact: true }).click()
     await popover.getByRole('button', { name: '恢复默认', exact: true }).click()
-    expect(await rowLabels()).toEqual(['总览', '搜索', '定时任务', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '定时任务', '更多'])
     await expect
       .poll(() => popover.evaluate(element => element.contains(document.activeElement) && document.activeElement !== document.body))
       .toBe(true)
@@ -789,7 +785,7 @@ describe('the shell', () => {
     })
     await page.reload()
     await connected(page)
-    await page.locator('#session-navigation').getByRole('radio', { name: 'My Agents', exact: true }).click()
+    await page.locator('#session-navigation').getByRole('radio', { name: 'Agents & chats', exact: true }).click()
     await top.getByRole('button', { name: 'More', exact: true }).click()
     const enPopover = page.getByRole('dialog', { name: 'More', exact: true })
     await enPopover.getByRole('button', { name: 'Customize sidebar', exact: true }).click()
@@ -803,7 +799,7 @@ describe('the shell', () => {
     // Tablet 768px drawer: 更多 and Customize popover open cleanly within the viewport in dark mode.
     await page.setViewportSize({ width: 768, height: 1024 })
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.locator('.agents-nav-body').getByRole('radio', { name: 'Code', exact: true }).click()
+    await page.keyboard.press('Meta+Shift+Digit1')
     await page.getByRole('button', { name: 'Open session list', exact: true }).click()
     await page.locator('#session-navigation.is-open').waitFor()
     await top.getByRole('button', { name: 'More', exact: true }).click()
@@ -819,7 +815,7 @@ describe('the shell', () => {
     await allData(page)
     const sidebar = page.locator('#session-navigation')
     expect(await sidebar.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
-    await sidebar.getByRole('radio', { name: '我的 Agent', exact: true }).click()
+    await sidebar.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).click()
     await sidebar.getByRole('button', { name: '定时任务', exact: true }).click()
     const schedules = page.locator('.agent-all-schedules')
     await schedules.waitFor()

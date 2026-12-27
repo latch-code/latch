@@ -338,16 +338,26 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
     // Kept across a lock: the archive carries drafts and 拒绝说明, and a later opening takes back only what it has not rewritten.
     let kept = PhoneConversationDrafts(), keptOpening = kept.opening
     guard kept.archive() == nil else { throw fixtureFailure("draft-archive-empty") }
+    let destination = PhoneStart.Destination(workspaceId: "retired")
+    let newKey = PhoneAttachments.newSessionKey
+    kept.set("project draft", for: newKey, opening: keptOpening, permitted: true, destination: destination)
     kept.set("left behind", for: "first", opening: keptOpening, permitted: true)
     kept.set("already here", for: "second", opening: keptOpening, permitted: true)
     kept.setNote("改用 2.103", for: "approval-1", opening: keptOpening)
     guard let sealed = kept.archive() else { throw fixtureFailure("draft-archive-written") }
     kept.clear()
     let returning = kept.opening
+    guard kept.startDestination == nil else { throw fixtureFailure("draft-start-locked") }
     kept.set("typed since", for: "second", opening: returning, permitted: true)
     kept.adopt(sealed, opening: old)
     guard kept.text(for: "first", visible: true).isEmpty else { throw fixtureFailure("draft-archive-old-opening") }
     kept.adopt(sealed, opening: returning)
+    guard kept.startDestination == destination, kept.take(for: newKey) == "project draft", kept.startDestination == nil
+    else { throw fixtureFailure("draft-start-destination") }
+    kept.set("new chat", for: newKey, opening: returning, permitted: true, destination: .init(workspaceId: nil))
+    kept.adopt(sealed, opening: returning)
+    guard kept.startDestination == .init(workspaceId: nil), kept.take(for: newKey) == "new chat"
+    else { throw fixtureFailure("draft-start-older-opening") }
     guard kept.text(for: "first", visible: true) == "left behind", kept.text(for: "second", visible: true) == "typed since",
           kept.note(for: "approval-1") == "改用 2.103" else { throw fixtureFailure("draft-archive-adopted") }
     kept.setNote("", for: "approval-1", opening: returning)
@@ -363,8 +373,13 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
     guard let stamped = PhoneDraftArchive.merged(stored: nil, current: sealed, access: access()),
           PhoneDraftArchive.decode(stamped)?.access == access() else { throw fixtureFailure("draft-archive-stamped") }
     let merged = PhoneDraftArchive.merged(stored: stamped, current: PhoneDraftArchive(drafts: ["second": "mine"], notes: [:]).encoded(), access: access())
-    guard let merged, let mergedValue = PhoneDraftArchive.decode(merged), mergedValue.drafts == ["first": "left behind", "second": "mine"],
+    guard let merged, let mergedValue = PhoneDraftArchive.decode(merged), mergedValue.drafts == ["first": "left behind", "second": "mine", newKey: "project draft"],
+          mergedValue.startDestination == destination,
           mergedValue.notes == ["approval-1": "改用 2.103"] else { throw fixtureFailure("draft-archive-merged") }
+    let replacement = PhoneDraftArchive(drafts: [newKey: "new"], notes: [:], startDestination: .init(workspaceId: nil))
+    guard let replaced = PhoneDraftArchive.merged(stored: stamped, current: replacement.encoded(), access: access()),
+          PhoneDraftArchive.decode(replaced)?.startDestination == .init(workspaceId: nil)
+    else { throw fixtureFailure("draft-start-retarget") }
     // Written under wider access: the old copy goes rather than being merged in.
     guard let narrowedMerge = PhoneDraftArchive.merged(stored: stamped, current: PhoneDraftArchive(drafts: ["second": "mine"], notes: [:]).encoded(),
               access: access(dataScope: "work")), PhoneDraftArchive.decode(narrowedMerge)?.drafts == ["second": "mine"],

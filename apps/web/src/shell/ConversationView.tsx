@@ -1,11 +1,12 @@
+import { EvidenceActions } from '../agents/collaboration/EvidenceActions.tsx'
 import { AgentWorkDestination } from '../agents/AgentWorkComputer.tsx'
 import { SHELL_COPY } from './copy.ts'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { readAfterCommit } from '../hooks/sharedResize.ts'
 
-import { CONTINUATION_PROMPT, firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
+import { CONTINUATION_PROMPT, firstUserForked, holdsOlder, isBackingSession, readsProjectFiles } from '@latch-code/protocol'
 import { errorMessage } from '../core/api.ts'
 import { detailOwnsSummary } from '../core/projection.ts'
 import { joinDraft } from '../core/draftHandoff.ts'
@@ -56,7 +57,7 @@ import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
 import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
-import { placeByTime, quotedSummary } from '../handoffs/model.ts'
+import { codeReturnRequests, placeByTime, quotedSummary } from '../handoffs/model.ts'
 import { useTopicSourceReplies } from '../agents/SourceReplies.tsx'
 import { useTopicLearning } from '../agents/TopicLearning.tsx'
 import { useTopicProposals } from '../agents/TopicProposals.tsx'
@@ -73,7 +74,7 @@ import { SideQuestionPanel, useSideQuestion } from '../conversation/SideQuestion
 import { SessionReviewCard } from '../conversation/SessionReviewCard.tsx'
 import {
   TurnReviewContext,
-  defaultReviewerFor,
+  chooseDefaultReviewer,
   hasActiveSessionReview,
   type TurnReviewActions,
 } from '../conversation/sessionReviewModel.ts'
@@ -200,6 +201,32 @@ function useHandoffSelection(enabled: boolean) {
   return selected
 }
 
+// These callbacks live for the session. Capturing the view's render environment would keep old transcripts alive.
+function replyActions(
+  id: string,
+  planId: string | undefined,
+  fill: (id: string, text: string) => void,
+  leave: (id: string, plan: string, text: string) => Promise<void>,
+) {
+  return {
+    fill: (text: string) => fill(id, text),
+    planId,
+    leavePlan: (text: string) => {
+      if (planId) void leave(id, planId, text)
+    },
+  }
+}
+
+function quoteSource(id: string, find: ShellState['findReveal'], container: ShellState['reading']['containerRef']) {
+  return { id, open: (quote: ReplyQuote) => revealQuote(quote, find, container.current) }
+}
+
+function reviewStarter(start: ReturnType<typeof useSessionReviews>['startReview']): TurnReviewActions['onStart'] {
+  return opts => {
+    void start(opts)
+  }
+}
+
 /** Under the top bar: the notices and the conversation (or the new session). Phones draw it as paper. */
 export function ConversationView({
   shell,
@@ -320,6 +347,7 @@ export function ConversationView({
     alignLatest,
   } = useOlderHistory(current, reading, showTranscript && !starting, snapshotScope(snapshot), heldAtOpening)
   const projection = useTranscriptProjection(current, historyRefresh?.messages)
+  const liveId = current && isLive(current) ? liveMessageId(current) : undefined
   const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
   const delegationAccepted = selectedId !== null ? shell.delegation.acceptedForSession(selectedId) : undefined
   const delegationSendingView = delegationAccepted
@@ -380,6 +408,7 @@ export function ConversationView({
   const revealMessage = reading.reveal
   const canStopTeam = access.scopes.has('run')
   const computer = access.local ? undefined : shell.computer
+  const showTeamError = useStableCallback((text: string) => setToast({ text, tone: 'error' }))
   const teamPage = useMemo<TeamPage>(
     () => ({
       harnesses: catalog?.harnesses ?? [],
@@ -387,7 +416,7 @@ export function ConversationView({
       reveal: revealMessage,
       refresh,
       canStop: canStopTeam,
-      onError: text => setToast({ text, tone: 'error' }),
+      onError: showTeamError,
       catalog,
       deviceId: snapshot.device.id,
       access,
@@ -410,7 +439,7 @@ export function ConversationView({
       revealMessage,
       refresh,
       canStopTeam,
-      setToast,
+      showTeamError,
       snapshot.device.id,
       snapshot.device.dataScope,
       snapshot.approvals,
@@ -450,22 +479,27 @@ export function ConversationView({
     catalog?.features?.sessionReviews === true
     && current !== null
     && !current.summary.personal
-    && !current.summary.reviewOf
-    && !current.summary.roomOf
+    && !isBackingSession(current.summary)
     && access.scopes.has('view')
+  // This callback also backs every settled turn's review menu.
+  const notify = useCallback((text: string, tone: 'ok' | 'error' = 'ok') => setToast({ text, tone }), [setToast])
   const sessionReviews = useSessionReviews({
     sessionId: current?.summary.id,
     detail: current,
     snapshot,
     catalog,
     enabled: sessionReviewsEnabled,
-    onToast: (text, tone = 'ok') => setToast({ text, tone }),
+    onToast: notify,
   })
   const activeReviewPresent =
     hasActiveSessionReview(snapshot.sessionReviews, current?.summary.id)
     || sessionReviews.starting
     || sessionReviews.reviews.some(item => item.status === 'starting' || item.status === 'running')
-  const defaultReviewer = useMemo(() => defaultReviewerFor(snapshot, catalog, current?.summary), [snapshot, catalog, current?.summary])
+  const canReview = access.scopes.has('run')
+  const defaultReviewer = useMemo(
+    () => chooseDefaultReviewer(sessionReviews.reviewerOptions, current?.summary.harnessId, catalog?.defaults?.harnessId),
+    [sessionReviews.reviewerOptions, current?.summary.harnessId, catalog?.defaults?.harnessId],
+  )
   const fillGenerativeUiPrompt = useStableCallback((prompt: string) => {
     submission.setDraft(previous => joinDraft(previous, prompt))
     requestAnimationFrame(() => composerRef.current?.focus())
@@ -495,16 +529,7 @@ export function ConversationView({
     if (await shell.setConfig(planning.id, 'default')) fillReply(id, text)
   })
   const replyDraftActions = useMemo(
-    () =>
-      canFillGenUi && selectedId && frozenAt === undefined
-        ? {
-            fill: (text: string) => fillReply(selectedId, text),
-            planId,
-            leavePlan: (text: string) => {
-              if (planId) void leavePlan(selectedId, planId, text)
-            },
-          }
-        : undefined,
+    () => (canFillGenUi && selectedId && frozenAt === undefined ? replyActions(selectedId, planId, fillReply, leavePlan) : undefined),
     [canFillGenUi, selectedId, frozenAt, planId, fillReply, leavePlan],
   )
   const shellPreviews = currentShell()?.previews
@@ -532,26 +557,16 @@ export function ConversationView({
   )
   const latestTurnKey = projection.turns.at(-1)?.key
   const turnReviewControl = useMemo<TurnReviewActions | null>(() => {
-    if (
-      !sessionReviewsEnabled
-      || !access.scopes.has('run')
-      || current?.summary.archived
-      || active
-      || activeReviewPresent
-      || !defaultReviewer
-    )
-      return null
+    if (!sessionReviewsEnabled || !canReview || current?.summary.archived || active || activeReviewPresent || !defaultReviewer) return null
     return {
       defaultReviewer,
       otherReviewers: sessionReviews.reviewerOptions.filter(opt => opt.key !== defaultReviewer.key),
       latestTurnKey,
-      onStart: opts => {
-        void sessionReviews.startReview(opts)
-      },
+      onStart: reviewStarter(sessionReviews.startReview),
     }
   }, [
     sessionReviewsEnabled,
-    access.scopes,
+    canReview,
     current?.summary.archived,
     active,
     activeReviewPresent,
@@ -683,6 +698,7 @@ export function ConversationView({
     setHandoffRequest({ nonce: handoffNonce.current, sessionId: current!.summary.id, messageIds, ...(text ? { text } : {}) })
   }
   const handOff = useStableCallback(takeHandoff)
+  const returnRequests = useMemo(() => codeReturnRequests(snapshot.handoffs, current?.summary.id), [snapshot.handoffs, current?.summary.id])
   const returned = useMemo(
     () =>
       handing
@@ -855,7 +871,7 @@ export function ConversationView({
     phone,
     // This device's unconfirmed new-session message holds the new composer until it settles; an edit would take its place.
     held: () => (submission.pendingFor('new') ? SHELL_COPY.pendingEdit : undefined),
-    onToast: (text, tone = 'ok') => setToast({ text, tone }),
+    onToast: notify,
     onEdit: (_message, before, draft) => {
       if (!current) return
       choose(null)
@@ -876,16 +892,11 @@ export function ConversationView({
       shell.showHome()
     },
   })
-  useEffect(() => clearQuoteHighlight, [current?.summary.id])
+  const quoteSession = current?.summary.id
+  useEffect(() => clearQuoteHighlight, [quoteSession])
   const replyQuoteSource = useMemo(
-    () =>
-      current
-        ? {
-            id: current.summary.id,
-            open: (quote: ReplyQuote) => revealQuote(quote, findReveal, reading.containerRef.current),
-          }
-        : undefined,
-    [current?.summary.id, findReveal, reading.containerRef],
+    () => (quoteSession === undefined ? undefined : quoteSource(quoteSession, findReveal, reading.containerRef)),
+    [quoteSession, findReveal, reading.containerRef],
   )
   const handleInsertReplyQuote = useStableCallback((quote: ReplyQuote) => {
     if (
@@ -1043,6 +1054,7 @@ export function ConversationView({
                     <FindBar
                       sessionId={current.summary.id}
                       revision={current.sync?.revision ?? current.cursor}
+                      liveId={liveId}
                       messages={current.messages}
                       complete={findComplete}
                       focusRequest={findFocus}
@@ -1058,7 +1070,7 @@ export function ConversationView({
                       sessionId={current.summary.id}
                       earlierTurns={displayedHistory?.earlier.turns ?? 0}
                       older={olderHeld}
-                      liveId={isLive(current) ? liveMessageId(current) : undefined}
+                      liveId={liveId}
                       getReadingMessageId={reading.getReadingMessageId}
                       subscribeToReadingAnchor={reading.subscribeToReadingAnchor}
                       onReveal={reading.reveal}
@@ -1148,6 +1160,7 @@ export function ConversationView({
                                                 }>
                                                 <Transcript
                                                   detail={current}
+                                                  codeReturns={returnRequests}
                                                   deliveryScope={
                                                     showTranscript && !shell.retainedDetail && shell.canDeliver && !current.summary.archived
                                                       ? workbenchDeliveryScope(snapshot)
@@ -1228,10 +1241,7 @@ export function ConversationView({
                       key={`latest:${selectedId}`}
                       show={!reading.isFollowing}
                       onJump={jumpToLatest}
-                      blocks={
-                        (current.history?.total ?? current.messages.length)
-                        + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0)
-                      }
+                      blocks={(current.history?.total ?? current.messages.length) + (liveId && !projection.ids.has(liveId) ? 1 : 0)}
                     />
                   )}
                 </div>
@@ -1352,22 +1362,27 @@ export function ConversationView({
                     />
                   )}
                   <div inert={sideQuestionPage || undefined}>
-                    {!starting
-                      && projectOwner
-                      && queryAvailable
-                      && projectIndex
-                      && visible
-                      && access.scopes.has('run')
-                      && gate.kind === 'open' && (
-                        <ProjectQuestion
-                          key={current?.summary.id}
-                          projects={projectIndex.projects}
-                          picked={shell.projectWorkSelection.projectId}
-                          recipientName={speaker?.name}
-                          disabled={connection !== 'connected' || !!submission.pending || submission.sending}
-                          onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
-                        />
+                    <div className="collab-tools">
+                      {!starting && projectOwner && visible && gate.kind === 'open' && (
+                        <EvidenceActions shell={shell} owner={projectOwner} />
                       )}
+                      {!starting
+                        && projectOwner
+                        && queryAvailable
+                        && projectIndex
+                        && visible
+                        && access.scopes.has('run')
+                        && gate.kind === 'open' && (
+                          <ProjectQuestion
+                            key={current?.summary.id}
+                            projects={projectIndex.projects}
+                            picked={shell.projectWorkSelection.projectId}
+                            recipientName={speaker?.name}
+                            disabled={connection !== 'connected' || !!submission.pending || submission.sending}
+                            onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
+                          />
+                        )}
+                    </div>
                     {!starting
                     && personalAgent?.workComputer
                     && !shell.submission.pending

@@ -43,6 +43,8 @@ function projectOptions(projects: ReadonlyMap<string, WorkspaceInfo>): Array<Pic
 export function ProjectSessionRow({
   task,
   project,
+  note,
+  stamp,
   live,
   now,
   hasApproval,
@@ -51,6 +53,8 @@ export function ProjectSessionRow({
 }: {
   task: TaskSummary
   project?: string
+  note?: string | undefined
+  stamp?: { at: string; label: string } | undefined
   live: boolean
   now: number
   hasApproval: boolean
@@ -66,8 +70,9 @@ export function ProjectSessionRow({
         </span>
         <span className="project-session-meta">
           {project && <VisibleText text={project} />}
-          <time dateTime={task.updatedAt}>{whenWords(task.updatedAt, now)}</time>
+          <time dateTime={stamp?.at ?? task.updatedAt}>{stamp?.label ?? whenWords(task.updatedAt, now)}</time>
         </span>
+        {note && <span className="project-session-watch">{note}</span>}
       </span>
       {status && <StatusWord tone={live ? status.tone : 'neutral'}>{status.words}</StatusWord>}
       <Icon icon={ChevronRightGlyph} size={14} />

@@ -281,6 +281,48 @@ describe('DataExports', () => {
     expect(written).not.toContain('hunter2')
   })
 
+  test('exports the project goal, per-owner overrides and filtered milestone records without credentials', async () => {
+    const parent = await temp('latch-export-projects-')
+    const agent = 'agt_' + randomUUID()
+    const archive = new DataExports({
+      log: () => {},
+      sources: {
+        ...sources(),
+        projectContexts: () => [
+          {
+            projectId: 'release',
+            milestone: 3,
+            goal: '上线验收',
+            privateGoals: { general: '整理反馈', [agent]: '核对方案 ' + GATEWAY_TOKEN },
+            memories: [{ text: '与负责人核对 ' + MODEL_KEY, createdAt: '2026-12-01T00:00:00.000Z', privateFor: agent }],
+            history: [
+              { milestone: 2, sessionId: 'old-project', retiredAt: '2026-12-05T00:00:00.000Z', agentId: agent, sharePersonalMemory: true },
+            ],
+          },
+        ],
+      },
+    })
+    const state = await archive.start({
+      deviceId: 'dev_a',
+      parent,
+      hooks: { audit: async () => {}, result: async () => {}, recheck: () => {} },
+    })
+    await expect.poll(() => archive.get('dev_a', state.id).state).toBe('done')
+    const data = (await filesOf(join(parent, state.name))).get('memory/projects.json')!
+    expect(data).not.toContain(GATEWAY_TOKEN)
+    expect(data).not.toContain(MODEL_KEY)
+    expect(JSON.parse(data)).toMatchObject([
+      {
+        projectId: 'release',
+        milestone: 3,
+        goal: '上线验收',
+        privateGoals: { general: '整理反馈', [agent]: expect.stringContaining('核对方案') },
+        memories: [{ text: expect.stringContaining('与负责人核对'), privateFor: agent }],
+        history: [{ milestone: 2, sessionId: 'old-project', agentId: agent, sharePersonalMemory: true }],
+      },
+    ])
+  })
+
   test('audits before it makes anything: an audit that fails leaves the chosen folder untouched', async () => {
     const parent = await temp('latch-export-audit-')
     const exports = new DataExports({ sources: sources(), log: () => {} })

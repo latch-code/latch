@@ -329,10 +329,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* The folder keeps room for its ellipsis even beside a name longer than the line. */
   .approval-panel[data-presentation] .approval-object[data-split]:not([data-whole]) .approval-path-name {
     display: block !important;
     flex: 0 0 auto;
+  }
+  /* Only a path with a folder needs to reserve two columns for its ellipsis. */
+  .approval-panel[data-presentation] .approval-object[data-split]:not([data-whole]) .approval-path-folder ~ .approval-path-name {
     max-width: calc(100% - 2ch);
   }
 }

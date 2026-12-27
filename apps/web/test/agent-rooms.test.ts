@@ -15,6 +15,8 @@ import type {
 } from '@latch-code/protocol'
 import {
   activeRoomMemberMode,
+  latestRoomRound,
+  matchesRoomPost,
   applyRoomLiveEvent,
   clampRoomPreviewSize,
   computerBadgeOf,
@@ -27,7 +29,7 @@ import {
   filterMentionDirectRemotes,
   filterMentionSessions,
   filterMentionUnavailableRemotes,
-  findMentionedDirectRemotes,
+  roomRecipients,
   formatRoomTimeDivider,
   groupRoomTimeline,
   insertMentionToken,
@@ -681,9 +683,25 @@ describe('agent rooms web model', () => {
     expect(filterMentionDirectRemotes('', directRemotes)).toHaveLength(1)
 
     // Resolves direct remotes mentioned directly by text or picked from popover.
-    const foundByText = findMentionedDirectRemotes('@devbox 小助手 你好呀', directRemotes, new Map(), locals)
+    const foundByText = roomRecipients('@devbox 小助手 你好呀', directRemotes, new Map(), locals).directs
     expect(foundByText.map(item => item.agent.id)).toEqual(['agt_00000000-0000-4000-8000-000000000002'])
-    expect(findMentionedDirectRemotes('普通消息没有提及', directRemotes, new Map(), locals)).toEqual([])
+    expect(roomRecipients('普通消息没有提及', directRemotes, new Map(), locals).directs).toEqual([])
+    expect(roomRecipients('示例 `@devbox 小助手`', directRemotes, new Map(), locals).directs).toEqual([])
+    const key = directRemotes[0]!.key
+    const name = 'devbox 小助手'
+    const twins = [
+      { id: 'localOne', name },
+      { id: 'localTwo', name },
+    ]
+    const choose = (id: string) => roomRecipients('@' + name + ' 你好', directRemotes, new Map([[name, id]]), twins)
+    expect(roomRecipients('@' + name + ' 确认', directRemotes, new Map(), twins)).toMatchObject({
+      ambiguous: name,
+      targets: [],
+      directs: [],
+    })
+    expect(choose('localTwo')).toMatchObject({ targets: ['localTwo'], pinned: true, directs: [] })
+    expect(choose(key)).toMatchObject({ targets: [key], pinned: true, directs: [{ key }] })
+    expect(choose('gone')).toMatchObject({ unknown: 'devbox', targets: [], directs: [] })
 
     // Keeps `@` trigger open across spaces when typing multi-word devbox agent names (`@devbox 小`), while closing on unrelated prose.
     expect(detectMentionTrigger('@devbox 小', 9, ['devbox 小助手', '本地0'])).toEqual({
@@ -1606,5 +1624,54 @@ describe('agent rooms web model', () => {
       unread: false,
     })
     expect(afterSeen.feed[0]?.unreadMention).toBeUndefined()
+  })
+})
+
+describe('reviewed room messages', () => {
+  const post: AgentRoomMessage = {
+    id: 'p1',
+    author: { kind: 'person', deviceId: 'phone' },
+    at: '2026-03-01T01:30:00Z',
+    text: 'Check the draft',
+    requestId: 'req1',
+    plan: { mode: 'relay', workspaceId: 'project', audience: ['alex', 'jen', 'joe'], responders: ['jen', 'joe'] },
+  }
+  function result(id: string, agentId: string, triggerMessageId: string): AgentRoomMessage {
+    return {
+      id,
+      author: { kind: 'agent', agentId, harnessId: 'test', sessionId: id },
+      at: post.at,
+      triggerMessageId,
+      text: id,
+      status: 'completed',
+    }
+  }
+  it('keeps only the current trigger chain and files or excerpts that were actually shared', () => {
+    const first = { ...post, plan: { ...post.plan!, excerptOnly: true as const } }
+    const next = { ...post, id: 'p2' }
+    const start = result('a', 'jen', next.id)
+    const done = result('b', 'joe', 'a')
+    const late = result('c', 'alex', 'p1')
+    const messages = [first, next, start, done, late]
+    const round = latestRoomRound(messages)
+    expect(round.prompt).toBe(next)
+    expect(round.replies).toEqual([start, done])
+    expect(round.sources).toEqual([first])
+    expect(round.taskSource).toBe(done)
+    const decide = { ...post, id: 'p3', replyToId: 'b', plan: { ...post.plan!, mode: 'decision' as const, responders: [] } }
+    const settled = latestRoomRound([...messages, decide])
+    expect(settled.taskSource).toBe(decide)
+    expect(settled.decision).toBe(decide)
+    expect(latestRoomRound([...messages, decide, { ...next, id: 'p4' }]).decision).toBeUndefined()
+  })
+  it('rejects mismatched echoes even when they reuse the same request id', () => {
+    const input = { requestId: post.requestId!, text: post.text, plan: post.plan! }
+    expect(matchesRoomPost(post, input)).toBe(true)
+    expect(matchesRoomPost({ ...post, text: 'other' }, input)).toBe(false)
+    expect(matchesRoomPost({ ...post, replyToId: 'other' }, input)).toBe(false)
+    expect(matchesRoomPost({ ...post, plan: { ...input.plan, responders: ['joe', 'jen'] } }, input)).toBe(false)
+    expect(matchesRoomPost({ ...post, plan: { ...input.plan, audience: ['joe', 'jen'] } }, input)).toBe(false)
+    expect(matchesRoomPost({ ...post, plan: { ...input.plan, excerptOnly: true } }, input)).toBe(false)
+    expect(matchesRoomPost({ ...post, plan: undefined }, input)).toBe(false)
   })
 })

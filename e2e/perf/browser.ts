@@ -119,7 +119,7 @@ class OpenedPage {
     const { page, phone } = this
     if (phone) {
       if ((await page.locator('.app-shell').getAttribute('data-entry')) !== 'sessions')
-        await page.locator('.phone-tabs').getByRole('button', { name: 'Code', exact: true }).click()
+        await page.locator('.phone-tabs').getByRole('button', { name: '项目', exact: true }).click()
       await backToPhoneSessions(page)
     }
     const drawer = page.getByRole('button', { name: '打开会话列表', exact: true })

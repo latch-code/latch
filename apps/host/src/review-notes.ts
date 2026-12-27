@@ -259,20 +259,28 @@ export class ReviewNotes {
     return { notes: (file?.notes ?? []).map(note => view(note, file?.sends)), revision: file?.revision ?? 0 }
   }
 
+  /** Same projection when listing sessions and when confirming the revision seen by a reviewer. */
+  countsFor(sessionId: string): ReviewNoteCounts | undefined {
+    const file = this.cache.get(sessionId)
+    if (!file?.notes.length) return undefined
+    const count = (wanted: string) => file.notes.filter(note => note.status === wanted).length
+    return {
+      sessionId,
+      pending: count('pending'),
+      sent: count('sent'),
+      claimed: count('agent-claimed'),
+      reviewed: count('reviewed'),
+      revision: file.revision,
+    }
+  }
+
   /** Counts of the given sessions that have notes. */
   counts(sessionIds: ReadonlySet<string>): ReviewNoteCounts[] {
     const out: ReviewNoteCounts[] = []
-    for (const [sessionId, file] of this.cache) {
-      if (!sessionIds.has(sessionId) || !file.notes.length) continue
-      const count = (wanted: string) => file.notes.filter(note => note.status === wanted).length
-      out.push({
-        sessionId,
-        pending: count('pending'),
-        sent: count('sent'),
-        claimed: count('agent-claimed'),
-        reviewed: count('reviewed'),
-        revision: file.revision,
-      })
+    for (const sessionId of this.cache.keys()) {
+      if (!sessionIds.has(sessionId)) continue
+      const counts = this.countsFor(sessionId)
+      if (counts) out.push(counts)
     }
     return out
   }

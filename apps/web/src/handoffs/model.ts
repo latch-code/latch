@@ -1,6 +1,8 @@
 import { quotedExcerpt } from '../composer/quotedExcerpt.ts'
 import {
   HANDOFF_LIMITS,
+  candidateResultRequestId,
+  isBackingSession,
   type AppSnapshot,
   type FileMention,
   type Handoff,
@@ -438,6 +440,28 @@ export function sourceCrumb(
   return { sourceId: incoming.sourceSessionId, ...(source ? { title: source.title || COPY.untitled } : {}) }
 }
 
+/** Delivery receipts identify source turns, not the Agent's instructions or the text of someone's chat. */
+export function codeReturnRequests(rows: readonly HandoffSummary[] | undefined, source: string | undefined) {
+  if (!source || !rows?.length) return undefined
+  const requests = new Set<string>()
+  for (const row of rows)
+    if (
+      row.sourceSessionId === source
+      && row.agentDispatched
+      && row.targetSessionId
+      && row.status === 'returned'
+      && row.agentDelivery?.state === 'sent'
+      && row.resultTurnRequestId
+    )
+      requests.add(row.resultTurnRequestId)
+  return requests.size ? requests : undefined
+}
+
+export function isCodeReturn(message: Message | undefined, requests: ReadonlySet<string> | undefined): boolean {
+  const id = requests && candidateResultRequestId(message)
+  return !!(id && requests.has(id))
+}
+
 const running = (task: Pick<TaskSummary, 'status'>) => task.status === 'running' || task.status === 'waiting-approval'
 
 /** A target whose result the person has yet to hand back: started, a return agreed, and its turn has ended. */
@@ -545,8 +569,7 @@ export function sessionTargets(tasks: readonly TaskSummary[], source: TaskSummar
   const isPrivate = privateSession(source)
   return tasks
     .filter(
-      task =>
-        task.id !== source.id && !task.archived && !task.personal && !task.reviewOf && !task.roomOf && (!isPrivate || privateSession(task)),
+      task => task.id !== source.id && !task.archived && !task.personal && !isBackingSession(task) && (!isPrivate || privateSession(task)),
     )
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }

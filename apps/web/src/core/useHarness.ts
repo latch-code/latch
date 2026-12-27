@@ -14,7 +14,7 @@ import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
 import { backoffDelay, connectEventStream, STREAM_STALE_MS, type EventStreamConnection } from './eventStream.ts'
 import { frameGate } from './frameGate.ts'
-import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
+import { bodyOnlyChange, LiveDetail, sameRunningListing } from './liveDetail.ts'
 import { noteStreamLost, noteStreamOpen, noteSynced, noteTranscriptLive } from './reconnectTimings.ts'
 import { connectionFailure, noticeOf, parseHostState, refusesOnlySession, type ConnectionFailure, type HostNotice } from './hostState.ts'
 import { hostView } from './permissions.ts'
@@ -26,6 +26,7 @@ import {
   retiredAgentChat,
   mergeCustomAgentSnapshot,
   mergeTaskSnapshot,
+  needsChatPreview,
   ProjectionGuard,
   shareSnapshot,
   type AheadTicket,
@@ -37,6 +38,7 @@ import { announceOlderRows, holdsMessage, registerHistoryLoader, setHistoryLoad 
 import { describeFailure, type EnrollmentReason } from './securityCopy.ts'
 import { currentShell } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
+import { bindProjectRequests } from './projectRequestStorage.ts'
 import { forgetStoredDrafts } from './sessionDrafts.ts'
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline'
@@ -372,6 +374,10 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   /** The detail last handed to the root state, and the one its last render committed. */
   const rootDetail = useRef(EMPTY_DETAIL)
   const committedDetail = useRef(EMPTY_DETAIL)
+  const committedSnapshot = useRef<AppSnapshot | null>(null)
+  useLayoutEffect(() => {
+    committedSnapshot.current = snapshot
+  }, [snapshot])
   useLayoutEffect(() => {
     committedDetail.current = detailView
   }, [detailView])
@@ -396,43 +402,47 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
     },
     [liveDetail, drawRoot, cancelOlderRead, api],
   )
-  const publishSnapshot = useCallback((next: AppSnapshot | null, resync: boolean, listingPass?: number) => {
-    let resolved = next
-    if (resolved !== null && listingPass !== undefined && seededAgents.current.size > 0) {
-      for (const [id, entry] of seededAgents.current) {
-        if (resolved.instanceId !== entry.instanceId || resolved.device.id !== entry.deviceId) {
-          seededAgents.current.delete(id)
-          continue
+  const publishSnapshot = useCallback(
+    (next: AppSnapshot | null, resync: boolean, listingPass?: number) => {
+      let resolved = next
+      if (resolved !== null && listingPass !== undefined && seededAgents.current.size > 0) {
+        for (const [id, entry] of seededAgents.current) {
+          if (resolved.instanceId !== entry.instanceId || resolved.device.id !== entry.deviceId) {
+            seededAgents.current.delete(id)
+            continue
+          }
+          if (resolved.customAgents === undefined) continue
+          if (resolved.customAgents.some(item => item.id === id) || listingPass > entry.afterPass) {
+            seededAgents.current.delete(id)
+            continue
+          }
+          resolved = mergeCustomAgentSnapshot(resolved, entry.agent)
         }
-        if (resolved.customAgents === undefined) continue
-        if (resolved.customAgents.some(item => item.id === id) || listingPass > entry.afterPass) {
-          seededAgents.current.delete(id)
-          continue
-        }
-        resolved = mergeCustomAgentSnapshot(resolved, entry.agent)
       }
-    }
-    if (resolved !== null && listingPass !== undefined && deletedAgents.current.size > 0) {
-      for (const [id, entry] of deletedAgents.current) {
-        if (resolved.instanceId !== entry.instanceId || resolved.device.id !== entry.deviceId) {
-          deletedAgents.current.delete(id)
-          continue
+      if (resolved !== null && listingPass !== undefined && deletedAgents.current.size > 0) {
+        for (const [id, entry] of deletedAgents.current) {
+          if (resolved.instanceId !== entry.instanceId || resolved.device.id !== entry.deviceId) {
+            deletedAgents.current.delete(id)
+            continue
+          }
+          if (resolved.customAgents === undefined) continue
+          const stillPresent =
+            id === GENERAL_AGENT_ID ? resolved.generalAgent !== undefined : resolved.customAgents.some(item => item.id === id)
+          if (!stillPresent || listingPass > entry.afterPass) {
+            deletedAgents.current.delete(id)
+            continue
+          }
+          resolved = dropCustomAgentSnapshot(resolved, id)
         }
-        if (resolved.customAgents === undefined) continue
-        const stillPresent =
-          id === GENERAL_AGENT_ID ? resolved.generalAgent !== undefined : resolved.customAgents.some(item => item.id === id)
-        if (!stillPresent || listingPass > entry.afterPass) {
-          deletedAgents.current.delete(id)
-          continue
-        }
-        resolved = dropCustomAgentSnapshot(resolved, id)
       }
-    }
-    const shared = resolved === null ? null : shareSnapshot(latestSnapshot.current, resolved)
-    latestSnapshot.current = shared
-    setSnapshot(shared)
-    if (resync) setResyncs(count => count + 1)
-  }, [])
+      const shared = resolved === null ? null : shareSnapshot(latestSnapshot.current, resolved)
+      latestSnapshot.current = shared
+      liveDetail.flushReading()
+      setSnapshot(shared)
+      if (resync) setResyncs(count => count + 1)
+    },
+    [liveDetail],
+  )
   /**
    * A frame in which only the reply's text grew is accepted at once and drawn at most once per animation frame: several
    * that arrive within one frame draw as the last of them, and a hidden page draws none until it is shown again. What is
@@ -445,10 +455,32 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   const paceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pacedBehind = useRef(false)
   const [drawBody] = useState(() => {
-    const drawAll = () => {
-      pacedBehind.current = false
+    const catchUp = () => {
+      if (!alive.current || signedOut.current) return
+      liveDetail.set(latestDetail.current.detail, false)
       drawRoot()
       setSnapshot(latestSnapshot.current)
+    }
+    const drawAll = () => {
+      const root = rootDetail.current
+      const next = latestDetail.current.detail
+      // A timer tick, never a structural publication. The transcript already painted this
+      // body. Its running clock ticks independently and the row need not move.
+      const visible =
+        pacedBehind.current
+        && root === committedDetail.current
+        && root.detail
+        && !root.cached
+        && !root.retained
+        && next
+        && next !== root.detail
+        && bodyOnlyChange(root.detail, next)
+        && committedSnapshot.current
+        && latestSnapshot.current
+        && sameRunningListing(committedSnapshot.current, latestSnapshot.current, next.summary)
+        && liveDetail.recordReading(next, catchUp)
+      pacedBehind.current = false
+      if (!visible) catchUp()
       paceTimer.current = setTimeout(() => {
         paceTimer.current = null
         if (alive.current && pacedBehind.current) drawAll()
@@ -641,6 +673,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
             listedTaskIds.current = next.tasksComplete === true ? new Set(next.tasks.map(task => task.id)) : null
             const previous = latestSnapshot.current
             const sameAuthority = previous !== null && snapshotAuthority(previous) === snapshotAuthority(next)
+            if (!sameAuthority) bindProjectRequests(storageName, next.device)
             const recovering = lastSyncFailure.current !== null
             guard.current.bind(next.instanceId)
             if (previous && !sameAuthority) {
@@ -676,8 +709,9 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
               if (skip) storeSelection(null)
               const restored = skip ? null : readStorage('sessionStorage', `latch.selected.${storageName}.${next.device.id}`)
               const saved = restored ? next.tasks.find(task => task.id === restored) : undefined
-              // Older clients could select a member's private backing session. Never fetch it as a conversation.
-              const initial = saved && !saved.roomOf && !retiredAgentChat(saved, listedAgentMap(next)) ? saved.id : null
+              // A stored selection is not authority to open an internal chat as a standalone session.
+              const initial =
+                saved && !saved.roomOf && !saved.projectCoordinatorOf && !retiredAgentChat(saved, listedAgentMap(next)) ? saved.id : null
               const roomId = saved?.roomOf?.roomId
               setRestoredRoomId(roomId && next.agentRooms?.some(room => room.id === roomId && !room.archived) ? roomId : undefined)
               if (saved && !initial) storeSelection(null)
@@ -1547,6 +1581,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
       lastActivityRevision = event.revision
       if (updated !== current) {
         latestSnapshot.current = updated
+        liveDetail.flushReading()
         setSnapshot(updated)
       }
       return true
@@ -1564,6 +1599,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
       nextRooms[idx] = { ...existing, liveRevision: live.liveRevision }
       const updated: AppSnapshot = { ...current, agentRooms: nextRooms }
       latestSnapshot.current = updated
+      liveDetail.flushReading()
       setSnapshot(updated)
       return true
     }
@@ -1640,12 +1676,14 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
             observeHostTime(api, result.detail.sync?.hostTime)
             const shown = guard.current.admit(ticket, result.detail, 'stream', result.outside, result.continuous === true)
             if (!shown) return
-            const merged = latestSnapshot.current ? mergeTaskSnapshot(latestSnapshot.current, shown) : null
+            const previous = latestSnapshot.current
+            const merged = previous ? mergeTaskSnapshot(previous, shown) : null
             if (message.event === 'task-delta') publishBody(shown, merged)
             else {
               publishDetail(shown)
               if (merged) publishSnapshot(merged, false)
             }
+            if (previous && needsChatPreview(previous, shown)) scheduleListSync()
           } else if (message.event === 'refresh' || message.event === 'tasks-invalidated') invalidate(message.data)
           else if (message.event === 'host-state') hostState(message.data)
           else if (message.event === 'app.data') publishAppData(api, message.data, guard.current.instanceId ?? undefined)
@@ -1829,7 +1867,19 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
       window.removeEventListener('focus', focused)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [clearSyncRetry, identity, selectedId, setConnection, synchronize, publishDetail, publishSnapshot, publishBody, publishNotice, renew])
+  }, [
+    clearSyncRetry,
+    identity,
+    selectedId,
+    setConnection,
+    synchronize,
+    publishDetail,
+    publishSnapshot,
+    publishBody,
+    publishNotice,
+    renew,
+    liveDetail,
+  ])
 
   return {
     startAtHome,

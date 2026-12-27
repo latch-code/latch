@@ -228,9 +228,9 @@ extension PhoneModel {
         }
     }
     /** Keeps unsent text out of sight with the window it was written beside. */
-    func holdDraft(_ text: String, for id: String?) {
+    func holdDraft(_ text: String, for id: String?, destination: PhoneStart.Destination? = nil) {
         guard store != nil, let id else { return }
-        heldDrafts.set(text, for: id, opening: heldDrafts.opening, permitted: true)
+        heldDrafts.set(text, for: id, opening: heldDrafts.opening, permitted: true, destination: destination)
     }
     func takeDraft(for id: String?) -> String? {
         guard verifiedUntil != nil, let id else { return nil }
@@ -622,9 +622,16 @@ extension PhoneModel {
         let current = generation
         busy = true; defer { if generation == current { busy = false } }
         do {
+            var recorded = false
+            if PhoneSessionFollows.recognizes(request) {
+                let window = privateSnapshot.epoch
+                recorded = try await workspace.followRecorded(request)
+                guard current == generation, privateSnapshot.accepts(window), hasContentWindow, transportReady else { return }
+            }
             try await workspace.settlePending(request.requestId)
             guard generation == current else { return }
             pending.removeAll { $0.requestId == request.requestId }
+            if recorded { notify("电脑已确认这次跟进操作。") }
             if let target = PhonePending.questionAnswerTarget(request) {
                 questionDrafts.removeValue(forKey: target.questionId)
             }

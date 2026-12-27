@@ -49,8 +49,8 @@ export function ItemPageStart({
   }, [item.id])
   // What the page shows is what the start names; the page reads the 待办 again after a refusal and this follows.
   useEffect(() => {
-    latest.current.shell.submission.setItem({ id: item.id, revision })
-  }, [item.id, revision])
+    latest.current.shell.submission.setItem({ id: item.id, revision, suggestedTree: item.worktree === 'new' })
+  }, [item.id, item.worktree, revision])
   // Once the input is the new-session one: its text becomes the 要求 (what was there is kept), its project the 待办's.
   useEffect(() => {
     if (!ready || kept.current !== null) return

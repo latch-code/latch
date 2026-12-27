@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,23 @@ import { androidFixturePath, androidToolchainEnv, buildAndroidFixture, resolveAn
 import { loadOrCreateHostIdentity } from '../src/identity.ts'
 import { NativeNetwork } from '../src/native-network.ts'
 import { startTestHost } from './helpers/host.ts'
+import { mixedProjectProposal } from './helpers/project-proposal.ts'
+
+const inspectionMessage = (runId: string) => ({
+  role: 'tool',
+  id: 'read',
+  state: 'completed',
+  toolName: 'mcp__latch-browser__inspect_code_session',
+  text: JSON.stringify({
+    source: 'Host Code session: read-only inspection data',
+    status: 'ok',
+    part: 'summary',
+    runId,
+    sessionId: 'one',
+    project: { id: 'shared' },
+    updatedAt: '2026-12-03T23:00:00Z',
+  }),
+})
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const hasJdk = Boolean(resolveAndroidJavaHome())
@@ -84,6 +101,65 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
         mismatch: true,
       })
     }
+  })
+
+  it('preserves original Android outbox and cursor timestamps including same-millisecond saves', async () => {
+    expect(await invokeAndroid({ operation: 'outboxTimes' })).toEqual({
+      controls: true,
+      writes: true,
+      indexes: true,
+      cursors: true,
+      sameRequest: true,
+      legacy: true,
+    })
+  })
+
+  it('ties the Android source links to completed tool results and replaces same-length, newer receipts', async () => {
+    const user = { role: 'user', id: 'ask', text: 'Progress?' }
+    const list = {
+      role: 'tool',
+      id: 'list',
+      state: 'completed',
+      toolName: 'list_project_sessions',
+      text: JSON.stringify({
+        source: 'Host Code project sessions: summary data',
+        status: 'ok',
+        project: { id: 'shared' },
+        sessions: [{ sessionId: 'one' }, { sessionId: 'two' }],
+      }),
+    }
+    const args = {
+      operation: 'sessionEvidence',
+      messages: [user, inspectionMessage('next'), list],
+      candidates: [
+        {},
+        { projectCoordinatorOf: {} },
+        { agent: {} },
+        { roomOf: {} },
+        { agentPrivate: true },
+        { personal: {} },
+        { origin: {} },
+        { automationId: 'tick' },
+      ],
+    }
+    const repeats = [list, { ...list, id: 'list2' }, { ...list, id: 'list3' }, { ...list, id: 'list4' }]
+    const valid = {
+      ...args,
+      messages: [user, inspectionMessage('next'), ...repeats],
+      revised: [user, inspectionMessage('past'), ...repeats],
+    }
+    expect(await invokeAndroid(valid)).toEqual({
+      replaced: true,
+      stable: true,
+      eligible: [true, false, false, false, false, false, false, false],
+      sessions: [
+        { id: 'one', part: 'summary', changed: true },
+        { id: 'two', part: 'listed', changed: false },
+      ],
+    })
+    expect(
+      await invokeAndroid({ ...args, revised: [user, { ...list, role: 'assistant' }, { ...inspectionMessage('next'), state: 'failed' }] }),
+    ).toMatchObject({ sessions: [] })
   })
 
   it('keeps body-only updates out of Android Harness cards and drops stale projections after a new answer or window', async () => {
@@ -218,6 +294,37 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
     try {
       await writeFile(join(host.workspaceRoot, 'README-android.md'), 'Pure Kotlin Android file preview verified')
       const desktop = await host.enroll({ listener: 'unix' })
+      const folder = join(host.root, 'android-project')
+      await mkdir(folder)
+      await writeFile(join(folder, '项目记录.md'), 'Only the project file')
+      const { workspace }: { workspace: { id: string } } = await (await desktop.addFolders({ paths: [folder] })).json()
+      await mixedProjectProposal(host, desktop, workspace.id)
+      const reviewer = await desktop.json<{ id: string }>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name: '项目组员', harnessId: 'standard', mode: 'agent', skills: [] },
+      })
+      const schedule = await desktop.json<{ id: string; revision: number }>('automations', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          customAgentId: reviewer.id,
+          name: '安卓验收',
+          prompt: '本机回归检查',
+          notify: false,
+          enabled: false,
+          schedule: { kind: 'daily', time: '09:00' },
+        },
+      })
+      const { room } = await desktop.json<{ room: { room: { id: string } } }>('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '验收讨论', memberIds: [reviewer.id], workspaceId: workspace.id, autoRelay: false },
+      })
+      const path = 'agent-rooms/' + room.room.id
+      const moved = await desktop.request(path + '/messages', {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '不能写到其他项目', targetAgentId: reviewer.id, expectedWorkspaceId: 'somewhere-else' },
+      })
+      expect(moved.status).toBe(409)
       const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
         method: 'POST',
         body: {},
@@ -227,9 +334,14 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
         operation: 'nativePairAndWorkspace',
         payload: invitation.payload,
         deviceName: 'Kotlin Pixel 9 Pro',
+        discussion: room.room.id,
+        member: reviewer.id,
+        schedule: schedule.id,
+        scheduleVersion: schedule.revision,
         harnessId: 'standard',
         prompt: 'Verify Kotlin Android live workspace',
         fileToRead: 'README-android.md',
+        desk: workspace.id,
       })
 
       expect(result).toMatchObject({
@@ -242,6 +354,23 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
         firstNotModified: false,
         secondNotModified304: true,
         readFileText: 'Pure Kotlin Android file preview verified',
+        project: {
+          startsReconciled: true,
+          reviewedPlan: true,
+          archived: true,
+          released: true,
+          discussionSent: true,
+          remembered: true,
+          sameReceipt: true,
+          expectedProject: true,
+          chatVerified: true,
+          scheduleGuard: true,
+          followVerified: true,
+          noLeak: true,
+          progress: true,
+          text: 'Only the project file',
+          rejectedMixedRoute: true,
+        },
         workItemPatchedRevision: 2,
         resumedWithoutBiometricPrompt: true,
         pathKind: 'direct',

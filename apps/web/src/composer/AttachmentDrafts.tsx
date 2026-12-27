@@ -245,7 +245,7 @@ export function AttachmentButton({
         <Menu
           label={COPY.more}
           placement="top-start"
-          sections={[
+          sections={() => [
             {
               id: 'attachments',
               items: [

@@ -5,13 +5,20 @@ import type { ReactNode } from 'react'
 import type { FileMention, SessionCommand, SessionSkill } from '@latch-code/protocol'
 import { replyQuotes } from '../conversation/replyQuote.ts'
 import { mentionRanges } from '../fileMentions.ts'
+import { sessionSourceTokens } from '@latch-code/protocol'
+import { defineCopy } from '../core/i18n.ts'
 import { conversationTokens } from '../core/conversationReferences.ts'
+
+const SOURCE_LABELS = defineCopy(
+  { summary: '摘要', changes: '改动', recent_turns: '最近对话' },
+  { summary: 'Summary', changes: 'Changes', recent_turns: 'Recent turns' },
+)
 
 /** A token of the draft that the current Harness's catalogue names; the draft itself stays plain text. */
 export interface PromptMark {
   start: number
   end: number
-  kind: 'skill' | 'command' | 'member' | 'conversation' | 'quote' | 'image'
+  kind: 'skill' | 'command' | 'member' | 'conversation' | 'inspection' | 'quote' | 'image'
   name: string
   description?: string
   figureIssue?: FigureWarning['kind']
@@ -124,6 +131,15 @@ export function promptChips(
       name,
       description: warning?.kind === 'unsupported' ? name + ' · ' + warning.message : (warning?.message ?? token),
       ...(warning ? { figureIssue: warning.kind } : {}),
+    })
+  }
+  for (const token of sessionSourceTokens(text)) {
+    references.push({
+      start: token.start,
+      end: token.end,
+      kind: 'inspection',
+      name: token.title + ' · ' + SOURCE_LABELS[token.part],
+      description: [token.projectId, token.sessionId, token.updatedAt].join(' · '),
     })
   }
   if (text.includes('[conversation-ref:')) {

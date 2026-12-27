@@ -1427,6 +1427,7 @@ function createComputers(options) {
         || summary.generalChat
         || summary.reviewOf
         || summary.roomOf
+        || summary.projectCoordinatorOf
       )
         return false
       entry.pagedSessionIds ??= new Set()

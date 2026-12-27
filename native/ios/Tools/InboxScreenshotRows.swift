@@ -68,6 +68,16 @@ if queueStatus {
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
 request.recognitionLanguages = ["zh-Hans", "en-US"]
+// A booting simulator may make the hardware text-recognition service unavailable on the build machine.
+if flags.contains("--cpu"), #available(macOS 14.0, *) {
+    let devices = try request.supportedComputeStageDevices
+    for (stage, choices) in devices {
+        for case let .cpu(processor) in choices {
+            request.setComputeDevice(.cpu(processor), for: stage)
+            break
+        }
+    }
+}
 let recognitionImage = inverted ? image.applyingFilter("CIColorInvert") : image
 let reader = queueActions || queueStatus || inverted ? VNImageRequestHandler(ciImage: recognitionImage) : VNImageRequestHandler(url: url)
 try reader.perform([request])

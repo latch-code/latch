@@ -53,16 +53,16 @@ export function onceNearViewport(element: Element, knownRoot: Element | null | u
 }
 
 /** Whether the element has come near the view; it stays true once it has. */
-export function useSeen(ref: RefObject<Element | null>, viewport?: RefObject<Element | null>): boolean {
+export function useSeen(ref: RefObject<Element | null>, viewport?: RefObject<Element | null>, watch = true): boolean {
   const inheritedViewport = useContext(ReplyViewport)
   const effectiveViewport = viewport ?? inheritedViewport
   const [seen, setSeen] = useState(false)
   useEffect(() => {
     const element = ref.current
-    if (seen || !element) return
+    if (seen || !element || !watch) return
     return onceNearViewport(element, effectiveViewport?.current, () => {
       setSeen(true)
     })
-  }, [seen, ref, effectiveViewport])
+  }, [seen, ref, effectiveViewport, watch])
   return seen
 }

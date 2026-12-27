@@ -18,10 +18,16 @@ import codes.latch.android.theme.LanguageChoice
 import codes.latch.android.theme.MotionChoice
 import codes.latch.android.theme.SurfacePaletteChoice
 import codes.latch.android.theme.ThemeModeChoice
+import codes.latch.core.AgentCommand
+import codes.latch.core.PersonalAgentChats
+import codes.latch.core.SessionSend
 import codes.latch.core.AppliedSseCursor
 import codes.latch.core.AttachmentLabel
 import codes.latch.core.BoardWait
 import codes.latch.core.ConversationProjectionGate
+import codes.latch.core.SessionEvidence
+import codes.latch.core.SessionFollow
+import codes.latch.core.SessionFollows
 import codes.latch.core.FastTime
 import codes.latch.core.LatchWorkspaceClient
 import codes.latch.core.LatestFrameCoalescer
@@ -43,6 +49,7 @@ import codes.latch.core.PendingControlRecord
 import codes.latch.core.PendingWriteRecord
 import codes.latch.core.PreparedNativeDevice
 import codes.latch.core.ProjectedToolCall
+import codes.latch.core.ProjectRequests
 import codes.latch.core.ProjectedTurn
 import codes.latch.core.SecurityText
 import codes.latch.core.ShellUnwrap
@@ -123,6 +130,8 @@ data class SessionSummaryItem(
   val runId: String? = null,
   val modelLabel: String? = null,
   val permissionLevel: String? = null,
+  val boardGroup: String? = null,
+  val evidenceProject: String? = null,
 )
 
 @Immutable
@@ -153,6 +162,7 @@ data class SettledTurnItem(
 data class ApprovalOptionItem(
   val id: String,
   val label: String,
+  val kind: String? = null,
 )
 
 @Immutable
@@ -165,6 +175,7 @@ data class ApprovalCardItem(
   val riskReason: String?,
   val commandOrPath: String?,
   val options: List<ApprovalOptionItem>,
+  val advisory: Boolean = false,
 )
 
 @Immutable
@@ -175,6 +186,12 @@ data class DispatchTaskDraft(
   val harnessId: String,
   val worktree: Boolean,
   val selected: Boolean = true,
+  val plan: JsonObject? = null,
+  val roleNotes: String? = null,
+  val warning: String? = null,
+  val worktreeEditable: Boolean = false,
+  val harnessEditable: Boolean = false,
+  val after: List<String> = emptyList(),
 )
 
 @Immutable
@@ -227,6 +244,7 @@ data class QuestionCardItem(
   val nonBlocking: Boolean = false,
   val dispatchConsultations: List<DispatchConsultationDraft> = emptyList(),
   val dispatchTasks: List<DispatchTaskDraft> = emptyList(),
+  val dispatchHarnesses: List<String> = emptyList(),
 ) {
   val isDispatchReview: Boolean
     get() = dispatchConsultations.isNotEmpty() || dispatchTasks.isNotEmpty()
@@ -291,6 +309,8 @@ data class WorkBoardItem(
   val sessionIds: List<String>,
   val tags: List<String>,
   val commitsCount: Int = 0,
+  val projectId: String? = null,
+  val newWorktree: Boolean = false,
 )
 
 @Immutable
@@ -299,6 +319,7 @@ data class WorkProposalItem(
   val title: String,
   val summary: String,
   val revision: Int,
+  val review: ProjectRequests.Plan? = null,
 )
 
 @Immutable
@@ -314,6 +335,7 @@ data class AgentMemoryProposalItem(
   val id: String,
   val text: String,
   val reason: String = "",
+  val external: Boolean = false,
 )
 
 @Immutable
@@ -332,6 +354,7 @@ data class AgentBatchItem(
   val completedCount: Int,
   val totalCount: Int,
   val tasks: List<AgentBatchTaskRow>,
+  val revision: Long = 0,
 )
 
 @Immutable
@@ -343,6 +366,7 @@ data class AutomationScheduleItem(
   val enabled: Boolean,
   val ownerAgentId: String?,
   val nextRunText: String?,
+  val revision: Long = 0,
 )
 
 @Immutable
@@ -360,6 +384,11 @@ data class PersonalAgentItem(
   val activeCodeSessions: Int = 0,
   val status: String = "idle", // "idle" | "running" | "waiting" | "failed"
   val scheduleCount: Int = 0,
+  val phase: PersonalAgentChats.Phase = if (chatSessionId == null) PersonalAgentChats.Phase.UNCONFIRMED else PersonalAgentChats.Phase.READY,
+  val available: Boolean = true,
+  val unavailable: String = "",
+  val profileVersion: String = "",
+  val dispatched: Set<String> = emptySet(),
 )
 
 @Immutable
@@ -440,6 +469,8 @@ data class PendingWriteBanner(
   val promptText: String?,
   val fromCard: Boolean = false,
   val fromQuestion: Boolean = false,
+  val fromAgent: Boolean = false,
+  val projectId: String? = null,
 )
 
 @Immutable
@@ -458,6 +489,7 @@ data class NotificationBellItem(
   val title: String,
   val subtitle: String,
   val tone: String, // "approval" | "question" | "failed" | "proposal"
+  val projectId: String? = null,
 )
 
 @Immutable
@@ -487,6 +519,23 @@ data class LatchUiState(
   val boardMultiColumn: Boolean = false,
   val availableHarnesses: List<String> = listOf("standard"),
   val availableProjects: List<Pair<String, String>> = emptyList(),
+  val projectAccess: ProjectAccess? = null,
+  val projectPins: List<String>? = null,
+  val projectPinBusy: Boolean = false,
+  val projectLeads: Map<String, ProjectLead> = emptyMap(),
+  val projectRooms: List<ProjectRoom> = emptyList(),
+  val sessionFollows: List<SessionFollow> = emptyList(),
+  val projectRoomId: String? = null,
+  val projectReviewId: String? = null,
+  val roomDrafts: Map<ProjectRequests.DraftKey, String> = emptyMap(),
+  val projectId: String? = null,
+  val projectDetail: ProjectDetail? = null,
+  val projectBusy: Boolean = false,
+  val projectPulse: Long = 0,
+  val projectDrafts: Map<String, String> = emptyMap(),
+  val projectStartDrafts: Map<String, String> = emptyMap(),
+  val unavailableProjects: Set<String> = emptySet(),
+  val projectAgents: List<ProjectAgent> = emptyList(),
   val slashCommands: List<Triple<String, String, String>> = listOf(
     Triple("changes", "查看当前会话的改动、多范围 Diff 与轮次撤回", "操作"),
     Triple("btw", "发起不打断主上下文的旁支提问", "操作"),
@@ -528,6 +577,11 @@ data class LatchUiState(
   val personalAgents: List<PersonalAgentItem> = emptyList(),
   val selectedAgentId: String? = null,
   val agentDetailTab: AgentDetailTab = AgentDetailTab.CHAT,
+  val agentRequest: String? = null,
+  val agentsCreated: Long = 0,
+  val agentProfileError: Boolean = false,
+  val agentProfileLoading: Boolean = false,
+  val agentInstructions: String? = null,
   val agentMemories: List<AgentMemoryItem> = emptyList(),
   val agentMemoryProposals: List<AgentMemoryProposalItem> = emptyList(),
   val agentBatches: List<AgentBatchItem> = emptyList(),
@@ -550,9 +604,10 @@ data class LatchUiState(
   val usageRange: String = "7d",
   val usageTotalTokensText: String = "—",
   val pendingWrite: PendingWriteBanner? = null,
-  val sendingCardPrompt: Boolean = false,
+  val sendingPromptId: String? = null,
   val sendingAnswerId: String? = null,
   val pendingControls: List<PendingControlRecord> = emptyList(),
+  val stopsInFlight: Map<String, String> = emptyMap(),
   val undoBanner: UndoBanner? = null,
   val toastMessage: String? = null,
   val toastIsError: Boolean = false,
@@ -584,6 +639,15 @@ data class LatchUiState(
 
   val selectedAgent: PersonalAgentItem?
     get() = personalAgents.firstOrNull { it.id == selectedAgentId }
+
+  val chatOwner: PersonalAgentItem?
+    get() = if (topTab == TopTab.AGENTS && agentDetailTab == AgentDetailTab.CHAT)
+      selectedAgent?.takeIf { it.chatSessionId != null } else null
+
+  fun hasAgentSources(): Boolean = chatOwner != null && contentWindowOpen && !privacyCurtainVisible &&
+    projectAccess?.full == true && projectAccess.hostId == activeHostId && (connectionState == "direct" || connectionState == "relay")
+
+  val sendingPrompt: Boolean get() = sendingPromptId != null
 
   val earlierHasMore: Boolean
     get() = earlierStartIndex > 0
@@ -623,6 +687,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   // Single-threaded IO dispatcher guarantees strict FIFO ordering for encrypted vault disk I/O off the Main thread.
   private val vaultIoDispatcher = Dispatchers.IO.limitedParallelism(1)
+  val projects = ProjectController(this, _uiState, { workspaceClient }, vaultStore, vaultIoDispatcher)
+  private val agents = AgentWorkspace(this, _uiState, { workspaceClient }, vaultStore, vaultIoDispatcher)
+  internal var snapshotVersion = 0L
+    private set
   private val seenSessionsCache = ConcurrentHashMap<String, SeenSessionsRecord>()
   @Volatile private var stageHydrated = false
   @Volatile private var appearanceMutated = false
@@ -718,6 +786,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   // --- Lifecycle & Privacy Protection ---
 
   private fun withdrawContent(background: Boolean = false) {
+    agents.changedSelection()
     inlineFileResolveJob?.cancel()
     mentionSearchJob?.cancel()
     prefetchSessionsJob?.cancel()
@@ -732,12 +801,19 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         privacyCurtainVisible = background || it.privacyCurtainVisible,
         contentWindowOpen = false,
         contentWindowExpiresAtMs = 0L,
+        projectAccess = null, projectPins = null, projectPinBusy = false, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectId = null, projectDetail = null,
+        projectBusy = false, projectDrafts = emptyMap(), projectStartDrafts = emptyMap(), unavailableProjects = emptySet(), projectAgents = emptyList(),
+        notifications = it.notifications.filter { row -> row.projectId == null && row.agentId == null },
+        agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(),
+        personalAgents = emptyList(), automations = emptyList(), agentInstructions = null, agentRequest = null,
+        agentProfileLoading = false, agentProfileError = false,
+        drafts = it.drafts.filterKeys { id -> !id.startsWith("agent_") && it.personalAgents.none { row -> row.chatSessionId == id } },
         activeQuestions = emptyList(),
         activeApprovals = emptyList(),
         loadingEarlier = false,
         mentionCandidates = emptyList(),
         mentionLoading = false,
-        pendingWrite = it.pendingWrite?.takeUnless { pending -> pending.fromCard || pending.fromQuestion },
+        pendingWrite = null, sendingPromptId = null,
         queuedPrompts = emptyList(),
         projectedTurns = emptyList(),
         settledTurns = emptyList(),
@@ -793,10 +869,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun selectTopTab(tab: TopTab) {
     selectConversation { it.copy(topTab = tab) }
-    if (tab == TopTab.AGENTS) {
-      refreshPersonalAgents()
-      refreshAutomations()
-    }
+    if (tab == TopTab.AGENTS) agents.refresh()
     if (tab == TopTab.SETTINGS) refreshUsage(_uiState.value.usageRange)
   }
 
@@ -1046,13 +1119,16 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update {
       it.copy(
         activeHostId = hostId,
+        projectId = null, projectAccess = null, projectPins = null, projectPinBusy = false, projectDetail = null, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectAgents = emptyList(),
+        projectDrafts = emptyMap(), projectStartDrafts = emptyMap(), unavailableProjects = emptySet(), projectBusy = false, pendingWrite = null,
+        availableProjects = emptyList(), sessions = emptyList(), workItems = emptyList(), notifications = emptyList(),
         selectedSessionId = null,
         selectedAgentId = null,
         projectedTurns = emptyList(),
         settledTurns = emptyList(),
         liveText = "",
         liveReasoning = "",
-        pendingControls = emptyList(),
+        pendingControls = emptyList(), stopsInFlight = emptyMap(),
       )
     }
     persistPreferences()
@@ -1170,6 +1246,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           vaultStore.cacheSnapshotMetadata(device.hostId, snap)
           ensureSeenLoadedIo(device.hostId)
         }
+        if (workspaceClient !== client) return@launch
         applySnapshotJson(snap)
 
         if (retainedLease != null && retainedLease.isActive()) {
@@ -1414,6 +1491,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             promptText = it.promptPreview,
             fromCard = it.isCardPrompt,
             fromQuestion = it.isQuestionAnswer,
+            fromAgent = it.kind == AgentCommand.kind,
+            projectId = it.workspaceId?.takeIf { _ -> it.kind == "project" },
           )
         } ?: st.pendingWrite,
       )
@@ -1426,6 +1505,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       vaultStore.cacheSnapshotMetadata(client.profile.hostId, snap)
       ensureSeenLoadedIo(client.profile.hostId)
     }
+    if (workspaceClient !== client) return
     applySnapshotJson(snap)
     val selected = _uiState.value.conversationId
     if (selected != null) {
@@ -1504,7 +1584,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
                 vaultStore.cacheSnapshotMetadata(client.profile.hostId, snap)
                 ensureSeenLoadedIo(client.profile.hostId)
               }
-              withContext(Dispatchers.Main) { applySnapshotJson(snap) }
+              withContext(Dispatchers.Main) { if (workspaceClient === client) applySnapshotJson(snap) }
               val curSid = _uiState.value.conversationId
               if (curSid != null && (targetId == null || targetId == curSid)) {
                 loadSessionDetail(curSid)
@@ -1618,9 +1698,17 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   /** Publish the selection and withdraw the previous conversation in the same state change. */
   private fun selectConversation(change: (LatchUiState) -> LatchUiState) {
-    val before = _uiState.value.conversationId
+    val initial = _uiState.value
+    val before = initial.conversationId
+    fun differentOwner(a: LatchUiState, b: LatchUiState): Boolean = a.topTab != b.topTab || a.selectedAgentId != b.selectedAgentId ||
+      a.agentDetailTab != b.agentDetailTab || a.projectAccess != b.projectAccess ||
+      a.selectedAgent?.chatSessionId != b.selectedAgent?.chatSessionId || a.selectedAgent?.profileVersion != b.selectedAgent?.profileVersion
     _uiState.update { state ->
-      val next = change(state)
+      val changed = change(state)
+      val next = if (!differentOwner(state, changed)) changed else changed.copy(
+        agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(), agentInstructions = null,
+        agentProfileError = false, agentProfileLoading = false,
+      )
       if (state.conversationId == next.conversationId) next else next.copy(
         activeQuestions = emptyList(),
         activeApprovals = emptyList(),
@@ -1645,6 +1733,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         mentionCandidates = emptyList(),
         mentionLoading = false,
       )
+    }
+    if (differentOwner(initial, _uiState.value)) {
+      agents.changedSelection()
+      agents.loadProfile()
     }
     val sessionId = _uiState.value.conversationId
     if (before == sessionId) return
@@ -1811,61 +1903,15 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     worktree: Boolean = false,
     workItemId: String? = null,
   ) {
-    val text = prompt.trim()
-    if (text.isEmpty()) return
-    val client = workspaceClient
-    if (client == null) {
-      postToast("当前未连接电脑", isError = true)
-      return
-    }
-    val reqId = UUID.randomUUID().toString()
-    val hostId = client.profile.hostId
-    val outboxRecord = PendingWriteRecord(
-      requestId = reqId,
-      kind = "create-session",
-      method = "POST",
-      path = "/link/api/tasks",
-      description = "新建会话结果尚未确认，可用原请求 ID 安全重试",
-      promptPreview = text,
-      harnessId = harnessId,
-      workspaceId = workspaceId,
-    )
-    val lease = client.currentLease
+    if (prompt.isNotBlank()) projects.start(workspaceId ?: "default", prompt, harnessId, worktree, workItemId, fromList = true)
+  }
 
-    viewModelScope.launch {
-      withContext(vaultIoDispatcher) { vaultStore.savePendingWrite(hostId, outboxRecord, lease) }
-      try {
-        val uploadedIds = _uiState.value.composerAttachments["new"].orEmpty().mapNotNull { it.uploadedAttachmentId }
-        val created = withContext(Dispatchers.IO) {
-          client.createSession(
-            prompt = text,
-            harnessId = harnessId,
-            workspaceId = workspaceId,
-            worktree = if (worktree) true else null,
-            workItemId = workItemId,
-            attachmentIds = uploadedIds.ifEmpty { null },
-            requestId = reqId,
-          )
-        }
-        withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
-        updateDraft("new", "")
-        clearComposerAttachments("new")
-        val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
-        applySnapshotJson(snap)
-        val newId = ((created["task"] as? JsonObject)?.get("id")?.str())
-          ?: _uiState.value.sessions.firstOrNull()?.id
-        if (newId != null) openSession(newId)
-      } catch (e: NativeException) {
-        if (e.code == NativeFailureCode.RESULT_UNKNOWN) {
-          _uiState.update {
-            it.copy(pendingWrite = PendingWriteBanner(reqId, outboxRecord.description, null, text))
-          }
-        } else {
-          withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
-          postToast(e.message, isError = true)
-        }
-      }
-    }
+  internal fun completeStarter(body: JsonObject) {
+    val state = _uiState.value
+    if (state.drafts["new"]?.trim() == body["prompt"]?.str()) updateDraft("new", "")
+    val attachments = state.composerAttachments["new"].orEmpty()
+    val sent = (body["attachmentIds"] as? JsonArray).orEmpty().mapNotNull { it.str() }
+    if (sent.isNotEmpty() && attachments.map { it.uploadedAttachmentId } == sent) clearComposerAttachments("new")
   }
 
   fun sendSessionPrompt(
@@ -1874,85 +1920,75 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     queue: Boolean = false,
     steer: Boolean = false,
     freshContext: Boolean = false,
-    reuseRequestId: String? = null,
     fromCard: Boolean = false,
   ) {
-    val text = prompt.trim()
-    val state = _uiState.value
-    val client = workspaceClient
-    if (state.pendingWrite?.fromQuestion == true || state.sendingAnswerId != null) return
-    if (fromCard && (client == null || !state.contentWindowOpen || client.profile.hostId != state.activeHostId)) {
-      postToast(if (state.isZh) "请重新连接并打开会话后再发送。" else "Reconnect and reopen the session to send.", isError = true)
+    val now = _uiState.value
+    if (now.conversationId != sessionId || now.pendingWrite != null) return
+    val uploaded = now.composerAttachments[sessionId].orEmpty().mapNotNull { it.uploadedAttachmentId }
+    val send = SessionSend.capture(sessionId, fromCard, queue, steer, freshContext, uploaded)
+    if (prompt.isBlank() && send.attachments.isEmpty()) return
+    sendSessionRecord(send.pending(prompt.trim(),
+      if (now.isZh) "消息待确认，请先核对原会话。" else "Message unconfirmed. Check the original session."), false)
+  }
+
+  private fun sendSessionRecord(record: PendingWriteRecord, retry: Boolean) {
+    val now = _uiState.value
+    val send = SessionSend.restore(record) ?: return
+    val client = workspaceClient ?: return
+    val lease = client.currentLease ?: return
+    if (now.sendingPrompt || now.sendingAnswerId != null || now.agentRequest != null || now.projectBusy ||
+      now.pendingWrite?.requestId != (if (retry) send.request else null)) return
+    if (now.conversationId != send.session) {
+      if (retry && now.sessions.any { it.id == send.session } && now.contentWindowOpen && !now.privacyCurtainVisible) {
+        val agent = now.personalAgents.firstOrNull { it.chatSessionId == send.session }
+        if (agent != null) selectPersonalAgent(agent.id) else openSession(send.session)
+        postToast(if (now.isZh) "已打开原会话，请核对后重试。" else "Check the original session before retrying.")
+      }
       return
     }
-    if (client == null || (fromCard && (state.sendingCardPrompt || state.pendingWrite?.requestId != reuseRequestId))) return
-    if (fromCard && reuseRequestId == null && state.conversationId != sessionId) return
-    val reqId = reuseRequestId ?: UUID.randomUUID().toString()
+    val text = record.promptPreview ?: return
     val hostId = client.profile.hostId
-    val outboxRecord = PendingWriteRecord(
-      requestId = reqId,
-      kind = if (fromCard) "card-prompt" else "prompt",
-      method = "POST",
-      path = "/link/api/tasks/$sessionId/prompt",
-      sessionId = sessionId,
-      description = "发送超时，结果待确认。可用原请求 ID 安全重试，或核对后放弃。",
-      promptPreview = text,
-      queue = queue,
-      steer = steer,
-    )
-    val uploadedIds = outboxRecord.promptAttachmentIds(
-      state.composerAttachments[sessionId].orEmpty().mapNotNull { it.uploadedAttachmentId },
-    )
-    if (text.isEmpty() && uploadedIds == null) return
-    val lease = client.currentLease
-    if (fromCard) _uiState.update { it.copy(sendingCardPrompt = true) }
-
+    val connection = client.epoch
+    fun active(): Boolean = workspaceClient === client && client.currentLease === lease && lease.isActive() &&
+      _uiState.value.let { it.activeHostId == hostId && it.contentWindowOpen && !it.privacyCurtainVisible && it.sendingPromptId == send.request }
+    _uiState.update { it.copy(sendingPromptId = send.request) }
     viewModelScope.launch {
+      var dispatched = false
       try {
-        withContext(vaultIoDispatcher) { vaultStore.savePendingWrite(hostId, outboxRecord, lease) }
-        withContext(Dispatchers.IO) {
-          client.sendPrompt(
-            sessionId = sessionId,
-            prompt = text,
-            queue = queue,
-            steer = steer,
-            freshContext = freshContext,
-            attachmentIds = uploadedIds,
-            requestId = reqId,
-          )
+        val durable = withContext(vaultIoDispatcher) {
+          (retry || vaultStore.savePendingWrite(hostId, record, lease)) && vaultStore.loadPendingWrites(hostId, lease).any { it == record }
         }
-        withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
-        if (workspaceClient !== client) return@launch
-        if (fromCard) {
-          postToast(if (_uiState.value.isZh) "已发送" else "Sent")
-        } else {
-          updateDraft(sessionId, "")
-          clearComposerAttachments(sessionId)
+        if (!durable) throw NativeException(NativeFailureCode.STORAGE_UNAVAILABLE)
+        val response = withContext(Dispatchers.IO) {
+          if (!active() || client.epoch !== connection || _uiState.value.conversationId != send.session)
+            throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
+          dispatched = true
+          client.sendPrompt(sessionId = send.session, prompt = text, queue = send.queue, steer = send.steer,
+            freshContext = send.freshContext, attachmentIds = send.attachments.ifEmpty { null }, requestId = send.request)
         }
-        clearPendingWrite(reqId)
-        loadSessionDetail(sessionId)
-      } catch (e: NativeException) {
-        if (e.code == NativeFailureCode.RESULT_UNKNOWN) {
-          if (workspaceClient !== client || !_uiState.value.contentWindowOpen) return@launch
-          _uiState.update {
-            it.copy(
-              pendingWrite = PendingWriteBanner(
-                requestId = reqId,
-                description = outboxRecord.description,
-                sessionId = sessionId,
-                promptText = text,
-                fromCard = fromCard,
-              ),
-            )
-          }
-        } else {
-          withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
-          if (workspaceClient !== client) return@launch
-          if (fromCard) clearPendingWrite(reqId)
-          postToast(e.message, isError = true)
+        if (!send.confirms(response)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+        withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, send.request) }
+        if (!active()) return@launch
+        if (send.card) {
+          postToast(if (now.isZh) "已发送" else "Sent")
+        } else _uiState.update { it.afterSessionSend(send, text) }
+        clearPendingWrite(send.request)
+        if (_uiState.value.conversationId == send.session) loadSessionDetail(send.session)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (error: Exception) {
+        val failure = error as? NativeException
+        val unknown = retry || dispatched && (failure == null || failure.code in setOf(NativeFailureCode.RESULT_UNKNOWN,
+          NativeFailureCode.CONTEXT_CHANGED, NativeFailureCode.EXPIRED, NativeFailureCode.REVOKED, NativeFailureCode.FORBIDDEN))
+        if (!unknown) withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, send.request) }
+        if (!active()) return@launch
+        if (unknown) _uiState.update {
+          it.copy(pendingWrite = PendingWriteBanner(send.request, record.description, send.session, text, fromCard = send.card))
         }
+        val message = if (unknown) record.description else failure?.message ?: if (now.isZh) "未发送，请重试。" else "Not sent. Try again."
+        postToast(message, true)
       } finally {
-        if (fromCard) _uiState.update { it.copy(sendingCardPrompt = false) }
+        _uiState.update { if (it.sendingPromptId == send.request) it.copy(sendingPromptId = null) else it }
       }
     }
   }
@@ -1971,8 +2007,17 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           vaultStore.loadPendingWrites(hostId, lease).firstOrNull { it.requestId == pending.requestId }
         }
       } else null
-      val storedPreview = stored?.promptPreview
       if (hostId != _uiState.value.activeHostId || _uiState.value.pendingWrite != pending) return@launch
+      if (pending.fromAgent || stored?.kind == AgentCommand.kind) {
+        if (stored != null && stored.kind == AgentCommand.kind) agents.retry(stored)
+        else postToast(if (_uiState.value.isZh) "请重新验证后核对原操作。" else "Verify again to check the original request.", true)
+        return@launch
+      }
+      if (pending.projectId != null || stored?.kind == "project") {
+        if (stored != null && stored.kind == "project" && stored.workspaceId == pending.projectId) projects.retry(stored)
+        else postToast("请重新验证后查看原请求。", isError = true)
+        return@launch
+      }
       if (pending.fromQuestion || stored?.isQuestionAnswer == true) {
         if (stored?.questionAnswer() == null) {
           postToast(if (_uiState.value.isZh) "原回答暂不可用，请重新验证后再试。" else "The original answer is unavailable. Verify again to retry.", isError = true)
@@ -1980,37 +2025,32 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         return@launch
       }
       if (pending.sessionId != null) {
-        val text = pending.promptText ?: storedPreview.orEmpty()
-        if (pending.fromCard && text.isBlank()) {
-          postToast(
-            if (_uiState.value.isZh) "缺少原消息，请先核对会话记录。" else "Original message unavailable. Check the conversation first.",
-            isError = true,
-          )
-          return@launch
-        }
-        sendSessionPrompt(
-          sessionId = pending.sessionId,
-          prompt = text,
-          queue = stored?.queue == true,
-          steer = stored?.steer == true,
-          reuseRequestId = pending.requestId,
-          fromCard = pending.fromCard || stored?.isCardPrompt == true,
-        )
-      } else if (stored?.kind == "create-session" && !storedPreview.isNullOrBlank()) {
-        createNewSession(
-          prompt = storedPreview,
-          harnessId = stored.harnessId ?: "standard",
-          workspaceId = stored.workspaceId,
-        )
+        if (stored == null || stored.sessionId != pending.sessionId || SessionSend.restore(stored) == null) {
+          postToast(if (_uiState.value.isZh) "原消息不完整，请先核对会话，不会使用新草稿或附件。" else
+            "Original message unavailable. Check the session. New drafts and attachments are preserved.", true)
+        } else sendSessionRecord(stored, true)
+      } else if (stored?.kind == "create-session") {
+        // Older records only kept a preview, omitting the worktree and attachment IDs.
+        postToast(if (_uiState.value.isZh) "旧版未保存完整请求。请核对会话列表后放弃这次重试。" else
+          "An earlier version only saved a preview. Check the session list before dismissing this request.", true)
       }
     }
   }
 
   fun abandonPendingWrite() {
     val pending = _uiState.value.pendingWrite ?: return
+    if (_uiState.value.sendingPrompt) return
     val hostId = _uiState.value.activeHostId
     val client = workspaceClient
     viewModelScope.launch {
+      if (pending.fromAgent) {
+        agents.abandon(pending)
+        return@launch
+      }
+      if (pending.projectId != null) {
+        projects.abandon(pending)
+        return@launch
+      }
       if (pending.fromQuestion) {
         val sessionId = pending.sessionId ?: return@launch
         if (hostId == null || client == null || _uiState.value.sendingAnswerId != null) return@launch
@@ -2027,9 +2067,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       }
       // Reconcile against Host first (`PhoneModel+Sessions.swift:542-593`) so we never duplicate an already-delivered prompt!
       var alreadyDelivered = false
-      if (client != null && pending.sessionId != null) {
-        runCatching {
+      if (pending.sessionId != null) {
+        val lease = client?.currentLease ?: return@launch
+        try {
           val (detail, _) = withContext(Dispatchers.IO) { client.getTaskDetail(pending.sessionId, useConditionalEtag = false) }
+          if (workspaceClient !== client || client.currentLease !== lease || !lease.isActive() ||
+            _uiState.value.pendingWrite != pending || detail["summary"]?.jsonObject?.get("id")?.str() != pending.sessionId) return@launch
           val rec = PendingWriteRecord(
             requestId = pending.requestId,
             kind = if (pending.fromCard) "card-prompt" else "prompt",
@@ -2041,8 +2084,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           )
           if (OutboxCodec.wasDeliveredOnHost(rec, detail)) {
             alreadyDelivered = true
-            if (workspaceClient === client) loadSessionDetail(pending.sessionId)
+            if (_uiState.value.conversationId == pending.sessionId) loadSessionDetail(pending.sessionId)
           }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          if (workspaceClient === client) postToast(if (_uiState.value.isZh) "无法核对，已保留重试。" else "Could not check. Retry preserved.", true)
+          return@launch
         }
       }
       if (hostId != null) withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, pending.requestId) }
@@ -2050,44 +2098,71 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       clearPendingWrite(pending.requestId)
       if (alreadyDelivered) {
         postToast("核对完成：消息已送达")
-      } else if (!pending.fromCard && pending.sessionId != null && !pending.promptText.isNullOrBlank()) {
+      } else if (!pending.fromCard && pending.sessionId != null && !pending.promptText.isNullOrBlank() && _uiState.value.drafts[pending.sessionId].isNullOrEmpty()) {
         updateDraft(pending.sessionId, pending.promptText)
         postToast("已恢复未确认草稿到输入框")
       }
     }
   }
 
-  /** Window-free control action: works even if 10-minute verification window expired! */
-  fun cancelActiveRun(sessionId: String, reuseRequestId: String? = null) {
+  /** Window-free controls name the displayed run. An uncertain stop must never be retargeted to a newer one. */
+  fun cancelActiveRun(sessionId: String) {
+    val current = _uiState.value
+    val runId = current.sessions.firstOrNull { it.id == sessionId }?.runId
+    val earlier = current.pendingControls.firstOrNull { it.kind == "cancel" && it.targetId == sessionId && it.runId == runId }
+    sendStop(earlier ?: PendingControlRecord(UUID.randomUUID().toString(), "cancel", sessionId, runId))
+  }
+
+  internal fun sendStop(control: PendingControlRecord) {
     val client = workspaceClient ?: return
     val hostId = client.profile.hostId
-    val runId = _uiState.value.sessions.firstOrNull { it.id == sessionId }?.runId
-    val reqId = reuseRequestId ?: UUID.randomUUID().toString()
-    val ctrl = PendingControlRecord(requestId = reqId, kind = "cancel", targetId = sessionId, runId = runId)
-
+    val session = control.targetId
+    val id = control.requestId
+    val current = _uiState.value
+    if (control.kind != "cancel" || current.activeHostId != hostId || id in current.stopsInFlight) return
+    // Another run on the same session may need to stop while this reply is still in flight.
+    val flight = UUID.randomUUID().toString()
+    val retry = control in current.pendingControls
+    val recorded = if (retry) current.pendingControls else current.pendingControls + control
+    _uiState.update { it.copy(stopsInFlight = it.stopsInFlight + (id to flight), pendingControls = recorded) }
+    fun bound() = client === workspaceClient && _uiState.value.activeHostId == hostId && _uiState.value.stopsInFlight[id] == flight
     viewModelScope.launch {
       try {
-        withContext(Dispatchers.IO) { client.cancelRun(sessionId, runId, requestId = reqId) }
-        val nextControls = _uiState.value.pendingControls.filterNot { it.requestId == reqId }
-        _uiState.update { it.copy(pendingControls = nextControls) }
-        withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, nextControls) }
-        loadSessionDetail(sessionId)
-      } catch (e: NativeException) {
-        if (e.code == NativeFailureCode.RESULT_UNKNOWN || e.code == NativeFailureCode.UNAVAILABLE) {
-          val nextControls = (_uiState.value.pendingControls.filterNot { it.requestId == reqId } + ctrl).takeLast(8)
-          _uiState.update { it.copy(pendingControls = nextControls) }
-          withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, nextControls) }
-          postToast("停止请求尚未收到确认，已在底部保留重试入口", isError = true)
+        // Keep the original computer's request if it is disconnected before the answer arrives.
+        if (!retry) withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, recorded) }
+        if (!bound()) return@launch
+        val answer = withContext(Dispatchers.IO) { client.cancelRun(session, control.runId, requestId = id) }
+        if (!bound()) return@launch
+        if (!control.confirmsStop(answer)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+        dismissPendingControl(id)
+        if (_uiState.value.projectDetail?.lead?.sessionId == session) {
+          _uiState.update { it.copy(projectPulse = it.projectPulse + 1) }
+        } else if (_uiState.value.conversationId == session) {
+          loadSessionDetail(session)
+        }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (error: Exception) {
+        if (!bound()) return@launch
+        val failure = error as? NativeException
+        if (retry || failure == null || failure.code == NativeFailureCode.RESULT_UNKNOWN || failure.code == NativeFailureCode.UNAVAILABLE) {
+          postToast(if (_uiState.value.isZh) "停止结果未确认，可以用原请求重试" else "Stop unconfirmed. Retry the original request.", isError = true)
         } else {
-          postToast(e.message, isError = true)
+          dismissPendingControl(id)
+          postToast(failure.message, isError = true)
+        }
+      } finally {
+        _uiState.update { state ->
+          if (state.activeHostId == hostId && state.stopsInFlight[id] == flight) state.copy(stopsInFlight = state.stopsInFlight - id) else state
         }
       }
     }
   }
 
   fun retryPendingControl(control: PendingControlRecord) {
+    if (control !in _uiState.value.pendingControls) return
     when (control.kind) {
-      "cancel" -> cancelActiveRun(control.targetId, reuseRequestId = control.requestId)
+      "cancel" -> sendStop(control)
       "reject" -> decideApproval(control.targetId, decision = "reject", reuseRequestId = control.requestId)
     }
   }
@@ -2124,7 +2199,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, nextControls) }
         _uiState.value.conversationId?.let { loadSessionDetail(it) }
         val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
-        applySnapshotJson(snap)
+        if (workspaceClient === client) applySnapshotJson(snap)
       } catch (e: NativeException) {
         if (isPlainReject && (e.code == NativeFailureCode.RESULT_UNKNOWN || e.code == NativeFailureCode.UNAVAILABLE)) {
           val ctrl = PendingControlRecord(requestId = reqId, kind = "reject", targetId = approvalId)
@@ -2137,6 +2212,15 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
+  private fun activeProjectQuestions(state: LatchUiState, sessionId: String): List<QuestionCardItem> {
+    val id = state.projectId ?: return emptyList()
+    val detail = state.projectDetail ?: return emptyList()
+    if (state.topTab != TopTab.CODE || state.selectedSessionId != null || !state.contentWindowOpen ||
+      state.projectAccess?.writable != true || detail.lead.sessionId != sessionId ||
+      !detail.matches(id, state.projectLeads[id])) return emptyList()
+    return detail.questions
+  }
+
   fun submitQuestionAnswers(
     sessionId: String,
     questionId: String,
@@ -2146,8 +2230,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   ) {
     val client = workspaceClient ?: return
     val state = _uiState.value
-    if (!state.contentWindowOpen || state.pendingWrite != null || state.conversationId != sessionId) return
-    val card = state.activeQuestions.firstOrNull { it.id == questionId && it.sessionId == sessionId && !it.isDispatchReview } ?: return
+    if (!state.contentWindowOpen || state.pendingWrite != null) return
+    val cards = if (state.conversationId == sessionId) state.activeQuestions else activeProjectQuestions(state, sessionId)
+    val card = cards.firstOrNull { it.id == questionId && it.sessionId == sessionId && !it.isDispatchReview } ?: return
     if (decline && !card.canDecline) return
     val items = if (decline) emptyList() else card.prompts.map { q ->
       if (!q.answered(selections[q.id].orEmpty(), otherNotes[q.id].orEmpty())) return
@@ -2173,7 +2258,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val sessionId = record.sessionId ?: return
     val (questionId, body) = record.questionAnswer() ?: return
     val state = _uiState.value
-    if (state.activeHostId != hostId || !state.contentWindowOpen || state.sendingAnswerId != null || state.sendingCardPrompt) return
+    if (state.activeHostId != hostId || !state.contentWindowOpen || state.sendingAnswerId != null || state.sendingPrompt) return
     if (state.pendingWrite != null && state.pendingWrite.requestId != record.requestId) return
     val retry = state.pendingWrite != null
     _uiState.update { it.copy(sendingAnswerId = record.requestId) }
@@ -2199,6 +2284,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         if (workspaceClient !== client) return@launch
         clearPendingWrite(record.requestId)
         if (_uiState.value.conversationId == sessionId) loadSessionDetail(sessionId)
+        else if (activeProjectQuestions(_uiState.value, sessionId).isNotEmpty()) {
+          _uiState.update { it.copy(projectPulse = it.projectPulse + 1) }
+        }
       } catch (e: NativeException) {
         val closed = e.hostErrorCode in setOf("question-answered", "question-closed", "question-not-found")
         if (!closed && (retry || e.code == NativeFailureCode.RESULT_UNKNOWN || e.code == NativeFailureCode.UNAVAILABLE)) {
@@ -2231,45 +2319,24 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     taskWorktreeOverrides: Map<String, Boolean>,
   ) {
     val client = workspaceClient ?: return
-    viewModelScope.launch {
-      try {
-        val body = buildJsonObject {
-          put("requestId", UUID.randomUUID().toString())
-          if (!confirmed) {
-            put("cancelled", true)
-          } else {
-            put("confirmed", true)
-            put("consultations", buildJsonArray { selectedConsultationIds.forEach { add(JsonPrimitive(it)) } })
-            put(
-              "tasks",
-              buildJsonArray {
-                for (tid in selectedTaskIds) {
-                  add(
-                    buildJsonObject {
-                      put("id", tid)
-                      taskHarnessOverrides[tid]?.let { put("harnessId", it) }
-                      taskWorktreeOverrides[tid]?.let { put("worktree", it) }
-                    },
-                  )
-                }
-              },
-            )
-          }
-        }
-        val res = withContext(Dispatchers.IO) {
-          client.transport.requestJson("POST", "/link/api/tasks/$sessionId/questions/$questionId/answer", body)
-        }
-        if (res.status !in 200..299) {
-          postToast("分工确认未能提交（${res.status}）", isError = true)
-        } else {
-          postToast(if (confirmed) "已确认派发分工" else "已取消本次分工")
-          loadSessionDetail(sessionId)
-          _uiState.value.selectedAgentId?.let { refreshAgentWorkspaceDetails(it) }
-        }
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
+    val state = _uiState.value
+    if (!state.contentWindowOpen || state.pendingWrite != null || state.sendingAnswerId != null) return
+    val cards = if (state.conversationId == sessionId) state.activeQuestions else activeProjectQuestions(state, sessionId)
+    val card = cards.singleOrNull { it.id == questionId && it.sessionId == sessionId && it.isDispatchReview } ?: return
+    val dispatch = if (!confirmed) null else dispatchChoice(card, selectedConsultationIds, selectedTaskIds, taskHarnessOverrides, taskWorktreeOverrides)
+    if (confirmed && dispatch == null) {
+      postToast(if (state.isZh) "请核对角色、项目和任务依赖。" else "Check the roles, project and task dependencies.", true)
+      return
     }
+    val requestId = UUID.randomUUID().toString()
+    val answer = LatchWorkspaceClient.QuestionAnswerItem("dispatch", listOf(if (confirmed) "confirm" else "cancel"))
+    val base = client.questionAnswerBody(listOf(answer), requestId, false)
+    val body = if (dispatch != null) JsonObject(base + ("dispatch" to dispatch)) else base
+    sendQuestion(PendingWriteRecord(
+      requestId = requestId, kind = "answer-question", method = "POST", sessionId = sessionId,
+      path = "/link/api/tasks/$sessionId/questions/$questionId/answer", bodyJson = body.toString(),
+      description = if (state.isZh) "派发结果待确认，重试原请求。" else "Dispatch unconfirmed. Retry the same request.",
+    ))
   }
 
   fun askSideQuestion(sessionId: String, question: String) {
@@ -2656,6 +2723,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun actOnWorkProposal(proposal: WorkProposalItem, accept: Boolean) {
+    if (proposal.review != null) {
+      projects.review(proposal.review)
+      return
+    }
     val client = workspaceClient ?: return
     viewModelScope.launch {
       try {
@@ -2675,265 +2746,93 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   // --- Personal Agents (`我的 Agent` Workbench, In-Place Chat, Batches, Memories & Schedules) ---
 
-  fun refreshPersonalAgents() {
-    val client = workspaceClient ?: return
-    viewModelScope.launch {
-      try {
-        val listObj = withContext(Dispatchers.IO) { client.listPersonalAgents() }
-        val agents = parseAgentsList(listObj, _uiState.value.sessions, _uiState.value.automations)
-        if (workspaceClient === client) selectConversation { it.copy(personalAgents = agents) }
-      } catch (_: Exception) {
-      }
-    }
-  }
-
-  fun refreshAutomations() {
-    val client = workspaceClient ?: return
-    viewModelScope.launch {
-      runCatching {
-        val obj = withContext(Dispatchers.IO) { client.listAutomations() }
-        val list = (obj["automations"] as? JsonArray)?.mapNotNull { el ->
-          val a = el as? JsonObject ?: return@mapNotNull null
-          val id = a["id"]?.str() ?: return@mapNotNull null
-          AutomationScheduleItem(
-            id = id,
-            name = a["name"]?.str() ?: "定时任务",
-            prompt = a["prompt"]?.str() ?: "",
-            scheduleText = (a["schedule"] as? JsonObject)?.get("label")?.str() ?: a["cron"]?.str() ?: "定时执行",
-            enabled = a["enabled"]?.bool() != false,
-            ownerAgentId = a["customAgentId"]?.str(),
-            nextRunText = a["nextRunAt"]?.str()?.let { FastTime.relativeLabel(it) },
-          )
-        }.orEmpty()
-        _uiState.update { it.copy(automations = list) }
-      }
-    }
-  }
+  fun refreshPersonalAgents() = agents.refresh()
 
   fun selectPersonalAgent(agentId: String?, initialTab: AgentDetailTab = AgentDetailTab.CHAT) {
-    selectConversation {
-      it.copy(
-        topTab = TopTab.AGENTS,
-        selectedAgentId = agentId,
-        agentDetailTab = initialTab,
-        agentMemories = if (agentId == null) emptyList() else it.agentMemories,
-        agentMemoryProposals = if (agentId == null) emptyList() else it.agentMemoryProposals,
-        agentBatches = if (agentId == null) emptyList() else it.agentBatches,
-      )
-    }
-    if (agentId != null) refreshAgentWorkspaceDetails(agentId)
+    if (agentId != null && _uiState.value.personalAgents.none { it.id == agentId }) return
+    selectConversation { it.copy(topTab = TopTab.AGENTS, selectedAgentId = agentId, agentDetailTab = initialTab) }
   }
 
   fun setAgentDetailTab(tab: AgentDetailTab) {
-    _uiState.update { it.copy(agentDetailTab = tab) }
-    _uiState.value.selectedAgentId?.let { refreshAgentWorkspaceDetails(it) }
+    selectConversation { it.copy(agentDetailTab = tab) }
   }
 
-  fun refreshAgentWorkspaceDetails(agentId: String) {
-    val client = workspaceClient ?: return
-    viewModelScope.launch {
-      runCatching {
-        val detail = withContext(Dispatchers.IO) { client.getPersonalAgentDetail(agentId) }
-        val memories = (detail["memories"] as? JsonArray)?.mapNotNull { el ->
-          val m = el as? JsonObject ?: return@mapNotNull null
-          val mid = m["id"]?.str() ?: return@mapNotNull null
-          AgentMemoryItem(
-            id = mid,
-            text = m["text"]?.str() ?: m["content"]?.str() ?: "",
-            externalSource = m["source"]?.str() == "external" || m["external"]?.bool() == true,
-            updatedAt = FastTime.relativeLabel(m["updatedAt"]?.str()),
-          )
-        }.orEmpty()
-        val proposals = (detail["proposals"] as? JsonArray)?.mapNotNull { el ->
-          val p = el as? JsonObject ?: return@mapNotNull null
-          val pid = p["id"]?.str() ?: return@mapNotNull null
-          AgentMemoryProposalItem(pid, p["text"]?.str() ?: "", p["reason"]?.str() ?: "")
-        }.orEmpty()
-        _uiState.update { it.copy(agentMemories = memories, agentMemoryProposals = proposals) }
-      }
-      runCatching {
-        val bObj = withContext(Dispatchers.IO) { client.listAgentBatches(agentId) }
-        val batches = (bObj["batches"] as? JsonArray)?.mapNotNull { el ->
-          val b = el as? JsonObject ?: return@mapNotNull null
-          val bid = b["id"]?.str() ?: return@mapNotNull null
-          val tasks = (b["tasks"] as? JsonArray)?.mapNotNull { tel ->
-            val t = tel as? JsonObject ?: return@mapNotNull null
-            AgentBatchTaskRow(
-              id = t["id"]?.str() ?: "",
-              title = t["title"]?.str() ?: t["goal"]?.str() ?: "派发任务",
-              status = t["status"]?.str() ?: "running",
-              sessionId = t["sessionId"]?.str() ?: t["taskId"]?.str(),
-              summary = t["summary"]?.str() ?: "",
-            )
-          }.orEmpty()
-          val doneCount = tasks.count { it.status == "completed" || it.status == "done" || it.status == "idle" }
-          AgentBatchItem(
-            id = bid,
-            status = b["status"]?.str() ?: "running",
-            completedCount = doneCount,
-            totalCount = tasks.size.coerceAtLeast(1),
-            tasks = tasks,
-          )
-        }.orEmpty()
-        _uiState.update { it.copy(agentBatches = batches) }
-      }
-    }
-  }
-
-  fun createPersonalAgent(name: String, description: String, instructions: String, harnessId: String, hue: String = "pine") {
-    val client = workspaceClient ?: return
+  fun createPersonalAgent(name: String, description: String, instructions: String, harnessId: String, hue: String, bracket: String, eyes: String) {
     if (name.isBlank()) return
-    viewModelScope.launch {
-      try {
-        val created = withContext(Dispatchers.IO) {
-          client.createPersonalAgent(
-            name = name.trim(),
-            description = description.trim().ifEmpty { null },
-            instructions = instructions.trim().ifEmpty { "先给结论，保持清晰简洁。" },
-            harnessId = harnessId,
-          )
-        }
-        refreshPersonalAgents()
-        val newId = (created["agent"] as? JsonObject)?.get("id")?.str() ?: created["id"]?.str()
-        postToast("已创建 Agent「${name.trim()}」")
-        if (newId != null) selectPersonalAgent(newId)
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
+    agents.send(AgentCommand.Create(name.trim(), instructions.trim().ifEmpty { "先给结论，保持清晰简洁。" }, description.trim(), harnessId, hue, bracket, eyes))
   }
 
   fun sendPersonalAgentPrompt(agent: PersonalAgentItem, prompt: String) {
-    val text = prompt.trim()
-    if (text.isEmpty()) return
+    if (prompt.isBlank() || agent.phase != PersonalAgentChats.Phase.EMPTY) return
+    agents.send(AgentCommand.First(agent.id, agent.harnessId, prompt.trim()))
+  }
+
+  fun openSessionEvidence(origin: String, version: Long, source: SessionEvidence) {
+    val current = _uiState.value
+    val agent = current.selectedAgentId ?: return
     val client = workspaceClient ?: return
-    viewModelScope.launch {
-      try {
-        val res = withContext(Dispatchers.IO) {
-          client.startOrSendAgentChat(
-            agentId = agent.id,
-            harnessId = agent.harnessId,
-            prompt = text,
-            existingSessionId = agent.chatSessionId,
-          )
-        }
-        if (workspaceClient !== client) return@launch
-        if (_uiState.value.drafts["agent_${agent.id}"]?.trim() == text) updateDraft("agent_${agent.id}", "")
-        val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
-        if (workspaceClient !== client) return@launch
-        applySnapshotJson(snap)
-        refreshPersonalAgents()
-        val sid = (res["task"] as? JsonObject)?.get("id")?.str() ?: agent.chatSessionId
-        if (sid != null) {
-          selectConversation { st ->
-            st.copy(
-              personalAgents = st.personalAgents.map { if (it.id == agent.id) it.copy(chatSessionId = sid) else it },
-            )
-          }
-        }
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
+    val lease = client.currentLease ?: return
+    if (current.conversationId != origin || !current.hasAgentSources() || !canShowDetail(client, lease, origin) ||
+      current.projectAccess?.deviceId != lease.deviceId ||
+      current.projectedTurns.none { it.contentVersion == version && source in it.sessionEvidence } ||
+      current.sessions.none { it.id == source.sessionId && it.evidenceProject == source.projectId }) return
+    openSession(source.sessionId, fromAgentId = agent)
+  }
+
+  internal fun openFollowedSession(owner: FollowOwner, row: SessionFollow, session: String) {
+    val state = _uiState.value
+    val client = workspaceClient ?: return
+    val lease = client.currentLease ?: return
+    if (state.followOwner() != owner || row.agentId != owner.agent || row !in state.sessionFollows || session !in row.sessions ||
+      !canShowDetail(client, lease, owner.chat) || owner.access.deviceId != lease.deviceId ||
+      state.sessions.none { it.id == session && !it.archived && it.evidenceProject == row.projectId }) return
+    openSession(session, fromAgentId = owner.agent)
   }
 
   fun openDelegatedSessionFromAgent(agentId: String, sessionId: String) {
+    val current = _uiState.value
+    if (!current.agentConnected() || current.selectedAgentId != agentId || current.topTab != TopTab.AGENTS ||
+      current.sessions.none { it.id == sessionId && !it.archived && (current.selectedAgent?.dispatched?.contains(it.id) == true ||
+        current.agentBatches.any { batch -> batch.tasks.any { row -> row.sessionId == sessionId } }) }) return
     openSession(sessionId, fromAgentId = agentId)
   }
 
   fun returnToOriginAgent(agentId: String) {
+    if (_uiState.value.personalAgents.none { it.id == agentId }) return
     selectConversation {
       it.copy(
         topTab = TopTab.AGENTS,
         selectedAgentId = agentId,
-        agentDetailTab = AgentDetailTab.CHAT,
+        agentDetailTab = if (it.selectedAgentId == agentId) it.agentDetailTab else AgentDetailTab.CHAT,
         selectedSessionId = null,
         selectedShelfId = null,
         returnToAgentId = null,
       )
     }
-    refreshAgentWorkspaceDetails(agentId)
   }
 
   fun addAgentMemory(agentId: String, text: String) {
-    val client = workspaceClient ?: return
-    if (text.isBlank()) return
-    viewModelScope.launch {
-      try {
-        withContext(Dispatchers.IO) { client.createAgentMemory(agentId, text.trim()) }
-        refreshAgentWorkspaceDetails(agentId)
-        refreshPersonalAgents()
-        postToast("已添加记忆")
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
+    if (text.isNotBlank()) agents.send(AgentCommand.Remember(agentId, text.trim()))
   }
 
-  fun removeAgentMemory(agentId: String, memoryId: String) {
-    val client = workspaceClient ?: return
-    viewModelScope.launch {
-      try {
-        withContext(Dispatchers.IO) { client.deleteAgentMemory(agentId, memoryId) }
-        refreshAgentWorkspaceDetails(agentId)
-        refreshPersonalAgents()
-        postToast("已移除记忆")
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
-  }
+  fun removeAgentMemory(agentId: String, memoryId: String) = agents.send(AgentCommand.Remove(agentId, memoryId))
 
-  fun actOnAgentMemoryProposal(agentId: String, proposalId: String, save: Boolean) {
-    val client = workspaceClient ?: return
-    viewModelScope.launch {
-      try {
-        withContext(Dispatchers.IO) { client.decideMemoryProposal(agentId, proposalId, save = save) }
-        refreshAgentWorkspaceDetails(agentId)
-        refreshPersonalAgents()
-        postToast(if (save) "已记入 Agent 记忆" else "已忽略提议")
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
-  }
+  fun actOnAgentMemoryProposal(agentId: String, proposalId: String, save: Boolean) =
+    agents.send(AgentCommand.Proposal(agentId, proposalId, save))
 
-  fun controlBatch(agentId: String, batchId: String, action: String) {
-    val client = workspaceClient ?: return
-    viewModelScope.launch {
-      try {
-        withContext(Dispatchers.IO) { client.controlAgentBatch(agentId, batchId, action) }
-        refreshAgentWorkspaceDetails(agentId)
-        postToast("已更新分工状态")
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
+  fun controlBatch(agentId: String, batch: AgentBatchItem, action: String) {
+    val chat = _uiState.value.selectedAgent?.chatSessionId ?: return
+    agents.send(AgentCommand.Batch(agentId, chat, batch.id, batch.revision, action))
   }
 
   fun toggleAutomation(schedule: AutomationScheduleItem) {
-    val client = workspaceClient ?: return
-    viewModelScope.launch {
-      try {
-        withContext(Dispatchers.IO) { client.setAutomationEnabled(schedule.id, !schedule.enabled) }
-        refreshAutomations()
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
+    val owner = schedule.ownerAgentId ?: return
+    agents.send(AgentCommand.Schedule(owner, schedule.id, schedule.revision, !schedule.enabled))
   }
 
   fun triggerAutomationNow(schedule: AutomationScheduleItem) {
-    val client = workspaceClient ?: return
-    viewModelScope.launch {
-      try {
-        withContext(Dispatchers.IO) { client.runAutomationNow(schedule.id) }
-        postToast("已触发「${schedule.name}」执行")
-        refreshAutomations()
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
+    val owner = schedule.ownerAgentId ?: return
+    agents.send(AgentCommand.Schedule(owner, schedule.id, schedule.revision, null))
   }
 
   // --- Apps Companion Inspector ---
@@ -3255,6 +3154,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun applySnapshotJson(snapshot: JsonObject) {
+    snapshotVersion++
     snapshot["instanceId"]?.str()?.let { currentHostInstanceId = it }
     val nowMs = System.currentTimeMillis()
     val hostId = _uiState.value.activeHostId
@@ -3266,7 +3166,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       (el as? JsonObject)?.get("id")?.str()
     }?.ifEmpty { listOf("standard") } ?: listOf("standard")
 
-    val projects = ((snapshot["workspaces"] as? JsonArray) ?: (catalog?.get("workspaces") as? JsonArray))
+    val workspaces = (catalog?.get("workspaces") as? JsonArray) ?: (snapshot["workspaces"] as? JsonArray)
+    val projects = workspaces
       ?.mapNotNull { el ->
         val o = el as? JsonObject ?: return@mapNotNull null
         val id = o["id"]?.str() ?: return@mapNotNull null
@@ -3274,6 +3175,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         id to name
       }.orEmpty()
     val projectMap = projects.toMap()
+    val unavailableProjects = ProjectRequests.unavailableProjects(workspaces)
 
     val apps = (catalog?.get("apps") as? JsonArray)?.mapNotNull { el ->
       val a = el as? JsonObject ?: return@mapNotNull null
@@ -3296,6 +3198,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       (el as? JsonObject)?.get("taskId")?.str() ?: (el as? JsonObject)?.get("sessionId")?.str()
     }?.toSet().orEmpty()
 
+    val lookup = (catalog?.get("features") as? JsonObject)?.get("projectSessionLookup")?.bool() == true
     val rawTasks = (snapshot["tasks"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
     val memberCountByLead = HashMap<String, Int>()
     for (t in rawTasks) {
@@ -3305,6 +3208,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
     val notifications = ArrayList<NotificationBellItem>()
     val tasks = rawTasks.mapNotNull { t ->
+      if (t["projectCoordinatorOf"] is JsonObject) return@mapNotNull null
       val id = t["id"]?.str() ?: return@mapNotNull null
       val hasAppr = id in globalApprovals || (t["pendingApprovals"]?.int() ?: 0) > 0
       val wsId = t["workspaceId"]?.str() ?: t["projectId"]?.str()
@@ -3324,7 +3228,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       }
       val waitKind = BoardWait.waitKindOf(t, hasApproval = hasAppr)
       val title = t["title"]?.str()?.ifBlank { "新会话" } ?: "新会话"
-      val customAgentId = t["customAgentId"]?.str() ?: (t["agent"] as? JsonObject)?.get("customAgentId")?.str()
+      val customAgentId = PersonalAgentChats.owner(t)
       val originAppId = (t["origin"] as? JsonObject)?.get("app")?.str()
 
       if (waitKind != null || status == "failed") {
@@ -3368,6 +3272,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         runId = t["runId"]?.str() ?: liveObj?.get("runId")?.str(),
         modelLabel = (t["model"] as? JsonObject)?.get("model")?.str(),
         permissionLevel = t["level"]?.str() ?: t["permissionLevel"]?.str(),
+        boardGroup = (t["board"] as? JsonObject)?.takeIf { it["card"]?.bool() == true }?.get("group")?.str(),
+        evidenceProject = (wsId ?: "default").takeIf { lookup && it in projectMap && SessionEvidence.eligible(t) },
       )
     }
 
@@ -3378,6 +3284,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       val closed = w["closed"]?.bool() == true
       val col = when {
         closed || boardGroup == "done" -> "done"
+        boardGroup == "attention" -> "waiting"
+        boardGroup == "deliver" -> "ready"
         boardGroup in setOf("waiting", "running", "todo", "ready") -> boardGroup!!
         else -> "todo"
       }
@@ -3392,6 +3300,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         sessionIds = (w["sessionIds"] as? JsonArray)?.mapNotNull { it.str() }.orEmpty(),
         tags = (w["tags"] as? JsonArray)?.mapNotNull { it.str() }.orEmpty(),
         commitsCount = (w["commits"] as? JsonArray)?.size ?: 0,
+        projectId = w["projectId"]?.str(),
+        newWorktree = w["worktree"]?.str() == "new",
       )
     }.orEmpty()
 
@@ -3434,24 +3344,177 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       )
     }.orEmpty()
 
-    val agentsFromSnap = (snapshot["customAgents"] as? JsonArray)?.let { arr ->
-      arr.mapNotNull { parseSingleAgent(it as? JsonObject, tasks, _uiState.value.automations) }
+    val access = ProjectAccess.parse(snapshot, hostId)?.takeIf {
+      val state = _uiState.value
+      state.contentWindowOpen && !state.privacyCurtainVisible &&
+        workspaceClient?.currentLease?.deviceId == it.deviceId
     }
-
+    val roster = AgentProjection.read(snapshot, access, tasks, _uiState.value.isZh)
+    val leads = if (access?.readable == true) (snapshot["projectCoordinators"] as? JsonArray).orEmpty()
+      .mapNotNull { (it as? JsonObject)?.let { row -> ProjectLead.parse(row, access.full) } }
+      .filter { it.id in projectMap }.associateBy { it.id } else emptyMap()
+    val roles = if (access?.full == true) ((snapshot["customAgents"] as? JsonArray).orEmpty() + listOfNotNull(snapshot["generalAgent"]))
+      .filterIsInstance<JsonObject>().mapNotNull { agent ->
+        val id = agent["id"]?.str() ?: return@mapNotNull null
+        if (agent["available"]?.bool() != true || agent["workComputer"] is JsonObject) return@mapNotNull null
+        ProjectAgent(id, SecurityText.escapeSecurityText(agent["name"]?.str() ?: id),
+          agent["revision"]?.long() ?: return@mapNotNull null, agent["canDispatchCode"]?.bool() == true)
+      }.distinctBy { it.id } else emptyList()
+    val rooms = ProjectRoom.list(snapshot, access, projectMap.keys)
+    val follows = if (access?.follows == true) SessionFollows.visible(snapshot, roles.map { it.id }.toSet(),
+      tasks.mapNotNull { row -> row.evidenceProject?.takeIf { !row.archived }?.let { row.id to it } }.toMap()) else emptyList()
+    val reviews = if (access?.readable == true) (snapshot["workProposals"] as? JsonArray).orEmpty()
+      .filterIsInstance<JsonObject>().flatMap { ProjectRequests.plans(it, projectMap.keys, access.full) }.map { plan ->
+        WorkProposalItem(plan.id, SecurityText.escapeSecurityText(plan.title),
+          SecurityText.escapeSecurityText(projectMap[plan.project].orEmpty()), plan.revision.toInt(), plan)
+      } else emptyList()
+    for (lead in leads.values) {
+      if (lead.waiting) notifications.add(NotificationBellItem(
+        id = "project-" + lead.id, sessionId = null, agentId = null, projectId = lead.id, title = projectMap.getValue(lead.id),
+        subtitle = if (_uiState.value.isZh) "统筹等你处理" else "Coordinator needs you", tone = if (lead.questions > 0) "question" else "approval",
+      ))
+    }
     selectConversation { prev ->
+      val same = prev.projectAccess == access && access != null
+      val projectId = prev.projectId?.takeIf { same && it in projectMap }
+      val projectDetail = prev.projectDetail?.takeIf { projectId != null && it.matches(projectId, leads[projectId]) }
+      val kept = if (same) prev.projectDrafts.filterKeys { id ->
+        id in projectMap && leads[id]?.milestone == prev.projectLeads[id]?.milestone
+      } else emptyMap()
       prev.copy(
+        projectAccess = access, projectId = projectId, projectDetail = projectDetail, projectLeads = leads,
+        projectPins = prev.projectPins.takeIf { same }, projectPinBusy = same && prev.projectPinBusy,
+        projectAgents = roles, projectDrafts = kept, projectBusy = same && prev.projectBusy,
+        projectRooms = rooms, sessionFollows = follows,
+        projectRoomId = prev.projectRoomId?.takeIf { key -> same && rooms.any { it.projectId == projectId && it.id == key } },
+        roomDrafts = if (!same || rooms.isEmpty()) emptyMap() else prev.roomDrafts.filterKeys { key ->
+          val current = rooms.find { it.id == key.room }
+          val prior = prev.projectRooms.find { it.id == key.room }
+          current != null && prior != null && current.projectId == prior.projectId &&
+            current.members.toSet() == prior.members.toSet() &&
+            (key.question == null || current.decisions.any { it.id == key.question } || key.room == prev.projectRoomId)
+        },
+        projectStartDrafts = if (same) prev.projectStartDrafts.filterKeys { it in projectMap } else emptyMap(),
+        unavailableProjects = unavailableProjects,
         availableHarnesses = harnesses,
         availableProjects = projects,
         sessions = tasks,
         notifications = notifications,
         workItems = workItems,
-        workProposals = proposals,
+        workProposals = proposals + reviews,
+        projectReviewId = prev.projectReviewId?.takeIf { key ->
+          same && reviews.any { it.id == key && it.review?.project == projectId }
+        },
         quotaRows = if (quotas.isNotEmpty()) quotas else prev.quotaRows,
         appsCatalog = apps,
-        personalAgents = agentsFromSnap ?: prev.personalAgents,
+        personalAgents = roster.agents, automations = roster.schedules,
+        selectedAgentId = prev.selectedAgentId?.takeIf { key -> roster.agents.any { it.id == key } },
+        returnToAgentId = prev.returnToAgentId?.takeIf { key -> roster.agents.any { it.id == key } },
+        drafts = agentDrafts(prev, roster.agents, same && access.full),
       )
     }
   }
+
+  internal fun approvalsOf(sid: String, apprArr: JsonArray?) = apprArr?.mapNotNull { el ->
+      val a = el as? JsonObject ?: return@mapNotNull null
+      if (a["status"]?.str() != null && a["status"]?.str() != "pending") return@mapNotNull null
+      val aid = a["id"]?.str() ?: return@mapNotNull null
+      val tool = a["tool"] as? JsonObject
+      val rawTitle = tool?.get("title")?.str() ?: a["title"]?.str() ?: a["toolName"]?.str() ?: a["tool"]?.str() ?: "需要你的审批"
+      val rawSummary = a["reason"]?.str() ?: a["description"]?.str() ?: ""
+      val rawCmd = tool?.get("command")?.str() ?: tool?.get("path")?.str() ?: a["command"]?.str() ?: a["path"]?.str()
+        ?: a["arguments"]?.str() ?: a["plan"]?.str()
+      val opts = (a["options"] as? JsonArray)?.mapNotNull { oel ->
+        val oo = oel as? JsonObject ?: return@mapNotNull null
+        val oid = oo["id"]?.str() ?: return@mapNotNull null
+        ApprovalOptionItem(oid, SecurityText.escapeSecurityText(oo["label"]?.str() ?: oid), oo["kind"]?.str())
+      }.orEmpty()
+      ApprovalCardItem(
+        id = aid,
+        sessionId = sid,
+        title = SecurityText.escapeSecurityText(rawTitle),
+        summary = SecurityText.escapeSecurityText(rawSummary),
+        riskLevel = a["risk"]?.str() ?: a["riskLevel"]?.str() ?: "R1",
+        riskReason = a["riskReason"]?.str()?.let(SecurityText::escapeSecurityText),
+        commandOrPath = rawCmd?.let(SecurityText::escapeSecurityText),
+        advisory = a["advisory"]?.bool() == true,
+        options = opts,
+      )
+    }.orEmpty()
+
+  internal fun questionsOf(sid: String, questArr: JsonArray?) = questArr?.mapNotNull { el ->
+      val q = el as? JsonObject ?: return@mapNotNull null
+      if (q["state"]?.str() != null && q["state"]?.str() != "pending") return@mapNotNull null
+      val qid = q["id"]?.str() ?: return@mapNotNull null
+      val dispatchObj = q["dispatch"] as? JsonObject
+      val consultations = (dispatchObj?.get("consultations") as? JsonArray)?.mapNotNull { cel ->
+        val co = cel as? JsonObject ?: return@mapNotNull null
+        val cid = co["id"]?.str() ?: return@mapNotNull null
+        DispatchConsultationDraft(
+          id = cid,
+          agentName = SecurityText.escapeSecurityText(co["name"]?.str() ?: "协作 Agent"),
+          question = SecurityText.escapeSecurityText(co["question"]?.str() ?: ""),
+          mode = co["mode"]?.str() ?: "text-only",
+        )
+      }.orEmpty()
+      val dTasks = (dispatchObj?.get("tasks") as? JsonArray)?.mapNotNull { tel ->
+        val to = tel as? JsonObject ?: return@mapNotNull null
+        val tid = to["id"]?.str() ?: return@mapNotNull null
+        val roles = (to["roles"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        val base = roles.firstOrNull()?.get("profile") as? JsonObject
+        val edits = to["continuation"]?.bool() != true && to["team"] == null
+        DispatchTaskDraft(
+          id = tid,
+          project = SecurityText.escapeSecurityText(to["project"]?.str() ?: "工作区"),
+          goal = SecurityText.escapeSecurityText(to["goal"]?.str() ?: ""),
+          harnessId = base?.get("harnessId")?.str() ?: to["harnessId"]?.str() ?: "standard",
+          worktree = to["worktree"]?.bool() == true,
+          plan = to,
+          worktreeEditable = edits && to["worktreeSupported"]?.bool() == true,
+          harnessEditable = edits && roles.size == 1,
+          after = (to["after"] as? JsonArray).orEmpty().mapNotNull { it.str() },
+          warning = to["continuationWarning"]?.str()?.let(SecurityText::escapeSecurityText),
+          roleNotes = roles.joinToString("\n") { role ->
+            val profile = (role["profile"] as? JsonObject).orEmpty()
+            listOfNotNull(role["name"]?.str(), profile["harnessId"]?.str(), profile["modelId"]?.str(),
+              profile["permission"]?.str(), role["goal"]?.str()).joinToString(" · ") { SecurityText.escapeSecurityText(it) }
+          },
+        )
+      }.orEmpty()
+
+      val inputObj = (q["input"] as? JsonObject) ?: q
+      val title = SecurityText.escapeSecurityText(
+        inputObj["prompt"]?.str() ?: if (consultations.isNotEmpty() || dTasks.isNotEmpty()) "核对 Agent 派发分工" else "Agent 需要你的确认",
+      )
+      val qItems = (inputObj["questions"] as? JsonArray)?.mapNotNull { iel ->
+        val io = iel as? JsonObject ?: return@mapNotNull null
+        val iid = io["id"]?.str() ?: return@mapNotNull null
+        val ilabel = SecurityText.escapeSecurityText(io["label"]?.str() ?: iid)
+        val mult = io["multiple"]?.bool() == true
+        val opts = (io["options"] as? JsonArray)?.mapNotNull { oel ->
+          val oo = oel as? JsonObject ?: return@mapNotNull null
+          val oid = oo["id"]?.str() ?: return@mapNotNull null
+          ApprovalOptionItem(oid, SecurityText.escapeSecurityText(oo["label"]?.str() ?: oid))
+        }.orEmpty()
+        QuestionPromptItem(
+          iid, ilabel, mult, opts, input = io["input"]?.str(), optional = io["optional"]?.bool() == true,
+          minimum = io["minimum"]?.double(), maximum = io["maximum"]?.double(),
+          initialText = io["initialText"]?.str()?.takeIf { it.length <= 2000 && io["input"]?.str() != "options" },
+        )
+      }.orEmpty()
+      QuestionCardItem(
+        id = qid,
+        sessionId = sid,
+        title = title,
+        prompts = qItems,
+        canDecline = q["canDecline"]?.bool() == true,
+        nonBlocking = q["nonBlocking"]?.bool() == true,
+        dispatchConsultations = consultations,
+        dispatchTasks = dTasks,
+        dispatchHarnesses = ((dispatchObj?.get("catalog") as? JsonObject)?.get("harnesses") as? JsonArray)
+          .orEmpty().filterIsInstance<JsonObject>().mapNotNull { it["id"]?.str() },
+      )
+    }.orEmpty()
 
   private suspend fun applyTaskDetailOffThread(
     detail: JsonObject,
@@ -3508,89 +3571,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val winTotal = msgWindow?.get("total")?.int() ?: (earlier.size + rawMessagesArr.size)
     val queueRev = detail["queueRevision"]?.int() ?: _uiState.value.queueRevision
 
-    val approvals = apprArr?.mapNotNull { el ->
-      val a = el as? JsonObject ?: return@mapNotNull null
-      if (a["status"]?.str() != null && a["status"]?.str() != "pending") return@mapNotNull null
-      val aid = a["id"]?.str() ?: return@mapNotNull null
-      val rawTitle = a["title"]?.str() ?: a["tool"]?.str() ?: "需要你的审批"
-      val rawSummary = a["reason"]?.str() ?: a["description"]?.str() ?: ""
-      val rawCmd = a["command"]?.str() ?: a["path"]?.str()
-      val opts = (a["options"] as? JsonArray)?.mapNotNull { oel ->
-        val oo = oel as? JsonObject ?: return@mapNotNull null
-        val oid = oo["id"]?.str() ?: return@mapNotNull null
-        ApprovalOptionItem(oid, SecurityText.escapeSecurityText(oo["label"]?.str() ?: oid))
-      }.orEmpty()
-      ApprovalCardItem(
-        id = aid,
-        sessionId = sid,
-        title = SecurityText.escapeSecurityText(rawTitle),
-        summary = SecurityText.escapeSecurityText(rawSummary),
-        riskLevel = a["risk"]?.str() ?: a["riskLevel"]?.str() ?: "R1",
-        riskReason = a["riskReason"]?.str()?.let(SecurityText::escapeSecurityText),
-        commandOrPath = rawCmd?.let(SecurityText::escapeSecurityText),
-        options = opts,
-      )
-    }.orEmpty()
-
-    val questions = questArr?.mapNotNull { el ->
-      val q = el as? JsonObject ?: return@mapNotNull null
-      if (q["state"]?.str() != null && q["state"]?.str() != "pending") return@mapNotNull null
-      val qid = q["id"]?.str() ?: return@mapNotNull null
-      val dispatchObj = q["dispatch"] as? JsonObject
-      val consultations = (dispatchObj?.get("consultations") as? JsonArray)?.mapNotNull { cel ->
-        val co = cel as? JsonObject ?: return@mapNotNull null
-        val cid = co["id"]?.str() ?: return@mapNotNull null
-        DispatchConsultationDraft(
-          id = cid,
-          agentName = SecurityText.escapeSecurityText(co["name"]?.str() ?: "协作 Agent"),
-          question = SecurityText.escapeSecurityText(co["question"]?.str() ?: ""),
-          mode = co["mode"]?.str() ?: "text-only",
-        )
-      }.orEmpty()
-      val dTasks = (dispatchObj?.get("tasks") as? JsonArray)?.mapNotNull { tel ->
-        val to = tel as? JsonObject ?: return@mapNotNull null
-        val tid = to["id"]?.str() ?: return@mapNotNull null
-        DispatchTaskDraft(
-          id = tid,
-          project = SecurityText.escapeSecurityText(to["project"]?.str() ?: "工作区"),
-          goal = SecurityText.escapeSecurityText(to["goal"]?.str() ?: ""),
-          harnessId = to["harnessId"]?.str() ?: "standard",
-          worktree = to["worktree"]?.bool() != false,
-        )
-      }.orEmpty()
-
-      val inputObj = (q["input"] as? JsonObject) ?: q
-      val title = SecurityText.escapeSecurityText(
-        inputObj["prompt"]?.str() ?: if (consultations.isNotEmpty() || dTasks.isNotEmpty()) "核对 Agent 派发分工" else "Agent 需要你的确认",
-      )
-      val qItems = (inputObj["questions"] as? JsonArray)?.mapNotNull { iel ->
-        val io = iel as? JsonObject ?: return@mapNotNull null
-        val iid = io["id"]?.str() ?: return@mapNotNull null
-        val ilabel = SecurityText.escapeSecurityText(io["label"]?.str() ?: iid)
-        val mult = io["multiple"]?.bool() == true
-        val opts = (io["options"] as? JsonArray)?.mapNotNull { oel ->
-          val oo = oel as? JsonObject ?: return@mapNotNull null
-          val oid = oo["id"]?.str() ?: return@mapNotNull null
-          ApprovalOptionItem(oid, SecurityText.escapeSecurityText(oo["label"]?.str() ?: oid))
-        }.orEmpty()
-        QuestionPromptItem(
-          iid, ilabel, mult, opts, input = io["input"]?.str(), optional = io["optional"]?.bool() == true,
-          minimum = io["minimum"]?.double(), maximum = io["maximum"]?.double(),
-          initialText = io["initialText"]?.str()?.takeIf { it.length <= 2000 && io["input"]?.str() != "options" },
-        )
-      }.orEmpty()
-      QuestionCardItem(
-        id = qid,
-        sessionId = sid,
-        title = title,
-        prompts = qItems,
-        canDecline = q["canDecline"]?.bool() == true,
-        nonBlocking = q["nonBlocking"]?.bool() == true,
-        dispatchConsultations = consultations,
-        dispatchTasks = dTasks,
-      )
-    }.orEmpty()
-
+    val approvals = approvalsOf(sid, apprArr)
+    val questions = questionsOf(sid, questArr)
     val queue = queueArr?.mapNotNull { el ->
       QueuedPromptItem.fromJson(el as? JsonObject ?: return@mapNotNull null)
     }.orEmpty()
@@ -3657,59 +3639,6 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         }
       }
     }
-  }
-
-  private fun parseAgentsList(
-    obj: JsonObject,
-    sessions: List<SessionSummaryItem>,
-    schedules: List<AutomationScheduleItem>,
-  ): List<PersonalAgentItem> {
-    val result = ArrayList<PersonalAgentItem>()
-    (obj["general"] as? JsonObject)?.let { g ->
-      parseSingleAgent(g, sessions, schedules)?.let(result::add)
-    }
-    (obj["agents"] as? JsonArray)?.forEach { el ->
-      parseSingleAgent(el as? JsonObject, sessions, schedules)?.let(result::add)
-    }
-    return result
-  }
-
-  private fun parseSingleAgent(
-    a: JsonObject?,
-    sessions: List<SessionSummaryItem>,
-    schedules: List<AutomationScheduleItem>,
-  ): PersonalAgentItem? {
-    if (a == null) return null
-    val id = a["id"]?.str() ?: return null
-    val avatar = a["avatar"] as? JsonObject
-    val hue = avatar?.get("hue")?.str() ?: "pine"
-    val bracket = avatar?.get("bracket")?.str() ?: "square"
-    val eyes = avatar?.get("eyes")?.str() ?: "dot"
-    val chatSid = a["sessionId"]?.str() ?: a["chatSessionId"]?.str()
-    val agentSessions = sessions.filter { it.customAgentId == id }
-    val activeCodeCount = agentSessions.count { it.id != chatSid && !it.archived }
-    val status = when {
-      agentSessions.any { it.waitKind != null } -> "waiting"
-      agentSessions.any { it.status == "running" } -> "running"
-      agentSessions.any { it.status == "failed" } -> "failed"
-      else -> "idle"
-    }
-    val schedCount = schedules.count { it.ownerAgentId == id && it.enabled }
-    return PersonalAgentItem(
-      id = id,
-      name = a["name"]?.str() ?: id,
-      description = a["description"]?.str() ?: "",
-      instructions = a["instructions"]?.str() ?: "",
-      harnessId = a["harnessId"]?.str() ?: "standard",
-      hue = hue,
-      bracket = bracket,
-      eyes = eyes,
-      memoryCount = a["memoryCount"]?.int() ?: 0,
-      chatSessionId = chatSid,
-      activeCodeSessions = activeCodeCount,
-      status = status,
-      scheduleCount = schedCount,
-    )
   }
 
   override fun onCleared() {

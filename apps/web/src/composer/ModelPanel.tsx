@@ -300,12 +300,14 @@ const LONG_NAME = 24
  * (`ComposerPermission`).
  */
 function BoardChip({
+  lazy,
   board,
   kind,
   withLevel = false,
   readbackHint,
 }: {
   board: Board
+  lazy?: boolean | undefined
   kind: 'model' | 'thinking'
   withLevel?: boolean
   readbackHint?: string | undefined
@@ -369,6 +371,7 @@ function BoardChip({
       {board.effects}
       <ValuePicker
         label={COPY[kind]}
+        lazy={entry}
         frosted={!board.panel}
         value={value}
         options={value ? [{ value, label: face.valueText! }] : []}
@@ -417,6 +420,7 @@ function BoardChip({
         panel={
           board.panel ?? (
             <PickerBoard
+              lazy={lazy}
               label={COPY.model}
               levelsLabel={COPY.thinking}
               levelsIcon={<Icon icon={Brain} size={14} />}
@@ -1394,11 +1398,14 @@ function useDraftBoard({
 }
 
 export function DraftModelControl({
+  lazy,
   withLevel,
   readbackHint,
   ...props
-}: DraftBoardProps & { withLevel?: boolean; readbackHint?: string | undefined }) {
-  return <BoardChip board={useDraftBoard(props)} kind="model" readbackHint={readbackHint} {...(withLevel ? { withLevel } : {})} />
+}: DraftBoardProps & { lazy?: boolean; withLevel?: boolean; readbackHint?: string | undefined }) {
+  return (
+    <BoardChip lazy={lazy} board={useDraftBoard(props)} kind="model" readbackHint={readbackHint} {...(withLevel ? { withLevel } : {})} />
+  )
 }
 
 export function DraftThinkingControl(props: DraftBoardProps) {
@@ -1717,12 +1724,24 @@ function submittedBoardFace(board: Board, submitted: { choice: ComposerChoice; c
 }
 
 export function SessionModelControl({
+  lazy,
   withLevel,
   submitted,
   ...props
-}: SessionBoardProps & { withLevel?: boolean; submitted?: { choice: ComposerChoice; catalog: HostCatalog; hint: string } | undefined }) {
+}: SessionBoardProps & {
+  lazy?: boolean
+  withLevel?: boolean
+  submitted?: { choice: ComposerChoice; catalog: HostCatalog; hint: string } | undefined
+}) {
   const board = useSessionBoard(props)
-  return <BoardChip board={submitted ? submittedBoardFace(board, submitted) : board} kind="model" {...(withLevel ? { withLevel } : {})} />
+  return (
+    <BoardChip
+      lazy={lazy}
+      board={submitted ? submittedBoardFace(board, submitted) : board}
+      kind="model"
+      {...(withLevel ? { withLevel } : {})}
+    />
+  )
 }
 
 export function SessionThinkingControl(props: SessionBoardProps) {

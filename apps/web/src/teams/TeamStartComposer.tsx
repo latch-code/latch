@@ -300,25 +300,28 @@ export function TeamStartComposer({
           ? TEAM_COPY.slashInInput
           : undefined
 
+  const destination = shell.homeComposerState.block
   const blockReason =
     figures.issue?.message
     ?? (offline
       ? CONNECTION_COPY.offline
-      : !validLeadId
-        ? TEAM_COPY.pickLeadFirst
-        : acceptOver
-          ? TEAM_COPY.acceptanceTooLong
-          : lengthError
-            ? lengthError
-            : autoTeam
-              ? autoBlock
-              : splitWay === 'manual'
-                ? !memberTasks
-                  ? TEAM_COPY.writeFirst
-                  : undefined
-                : !promptText && !attachmentDraft?.items.length
-                  ? TEAM_COPY.writeLeadFirst
-                  : undefined)
+      : destination?.kind === 'project-required'
+        ? destination.message
+        : !validLeadId
+          ? TEAM_COPY.pickLeadFirst
+          : acceptOver
+            ? TEAM_COPY.acceptanceTooLong
+            : lengthError
+              ? lengthError
+              : autoTeam
+                ? autoBlock
+                : splitWay === 'manual'
+                  ? !memberTasks
+                    ? TEAM_COPY.writeFirst
+                    : undefined
+                  : !promptText && !attachmentDraft?.items.length
+                    ? TEAM_COPY.writeLeadFirst
+                    : undefined)
   const sendable = !locked && blockReason === undefined
 
   const submit = async () => {

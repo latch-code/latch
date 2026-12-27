@@ -21,6 +21,8 @@ const MATH_FENCE = /^ {0,3}(\$\$+)/u
 const MATH_OPEN = /^ {0,3}\$\$+[^$]*$/u
 // What may stand before a block at the top level: up to three spaces.
 const TOP_LEVEL = /^ {0,3}$/u
+// Other Unicode spaces are content, including a full-width space on its own line.
+const MARKDOWN_BLANK = /^[ \t]*$/u
 // The longest link label is 999 characters.
 const LABEL_LIMIT = 1000
 
@@ -80,11 +82,19 @@ export function splitStreamBlocks(source: string): StreamBlock[] | null {
     if (marker?.[0] === '`' && line.slice(line.indexOf(marker) + marker.length).includes('`')) marker = undefined
     if (fence) {
       // Dedenting a container can end its code block; that requires the Markdown parser's container state.
-      if (/\S/u.test(line.slice(0, fence.indent))) return null
+      if (fence.indent > 0 && !MARKDOWN_BLANK.test(line.slice(0, fence.indent))) return null
       if (fence.indent > 0 && line[lead] === '[' && definitionAt(source, offset + lead)) return null
       const closing = fence.marker[0] === '$' ? MATH_FENCE.exec(line)?.[1] : marker
-      if (closing?.[0] === fence.marker[0] && closing.length >= fence.marker.length && line.trim() === closing) fence = undefined
-    } else if (line.trim() === '') {
+      if (
+        closing?.[0] === fence.marker[0]
+        && closing.length >= fence.marker.length
+        && MARKDOWN_BLANK.test(line.slice(lead + closing.length))
+      ) {
+        // Four columns of indentation are code at the top level, but may close a fence in a list.
+        if (!top) return null
+        fence = undefined
+      }
+    } else if (MARKDOWN_BLANK.test(line)) {
       blank = true
     } else {
       const first = line[lead]

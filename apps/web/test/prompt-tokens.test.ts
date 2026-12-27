@@ -1,11 +1,27 @@
 import { conversationToken, dropPosition, insertReference } from '../src/conversation/conversationDraft.ts'
-import { codeContextQuote, codeContextStart } from '@latch-code/protocol'
+import { sessionSourceMarker, sessionSourceTokens, codeContextQuote, codeContextStart } from '@latch-code/protocol'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkill } from '@latch-code/protocol'
 import { promptChips, promptMarks, type PromptCatalogue } from '../src/composer/prompt-tokens.ts'
 import { draftFigures, queuedFigureIssue } from '../src/composer/imageReferences.ts'
 import { currentLocale, setLocale } from '../src/core/i18n.ts'
 import type { DraftAttachment } from '../src/hooks/useAttachments.ts'
+
+it('presents a versioned inspection as one removable, literal-aware source', () => {
+  const scope = { projectId: 'ws_1', sessionId: 'task-1', updatedAt: '2026-12-26T12:34:00.000Z', part: 'summary' as const }
+  const token = sessionSourceMarker(scope, '恢复阅读位置')!
+  expect(sessionSourceTokens(token)).toMatchObject([{ ...scope, title: '恢复阅读位置' }])
+  const pinned = sessionSourceMarker({ ...scope, runId: 'round-2' }, '浏览 @用户 "灵感"')!
+  expect(sessionSourceTokens(pinned)).toMatchObject([{ ...scope, runId: 'round-2', title: '浏览 用户 灵感' }])
+  expect(promptChips(pinned, {})).toMatchObject([{ kind: 'inspection', start: 0, end: pinned.length }])
+  expect(sessionSourceMarker({ ...scope, runId: 'bad\nid' }, 'x')).toBeUndefined()
+  expect(promptChips(token + ' 请核对', {})).toMatchObject([
+    { kind: 'inspection', name: '恢复阅读位置 · 摘要', start: 0, end: token.length },
+  ])
+  expect(promptChips('> ' + token, {})).toHaveLength(0)
+  expect(promptChips(token.replace('part=summary', 'part=admin'), {})).toHaveLength(0)
+  expect(sessionSourceMarker({ ...scope, sessionId: 'hidden\ncommand' }, 'answer')).toBeUndefined()
+})
 
 const codex: PromptCatalogue = {
   commands: [{ name: 'compact', description: '压缩上下文' }, { name: 'usr' }],

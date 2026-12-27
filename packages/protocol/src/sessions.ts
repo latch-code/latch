@@ -12,6 +12,7 @@ import type { GatewayLoss } from './gateway-translations.ts'
 import type { TurnSpend } from './model-usage.ts'
 import type { BoardPlace, BoardPriority } from './board.ts'
 import type { AgentRoomMembership } from './agent-rooms.ts'
+import type { ProjectCoordinatorMembership } from './project-coordinators.ts'
 import type { SessionReviewMembership } from './session-reviews.ts'
 import type { TeamMembership } from './teams.ts'
 import type { SessionWake } from './github.ts'
@@ -306,6 +307,8 @@ export interface DriverTaskSummary {
   reviewOf?: SessionReviewMembership
   /** The Agent Chat Room this backing session belongs to. Host-derived; a driver's claim is dropped. */
   roomOf?: AgentRoomMembership
+  /** A project conversation, separate from both ordinary Code and the Agent's fixed chat. Host-derived. */
+  projectCoordinatorOf?: ProjectCoordinatorMembership
   /** Accumulated model usage reported by the provider or agent. */
   usage?: TokenUsage
   /** L1: Latch asks before each risky tool call. L3: the harness runs unsandboxed (full access). */

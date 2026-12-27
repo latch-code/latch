@@ -2,6 +2,9 @@ import { useRef, useState, type ReactNode } from 'react'
 
 import {
   AGENT_FILE_BYTES,
+  AGENT_PERSONA_FILE_VERSION,
+  responseStyleGuide,
+  voiceStyleGuide,
   fallbackMatrixIcon,
   type AgentExportPreview,
   type AgentImportPreview,
@@ -18,7 +21,7 @@ import { scheduleWords } from './model.ts'
 import { exportFileName, fileMemoryWords, readAgentFileText } from './transfer.ts'
 import { writeFor, type AgentWrites, type WriteState } from './useAgentWrites.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
-import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { currentLocale, defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
@@ -32,7 +35,13 @@ const COPY = defineCopy(
     exportReadFailed: '没有读到要导出的内容，请重试。',
     exportFailed: '没有导出，请重试。',
     export: '导出',
-    exportDetail: '一个文件：名称、职责、指令、头像样式、已保存的记忆和定时。不含模型、项目、技能、密钥和聊天。',
+    exportDetail: '包含名称、职责、角色设置、指令、头像样式、已保存的记忆和定时。不含模型、项目、技能、密钥和聊天。',
+    exportRole: '文件包含角色设置，分享前请核对表达偏好和工作边界。',
+    exportOrder: '文件包含角色设置和回答顺序，需要支持第 2 版格式的 Latch 才能导入。',
+    tone: '沟通风格',
+    response: '回答顺序',
+    voice: '表达偏好',
+    boundaries: '工作边界',
     exported: '已导出',
     notExported: '没有导出',
     notHere: '这台电脑上没有',
@@ -73,7 +82,13 @@ const COPY = defineCopy(
     exportFailed: 'Couldn’t export. Try again.',
     export: 'Export',
     exportDetail:
-      'One file with the name, role, instructions, avatar style, saved memories, and schedules. Models, projects, skills, keys, and chats are excluded.',
+      'Contains the name, role, response settings, instructions, avatar style, saved memories and schedules. Models, projects, skills, keys and chats are excluded.',
+    exportRole: 'Includes role preferences. Check the voice and boundaries before sharing.',
+    exportOrder: 'Includes role preferences and response order. Import requires a version of Latch that reads v2 files.',
+    tone: 'Speaking style',
+    response: 'Response order',
+    voice: 'Voice',
+    boundaries: 'Working boundaries',
     exported: 'Exported',
     notExported: 'Export failed',
     notHere: 'Unavailable on this computer',
@@ -139,6 +154,7 @@ export function ExportPreview({
       <span>
         {COPY.memory} {formatNumber(preview.memories)} {COPY.scheduledSummary} {formatNumber(preview.schedules)}
       </span>
+      {preview.personaVersion && <span>{preview.personaVersion === AGENT_PERSONA_FILE_VERSION ? COPY.exportOrder : COPY.exportRole}</span>}
       {omitted.secretMemories + omitted.secretSchedules > 0 && (
         <StatusWord tone="warn">{COPY.redacted(omitted.secretMemories, omitted.secretSchedules)}</StatusWord>
       )}
@@ -393,6 +409,8 @@ export function ImportPreview({
 }) {
   const saving = write !== null && 'phase' in write && write.phase === 'saving'
   const { agent, memories, schedules } = preview.file
+  const locale = currentLocale().toLowerCase().startsWith('en') ? 'en' : 'zh'
+  const { persona } = agent
   const problem = harnessProblem(preview.harness)
   return (
     <div className="agent-page agent-import" aria-busy={saving || undefined}>
@@ -432,7 +450,37 @@ export function ImportPreview({
           <dt>Harness</dt>
           <dd>{problem ?? preview.harness.label ?? preview.harness.id}</dd>
         </div>
+        {persona?.style && (
+          <div>
+            <dt>{COPY.tone}</dt>
+            <dd>{voiceStyleGuide(persona.style, locale, persona.response).label}</dd>
+          </div>
+        )}
+        {persona?.response && (
+          <div>
+            <dt>{COPY.response}</dt>
+            <dd>{responseStyleGuide(persona.response, locale)}</dd>
+          </div>
+        )}
+        {persona?.voice && (
+          <div>
+            <dt>{COPY.voice}</dt>
+            <dd>
+              <VisibleText text={persona.voice} />
+            </dd>
+          </div>
+        )}
       </dl>
+      {persona?.boundaries && (
+        <section className="agent-form-section" aria-label={COPY.boundaries}>
+          <header>
+            <h3>{COPY.boundaries}</h3>
+          </header>
+          <pre className="agent-import-text">
+            <VisibleText text={persona.boundaries} />
+          </pre>
+        </section>
+      )}
       <section className="agent-form-section" aria-label={COPY.instructions}>
         <header>
           <h3>{COPY.instructions}</h3>

@@ -15,6 +15,7 @@ import {
   UnknownGlyph,
   WaitingGlyph,
 } from '@latch-code/ui'
+import { useProjectDecisionToast } from './useProjectDecisionToast.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { meaningfulQuestionPrompt, QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.tsx'
 import { escapeHiddenCharacters, hasHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
@@ -174,6 +175,7 @@ export function WorkbenchDecision({
   onExpand,
   onOpenSession,
   featured = false,
+  approvalId,
   navigation,
   person: providedPerson,
   origin,
@@ -191,11 +193,13 @@ export function WorkbenchDecision({
   expanded?: boolean
   onExpand?: () => void
   onOpenSession?: (sessionId: string, control: HTMLElement) => void
+  approvalId?: string | undefined
   featured?: boolean
   navigation?: ReactNode
 }) {
   const inRoom = !!task.roomOf && shell.route.entry === 'agents' && shell.route.roomId === task.roomOf.roomId
   const person = providedPerson ?? (inRoom && task.roomOf ? findAgent(shell.snapshot, task.roomOf.agentId) : undefined)
+  const inline = inRoom || !!shell.route.inbox || !!shell.route.projectId
   const visit = inRoom && shell.route.roomDecision?.sessionId === task.id ? shell.route.roomDecision : undefined
   const enabled = shell.connection === 'connected' && shell.access.scopes.has('view')
   const scope = `${shell.snapshot.device.id}:${shell.snapshot.device.dataScope}:${shell.snapshot.device.scopes.join(',')}`
@@ -227,15 +231,17 @@ export function WorkbenchDecision({
     })
     return () => cancelAnimationFrame(frame)
   }, [visit, read.element])
-  const destination = visit?.approvalId ? detail?.approvals.findIndex(item => item.id === visit.approvalId) : undefined
+  const requested = approvalId ?? visit?.approvalId
+  const destination = requested ? detail?.approvals.findIndex(item => item.id === requested) : undefined
   useEffect(() => {
     if (visit) setIndex(destination !== undefined && destination >= 0 ? destination : undefined)
   }, [visit, destination])
   const [writing, setWriting] = useState<{ id: string; step: number; text: string }>()
-  const editing = inRoom && asked && writing?.id === asked.question.id && writing.step === asked.draft.step ? writing : undefined
+  const editing = inline && asked && writing?.id === asked.question.id && writing.step === asked.draft.step ? writing : undefined
   const unknownIndex = detail?.approvals.findIndex(item => shell.statuses.get(item.id)?.uncertain) ?? -1
-  const position = index ?? Math.max(0, unknownIndex)
+  const position = index ?? (destination !== undefined && destination >= 0 ? destination : Math.max(0, unknownIndex))
   const approval = detail?.approvals[Math.min(position, detail.approvals.length - 1)]
+  useProjectDecisionToast(shell, read.element, expanded ? task.id : undefined, approval?.id, asked?.question.id)
   const approvalUnknown =
     unknownIndex >= 0 || shell.snapshot.approvals.some(item => item.sessionId === task.id && shell.statuses.get(item.id)?.uncertain)
   const toolMessage = approval ? detail?.messages.find(message => message.id === toolRowId(approval)) : undefined
@@ -506,7 +512,7 @@ export function WorkbenchDecision({
           canAnswer={canAnswer}
           disabledReason={!enabled ? COPY.answerOffline : COPY.readOnly}
           onOther={
-            inRoom
+            inline
               ? () =>
                   setWriting({ id: asked.question.id, step: asked.draft.step, text: asked.draft.answers[asked.draft.step]?.other ?? '' })
               : openSession
@@ -579,7 +585,7 @@ export function WorkbenchDecision({
           )}
         </div>
       )}
-      {inRoom && shell.actionError?.sessionId === task.id && (
+      {inline && shell.actionError?.sessionId === task.id && (
         <InlineNotice tone="error" secure onClose={() => shell.clearAction(task.id)}>
           {shell.actionError.text}
         </InlineNotice>

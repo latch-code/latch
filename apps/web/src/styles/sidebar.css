@@ -1031,6 +1031,16 @@
  * hover comes back with the pointer's own next move. Focus and open menus still show their actions.
  */
 @media (hover: hover) and (pointer: fine) {
+  /* Native modality makes the backdrop inert. Skip only its invisible row actions, restoring
+   * them before focus returns. Touch rows have persistent controls and stay as drawn. */
+  .app-shell[data-settings-open] .session-actions {
+    content-visibility: hidden;
+  }
+  /* Leave the named buttons in the tab order. Skip the invisible vector paths until the actions are shown. */
+  .shelf-head:not(:hover, :focus-within) .shelf-actions:not(:has([aria-expanded='true'])) .ui-icon,
+  .session-item:not(:hover, :focus-within) .session-actions:not(:has([aria-expanded='true'])) .ui-icon {
+    display: none;
+  }
   .session-list[data-scrolling] .session-item:not(.is-selected, :has([aria-expanded='true'])):hover {
     background: transparent;
   }
@@ -1479,7 +1489,7 @@ button.update-check-item-main:focus-visible {
  * 等你处理's rows from other computers, under a quiet 「其他电脑」: the computer's name with its laptop glyph on the second
  * line. A computer that does not answer is one grey row, 「离线前 N 项」, never in amber: it is not live.
  */
-.other-computers-label {
+.other-computers > .other-computers-label {
   margin: var(--sp-8) 0 var(--sp-2);
   padding: 0 10px;
   color: var(--muted);

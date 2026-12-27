@@ -298,6 +298,7 @@ struct NewSessionSheet: View {
             }
         }
         .onChange(of: choice.workspaceId) { _, new in
+            holdTyped(prompt)
             if fork == nil, choice.ownModel == nil, !PhoneStart.usesServices(harness) {
                 choice.model = PhoneStart.newSessionModel(catalog, harnessId: choice.harnessId, workspaceId: new)
             }
@@ -365,7 +366,7 @@ struct NewSessionSheet: View {
             slash.clear(); mentionState.clearSearch(); draftCommandResult = nil; readingDraftCatalogue = nil
             let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedContent
                 && model.verifiedUntil.map({ $0 > Date() }) == true
-            if !delivered, !starting, sameWindow { model.holdDraft(prompt, for: draftKey) }
+            if !delivered, !starting, sameWindow { model.holdDraft(prompt, for: draftKey, destination: .init(workspaceId: choice.workspaceId)) }
             if !sameWindow, PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {
                 model.dropAttachments(attachKey)
             }
@@ -379,6 +380,9 @@ struct NewSessionSheet: View {
             if let fork {
                 let source = model.detail["summary"]["id"].string == fork.taskId ? model.detail["summary"] : model.summary(of: fork.taskId)
                 choice = fork.choice(catalog, source: source); if prompt.isEmpty { prompt = PhoneForkDraft.prompt }
+            } else if initialChoice == nil, model.hasContentWindow, !model.heldDrafts.text(for: draftKey, visible: true).isEmpty,
+                      let target = model.heldDrafts.startDestination {
+                choice = target.choice(catalog)
             } else { choice = initialChoice ?? PhoneStart.defaults(catalog) }
             if let initialPrompt { _ = model.takeDraft(for: draftKey); prompt = initialPrompt }
             else if let held = model.takeDraft(for: draftKey) { prompt = held }
@@ -459,7 +463,7 @@ struct NewSessionSheet: View {
     private func holdTyped(_ value: String) {
         guard initialized, !delivered, !starting, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
               model.verifiedUntil.map({ $0 > Date() }) == true else { return }
-        model.holdDraft(value, for: draftKey)
+        model.holdDraft(value, for: draftKey, destination: .init(workspaceId: choice.workspaceId))
     }
     private var slashKeys: [String] {
         var keys = mentions.keys + (canStart ? ["submit"] : [])

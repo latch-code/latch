@@ -1,3 +1,4 @@
+import { conflictingAgentName } from './RoleTrial.tsx'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { CustomAgentList, DispatchPreferences, HostCatalog } from '@latch-code/protocol'
@@ -582,6 +583,7 @@ export function AgentForm({
   onReuseRole,
   projectless = false,
   rooms,
+  peers = [],
   chatSource,
   afterSkills,
   afterAdvanced,
@@ -594,6 +596,7 @@ export function AgentForm({
   projectless?: boolean
   /** Joined non-archived room titles for the live `身份.md` preview. */
   rooms?: readonly string[] | undefined
+  peers?: readonly { id: string; name: string; workComputer?: unknown }[]
   chatSource?: SkillChatSource | undefined
   plugins: CustomAgentList['plugins']
   /** Used only for the delete confirmation dialog. */
@@ -727,7 +730,11 @@ export function AgentForm({
   const wakesEnabled = !agent.workComputer && catalog.features?.agentWakes === true
   const showWakes = wakesEnabled && (wakeReadiness(draft) === 'ready' || draft.wakeOn !== undefined)
   const wakeProblem = wakesEnabled ? wakeLabelProblem(draft) : undefined
-  const problem = draft.name.trim() ? (personalSkillProblem(draft.ownSkills ?? []) ?? dispatchProblem ?? wakeProblem) : COPY.nameRequired
+  const nameConflict =
+    !agent.workComputer && draft.name.trim() !== serverBase.name ? conflictingAgentName(draft.name, peers, agent.id) : undefined
+  const problem = draft.name.trim()
+    ? (nameConflict ?? personalSkillProblem(draft.ownSkills ?? []) ?? dispatchProblem ?? wakeProblem)
+    : COPY.nameRequired
   const changed = Object.keys(manualChanges).length > 0
   // Only offline, read-only, or an uncertain (`unknown`) write locks controls; normal saves never dim or block siblings.
   const locked = disabled || settingsQueue.held
@@ -812,6 +819,11 @@ export function AgentForm({
               updateManual({ name: event.target.value })
             }}
           />
+          {nameConflict && (
+            <p className="collab-warn" role="alert">
+              {nameConflict}
+            </p>
+          )}
           <TextField
             label={COPY.duty}
             value={draft.description}
@@ -824,6 +836,18 @@ export function AgentForm({
           />
           {!projectless && !agent.workComputer && (
             <PersonaStudioFields
+              trialAvatar={catalog.features?.agentPersona ? (agent.avatar ?? 'unknown') : undefined}
+              trialAccess={{
+                project: catalog.workspaces.find(p => p.id === draft.defaultProjectId)?.name,
+                dispatch: canInitiateConsultation && draft.canDispatchCode ? (draft.dispatchPreferences?.mode ?? 'smart') : undefined,
+                consult:
+                  !canInitiateConsultation || !draft.consultation || draft.consultation === 'off'
+                    ? 'off'
+                    : draft.consultation === 'local'
+                      ? 'local'
+                      : 'limited',
+                external: !!draft.canReadProjectSessionsExternally,
+              }}
               name={draft.name}
               description={draft.description}
               persona={draft.persona}

@@ -906,11 +906,15 @@ do {
                 knockKey: device.knockKey, identity: keys.identity())
         }
         let candidate = try NativePathCandidate(id: "fixture", kind: .direct) {
-            try await Task.sleep(for: .milliseconds(200))
             return try await NativeHTTPConnection.open(host: "127.0.0.1", port: port, rootSpki: device.rootSpki,
                 knockKey: device.knockKey, identity: keys.identity())
         }
-        let snapshot = try await paths.migrate([unavailable, candidate], workspace: workspace)
+        // Only the initial fallback races a delayed direct. The upgrade below tests a healthy direct.
+        let delayedDirect = try NativePathCandidate(id: candidate.id, kind: .direct) {
+            try await Task.sleep(for: .milliseconds(200))
+            return try await candidate.connect()
+        }
+        let snapshot = try await paths.migrate([unavailable, delayedDirect], workspace: workspace)
         let discoveryEpoch = try await workspace.discoveryEpoch()
         guard snapshot["host"]["native"]["discoveryEpoch"].string == discoveryEpoch else { throw NativeFailure.identityMismatch }
         _ = try await workspace.refreshAddressBook { refreshed in
@@ -967,6 +971,7 @@ do {
             return try await NativeHTTPConnection.open(host: "127.0.0.1", port: port, rootSpki: device.rootSpki,
                 knockKey: device.knockKey, identity: keys.identity())
         }
+        stage = "upgrade-relay"
         _ = try await paths.migrate([relayFallback], workspace: workspace)
         guard await workspace.installedPathKind() == .relay,
               await workspace.installedPathId() == "relay-fallback" else { throw NativeFailure.identityMismatch }
@@ -978,9 +983,11 @@ do {
         guard await paths.upgrade([unreachableDirect], preferredRelay: relayPreferred, workspace: workspace) == true,
               await workspace.installedPathKind() == .relay,
               await workspace.installedPathId() == "relay-preferred" else { throw NativeFailure.identityMismatch }
+        stage = "upgrade-direct"
         guard await paths.upgrade([candidate], preferredRelay: relayFallback, workspace: workspace) == true,
               await workspace.installedPathKind() == .direct,
               await workspace.installedPathId() == "fixture" else { throw NativeFailure.identityMismatch }
+        stage = "book-close"
         await bookOwner.close()
         let delayedGate = FixtureBookGate(), staleUpdates = FixtureCounter()
         let delayed = NativeBookRefresher(workspace: workspace, persist: { _ in try await delayedGate.wait() },

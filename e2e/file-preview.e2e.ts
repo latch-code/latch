@@ -6,7 +6,7 @@ import { strToU8, zipSync } from 'fflate'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { openSession, closeActiveFile, openFileFind, openPanelTab } from './helpers/layout.ts'
+import { openSession, closeActiveFile, noHorizontalOverflow, openFileFind, openPanelTab } from './helpers/layout.ts'
 import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { visualContext, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
@@ -323,34 +323,38 @@ describe('authenticated file column', () => {
       await page.getByRole('button', { name: '预览文件：report.txt', exact: true }).click()
       const preview = page.getByRole('region', { name: '文件预览', exact: true })
       await preview.getByText('second line', { exact: true }).waitFor()
-      await preview.getByRole('button', { name: '文件操作', exact: true }).click()
-      await page.evaluate(() => {
-        const schedule = window.requestAnimationFrame
-        const cancel = window.cancelAnimationFrame
-        const held = new Map<number, FrameRequestCallback>()
-        let id = 1_000_000
-        window.requestAnimationFrame = callback => {
-          held.set(++id, callback)
-          return id
-        }
-        window.cancelAnimationFrame = id => {
-          if (!held.delete(id)) cancel(id)
-        }
-        Object.assign(window, {
-          releaseTextFindFrames() {
-            window.requestAnimationFrame = schedule
-            window.cancelAnimationFrame = cancel
-            for (const callback of held.values()) callback(performance.now())
-            held.clear()
-          },
+      const openWithFindFrameHeld = async () => {
+        await preview.getByRole('button', { name: '文件操作', exact: true }).click()
+        await page.evaluate(() => {
+          const schedule = window.requestAnimationFrame
+          const cancel = window.cancelAnimationFrame
+          const held = new Map<number, FrameRequestCallback>()
+          let id = 1_000_000
+          window.requestAnimationFrame = callback => {
+            held.set(++id, callback)
+            return id
+          }
+          window.cancelAnimationFrame = id => {
+            if (!held.delete(id)) cancel(id)
+          }
+          Object.assign(window, {
+            releaseTextFindFrames() {
+              window.requestAnimationFrame = schedule
+              window.cancelAnimationFrame = cancel
+              for (const callback of held.values()) callback(performance.now())
+              held.clear()
+            },
+          })
         })
-      })
-      // Hold the page's next frame so the person can move focus before the requested autofocus runs.
-      await page.getByRole('menuitem', { name: '查找', exact: true }).dispatchEvent('click')
+        // Hold the page's next frame so the person can move focus before the requested autofocus runs.
+        await page.getByRole('menuitem', { name: '查找', exact: true }).dispatchEvent('click')
+      }
+      const releaseFindFrames = () => page.evaluate(() => (window as unknown as { releaseTextFindFrames(): void }).releaseTextFindFrames())
+      await openWithFindFrameHeld()
       const line = preview.getByLabel('跳到行', { exact: true })
       await line.focus()
       await page.keyboard.press('ControlOrMeta+a')
-      await page.evaluate(() => (window as unknown as { releaseTextFindFrames(): void }).releaseTextFindFrames())
+      await releaseFindFrames()
       await page.keyboard.type('2')
       await expect.poll(() => line.inputValue()).toBe('2')
       expect(await preview.getByRole('searchbox', { name: '查找文件内容', exact: true }).inputValue()).toBe('')
@@ -363,10 +367,18 @@ describe('authenticated file column', () => {
         .toBe(true)
       await openPanelTab(page, '概要')
       await openPanelTab(page, 'report.txt')
-      await openFileFind(page)
+      await preview.getByText('second line', { exact: true }).waitFor()
+      await openWithFindFrameHeld()
       await preview.getByLabel('跳到行', { exact: true }).fill('2')
       await expect.poll(() => preview.locator('.file-line-number').first().innerText()).toBe('2')
-      await closeActiveFile(page)
+      // When the person has moved to the file tab, Delete closes the tab rather than editing the search query.
+      const fileTab = page
+        .getByRole('tablist', { name: '会话面板', exact: true })
+        .getByRole('tab', { selected: true, name: /^report\.txt/u })
+      await fileTab.focus()
+      await releaseFindFrames()
+      expect(await fileTab.evaluate(el => document.activeElement === el)).toBe(true)
+      await page.keyboard.press('Delete')
       await preview.waitFor({ state: 'hidden' })
       await page.getByRole('button', { name: '打开面板', exact: true }).filter({ visible: true }).click()
       const menu = page.getByRole('menu', { name: '打开面板', exact: true })
@@ -380,12 +392,18 @@ describe('authenticated file column', () => {
     }
   })
   for (const [width, height, theme] of [
+    [320, 640, 'dark'],
     [390, 844, 'light'],
     [900, 1000, 'dark'],
     [1440, 1000, 'light'],
   ] as const) {
     it(`reads text, office and CSV through the same column at ${width}px/${theme}`, async () => {
-      const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, locale: 'zh-CN' })
+      const context = await browser.newContext({
+        viewport: { width, height },
+        colorScheme: theme,
+        locale: 'zh-CN',
+        hasTouch: width === 320,
+      })
       context.setDefaultTimeout(15_000)
       const page = await context.newPage()
       try {
@@ -404,10 +422,37 @@ describe('authenticated file column', () => {
         await transcript.getByRole('button', { name: '预览文件：report.txt', exact: true }).click()
         const preview = page.getByRole('region', { name: '文件预览', exact: true })
         await preview.getByText('second line', { exact: true }).waitFor()
-        await openFileFind(page)
+        const search = preview.getByRole('searchbox', { name: '查找文件内容', exact: true })
+        const focusFind = async () => {
+          await openFileFind(page)
+          await expect.poll(() => search.evaluate(el => document.activeElement === el)).toBe(true)
+        }
+        await focusFind()
+        if (width < 768) {
+          const close = preview.getByRole('button', { name: '关闭查找', exact: true })
+          const emptyBox = (await close.boundingBox())!
+          // A filled query also reserves space for its own clear button.
+          await search.fill('second')
+          const box = (await close.boundingBox())!
+          const field = (await search.boundingBox())!
+          expect(box).toEqual(emptyBox)
+          expect(Math.abs(box.y + box.height / 2 - field.y - field.height / 2)).toBeLessThanOrEqual(1)
+          expect(field.width).toBeGreaterThanOrEqual(32)
+          await noHorizontalOverflow(page, preview.locator('.file-find'))
+          await page.screenshot({ path: `test-results/file-preview/find-${width}-${theme}.png`, animations: 'disabled' })
+          if (width === 320) {
+            expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+            await close.tap({ position: { x: 4, y: 4 } })
+          } else await close.click()
+          await search.waitFor({ state: 'hidden' })
+          await focusFind()
+          expect(await search.inputValue()).toBe('')
+        }
         expect(await preview.getByLabel('跳到行', { exact: true }).inputValue()).toBe('1')
         await preview.getByLabel('跳到行', { exact: true }).fill('2')
         await expect.poll(() => preview.getByLabel('跳到行', { exact: true }).inputValue()).toBe('2')
+        await focusFind()
+        expect(await preview.getByLabel('跳到行', { exact: true }).inputValue()).toBe('2')
         if (width === 1440) {
           await writeFile(join(host.workspaceRoot, 'report.txt'), 'updated first\nupdated second\nupdated third')
           await preview.getByText('updated second', { exact: true }).waitFor()

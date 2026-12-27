@@ -733,6 +733,8 @@ export interface PendingSubmission {
   itemId?: string
   /** With `itemId`: the 待办's revision the person saw when sending (`baseRevision`); another is 409 `item-changed`. */
   itemRevision?: number
+  /** A deliberate override of the worktree suggested by a task. Older pending starts omit it. */
+  itemProjectFolder?: true
   /** A new session started from the board's 新建: once the Host takes it, the page stays on the board. Never sent. */
   stay?: true
 }
@@ -804,6 +806,8 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
   if (item.assistantId !== undefined) return null
   for (const field of ['sessionId', 'harnessId', 'workspaceId', 'customAgentId'] as const)
     if (item[field] !== undefined && typeof item[field] !== 'string') return null
+  if (item.itemProjectFolder !== undefined && (item.itemProjectFolder !== true || item.itemId === undefined || item.worktree !== undefined))
+    return null
   // A start of a 待办 sent anywhere else would open a session outside it: dropped rather than retried as `POST /tasks`.
   if (
     item.itemId !== undefined
@@ -928,6 +932,7 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
     ...(typeof item.workspaceId === 'string' ? { workspaceId: item.workspaceId } : {}),
     ...(typeof item.customAgentId === 'string' && item.sessionId === undefined ? { customAgentId: item.customAgentId } : {}),
     ...(typeof item.itemId === 'string' ? { itemId: item.itemId, itemRevision: item.itemRevision as number } : {}),
+    ...(item.itemProjectFolder === true ? { itemProjectFolder: true as const } : {}),
     ...(model ? { model } : {}),
     ...(item.queue === true ? { queue: true as const } : {}),
     ...(item.teamRequest === true ? { teamRequest: true } : {}),
@@ -1092,7 +1097,7 @@ export function submissionRequest(submission: PendingSubmission): { path: string
         ...(submission.workspaceId ? { workspaceId: submission.workspaceId } : {}),
         ...(submission.config?.length ? { config: submission.config } : {}),
         ...(submission.ownModel && !model ? { ownModel: true } : {}),
-        ...(submission.worktree ? { worktree: submission.worktree } : {}),
+        ...(submission.worktree ? { worktree: submission.worktree } : submission.itemProjectFolder ? { worktree: false } : {}),
       },
     }
   }

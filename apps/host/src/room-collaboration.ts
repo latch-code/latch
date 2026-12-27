@@ -1,0 +1,139 @@
+import { z } from 'zod'
+import { AGENT_ROOM_LIMITS, roomQuestions, type AgentRoomMessage, type AgentRoomPlan } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+
+const agentId = z.string().regex(/^(general|agt_[a-f0-9-]{36})$/u)
+const agents = z
+  .array(agentId)
+  .max(AGENT_ROOM_LIMITS.members)
+  .refine(ids => new Set(ids).size === ids.length)
+
+export const roomPlanSchema = z
+  .strictObject({
+    mode: z.enum(['single', 'parallel', 'relay', 'clarify', 'decision']),
+    audience: agents.refine(ids => ids.length > 0),
+    workspaceId: z.string().min(1).max(128).nullable(),
+    responders: agents,
+    excerptOnly: z.literal(true).optional(),
+  })
+  .refine(({ mode, responders, audience }) => {
+    if (!responders.every(id => audience.includes(id))) return false
+    if (mode === 'decision') return responders.length === 0
+    return mode === 'parallel' || mode === 'relay' ? responders.length >= 2 : responders.length === 1
+  })
+
+interface Room {
+  members: readonly { agentId: string }[]
+  workspaceId?: string
+  autoRelay: boolean
+  archived?: true
+  messages: readonly AgentRoomMessage[]
+}
+
+/** A status report that merely addresses the person must not create a new decision. */
+export function asksPerson(text: string, addressed: boolean) {
+  return (
+    addressed
+    && /[?？]|(?:请|需要|等).{0,15}(?:确认|决[定策]|选择|拍板|回复|答复|批准|选一)|怎么(?:做|处理)|\b(?:decide|choose|confirm|which one)\b/iu.test(
+      text,
+    )
+  )
+}
+
+function sameAudience(plan: AgentRoomPlan, room: Room) {
+  return (
+    !room.archived
+    && (room.workspaceId ?? null) === plan.workspaceId
+    && room.members.length === plan.audience.length
+    && room.members.every(m => plan.audience.includes(m.agentId))
+  )
+}
+
+export function validateRoomPlan(
+  plan: AgentRoomPlan,
+  room: Room | undefined,
+  replyToId: string | undefined,
+  isLocal: (id: string) => boolean,
+) {
+  if (!room || !sameAudience(plan, room)) throw new AppError(409, 'project-room-changed', '讨论室的项目或成员已变化，请重新打开后核对。')
+  if (plan.mode === 'relay' && !room.autoRelay)
+    throw new AppError(409, 'room-relay-paused', '接力已暂停。请先恢复接力，或选择其他回应方式。')
+  if (plan.mode === 'decision' || plan.mode === 'clarify') {
+    if (!replyToId || !roomQuestions(room.messages).some(m => m.id === replyToId))
+      throw new AppError(409, 'room-question-changed', '原问题已处理或不可用，请查看最新讨论。')
+  }
+  if (!plan.responders.every(isLocal))
+    throw new AppError(409, 'room-responder-changed', '回应人已不可用。跨电脑投递请从聊天室原输入框发起。')
+}
+
+/** Messages precede their replies. Walk backward only, even for corrupt links. */
+function roomInstructionIndex(messages: readonly AgentRoomMessage[], index: number) {
+  let idx = index
+  while (idx >= 0) {
+    const message = messages[idx]
+    if (message.author.kind === 'person' || !message.triggerMessageId) break
+    while (--idx >= 0 && messages[idx].id !== message.triggerMessageId) {}
+  }
+  return idx
+}
+
+/** A follow-up to a shared excerpt inherits its limits, including repeated clarification and relay turns. */
+export function roomTurnScope(messages: readonly AgentRoomMessage[], triggerId: string) {
+  let i = roomInstructionIndex(
+    messages,
+    messages.findIndex(m => m.id === triggerId),
+  )
+  const original = messages[i]
+  while (i >= 0) {
+    const entry = messages[i]
+    if (entry.plan?.excerptOnly) return { reviewed: true, excerptOnly: true }
+    if (entry.plan?.mode !== 'clarify') return { reviewed: !!original?.plan, excerptOnly: false }
+    while (--i >= 0 && messages[i].id !== entry.replyToId) {}
+    i = roomInstructionIndex(messages, i)
+  }
+  // A missing ancestor cannot establish a broader grant.
+  return { reviewed: true, excerptOnly: true }
+}
+
+/** Retrying a reviewed post can only repeat its failed local reply, within the very same audience. */
+export function checkReviewedRetry(room: Room, messageId: string | undefined, target: string, isLocal: (id: string) => boolean) {
+  const i = messageId ? room.messages.findIndex(m => m.id === messageId) : room.messages.findLastIndex(m => m.author.kind === 'person')
+  if (messageId && i < 0) throw new AppError(409, 'room-question-changed', '原发言已不可用，请查看最新讨论。')
+  const entry = room.messages[i]
+  const root = room.messages[roomInstructionIndex(room.messages, i)]
+  if (!root?.plan) return
+  if (
+    !messageId
+    || !entry
+    || entry.author.kind !== 'agent'
+    || entry.author.agentId !== target
+    || !entry.triggerMessageId
+    || !['failed', 'unknown', 'cancelled'].includes(entry.status ?? '')
+    || !root.plan.responders.includes(target)
+    || !isLocal(target)
+    || !sameAudience(root.plan, room)
+    || room.messages.slice(i + 1).some(m => m.author.kind === 'person' || (m.author.kind === 'agent' && m.author.agentId === target))
+  )
+    throw new AppError(409, 'project-room-changed', '本轮参与人或发言已变化，请重新核对。')
+}
+
+/** Follow the immutable trigger chain. A plan constrains all descendants, even if a reply names another member. */
+export function reviewedRoomTargets(room: Room, replyId: string, mentions: string[], isLocal: (id: string) => boolean): string[] {
+  const messages = room.messages
+  let idx = messages.findIndex(m => m.id === replyId)
+  if (idx < 0) return []
+  const reply = messages[idx]
+  if (reply.author.kind !== 'agent' || reply.asksPerson) return []
+  const agent = reply.author.agentId
+  idx = roomInstructionIndex(messages, idx)
+  if (idx < 0) return []
+  const plan = messages[idx].plan
+  if (!plan) return mentions
+  if (plan.mode !== 'relay' || !sameAudience(plan, room)) return []
+  const pos = plan.responders.indexOf(agent)
+  const next = plan.responders[pos + 1]
+  if (pos === -1 || !next || !isLocal(next)) return []
+  // A newer instruction supersedes this itinerary. Older replies are still shown as history.
+  if (messages.slice(idx + 1).some(m => m.author.kind === 'person' || m.asksPerson)) return []
+  return [next]
+}

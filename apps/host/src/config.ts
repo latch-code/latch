@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises'
+import { chmod, lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { z } from 'zod'
 import {
@@ -24,7 +24,7 @@ import {
   type WorktreeCleanupPolicy,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { setKnownSecrets, syncDirectory } from '@latch-code/core/node-kit'
+import { setKnownSecrets, sha256Hex, syncDirectory } from '@latch-code/core/node-kit'
 import { excludeFromBackup } from './backup.ts'
 import { VOLUME_ID } from './volume-identity.ts'
 
@@ -90,6 +90,24 @@ export interface WorkspaceRecord {
   invalid?: true
 }
 
+/** Only ordinary file browsing can follow an exact re-registration. Never infer continuity from a display name or path alone. */
+async function projectFileIdentity(record: WorkspaceRecord): Promise<string | undefined> {
+  if (record.invalid) return undefined
+  const entries = await Promise.all(
+    record.folders.map(async folder => {
+      const { path } = folder
+      try {
+        const info = await lstat(path, { bigint: true })
+        if (!info.isDirectory() || info.ino === 0n || (await realpath(path)) !== path) return undefined
+        return [path, String(info.dev), String(info.ino), String(info.birthtimeNs)]
+      } catch {
+        return undefined
+      }
+    }),
+  )
+  return entries.includes(undefined) ? undefined : sha256Hex(JSON.stringify([record.name, entries]))
+}
+
 export interface HostSettings {
   version: 1
   defaults: {
@@ -109,6 +127,8 @@ export interface HostSettings {
   plugins: { disabled: string[] }
   /** Owner-added projects. The startup workspace is the implicit `default` and is not stored. */
   workspaces: WorkspaceRecord[]
+  /** Retained even if removal could not be audited. Sessions and pending requests still refer to these IDs. */
+  retiredWorkspaces?: { id: string; files?: string }[]
   agents: AgentRecord[]
   /** Host-level worktree automatic cleanup preferences; defaults applied when absent. */
   worktreeCleanup?: WorktreeCleanupPolicy
@@ -513,13 +533,24 @@ const settingsSchema = z
     retiredAccountDirectories: z.array(accountDirectorySchema).optional(),
     plugins: z.object({ disabled: z.array(z.string().min(1).max(128)).max(256) }).default({ disabled: [] }),
     workspaces: z.array(workspaceSchema).max(100, '项目数量过多').default([]),
+    retiredWorkspaces: z
+      .array(
+        z.object({
+          id: id('已移除的项目标识').refine(value => value !== 'default'),
+          files: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/u)
+            .optional(),
+        }),
+      )
+      .optional(),
     agents: z.array(agentSchema).max(64, 'Agent 数量过多').default([]),
     worktreeCleanup: worktreeCleanupPolicySchema.optional(),
   })
   .superRefine((settings, context) => {
     const duplicate = (values: string[]) => new Set(values).size !== values.length
-    if (duplicate(settings.workspaces.map(item => item.id)))
-      context.addIssue({ code: 'custom', path: ['workspaces'], message: '项目标识不能重复' })
+    if (duplicate([...settings.workspaces.map(item => item.id), ...(settings.retiredWorkspaces?.map(item => item.id) ?? [])]))
+      context.addIssue({ code: 'custom', path: ['workspaces'], message: '项目标识不能重复或重新使用' })
     if (duplicate(settings.workspaces.map(item => item.path)))
       context.addIssue({ code: 'custom', path: ['workspaces'], message: '同一目录不能重复添加' })
     if (duplicate(settings.agents.map(item => item.id)))
@@ -719,13 +750,44 @@ export class HostConfig {
     })
   }
 
+  /** Includes identifiers from installations which predate retirement records in settings. */
+  reservedWorkspaceIds(history: Iterable<string> = []): string[] {
+    return [
+      'default',
+      ...this.hostSettings.workspaces.map(item => item.id),
+      ...(this.hostSettings.retiredWorkspaces?.map(item => item.id) ?? []),
+      ...history,
+    ]
+  }
+
+  async registeredFilesOf(retired: string, primary: string): Promise<WorkspaceRecord | undefined> {
+    const current = this.settings()
+    const identity = current.retiredWorkspaces?.find(item => item.id === retired)?.files
+    const active = identity && current.workspaces.find(item => item.path === primary)
+    if (!active || (await projectFileIdentity(active)) !== identity || current !== this.settings()) return undefined
+    return active
+  }
+
   updateSettings(mutate: (draft: HostSettings) => void, beforePublish?: BeforePublish<HostSettings>): Promise<void> {
     return this.serialize('settings', async () => {
       const draft = structuredClone(this.hostSettings)
       mutate(draft)
+      // Callers edit active projects only. Retired identities belong to the settings store.
+      if (this.hostSettings.retiredWorkspaces) draft.retiredWorkspaces = this.hostSettings.retiredWorkspaces
+      else delete draft.retiredWorkspaces
       const checked = settingsSchema.safeParse(draft)
       if (!checked.success) throw new AppError(400, 'invalid-settings', `设置无效：${issueText(checked.error, false)}`)
       const next = checked.data
+      // Removal and retirement share the same atomic settings commit, on both the Host and the offline CLI.
+      const active = new Set(next.workspaces.map(item => item.id))
+      const removed = this.hostSettings.workspaces.filter(item => !active.has(item.id))
+      if (removed.length) {
+        const retired = (next.retiredWorkspaces ??= [])
+        for (const item of removed) {
+          const files = await projectFileIdentity(item)
+          retired.push({ id: item.id, ...(files ? { files } : {}) })
+        }
+      }
       // Masked from before the file holds them until after the old values are gone.
       maskAgentSecrets([...this.hostSettings.agents, ...next.agents])
       await this.persist(SETTINGS_FILE, next, next, beforePublish, () => {

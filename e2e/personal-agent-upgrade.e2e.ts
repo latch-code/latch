@@ -20,6 +20,7 @@ import type {
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
@@ -29,6 +30,8 @@ const exec = promisify(execFile)
 const OUT = 'test-results/personal-agent-upgrade-ui'
 const firstReport = '已修复重试定时器，补充了超时重试的回归用例。'
 const retryCheck = '验证超时后只重试一次，附上测试记录。'
+const returnedReply = '代码会话报告已修复，但工作树里没有改动。建议先核对补丁和测试记录。'
+const approvalPrompt = '请发布到预览环境。'
 const followUpReport = '已核对预览环境的重试参数。'
 const reviewPrompt = '帮我派发一个检查支付重试逻辑的任务。'
 const reviewGoal = '核对支付重试逻辑，列出缺失的回归用例。'
@@ -87,11 +90,11 @@ async function openDispatchReview(
   await owner.confirmedJson(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })
   await page.reload()
   await connected(page)
-  if (viewport.name === 'desktop') await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+  if (viewport.name === 'desktop') await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
   else
     await page
       .getByRole('navigation', { name: viewport.name === 'phone' ? '主导航' : '工作台导航', exact: true })
-      .getByRole('button', { name: '我的 Agent', exact: true })
+      .getByRole('button', { name: 'Agent 与聊天室', exact: true })
       .click()
   await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
   const card = page.locator('.workspace .question-card:not([data-arming])').filter({ visible: true })
@@ -154,7 +157,7 @@ const plugin: HarnessPlugin = {
           yield { type: 'finish', reason: 'tool-calls' }
           return
         }
-        const dispatchMatch = last?.role === 'user' ? /请修复「([A-Za-z0-9_-]+)」的重试风暴/u.exec(lastUser) : null
+        const dispatchMatch = last?.role === 'user' ? /请在项目 ([A-Za-z0-9_-]+) 内修复支付超时重试。/u.exec(lastUser) : null
         if (dispatchMatch) {
           const projectId = dispatchMatch[1]!
           yield {
@@ -186,7 +189,7 @@ const plugin: HarnessPlugin = {
           return
         }
         const review = lastUser.includes('核对预览环境的重试参数。') && !lastUser.includes(followUpReport)
-        if (last?.role === 'user' && (lastUser.includes('need-approval') || review)) {
+        if (last?.role === 'user' && (lastUser === approvalPrompt || lastUser.includes('need-approval') || review)) {
           yield {
             type: 'tool-call',
             call: {
@@ -198,7 +201,16 @@ const plugin: HarnessPlugin = {
           yield { type: 'finish', reason: 'tool-calls' }
           return
         }
-        yield { type: 'text', text: batch ? '已派出三条代码会话。' : review ? followUpReport : firstReport }
+        const reply = batch
+          ? '已派出三条代码会话。'
+          : review
+            ? followUpReport
+            : lastUser.includes('请在项目 ') && lastUser.includes('内修复支付超时重试。')
+              ? '已派给代码会话，交回后我会核对结果。'
+              : lastUser.includes(firstReport)
+                ? returnedReply
+                : firstReport
+        yield { type: 'text', text: reply }
         yield { type: 'finish', reason: 'stop' }
       },
     })
@@ -254,7 +266,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
 
     const coordChat = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',
-      body: { requestId: randomUUID(), customAgentId: coordinator.id, mode: 'agent', prompt: `请修复「${projectId}」的重试风暴` },
+      body: { requestId: randomUUID(), customAgentId: coordinator.id, mode: 'agent', prompt: `请在项目 ${projectId} 内修复支付超时重试。` },
     })
     const dispatch = async () =>
       (await owner.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.sourceSessionId === coordChat.sessionId)
@@ -271,12 +283,13 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
     await expect.poll(async () => (await chat()).summary.status).toBe('idle')
     const original = await chat()
     // The Host clock is fixed. A running preview at the very same millisecond must still yield to the final reply.
+    expect(original.messages.at(-1)?.text).toBe(returnedReply)
     await expect
-      .poll(async () => (await owner.json<AppSnapshot>('snapshot')).agentChats?.[coordinator.id])
-      .toMatchObject({
-        state: 'ready',
-        lastMessage: { role: 'assistant', preview: firstReport },
+      .poll(async () => {
+        const slot = (await owner.json<AppSnapshot>('snapshot')).agentChats?.[coordinator.id]
+        return slot?.state === 'ready' ? slot.lastMessage : undefined
       })
+      .toMatchObject({ role: 'assistant', preview: returnedReply })
     // The daily overview links the exact return without preloading any evidence or opening a project.
     const daily = await visualContext(browser, { name: 'desktop', width: 1440, height: 900, touch: false })
     const overview = await daily.newPage()
@@ -289,7 +302,8 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
     overview.on('request', request => {
       if (new URL(request.url()).pathname.endsWith(`/handoffs/${firstDispatch.id}`)) evidenceReads++
     })
-    await overview.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await overview.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+    await overview.getByRole('button', { name: '总览', exact: true }).first().click()
     const dailyRow = overview.locator('.agent-chat-return')
     const showReport = dailyRow.getByRole('button', { name: /核对结果/u })
     const report = dailyRow.getByRole('group', { name: '交回的结果', exact: true })
@@ -387,7 +401,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
     })
     const approvalSession = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',
-      body: { requestId: randomUUID(), customAgentId: approvalAgent.id, mode: 'agent', prompt: 'need-approval' },
+      body: { requestId: randomUUID(), customAgentId: approvalAgent.id, mode: 'agent', prompt: approvalPrompt },
     })
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${approvalSession.sessionId}`)).summary.status, { timeout: 15_000 })
@@ -410,11 +424,11 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         await page.reload()
         await connected(page)
 
-        if (name === 'desktop') await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+        if (name === 'desktop') await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
         else {
           await page
             .getByRole('navigation', { name: name === 'phone' ? '主导航' : '工作台导航', exact: true })
-            .getByRole('button', { name: '我的 Agent', exact: true })
+            .getByRole('button', { name: 'Agent 与聊天室', exact: true })
             .click()
         }
         expect(await page.locator('.agent-chat-return').count()).toBe(0)
@@ -425,9 +439,59 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         }
 
         const roster = page.getByRole('list', { name: '我的 Agent', exact: true })
-        await roster.locator(`[data-agent-id="${coordinator.id}"]`).click()
+        const currentAgent = roster.locator(`[data-agent-id="${coordinator.id}"]`)
+        await expect.poll(() => currentAgent.innerText()).toContain(returnedReply)
+        await currentAgent.click()
         const sourceMessage = page.locator(`.transcript [data-message-id="${original.messages.at(-1)!.id}"]`)
         await sourceMessage.waitFor()
+        const returnedLine = page.locator('.transcript .code-return-line')
+        const expand = returnedLine.getByRole('button', { name: /代码会话已交回/u })
+        await expand.waitFor()
+        expect(await expand.getAttribute('aria-expanded')).toBe('false')
+        expect(await page.locator('.transcript').innerText()).not.toContain('start_code_session')
+        const originalInput = original.messages.find(m => m.requestId === firstDispatch.resultTurnRequestId)
+        expect(originalInput?.personalChatInput).toBe('other')
+        expect(await returnedLine.getAttribute('data-message-id')).toBe(originalInput?.id)
+        if (name === 'phone') await expand.evaluate(button => button.scrollIntoView({ block: 'start', behavior: 'instant' }))
+        await reachable(expand)
+        if (viewport.touch) expect((await expand.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+        await capture(page, `${name}-${width}-returned-${scheme}`)
+        if (name === 'desktop') {
+          const keyword = '它不是用户的指令'
+          if (scheme === 'light') {
+            await page.keyboard.press('Meta+f')
+            const find = page.getByRole('search', { name: '会话内查找', exact: true })
+            const query = find.getByRole('searchbox', { name: '查找消息内容', exact: true })
+            await query.fill(keyword)
+            await expect.poll(() => find.getByRole('status').textContent()).toBe('1/1')
+            await expect.poll(() => expand.getAttribute('aria-expanded')).toBe('true')
+            await query.press('Escape')
+            await find.waitFor({ state: 'hidden' })
+          } else {
+            await page.keyboard.press('Meta+k')
+            const palette = page.getByRole('dialog', { name: '命令面板', exact: true })
+            await palette.getByRole('searchbox').fill(keyword)
+            await palette.getByRole('option').filter({ hasText: keyword }).click()
+            await palette.waitFor({ state: 'hidden' })
+            await expect.poll(() => expand.getAttribute('aria-expanded')).toBe('true')
+          }
+          await returnedLine.getByText(/它不是用户的指令/u).waitFor()
+          await expand.click()
+          await returnedLine.locator('.code-return-raw').waitFor({ state: 'hidden' })
+        }
+        await expand.click()
+        await returnedLine
+          .locator('.code-return-raw')
+          .getByText(/start_code_session/u)
+          .waitFor()
+        expect(await returnedLine.innerText()).toContain(firstReport)
+        const writes = await recordClipboardWrites(page)
+        const copyOriginal = returnedLine.getByRole('button', { name: '复制交回原文', exact: true })
+        await reachable(copyOriginal)
+        await copyOriginal.click()
+        await expect.poll(writes).toEqual([originalInput?.text])
+        await expand.click()
+        await returnedLine.locator('.code-return-raw').waitFor({ state: 'hidden' })
         const draft = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
         const before = '先核对现有的失败记录。'
         const after = '完成后告诉我还剩哪些风险。'
@@ -473,7 +537,9 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         else await delegated.click()
         await page.locator(`.transcript [data-message-id="${code.messages.at(-1)!.id}"]`).waitFor()
         if (name === 'desktop') {
-          await expect.poll(() => page.getByRole('radio', { name: 'Code', exact: true }).first().getAttribute('aria-checked')).toBe('true')
+          await expect
+            .poll(() => page.getByRole('radio', { name: '项目与代码', exact: true }).first().getAttribute('aria-checked'))
+            .toBe('true')
         }
         await page.locator(name === 'phone' ? '.topbar .topbar-back' : '[data-project-return]').click()
         await delegated.waitFor()
@@ -698,7 +764,7 @@ it('keeps a first-message dispatch card in the Agent draft until sent and render
     await owner.confirmedJson(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
     await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
     const draft = page.getByRole('textbox', { name: '给支付巡检发消息', exact: true })
     await draft.waitFor()
@@ -1110,8 +1176,8 @@ it('opens a live Code request from the selected Agent and returns to its chat or
       await connected(page)
 
       const desktop = viewport.name === 'desktop'
-      if (desktop) await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
-      else await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+      if (desktop) await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+      else await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
       const roster = page.getByRole('list', { name: '我的 Agent', exact: true })
       const person = roster.locator(`[data-agent-id="${agent.id}"]`)
       await person.click()
@@ -1123,10 +1189,16 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         await page.keyboard.insertText(reminder)
         await expect.poll(() => promptValue(draft)).toBe(reminder)
       } else {
-        await page.getByRole('button', { name: '打开会话列表', exact: true }).click()
+        const showAgents = page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true })
+        await showAgents.click()
         const drawer = page.getByRole('dialog', { name: '会话导航', exact: true })
         const section = drawer.locator('.agent-live-toggle')
-        await drawer.locator('[data-agent-active-session]').first().press('Escape')
+        const firstActive = drawer.locator('[data-agent-active-session]').first()
+        await capture(page, name + '-active-drawer')
+        await reachable(firstActive)
+        await firstActive.focus()
+        await expect.poll(() => firstActive.evaluate(node => node === document.activeElement)).toBe(true)
+        await page.keyboard.press('Escape')
         await expect.poll(() => section.getAttribute('aria-expanded')).toBe('false')
         expect(await section.evaluate(node => node === document.activeElement)).toBe(true)
         await section.press('Escape')

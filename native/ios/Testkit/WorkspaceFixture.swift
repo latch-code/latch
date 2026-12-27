@@ -140,6 +140,11 @@ import LatchNativeCore
             _ = try await workspace.verify()
             return try await workAgentRetryFixture(workspace, agent: agent, item: item)
         }
+        if let project = input["desk"] as? String, let agent = input["deskAgent"] as? String,
+           let transport = transports.latest?.epoch {
+            let access = NativeFileAccess(lease: try await workspace.verify(), transport: transport)
+            return try await exerciseProject(workspace, project, agent, access)
+        }
         if let project = input["mentionProject"] as? String, let transport = transports.latest?.epoch {
             let access = NativeFileAccess(lease: try await workspace.verify(), transport: transport)
             let live = try await workspace.snapshot(), scope = PhoneMentionScope.project(workspace: project, harness: "standard")
@@ -499,4 +504,277 @@ import LatchNativeCore
     } catch {
         await workspace.closeOpening(); await vault.lock(); throw error
     }
+}
+
+private func exercisesProjectProgress(_ view: NativeJSON) throws -> Bool {
+    let head = "\"pj-" + String(repeating: "a", count: 32) + "-"
+    var current = view.object
+    current["readTag"] = .string(head + String(repeating: "b", count: 32) + "\"")
+    let rows = view["messages"].array
+    func tail(_ words: String) -> NativeJSON {
+        .object(["id": .string("reply"), "role": .string("assistant"), "streaming": .bool(true), "text": .string(words)])
+    }
+    current["messages"] = .array(rows + [tail("一")])
+    let previous = NativeJSON.object(current)
+    var patch = current
+    patch["progress"] = .bool(true)
+    patch["readTag"] = .string(head + String(repeating: "c", count: 32) + "\"")
+    patch["messages"] = .array([tail("一二")])
+    let resolved = try PhoneProject.resolved(.object(patch), previous: previous)
+    guard resolved["messages"].array == rows + [tail("一二")], resolved["memories"] == view["memories"] else { return false }
+    func rejected(_ key: String, _ value: NativeJSON) -> Bool {
+        var changed = patch
+        changed[key] = value
+        return (try? PhoneProject.resolved(.object(changed), previous: previous)) == nil
+    }
+    var lead = patch["coordinator"]!.object
+    var active = lead
+    active["status"] = .string("running")
+    active["runId"] = .string("original-run")
+    guard PhoneProject.StopTarget(.object(lead)) == nil, let stop = PhoneProject.StopTarget(.object(active)),
+          stop.run == "original-run", stop.session == active["sessionId"]?.string else { return false }
+    active["runId"] = .string("newer-run")
+    guard PhoneProject.StopTarget(.object(active)) != stop else { return false }
+    active.removeValue(forKey: "runId")
+    guard PhoneProject.StopTarget(.object(active)) == nil else { return false }
+    lead["runId"] = .string("another-run")
+    return rejected("projectId", .string("other")) && rejected("milestone", .null)
+        && rejected("coordinator", .object(lead)) && rejected("messages", .array([tail("一"), tail("二")]))
+}
+
+@MainActor private func exerciseProjectProposal(_ workspace: NativeWorkspace, _ current: PhoneProject, _ first: NativeJSON,
+                                               _ access: NativeFileAccess) async throws -> Bool {
+    func visible(_ snapshot: NativeJSON) -> PhoneWorkProposalSummary? {
+        let board = PhoneBoardSnapshot(snapshot: snapshot, privateAllowed: true, windowOpen: true)
+        let cards = current.cards(board, tasks: snapshot["tasks"].array)
+        return cards.compactMap { if case let .proposal(row) = $0 { return row }; return nil }.first
+    }
+    guard let pending = visible(first), pending.entries.map(\.index) == [1, 2], pending.entries.allSatisfy({ $0.prompt == nil }) else {
+        return false
+    }
+    let raw = try await workspace.readWork(.proposal(pending.id), on: access.transport)
+    let full = try PhoneWorkProposalDetail(raw, proposalId: pending.id, privateAllowed: true)
+    guard let review = full.proposal.scoped(to: current.id), let entry = review.entries.first, entry.prompt == "核对手机重试" else { return false }
+    let edits: [NativeJSON] = [.object(["index": .number(Double(entry.index)), "projectId": .string(current.id),
+                                       "title": .string(entry.title), "prompt": .string("核对手机重试")])]
+    let change = PhoneWorkChange.acceptProposal(proposal: pending.id, revision: pending.revision, entries: edits, project: current.id)
+    let write = try change.request()
+    guard PhoneWorkChange(write) == change,
+          (try? PhoneWorkChange.acceptProposal(proposal: pending.id, revision: pending.revision, entries: edits, project: "another").request()) == nil,
+          (try? PhoneWorkChange.dismissProposal(proposal: pending.id, revision: pending.revision, entries: nil, project: current.id).request()) == nil,
+          !change.confirmed(by: raw, requestId: write.requestId) else { return false }
+    let answer = try await workspace.submit(write)
+    let again = try await workspace.submit(write)
+    guard answer["proposal"] == again["proposal"], change.confirmed(by: answer, requestId: write.requestId),
+          let remaining = visible(try await workspace.snapshot()), remaining.entries.map(\.index) == [2] else { return false }
+    let ignore = PhoneWorkChange.dismissProposal(proposal: remaining.id, revision: remaining.revision, entries: [2], project: current.id)
+    let dismissal = try ignore.request()
+    guard PhoneWorkChange(dismissal) == ignore else { return false }
+    let result = try await workspace.submit(dismissal)
+    let replay = try await workspace.submit(dismissal)
+    let after = try await workspace.snapshot()
+    let states = after["workProposals"].array.first?["entries"].array.compactMap { $0["state"].string }
+    return ignore.confirmed(by: result, requestId: dismissal.requestId) && result["proposal"] == replay["proposal"]
+        && visible(after) == nil && states == ["pending", "accepted", "dismissed"]
+}
+
+@MainActor private func exerciseSessionFollow(_ workspace: NativeWorkspace, _ id: String, _ agent: String) async throws -> Bool {
+    let initial = try await workspace.snapshot()
+    let start = PhoneStart.Destination(workspaceId: id).choice(initial["catalog"])
+    let fields = PhoneStart.fields(initial["catalog"], choice: start, prompt: "只读检查工作区")
+    let started = try await workspace.submit(NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fields))
+    guard let session = started["sessionId"].string else { throw FixtureStage(name: "follow-session") }
+    var current = try await workspace.snapshot()
+    for _ in 0..<100 {
+        if let task = current["tasks"].array.first(where: { $0["id"].string == session }),
+           task["status"].string != "running", task["runId"].string != nil { break }
+        try await Task.sleep(for: .milliseconds(50))
+        current = try await workspace.snapshot()
+    }
+    guard let source = PhoneSessionFollows.list(current, owner: agent)?.available.first(where: { $0.id == session }),
+          source.row.reference.project == id else { throw FixtureStage(name: "follow-source") }
+    let follow = try PhoneSessionFollows.start(source, owner: agent, events: "both", duration: "manual", snapshot: current)
+    guard try await !workspace.followRecorded(follow) else { throw FixtureStage(name: "follow-before") }
+    do {
+        _ = try await workspace.submit(follow)
+        throw FixtureStage(name: "follow-missing-fault")
+    } catch NativeFailure.resultUnknown {}
+    let retained = try await workspace.pendingWrites()
+    guard let pending = retained.first(where: { $0.requestId == follow.requestId }), pending.body == follow.body,
+          try await workspace.followRecorded(pending) else { throw FixtureStage(name: "follow-unknown") }
+    let replay = try await workspace.submit(pending, mustBePending: true)
+    let after = try await workspace.snapshot()
+    guard replay["recorded"].bool, try await workspace.pendingWrites().isEmpty,
+          let watching = PhoneSessionFollows.list(after, owner: agent), let row = watching.follows.first,
+          watching.follows.count == 1, row.sessions.map({ $0.id }) == [session], row.notices.isEmpty,
+          !watching.available.contains(where: { $0.id == session }), PhoneAgents.withoutPrivate(after)["sessionFollows"] == .null,
+          (try? PhoneSessionFollows.start(source, owner: agent, events: "result", duration: "once", snapshot: after)) == nil
+    else { throw FixtureStage(name: "follow-recorded") }
+    var narrowed = after.object, device = after["device"].object
+    device["dataScope"] = .string("files")
+    narrowed["device"] = .object(device)
+    guard PhoneSessionFollows.list(.object(narrowed), owner: agent) == nil,
+          (try? PhoneSessionFollows.change(row, snapshot: .object(narrowed))) == nil else { throw FixtureStage(name: "follow-privacy") }
+    let stop = try PhoneSessionFollows.change(row, snapshot: after)
+    let receipt = try await workspace.submit(stop)
+    let fresh = try await workspace.snapshot()
+    return PhoneSessionFollows.confirms(stop, with: receipt) && !PhoneSessionFollows.confirms(follow, with: receipt)
+        && PhoneSessionFollows.list(fresh, owner: agent)?.follows.isEmpty == true
+}
+
+@MainActor private func exerciseProject(_ workspace: NativeWorkspace, _ id: String, _ agent: String,
+                                        _ access: NativeFileAccess) async throws -> [String: Any] {
+    func current(_ snapshot: NativeJSON) throws -> PhoneProject {
+        guard PhoneProject.offered(snapshot), let row = PhoneProject.all(snapshot).first(where: { $0.id == id }) else {
+            throw FixtureStage(name: "project-missing")
+        }
+        return row
+    }
+    let first = try await workspace.snapshot()
+    let original = try current(first)
+    let start = PhoneStart.Destination(workspaceId: id).choice(first["catalog"])
+    var inaccessible = first.object, offlineCatalog = first["catalog"].object
+    offlineCatalog["workspaces"] = .array([.object(["id": .string(id), "unavailable": .string("找不到项目文件夹")])])
+    inaccessible["catalog"] = .object(offlineCatalog)
+    guard original.available, start.workspaceId == id, start.harnessId != nil, PhoneStart.blocker(first["catalog"], choice: start) == nil,
+          (try current(.object(inaccessible))).available == false,
+          PhoneStart.blocker(.object(offlineCatalog), choice: start) != nil,
+          PhoneStart.blocker(.null, choice: start) != nil else { throw FixtureStage(name: "project-start") }
+    let list = PhoneProject.Directory(first)
+    let pins = try await workspace.pinProject(id, enabled: true, transport: access.transport)
+    let againPinned = try await workspace.pinProject(id, enabled: true, transport: access.transport)
+    let savedPins = try await workspace.projectPins()
+    let other = PhoneProject.Pins(["default", "other", id, id, "../invalid"])
+    let long = PhoneProject.Pins((0..<200).map { "w" + String($0) })
+    guard long.ids.count == 128, long.setting("w190", enabled: true).ids == ["w190"] + long.ids.dropLast(),
+          long.setting("w18", enabled: true).ids == ["w18"] + long.ids.filter({ $0 != "w18" }) else {
+        throw FixtureStage(name: "project-pin-order")
+    }
+    guard pins == againPinned, pins == savedPins, pins.ids == [id] else { throw FixtureStage(name: "project-pin-storage") }
+    guard list[id] == original, other.ids == ["other", id],
+          other.available(in: list).contains(original),
+          list.remaining(shelves: [], query: " " + original.name + " ").contains(original),
+          (try? await workspace.pinProject("default", enabled: true, transport: access.transport)) == nil,
+          try await workspace.pinProject(id, enabled: false, transport: access.transport).ids.isEmpty
+    else { throw FixtureStage(name: "project-pins") }
+    let reviewedPlan = try await exerciseProjectProposal(workspace, original, first, access)
+    let followVerified = try await exerciseSessionFollow(workspace, id, agent)
+    let empty = try await workspace.projectDetail(original, access: access)
+    let preview = try await workspace.projectRole(original, agent: agent, access: access)
+    let bind = try original.write(.bind(agent, personal: false, mode: "smart", publication: .release(preview)), detail: empty, snapshot: first)
+    _ = try await workspace.submit(bind)
+    let automatic = try await workspace.snapshot()
+    let beforeChange = try await workspace.projectDetail(current(automatic), access: access)
+    inaccessible["projectCoordinators"] = automatic["projectCoordinators"]
+    inaccessible["customAgents"] = .array([])
+    let offline = try current(.object(inaccessible))
+    let tighten = try offline.write(.requireConfirmation, detail: beforeChange, snapshot: .object(inaccessible))
+    let narrow = try NativeJSON.decode(tighten.body)
+    let change = try await workspace.submit(tighten)
+    var stale = change.object
+    stale["revision"] = beforeChange["revision"]
+    var missing = change.object
+    missing["auditMissing"] = .bool(false)
+    guard Set(narrow.object.keys) == ["dispatchMode", "requestId", "baseRevision"], narrow["dispatchMode"].string == "always",
+          !PhoneProject.confirms(tighten, with: .object(stale), in: automatic),
+          !PhoneProject.confirms(tighten, with: .object(missing), in: automatic),
+          (try? offline.write(.bind(agent, personal: false, mode: "defaults"), detail: beforeChange, snapshot: .object(inaccessible))) == nil
+    else { throw FixtureStage(name: "project-confirmation") }
+    let bound = try await workspace.snapshot()
+    let project = try current(bound)
+    let titles = ["ses_here": "Here", "itm_review": "Todo", "ses_done": "Done"]
+    let mentionText = "Check #ses_here, #ses_here, #ses_here_more and #itm_review. #ses_hidden"
+    let mention = PhoneProject.references(.object(["role": .string("assistant"), "text": .string(mentionText)]), visible: titles)
+    let outside: NativeJSON = .object(["role": .string("user"), "text": .string(mentionText), "outside": .bool(true),
+                                       "returnedSessionId": .string("ses_done")])
+    guard mention.ids == ["ses_here", "itm_review"], mention.text == "Check #1, #1, #ses_here_more and #2. #ses_hidden",
+          PhoneProject.references(outside, visible: titles).ids == ["ses_done"],
+          PhoneProject.references(outside, visible: ["ses_here": "Here"]).ids.isEmpty,
+          PhoneProject.references(outside, visible: titles).text == mentionText else { throw FixtureStage(name: "project-reference") }
+    let role = try await workspace.projectDetail(project, access: access)
+    var pending = role.object, coordinator = role["coordinator"].object
+    coordinator["startPending"] = .bool(true)
+    pending["coordinator"] = .object(coordinator)
+    let abandoned = try project.write(.abandonStart, detail: .object(pending), snapshot: bound)
+    var limited = bound.object, device = bound["device"].object
+    device["dataScope"] = .string("files")
+    limited["device"] = .object(device)
+    let recovered = try NativeJSON.decode(abandoned.body)
+    let confirmed = NativeJSON.object(["requestId": .string(abandoned.requestId), "revision": role["revision"]])
+    guard role["coordinator"]["dispatchMode"].string == "always", role["milestone"] == beforeChange["milestone"],
+          PhoneProject.confirms(abandoned, with: confirmed, in: bound),
+          (try? offline.write(.requireConfirmation, detail: beforeChange, snapshot: .object(limited))) == nil,
+          abandoned.path == project.path + "/retire", recovered["abandonStart"] == .bool(true),
+          (try? project.write(.retire, detail: .object(pending), snapshot: bound)) == nil,
+          (try? project.write(.message("blocked"), detail: .object(pending), snapshot: bound)) == nil,
+          (try? project.write(.abandonStart, detail: .object(pending), snapshot: .object(limited))) == nil,
+          (try? project.write(.abandonStart, detail: role, snapshot: bound)) == nil else { throw FixtureStage(name: "project-abandon") }
+    let malformed = try NativePendingWrite(method: .put, path: project.path, fields: [
+        "baseRevision": role["revision"], "goal": .string("new"), "agentId": .string(agent),
+    ])
+    var rejected = false
+    do { _ = try await workspace.submit(malformed) } catch { rejected = (error as? NativeFailure) == .forbidden }
+    let note = try project.write(.remember("仅本项目使用"), detail: role, snapshot: bound)
+    _ = try await workspace.submit(note)
+    let saved = try await workspace.snapshot()
+    let updated = try current(saved)
+    let detail = try await workspace.projectDetail(updated, access: access)
+    let message = try updated.write(.message("iOS 项目统筹验证"), detail: detail, snapshot: saved)
+    let receipt = try await workspace.submit(message)
+    let replay = try await workspace.submit(message)
+    let result = try await workspace.snapshot()
+    let final = try current(result)
+    var mismatch = receipt.object
+    mismatch["sessionId"] = .string("other")
+    guard PhoneProject.confirms(message, with: receipt, in: result),
+          !PhoneProject.confirms(message, with: .object(mismatch), in: result) else { throw FixtureStage(name: "project-receipt") }
+    var view = try await workspace.projectDetail(final, access: access)
+    for _ in 0..<100 {
+        guard view["coordinator"]["status"].string == "running" else { break }
+        try await Task.sleep(for: .milliseconds(50))
+        view = try await workspace.projectDetail(final, access: access)
+    }
+    guard view["coordinator"]["status"].string == "idle" else { throw FixtureStage(name: "project-settlement") }
+    let retire = try final.write(.retire, detail: view, snapshot: result)
+    _ = try await workspace.submit(retire)
+    let renewed = try current(try await workspace.snapshot())
+    let next = try await workspace.projectDetail(renewed, access: access)
+    guard let prior = PhoneProject.Page.history(next, full: true).first else { throw FixtureStage(name: "project-history") }
+    let past = try await workspace.projectDetail(renewed, page: prior, access: access)
+    var pinned = past.object
+    pinned["hasOlder"] = .bool(true)
+    pinned["messages"] = .array(Array(past["messages"].array.suffix(1)))
+    guard let before = PhoneProject.Page.older(.object(pinned)) else { throw FixtureStage(name: "project-older") }
+    let previous = try await workspace.projectDetail(renewed, page: before, access: access)
+    let plain = PhoneAgents.withoutPrivate(result)
+    var changed = view.object
+    var privateRole = view["coordinator"].object
+    privateRole["sharePersonalMemory"] = .bool(true)
+    changed["coordinator"] = .object(privateRole)
+    let roots = try await workspace.fileDirectory(project: id, harness: "standard", folder: PhoneFileFolder(), access: access)
+    guard let root = roots.roots.first else { throw FixtureStage(name: "project-file-root") }
+    let folder = PhoneFileFolder(root: root.id)
+    let files = try await workspace.fileDirectory(project: id, harness: "standard", folder: folder, access: access)
+    guard files.entries.contains(where: { $0.name == "项目记录.md" }) else { throw FixtureStage(name: "project-file-list") }
+    let reference = try await workspace.projectFile(id, harness: "standard", folder: folder, name: "项目记录.md", access: access)
+    guard let file = reference["files"].array.first?["file"], let handle = file["handle"].string,
+          let etag = file["etag"].string, let size = file["size"].integer else { throw FixtureStage(name: "project-file-reference") }
+    let text = try await workspace.fileBytes(handle: handle, etag: etag, offset: 0, count: Int(size), access: access)
+    await workspace.invalidateContentWindow(access.lease)
+    let closed = (try? await workspace.projectDetail(renewed, access: access)) == nil
+    let closedPage = (try? await workspace.projectDetail(renewed, page: prior, access: access)) == nil
+    let closedRole = (try? await workspace.projectRole(renewed, agent: agent, access: access)) == nil
+    return [
+        "text": String(decoding: text, as: UTF8.self), "windowClosed": closed && closedPage && closedRole,
+        "released": preview.content == "先列出需要核对的结论" && role["coordinator"]["sharedRole"].string == "current",
+        "archived": previous["messages"].array.first?["text"].string == "iOS 项目统筹验证"
+            && past["memories"].array.isEmpty && next["messages"].array.isEmpty && !prior.accepts(next, full: true),
+        "sameReceipt": receipt == replay && receipt["sessionId"] == view["coordinator"]["sessionId"],
+        "progress": try exercisesProjectProgress(view), "reviewedPlan": reviewedPlan, "followVerified": followVerified,
+        "remembered": view["memories"].array.first?["text"].string == "仅本项目使用",
+        "requestRejected": rejected,
+        "staleRefused": !final.accepts(empty, full: true),
+        "protected": !final.accepts(.object(changed), full: false),
+        "noLeak": plain["projectCoordinators"] == .null && !plain["tasks"].array.contains(where: { $0["id"] == receipt["sessionId"] }),
+    ]
 }

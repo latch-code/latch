@@ -62,7 +62,7 @@ export function findApp(snapshot: AppSnapshot, pluginId: string, appId: string):
 }
 
 /** 「来自 <页面名>」 for a session a page started; the plugin's name when the page is gone. */
-export function originTitle(task: Pick<TaskSummary, 'origin'>, snapshot: AppSnapshot): string | undefined {
+export function originTitle(task: Pick<TaskSummary, 'origin'>, snapshot: Pick<AppSnapshot, 'apps'>): string | undefined {
   const origin = task.origin?.app
   if (!origin) return undefined
   const page = snapshot.apps?.find(item => appRef(item) === origin)

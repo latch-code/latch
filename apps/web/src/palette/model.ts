@@ -13,6 +13,7 @@ const COPY = defineCopy(
     recent: '最近会话',
     commands: '命令',
     sessions: '会话',
+    projects: '项目',
     remote: '其他电脑',
     partialSessions: '只显示了部分会话，请缩小搜索范围。',
     agents: '我的 Agent',
@@ -32,6 +33,7 @@ const COPY = defineCopy(
     recent: 'Recent sessions',
     commands: 'Commands',
     sessions: 'Sessions',
+    projects: 'Projects',
     remote: 'Other computers',
     partialSessions: 'Showing some sessions. Narrow your search.',
     agents: 'My Agents',
@@ -229,6 +231,7 @@ export function paletteGroups({
   recent,
   sessions,
   matchedSessions: pinned = false,
+  projects = [],
   files,
   agents,
   myAgents = [],
@@ -243,6 +246,7 @@ export function paletteGroups({
   /** Sessions and computers have already been matched and pinned to their shown positions. */
   matchedSessions?: boolean
   sessions: readonly PaletteEntry[]
+  projects?: readonly PaletteEntry[]
   files?: PaletteSearchState | undefined
   agents: readonly PaletteEntry[]
   /** 我的 Agent, each opening its page. */
@@ -273,6 +277,7 @@ export function paletteGroups({
     return [sessionGroup(COPY.recent, [...recent]), { label: COPY.commands, rows: commands.filter(command => command.root) }].filter(shown)
   const matchedSessions = pinned ? sessions : matchEntries(sessions, typed)
   const elsewhere = pinned ? remote : matchEntries(remote, typed)
+  const matchedProjects = matchEntries(projects, typed)
   const settingsGroup = { label: COPY.settings, rows: matchEntries(settings, typed) }
   const commandsGroup = { label: COPY.commands, rows: matchEntries(commands, typed) }
   // A section found only by a word on its page (密度 under 外观) stays below a command named by the words.
@@ -282,6 +287,11 @@ export function paletteGroups({
     {
       ...sessionGroup(COPY.sessions, matchedSessions.slice(0, SESSION_ROWS)),
       notes: matchedSessions.length > SESSION_ROWS ? [{ text: COPY.partialSessions }] : [],
+    },
+    {
+      label: COPY.projects,
+      rows: matchedProjects.slice(0, SESSION_ROWS),
+      notes: matchedProjects.length > SESSION_ROWS ? [{ text: COPY.partialMessages }] : [],
     },
     {
       label: COPY.remote,

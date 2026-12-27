@@ -8,6 +8,7 @@ import { shellComputers } from '../core/shell.ts'
 import type { useHarness } from '../core/useHarness.ts'
 import { HistoryWritesProvider } from '../history/useImport.tsx'
 import { ModelSpendWritesProvider } from '../settings/modelSpendWrites.tsx'
+import { GitWritesProvider } from '../panel/gitWrites.tsx'
 import { AppShell } from './AppShell.tsx'
 
 // Load all workbench stylesheets upfront inside their declared `@layer app.*` sub-layers so opening Settings, panels,
@@ -27,6 +28,7 @@ import '../styles/lazy/agent-today.css'
 import '../styles/lazy/agent-learning.css'
 import '../styles/lazy/agent-evidence.css'
 import '../styles/lazy/agent-rooms.css'
+import '../styles/lazy/collaboration.css'
 import '../styles/lazy/external-messages.css'
 import '../styles/lazy/apps.css'
 import '../styles/lazy/documents.css'
@@ -75,7 +77,9 @@ function StageLayer({ entry }: { entry: HostLiveEntry }) {
   return (
     <HostScope api={entry.api}>
       <HistoryWritesProvider snapshot={entry.snapshot}>
-        <AppShell layer harness={entry.harness} snapshot={entry.snapshot} />
+        <GitWritesProvider snapshot={entry.snapshot}>
+          <AppShell layer harness={entry.harness} snapshot={entry.snapshot} />
+        </GitWritesProvider>
       </HistoryWritesProvider>
     </HostScope>
   )
@@ -98,7 +102,9 @@ export function AuthenticatedShell({ harness, snapshot }: { harness: ReturnType<
       <ModelSpendWritesProvider>
         <HostScope api={pageApi}>
           <HistoryWritesProvider snapshot={snapshot}>
-            <AppShell harness={harness} snapshot={snapshot} stage={<StageLayers />} />
+            <GitWritesProvider snapshot={snapshot}>
+              <AppShell harness={harness} snapshot={snapshot} stage={<StageLayers />} />
+            </GitWritesProvider>
             <ShellRemoteProjectPortal />
           </HistoryWritesProvider>
         </HostScope>

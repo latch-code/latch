@@ -1,3 +1,4 @@
+import { WORK_NAV } from './SpaceNav.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { Icon, type IconComponent, CodeGlyph, PluginsGlyph, SettingsGlyph } from '@latch-code/ui'
@@ -44,7 +45,7 @@ export function PhoneTabBar({ shell }: { shell: ShellState }) {
               }
             }}>
             <Icon icon={TABS[entry]} size={20} solid={route.entry === entry} />
-            <span>{entry === 'sessions' ? 'Code' : SHELL_COPY[entry]}</span>
+            <span>{entry === 'sessions' ? WORK_NAV.project : entry === 'agents' ? WORK_NAV.agents : SHELL_COPY[entry]}</span>
             {waits && <span className="phone-tab-dot" aria-hidden="true" />}
           </button>,
         ]

@@ -41,7 +41,7 @@ async function closeHost(fixture: TestHost): Promise<void> {
 }
 
 async function openAgentChat(page: Page, agentId: string): Promise<void> {
-  await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+  await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
   await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agentId}"]`).click()
 }
 
@@ -70,7 +70,7 @@ async function acceptTodo(page: Page, owner: TestDevice, task: TaskDetail, obser
   expect(proposal?.from.messageId === task.messages.find(message => message.role === 'user')!.id).toBe(true)
   expect((await snapshot(owner)).items?.length ?? 0).toBe(0)
 
-  await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
+  await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).first().click()
   await switchView(page, 'board')
   await page.locator(`.work-board-card[data-work-proposal="${proposal!.id}"]`).getByRole('button', { name: '审阅', exact: true }).click()
   const review = page.getByRole('dialog', { name: '审阅提议', exact: true })

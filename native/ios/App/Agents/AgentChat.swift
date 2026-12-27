@@ -301,11 +301,14 @@ struct AgentChat: View {
                             } == true
                             let awaited = detail == .null && reading
                                 && listed["harnessId"].string == "standard" && listed["mode"].string != "chat"
-                            if !controls.isEmpty || awaited {
+                            let follows = shown != nil && shown == PhoneAgentChat.session(model.snapshot, owner: id)
+                                && model.transportReady && model.hasContentWindow && PhoneSessionFollows.permitted(model.snapshot, owner: id)
+                            if !controls.isEmpty || awaited || follows {
                                 HStack {
                                     ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 44).contentShape(Rectangle())) })
                                         .disabled(!model.canRun)
                                     Spacer(minLength: 0)
+                                    if follows, let shown { AgentFollowButton(owner: id, chat: shown) }
                                 }
                                 .frame(minHeight: 44)
                                 .padding(.horizontal, 16)

@@ -8,6 +8,7 @@ import {
   PROJECT_SESSIONS_TOOL_NAME,
   TEAM_LIMITS,
   type AgentMention,
+  type ProjectCoordinatorMembership,
   type GitHubItemRef,
   type TaskSummary,
   type consultationScope,
@@ -35,7 +36,8 @@ export function isCodeDispatchTool(name: string): boolean {
 
 // A Harness may cache the MCP list across turns and settings changes. Describe prerequisites, never a grant.
 const consultRule = 'Only on a direct user turn in this Agent’s main chat with “允许主动联系其他 Agent” enabled. '
-const dispatchRule = 'Only on a direct user turn in this Agent’s main chat with “允许派出代码会话” enabled. '
+const dispatchRule =
+  'Only on a direct user turn in this Agent’s main chat or its project coordinator with “允许派出代码会话” enabled. A coordinator may only use its own project. '
 
 const peerFields = { agentId: { type: 'string' }, question: { type: 'string', maxLength: 4000 } } as const
 const peerQuestions = {
@@ -67,7 +69,12 @@ export const CONSULT_TOOLS = [
   },
 ] as const
 
+const workItem = {
+  type: 'string',
+  description: 'Only in a project coordinator. Optional ID of an existing open item of this project. Omit for a new item.',
+} as const
 const codeFields = {
+  workItemId: workItem,
   projectId: { type: 'string', maxLength: 64 },
   after: {
     type: 'array',
@@ -151,6 +158,7 @@ export const CODE_DISPATCH_TOOLS = [
     parameters: {
       type: 'object',
       properties: {
+        workItemId: workItem,
         presetId: { type: 'string', maxLength: 80, description: 'Saved preset id (tpr_...) or exact preset name from list_team_presets.' },
         projectId: { type: 'string', maxLength: 64 },
         goal: { type: 'string', maxLength: TEAM_LIMITS.promptChars },
@@ -211,7 +219,12 @@ export const consultInput = peerInput.extend({ additionalQuestions: z.array(peer
 
 const plainLine = (value: string) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
 
+const workItemId = z
+  .string()
+  .regex(/^itm_[A-Za-z0-9_-]{22}$/u)
+  .optional()
 const codeTask = z.strictObject({
+  workItemId,
   after: z.array(z.number().int().positive()).optional(),
   projectId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u),
   requirements: z
@@ -239,6 +252,7 @@ export const startCodeSessionInput = codeTask.extend({
 })
 
 export const startTeamPresetInput = z.strictObject({
+  workItemId,
   presetId: z.string().trim().min(1).max(80).refine(plainLine),
   projectId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u),
   goal: z.string().trim().min(1).max(TEAM_LIMITS.promptChars).refine(plainLine),
@@ -276,6 +290,8 @@ export const continueCodeSessionInput = z.strictObject({
 
 interface PersonPrompt {
   skillBindings?: ReadonlyMap<string, string | null> | undefined
+  projectRead?: true
+  project?: ProjectCoordinatorMembership
   scope?: Exclude<ReturnType<typeof consultationScope>, 'off'>
   codeDispatch?: boolean
   deviceScopeEpoch?: string
@@ -287,7 +303,6 @@ interface PersonPrompt {
 }
 
 type BoundPrompt = PersonPrompt & {
-  projectRead?: true
   agentsGrant: symbol
   externalGrant: symbol
   codeGrant: symbol
@@ -362,6 +377,10 @@ export class ConsultationTurns {
     return person?.owner === owner && person.requestId === requestId
   }
 
+  startingProject() {
+    return this.input.getStore()?.project
+  }
+
   allowProjectRead(owner: string, requestId: string): void {
     const person = this.input.getStore()
     if (person?.owner === owner && person.requestId === requestId) person.projectRead = true
@@ -402,6 +421,7 @@ export class ConsultationTurns {
       owner: person.owner,
       caller: person.caller,
       requestId: person.requestId,
+      ...(person.project ? { project: person.project, deviceScopeEpoch: person.deviceScopeEpoch } : {}),
     }
   }
 }

@@ -1,8 +1,15 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, HarnessInfo, HostCatalog } from '@latch-code/protocol'
+import { fakeHostApi } from './host-api.ts'
+import { ApiTimeoutError } from '../src/core/api.ts'
+import { HostScope } from '../src/core/hostScope.tsx'
+import { GitWritesProvider } from '../src/panel/gitWrites.tsx'
+import { useDelivery } from '../src/panel/delivery/useDelivery.ts'
+import { usePullRequest } from '../src/panel/delivery/usePullRequest.ts'
+import { useStagingWrites } from '../src/panel/changes/useStaging.ts'
 import { useSubmission } from '../src/hooks/useSubmission.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -256,3 +263,275 @@ it('puts a refused message back in an emptied input, and keeps what was typed wh
     act(() => root.unmount())
   }
 })
+
+function gitShell(api: ReturnType<typeof fakeHostApi>, snapshot: AppSnapshot, children: ReactNode) {
+  const panel = { snapshot, children }
+  const props = { api, children: createElement(GitWritesProvider, panel) }
+  return createElement(HostScope, props)
+}
+
+it('keeps an unanswered project write with its repository across panels, and retries only its original step', async () => {
+  const snapshot = fixtureSnapshot()
+  const api = fakeHostApi()
+  const posts: Array<{ path: string; body: unknown }> = []
+  let loseReply!: (error: Error) => void
+  const waiting = new Promise<never>((_resolve, reject) => {
+    loseReply = reject
+  })
+  let settled = false
+  api.mockImplementation((path, options) => {
+    if (options?.method !== 'POST') return Promise.resolve({ staged: [], checks: [] })
+    posts.push({ path, body: options.body })
+    if (posts.length === 1) return waiting
+    if (!settled) return Promise.reject(new ApiTimeoutError())
+    return Promise.resolve({})
+  })
+  const root = createRoot(document.createElement('div'))
+  let delivery!: ReturnType<typeof useDelivery>
+  let pull!: ReturnType<typeof usePullRequest>
+  let staging!: ReturnType<typeof useStagingWrites>
+  const Panel = ({ sessionId, folderId }: { sessionId: string; folderId: string }) => {
+    const task = snapshot.tasks.find(item => item.id === sessionId)!
+    const options = { sessionId, folderId, status: task.status, offline: false, open: false }
+    const activeDelivery = useDelivery(options)
+    const activePull = usePullRequest({ ...options, enabled: true, canReadFiles: true })
+    const activeStaging = useStagingWrites({ ...task, cwd: '/test/' + sessionId }, snapshot)
+    useLayoutEffect(() => {
+      delivery = activeDelivery
+      pull = activePull
+      staging = activeStaging
+    })
+    return null
+  }
+  const show = async (panel: string, sessionId = 'session-a', folderId = 'one') => {
+    await act(async () => {
+      const child = panel ? createElement(Panel, { key: panel, sessionId, folderId }) : null
+      root.render(gitShell(api, snapshot, child))
+    })
+  }
+  try {
+    await show('project')
+    await act(async () => {
+      void delivery.writes.commit('first only', true)
+    })
+    await show('session')
+    expect(delivery.writing).toBe('commit')
+    await act(async () => {
+      await delivery.writes.commit('duplicate', false)
+    })
+    expect(posts).toHaveLength(1)
+    await show('session', 'session-a', 'two')
+    expect(delivery.writing).toBeUndefined()
+    await act(async () => {
+      loseReply(new ApiTimeoutError())
+    })
+    expect(delivery.unknown).toBeUndefined()
+    expect(delivery.outcome).toBeUndefined()
+    await show('agent')
+    expect(delivery.unknown?.body).toEqual({ message: 'first only', skipHooks: true })
+    expect(delivery.ownsUnknown).toBe(false)
+    const pr = { title: 'Original', body: 'Exact content', base: 'main', draft: false }
+    await act(async () => {
+      await pull.create(pr)
+      await staging.writeWhole('stage', 'code.ts')
+    })
+    expect(posts).toHaveLength(3)
+    await show('')
+    await show('project', 'session-b')
+    expect([delivery.unknown, pull.unknown, staging.unknown]).toEqual([undefined, undefined, undefined])
+    await show('project')
+    expect(pull.unknown?.body).toEqual(pr)
+    expect(staging.unknown?.path).toBe('code.ts')
+    expect(posts).toHaveLength(3)
+    settled = true
+    await act(async () => {
+      await delivery.writes.retry()
+      await pull.retry()
+      await staging.retry()
+    })
+    expect(posts.slice(3)).toEqual(posts.slice(0, 3))
+    expect([delivery.unknown, pull.unknown, staging.unknown]).toEqual([undefined, undefined, undefined])
+    // A delayed next step of a combined press must not start a fresh operation from a departed panel.
+    const closed = { writes: delivery.writes, pull, staging }
+    await show('')
+    await act(async () => {
+      await closed.writes.push()
+      await closed.pull.create(pr)
+      await closed.staging.writeWhole('stage', 'changed.ts')
+    })
+    expect(posts).toHaveLength(6)
+    await show('project')
+    settled = false
+    await act(async () => {
+      await delivery.writes.push()
+    })
+    expect(delivery.ownsUnknown).toBe(true)
+    const old = delivery.writes
+    await show('agent')
+    await act(async () => {
+      delivery.writes.abandon()
+    })
+    await act(async () => {
+      await delivery.writes.push()
+    })
+    await act(async () => {
+      await old.retry()
+      old.abandon()
+    })
+    expect(posts).toHaveLength(8)
+    expect(delivery.unknown).toBeDefined()
+    expect(delivery.ownsUnknown).toBe(true)
+    await act(async () => {
+      await staging.writeWhole('stage', 'private.ts')
+      await pull.create(pr)
+    })
+    expect(staging.unknown?.path).toBe('private.ts')
+    const before = posts.length
+    const originalPanel = { writes: delivery.writes, pull, staging }
+    snapshot.device.dataScope = 'work'
+    await show('agent')
+    expect([delivery.unknown, pull.unknown, staging.unknown]).toEqual([undefined, undefined, undefined])
+    snapshot.device.dataScope = 'all'
+    await show('project')
+    expect([delivery.unknown, pull.unknown, staging.unknown]).toEqual([undefined, undefined, undefined])
+    await act(async () => {
+      await originalPanel.writes.retry()
+      await originalPanel.pull.retry()
+      await originalPanel.staging.retry()
+    })
+    expect(posts).toHaveLength(before)
+    await act(async () => {
+      await delivery.writes.push()
+    })
+    expect(delivery.unknown).toBeDefined()
+    snapshot.device.id = 'other-device'
+    await show('project')
+    expect(delivery.unknown).toBeUndefined()
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
+it.each(['stage', 'unstage'] as const)(
+  'keeps a versioned %s selection for the same device after its exact file access returns',
+  async kind => {
+    const snapshot = fixtureSnapshot()
+    const api = fakeHostApi()
+    const sends: Array<{ url: string; body: unknown }> = []
+    let reply!: (error: Error) => void
+    let accepted = false
+    api.mockImplementation((url, options) => {
+      if (options?.method !== 'POST') throw new Error('Unexpected read')
+      sends.push({ url, body: options.body })
+      if (sends.length === 1)
+        return new Promise<never>((_resolve, reject) => {
+          reply = reject
+        })
+      return accepted ? Promise.resolve({ lines: 1, replay: true }) : Promise.reject(new ApiTimeoutError())
+    })
+    const root = createRoot(document.createElement('div'))
+    let staging!: ReturnType<typeof useStagingWrites>
+    const Panel = ({ id, cwd }: { id: string; cwd: string }) => {
+      const writes = useStagingWrites({ ...snapshot.tasks.find(t => t.id === id)!, cwd }, snapshot)
+      useLayoutEffect(() => {
+        staging = writes
+      })
+      return null
+    }
+    const show = async (scope: 'all' | 'files' | 'work', id = 'session-a', cwd = '/test/a') => {
+      snapshot.device.dataScope = scope
+      await act(async () => {
+        const children = createElement(Panel, { id, cwd })
+        root.render(gitShell(api, snapshot, children))
+      })
+    }
+    const start = () => staging.writeLines(kind, 'notes.txt', { index: 'a'.repeat(40) }, { lines: new Set(['new:13']) })
+    try {
+      await show('all')
+      await act(async () => {
+        void start()
+      })
+      expect(staging.busy).toBe('notes.txt')
+      await show('work')
+      await act(async () => {
+        reply(new ApiTimeoutError())
+      })
+      expect([staging.busy, staging.unknown, staging.note]).toEqual([undefined, undefined, undefined])
+      await show('files')
+      expect(staging.unknown).toBeUndefined()
+      await show('all', 'session-b')
+      expect(staging.unknown).toBeUndefined()
+      await show('all', 'session-a', '/test/other')
+      expect(staging.unknown).toBeUndefined()
+      await show('all')
+      expect(staging.unknown?.path).toBe('notes.txt')
+      expect(staging.unknown?.body).toEqual(sends[0]?.body)
+      const stale = staging
+      await show('work')
+      expect(staging.unknown).toBeUndefined()
+      await show('all')
+      accepted = true
+      await act(async () => {
+        await stale.retry()
+        stale.abandon()
+        await start()
+        await staging.writeWhole('stage', 'unrelated.txt')
+      })
+      expect(sends).toHaveLength(1)
+      expect(staging.unknown?.path).toBe('notes.txt')
+      await act(async () => {
+        await staging.retry()
+      })
+      expect(sends).toHaveLength(2)
+      expect(sends[1]).toEqual(sends[0])
+      expect(staging.unknown).toBeUndefined()
+      accepted = false
+      await act(async () => {
+        await start()
+      })
+      const previousAccess = staging
+      const scopes = snapshot.device.scopes
+      snapshot.device.scopes = ['view']
+      await show('all')
+      expect(staging.unknown).toBeUndefined()
+      snapshot.device.scopes = scopes
+      await show('all')
+      expect(staging.unknown).toBeUndefined()
+      await act(async () => {
+        await previousAccess.retry()
+        await start()
+      })
+      expect(sends).toHaveLength(4)
+      const other = staging
+      await show('work')
+      snapshot.device.id = 'other-device'
+      await show('all')
+      expect(staging.unknown).toBeUndefined()
+      snapshot.device.id = 'device-1'
+      await show('all')
+      expect(staging.unknown).toBeUndefined()
+      await act(async () => {
+        await other.retry()
+      })
+      expect(sends).toHaveLength(4)
+      await show('files')
+      await act(async () => {
+        await start()
+      })
+      expect(sends).toHaveLength(5)
+      await show('all')
+      expect(staging.unknown).toBeUndefined()
+      await show('files')
+      expect(staging.unknown?.body).toEqual(sends[4]?.body)
+      await act(async () => {
+        staging.abandon()
+      })
+      await show('work')
+      await show('files')
+      expect(staging.unknown).toBeUndefined()
+      expect(sends).toHaveLength(5)
+    } finally {
+      act(() => root.unmount())
+    }
+  },
+)

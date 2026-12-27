@@ -14,7 +14,7 @@ import { promptValue } from './helpers/prompt.ts'
 describe('workbench loading recovery', () => {
   let host: TestHost
   let browser: Browser
-  let assets: { entry: string; dependency: string }
+  let assets: { entry: string; dependency: string; stylesheet: string }
   let retiredAsset: { status: number; contentType: string; body: string }
 
   beforeAll(async () => {
@@ -41,8 +41,9 @@ describe('workbench loading recovery', () => {
     const html = await document.text()
     const entry = html.match(/<script\b[^>]*\btype="module"[^>]*\bsrc="(\/link\/assets\/[^"]+\.js)"/u)?.[1]
     const dependency = html.match(/<link\b[^>]*\brel="modulepreload"[^>]*\bhref="(\/link\/assets\/[^"]+\.js)"/u)?.[1]
-    if (!entry || !dependency) throw new Error('No production module entry or static dependency')
-    assets = { entry, dependency }
+    const stylesheet = html.match(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/link\/assets\/[^"]+\.css)"/u)?.[1]
+    if (!entry || !dependency || !stylesheet) throw new Error('Missing production module, static dependency or stylesheet')
+    assets = { entry, dependency, stylesheet }
     // Serve the Host's actual missing-asset response without making a second HTTP request inside the intercepted navigation.
     const missing = await host.raw('loopback-tcp', 'assets/retired-page-recovery.js')
     expect(missing.status).toBe(404)
@@ -72,13 +73,13 @@ describe('workbench loading recovery', () => {
       const invitation = await host.invite(['view', 'run'], 'loopback-tcp')
       const failedModule = (url: URL) => url.pathname === assets[asset]
       await page.route(failedModule, route => route.fulfill(retiredAsset))
-      const stylesheet = /\/link\/assets\/index-[^/]+\.css$/u
+      const stylesheet = (url: URL) => url.pathname === assets.stylesheet
       if (width === 1440) {
         await page.route(stylesheet, route => route.abort('failed'), { times: 1 })
       }
       const [missing] = await Promise.all([
         page.waitForResponse(response => failedModule(new URL(response.url()))),
-        width === 1440 ? page.waitForEvent('requestfailed', request => stylesheet.test(new URL(request.url()).pathname)) : undefined,
+        width === 1440 ? page.waitForEvent('requestfailed', request => stylesheet(new URL(request.url()))) : undefined,
         page.goto(invitation.url, { waitUntil: 'commit' }).catch((error: Error) => {
           throw new Error(error.message.replaceAll(new URL(invitation.url).hash, '#pair=<redacted>'))
         }),

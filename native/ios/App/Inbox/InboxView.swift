@@ -22,6 +22,8 @@ struct InboxView: View {
     @State private var visibilityBeforeReview: NavigationSplitViewVisibility?
     @State private var visibleTracker = InboxVisibleTracker()
     @State private var selectedShelf: String?
+    @State private var projectRoute: PhoneProjectRoute?
+    @State private var projectIntent = UUID()
     @State private var selectionCoordinator = PhoneCompactListSelectionCoordinator()
     /** Prevents List(selection: nil) from collapsing detail during the frame a new-session draft opens from a session. */
     @State private var newSessionTransitionGuard = Date.distantPast
@@ -32,8 +34,8 @@ struct InboxView: View {
             return !model.boardSnapshot().allCards.isEmpty || model.snapshot != .null
         }
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
-        let shelves = model.shelves(query: query, archived: model.showArchived)
-        return !shelves.isEmpty || searching || model.showArchived || filtering
+        let list = model.shelfList(query: query, archived: model.showArchived)
+        return !list.shelves.isEmpty || !list.otherProjects.isEmpty || searching || model.showArchived || filtering
             || !others.isEmpty || model.workItems.contains { $0.group == .attention }
     }
     private var detailOwnsConnectionSurface: Bool {
@@ -159,6 +161,20 @@ struct InboxView: View {
             }
         }
         .toolbar(width != .compact && reviewing ? .hidden : .automatic, for: .tabBar)
+        .sheet(item: $projectRoute) { route in
+            if #available(iOS 18, *), width == .regular {
+                ProjectWorkspaceView(route: route).presentationSizing(.page)
+            } else {
+                ProjectWorkspaceView(route: route)
+            }
+        }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in projectRoute = nil }
+        .task(id: model.projectPinWindow) { await model.loadProjectPins() }
+        .onChange(of: model.requestedProject?.id, initial: true) { _, _ in
+            guard let route = model.requestedProject else { return }
+            model.requestedProject = nil
+            if route.current(model) != nil { projectRoute = route }
+        }
         .sheet(isPresented: Binding(get: { model.agentProjectSelection != nil }, set: { if !$0 { model.agentProjectSelection = nil } })) {
             if let selection = model.agentProjectSelection { AgentProjectActivityView(selection: selection) }
         }
@@ -170,7 +186,7 @@ struct InboxView: View {
         .onChange(of: creatingWorkItem.map(model.keepsWorkCreation)) { _, kept in
             if kept == false { creatingWorkItem = nil }
         }
-        .onChange(of: computer) { _, _ in query = ""; sideQuestionRecipient = nil; selectedShelf = nil; selectionCoordinator.reset() }
+        .onChange(of: computer) { _, _ in query = ""; sideQuestionRecipient = nil; selectedShelf = nil; selectionCoordinator.reset(); projectIntent = UUID(); projectRoute = nil }
         .onChange(of: computer, initial: true) { _, hostId in hydratePinnedDisclosure(for: hostId) }
         .onChange(of: model.sessionId, initial: true) { _, next in
             if next == nil {
@@ -263,7 +279,7 @@ struct InboxView: View {
         .modifier(SessionDialogs())
         #if LATCH_SCREENS
         .onAppear { if model.staged, !ScreensStage.query.isEmpty { query = ScreensStage.query } }
-        .task(id: model.staged) { if model.staged, ScreensStage.creating { model.openNewSession() } }
+        .task(id: model.staged) { stageInbox() }
         #endif
         // The Host searches once the typing settles; a later query or a closed window drops what an earlier one finds.
         .task(id: [query, computer, model.verifiedUntil == nil ? "closed" : "open", model.workItemsShown ? "work" : "sessions", model.showArchived ? "archived" : "current", model.canSearchContent ? "search" : "unavailable"]) {
@@ -299,7 +315,7 @@ struct InboxView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 codeViewSwitcher
             }
-            .navigationTitle("Code")
+            .navigationTitle("项目")
             .navigationBarTitleDisplayMode(.inline)
             .modifier(HiddenBarTitle(hidden: model.hosts.count > 1))
             .toolbar {
@@ -350,13 +366,27 @@ struct InboxView: View {
         }
     }
 
+    #if LATCH_SCREENS
+    private func stageInbox() {
+        guard model.staged else { return }
+        if ScreensStage.creating { model.openNewSession() }
+        if ScreensStage.scene == "project-start" {
+            let destination = PhoneStart.Destination(workspaceId: "latch")
+            let choice = destination.choice(model.snapshot["catalog"])
+            model.openNewSession(choice: choice, prompt: "核对项目改动")
+        } else if ScreensStage.scene.hasPrefix("project-desk") {
+            projectRoute = PhoneProjectRoute(id: "latch", host: model.generation, window: model.privateSnapshot.epoch, scope: "all")
+        }
+    }
+    #endif
+
     /** `covered`: the split view's own list while the phone's board is above it, kept as the session list and inert. */
     private func sidebar(covered: Bool) -> some View {
         let work = model.workItemsShown && !covered
         let board = work && model.offersWorkItems
         let others = board ? [] : model.otherComputerGroups
         let surface = homeSurface(hasVisibleRows: hasActiveCodeRows(board: board, others: others))
-        let title = model.offersWorkItems ? "Code" : "会话"
+        let title = model.offersWorkItems ? "项目" : "会话"
         return Group {
             if board {
                 WorkItemList(
@@ -473,10 +503,59 @@ struct InboxView: View {
         else if !target.fromConversation { visibilityBeforeReview = .all }
     }
 
+    private func openProject(_ project: PhoneProject) {
+        let intent = UUID(), host = model.generation
+        projectIntent = intent
+        Task { @MainActor in
+            @MainActor func current() -> Bool {
+                host == model.generation && intent == projectIntent && model.tab == .code && !model.workItemsShown
+                    && model.transportReady && projectRoute == nil
+            }
+            guard current() else { return }
+            do {
+                if !model.hasContentWindow || !model.privateSnapshot.confirmed {
+                    try await model.ensureVerified(whileCurrent: current)
+                    guard current(), await model.refresh() else { return }
+                }
+                guard current(), model.hasContentWindow, model.privateSnapshot.confirmed,
+                      model.projectDirectory[project.id] != nil else { return }
+                projectRoute = PhoneProjectRoute(id: project.id, host: host, window: model.privateSnapshot.epoch,
+                                                 scope: model.snapshot["device"]["dataScope"].string)
+            } catch {
+                if current(), !model.wentAway(error), (error as? NativeFailure) != .declined { model.report(error) }
+            }
+        }
+    }
+
+    @ViewBuilder private var pinnedProjects: some View {
+        if !filtering, !model.showArchived, model.projectPinWindow != nil, let pins = model.projectPins, !pins.ids.isEmpty {
+            let visible = pins.available(in: model.projectDirectory)
+            if !visible.isEmpty {
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(visible) { project in
+                                let name = PhoneConversation.visible(project.name)
+                                Button { openProject(project) } label: {
+                                    Label(name, systemImage: "pin.fill")
+                                }
+                                .buttonStyle(PhoneChipStyle()).disabled(!model.transportReady || model.verifying)
+                                .accessibilityLabel("打开置顶项目 " + name)
+                                .accessibilityIdentifier("project.pinned." + project.id)
+                            }
+                        }
+                    }.plainRow()
+                } header: { ShelfHeader(label: "置顶项目", count: visible.count) }
+            }
+        }
+    }
+
     private func sessionList(others: [PhoneComputerGroup]) -> some View {
         // Memoized per-snapshot derivations so high-frequency streaming ticks avoid O(N²) array scans.
         let derived = model.inboxDerived()
-        let shelves = model.shelves(query: query, archived: model.showArchived)
+        let list = model.shelfList(query: query, archived: model.showArchived)
+        let shelves = list.shelves, otherProjects = list.otherProjects
+        let projectByShelf = model.showArchived ? [:] : model.projectDirectory.byShelf
         let orderedTags = visibleRowTags(shelves)
         let orderedIds = orderedTags.map(\.session)
         let activeTag = activeRowTag(in: shelves)
@@ -490,7 +569,7 @@ struct InboxView: View {
         let awaitingReturn = derived.awaitingReturn
         let archivedCount = derived.archivedCount
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
-        let hasVisibleSessionRows = !shelves.isEmpty || searching || model.showArchived || filtering
+        let hasVisibleSessionRows = !shelves.isEmpty || !otherProjects.isEmpty || searching || model.showArchived || filtering
             || !others.isEmpty || model.workItems.contains { $0.group == .attention }
         let surface = homeSurface(hasVisibleRows: hasVisibleSessionRows)
         let recoveringEmptyList = !hasVisibleSessionRows && model.connected && !model.snapshot["tasksComplete"].bool && model.recoveringInitialList
@@ -530,6 +609,7 @@ struct InboxView: View {
             if waitingItems > 0 && shelves.first?.id != "waiting" {
                 Section { workWaitingLink(count: waitingItems).plainRow() } header: { ShelfHeader(label: "等你处理", count: nil) }
             }
+            if shelves.first?.id != "waiting" { pinnedProjects }
             ForEach(shelves, id: \.id) { shelf in
                 let collapsible = PhoneSessions.isCollapsibleShelf(shelf.id)
                 let collapsed = collapsible && disclosure.isCollapsed(shelf.id, computer: computer, filtering: filtering)
@@ -558,7 +638,9 @@ struct InboxView: View {
                             filtering: filtering,
                             identifier: shelf.id == "pinned" ? "inbox.shelf.pinned" : "inbox.project." + shelf.id,
                             symbol: shelfSymbol(shelf.id),
-                            collapsedSummary: collapsedSummary
+                            collapsedSummary: collapsedSummary,
+                            openProject: projectByShelf[shelf.id].map { project in { openProject(project) } },
+                            projectId: projectByShelf[shelf.id]?.id
                         ) {
                             toggleShelf(shelf.id)
                         }
@@ -608,10 +690,30 @@ struct InboxView: View {
                         }
                     }
                 }
-                if shelf.id == "waiting", !listedOthers.isEmpty { OtherComputersSection(groups: listedOthers) }
+                if shelf.id == "waiting" {
+                    if !listedOthers.isEmpty { OtherComputersSection(groups: listedOthers) }
+                    pinnedProjects
+                }
             }
-            if shelves.isEmpty && !searching && !showsConnectionStatus && !firstUse && !recoveringEmptyList && !incompleteEmptyList {
+            if shelves.isEmpty && otherProjects.isEmpty && !searching && !showsConnectionStatus && !firstUse && !recoveringEmptyList && !incompleteEmptyList {
                 emptyState.plainRow()
+            }
+            if !otherProjects.isEmpty {
+                Section {
+                    ForEach(otherProjects) { project in
+                        HStack(spacing: 4) {
+                            Button { openProject(project) } label: {
+                                Label(PhoneConversation.visible(project.name), systemImage: "folder")
+                                    .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .disabled(!model.transportReady || model.verifying)
+                                .accessibilityLabel("打开项目 " + PhoneConversation.visible(project.name))
+                                .accessibilityIdentifier("project.open." + project.id)
+                            ProjectPinButton(id: project.id, title: PhoneConversation.visible(project.name))
+                        }.plainRow()
+                    }
+                } header: { ShelfHeader(label: shelves.isEmpty ? "项目" : "其他项目", count: otherProjects.count) }
             }
             if searching { ContentSearchSection(query: query) }
             if !model.showArchived, !filtering, archivedCount > 0 {
@@ -918,6 +1020,26 @@ private struct ArchivedLine: View {
     }
 }
 
+private struct ProjectPinButton: View {
+    @EnvironmentObject private var model: PhoneModel
+    let id: String
+    let title: String
+
+    var body: some View {
+        if model.projectPinWindow != nil, let pins = model.projectPins {
+            let pinned = pins.ids.contains(id)
+            Button { Task { await model.changeProjectPin(id) } } label: {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(PhoneIcon.leading).foregroundStyle(pinned ? PhoneTheme.ink : PhoneTheme.muted)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel((pinned ? "取消置顶项目 " : "置顶项目 ") + title)
+                .accessibilityIdentifier("project.pin." + id)
+                .disabled(!model.transportReady || model.projectPinWrite != nil)
+        }
+    }
+}
+
 struct FoldableListHeading: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
@@ -932,6 +1054,8 @@ struct FoldableListHeading: View {
     var collapsedSummary: PhoneFoldSummary? = nil
     var topInset: CGFloat = 10
     var bottomDivider = false
+    var openProject: (() -> Void)? = nil
+    var projectId: String? = nil
     let toggle: () -> Void
 
     var body: some View {
@@ -946,14 +1070,33 @@ struct FoldableListHeading: View {
             }
             Text(count, format: .number).font(.caption.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
             Spacer(minLength: 4)
-            if !filtering {
+            if !filtering && openProject == nil {
                 Image(systemName: "chevron.down")
                     .font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted).frame(width: 12)
                     .rotationEffect(.degrees(collapsed ? (layoutDirection == .rightToLeft ? 90 : -90) : 0))
             }
         }.padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle())
         Group {
-            if filtering {
+            if let openProject {
+                HStack(spacing: 0) {
+                    if !filtering {
+                        Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { toggle() } } label: {
+                            Image(systemName: "chevron.down").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
+                                .rotationEffect(.degrees(collapsed ? (layoutDirection == .rightToLeft ? 90 : -90) : 0))
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .accessibilityIdentifier(identifier)
+                            .accessibilityLabel((collapsed ? "展开" : "折叠") + title)
+                            .accessibilityValue("\(count) 个\(noun)\(summaryPart)")
+                    }
+                    Button(action: openProject) { label }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("打开项目 " + title)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier(identifier + ".open")
+                    if let projectId { ProjectPinButton(id: projectId, title: title) }
+                }
+            } else if filtering {
                 label.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
             } else {
                 Button {
@@ -1654,7 +1797,8 @@ struct PendingWritesBar: View {
     }
 
     private func pendingTitle(_ pending: NativePendingWrite) -> String {
-        PhoneWorkChange(pending)?.pendingWords
+        if PhoneSessionFollows.recognizes(pending) { return "会话跟进待确认" }
+        return PhoneWorkChange(pending)?.pendingWords
             ?? PhoneReview.pendingWords(pending)
             ?? PhoneDelivery.pendingWords(pending)
             ?? PhoneFileEdit.pendingWords(pending)

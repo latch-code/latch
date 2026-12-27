@@ -475,6 +475,7 @@ export interface SessionFork {
  * latest turn, where the Host can make one, continuing in the built-in terminal where supported, and a new session.
  */
 export function SessionHarnessControl({
+  lazy = false,
   harness,
   admin,
   onNewSession,
@@ -484,6 +485,7 @@ export function SessionHarnessControl({
   harness: HarnessInfo
   admin: boolean
   onNewSession: () => void
+  lazy?: boolean
   fork?: SessionFork | undefined
   terminalResume?: SessionTerminalResume | undefined
 }) {
@@ -491,6 +493,7 @@ export function SessionHarnessControl({
   const boundary = isolationTip(harness)
   return (
     <Popover
+      lazy={lazy}
       label="Harness"
       size="sm"
       side="top"

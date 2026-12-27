@@ -523,11 +523,13 @@ export function QuestionDrawer({
   context,
   compact = false,
   firstKeys = false,
+  actionSize = 'sm',
 }: {
   presentation?: 'workbench' | 'conversation'
   context?: ReactNode
   compact?: boolean
   firstKeys?: boolean
+  actionSize?: 'sm' | 'lg'
   state: QuestionDrawerState
   asker: string
   disabledReason?: string | undefined
@@ -799,17 +801,17 @@ export function QuestionDrawer({
       {canAnswer && (question.dispatch || inline || current.multiple || draft.step > 0 || draft.pending) && (
         <div className="question-actions">
           {inline && !draft.pending && (
-            <Button className="question-decline" size="sm" variant="ghost" disabled={!armed || locked} onClick={state.decline}>
+            <Button className="question-decline" size={actionSize} variant="ghost" disabled={!armed || locked} onClick={state.decline}>
               {question.questions.length > 1 ? COPY.declineAll : COPY.decline}
             </Button>
           )}
           {draft.step > 0 && !draft.pending && (
-            <Button size="sm" variant="outline" disabled={state.busy} onClick={state.back}>
+            <Button size={actionSize} variant="outline" disabled={state.busy} onClick={state.back}>
               {COPY.previous}
             </Button>
           )}
           {draft.pending ? (
-            <Button size="sm" variant="primary" loading={state.busy} disabled={!!question.dispatch && !armed} onClick={state.send}>
+            <Button size={actionSize} variant="primary" loading={state.busy} disabled={!!question.dispatch && !armed} onClick={state.send}>
               {question.dispatch
                 ? draft.pending.dispatch
                   ? COPY.retryDispatch
@@ -820,11 +822,11 @@ export function QuestionDrawer({
             </Button>
           ) : question.dispatch ? (
             <>
-              <Button size="sm" variant="outline" disabled={!armed || locked} onClick={() => state.decideDispatch('cancel')}>
+              <Button size={actionSize} variant="outline" disabled={!armed || locked} onClick={() => state.decideDispatch('cancel')}>
                 {continuing ? COPY.cancelContinuation : COPY.cancelDispatch}
               </Button>
               <Button
-                size="sm"
+                size={actionSize}
                 variant="primary"
                 disabled={!armed || locked || !draft.dispatch || !canConfirmDispatch(question.dispatch, draft.dispatch)}
                 onClick={() => state.decideDispatch('confirm')}>
@@ -832,7 +834,12 @@ export function QuestionDrawer({
               </Button>
             </>
           ) : showNext ? (
-            <Button size="sm" variant="primary" loading={state.busy} disabled={!armed || !state.complete || locked} onClick={state.next}>
+            <Button
+              size={actionSize}
+              variant="primary"
+              loading={state.busy}
+              disabled={!armed || !state.complete || locked}
+              onClick={state.next}>
               {current.optional && !answer.optionIds.length && !savedOther ? COPY.skip : last ? COPY.submit : COPY.next}
             </Button>
           ) : null}

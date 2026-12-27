@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, createRef, useImperativeHandle } from 'react'
+import { snapshot as collaborationSnapshot } from './collaboration-snapshot.ts'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentMention, AppSnapshot } from '@latch-code/protocol'
+import type { AgentMention, AgentRoomDetail, AppSnapshot } from '@latch-code/protocol'
+import { useResponseDrafts, type RoomResponseDrafts } from '../src/agents/collaboration/roomResponseDrafts.ts'
 import { AgentCollaboration } from '../src/agents/AgentCollaboration.tsx'
 import { useAgentMentions, type AgentMentions } from '../src/agents/AgentMentions.tsx'
 import { bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
@@ -95,6 +97,76 @@ function mount(overrides: Partial<AgentMentions> = {}, restoreId?: string, pendi
 }
 
 describe('Agent collaboration in the workbench', () => {
+  it('keeps reply text only for the active viewer, room, exact audience and unresolved question', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    unmount = () => {
+      act(() => root.unmount())
+      host.remove()
+    }
+    const first = {
+      id: 'q1',
+      status: 'completed',
+      text: 'Ship?',
+      at: createdAt,
+      asksPerson: true,
+      author: { kind: 'agent', agentId: 'a', harnessId: 'standard', sessionId: 'room-session' },
+    } as const
+    const detail: AgentRoomDetail = {
+      room: {
+        id: 'room1',
+        title: 'Review',
+        workspaceId: 'web',
+        memberIds: ['a', 'b'],
+        autoRelay: false,
+        relayLimit: 2,
+        consecutiveBotTurns: 0,
+        messageCount: 2,
+        revision: 1,
+        createdAt,
+        updatedAt: createdAt,
+        decision: { id: 'q1', at: createdAt, count: 2 },
+      },
+      members: [],
+      messages: [first, { ...first, id: 'q2' }],
+    }
+    const drafts = createRef<RoomResponseDrafts>()
+    function Drafts({ current, device }: { current: AgentRoomDetail | undefined; device: string }) {
+      const base = collaborationSnapshot([])
+      const snapshot = { ...base, device: { ...base.device, id: device } }
+      const value = useResponseDrafts(snapshot, current?.room, current)
+      useImperativeHandle(drafts, () => value, [value])
+      return null
+    }
+    function draw(current: AgentRoomDetail | undefined, device = 'owner') {
+      act(() => root.render(createElement(Drafts, { current, device })))
+    }
+    function keep() {
+      draw(detail)
+      act(() => {
+        drafts.current!.save('q1', 'decision', 'hold')
+      })
+      expect(drafts.current!.get('q1', 'decision')).toBe('hold')
+      expect(drafts.current!.get('q2', 'decision')).toBeUndefined()
+      expect(drafts.current!.get('q1', 'clarify')).toBeUndefined()
+    }
+    keep()
+    draw({ ...detail, room: { ...detail.room, memberIds: ['a', 'b', 'observer'] } })
+    draw(detail)
+    expect(drafts.current!.get('q1', 'decision')).toBeUndefined()
+    keep()
+    draw(detail, 'another')
+    draw(detail)
+    expect(drafts.current!.get('q1', 'decision')).toBeUndefined()
+    keep()
+    draw(undefined)
+    draw(detail)
+    expect(drafts.current!.get('q1', 'decision')).toBeUndefined()
+    keep()
+    draw({ ...detail, messages: detail.messages.slice(1) })
+    expect(drafts.current!.get('q1', 'decision')).toBeUndefined()
+  })
   it('keeps the earliest pending decision visible ahead of the current history page', () => {
     const first = exchange('approval', { status: 'waiting-approval' })
     const { host } = mount({ rows: [first, ...Array.from({ length: 50 }, (_, index) => exchange(String(index)))] })

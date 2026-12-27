@@ -28,6 +28,12 @@ export interface ShellRoute {
   entry: ShellEntry
   /** 对话's start screen (the new session's input) covers the conversation without changing its selected session. */
   start?: boolean
+  /** A saved project overlays the same parked session as the normal start screen. */
+  projectId?: string
+  projectItemId?: string
+  projectSettings?: true
+  inbox?: true
+  inboxKey?: string
   /** The chosen section of 设置; absent, a wide window shows the first one and a phone shows the list. */
   section?: SettingsSection
   /** The plugin whose details should open in 设置 › 插件. */

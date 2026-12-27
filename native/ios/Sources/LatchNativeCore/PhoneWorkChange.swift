@@ -33,8 +33,8 @@ public enum PhoneWorkChange: Equatable, Sendable {
     case joinSession(item: String, sessionId: String)
     case leaveSession(item: String, sessionId: String)
     case post(item: String, text: String, target: PhoneWorkPostTarget?)
-    case acceptProposal(proposal: String, revision: UInt64, entries: [NativeJSON]?)
-    case dismissProposal(proposal: String, revision: UInt64, entries: [Int]?)
+    case acceptProposal(proposal: String, revision: UInt64, entries: [NativeJSON]?, project: String? = nil)
+    case dismissProposal(proposal: String, revision: UInt64, entries: [Int]?, project: String? = nil)
 
     /** Backward-compatible 3-argument creation helper without optional priority/tags. */
     public static func creation(title: String, prompt: String, project: String?) -> Self {
@@ -52,12 +52,39 @@ public enum PhoneWorkChange: Equatable, Sendable {
 
     public var proposalId: String? {
         switch self {
-        case let .acceptProposal(proposal, _, _), let .dismissProposal(proposal, _, _): proposal
+        case let .acceptProposal(proposal, _, _, _), let .dismissProposal(proposal, _, _, _): proposal
         default: nil
         }
     }
 
     public var isProposalWrite: Bool { proposalId != nil }
+
+    public var expectedProject: String? {
+        switch self {
+        case let .acceptProposal(_, _, _, project), let .dismissProposal(_, _, _, project): project
+        default: nil
+        }
+    }
+
+    private var selectedIndexes: [Int]? {
+        switch self {
+        case let .acceptProposal(_, _, entries?, project):
+            let indexes = entries.compactMap { row -> Int? in
+                guard let index = row["index"].integer, index < 8,
+                      project == nil || row["projectId"].string == project else { return nil }
+                return Int(index)
+            }
+            return indexes.count == entries.count ? indexes : nil
+        case let .dismissProposal(_, _, indexes, _): return indexes
+        default: return nil
+        }
+    }
+
+    private var scopedDecision: Bool {
+        guard let project = expectedProject, PhoneProject.valid(project), let indexes = selectedIndexes,
+              (1...8).contains(indexes.count), indexes.allSatisfy({ (0..<8).contains($0) }) else { return false }
+        return Set(indexes).count == indexes.count
+    }
 
     public var pendingWords: String {
         switch self {
@@ -184,18 +211,26 @@ public enum PhoneWorkChange: Equatable, Sendable {
             }
             return try NativePendingWrite(method: .post, path: "/link/api/work/items/" + item + "/posts", fields: fields, requestId: requestId)
 
-        case let .acceptProposal(proposal, revision, entries):
+        case let .acceptProposal(proposal, revision, entries, project):
             guard PhoneWorkItems.validProposal(proposal), revision <= LinkBytes.maximumInteger else { throw NativeFailure.invalidRecord }
             var fields: [String: NativeJSON] = ["baseRevision": .number(Double(revision))]
+            if let project {
+                guard scopedDecision else { throw NativeFailure.invalidRecord }
+                fields["expectedWorkspaceId"] = .string(project)
+            }
             if let entries {
                 guard (1...8).contains(entries.count) else { throw NativeFailure.invalidRecord }
                 fields["entries"] = .array(entries)
             }
             return try NativePendingWrite(method: .post, path: "/link/api/work/proposals/" + proposal + "/accept", fields: fields, requestId: requestId)
 
-        case let .dismissProposal(proposal, revision, entries):
+        case let .dismissProposal(proposal, revision, entries, project):
             guard PhoneWorkItems.validProposal(proposal), revision <= LinkBytes.maximumInteger else { throw NativeFailure.invalidRecord }
             var fields: [String: NativeJSON] = ["baseRevision": .number(Double(revision))]
+            if let project {
+                guard scopedDecision else { throw NativeFailure.invalidRecord }
+                fields["expectedWorkspaceId"] = .string(project)
+            }
             if let entries {
                 guard (1...8).contains(entries.count), entries.allSatisfy({ (0..<8).contains($0) }) else { throw NativeFailure.invalidRecord }
                 fields["entries"] = .array(entries.map { .number(Double($0)) })
@@ -253,13 +288,20 @@ public enum PhoneWorkChange: Equatable, Sendable {
             guard method == .post, parts.count == 2, PhoneWorkItems.validProposal(parts[0]),
                   fields["requestId"].string == request.requestId,
                   let revision = fields["baseRevision"].integer else { return nil }
+            let project = fields["expectedWorkspaceId"].string
+            if fields.object["expectedWorkspaceId"] != nil {
+                guard let project, PhoneProject.valid(project),
+                      Set(fields.object.keys) == ["requestId", "baseRevision", "expectedWorkspaceId", "entries"] else { return nil }
+            }
             if parts[1] == "accept" {
                 let entries: [NativeJSON]? = if case let .array(arr) = fields["entries"] { arr } else { nil }
-                self = .acceptProposal(proposal: parts[0], revision: revision, entries: entries)
+                self = .acceptProposal(proposal: parts[0], revision: revision, entries: entries, project: project)
+                if project != nil && !scopedDecision { return nil }
                 return
             } else if parts[1] == "dismiss" {
                 let entries: [Int]? = if case let .array(arr) = fields["entries"] { arr.compactMap { $0.integer.map(Int.init) } } else { nil }
-                self = .dismissProposal(proposal: parts[0], revision: revision, entries: entries)
+                self = .dismissProposal(proposal: parts[0], revision: revision, entries: entries, project: project)
+                if project != nil && (!scopedDecision || entries?.count != fields["entries"].array.count) { return nil }
                 return
             }
             return nil
@@ -333,8 +375,17 @@ public enum PhoneWorkChange: Equatable, Sendable {
             guard let post = PhoneWorkPost(row), row["requestId"].string == requestId, post.text.utf8.elementsEqual(text.utf8) else { return false }
             if let target { return post.delivery != nil && (row["target"] == .null || post.target == target) }
             return post.delivery == nil && row["target"] == .null
-        case let .acceptProposal(proposal, _, _), let .dismissProposal(proposal, _, _):
-            return value["proposal"]["id"].string == proposal
+        case let .acceptProposal(proposal, revision, _, project), let .dismissProposal(proposal, revision, _, project):
+            let result = value["proposal"]
+            guard result["id"].string == proposal else { return false }
+            guard project != nil else { return true }
+            guard scopedDecision, let indexes = selectedIndexes, result["kind"].string == "todo",
+                  let next = result["revision"].integer, next > revision else { return false }
+            let expected = if case .acceptProposal = self { "accepted" } else { "dismissed" }
+            let rows = result["entries"].array
+            return indexes.allSatisfy { i in
+                rows.indices.contains(i) && rows[i]["index"].integer == UInt64(i) && rows[i]["state"].string == expected
+            }
         }
     }
 }

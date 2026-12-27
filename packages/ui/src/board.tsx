@@ -15,7 +15,7 @@ import { FoldHeader } from './fold.tsx'
 import { Icon, Spinner, type IconComponent } from './icon.tsx'
 import { cx, nextIndex, PHONE_QUERY, useMediaQuery } from './internal.ts'
 import { InMenu, useLayerClose, useLayerOpen } from './menu.tsx'
-import { Collapse } from './motion.tsx'
+import { Collapse, MOTION, usePresence } from './motion.tsx'
 import { Count, Kbd } from './pill.tsx'
 import { Tooltip } from './tooltip.tsx'
 
@@ -349,6 +349,8 @@ export interface PickerBoardProps<T extends string, L extends string> {
   compact?: boolean
   /** Show a fixed level in read-only text. Use inline placement only when no listed item has a level choice. */
   fixedLevelPlacement?: 'column' | 'inline'
+  /** Release the choices of a closed picker, keeping its requests and focus state. */
+  lazy?: boolean | undefined
   /** sheet: the phone's column, wherever it is drawn; by default it follows the width. */
   layout?: 'auto' | 'sheet'
   className?: string
@@ -427,6 +429,7 @@ export function PickerBoard<T extends string, L extends string>({
   compact = false,
   fixedLevelPlacement,
   layout = 'auto',
+  lazy = false,
   className,
 }: PickerBoardProps<T, L>) {
   useUiLocale()
@@ -525,6 +528,10 @@ export function PickerBoard<T extends string, L extends string>({
   })
 
   const [ownFolded, setOwnFolded] = useState<ReadonlySet<string>>(() => new Set())
+  const [noted, setNoted] = useState<string | undefined>(undefined)
+  const { present } = usePresence(!lazy || open !== false, phone ? MOTION.sheetExit : MOTION.enterExit)
+  // The board itself hears shortcuts while closed. The rows contain no draft or pending write.
+  if (!present) return null
   const foldedSet = foldedGroups === undefined ? ownFolded : foldedGroups instanceof Set ? foldedGroups : new Set(foldedGroups)
   const setGroupFolded = (groupId: string, next: boolean) => {
     if (foldedGroups === undefined) {
@@ -561,7 +568,6 @@ export function PickerBoard<T extends string, L extends string>({
     folded: collapsible && foldedSet.has(section.group.id),
   }))
   // On a phone, which has no hover: the heading whose note is shown, tapped open.
-  const [noted, setNoted] = useState<string | undefined>(undefined)
   const totalItems = sections.reduce((sum, section) => sum + section.items.length, 0)
   // Only expanded groups' items are visible to shortcuts, keyboard navigation and highlight previews.
   const visible = sections.flatMap(section => (section.folded ? [] : section.items))

@@ -218,6 +218,17 @@ describe('queued follow-up presentation', () => {
     expect(regular).toMatch(/aria-label="发送"[^>]*aria-disabled="true"/u)
     expect(renderToStaticMarkup(composer({ draft: '' })).match(/aria-label="停止"/g)).toHaveLength(1)
   })
+  it('describes queue limits only when the current draft can be queued', () => {
+    const queueNotice = 'This message cannot search chats when queued.'
+    const withDraft = renderToStaticMarkup(composer({ queueNotice, queueable: true, steerable: true }))
+    expect(withDraft).toContain(queueNotice)
+    expect(withDraft).toMatch(/aria-describedby="[^"]+"/u)
+    expect(renderToStaticMarkup(composer({ queueNotice, queueable: true, coarse: true }))).toContain(queueNotice)
+    expect(renderToStaticMarkup(composer({ queueNotice, queueable: true, draft: '' }))).not.toContain(queueNotice)
+    expect(renderToStaticMarkup(composer({ queueNotice, steerable: true }))).not.toContain(queueNotice)
+    expect(renderToStaticMarkup(composer({ queueNotice, queueable: true, canSend: false }))).not.toContain(queueNotice)
+    expect(renderComposer(true, true)).not.toContain(queueNotice)
+  })
   it('restores stop when the draft is cleared and stops once while waiting for the receipt', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const onCancel = vi.fn(),

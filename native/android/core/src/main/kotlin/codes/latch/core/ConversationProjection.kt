@@ -1018,6 +1018,7 @@ class ProjectedTurn internal constructor(
   val reasoning: String?,
   val toolCalls: List<ProjectedToolCall>,
   val uiCards: List<ProjectedUiCard> = emptyList(),
+  val sessionEvidence: List<SessionEvidence> = emptyList(),
   val suggestedReplies: List<SuggestedReply> = emptyList(),
   val proposedPlan: Boolean = false,
   val subagentLinks: List<Pair<String, String>>, // sessionId to title
@@ -1045,6 +1046,7 @@ internal data class TurnFingerprint(
   val reasoning: String?,
   val toolFingerprint: Int,
   val uiCardFingerprint: Int = 0,
+  val sessionEvidence: List<SessionEvidence> = emptyList(),
   val suggestedReplies: List<SuggestedReply> = emptyList(),
   val proposedPlan: Boolean = false,
   val subagentLinks: List<Pair<String, String>>,
@@ -1284,6 +1286,7 @@ object TranscriptTurnProjector {
       return null
     }
 
+    val evidence = SessionEvidence.collect(bucket)
     val toolFp = toolCalls.fold(1) { acc, tc ->
       31 * acc + tc.id.hashCode() + tc.status.hashCode() + tc.outputPreview.length + tc.displayCommand.hashCode()
     }
@@ -1298,6 +1301,7 @@ object TranscriptTurnProjector {
       reasoning = combinedReasoning,
       toolFingerprint = toolFp,
       uiCardFingerprint = uiFp,
+      sessionEvidence = evidence,
       suggestedReplies = suggestions,
       proposedPlan = proposedPlan,
       subagentLinks = subagents,
@@ -1326,6 +1330,7 @@ object TranscriptTurnProjector {
       reasoning = combinedReasoning,
       toolCalls = toolCalls,
       uiCards = uiCards,
+      sessionEvidence = evidence,
       suggestedReplies = suggestions,
       proposedPlan = proposedPlan,
       subagentLinks = subagents,

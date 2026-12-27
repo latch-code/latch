@@ -184,10 +184,14 @@ describe('popover anchoring', () => {
 })
 
 describe('the toast above the composer', () => {
-  const at = (inTranscript: boolean) =>
-    ({ target: { closest: (selector: string) => (inTranscript && selector === '.transcript' ? {} : null) } }) as unknown as MutationRecord
+  const at = (inTranscript: boolean, kind = '.transcript') =>
+    ({ target: { closest: (selector: string) => (inTranscript && selector === kind ? {} : null) } }) as unknown as MutationRecord
   it('measures again for changes outside the transcript, never for a reply streaming inside it', () => {
     expect(changesClearance([at(true), at(true), at(true)])).toBe(false)
+    const project = at(true, '.pj-feed')
+    expect(changesClearance([project, at(true)])).toBe(false)
+    expect(changesClearance([at(true, '.side-question-answer'), at(true, '.agent-room-timeline')])).toBe(false)
+    expect(changesClearance([project, at(false)])).toBe(true)
     expect(changesClearance([at(true), at(false)])).toBe(true)
     expect(changesClearance([{ target: {} } as unknown as MutationRecord])).toBe(true)
     expect(changesClearance([])).toBe(false)
@@ -386,7 +390,7 @@ describe('the sidebar foot and the computer name', () => {
     expect(html.indexOf('sidebar-host')).toBeLessThan(html.indexOf('新会话'))
     const phone = phoneList(snapshotOf('native-relay'))
     expect(phone).toContain('<span class="phone-list-host-name">studio-mini</span>')
-    expect(phone.indexOf('phone-list-host')).toBeLessThan(phone.indexOf('<h1>会话</h1>'))
+    expect(phone.indexOf('phone-list-host')).toBeLessThan(phone.indexOf('<h1>项目</h1>'))
     expect(phone).not.toContain('同步最新状态')
   })
 

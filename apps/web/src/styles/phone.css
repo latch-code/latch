@@ -80,7 +80,7 @@
   }
 }
 
-/* The root pages' bottom bar: 会话, Agent, 设置. A pushed conversation hides it; pushed levels cover it. */
+/* Three or four root tabs. Give a longer label its intrinsic width before sharing the remaining room. */
 .phone-tabs {
   position: absolute;
   z-index: 4;
@@ -89,7 +89,7 @@
   left: 0;
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-columns: minmax(max-content, 1fr);
   height: var(--phone-tabs-height);
   padding: var(--sp-4) var(--sp-16) env(safe-area-inset-bottom);
   border-top: 1px solid var(--line);
@@ -103,7 +103,10 @@
   justify-items: center;
   align-content: center;
   gap: var(--sp-2);
+  min-width: 44px;
   min-height: 44px;
+  padding-inline: var(--sp-4);
+  white-space: nowrap;
   border: 0;
   border-radius: var(--r-12);
   background: transparent;

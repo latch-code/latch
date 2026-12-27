@@ -18,6 +18,13 @@ import { harnessName as harnessLabel, usesDemoModel, listsFoundHarnesses } from 
 import { MoveHistory, MovingThread } from '../conversation/HarnessMove.tsx'
 import { PhoneSessionList } from '../components/PhoneSessionList.tsx'
 import { Sidebar } from '../components/Sidebar.tsx'
+import type { ProjectBuffers } from './useProjectController.ts'
+import { ProjectShortcutsProvider, useProjectShortcuts } from '../components/ProjectPins.tsx'
+import { readsProjectFiles } from '@latch-code/protocol'
+import { ProjectTreeContext, useProjectBranches } from '../components/projectTree.ts'
+import WorkInbox from './WorkInbox.tsx'
+import { AgentRoomView } from '../agents/rooms/LazyAgentRoom.tsx'
+import { AgentRoomCreateDialog } from '../agents/rooms/AgentRoomCreateDialog.tsx'
 import { ConversationHeader } from './ConversationHeader.tsx'
 import {
   Backdrop,
@@ -37,7 +44,7 @@ import { PhoneTabBar } from './PhoneTabBar.tsx'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
-import { AfterFirstVisit, preloadWhenIdle } from '../components/DeferredContent.tsx'
+import { AfterFirstVisit, deferredComponent, preloadWhenIdle } from '../components/DeferredContent.tsx'
 import { preloadFileTypeIcons } from '../components/FileTypeIcon.tsx'
 import {
   AgentsPage,
@@ -50,7 +57,7 @@ import {
   SettingsPage,
 } from './lazyRoutes.tsx'
 import { listedAgents } from '../agents/model.ts'
-import { ShellNewAgent, shellSidebarLinks, shellSpaces } from './SpaceNav.tsx'
+import { ShellNewAgent, shellSidebarLinks, WORK_NAV } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
@@ -82,11 +89,16 @@ import { conversationInFront } from './conversationShown.ts'
 import { OnStage } from './OnStage.tsx'
 import { backdropLevel } from '../preferences.ts'
 import type { AppSnapshot, ComputerDestination } from '@latch-code/protocol'
-import type { useHarness } from '../core/useHarness.ts'
+import { snapshotScope, type useHarness } from '../core/useHarness.ts'
 import { canEditPluginPackages } from '../settings/pluginAssets.ts'
 import { shellComputers, type ComputersView } from '../core/shell.ts'
 
 type Harness = ReturnType<typeof useHarness>
+
+const ProjectWorkspace = deferredComponent(
+  () => import('./ProjectWorkspace.tsx'),
+  () => SHELL_COPY.project,
+)
 
 /**
  * The signed-in shell of one computer. Mounted once per device identity, so per-device state starts fresh, and bound to
@@ -194,13 +206,40 @@ export function AppShell({
   useRowPrefetch(navigation, shell.prefetchSession, !phone)
   const listed = useMemo(() => withoutSideForks(snapshot, sideForks, selectedId), [snapshot, sideForks, selectedId])
   const board = shell.board
+  const [roomProject, setRoomProject] = useState<string>()
+  const canDiscuss =
+    !!catalog?.features?.agentRooms
+    && snapshot.device.dataScope === 'all'
+    && access.scopes.has('run')
+    && !!(snapshot.generalAgent || snapshot.customAgents?.length)
+  const projectSettings = !!catalog?.features?.projectCoordinators && readsProjectFiles(snapshot.device.dataScope)
+  const shortcuts = useProjectShortcuts(shell)
+  const openRoomFromProject = useStableCallback((id: string) => shell.openAgentRoom(id))
+  const projectIdentity = snapshotScope(snapshot)
+  const projectBranches = useProjectBranches(listed, projectIdentity)
+  const tree = useMemo(
+    () => ({
+      ...projectBranches,
+      open: shell.showProject,
+      room: openRoomFromProject,
+      settings: projectSettings,
+      createRoom: canDiscuss ? setRoomProject : undefined,
+      roomId: !shell.remoteStageActive ? route.roomId : undefined,
+    }),
+    [projectBranches, shell.showProject, openRoomFromProject, route.roomId, shell.remoteStageActive, projectSettings, canDiscuss],
+  )
   // 对话's start screen: the new session's input over the session kept under it. Under 看板 it is not drawn at all, so
   // only one new-session input is ever mounted (看板's 新建 holds it then).
   const startRoute = route.entry === 'sessions' && route.start === true && !board
   const pendingStart = startRoute && catalog?.features?.messageIdentity && submission.startingMessage
   const start = startRoute && !pendingStart
+  const workspace = route.projectId && start ? catalog?.workspaces.find(w => w.id === route.projectId && w.id !== 'default') : undefined
+  const projectSession = useMemo<{ identity: string; buffers: ProjectBuffers }>(
+    () => ({ identity: projectIdentity, buffers: new Map() }),
+    [projectIdentity],
+  )
   const draftProject =
-    start && !shell.creator && !submission.fork?.moved
+    start && !workspace && !route.inbox && !shell.creator && !submission.fork?.moved
       ? catalog?.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
       : undefined
   const draftSummary = draftProject && shell.renderProjectSummary(draftProject)
@@ -227,6 +266,13 @@ export function AppShell({
     if (connection !== 'connected') return undefined
     return preloadWhenIdle(FilePreview, DocumentPreview, LazyTerminalPanel, { preload: () => void preloadFileTypeIcons() })
   }, [connection])
+  // Preload code only for destinations in the list. No project context or room body is read here.
+  const hasProjects = catalog?.workspaces.some(item => item.id !== 'default')
+  const hasRooms = !!listed.agentRooms?.length
+  useEffect(() => {
+    if (connection !== 'connected' || (!hasProjects && !hasRooms)) return undefined
+    return preloadWhenIdle(...(hasProjects ? [ProjectWorkspace] : []), ...(hasRooms ? [AgentRoomView] : []))
+  }, [connection, hasProjects, hasRooms])
   const [profileVisited, setProfileVisited] = useState(false)
   if (shell.profileShown && !profileVisited) setProfileVisited(true)
   const hasSettings = entries.includes('settings')
@@ -281,19 +327,41 @@ export function AppShell({
     ],
   )
   const sidebarApps = useMemo(() => (hasApps ? { current: false, onOpen: sidebarOpenApp } : undefined), [hasApps, sidebarOpenApp])
-  const routeEntryIsApps = route.entry === 'apps'
-  const routeStart = route.start
   const sidebarSpaces = useMemo(
-    () => shellSpaces(shell),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSpaces.
-    [hasAgents, routeEntryIsApps, routeStart, shell.remoteStageActive, shell.space, shell.goSpace, shell.waits.code, shell.waits.agents],
+    () =>
+      hasAgents
+        ? {
+            space: shell.sidebarLens,
+            onSpace: shell.setLens,
+            lens: true as const,
+            waits: { code: shell.waits.code, agents: shell.waits.agents },
+          }
+        : undefined,
+    [hasAgents, shell.sidebarLens, shell.setLens, shell.waits.code, shell.waits.agents],
+  )
+  const openInbox = useStableCallback(() => shell.visitInbox())
+  const openGlobalBoard = useStableCallback(() => shell.openBoard())
+  const atInbox = !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
+  const atStart = start && !route.projectId && !route.inbox && !shell.remoteStageActive && !shell.marketplace
+  const workLinks = useMemo(
+    () => ({
+      count: shell.inbox.length,
+      inbox: atInbox,
+      openInbox,
+      openBoard: openGlobalBoard,
+      start: shell.startOnStage,
+      choose: shell.focusComputer,
+      focus: shell.computerFocus,
+      primaryActive: atStart,
+    }),
+    [shell.inbox.length, atInbox, openInbox, openGlobalBoard, shell.startOnStage, shell.focusComputer, shell.computerFocus, atStart],
   )
   const sidebarLinks = useMemo(
-    () => shellSidebarLinks(shell),
+    () => shellSidebarLinks(shell, shell.sidebarLens),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSidebarLinks.
     [
       hasAgents,
-      shell.space,
+      shell.sidebarLens,
       shell.remoteStageActive,
       route.entry,
       route.start,
@@ -322,7 +390,7 @@ export function AppShell({
           }
         : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-create agent sidebar slots while Agents space is active, or when what computers share changes.
-    [hasAgents, shell.space === 'agents' ? shell : null, shared],
+    [hasAgents, shell.sidebarLens === 'agents' ? shell : null, shared],
   )
   const sidebarKeepAwake = lifecycle.view?.keepAwake.active ? keepAwakeLine(lifecycle.view.keepAwake) : undefined
   const hasConnectionStrip =
@@ -415,12 +483,12 @@ export function AppShell({
       main.current?.querySelector<HTMLElement>('.topbar-back')?.focus({ preventScroll: true })
       return
     }
-    const workspace = main.current
-    if (!workspace) return
-    // The workspace is a region, not a control: it takes focus when the start input unmounts without drawing a ring.
-    if (!workspace.hasAttribute('tabindex')) workspace.tabIndex = -1
-    workspace.dataset.layoutFocus = ''
-    workspace.focus({ preventScroll: true })
+    const region = main.current
+    if (!region) return
+    // After the start input unmounts, the workspace region takes focus without a ring.
+    if (!region.hasAttribute('tabindex')) region.tabIndex = -1
+    region.dataset.layoutFocus = ''
+    region.focus({ preventScroll: true })
   }, [main, pendingStartId, phone, settings])
   useLayoutEffect(() => {
     if (shell.mentionReturnLabel && document.activeElement === document.body)
@@ -467,7 +535,7 @@ export function AppShell({
     // The session was parked when the start screen covered it; letting go of it here keeps the new session's draft.
     if (selectedId !== null) harness.select(null)
   }
-  useBackLayer(phone && (startRoute || shell.marketplaceOverHome), toPhoneList)
+  useBackLayer(phone && (startRoute || shell.marketplaceOverHome), route.inbox ? shell.leaveInbox : toPhoneList)
   useBackLayer(shell.marketplace, shell.dismissMarketplace, shell.marketplacePath)
   useBackLayer(!phone && shell.marketplace && !!settings, closeSettings)
   // False whenever 看板 is in front: the conversation under it is kept, not seen.
@@ -477,12 +545,12 @@ export function AppShell({
     start: startRoute,
     board,
     settings: shell.underSettings,
-    panelPage: !!(pageMode && infoPage),
+    panelPage: pageMode && infoPage,
     phoneReview: phoneReview.present,
   })
   const level = backdropLevel(shell.preferences, phone)
   const backdropEnabled = level !== 'off' && shell.space === 'code' && !shell.underSettings && !shell.marketplace
-  const homeBackdrop = backdropEnabled && start
+  const homeBackdrop = backdropEnabled && start && !workspace && !route.inbox
   const referenceDrag = useReferenceDrag(
     !phone,
     !phone
@@ -545,23 +613,24 @@ export function AppShell({
   ) : null
   // How going to another computer is going: at the sidebar's foot, or over the stage's corner while that is out of view.
   const sidebarInView = drawerMode ? drawer.open : sidebarColumn && !sidebarCollapsed && !board
-  const computerFeedback = (
-    <>
-      {ssh.minimized}
-      {shell.feedbackText && (
-        <ComputerFeedback
-          text={shell.feedbackText}
-          failed={shell.feedbackFailed}
-          retry={shell.retryComputer}
-          close={shell.clearComputerError}
-          {...(shell.feedbackPending ? { cancel: shell.clearComputerError } : {})}
-          {...(shell.feedbackNeedsWindow && shell.feedbackHostId
-            ? { openWindow: () => shell.openComputerWindow(shell.feedbackHostId!) }
-            : {})}
-        />
-      )}
-    </>
-  )
+  const computerFeedback =
+    shell.feedbackText || (ssh.minimized && ssh.minimized.length > 0) ? (
+      <>
+        {ssh.minimized}
+        {shell.feedbackText && (
+          <ComputerFeedback
+            text={shell.feedbackText}
+            failed={shell.feedbackFailed}
+            retry={shell.retryComputer}
+            close={shell.clearComputerError}
+            {...(shell.feedbackPending ? { cancel: shell.clearComputerError } : {})}
+            {...(shell.feedbackNeedsWindow && shell.feedbackHostId
+              ? { openWindow: () => shell.openComputerWindow(shell.feedbackHostId!) }
+              : {})}
+          />
+        )}
+      </>
+    ) : null
   const workbench = (
     <FileOpenContext.Provider value={catalog?.features?.filePreview ? openFile : undefined}>
       <DetachedPlace.Provider value={catalog?.features?.terminal === true && !phone ? DETACHED : undefined}>
@@ -573,8 +642,11 @@ export function AppShell({
               data-viewport={viewport}
               data-connection={connection}
               data-entry={route.entry}
+              data-settings-open={shell.underSettings ? '' : undefined}
               data-view={board ? 'board' : 'chat'}
               data-start={start ? '' : undefined}
+              data-project={workspace?.id}
+              data-inbox={route.inbox ? '' : undefined}
               data-connection-strip={hasConnectionStrip ? '' : undefined}
               data-embedded-stage={shell.layer ? '' : undefined}
               data-remote-stage={shell.remoteStageActive ? '' : undefined}
@@ -637,6 +709,7 @@ export function AppShell({
                     <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} onView={shell.showView} />
                   </div>
                   <PhoneSessionList
+                    inbox={{ count: shell.inbox.length, label: WORK_NAV.inbox, open: openInbox }}
                     host={<PhoneComputer shell={shell} />}
                     notifications={<NotificationCenter shell={shell} size="lg" />}
                     space={entries.includes('agents') ? 'code' : undefined}
@@ -691,13 +764,14 @@ export function AppShell({
                     projectOrder={shell.projectOrder}
                     onReorderProjects={shell.reorderProjects}
                     links={sidebarLinks}
+                    work={workLinks}
                     computerAtFoot={sidebarComputerAtFoot}
                     {...(sidebarQuota ? { quota: sidebarQuota } : {})}
                     update={sidebarUpdate}
                     snapshot={listed}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
-                    selectedId={shell.marketplace || offStage ? null : selectedId}
+                    selectedId={shell.marketplace || offStage || route.projectId || route.inbox ? null : selectedId}
                     isUnread={unread}
                     cancelling={stopping}
                     onSearch={openSearch}
@@ -855,8 +929,7 @@ export function AppShell({
                                     ? SHELL_COPY.codeReview
                                     : fileTabs.active
                                       ? SHELL_COPY.filePreview
-                                      : (shell.panelChoiceList.find(choice => choice.key === shell.panelSelected)?.label
-                                        ?? SHELL_COPY.panel)}
+                                      : (shell.panelChoiceList.find(tab => tab.key === shell.panelSelected)?.label ?? SHELL_COPY.panel)}
                                 </h2>
                                 <span>{summary?.title || workspaceForFiles?.name || SHELL_COPY.projectFiles}</span>
                               </div>
@@ -919,12 +992,48 @@ export function AppShell({
                   )}
                 </LiveScope>
                 <TerminalDock shell={shell} />
-                {(start || coveredHome) && (
+                {workspace && (
+                  <section
+                    className="workbench-home project-workspace"
+                    inert={drawer.open || board || undefined}
+                    aria-label={workspace.name}
+                    {...dropEvents}>
+                    {dropMask}
+                    <ProjectWorkspace
+                      key={workspace.id + ':' + projectSession.identity}
+                      shell={shell}
+                      workspace={workspace}
+                      buffers={projectSession.buffers}
+                      onBack={toPhoneList}>
+                      <div className="code-home-input">
+                        {usesDemoModel(snapshot, choice.harnessId, choice.model?.providerId) && (
+                          <p className="workbench-home-demo">
+                            <StatusPill tone="warn">{SHELL_COPY.demoModel}</StatusPill>
+                          </p>
+                        )}
+                        <ConnectionBanners shell={shell} />
+                        <SetupNotices shell={homeShell} />
+                        <div className="workbench-home-composer">
+                          <SendingBubble shell={homeShell} />
+                          <AttachmentDropTarget.Provider value={homeDrop}>
+                            <SessionComposer shell={shell} home />
+                          </AttachmentDropTarget.Provider>
+                        </div>
+                      </div>
+                    </ProjectWorkspace>
+                  </section>
+                )}
+                {route.inbox && start && (
+                  <section className="workbench-home work-inbox" inert={drawer.open || board || undefined}>
+                    <WorkInbox key={route.inboxKey} shell={shell} />
+                  </section>
+                )}
+                {!workspace && !route.inbox && (start || coveredHome) && (
                   <section
                     className={homeBackdrop ? 'workbench-home code-home ui-backdrop-host' : 'workbench-home code-home'}
                     data-moving={moving ? '' : undefined}
                     hidden={coveredHome}
-                    inert={coveredHome}
+                    inert={coveredHome || drawer.open || board || undefined}
                     aria-label={SHELL_COPY.newSession}
                     {...dropEvents}>
                     {homeBackdrop && (
@@ -1047,7 +1156,7 @@ export function AppShell({
                     onOpenSession={(id, hostId) => {
                       shell.closeMarketplace()
                       closeSettings()
-                      if (hostId && hostId !== shell.localHostId) void shell.openRemoteSession(hostId, id)
+                      if (hostId && hostId !== shell.localHostId) shell.openRemoteSession(hostId, id)
                       else choose(id)
                     }}
                     onOpenApp={app => {
@@ -1124,8 +1233,20 @@ export function AppShell({
                 )}
                 {phone && <PhoneTabBar shell={shell} />}
                 {hasAgents && (profileVisited || shell.profileShown) && <ProfileLayer shell={shell} />}
-                {phone && <DraftFilePanel shell={shell} />}
+                {phone && !workspace && <DraftFilePanel shell={shell} />}
               </OnStage>
+              {roomProject && canDiscuss && catalog?.workspaces.some(w => w.id === roomProject) && (
+                <AgentRoomCreateDialog
+                  key={roomProject}
+                  shell={shell}
+                  initialWorkspaceId={roomProject}
+                  onClose={() => setRoomProject(undefined)}
+                  onCreated={id => {
+                    setRoomProject(undefined)
+                    shell.openAgentRoom(id)
+                  }}
+                />
+              )}
               <Overlays shell={shell} />
               {cloudHandoffOpen && canOfferCloudHandoff(shell) && (
                 <CloudHandoffDialog key={cloudHandoffSourceKey(shell)} shell={shell} onClose={closeCloudHandoff} />
@@ -1193,7 +1314,11 @@ export function AppShell({
               }
             : undefined
         }>
-        <ReferenceDrag.Provider value={referenceDrag.channel}>{workbench}</ReferenceDrag.Provider>
+        <ReferenceDrag.Provider value={referenceDrag.channel}>
+          <ProjectShortcutsProvider value={shortcuts} current={shell.remoteStageActive ? undefined : route.projectId}>
+            <ProjectTreeContext.Provider value={tree}>{workbench}</ProjectTreeContext.Provider>
+          </ProjectShortcutsProvider>
+        </ReferenceDrag.Provider>
       </CodeSideQuestions>
     </FolderOpenContext.Provider>
   )

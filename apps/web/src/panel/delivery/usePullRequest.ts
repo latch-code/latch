@@ -4,7 +4,8 @@ import { ApiError, errorMessage, isUncertain, newRequestId } from '../../core/ap
 import { useApi } from '../../core/hostScope.tsx'
 import { prStateCache } from '../../core/sessionCache.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
-import { unknownAfter, writeEnd, type WriteEnd } from './model.ts'
+import { useGitRequest, useGitWrites } from '../gitWrites.tsx'
+import { writeEnd, type WriteEnd } from './model.ts'
 
 /** The Host gives `gh pr create` 60 s; its reads 30 s each, two of them for a pull request with its comments. */
 const CREATE_WAIT_MS = 90_000
@@ -105,9 +106,10 @@ export function usePullRequest(input: {
     },
     [scopePrefix],
   )
-  const [creating, setCreating] = useState(false)
+  const receipt = useGitRequest(useGitWrites().pr, scopePrefix)
+  const creating = !!receipt.sending
+  const unknown = receipt.unknown
   const [failure, setFailure] = useState<PrFailure>()
-  const [unknown, setUnknown] = useState<PrUnknown>()
   const [created, setCreated] = useState<GitPrResult>()
   const [logReads, setLogReads] = useState<{ version: string; entries: Record<string, LogRead> }>()
   const checked = read.kind === 'ready' ? read.state.pr : undefined
@@ -128,7 +130,6 @@ export function usePullRequest(input: {
   }, [canReadFiles, scopePrefix, setRead])
   useLasting(() => {
     setFailure(undefined)
-    setUnknown(undefined)
     setCreated(undefined)
   }, [scopePrefix])
   useLasting(() => {
@@ -228,7 +229,7 @@ export function usePullRequest(input: {
 
   const send = useCallback(
     async (write: PrUnknown, retry = false): Promise<WriteEnd> => {
-      setCreating(true)
+      if (!receipt.begin(write, retry)) return 'unknown'
       setFailure(undefined)
       try {
         const result = await api<GitPrResult>(`${base}${query}`, {
@@ -236,8 +237,8 @@ export function usePullRequest(input: {
           body: { requestId: write.requestId, ...write.body },
           timeoutMs: CREATE_WAIT_MS,
         })
-        setUnknown(previous => unknownAfter(previous, write, 'done'))
-        setCreated(result)
+        receipt.finish(write, 'done')
+        if (receipt.current()) setCreated(result)
         return 'done'
       } catch (cause) {
         const uncertain = uncertainWrite(cause)
@@ -253,9 +254,9 @@ export function usePullRequest(input: {
               }
             : {}),
         })
-        setUnknown(previous => unknownAfter(previous, write, end))
+        receipt.finish(write, end)
         // A refusal that kept a retry unknown shows under it.
-        if (end !== 'unknown' || !uncertain)
+        if (receipt.current() && (end !== 'unknown' || !uncertain))
           setFailure(
             cause instanceof ApiError
               ? {
@@ -269,11 +270,10 @@ export function usePullRequest(input: {
           )
         return end
       } finally {
-        setCreating(false)
-        await load()
+        if (receipt.current()) await load()
       }
     },
-    [api, base, query, load],
+    [api, base, query, load, receipt],
   )
 
   const readLog = useCallback(
@@ -325,7 +325,7 @@ export function usePullRequest(input: {
     retry: async () => (unknown ? send(unknown, true) : undefined),
     /** Lets go of the unknown result on this page only; the Host's receipt stays unknown, and 创建 PR binds what it finds. */
     abandon: () => {
-      setUnknown(undefined)
+      receipt.abandon()
       setFailure(undefined)
     },
     dismiss: () => {

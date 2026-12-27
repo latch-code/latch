@@ -57,6 +57,7 @@ import { NewTopic } from './NewTopic.tsx'
 import { agentHarnesses, dutyLine, findAgent, readsAgents, scheduleWords } from './model.ts'
 import { voiceStyleLabel } from './PersonaStudio.tsx'
 import { LockedAgents } from './parts.tsx'
+import { EvidenceActions } from './collaboration/EvidenceActions.tsx'
 import { ProjectQuestion } from './ProjectWork.tsx'
 import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -561,15 +562,18 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
         )}
         {!locked && !missing && !confirming && (
           <div className="agent-chat-composer">
-            {queryProjects && chat?.state === 'empty' && shell.access.scopes.has('run') && (
-              <ProjectQuestion
-                projects={queryProjects}
-                picked={shell.projectWorkSelection.projectId}
-                recipientName={name}
-                disabled={connection !== 'connected' || sendingHere || pendingHere}
-                onAsk={projectId => shell.askAgentAboutProject(owner, projectId)}
-              />
-            )}
+            <div className="collab-tools">
+              {chat?.state === 'empty' && <EvidenceActions shell={shell} owner={owner} />}
+              {queryProjects && chat?.state === 'empty' && shell.access.scopes.has('run') && (
+                <ProjectQuestion
+                  projects={queryProjects}
+                  picked={shell.projectWorkSelection.projectId}
+                  recipientName={name}
+                  disabled={connection !== 'connected' || sendingHere || pendingHere}
+                  onAsk={projectId => shell.askAgentAboutProject(owner, projectId)}
+                />
+              )}
+            </div>
             {agent?.workComputer && !pendingHere ? (
               <AgentWorkDestination
                 owner={owner}

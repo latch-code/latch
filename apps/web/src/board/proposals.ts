@@ -76,9 +76,24 @@ export function proposerName(
 
 /** A proposal's write as its card shows it: sending, or unknown (重试 sends the same request), or refused with why. */
 export type ProposalWriteState =
-  | { state: 'sending'; sessionId?: string }
-  | { state: 'unknown'; reason: string; sessionId?: string }
+  | ({ state: 'sending' } & ProposalWriteOrigin)
+  | ({ state: 'unknown'; reason: string } & ProposalWriteOrigin)
   | { state: 'refused'; reason: string; code?: string }
+
+interface ProposalWriteOrigin {
+  sessionId?: string
+  project?: { id: string; action: 'accept' | 'dismiss'; count: number }
+}
+
+function originOf(request: ProposalRequest): ProposalWriteOrigin {
+  const { expectedWorkspaceId, entries } = request.body
+  return {
+    ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+    ...(typeof expectedWorkspaceId === 'string' && Array.isArray(entries)
+      ? { project: { id: expectedWorkspaceId, action: request.action, count: entries.length } }
+      : {}),
+  }
+}
 
 interface ProposalRequest {
   action: 'accept' | 'dismiss'
@@ -134,7 +149,7 @@ export function useProposalWrites(refresh: () => Promise<void>, { device, tasks 
           {
             state: 'unknown',
             reason: COPY.unanswered,
-            ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+            ...originOf(request),
           } satisfies ProposalWriteState,
         ]),
       ),
@@ -187,7 +202,7 @@ export function useProposalWrites(refresh: () => Promise<void>, { device, tasks 
       flights.current.add(id)
       requests.current.set(id, request)
       save()
-      const source = request.sessionId ? { sessionId: request.sessionId } : {}
+      const source = originOf(request)
       set(id, { state: 'sending', ...source })
       try {
         const answer = await api<WorkProposalAnswer>(`work/proposals/${encodeURIComponent(id)}/${request.action}`, {
@@ -222,22 +237,32 @@ export function useProposalWrites(refresh: () => Promise<void>, { device, tasks 
     [refresh, save, api],
   )
   const accept = useCallback(
-    (proposal: ProposalTarget, entries?: WorkProposalEntryEdit[]) =>
+    (proposal: ProposalTarget, entries?: WorkProposalEntryEdit[], expectedWorkspaceId?: string) =>
       send(proposal.id, {
         action: 'accept',
         ...(proposal.from ? { sessionId: proposal.from.sessionId } : {}),
         ...(proposal.private ? { private: true } : {}),
-        body: { requestId: newRequestId(), baseRevision: proposal.revision, ...(entries?.length ? { entries } : {}) },
+        body: {
+          requestId: newRequestId(),
+          baseRevision: proposal.revision,
+          ...(entries?.length ? { entries } : {}),
+          ...(expectedWorkspaceId ? { expectedWorkspaceId } : {}),
+        },
       }),
     [send],
   )
   const dismiss = useCallback(
-    (proposal: ProposalTarget, entries?: number[]) =>
+    (proposal: ProposalTarget, entries?: number[], expectedWorkspaceId?: string) =>
       send(proposal.id, {
         action: 'dismiss',
         ...(proposal.from ? { sessionId: proposal.from.sessionId } : {}),
         ...(proposal.private ? { private: true } : {}),
-        body: { requestId: newRequestId(), baseRevision: proposal.revision, ...(entries?.length ? { entries } : {}) },
+        body: {
+          requestId: newRequestId(),
+          baseRevision: proposal.revision,
+          ...(entries?.length ? { entries } : {}),
+          ...(expectedWorkspaceId ? { expectedWorkspaceId } : {}),
+        },
       }),
     [send],
   )

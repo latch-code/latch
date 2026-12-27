@@ -55,7 +55,7 @@ it.each([true, false])('keeps one accessible helper boundary before and after it
     await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
     await page
       .getByRole('navigation', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /^小林/u })
@@ -63,7 +63,12 @@ it.each([true, false])('keeps one accessible helper boundary before and after it
     const output = join('test-results', 'helper-boundary', readback ? 'known' : 'unread')
     await mkdir(output, { recursive: true })
     const check = async (state: string) => {
-      if (state !== 'new') await page.locator('.transcript-shell').getByText('echo ready', { exact: true }).first().waitFor()
+      if (state !== 'new') {
+        // An idle Host can be ahead of the page. The prompt alone is visible before mode readback settles.
+        const transcript = page.getByLabel('会话记录', { exact: true })
+        await transcript.locator('.message-user').getByText('echo ready', { exact: true }).waitFor()
+        await transcript.locator('.message-assistant:not(.is-live) .message-text').waitFor()
+      }
       const boundary = page.locator('.agent-frame .agent-boundary-trigger').filter({ visible: true })
       expect(await boundary.count()).toBe(1)
       expect(await page.locator('.transcript .session-start-note').filter({ hasText: '不隔离' }).count()).toBe(0)
@@ -125,7 +130,7 @@ it.each([true, false])('keeps one accessible helper boundary before and after it
     })
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${code.sessionId}`)).summary.status).toBe('idle')
     expect((await owner.json<TaskDetail>(`tasks/${code.sessionId}`)).summary.firstStart).toBe(true)
-    await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).click()
     await openSession(page, code.sessionId)
     // A Code session says it on its reply's mark and name, as their tooltip, and keeps no row for it.
     await page.locator('.transcript .assistant-meta-who[tabindex]').first().waitFor()

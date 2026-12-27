@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
+  unknownRoomAddress,
   AGENT_ROOM_LIMITS,
   AGENT_ROOM_NOTIFICATION_MODES,
   ROOM_NO_REPLY_MARKER,
@@ -69,6 +70,14 @@ import {
   type RoomPromptRosterItem,
   type RoomSessionRefBrief,
 } from '../agent-rooms.ts'
+import {
+  checkReviewedRetry,
+  roomTurnScope,
+  roomPlanSchema,
+  validateRoomPlan,
+  reviewedRoomTargets,
+  asksPerson,
+} from '../room-collaboration.ts'
 import { remoteWorkReport, updateRemoteWorkPost } from '../remote-work-posts.ts'
 import type { HostRoomNotificationInput } from '../notifications.ts'
 import { derivedUuid } from '../teams.ts'
@@ -122,6 +131,7 @@ export interface AgentRoomRouteDeps {
       /** True while deferring worktree creation until the Agent enters a coding scenario. */
       worktreeDeferred?: boolean
       authorizeMention: () => void
+      excerptOnly?: boolean
       prompt: string
       attachmentIds?: string[]
       requestId: string
@@ -139,6 +149,7 @@ export interface AgentRoomRouteDeps {
       attachmentIds?: string[]
       outsideContent?: boolean
       authorizeMention?: () => void
+      excerptOnly?: boolean
       steer?: boolean
       queue?: boolean
     },
@@ -406,7 +417,10 @@ const attendRoomSchema = z.strictObject({
 })
 
 const postMessageSchema = z.strictObject({
+  interruptMessageIds: z.array(msgIdSchema).max(AGENT_ROOM_LIMITS.members).optional(),
+  plan: roomPlanSchema.optional(),
   requestId: reqIdSchema,
+  expectedWorkspaceId: z.string().min(1).max(128).optional(),
   text: z.string().max(AGENT_ROOM_LIMITS.messageChars * 2),
   targetAgentId: agentIdSchema.optional(),
   targetAgentIds: z.array(agentIdSchema).min(1).max(AGENT_ROOM_LIMITS.members).optional(),
@@ -563,12 +577,12 @@ function turnTrigger(
   messageId: string,
   history: readonly AgentRoomMessage[],
   turn: { isRelay: boolean; forceFullPrompt?: boolean | undefined },
-): { trigger: AgentRoomMessage; triggerKind: 'relay' | 'retry' | 'latest' } | undefined {
+): { trigger: AgentRoomMessage; reviewed: boolean; excerptOnly: boolean; triggerKind: 'relay' | 'retry' | 'latest' } | undefined {
   const triggerKind = turn.isRelay ? 'relay' : turn.forceFullPrompt ? 'retry' : 'latest'
   const triggerId = room.messages.find(m => m.id === messageId)?.triggerMessageId
   const trigger = triggerId ? history.find(m => m.id === triggerId) : undefined
   if (!trigger || (triggerKind === 'latest' && trigger.author.kind !== 'person')) return undefined
-  return { trigger, triggerKind }
+  return { trigger, triggerKind, ...roomTurnScope(room.messages, trigger.id) }
 }
 
 /**
@@ -616,7 +630,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const message = room.messages.find(m => m.id === item.triggerMessageId)
       const author = message?.author
       if (!message || author?.kind !== 'agent' || !room.members.some(m => m.agentId === author.agentId)) return false
-      if (!message.remote) return true
+      if (!message.remote) return reviewedRoomTargets(room, message.id, [item.agentId], localResponder).includes(item.agentId)
       return (
         room.syncRemoteReplies !== false
         && message.remoteDispatch?.syncReply === true
@@ -1631,6 +1645,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     }
   }
 
+  function localResponder(id: string) {
+    const agent = deps.findAgent(id)
+    return !!agent?.available && !agent.workComputer
+  }
+
   async function settleRun(run: ActiveRun, detail: TaskDetail, telemetry: TurnTelemetry): Promise<void> {
     if (closed || settling.has(run.messageId) || !isRunCurrent(run)) return
     settling.add(run.messageId)
@@ -1649,9 +1668,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         .map(m => ({ id: m.agentId, name: deps.findAgent(m.agentId)?.name ?? '' }))
         .filter(c => c.name.length > 0)
       const roomCandidates = allMemberCandidates.filter(c => c.id !== run.agentId)
-      const mentions = cleaned ? parseRoomMentions(cleaned, roomCandidates) : []
+      const named = cleaned ? parseRoomMentions(cleaned, roomCandidates) : []
       const mentionsUser = Boolean(cleaned && outcome === 'completed' && roomMessageMentionsUser(cleaned, allMemberCandidates))
-      const letter = cleaned ? classifyRoomLetter(cleaned, mentions) : 'status'
+      const question = asksPerson(cleaned, mentionsUser)
+      const letter = question ? 'question' : cleaned ? classifyRoomLetter(cleaned, named) : 'status'
       const silentText = silent ? ROOM_NO_REPLY_TEXT : ''
       const msgStatus: AgentRoomMessage['status'] = outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed'
       // Steering and queued turns can share this session. Only the exact room submission anchors generated files.
@@ -1706,7 +1726,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                       || fallback
                       || (msgStatus === 'completed' ? '（本轮已完成，无文字输出）' : `（本轮未完成：${msgStatus}）`),
                     ...(telemetry.toolCount > 0 ? { toolCount: telemetry.toolCount } : {}),
-                    ...(mentions.length ? { mentions } : {}),
+                    ...(named.length ? { mentions: named } : {}),
+                    ...(question ? { asksPerson: true as const } : {}),
                     ...(msgStatus === 'completed' ? { mentionsUser } : {}),
                     ...(delivery && delivery.files > 0 ? { delivery } : {}),
                     ...(durationMs !== undefined ? { durationMs } : {}),
@@ -1729,7 +1750,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       // - Local Agents trigger immediately (subject to `relayLimit` and device scope checks).
       // - Remote work-computer Agents NEVER execute silently; instead, prepare an audited handoff card so the person
       //   can confirm and dispatch it to the target computer with one click.
-      if (!didSettle || run.cancelled || msgStatus !== 'completed' || !mentions.length || updated.archived || closed) return
+      if (!didSettle || run.cancelled || msgStatus !== 'completed' || !cleaned || question || updated.archived || closed) return
+      const mentions = reviewedRoomTargets(updated, run.messageId, named, localResponder)
+      if (!mentions.length) return
       if (!updated.autoRelay || updated.pausedReason) {
         // Relays are held: the `@` wakes nobody. Said in the room, so the hand-off is not lost without a trace.
         const held = relayHeldLine(updated, run.agentId, mentions)
@@ -2212,11 +2235,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
 
         const worktreeState: 'none' | 'deferred' | 'active' = sessionInWorktree ? 'active' : worktreeCapable ? 'deferred' : 'none'
-        run.canUpgradeWorktree = worktreeState === 'deferred'
+        const trigger = turnTrigger(room, plan.msgId, historyWithoutPlaceholders, input)
+        run.canUpgradeWorktree = worktreeState === 'deferred' && !trigger?.excerptOnly
 
         // The message that started this turn is always sent whole. Earlier history stays clipped per message.
         const prompt = buildRoomTurnPrompt({
-          ...turnTrigger(room, plan.msgId, historyWithoutPlaceholders, input),
+          ...trigger,
           room,
           ...(projectName ? { projectName } : {}),
           worktreeState,
@@ -2278,6 +2302,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             workspaceId: room.workspaceId ?? 'default',
             worktree: false,
             ...(worktreeState === 'deferred' ? { worktreeDeferred: true } : {}),
+            ...(trigger?.excerptOnly ? { excerptOnly: true } : {}),
             prompt,
             ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
             requestId: turnReqId,
@@ -2292,7 +2317,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             prompt,
             ...(resolved.model ? { model: resolved.model } : {}),
             ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
-            outsideContent: input.isRelay || historyWithoutPlaceholders.some(m => m.author.kind === 'agent'),
+            ...(trigger?.excerptOnly ? { excerptOnly: true } : {}),
+            outsideContent: !!trigger?.reviewed || input.isRelay || historyWithoutPlaceholders.some(m => m.author.kind === 'agent'),
           })
         }
 
@@ -2463,6 +2489,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     forceFullPrompt?: boolean
     dispatchGroupId?: string
     triggerMessageId?: string
+    retryId?: string
     priorDetached?: DetachedLocalRuns
     preCancelledSessions?: ReadonlySet<string>
   }): Promise<void> {
@@ -2485,10 +2512,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     try {
       await store.update(room.id, (current, at) => {
         if (input.isRelay && (current.archived || !current.autoRelay || current.pausedReason)) return undefined
+        if (input.forceFullPrompt && !input.isRelay) checkReviewedRetry(current, input.retryId, uniqueTargets[0], localResponder)
         const activeSet = activeRuns.get(room.id)
+        const allowed =
+          input.isRelay && input.triggerMessageId
+            ? reviewedRoomTargets(current, input.triggerMessageId, uniqueTargets, localResponder)
+            : uniqueTargets
         const eligible = uniqueTargets.filter(
           id =>
-            current.members.some(m => m.agentId === id)
+            allowed.includes(id)
+            && current.members.some(m => m.agentId === id)
             && (!input.isRelay
               || (!activeSet?.has(id)
                 && !current.messages.some(
@@ -2697,7 +2730,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   return {
     features(caller): Partial<HostFeatures> {
-      return caller.device?.dataScope === 'all' ? { agentRooms: true, agentRoomsRemote: true } : {}
+      return caller.device?.dataScope === 'all' ? { agentRooms: true, agentRoomsRemote: true, roomCollaboration: true } : {}
     },
 
     summaries(tasks, approvals) {
@@ -3140,7 +3173,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                     && roomMessageMentionsUser(nextText, allMemberCandidates),
                   )
                 : Boolean(msg.mentionsUser)
-              const nextLetter = acceptingFinalReply ? (nextText ? classifyRoomLetter(nextText, nextMentions) : undefined) : msg.letter
+              const needsPerson = asksPerson(nextText, nextMentionsUser)
+              const nextLetter = needsPerson
+                ? 'question'
+                : acceptingFinalReply
+                  ? nextText
+                    ? classifyRoomLetter(nextText, nextMentions)
+                    : undefined
+                  : msg.letter
               const wasCompletedWithText = remote.status === 'completed' && msg.text.trim().length > 0
               const nowCompletedWithText = nextRemote.status === 'completed' && nextText.trim().length > 0
 
@@ -3168,7 +3208,13 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   }
                 }
                 // Replace final text, mentions, and letter wholesale so stale intermediate mentions NEVER linger.
-                const { mentions: _oldMentions, mentionsUser: _oldMentionsUser, letter: _oldLetter, ...entryBase } = withoutPending
+                const {
+                  mentions: _oldMentions,
+                  mentionsUser: _oldMentionsUser,
+                  asksPerson: _oldQuestion,
+                  letter: _oldLetter,
+                  ...entryBase
+                } = withoutPending
                 return {
                   ...entryBase,
                   triggerDeviceId: caller.device.id,
@@ -3180,6 +3226,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   ...(nextLetter ? { letter: nextLetter } : {}),
                   ...(nextMentions.length ? { mentions: nextMentions } : {}),
                   ...(nextRemote.status === 'completed' ? { mentionsUser: nextMentionsUser } : {}),
+                  ...(needsPerson ? { asksPerson: true as const } : {}),
                 }
               })
 
@@ -3194,6 +3241,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               const mayRelay =
                 !wasCompletedWithText
                 && nowCompletedWithText
+                && !needsPerson
                 && syncAllowed
                 && senderStillMember
                 && sameProjectScope
@@ -3854,9 +3902,34 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const fileRefs = sanitizeRoomFileRefs(body.fileRefs)
         const current = store.get(roomId)
         if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+        if (
+          body.plan
+          && (body.interruptMessageIds
+            || body.targetAgentId
+            || body.targetAgentIds
+            || body.sessionRefs?.length
+            || body.fileRefs?.length
+            || attachmentIds.length)
+        )
+          throw new AppError(400, 'room-plan-conflict', '请单独确认回应人和文字，不要同时附带其他引用。')
+        const checkProject = (room: AgentRoomRecord | undefined, addressed?: string[]) => {
+          if (body.expectedWorkspaceId === undefined) return
+          if (
+            !room
+            || room.workspaceId !== body.expectedWorkspaceId
+            || room.archived
+            || addressed?.some(id => !room.members.some(member => member.agentId === id))
+          ) {
+            throw new AppError(409, 'project-room-changed', '讨论室的项目或成员已变化，请重新打开后核对。')
+          }
+        }
+        checkProject(current)
         const payloadHash = sha256Hex(
           canonicalJson({
             text,
+            ...(body.expectedWorkspaceId ? { expectedWorkspaceId: body.expectedWorkspaceId } : {}),
+            ...(body.plan ? { plan: body.plan } : {}),
+            ...(body.interruptMessageIds ? { interruptMessageIds: body.interruptMessageIds } : {}),
             targetAgentId: body.targetAgentId ?? null,
             ...(body.targetAgentIds?.length ? { targetAgentIds: [...new Set(body.targetAgentIds)] } : {}),
             sessionRefs: body.sessionRefs ?? [],
@@ -3887,16 +3960,44 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           return true
         }
 
+        const checkPlan = (room: AgentRoomRecord | undefined) => {
+          if (!body.plan) return
+          recheck(caller, 'view')
+          recheck(caller, 'run')
+          deps.agentAccess(caller, true)
+          validateRoomPlan(body.plan, room, body.replyToId, localResponder)
+          // A reviewed post cannot silently interrupt a turn that began after the preview opened.
+          if (
+            room?.messages.some(
+              m => m.author.kind === 'agent' && body.plan!.responders.includes(m.author.agentId) && isUnsettledLocalRoomStatus(m.status),
+            )
+          ) {
+            throw new AppError(409, 'room-responder-busy', '有人正在回应。请稍后再发，或在原输入框选择补充。')
+          }
+        }
+        checkPlan(current)
         // Parse `@mentions` against ALL Agents (local + paired work computers) so mentioning a non-member auto-invites them;
         // multiple `@mentions` run in parallel unless separated by an explicit sequential handoff cue (`交给 / 然后 / 完成后`).
         const allAgents = deps.listAgents()
-        const { mentions: parsedMentions, targets: mentionTargets } = resolveMentionDispatchTargets(
+        const {
+          mentions: parsedMentions,
+          targets: mentionTargets,
+          ambiguous,
+        } = resolveMentionDispatchTargets(
           text,
           allAgents.map(a => ({ id: a.id, name: a.name })),
         )
+        if (!body.plan && !body.targetAgentId && !body.targetAgentIds?.length && ambiguous)
+          throw new AppError(409, 'room-address-ambiguous', '有多位同名 Agent。请选择具体的回应人，或移除点名。')
+        if (!body.plan && !body.targetAgentId && !body.targetAgentIds?.length && unknownRoomAddress(text, allAgents))
+          throw new AppError(409, 'room-address-unknown', '没有找到被点名的成员，请重新选择或移除点名。')
         let targetAgentIds: string[]
         let mentions = parsedMentions
-        if (body.targetAgentIds?.length) {
+        if (body.plan) {
+          // Explicit speaker plans make quoted names inert and never grow the audience.
+          mentions = body.plan.responders
+          targetAgentIds = body.plan.mode === 'relay' ? mentions.slice(0, 1) : mentions
+        } else if (body.targetAgentIds?.length) {
           targetAgentIds = [...new Set(body.targetAgentIds)]
           mentions = [...new Set([...parsedMentions, ...targetAgentIds])]
         } else if (body.targetAgentId) {
@@ -4017,6 +4118,49 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           },
         })
 
+        if (body.plan?.mode === 'decision') {
+          const plan = body.plan
+          // Record a human decision only. Do not cancel, dispatch, resume relays, or affect any execution request.
+          let savedId = msgId
+          const updated = await store.update(roomId, (record, at) => {
+            const accepted = record.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
+            if (accepted?.resultId && accepted.payloadHash === payloadHash) {
+              savedId = accepted.resultId
+              return undefined
+            }
+            if (accepted) throw new AppError(409, 'request-conflict', '请核对原来的请求。')
+            checkPlan(record)
+            return {
+              ...record,
+              messages: [
+                ...record.messages,
+                {
+                  id: msgId,
+                  at,
+                  author: { kind: 'person' as const, deviceId: caller.device.id },
+                  text,
+                  letter: 'status' as const,
+                  plan,
+                  requestId: body.requestId,
+                  replyToId: body.replyToId!,
+                },
+              ],
+              receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at, resultId: msgId }],
+            }
+          })
+          deps.notifyChanged()
+          recheck(caller, 'view')
+          deps.agentAccess(caller)
+          const result = updated.messages.find(m => m.id === savedId)
+          if (!result) throw new AppError(409, 'room-question-changed', '原问题已处理或不可用，请查看最新讨论。')
+          json(
+            res,
+            { room: projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())), message: projectRoomMessage(result) },
+            savedId === msgId ? 201 : 200,
+          )
+          return true
+        }
+
         // Freeze exact sanitized outbound room prompt & sync scope per remote target at prepare time so subsequent
         // room/member renames or sync toggle changes never alter what is sent or retroactively widen older dispatches.
         const agentNamesForRemote = new Map<string, string>()
@@ -4091,17 +4235,57 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           preparedRemotes.push({ msgId: remoteMsgId, ...target, promptText: targetPrompt, promptHash: targetHash })
         }
 
+        const addressed = [...targetAgentIds, ...mentions]
+        if (body.expectedWorkspaceId) checkProject(store.get(roomId), addressed)
+        checkPlan(store.get(roomId))
         // Targeted interruption: cancel active local runs (and any untracked running backing session, e.g. from `/steer`)
         // for the local member(s) being re-addressed, while other members running in parallel continue uninterrupted.
-        const localTargetSet = new Set(localTargets)
+        const approvedInterruptions = body.interruptMessageIds
+        const checkInterruptions = (room: AgentRoomRecord | undefined) => {
+          if (!approvedInterruptions) return
+          recheck(caller, 'run')
+          deps.agentAccess(caller, true)
+          const changing = room?.messages.filter(
+            m => !m.remote && m.author.kind === 'agent' && localTargets.includes(m.author.agentId) && isUnsettledLocalRoomStatus(m.status),
+          )
+          if (!changing || changing.some(m => !approvedInterruptions.includes(m.id)))
+            throw new AppError(409, 'room-responder-busy', '有人正在回应。请核对当前回应后再试。')
+        }
+        const latestRoom = store.get(roomId)
+        checkInterruptions(latestRoom)
+        // Avoid cancelling an unrelated member that started while the person was reading a warning.
+        const localTargetSet = new Set(
+          body.plan
+            ? []
+            : approvedInterruptions
+              ? (latestRoom?.messages.flatMap(m =>
+                  m.author.kind === 'agent'
+                  && localTargets.includes(m.author.agentId)
+                  && approvedInterruptions.includes(m.id)
+                  && isUnsettledLocalRoomStatus(m.status)
+                    ? [m.author.agentId]
+                    : [],
+                ) ?? [])
+              : localTargets,
+        )
         let localPlans: ReturnType<typeof prepareLocalPlaceholders> = []
         let localRuns: Map<string, ActiveRun> | undefined
         let personMsg!: AgentRoomMessage
         await withCancelledLocalTargets({ roomId, targets: localTargetSet, members: current.members, caller, res }, async cancelScope => {
-          pendingRelays.delete(roomId)
-          dropDeferredRelays(roomId)
           try {
             await store.update(roomId, (record, at) => {
+              if (body.plan || approvedInterruptions) {
+                const accepted = record.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
+                if (accepted) {
+                  const posted = record.messages.find(m => m.id === accepted.resultId)
+                  if (accepted.payloadHash !== payloadHash || !posted) throw new AppError(409, 'request-conflict', '请核对原来的请求。')
+                  personMsg = projectRoomMessage(posted)
+                  return undefined
+                }
+              }
+              checkProject(record, addressed)
+              checkPlan(record)
+              checkInterruptions(record)
               const members = [...record.members]
               const autoInviteMsgs: AgentRoomMessage[] = []
               const toJoin = [...new Set([...targetAgentIds, ...mentions])]
@@ -4135,6 +4319,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 author: { kind: 'person', deviceId: caller.device.id },
                 letter: 'chat',
                 text,
+                ...(body.plan ? { plan: body.plan } : {}),
                 ...(mentions.length ? { mentions } : {}),
                 ...(sessionBriefs.length ? { sessionRefs: sessionBriefs.map(b => b.sessionId) } : {}),
                 ...(fileRefs.length ? { fileRefs } : {}),
@@ -4220,6 +4405,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             rollbackStartingRuns(localRuns)
             throw error
           }
+          if (personMsg.id === msgId) {
+            pendingRelays.delete(roomId)
+            dropDeferredRelays(roomId)
+          }
           await cancelScope.cancelLateSessions()
         })
 
@@ -4255,6 +4444,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           hostId: item.workComputer.hostId,
           agentId: item.workComputer.agentId,
         }))
+        recheck(caller, 'view')
+        deps.agentAccess(caller)
         const fresh = store.get(roomId)!
         json(
           res,
@@ -4617,6 +4808,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           if (!current.members.some(m => m.agentId === targetAgentId)) {
             throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')
           }
+          checkReviewedRetry(current, body.messageId, targetAgentId, localResponder)
           const triggerMsg = failedMsg?.triggerMessageId ? current.messages.find(m => m.id === failedMsg.triggerMessageId) : undefined
           if (targetInfo.workComputer) {
             requireRemoteCaller(caller, {
@@ -4746,6 +4938,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 ...(triggerMsg ? { triggerMessageId: triggerMsg.id } : {}),
                 ...(triggerMsg?.attachments?.length ? { attachments: triggerMsg.attachments } : {}),
                 forceFullPrompt: true,
+                ...(body.messageId ? { retryId: body.messageId } : {}),
                 priorDetached: cancelScope.detached,
                 preCancelledSessions: cancelScope.preCancelledIds,
               })

@@ -15,6 +15,37 @@ import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const require = createRequire(import.meta.url)
 
+it('accepts only bounded directory activity for named projects and never passes through the remote record', () => {
+  const { directoryOf } = require('../src/computer-directory.cjs') as {
+    directoryOf: (snapshot: unknown, hostId: string) => { projects: unknown[] }
+  }
+  const state = {
+    host: { hostId: 'box' },
+    device: { scopes: ['view'], dataScope: 'files' },
+    catalog: {
+      workspaces: [
+        { id: 'web', name: '官网' },
+        { id: 'api', name: '服务端' },
+      ],
+    },
+    directory: {
+      version: 1,
+      sessionIds: [],
+      projectActivity: [
+        { id: 'web', hasCoordinator: true, waiting: 2, running: 5, agent: 'hidden', path: '/private' },
+        { id: 'api', waiting: 1.5, running: -8, hasCoordinator: 1 },
+        { id: 'removed', waiting: 2 },
+      ],
+    },
+  }
+  expect(directoryOf(state, 'box').projects).toEqual([
+    { id: 'web', name: '官网', waiting: 2, running: 5, hasCoordinator: true },
+    { id: 'api', name: '服务端' },
+  ])
+  state.device.dataScope = 'work'
+  expect(directoryOf(state, 'box').projects[0]).toEqual({ id: 'web', name: '官网', waiting: 2, running: 5 })
+})
+
 type Binding = { kind?: 'https'; origin: string; certificate: string } | { kind: 'ssh'; sshTarget: string; origin: string }
 
 interface Store {
@@ -2219,6 +2250,14 @@ describe('what waits on other computers', () => {
         { id: 'b', title: '修登录\u202e', status: 'waiting-approval', updatedAt: '2026-11-12T08:00:02Z', model: { model: 'secret-model' } },
         { id: 'c', title: '归档的', status: 'idle', archived: true, updatedAt: '2026-11-12T08:00:04Z' },
         { id: 'd', title: '我的 Agent', status: 'idle', agent: { customAgentId: 'agt' }, updatedAt: '2026-11-12T08:00:05Z' },
+        {
+          id: 'lead',
+          title: '项目的内部对话',
+          workspaceId: 'web',
+          status: 'idle',
+          updatedAt: '2026-11-12T08:00:07Z',
+          projectCoordinatorOf: { projectId: 'web', agentId: 'general', milestone: 1, personalMemoryTainted: true },
+        },
         { id: 'has space', title: 'x', status: 'idle', updatedAt: '2026-11-12T08:00:06Z' },
         { id: 'e', title: '失败的', status: 'failed', workspaceId: 'gone', updatedAt: '2026-11-12T08:00:01Z' },
       ],
@@ -2232,11 +2271,12 @@ describe('what waits on other computers', () => {
     await reg.start()
     await vi.waitFor(() => expect(reg.view({ full: true }).computers.find(item => item.hostId === HOST_B)!.sessions).toBeDefined())
     const sessions = reg.view({ full: true }).computers.find(item => item.hostId === HOST_B)!.sessions
-    expect(sessions).toEqual([
+    const expected = [
       { taskId: 'a', title: '首页改版', status: 'running', updatedAt: '2026-11-12T08:00:03.000Z', project: { id: 'web', name: '官网' } },
       { taskId: 'b', title: '修登录', status: 'waiting', updatedAt: '2026-11-12T08:00:02.000Z' },
       { taskId: 'e', title: '失败的', status: 'failed', updatedAt: '2026-11-12T08:00:01.000Z' },
-    ])
+    ]
+    expect(sessions).toEqual(expected)
     expect(JSON.stringify(reg.view({ full: true }))).not.toContain('/secret/path')
     expect(JSON.stringify(reg.view({ full: true }))).not.toContain('secret-model')
     for (const item of reg.view().computers) expect(item.sessions).toBeUndefined()
@@ -2244,6 +2284,23 @@ describe('what waits on other computers', () => {
     expect(reg.waits(HOST_B, 'a')).toBe(true)
     expect(reg.waits(HOST_C, 'a')).toBe(false)
     expect(reg.waits(HOST_B, 'c')).toBe(false)
+    expect(reg.waits(HOST_B, 'lead')).toBe(false)
+    // A directory cursor cannot turn the coordinator's private topic into an ordinary Code session either.
+    answers.set(HOST_B, () => ({
+      state: 'online',
+      name: 'build-mini',
+      snapshot: {
+        ...snapshot,
+        host: { hostId: HOST_B },
+        device: { id: 'device', scopes: ['view'], dataScope: 'all' },
+        directory: { version: 1, sessionIds: ['lead', 'b', 'a', 'e'] },
+      },
+    }))
+    await reg.probe(HOST_B)
+    const projected = reg.view({ full: true }).computers.find(item => item.hostId === HOST_B)!
+    expect(projected.sessions).toEqual([expected[1], expected[0], expected[2]])
+    expect(reg.waits(HOST_B, 'lead')).toBe(false)
+    expect(JSON.stringify(projected)).not.toContain('项目的内部对话')
     // Away, the rows stay as main last read them; removed, they go.
     answers.set(HOST_B, () => ({ state: 'offline' }))
     await reg.probe(HOST_B)

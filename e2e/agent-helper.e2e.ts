@@ -90,7 +90,8 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('button', { name: '总览', exact: true }).first().click()
 
     // The wide roster lives beside the overview.
     const people = page.getByRole('navigation', { name: '我的 Agent', exact: true }).filter({ visible: true })

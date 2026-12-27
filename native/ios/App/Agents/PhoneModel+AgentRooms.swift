@@ -446,15 +446,24 @@ extension PhoneModel {
         roomId: String,
         text: String,
         replyToId: String? = nil,
+        round: PhoneRoomRound? = nil,
         sessionRefs: [String] = [],
         attachmentIds: [String] = [],
         requestId: String = UUID().uuidString.lowercased()
     ) async throws -> PhoneRoomDetail {
-        guard let workspace, transportReady, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
+        guard let workspace, transportReady, canRun, hasContentWindow, privateSnapshot.confirmed,
+              PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
+        let current = generation, window = privateSnapshot.epoch
         var fields: [String: NativeJSON] = [
             "requestId": .string(requestId),
             "text": .string(text),
         ]
+        if let round {
+            guard round.roomId == roomId, sessionRefs.isEmpty, attachmentIds.isEmpty, round.replyTo == replyToId else {
+                throw NativeFailure.invalidRecord
+            }
+            fields["plan"] = round.fields
+        }
         if let replyToId, PhoneAgentRooms.validMessageId(replyToId) {
             fields["replyToId"] = .string(replyToId)
         }
@@ -470,11 +479,19 @@ extension PhoneModel {
             fields: fields,
             timeoutSeconds: 45
         )
-        guard let parsed = PhoneAgentRooms.parseDetail(raw["room"]) else { throw NativeFailure.invalidRecord }
+        guard current == generation, privateSnapshot.accepts(window), hasContentWindow,
+              let parsed = PhoneAgentRooms.parseDetail(raw["room"]), parsed.room.id == roomId else { throw NativeFailure.resultUnknown }
+        if let round {
+            let message = raw["message"]
+            guard message["requestId"].string == requestId, message["author"]["kind"].string == "person",
+                  message["plan"] == round.fields, message["replyToId"].string == round.replyTo,
+                  message["text"].string == text else { throw NativeFailure.resultUnknown }
+        }
         let detail = adoptAgentRoom(parsed)
         if !PhoneAgentRooms.isOlder(parsed.room, than: detail.room) {
             await workspace.storeCachedAgentRoom(roomId, detail: raw["room"])
         }
+        guard current == generation, privateSnapshot.accepts(window), hasContentWindow else { throw NativeFailure.resultUnknown }
         return detail
     }
 

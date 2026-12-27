@@ -56,6 +56,7 @@ export type ProfileSection =
   | 'dispatch'
   | 'consult'
   | `wake-${WakeEvent}`
+  | 'evidence'
 
 /** The old tabs of an Agent's page, as the profile's sections; 委托 is the conversation itself. */
 export function profileSection(tab: MyAgentTab | undefined): ProfileSection | undefined {

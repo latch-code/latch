@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as files from '@latch-code/core/node-kit'
+import { reviewedReply } from '@latch-code/protocol'
 import type { AppSnapshot, TaskDetail, WorkItem, WorkItemAnswer, WorkItemStartAnswer } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
@@ -264,6 +265,20 @@ describe('待办 records', () => {
       1,
       201,
     ])
+  })
+
+  it('honors choosing the project folder over a suggested worktree and keeps that choice in the receipt', SLOW, async () => {
+    const { owner } = await fixture()
+    const item = await create(owner, { projectId: 'default', worktree: 'new' })
+    expect((await start(owner, item.id, {})).status).toBe(400)
+    const requestId = randomUUID()
+    const body = { requestId, baseRevision: item.revision, worktree: false }
+    const first = await start(owner, item.id, body)
+    expect(first.status).toBe(201)
+    const { sessionId }: WorkItemStartAnswer = await first.json()
+    expect(await (await start(owner, item.id, body)).json()).toMatchObject({ sessionId })
+    expect((await start(owner, item.id, { requestId, baseRevision: item.revision })).status).toBe(409)
+    expect((await listed(owner, sessionId))?.worktree).toBeUndefined()
   })
 
   it('starts a session into the 待办, moves with it, and answers a retry with the same session', SLOW, async () => {
@@ -703,3 +718,104 @@ describe('what a start from a 待办 carries', () => {
     expect((await routes.tasks(remote)).status).toBe(201)
   })
 })
+
+it(
+  'binds completion to every latest session run, reviewed feedback and the exact thread, with a stable receipt and no implicit merge',
+  SLOW,
+  async () => {
+    const { owner } = await fixture()
+    const item = await create(owner, { projectId: 'default', harnessId: 'standard', prompt: '核对交付结果。' })
+    const sessions: string[] = []
+    for (const prompt of ['实现', '验证']) {
+      const task = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'standard', mode: 'agent', prompt },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + task.sessionId)).summary.status).toBe('idle')
+      await owner.json('work/items/' + item.id + '/sessions', { method: 'POST', body: { sessionId: task.sessionId } })
+      sessions.push(task.sessionId)
+    }
+    const read = async () => (await owner.json<WorkItemAnswer>('work/items/' + item.id)).item
+    const current = await read()
+    const input = async () => ({
+      requestId: randomUUID(),
+      projectId: 'default',
+      baseRevision: current.revision,
+      threadRevision: current.threadRevision ?? 0,
+      sources: await Promise.all(
+        sessions.map(async sessionId => {
+          // A run can be idle before the last file observation has been attached to the reply.
+          const detail = () => owner.json<TaskDetail>('tasks/' + sessionId)
+          await expect.poll(async () => (await detail()).messages.some(m => m.outputsPending), { timeout: 10000 }).toBe(false)
+          const ready = await detail()
+          expect(reviewedReply(ready)).toBeDefined()
+          const { summary } = ready
+          return { sessionId, runId: summary.runId, updatedAt: summary.updatedAt }
+        }),
+      ),
+    })
+    const finish = (body: unknown) => owner.request('work/items/' + item.id + '/review', { method: 'POST', body })
+    const prior = await input()
+    expect((await finish({ ...prior, sources: prior.sources.slice(0, 1) })).status).toBe(409)
+    expect((await finish({ ...prior, threadRevision: prior.threadRevision + 1 })).status).toBe(409)
+    expect((await finish({ ...prior, projectId: 'other' })).ok).toBe(false)
+    await owner.json('tasks/' + sessions[0]! + '/prompt', { method: 'POST', body: { requestId: randomUUID(), prompt: '再核对一次' } })
+    await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessions[0]!)).summary.status).toBe('idle')
+    expect((await finish(prior)).status).toBe(409)
+    expect((await read()).closedAt).toBeUndefined()
+    const notesPath = 'tasks/' + sessions[0] + '/review-notes'
+    const beforeFeedback = await input()
+    const note = await owner.json<{ id: string }>(notesPath, {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        root: 'default',
+        path: 'tracked.txt',
+        range: { start: 1, end: 1 },
+        side: 'new',
+        scope: 'turn',
+        lines: ['committed'],
+        text: '请补一个空输入的用例。',
+      },
+    })
+    const withFeedback = async () => {
+      const preview = await input()
+      const count = (await owner.json<AppSnapshot>('snapshot')).reviewNotes?.find(row => row.sessionId === sessions[0])
+      expect(count?.revision).toBeGreaterThan(0)
+      return {
+        ...preview,
+        sources: preview.sources.map((source, i) => (i === 0 ? { ...source, notesRevision: count!.revision } : source)),
+      }
+    }
+    expect((await finish(beforeFeedback)).status).toBe(409)
+    expect((await finish(await withFeedback())).status).toBe(409)
+    await owner.json(notesPath + '/send', { method: 'POST', body: { requestId: randomUUID(), noteIds: [note.id] } })
+    await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessions[0]!)).summary.status).toBe('idle')
+    expect((await finish(await withFeedback())).status).toBe(409)
+    const mark = (status: string) =>
+      owner.json(notesPath + '/' + note.id + '/status', { method: 'POST', body: { requestId: randomUUID(), status } })
+    await mark('agent-claimed')
+    const claimed = await withFeedback()
+    expect((await finish(claimed)).status).toBe(409)
+    await mark('reviewed')
+    expect((await finish(claimed)).status).toBe(409)
+    expect((await finish(await input())).status).toBe(409)
+    expect((await read()).closedAt).toBeUndefined()
+    const next = await withFeedback()
+    const response = await finish(next)
+    expect(response.status).toBe(200)
+    const receipt = (await response.json()) as { requestId: string; itemId: string; at: string }
+    expect(receipt).toMatchObject({ requestId: next.requestId, itemId: item.id })
+    const lookup = (itemId: string) =>
+      owner.json('agent-context/receipt', { method: 'POST', body: { kind: 'review', itemId, requestId: next.requestId } })
+    expect(await lookup(item.id)).toEqual({ kind: 'review', requestId: next.requestId, recorded: true })
+    expect(await lookup('itm_' + 'x'.repeat(22))).toMatchObject({ recorded: false })
+    expect(await (await finish(next)).json()).toEqual(receipt)
+    expect(await read()).toMatchObject({ reviewed: { at: receipt.at, count: 2 }, closedAt: receipt.at, revision: current.revision + 1 })
+    expect((await finish({ ...next, baseRevision: 1 })).status).toBe(409)
+    await owner.json('work/items/' + item.id, { method: 'PATCH', body: { baseRevision: current.revision + 1, closed: false } })
+    expect((await read()).reviewed).toBeUndefined()
+    expect(await (await finish(next)).json()).toEqual(receipt)
+    expect((await read()).closedAt).toBeUndefined()
+  },
+)

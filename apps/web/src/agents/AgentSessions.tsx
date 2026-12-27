@@ -14,6 +14,7 @@ import { endWords } from '../teams/copy.ts'
 import { endMark } from '../teams/model.ts'
 import { agentIndex, codeTime } from './agentIndex.ts'
 import { supportsDelegation } from './helpers.ts'
+import { EvidenceActions } from './collaboration/EvidenceActions.tsx'
 import { AgentSessionResult } from './AgentSessionResult.tsx'
 import { agentSessionPage, INITIAL_SESSION_VIEW, sessionActions, type AgentSessionView } from './agentSessionList.ts'
 import { agentDeliveryWords, findAgent } from './model.ts'
@@ -179,6 +180,7 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
   const hint = held ? COPY.contactPending : busy ? COPY.busy : blocked ? AGENT_SPACE_COPY.cannotStart : COPY.draft
   return (
     <section className="agent-wb-sessions" aria-label={COPY.code}>
+      <EvidenceActions shell={shell} owner={owner} compact />
       <header className="work-overview-group-heading">
         <Icon icon={CodeGlyph} size={16} />
         <h3>{COPY.code}</h3>

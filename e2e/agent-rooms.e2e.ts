@@ -119,7 +119,7 @@ it(
       await fullScopeBrowser(page, host, owner, 'Rooms Desktop')
 
       // Switch to 我的 Agent space.
-      await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
       await page.getByRole('button', { name: '新建聊天室' }).first().waitFor({ state: 'visible' })
 
       // Open Create Chat Room dialog and create room.
@@ -418,7 +418,7 @@ it(
       expect(Math.round((await drawer.boundingBox())!.width)).toBe(initialWidth)
       await page.getByRole('button', { name: '收起侧边面板', exact: true }).click()
       await drawer.waitFor({ state: 'hidden', timeout: 5_000 })
-      await page.getByRole('radio', { name: 'Code', exact: true }).first().click()
+      await page.keyboard.press('Meta+Shift+Digit1')
       await page.waitForTimeout(200)
       const codeTitlebar = await page.evaluate(() => ({
         leadToggle: document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length,
@@ -427,7 +427,7 @@ it(
       expect(codeTitlebar).toEqual({ leadToggle: 1, paneToggle: 0 })
       expect(await page.locator('aside').filter({ hasText: '桌面端联调 ·' }).count()).toBe(0)
       expect(await page.locator('.titlebar .agent-room-titlebar-inner').count()).toBe(0)
-      await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
       await page
         .locator('aside')
         .getByRole('button', { name: /桌面端联调/u })
@@ -662,7 +662,7 @@ it(
       const page = await context.newPage()
       await fullScopeBrowser(page, host, owner, 'New Agent Viewport Check')
 
-      await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
       await page.getByRole('button', { name: '新建 Agent' }).first().click({ timeout: 5_000 })
       await page.locator('.helper-create[data-step="1"] .helper-cards-frame').waitFor({ state: 'visible', timeout: 5_000 })
 
@@ -805,7 +805,7 @@ it('browses attachments and generated files without opening the member session o
     const page = await context.newPage()
     page.setDefaultTimeout(7_000)
     await fullScopeBrowser(page, host, owner, 'Room files')
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
     await page
       .locator('aside')
       .getByRole('button', { name: /文件联调/u })
@@ -1009,7 +1009,7 @@ it('browses attachments and generated files without opening the member session o
       await target.setViewportSize({ width: 1440, height: 900 })
       await target.reload()
       await connected(target)
-      await target.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await target.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
       await target
         .locator('aside')
         .getByRole('button', { name: /文件联调/u })
@@ -1212,7 +1212,7 @@ it('keeps a custom answer and keyboard approval in the room, including a legacy 
     // The provider requests the next approval only after receiving the submitted answer.
     await card.locator('[data-approval-id]').waitFor()
     expect(answers[0]).toContain('Swift')
-    await page.getByRole('radio', { name: 'Code', exact: true }).first().click()
+    await page.keyboard.press('Meta+Shift+Digit1')
     await heading.waitFor({ state: 'hidden' })
     await page.keyboard.press('Alt+Shift+KeyA')
     await heading.waitFor()
@@ -1257,7 +1257,7 @@ it(
         await holdDetail
         return route.continue()
       })
-      await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
       const roomRow = page.getByRole('button', { name: /性能验收聊天室/u }).first()
       await roomRow.waitFor()
       await roomRow.click()

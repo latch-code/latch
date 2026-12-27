@@ -90,11 +90,13 @@ const entryEdit = z.strictObject({
 })
 const acceptSchema = z.strictObject({
   requestId,
+  expectedWorkspaceId: z.string().regex(PROJECT_ID).optional(),
   baseRevision: z.number().int().min(1),
   entries: z.array(entryEdit).min(1).max(WORK_PROPOSAL_LIMITS.entries).optional(),
 })
 const dismissSchema = z.strictObject({
   requestId,
+  expectedWorkspaceId: z.string().regex(PROJECT_ID).optional(),
   baseRevision: z.number().int().min(1),
   entries: z
     .array(
@@ -513,6 +515,7 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
     const body = acceptSchema.parse(raw)
     const row = visible(caller, id)
     if (row.change) {
+      if (body.expectedWorkspaceId !== undefined) throw changedError()
       const { requestId: request, ...fields } = body
       const payloadHash = sha256Hex(canonicalJson({ id, ...fields }))
       if (replayed(caller, 'accept', request, payloadHash, id)) return answer(res, caller, row)
@@ -547,6 +550,11 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
     const drafts = chosen.map(edit => {
       const entry = row.entries![edit.index]!
       const projectId = edit.projectId === null ? undefined : (edit.projectId ?? entry.projectId)
+      if (
+        body.expectedWorkspaceId !== undefined
+        && (entry.projectId !== body.expectedWorkspaceId || projectId !== body.expectedWorkspaceId)
+      )
+        throw changedError()
       if (projectId && !deps.projectExists(projectId)) throw new AppError(400, 'workspace-unavailable', '找不到所选项目')
       const harnessId = edit.harnessId === null ? undefined : (edit.harnessId ?? entry.harnessId)
       const tags = edit.tags === null ? undefined : edit.tags !== undefined ? tagsFor(edit.tags, false) : entry.tags
@@ -753,6 +761,8 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
         : []
     const chosen = row.entries ? (body.entries ?? pending) : pending
     if (!chosen.length || chosen.some(index => !pending.includes(index))) throw decided()
+    if (body.expectedWorkspaceId !== undefined && chosen.some(index => row.entries?.[index]?.projectId !== body.expectedWorkspaceId))
+      throw changedError()
     context.recheck(caller, 'run')
     await context.audited(
       {

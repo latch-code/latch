@@ -14,7 +14,12 @@ export function viewSwitch(page: Page): Locator {
 /** Chooses a view through the switch and waits for the shell to draw it; the control keeps the focus. */
 export async function switchView(page: Page, view: WorkView): Promise<void> {
   const control = viewSwitch(page)
-  await control.getByRole('radio', { name: new RegExp(`^${VIEW_NAMES[view]}`, 'u') }).click()
+  const option = control.getByRole('radio', { name: new RegExp(`^${VIEW_NAMES[view]}`, 'u') })
+  if (view === 'board') {
+    // A resize can exchange a phone segment for the desktop button before either is visible.
+    const board = page.getByRole('button', { name: '全局看板', exact: true }).filter({ visible: true })
+    await board.or(option).first().click()
+  } else if ((await page.locator('.app-shell').first().getAttribute('data-view')) !== 'chat') await option.click()
   await expect.poll(() => page.locator('.app-shell').getAttribute('data-view')).toBe(view)
   await settleShell(page)
 }

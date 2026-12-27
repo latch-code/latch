@@ -22,11 +22,13 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Route,
   RotateCcw,
   Square,
 } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
+  roomQuestions,
   needsOwnWindow,
   type AgentRoomDetail,
   type AgentRoomMessage,
@@ -65,6 +67,10 @@ import {
   useLayerClose,
   useStreamingLayer,
 } from '@latch-code/ui'
+import { RoomExchange, EXCHANGE_COPY, type ExchangeOrigin } from '../collaboration/RoomExchange.tsx'
+import { RoomWork } from '../collaboration/RoomWork.tsx'
+import { RoomRound, DecisionBar } from '../collaboration/RoomRound.tsx'
+import { useResponseDrafts } from '../collaboration/roomResponseDrafts.ts'
 import { projectGitFolderCount } from '../../composerChoice.ts'
 import { errorMessage, hostApi, MessageError, storageScope } from '../../core/api.ts'
 import { isHostId } from '../../core/apiHost.ts'
@@ -748,6 +754,8 @@ function sameRoomMessage(a: AgentRoomMessage, b: AgentRoomMessage): boolean {
     && a.sideSessionId === b.sideSessionId
     && a.hasUi === b.hasUi
     && a.mentionsUser === b.mentionsUser
+    && a.asksPerson === b.asksPerson
+    && a.plan?.mode === b.plan?.mode
     && a.toolCount === b.toolCount
     && a.liveActivity === b.liveActivity
     && a.durationMs === b.durationMs
@@ -1622,6 +1630,16 @@ export function AgentRoomView({
 
   const [drawerTarget, setDrawerTarget] = useState<RoomInspectTarget | undefined>(undefined)
   const [drawerTab, setDrawerTab] = useState<RoomDrawerMode>()
+  const [exchange, setExchange] = useState<ExchangeOrigin>()
+  const [workSource, setWorkSource] = useState<AgentRoomMessage>()
+  const [selectedQuestion, chooseQuestion] = useState<string>()
+  const collaborationOn = shell.catalog?.features?.roomCollaboration === true
+  const responseDrafts = useResponseDrafts(
+    snapshot,
+    active && collaborationOn && shell.access.scopes.has('run') ? snapshotRoom : undefined,
+    detail,
+  )
+  const openExchange = useStableCallback((origin: ExchangeOrigin) => setExchange(origin))
   const [drawerMountedRoomId, setDrawerMountedRoomId] = useState<string | null>(null)
   const lastDrawerTabRef = useRef<RoomDrawerMode>('files')
   const lastDrawerTargetRef = useRef<RoomInspectTarget | undefined>(undefined)
@@ -2816,11 +2834,35 @@ export function AgentRoomView({
   const drawerOpen = active && drawerWanted
   const inlineDrawer = !phone && !shell.drawerMode
   if (drawerOpen && inlineDrawer && drawerMountedRoomId !== roomId) setDrawerMountedRoomId(roomId)
+  const pendingDecisions = collaborationOn && currentRoom.decision ? roomQuestions(messages) : []
+  const waitingQuestion =
+    pendingDecisions.find(m => m.id === selectedQuestion) ?? pendingDecisions.find(m => m.id === currentRoom.decision?.id)
+  const waitingAuthor = waitingQuestion?.author
+  const collaboration =
+    drawerTab === 'round' && collaborationOn ? (
+      <RoomRound
+        drafts={responseDrafts}
+        detail={detail}
+        shell={shell}
+        canWrite={canWrite}
+        act={openExchange}
+        selected={selectedQuestion}
+        chooseQuestion={chooseQuestion}
+        files={() => setDrawerTab('files')}
+        locate={handleLocateFile}
+        onProfile={owner => {
+          closeDrawer()
+          shell.openMyAgent({ id: owner, tab: 'home' })
+        }}
+        {...(shell.catalog?.features?.workItems ? { onTask: setWorkSource } : {})}
+      />
+    ) : null
   const panel = inlineDrawer ? (
     drawerMountedRoomId === roomId || drawerWanted ? (
       <AgentRoomDrawer
         key={roomId}
         inline
+        collaboration={collaboration}
         open={drawerWanted}
         active={drawerOpen}
         shell={shell}
@@ -2836,11 +2878,15 @@ export function AgentRoomView({
       />
     ) : null
   ) : (
-    drawerOpen && (
+    // A drawer that mounts during a resize would otherwise cover the already-open decision or return dialog.
+    drawerOpen
+    && !workSource
+    && !exchange && (
       <AgentRoomDrawer
         shell={shell}
         detail={detail}
         computers={computersView?.computers}
+        collaboration={collaboration}
         selectedTarget={drawerTarget}
         viewMode={drawerTab}
         setViewMode={setDrawerTab}
@@ -2897,18 +2943,24 @@ export function AgentRoomView({
             />
           ) : (
             <h1 className="agent-room-title">
-              <button
-                type="button"
-                className="agent-room-title-btn"
-                disabled={!canWrite}
-                title={canWrite ? ROOM_COPY.clickToRename : undefined}
-                onClick={() => {
-                  if (!canWrite) return
-                  setTitleDraft(currentRoom.title)
-                  setEditingTitle(true)
-                }}>
-                <VisibleText text={currentRoom.title} />
-              </button>
+              {phone && projectName ? (
+                <span className="agent-room-title-btn">
+                  <VisibleText text={currentRoom.title} />
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="agent-room-title-btn"
+                  disabled={!canWrite}
+                  title={canWrite ? ROOM_COPY.clickToRename : undefined}
+                  onClick={() => {
+                    if (!canWrite) return
+                    setTitleDraft(currentRoom.title)
+                    setEditingTitle(true)
+                  }}>
+                  <VisibleText text={currentRoom.title} />
+                </button>
+              )}
               {currentRoom.notifications === 'mute' && (
                 <span
                   className="agent-room-muted-indicator"
@@ -2921,10 +2973,16 @@ export function AgentRoomView({
           )}
           <div className="agent-room-subtitle" data-tone={speakerSubtitle ? 'running' : undefined}>
             {projectName && (
-              <span className="agent-room-project-crumb">
+              <button
+                type="button"
+                className="agent-room-project-crumb"
+                title={projectName}
+                onClick={() => currentRoom.workspaceId && shell.showProject(currentRoom.workspaceId)}>
                 <Icon icon={FolderGlyph} size={12} />
-                <VisibleText text={projectName} />
-              </span>
+                <span>
+                  <VisibleText text={projectName} />
+                </span>
+              </button>
             )}
             {projectName && roomSubtitleText && (
               <span className="agent-room-subtitle-sep" aria-hidden="true">
@@ -2942,12 +3000,32 @@ export function AgentRoomView({
 
       <div className="agent-room-header-right">
         {((!currentRoom.autoRelay && currentRoom.pausedReason !== 'relay-limit') || currentRoom.pausedReason === 'error') && (
-          <button type="button" className="agent-room-paused-pill" disabled={!canWrite} onClick={() => void runControl('resume')}>
+          <button
+            type="button"
+            className="agent-room-paused-pill"
+            aria-label={currentRoom.autoRelay ? ROOM_COPY.heldTag : ROOM_COPY.pausedTag}
+            disabled={!canWrite}
+            onClick={() => void runControl('resume')}>
             <Icon icon={Play} size={12} />
             <span>{currentRoom.autoRelay ? ROOM_COPY.heldTag : ROOM_COPY.pausedTag}</span>
           </button>
         )}
 
+        {collaborationOn && (
+          <IconButton
+            size="sm"
+            icon={Route}
+            label={EXCHANGE_COPY.route}
+            pressed={drawerTab === 'round'}
+            onClick={() => {
+              if (drawerTab === 'round') closeDrawer()
+              else {
+                setDrawerTarget(undefined)
+                setDrawerTab('round')
+              }
+            }}
+          />
+        )}
         <Popover
           label={ROOM_COPY.addMember}
           size="sm"
@@ -3016,13 +3094,15 @@ export function AgentRoomView({
           />
         </Popover>
 
-        <IconButton
-          size="sm"
-          icon={PanelRightGlyph}
-          label={drawerOpen ? ROOM_COPY.closeSidePanel : ROOM_COPY.openSidePanel}
-          pressed={drawerOpen}
-          onClick={() => (drawerOpen ? closeDrawer() : setDrawerTab('files'))}
-        />
+        {(!phone || !collaborationOn) && (
+          <IconButton
+            size="sm"
+            icon={PanelRightGlyph}
+            label={drawerOpen ? ROOM_COPY.closeSidePanel : ROOM_COPY.openSidePanel}
+            pressed={drawerOpen}
+            onClick={() => (drawerOpen ? closeDrawer() : setDrawerTab('files'))}
+          />
+        )}
       </div>
     </>
   )
@@ -3324,7 +3404,23 @@ export function AgentRoomView({
                 />
               </div>
 
+              {canWrite && waitingQuestion && drawerTab !== 'round' && (
+                <div className="collab-decision-strip">
+                  <DecisionBar
+                    drafts={responseDrafts}
+                    question={waitingQuestion}
+                    act={openExchange}
+                    locate={handleLocateFile}
+                    from={
+                      waitingAuthor?.kind === 'agent'
+                        ? (findAgent(snapshot, waitingAuthor.agentId)?.name ?? waitingAuthor.agentName)
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
               <AgentRoomComposer
+                plan={collaborationOn ? openExchange : undefined}
                 composerRef={composerRef}
                 deviceId={snapshot.device.id}
                 tasks={snapshot.tasks}
@@ -3335,6 +3431,11 @@ export function AgentRoomView({
                 members={detail.members}
                 activeSpeakerCount={activeSpeakers.length}
                 speakingLocalIds={speakingLocalIds}
+                localReplies={activeSpeakers
+                  .filter(s => !s.remoteHostId && s.messageId)
+                  .map(s => s.agentId + ':' + s.messageId)
+                  .toSorted()
+                  .join(',')}
                 relayPaused={!currentRoom.autoRelay && !currentRoom.pausedReason}
                 allRoomAgents={allRoomAgents}
                 directRemotes={directRemotes}
@@ -3373,6 +3474,30 @@ export function AgentRoomView({
               panel
             ))}
 
+          {active && workSource && shell.access.scopes.has('run') && (
+            <RoomWork shell={shell} room={currentRoom} source={workSource} close={() => setWorkSource(undefined)} />
+          )}
+          {active && exchange && (
+            <RoomExchange
+              room={currentRoom}
+              shell={shell}
+              origin={exchange}
+              drafts={responseDrafts}
+              pending={
+                !('question' in exchange) || pendingDecisions.some(m => m.id === exchange.question.id && m.text === exchange.question.text)
+              }
+              close={() => setExchange(undefined)}
+              onPosted={(msg, openingDraft) => {
+                if (exchange.kind === 'discuss' && exchange.draft) composerRef.current?.clearIfUnchanged(exchange.draft)
+                reload()
+                if (inlineDrawer) setDrawerTab('round')
+                else closeDrawer()
+                jumpToLatest()
+                if (!openingDraft)
+                  shell.setToast({ text: msg.plan?.mode === 'decision' ? EXCHANGE_COPY.saved : EXCHANGE_COPY.ready, tone: 'ok' })
+              }}
+            />
+          )}
           {active && previewAttachment && (
             <RoomAttachmentModal
               attachment={previewAttachment}

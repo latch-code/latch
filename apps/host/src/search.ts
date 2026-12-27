@@ -42,7 +42,13 @@ export class SessionSearch {
     for (const id of this.cache.keys()) if (!existing.has(id)) this.cache.delete(id)
     let truncated = false
     for (const summary of summaries) {
-      if (summary.reviewOf || summary.roomOf || (visible && !visible(summary)) || (this.source.visible && !this.source.visible(summary)))
+      if (
+        summary.reviewOf
+        || summary.roomOf
+        || summary.projectCoordinatorOf
+        || (visible && !visible(summary))
+        || (this.source.visible && !this.source.visible(summary))
+      )
         continue
       if (this.now() - started >= this.budget) {
         truncated = true

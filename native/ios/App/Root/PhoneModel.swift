@@ -343,6 +343,7 @@ struct PhoneWindowKey: Equatable {
             snapshotVersion &+= 1
             deferredSummarySession = nil
             shelfCache = nil
+            projectDirectoryCache = nil
             inboxDerivedCache = nil
             agentsDashboardCache = nil
             agentRoomsSummaryCache = nil
@@ -1293,6 +1294,10 @@ struct PhoneWindowKey: Equatable {
      * seals it into this computer's vault (`archiveDrafts`); only a later live window of that computer reads it back.
      */
     let heldDrafts = PhoneConversationDrafts()
+    @Published var requestedProject: PhoneProjectRoute?
+    @Published var projectPins: PhoneProject.Pins?
+    @Published var projectPinWrite: UUID?
+    var pendingProjectDrafts: [String: (window: UUID, milestone: UInt64, text: String, direct: Bool)] = [:]
     private struct DraftArchiveState { let opening: UUID; var restored: Bool; var stored: Bool }
     /** The vault copy of the drafts: whether this opening took it back yet, and whether it wrote one since. */
     private var draftArchive: DraftArchiveState?
@@ -1315,7 +1320,18 @@ struct PhoneWindowKey: Equatable {
     var otherOpening: UUID?
     /** A notification tapped before the store was open again: opened once it is. */
     var pendingOther: (computer: String, session: String)?
-    private var shelfCache: (query: String, archived: Bool, window: Bool, shelves: [PhoneShelf])?
+    private var shelfCache: (query: String, archived: Bool, window: Bool, list: ShelfList)?
+    struct ShelfList {
+        let shelves: [PhoneShelf]
+        let otherProjects: [PhoneProject]
+    }
+    private var projectDirectoryCache: PhoneProject.Directory?
+    var projectDirectory: PhoneProject.Directory {
+        if let hit = projectDirectoryCache { return hit }
+        let index = PhoneProject.Directory(snapshot)
+        projectDirectoryCache = index
+        return index
+    }
     private var hostClock = NativeHostClock()
     var hostClockOffset: TimeInterval { hostClock.offset }
     /** Where to come back to after the App returns from the background: within this process only. */
@@ -1358,12 +1374,14 @@ struct PhoneWindowKey: Equatable {
     /** When a window that ran out last opened again by itself; a clock far off the Mac's cannot make it spin. */
     private var lastReopen: ContinuousClock.Instant?
     /** Drawn on every update of anything, so it is worked out once per list and search. */
-    func shelves(query: String, archived: Bool = false) -> [PhoneShelf] {
+    func shelfList(query: String, archived: Bool = false) -> ShelfList {
         let window = connected && hasContentWindow && privateSnapshot.confirmed
-        if let shelfCache, shelfCache.query == query, shelfCache.archived == archived, shelfCache.window == window { return shelfCache.shelves }
-        let value = PhoneSessions.shelves(in: snapshot, teamsVisible: window, archived: archived, query: query)
-        shelfCache = (query, archived, window, value)
-        return value
+        if let shelfCache, shelfCache.query == query, shelfCache.archived == archived, shelfCache.window == window { return shelfCache.list }
+        let shelves = PhoneSessions.shelves(in: snapshot, teamsVisible: window, archived: archived, query: query)
+        let rest = archived ? [] : projectDirectory.remaining(shelves: shelves, query: query)
+        let list = ShelfList(shelves: shelves, otherProjects: rest)
+        shelfCache = (query, archived, window, list)
+        return list
     }
     func hostNow() -> Date { Date().addingTimeInterval(hostClockOffset) }
     func hostNow(at date: Date) -> Date { date.addingTimeInterval(hostClockOffset) }
@@ -1441,6 +1459,7 @@ struct PhoneWindowKey: Equatable {
     private var transportWatch: Task<Void, Never>?
     private(set) var generation = UUID() {
         didSet {
+            projectPins = nil; projectPinWrite = nil
             submittingRequestId = nil
             initialDial = nil
         }
@@ -2397,6 +2416,7 @@ struct PhoneWindowKey: Equatable {
 #endif
             // Verification does not change the caller's selected session, draft or attachments.
             privateSnapshot.clear()
+            requestedProject = nil; pendingProjectDrafts.removeAll(); projectPins = nil; projectPinWrite = nil
             if let intent = resumeAfterListing, !intent.requiresRetainedLease {
                 resumeAfterListing = visibleSessionIntent(requiresRetainedLease: false)
             }
@@ -4443,6 +4463,7 @@ struct PhoneWindowKey: Equatable {
         notices.clear()
         transportBlockedNoticeId = nil
         questionDrafts.removeAll()
+        requestedProject = nil; pendingProjectDrafts.removeAll(); projectPins = nil; projectPinWrite = nil
         settlingPendingIds.removeAll()
         agentDraftDestination = nil; codeSideQuestionDrafts.removeAll(); heldMentions.removeAll()
         agentProjectSelection = nil

@@ -139,9 +139,10 @@ export class AgentJournal<State> {
         if (result.changed !== false) {
           if (!timedSync('journal.write', () => this.schema.safeParse(draft).success))
             throw new AppError(409, 'agent-storage-limit', 'Agent 记录已达到容量上限，请先整理记录。')
-          if (Buffer.byteLength(journalText(draft)) > (this.options.maximumBytes ?? DEFAULT_MAXIMUM_BYTES))
+          const text = journalText(draft)
+          if (Buffer.byteLength(text) > (this.options.maximumBytes ?? DEFAULT_MAXIMUM_BYTES))
             throw new AppError(409, 'agent-storage-limit', 'Agent 记录已达到存储上限。')
-          await this.publish({ key, hash, state: draft, value: structuredClone(result.value), afterPublish: result.afterPublish })
+          await this.publish({ key, hash, state: draft, value: structuredClone(result.value), afterPublish: result.afterPublish }, text)
         }
         authorize()
         return structuredClone(result.value)
@@ -159,9 +160,9 @@ export class AgentJournal<State> {
     this.tail = task
     return task
   }
-  private async publish(pending: Pending<State>): Promise<void> {
+  private async publish(pending: Pending<State>, text?: string): Promise<void> {
     try {
-      await writeFileAtomic(this.path, journalText(pending.state), { fs: this.options.atomicFs })
+      await writeFileAtomic(this.path, text ?? journalText(pending.state), { fs: this.options.atomicFs })
     } catch {
       this.pending = pending
       this.retryLater()

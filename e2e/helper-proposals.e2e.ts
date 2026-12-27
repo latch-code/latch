@@ -222,7 +222,7 @@ for (const variant of variants)
           await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
           await page.reload()
           await connected(page)
-          await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+          await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
           await page
             .getByRole('navigation', { name: '我的 Agent', exact: true })
             .getByRole('button', { name: new RegExp(variant.person, 'u') })

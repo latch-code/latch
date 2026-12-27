@@ -1,5 +1,14 @@
 import { createContext, type ReactNode } from 'react'
-import type { Approval, HarnessInfo, HostCatalog, TaskSummary, TeamMember, TeamMemberDiff, TeamSummary } from '@latch-code/protocol'
+import type {
+  Approval,
+  HarnessInfo,
+  HostCatalog,
+  TaskSummary,
+  TeamMember,
+  TeamMemberDiff,
+  TeamNote,
+  TeamSummary,
+} from '@latch-code/protocol'
 import { StatusWord } from '@latch-code/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import type { ApprovalDrawerProps, ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
@@ -9,7 +18,36 @@ import { parseTime, useHostNow, useTicker } from '../core/hostClock.ts'
 import { formatNumber } from '../core/i18n.ts'
 import type { ApprovalGate, DeviceAccess } from '../core/permissions.ts'
 import { TEAM_COPY, memberWords } from './copy.ts'
-import { MEMBER_TONE } from './model.ts'
+import { MEMBER_TONE, memberEnded } from './model.ts'
+
+/**
+ * What a queued member's row says: why it is held (the Host's reason, or the one it waits for that did not do its part),
+ * else whom it waits for. `hold`: said in amber, for the person to decide.
+ */
+export function waitWords(member: TeamMember, members: readonly TeamMember[]): { text: string; hold: boolean } | undefined {
+  if (member.state !== 'queued') return undefined
+  if (member.refusal) return { text: member.refusal, hold: true }
+  const before = (member.after ?? []).flatMap(itemId => members.filter(one => one.itemId === itemId))
+  const failed = before.find(one => memberEnded(one.state) && one.state !== 'done' && !one.held)
+  if (failed) return { text: TEAM_COPY.waitBlocked(failed.name || failed.title, memberWords(failed.state)), hold: true }
+  if (!before.length) return undefined
+  return { text: TEAM_COPY.waitsFor(before.map(one => `「${one.name || one.title}」`).join('')), hold: false }
+}
+
+/**
+ * The blocker a member's agent wrote in its current turn (`team_note`, kind `blocker`): for the person to decide, so it
+ * is shown on its row until the member's next turn starts.
+ */
+export function blockerOf(team: Pick<TeamSummary, 'notes' | 'round'>, member: TeamMember): TeamNote | undefined {
+  const round = team.round ?? 1
+  return team.notes?.findLast(
+    note =>
+      note.itemId === member.itemId
+      && note.kind === 'blocker'
+      && note.round === round
+      && (member.startedAt === undefined || note.at >= member.startedAt),
+  )
+}
 
 /** What the team's parts in a conversation need from the page around them. */
 export interface TeamPage {

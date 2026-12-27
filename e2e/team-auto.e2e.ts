@@ -252,7 +252,7 @@ it('Code starts a real team only when the person authorizes this task; the roste
 })
 
 it('a personal first message borrows only selected instructions, and a follow-up has its own authorization', async () => {
-  await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+  await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
   const agents = page.getByRole('navigation', { name: '我的 Agent', exact: true }).filter({ visible: true })
   await agents.getByRole('button', { name: /^带队助手/u }).click()
   await page.getByRole('textbox', { name: '给带队助手发消息', exact: true }).fill(PERSONAL)
@@ -423,7 +423,7 @@ it('borrows instructions and allows a real project edit in a private Code sessio
   const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
   await expect.poll(async () => (await detail()).summary).toMatchObject({ status: 'idle', agentPrivate: true })
   expect((await detail()).summary.agent).toBeUndefined()
-  await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).click()
+  await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).click()
   await openSession(page, sessionId)
   await page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true }).fill(PRIVATE_CODE)
   await page.getByRole('button', { name: '用团队分工', exact: true }).filter({ visible: true }).click()
@@ -471,7 +471,7 @@ it('offers 自行组队 on capable ACP Harnesses in both Code and 我的 Agent w
   await connected(page)
 
   // 1. Code › 团队 composer with ACP Harness selected
-  await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).click()
+  await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).click()
   await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
   await page
     .getByRole('button', { name: /^模式：/u })
@@ -494,7 +494,7 @@ it('offers 自行组队 on capable ACP Harnesses in both Code and 我的 Agent w
   expect(await allowEdits(form).count()).toBe(0)
 
   // 2. 我的 Agent with ACP Personal Agent (`canDispatchCode: true`)
-  await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
+  await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
   const agents = page.getByRole('navigation', { name: '我的 Agent', exact: true }).filter({ visible: true })
   await agents.getByRole('button', { name: /^外部统筹/u }).click()
   await page.getByRole('textbox', { name: '给外部统筹发消息', exact: true }).fill('用外部 Harness 自行组队')

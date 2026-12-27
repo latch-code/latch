@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import remarkMath from 'remark-math'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderMarkdown, MessageContent, renderReasoning, renderReplyMarkdown, replyComponents } from '../src/MessageContent.tsx'
+import { plainBlock } from '../src/markdown/plainBlocks.ts'
 import { closeInline } from '../src/markdown/closeInline.ts'
 import { gfm } from '../src/markdown/gfm.ts'
 import { blockSource, definitionContext, splitStreamBlocks, streamSource, type StreamBlock } from '../src/markdown/streamBlocks.ts'
@@ -37,6 +38,14 @@ function drawSplit(blocks: StreamBlock[], draw: (source: string) => string): str
 const samples = [
   '普通中文',
   '第一段\n\n第二段',
+  '上文\n\u3000\n下文',
+  'a\n\u00a0\nb',
+  '~~~ts\nx\n~~~\u3000\n\nstill code\n~~~\n\nend',
+  '~~~ts\nx\n    ~~~\n\nstill code\n~~~\n\nend',
+  '~~~ts\nx\n\t~~~\n\nstill code\n~~~\n\nend',
+  '~~~ts\nx\n   ~~~\t\n\noutside\n\nend',
+  '~~~ts\nx\n\t\n\nstill code\n~~~\n\nend',
+  '甲\n \t \n乙',
   'a\n\nb\n\nc',
   '# 标题\n\n正文',
   '标题\n===\n\n正文',
@@ -204,6 +213,116 @@ describe('streaming Markdown blocks', () => {
     const final = 'first\n\n**second word'
     expect(renderToStaticMarkup(render(final, false))).toBe(html(final))
     expect(parse.mock.calls.map(call => call[0])).toEqual([final])
+  })
+
+  it.each(['甲\n\u3000\n乙', '~~~text\nA\n    ~~~\n\nB\n~~~\n', '~~~text\nA\n~~~\u00a0\n\nB\n~~~'])(
+    'preserves whitespace and code boundaries after settling a long reply ending in %j',
+    tail => {
+      const source = 'Plain prose.\n\n'.repeat(180) + tail
+      const render = createStreamingMarkdown(
+        markdown,
+        (_source, child, index) => createElement(Fragment, { key: index }, child),
+        undefined,
+        (_source, draw) => draw(),
+      )
+      void render(source.slice(0, -1), true)
+      void render(source, true)
+      expect(renderToStaticMarkup(render(source, false))).toBe(html(source))
+    },
+  )
+
+  it('verifies independent blocks at settlement, drops the synthetic tail, and preserves absolute source offsets', () => {
+    const body = Array.from(
+      { length: 24 },
+      (_, i) =>
+        '### Work '
+        + i
+        + '\n\n'
+        + '说明。'.repeat(18)
+        + '\n\n* first\n* second\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```ts\na()\n```\n\n',
+    ).join('')
+    const source = body + '**Pending'
+    const parse = vi.fn(markdown)
+    const writes: Array<[string, boolean, number]> = []
+    const render = createStreamingMarkdown(
+      parse,
+      (text, child, index, done, offset) => {
+        writes.push([text, done, offset])
+        return createElement(Fragment, { key: index }, child)
+      },
+      undefined,
+      (_source, draw) => draw(),
+    )
+    for (let i = 70; i < source.length; i += 70) void render(source.slice(0, i), true)
+    expect(renderToStaticMarkup(render(source, true))).toContain('<strong>Pending</strong>')
+    parse.mockClear()
+    writes.length = 0
+    const result = renderToStaticMarkup(render(source, false))
+    expect(result).toBe(html(source))
+    expect(parse.mock.calls.map(call => call[0])).toEqual(['**Pending'])
+    expect(writes).toContainEqual(['**Pending', true, body.length])
+    expect(writes.every(([, settled]) => settled)).toBe(true)
+  })
+  it.each(['[link][id]\\n\\n[id]: /one', 'a[^1]\\n\\n[^1]: note', '<div>html</div>', '$x$', 'a\\r\\nb'])(
+    'keeps document context for %j when settling a long reply',
+    special => {
+      const source = 'Plain prose.\n\n'.repeat(180) + special.replaceAll('\\n', '\n').replaceAll('\\r', '\r')
+      const parse = vi.fn(markdown)
+      const render = createStreamingMarkdown(
+        parse,
+        (_source, child, index) => createElement(Fragment, { key: index }, child),
+        undefined,
+        (_source, draw) => draw(),
+      )
+      void render(source, true)
+      parse.mockClear()
+      expect(renderToStaticMarkup(render(source, false))).toBe(html(source))
+      expect(parse.mock.calls.map(call => call[0])).toEqual([source])
+    },
+  )
+
+  it('parses identical closed blocks once per reply with independent positions, keys and definition context', () => {
+    const repeated = '**Check** [file][src]\n\n'
+    const before = repeated + 'Middle\n\n'
+    const source = before + repeated + 'End'
+    const parse = vi.fn(markdown)
+    const positions: number[][] = []
+    const draw = createStreamingMarkdown(parse, (text, child, index, closed, offset) => {
+      if (closed && text === repeated) positions.push([index, offset])
+      return createElement(Fragment, { key: index }, child)
+    })
+    void draw(before, true)
+    expect(renderToStaticMarkup(draw(source, true))).toBe(html(source))
+    expect(positions).toEqual([
+      [0, 0],
+      [4, before.length],
+    ])
+    expect(parse.mock.calls.filter(([s]) => s === repeated)).toHaveLength(1)
+    const withDefinition = source + '\n\n[src]: /one\n\nContinue'
+    const changed = withDefinition.replace('/one', '/two')
+    for (const version of [withDefinition, changed]) expect(renderToStaticMarkup(draw(version, true))).toBe(html(version))
+    expect(parse.mock.calls.filter(([s]) => s.includes('/one') && s.endsWith(repeated))).toHaveLength(1)
+    expect(parse.mock.calls.filter(([s]) => s.includes('/two') && s.endsWith(repeated))).toHaveLength(1)
+    expect(renderToStaticMarkup(draw(changed, false))).toBe(html(changed))
+    expect(parse.mock.calls.at(-1)?.[0]).toBe(changed)
+    void draw(source, true)
+    expect(parse.mock.calls.filter(([s]) => s === repeated)).toHaveLength(2)
+  })
+
+  it('reuses a closed prefix only within the same document and definition context', () => {
+    const parse = vi.fn(markdown)
+    const render = createStreamingMarkdown(parse, (_source, child, index) => createElement(Fragment, { key: index }, child))
+    const part = 'Check [target][ref]\n\n'
+    const opening = part + 'Middle\n\nLast'
+    const extended = opening + ' line\n\n' + part + 'End'
+    const linked = extended + '\n\n[ref]: /one\n\nNext'
+    const corrected = extended.replace('Middle', 'Update')
+    for (const text of [opening, extended, linked, linked.replace('/one', '/two'), corrected]) {
+      expect(renderToStaticMarkup(render(text, true))).toBe(html(text))
+      if (text === extended) expect(parse.mock.calls.filter(([s]) => s === part)).toHaveLength(1)
+    }
+    expect(renderToStaticMarkup(render(corrected, false))).toBe(html(corrected))
+    expect(parse.mock.calls.at(-1)?.[0]).toBe(corrected)
   })
 
   it('reuses the separators of earlier paragraphs as well as the paragraphs themselves', () => {
@@ -464,6 +583,80 @@ describe('whole parses while a reply arrives', () => {
     }
   })
 
+  it('observes a code block for highlighting only after a language is known', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const watch = vi.spyOn(IntersectionObserver.prototype, 'observe')
+    try {
+      const draw = (language: string) =>
+        act(async () => root.render(createElement(MessageContent, { text: '~~~' + language + '\nconst n = 1\n~~~', streaming: true })))
+      await draw('')
+      const pre = host.querySelector('pre')
+      expect(pre).not.toBeNull()
+      expect(watch).not.toHaveBeenCalledWith(pre)
+      await draw('ts')
+      expect(host.querySelector('pre')).toBe(pre)
+      expect(watch).toHaveBeenCalledWith(pre)
+    } finally {
+      watch.mockRestore()
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
+  it('keeps the focused table region when the next row needs full Markdown', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const text = '| 任务 | 状态 |\n| --- | --- |\n| A | 通过 |\n'
+    const draw = (tail: string, streaming: boolean) =>
+      act(async () => root.render(createElement(MessageContent, { text: text + tail, streaming })))
+    try {
+      await draw('', true)
+      const region = host.querySelector<HTMLElement>('.message-table-scroll')
+      if (!region) throw new Error('Missing table region')
+      const row = region.querySelector('tbody tr')
+      const cell = row?.querySelector('td')
+      expect(cell?.textContent).toBe('A')
+      region.focus()
+      region.scrollLeft = 60
+      for (const streaming of [true, false]) {
+        await draw('| B | **待核对** |', streaming)
+        expect(host.querySelector('.message-table-scroll')).toBe(region)
+        expect(document.activeElement).toBe(region)
+        expect(region.scrollLeft).toBe(60)
+        expect(region.querySelector('tbody tr')).toBe(row)
+        expect(region.querySelector('tbody td')).toBe(cell)
+        expect(region.getAttribute('aria-label')).toContain('表格')
+        expect(region.querySelector('strong')?.textContent).toBe('待核对')
+      }
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
+  it.each([
+    ['heading', '# Start', 'h1'],
+    ['subheading', '## Summary', 'h2'],
+    ['bullet', '- First\n- Next', 'ul > li'],
+    ['row', '| Name | Result |\n| --- | --- |\n| First | OK |\n| Next | OK |', 'tbody tr'],
+    ['cell', '| Name | Result |\n| --- | --- |\n| First | OK |', 'tbody td'],
+  ])('preserves the %s DOM node when a simple block settles', async (_, text, selector) => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(MessageContent, { text, streaming: true })))
+      const first = host.querySelector(selector)
+      expect(first).not.toBeNull()
+      await act(async () => root.render(createElement(MessageContent, { text, streaming: false })))
+      expect(host.querySelector(selector) === first).toBe(true)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
   it('keeps a focused link in a long reply through appends, corrections and final parsing', async () => {
     const host = document.createElement('div')
     document.body.append(host)
@@ -583,10 +776,28 @@ describe('display-only inline completion', () => {
   it.each([
     '这是普通文字，也保留标点。',
     'A plain paragraph with digits 123 and punctuation.\n\n',
+    '# 标题一\n\n## Chapter 2\n\n### 跟进结果。\n\n#### Notes\n\n##### More\n\n###### End',
+    '## 标题 ##\n\n### 带有 *格式* 的标题',
+    '- 任务摘要\n- 最新进展\n- 后续确认\n\n正文',
+    '* Single line.\n* Another item.',
+    '+ 首条\n+ 下一条\n\n',
+    '- 不同的列表\n* 另一份',
+    '- 首项\n\n- 分段后\n  - 子项',
+    '- [x] 完成\n- [ ] 等待\n\n- Check https://example.org',
+    '## See www.example.org\n\n- 名称 &amp; 链接',
+    '## Spaces   \n\n- First  \n- Next',
+    '- **强调**\n- `code`\n\n| A | B |\n| --- | --- |\n| 1 | 2 |',
     'A short line followed by a break  \nand another line',
     'More at www.example.com or https://example.com',
     'Use &amp; and *emphasis*',
     '1. A list item',
+    '| 名称 | 结果 |\n| --- | --- |\n| 身份 | 稳定 |\n| 状态 | 已核对 |\n\n',
+    '|A|B|C|\n|---|---|---|\n|3|25.75%|-19.7|\n\n下一段',
+    '| Table |\n| --- |\n| Single |\n',
+    '|A|B|\n|---|---|\n|甲|**重点**|',
+    '|A|B|\n|---|---|\n|甲|www.example.com|',
+    '| A | B |\n| :--- | ---: |\n| 行 | 备注 |',
+    '| 名称 | 结果 |\n| --- | --- |\n| A | B |\n| 正在',
     'Header\n===',
     'A bare URL: www.example.test/path',
     'A name \u202E hidden',
@@ -594,6 +805,31 @@ describe('display-only inline completion', () => {
     const render = (streaming: boolean) =>
       renderToStaticMarkup(createElement(MessageContent, { text, streaming })).replace(' aria-busy="true"', '')
     expect(render(true)).toBe(render(false))
+  })
+
+  it('leaves table syntax and incomplete rows to the full renderer', () => {
+    const header = '| Name | Result |\n| --- | --- |\n'
+    expect(plainBlock(header + '| 测试 | 99% |\n')).toEqual({
+      type: 'table',
+      rows: [
+        ['Name', 'Result'],
+        ['测试', '99%'],
+      ],
+    })
+    for (const row of [
+      '| name |',
+      '| A | B | C |',
+      '| | B |',
+      '| a\\|b | c |',
+      '| **a** | b |',
+      '| code | www.example.com |',
+      '| \u3000a | b |',
+      '| a | b | \n\nmore',
+      '| a | \u202e |',
+    ]) {
+      expect(plainBlock(header + row)).toBeUndefined()
+    }
+    expect(plainBlock('| A |\n| :--- |\n| B |')).toBeUndefined()
   })
 
   it('keeps indented text in its code block, marked open only while streaming', () => {
@@ -660,6 +896,16 @@ describe('display-only inline completion', () => {
     }
   })
 
+  it.each(['\u3000', '\u00a0', '\u2003'])('keeps a trailing Unicode space %j inside diagram and math content', space => {
+    for (const streaming of [true, false]) {
+      const render = (text: string) => renderToStaticMarkup(createElement(MessageContent, { text, streaming, renderFrame: () => null }))
+      expect(render('~~~mermaid\ngraph TD\n A-->B\n~~~' + space)).not.toContain('message-diagram')
+      expect(render('$$\nx^2\n$$' + space)).not.toContain('message-math')
+      expect(render('~~~mermaid\ngraph TD\n A-->B\n~~~\t')).toContain('message-diagram')
+      expect(render('$$\nx^2\n$$\t')).toContain('message-math is-display')
+    }
+  })
+
   it.each([true, false])('waits for actual diagram and display-math closing delimiters (streaming=%s)', streaming => {
     const render = (text: string) => renderToStaticMarkup(createElement(MessageContent, { text, streaming, renderFrame: () => null }))
     expect(render('```mermaid\ngraph TD\n A-->B')).not.toContain('message-diagram')
@@ -667,6 +913,9 @@ describe('display-only inline completion', () => {
     expect(render('$$\nx^2')).not.toContain('message-math')
     expect(render('$$\nx^2\n$$')).toContain('message-math is-display')
     expect(render('$$\nx^2\n$')).not.toContain('message-math')
+    expect(render('$$\nx^2\n    $$')).not.toContain('message-math')
+    expect(render('$$\nx^2\n   $$')).toContain('message-math is-display')
+    expect(render('$$\r\nx^2\r\n$$\r\n')).toContain('message-math is-display')
     expect(render('$$$$\nx^2\n$$')).not.toContain('message-math')
     expect(render('> $$\n> x^2\n> $$')).toContain('message-math is-display')
     expect(render('- item\n\n  $$\n  x^2\n  $$')).toContain('message-math is-display')

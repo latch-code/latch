@@ -27,21 +27,21 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
 /** The conversation with 晨报助手 at any width, then its profile. */
 async function openProfile(page: Page, width: number) {
   if (width < 768) {
-    const tab = page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true })
+    const tab = page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true })
     if (await tab.isVisible().catch(() => false)) await tab.click()
     await page
       .getByRole('list', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /^晨报助手/u })
       .click()
   } else if (width < 1024) {
-    await page.getByRole('button', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('button', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
     await page
       .getByRole('list', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /^晨报助手/u })
       .first()
       .click()
   } else {
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
     await page
       .getByRole('navigation', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /^晨报助手/u })

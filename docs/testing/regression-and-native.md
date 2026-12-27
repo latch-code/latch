@@ -46,7 +46,7 @@ sources:
 | 路径、项目目录、工作树与产物清理 | `paths.test.ts`、`projects.test.ts`、`session-folders.test.ts`、`output-tracker.test.ts`、`changes-routes.test.ts`、`apps/web/test/delete-session-dialog.test.ts`、`e2e/{file-outputs,generated-outputs}.e2e.ts` |
 | 会话文件预览与 `@` 文件搜索 | `files.test.ts`、`file-content.test.ts`、`file-outside.test.ts`、`file-tree.test.ts`、`file-search-index.test.ts`、`apps/web/test/mention-file-search.test.ts`、`e2e/attachments.e2e.ts` |
 | 附件分片上传与跨端交付 | `attachment-uploads.test.ts`、`native-{swift,android}.test.ts`（大附件占位）、`e2e/{attachments,desktop-attachments}.e2e.ts` |
-| 排队编辑、顺序与运行中引导 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts`、`transcript-window.test.ts`、`tests/runtime.test.ts`、`native-swift.test.ts`、`e2e/{prompt-queue,desktop-attachments,questions}.e2e.ts` |
+| 排队编辑、顺序与运行中引导 | `agent-chat-history.test.ts`、`e2e/helper-chat.e2e.ts`、`prompt-queues.test.ts`、`prompt-queue-api.test.ts`、`transcript-window.test.ts`、`tests/runtime.test.ts`、`native-swift.test.ts`、`e2e/{prompt-queue,desktop-attachments,questions}.e2e.ts` |
 | 输入框编辑器与语义块 | `apps/web/test/{prompt-editor,prompt-tokens,conversation-mentions,slash-commands}.test.ts`、`e2e/{prompt-marks,slash,slash-skills,teams}.e2e.ts` |
 | 风险分级、权限档位与审批/取消回执 | `risk.test.ts`、`hub.test.ts`、`server.test.ts`（`receipts and cancels`）、`session-meta.test.ts`、`tests/{runtime,permission-modes}.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts`、`e2e/builtin-modes.e2e.ts` |
 | 会话引用（`@` 会话）与代码旁问 | `conversation-references.test.ts`（带标题的标记、索引同步失败重试、分批检索与原文分页、撤权）、`browser-mcp.test.ts`（同轮纠正参数、跨轮缺少标记）、`codex-wire-hardening.test.ts`（失败提示与正文隔离）、`side-questions.test.ts`、`project-session-lookup.test.ts`、`e2e/{conversation-references,code-side-question,agent-project-sessions}.e2e.ts` |
@@ -145,10 +145,11 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 | 命令 / 用例 | 验证范围 |
 | --- | --- |
 | `cd native/android && ./gradlew :core:test` | JUnit 4 校验全部共享向量、`EncryptedVault`、`PacedTextReveal` 与 Markdown 解析 |
+| `cd native/android && ./gradlew :app:testScreensDebugUnitTest :app:testProductDebugUnitTest` | 核对两个构建变体的 Agent 投影、主聊天归属、待核对命令与失效处理 |
 | `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`（需 JDK 21 `JAVA_HOME`）：TLS 1.3 mTLS、六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、看板、个人 Agent、窗口续期与撤销墓碑 |
 | `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 等测试符号 |
 
-模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|agent-chat>` 与 `--es latch_theme <light|dark>` 验收布局与运行时字节码。
+模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room>` 与 `--es latch_theme <light|dark>` 验收布局与运行时字节码。
 
 ## 性能测量
 
@@ -183,3 +184,21 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 ### 打开会话的画面
 
 `pnpm --silent perf:open --frames <目录>`（需先 `pnpm build`）在 `--shape dense` 合成会话上驱动真实浏览器覆盖三类情形：`sessions`（`first`、`cold`、`ahead`、`return`、`coldAgain`、`huge`、`hugeAgain`、`load`）、`shell`（`overview*`、`changes*`、`agents*`、`code*`、`settings*`、`loadHome`）与 `running`（`running`、`runningLeft`、`runningAgain`、`runningPressed`、`runningLoad`）。每项输出从点击到请求收发（`request`）、首帧正文（`content`）、等待期画面类别（`waiting`）、静止时刻（`settledAt`）、布局偏移与逐帧位移变化，并在 `--frames` 下写出变化帧与缩略对比图 `<情形>.jpg`；支持 `--store`、`--ui-dir`、`--viewports`、`--schemes`、`--cases`、`--repeat`、`--hold-ms`、`--cpu` 与 `--quick`。
+
+## 项目工作台
+
+先在独立工作区构建。安全用例使用临时 Host 与本地模型夹具。按影响范围分别运行下列文件，不与其他测试或构建并行。
+
+```sh
+pnpm exec vitest run --config vitest.config.ts apps/host/test/project-coordinators.test.ts apps/web/test/project-workbench.test.ts
+pnpm exec vitest run --config e2e/vitest.config.ts e2e/project-workbench.e2e.ts
+LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/multi-host-list.e2e.ts
+```
+
+重点核对项目和个人数据范围、角色版本变化、丢回执重试、重启、迟到交回、派发入账与复用、回到原草稿和焦点。改变原生投影时运行 Swift 与 Android 的配对夹具。专用截图变体的 `project-desk` 场景覆盖有无统筹、查看任务、角色设置、直接派发提示、首条消息待确认以及不同尺寸和配色。首发中断测试区分已接收、确认未启动和原 Harness 缺失，分别验证恢复、经人核准后换期和保留原请求。截图用虚构资料。检查实际文字与可达操作，不能只检查是否有像素。
+
+`LATCH_PROJECT_STORE_BENCH=1` 运行 `apps/host/test/project-coordinators.test.ts` 的持久化测量。在临时目录分别创建 24、256 个统筹项目，后者含 10,000 份回执。每个项目有 8 条记忆。记录摘要、写盘、同请求重试和重新打开的耗时，检查重试未重复生效、其他项目不变、重启后版本可读。结果只含规模和时间，不含正文。
+
+`LATCH_PROJECT_BENCH=1` 运行 `e2e/project-workbench.e2e.ts` 的多项目切换，`LATCH_SPACE_LABEL` 区分样本。核对工作区切换、列表切换的响应时间、保留的草稿、无关读取与写入。设置 `LATCH_PROJECT_CPU=4` 让浏览器 CPU 降速四倍。可用 `LATCH_PROJECT_PROFILE=1` 单独采样，不与正常计时混用。另设 `LATCH_PROJECT_SOAK=1` 时切换 480 次，空闲 120 秒，记录垃圾回收后的堆、DOM、监听器和主线程占用，再回到原草稿。`LATCH_PROJECT_SOAK=extended` 使用同一流程切换项目 2,880 次、侧栏 5,760 次，之后连续空闲 10 分钟。`LATCH_EVERYDAY_ENTRY=1` 运行 `e2e/everyday-performance.e2e.ts` 的首屏测量。报告分开列出有无浏览器缓存的首个可编辑帧、资源数和传输量。比较两版要用相同机器、数据、浏览器与降速参数，交替顺序重复测量，并单独检查普通聊天、长历史、切换和空闲。
+
+`apps/host/test/session-follows.test.ts` 核对设备和项目访问、版本、游标与幂等。`apps/host/test/agent-rooms.test.ts` 核对计划受众、接力和决定。`e2e/agent-collaboration.e2e.ts` 在临时 Host 上用本地模型夹具覆盖实际读取、跟进提示、聊天室追问、决定转任务、试用角色和多来源验收。验收覆盖多屏切换、断线重读期间隐藏旧内容、跨项目移除摘录后只发送问题、失联后复用回执、发回行级反馈与人工复核。`apps/host/test/work-item-routes.test.ts` 检查待处理、已发出或 Agent 声称已修都不能替代人的复核。截图保存到 `test-results/agent-collaboration/`。

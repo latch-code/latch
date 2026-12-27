@@ -15,7 +15,7 @@ const LONG_MODEL = 'a-model-with-a-very-long-identifier-2026-11-preview-extended
 const LONG_HARNESS = 'External Harness Extended'
 const LONG_PROJECT = '一个名字非常非常长的项目用来检查输入框的控件行'
 /** The composer's own widths, from a phone's to a wide column. */
-const WIDTHS = [320, 400, 408, 440, 480, 560, 640, 700, 760, 820, 880, 960, 1040, 1200]
+const WIDTHS = [320, 340, 359, 360, 376, 390, 400, 408, 440, 450, 480, 560, 640, 700, 760, 820, 880, 960, 1040, 1200]
 
 /**
  * The boxes of everything on the composer's line and the place under it: ＋, the Harness, the one entry, what sits before
@@ -47,7 +47,7 @@ async function overlaps(page: Page): Promise<string[]> {
       for (const b of boxes.slice(index + 1)) {
         const x = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
         const y = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
-        if (x > 0.5 && y > 0.5) wrong.push(`${a.name} × ${b.name}`)
+        if (x > 0.5 && y > 0.5) wrong.push(`${a.name} × ${b.name} (${x.toFixed(1)}px by ${y.toFixed(1)}px)`)
       }
     return wrong
   })
@@ -122,7 +122,7 @@ describe('the composer control row at every width of its own', () => {
       const wrong = await overlaps(page)
       if (wrong.length || width === 320 || width === 408 || width === 480 || width === 700)
         await page.screenshot({ path: `${OUTPUT}/${name}-${width}.png`, animations: 'disabled' })
-      expect(wrong, `${name} at ${width}px`).toEqual([])
+      expect.soft(wrong, `${name} at ${width}px`).toEqual([])
     }
   }
 

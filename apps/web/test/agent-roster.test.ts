@@ -1,7 +1,8 @@
-import { createElement } from 'react'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { testHarness } from '@latch-code/testkit'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   GENERAL_AGENT_ID,
   waitKindOf,
@@ -640,8 +641,33 @@ describe('what the rows draw', () => {
   ]
   const catalog: HostCatalog = {
     harnesses: [
-      { ...testHarness('standard', { kind: 'builtin', label: 'Latch 内置' }), agentContext: 'private' },
-      { ...testHarness('codex', { kind: 'agent', label: 'Codex' }), agentContext: 'first-turn' },
+      {
+        id: 'standard',
+        agentContext: 'private',
+        status: 'ready',
+        modes: ['agent', 'chat'],
+        level: 'L1',
+        capabilities: {
+          display: { label: 'Latch 内置', mark: 'latch' },
+          models: { owner: 'latch', catalogue: 'live', wires: ['chat-completions', 'anthropic-messages'] },
+          permission: { enforcement: 'latch', rejectionNote: true },
+          tools: { shell: false, fileMentions: true },
+        },
+      },
+      {
+        id: 'codex',
+        agentContext: 'first-turn',
+        status: 'ready',
+        modes: ['agent'],
+        level: 'L3',
+        editable: true,
+        capabilities: {
+          display: { label: 'Codex', mark: 'codex' },
+          models: { owner: 'harness', catalogue: 'session-check', wires: [] },
+          permission: { enforcement: 'harness', rejectionNote: false },
+          tools: { shell: true, fileMentions: true },
+        },
+      },
     ],
     providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'openai-compatible', models: ['deepseek-chat'], defaultModel: 'deepseek-chat' }],
     workspaces: [{ id: 'default', name: 'start', path: '/work' }],
@@ -708,6 +734,32 @@ describe('what the rows draw', () => {
     expect(html.indexOf('unified-im-unread')).toBeLessThan(html.indexOf('unified-im-body'))
   })
 
+  const rowMenu = async (name: string, extra: Partial<ShellState> = {}) => {
+    const layer = HTMLElement.prototype
+    const missing = (['showPopover', 'hidePopover'] as const).filter(key => !(key in layer))
+    for (const key of missing) Object.defineProperty(layer, key, { configurable: true, value: () => {} })
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const mount = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(mount)
+    try {
+      await act(async () => root.render(createElement(AgentsSpaceList, { shell: shell(extra) })))
+      const trigger = mount.querySelector<HTMLButtonElement>('[aria-label="更多操作：' + name + '"]')
+      expect(trigger).not.toBeNull()
+      expect(mount.querySelector('[role="menu"]')).toBeNull()
+      await act(async () => {
+        trigger!.click()
+      })
+      const menu = mount.querySelector('[role="menu"][aria-label="' + name + ' 的操作"]')
+      expect(menu).not.toBeNull()
+      return menu!.outerHTML
+    } finally {
+      await act(async () => root.unmount())
+      mount.remove()
+      for (const key of missing) Reflect.deleteProperty(layer, key)
+      vi.unstubAllGlobals()
+    }
+  }
+
   it('keeps the Agent chat separate and steps over one conversation without losing the opened topic', () => {
     const base = shell()
     const pluginTopics = [
@@ -762,23 +814,32 @@ describe('what the rows draw', () => {
     expect(list({ route: { entry: 'agents' } } as never)).not.toContain('aria-current="page"')
   })
 
-  it.each(['code', 'collaboration'] as const)('keeps the Agent row highlighted on %s views without mounting its closed menu', work => {
-    const html = list({ route: { entry: 'agents', myAgent: { id: 'man', tab: 'home', work } } })
-    expect(html.match(/aria-current="page"/gu)).toHaveLength(1)
-    expect(html).toMatch(/data-agent-id="man"[^>]*aria-current="page"/u)
-    expect(html).not.toContain('agent-work-links')
-    expect(html).toContain('aria-label="更多操作：小满"')
-    expect(html).not.toContain('role="menu" aria-label="小满 的操作"')
-  })
+  it.each(['code', 'collaboration'] as const)(
+    'keeps the Agent row highlighted on %s views and puts shortcuts in its row menu',
+    async work => {
+      const current = { route: { entry: 'agents', myAgent: { id: 'man', tab: 'home', work } } } as const
+      const html = list(current)
+      expect(html.match(/aria-current="page"/gu)).toHaveLength(1)
+      expect(html).toMatch(/data-agent-id="man"[^>]*aria-current="page"/u)
+      expect(html).not.toContain('agent-work-links')
+      expect(html).toContain('aria-label="更多操作：小满"')
+      expect(html).not.toContain('role="menu" aria-label="小满 的操作"')
+      const menu = await rowMenu('小满', current)
+      expect(menu).toContain(work === 'code' ? 'data-label="代码会话"' : 'data-label="协作"')
+    },
+  )
 
-  it('keeps the actions trigger for a migrated 通用 and defers the menu until an actual interaction', () => {
+  it('offers row settings and deletion for every visible Agent, a kept 通用 too, and none on view-only menus', async () => {
     // 通用 is not built in: the roster draws it only where the Host still has that Agent, as one of them.
     const withGeneral = { ...shell().snapshot, generalAgent: kept() }
-    const html = list({ snapshot: withGeneral } as never)
+    const html = list({ snapshot: withGeneral })
     expect(html).toContain('aria-label="更多操作：通用"')
-    // my-agents.e2e.ts opens these menus and verifies actions under both writable and view-only credentials.
     expect(html).not.toContain('role="menu" aria-label="通用 的操作"')
+    const generalMenu = await rowMenu('通用', { snapshot: withGeneral })
+    expect(generalMenu).toContain('data-label="设置"')
+    expect(generalMenu).toContain('data-label="删除 Agent"')
     expect(list()).not.toContain('通用')
+    expect(await rowMenu('小满', { access: { ...shell().access, scopes: new Set(['view']) } })).not.toContain('data-label="删除 Agent"')
   })
 
   it('shows a device without the full data scope that Agents are locked, and no people', () => {

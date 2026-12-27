@@ -93,6 +93,7 @@ const COPY = defineCopy(
     resume: '接着聊',
     topic: '话题',
     noMatches: '没有匹配的 Agent 或聊天室。',
+    noShared: '这台电脑暂时没有可显示的 Agent 或聊天室。',
     act: '去处理',
     next: (time: string) => `下次 ${time}`,
     actions: (name: string) => `${name} 的操作`,
@@ -124,6 +125,7 @@ const COPY = defineCopy(
     resume: 'Continue',
     topic: 'Topic',
     noMatches: 'No matching Agents or rooms.',
+    noShared: 'This computer has no visible agents or chats.',
     act: 'Review',
     next: (time: string) => `Next run ${time}`,
     actions: (name: string) => `Actions for ${name}`,
@@ -922,6 +924,8 @@ export function AgentsSpaceList({
   const seenState = useUnifiedSeen(snapshot.host?.hostId, readingKey, activeReplyAt)
   // The other computers' Agents are listed by the window's own list only: a computer on stage lists its own.
   const localDesktop = !page && !shell.layer && !locked && shell.desktopComputers !== undefined && !currentShell()?.remote
+  const focus = localDesktop ? shell.computerFocus : undefined
+  const remoteOnly = !!focus && focus !== shell.ownHostId
   const remoteScope = localDesktop ? `other.${snapshot.device.id}` : undefined
   const [remotePins, saveRemotePins] = useUnifiedPinOrder(remoteScope)
   // What the computer on stage has open, as its own workbench reports it.
@@ -1017,11 +1021,15 @@ export function AgentsSpaceList({
           return false
         })
       : pinned
-    const combined = [...filteredLocalPinned, ...remotePinnedItems]
+    const combined = focus
+      ? remoteOnly
+        ? remotePinnedItems.filter(item => item.remoteComputer?.hostId === focus)
+        : pinned
+      : [...filteredLocalPinned, ...remotePinnedItems]
     if (!pinOrder.length || combined.length <= 1) return combined
     const rank = new Map(pinOrder.map((key, index) => [key, index]))
     return combined.toSorted((a, b) => (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER))
-  }, [pinned, remotePinnedItems, pinOrder, localDesktop, snapshot, activeAgentId])
+  }, [pinned, remotePinnedItems, pinOrder, localDesktop, snapshot, activeAgentId, focus, remoteOnly])
   const effectivePinActiveKey = activeRemoteRawKey ? `remote:${activeRemoteRawKey}` : activeKey
   const toggleRemotePin = useStableCallback((rawKey: string) => {
     const unifiedKey = `remote:${rawKey}`
@@ -1054,24 +1062,35 @@ export function AgentsSpaceList({
           return false
         })
       : feed
-    const combined = remoteFeedItems.length > 0 ? sortUnifiedFeed([...filteredLocal, ...remoteFeedItems]) : filteredLocal
+    const combined = focus
+      ? remoteOnly
+        ? remoteFeedItems.filter(item => item.remoteComputer?.hostId === focus)
+        : feed
+      : remoteFeedItems.length > 0
+        ? sortUnifiedFeed([...filteredLocal, ...remoteFeedItems])
+        : filteredLocal
     if (!resume) return combined
     const ownerId = topicOwner(resume)
     if (!ownerId) return combined
     const hit = combined.find(item => item.kind === 'agent' && !item.remoteComputer && item.id === ownerId && !item.row?.gone)
     return hit ? [hit, ...combined.filter(item => item !== hit)] : combined
-  }, [feed, remoteFeedItems, localDesktop, snapshot, liveRemoteAgentsByTarget, activeAgentId, resume])
+  }, [feed, remoteFeedItems, localDesktop, snapshot, liveRemoteAgentsByTarget, activeAgentId, resume, focus, remoteOnly])
 
   const resolveDirectRemoteWorkTarget = useStableCallback(
     (agentId: string, topicsCount?: number): { hostId: string; agentId: string } | undefined => {
-      if (!localDesktop) return undefined
-      const target = listedAgentMap(snapshot)?.get(agentId)?.workComputer
+      if (!localDesktop || focus === shell.ownHostId) return undefined
+      const local = listedAgentMap(snapshot)?.get(agentId)
+      const target = local?.workComputer
       if (!target) return undefined
       const slot = snapshot.agentChats?.[agentId]
       const count = topicsCount ?? rows.find(r => r.id === agentId)?.topics.length ?? 0
       if (slot?.state === 'ready' || count > 0) return undefined
       const comp = remoteComputers.find(c => c.hostId === target.hostId)
       if (!comp || comp.state !== 'online' || needsOwnWindow(comp)) return undefined
+      // Only a visible, same-name mirror is a shortcut. A named local binding keeps its own
+      // profile and recovery path when its target is offline, has been removed or is no longer shared.
+      const remote = comp.agents?.find(agent => agent.id === target.agentId)
+      if (!remote || !local?.name || remote.name.trim().toLowerCase() !== local.name.trim().toLowerCase()) return undefined
       return target
     },
   )
@@ -1200,9 +1219,10 @@ export function AgentsSpaceList({
   })
 
   const storageKey = `latch.agent-tasks.${snapshot.host?.hostId ?? ''}.${snapshot.device.id}`
-  const showNewRoomBtn = canRooms && canWrite && roomAgents.length > 0
-  const writableRemotes = remoteComputers.filter(c => c.state === 'online' && c.canRun && !!c.agents)
-  const showUnifiedPlusMenu = localDesktop && remoteComputers.length > 0 && (showNewRoomBtn || canWrite || writableRemotes.length > 0)
+  const showNewRoomBtn = !remoteOnly && canRooms && canWrite && roomAgents.length > 0
+  const writableRemotes = remoteComputers.filter(c => (!focus || c.hostId === focus) && c.state === 'online' && c.canRun && !!c.agents)
+  const showUnifiedPlusMenu =
+    localDesktop && !focus && remoteComputers.length > 0 && (showNewRoomBtn || canWrite || writableRemotes.length > 0)
   const empty = !page && !locked && orderedFeed.length === 0 && !showUnifiedPlusMenu && snapshot.customAgents !== undefined
   const agentMapForFeed = useMemo(() => listedAgentMap(snapshot), [snapshot])
   const scope =
@@ -1260,7 +1280,7 @@ export function AgentsSpaceList({
   )
   return (
     <nav className="space-list" aria-label={AGENT_SPACE_COPY.myAgents} data-people="roster" data-page={page ? '' : undefined}>
-      {!locked && inbox.length > 0 && (
+      {!locked && !remoteOnly && inbox.length > 0 && (
         <section className="space-group agent-rooms-inbox-group" aria-label={ROOM_COPY.inbox}>
           <h2 className="space-head agent-rooms-head">
             <span>{ROOM_COPY.inbox}</span>
@@ -1349,8 +1369,7 @@ export function AgentsSpaceList({
                                 label: writableRemotes.length > 0 ? COPY.newLocalAgent : COPY.newAgent,
                                 leading: menuIcon(PlusGlyph),
                                 onSelect: () => {
-                                  shell.returnToLocalStage()
-                                  shell.openMyAgent({ id: 'new' })
+                                  shell.openMyAgent({ id: 'new' }, true)
                                 },
                               },
                             ]
@@ -1509,9 +1528,10 @@ export function AgentsSpaceList({
         </section>
       )}
 
-      {localDesktop && <RemoteComputersFooter shell={shell} />}
+      {remoteOnly && empty && !allPinned.length && <p className="space-quiet">{COPY.noShared}</p>}
+      {localDesktop && !focus && <RemoteComputersFooter shell={shell} />}
 
-      {!locked && archived > 0 && (
+      {!locked && !remoteOnly && archived > 0 && (
         <button
           type="button"
           className="archived-row"

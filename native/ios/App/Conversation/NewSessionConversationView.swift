@@ -61,6 +61,13 @@ struct NewSessionConversationView: View {
 
     private var bodyOpen: Bool { model.connected && model.hasContentWindow && model.verifiedUntil.map { $0 > Date() } == true }
     private var catalog: NativeJSON { model.snapshot["catalog"] }
+    private var destination: PhoneStart.Destination { .init(workspaceId: choice.workspaceId) }
+    private var openingChoice: PhoneStartChoice {
+        if let first = draft.initialChoice { return first }
+        if model.hasContentWindow, !model.heldDrafts.text(for: draftKey, visible: true).isEmpty,
+           let target = model.heldDrafts.startDestination { return target.choice(catalog) }
+        return PhoneStart.defaults(catalog)
+    }
     private var harness: NativeJSON { catalog["harnesses"].array.first { $0["id"].string == choice.harnessId } ?? .null }
     private var usesServiceModels: Bool { PhoneStart.usesServices(harness) }
     private var engineName: String { choice.harnessId == nil ? "未选 Harness" : PhoneStart.engineName(harness) }
@@ -257,10 +264,11 @@ struct NewSessionConversationView: View {
         }
         .onChange(of: PhoneStart.engines(catalog)) { _, engines in
             if initialized, choice.harnessId == nil, !engines.isEmpty {
-                choice = draft.initialChoice ?? PhoneStart.defaults(catalog)
+                choice = choice.workspaceId != nil || !prompt.isEmpty ? destination.choice(catalog) : openingChoice
             }
         }
         .onChange(of: choice.workspaceId) { _, new in
+            holdTyped(prompt)
             if choice.ownModel == nil, !usesServiceModels {
                 choice.model = PhoneStart.newSessionModel(catalog, harnessId: choice.harnessId, workspaceId: new)
             }
@@ -339,7 +347,7 @@ struct NewSessionConversationView: View {
             let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedContent
                 && model.verifiedUntil.map({ $0 > Date() }) == true
             // Never stash a prompt that is already in-flight or settled into the new-session tray.
-            if !delivered, !starting, sameWindow { model.holdDraft(prompt, for: draftKey) }
+            if !delivered, !starting, sameWindow { model.holdDraft(prompt, for: draftKey, destination: destination) }
             if !sameWindow, PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {
                 model.dropAttachments(attachKey)
             }
@@ -350,7 +358,7 @@ struct NewSessionConversationView: View {
                 initialized = true
                 openedHost = model.generation
                 openedContent = model.privateSnapshot.epoch
-                choice = draft.initialChoice ?? PhoneStart.defaults(catalog)
+                choice = openingChoice
                 if model.attachLocked(attachKey) {
                     prompt = model.heldDrafts.text(for: draftKey, visible: model.hasContentWindow)
                     delivered = model.pending.contains { PhonePending.kind($0) == .start }
@@ -368,7 +376,7 @@ struct NewSessionConversationView: View {
                 openedHost = model.generation
                 openedContent = model.privateSnapshot.epoch
                 harnessHistory = [:]
-                choice = draft.initialChoice ?? PhoneStart.defaults(catalog)
+                choice = openingChoice
                 prompt = draft.initialPrompt ?? ""
             } else if openedContent != model.privateSnapshot.epoch {
                 // Content window reopened on the same computer: keep the user's selections and draft text intact.
@@ -385,7 +393,7 @@ struct NewSessionConversationView: View {
     private func holdTyped(_ value: String) {
         guard initialized, isVisible, !delivered, !starting, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
               model.verifiedUntil.map({ $0 > Date() }) == true else { return }
-        model.holdDraft(value, for: draftKey)
+        model.holdDraft(value, for: draftKey, destination: destination)
     }
 
     #if LATCH_SCREENS
@@ -1146,7 +1154,7 @@ struct NewSessionConversationView: View {
         let submission = UUID()
         if attachmentCount > 0 {
             guard isVisible, model.generation == openedHost,
-                  model.beginFirstAttachments(attachKey, owner: submission, prompt: rawPrompt) else { return }
+                  model.beginFirstAttachments(attachKey, owner: submission, prompt: rawPrompt, destination: destination) else { return }
             openedContent = model.privateSnapshot.epoch
         } else {
             focused = false
@@ -1174,7 +1182,7 @@ struct NewSessionConversationView: View {
                         if isVisible { prompt = model.heldDrafts.text(for: draftKey, visible: true) }
                     } else if !rawPrompt.isEmpty {
                         if isVisible { prompt = PhonePending.joined(rawPrompt, prompt) }
-                        else { model.holdDraft(rawPrompt, for: draftKey) }
+                        else { model.holdDraft(rawPrompt, for: draftKey, destination: .init(workspaceId: chosen.workspaceId)) }
                     }
                 }
                 sendingPrompt = ""

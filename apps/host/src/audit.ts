@@ -432,8 +432,17 @@ export class AuditLog {
     return found && structuredClone(found)
   }
 
+  private readonly projectIds = new Set<string>()
+
+  /** Older installations can still have tasks, schedules and pins for a project no longer in settings. */
+  recordedProjectIds(): Iterable<string> {
+    return this.projectIds.values()
+  }
+
   private index(record: AuditRecord): void {
     this.latestByAction.set(record.action, record)
+    if ((record.action === 'workspace.added' || record.action === 'workspace.removed') && typeof record.detail.workspaceId === 'string')
+      this.projectIds.add(record.detail.workspaceId)
     // Older offline repins described the changed field without a dedicated pin event.
     if (
       record.action === 'presence.helper.pinned'

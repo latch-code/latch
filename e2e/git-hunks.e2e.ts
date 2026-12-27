@@ -319,10 +319,16 @@ it('stages and unstages by hunk and by line, settles a lost answer from its rece
         if (verifyScopes) {
           await owner.json(`devices/${verifyScopes}`, { method: 'PATCH', body: { dataScope: 'work' } })
           await changes.getByText('这台设备看不到会话文件夹里的文件').waitFor()
+          // Force the page to live under the narrower grant, not just see a refusal on one file read.
+          await comeBack(target)
+          await settleShell(target)
           expect(await unknown.count()).toBe(0)
+          expect(await changes.getByText('notes.txt', { exact: false }).count()).toBe(0)
+          expect(attempts).toHaveLength(1)
           expect((await owner.confirmed(`devices/${verifyScopes}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
           await comeBack(target)
           await retry.waitFor()
+          expect(attempts).toHaveLength(1)
         }
         expect(await stageCount()).toBe(before + 1)
         const answer = target.waitForResponse(response => response.request().method() === 'POST' && routePattern.test(response.url()))

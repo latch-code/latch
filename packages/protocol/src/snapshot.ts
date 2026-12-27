@@ -8,7 +8,9 @@ import type {
   HostComputerState,
   PersonalAgentChat,
 } from './custom-agents.ts'
+import type { SessionFollow } from './session-follows.ts'
 import type { AgentRoomSummary } from './agent-rooms.ts'
+import type { ProjectCoordinatorSummary } from './project-coordinators.ts'
 import type { AgentResultState, AutomationSummary } from './automations.ts'
 import type { HandoffSummary } from './handoffs.ts'
 import type { TeamSummary } from './teams.ts'
@@ -167,6 +169,10 @@ export interface AppSnapshot {
   agentChats?: Record<string, PersonalAgentChat>
   /** Multi-Agent collaborative chat rooms, under the same scope as customAgents (summaries only, never message text). */
   agentRooms?: AgentRoomSummary[]
+  /** Visible only on the subscribing device, with an active all-data window. */
+  sessionFollows?: SessionFollow[]
+  /** Bounded project metadata for this device, without private text. */
+  projectCoordinators?: ProjectCoordinatorSummary[]
   /** Open plugin-triggered topics under the same scope, with the latest inbound time known to the Host. */
   pluginTopics?: Array<{ sessionId: string; receivedAt: string }>
   /** 定时任务, under the same condition. */

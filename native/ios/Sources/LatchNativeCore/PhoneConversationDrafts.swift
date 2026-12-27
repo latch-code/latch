@@ -4,6 +4,7 @@ import Foundation
 /** Session drafts belong to this unlocked opening. A view can disappear without writing its display back. */
 @MainActor public final class PhoneConversationDrafts: ObservableObject {
     @Published private var drafts: [String: String] = [:]
+    public private(set) var startDestination: PhoneStart.Destination?
     private var reservations: [String: (owner: UUID, text: String, followUp: PhoneFollowUp?)] = [:]
     public struct AddressedDraft {
         public let target: PhoneAgentEntry
@@ -25,9 +26,10 @@ import Foundation
         return drafts[id] ?? ""
     }
 
-    public func set(_ text: String, for id: String?, opening: UUID, permitted: Bool) {
+    public func set(_ text: String, for id: String?, opening: UUID, permitted: Bool, destination: PhoneStart.Destination? = nil) {
         guard permitted, self.opening == opening, let id else { return }
         let before = drafts[id], after = text.isEmpty ? nil : text
+        if id == PhoneAttachments.newSessionKey { startDestination = after == nil ? nil : destination ?? startDestination }
         if let before, let after, before.utf8.elementsEqual(after.utf8) { return }
         if before == nil && after == nil { return }
         drafts[id] = after
@@ -49,6 +51,7 @@ import Foundation
     public func take(for id: String, matching text: String? = nil) -> String? {
         guard let draft = drafts[id] else { return nil }
         if let text, !draft.utf8.elementsEqual(text.utf8) { return nil }
+        if id == PhoneAttachments.newSessionKey { startDestination = nil }
         return drafts.removeValue(forKey: id)
     }
 
@@ -103,7 +106,7 @@ import Foundation
     }
 
     public func clear() {
-        opening = UUID(); addressed = [:]; notes = [:]; reservations = [:]
+        opening = UUID(); addressed = [:]; notes = [:]; reservations = [:]; startDestination = nil
         if !drafts.isEmpty { drafts = [:] }
     }
 
@@ -111,7 +114,7 @@ import Foundation
     public func archive() -> Data? {
         var pending = drafts
         for (id, held) in reservations where !held.text.isEmpty { pending[id] = unsent(held.text, for: id) }
-        return PhoneDraftArchive(drafts: pending, notes: notes).encoded()
+        return PhoneDraftArchive(drafts: pending, notes: notes, startDestination: startDestination).encoded()
     }
 
     /**
@@ -121,7 +124,10 @@ import Foundation
     public func adopt(_ data: Data, opening: UUID) {
         guard self.opening == opening, let saved = PhoneDraftArchive.decode(data) else { return }
         var next = drafts
-        for (id, text) in saved.drafts where next[id] == nil && reservations[id] == nil { next[id] = text }
+        for (id, text) in saved.drafts where next[id] == nil && reservations[id] == nil {
+            if id == PhoneAttachments.newSessionKey { startDestination = saved.startDestination }
+            next[id] = text
+        }
         if next != drafts { drafts = next }
         for (id, text) in saved.notes where notes[id] == nil { notes[id] = text }
         adopted.send()
@@ -170,8 +176,11 @@ public struct PhoneDraftArchive: Equatable, Sendable, Codable {
     public var notes: [String: String]
     /** What the copy was written under; nil only before the vault stamps it, and a nil copy is never taken back. */
     public var access: Access?
-    public init(drafts: [String: String], notes: [String: String], access: Access? = nil) {
+    /** Missing on older entries. A stored chat destination is different from having no record. */
+    public let startDestination: PhoneStart.Destination?
+    public init(drafts: [String: String], notes: [String: String], access: Access? = nil, startDestination: PhoneStart.Destination? = nil) {
         self.drafts = Self.bounded(drafts); self.notes = Self.bounded(notes); self.access = access
+        self.startDestination = self.drafts[PhoneAttachments.newSessionKey] == nil ? nil : startDestination
     }
     public var isEmpty: Bool { drafts.isEmpty && notes.isEmpty }
     public func encoded() -> Data? {
@@ -181,8 +190,9 @@ public struct PhoneDraftArchive: Equatable, Sendable, Codable {
     }
     public static func decode(_ data: Data) -> PhoneDraftArchive? {
         guard data.count <= 2 * maximumEntries * (maximumText + maximumKey) + 1024,
-              let value = try? JSONDecoder().decode(PhoneDraftArchive.self, from: data) else { return nil }
-        return PhoneDraftArchive(drafts: value.drafts, notes: value.notes, access: value.access)
+              let value = try? JSONDecoder().decode(PhoneDraftArchive.self, from: data),
+              value.startDestination?.valid != false else { return nil }
+        return PhoneDraftArchive(drafts: value.drafts, notes: value.notes, access: value.access, startDestination: value.startDestination)
     }
     /**
      * What goes into the vault, stamped with the access it is written under. Stored drafts the App has not read back yet
@@ -192,7 +202,8 @@ public struct PhoneDraftArchive: Equatable, Sendable, Codable {
         let old = stored.flatMap(decode).flatMap { access?.admits($0.access) == true ? $0 : nil }, new = current.flatMap(decode)
         let drafts = (old?.drafts ?? [:]).merging(new?.drafts ?? [:]) { _, mine in mine }
         let notes = (old?.notes ?? [:]).merging(new?.notes ?? [:]) { _, mine in mine }
-        return PhoneDraftArchive(drafts: drafts, notes: notes, access: access).encoded()
+        let target = new?.drafts[PhoneAttachments.newSessionKey] == nil ? old?.startDestination : new?.startDestination
+        return PhoneDraftArchive(drafts: drafts, notes: notes, access: access, startDestination: target).encoded()
     }
     /** What a later window may take back: nil when the copy is damaged, unstamped, or from another instance or wider access. */
     public static func restorable(_ data: Data, under access: Access?) -> Data? {

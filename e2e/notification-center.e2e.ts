@@ -371,7 +371,7 @@ describe('Notification Center and floating session reminders', () => {
     const roomId = createdRoom.room.room.id
 
     // Switch to 我的 Agent › 总览 so the room is in the background while both IM sidebar and overview are visible.
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
     await page.locator('.space-list[data-people="roster"]').waitFor({ state: 'visible' })
 
     // Hold Frontend Agent running while Architect finishes immediately with `@用户`.

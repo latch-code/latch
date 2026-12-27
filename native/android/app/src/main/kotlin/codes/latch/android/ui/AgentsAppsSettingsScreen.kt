@@ -17,16 +17,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Schedule
@@ -59,6 +63,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,47 +79,36 @@ import codes.latch.android.model.AppCatalogItem
 import codes.latch.android.model.AutomationScheduleItem
 import codes.latch.android.model.LatchUiState
 import codes.latch.android.model.PersonalAgentItem
+import codes.latch.android.model.ProjectRoom
 import codes.latch.android.model.SessionSummaryItem
+import codes.latch.android.model.canEditAgent
 import codes.latch.android.theme.AccentChoice
-import codes.latch.android.theme.AgentAvatarPalette
 import codes.latch.android.theme.LanguageChoice
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.android.theme.MotionChoice
 import codes.latch.android.theme.SurfacePaletteChoice
 import codes.latch.android.theme.ThemeModeChoice
 import codes.latch.core.NativeConnectionMode
-
-private data class AgentTemplatePreset(
-  val titleZh: String,
-  val descZh: String,
-  val instructionsZh: String,
-  val hue: String,
-  val bracket: String,
-  val eyes: String,
-)
-
-private val AGENT_TEMPLATES = listOf(
-  AgentTemplatePreset("代码审查官", "按仓库安全与边界不变量审查改动", "只报告可复现的 P0/P1 缺陷，附具体文件与行号建议。", "pine", "square", "dot"),
-  AgentTemplatePreset("架构顾问", "梳理模块依赖、状态机与重构切口", "先给简洁结论与权衡对比，再列分步落地方案。", "slate", "curly", "oval"),
-  AgentTemplatePreset("性能诊断师", "定位渲染掉帧、流式吞吐与内存瓶颈", "基于量化指标（p50/p95、吞吐、重排次数）定位瓶颈。", "wisteria", "angle", "dot"),
-  AgentTemplatePreset("发布巡检员", "核对构建检查、测试计划与文档同步", "严格区分已执行与未执行的检查项，如实汇报。", "sand", "round", "arc"),
-  AgentTemplatePreset("通用工作助手", "日常问答、总结与跨项目协调", "先说结论，回答简洁准确。", "moss", "round", "dot"),
-)
+import codes.latch.core.PersonalAgentChats
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PersonalAgentsScreen(
   state: LatchUiState,
   onSelectAgent: (String?, AgentDetailTab) -> Unit,
+  onOpenRoom: (ProjectRoom) -> Unit,
   onSetDetailTab: (AgentDetailTab) -> Unit,
-  onCreateAgent: (name: String, description: String, instructions: String, harnessId: String, hue: String) -> Unit,
+  onRefresh: () -> Unit,
+  onRetry: () -> Unit,
+  onAbandon: () -> Unit,
+  onCreateAgent: (name: String, description: String, instructions: String, harnessId: String, hue: String, bracket: String, eyes: String) -> Unit,
   onSendAgentPrompt: (PersonalAgentItem, String) -> Unit,
   onUpdateDraft: (String, String) -> Unit,
   onOpenDelegatedSession: (agentId: String, sessionId: String) -> Unit,
   onAddMemory: (agentId: String, text: String) -> Unit,
   onRemoveMemory: (agentId: String, memoryId: String) -> Unit,
   onDecideMemoryProposal: (agentId: String, proposalId: String, save: Boolean) -> Unit,
-  onControlBatch: (agentId: String, batchId: String, action: String) -> Unit,
+  onControlBatch: (agentId: String, batch: AgentBatchItem, action: String) -> Unit,
   onToggleAutomation: (AutomationScheduleItem) -> Unit,
   onTriggerAutomationNow: (AutomationScheduleItem) -> Unit,
   agentChatContent: @Composable (PersonalAgentItem) -> Unit,
@@ -120,39 +116,74 @@ fun PersonalAgentsScreen(
 ) {
   val colors = LocalLatchColors.current
   val isZh = state.isZh
-  var creatorOpen by rememberSaveable { mutableStateOf(false) }
-  var schedulesSheetOpen by rememberSaveable { mutableStateOf(false) }
+  var creatorOpen by remember(state.projectAccess) { mutableStateOf(false) }
+  var schedulesSheetOpen by remember(state.projectAccess) { mutableStateOf(false) }
   val selectedAgent = state.selectedAgent
 
-  BoxWithConstraints(
-    modifier = modifier
-      .fillMaxSize()
-      .background(colors.sidebar)
-      .testTag("personal_agents_screen"),
-  ) {
-    val isTabletWide = maxWidth >= 600.dp
+  Column(modifier.fillMaxSize().background(colors.sidebar).testTag("personal_agents_screen")) {
+    if (state.chatOwner == null) AgentPendingWrite(state, onRetry, onAbandon)
+    BoxWithConstraints(
+      modifier = Modifier.weight(1f).fillMaxWidth(),
+    ) {
+      val isTabletWide = maxWidth >= 680.dp
 
-    if (!isTabletWide && selectedAgent != null) {
-      BackHandler { onSelectAgent(null, AgentDetailTab.CHAT) }
-    }
+      if (!isTabletWide && selectedAgent != null) {
+        BackHandler { onSelectAgent(null, AgentDetailTab.CHAT) }
+      }
 
-    if (isTabletWide) {
-      Row(modifier = Modifier.fillMaxSize()) {
-        AgentDirectoryColumn(
-          state = state,
-          onSelectAgent = { agt -> onSelectAgent(agt.id, AgentDetailTab.CHAT) },
-          onOpenCreator = { creatorOpen = true },
-          onOpenSchedules = { schedulesSheetOpen = true },
-          modifier = Modifier.width(340.dp).fillMaxHeight(),
-        )
-        VerticalDivider(color = colors.line)
+      if (isTabletWide) {
+        Row(modifier = Modifier.fillMaxSize()) {
+          AgentDirectoryColumn(
+            state = state,
+            onSelectAgent = { agt -> onSelectAgent(agt.id, AgentDetailTab.CHAT) },
+            onOpenRoom = onOpenRoom,
+            onOpenCreator = { creatorOpen = true },
+            onOpenSchedules = { schedulesSheetOpen = true },
+            modifier = Modifier.width(340.dp).fillMaxHeight(),
+          )
+          VerticalDivider(color = colors.line)
+          if (selectedAgent != null) {
+            AgentWorkspacePane(
+              state = state,
+              agent = selectedAgent,
+              showBackButton = false,
+              onBack = { onSelectAgent(null, AgentDetailTab.CHAT) },
+              onSetDetailTab = onSetDetailTab,
+              onRefresh = onRefresh,
+              onSendStarterPrompt = { txt -> onSendAgentPrompt(selectedAgent, txt) },
+              onUpdateStarterDraft = { txt -> onUpdateDraft("agent_${selectedAgent.id}", txt) },
+              onOpenDelegatedSession = { sid -> onOpenDelegatedSession(selectedAgent.id, sid) },
+              onAddMemory = { txt -> onAddMemory(selectedAgent.id, txt) },
+              onRemoveMemory = { mid -> onRemoveMemory(selectedAgent.id, mid) },
+              onDecideMemoryProposal = { pid, save -> onDecideMemoryProposal(selectedAgent.id, pid, save) },
+              onControlBatch = { bid, act -> onControlBatch(selectedAgent.id, bid, act) },
+              onToggleAutomation = onToggleAutomation,
+              onTriggerAutomationNow = onTriggerAutomationNow,
+              agentChatContent = { agentChatContent(selectedAgent) },
+              modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+          } else {
+            Box(
+              modifier = Modifier.weight(1f).fillMaxHeight().background(colors.canvas),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = if (isZh) "从左侧选择一位 Agent 进入持久对话或主页工作台" else "Select an Agent on the left",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.muted,
+              )
+            }
+          }
+        }
+      } else {
         if (selectedAgent != null) {
           AgentWorkspacePane(
             state = state,
             agent = selectedAgent,
-            showBackButton = false,
+            showBackButton = true,
             onBack = { onSelectAgent(null, AgentDetailTab.CHAT) },
             onSetDetailTab = onSetDetailTab,
+            onRefresh = onRefresh,
             onSendStarterPrompt = { txt -> onSendAgentPrompt(selectedAgent, txt) },
             onUpdateStarterDraft = { txt -> onUpdateDraft("agent_${selectedAgent.id}", txt) },
             onOpenDelegatedSession = { sid -> onOpenDelegatedSession(selectedAgent.id, sid) },
@@ -163,224 +194,30 @@ fun PersonalAgentsScreen(
             onToggleAutomation = onToggleAutomation,
             onTriggerAutomationNow = onTriggerAutomationNow,
             agentChatContent = { agentChatContent(selectedAgent) },
-            modifier = Modifier.weight(1f).fillMaxHeight(),
+            modifier = Modifier.fillMaxSize(),
           )
         } else {
-          Box(
-            modifier = Modifier.weight(1f).fillMaxHeight().background(colors.canvas),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = if (isZh) "从左侧选择一位 Agent 进入持久对话或主页工作台" else "Select an Agent on the left",
-              style = MaterialTheme.typography.bodyMedium,
-              color = colors.muted,
-            )
-          }
-        }
-      }
-    } else {
-      if (selectedAgent != null) {
-        AgentWorkspacePane(
-          state = state,
-          agent = selectedAgent,
-          showBackButton = true,
-          onBack = { onSelectAgent(null, AgentDetailTab.CHAT) },
-          onSetDetailTab = onSetDetailTab,
-          onSendStarterPrompt = { txt -> onSendAgentPrompt(selectedAgent, txt) },
-          onUpdateStarterDraft = { txt -> onUpdateDraft("agent_${selectedAgent.id}", txt) },
-          onOpenDelegatedSession = { sid -> onOpenDelegatedSession(selectedAgent.id, sid) },
-          onAddMemory = { txt -> onAddMemory(selectedAgent.id, txt) },
-          onRemoveMemory = { mid -> onRemoveMemory(selectedAgent.id, mid) },
-          onDecideMemoryProposal = { pid, save -> onDecideMemoryProposal(selectedAgent.id, pid, save) },
-          onControlBatch = { bid, act -> onControlBatch(selectedAgent.id, bid, act) },
-          onToggleAutomation = onToggleAutomation,
-          onTriggerAutomationNow = onTriggerAutomationNow,
-          agentChatContent = { agentChatContent(selectedAgent) },
-          modifier = Modifier.fillMaxSize(),
-        )
-      } else {
-        AgentDirectoryColumn(
-          state = state,
-          onSelectAgent = { agt -> onSelectAgent(agt.id, AgentDetailTab.CHAT) },
-          onOpenCreator = { creatorOpen = true },
-          onOpenSchedules = { schedulesSheetOpen = true },
-          modifier = Modifier.fillMaxSize(),
-        )
-      }
-    }
-  }
-
-  if (creatorOpen) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var desc by rememberSaveable { mutableStateOf("") }
-    var instructions by rememberSaveable { mutableStateOf("先说结论，保持简洁清晰。") }
-    var selectedHue by rememberSaveable { mutableStateOf("pine") }
-    var selectedBracket by rememberSaveable { mutableStateOf("square") }
-    var selectedEyes by rememberSaveable { mutableStateOf("dot") }
-    var selectedHarness by rememberSaveable {
-      mutableStateOf(state.availableHarnesses.firstOrNull() ?: "standard")
-    }
-
-    ModalBottomSheet(onDismissRequest = { creatorOpen = false }, containerColor = colors.raised) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 20.dp, vertical = 10.dp),
-      ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          AgentFace(
-            hue = selectedHue,
-            bracket = selectedBracket,
-            eyes = selectedEyes,
-            size = 46.dp,
+          AgentDirectoryColumn(
+            state = state,
+            onSelectAgent = { agt -> onSelectAgent(agt.id, AgentDetailTab.CHAT) },
+            onOpenRoom = onOpenRoom,
+            onOpenCreator = { creatorOpen = true },
+            onOpenSchedules = { schedulesSheetOpen = true },
+            modifier = Modifier.fillMaxSize(),
           )
-          Spacer(Modifier.width(12.dp))
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = if (isZh) "创建我的 Agent" else "Create Personal Agent",
-              style = MaterialTheme.typography.titleMedium,
-              color = colors.ink,
-            )
-            Text(
-              text = if (isZh) "持久对话、角色记忆与派发记录均存储在已配对 Mac 上" else "Stored on your paired Mac",
-              style = MaterialTheme.typography.bodySmall,
-              color = colors.muted,
-            )
-          }
         }
-
-        Spacer(Modifier.height(12.dp))
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          AGENT_TEMPLATES.forEach { tpl ->
-            OutlinedButton(
-              onClick = {
-                name = tpl.titleZh
-                desc = tpl.descZh
-                instructions = tpl.instructionsZh
-                selectedHue = tpl.hue
-                selectedBracket = tpl.bracket
-                selectedEyes = tpl.eyes
-              },
-              modifier = Modifier.heightIn(min = 38.dp),
-            ) {
-              Text(tpl.titleZh, color = colors.ink2, style = MaterialTheme.typography.labelLarge)
-            }
-          }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          AgentAvatarPalette.allHueNames.forEach { hueName ->
-            val sel = hueName == selectedHue
-            Box(
-              modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(AgentAvatarPalette.plate(hueName, colors.isDark))
-                .border(
-                  width = if (sel) 2.dp else 1.dp,
-                  color = if (sel) colors.ink else AgentAvatarPalette.stroke(hueName, colors.isDark),
-                  shape = CircleShape,
-                )
-                .clickable { selectedHue = hueName },
-              contentAlignment = Alignment.Center,
-            ) {
-              Box(
-                modifier = Modifier
-                  .size(10.dp)
-                  .clip(CircleShape)
-                  .background(AgentAvatarPalette.stroke(hueName, colors.isDark)),
-              )
-            }
-          }
-        }
-
-        if (state.availableHarnesses.size > 1) {
-          Spacer(Modifier.height(10.dp))
-          Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            state.availableHarnesses.forEach { hid ->
-              val sel = selectedHarness == hid
-              Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (sel) colors.rowSelectedFill else colors.card,
-                modifier = Modifier
-                  .border(
-                    1.dp,
-                    if (sel) colors.rowSelectedBorder else colors.line,
-                    RoundedCornerShape(8.dp),
-                  )
-                  .clickable { selectedHarness = hid },
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                  EngineTile(harnessId = hid, size = 15.dp)
-                  Text(engineDisplayName(hid), style = MaterialTheme.typography.labelMedium, color = colors.ink)
-                }
-              }
-            }
-          }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-          value = name,
-          onValueChange = { name = it },
-          label = { Text(if (isZh) "名称" else "Name") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("agent_name_input"),
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-          value = desc,
-          onValueChange = { desc = it },
-          label = { Text(if (isZh) "职责简介" else "Description") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-          value = instructions,
-          onValueChange = { instructions = it },
-          label = { Text(if (isZh) "系统指令" else "Instructions") },
-          minLines = 3,
-          maxLines = 5,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(14.dp))
-        Button(
-          onClick = {
-            creatorOpen = false
-            onCreateAgent(name, desc, instructions, selectedHarness, selectedHue)
-          },
-          enabled = name.isNotBlank(),
-          colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
-          modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("agent_create_submit_btn"),
-        ) {
-          Text(if (isZh) "保存 Agent" else "Create Agent")
-        }
-        Spacer(Modifier.height(16.dp))
       }
     }
   }
+
+  if (creatorOpen) CreateAgentSheet(state, { creatorOpen = false }, onRetry, onAbandon, onRefresh, onCreateAgent)
 
   if (schedulesSheetOpen) {
     ModalBottomSheet(onDismissRequest = { schedulesSheetOpen = false }, containerColor = colors.raised) {
       Column(
         modifier = Modifier
           .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
           .padding(horizontal = 20.dp, vertical = 12.dp),
       ) {
         Text(
@@ -400,6 +237,7 @@ fun PersonalAgentsScreen(
           state.automations.forEach { sched ->
             AutomationScheduleRow(
               schedule = sched,
+              enabled = state.canEditAgent(),
               isZh = isZh,
               onToggle = { onToggleAutomation(sched) },
               onRunNow = { onTriggerAutomationNow(sched) },
@@ -417,6 +255,7 @@ fun PersonalAgentsScreen(
 private fun AgentDirectoryColumn(
   state: LatchUiState,
   onSelectAgent: (PersonalAgentItem) -> Unit,
+  onOpenRoom: (ProjectRoom) -> Unit,
   onOpenCreator: () -> Unit,
   onOpenSchedules: () -> Unit,
   modifier: Modifier = Modifier,
@@ -447,7 +286,7 @@ private fun AgentDirectoryColumn(
           color = colors.ink,
         )
         Text(
-          text = if (isZh) "持久聊天、跨项目分工与私有记忆" else "Persistent chats, delegated code & memories",
+          text = if (isZh) "对话、分工和聊天室" else "Chats and assignments",
           style = MaterialTheme.typography.bodySmall,
           color = colors.muted,
         )
@@ -458,13 +297,14 @@ private fun AgentDirectoryColumn(
           contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
           modifier = Modifier.heightIn(min = 38.dp).padding(end = 8.dp),
         ) {
-          Icon(Icons.Outlined.Schedule, contentDescription = null, tint = colors.ink2, modifier = Modifier.size(15.dp))
+          Icon(Icons.Outlined.Schedule, contentDescription = if (isZh) "查看定时任务" else "View schedules", tint = colors.ink2, modifier = Modifier.size(15.dp))
           Spacer(Modifier.width(4.dp))
           Text("${state.automations.count { it.enabled }}", color = colors.ink2, style = MaterialTheme.typography.labelMedium)
         }
       }
       Button(
         onClick = onOpenCreator,
+        enabled = state.canEditAgent(),
         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         modifier = Modifier
@@ -482,6 +322,14 @@ private fun AgentDirectoryColumn(
       contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+      if (state.projectRooms.isNotEmpty() && state.projectAccess?.full == true && state.contentWindowOpen) {
+        item(key = "project-room-heading") {
+          Text(if (isZh) "项目讨论室" else "Project discussions", style = MaterialTheme.typography.titleSmall, color = colors.muted)
+        }
+        items(state.projectRooms, key = { "discussion-" + it.id }) { room ->
+          ProjectRoomRow(room, state, onOpenRoom)
+        }
+      }
       if (state.personalAgents.isEmpty()) {
         item(key = "empty_agents") {
           Column(
@@ -493,13 +341,17 @@ private fun AgentDirectoryColumn(
               .padding(20.dp),
           ) {
             Text(
-              text = if (isZh) "尚未创建个人 Agent" else "No Personal Agents Yet",
+              text = if (state.projectAccess?.full == true) {
+                if (isZh) "尚未创建个人 Agent" else "No Personal Agents Yet"
+              } else if (isZh) "个人 Agent 暂不可见" else "Personal Agents unavailable",
               style = MaterialTheme.typography.titleMedium,
               color = colors.ink,
             )
             Spacer(Modifier.height(6.dp))
             Text(
-              text = if (isZh) "可从内置 5 套角色模板一键创建，随时从手机发起持久对话、审阅分工或管理私有记忆。" else "Create one from 5 built-in templates.",
+              text = if (state.projectAccess?.full == true) {
+                if (isZh) "从 5 个模板中选择角色，或写下你的要求。" else "Choose a role template or write your own."
+              } else if (isZh) "请先解锁，并核对此设备的数据范围。" else "Unlock and check this device’s data access.",
               style = MaterialTheme.typography.bodyMedium,
               color = colors.muted,
             )
@@ -650,13 +502,13 @@ private fun PersonalAgentCardRow(
           )
         }
         Spacer(Modifier.height(6.dp))
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
+        androidx.compose.foundation.layout.FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             EngineTile(harnessId = agent.harnessId, size = 13.dp)
-            Text(engineDisplayName(agent.harnessId), style = MaterialTheme.typography.labelMedium, color = colors.faint)
+            Text(engineDisplayName(agent.harnessId), style = MaterialTheme.typography.labelMedium, color = colors.muted)
           }
           Text(
             text = if (isZh) "记忆 ${agent.memoryCount}" else "${agent.memoryCount} mem",
@@ -665,7 +517,7 @@ private fun PersonalAgentCardRow(
           )
           if (agent.activeCodeSessions > 0) {
             Text(
-              text = if (isZh) "代码会话 ${agent.activeCodeSessions}" else "${agent.activeCodeSessions} code",
+              text = if (isZh) "派发 ${agent.activeCodeSessions}" else "${agent.activeCodeSessions} code",
               style = MaterialTheme.typography.labelMedium,
               color = colors.accentInk,
             )
@@ -702,13 +554,14 @@ private fun AgentWorkspacePane(
   showBackButton: Boolean,
   onBack: () -> Unit,
   onSetDetailTab: (AgentDetailTab) -> Unit,
+  onRefresh: () -> Unit,
   onSendStarterPrompt: (String) -> Unit,
   onUpdateStarterDraft: (String) -> Unit,
   onOpenDelegatedSession: (String) -> Unit,
   onAddMemory: (String) -> Unit,
   onRemoveMemory: (String) -> Unit,
   onDecideMemoryProposal: (proposalId: String, save: Boolean) -> Unit,
-  onControlBatch: (batchId: String, action: String) -> Unit,
+  onControlBatch: (batch: AgentBatchItem, action: String) -> Unit,
   onToggleAutomation: (AutomationScheduleItem) -> Unit,
   onTriggerAutomationNow: (AutomationScheduleItem) -> Unit,
   agentChatContent: @Composable () -> Unit,
@@ -733,11 +586,8 @@ private fun AgentWorkspacePane(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       if (showBackButton) {
-        TextButton(
-          onClick = onBack,
-          modifier = Modifier.heightIn(min = 42.dp).testTag("agent_back_btn"),
-        ) {
-          Text(if (isZh) "← 返回" else "← Back", color = colors.ink)
+        IconButton(onClick = onBack, modifier = Modifier.size(40.dp).testTag("agent_back_btn")) {
+          Icon(Icons.AutoMirrored.Outlined.ArrowBack, if (isZh) "返回" else "Back", tint = colors.ink)
         }
       }
       AgentFace(
@@ -760,9 +610,13 @@ private fun AgentWorkspacePane(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           EngineTile(harnessId = agent.harnessId, size = 12.dp)
           Text(
-            text = engineDisplayName(agent.harnessId),
+            text = listOfNotNull(engineDisplayName(agent.harnessId), state.selectedSession?.projectName?.takeIf {
+              state.chatOwner?.id == agent.id && it.isNotBlank()
+            }).joinToString(" · "),
             style = MaterialTheme.typography.labelMedium,
             color = colors.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
       }
@@ -784,6 +638,7 @@ private fun AgentWorkspacePane(
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
               .background(if (active) colors.card else Color.Transparent)
+              .semantics { selected = active }
               .clickable { onSetDetailTab(tab) }
               .padding(horizontal = 12.dp, vertical = 6.dp)
               .testTag("agent_tab_${tab.name.lowercase()}"),
@@ -806,6 +661,8 @@ private fun AgentWorkspacePane(
           Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             agentChatContent()
           }
+        } else if (agent.phase != PersonalAgentChats.Phase.EMPTY || !agent.available || !state.canEditAgent()) {
+          AgentChatNotice(state, agent, onRefresh, Modifier.weight(1f).fillMaxWidth())
         } else {
           AgentFirstChatStarter(
             agent = agent,
@@ -818,6 +675,12 @@ private fun AgentWorkspacePane(
         }
       }
       AgentDetailTab.HOME -> {
+        if (state.agentProfileLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
+        if (state.agentProfileError) Row(Modifier.fillMaxWidth().background(colors.amberSoft).padding(horizontal = 14.dp),
+          verticalAlignment = Alignment.CenterVertically) {
+          Text(if (isZh) "主页读取失败" else "Could not load the profile", modifier = Modifier.weight(1f), color = colors.ink)
+          TextButton(onClick = onRefresh) { Text(if (isZh) "重试" else "Retry") }
+        }
         AgentHomeWorkbench(
           state = state,
           agent = agent,
@@ -848,57 +711,69 @@ private fun AgentFirstChatStarter(
   val starters = remember(agent.id, isZh) {
     if (isZh) {
       listOf(
-        "梳理当前工作区最需要优先处理的改动与风险",
-        "帮我制定分工计划，并派发独立代码会话并行执行",
-        "按你的职责指令总结我近期需要跟进的事项",
+        "你能帮我做什么？",
+        "先确认目标，再帮我分工。",
+        "帮我整理项目风险和下一步。",
       )
     } else {
       listOf(
-        "Summarize priority changes and risks across workspaces",
-        "Propose a dispatch plan with parallel code sessions",
-        "List follow-up items based on your role instructions",
+        "What can you help with?",
+        "Check the goal and divide the work.",
+        "Summarize risks and next steps.",
       )
     }
   }
 
-  Column(modifier = modifier.background(colors.canvas)) {
-    Column(
-      modifier = Modifier
-        .weight(1f)
-        .fillMaxWidth()
-        .padding(horizontal = 24.dp),
-      verticalArrangement = Arrangement.Center,
-      horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-      AgentFace(hue = agent.hue, bracket = agent.bracket, eyes = agent.eyes, size = 60.dp)
-      Spacer(Modifier.height(12.dp))
-      Text(agent.name, style = MaterialTheme.typography.titleMedium, color = colors.ink)
-      if (agent.description.isNotBlank()) {
-        Spacer(Modifier.height(4.dp))
-        Text(agent.description, style = MaterialTheme.typography.bodyMedium, color = colors.muted)
-      }
-      Spacer(Modifier.height(18.dp))
-      starters.forEach { prompt ->
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = colors.card,
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .border(1.dp, colors.line, RoundedCornerShape(12.dp))
-            .latchPressable { onSend(prompt) },
-        ) {
-          Text(
-            text = prompt,
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.ink2,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-          )
+  Column(modifier = modifier.background(colors.canvas).imePadding()) {
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+      val compact = maxHeight < 330.dp
+      Column(
+        modifier = Modifier
+          .widthIn(max = 480.dp)
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 18.dp, vertical = if (compact) 8.dp else 16.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        if (!compact) {
+          AgentFace(hue = agent.hue, bracket = agent.bracket, eyes = agent.eyes, size = 50.dp)
+          Spacer(Modifier.height(8.dp))
+          Text(agent.name, style = MaterialTheme.typography.titleMedium, color = colors.ink)
+        }
+        if (agent.description.isNotBlank() && (!compact || draft.isBlank())) {
+          Spacer(Modifier.height(4.dp))
+          Text(agent.description, style = MaterialTheme.typography.bodyMedium, color = colors.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (draft.isBlank()) {
+          Spacer(Modifier.height(if (compact) 8.dp else 20.dp))
+          Text(if (isZh) "选一句填入草稿" else "Start a draft", style = MaterialTheme.typography.labelLarge, color = colors.muted)
+          Spacer(Modifier.height(5.dp))
+        } else if (compact) {
+          Text(if (isZh) "发给 ${agent.name}" else "To ${agent.name}", style = MaterialTheme.typography.labelLarge, color = colors.muted)
+        }
+        if (draft.isBlank()) starters.forEach { prompt ->
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = colors.card,
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 4.dp)
+              .border(1.dp, colors.line, RoundedCornerShape(12.dp))
+              .latchPressable { onDraftChange(prompt) },
+          ) {
+            Text(
+              text = prompt,
+              style = MaterialTheme.typography.bodyMedium,
+              color = colors.ink2,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            )
+          }
         }
       }
     }
 
-    // Concentric 26.dp / 18.dp starter composer
+    // Starter composer
     Box(
       modifier = Modifier
         .fillMaxWidth()
@@ -916,7 +791,8 @@ private fun AgentFirstChatStarter(
         ) {
           if (draft.isEmpty()) {
             Text(
-              text = if (isZh) "向「${agent.name}」发消息或派发任务…" else "Message ${agent.name}…",
+              text = if (isZh) "发消息给${agent.name}…" else "Message ${agent.name}…",
+              maxLines = 1, overflow = TextOverflow.Ellipsis,
               style = MaterialTheme.typography.bodyMedium,
               color = colors.faint,
             )
@@ -927,14 +803,14 @@ private fun AgentFirstChatStarter(
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
             cursorBrush = SolidColor(colors.accent),
             maxLines = 6,
-            modifier = Modifier.fillMaxWidth().testTag("agent_starter_input"),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = if (isZh) "给${agent.name}的消息" else "Message ${agent.name}" }.testTag("agent_starter_input"),
           )
         }
         val canSend = draft.isNotBlank()
         Box(
           modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .size(42.dp)
+            .clip(CircleShape)
             .background(if (canSend) colors.accent else colors.sunken)
             .latchPressable(enabled = canSend) {
               val text = draft.trim()
@@ -963,17 +839,22 @@ private fun AgentHomeWorkbench(
   onAddMemory: (String) -> Unit,
   onRemoveMemory: (String) -> Unit,
   onDecideMemoryProposal: (proposalId: String, save: Boolean) -> Unit,
-  onControlBatch: (batchId: String, action: String) -> Unit,
+  onControlBatch: (batch: AgentBatchItem, action: String) -> Unit,
   onToggleAutomation: (AutomationScheduleItem) -> Unit,
   onTriggerAutomationNow: (AutomationScheduleItem) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = LocalLatchColors.current
   val isZh = state.isZh
-  var newMemoryText by rememberSaveable(agent.id) { mutableStateOf("") }
+  val canEdit = state.canEditAgent() && !state.agentProfileLoading && !state.agentProfileError
+  var newMemoryText by remember(agent.id, state.projectAccess) { mutableStateOf("") }
+  androidx.compose.runtime.LaunchedEffect(state.agentMemories) {
+    if (newMemoryText.isNotBlank() && state.agentMemories.any { it.text == newMemoryText.trim() }) newMemoryText = ""
+  }
 
-  val delegatedSessions = remember(state.sessions, agent.id, agent.chatSessionId) {
-    state.sessions.filter { it.customAgentId == agent.id && it.id != agent.chatSessionId && !it.archived }
+  val delegatedSessions = remember(state.sessions, agent.dispatched, state.agentBatches) {
+    val dispatched = agent.dispatched + state.agentBatches.flatMap { batch -> batch.tasks.mapNotNull { it.sessionId } }
+    state.sessions.filter { it.id in dispatched && !it.archived }
   }
   val agentSchedules = remember(state.automations, agent.id) {
     state.automations.filter { it.ownerAgentId == agent.id }
@@ -988,7 +869,13 @@ private fun AgentHomeWorkbench(
     item(key = "role_card") {
       SettingsCard(title = if (isZh) "角色指令与能力" else "Instructions & Capabilities") {
         Text(
-          text = agent.instructions.ifBlank { if (isZh) "未设置额外指令" else "No custom instructions" },
+          text = (state.agentInstructions ?: agent.instructions).ifBlank {
+            when {
+              state.agentProfileLoading -> if (isZh) "读取角色指令…" else "Loading instructions…"
+              state.agentProfileError -> if (isZh) "指令暂不可用" else "Instructions unavailable"
+              else -> if (isZh) "未设置额外指令" else "No custom instructions"
+            }
+          },
           style = MaterialTheme.typography.bodyMedium,
           color = colors.ink2,
         )
@@ -997,11 +884,11 @@ private fun AgentHomeWorkbench(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          listOf(
-            if (isZh) "持久对话" else "Persistent Chat",
-            if (isZh) "跨仓库派发分工" else "Delegated Code",
-            if (isZh) "私有记忆 (${agent.memoryCount})" else "Memories (${agent.memoryCount})",
-            if (isZh) "定时运行" else "Schedules",
+          listOfNotNull(
+            engineDisplayName(agent.harnessId),
+            if (agent.chatSessionId != null) (if (isZh) "主聊天" else "Main chat") else null,
+            if (isZh) "记忆 ${agent.memoryCount}" else "${agent.memoryCount} memories",
+            if (agentSchedules.isNotEmpty()) (if (isZh) "定时 ${agentSchedules.size}" else "${agentSchedules.size} schedules") else null,
           ).forEach { cap ->
             StatusPillTag(cap, colors.sunken, colors.muted)
           }
@@ -1022,7 +909,8 @@ private fun AgentHomeWorkbench(
             AgentBatchCardContent(
               batch = batch,
               isZh = isZh,
-              onControl = { act -> onControlBatch(batch.id, act) },
+              enabled = canEdit,
+              onControl = { act -> onControlBatch(batch, act) },
               onOpenSession = onOpenDelegatedSession,
             )
           }
@@ -1035,7 +923,7 @@ private fun AgentHomeWorkbench(
       SettingsCard(title = if (isZh) "派发的代码会话 (${delegatedSessions.size})" else "Delegated Code Sessions (${delegatedSessions.size})") {
         if (delegatedSessions.isEmpty()) {
           Text(
-            text = if (isZh) "当前没有活跃的派发代码会话。在「对话」中让 Agent 规划多任务时，经你核对确认后会自动在此跟踪。" else "No active delegated code sessions.",
+            text = if (isZh) "主聊天派发的代码会话会显示在这里。" else "No active delegated code sessions.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.muted,
           )
@@ -1065,6 +953,7 @@ private fun AgentHomeWorkbench(
           state.agentMemoryProposals.forEach { prop ->
             MemoryProposalCard(
               proposal = prop,
+              enabled = canEdit,
               isZh = isZh,
               onSave = { onDecideMemoryProposal(prop.id, true) },
               onDismiss = { onDecideMemoryProposal(prop.id, false) },
@@ -1073,7 +962,7 @@ private fun AgentHomeWorkbench(
           }
         }
 
-        if (state.agentMemories.isEmpty()) {
+        if (state.agentMemories.isEmpty() && !state.agentProfileError && !state.agentProfileLoading) {
           Text(
             text = if (isZh) "尚未保存专属记忆。可手动添加偏好与项目约定。" else "No memories saved yet.",
             style = MaterialTheme.typography.bodySmall,
@@ -1083,6 +972,7 @@ private fun AgentHomeWorkbench(
           state.agentMemories.forEach { mem ->
             MemoryItemRow(
               memory = mem,
+              enabled = canEdit,
               isZh = isZh,
               onDelete = { onRemoveMemory(mem.id) },
             )
@@ -1103,11 +993,10 @@ private fun AgentHomeWorkbench(
             onClick = {
               val t = newMemoryText.trim()
               if (t.isNotEmpty()) {
-                newMemoryText = ""
                 onAddMemory(t)
               }
             },
-            enabled = newMemoryText.isNotBlank(),
+            enabled = newMemoryText.isNotBlank() && canEdit,
             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
             modifier = Modifier.heightIn(min = 44.dp),
           ) {
@@ -1130,6 +1019,7 @@ private fun AgentHomeWorkbench(
           agentSchedules.forEach { sched ->
             AutomationScheduleRow(
               schedule = sched,
+              enabled = state.canEditAgent(),
               isZh = isZh,
               onToggle = { onToggleAutomation(sched) },
               onRunNow = { onTriggerAutomationNow(sched) },
@@ -1146,10 +1036,16 @@ private fun AgentHomeWorkbench(
 private fun AgentBatchCardContent(
   batch: AgentBatchItem,
   isZh: Boolean,
+  enabled: Boolean,
   onControl: (String) -> Unit,
   onOpenSession: (String) -> Unit,
 ) {
   val colors = LocalLatchColors.current
+  var stop by remember(batch.id, batch.revision) { mutableStateOf(false) }
+  if (stop && enabled) AgentConfirm(isZh, if (isZh) "停止本批分工？" else "Stop this batch?",
+    if (isZh) "将取消排队任务，停止追加，并请求停止本批新开的代码会话中最初一轮。已有改动仍会保留，已发出的提问仍可能收到回复。"
+    else "Cancel queued work and additions. Request a stop for the initial turn of each new code session. Edits stay and sent questions may still receive replies.",
+    if (isZh) "停止分工" else "Stop batch", { stop = false }, { onControl("stop") })
   Column(modifier = Modifier.fillMaxWidth()) {
     Row(verticalAlignment = Alignment.CenterVertically) {
       Text(
@@ -1159,11 +1055,11 @@ private fun AgentBatchCardContent(
         modifier = Modifier.weight(1f),
       )
       if (batch.status == "running") {
-        TextButton(onClick = { onControl("pause") }) { Text(if (isZh) "暂停" else "Pause", color = colors.amber) }
-        TextButton(onClick = { onControl("cancel") }) { Text(if (isZh) "停止" else "Stop", color = colors.red) }
+        if (batch.tasks.any { it.status == "queued" }) TextButton(enabled = enabled, onClick = { onControl("pause") }) { Text(if (isZh) "暂停" else "Pause", color = colors.amber) }
+        TextButton(enabled = enabled, onClick = { stop = true }) { Text(if (isZh) "停止" else "Stop", color = colors.red) }
       } else if (batch.status == "paused") {
-        TextButton(onClick = { onControl("resume") }) { Text(if (isZh) "继续" else "Resume", color = colors.accentInk) }
-        TextButton(onClick = { onControl("cancel") }) { Text(if (isZh) "停止" else "Stop", color = colors.red) }
+        TextButton(enabled = enabled, onClick = { onControl("resume") }) { Text(if (isZh) "继续" else "Resume", color = colors.accentInk) }
+        TextButton(enabled = enabled, onClick = { stop = true }) { Text(if (isZh) "停止" else "Stop", color = colors.red) }
       }
     }
     LinearProgressIndicator(
@@ -1230,6 +1126,7 @@ private fun DelegatedSessionRow(
 @Composable
 private fun MemoryProposalCard(
   proposal: AgentMemoryProposalItem,
+  enabled: Boolean,
   isZh: Boolean,
   onSave: () -> Unit,
   onDismiss: () -> Unit,
@@ -1243,6 +1140,7 @@ private fun MemoryProposalCard(
       .border(1.dp, colors.amber.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
       .padding(12.dp),
   ) {
+    if (proposal.external) Text(if (isZh) "来自外部内容，记住前请核对" else "External content. Check before saving.", color = colors.amber)
     Text(proposal.text, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
     if (proposal.reason.isNotBlank()) {
       Spacer(Modifier.height(2.dp))
@@ -1252,12 +1150,13 @@ private fun MemoryProposalCard(
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Button(
         onClick = onSave,
+        enabled = enabled,
         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
         modifier = Modifier.heightIn(min = 36.dp),
       ) {
         Text(if (isZh) "记住" else "Remember")
       }
-      OutlinedButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 36.dp)) {
+      OutlinedButton(enabled = enabled, onClick = onDismiss, modifier = Modifier.heightIn(min = 36.dp)) {
         Text(if (isZh) "忽略" else "Ignore", color = colors.ink2)
       }
     }
@@ -1267,6 +1166,7 @@ private fun MemoryProposalCard(
 @Composable
 private fun MemoryItemRow(
   memory: AgentMemoryItem,
+  enabled: Boolean,
   isZh: Boolean,
   onDelete: () -> Unit,
 ) {
@@ -1290,7 +1190,10 @@ private fun MemoryItemRow(
         }
       }
     }
-    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+    var remove by remember(memory) { mutableStateOf(false) }
+    if (remove && enabled) AgentConfirm(isZh, if (isZh) "删除这条记忆？" else "Delete this memory?", memory.text,
+      if (isZh) "删除" else "Delete", { remove = false }, onDelete)
+    IconButton(enabled = enabled, onClick = { remove = true }, modifier = Modifier.size(44.dp)) {
       Icon(Icons.Outlined.Delete, contentDescription = if (isZh) "删除记忆" else "Delete", tint = colors.muted, modifier = Modifier.size(18.dp))
     }
   }
@@ -1299,6 +1202,7 @@ private fun MemoryItemRow(
 @Composable
 private fun AutomationScheduleRow(
   schedule: AutomationScheduleItem,
+  enabled: Boolean,
   isZh: Boolean,
   onToggle: () -> Unit,
   onRunNow: () -> Unit,
@@ -1323,10 +1227,24 @@ private fun AutomationScheduleRow(
         color = colors.muted,
       )
     }
-    TextButton(onClick = onRunNow, modifier = Modifier.heightIn(min = 38.dp)) {
+    var decision by remember(schedule.id, schedule.revision) { mutableStateOf<String?>(null) }
+    decision?.takeIf { enabled }?.let { kind ->
+      val action = when (kind) {
+        "run" -> if (isZh) "立即运行" else "Run now"
+        else -> if (isZh) "启用定时" else "Enable"
+      }
+      val effect = when (kind) {
+        "run" -> if (isZh) "将在配对电脑上执行一次，不更改定时计划。" else "Run once on the paired computer. The schedule stays unchanged."
+        else -> if (isZh) "将在配对电脑上按此时间自动执行。" else "Runs automatically on the paired computer at this time."
+      }
+      AgentConfirm(isZh, schedule.name, schedule.scheduleText + "\n\n" + effect, action,
+        { decision = null }, if (kind == "run") onRunNow else onToggle)
+    }
+    TextButton(enabled = enabled, onClick = { decision = "run" }, modifier = Modifier.heightIn(min = 38.dp)) {
       Text(if (isZh) "立即运行" else "Run", color = colors.accentInk)
     }
-    Switch(checked = schedule.enabled, onCheckedChange = { onToggle() })
+    Switch(checked = schedule.enabled, enabled = enabled, onCheckedChange = { if (it) decision = "enable" else onToggle() },
+      modifier = Modifier.semantics { contentDescription = schedule.name })
   }
 }
 
