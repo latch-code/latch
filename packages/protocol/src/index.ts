@@ -71,7 +71,7 @@ export * from './shortcuts.ts'
 export * from './data.ts'
 export * from './simulators.ts'
 
-export { isFileMention, fileMentionContext, type FileMention } from './file-refs.ts'
+export { isFileMention, isFileReference, fileMentionContext, type FileMention } from './file-refs.ts'
 export { isFileChange } from './file-changes.ts'
 export * from './secrets.ts'
 export * from './extensions.ts'

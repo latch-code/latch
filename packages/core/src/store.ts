@@ -8,6 +8,7 @@ import {
   CONTEXT_STEP_LIMIT,
   CONTEXT_TOOL_CONTRIBUTION_LIMIT,
   isFileMention,
+  isFileReference,
   isFileChange,
   type FileChange,
   type FileMention,
@@ -255,7 +256,7 @@ const toolDetailSchema = z.object({
 const messageSchema = z.object({
   origin: z.enum(['mcp-prompt', 'conversation-reference', 'agent-mention', 'personal-chat-history', 'project-session-lookup']).optional(),
   personalChatInput: z.enum(['direct', 'other']).optional(),
-  fileRefs: z.array(z.custom<FileMention>(isFileMention)).max(32).optional(),
+  fileRefs: z.array(z.custom<FileMention>(isFileReference)).max(32).optional(),
   outputs: z.array(z.custom<FileChange>(isFileChange)).max(1000).optional(),
   outputsPending: z.literal(true).optional(),
   outputsTruncated: z.literal(true).optional(),

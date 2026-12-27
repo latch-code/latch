@@ -687,6 +687,43 @@ describe('private attachments through the composer', () => {
       expect(
         (await host.host.bridge.detail(sessionId)).messages.filter(message => message.role === 'user').at(-1)?.fileRefs,
       ).toBeUndefined()
+
+      // Directory drill-down (Tab / ArrowRight) and direct directory mention (Enter + open in File Tree).
+      await mkdir(join(host.workspaceRoot, 'tests', 'unit'), { recursive: true })
+      await writeFile(join(host.workspaceRoot, 'tests', 'unit', 'sample.test.ts'), 'export const ok = true\n')
+      await input.fill('@tes')
+      const testsDirOption = chooser.getByRole('option', { name: 'tests/', exact: true })
+      await testsDirOption.waitFor()
+      expect(await testsDirOption.getAttribute('aria-selected')).toBe('true')
+      await page.screenshot({ path: 'test-results/attachments/1440-light-directory-drilldown.png', animations: 'disabled' })
+      await input.press('Tab')
+      expect(await promptValue(input)).toBe('@tests/')
+      const unitDirOption = chooser.getByRole('option', { name: 'unit/ tests', exact: true })
+      await unitDirOption.waitFor()
+      expect(await unitDirOption.getAttribute('aria-selected')).toBe('true')
+      await input.press('ArrowRight')
+      expect(await promptValue(input)).toBe('@tests/unit/')
+      const sampleOption = chooser.getByRole('option', { name: 'sample.test.ts tests/unit', exact: true })
+      await sampleOption.waitFor()
+      await input.press('Backspace')
+      expect(await promptValue(input)).toBe('@tests/unit')
+      await unitDirOption.waitFor()
+      await expect.poll(() => unitDirOption.getAttribute('aria-selected')).toBe('true')
+      await input.press('Enter')
+      expect(await promptValue(input)).toBe('@default:tests/unit ')
+      await page.getByRole('button', { name: '发送', exact: true }).click()
+      await expect
+        .poll(async () => (await host.host.bridge.detail(sessionId)).messages.filter(message => message.role === 'user').length)
+        .toBe(4)
+      expect((await host.host.bridge.detail(sessionId)).messages.filter(message => message.role === 'user').at(-1)).toMatchObject({
+        text: '@default:tests/unit',
+        fileRefs: [{ root: 'default', path: 'tests/unit', directory: true }],
+      })
+      await page.locator('.message-user').getByRole('button', { name: '打开文件夹：tests/unit', exact: true }).click()
+      await page.getByRole('treeitem', { name: /sample\.test\.ts/u }).waitFor()
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.screenshot({ path: 'test-results/attachments/1440-dark-directory-reference.png', animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'light' })
     } finally {
       await context.close()
     }

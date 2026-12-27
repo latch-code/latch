@@ -3,6 +3,7 @@ import { sessionSourceMarker, sessionSourceTokens, codeContextQuote, codeContext
 import { describe, expect, it } from 'vitest'
 import type { SessionSkill } from '@latch-code/protocol'
 import { promptChips, promptMarks, type PromptCatalogue } from '../src/composer/prompt-tokens.ts'
+import { chipTip } from '../src/composer/PromptChip.tsx'
 import { draftFigures, queuedFigureIssue } from '../src/composer/imageReferences.ts'
 import { currentLocale, setLocale } from '../src/core/i18n.ts'
 import type { DraftAttachment } from '../src/hooks/useAttachments.ts'
@@ -182,6 +183,19 @@ describe('prompt chips', () => {
     const text = '@输出-1 @default:a.ts @输出-1'
     const both = promptChips(text, { members: [{ token: '@default:a.ts', name: 'A', title: 'A' }] }, [{ root: 'default', path: 'a.ts' }])
     expect(both.map(chip => [chip.start, chip.end])).toEqual([[6, 19]])
+  })
+
+  it('renders directory mentions with trailing slash labels and tooltips alongside nested files', () => {
+    const found = promptChips('看 @default:tests 和 @default:tests/setup.ts', {}, [
+      { root: 'default', path: 'tests', directory: true },
+      { root: 'default', path: 'tests/setup.ts' },
+    ])
+    expect(found).toMatchObject([
+      { kind: 'file', name: 'tests/', root: 'default', path: 'tests', directory: true },
+      { kind: 'file', name: 'setup.ts', root: 'default', path: 'tests/setup.ts' },
+    ])
+    expect(chipTip(found[0]!)).toBe('default:tests/')
+    expect(chipTip(found[1]!)).toBe('default:tests/setup.ts')
   })
 })
 

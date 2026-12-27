@@ -2,9 +2,10 @@
 import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { FileContext } from '@latch-code/protocol'
+import type { FileContext, FileMention } from '@latch-code/protocol'
 import { ApiError, pageApi } from '../src/core/api.ts'
-import { useMentionFileSearch } from '../src/hooks/useMentionFileSearch.ts'
+import { useFileMentions } from '../src/hooks/useFileMentions.tsx'
+import { clearMentionFileSearchCache, heldMatches, useMentionFileSearch } from '../src/hooks/useMentionFileSearch.ts'
 
 vi.mock('../src/core/api.ts', async original => ({
   ...(await original<typeof import('../src/core/api.ts')>()),
@@ -36,6 +37,7 @@ function picker() {
 }
 
 afterEach(() => {
+  clearMentionFileSearchCache()
   search.mockReset()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -148,5 +150,142 @@ it('keeps the files already listed until the Host answers, and forgets them when
     expect(list.state()).toMatchObject({ loading: true, provisional: false, files: [] })
   } finally {
     await list.close()
+  }
+})
+
+it('requests directories immediately on folder drill-down and scopes provisional prefix matches', async () => {
+  expect(
+    heldMatches(
+      [
+        { root: 'web', path: 'tests' },
+        { root: 'web', path: 'tests/unit' },
+        { root: 'web', path: 'packages/sub/tests/other.ts' },
+        { root: 'api', path: 'tests/api.ts' },
+      ],
+      'tests/',
+    ),
+  ).toEqual([
+    { root: 'web', path: 'tests/unit' },
+    { root: 'api', path: 'tests/api.ts' },
+  ])
+  expect(
+    heldMatches(
+      [
+        { root: 'web', path: 'tests/unit' },
+        { root: 'api', path: 'tests/api.ts' },
+      ],
+      'web:tests/',
+    ),
+  ).toEqual([{ root: 'web', path: 'tests/unit' }])
+  expect(
+    heldMatches(
+      [
+        { root: 'main', path: 'tests', directory: true },
+        { root: 'main', path: 'tests/unit/sample.test.ts' },
+        { root: 'main', path: 'tests/unit', directory: true },
+      ],
+      'tests/unit',
+    ),
+  ).toEqual([
+    { root: 'main', path: 'tests/unit', directory: true },
+    { root: 'main', path: 'tests/unit/sample.test.ts' },
+  ])
+
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const layer = HTMLElement.prototype as unknown as { showPopover?: () => void; hidePopover?: () => void }
+  layer.showPopover ??= () => {}
+  layer.hidePopover ??= () => {}
+  const container = document.createElement('div')
+  vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 400, 480, 40))
+  document.body.append(container)
+  const root = createRoot(container)
+  let draft = '@tes'
+  let refs: FileMention[] = []
+  let state!: ReturnType<typeof useFileMentions>
+  const onDraft = vi.fn((next: string) => {
+    draft = next
+  })
+  const onRefs = vi.fn((next: FileMention[]) => {
+    refs = next
+  })
+  function MentionProbe({ text, currentRefs }: { text: string; currentRefs: FileMention[] }) {
+    const result = useFileMentions(
+      text,
+      text.length,
+      onDraft,
+      { current: null },
+      { enabled: true, workspaceId: 'work', harnessId: 'standard', refs: currentRefs, onRefs },
+      { current: container },
+    )
+    useLayoutEffect(() => {
+      state = result
+    })
+    return result.menu
+  }
+  try {
+    search.mockResolvedValueOnce({
+      files: [
+        { root: 'main', path: 'tests', name: 'tests', directory: true },
+        { root: 'main', path: 'tests.config.ts', name: 'tests.config.ts' },
+      ],
+      truncated: false,
+    })
+    await act(async () => root.render(createElement(MentionProbe, { text: draft, currentRefs: refs })))
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(search).toHaveBeenCalledExactlyOnceWith('workspaces/work/files/search', {
+      method: 'POST',
+      signal: expect.any(AbortSignal),
+      body: { harnessId: 'standard', page: true, q: 'tes', limit: 12, directories: true },
+    })
+    const dirOption = document.querySelectorAll('.ui-suggest-option')[0]!
+    expect(dirOption.querySelector('.ui-suggest-label')?.textContent).toBe('tests/')
+    expect(dirOption.querySelector('svg.latch-glyph-folder')).not.toBeNull()
+    expect(dirOption.querySelector('[data-suggest-action]')).not.toBeNull()
+
+    // Pressing Tab on a directory drills down to `@tests/` with zero debounce and keeps the menu open.
+    search.mockResolvedValueOnce({
+      files: [
+        { root: 'main', path: 'tests/unit', name: 'unit', directory: true },
+        { root: 'main', path: 'tests/setup.ts', name: 'setup.ts' },
+      ],
+      truncated: false,
+    })
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+    await act(async () => {
+      state.keydown(tab)
+    })
+    expect(tab.defaultPrevented).toBe(true)
+    expect(draft).toBe('@tests/')
+    expect(refs).toEqual([])
+    await act(async () => root.render(createElement(MentionProbe, { text: draft, currentRefs: refs })))
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(search.mock.lastCall?.[1]?.body).toMatchObject({ q: 'tests/', directories: true })
+    expect(state.open).toBe(true)
+
+    // Clicking the inline drill-down chevron on `unit/` drills into `@tests/unit/`.
+    search.mockResolvedValueOnce({
+      files: [{ root: 'main', path: 'tests/unit/math.test.ts', name: 'math.test.ts' }],
+      truncated: false,
+    })
+    const action = document.querySelector<HTMLElement>('.ui-suggest-option [data-suggest-action]')!
+    await act(async () => {
+      action.click()
+    })
+    expect(draft).toBe('@tests/unit/')
+
+    // Pressing Enter on an active directory inserts it directly as a directory reference chip.
+    draft = '@tests/'
+    await act(async () => root.render(createElement(MentionProbe, { text: draft, currentRefs: refs })))
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true })
+    await act(async () => {
+      state.keydown(enter)
+    })
+    expect(enter.defaultPrevented).toBe(true)
+    expect(draft).toBe('@main:tests/unit ')
+    expect(refs).toEqual([{ root: 'main', path: 'tests/unit', directory: true }])
+  } finally {
+    await act(() => root.unmount())
+    container.remove()
   }
 })

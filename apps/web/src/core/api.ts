@@ -1,4 +1,4 @@
-import { MODEL_EFFORT, NOT_ACCEPTED_5XX, TEAM_LIMITS, isFileMention, type FileMention } from '@latch-code/protocol'
+import { MODEL_EFFORT, NOT_ACCEPTED_5XX, TEAM_LIMITS, isFileReference, type FileMention } from '@latch-code/protocol'
 import {
   ATTACHMENT_FILE_BYTES,
   ATTACHMENT_LARGE_PART_BYTES,
@@ -888,7 +888,7 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
       || !item.attachmentIds.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/u.test(id)))
   )
     return null
-  if (item.fileRefs !== undefined && (!Array.isArray(item.fileRefs) || item.fileRefs.length > 32 || !item.fileRefs.every(isFileMention)))
+  if (item.fileRefs !== undefined && (!Array.isArray(item.fileRefs) || item.fileRefs.length > 32 || !item.fileRefs.every(isFileReference)))
     return null
   if (item.conversationRefIds !== undefined) {
     const refs = item.conversationRefIds

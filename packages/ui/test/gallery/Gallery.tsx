@@ -2347,6 +2347,17 @@ export function Gallery() {
                     source: 'Agent',
                   },
                   { id: 'gallery-review', label: '/review', description: '检查改动', hint: '<范围>', source: 'Agent' },
+                  {
+                    id: 'gallery-folder',
+                    label: 'tests/',
+                    description: 'apps/host',
+                    media: <Icon icon={FolderGlyph} size={16} />,
+                    action: {
+                      label: '进入目录',
+                      icon: <Icon icon={ChevronRightGlyph} size={14} />,
+                      onAction: () => {},
+                    },
+                  },
                   { id: 'gallery-unavailable', label: '/clear', description: '这一轮结束后可用', disabled: true },
                 ],
               },

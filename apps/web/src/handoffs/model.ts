@@ -160,7 +160,8 @@ export const fileName = (file: FileMention) => file.path.split('/').at(-1) ?? fi
 export function sessionFiles(messages: readonly Message[]): FileMention[] {
   const seen = new Map<string, FileMention>()
   for (const message of messages) {
-    for (const ref of message.fileRefs ?? []) if (!seen.has(fileKey(ref))) seen.set(fileKey(ref), { root: ref.root, path: ref.path })
+    for (const ref of message.fileRefs ?? [])
+      if (!ref.directory && !seen.has(fileKey(ref))) seen.set(fileKey(ref), { root: ref.root, path: ref.path })
     for (const change of message.outputs ?? [])
       if (change.change !== 'deleted' && !seen.has(fileKey(change))) seen.set(fileKey(change), { root: change.root, path: change.path })
   }

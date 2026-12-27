@@ -705,7 +705,7 @@ function sourceKey({ catalogue, refs, hint }: Pick<PromptEditorProps, 'catalogue
     catalogue.actions?.map(item => [item.name, item.description]),
     catalogue.members?.map(item => [item.token, item.name, item.title]),
     catalogue.figureIssues,
-    refs?.map(ref => [ref.root, ref.path]),
+    refs?.map(ref => [ref.root, ref.path, ref.directory]),
     hint,
   ])
 }

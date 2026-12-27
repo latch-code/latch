@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
   canPropose,
-  isFileMention,
+  isFileReference,
   readsProjectFiles,
   TEAM_LIMITS,
   TEAM_PRESET_ID,
@@ -337,7 +337,7 @@ const createSchema = z.strictObject({
     config: startConfig,
     ownModel: z.literal(true).optional(),
     worktree: z.unknown().optional(),
-    fileRefs: z.array(z.custom<FileMention>(isFileMention)).max(32).optional(),
+    fileRefs: z.array(z.custom<FileMention>(isFileReference)).max(32).optional(),
     attachmentIds: z
       .array(z.string().regex(/^[A-Za-z0-9_-]{22}$/u))
       .max(8)

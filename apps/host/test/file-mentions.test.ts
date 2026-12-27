@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sessionFileName } from '@latch-code/core/node-kit'
-import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import { fileMentionContext, isFileMention, isFileReference, type TaskDetail, type WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { checkedFileMentions, fileMentionsSchema, searchProjectFiles } from '../src/file-mentions.ts'
@@ -146,5 +146,177 @@ describe('explicit file choices', () => {
         '',
       ),
     ).rejects.toMatchObject({ code: 'file-reference-invalid' })
+  })
+
+  it('lists directories on opt-in search, drills down by folder prefix and validates direct directory mentions', async () => {
+    expect(isFileMention({ root: 'web', path: 'tests', directory: true })).toBe(false)
+    expect(isFileReference({ root: 'web', path: 'tests', directory: true })).toBe(true)
+    expect(isFileReference({ root: 'web', path: 'tests', directory: false })).toBe(false)
+    expect(isFileReference({ root: 'web', path: 'tests/' })).toBe(false)
+    expect(
+      fileMentionContext(
+        'check @web:tests',
+        [
+          { root: 'web', path: 'tests', directory: true },
+          { root: 'web', path: 'tests/setup.ts' },
+        ],
+        [{ id: 'web', path: '/repo/web/' }],
+      ),
+    ).toBe('check @web:tests\n\n[用户选择的文件引用]\nweb: /repo/web/tests/\nweb: /repo/web/tests/setup.ts')
+
+    const seen: ModelMessage[][] = []
+    const plugin: HarnessPlugin = {
+      id: 'dir-mention-test',
+      name: 'test',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider({
+          id: 'dir-mention-model',
+          name: 'model',
+          model: 'fixture',
+          async *stream({ messages }) {
+            seen.push(structuredClone(messages))
+            yield { type: 'text', text: 'done' }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const host: TestHost = await startTestHost({ plugins: [plugin] })
+    cleanups.push(() => host.close())
+    const root = await mkdtemp(join(tmpdir(), 'latch-dir-mentions-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const apiRoot = join(root, 'api'),
+      webRoot = join(root, 'web'),
+      secretDir = join(root, 'guarded')
+    await Promise.all([
+      mkdir(join(apiRoot, 'tests'), { recursive: true }),
+      mkdir(join(webRoot, 'tests', 'unit'), { recursive: true }),
+      mkdir(join(webRoot, 'packages', 'sub', 'tests'), { recursive: true }),
+      mkdir(join(webRoot, 'dist', 'assets'), { recursive: true }),
+      mkdir(join(webRoot, '.ssh'), { recursive: true }),
+      mkdir(join(webRoot, '.git', 'hooks'), { recursive: true }),
+      mkdir(secretDir, { recursive: true }),
+    ])
+    await Promise.all([
+      writeFile(join(apiRoot, 'tests', 'api.test.ts'), 'export {}\n'),
+      writeFile(join(webRoot, '.gitignore'), 'dist/\n'),
+      writeFile(join(webRoot, 'tests', 'setup.ts'), 'export {}\n'),
+      writeFile(join(webRoot, 'tests', 'unit', 'math.test.ts'), 'export {}\n'),
+      writeFile(join(webRoot, 'packages', 'sub', 'tests', 'nested.test.ts'), 'export {}\n'),
+      writeFile(join(webRoot, 'dist', 'assets', 'bundle.js'), 'export {}\n'),
+      writeFile(join(webRoot, '.ssh', 'config'), 'Host *\n'),
+      writeFile(join(webRoot, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n'),
+      writeFile(join(secretDir, 'token.txt'), 'secret'),
+      symlink(secretDir, join(webRoot, 'escape-dir')),
+    ])
+
+    const owner = await host.enroll({ listener: 'unix' })
+    const project = ((await (await owner.addFolders({ paths: [apiRoot, webRoot] })).json()) as { workspace: WorkspaceInfo }).workspace
+    const apiId = project.folders![0]!.id,
+      webId = project.folders![1]!.id
+
+    // Default search without `directories: true` remains strictly file-only for CommandPalette and older native clients.
+    const filesOnly = await owner.json<{ files: Array<{ root: string; path: string; directory?: true }> }>(
+      `workspaces/${project.id}/files/search`,
+      { body: { q: 'tests', harnessId: 'standard' } },
+    )
+    expect(filesOnly.files.some(item => item.directory)).toBe(false)
+
+    // Opt-in directory search ranks exact directory matches first and excludes .git, .ssh, symlinks and ignored dirs.
+    const withDirs = await owner.json<{ files: Array<{ root: string; path: string; name: string; directory?: true; ignored?: true }> }>(
+      `workspaces/${project.id}/files/search`,
+      { body: { q: 'tests', harnessId: 'standard', directories: true, page: true, limit: 12 } },
+    )
+    expect(withDirs.files.slice(0, 3)).toEqual([
+      { root: apiId, path: 'tests', name: 'tests', directory: true },
+      { root: webId, path: 'tests', name: 'tests', directory: true },
+      { root: webId, path: 'packages/sub/tests', name: 'tests', directory: true },
+    ])
+
+    // Root-scoped drill-down lists direct subdirectories and files of web's `tests/` ahead of deeper descendants.
+    const drilled = await owner.json<{ files: Array<{ root: string; path: string; name: string; directory?: true }> }>(
+      `workspaces/${project.id}/files/search`,
+      { body: { q: `${webId}:tests/`, harnessId: 'standard', directories: true, page: true, limit: 12 } },
+    )
+    expect(drilled.files).toEqual([
+      { root: webId, path: 'tests/unit', name: 'unit', directory: true },
+      { root: webId, path: 'tests/setup.ts', name: 'setup.ts' },
+      { root: webId, path: 'tests/unit/math.test.ts', name: 'math.test.ts' },
+    ])
+
+    // Ignored directories only appear with `ignored: true` when explicitly typed, while .ssh and .git never appear.
+    const ignoredSearch = await owner.json<{ files: Array<{ path: string; directory?: true; ignored?: true }> }>(
+      `workspaces/${project.id}/files/search`,
+      { body: { q: 'dist', harnessId: 'standard', directories: true } },
+    )
+    expect(ignoredSearch.files).toContainEqual({ root: webId, path: 'dist', name: 'dist', directory: true, ignored: true })
+    for (const forbidden of ['.ssh', '.git/', 'escape-dir']) {
+      const probe = await owner.json<{ files: Array<{ path: string }> }>(`workspaces/${project.id}/files/search`, {
+        body: { q: forbidden, harnessId: 'standard', directories: true },
+      })
+      expect(probe.files).toEqual([])
+    }
+    const gitPrefix = await owner.json<{ files: Array<{ path: string }> }>(`workspaces/${project.id}/files/search`, {
+      body: { q: '.git', harnessId: 'standard', directories: true },
+    })
+    expect(gitPrefix.files.map(file => file.path)).toEqual(['.gitignore'])
+
+    // Direct directory mention succeeds, persists `directory: true`, and passes trailing `/` to the model context.
+    const dirRefs = [{ root: webId, path: 'tests', directory: true as const }]
+    const created = await owner.json<{ sessionId: string }>('tasks', {
+      body: {
+        prompt: `inspect @${webId}:tests`,
+        requestId: randomUUID(),
+        workspaceId: project.id,
+        harnessId: 'standard',
+        mode: 'agent',
+        model: { providerId: 'dir-mention-model', model: 'fixture' },
+        fileRefs: dirRefs,
+      },
+    })
+    await vi.waitFor(async () => expect((await owner.json<TaskDetail>(`tasks/${created.sessionId}`)).summary.status).toBe('idle'))
+    const detail = await owner.json<TaskDetail>(`tasks/${created.sessionId}`)
+    expect(detail.messages[0]).toMatchObject({ fileRefs: dirRefs })
+    expect(seen[0]?.findLast(message => message.role === 'user')?.content).toContain(`${join(webRoot, 'tests')}/`)
+    expect(
+      JSON.parse(await readFile(join(host.dataDir, 'sessions', 'runtime-store', 'sessions', sessionFileName(created.sessionId)), 'utf8'))
+        .state.task.messages[0].fileRefs,
+    ).toEqual(dirRefs)
+
+    // Refuses secret/VCS/escaped directories and directory-flag mismatches against regular files or directories.
+    const localRoots = [{ id: webId, path: webRoot }]
+    for (const bad of [
+      [{ root: webId, path: '.ssh', directory: true as const }],
+      [{ root: webId, path: '.git', directory: true as const }],
+      [{ root: webId, path: 'escape-dir', directory: true as const }],
+      [{ root: webId, path: 'tests/setup.ts', directory: true as const }],
+      [{ root: webId, path: 'tests' }],
+    ]) {
+      await expect(checkedFileMentions(bad, localRoots, [secretDir], '')).rejects.toMatchObject({
+        code: 'file-reference-refused',
+      })
+    }
+    await expect(
+      checkedFileMentions([{ root: webId, path: 'tests', directory: true }], localRoots, [secretDir], '', undefined, undefined, {
+        allowDirectories: false,
+      }),
+    ).rejects.toMatchObject({ code: 'file-reference-invalid' })
+
+    // Cold paged drill-down reaches the target folder directly even when >300 files sit in alphabetically earlier folders.
+    const coldRoot = join(root, 'cold-monorepo')
+    await mkdir(join(coldRoot, 'a-noise'), { recursive: true })
+    await mkdir(join(coldRoot, 'z-target', 'sub'), { recursive: true })
+    await Promise.all(
+      Array.from({ length: 320 }, (_, i) => writeFile(join(coldRoot, 'a-noise', `noise-${String(i).padStart(3, '0')}.ts`), 'export {}\n')),
+    )
+    await writeFile(join(coldRoot, 'z-target', 'sub', 'found.ts'), 'export {}\n')
+    const coldProject = ((await (await owner.addFolders({ paths: [coldRoot] })).json()) as { workspace: WorkspaceInfo }).workspace
+    const coldDrilled = await owner.json<{ files: Array<{ path: string; directory?: true }> }>(
+      `workspaces/${coldProject.id}/files/search`,
+      { body: { q: 'z-target/', harnessId: 'standard', directories: true, page: true, limit: 12 } },
+    )
+    expect(coldDrilled.files.map(item => [item.path, Boolean(item.directory)])).toContainEqual(['z-target/sub', true])
   })
 })

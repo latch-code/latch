@@ -98,8 +98,10 @@ export function promptMarks(text: string, catalogue: PromptCatalogue): PromptMar
   return marks
 }
 
-/** A token of the draft drawn as a chip: a catalogue mark, or a file chosen with `@` whose marker is still in the text. */
-export type PromptChip = PromptMark | { start: number; end: number; kind: 'file'; name: string; root: string; path: string }
+/** A token of the draft drawn as a chip: a catalogue mark, or a file or directory chosen with `@` whose marker is still in the text. */
+export type PromptChip =
+  | PromptMark
+  | { start: number; end: number; kind: 'file'; name: string; root: string; path: string; directory?: true }
 
 /**
  * Every chip of the draft, in order and never overlapping: the catalogue's marks and the `@root:path` markers of the
@@ -111,15 +113,17 @@ export function promptChips(
   refs: readonly FileMention[] = [],
   literalRanges?: readonly { from: number; to: number }[],
 ): PromptChip[] {
-  const files: PromptChip[] = refs.flatMap(ref =>
-    mentionRanges(text, ref).map(range => ({
+  const files: PromptChip[] = refs.flatMap(ref => {
+    const baseName = ref.path.slice(ref.path.lastIndexOf('/') + 1) || ref.path
+    return mentionRanges(text, ref).map(range => ({
       ...range,
       kind: 'file' as const,
-      name: ref.path.slice(ref.path.lastIndexOf('/') + 1) || ref.path,
+      name: ref.directory ? `${baseName}/` : baseName,
       root: ref.root,
       path: ref.path,
-    })),
-  )
+      ...(ref.directory ? { directory: true as const } : {}),
+    }))
+  })
   const references: PromptMark[] = []
   for (const { start, token } of imageReferences(text, literalRanges)) {
     const warning = catalogue.figureIssues?.[token]

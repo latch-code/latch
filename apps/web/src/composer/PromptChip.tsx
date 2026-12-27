@@ -19,7 +19,7 @@ export const chipLabel = (chip: PromptChip): string =>
 /** The chip's hover: a file's root and whole path; a member's task; a skill's or command's name and description. */
 export function chipTip(chip: PromptChip): string {
   if (chip.kind === 'image') return chip.description ?? chip.name
-  if (chip.kind === 'file') return escapeSecurityText(`${chip.root}:${chip.path}`)
+  if (chip.kind === 'file') return escapeSecurityText(`${chip.root}:${chip.path}${chip.directory ? '/' : ''}`)
   if (chip.kind === 'quote') return COPY.quote + '\n' + escapeHiddenCharacters(chip.name)
   if (chip.kind === 'inspection') return escapeSecurityText(chip.name + '\n' + (chip.description ?? ''))
   if (chip.kind === 'conversation') return COPY.conversation + ' · ' + escapeSecurityText(chip.name)
@@ -40,7 +40,7 @@ export function chipIcon(chip: PromptChip): ReactNode {
     const glyph = { shifted: ArrowUpDown, missing: ImageOff, unsupported: TriangleAlert }
     return <Icon icon={chip.figureIssue ? glyph[chip.figureIssue] : Image} size={14} />
   }
-  if (chip.kind === 'file') return <FileTypeIcon path={chip.path} mention />
+  if (chip.kind === 'file') return <FileTypeIcon path={chip.path} directory={chip.directory} mention />
   if (chip.kind === 'quote') return <Icon icon={Quote} size={14} />
   if (chip.kind === 'inspection') return <Icon icon={CodeGlyph} size={14} />
   if (chip.kind === 'conversation') return <Icon icon={MessageSquare} size={14} />

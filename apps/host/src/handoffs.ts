@@ -1647,7 +1647,9 @@ export class Handoffs {
   ): Promise<{ realPath: string; hash: string | undefined } | undefined> {
     let checked: FileMention
     try {
-      ;[checked] = (await checkedFileMentions([ref], roots, this.options.guardedPaths, this.options.home)) as [FileMention]
+      ;[checked] = (await checkedFileMentions([ref], roots, this.options.guardedPaths, this.options.home, undefined, undefined, {
+        allowDirectories: false,
+      })) as [FileMention]
     } catch (error) {
       if (quiet) return undefined
       throw error
