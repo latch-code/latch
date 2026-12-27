@@ -1,7 +1,7 @@
 import { mentionMarker } from '../fileMentions.ts'
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import type { FileMention, HostCatalog, TaskSummary } from '@latch-code/protocol'
-import { Hint, Kbd, MessageGlyph, Spinner, Suggest, Tooltip } from '@latch-code/ui'
+import { ChevronRightGlyph, Hint, Icon, Kbd, MessageGlyph, Spinner, Suggest, Tooltip } from '@latch-code/ui'
 import { runningHarness } from '../composerChoice.ts'
 import { SuggestionFilters, suggestionFilterKey } from '../composer/SuggestionFilters.tsx'
 import { conversationDate } from '../format.ts'
@@ -16,7 +16,7 @@ import type { PromptInput } from '../composer/PromptEditor.tsx'
 
 const COPY = defineCopy(
   {
-    limit: '每条消息最多引用 32 个文件。',
+    limit: '每条消息最多引用 32 个文件或目录。',
     noAccess: '这台设备看不到项目文件',
     grantAccess: '在 Mac 的 设置 › 设备 里为这台设备开启「可以看项目文件」。',
     chooseProject: '先选择一个项目，再引用其中的文件。',
@@ -41,11 +41,13 @@ const COPY = defineCopy(
     shownFiles: (count: number) => `已显示前 ${count} 个文件，继续输入可缩小范围`,
     continueSearch: '继续查找文件',
     retrySearch: '重新查找文件',
+    enterDirectory: '进入目录',
+    enterHint: ' 进入',
     complete: ' 补全',
     choose: ' 选择',
   },
   {
-    limit: 'Mention up to 32 files per message.',
+    limit: 'Mention up to 32 files or folders per message.',
     noAccess: 'This device cannot view project files',
     grantAccess: 'Allow this device to view project files in Settings › Devices on the Mac.',
     chooseProject: 'Choose a project first to mention its files.',
@@ -70,6 +72,8 @@ const COPY = defineCopy(
     shownFiles: (count: number) => `Showing the first ${count} files. Type to narrow down.`,
     continueSearch: 'Find more files',
     retrySearch: 'Retry file search',
+    enterDirectory: 'Open folder',
+    enterHint: ' to open',
     complete: ' to complete',
     choose: ' to choose',
   },
@@ -175,7 +179,9 @@ export function mentionKey(input: {
   query: string
   active: number
   hasNextPage?: boolean
-}): { do: 'close' | 'wait' | 'pass' } | { do: 'move' | 'choose'; index: number } {
+  activeDirectory?: boolean
+  atTokenEnd?: boolean
+}): { do: 'close' | 'wait' | 'pass' } | { do: 'move' | 'choose' | 'drill'; index: number } {
   const { key, shift, count, loading, query, active } = input
   if (key === 'Escape') return { do: 'close' }
   if (key === 'ArrowDown' || key === 'ArrowUp') {
@@ -185,9 +191,18 @@ export function mentionKey(input: {
     const step = key === 'ArrowDown' ? 1 : -1
     return { do: 'move', index: active < 0 ? (step > 0 ? 0 : count - 1) : (active + step + count) % count }
   }
+  if (key === 'ArrowRight' && !shift) {
+    if (input.activeDirectory && input.atTokenEnd !== false && !loading && active >= 0 && active < count)
+      return { do: 'drill', index: active }
+    return { do: 'pass' }
+  }
   if ((key !== 'Enter' && key !== 'Tab') || shift) return { do: 'pass' }
   if (loading && query) return { do: 'wait' }
-  return active >= 0 && active < count ? { do: 'choose', index: active } : { do: 'pass' }
+  if (active >= 0 && active < count) {
+    if (key === 'Tab' && input.activeDirectory) return { do: 'drill', index: active }
+    return { do: 'choose', index: active }
+  }
+  return { do: 'pass' }
 }
 
 /**
@@ -275,6 +290,7 @@ export function useFileMentions(
         : { kind: 'workspace', workspaceId: scope, harnessId: choice.harnessId }
       : undefined,
     query,
+    { directories: true },
   )
   useEffect(() => {
     setSelected(undefined)
@@ -302,7 +318,7 @@ export function useFileMentions(
   const keys = [
     ...choosable.map(item => 'member:' + item.id),
     ...rows.map(({ task }) => 'session:' + task.id),
-    ...listedFiles.map(file => 'file:' + file.root + ':' + file.path),
+    ...listedFiles.map(file => (file.directory ? 'dir:' : 'file:') + file.root + ':' + file.path),
   ]
   if (fileAction) keys.push('more')
   const count = keys.length
@@ -391,16 +407,36 @@ export function useFileMentions(
       if (file) choose(file)
     }
   }
+  const severalRoots = new Set(files.map(file => file.root)).size > 1
+  const activeFile = active >= firstFile && active < candidateCount ? listedFiles[active - firstFile] : undefined
+  const activeDirectory = activeFile?.directory === true
+  const atTokenEnd = !token || token.end >= draft.length || /\s/u.test(draft[token.end]!)
+  const drill = (file: FileMention) => {
+    if (!token) return
+    const colon = query.indexOf(':')
+    const rootScoped = severalRoots || (colon > 0 && query.slice(0, colon).toLowerCase() === file.root.toLowerCase())
+    const completed = rootScoped ? `@${file.root}:${file.path}/` : `@${file.path}/`
+    const nextCaret = token.start + completed.length
+    onDraft(`${draft.slice(0, token.start)}${completed}${draft.slice(token.end)}`, { start: nextCaret, end: nextCaret })
+    setDismissed(undefined)
+    requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }))
+  }
+  const drillEntry = (index: number) => {
+    const file = index >= firstFile && index < candidateCount ? listedFiles[index - firstFile] : undefined
+    if (file?.directory) drill(file)
+  }
   const choose = (file: FileMention) => {
     if (!choice || !token) return
-    if (choice.refs.length >= 32) {
+    const exists = choice.refs.some(ref => ref.root === file.root && ref.path === file.path)
+    if (!exists && choice.refs.length >= 32) {
       setSelectionError(COPY.limit)
       return
     }
     const marker = `${mentionMarker(file)} `
     const caret = token.start + marker.length
+    const entry: FileMention = file.directory ? { root: file.root, path: file.path, directory: true } : { root: file.root, path: file.path }
     // The reference first, so the marker is a chip as soon as it is in the text.
-    choice.onRefs([...choice.refs.filter(ref => ref.root !== file.root || ref.path !== file.path), { root: file.root, path: file.path }])
+    choice.onRefs([...choice.refs.filter(ref => ref.root !== file.root || ref.path !== file.path), entry])
     onDraft(`${draft.slice(0, token.start)}${marker}${draft.slice(token.end)}`, { start: caret, end: caret })
     setDismissed(undefined)
     requestAnimationFrame(() => textarea.current?.focus())
@@ -418,6 +454,8 @@ export function useFileMentions(
           query,
           active,
           hasNextPage: fileAction && !!nextCursor,
+          activeDirectory,
+          atTokenEnd,
         })
       : event.key === 'Escape'
         ? ({ do: 'close' } as const)
@@ -436,10 +474,10 @@ export function useFileMentions(
     event.stopPropagation()
     if (action.do === 'close') dismiss()
     else if (action.do === 'move') selectRow(action.index)
+    else if (action.do === 'drill') drillEntry(action.index)
     else if (action.do === 'choose') chooseEntry(action.index)
     return true
   }
-  const severalRoots = new Set(files.map(file => file.root)).size > 1
   const optionId = (index: number) => `${id}-${index}`
   const shown = open || hiddenOpen
   const limitMessage = files.length >= MAX_LISTED_FILES ? COPY.shownFiles(files.length) : COPY.more
@@ -556,10 +594,19 @@ export function useFileMentions(
             const source = [file.ignored ? COPY.ignored : '', severalRoots ? file.root : ''].filter(Boolean).join(' · ')
             return {
               id: optionId(index),
-              media: <FileTypeIcon path={file.path} size={16} mention />,
-              label: <VisibleText text={file.name} />,
+              media: <FileTypeIcon path={file.path} directory={file.directory} size={16} mention />,
+              label: <VisibleText text={file.directory ? `${file.name}/` : file.name} />,
               description: folder ? <VisibleText text={folder} /> : '',
               ...(source ? { source: <VisibleText text={source} /> } : {}),
+              ...(file.directory
+                ? {
+                    action: {
+                      label: COPY.enterDirectory,
+                      icon: <Icon icon={ChevronRightGlyph} size={14} />,
+                      onAction: () => drill(file),
+                    },
+                  }
+                : {}),
             }
           }),
         },
@@ -597,7 +644,13 @@ export function useFileMentions(
             </span>
             <span>
               <Kbd>Tab</Kbd>
-              {COPY.complete}
+              {activeDirectory && atTokenEnd && (
+                <>
+                  {' / '}
+                  <Kbd>→</Kbd>
+                </>
+              )}
+              {activeDirectory ? COPY.enterHint : COPY.complete}
             </span>
             <span>
               <Kbd>⏎</Kbd>

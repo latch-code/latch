@@ -84,7 +84,9 @@ interface ChipProps {
   alt?: string
   /** The label is the path or its file name, so it is set in the mono face and keeps the file name whole. */
   mono?: boolean
-  /** A file a person chose with @ in a message they sent: the message input's chip, with its file name and 14px glyph. */
+  /** An explicit directory reference (`FileMention.directory`). */
+  directory?: boolean
+  /** A file or directory a person chose with @ in a message they sent: the message input's chip, with its name and 14px glyph. */
   prompt?: boolean
 }
 
@@ -105,7 +107,8 @@ export function FileChip(props: ChipProps) {
   const rootId = props.rootId ?? inheritedRoot
   const settled = useContext(ReplySettled)
   const known = useContext(KnownFilesContext)
-  const answer = useKnownFolder(props.path, !!open && settled && !props.prompt, rootId)
+  const answer = useKnownFolder(props.path, !!open && settled && !props.prompt && !props.directory, rootId)
+  const isFolder = props.directory === true || !!answer
   const position = /(?::([1-9]\d*)(?::\d+)?|#L([1-9]\d*)(?:C\d+)?)$/u.exec(props.path)
   const line = position ? Math.min(10_000_000, Number(position[1] ?? position[2])) : undefined
   const folder = rootId
@@ -117,7 +120,21 @@ export function FileChip(props: ChipProps) {
   if (open && session) {
     const target = { sessionId: session.id, reference: props.path, ...(line ? { line } : {}), ...(rootId ? { rootId } : {}) }
     const openReference = (button: HTMLButtonElement) => previewFile(button, { path: props.path, root: rootId }, () => open(target))
-    if (!answer) {
+    if (props.directory) {
+      if (openFolder) {
+        preview = async button => {
+          if (known) {
+            const focus = document.activeElement
+            const fresh = await known.refreshFolder(props.path, rootId)
+            if (!fresh || !button.isConnected || document.activeElement !== focus) return
+            if (typeof fresh === 'object' && fresh.directory) openFolder(session.id, fresh.directory.root, fresh.directory.path)
+            else if (fresh === 'file') openReference(button)
+            return
+          }
+          openFolder(session.id, rootId ?? 'default', props.path)
+        }
+      }
+    } else if (!answer) {
       preview = openReference
       if (peek && !props.image && !props.prompt) onPeek = () => peek(target)
     } else if (answer.directory && openFolder && known) {
@@ -133,7 +150,7 @@ export function FileChip(props: ChipProps) {
   return files && session && (!rootId || folder) ? (
     <DesktopFileChip
       {...props}
-      folderLink={!!answer}
+      folderLink={isFolder}
       label={props.label ?? props.path}
       actionPath={nativePath}
       onPreview={preview}
@@ -143,7 +160,7 @@ export function FileChip(props: ChipProps) {
       session={session}
     />
   ) : (
-    <CopyFileChip {...props} folderLink={!!answer} onPreview={preview} onPeek={onPeek} />
+    <CopyFileChip {...props} folderLink={isFolder} onPreview={preview} onPeek={onPeek} />
   )
 }
 
@@ -162,7 +179,7 @@ function PathText({ text }: { text: string }) {
   )
 }
 
-function ChipBody({ path, rootId, label, image, alt, mono = true, icon, prompt }: ChipProps & { icon: ReactNode }) {
+function ChipBody({ path, rootId, label, image, alt, mono = true, icon, prompt, directory }: ChipProps & { icon: ReactNode }) {
   const name = referenceName(path)
   if (prompt)
     return (
@@ -170,7 +187,7 @@ function ChipBody({ path, rootId, label, image, alt, mono = true, icon, prompt }
         <span className="prompt-chip-icon" aria-hidden="true">
           {icon}
         </span>
-        <span className="prompt-chip-label">{name}</span>
+        <span className="prompt-chip-label">{directory ? `${name}/` : name}</span>
         <span className="prompt-chip-token" aria-hidden="true">
           {`@${rootId ?? ''}:${path}`}
         </span>
@@ -260,7 +277,13 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
           <Tooltip
             content={
               <>
-                <span className="file-chip-tip-path">{props.prompt && props.rootId ? `${props.rootId}:${props.path}` : props.path}</span>
+                <span className="file-chip-tip-path">
+                  {props.prompt && props.rootId
+                    ? `${props.rootId}:${props.path}${props.directory ? '/' : ''}`
+                    : props.directory && !props.path.endsWith('/')
+                      ? `${props.path}/`
+                      : props.path}
+                </span>
                 {props.onPeek && <span className="file-chip-peek-hint">{CHIP_COPY.peekHint}</span>}
               </>
             }>
@@ -351,7 +374,7 @@ function CopyFileChip(props: ChipProps) {
     <>
       <ChipMenu
         {...props}
-        name={referenceName(props.path)}
+        name={props.directory ? `${referenceName(props.path)}/` : referenceName(props.path)}
         copied={state === 'copied'}
         sections={[
           copySection(() => {
@@ -398,7 +421,8 @@ function DesktopFileChip({ files, session, line, ...props }: ChipProps & { files
   useEffect(() => () => clearTimeout(timer.current), [])
   const api = useApi()
   const platform = currentShell()?.platform
-  const name = inspection?.status === 'ok' && inspection.name ? inspection.name : referenceName(props.path)
+  const baseName = inspection?.status === 'ok' && inspection.name ? inspection.name : referenceName(props.path)
+  const name = props.directory && !baseName.endsWith('/') ? `${baseName}/` : baseName
   const context = { name, ...(platform ? { platform } : {}) }
 
   /** Asks main before the menu opens, so it opens with what is offered; a slow answer opens it with 「正在检查…」. */

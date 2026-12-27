@@ -4,7 +4,7 @@ import { CornerUpLeft } from 'lucide-react'
 import { DispatchDraftCard } from '../composer/DispatchDraftCard.tsx'
 import { mayHaveDispatch, type DispatchBlock } from '../composer/dispatchDraft.ts'
 import { readReferenceExcerpts } from '../composer/referenceExcerpts.ts'
-import { isFileMention, type FileMention } from '@latch-code/protocol'
+import { isFileReference, type FileMention } from '@latch-code/protocol'
 import { Icon, TerminalGlyph, Tooltip } from '@latch-code/ui'
 import { terminalExcerpts, type TerminalExcerpt } from '../composer/terminalExcerpt.ts'
 import { fencedParts } from '../conversation/fencedParts.ts'
@@ -125,7 +125,7 @@ export const UserText = memo(function UserText({ text, refs }: { text: string; r
     return items
   }, [text])
   if (!parts) return <TextWithQuotes text={text} refs={refs} />
-  const selected = refs?.slice(0, 32).filter(isFileMention) ?? []
+  const selected = refs?.slice(0, 32).filter(isFileReference) ?? []
   const unplaced = selected.filter(ref => !parts.some(part => typeof part === 'string' && mentionRange(part, ref)))
   return (
     <>
@@ -173,7 +173,7 @@ function TextWithQuotes({
     previous = to
   }
   const tail = stripLeadingBreak(text.slice(previous))
-  const selected = refs?.slice(0, 32).filter(isFileMention) ?? []
+  const selected = refs?.slice(0, 32).filter(isFileReference) ?? []
   const allTextSegments = [...segments, tail]
   const unplaced = selected.filter(ref => !allTextSegments.some(part => mentionRange(part, ref)))
   return (
@@ -203,7 +203,7 @@ function UserTextParts({ text, refs }: { text: string; refs?: readonly FileMenti
   if (!parts.some(part => part.kind === 'code')) return <MentionedText text={text} refs={refs} catalogue={catalogue} />
   // A command is only the message's first word: text after a block starts a part, not the message.
   const later = { ...catalogue, commands: undefined, actions: undefined }
-  const selected = refs?.slice(0, 32).filter(isFileMention) ?? []
+  const selected = refs?.slice(0, 32).filter(isFileReference) ?? []
   const texts = parts.filter(part => part.kind === 'text').map(part => part.text)
   const unplaced = selected.filter(ref => !texts.some(part => mentionRange(part, ref)))
   return (
@@ -265,14 +265,14 @@ export function MentionedText({
   rest?: boolean
   catalogue?: PromptCatalogue
 }) {
-  const selected = refs?.slice(0, 32).filter(isFileMention) ?? []
+  const selected = refs?.slice(0, 32).filter(isFileReference) ?? []
   const fragments: ReactNode[] = []
   let at = 0
   for (const chip of promptChips(text, catalogue, selected)) {
     fragments.push(
       linkedText(text.slice(at, chip.start)),
       chip.kind === 'file' ? (
-        <FileChip key={`${chip.start}:${chip.root}`} path={chip.path} rootId={chip.root} prompt />
+        <FileChip key={`${chip.start}:${chip.root}`} path={chip.path} rootId={chip.root} directory={chip.directory} prompt />
       ) : (
         <PromptChipView key={chip.start} chip={chip} token={text.slice(chip.start, chip.end)} />
       ),
@@ -287,7 +287,7 @@ export function MentionedText({
       {other.length > 0 && (
         <span className="message-file-refs">
           {other.map(ref => (
-            <FileChip key={`${ref.root}:${ref.path}`} path={ref.path} rootId={ref.root} />
+            <FileChip key={`${ref.root}:${ref.path}`} path={ref.path} rootId={ref.root} directory={ref.directory} />
           ))}
         </span>
       )}

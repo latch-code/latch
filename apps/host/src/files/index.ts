@@ -67,6 +67,7 @@ const searchSchema = z.strictObject({
   limit: z.number().int().min(1).max(100).default(100),
   page: z.literal(true).optional(),
   cursor: z.uuid().optional(),
+  directories: z.boolean().optional(),
 })
 const editSchema = z.strictObject({
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
@@ -1092,6 +1093,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
       () => req.aborted || res.destroyed,
       access.check,
       input.page ? { device: caller.device.id, cursor: input.cursor } : undefined,
+      input.directories ? { directories: true } : undefined,
     )
     await access.recheck()
     for (const root of access.roots)

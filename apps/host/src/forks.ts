@@ -61,7 +61,9 @@ const listed = (items: readonly string[]) => {
 function pointers(message: Message): string {
   return [
     message.attachments?.length ? `\n（附件没有带过去：${listed(message.attachments.map(item => item.name))}）` : '',
-    message.fileRefs?.length ? `\n（引用了文件：${listed(message.fileRefs.map(item => item.path))}）` : '',
+    message.fileRefs?.length
+      ? `\n（引用了文件：${listed(message.fileRefs.map(item => (item.directory ? `${item.path}/` : item.path)))}）`
+      : '',
   ].join('')
 }
 

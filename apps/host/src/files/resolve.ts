@@ -312,7 +312,12 @@ async function resolveCandidate(candidate: string, roots: readonly FileRoot[], o
   }
   try {
     const info = await handle.stat({ bigint: true })
-    if (info.isDirectory()) return { status: 'folder', directory: { root: root.id, path: relativePath } }
+    if (info.isDirectory()) {
+      const now = await lstat(real, { bigint: true }).catch(() => undefined)
+      const again = await realpath(real).catch(() => undefined)
+      if (!now || now.dev !== info.dev || now.ino !== info.ino || again !== real) return { status: 'missing' }
+      return { status: 'folder', directory: { root: root.id, path: relativePath } }
+    }
     if (!info.isFile()) return { status: 'not-file' }
     const buffer = Buffer.alloc(Number(info.size < BigInt(SNIFF_BYTES) ? info.size : BigInt(SNIFF_BYTES)))
     const { bytesRead } = buffer.length === 0 ? { bytesRead: 0 } : await handle.read(buffer, 0, buffer.length, 0)

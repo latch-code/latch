@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import { Suggest } from '../src/index.ts'
+import { ChevronRightGlyph, Icon, Suggest } from '../src/index.ts'
 
 function Fixture({ choose = () => {}, top = false }: { choose?: (id: string) => void; top?: boolean }) {
   const anchor = useRef<HTMLDivElement>(null)
@@ -168,5 +168,63 @@ describe('input suggestions', () => {
     await expect.poll(() => document.querySelector('.ui-suggest')?.matches(':popover-open')).toBe(false)
     await userEvent.keyboard('2')
     expect(document.querySelector('textarea')!.value).toBe('')
+  })
+
+  it('runs an inline row action without native title, without choosing the row, and without blurring the input on mouse or touch', async () => {
+    const choose = vi.fn()
+    const drill = vi.fn()
+    const disabledDrill = vi.fn()
+    function ActionFixture() {
+      const anchor = useRef<HTMLDivElement>(null)
+      return (
+        <>
+          <div style={{ height: 240 }} />
+          <div ref={anchor} style={{ width: 360 }}>
+            <textarea aria-label="消息" />
+          </div>
+          <Suggest
+            id="dir-suggest"
+            label="引用项目文件"
+            anchorRef={anchor}
+            open
+            activeId="dir-0"
+            onDismiss={() => {}}
+            onActiveChange={() => {}}
+            onChoose={choose}
+            groups={[
+              {
+                id: 'files',
+                items: [
+                  {
+                    id: 'dir-0',
+                    label: 'tests/',
+                    description: 'apps/host',
+                    action: { label: '进入目录', icon: <Icon icon={ChevronRightGlyph} size={14} />, onAction: drill },
+                  },
+                  {
+                    id: 'dir-disabled',
+                    label: 'locked/',
+                    disabled: true,
+                    action: { label: '进入目录', icon: <Icon icon={ChevronRightGlyph} size={14} />, onAction: disabledDrill },
+                  },
+                ],
+              },
+            ]}
+          />
+        </>
+      )
+    }
+    await render(<ActionFixture />)
+    const input = page.getByRole('textbox', { name: '消息' })
+    await input.click()
+    const actions = document.querySelectorAll<HTMLElement>('[data-suggest-action]')
+    expect(actions).toHaveLength(2)
+    expect(actions[0]!.hasAttribute('title')).toBe(false)
+    await userEvent.click(actions[0]!)
+    expect(drill).toHaveBeenCalledTimes(1)
+    expect(choose).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(input.element())
+    actions[1]!.click()
+    expect(disabledDrill).not.toHaveBeenCalled()
   })
 })

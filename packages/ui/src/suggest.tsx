@@ -8,6 +8,11 @@ export interface SuggestItem {
   hint?: ReactNode
   source?: ReactNode
   media?: ReactNode
+  action?: {
+    label: string
+    icon: ReactNode
+    onAction(): void
+  }
   disabled?: boolean
 }
 
@@ -218,6 +223,26 @@ export function SuggestPanel({
                 {item.hint && <span className="ui-suggest-hint">{item.hint}</span>}
                 <span className="ui-suggest-description">{item.description}</span>
                 {item.source && <span className="ui-suggest-source">{item.source}</span>}
+                {item.action && (
+                  <span
+                    className="ui-suggest-action"
+                    data-suggest-action=""
+                    aria-hidden="true"
+                    onMouseDown={event => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                    }}
+                    onPointerDown={event => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                    }}
+                    onClick={event => {
+                      event.stopPropagation()
+                      if (!item.disabled) item.action!.onAction()
+                    }}>
+                    {item.action.icon}
+                  </span>
+                )}
               </div>
             ))}
             {!group.items.length && group.empty && <div className="ui-suggest-empty">{group.empty}</div>}

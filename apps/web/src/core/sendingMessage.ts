@@ -28,12 +28,18 @@ function sameStrings(a: readonly string[] | undefined, b: readonly string[] | un
 }
 
 function sameFileRefs(
-  a: readonly { root: string; path: string }[] | undefined,
-  b: readonly { root: string; path: string }[] | undefined,
+  a: readonly { root: string; path: string; directory?: true }[] | undefined,
+  b: readonly { root: string; path: string; directory?: true }[] | undefined,
 ): boolean {
   const left = a ?? []
   const right = b ?? []
-  return left.length === right.length && left.every((ref, index) => ref.root === right[index]!.root && ref.path === right[index]!.path)
+  return (
+    left.length === right.length
+    && left.every(
+      (ref, index) =>
+        ref.root === right[index]!.root && ref.path === right[index]!.path && Boolean(ref.directory) === Boolean(right[index]!.directory),
+    )
+  )
 }
 
 export function sendingMessageFor(

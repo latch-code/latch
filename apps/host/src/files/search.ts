@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
 import { lstat, opendir, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { isSecretPathName } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { ignoreVerdict, matchBudget, readIgnoreRules, type IgnoreRules } from './gitignore.ts'
 import { beginLoopWork, turnIfDue, yieldTurn } from './loop-turn.ts'
@@ -62,8 +63,14 @@ const foldPath = (path: string) =>
   process.platform === 'darwin' || process.platform === 'win32' ? path.normalize('NFC').toLowerCase() : path
 const MIN_NEEDLE_FOR_SKIPPED = 2
 const ENOUGH_TO_SKIP_SECOND_WALK = 8
+const ASCII_ONLY = /^[\x00-\x7f]*$/u
+const GIT_SEGMENT = /(?:^|\/)\.git(?:\/|$)/iu
+const lowerText = (text: string) => (ASCII_ONLY.test(text) ? text.toLowerCase() : text.toLocaleLowerCase())
+export const isSecretDirectoryPath = (relativePath: string): boolean => isSecretPathName(relativePath) || GIT_SEGMENT.test(relativePath)
+
 interface IgnoredNames {
   paths: readonly string[]
+  directories: readonly string[]
   truncated: boolean
 }
 /** Files and folders whose ignore check was cut short: treated as ignored, and said so to the person. */
@@ -73,6 +80,7 @@ export interface Unchecked {
 }
 interface Snapshot {
   paths: readonly string[]
+  directories: readonly string[]
   /** Files .gitignore names beside the files the first walk kept. */
   ignored: readonly string[]
   /** Build output and ignored directories the first walk did not enter. */
@@ -103,8 +111,12 @@ export interface FileSearchHit {
   name: string
   path: string
   root: string
+  directory?: true
   /** Left out of the list until typed for: .gitignore or build output. */
   ignored?: true
+}
+export interface FileSearchOptions {
+  directories?: boolean
 }
 type Check = () => void
 class IndexChanged extends Error {}
@@ -124,10 +136,43 @@ function subsequenceSpan(text: string, needle: string): number | undefined {
   for (let index = needle.length - 1; index >= 0; index--) at = text.lastIndexOf(needle[index]!, at - (index === needle.length - 1 ? 0 : 1))
   return end - at + 1
 }
-function matchTier(relative: string, needle: string): number {
+function splitRootQuery(
+  roots: readonly FileRoot[],
+  query: string,
+  includeDirectories: boolean,
+): { roots: readonly FileRoot[]; query: string } {
+  if (includeDirectories && roots.length > 1) {
+    const colon = query.indexOf(':')
+    if (colon > 0 && !/\s/u.test(query.slice(0, colon))) {
+      const prefix = query.slice(0, colon).toLowerCase()
+      const match = roots.find(root => root.id.toLowerCase() === prefix)
+      if (match) return { roots: [match], query: query.slice(colon + 1) }
+    }
+  }
+  return { roots, query }
+}
+function matchLowerTier(path: string, needle: string, includeDirectories = false): number {
   if (!needle) return 0
-  const path = relative.toLocaleLowerCase(),
-    name = path.slice(path.lastIndexOf('/') + 1)
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  if (includeDirectories && needle.includes('/')) {
+    const slash = needle.lastIndexOf('/'),
+      dirPrefix = needle.slice(0, slash + 1),
+      rest = needle.slice(slash + 1)
+    if (path.startsWith(dirPrefix)) {
+      const sub = path.slice(dirPrefix.length)
+      if (!rest) return sub.includes('/') ? 1 : 0
+      if (name.startsWith(rest)) return 0
+      if (name.includes(rest)) return 1
+      if (sub.includes(rest)) return 2
+      if (subsequenceSpan(name, rest) !== undefined) return FUZZY_TIER
+      const span = subsequenceSpan(sub, rest)
+      return span !== undefined && span <= rest.length * MAX_FUZZY_SPREAD ? FUZZY_TIER + 1 : NO_MATCH
+    }
+    if (path.includes(needle)) return 2
+    if (!rest) return NO_MATCH
+    const span = subsequenceSpan(path, needle)
+    return span !== undefined && span <= needle.length * MAX_FUZZY_SPREAD ? FUZZY_TIER + 1 : NO_MATCH
+  }
   if (name.startsWith(needle)) return 0
   if (name.includes(needle)) return 1
   if (path.includes(needle)) return 2
@@ -135,37 +180,74 @@ function matchTier(relative: string, needle: string): number {
   const span = subsequenceSpan(path, needle)
   return span !== undefined && span <= needle.length * MAX_FUZZY_SPREAD ? FUZZY_TIER + 1 : NO_MATCH
 }
-const normalizedNeedle = (query: string) => query.replace(/\s+/gu, '').toLocaleLowerCase()
+function matchTier(relative: string, needle: string, includeDirectories = false): number {
+  return needle ? matchLowerTier(lowerText(relative), needle, includeDirectories) : 0
+}
+const normalizedNeedle = (query: string) => lowerText(query.replace(/\s+/gu, ''))
+const folderPrefixOf = (needle: string, includeDirectories: boolean) =>
+  includeDirectories && needle.includes('/') ? needle.slice(0, needle.lastIndexOf('/') + 1) : ''
 
 interface Candidate {
   root: FileRoot
   rootIndex: number
   path: string
+  directory: boolean
+  exactName: boolean
+  inFolderPrefix: boolean
   ignored: boolean
   tier: number
   dotted: boolean
   depth: number
   other: boolean
 }
-function candidate(root: FileRoot, rootIndex: number, path: string, needle: string, ignored: boolean): Candidate | undefined {
-  const tier = matchTier(path, needle)
+function candidate(
+  root: FileRoot,
+  rootIndex: number,
+  path: string,
+  needle: string,
+  ignored: boolean,
+  directory = false,
+  includeDirectories = false,
+  dirPrefix = '',
+): Candidate | undefined {
+  const lower = needle ? lowerText(path) : ''
+  const tier = needle ? matchLowerTier(lower, needle, includeDirectories) : 0
   if (tier === NO_MATCH) return
-  const parts = path.split('/'),
-    name = parts.at(-1)!,
-    dot = name.lastIndexOf('.')
+  const lastSlash = path.lastIndexOf('/')
+  const name = lastSlash >= 0 ? path.slice(lastSlash + 1) : path
+  let depth = 1
+  for (let i = 0; i <= lastSlash; i++) if (path.charCodeAt(i) === 47) depth++
+  const dotted = path.charCodeAt(0) === 46 || path.includes('/.')
+  const dot = directory ? -1 : name.lastIndexOf('.')
+  const lowerName = lower ? (lastSlash >= 0 ? lower.slice(lastSlash + 1) : lower) : ''
   return {
     root,
     rootIndex,
     path,
+    directory,
+    exactName: includeDirectories && tier === 0 && Boolean(needle) && !dirPrefix && lowerName === needle,
+    inFolderPrefix: Boolean(dirPrefix) && lower.startsWith(dirPrefix),
     ignored,
     tier,
-    dotted: parts.some(part => part.startsWith('.')),
-    depth: parts.length,
-    other: dot <= 0 || !SOURCE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase()),
+    dotted,
+    depth,
+    other: directory ? false : dot <= 0 || !SOURCE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase()),
   }
 }
 /** With nothing typed a person is browsing, so source comes before depth; a typed name already says what is wanted. */
-function byRank(needle: string) {
+function byRank(needle: string, includeDirectories = false) {
+  if (includeDirectories)
+    return (a: Candidate, b: Candidate) =>
+      Number(a.tier >= FUZZY_TIER) - Number(b.tier >= FUZZY_TIER)
+      || Number(a.ignored) - Number(b.ignored)
+      || a.tier - b.tier
+      || Number(!a.exactName) - Number(!b.exactName)
+      || Number(a.dotted) - Number(b.dotted)
+      || a.depth - b.depth
+      || Number(!a.directory) - Number(!b.directory)
+      || Number(a.other) - Number(b.other)
+      || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+      || a.rootIndex - b.rootIndex
   return (a: Candidate, b: Candidate) =>
     Number(a.tier >= FUZZY_TIER) - Number(b.tier >= FUZZY_TIER)
     || Number(a.ignored) - Number(b.ignored)
@@ -176,6 +258,12 @@ function byRank(needle: string) {
     || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
     || a.rootIndex - b.rootIndex
 }
+/** When a folder prefix (`tests/`) actually exists at the root, keep only candidates inside it; otherwise allow mid-path shorthand matches. */
+function scopeFolderCandidates(candidates: Candidate[], dirPrefix: string): Candidate[] {
+  if (!dirPrefix) return candidates
+  return candidates.some(item => item.inFolderPrefix) ? candidates.filter(item => item.inFolderPrefix) : candidates
+}
+
 /** A second walk costs a person a pause, so only when the first found too little of what was typed. */
 function wantsSkipped(candidates: readonly Candidate[], limit: number, needle: string): boolean {
   const found = candidates.filter(item => item.tier < FUZZY_TIER).length
@@ -215,7 +303,12 @@ export class FileSearchIndex {
     cancelled: () => boolean,
     check: Check = () => {},
     page?: { device: string; cursor?: string },
+    options?: FileSearchOptions,
   ): Promise<SearchResult> {
+    const includeDirectories = options?.directories === true
+    const scoped = splitRootQuery(roots, query, includeDirectories)
+    const activeRoots = scoped.roots
+    const activeQuery = scoped.query
     const current = () => {
       if (this.closed) throw unavailable()
       check()
@@ -225,23 +318,29 @@ export class FileSearchIndex {
       const end = beginLoopWork()
       // A page's scan outlives its request: the next keystroke replaces the request, and would otherwise restart the walk.
       const indexed = (stopped = cancelled, lenient = false) =>
-        indexedCandidates(roots, query, limit, stopped, current, (root, key) =>
-          this.load(root, guard, identity, key, lenient ? never : stopped, current, lenient),
+        indexedCandidates(
+          activeRoots,
+          activeQuery,
+          limit,
+          stopped,
+          current,
+          (root, key) => this.load(root, guard, identity, key, lenient ? never : stopped, current, lenient),
+          includeDirectories,
         )
       try {
         if (page) {
-          const owner = JSON.stringify([page.device, identity, query, limit])
+          const owner = JSON.stringify([page.device, identity, query, limit, includeDirectories])
           const ready = new Set(
             [...this.entries.values()]
               .filter(entry => entry.guard === guard && entry.identity === identity && (entry.timer || entry.stale))
               .map(entry => entry.rootId),
           )
-          const cold = roots.some(root => !ready.has(root.id))
+          const cold = activeRoots.some(root => !ready.has(root.id))
           return await this.page(owner, page.cursor, guard, cancelled, current, (stopped, saved) =>
             searchPage(
-              roots,
+              activeRoots,
               guard,
-              query,
+              activeQuery,
               limit,
               stopped,
               current,
@@ -249,15 +348,16 @@ export class FileSearchIndex {
               saved,
               () => indexed(stopped, true),
               () => this.background(indexed(never, true)),
+              includeDirectories,
             ),
           )
         }
         try {
-          return await settleSearch(await indexed(), query, guard, limit, cancelled, current)
+          return await settleSearch(await indexed(), activeQuery, guard, limit, cancelled, current, includeDirectories)
         } catch (cause) {
           if (!(cause instanceof IndexChanged)) throw cause
           current()
-          return await searchFolders(roots, guard, query, limit, cancelled, current)
+          return await searchFolders(activeRoots, guard, activeQuery, limit, cancelled, current, includeDirectories)
         }
       } finally {
         end()
@@ -425,6 +525,7 @@ export class FileSearchIndex {
       guard,
       promise: Promise.resolve({
         paths: [],
+        directories: [],
         ignored: [],
         skipped: [],
         partial: false,
@@ -592,17 +693,23 @@ async function walkFolders(
   honourIgnores: boolean,
   accept: (relative: string) => boolean = () => true,
   shallow = false,
+  preferPrefix = '',
 ): Promise<Omit<Snapshot, 'current' | 'skippedNames'>> {
   const paths: string[] = [],
+    directories: string[] = [],
+    invalidDirectories = new Set<string>(),
     ignored: string[] = [],
-    skipped: string[] = []
+    skipped: string[] = [],
+    preferred: Array<QueuedDirectory | undefined> = []
   const queue = start
   let bytes = 0,
+    directoryBytes = 0,
     ignoredBytes = 0,
     queueBytes = 0,
     truncated = false,
     partial = false,
-    at = 0
+    at = 0,
+    preferredAt = 0
   const undecided: Unchecked = { files: 0, directories: 0 }
   const checked = async <T>(operation: Promise<T>) => {
     const result = await operation
@@ -632,18 +739,23 @@ async function walkFolders(
     check()
   }
   const inRepository = honourIgnores && (await checked(repositoryAt(root)))
-  while (at < queue.length && !cancelled()) {
+  while ((preferredAt < preferred.length || at < queue.length) && !cancelled()) {
     check()
     if (shallow && performance.now() >= budget.deadline) {
       truncated = true
       break
     }
-    const entry = queue[at]!
-    queue[at++] = undefined
+    const usePreferred = preferredAt < preferred.length
+    const entry = usePreferred ? preferred[preferredAt]! : queue[at]!
+    if (usePreferred) preferred[preferredAt++] = undefined
+    else queue[at++] = undefined
     const path = join(root.path, entry.relative)
     queueBytes -= Buffer.byteLength(entry.relative)
     const real = await checked(realpath(path).catch(() => undefined))
-    if (real === undefined || !isInsidePath(real, root.path) || (await checked(within.contains(real)))) continue
+    if (real === undefined || !isInsidePath(real, root.path) || (await checked(within.contains(real)))) {
+      if (entry.relative) invalidDirectories.add(entry.relative)
+      continue
+    }
     observe(real)
     const rules = honourIgnores ? await checked(readIgnoreRules(real, entry.relative, entry.rules, matching)) : undefined
     // Awaited operations above let the loop turn; the parse after the read is charged and linear.
@@ -682,9 +794,20 @@ async function walkFolders(
         ) {
           if (skipped.length < MAX_SKIPPED_DIRECTORIES) skipped.push(relative)
           else partial = true
-        } else if (entry.depth < 32 && queue.length < 10_000 && queueBytes + size <= MAX_PATH_BYTES) {
-          queue.push({ relative, depth: entry.depth + 1, ...(rules ? { rules } : {}) })
+        } else if (entry.depth < 32 && queue.length + preferred.length < 10_000 && queueBytes + size <= MAX_PATH_BYTES) {
+          const next = { relative, depth: entry.depth + 1, ...(rules ? { rules } : {}) }
+          if (preferPrefix && preferPrefix.startsWith(`${lowerText(relative)}/`)) preferred.push(next)
+          else queue.push(next)
           queueBytes += size
+          if (
+            !isSecretDirectoryPath(relative)
+            && accept(relative)
+            && directories.length < 10_000
+            && directoryBytes + size <= MAX_PATH_BYTES
+          ) {
+            directories.push(relative)
+            directoryBytes += size
+          }
         } else truncated = true
       } else if (item.isFile() && accept(relative)) {
         if (honourIgnores && (await ignoredHere(rules, relative, false))) {
@@ -703,7 +826,7 @@ async function walkFolders(
       }
     }
     if (
-      (shallow && paths.length && at < queue.length)
+      (shallow && (paths.length || directories.length) && preferredAt >= preferred.length && at < queue.length)
       || budget.visited > budget.maxVisited
       || performance.now() > budget.deadline
       || paths.length >= 20_000
@@ -714,7 +837,8 @@ async function walkFolders(
     }
   }
   if (cancelled()) truncated = true
-  return { paths, ignored, skipped, partial, truncated, undecided }
+  const validDirectories = invalidDirectories.size ? directories.filter(item => !invalidDirectories.has(item)) : directories
+  return { paths, directories: validDirectories, ignored, skipped, partial, truncated, undecided }
 }
 
 const scan = (root: FileRoot, guard: ProtectedPaths, cancelled: () => boolean, check: Check, observe: (path: string) => void) =>
@@ -730,10 +854,11 @@ async function walkSkipped(
   budget: Budget,
   accept?: (relative: string) => boolean,
 ): Promise<IgnoredNames> {
-  if (!directories.length) return { paths: [], truncated: false }
+  if (!directories.length) return { paths: [], directories: [], truncated: false }
   const start = directories.map(relative => ({ relative, depth: relative.split('/').length }))
-  const { paths, truncated } = await walk(root, guard, cancelled, check, () => {}, budget, start, false, accept)
-  return { paths, truncated }
+  const keptSkipped = directories.filter(relative => !isSecretDirectoryPath(relative) && (!accept || accept(relative)))
+  const walked = await walk(root, guard, cancelled, check, () => {}, budget, start, false, accept)
+  return { paths: walked.paths, directories: [...keptSkipped, ...walked.directories], truncated: walked.truncated }
 }
 
 interface Candidates {
@@ -791,6 +916,24 @@ async function classify(
       offset += 1
       const item = batch[i]!
       const entry = resolved[i]!
+      if (item.directory) {
+        if (
+          entry.status !== 'folder'
+          || !entry.directory?.path
+          || isSecretDirectoryPath(entry.directory.path)
+          || (keepRankedPath && entry.directory.path !== item.path)
+        )
+          continue
+        const dirPath = entry.directory.path
+        files.push({
+          name: dirPath.slice(dirPath.lastIndexOf('/') + 1),
+          path: dirPath,
+          root: item.root.id,
+          directory: true,
+          ...(item.ignored ? { ignored: true as const } : {}),
+        })
+        continue
+      }
       if (entry.status !== 'ok' || entry.file.secret || (keepRankedPath && entry.file.relativePath !== item.path)) continue
       files.push({
         name: entry.file.name,
@@ -810,8 +953,9 @@ async function settleSearch(
   limit: number,
   cancelled: () => boolean,
   check: Check,
+  includeDirectories = false,
 ) {
-  const ranked = await topRanked(found.candidates, byRank(normalizedNeedle(query)), Math.max(limit * 4, 64))
+  const ranked = await topRanked(found.candidates, byRank(normalizedNeedle(query), includeDirectories), Math.max(limit * 4, 64))
   const { files, offset } = await classify(ranked, 0, guard, limit, cancelled, check, found.stale)
   return { files, truncated: found.truncated || offset < found.candidates.length, ...(found.unchecked && { unchecked: found.unchecked }) }
 }
@@ -828,6 +972,7 @@ async function searchPage(
   indexed: () => Promise<Candidates>,
   /** Starts the full scan without waiting for it, so what is typed next finds the names ready. */
   warm: () => void,
+  includeDirectories = false,
 ): Promise<SearchPage> {
   const needle = normalizedNeedle(query)
   const fromRanked = async (state: RankedPage, stale?: Check) => {
@@ -841,15 +986,15 @@ async function searchPage(
     }
   }
   if (saved && 'ranked' in saved) return fromRanked(saved)
-  const shown = new Set(saved?.preview.map(item => JSON.stringify([item.root, item.path])))
+  const shown = new Set(saved?.preview.map(item => JSON.stringify([item.root, item.path, Boolean(item.directory)])))
   const rank = async (found: Candidates) => {
-    const head = await topRanked(found.candidates, byRank(needle), PAGE_CANDIDATES + shown.size)
-    const unseen = shown.size ? head.filter(item => !shown.has(JSON.stringify([item.root.id, item.path]))) : head
+    const head = await topRanked(found.candidates, byRank(needle, includeDirectories), PAGE_CANDIDATES + shown.size)
+    const unseen = shown.size ? head.filter(item => !shown.has(JSON.stringify([item.root.id, item.path, item.directory]))) : head
     const partial = found.truncated || head.length < found.candidates.length || unseen.length > PAGE_CANDIDATES
     return fromRanked({ ranked: unseen.slice(0, PAGE_CANDIDATES), offset: 0, partial, unchecked: found.unchecked }, found.stale)
   }
   if (cold && !saved) {
-    const sample = await freshCandidates(roots, guard, query, limit, cancelled, check, true)
+    const sample = await freshCandidates(roots, guard, query, limit, cancelled, check, true, includeDirectories)
     if (!sample.truncated || cancelled()) return rank(sample)
     // While deeper folders remain unknown, avoid putting incidental path or fuzzy matches ahead of exact names.
     sample.candidates = sample.candidates.filter(item => item.tier === 0)
@@ -864,7 +1009,7 @@ async function searchPage(
   } catch (cause) {
     if (!(cause instanceof IndexChanged)) throw cause
     check()
-    return rank(await freshCandidates(roots, guard, query, limit, cancelled, check))
+    return rank(await freshCandidates(roots, guard, query, limit, cancelled, check, false, includeDirectories))
   }
 }
 
@@ -894,9 +1039,11 @@ async function indexedCandidates(
   cancelled: () => boolean,
   check: Check,
   load: (root: FileRoot, identity: string) => Promise<Snapshot>,
+  includeDirectories = false,
 ) {
   const candidates: Candidate[] = [],
     needle = normalizedNeedle(query),
+    dirPrefix = folderPrefixOf(needle, includeDirectories),
     loaded: Array<{ root: FileRoot; rootIndex: number; snapshot: Snapshot }> = []
   let truncated = false
   const deadline = performance.now() + 2000
@@ -923,9 +1070,16 @@ async function indexedCandidates(
     if (snapshot.current && (!snapshot.current() || performance.now() > deadline)) throw new IndexChanged()
     truncated ||= snapshot.truncated
     loaded.push({ root, rootIndex, snapshot })
+    if (includeDirectories) {
+      for (const [index, relative] of snapshot.directories.entries()) {
+        if ((index & 1023) === 0) await turnIfDue()
+        const found = candidate(root, rootIndex, relative, needle, false, true, true, dirPrefix)
+        if (found) candidates.push(found)
+      }
+    }
     for (const [index, relative] of snapshot.paths.entries()) {
       if ((index & 1023) === 0) await turnIfDue()
-      const found = candidate(root, rootIndex, relative, needle, false)
+      const found = candidate(root, rootIndex, relative, needle, false, false, includeDirectories, dirPrefix)
       if (found) candidates.push(found)
     }
   }
@@ -933,16 +1087,28 @@ async function indexedCandidates(
     for (const { root, rootIndex, snapshot } of loaded) {
       const names = snapshot.skippedNames
         ? await checked(snapshot.skippedNames(cancelled, check))
-        : { paths: [] as readonly string[], truncated: false }
+        : { paths: [] as readonly string[], directories: [] as readonly string[], truncated: false }
       truncated ||= names.truncated || snapshot.partial
+      if (includeDirectories) {
+        for (const [index, relative] of names.directories.entries()) {
+          if ((index & 1023) === 0) await turnIfDue()
+          const found = candidate(root, rootIndex, relative, needle, true, true, true, dirPrefix)
+          if (found) candidates.push(found)
+        }
+      }
       for (const [index, relative] of [...snapshot.ignored, ...names.paths].entries()) {
         if ((index & 1023) === 0) await turnIfDue()
-        const found = candidate(root, rootIndex, relative, needle, true)
+        const found = candidate(root, rootIndex, relative, needle, true, false, includeDirectories, dirPrefix)
         if (found) candidates.push(found)
       }
     }
   stale()
-  return { candidates, truncated, stale, ...uncheckedOf(loaded.map(item => item.snapshot.undecided)) }
+  return {
+    candidates: scopeFolderCandidates(candidates, dirPrefix),
+    truncated,
+    stale,
+    ...uncheckedOf(loaded.map(item => item.snapshot.undecided)),
+  }
 }
 
 /** What the answer says of entries whose ignore check was cut short, when there were any. */
@@ -956,10 +1122,20 @@ function uncheckedOf(counts: readonly Unchecked[]): { unchecked?: Unchecked } {
 }
 
 /** A bounded filename search, without git subprocesses, symlink traversal or a directory tree response. */
-export async function searchFiles(...args: Parameters<typeof searchFolders>): ReturnType<typeof searchFolders> {
+export async function searchFiles(
+  roots: readonly FileRoot[],
+  guard: ProtectedPaths,
+  query: string,
+  limit: number,
+  cancelled: () => boolean,
+  check: () => void = () => {},
+  options?: FileSearchOptions,
+) {
+  const includeDirectories = options?.directories === true
+  const scoped = splitRootQuery(roots, query, includeDirectories)
   const end = beginLoopWork()
   try {
-    return await searchFolders(...args)
+    return await searchFolders(scoped.roots, guard, scoped.query, limit, cancelled, check, includeDirectories)
   } finally {
     end()
   }
@@ -972,8 +1148,17 @@ async function searchFolders(
   limit: number,
   cancelled: () => boolean,
   check: () => void = () => {},
+  includeDirectories = false,
 ) {
-  return settleSearch(await freshCandidates(roots, guard, query, limit, cancelled, check), query, guard, limit, cancelled, check)
+  return settleSearch(
+    await freshCandidates(roots, guard, query, limit, cancelled, check, false, includeDirectories),
+    query,
+    guard,
+    limit,
+    cancelled,
+    check,
+    includeDirectories,
+  )
 }
 
 async function freshCandidates(
@@ -984,6 +1169,7 @@ async function freshCandidates(
   cancelled: () => boolean,
   check: Check,
   preview = false,
+  includeDirectories = false,
 ) {
   const checked = async <T>(operation: Promise<T>): Promise<T> => {
     const result = await operation
@@ -992,7 +1178,8 @@ async function freshCandidates(
   }
   check()
   const needle = normalizedNeedle(query),
-    accept = (relative: string) => matchTier(relative, needle) !== NO_MATCH,
+    dirPrefix = folderPrefixOf(needle, includeDirectories),
+    accept = (relative: string) => matchTier(relative, needle, includeDirectories) !== NO_MATCH,
     budget = preview ? freshBudget(PREVIEW_MS, PREVIEW_ENTRIES) : freshBudget(2000, 50_000),
     candidates: Candidate[] = [],
     walked: Array<{ root: FileRoot; rootIndex: number; ignored: readonly string[]; skipped: readonly string[]; partial: boolean }> = [],
@@ -1002,13 +1189,31 @@ async function freshCandidates(
     const path = await checked(realpath(source.path).catch(() => undefined))
     if (!path) continue
     const root = { id: source.id, path }
-    const result = await walk(root, guard, cancelled, check, () => {}, budget, [{ relative: '', depth: 0 }], true, accept, preview)
+    const result = await walk(
+      root,
+      guard,
+      cancelled,
+      check,
+      () => {},
+      budget,
+      [{ relative: '', depth: 0 }],
+      true,
+      accept,
+      preview,
+      dirPrefix,
+    )
     truncated ||= result.truncated
     undecided.push(result.undecided)
     walked.push({ root, rootIndex, ignored: result.ignored, skipped: result.skipped, partial: result.partial })
+    if (includeDirectories) {
+      for (const [index, relative] of result.directories.entries()) {
+        if ((index & 1023) === 0) await turnIfDue()
+        candidates.push(candidate(root, rootIndex, relative, needle, false, true, true, dirPrefix)!)
+      }
+    }
     for (const [index, relative] of result.paths.entries()) {
       if ((index & 1023) === 0) await turnIfDue()
-      candidates.push(candidate(root, rootIndex, relative, needle, false)!)
+      candidates.push(candidate(root, rootIndex, relative, needle, false, false, includeDirectories, dirPrefix)!)
     }
     if (cancelled()) break
     if (preview && (result.truncated || candidates.length) && rootIndex < roots.length - 1) {
@@ -1024,12 +1229,22 @@ async function freshCandidates(
       for (const { root, rootIndex, ignored, skipped, partial } of walked) {
         const names = await walkSkipped(root, skipped, guard, cancelled, check, later, accept)
         truncated ||= names.truncated || partial
+        if (includeDirectories) {
+          for (const [index, relative] of names.directories.entries()) {
+            if ((index & 1023) === 0) await turnIfDue()
+            candidates.push(candidate(root, rootIndex, relative, needle, true, true, true, dirPrefix)!)
+          }
+        }
         for (const [index, relative] of [...ignored, ...names.paths].entries()) {
           if ((index & 1023) === 0) await turnIfDue()
-          candidates.push(candidate(root, rootIndex, relative, needle, true)!)
+          candidates.push(candidate(root, rootIndex, relative, needle, true, false, includeDirectories, dirPrefix)!)
         }
       }
     }
   }
-  return { candidates, truncated: truncated || cancelled(), ...uncheckedOf(undecided) }
+  return {
+    candidates: scopeFolderCandidates(candidates, dirPrefix),
+    truncated: truncated || cancelled(),
+    ...uncheckedOf(undecided),
+  }
 }

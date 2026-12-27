@@ -71,8 +71,13 @@ const form = (patch: Partial<HandoffForm> = {}): HandoffForm => ({
 })
 
 describe('handoff materials', () => {
-  it('lists the files a session names once, without deleted ones', () => {
-    expect(sessionFiles(messages)).toEqual([
+  it('lists the files a session names once, without deleted ones or directory mentions', () => {
+    expect(
+      sessionFiles([
+        ...messages,
+        { id: 'u3', role: 'user', text: '@default:tests', fileRefs: [{ root: 'default', path: 'tests', directory: true }] },
+      ]),
+    ).toEqual([
       { root: 'default', path: 'notes/brief.md' },
       { root: 'default', path: 'rates.md' },
     ])

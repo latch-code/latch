@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isFileMention, type FileContext, type FileMention } from '@latch-code/protocol'
+import { isFileReference, type FileContext, type FileMention } from '@latch-code/protocol'
 import { ApiError, errorMessage, MessageError } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
@@ -34,17 +34,45 @@ const MAX_LISTED_SCOPES = 16
 /** Shorter than the Host keeps the names this list was ranked from, so the list shown at once is the one it answers with. */
 const LISTED_MS = 9 * 60_000
 /** Files already on this device that the words after `@` still name, in the order the Host gave them. */
-export function heldMatches<T extends { path: string }>(files: readonly T[], query: string): T[] {
+export function heldMatches<T extends { path: string; root?: string; directory?: boolean }>(files: readonly T[], query: string): T[] {
   const needle = query.replace(/\s+/gu, '').toLocaleLowerCase()
-  return needle ? files.filter(file => file.path.toLocaleLowerCase().includes(needle)) : [...files]
+  if (!needle) return [...files]
+  const colon = needle.indexOf(':')
+  const rootPrefix =
+    colon > 0 && files.some(file => file.root?.toLocaleLowerCase() === needle.slice(0, colon)) ? needle.slice(0, colon) : undefined
+  const pathNeedle = rootPrefix ? needle.slice(colon + 1) : needle
+  const matched = files.filter(file => {
+    if (rootPrefix && file.root?.toLocaleLowerCase() !== rootPrefix) return false
+    if (!pathNeedle) return true
+    const lower = file.path.toLocaleLowerCase()
+    return pathNeedle.endsWith('/') ? lower.startsWith(pathNeedle) : lower.includes(pathNeedle)
+  })
+  if (!pathNeedle.includes('/')) return matched
+  const slash = pathNeedle.lastIndexOf('/')
+  const dirPrefix = pathNeedle.slice(0, slash + 1)
+  const rest = pathNeedle.slice(slash + 1)
+  const inside = matched.filter(file => file.path.toLocaleLowerCase().startsWith(dirPrefix))
+  const scoped = inside.length ? inside : matched
+  const tier = (file: T) => {
+    const lower = file.path.toLocaleLowerCase()
+    if (!rest) return lower.startsWith(dirPrefix) && lower.slice(dirPrefix.length).includes('/') ? 1 : 0
+    const name = lower.slice(lower.lastIndexOf('/') + 1)
+    return name.startsWith(rest) ? 0 : name.includes(rest) ? 1 : 2
+  }
+  return scoped.toSorted((a, b) => {
+    const aDepth = a.path.split('/').length
+    const bDepth = b.path.split('/').length
+    return tier(a) - tier(b) || aDepth - bDepth || Number(!a.directory) - Number(!b.directory)
+  })
 }
 
-export function useMentionFileSearch(context: FileContext | undefined, query: string) {
+export function useMentionFileSearch(context: FileContext | undefined, query: string, options?: { directories?: boolean }) {
   const api = useApi()
+  const includeDirectories = options?.directories === true
   const path = context && fileRoute(context, 'search')
   const harnessId = context?.kind === 'workspace' ? context.harnessId : undefined
-  const scope = path && api.scope + JSON.stringify([path, harnessId])
-  const key = path && api.scope + JSON.stringify([path, harnessId, query])
+  const scope = path && api.scope + JSON.stringify(includeDirectories ? [path, harnessId, true] : [path, harnessId])
+  const key = path && api.scope + JSON.stringify(includeDirectories ? [path, harnessId, query, true] : [path, harnessId, query])
   const held = useRef<{ scope: string; files: MentionFile[] } | undefined>(undefined)
   const [result, setResult] = useState<{ key: string; search: Search }>()
   const request = useRef<{ key: string; read(cursor?: string): void } | undefined>(undefined)
@@ -82,6 +110,7 @@ export function useMentionFileSearch(context: FileContext | undefined, query: st
             q: query,
             page: true,
             limit: PAGE_SIZE,
+            ...(includeDirectories ? { directories: true } : {}),
             ...(cursor ? { cursor } : {}),
           },
           signal: controller.signal,
@@ -95,14 +124,25 @@ export function useMentionFileSearch(context: FileContext | undefined, query: st
         )
           throw new MessageError(COPY.invalid)
         if (!cursor) shallow = page.shallow === true
-        const added = page.files.filter(file => {
-          if (!file || typeof file.name !== 'string' || file.name.length > 200 || !isFileMention({ root: file.root, path: file.path }))
-            return false
-          const fileKey = `${file.root}:${file.path}`
-          if (seen.has(fileKey)) return false
+        const added: MentionFile[] = []
+        for (const file of page.files) {
+          if (
+            !file
+            || typeof file.name !== 'string'
+            || file.name.length > 200
+            || (file.directory !== undefined && typeof file.directory !== 'boolean')
+            || (!includeDirectories && file.directory)
+          )
+            continue
+          const ref: FileMention = file.directory
+            ? { root: file.root, path: file.path, directory: true }
+            : { root: file.root, path: file.path }
+          if (!isFileReference(ref)) continue
+          const fileKey = `${ref.directory ? 'dir' : 'file'}:${ref.root}:${ref.path}`
+          if (seen.has(fileKey)) continue
           seen.add(fileKey)
-          return true
-        })
+          added.push({ ...ref, name: file.name, ...(file.ignored ? { ignored: true } : {}) })
+        }
         const files = [...search.files, ...added]
         const full = files.length >= MAX_LISTED_FILES
         publish({
@@ -126,15 +166,16 @@ export function useMentionFileSearch(context: FileContext | undefined, query: st
       }
     }
     request.current = { key, read: cursor => void read(cursor) }
-    // Opening the picker is an explicit request. Only debounce changes to the words being searched.
-    const timer = query ? setTimeout(() => void read(), 100) : undefined
-    if (!query) void read()
+    // Opening the picker or drilling into a folder is an explicit request. Only debounce changes to the words being searched.
+    const immediate = !query || (includeDirectories && query.endsWith('/'))
+    const timer = immediate ? undefined : setTimeout(() => void read(), 100)
+    if (immediate) void read()
     return () => {
       clearTimeout(timer)
       controller.abort()
       request.current = undefined
     }
-  }, [path, harnessId, query, key, scope, api])
+  }, [path, harnessId, query, key, scope, includeDirectories, api])
   const readMore = useCallback(
     (cursor?: string) => {
       if (request.current && request.current.key === key) request.current.read(cursor)

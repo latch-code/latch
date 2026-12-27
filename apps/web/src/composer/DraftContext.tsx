@@ -77,7 +77,7 @@ export function DraftContext({
                   : COPY.pending))
       return { name, how }
     }),
-    ...refs.map(ref => ({ name: ref.root + ':' + ref.path, how: COPY.file })),
+    ...refs.map(ref => ({ name: ref.root + ':' + ref.path + (ref.directory ? '/' : ''), how: COPY.file })),
     ...conversations.map(match => ({ name: match[2]!, how: COPY.conversation })),
     ...logs.map(log => ({ name: log.label, how: COPY.text })),
   ]

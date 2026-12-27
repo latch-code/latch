@@ -21081,7 +21081,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || canonicalJson(message.attachments?.map(ref => ref.id) ?? []) !== canonicalJson(input.attachmentIds ?? [])
         )
           throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入。')
-        if (canonicalJson(message.fileRefs ?? []) !== canonicalJson(input.fileRefs ?? [])) throw agentChatUnconfirmed()
+        if (
+          canonicalJson(
+            (message.fileRefs ?? []).map(({ root, path, directory }) => (directory ? { root, path, directory: true } : { root, path })),
+          )
+          !== canonicalJson(
+            (input.fileRefs ?? []).map(({ root, path, directory }) => (directory ? { root, path, directory: true } : { root, path })),
+          )
+        )
+          throw agentChatUnconfirmed()
         found = task.id
       }
       if (found) return { sessionId: found }
@@ -21826,7 +21834,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ? madeBundle.folders
                   : [{ id: 'default', path: madeBundle.primaryPath }]
             startRefs = await checkedFileMentions(
-              fileRefs.map(ref => ({ root: chosen.folders.length === 1 ? 'default' : ref.root, path: ref.path })),
+              fileRefs.map(ref => ({
+                root: chosen.folders.length === 1 ? 'default' : ref.root,
+                path: ref.path,
+                ...(ref.directory ? { directory: true as const } : {}),
+              })),
               wtMentionRoots,
               guardedPaths,
               home,
@@ -22454,7 +22466,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           prior.text !== input.prompt
           || prior.teamRequest !== input.teamRequest
           || canonicalJson(prior.attachments?.map(ref => ref.id) ?? []) !== canonicalJson(input.attachmentIds ?? [])
-          || canonicalJson(prior.fileRefs ?? []) !== canonicalJson(input.fileRefs ?? [])
+          || canonicalJson(
+            (prior.fileRefs ?? []).map(({ root, path, directory }) => (directory ? { root, path, directory: true } : { root, path })),
+          )
+            !== canonicalJson(
+              (input.fileRefs ?? []).map(({ root, path, directory }) => (directory ? { root, path, directory: true } : { root, path })),
+            )
           || (elsewhere && Boolean(prior.freshContext) !== Boolean(input.freshContext))
         )
           throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入。')

@@ -61,6 +61,7 @@ sources:
   - 修订 5 在飞书插件资产中区分 SSH 授权，并在审计中记录开启与关闭自动回复两种操作。
   - 修订 6 增加个人技能版本、使用记录与用户纠正意见。
   - 修订 7 保留项目历史身份，增加统筹交接、回答顺序、协作轮次与验收记录。
+  - 修订 8 在会话消息严格 `fileRefs` 记录中支持目录引用标记 `directory: true`。
 
 ### Host 的生命周期
 
@@ -133,5 +134,5 @@ sources:
 ### 会话文件
 
 - **内部文件、外部提及路径与本机编辑器。** 读取需 `view`（`work` 设备仅限打开会话提及路径，目录枚举与搜索需 `files` 或 `all`）。消息中以绝对路径、`~/` 或 `file:` 写出的会话目录外普通文件（上限 2,000 条，满后倒序扫描最多 4,194,304 UTF-16 码元复核）以单文件根 `outside-<hash>` 绑定真实路径与 `dev:ino` 只读打开：末段禁符号链接，严禁触碰数据/运行/程序目录、`CREDENTIAL_HOME_PATHS`、秘密文件、`~/.claude.json` 及 `CLI_FILE_HOMES`（`~/.codex`、`~/.claude` 等）下的登录凭据与数据库文件。访达显示、快速查看与白名单编辑器打开（`apps/desktop/src/editors.cjs`，仅在 `/Applications`、`~/Applications` 与 JetBrains Toolbox 核验 `CFBundleIdentifier`，需 1 秒内真实手势，先写 `file.editor` 审计，拒秘密文件、`.code-workspace` 等工程定义及 Xcode `Package.swift` / JetBrains Gradle 与 POM 文件，处理含 `:` 文件名防行号注入，以 `/usr/bin/open -a` 无 shell 启动）仅限本机 `host.sock`。
-- **共享 8ms 时钟的有界搜索（`files/grep.ts`、`gitignore.ts`、`loop-turn.ts`）。** 输入框文件名搜索采用浅层优先加后台全项目扫描（macOS 每根单递归监视器，其他系统每根 ≤ 32 / 全局 ≤ 256 个监视器，分页游标在内存绑定设备与目录身份保留 60 秒）。全文搜索不建索引、不调外部程序，仅做转义字面量线性扫描（上限 3 秒、5 万目录项、5,000 文件、64 MiB、单文件 1 MiB、500 行结果，跳过疑似密钥文件，计入远程设备每分钟读取额度并按 15 分钟窗口合并记 `file.view`）。所有遍历与单遍编译的 `.gitignore` 匹配共用 1ms 心跳时钟，实际同步占用满 8ms 即经定时器让出事件循环，被截断或不完整层的 `.gitignore` 条目一律保守按「已忽略」跳过并提示「N 项未核对」；本机与远程分设独立并发槽，已超时未退出的文件操作达 2 个时拒 429，单次搜索硬超时 10 秒返回 503 `file-grep-timeout` 防挂载点挂死。
+- **共享 8ms 时钟的有界搜索（`files/search.ts`、`grep.ts`、`gitignore.ts`、`loop-turn.ts`）。** 输入框文件名搜索采用浅层优先加后台全项目扫描（`@` 显式传 `directories: true` 时同步索引非敏感子目录并支持按目录前缀与多根 `root:dir/` 逐层下钻，默认不带该参数保持纯文件列表；macOS 每根单递归监视器，其他系统每根 ≤ 32 / 全局 ≤ 256 个监视器，分页游标在内存绑定设备与目录身份保留 60 秒）。全文搜索不建索引、不调外部程序，仅做转义字面量线性扫描（上限 3 秒、5 万目录项、5,000 文件、64 MiB、单文件 1 MiB、500 行结果，跳过疑似密钥文件，计入远程设备每分钟读取额度并按 15 分钟窗口合并记 `file.view`）。所有遍历与单遍编译的 `.gitignore` 匹配共用 1ms 心跳时钟，实际同步占用满 8ms 即经定时器让出事件循环，被截断或不完整层的 `.gitignore` 条目一律保守按「已忽略」跳过并提示「N 项未核对」；本机与远程分设独立并发槽，已超时未退出的文件操作达 2 个时拒 429，单次搜索硬超时 10 秒返回 503 `file-grep-timeout` 防挂载点挂死。
 - **脱敏诊断导出（`POST /link/api/diagnostics`）。** 仅限 `host.sock`（CLI 新建 `0600` 文件或桌面主进程保存面板，设备需 `admin`），先写 `diagnostics.exported` 审计。输出固定字段的版本、各 Harness 计数器、策略条数、最近 400 个分类诊断事件与 `NativeCloseLog`（最近 200 条手机连接按 `window-expired`、`window-replaced`、`idle-timeout`、`superseded`、`revoked`、`peer-closed` 等固定原因的关闭统计），隐去自定义 Harness ID、设备/项目/会话名、路径与已知秘密，绝不含对话、文件内容、记忆或凭据。

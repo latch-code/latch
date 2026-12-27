@@ -1,5 +1,5 @@
 import { isAbsolute, normalize, relative, resolve, sep } from 'node:path'
-import { isFileMention, type TaskDetail } from '@latch-code/protocol'
+import { isFileMention, isFileReference, type TaskDetail } from '@latch-code/protocol'
 import { parseReference, type FileRoot, type ResolvedFile } from './resolve.ts'
 import { outsideKey } from './outside.ts'
 
@@ -102,7 +102,7 @@ export function sessionReferences(
     if (full() || (wantedOutside && budget <= 0)) break
     outputRefs(message.outputs)
     for (const ref of (message.fileRefs ?? []).slice(0, 32)) {
-      if (!isFileMention(ref) || budget < ref.path.length || folders >= FOLDER_REFERENCE_LIMIT) continue
+      if (!isFileReference(ref) || budget < ref.path.length || folders >= FOLDER_REFERENCE_LIMIT) continue
       budget -= ref.path.length
       if (roots.some(root => root.id === ref.root)) keep(`${ref.root}\n${ref.path}`)
     }

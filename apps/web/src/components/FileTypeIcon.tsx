@@ -1,4 +1,4 @@
-import { Icon, type IconSize } from '@latch-code/ui'
+import { FolderGlyph, Icon, type IconSize } from '@latch-code/ui'
 import { fileNameIcon, referenceIcon, withoutPosition } from '../fileReference.ts'
 import { lookupMaterialIcon, materialSprite } from './fileTypeIcons.ts'
 
@@ -19,8 +19,19 @@ export function preloadFileTypeIcons(): Promise<void> {
   return spriteWarmed
 }
 
-/** Mentions name a literal file. References in replies may also name a folder or a source location. */
-export function FileTypeIcon({ path, mention = false, size = 14 }: { path: string; mention?: boolean; size?: IconSize }) {
+/** Mentions name a literal file or directory. References in replies may also name a folder or a source location. */
+export function FileTypeIcon({
+  path,
+  directory = false,
+  mention = false,
+  size = 14,
+}: {
+  path: string
+  directory?: boolean
+  mention?: boolean
+  size?: IconSize
+}) {
+  if (directory) return <Icon icon={FolderGlyph} size={size} />
   const filePath = mention ? path : withoutPosition(path).replace(/\/+$/u, '')
   const icon = mention || !path.trim().endsWith('/') ? lookupMaterialIcon(filePath) : undefined
   if (!icon) return <Icon icon={mention ? fileNameIcon(path.slice(path.lastIndexOf('/') + 1)) : referenceIcon(path)} size={size} />
