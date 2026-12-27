@@ -45,7 +45,7 @@ export const LEVEL_COPY = defineCopy(
       defaults: ['按默认配置派出代码会话，不先出任务卡。', '团队分工、换配置、放宽编辑权限时还是先问你。'],
     },
     press: '提交、推送、开 PR 要你按一下，合并 PR 永远要你来。',
-    unasked: '没先问你',
+    unasked: '派出时未询问',
   },
   {
     group: 'Autonomy',
@@ -98,7 +98,7 @@ export const LEVEL_COPY = defineCopy(
       ],
     },
     press: 'Commit, push and open a PR need your press. Merging a PR is always yours.',
-    unasked: 'Started unasked',
+    unasked: 'Dispatched without asking',
   },
 )
 

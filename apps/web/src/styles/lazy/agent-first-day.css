@@ -147,6 +147,12 @@
     max-width: min(560px, var(--content-width));
     grid-template-columns: minmax(0, 1fr);
   }
+  .agent-chat-results + .agent-opening {
+    max-width: var(--content-width);
+  }
+  .agent-chat-results + .agent-opening .agent-opening-more > .ui-fold-header {
+    min-height: max(44px, var(--touch));
+  }
   .agent-opening .agent-opening-turn {
     grid-template-columns: minmax(0, 1fr);
     justify-items: center;

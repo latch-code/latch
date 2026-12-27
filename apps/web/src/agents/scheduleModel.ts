@@ -1,5 +1,6 @@
 import {
   INTERVAL_HOURS,
+  looksSecret,
   type Automation,
   type AutomationConfig,
   type AutomationDetail,
@@ -102,6 +103,30 @@ export function newScheduleDraft(): ScheduleDraft {
   return { ...NEW_SCHEDULE }
 }
 
+/** Never fall back to an older request or infer a recurring instruction from an assistant or relayed turn. */
+export function lastScheduleInput(summary: Pick<TaskSummary, 'runId' | 'runOutcome' | 'status'>, messages: readonly Message[]) {
+  if (summary.status !== 'idle' || summary.runOutcome !== 'completed' || !summary.runId) return undefined
+  const message = messages.findLast(row => row.role === 'user')
+  if (!message || message.turnId !== summary.runId || !message.turn?.endedAt || message.personalChatInput !== 'direct') return undefined
+  if (
+    message.origin
+    || message.steered
+    || message.teamRequest
+    || message.imported
+    || message.importContext
+    || message.accountSeed
+    || message.forkContext
+    || message.nativeFork
+    || message.clipped?.length
+    || message.attachments?.length
+    || message.fileRefs?.length
+  )
+    return undefined
+  const text = message.text.trim()
+  if (!text || text.length > 16_000 || looksSecret(text) || /[\p{Cf}\p{Surrogate}]/u.test(text) || /^[/@]/u.test(text)) return undefined
+  return text
+}
+
 export function scheduleDraftOf(
   automation: Pick<Automation, 'name' | 'schedule' | 'projectId' | 'prompt' | 'notify' | 'quietWhenIdle'>,
 ): ScheduleDraft {
@@ -183,6 +208,8 @@ export function whenWords(at: string, now = Date.now()): string {
   return COPY.date(date, clock, date.getFullYear() !== today.getFullYear())
 }
 
+const needsReview = (run: AutomationRun) => run.state === 'unknown' || run.state === 'failed' || run.state === 'interrupted'
+
 /** The Host's run records and next times, with waiting sessions already represented by decision cards. */
 export function scheduleOverview(
   automations: readonly AutomationSummary[] = [],
@@ -196,10 +223,11 @@ export function scheduleOverview(
       const run = automation.lastRun
       if (!run || run.trigger !== 'schedule' || (run.sessionId && waiting.has(run.sessionId))) return []
       if (removed(automation) && run.state !== 'unknown') return []
+      if (run.state === 'completed' && run.quiet) return []
       if (run.state === 'running' || run.state === 'waiting' || run.state === 'missed' || run.state === 'skipped') return []
       return [{ automation, run }]
     })
-    .toSorted((a, b) => b.run.at.localeCompare(a.run.at))
+    .toSorted((a, b) => Number(needsReview(b.run)) - Number(needsReview(a.run)) || b.run.at.localeCompare(a.run.at))
   const upcoming = automations
     .flatMap(automation =>
       automation.enabled && automation.nextRunAt && !removed(automation) ? [{ automation, at: automation.nextRunAt }] : [],

@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSkillUse, TaskDetail } from '@latch-code/protocol'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import { useTopicLearning } from '../src/agents/TopicLearning.tsx'
 import { useLearningWrites } from '../src/agents/useLearningWrites.ts'
+import { useScheduleCreation } from '../src/agents/useScheduleCreation.ts'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import { bindAllAuthorities } from '../src/core/authorityRegistry.ts'
 import { storageScope } from '../src/core/apiHost.ts'
@@ -24,9 +25,15 @@ const settled = vi.fn()
 let root: Root
 let container: HTMLDivElement
 let writes: ReturnType<typeof useLearningWrites>
+let creation: ReturnType<typeof useScheduleCreation>
 
 function Profile({ owner, device, allowed }: { owner: string; device: string; allowed: boolean }) {
-  writes = useLearningWrites(owner, device, allowed, settled)
+  const learning = useLearningWrites(owner, device, allowed, settled)
+  const schedule = useScheduleCreation(owner, device, allowed, settled)
+  useLayoutEffect(() => {
+    writes = learning
+    creation = schedule
+  }, [learning, schedule])
   return null
 }
 
@@ -324,6 +331,97 @@ describe('skill assessments and restores awaiting a Host receipt', () => {
     expect(api).toHaveBeenCalledOnce()
     await show()
     await act(async () => writes.abandonLearning())
+    expect(localStorage.getItem(key)).toBeNull()
+  })
+})
+
+const pendingKey = () => Object.keys(localStorage).find(key => key.startsWith('latch.agent-schedule.'))!
+
+describe('schedule creation awaiting a Host receipt', () => {
+  const data = {
+    customAgentId: agent,
+    name: '每日回归',
+    prompt: '检查上次未通过的用例',
+    projectId: 'private-project',
+    schedule: { kind: 'weekdays', time: '09:00' },
+    notify: true,
+  }
+  const create = () => creation.run('automation:new', 'automations', 'POST', data)
+
+  it('keeps only the receipt marker, separates owners, and replays the original request after closing the profile', async () => {
+    await show()
+    api.mockRejectedValueOnce(new ApiTimeoutError()).mockResolvedValueOnce({ id: 'saved' })
+    await act(async () => {
+      await create()
+    })
+    expect(creation.held).toBe(true)
+    expect(writes.held).toBe(false)
+    const key = pendingKey()
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+      scope: key,
+      key: 'automation:new',
+      body: { requestId: creation.state?.write.body.requestId },
+      privateNote: true,
+    })
+    const stale = creation
+    await close()
+    await show('general')
+    expect(creation.state).toBeNull()
+    await show(agent, deviceId, true, fakeHostApi('b'.repeat(52)))
+    expect(creation.state).toBeNull()
+    await show(agent, deviceId, false)
+    expect(creation.state).toBeNull()
+    await act(async () => {
+      await stale.abandonPending()
+      await stale.retry()
+      await create()
+    })
+    expect(api).toHaveBeenCalledOnce()
+    await show()
+    expect(creation.held).toBe(true)
+    await act(async () => {
+      creation.clear()
+      await create()
+      await creation.retry()
+    })
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(api.mock.calls[0]).toEqual(api.mock.calls[1])
+    expect(api.mock.calls[1]?.[1]?.body).toMatchObject(data)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(creation.held).toBe(false)
+  })
+
+  it('does not reconstruct a recurring prompt from a missing private body or modified browser storage', async () => {
+    await show()
+    await act(async () => {
+      await creation.run('automation:new', 'other', 'POST', data)
+      await creation.run('automation:new', 'automations', 'POST', { ...data, customAgentId: 'general' })
+      await creation.run('automation:new', 'automations', 'PUT', data)
+    })
+    expect(api).not.toHaveBeenCalled()
+    api.mockRejectedValueOnce(new ApiTimeoutError())
+    await act(async () => {
+      await create()
+    })
+    const key = pendingKey()
+    const marker = JSON.parse(localStorage.getItem(key)!)
+    await close()
+    bindAllAuthorities('other-authority')
+    for (const record of [marker, { ...marker, privateNote: false, body: { ...data, ...marker.body } }]) {
+      localStorage.setItem(key, JSON.stringify(record))
+      await show()
+      expect(creation.state).toMatchObject({ kind: 'unknown', unreplayable: true })
+      await act(async () => {
+        await creation.retry()
+        await create()
+      })
+      await close()
+    }
+    expect(api).toHaveBeenCalledOnce()
+    await show()
+    await act(async () => {
+      expect(await creation.abandonPending()).toBe(true)
+    })
     expect(localStorage.getItem(key)).toBeNull()
   })
 })

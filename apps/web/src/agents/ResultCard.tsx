@@ -58,7 +58,7 @@ export function ResultCard({
   /** Absent when files cannot be opened on this device. */
   onOpenFile?: ((file: { root: string; path: string }) => void) | undefined
   /** A failure's one next step (重试 is 立即运行), where this device can take it. */
-  nextStep?: { label: string; run: () => void; busy?: boolean; notice?: ReactNode } | undefined
+  nextStep?: { label: string; run: () => void; busy?: boolean; disabled?: boolean; dialog?: boolean; notice?: ReactNode } | undefined
 }) {
   const [open, setOpen] = useState(false)
   const outcome = outcomeWord(result.outcome)
@@ -134,14 +134,20 @@ export function ResultCard({
         )}
         {(onOpenRun || nextStep) && (
           <div className="schedule-result-actions">
-            {nextStep && (
-              <Button size="xs" loading={nextStep.busy === true} onClick={nextStep.run}>
-                {nextStep.label}
+            {onOpenRun && (
+              <Button size="xs" variant={nextStep?.dialog ? 'outline' : 'ghost'} onClick={onOpenRun}>
+                {COPY.openRun}
               </Button>
             )}
-            {onOpenRun && (
-              <Button size="xs" variant="ghost" onClick={onOpenRun}>
-                {COPY.openRun}
+            {nextStep && (
+              <Button
+                size="xs"
+                variant={nextStep.dialog ? 'ghost' : 'outline'}
+                aria-haspopup={nextStep.dialog ? 'dialog' : undefined}
+                disabled={nextStep.disabled}
+                loading={nextStep.busy === true}
+                onClick={nextStep.run}>
+                {nextStep.label}
               </Button>
             )}
           </div>

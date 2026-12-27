@@ -645,6 +645,7 @@ test('only an authorized person can rate an actual settled skill use, with one r
         owner: agent.id,
         skillId: skill.id,
         name: '新版回归检查',
+        changed: ['name'],
         version: 2,
         origin: 'manual',
         revision: agent.revision + 1,

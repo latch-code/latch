@@ -7,7 +7,7 @@ import type { AgentLearning, AppSnapshot, CustomAgent, CustomAgentDetail, Memory
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
@@ -20,6 +20,7 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   expect((await owner.confirmed(`devices/${id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
   await page.reload()
   await connected(page)
+  return id
 }
 
 const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
@@ -444,6 +445,7 @@ it('shapes persona and 身份.md, edits shared 关于你 without 通用, filters
 it('shows how a personal skill was learned, used and rated across versions, and restores the old method', async () => {
   await mkdir(OUT, { recursive: true })
   const skill = { name: '发布前检查', description: '每次发布前核对测试报告', content: '先核对失败用例。' }
+  const selfChecks: string[] = []
   const host = await startTestHost({
     providerId: 'learning-model',
     plugins: [
@@ -460,6 +462,19 @@ it('shows how a personal skill was learned, used and rated across versions, and 
             async *stream({ messages, tools }) {
               const last = messages.at(-1)!
               const improve = messages.findLast(m => m.role === 'user')?.content.includes('改进步骤')
+              // An ordinary next task has no correction in its prompt. Only the live tool result can trigger a self-check.
+              const regression = last.role === 'tool' && last.content.includes('"reviewReason":"regression"')
+              if (regression && last.content.includes('"action":"apply"')) {
+                selfChecks.push(last.content)
+                yield {
+                  type: 'tool-call',
+                  call: { id: randomUUID(), name: 'use_personal_skill', arguments: { action: 'history', name: skill.name } },
+                }
+                yield { type: 'finish', reason: 'tool-calls' }
+                return
+              }
+              const feedback = regression && last.content.includes('"action":"history"') && last.content.includes('"evidenceOnly":true')
+              if (feedback) selfChecks.push(last.content)
               const propose =
                 improve
                 && last.role === 'tool'
@@ -490,7 +505,8 @@ it('shows how a personal skill was learned, used and rated across versions, and 
                 .join('\n')
               const report = { failed: '支付用例', previous: 20, current: 30 }
               const findings = []
-              if (procedure.includes('先核对失败用例')) findings.push(`${report.failed}失败`)
+              if (procedure.includes('先核对失败用例') || (feedback && last.content.includes('遗漏支付模块的失败用例')))
+                findings.push(`${report.failed}失败`)
               if (procedure.includes('再比对耗时变化'))
                 findings.push(`耗时增加 ${Math.round((report.current / report.previous - 1) * 100)}%`)
               yield { type: 'text', text: improve ? '请确认改进建议。' : findings.join('，') || '未取得检查步骤' }
@@ -536,7 +552,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await stillMotion(context)
     const page = await context.newPage()
     page.setDefaultTimeout(10000)
-    await fullScopeBrowser(page, host, owner, '学习记录')
+    const deviceId = await fullScopeBrowser(page, host, owner, '学习记录')
     const reads: string[] = []
     page.on('request', request => {
       if (request.method() === 'GET' && request.url().endsWith('/custom-agents/learning-overview')) reads.push('overview')
@@ -637,6 +653,32 @@ it('shows how a personal skill was learned, used and rated across versions, and 
           .getByRole('navigation', { name: width === 390 ? '主导航' : '工作台导航', exact: true })
           .getByRole('button', { name: '我的 Agent', exact: true })
           .click()
+        const boundary = view.getByRole('region', { name: '最近的技能' }).locator('[data-skill-update]')
+        await boundary.getByText('上版末次 · 返工后通过 → 新版首次 · 一次通过', { exact: true }).waitFor()
+        const summaryText = await boundary.innerText()
+        expect(summaryText).toContain('更新了步骤')
+        expect(summaryText).toContain('对照两次任务')
+        const draft = view.getByRole('group', { name: '任务草稿', exact: true })
+        const draftInput = draft.getByRole('textbox', { name: '任务草稿', exact: true })
+        expect(await draft.locator('.agent-draft-owner').innerText()).toContain(agent.name)
+        expect(await draftInput.getAttribute('placeholder')).toBe('下一步想做什么？')
+        expect(await draftInput.getAttribute('aria-description')).toBe('写给' + agent.name)
+        expect(summaryText).toContain('一次通过 1 / 1')
+        expect(summaryText).not.toMatch(/百分点|要核对前后两次耗时|再比对耗时变化|%/u)
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await view.emulateMedia({ colorScheme })
+          await motionEnded(view)
+          await noHorizontalOverflow(view)
+          await view.screenshot({ path: OUT + '/first-use-' + width + '-' + colorScheme + '.png' })
+        }
+        if (width === 768) {
+          await boundary.click()
+          const records = view.getByRole('tabpanel', { name: '技能记录', exact: true })
+          await records.getByText('新版首次采用', { exact: true }).waitFor()
+          await records.getByText('上版末次', { exact: true }).waitFor()
+          await records.getByText('要核对前后两次耗时', { exact: true }).waitFor()
+          await view.getByRole('button', { name: '关闭资料', exact: true }).click()
+        }
         await view.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
         await view
           .getByRole('group', { name: '本轮采用的技能' })
@@ -707,12 +749,17 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     for (const reason of ['缺少耗时对比', '应标出增加的时间']) await panel.getByText(reason, { exact: true }).waitFor()
     expect(await panel.innerText()).not.toContain('要核对前后两次耗时')
     const captureLearning = async (scene: string, region: Locator, action: Locator) => {
-      for (const [width, height] of [
-        [390, 844],
-        [768, 1024],
-        [1440, 900],
+      // The profile moves its existing DOM into a sheet on phones. Hit-test only after the target slot has mounted.
+      const profileAction = scene.startsWith('skills-') ? await action.elementHandle() : null
+      for (const [width, height, viewport] of [
+        [390, 844, 'phone'],
+        [768, 1024, 'tablet'],
+        [1440, 900, 'desktop'],
       ] as const) {
         await page.setViewportSize({ width, height })
+        await page.locator(`.app-shell[data-viewport="${viewport}"]`).waitFor()
+        await settleShell(page)
+        if (profileAction) expect(await action.evaluate((el, previous) => el === previous, profileAction)).toBe(true)
         await reachable(action)
         for (const colorScheme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme })
@@ -721,6 +768,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
           await page.screenshot({ path: `${OUT}/${scene}-${width}-${colorScheme}.png`, animations: 'disabled' })
         }
       }
+      await profileAction?.dispose()
     }
     const repeated = filters.getByRole('button', { name: '多次返工 1 版', exact: true })
     await captureLearning('skills-review', filters, repeated)
@@ -831,6 +879,41 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await expect.poll(() => update.innerText()).toContain('较上版下降 60 个百分点')
     for (const text of ['对照上版', '一次通过 0 / 3', '返工后通过 2 次', '未通过 1 次']) expect(await update.innerText()).toContain(text)
     expect(await update.innerText()).not.toContain('遗漏支付模块的失败用例')
+    expect(await update.innerText()).toContain('V3 一次通过 3 / 5')
+    expect(await update.innerText()).toContain('更新了步骤')
+    await captureLearning('overview-comparison', recent, update)
+    expect(selfChecks).toEqual([])
+    await place(page, 'Code').click()
+    await update.waitFor({ state: 'hidden' })
+    reads.length = 0
+    const beforeUses = (await history()).uses.length
+    await ask('核对下一份发布报告')
+    expect(selfChecks).toHaveLength(2)
+    expect(selfChecks[0]).not.toContain('遗漏支付模块的失败用例')
+    expect(selfChecks[1]).toContain('遗漏支付模块的失败用例')
+    expect(await answer()).toBe('支付用例失败，耗时增加 50%')
+    const after = await history()
+    expect(after.current.version).toBe(4)
+    expect(after.uses).toHaveLength(beforeUses + 1)
+    expect(after.uses[0]?.assessment).toBeUndefined()
+    // A hidden overview must drop stale data and not fetch the new version until opened.
+    await expect.poll(() => page.locator('[data-skill-update]').count()).toBe(0)
+    await rateLatest(4, 'passed')
+    expect(reads.filter(item => item !== 'references')).toEqual([])
+    await place(page, '我的 Agent').click()
+    await expect.poll(() => update.innerText()).toContain('一次通过 1 / 4')
+    expect(await page.locator('.agents-home [data-agent-overview-draft]').count()).toBe(1)
+    expect(await update.innerText()).toContain('下降 35 个百分点')
+    await captureLearning('overview-recheck', recent, update)
+    const readCount = reads.filter(item => item === 'overview').length
+    await place(page, 'Code').click()
+    await update.waitFor({ state: 'hidden' })
+    expect((await owner.confirmed('devices/' + deviceId, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
+    await expect.poll(() => page.locator('[data-skill-update]').count()).toBe(0)
+    await place(page, '我的 Agent').click()
+    await page.getByText('这台设备看不到 Agent', { exact: true }).first().waitFor()
+    expect(await page.locator('[data-skill-update]').count()).toBe(0)
+    expect(reads.filter(item => item === 'overview')).toHaveLength(readCount)
   } finally {
     await browser.close()
     await host.close()

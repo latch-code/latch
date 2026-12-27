@@ -96,13 +96,10 @@ export function replyPreview(result: Pick<ScheduleResult, 'reply' | 'replyTrunca
   return { short, more: short !== reply }
 }
 
-/** The schedule editor opened from a schedule proposal: saving it creates the schedule and marks the proposal. */
-export interface SchedulePrefill {
-  proposalId: string
-  draft: ScheduleDraft
-  /** It was proposed after the Agent may have read outside content. */
-  external: boolean
-}
+/** Only a real Agent proposal may be marked as accepted when a schedule is saved. */
+export type SchedulePrefill =
+  | { draft: ScheduleDraft; proposalId: string; external: boolean }
+  | { draft: ScheduleDraft; source: 'blank' | 'template' }
 
 /** 想定时：<name> · <when>. */
 export function scheduleProposalLine(proposal: Pick<MemoryProposal, 'schedule'>): string {

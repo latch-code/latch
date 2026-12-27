@@ -71,6 +71,8 @@ export interface MyAgentTarget {
   work?: 'code' | 'collaboration'
   /** Optional starting template ID when `id === 'new'`. */
   template?: string
+  /** A local Agent whose visible duty pre-fills the new-Agent page. No private instructions or permissions in the route. */
+  roleFrom?: string
   /** A new topic: the next message starts a new session of the Agent instead of continuing the current one. */
   topic?: 'new'
 }

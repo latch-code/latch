@@ -95,6 +95,54 @@ async function fixture() {
 }
 
 describe('result cards', () => {
+  test('retries only the latest failed result on the reviewed schedule and replays an accepted request first', async () => {
+    const { f, service } = await fixture()
+    const { value } = await service.create(definition(), actor)
+    f.outcome = 'interrupted'
+    await service.runNow(value.id, { requestId: randomUUID() }, actor)
+    await service.tick()
+    const first = service.results()[0]
+    const retry = { requestId: randomUUID(), fromResult: { id: first.id, baseRevision: value.revision } }
+    const changed = { status: 409, code: 'automation-changed' }
+    await expect(
+      service.runNow(value.id, { ...retry, fromResult: { ...retry.fromResult, baseRevision: value.revision + 1 } }, actor),
+    ).rejects.toMatchObject(changed)
+    await expect(
+      service.runNow(value.id, { ...retry, fromResult: { ...retry.fromResult, id: 'res_' + '0'.repeat(40) } }, actor),
+    ).rejects.toMatchObject(changed)
+    expect(f.start).toHaveBeenCalledTimes(1)
+    // Both attempts start at the same clock reading. Only the result ID and session distinguish them.
+    f.outcome = 'failed'
+    await service.runNow(value.id, retry, actor)
+    await service.tick()
+    const second = service.results()[1]
+    expect(second.outcome).toBe('failed')
+    expect(second.id).not.toBe(first.id)
+    await expect(service.runNow(value.id, { ...retry, requestId: randomUUID() }, actor)).rejects.toMatchObject(changed)
+    expect(f.start).toHaveBeenCalledTimes(2)
+    const updated = await service.patch(
+      value.id,
+      {
+        requestId: randomUUID(),
+        baseRevision: value.revision,
+        customAgentId: 'agt_00000000-0000-4000-8000-000000000002',
+      },
+      actor,
+    )
+    await expect(
+      service.runNow(
+        value.id,
+        {
+          requestId: randomUUID(),
+          fromResult: { id: second.id, baseRevision: updated.value.revision },
+        },
+        actor,
+      ),
+    ).rejects.toMatchObject(changed)
+    await service.runNow(value.id, retry, actor)
+    expect(f.start).toHaveBeenCalledTimes(2)
+  })
+
   test('a run that settles is delivered once into the current topic, also across a restart', async () => {
     const { f, service } = await fixture()
     const { value } = await service.create(definition(), actor)

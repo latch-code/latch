@@ -21,7 +21,7 @@ import type {
   TaskDetail,
   TaskMode,
 } from '@latch-code/protocol'
-import { GENERAL_AGENT_ID, MODEL_EFFORT } from '@latch-code/protocol'
+import { GENERAL_AGENT_ID, MODEL_EFFORT, isLatestScheduleFailure } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, timedSync, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
@@ -221,7 +221,10 @@ const patchSchema = z.strictObject({
   baseRevision: revision,
 })
 const enableSchema = z.strictObject({ requestId: rid, baseRevision: revision, enabled: z.boolean() })
-const runRequestSchema = z.strictObject({ requestId: rid })
+const runRequestSchema = z.strictObject({
+  requestId: rid,
+  fromResult: z.strictObject({ id: resultSchema.shape.id, baseRevision: revision }).optional(),
+})
 type State = z.infer<typeof stateSchema>
 type Row = z.infer<typeof row>
 
@@ -714,6 +717,13 @@ export class Automations {
       state => {
         const item = this.find(state, key)
         if (item.attempt) throw this.busy()
+        // The receipt lookup precedes this check. A fresh request cannot repeat work another device already retried.
+        if (data.fromResult) {
+          this.revision(item.automation, data.fromResult.baseRevision)
+          const latest = state.results.findLast(card => card.automationId === key)
+          if (!latest || latest.id !== data.fromResult.id || !isLatestScheduleFailure(item.automation, latest))
+            throw new AppError(409, 'automation-changed', '这条结果已不是当前可重试的运行，请查看最新的运行记录。')
+        }
         if (this.atLimit(state))
           throw new AppError(409, 'automation-limit-running', `已有 ${MAX_ATTEMPTS} 个定时任务在运行，请等它们结束。`)
         const definition = configOf(item.automation)

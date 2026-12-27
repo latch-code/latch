@@ -591,8 +591,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
 
           await roster.locator(`[data-agent-id="${onCall.id}"]`).click()
           const acpProfile = await openProfile(page, onCall.name)
-          // The empty profile first opens the schedule list, then its creation form.
-          await acpProfile.getByRole('button', { name: '新建定时', exact: true }).click()
+          // One click must reach the editable form even for an external Agent.
           await acpProfile.getByRole('button', { name: '新建定时', exact: true }).click()
           const schedule = acpProfile.getByRole('form', { name: '新建定时任务', exact: true })
           await schedule.getByRole('radio', { name: '间隔', exact: true }).click()
@@ -1091,6 +1090,16 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         const requests = notice.locator('[data-delegated-session]')
         await summary.press('ArrowDown')
         await expect.poll(() => requests.count()).toBe(4)
+        const warning = notice.locator('.agent-shared-warning[data-secure]')
+        expect(await warning.count()).toBe(1)
+        expect(await warning.innerText()).toContain('高风险')
+        expect(await warning.innerText()).toContain('ui_gate_tool')
+        expect(await notice.innerText()).not.toContain('deploy preview')
+        expect(await toggle.innerText()).toContain('全部待处理')
+        for (const request of await requests.all()) {
+          expect(await request.getAttribute('aria-describedby')).toBe(await warning.getAttribute('id'))
+          expect(await request.innerText()).toContain('查看原请求')
+        }
         const focused = (item: Locator) => item.evaluate(el => el === document.activeElement)
         await expect.poll(() => focused(requests.first())).toBe(true)
         await page.keyboard.press('End')

@@ -19,6 +19,7 @@ const LIMIT = 3
 const COPY = defineCopy(
   {
     tasks: '活跃任务',
+    allWaiting: '全部待处理',
     needs: (n: number) => `${formatNumber(n)} 项待处理`,
     review: '待审批',
     answer: '待回答',
@@ -30,6 +31,7 @@ const COPY = defineCopy(
   },
   {
     tasks: 'Active tasks',
+    allWaiting: 'All need review',
     needs: (n: number) => `${formatNumber(n)} to review`,
     review: 'Approval',
     answer: 'Question',
@@ -90,7 +92,11 @@ export function AgentActiveTasks({ shell, owner, items, frozen, storageKey }: Pr
         <span>
           {COPY.tasks} {formatNumber(items.length)}
         </span>
-        {frozen ? <span>{COPY.last}</span> : attention > 0 && <span className="agent-live-wait">{COPY.needs(attention)}</span>}
+        {frozen ? (
+          <span>{COPY.last}</span>
+        ) : (
+          attention > 0 && <span className="agent-live-wait">{attention === items.length ? COPY.allWaiting : COPY.needs(attention)}</span>
+        )}
       </button>
       <div id={panel} hidden={!expanded}>
         {expanded
@@ -119,7 +125,7 @@ export function AgentActiveTasks({ shell, owner, items, frozen, storageKey }: Pr
                     <VisibleText text={title} />
                   </span>
                   <span className="agent-live-detail">
-                    {project && (
+                    {project && workspace.id !== 'default' && (
                       <span>
                         <VisibleText text={project} />
                       </span>

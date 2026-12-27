@@ -54,7 +54,7 @@ const AUTOMATION = /^\/link\/api\/automations\/(auto_[a-f0-9-]{36})(?:\/(enabled
 /** 定时任务. Any device that may read agents may read these, and may change them as far as its own start limits reach. */
 export function createAutomationRoutes(_context: RouteContext, deps: AutomationRouteDeps): RouteModule {
   return {
-    features: () => ({ automations: true }) satisfies HostFeatures,
+    features: () => ({ automations: true, automationResultRetry: true }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
       if (path !== '/link/api/automations' && !path.startsWith('/link/api/automations/')) return false
       const actor = deps.access(caller, method !== 'GET'),

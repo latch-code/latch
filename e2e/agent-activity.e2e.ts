@@ -16,7 +16,8 @@ import type {
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-activity'
@@ -171,7 +172,7 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
     await motionEnded(page)
     await page.screenshot({ path: `${OUT}/editor-prefilled-1440-light.png` })
     // Under the default unattended ceiling (L3) the added Harness may run schedules, so saving creates it switched on.
-    await form.getByRole('button', { name: '创建', exact: true }).click()
+    await form.getByRole('button', { name: '创建并启用', exact: true }).click()
     await expect.poll(async () => (await owner.json<AutomationList>('automations')).automations.length).toBe(2)
     const created = (await owner.json<AutomationList>('automations')).automations.find(item => item.name === '晚间精选')!
     expect(created).toMatchObject({
@@ -292,16 +293,145 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
         const other = await fresh.newPage()
         other.setDefaultTimeout(20_000)
         await fullScopeBrowser(other, host, owner, `周报 ${width} ${scheme}`)
+        const interruptRead = width === 390 && scheme === 'dark'
+        let reads = 0
+        let release: (() => void) | undefined
+        if (interruptRead) {
+          const hold = new Promise<void>(resumeRead => {
+            release = resumeRead
+          })
+          await other.route(`**/custom-agents/${weekly.id}/results`, async route => {
+            reads++
+            if (reads !== 1) return route.continue()
+            await hold
+            await route.abort('failed')
+          })
+        }
         await openConversation(other, width, '周报')
+        if (interruptRead) {
+          try {
+            await other.getByText('正在读取定时结果…', { exact: true }).waitFor()
+            expect(await other.locator('.agent-opening-greeting').count()).toBe(0)
+            await other.screenshot({ path: OUT + '/waiting-loading-390-dark.png', animations: 'disabled' })
+          } finally {
+            release?.()
+          }
+          await other.getByText('定时结果暂时无法读取', { exact: true }).waitFor()
+          expect(await other.getByRole('button', { name: '立即运行', exact: true }).count()).toBe(0)
+          const retry = other.getByRole('button', { name: '重新读取', exact: true })
+          await reachable(retry)
+          expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+          await other.screenshot({ path: OUT + '/waiting-retry-390-dark.png', animations: 'disabled' })
+          await retry.press('Enter')
+        }
         const failed = other.getByRole('group', { name: '定时结果：周报汇总' })
         await failed.getByText('已中断').waitFor()
+        if (interruptRead) expect(reads).toBe(2)
         await failed.getByText(/进程意外退出/u).waitFor()
         await failed.getByRole('button', { name: '立即运行', exact: true }).waitFor()
         await motionEnded(other)
+        // Check the initial view. Scrolling an off-screen card into view would hide an opening that buried the failure.
+        expect(
+          await failed.evaluate(result => {
+            const body = result.closest('.agent-chat-body')!
+            const frame = body.getBoundingClientRect()
+            const rect = result.getBoundingClientRect()
+            return body.scrollTop === 0 && rect.top >= frame.top && rect.bottom <= frame.bottom + 1
+          }),
+        ).toBe(true)
         await noHorizontalOverflow(other)
+        const examples = other.getByRole('button', { name: '消息示例与设置', exact: true })
+        expect(await examples.getAttribute('aria-expanded')).toBe('false')
+        const inspect = failed.getByRole('button', { name: '打开运行', exact: true })
+        const restart = failed.getByRole('button', { name: '立即运行', exact: true })
+        await reachable(inspect)
+        await reachable(restart)
+        if (width < 768) {
+          for (const action of [inspect, restart, examples]) expect((await action.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+        }
+        expect(await inspect.evaluate(button => button.parentElement?.querySelector('button') === button)).toBe(true)
         await other.screenshot({ path: `${OUT}/waiting-failed-${width}-${scheme}.png` })
+        expect(await restart.getAttribute('aria-haspopup')).toBe('dialog')
+        await restart.press('Enter')
+        const question = other.getByRole('dialog', { name: '再运行一次？', exact: true })
+        await question.getByText(/上次可能已执行了部分操作/u).waitFor()
+        expect(await question.innerText()).toContain('周报汇总')
+        const cancel = question.getByRole('button', { name: '取消', exact: true })
+        await motionEnded(other)
+        await reachable(cancel)
+        await reachable(question.getByRole('button', { name: '再运行一次', exact: true }))
+        await noHorizontalOverflow(other)
+        await other.screenshot({ path: `${OUT}/confirm-run-${width}-${scheme}.png` })
+        if (scheme === 'light') await cancel.click()
+        else await other.keyboard.press('Escape')
+        await question.waitFor({ state: 'hidden' })
+        await expect.poll(() => restart.evaluate(button => button === document.activeElement)).toBe(true)
+        if (width === 320 && scheme === 'light') {
+          await examples.press('Enter')
+          const sample = other.locator('[data-opening="schedule-last"]')
+          await sample.click()
+          const draft = other.getByRole('textbox', { name: '给周报发消息', exact: true })
+          await expect.poll(() => promptValue(draft)).toContain('「周报汇总」上次运行得怎么样')
+          expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[weekly.id]?.state).toBe('empty')
+        }
         await fresh.close()
       }
+    expect((await owner.json<AutomationDetail>(`automations/${failing.id}`)).runs).toHaveLength(1)
+
+    // The Host starts a second run, but its successful response never reaches this page.
+    const loss = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    await stillMotion(loss)
+    const retryPage = await loss.newPage()
+    retryPage.setDefaultTimeout(12_000)
+    await fullScopeBrowser(retryPage, host, owner, '手动复核周报')
+    const sends: string[] = []
+    await retryPage.route(`**/link/api/automations/${failing.id}/run`, async route => {
+      const body = route.request().postDataJSON()
+      expect(body.fromResult).toEqual({ id: expect.stringMatching(/^res_/u), baseRevision: failing.revision })
+      sends.push(String(body.requestId))
+      const response = await route.fetch()
+      expect(response.status()).toBe(202)
+      if (sends.length === 1) return route.abort('timedout')
+      return route.fulfill({ response })
+    })
+    await openConversation(retryPage, 1440, '周报')
+    const original = retryPage.getByRole('group', { name: '定时结果：周报汇总' })
+    await original.getByRole('button', { name: '立即运行', exact: true }).click()
+    const confirm = retryPage.getByRole('dialog', { name: '再运行一次？' })
+    await confirm.waitFor()
+    expect(sends).toEqual([])
+    await confirm.getByRole('button', { name: '再运行一次', exact: true }).click()
+    const recover = retryPage.getByRole('button', { name: '重试同一请求', exact: true })
+    await recover.waitFor()
+    const runs = () => owner.json<AutomationDetail>(`automations/${failing.id}`)
+    await expect.poll(async () => (await runs()).runs[0].state).toBe('interrupted')
+    expect(sends).toHaveLength(1)
+    await retryPage.reload()
+    await connected(retryPage)
+    await openConversation(retryPage, 1440, '周报')
+    await recover.waitFor()
+    expect(sends).toHaveLength(1)
+    await recover.click()
+    await recover.waitFor({ state: 'hidden' })
+    expect(sends).toEqual([expect.any(String), sends[0]])
+    expect(sends[0]).not.toBe('undefined')
+    expect((await runs()).runs).toHaveLength(2)
+    expect((await runs()).automation.enabled).toBe(false)
+    // Only the latest result can start a new run. Remove the open confirmation if another device reassigns the schedule.
+    await expect.poll(() => original.count()).toBe(2)
+    const runAgain = original.getByRole('button', { name: '立即运行', exact: true })
+    await expect.poll(() => runAgain.count()).toBe(1)
+    await runAgain.click()
+    await confirm.waitFor()
+    await owner.json(`automations/${failing.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: (await runs()).automation.revision, customAgentId: agent.id },
+    })
+    await confirm.waitFor({ state: 'hidden' })
+    expect(await runAgain.count()).toBe(0)
+    expect(await original.getByRole('button', { name: '打开运行', exact: true }).count()).toBe(2)
+    expect(sends).toHaveLength(2)
+    await loss.close()
   } finally {
     await browser?.close()
     await host.close()

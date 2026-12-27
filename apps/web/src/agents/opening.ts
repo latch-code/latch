@@ -288,9 +288,14 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
  * Keep three common tasks in sight. A room and a team preset take the place of generic examples.
  * Extra examples stay reachable in the disclosure, without offering the same action twice.
  */
-export function openingChoices(tasks: readonly OpeningAction[], room: OpeningAction | undefined, presets: readonly OpeningAction[]) {
+export function openingChoices(
+  tasks: readonly OpeningAction[],
+  room: OpeningAction | undefined,
+  presets: readonly OpeningAction[],
+  limit = 3,
+) {
   const all = [...(room ? [room] : []), ...tasks, ...presets]
-  const first = all.slice(0, presets.length ? 2 : 3)
+  const first = all.slice(0, presets.length ? limit - 1 : limit)
   const firstPreset = presets[0]
   if (firstPreset && !first.includes(firstPreset)) first.push(firstPreset)
   const rest = all.filter(action => !first.includes(action))

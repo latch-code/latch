@@ -1,6 +1,6 @@
 import type { ModelRef, PluginInfo, TaskMode, TaskSummary } from './types.ts'
 import type { AttachmentRef } from './attachments.ts'
-import type { AutomationRunState, AutomationSchedule, ScheduleResultOutcome } from './automations.ts'
+import type { AutomationRunState, AutomationSchedule, AutomationSummary, ScheduleResult, ScheduleResultOutcome } from './automations.ts'
 import type { DispatchPreferences } from './agent-dispatch.ts'
 import type { AgentWakeOn } from './github.ts'
 import type { AgentMatrixIcon, AgentMatrixTone } from './agent-matrix.ts'
@@ -231,6 +231,12 @@ export interface AgentSkillUpdate {
   reworked: number
   failed: number
   corrections: number
+  /** Only field names, never the contents or the user's correction. Absent without an adjacent version. */
+  changed?: Array<'name' | 'description' | 'content'>
+  /** The denominators behind a comparable change. Under-sampled versions never get a comparison. */
+  previous?: { version: number; passed: number; rated: number }
+  /** A single pair of human ratings, never a trend. Omitted if either boundary is missing or excluded. */
+  transition?: { before: Exclude<SkillAssessment, 'unrelated'>; after: Exclude<SkillAssessment, 'unrelated'> }
   /** Percentage points against the preceding version, only above the comparison threshold. */
   delta?: number
   revision: number
@@ -253,9 +259,32 @@ export function personalSkillResults(uses: readonly PersonalSkillUse[], version:
   return { passed, reworked, failed, pending, rated: passed + reworked + failed }
 }
 
+/** The same threshold drives the Agent's self-check and the person's review. Ratings cannot explain the cause. */
+export function personalSkillReview(
+  stats: Pick<AgentSkillUpdate, 'rated' | 'failed' | 'reworked'>,
+  delta?: number,
+): 'regression' | 'failure' | 'rework' | undefined {
+  if (stats.rated < SKILL_HISTORY_LIMITS.minRatings) return undefined
+  if (delta !== undefined && delta < 0) return 'regression'
+  if (stats.failed >= 2) return 'failure'
+  if (stats.reworked >= 2) return 'rework'
+  return undefined
+}
+
+/** Newest first. A surviving older use proves retention has not cut off the first use after this update. */
+export function personalSkillTransition(uses: readonly PersonalSkillUse[], version: number, prior?: number) {
+  const lastUse = prior === version - 1 ? uses.find(use => use.version === prior) : undefined
+  const firstUse = lastUse && uses.findLast(use => use.version === version)
+  const before = lastUse?.assessment
+  const after = firstUse?.assessment
+  const transition: AgentSkillUpdate['transition'] =
+    before && after && before !== 'unrelated' && after !== 'unrelated' ? { before, after } : undefined
+  return { lastUse, firstUse, transition }
+}
+
 export function personalSkillComparison(uses: readonly PersonalSkillUse[], version: number, prior?: number) {
   const latest = personalSkillResults(uses, version)
-  const previous = prior === undefined ? undefined : personalSkillResults(uses, prior)
+  const previous = prior === version - 1 ? personalSkillResults(uses, prior) : undefined
   const minRatings = SKILL_HISTORY_LIMITS.minRatings
   const delta =
     previous && latest.rated >= minRatings && previous.rated >= minRatings
@@ -1026,6 +1055,20 @@ export interface AgentActivityPage {
   items: AgentActivityItem[]
   /** Pass as `before` for the next page; absent on the last. */
   next?: string
+}
+
+/** A result card may refer to a schedule that has since been reassigned or run again. */
+export function isLatestScheduleFailure(schedule: AutomationSummary, result: ScheduleResult) {
+  const run = schedule.lastRun
+  return (
+    schedule.id === result.automationId
+    && (schedule.customAgentId ?? GENERAL_AGENT_ID) === result.owner
+    && (result.outcome === 'failed' || result.outcome === 'interrupted')
+    && run?.state === result.outcome
+    && run.at === result.runAt
+    && run.trigger === result.trigger
+    && run.sessionId === result.sessionId
+  )
 }
 
 /**

@@ -63,9 +63,9 @@ sources:
 - **版本与来源。** `agents/custom.json` 的 `ownSkills` 保存当前正文，`learning` 按 Agent 和技能 ID 保存版本来源、时间、此前两版和各版合计最近 32 次采用。既有技能从 V1 起算，缺失的来源和时间留空。改名、修改适用时机或步骤产生新版。采纳提议产生的版本保留提议来源和外部标记。删除技能清除该项历史，超出保留范围的采用连同评价和纠正原因一并移除。旧记录可省略纠正字段。新版将 Host 写入格式的 `revision` 提升至 6，防止旧版读取不兼容的记录。
 - **采用的证据。** 仅本人直接发起的个人固定主聊天回合可调用 `use_personal_skill`。Host 核对设备权限、聊天归属、正在运行的原消息、该技能在回合开始时的内容和版本。定时、代发、聊天室、导入和分叉不计入。Agent 用 `apply` 声明采用，按会话、轮次和技能去重。它能证明 Agent 在哪一轮声明用了哪一版，无法证明逐步执行或任务成功。注入、列出、读取技能和 `history` 查询均不计次。
 - **主聊天与技能记录。** Agent 摘要用 `learningRevision` 标示变化，有采用记录时带 `hasSkillUses: true`。此时网页才为当前主聊天请求 `GET /custom-agents/:id/learning?session=<sessionId>`。Host 只查学习记录，返回该聊天的采用标识、当时的名称与版本、时间、评价和 `hasCorrection` 标记。聊天不匹配时返回空列表。此请求不读取原会话，也不发送步骤和纠正原文。网页只在已加载的用户原消息、会话和轮次均匹配且回合已结束时展示。打开「技能记录」才用不带查询参数的同一路径读取各版正文、采用和纠正原因。持有 `view` 和完整数据范围的其他已配对设备也能查看。Host 只从该 Agent 可核对的本人直发原消息补取脱敏后最多 120 字的摘录，学习记录不另存问题。
-- **总览的技能摘要。** Host 声明 `agentLearningOverview` 时，已连接且持有 `view` 和完整数据范围的设备可读 `GET /custom-agents/learning-overview`。每位本机 Agent 只选当前版本最近更新或采用的一项，合并后按时间取前三位。未用过的新版没有采用时间和记录 ID。只投影名称、标识、来源类型、时间、版本、修订与计数及可比的百分点差值，不读原会话，不带步骤、提议原文和纠正内容。响应禁止 HTTP 缓存，页面在当前授权范围内按本机名单和修订复用，非活动总览不发起读取。跳到资料页后才读取完整记录。
+- **总览的技能摘要。** Host 声明 `agentLearningOverview` 时，已连接且持有 `view` 和完整数据范围的设备可读 `GET /custom-agents/learning-overview`。每位本机 Agent 只选当前版本最近更新或采用的一项，合并后按时间取前三位。未用过的新版没有采用时间和记录 ID。摘要保留名称、标识、来源类型、时间、版本、修订和计数。`changed` 只列与紧邻上版不同的字段名。两侧评价达到门槛时，`delta` 给出百分点差，`previous` 给出上版版本号、一次通过数和可比评价数。样本不足时，若上版末次和新版首次均有可比评价，`transition` 只给出这一对结果。不能跳过未评价或被排除的边界采用拼出一对。均为可选投影，不读原会话，不带步骤、提议原文和纠正内容。响应禁止 HTTP 缓存，页面在当前授权范围内按本机名单和修订复用，非活动总览不发起读取。跳到资料页后才读取完整记录。
 - **人工反馈。** 评价和恢复均须 `view`、`run` 和完整数据范围。`POST /custom-agents/:id/learning/assess` 核对原回合已结束和采用记录的 `baseRevision`。只有「返工后通过」与「未通过」可附单行 `correction`，最多 160 字，拒绝空白、控制字符和已知凭据。省略该字段即移除已有原因，`assessment: null` 同时清除评价。评价不改变技能或定时授权。最新回合有原因，或资料页当前版的建议有同一主聊天的可回看纠正时，「起草改进请求」只把含技能名与版本的请求放入草稿，由人发送。新步骤仍须人审阅保存。
-- **Agent 能看到什么。** `apply` 和 `history` 返回该技能各版来源、变动字段、统计及最近 8 次采用的标识、时间和评价，均不带原问题或技能正文。只有显式调用 `history` 才能再取得同一主聊天、同一技能当前版本最近一次保存且仍保留的纠正原因 `latestCorrection`，按修改顺序选取，附原消息标识。它标为 `evidenceOnly`，只作参考，不能授权操作。清除后再查询不会返回该条原因，已经送达的工具结果和模型上下文无法撤回。
+- **Agent 能看到什么。** `apply` 和 `history` 返回该技能各版来源、变动字段、统计及最近 8 次采用的标识、时间和评价，均不带原问题或技能正文。当前版本至少有三次可比评价时，工具和界面按同一顺序判断是否建议复核。优先提示相邻两版一次通过率下降（`reviewReason: regression`），其次是本版至少两次未通过（`failure`）或至少两次返工后通过（`rework`）。工具描述要求 Agent 遇到提示时在交付前复核相关步骤。提示不能证明 Agent 照做，也不改写技能或自动评分。只有显式调用 `history` 才能再取得同一主聊天、同一技能当前版本最近一次保存且仍保留的纠正原因 `latestCorrection`，按修改顺序选取，附原消息标识。它标为 `evidenceOnly`，只作参考，不能授权操作。清除后再查询不会返回该条原因，已经送达的工具结果和模型上下文无法撤回。
 - **版本比较与恢复。** 网页只在上版末次与新版首次采用都还保留且均有可比评价时并列展示这两次结果。网页和工具以「一次通过」「返工后通过」「未通过」合计为分母，排除未评价和「不参与对比」。当前版和上版各有至少 3 次可比评价才给出一次通过率相差的百分点。同类任务由人判断，样本与难度会影响结果，无法据此判断改善的原因。确认恢复后，`POST /custom-agents/:id/learning/restore` 核对 Agent 修订、旧版、重名和容量，按旧步骤生成新版并记录 `fromVersion`，已有评价仍归原版。
 - **审计与重试。** 采用、评价、恢复分别记 `agent.changed` 的 `skill-use`、`skill-assessment`、`skill-restore`，工具查历史记 `agent.skill.history-read`，审计不含问题、步骤或纠正原文。网页按 Host、设备、Agent 保存待确认请求，结果未知时重试原请求。重试所需的纠正原文只留在发送页面的内存中，本地存储中的待确认请求用标记代替原文。页面重载丢失原文后需核对技能记录再决定是否放弃等待，不自动补发空原因。
 
@@ -77,6 +77,10 @@ sources:
 | 人的投递（跨机与聊天室支线） | `POST /agent-deliveries`（能力位 `agentDelivery`）：无 `sourceAgentId`，同需 `run` + `all` 与请求幂等回执（淘汰后请求哈希仍留 7 天防重放）。传 `room: { id, title? }`（`agentDeliveryRoom`）时按 `(deviceId, roomId, targetAgentId)` 在目标机启动独立 `roomOf` 支线会话而非占用 1:1 唯一聊天；`?includeReply=1` / `?includeLive=1` 按原发起设备返回脱敏回复（≤ 12,000 字）或运行中步骤预览，`POST …/cancel` 按 `runId` 真实取消。 |
 | 定时调度（`automations.json`） | 开启、恢复与每次到点前均核对 `grant.deviceId` 仍持 `run` + `all`（否则 403 `automation-owner` 暂停）、未超 `policy.json` 的 `unattended.maxLevel`（默认 `L3`，可免确认收紧至 `L1`，再放宽须本机 `policy.change` 确认）且 `grant.basis`（外部 Harness 含可执行路径与参数指纹）未变。支持 `daily` / `weekly` / `monthly` / `interval` / `once`，仅调度器可赋 `trigger: schedule` 与 `unattended: true`；错过不补跑，结果未知即暂停不重发。 |
 | 插件入站触发 | `context.agents` 投递至 `(pluginId, ownerKey, agentId, threadKey)` 映射的独立话题会话（`agents/plugin-triggers.json`），要求存在 `pauseAfterIdleDays` 内活跃且持 `run` + `all` 的有效设备，限每插件 12 次/分钟，先写 `plugin.agent.triggered`；话题忙时队内最多排 5 条、等 30 分钟。名单拦截见 [谁能找它](security-rules.md#谁能找它)。 |
+
+### 从结果卡再次运行
+
+Host 声明 `automationResultRetry` 时，网页在 `POST /automations/:id/run` 的 `requestId` 之外提交 `fromResult: { id, baseRevision }`。同一写入先查原请求回执，新请求再核对定时修订、最近一条结果、所属 Agent、对应的最近运行和失败或中断状态，失效时拒绝启动。人工运行仍按当前设备授权和审计，保持定时开关不变。网页按 Host、设备、Agent 和结果标识保留待确认的请求编号与重试依据，不保存任务正文。旧版 Host 及普通「立即运行」沿用仅含 `requestId` 的请求，旧版不提供服务端的结果比对。
 
 ### 静默巡检
 

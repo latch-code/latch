@@ -2,12 +2,14 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CustomAgentSummary } from '@latch-code/protocol'
 import { TemplateGalleryPanel } from '../src/agents/HelperCreate.tsx'
 import {
   TEMPLATE_FILTERS,
   agentTemplates,
   dispatchLevelLabel,
   findAgentTemplate,
+  firstSchedule,
   templateBadges,
   templateFilterLabel,
   templatePreviewRows,
@@ -29,6 +31,14 @@ const template = (id: string) => {
   if (!found) throw new Error(`no template ${id}`)
   return found
 }
+
+const candidate = (id: string, extra: Partial<CustomAgentSummary> = {}) => ({
+  description: template(id).description,
+  available: true,
+  canAutomate: true,
+  defaultProjectId: 'private',
+  ...extra,
+})
 
 afterEach(() => {
   setLocale('zh-CN')
@@ -118,10 +128,33 @@ describe('role templates', () => {
     ])
   })
 
+  it('suggests only a draft the actual Agent can run, without copying access, project or proposal identity', () => {
+    const ready = firstSchedule(candidate('standup'))
+    expect(ready).toMatchObject({
+      source: 'template',
+      draft: { name: '工作日晨报', time: '09:00', kind: 'weekdays', location: 'default', notify: false, quietWhenIdle: false },
+    })
+    expect(ready).not.toHaveProperty('proposalId')
+    for (const agent of [
+      undefined,
+      candidate('standup', { description: '自己的职责' }),
+      candidate('standup', { available: false }),
+      candidate('standup', { canAutomate: false }),
+      candidate('ci-watch'),
+      candidate('deps-upgrade'),
+      candidate('research'),
+    ]) {
+      expect(firstSchedule(agent)).toMatchObject({ source: 'blank', draft: { name: '', prompt: '', location: 'default' } })
+    }
+    expect(firstSchedule(candidate('deps-upgrade', { canSearchWeb: true })).draft).toMatchObject({ kind: 'weekly', day: 1, time: '10:00' })
+    expect(firstSchedule(candidate('ci-watch', { canUseGitHub: true })).draft).toMatchObject({ kind: 'weekdays', time: '09:30' })
+    expect(firstSchedule(candidate('oncall-handoff')).draft).toMatchObject({ kind: 'daily', time: '18:00' })
+  })
+
   it('previews only rows that are true of the template', () => {
     const rows = (id: string) => templatePreviewRows(template(id))
     expect(rows('deps-upgrade').map(row => row.id)).toEqual(['duty', 'can', 'when', 'level'])
-    expect(rows('deps-upgrade').map(row => row.label)).toEqual(['职责', '能做', '建议什么时候跑', '放手程度'])
+    expect(rows('deps-upgrade').map(row => row.label)).toEqual(['职责', '能做', '定时建议', '放手程度'])
     expect(rows('deps-upgrade')[0]?.value).toBe(template('deps-upgrade').description)
     expect(rows('deps-upgrade')[1]?.value).toContain('代码会话')
     expect(rows('deps-upgrade')[2]).toMatchObject({ value: '每周一 10:00，「每周依赖巡看」' })
@@ -138,7 +171,7 @@ describe('role templates', () => {
     expect(rows('issue-triage').map(row => row.id)).toEqual(['duty', 'can'])
     expect(rows('research')[1]?.value).not.toContain('代码会话')
     const labels = new Set(agentTemplates().flatMap(item => templatePreviewRows(item).map(row => row.label)))
-    expect([...labels].toSorted()).toEqual(['职责', '能做', '建议什么时候跑', '放手程度'].toSorted())
+    expect([...labels].toSorted()).toEqual(['职责', '能做', '定时建议', '放手程度'].toSorted())
   })
 })
 

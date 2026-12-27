@@ -25,6 +25,7 @@ import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { AgentSettingsQueue } from './agentSettingsQueue.ts'
 import {
+  agentHarnesses,
   cleanPersona,
   type ConsultationScope,
   draftOf,
@@ -93,6 +94,7 @@ const COPY = defineCopy(
     effectDetail:
       '开关与选项改动会立即保存；空闲中的当前聊天会自动同步新的账号、模型和默认权限。修改名称、职责、人格设定、指令或专属技能后需点「保存」；新增与更新的人格、指令和记忆会在下一轮对话自动增量同步，删除外部 Harness 已收到的旧内容需清空上下文。',
     unknown: '结果未知',
+    requestId: '请求编号',
     retry: '重试同一请求',
     abandon: '放弃等待',
     conflict: '已在别处修改',
@@ -110,7 +112,10 @@ const COPY = defineCopy(
     execution: '执行方式',
     runner: '由谁运行',
     runsOn: (name: string) => `由 ${name} 运行`,
-    fixedHarness: '建好后不能换 Harness，要用别的就新建一个 Agent。',
+    fixedHarness: '运行方式在创建时确定。要换一种，可以按相同职责新建 Agent。',
+    reuse: '按此职责新建',
+    reuseHint: '只带入职责。另选运行方式，原 Agent 和聊天保持不变。',
+    saveFirst: '请先保存或放弃当前修改。',
     fixedHarnessShared: '建好后不能换 Harness；同 Harness 共用会话记录的账号可在下方「模型」里切换。',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}。${detail}` : ` ${label}`),
     budget: '本月预算',
@@ -173,6 +178,7 @@ const COPY = defineCopy(
     effectDetail:
       'Switches and option picks save right away; updated account, model and permission defaults sync to an idle current chat automatically. Save name, role, persona, instructions and personal skills with the Save button; updated persona, instructions and new memories sync incrementally on the next turn, while removing content an external Harness already received requires clearing context.',
     unknown: 'Outcome unknown',
+    requestId: 'Request ID',
     retry: 'Retry the same request',
     abandon: 'Stop waiting',
     conflict: 'Changed elsewhere',
@@ -191,6 +197,9 @@ const COPY = defineCopy(
     runner: 'Harness',
     runsOn: (name: string) => `Runs on ${name}`,
     fixedHarness: 'To use a different Harness, create a new Agent.',
+    reuse: 'Reuse role',
+    reuseHint: 'Copy only the role and choose a Harness. The original Agent and chats stay unchanged.',
+    saveFirst: 'Save or discard these edits first.',
     fixedHarnessShared: 'Harness is fixed; switch between accounts that share session history under Model below.',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}. ${detail}` : ` ${label}`),
     budget: 'Monthly budget',
@@ -353,13 +362,42 @@ export function WriteNotice({
   onRetry,
   onReload,
   onAbandon,
+  stacked = false,
 }: {
   state: WriteState | null
   onRetry: () => void
   onReload?: () => void
   onAbandon?: () => void
+  /** In a narrow editor the recovery actions replace the ordinary save row. */
+  stacked?: boolean
 }) {
   if (!state || !('kind' in state)) return null
+  if (state.kind === 'unknown' && stacked)
+    return (
+      <div className="agent-write-recovery" data-lock="">
+        <InlineNotice tone="warn" title={COPY.unknown}>
+          <span>{state.message}</span>
+          {state.write.body.requestId && (
+            <details>
+              <summary>{COPY.requestId}</summary>
+              <span className="agent-request-id">{state.write.body.requestId}</span>
+            </details>
+          )}
+        </InlineNotice>
+        <div className="agent-form-actions">
+          {onAbandon && (
+            <Button variant="ghost" onClick={onAbandon}>
+              {COPY.abandon}
+            </Button>
+          )}
+          {!state.unreplayable && (
+            <Button variant="outline" onClick={onRetry}>
+              {COPY.retry}
+            </Button>
+          )}
+        </div>
+      </div>
+    )
   if (state.kind === 'unknown')
     return (
       <InlineNotice
@@ -541,6 +579,7 @@ export function AgentForm({
   onReload,
   onManageProviders,
   onOptionsRead,
+  onReuseRole,
   projectless = false,
   rooms,
   chatSource,
@@ -567,6 +606,7 @@ export function AgentForm({
   onReload?: () => void
   onManageProviders?: (providerId?: string) => void
   onOptionsRead?: () => void | Promise<void>
+  onReuseRole?: () => void
   /** Immediate-save capability sections placed right after skills (e.g. MCP). */
   afterSkills?: ReactNode
   /** Secondary immediate-save sections placed right after advanced settings, above the footer bar. */
@@ -639,6 +679,14 @@ export function AgentForm({
 
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const canSwitchSharedAccount = sharedStoreAccounts(catalog, harness, draft.defaultProjectId ?? 'default').length > 1
+  const canReuse =
+    onReuseRole
+    && !projectless
+    && !agent.workComputer
+    && !!serverAgent.description?.trim()
+    && access.scopes.has('run')
+    && access.scopes.has('view')
+    && agentHarnesses(catalog).some(other => other.id !== agent.harnessId)
   const canInitiateConsultation = supportsDelegation(draft.mode, draft.harnessId, harness?.skills)
   const showDispatch = !!(
     catalog.features?.agentMentions
@@ -812,6 +860,16 @@ export function AgentForm({
                 {canSwitchSharedAccount ? COPY.fixedHarnessShared : COPY.fixedHarness}
                 {isolation ? COPY.boundary(isolation.label, isolation.detail) : ''}
               </Hint>
+              {canReuse && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={locked || changed || settingsQueue.syncing}
+                  title={changed ? COPY.saveFirst : COPY.reuseHint}
+                  onClick={onReuseRole}>
+                  {COPY.reuse}
+                </Button>
+              )}
             </dd>
             <AgentDefaults
               catalog={catalog}

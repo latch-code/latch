@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlarmClock, CirclePause, Play } from 'lucide-react'
 import {
   INTERVAL_HOURS,
@@ -10,6 +10,8 @@ import {
   type HarnessInfo,
   type HostCatalog,
   type ScheduleIntervalHours,
+  type TaskSummary,
+  type Message,
 } from '@latch-code/protocol'
 import {
   Button,
@@ -34,6 +36,7 @@ import {
   PlusGlyph,
   TrashGlyph,
 } from '@latch-code/ui'
+import { useViewport } from '../breakpoints.ts'
 import { ProjectPicker } from '../components/Pickers.tsx'
 import { errorMessage, MessageError } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -44,6 +47,7 @@ import { RUN_WORDS, scheduleWords } from './model.ts'
 import {
   automationsVersion,
   inputLine,
+  lastScheduleInput,
   missedRuns,
   nextRunClock,
   recentRunChange,
@@ -61,6 +65,7 @@ import {
   type ScheduleDraft,
 } from './scheduleModel.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
+import { useScheduleCreation } from './useScheduleCreation.ts'
 import { inputRows, type SchedulePrefill } from './activity.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -78,11 +83,10 @@ const COPY = defineCopy(
     startTime: '起始时间',
     weekday: '星期',
     timeOfDay: '几点',
-    macTime: '这台 Mac 的时间',
-    macTimeDetail: '按这台 Mac 当前的时区；Mac 关机或睡眠时错过的时间不补跑，需要时用「立即运行」。',
-    hostTime: (computer: string, tz?: string) => (tz ? `${computer} 的时间（${tz}）` : `${computer} 的时间`),
+    computer: '这台电脑',
+    hostTime: (computer?: string, tz?: string) => (computer ? `${computer} 的时间${tz ? `（${tz}）` : ''}` : (tz ?? '这台电脑的时间')),
     hostTimeDetail: (computer: string, tz?: string) =>
-      `按 ${computer} 当前时区${tz ? `（${tz}）` : ''}；电脑离线、关机或睡眠时错过的时间不补跑，需要时用「立即运行」。`,
+      `按${computer}的当前时区${tz ? `（${tz}）` : ''}运行。电脑离线、关机或睡眠时错过的任务不会补跑。需要时可点「立即运行」。`,
     workspace: '工作位置',
     home: '家',
     homeDetail: '这个 Agent 共用的工作文件夹',
@@ -91,15 +95,21 @@ const COPY = defineCopy(
     eachInput: '每次的输入',
     instructions: '每次运行要做的事；要用的文件写出它在工作位置里的路径',
     newSessionEach: '每次都是新会话',
+    reuse: '填入上次要求',
+    reused: '已填入上一条要求，可修改',
     newSessionDetail: '每次运行开一个新会话，把这段作为第一条消息发出，不带上一次的对话；运行在每个审批处停下等你。附加文件尚未实现。',
     notify: '结果出来时通知我',
     quietWhenIdle: '无异常时不打扰',
-    quietWhenIdleDetail: '巡检一切正常且未改动文件时静默记入运行记录，不发完成通知、不刷屏对话流',
+    quietWhenIdleDetail: '巡检正常且未改动文件时，保留记录，不推送结果。',
     quietOk: '巡检正常 · 未打扰',
     cancel: '取消',
+    abandon: '放弃等待',
+    abandonTitle: '放弃等待保存结果？',
+    abandonDetail: '这次保存可能已经生效。放弃等待不会撤销已保存的定时任务。重新创建前请先核对定时列表。',
     save: '保存',
     saveDisabled: '保存为关闭',
-    create: '创建',
+    create: '创建并启用',
+    template: '模板建议 · 尚未启用',
     noRun: '没有运行',
     runNow: '立即运行',
     onSchedule: '按时运行',
@@ -150,10 +160,8 @@ const COPY = defineCopy(
     startTime: 'Start time',
     weekday: 'Day of the week',
     timeOfDay: 'Time of day',
-    macTime: 'This Mac’s time',
-    macTimeDetail:
-      'Schedules use this Mac’s current time zone. Runs missed while the Mac is asleep or off aren’t made up. Use Run now when needed.',
-    hostTime: (computer: string, tz?: string) => (tz ? `${computer} time (${tz})` : `${computer} time`),
+    computer: 'this computer',
+    hostTime: (computer?: string, tz?: string) => (computer ? `${computer} time${tz ? ` (${tz})` : ''}` : (tz ?? 'This computer’s time')),
     hostTimeDetail: (computer: string, tz?: string) =>
       `Schedules use ${computer}’s current time zone${tz ? ` (${tz})` : ''}. Runs missed while offline, asleep, or off aren’t made up. Use Run now when needed.`,
     workspace: 'Work location',
@@ -164,16 +172,22 @@ const COPY = defineCopy(
     eachInput: 'Input for each run',
     instructions: 'What each run should do. Include paths relative to the workspace for any files it needs.',
     newSessionEach: 'A new session for each run',
+    reuse: 'Use last request',
+    reused: 'Last request added. Edit as needed.',
     newSessionDetail:
       'Each run starts a fresh session with these instructions as its first message. The run pauses for every approval. File attachments are not implemented yet.',
     notify: 'Notify me when the result is ready',
     quietWhenIdle: 'Quiet when all clear',
-    quietWhenIdleDetail: 'When a check finds no issues and changes no files, record it quietly without notifications or result card noise',
+    quietWhenIdleDetail: 'Keep a record without sending a result when a check is clear and no files changed.',
     quietOk: 'All clear · quiet',
     cancel: 'Cancel',
+    abandon: 'Stop waiting',
+    abandonTitle: 'Stop waiting for the save result?',
+    abandonDetail: 'The schedule may already be saved. Stopping will leave it in place. Check the list before creating another schedule.',
     save: 'Save',
     saveDisabled: 'Save as disabled',
-    create: 'Create',
+    create: 'Create and enable',
+    template: 'Template suggestion · Not enabled yet',
     noRun: 'No run',
     runNow: 'Run now',
     onSchedule: 'Scheduled run',
@@ -255,6 +269,8 @@ function useAutomationDetails(automations: readonly AutomationSummary[]) {
   }
 }
 
+type ChatSource = { key: string; summary: TaskSummary; messages: readonly Message[] }
+
 /** 新建 / 编辑: the name, when, the work location (always chosen by hand), what each run receives, and notify. */
 function ScheduleForm({
   catalog,
@@ -263,6 +279,8 @@ function ScheduleForm({
   base,
   editing,
   manualOnly,
+  suggested,
+  chatSource,
   proposal,
   writes,
   writeKey,
@@ -270,7 +288,9 @@ function ScheduleForm({
   timezone,
   computerLabel,
   onSave,
+  onRetry,
   onCancel,
+  onAbandon,
   onReload,
 }: {
   catalog: HostCatalog
@@ -279,6 +299,8 @@ function ScheduleForm({
   base: ScheduleDraft
   editing: boolean
   manualOnly: boolean
+  suggested: boolean
+  chatSource?: ChatSource | undefined
   /** Filled in from the Agent's proposal: its input is what the Agent wrote, read whole before saving. */
   proposal?: { external: boolean } | undefined
   writes: AgentWrites
@@ -287,12 +309,26 @@ function ScheduleForm({
   timezone?: string | undefined
   computerLabel?: string | undefined
   onSave: (draft: ScheduleDraft) => void
+  onRetry: () => void
   onCancel: () => void
+  onAbandon: () => void
   onReload: () => void
 }) {
   const [draft, setDraft] = useState(base)
+  const phone = useViewport() === 'phone'
+  const input = useRef<HTMLTextAreaElement>(null)
+  const [copiedFrom, setCopiedFrom] = useState<string>()
+  const chatKey = chatSource?.key
+  const summary = chatSource?.summary
+  const messages = chatSource?.messages
+  const lastInput = useMemo(() => (summary && messages ? lastScheduleInput(summary, messages) : undefined), [summary, messages])
+  if (copiedFrom && copiedFrom !== chatKey) {
+    setCopiedFrom(undefined)
+    setDraft({ ...draft, prompt: '' })
+  }
   const problem = scheduleProblem(draft) ?? (editing && Object.keys(schedulePatch(base, draft)).length === 0 ? COPY.noChanges : undefined)
   const state = writeFor(writes.state, writeKey)
+  const uncertain = state && 'kind' in state && state.kind === 'unknown'
   const locked = disabled || writes.saving || writes.held
   const set = (patch: Partial<ScheduleDraft>) => {
     setDraft(previous => ({ ...previous, ...patch }))
@@ -301,15 +337,27 @@ function ScheduleForm({
     <form
       className="agent-schedule-form"
       aria-label={editing ? COPY.editSchedule : COPY.createSchedule}
+      onKeyDown={event => {
+        // A prefilled schedule may already be valid. Enter in a text field must not grant unattended work.
+        if (
+          (suggested || proposal || copiedFrom)
+          && event.key === 'Enter'
+          && event.target instanceof HTMLInputElement
+          && !event.nativeEvent.isComposing
+          && event.keyCode !== 229
+        )
+          event.preventDefault()
+      }}
       onSubmit={event => {
         event.preventDefault()
         if (!problem && !locked) onSave(draft)
       }}>
+      {suggested && <span className="agent-schedule-from">{COPY.template}</span>}
       <TextField
         label={COPY.name}
         value={draft.name}
         maxLength={80}
-        autoFocus
+        autoFocus={!phone}
         disabled={locked}
         onChange={event => {
           set({ name: event.target.value })
@@ -358,8 +406,8 @@ function ScheduleForm({
             set({ time: event.target.value })
           }}
         />
-        <Hint label={computerLabel || timezone ? COPY.hostTime(computerLabel ?? COPY.macTime, timezone) : COPY.macTime}>
-          {computerLabel || timezone ? COPY.hostTimeDetail(computerLabel ?? COPY.macTime, timezone) : COPY.macTimeDetail}
+        <Hint className="agent-schedule-zone" label={COPY.hostTime(computerLabel, timezone)}>
+          {COPY.hostTimeDetail(computerLabel ?? COPY.computer, timezone)}
         </Hint>
       </div>
       <div className="agent-schedule-where">
@@ -383,6 +431,7 @@ function ScheduleForm({
         </p>
       )}
       <TextAreaField
+        ref={input}
         label={COPY.eachInput}
         value={draft.prompt}
         rows={proposal ? inputRows(draft.prompt) : 4}
@@ -390,10 +439,34 @@ function ScheduleForm({
         disabled={locked}
         placeholder={COPY.instructions}
         onChange={event => {
+          if (!event.target.value) setCopiedFrom(undefined)
           set({ prompt: event.target.value })
         }}
       />
-      <Hint label={COPY.newSessionEach}>{COPY.newSessionDetail}</Hint>
+      <div className="agent-schedule-source">
+        <Hint label={COPY.newSessionEach}>{COPY.newSessionDetail}</Hint>
+        {copiedFrom ? (
+          <span className="sr-only" role="status">
+            {COPY.reused}
+          </span>
+        ) : (
+          !locked
+          && chatKey
+          && lastInput
+          && !draft.prompt && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                setCopiedFrom(chatKey)
+                set({ prompt: lastInput })
+                input.current?.focus()
+              }}>
+              {COPY.reuse}
+            </Button>
+          )
+        )}
+      </div>
       <SwitchRow
         title={COPY.notify}
         checked={draft.notify}
@@ -411,21 +484,23 @@ function ScheduleForm({
           set({ quietWhenIdle })
         }}
       />
-      <WriteNotice state={state} onRetry={() => void writes.retry()} onReload={onReload} />
-      <div className="agent-form-actions">
-        {problem && !locked && <span className="agent-form-problem">{problem}</span>}
-        <span className="agent-form-spacer" />
-        <Button disabled={writes.saving} onClick={onCancel}>
-          {COPY.cancel}
-        </Button>
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={locked || problem !== undefined}
-          loading={state !== null && 'phase' in state && state.phase === 'saving'}>
-          {editing ? COPY.save : manualOnly ? COPY.saveDisabled : COPY.create}
-        </Button>
-      </div>
+      <WriteNotice stacked state={state} onRetry={onRetry} onAbandon={onAbandon} onReload={onReload} />
+      {!uncertain && (
+        <div className="agent-form-actions">
+          {problem && !locked && <span className="agent-form-problem">{problem}</span>}
+          <span className="agent-form-spacer" />
+          <Button disabled={writes.saving} onClick={onCancel}>
+            {COPY.cancel}
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={locked || problem !== undefined}
+            loading={state !== null && 'phase' in state && state.phase === 'saving'}>
+            {editing ? COPY.save : manualOnly ? COPY.saveDisabled : COPY.create}
+          </Button>
+        </div>
+      )}
     </form>
   )
 }
@@ -486,6 +561,7 @@ function RunRow({ run, onOpen }: { run: AutomationRun; onOpen: (id: string) => v
 
 /** One automation: what, when, where and with what input; its state; its actions; and its runs, unfolded on request. */
 function ScheduleCard({
+  rowRef,
   timezone,
   catalog,
   automation,
@@ -500,9 +576,11 @@ function ScheduleCard({
   onDelete,
   onEnable,
   onRun,
+  locked,
   onOpen,
   onReload,
 }: {
+  rowRef?: ((row: HTMLLIElement | null) => void) | undefined
   catalog: HostCatalog | undefined
   timezone?: string | undefined
   automation: AutomationSummary
@@ -518,6 +596,7 @@ function ScheduleCard({
   onDelete: () => void
   onEnable: (enabled: boolean) => void
   onRun: () => void
+  locked: boolean
   onOpen: (id: string) => void
   onReload: () => void
 }) {
@@ -530,11 +609,10 @@ function ScheduleCard({
   const [all, setAll] = useState(false)
   const shown = all ? runs : runs.slice(0, SHOWN_RUNS)
   const state = writeFor(writes.state, `automation:${automation.id}`)
-  const locked = writes.saving || writes.held
   const running = automation.state === 'running'
   const on = automation.enabled
   return (
-    <li className="agent-schedule" aria-label={automation.name}>
+    <li ref={rowRef} className="agent-schedule" tabIndex={-1} aria-label={automation.name}>
       <div className="agent-schedule-main">
         <span className="agent-schedule-icon" aria-hidden="true">
           <Icon icon={AlarmClock} size={16} />
@@ -615,7 +693,7 @@ function ScheduleCard({
           </Button>
         </div>
       )}
-      <WriteNotice state={state} onRetry={() => void writes.retry()} onReload={onReload} />
+      <WriteNotice stacked state={state} onRetry={() => void writes.retry()} onReload={onReload} />
       <div className="agent-schedule-runs">
         <button
           type="button"
@@ -675,8 +753,9 @@ export function SchedulesTab({
   unreachable,
   onOpenSession,
   onReload,
+  onCreated = onReload,
   prefill,
-  nonce,
+  chatSource,
   timezone,
   computerLabel,
 }: {
@@ -693,30 +772,70 @@ export function SchedulesTab({
   unreachable?: string | undefined
   onOpenSession: (id: string) => void
   onReload: () => void
-  /** A schedule proposal to open the new-schedule form with; saving it marks the proposal. */
+  onCreated?: () => void
+  /** An explicit request to open the editor. Only a proposal has an id to mark on save. */
   prefill?: SchedulePrefill | undefined
-  /** Changes when the same prefill is asked for again. */
-  nonce?: number
+  chatSource?: ChatSource | undefined
   /** IANA timezone reported by the target Host (e.g. `UTC`, `Asia/Shanghai`). */
   timezone?: string | undefined
   /** Display name of the target Host when editing schedules for a remote computer. */
   computerLabel?: string | undefined
 }) {
   const api = useApi()
-  const [form, setForm] = useState<{ base: ScheduleDraft; automation?: Automation; proposalId?: string; external?: boolean } | null>(null)
-  // Each 打开 on a proposal fills the form once; coming back to this list later does not open it again.
-  useEffect(() => {
+  const [form, setForm] = useState<{
+    base: ScheduleDraft
+    automation?: Automation
+    proposalId?: string
+    external?: boolean
+    suggested?: boolean
+  } | null>(null)
+  const canRun = access.scopes.has('run')
+  const creation = useScheduleCreation(
+    agentId,
+    access.device?.id ?? '',
+    canRun && access.scopes.has('view') && access.device?.dataScope === 'all',
+    onCreated,
+  )
+  const { clear } = writes
+  const { clear: clearCreation } = creation
+  const held = writes.held || creation.held
+  const saving = writes.saving || creation.saving
+  const blocked = held || saving
+  const editor = form?.automation ? writes : creation
+  // Consume each explicit request once, before paint. Returning to the list cannot restore an already cancelled draft.
+  useLayoutEffect(() => {
     if (!prefill || usedPrefills.has(prefill)) return
     usedPrefills.add(prefill)
-    writes.clear()
-    setForm({ base: prefill.draft, proposalId: prefill.proposalId, external: prefill.external })
-  }, [prefill, nonce, writes.clear])
+    if (!canRun || saving || held) return
+    clear()
+    clearCreation()
+    setForm(
+      'proposalId' in prefill
+        ? { base: prefill.draft, proposalId: prefill.proposalId, external: prefill.external }
+        : { base: prefill.draft, suggested: prefill.source === 'template' },
+    )
+  }, [prefill, clear, clearCreation, held, saving, canRun])
   const [deleting, setDeleting] = useState<AutomationSummary | null>(null)
+  const [abandon, setAbandon] = useState<string>()
+  // A receipt and the refreshed list can arrive in either order. Focus only the row the Host returned.
+  const [returnTo, setReturnTo] = useState<string>()
+  const onSavedRow = (row: HTMLLIElement | null) => {
+    if (!row) return
+    setReturnTo(undefined)
+    const active = document.activeElement
+    if ((!active || active === document.body || active instanceof HTMLDialogElement) && !row.closest('[inert], [hidden]')) row.focus()
+  }
+  const focusNew = useRef(false)
+  const onNewButton = (button: HTMLButtonElement | null) => {
+    if (button && focusNew.current) {
+      focusNew.current = false
+      button.focus()
+    }
+  }
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [policyBusy, setPolicyBusy] = useState(false)
   const [policyError, setPolicyError] = useState<string | null>(null)
   const details = useAutomationDetails(automations ?? [])
-  const canRun = access.scopes.has('run')
   const block = scheduleBlock({ offline, unreachable, canRun, agent })
   const runBlock = scheduleBlock({ offline, unreachable, canRun, agent, trigger: 'manual' })
   const harness = catalog?.harnesses.find(item => item.id === (agent?.harnessId ?? catalog.defaults.harnessId))
@@ -751,18 +870,31 @@ export function SchedulesTab({
   }
   if (!automations) return <Loading label={COPY.confirming} />
   const writeKey = form?.automation ? `automation:${form.automation.id}` : 'automation:new'
+  const outstanding = editor.held ? writeFor(editor.state, writeKey)?.write.body.requestId : undefined
+  const closeForm = () => {
+    focusNew.current = !form?.automation
+    setReturnTo(form?.automation?.id)
+    editor.clear()
+    setForm(null)
+  }
+  const finish = (saved: Automation | undefined) => {
+    if (!saved) return
+    setReturnTo(saved.id)
+    setForm(null)
+  }
+  const retry = () => void editor.retry<Automation>().then(finish)
   const save = async (draft: ScheduleDraft) => {
     const done = form?.automation
-      ? await writes.run(`automation:${form.automation.id}`, `automations/${encodeURIComponent(form.automation.id)}`, 'PATCH', {
+      ? await writes.run<Automation>(`automation:${form.automation.id}`, `automations/${encodeURIComponent(form.automation.id)}`, 'PATCH', {
           ...schedulePatch(form.base, draft),
           baseRevision: form.automation.revision,
         })
-      : await writes.run('automation:new', 'automations', 'POST', {
+      : await creation.run<Automation>('automation:new', 'automations', 'POST', {
           ...scheduleCreate(draft, agentId),
           ...(block !== undefined ? { enabled: false } : {}),
           ...(form?.proposalId ? { proposalId: form.proposalId } : {}),
         })
-    if (done !== undefined) setForm(null)
+    finish(done)
   }
   // The first automation shows its runs from the start; the others unfold on request.
   const isExpanded = (id: string) => (expanded.has(id) ? true : expanded.has(`-${id}`) ? false : automations[0]?.id === id)
@@ -773,7 +905,7 @@ export function SchedulesTab({
           tone="warn"
           title={COPY.allowExternalTitle}
           action={
-            <Button loading={policyBusy} disabled={policyBusy || writes.saving || writes.held} onClick={() => void changeCeiling('L3')}>
+            <Button loading={policyBusy} disabled={policyBusy || blocked} onClick={() => void changeCeiling('L3')}>
               {COPY.allowExternalAction}
             </Button>
           }>
@@ -781,46 +913,65 @@ export function SchedulesTab({
         </InlineNotice>
       )}
       {policyError && <InlineNotice tone="error">{policyError}</InlineNotice>}
-      <div className="agent-memory-bar">
-        {block ? (
-          <Hint
-            label={
-              runBlock
-                ? canRun && !offline
-                  ? COPY.cannotCreate
-                  : offline
-                    ? (unreachable ?? CONNECTION_COPY.offline)
-                    : COPY.viewOnly
-                : COPY.manualOnly
-            }>
-            {block}
-          </Hint>
-        ) : (
-          <Hint label={COPY.startsSession}>{COPY.startDetail}</Hint>
-        )}
-        <span className="agent-form-spacer" />
-        {canChangeCeiling && catalog?.unattendedMaxLevel === 'L3' && (
-          <Button
-            variant="ghost"
-            size="sm"
-            loading={policyBusy}
-            disabled={policyBusy || writes.saving || writes.held}
-            onClick={() => void changeCeiling('L1')}>
-            {COPY.tightenExternalAction}
-          </Button>
-        )}
-        {canRun && !form && (
-          <Button
-            icon={PlusGlyph}
-            disabled={runBlock !== undefined || writes.saving || writes.held || !catalog}
-            onClick={() => {
-              writes.clear()
-              setForm({ base: newScheduleDraft() })
-            }}>
-            {COPY.newSchedule}
-          </Button>
-        )}
-      </div>
+      {(!form || block || canChangeCeiling) && (
+        <div className="agent-memory-bar">
+          {block ? (
+            <Hint
+              label={
+                runBlock
+                  ? canRun && !offline
+                    ? COPY.cannotCreate
+                    : offline
+                      ? (unreachable ?? CONNECTION_COPY.offline)
+                      : COPY.viewOnly
+                  : COPY.manualOnly
+              }>
+              {block}
+            </Hint>
+          ) : (
+            !form && <Hint label={COPY.startsSession}>{COPY.startDetail}</Hint>
+          )}
+          <span className="agent-form-spacer" />
+          {canChangeCeiling && catalog?.unattendedMaxLevel === 'L3' && (
+            <Button
+              variant="ghost"
+              size="sm"
+              loading={policyBusy}
+              disabled={policyBusy || blocked}
+              onClick={() => void changeCeiling('L1')}>
+              {COPY.tightenExternalAction}
+            </Button>
+          )}
+          {canRun && !form && (
+            <Button
+              ref={onNewButton}
+              icon={PlusGlyph}
+              disabled={runBlock !== undefined || blocked || creation.storageBlocked || !catalog}
+              onClick={() => {
+                creation.clear()
+                writes.clear()
+                setForm({ base: newScheduleDraft() })
+              }}>
+              {COPY.newSchedule}
+            </Button>
+          )}
+        </div>
+      )}
+      {!form && (creation.held || creation.storageBlocked) && (
+        <WriteNotice stacked state={creation.state} onRetry={retry} onAbandon={() => setAbandon(outstanding)} />
+      )}
+      {abandon !== undefined && abandon === outstanding && (
+        <ConfirmDialog
+          title={COPY.abandonTitle}
+          message={COPY.abandonDetail}
+          confirmLabel={COPY.abandon}
+          onClose={() => setAbandon(undefined)}
+          onConfirm={async () => {
+            setAbandon(undefined)
+            if (form?.automation || (await creation.abandonPending())) closeForm()
+          }}
+        />
+      )}
       {form && catalog && (
         <ScheduleForm
           key={form.automation?.id ?? form.proposalId ?? 'new'}
@@ -830,17 +981,23 @@ export function SchedulesTab({
           base={form.base}
           editing={form.automation !== undefined}
           manualOnly={block !== undefined}
+          suggested={!!form.suggested}
+          chatSource={form.automation || form.proposalId || form.suggested ? undefined : chatSource}
           proposal={form.proposalId ? { external: form.external === true } : undefined}
-          writes={writes}
+          writes={editor}
           writeKey={writeKey}
-          disabled={offline || (!form.automation && runBlock !== undefined)}
+          disabled={
+            offline
+            || (form.automation
+              ? creation.held || creation.saving
+              : writes.held || writes.saving || creation.storageBlocked || runBlock !== undefined)
+          }
           timezone={timezone}
           computerLabel={computerLabel}
           onSave={draft => void save(draft)}
-          onCancel={() => {
-            writes.clear()
-            setForm(null)
-          }}
+          onRetry={retry}
+          onCancel={closeForm}
+          onAbandon={() => setAbandon(outstanding)}
           onReload={() => {
             setForm(null)
             reload()
@@ -854,11 +1011,13 @@ export function SchedulesTab({
           {automations.map(automation => (
             <ScheduleCard
               key={automation.id}
+              rowRef={returnTo === automation.id ? onSavedRow : undefined}
               catalog={catalog}
               automation={automation}
               timezone={timezone}
               read={details.read(automation.id)}
               writes={writes}
+              locked={blocked}
               block={block}
               runBlock={runBlock}
               canRun={canRun}

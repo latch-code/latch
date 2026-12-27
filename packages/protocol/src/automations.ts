@@ -128,6 +128,8 @@ export interface AutomationEnable {
 }
 export interface AutomationRunRequest {
   requestId: string
+  /** On supporting Hosts, retry only this specific result with the schedule revision the person reviewed. */
+  fromResult?: { id: string; baseRevision: number }
 }
 export interface AutomationList {
   automations: Automation[]

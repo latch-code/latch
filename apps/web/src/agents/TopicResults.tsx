@@ -1,26 +1,24 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ScheduleResult, TaskDetail } from '@latch-code/protocol'
+import { useMemo, useState, type ReactNode } from 'react'
+import { GENERAL_AGENT_ID, type ScheduleResult, type TaskDetail } from '@latch-code/protocol'
 import { failureAction, FAILURE_ACTION_LABEL } from '../conversation/failureAction.ts'
 import { placeByTime } from '../handoffs/model.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { Button } from '@latch-code/ui'
-import { WriteNotice } from './AgentForm.tsx'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { ResultCard } from './ResultCard.tsx'
-import { useAgentWrites, writeFor, type AgentWrites } from './useAgentWrites.ts'
+import { RetryableResult } from './RetryableResult.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { reachesHost } from './connection.ts'
 
 const COPY = defineCopy(
   {
     scheduledResults: '定时结果',
-    runNow: '立即运行',
     moreResults: (count: number) => `还有 ${formatNumber(count)} 条结果`,
     quietSummary: (count: number) => `最近 ${formatNumber(count)} 次巡检正常，未打扰`,
     hideQuiet: '收起正常记录',
   },
   {
     scheduledResults: 'Scheduled results',
-    runNow: 'Run now',
     moreResults: (count: number) => plural(count, { one: '{n} more result', other: '{n} more results' }),
     quietSummary: (count: number) =>
       plural(count, { one: '{n} routine check all clear · quiet', other: '{n} routine checks all clear · quiet' }),
@@ -55,13 +53,11 @@ export function ResultStack({
   shell,
   owner,
   results,
-  writes,
   className,
 }: {
   shell: ResultShell
   owner: string
   results: readonly ScheduleResult[]
-  writes: AgentWrites
   className?: string
 }) {
   const [quietOpen, setQuietOpen] = useState(false)
@@ -77,7 +73,7 @@ export function ResultStack({
         </Button>
       )}
       {shownList.slice(hidden).map(result => (
-        <ResultCardFor key={result.id} shell={shell} result={result} writes={writes} />
+        <ResultCardFor key={result.id} shell={shell} result={result} />
       ))}
       {quiet.length > 0 && (
         <div className="schedule-results-quiet">
@@ -96,51 +92,47 @@ export function ResultStack({
   )
 }
 
-/**
- * A failed run's one next step, chosen as the conversation chooses it from the failure's code: 重试 is 立即运行 of its
- * schedule, Harness and 模型服务 open 设置 on this Mac; anything else is in the run's own session (打开运行).
- */
-function nextStepOf(shell: ResultShell, result: ScheduleResult, writes: AgentWrites) {
-  if (result.outcome !== 'failed' && result.outcome !== 'interrupted') return undefined
-  const action = failureAction(result.failure?.code)
-  const offline = !reachesHost(shell.connection)
-  if (action === 'retry') {
-    const schedule = shell.snapshot.automations?.find(item => item.id === result.automationId)
-    if (!schedule || !shell.access.scopes.has('run') || offline || schedule.state === 'running') return undefined
-    const key = `automation:${schedule.id}:result:${result.id}`
-    const state = writeFor(writes.state, key)
-    return {
-      label: COPY.runNow,
-      busy: state !== null && 'phase' in state && state.phase === 'saving',
-      run: () => void writes.run(key, `automations/${encodeURIComponent(schedule.id)}/run`, 'POST', {}),
-      notice: <WriteNotice state={state} onRetry={() => void writes.retry()} />,
-    }
-  }
-  if ((action === 'harness' || action === 'providers') && shell.owner)
-    return { label: FAILURE_ACTION_LABEL[action], run: () => shell.openSettings(action === 'harness' ? 'engines' : 'providers') }
-  return undefined
-}
-
-/** One card as this device may act on it: open the run, open its files, take a failure's next step. */
-export function ResultCardFor({ shell, result, writes }: { shell: ResultShell; result: ScheduleResult; writes: AgentWrites }) {
+/** A previous run stays readable if the current schedule moved to someone else. Never run its new owner's task here. */
+export function ResultCardFor({ shell, result }: { shell: ResultShell; result: ScheduleResult }) {
   const run = result.sessionId && shell.snapshot.tasks.some(task => task.id === result.sessionId) ? result.sessionId : undefined
   const files = run && shell.catalog?.features?.filePreview === true && shell.snapshot.device.dataScope === 'all'
-  return (
-    <ResultCard
-      result={result}
-      {...(run ? { onOpenRun: () => shell.choose(run) } : {})}
-      {...(files
-        ? {
-            onOpenFile: (file: { root: string; path: string }) => {
-              // The file preview stands where the profile stands.
-              if (shell.profileShown) shell.closeProfile()
-              shell.openFile({ sessionId: run, reference: file.path, rootId: file.root })
-            },
-          }
-        : {})}
-      nextStep={nextStepOf(shell, result, writes)}
-    />
-  )
+  const card = {
+    result,
+    onOpenRun: run ? () => shell.choose(run) : undefined,
+    onOpenFile: files
+      ? (file: { root: string; path: string }) => {
+          if (shell.profileShown) shell.closeProfile()
+          shell.openFile({ sessionId: run, reference: file.path, rootId: file.root })
+        }
+      : undefined,
+  }
+  const action = result.outcome === 'failed' || result.outcome === 'interrupted' ? failureAction(result.failure?.code) : undefined
+  const { snapshot, access } = shell
+  if (
+    action === 'retry'
+    && access.scopes.has('view')
+    && access.scopes.has('run')
+    && snapshot.device.dataScope === 'all'
+    && reachesHost(shell.connection)
+  ) {
+    const schedule = snapshot.automations?.find(item => item.id === result.automationId)
+    if (schedule && (schedule.customAgentId ?? GENERAL_AGENT_ID) === result.owner)
+      return (
+        <RetryableResult
+          key={JSON.stringify([snapshotAuthority(snapshot), result.id, schedule.revision])}
+          {...card}
+          schedule={schedule}
+          guarded={shell.catalog?.features?.automationResultRetry === true}
+          deviceId={snapshot.device.id}
+          refresh={shell.refresh}
+        />
+      )
+  }
+  const nextStep =
+    (action === 'harness' || action === 'providers') && shell.owner
+      ? { label: FAILURE_ACTION_LABEL[action], run: () => shell.openSettings(action === 'harness' ? 'engines' : 'providers') }
+      : undefined
+  return <ResultCard {...card} nextStep={nextStep} />
 }
 
 /** The result cards of an open topic of 我的 Agent, each where its run settled: what the Transcript's `placed` takes. */
@@ -148,20 +140,16 @@ export function useTopicResults(
   shell: ResultShell,
   detail: TaskDetail | null,
 ): ((turns: ReadonlyArray<{ key: string; at: number | undefined }>) => ReadonlyMap<string, ReactNode>) | undefined {
-  const { refresh } = shell
-  const writes = useAgentWrites(useCallback(() => void refresh(), [refresh]))
   const results = detail?.results
   const owner = results?.[0]?.owner
-  const shellRef = useRef(shell)
-  shellRef.current = shell
   return useMemo(() => {
     if (!results?.length || owner === undefined) return undefined
     return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
       new Map(
         [...placeByTime(turns, results)].map(([key, items]) => [
           key,
-          <ResultStack key={`results:${key}`} shell={shellRef.current} owner={owner} results={items} writes={writes} />,
+          <ResultStack key={`results:${key}`} shell={shell} owner={owner} results={items} />,
         ]),
       )
-  }, [results, owner, writes])
+  }, [results, owner, shell])
 }

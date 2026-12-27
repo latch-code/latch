@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { agentSnapshot } from './agentSnapshot.ts'
 import { testHarness } from '@latch-code/testkit'
 import type {
   Approval,
@@ -22,7 +23,7 @@ import {
   trustedWorkbenchMemories,
   workbenchApprovalTasks,
 } from '../src/agents/workbench.ts'
-import { delegatedAttention, delegatedPrompt, delegatedSummary } from '../src/agents/DelegatedAttention.tsx'
+import { delegatedAttention, delegatedPrompt, delegatedSummary, sharedWarning } from '../src/agents/DelegatedAttention.tsx'
 import { approvalActions } from '../src/core/permissions.ts'
 import { agentDeliveryWords } from '../src/agents/model.ts'
 
@@ -120,6 +121,45 @@ describe('Per-Agent Home workbench projection', () => {
     expect(disconnected.text).toBeUndefined()
     expect(disconnected.more).toBeUndefined()
     expect(disconnected.hint).toBeUndefined()
+  })
+
+  it('shares only the warning for identical bare high-risk tool names and retains every other signpost', () => {
+    const first = task('first', { status: 'waiting-approval', title: '重试超时' })
+    const second = task('second', { status: 'waiting-approval', title: '核对签名' })
+    const approval: Approval = {
+      id: '1',
+      sessionId: first.id,
+      requestedAt: first.updatedAt,
+      toolName: 'example_tool',
+      reason: 'review',
+      risk: 'R2',
+    }
+    const rows = (extra: Partial<Approval> = {}, scopes: AppSnapshot['device']['scopes'] = ['view', 'approve:elevated']) => {
+      const snapshot = {
+        ...agentSnapshot(scopes),
+        tasks: [first, second],
+        approvals: [approval, { ...approval, id: '2', sessionId: second.id, ...extra }],
+      }
+      const state = {
+        snapshot,
+        connection: 'connected' as const,
+        statuses: new Map(),
+        gateFor: (request: Approval) => approvalActions(request, snapshot.device),
+      }
+      return snapshot.tasks.map(target => ({ task: { owner: 'a', target }, prompt: delegatedPrompt(state, target) }))
+    }
+    expect(sharedWarning(rows())).toEqual({ label: '高风险', text: 'example_tool' })
+    expect(sharedWarning(rows().slice(0, 1))).toBeUndefined()
+    expect(sharedWarning(rows({}, ['view']))).toBeUndefined()
+    for (const extra of [
+      { toolName: 'other_tool' },
+      { plan: 'plan' },
+      { risk: 'R1' as const },
+      { advisory: true as const },
+      { tool: { locations: ['notes.md'] } },
+      { tool: { toolTitle: '核对签名' } },
+    ])
+      expect(sharedWarning(rows(extra))).toBeUndefined()
   })
 
   it('distinguishes a failed run from one needing outcome verification and a question waiting for a reply', () => {

@@ -115,6 +115,8 @@ export interface HostFeatures {
   /** A direct personal Agent turn can look up Code project session summaries. */
   projectSessionLookup?: true
   automations?: true
+  /** A manual schedule run can be bound to a failed result and a schedule revision. */
+  automationResultRetry?: true
   /** `/handoffs` exists: hand chosen material to a code session and take its result back. */
   handoffs?: true
   /** Explicit questions between this Host's personal Agents, with a reply scoped to the addressed turn. */

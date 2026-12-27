@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Button, Kbd, TextAreaField, ValuePicker } from '@latch-code/ui'
+import { Button, EditGlyph, Kbd, TextAreaField, Tooltip, ValuePicker } from '@latch-code/ui'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { useViewport } from '../breakpoints.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
@@ -15,9 +15,15 @@ import { workbenchDraftState } from './workbench.ts'
 const COPY = defineCopy(
   {
     title: '任务草稿',
+    newTask: '下一步想做什么？',
+    shortTask: '写下任务',
     follow: '梳理上次对话',
+    interrupted: '检查上次中断的任务',
+    explain: '只填入草稿，确认后再发送',
+    resumeCheck: '上次任务中断了。请先核对已完成的步骤、可能留下的改动和仍缺的验证，给我一个安全的续做方案。先不要修改或重复执行任何操作。',
     outline: '接着我们上次的对话，简要列出已经完成的事、还没解决的问题，以及最值得先做的一步。标明哪些需要我确认，先不要执行。',
     recipient: '交给谁',
+    forAgent: (name: string) => `写给${name}`,
     placeholder: (name: string) => `想交给${name}什么事？`,
     review: '去对话确认',
     busy: '请先查看当前对话，草稿会留在这里。',
@@ -30,10 +36,17 @@ const COPY = defineCopy(
   },
   {
     title: 'Task draft',
+    newTask: 'What would you like to do next?',
+    shortTask: 'New task',
     follow: 'Recap last chat',
+    interrupted: 'Check interrupted task',
+    explain: 'Fills a draft for you to review before sending',
+    resumeCheck:
+      'Our last task was interrupted. Review what finished, any changes left behind and outstanding checks. Suggest a safe way to resume. Do not make changes or repeat actions yet.',
     outline:
       'From our last conversation, summarize what is done, what is unresolved and the most useful next step. Flag anything that needs my confirmation. Do not act yet.',
     recipient: 'Assign to',
+    forAgent: (name: string) => `For ${name}`,
     placeholder: (name: string) => `What should ${name} help with?`,
     review: 'Review in chat',
     busy: 'Check the current chat first. Your draft stays here.',
@@ -58,11 +71,13 @@ export function OverviewDraft({
   rows,
   preferred,
   followUp,
+  interrupted,
 }: {
   shell: ShellState
   rows: readonly RosterRow[]
   preferred?: string | undefined
   followUp?: string | undefined
+  interrupted: boolean
 }) {
   const local = rows.filter(row => !row.workComputer && personalChat(shell.snapshot, row.id))
   const [picked, pick] = useState(() =>
@@ -97,10 +112,11 @@ export function OverviewDraft({
         row={target}
         input={input}
         single={local.length === 1}
-        suggest={target.id === followUp && !saved.length}>
+        suggest={target.id === followUp && !saved.length ? (interrupted ? 'interrupted' : 'recap') : undefined}>
         {local.length > 1 ? (
           <ValuePicker<string>
             variant="inline"
+            lazy
             label={COPY.recipient}
             leading={<AgentAvatar avatar={target.avatar} size={20} />}
             searchable={local.length > 6}
@@ -169,7 +185,7 @@ function DraftInput({
   row: RosterRow
   input: RefObject<HTMLTextAreaElement | null>
   single: boolean
-  suggest: boolean
+  suggest: 'interrupted' | 'recap' | undefined
   children: ReactNode
 }) {
   const phone = useViewport() === 'phone'
@@ -185,7 +201,9 @@ function DraftInput({
     drafts.save(id, value, true)
     setText(value)
   }
-  const offer = suggest && !text && !reason
+  const offer = !!suggest && !text && !reason
+  const showRecipient = !single || started || offer
+  const name = escapeHiddenCharacters(row.name)
   const review = () => {
     if (!ready) return
     shell.fillAgentDraft(row.id, text, () => {
@@ -204,7 +222,8 @@ function DraftInput({
             {!phone && !text && <FocusHint />}
           </>
         }
-        placeholder={COPY.placeholder(escapeHiddenCharacters(row.name))}
+        aria-description={COPY.forAgent(name)}
+        placeholder={!showRecipient ? COPY.placeholder(name) : phone && !offer ? COPY.shortTask : COPY.newTask}
         value={text}
         maxLength={LIMIT}
         onChange={event => save(event.currentTarget.value)}
@@ -224,18 +243,21 @@ function DraftInput({
           if (!event.repeat) review()
         }}
       />
-      {(!single || started || offer) && children}
+      {showRecipient && children}
       {offer && (
-        <Button
-          className="agent-draft-confirm"
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            save(COPY.outline)
-            input.current?.focus()
-          }}>
-          {COPY.follow}
-        </Button>
+        <Tooltip content={COPY.explain}>
+          <Button
+            className="agent-draft-confirm"
+            size="sm"
+            icon={EditGlyph}
+            variant="ghost"
+            onClick={() => {
+              save(suggest === 'interrupted' ? COPY.resumeCheck : COPY.outline)
+              input.current?.focus()
+            }}>
+            {suggest === 'interrupted' ? COPY.interrupted : COPY.follow}
+          </Button>
+        </Tooltip>
       )}
       {started
         && (busy && shell.connection === 'connected' && personalChat(shell.snapshot, row.id)?.state === 'ready' ? (

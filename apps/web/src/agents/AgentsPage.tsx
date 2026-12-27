@@ -11,6 +11,7 @@ import { snapshotAuthority } from '../core/useHarness.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import { SettingsHostBar } from '../settings/SettingsHostBar.tsx'
+import type { ShellRoute } from '../shell/routes.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { NavTop, shellSidebarLinks, shellSpaces, ShellNewAgent, ShellNavFoot } from '../shell/SpaceNav.tsx'
 import { WorkbenchComputer } from '../shell/WorkbenchNav.tsx'
@@ -61,6 +62,8 @@ function AgentsNav({ shell }: { shell: ShellState }) {
   )
 }
 
+const overview: ShellRoute = { entry: 'agents' }
+
 /**
  * 我的 Agent. On desktop (>= 1024px) AppShell keeps the single persistent sidebar in column 1 and AgentsPage renders only
  * the work panel (staying mounted after first visit for zero-jank Code ⇄ 我的 Agent switching). On tablets it keeps the
@@ -73,22 +76,27 @@ export const AgentsPage = memo(
     const { snapshot, route, phone, drawerMode, connection, titleSlot } = shell
     // Preserve the last visited 我的 Agent sub-route while hidden so switching to Code and back never unmounts live views,
     // but drop hidden routes whose target Agent or Room has since been deleted so they unmount cleanly instead of staying stale.
-    const lastRouteRef = useRef(route)
+    const page = route.myAgent || route.topics || route.schedules || route.roomId ? route : overview
+    const [remembered, remember] = useState(page)
+    let shownRoute = remembered
     if (active && route.entry === 'agents') {
-      lastRouteRef.current = route
+      shownRoute = page
     } else if (!active && snapshot.customAgents !== undefined) {
-      const remembered = lastRouteRef.current
       const deadRoom =
         remembered.roomId !== undefined && !(snapshot.agentRooms ?? []).some(room => room.id === remembered.roomId && !room.archived)
       const deadAgent = remembered.myAgent !== undefined && remembered.myAgent.id !== 'new' && !findAgent(snapshot, remembered.myAgent.id)
-      if (deadRoom || deadAgent) lastRouteRef.current = { entry: 'agents' }
+      if (deadRoom || deadAgent) shownRoute = overview
     }
-    const shownRoute = active && route.entry === 'agents' ? route : lastRouteRef.current
+    if (shownRoute !== remembered) remember(shownRoute)
     // A write waits for the Host, not only for the network: reconnecting holds it as offline does.
     const unreachable = unreachableWords(connection, snapshot.hostName)
     const offline = unreachable !== undefined
     const target = shownRoute.myAgent
     const id = target?.id
+    const role =
+      id === 'new' && target?.roleFrom && readsAgents(snapshot) && shell.access.scopes.has('view')
+        ? findAgent(snapshot, target.roleFrom)
+        : undefined
     const { read: creationList } = useAgentList(snapshot, active && id === 'new')
     const chat = id !== undefined && id !== 'new'
     // 导入 is the creation page's other way in: from a file instead of the two steps. It has no route of its own and closes
@@ -119,7 +127,8 @@ export const AgentsPage = memo(
     const back = () => {
       if (writes.saving || writes.held) return
       writes.clear()
-      shell.setRoute({ entry: 'agents' })
+      if (role && !role.workComputer) shell.openMyAgent({ id: role.id, tab: 'settings' })
+      else shell.setRoute({ entry: 'agents' })
     }
     const pushed = phone && !home
     useBackLayer(active && pushed && !shell.board, back)
@@ -320,11 +329,14 @@ export const AgentsPage = memo(
                             }}
                           />
                         )}
-                        <BotWords fold />
-                        {snapshot.catalog ? (
+                        {!target?.roleFrom && !target?.template && <BotWords fold />}
+                        {target?.roleFrom && (!role || role.workComputer) && !writes.held && !writes.saving ? (
+                          <InlineNotice action={<Button onClick={back}>{COPY.back}</Button>}>{COPY.roleUnavailable}</InlineNotice>
+                        ) : snapshot.catalog ? (
                           <HelperCreate
                             initialTemplate={target?.template}
-                            key={`${snapshot.host?.hostId ?? ''}:${snapshot.device.id}:${target?.template ?? ''}`}
+                            initialDuty={role && !role.workComputer ? role.description : undefined}
+                            key={`${snapshot.host?.hostId ?? ''}:${snapshot.device.id}:${target?.template ?? ''}:${target?.roleFrom ?? ''}`}
                             catalog={snapshot.catalog}
                             hostName={snapshot.hostName}
                             access={shell.access}
@@ -363,6 +375,8 @@ export const AgentsPage = memo(
   (prev, next) =>
     !prev.active
     && !next.active
+    && prev.shell.snapshot.device === next.shell.snapshot.device
+    && prev.shell.snapshot.instanceId === next.shell.snapshot.instanceId
     && prev.shell.snapshot.customAgents === next.shell.snapshot.customAgents
     && prev.shell.snapshot.generalAgent === next.shell.snapshot.generalAgent
     && prev.shell.snapshot.agentRooms === next.shell.snapshot.agentRooms

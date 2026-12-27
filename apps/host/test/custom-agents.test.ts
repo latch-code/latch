@@ -1259,16 +1259,32 @@ test('binds the exact skill, compares reviewed tasks, and bounds the surviving v
   await rate(turn(4), 'passed')
   await rate(turn(5), 'unrelated')
   expect((await store.skillUse(turn(6), 'history', actor)).firstPassDeltaPoints).toBeUndefined()
+  const waiting = store.learningOverview().items[0]
+  expect(waiting.previous).toBeUndefined()
+  expect(waiting.transition).toEqual({ before: 'failed', after: 'passed' })
+  expect(waiting.delta).toBeUndefined()
+  expect((await store.skillUse(turn(6), 'history', actor)).reviewReason).toBeUndefined()
+  expect(waiting.changed).toEqual(['content'])
+  expect(JSON.stringify(waiting)).not.toContain('核对失败样本和耗时')
   await rate(turn(6), 'passed')
   const evidence = await store.skillUse(turn(7), 'history', actor)
   expect(evidence.firstPassDeltaPoints).toBe(67)
-  expect(store.learningOverview().items).toMatchObject([{ owner: id, version: 2, uses: 4, rated: 3, passed: 3, delta: 67 }])
+  expect(evidence.reviewReason).toBeUndefined()
+  expect(store.learningOverview().items[0]?.transition).toBeUndefined()
+  expect(store.learningOverview().items).toMatchObject([
+    { owner: id, version: 2, uses: 4, rated: 3, passed: 3, delta: 67, previous: { version: 1, passed: 1, rated: 3 }, changed: ['content'] },
+  ])
   expect(evidence.versions).toMatchObject([
     { rated: 3, passed: 3 },
     { rated: 3, passed: 1 },
   ])
   for (let run = 7; run < 35; run++) await store.skillUse(turn(run), 'apply', actor)
   expect(store.learning(id).histories[0]!.uses).toHaveLength(32)
+  // The prior version still exists, but all of its uses have left the shared retention window.
+  const expired = store.learningOverview().items[0]
+  expect(expired.transition).toBeUndefined()
+  expect(expired.previous).toBeUndefined()
+  expect(expired.delta).toBeUndefined()
   await patch({ ownSkills: [{ ...skill, content: '核对超时' }] })
   await patch({ ownSkills: [{ ...skill, content: '核对超时和异常' }] })
   await store.close()
@@ -1282,6 +1298,58 @@ test('binds the exact skill, compares reviewed tasks, and bounds the surviving v
   await expect(
     saved.restoreSkillVersion(id, { requestId: randomUUID(), baseRevision: saved.get(id).revision, skillId: skill.id, version: 1 }, actor),
   ).rejects.toMatchObject({ code: 'agent-changed' })
+})
+
+test('recomputes self-checks after reopening or revising ratings, without disclosing the correction on apply', async () => {
+  const { store, open: reopen } = await fixture()
+  const skill = { id: randomUUID(), name: '交付检查', description: '交付前', content: '核对变更' }
+  const { id } = (await store.create({ ...definition(), ownSkills: [skill] }, actor)).value
+  const turn = (source: CustomAgents) => ({
+    owner: id,
+    name: skill.name,
+    sessionId: 'main',
+    runId: randomUUID(),
+    messageId: randomUUID(),
+    bindings: source.skillBindings(id)!,
+  })
+  const note = '遗漏了导入数据检查'
+  for (const assessment of ['failed', 'reworked', 'failed']) {
+    const use = await store.skillUse(turn(store), 'apply', actor)
+    expect(use.reviewReason).toBeUndefined()
+    const useId = store.learning(id).histories[0].uses[0].id
+    await store.assessSkillUse(
+      id,
+      {
+        requestId: randomUUID(),
+        useId,
+        baseRevision: 1,
+        assessment,
+        correction: note,
+      },
+      actor,
+      async () => {},
+    )
+  }
+  await store.close()
+  const saved = await reopen()
+  stores.push(saved)
+  const next = turn(saved)
+  const applied = await saved.skillUse(next, 'apply', actor)
+  expect(applied.reviewReason).toBe('failure')
+  expect(JSON.stringify(applied)).not.toContain(note)
+  expect(await saved.skillUse(next, 'apply', actor)).toEqual(applied)
+  const history = () => saved.skillUse(next, 'history', actor)
+  expect((await history()).latestCorrection?.text).toBe(note)
+  const other = await saved.skillUse({ ...turn(saved), sessionId: 'other' }, 'history', actor)
+  expect(JSON.stringify(other)).not.toContain(note)
+  const useId = saved.learning(id).histories[0].uses[1].id
+  const revise = (baseRevision: number, assessment: 'reworked' | 'unrelated') =>
+    saved.assessSkillUse(id, { requestId: randomUUID(), useId, baseRevision, assessment }, actor, async () => {})
+  await revise(2, 'reworked')
+  expect((await history()).reviewReason).toBe('rework')
+  await revise(3, 'unrelated')
+  expect((await history()).reviewReason).toBeUndefined()
+  expect(saved.learningOverview().items).toMatchObject([{ uses: 4, rated: 2, passed: 0, failed: 1, reworked: 1 }])
 })
 
 test('corrections stay private to a skill version and chat; explicit history reads use human edit order, not turn order', async () => {

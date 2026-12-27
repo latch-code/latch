@@ -439,6 +439,10 @@ it('compares like rated tasks across adjacent skill versions, including regressi
   expect(skillComparison(row).delta).toBe(-33)
   row.uses.findLast(use => use.version === 2)!.assessment = 'unrelated'
   expect(skillComparison(row)).toMatchObject({ delta: undefined, pair: undefined })
+  row.uses.findLast(use => use.version === 2)!.assessment = 'passed'
+  row.current.version = 3
+  for (const use of row.uses) if (use.version === 2) use.version = 3
+  expect(skillComparison(row)).toMatchObject({ delta: undefined, pair: undefined })
 })
 
 it('keeps the adoption sample separate from comparable ratings and requires evidence from the version being reviewed', () => {
@@ -585,12 +589,12 @@ it('shows a correction beside the exact version change, preserving original link
       { ...task, id: 'prior', version: 1, messageId: 'm1', runId: 'r1', task: '周一', assessment: 'reworked', correction: '还要比较耗时' },
     ],
   }
-  const render = (row: PersonalSkillHistory, disabled = false) =>
+  const render = (row: PersonalSkillHistory, disabled = false, overview = false) =>
     act(() => {
       root.render(
         createElement(SkillHistory, {
           owner: 'agent',
-          highlight: 'selected',
+          ...(overview ? { skillId: skill.id } : { highlight: 'selected' }),
           open,
           reload: vi.fn(),
           read: { state: 'ready', value: { revision: 5, histories: [row] } },
@@ -625,6 +629,15 @@ it('shows a correction beside the exact version change, preserving original link
     expect(open).toHaveBeenCalledWith('s1', 'proposal')
     expand(container.querySelector<HTMLDetailsElement>('.agent-skill-log > details')!)
     expect(container.querySelector('.agent-prior-skill summary')?.getAttribute('aria-label')).toContain('发布检查 V1')
+
+    const later: PersonalSkillUse = { ...task, id: 'latest', version: 2, messageId: 'm3', runId: 'r3', task: '周三' }
+    render({ ...history, uses: [later, ...history.uses] }, false, true)
+    const linked = [...container.querySelectorAll('.agent-skill-use')].map(el => el.textContent)
+    expect(linked[0]).toContain('新版首次采用')
+    expect(linked[0]).toContain('周二')
+    expect(linked[1]).toContain('上版末次')
+    expect(linked[1]).toContain('周一')
+    expect(linked[2]).toContain('周三')
 
     const long = '逐条比对报表'.repeat(100)
     render(

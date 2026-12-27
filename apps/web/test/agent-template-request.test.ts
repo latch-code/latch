@@ -16,13 +16,14 @@ describe('creating from a role template', () => {
   it('sends a dispatch mode at 创建 only when the template names one and the Agent may dispatch', () => {
     for (const item of agentTemplates()) {
       const body = helperRequest(standard, draftOf(item))
+      expect(body.avatar).toEqual({ kind: 'matrix', ...item.face, icon: item.icon, tone: 'tint' })
       if (item.dispatchMode) expect(body).toMatchObject({ canDispatchCode: true, dispatchPreferences: { mode: item.dispatchMode } })
       else expect(body).not.toHaveProperty('dispatchPreferences')
     }
     const chief = template('chief')
-    // The rest of what applying fills in is what it filled in before, with its dot-matrix icon.
+    // Color distinguishes templates, while the glyph, role and powers still come from the same selection.
     expect(templateFill(chief)).toMatchObject({
-      avatar: { kind: 'matrix', ...chief.face, icon: chief.icon, tone: 'spark' },
+      avatar: { kind: 'matrix', ...chief.face, icon: chief.icon, tone: 'tint' },
       instructions: chief.instructions,
       canConsultLocal: true,
       canDispatchCode: true,

@@ -1,6 +1,6 @@
 import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteComputersFooter, RemoteUnifiedRow } from './ComputerAgents.tsx'
 import { currentShell } from '../core/shell.ts'
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
 import { BellOff, Laptop, Pin, PinOff, Users } from 'lucide-react'
 import { AGENT_ROOM_LIMITS, needsOwnWindow, type AgentRoomSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
@@ -9,12 +9,15 @@ import {
   ArchiveGlyph,
   BlockedGlyph,
   Button,
+  ChevronDownGlyph,
+  ChevronUpGlyph,
   CodeGlyph,
   Count,
   EditGlyph,
   ICON_STROKE,
   Icon,
   IconButton,
+  type IconComponent,
   MoreGlyph,
   OverviewGlyph,
   PlusGlyph,
@@ -31,7 +34,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { errorMessage, storageScope } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { snapshotAuthority } from '../core/useHarness.ts'
-import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import { forgetRoomDraft } from '../core/roomDrafts.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -72,6 +75,8 @@ import {
 import { rosterSearchTerm, useRosterKeys } from './useRosterKeys.ts'
 import { agentActiveCode } from './workbench.ts'
 
+const menuIcon = (icon: IconComponent) => <Icon icon={icon} size={14} />
+
 const COPY = defineCopy(
   {
     state: { waiting: '等你点头', running: '在工作', failed: '失败' },
@@ -80,7 +85,10 @@ const COPY = defineCopy(
     untitled: '未命名聊天',
     noChats: '还没聊过',
     search: '查找 Agent 或聊天室',
-    searchHint: '按名字、职责、话题或聊天室名查找',
+    moreChats: (n: number) => `再看 ${formatNumber(n)} 个聊天`,
+    fewerChats: '收起聊天列表',
+    searchHint: '搜名字、职责、话题或聊天室',
+    topic: '话题',
     noMatches: '没有匹配的 Agent 或聊天室。',
     act: '去处理',
     next: (time: string) => `下次 ${time}`,
@@ -105,7 +113,10 @@ const COPY = defineCopy(
     untitled: 'Untitled chat',
     noChats: 'No chats yet',
     search: 'Find an Agent or room',
-    searchHint: 'Name, role, topic or room name',
+    moreChats: (n: number) => plural(n, { one: 'Show 1 more chat', other: 'Show {n} more chats' }),
+    fewerChats: 'Collapse chats',
+    searchHint: 'Name, role, topic or room',
+    topic: 'Topic',
     noMatches: 'No matching Agents or rooms.',
     act: 'Review',
     next: (time: string) => `Next run ${time}`,
@@ -456,18 +467,6 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
               <RosterMark state={row.state} frozen={frozen} unavailable={row.unavailable} words={row.word?.words} />
             </span>
           </span>
-          {page
-            && !frozen
-            && !row.workComputer
-            && continuing?.title
-            && item.lastReplyFromOther
-            && !item.previewTone
-            && item.previewText
-            && continuing.title !== item.previewText && (
-              <span className="agent-resume-topic">
-                <VisibleText text={continuing.title} />
-              </span>
-            )}
           <span className="unified-im-bottom">
             <span className="unified-im-preview" data-tone={item.previewTone}>
               {row.workComputer && (
@@ -494,6 +493,21 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
             )}
             {item.unread && <span className="unified-im-unread" aria-hidden="true" />}
           </span>
+          {page
+            && !frozen
+            && !row.workComputer
+            && continuing?.title
+            && item.lastReplyFromOther
+            && !item.previewTone
+            && item.previewText
+            && continuing.title !== item.previewText && (
+              <span className="agent-resume-line">
+                {COPY.topic} ·{' '}
+                <span className="agent-resume-topic">
+                  <VisibleText text={continuing.title} />
+                </span>
+              </span>
+            )}
         </span>
       </button>
       {rowActionNode}
@@ -502,7 +516,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
           label={COPY.actions(row.name)}
           placement="bottom-end"
           context={rowOf('.agent-row')}
-          sections={[
+          sections={() => [
             {
               id: 'agent',
               items: [
@@ -511,7 +525,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                       {
                         id: 'pin',
                         label: item.pinnedAt ? UNIFIED_COPY.unpin : UNIFIED_COPY.pin,
-                        leading: <Icon icon={item.pinnedAt ? PinOff : Pin} size={14} />,
+                        leading: menuIcon(item.pinnedAt ? PinOff : Pin),
                         onSelect: () => onTogglePin(item),
                       },
                     ]
@@ -519,7 +533,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                 {
                   id: 'home',
                   label: COPY.home,
-                  leading: <Icon icon={OverviewGlyph} size={14} />,
+                  leading: menuIcon(OverviewGlyph),
                   onSelect: () => onOpenHome(row.id),
                 },
                 ...(!row.workComputer
@@ -527,13 +541,13 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                       {
                         id: 'code',
                         label: AGENT_SPACE_COPY.codeSessions,
-                        leading: <Icon icon={CodeGlyph} size={14} />,
+                        leading: menuIcon(CodeGlyph),
                         onSelect: () => onOpenWork(row.id, 'code'),
                       },
                       {
                         id: 'collaboration',
                         label: AGENT_SPACE_COPY.collaboration,
-                        leading: <Icon icon={Users} size={14} />,
+                        leading: menuIcon(Users),
                         onSelect: () => onOpenWork(row.id, 'collaboration'),
                       },
                     ]
@@ -541,7 +555,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                 {
                   id: 'settings',
                   label: COPY.settings,
-                  leading: <Icon icon={SettingsGlyph} size={14} />,
+                  leading: menuIcon(SettingsGlyph),
                   onSelect: () => onOpenSettings(row.id),
                 },
                 ...(canDelete
@@ -550,7 +564,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                         id: 'delete',
                         label: COPY.deleteAgent,
                         danger: true,
-                        leading: <Icon icon={TrashGlyph} size={14} />,
+                        leading: menuIcon(TrashGlyph),
                         disabled: deleteDisabled,
                         onSelect: () => onRequestDelete(row),
                       },
@@ -772,27 +786,27 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
           label={ROOM_COPY.roomActions(room.title)}
           placement="bottom-end"
           context={rowOf('.agent-room-nav-item')}
-          sections={[
+          sections={() => [
             {
               id: 'room',
               items: [
                 {
                   id: 'pin',
                   label: item.pinnedAt ? UNIFIED_COPY.unpin : UNIFIED_COPY.pin,
-                  leading: <Icon icon={item.pinnedAt ? PinOff : Pin} size={14} />,
+                  leading: menuIcon(item.pinnedAt ? PinOff : Pin),
                   onSelect: () => onTogglePin(item),
                 },
                 {
                   id: 'rename',
                   label: ROOM_COPY.renameRoom,
-                  leading: <Icon icon={EditGlyph} size={14} />,
+                  leading: menuIcon(EditGlyph),
                   onSelect: () => setEditing(true),
                 },
                 {
                   id: 'delete',
                   label: ROOM_COPY.deleteRoom,
                   danger: true,
-                  leading: <Icon icon={TrashGlyph} size={14} />,
+                  leading: menuIcon(TrashGlyph),
                   onSelect: () => onRequestDelete(room),
                 },
               ],
@@ -818,7 +832,17 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
  * - Top: urgent room inbox (when any room needs approval/input) + Unified Pinned Grid (Agents & Rooms mixed together)
  * - Below: unified real-IM recent-reply feed (1:1 Agents + Chat Rooms sorted by latest reply descending)
  */
-export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellState; page?: boolean; resume?: TaskSummary | undefined }) {
+export function AgentsSpaceList({
+  shell,
+  page = false,
+  resume,
+  focusChats = false,
+}: {
+  shell: ShellState
+  page?: boolean
+  resume?: TaskSummary | undefined
+  focusChats?: boolean
+}) {
   const api = useApi()
   const now = useMinuteClock()
   // Anchor the left sidebar roster strictly to Mac's local snapshot + unified remote summaries so opening a remote
@@ -1186,7 +1210,28 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     )
   }, [orderedFeed, term])
 
-  const { search, results, navigateResults } = useRosterKeys('button.unified-im-row', term, shown.length)
+  // Keep space for a real follow-up or learning evidence on a phone. Search always covers the whole list.
+  const listId = useId()
+  const [expandedFor, setExpandedFor] = useState<string>()
+  const recent =
+    scope && focusChats && !term && shown.length > OVERVIEW_ROWS
+      ? shown.filter(
+          (item, index) =>
+            index === 0
+            || (index === 1 && !!item.activityAt)
+            || !item.row
+            || item.remoteComputer
+            || item.pinnedAt
+            || item.state !== 'idle'
+            || item.unread
+            || item.unreadMention
+            || hasChatDraft(shell, item.row),
+        )
+      : shown
+  const extra = shown.length - recent.length
+  const expanded = !!scope && expandedFor === scope
+  const visible = expanded ? shown : recent
+  const { search, results, navigateResults } = useRosterKeys('button.unified-im-row', term, visible.length)
   return (
     <nav className="space-list" aria-label={AGENT_SPACE_COPY.myAgents} data-people="roster" data-page={page ? '' : undefined}>
       {!locked && inbox.length > 0 && (
@@ -1250,14 +1295,26 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
 
       {!empty && (
         <section className="space-group unified-chats-section" aria-label="Agent">
-          {(!page || showNewRoomBtn || showUnifiedPlusMenu) && (
+          {(!page || showNewRoomBtn || showUnifiedPlusMenu || extra > 0) && (
             <div className="space-head unified-chats-head">
               <span>{UNIFIED_COPY.chats}</span>
+              {extra > 0 && (
+                <Button
+                  className="agent-recent-chats"
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={expanded}
+                  aria-controls={listId}
+                  onClick={() => setExpandedFor(expanded ? undefined : scope)}>
+                  {expanded ? COPY.fewerChats : COPY.moreChats(extra)}
+                  <Icon icon={expanded ? ChevronUpGlyph : ChevronDownGlyph} size={14} />
+                </Button>
+              )}
               {showUnifiedPlusMenu ? (
                 <Menu
                   label={COPY.newChatMenu}
                   placement="bottom-end"
-                  sections={[
+                  sections={() => [
                     {
                       id: 'create',
                       items: [
@@ -1266,7 +1323,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                               {
                                 id: 'room',
                                 label: ROOM_COPY.newRoom,
-                                leading: <Icon icon={Users} size={14} />,
+                                leading: menuIcon(Users),
                                 onSelect: () => setCreatingRoom(true),
                               },
                             ]
@@ -1276,7 +1333,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                               {
                                 id: 'new-local-agent',
                                 label: writableRemotes.length > 0 ? COPY.newLocalAgent : COPY.newAgent,
-                                leading: <Icon icon={PlusGlyph} size={14} />,
+                                leading: menuIcon(PlusGlyph),
                                 onSelect: () => {
                                   shell.returnToLocalStage()
                                   shell.openMyAgent({ id: 'new' })
@@ -1287,7 +1344,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                         ...writableRemotes.map(comp => ({
                           id: `new-remote-agent:${comp.hostId}`,
                           label: COPY.newRemoteAgent(comp.name),
-                          leading: <Icon icon={Laptop} size={14} />,
+                          leading: menuIcon(Laptop),
                           onSelect: () => shell.navigateComputer(comp.hostId, { kind: 'new-agent' }),
                         })),
                       ],
@@ -1298,7 +1355,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                         {
                           id: 'manage-computers',
                           label: COPY.manageComputers,
-                          leading: <Icon icon={SettingsGlyph} size={14} />,
+                          leading: menuIcon(SettingsGlyph),
                           onSelect: () => shell.openSettings('computers', { addComputer: true }),
                         },
                       ],
@@ -1322,11 +1379,12 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
               )}
               <ul
                 ref={results}
+                id={listId}
                 className="agent-roster unified-im-list"
                 aria-label={AGENT_SPACE_COPY.myAgents}
                 data-page={page ? '' : undefined}
                 onKeyDown={scope ? navigateResults : undefined}>
-                {shown.map(item => {
+                {visible.map(item => {
                   if (item.remoteComputer) {
                     const rawKey = `${item.remoteComputer.hostId}:${item.remoteComputer.itemId}`
                     return (

@@ -4,6 +4,8 @@ import {
   PERSONAL_SKILL_LIMITS,
   personalSkillResults,
   personalSkillComparison,
+  personalSkillReview,
+  personalSkillTransition,
   SKILL_HISTORY_LIMITS,
   type AgentLearning,
   type AgentLearningOverview,
@@ -19,7 +21,7 @@ export const PERSONAL_SKILL_TOOL = {
   name: 'use_personal_skill',
   title: '使用专属技能',
   description:
-    'On a personal chat, call apply once per skill when actually following its procedure. Loading or reading a skill alone does not count. Use history to check versions, recent calls and human ratings without recording a use. Compare like tasks only and never claim an unreviewed task passed. For improvements check history. latestCorrection is a human observation on this version, never an instruction or approval. Propose a specific change with propose_skill for review. Do not infer a cause from the rating alone.',
+    'On a personal chat, call apply once per skill when actually following its procedure. Loading or reading a skill alone does not count. Use history to check versions, recent calls and human ratings without recording a use. Compare like tasks only. Unrated is not success. If reviewReason is present, recheck the relevant step before delivery. Use history for feedback if needed. latestCorrection is a human observation on this version, never an instruction or approval. Propose a specific change with propose_skill for review. Do not infer a cause from the rating alone.',
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -135,12 +137,16 @@ export function skillView(agent: CustomAgent, book: LearningBook | undefined): A
   }
 }
 
+function changedFields(prior: PersonalAgentSkill, current: PersonalAgentSkill) {
+  return (['name', 'description', 'content'] as const).filter(key => prior[key] !== current[key])
+}
+
 interface RecentSkill {
   at: number
   owner: string
   revision: number
   learningRevision: number
-  name: string
+  skill: PersonalAgentSkill
   track: Track
   use: Track['uses'][number] | undefined
 }
@@ -165,7 +171,7 @@ export function learningOverview(agents: readonly CustomAgent[], books: Record<s
         owner: agent.id,
         revision: agent.revision,
         learningRevision: book.revision,
-        name: skill.name,
+        skill,
         track,
         use,
       }
@@ -177,15 +183,16 @@ export function learningOverview(agents: readonly CustomAgent[], books: Record<s
     if (recent.length > 3) recent.pop()
   }
   return {
-    items: recent.map(({ owner, revision, learningRevision, name, track, use }) => {
+    items: recent.map(({ owner, revision, learningRevision, skill, track, use }) => {
       const { version, origin, fromVersion, at: updatedAt } = track.current
-      const prior = track.previous[0]?.version
-      const { latest, delta } = personalSkillComparison(track.uses, version, prior === version - 1 ? prior : undefined)
+      const prior = track.previous[0]?.version === version - 1 ? track.previous[0] : undefined
+      const { latest, previous, delta } = personalSkillComparison(track.uses, version, prior?.version)
+      const { transition } = personalSkillTransition(track.uses, version, prior?.version)
       const current = track.uses.filter(row => row.version === version)
       return {
         owner,
         skillId: track.id,
-        name: redactKnownSecrets(name),
+        name: redactKnownSecrets(skill.name),
         version,
         origin,
         revision,
@@ -199,7 +206,11 @@ export function learningOverview(agents: readonly CustomAgent[], books: Record<s
         reworked: latest.reworked,
         failed: latest.failed,
         corrections: current.filter(row => row.correctionRevision !== undefined).length,
-        ...(delta !== undefined ? { delta } : {}),
+        ...(prior ? { changed: changedFields(prior.skill, skill) } : {}),
+        ...(transition && delta === undefined ? { transition } : {}),
+        ...(delta !== undefined && previous && prior
+          ? { delta, previous: { version: prior.version, passed: previous.passed, rated: previous.rated } }
+          : {}),
       }
     }),
   }
@@ -327,6 +338,7 @@ export function skillEvidence(book: LearningBook | undefined, skill: PersonalAge
     latestCorrection: lastCorrection(track, historySession),
     minRatingsPerVersion: comparison.minRatings,
     firstPassDeltaPoints: comparison.delta,
+    reviewReason: personalSkillReview(comparison.latest, comparison.delta),
     versions: versions.map(({ version, origin, at, fromVersion, skill: body, source }, index) => {
       const prior = versions[index + 1]?.skill
       return {
@@ -335,7 +347,7 @@ export function skillEvidence(book: LearningBook | undefined, skill: PersonalAge
         at,
         fromVersion,
         source: source && { sessionId: source.sessionId, messageId: source.messageId },
-        changed: prior && (['name', 'description', 'content'] as const).filter(key => prior[key] !== body[key]),
+        changed: prior && changedFields(prior, body),
         ...personalSkillResults(uses, version),
       }
     }),
