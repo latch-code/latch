@@ -111,7 +111,8 @@ import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } from './quota-resets.ts'
 import { ReviewNotes } from './review-notes.ts'
 import { SessionReviews } from './session-reviews.ts'
-import { AgentRoomStore, ROOM_ENTER_WORKTREE_TOOL, summarizeAttachmentsPreview, summarizeImPreview } from './agent-rooms.ts'
+import { AgentRoomStore, ROOM_ENTER_WORKTREE_TOOL } from './agent-rooms.ts'
+import { AgentChatPreviews } from './agent-chat-preview.ts'
 import { computerDirectory } from './computer-directory.ts'
 import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
@@ -132,7 +133,6 @@ import {
   type BuiltinMode,
   GENERAL_AGENT_ID,
   consultationScope,
-  type AgentChatLastMessage,
   type AgentConsultationMode,
   outsideMemory,
   BOARD_SETTLE_CHARS,
@@ -4347,75 +4347,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => sessionReviews.close())
     const agentRooms = await AgentRoomStore.open(dataDir, { now, log })
     startupCleanup.push(() => agentRooms.flush())
-    /** Bounded O(1) cache of redacted 1:1 Agent chat previews, invalidated only when `updatedAt` or `runId` changes. */
-    const agentChatPreviewCache = new Map<string, { updatedAt: string; runId?: string; message?: AgentChatLastMessage }>()
-    /** In-flight deduplication so concurrent snapshots never read the same Agent transcript twice. */
-    const agentChatPreviewInFlight = new Map<string, Promise<AgentChatLastMessage | undefined>>()
-    const cachedAgentChatPreview = (sessionId: string, task: TaskSummary): { hit: boolean; message?: AgentChatLastMessage } => {
-      const cached = agentChatPreviewCache.get(sessionId)
-      if (!cached) return { hit: false }
-      if (cached.updatedAt === task.updatedAt && cached.runId === task.runId) return { hit: true, message: cached.message }
-      if (task.status === 'running' && cached.runId === task.runId) return { hit: true, message: cached.message }
-      return { hit: false }
-    }
-    const extractAgentChatPreview = (
-      msg: { role?: string; text?: string; attachments?: readonly AttachmentRef[]; createdAt?: string; completedAt?: string } | undefined,
-      fallbackAt: string,
-    ): AgentChatLastMessage | undefined => {
-      if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) return undefined
-      const preview = summarizeImPreview(msg.text ?? '') || summarizeAttachmentsPreview(msg.attachments)
-      if (!preview) return undefined
-      // Use the message's own timestamp so non-message touches (warm/attach/config/attend) never jump an idle chat to the top.
-      return { at: msg.completedAt ?? msg.createdAt ?? fallbackAt, role: msg.role, preview }
-    }
-    const readAgentChatPreview = async (sessionId: string, task: TaskSummary): Promise<AgentChatLastMessage | undefined> => {
-      const fast = cachedAgentChatPreview(sessionId, task)
-      if (fast.hit) return fast.message
-      const existingFlight = agentChatPreviewInFlight.get(sessionId)
-      if (existingFlight) return existingFlight
-      const cached = agentChatPreviewCache.get(sessionId)
-      const flight = (async () => {
-        try {
-          const latest = await hub!.transcriptMessage(sessionId, 'latest')
-          let message = extractAgentChatPreview(latest.message, task.updatedAt)
-          if (!message && latest.count > 1) {
-            // Walk back up to 16 trailing rows via O(1) indexed reads before falling back to a full detail clone.
-            const floor = Math.max(0, latest.count - 17)
-            for (let i = latest.count - 2; i >= floor; i -= 1) {
-              const row = await hub!.transcriptMessage(sessionId, i)
-              const candidate = extractAgentChatPreview(row.message, task.updatedAt)
-              if (candidate) {
-                message = candidate
-                break
-              }
-            }
-            if (!message && floor > 0) {
-              const detail = await hub!.detail(sessionId)
-              for (let i = Math.min(floor - 1, detail.messages.length - 1); i >= 0; i -= 1) {
-                const candidate = extractAgentChatPreview(detail.messages[i], task.updatedAt)
-                if (candidate) {
-                  message = candidate
-                  break
-                }
-              }
-            }
-          }
-          if (agentChatPreviewCache.size >= 128) {
-            const oldest = agentChatPreviewCache.keys().next().value
-            if (oldest !== undefined) agentChatPreviewCache.delete(oldest)
-          }
-          agentChatPreviewCache.set(sessionId, { updatedAt: task.updatedAt, ...(task.runId ? { runId: task.runId } : {}), message })
-          return message
-        } catch {
-          return cached?.message
-        }
-      })()
-      const tracked = flight.finally(() => {
-        if (agentChatPreviewInFlight.get(sessionId) === tracked) agentChatPreviewInFlight.delete(sessionId)
-      })
-      agentChatPreviewInFlight.set(sessionId, tracked)
-      return tracked
-    }
+    const agentPreviews = new AgentChatPreviews({
+      row: (id, index) => hub!.transcriptMessage(id, index),
+      detail: id => hub!.detail(id),
+    })
     const teamPresets = await TeamPresetStore.open(dataDir, { now })
     startupCleanup.push(() => teamPresets.flush())
     const workThreads = await WorkThreadStore.open(dataDir, { now })
@@ -25889,16 +25824,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (slot.state !== 'ready') continue
               const task = taskMap.get(slot.sessionId)
               if (!task) continue
-              const fast = cachedAgentChatPreview(slot.sessionId, task)
-              if (fast.hit) {
-                if (fast.message) chats[owner] = { ...slot, lastMessage: fast.message }
-                continue
-              }
-              const staleMessage = agentChatPreviewCache.get(slot.sessionId)?.message
+              const { message: staleMessage, reading } = agentPreviews.get(task)
               if (staleMessage) chats[owner] = { ...slot, lastMessage: staleMessage }
+              if (!reading) continue
               pending.push(
-                readAgentChatPreview(slot.sessionId, task).then(lastMessage => {
-                  if (lastMessage) chats[owner] = { ...slot, lastMessage }
+                reading.then(lastMessage => {
+                  chats[owner] = lastMessage ? { ...slot, lastMessage } : slot
                   return (
                     lastMessage?.at !== staleMessage?.at
                     || lastMessage?.preview !== staleMessage?.preview
@@ -25909,7 +25840,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }
             if (pending.length) {
               // Bound cold preview reads to 120ms so slow ACP transcripts never stall initial snapshot delivery;
-              // any slower reads still warm `agentChatPreviewCache` in background and emit one refresh when done.
+              // any slower reads still warm the preview cache in background and emit one refresh when done.
               let budgetTimer: ReturnType<typeof setTimeout> | undefined
               const allPreviews = Promise.all(pending)
               const finishedInBudget = await Promise.race([

@@ -4,8 +4,62 @@ import type { CustomAgent, Message, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { recallMemories } from '@latch-code/core/node-kit'
 import type { ModelProvider } from '@latch-code/sdk'
+import { AgentChatPreviews } from '../src/agent-chat-preview.ts'
 import { CHAT_HISTORY_TOOL, searchOwnChat } from '../src/agent-chat-history.ts'
 import { startTestHost } from './helpers/host.ts'
+
+const previewAt = '2026-12-26T09:30:00.000Z'
+const previewTask = { id: 'current', updatedAt: previewAt, status: 'idle', runId: 'run' } as const
+const reply: Message = { id: 'reply', role: 'assistant', text: '已核对发布结果', createdAt: previewAt }
+
+test('a delivery is never attributed to the person, even behind trailing tool messages', async () => {
+  const injected: Message = { ...reply, id: 'receipt', role: 'user', personalChatInput: 'other', text: 'Host delivery' }
+  const rows: Message[] = [reply, injected, { ...reply, role: 'tool' }]
+  const detail = vi.fn(async () => ({ messages: rows }))
+  const row = vi.fn(async (_id: string, index: number | 'latest') => ({
+    count: rows.length,
+    message: rows.at(index === 'latest' ? -1 : index),
+  }))
+  const previews = new AgentChatPreviews({ row, detail })
+  expect(await previews.get(previewTask).reading).toEqual({ role: 'assistant', preview: reply.text, at: previewAt })
+  expect(row).toHaveBeenCalledTimes(3)
+  expect(detail).not.toHaveBeenCalled()
+  rows.splice(0, rows.length, injected)
+  expect(await previews.get({ ...previewTask, runId: 'new' }).reading).toBeUndefined()
+  for (const legacy of [true, false]) {
+    rows[0] = { ...reply, role: 'user', text: '我的原话', ...(legacy ? {} : { personalChatInput: 'direct' as const }) }
+    expect(await previews.get({ ...previewTask, runId: String(legacy) }).reading).toMatchObject({ role: 'user', preview: '我的原话' })
+  }
+  rows.push(...Array.from({ length: 18 }, () => injected))
+  expect(await previews.get(previewTask).reading).toMatchObject({ role: 'user', preview: '我的原话' })
+  expect(detail).toHaveBeenCalledTimes(1)
+})
+
+test('coalesces reads while running and ignores late completion or failure from an older chat revision', async () => {
+  for (const fail of [false, true]) {
+    let finish!: () => void
+    const row = vi
+      .fn(async () => ({ count: 1, message: reply }))
+      .mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => {
+          finish = resolve
+        })
+        if (fail) throw new Error('old read failed')
+        return { count: 1, message: { ...reply, text: 'partial' } }
+      })
+    const previews = new AgentChatPreviews({ row, detail: vi.fn() })
+    const running = { ...previewTask, status: 'running' as const }
+    const previous = previews.get(running)
+    expect(previews.get({ ...running, updatedAt: '2026-12-26T09:30:00.010Z' }).reading).toBe(previous.reading)
+    const settled = previews.get(previewTask)
+    expect(await settled.reading).toEqual({ role: 'assistant', preview: reply.text, at: previewAt })
+    finish()
+    await previous.reading
+    expect(previews.get(previewTask)).toMatchObject({ message: { preview: reply.text } })
+    expect(previews.get(previewTask).reading).toBeUndefined()
+    expect(row).toHaveBeenCalledTimes(2)
+  }
+})
 
 const vocabulary = [
   ['发版', 'release', '发版固定在周四，不安排在周五'],
