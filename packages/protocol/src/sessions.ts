@@ -5,7 +5,7 @@ import type { FileChange, FileObservationReason } from './files.ts'
 import type { FileMention } from './file-refs.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { PromptQueueItem } from './features.ts'
-import type { AgentQuestion } from './questions.ts'
+import type { AgentQuestion, QuestionResult } from './questions.ts'
 import type { ScheduleResult } from './automations.ts'
 import type { AgentBrief, SessionAgentRef } from './custom-agents.ts'
 import type { GatewayLoss } from './gateway-translations.ts'
@@ -648,7 +648,12 @@ export interface Message {
   text: string
   /** Codex assistant item provenance. An unconfirmed stream has no matching completed item; older records omit this. */
   codexPhase?: 'commentary' | 'partial_answer' | 'final_answer' | 'unknown' | 'unconfirmed'
-  /** Native async questions are suggestions for a follow-up draft, never a pending RPC or approval. */
+  /** Native async questions are answered by a user message, never a pending RPC or approval. */
+  suggestedItemId?: string
+  /** Assistant message answered by this user input. Only a validated question submission sets it. */
+  questionReplyTo?: string
+  /** Projected by the Host after accepting an async reply or an explicit dismissal. */
+  suggestedAnswer?: Pick<QuestionResult, 'answers' | 'declined'>
   suggestedQuestions?: Array<{ title: string; options: string[] }>
   /** A completed native plan, independent of the turn's execution checklist. */
   proposedPlan?: true

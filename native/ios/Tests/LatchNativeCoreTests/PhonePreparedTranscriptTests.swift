@@ -63,4 +63,34 @@ final class PhonePreparedTranscriptTests: XCTestCase {
         shown.update(detail("b", again), earlier: messages("older", count: 1))
         XCTAssertFalse(shown.holds(again), "turns joined to an earlier page")
     }
+
+    func testAsyncAnswersKeepTheirDestinationAndSkipUnansweredFields() throws {
+        let items = (0..<3).map { NativeJSON.object(["id": .string("q\($0)"), "optional": .bool(true)]) }
+        let question = NativeJSON.object(["questions": .array(items), "canDecline": .bool(true), "asyncReply": .string("run-a")])
+        XCTAssertNil(PhoneQuestionField.submission(question, choices: [:], other: ["q2": " "], decline: false))
+        let declined = PhoneQuestionField.submission(question, choices: ["q0": ["o0"]], other: [:], decline: true)
+        XCTAssertEqual(declined, ["decline": .bool(true), "answers": .array([]), "asyncReply": .string("run-a")])
+        let fields = try XCTUnwrap(PhoneQuestionField.submission(question, choices: ["q0": ["o1"]], other: ["q2": "Custom"], decline: false))
+        let pending = try NativePendingWrite(method: .post, path: "/link/api/tasks/a/questions/q/answer", fields: fields)
+        let restored = try JSONDecoder().decode(NativePendingWrite.self, from: JSONEncoder().encode(pending))
+        let body = try NativeJSON.decode(restored.body)
+        XCTAssertEqual(body["asyncReply"].string, "run-a")
+        XCTAssertEqual(body["requestId"].string, pending.requestId)
+        XCTAssertEqual(body["answers"].array.map { $0["questionId"].string }, ["q0", "q2"])
+        XCTAssertEqual(body["answers"].array.first?["optionIds"].array, [.string("o1")])
+        XCTAssertEqual(body["answers"].array.last?["other"].string, "Custom")
+        let later = NativeJSON.object(["summary": .object(["id": .string("a")]), "questions": .array([])])
+        XCTAssertFalse(PhonePending.questionAnswered(restored, detail: later))
+    }
+
+    func testAsyncQuestionTextOnlySuppressesExactDuplicates() {
+        let items: [NativeJSON] = [.object(["title": .string("Which?"), "options": .array([.string("A"), .string("B")])]),
+                                   .object(["title": .string("Why?")])]
+        func suppressed(_ text: String) -> Bool {
+            PhoneQuestionField.repeatsQuestions(.object(["text": .string(text), "suggestedQuestions": .array(items)]))
+        }
+        XCTAssertTrue(suppressed("Which?\nWhy?"))
+        XCTAssertTrue(suppressed("Which?\n- A\n- B\n\nWhy?"))
+        XCTAssertFalse(suppressed("Which?\n- A\n- B\n\nWhy?\nWork continues."))
+    }
 }

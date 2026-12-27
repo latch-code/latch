@@ -1282,7 +1282,7 @@ export function AppShell({
     && canAskQuestion
     && gate.kind === 'open'
     && !shell.approvals.length
-    && !shell.current?.questions?.length
+    && !shell.current?.questions?.some(question => !question.asyncReply)
     && shell.sessionBlock === undefined
     && submission.pending === null
   const sideQuestionAgents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])

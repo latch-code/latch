@@ -84,7 +84,8 @@ export function selectConversationText(
   }
   if (selection === 'prompt') {
     const index = messages.findLastIndex(message => message.role === 'user' && !message.steered)
-    if (index >= 0) take(index)
+    // A question or proposed answer can contain agent-authored text. It cannot grant a conversation read.
+    if (index >= 0 && !messages[index].questionReplyTo) take(index)
   } else if (selection === 'recent') {
     for (let index = messages.length - 1; index >= 0 && rows.length < 128; index--)
       if (settledConversationText(messages[index])) take(index)
@@ -344,6 +345,8 @@ export interface CreateTaskInput {
 }
 
 export interface PromptOptions {
+  /** Host-only. Send these answers for the specified assistant row, leaving the readable prompt in history. */
+  questionReply?: { messageId: string; target: string; answers: { index: number; answer: string }[] }
   /** Host-only. Persist on the accepted user message for the personal chat's history search. */
   personalChatInput?: Message['personalChatInput']
   /** Host-only. Standard checks the current approval mode before committing a new foreground prompt. */
@@ -472,6 +475,8 @@ export type ConfigChangeClass = 'neutral' | 'stricter' | 'wider'
 export type SteerOutcome = 'injected' | 'prompt-required'
 
 export interface SteerOptions {
+  /** The answer may reach only the running turn the person saw. */
+  questionReply?: PromptOptions['questionReply']
   /** Recheck the device and session immediately before accepting the message. */
   authorize?(): Promise<void>
   /** Host-only. Standard checks the run's current approval mode before committing a new steer. */

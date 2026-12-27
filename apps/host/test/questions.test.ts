@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { TaskDetail } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
+import { frozenRows, isFrozenRows } from '@latch-code/core/node-kit'
+import type { Message, TaskDetail } from '@latch-code/protocol'
+import { isDeepFrozen } from '../src/task-content.ts'
 import { Questions } from '../src/questions.ts'
 
 const roots: string[] = []
@@ -417,4 +420,129 @@ test('never stores a call ID it could not read back, and skips one unreadable re
   services.push(reopened)
   expect(lines).toEqual(['问答记录中有 2 条无法读取，已跳过'])
   expect(lines.join('')).not.toContain('ccc')
+})
+
+async function messageQuestion() {
+  const data = await fixture()
+  const detail: TaskDetail = {
+    summary: { id: 'session', runId: 'run', status: 'running' } as TaskDetail['summary'],
+    messages: [
+      { id: 'user', role: 'user', turnId: 'run', text: 'go' },
+      { id: 'row', role: 'assistant', text: 'Working', suggestedQuestions: [{ title: 'Which branch?', options: ['Main', 'Feature'] }] },
+    ],
+    cursor: 0,
+    approvals: [],
+    liveText: '',
+  }
+  data.setDetail(detail)
+  const id = data.service.replyCard(detail)!.id
+  const body = { requestId: randomUUID(), asyncReply: 'run', answers: [{ questionId: 'q0', optionIds: ['o0'] }] }
+  const submit = (service: Questions, send: () => Promise<void>, device = 'first') =>
+    service.answerMessage('session', id, device, body, authorize, audit, send)
+  return { ...data, detail, body, id, submit }
+}
+
+test('preserves immutable history and reuses answered rows across pages without caching a mutable message', async () => {
+  const { service, detail, submit } = await messageQuestion()
+  const question = { ...detail.messages[1], suggestedItemId: 'private' }
+  const mutable = Object.freeze([question]) as Message[]
+  expect(service.withReplies('session', mutable)[0]).not.toHaveProperty('suggestedItemId')
+  question.text = 'Another update'
+  expect(service.withReplies('session', mutable)[0].text).toBe('Another update')
+  const rows = frozenRows([detail.messages[0], question]) as Message[]
+  const before = service.withReplies('session', rows)
+  expect(isFrozenRows(before)).toBe(true)
+  expect(before[0]).toBe(rows[0])
+  expect(before[1]).not.toHaveProperty('suggestedItemId')
+  await submit(service, async () => {})
+  const after = service.withReplies('session', rows)
+  expect(isFrozenRows(after)).toBe(true)
+  expect(service.withReplies('session', rows)).toBe(after)
+  expect(after[1].suggestedAnswer?.answers[0].choices).toEqual(['Main'])
+  expect(isDeepFrozen(after[1].suggestedAnswer)).toBe(true)
+  expect(before[1]).not.toHaveProperty('suggestedAnswer')
+  expect(service.withReplies('other', rows)[1]).not.toHaveProperty('suggestedAnswer')
+  const restored = service.withReplies('session', rows)
+  const appended = frozenRows([...rows, { ...rows[0], id: 'followup' }]) as Message[]
+  expect(service.withReplies('session', appended)[1]).toBe(restored[1])
+})
+
+test('a competing device keeps its draft until delivery commits, and a definite refusal reopens the card', async () => {
+  const { service, detail, submit, body, id } = await messageQuestion()
+  const send = vi.fn(async () => {})
+  let rejectDelivery!: (error: Error) => void
+  const held = new Promise<void>((_, reject) => {
+    rejectDelivery = reject
+  })
+  const first = submit(service, () => held)
+  await vi.waitFor(() => expect(service.stateOf(id)).toBe('answering'))
+  expect(service.replyCard(detail)?.state).toBe('answering')
+  await expect(submit(service, send, 'other')).rejects.toMatchObject({ code: 'question-answering' })
+  const failed = expect(first).rejects.toMatchObject({ code: 'question-target-changed' })
+  rejectDelivery(new AppError(409, 'question-target-changed', '本轮已结束。'))
+  await failed
+  detail.summary.status = 'idle'
+  expect(service.replyCard(detail)).toMatchObject({ id, state: 'pending', asyncReply: 'new-turn' })
+  await expect(submit(service, send)).rejects.toMatchObject({ code: 'question-target-changed' })
+  body.asyncReply = 'new-turn'
+  await submit(service, send, 'other')
+  expect(send).toHaveBeenCalledOnce()
+  expect(service.replyCard(detail)).toBeUndefined()
+})
+
+test('unknown async deliveries survive restart and recover only their exact correlated row, without resending', async () => {
+  const { service, detail, submit, body, dataDir, id } = await messageQuestion()
+  const send = vi.fn(async () => {
+    throw new AppError(409, 'steer-unknown', '尚未确认。')
+  })
+  await expect(submit(service, send)).rejects.toMatchObject({ code: 'steer-unknown' })
+  const stored = await readFile(join(dataDir, 'questions.json'), 'utf8')
+  expect(stored).not.toContain('Which branch?')
+  expect(stored).not.toContain('Main')
+  await service.close()
+  const restored = await Questions.open({ dataDir, changed: vi.fn(), detail: async () => detail })
+  services.push(restored)
+  const row = { id: 'answer', role: 'user' as const, steered: true as const, text: '> Which branch?\n\nMain', requestId: body.requestId }
+  detail.messages.push(row)
+  await restored.reconcile(async () => detail)
+  expect(restored.stateOf(id)).toBe('answering')
+  await expect(submit(restored, send)).rejects.toMatchObject({ code: 'question-result-unknown' })
+  detail.messages[2] = { ...row, questionReplyTo: 'row', text: 'Wrong' }
+  await expect(submit(restored, send)).rejects.toMatchObject({ code: 'question-result-unknown' })
+  detail.messages[2] = { ...row, questionReplyTo: 'row' }
+  await restored.reconcile(async () => detail)
+  await expect(submit(restored, send)).resolves.toEqual({ answered: true, questionId: id, requestId: body.requestId })
+  expect(send).toHaveBeenCalledOnce()
+  expect(restored.withReplies('session', detail.messages)[1].suggestedAnswer?.answers[0].choices).toEqual(['Main'])
+})
+
+test('an async answer cannot be stored without audit or if it contains credentials', async () => {
+  const { service, detail, id, body } = await messageQuestion()
+  const send = vi.fn(async () => {})
+  await expect(
+    service.answerMessage(
+      'session',
+      id,
+      'device',
+      body,
+      authorize,
+      async () => {
+        throw Error('audit failed')
+      },
+      send,
+    ),
+  ).rejects.toThrow('audit failed')
+  await expect(
+    service.answerMessage(
+      'session',
+      id,
+      'device',
+      { ...body, answers: [{ questionId: 'q0', optionIds: [], other: 'sk-proj-' + 'k'.repeat(26) }] },
+      authorize,
+      audit,
+      send,
+    ),
+  ).rejects.toMatchObject({ code: 'question-invalid' })
+  expect(send).not.toHaveBeenCalled()
+  expect(service.replyCard(detail)?.state).toBe('pending')
 })

@@ -39,6 +39,7 @@ import { describeFailure, type EnrollmentReason } from './securityCopy.ts'
 import { currentShell } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
 import { bindProjectRequests } from './projectRequestStorage.ts'
+import { bindPrivateQuestionDrafts } from './privateQuestionDrafts.ts'
 import { forgetStoredDrafts } from './sessionDrafts.ts'
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline'
@@ -673,7 +674,10 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
             listedTaskIds.current = next.tasksComplete === true ? new Set(next.tasks.map(task => task.id)) : null
             const previous = latestSnapshot.current
             const sameAuthority = previous !== null && snapshotAuthority(previous) === snapshotAuthority(next)
-            if (!sameAuthority) bindProjectRequests(storageName, next.device)
+            if (!sameAuthority) {
+              bindProjectRequests(storageName, next.device)
+              bindPrivateQuestionDrafts(storageName, next.device)
+            }
             const recovering = lastSyncFailure.current !== null
             guard.current.bind(next.instanceId)
             if (previous && !sameAuthority) {

@@ -64,6 +64,56 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Give long questions the full width below the progress and delivery hint. */
+.question-card[data-async-reply] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  max-height: min(56dvh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.question-card[data-async-reply] .question-options {
+  max-height: none;
+}
+
+.question-card[data-async-reply] .question-heading {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  row-gap: var(--sp-4);
+}
+
+.question-card[data-async-reply] .question-title-group {
+  display: contents;
+}
+
+.question-card[data-async-reply] .question-asker {
+  overflow-wrap: anywhere;
+}
+
+.question-card[data-async-reply] .question-title {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.question-card[data-collapsed] {
+  padding-block: var(--sp-8);
+}
+
+.question-card[data-collapsed] .question-asker {
+  display: none;
+}
+
+.question-card[data-collapsed] .question-title {
+  grid-column: 2;
+  grid-row: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--fs-ui);
+}
+
 .question-meta {
   display: grid;
   gap: var(--sp-4);
@@ -553,6 +603,8 @@
 }
 
 .question-result dt {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);

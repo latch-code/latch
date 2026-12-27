@@ -202,7 +202,7 @@ fun ConversationScreen(
   onRetryPendingWrite: () -> Unit,
   onAbandonPendingWrite: () -> Unit,
   onDecideApproval: (approvalId: String, decision: String, optionId: String?, note: String?) -> Unit,
-  onAnswerQuestion: (questionId: String, selections: Map<String, List<String>>, notes: Map<String, String>, decline: Boolean) -> Unit,
+  onAnswerQuestion: (question: QuestionCardItem, selections: Map<String, List<String>>, notes: Map<String, String>, decline: Boolean) -> Unit,
   onSubmitDispatchReview: (
     questionId: String,
     confirmed: Boolean,
@@ -1617,25 +1617,34 @@ private fun ProjectedTurnRow(
       )
     }
 
-    for (question in turn.suggestedReplies) {
-      Text(question.title, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
-      for (option in question.options.ifEmpty { listOf("") }) {
-        TextButton(
-          enabled = onFillPrompt != null,
-          onClick = {
-            val draft = if (isZh) {
-              if (option.isEmpty()) "关于「${question.title}」，" else "关于「${question.title}」，我选择「$option」。"
-            } else {
-              if (option.isEmpty()) "Regarding “${question.title}”, " else "For “${question.title}”, I choose “$option”."
-            }
-            onFillPrompt?.invoke(draft)
-          },
-        ) { Text(option.ifEmpty { if (isZh) "起草回答" else "Draft a reply" }) }
-      }
-    }
     if (turn.suggestedReplies.isNotEmpty()) {
-      Text(if (isZh) "选择后填入草稿，可编辑再发送" else "Choose to fill the draft. Edit before sending.",
-        style = MaterialTheme.typography.bodySmall, color = colors.muted)
+      val groups = remember(turn.suggestedReplies) { turn.suggestedReplies.groupBy { it.messageId } }
+      for ((id, fields) in groups) {
+        val count = fields.count { it.answer != null }
+        val declined = fields.first().declined
+        var expanded by remember(id) { mutableStateOf(false) }
+        val summary = when {
+          declined -> if (isZh) "已跳过提问" else "Questions skipped"
+          count > 0 -> if (isZh) "已回答 $count 题" else if (count == 1) "1 answer" else "$count answers"
+          isZh -> "查看 ${fields.size} 个问题"
+          fields.size == 1 -> "Show question"
+          else -> "Show ${fields.size} questions"
+        }
+        TextButton(onClick = { expanded = !expanded }) {
+          Text(summary, color = colors.muted)
+          Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = if (expanded) { if (isZh) "收起" else "Collapse" } else if (isZh) "展开" else "Expand")
+        }
+        if (expanded) for (field in fields) {
+          Text(field.title, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
+          val answer = field.answer
+          when {
+            answer != null -> Text(answer, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
+            count > 0 || declined -> Text(if (isZh) "已跳过" else "Skipped", color = colors.muted)
+            else -> for (option in field.options) Text("• $option", style = MaterialTheme.typography.bodySmall, color = colors.muted)
+          }
+        }
+      }
     }
 
     // 8. Metadata-only Assistant Attachments
@@ -2553,7 +2562,7 @@ private fun ConversationDecisions(
   sessionId: String,
   answerEnabled: Boolean,
   onDecideApproval: (approvalId: String, decision: String, optionId: String?, note: String?) -> Unit,
-  onAnswerQuestion: (questionId: String, selections: Map<String, List<String>>, notes: Map<String, String>, decline: Boolean) -> Unit,
+  onAnswerQuestion: (question: QuestionCardItem, selections: Map<String, List<String>>, notes: Map<String, String>, decline: Boolean) -> Unit,
   onSubmitDispatchReview: (
     questionId: String,
     confirmed: Boolean,
@@ -2565,11 +2574,14 @@ private fun ConversationDecisions(
 ) {
   val isZh = state.isZh
   val decisions = state.activeApprovals.size + state.activeQuestions.size
+  val asyncDraft = rememberAsyncQuestionDraft(state, sessionId, state.activeQuestions)
   if (decisions > 0) BoxWithConstraints(Modifier.fillMaxWidth()) {
     // Leave room for the composer even when a non-blocking question arrives with the keyboard open.
     // A single form scrolls between its heading and actions. Multiple cards must all remain reachable.
     val available = (maxHeight - 80.dp).coerceAtLeast(196.dp)
-    val singleForm = decisions == 1 && state.activeQuestions.singleOrNull()?.isDispatchReview == false && maxHeight >= 196.dp
+    val only = state.activeQuestions.singleOrNull()
+    val singleForm = decisions == 1 && only?.isDispatchReview == false &&
+      maxHeight >= (if (only.asyncReply == null) 196.dp else 340.dp)
     val stack = rememberScrollState()
     Column(Modifier.heightIn(max = available).then(if (singleForm) Modifier else Modifier.verticalScroll(stack))) {
       state.activeApprovals.forEach { approval ->
@@ -2595,7 +2607,8 @@ private fun ConversationDecisions(
             QuestionSecurityDrawer(
               question = question, isZh = isZh,
               enabled = answerEnabled,
-              onSubmit = { sel, notes, decline -> onAnswerQuestion(question.id, sel, notes, decline) },
+              asyncDraft = asyncDraft,
+              onSubmit = { sel, notes, decline -> onAnswerQuestion(question, sel, notes, decline) },
             )
           }
         }
@@ -2906,20 +2919,63 @@ fun AgentDispatchSecurityDrawer(
   }
 }
 
+internal class QuestionDraft(question: QuestionCardItem) {
+  private val id = question.id
+  private val session = question.sessionId
+  fun matches(card: QuestionCardItem) = card.id == id && card.sessionId == session
+
+  val step = mutableStateOf(0)
+  val collapsed = mutableStateOf(false)
+  val selected = mutableStateMapOf<String, List<String>>()
+  val other = mutableStateMapOf<String, String>().apply {
+    for (q in question.prompts) q.initialText?.let { put(q.id, it) }
+  }
+}
+
+internal fun asyncQuestionDraft(questions: List<QuestionCardItem>, held: QuestionDraft? = null): QuestionDraft? {
+  if (questions.isEmpty()) return null
+  val active = questions.firstOrNull { it.asyncReply != null } ?: return held
+  return if (held?.matches(active) == true) held else QuestionDraft(active)
+}
+
+// A tool form can temporarily replace the async drawer. Keep one draft only in this content window.
+@Composable
+internal fun rememberAsyncQuestionDraft(
+  state: LatchUiState,
+  sessionId: String?,
+  questions: List<QuestionCardItem>,
+): QuestionDraft? {
+  val access = state.projectAccess ?: return null
+  if (sessionId == null || questions.firstOrNull()?.sessionId != sessionId || state.activeHostId != access.hostId ||
+    !access.writable || !state.contentWindowOpen || state.privacyCurtainVisible ||
+    state.contentWindowExpiresAtMs <= System.currentTimeMillis()) return null
+  var held by remember(access, sessionId, state.contentWindowExpiresAtMs) {
+    mutableStateOf(asyncQuestionDraft(questions))
+  }
+  val draft = asyncQuestionDraft(questions, held)
+  if (draft !== held) SideEffect { held = draft }
+  return draft
+}
+
 @Composable
 internal fun QuestionSecurityDrawer(
   question: QuestionCardItem,
   isZh: Boolean,
   enabled: Boolean,
+  asyncDraft: QuestionDraft?,
   onSubmit: (selections: Map<String, List<String>>, notes: Map<String, String>, decline: Boolean) -> Unit,
 ) {
   val sec = LocalLatchColors.current.lockedForSecuritySurface()
-  val selectedMap = remember(question.id) { mutableStateMapOf<String, List<String>>() }
-  val otherMap = remember(question.id) {
-    mutableStateMapOf<String, String>().apply {
-      for (q in question.prompts) q.initialText?.let { put(q.id, it) }
-    }
-  }
+  val async = question.asyncReply != null
+  val retained = asyncDraft?.takeIf { async && it.matches(question) }
+  val draft = retained ?: remember(question.id) { QuestionDraft(question) }
+  val editable = enabled && !question.answering && (!async || retained != null)
+  var step by draft.step
+  var collapsed by draft.collapsed
+  val current = question.prompts.getOrNull(step)
+  val hasNext = async && step < question.prompts.lastIndex
+  val selectedMap = draft.selected
+  val otherMap = draft.other
 
   Column(
     modifier = Modifier
@@ -2931,23 +2987,45 @@ internal fun QuestionSecurityDrawer(
       .padding(14.dp)
       .testTag("question_drawer_${question.id}"),
   ) {
-    Text(
-      text = if (isZh) "Agent 提问" else "Agent Question",
-      style = MaterialTheme.typography.labelLarge,
-      color = sec.amber,
-    )
-    Spacer(Modifier.height(4.dp))
-    if (question.nonBlocking) {
-      Text(if (isZh) "不影响当前执行，Agent 可随时撤回提问" else "Work continues. The agent can withdraw this question.",
-        style = MaterialTheme.typography.bodySmall, color = sec.muted)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        text = if (isZh) "Agent 提问" else "Agent Question",
+        style = MaterialTheme.typography.labelLarge,
+        color = sec.amber,
+        modifier = Modifier.weight(1f),
+      )
+      if (async) {
+        if (!collapsed && step > 0) TextButton(onClick = { step-- }) {
+          Text(if (isZh) "上一题" else "Back", color = sec.ink)
+        }
+        Text("${step + 1}/${question.prompts.size}", style = MaterialTheme.typography.labelMedium, color = sec.muted)
+        TextButton(onClick = { collapsed = !collapsed }) {
+          Text(if (collapsed) { if (isZh) "展开" else "Expand" } else if (isZh) "收起" else "Collapse", color = sec.ink)
+        }
+      }
     }
-    Column(Modifier.weight(1f, fill = false).heightIn(max = 274.dp).verticalScroll(rememberScrollState())) {
-      Text(question.title, style = MaterialTheme.typography.titleSmall, color = sec.ink)
+    if (collapsed) {
+      Text(current?.label.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis, color = sec.muted)
+      return@Column
+    }
+    Spacer(Modifier.height(4.dp))
+    val status = when {
+      question.answering -> if (isZh) "正在确认回答是否送达。" else "Waiting for the answer to be confirmed."
+      question.asyncReply == "new-turn" -> if (isZh) "本轮已结束，提交回答将开始新一轮。" else "Submitting starts a new turn."
+      async -> if (isZh) "仍在执行，提交回答会追加到本轮。" else "Work continues. Your answer will join this turn."
+      question.nonBlocking -> if (isZh) "不影响当前执行，Agent 可随时撤回提问" else "Work continues. The agent can withdraw this question."
+      else -> null
+    }
+    if (status != null) Text(status, style = MaterialTheme.typography.bodySmall, color = sec.muted)
+    val scroll = key(step) { rememberScrollState() }
+    Column(Modifier.weight(1f, fill = false).heightIn(max = 274.dp).verticalScroll(scroll)) {
+      if (!async && question.title.isNotBlank()) Text(question.title, style = MaterialTheme.typography.titleSmall, color = sec.ink)
 
-      question.prompts.forEach { q ->
+      val visible = if (async) listOfNotNull(current) else question.prompts
+      visible.forEach { q ->
         Spacer(Modifier.height(10.dp))
         val optional = if (!q.optional) "" else if (isZh) "（选填）" else " (optional)"
-        if (q.label != question.title || q.optional) {
+        if (async || q.label != question.title || q.optional) {
           Text(q.label + optional, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = sec.ink)
         }
         val curSel = selectedMap[q.id].orEmpty()
@@ -2956,11 +3034,14 @@ internal fun QuestionSecurityDrawer(
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .toggleable(value = checked, enabled = enabled, role = if (q.multiple) Role.Checkbox else Role.RadioButton) {
+              .toggleable(value = checked, enabled = editable, role = if (q.multiple) Role.Checkbox else Role.RadioButton) {
                 selectedMap[q.id] = if (q.multiple) {
                   if (checked) curSel - opt.id else curSel + opt.id
                 } else if (checked) emptyList() else listOf(opt.id)
-                if (!checked && !q.mayCombine) otherMap.remove(q.id)
+                if (!checked && !q.mayCombine) {
+                  otherMap.remove(q.id)
+                  if (hasNext) step++
+                }
               }
               .heightIn(min = 44.dp)
               .testTag("question_opt_${opt.id}"),
@@ -2989,7 +3070,7 @@ internal fun QuestionSecurityDrawer(
           }
           OutlinedTextField(
             value = text,
-            enabled = enabled,
+            enabled = editable,
             onValueChange = {
               otherMap[q.id] = it
               if (it.isNotBlank() && !q.mayCombine) selectedMap.remove(q.id)
@@ -3011,12 +3092,13 @@ internal fun QuestionSecurityDrawer(
 
     Spacer(Modifier.height(12.dp))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      if (question.canDecline) TextButton(onClick = { onSubmit(emptyMap(), emptyMap(), true) }, enabled = enabled) {
+      if (question.canDecline) TextButton(onClick = { onSubmit(emptyMap(), emptyMap(), true) }, enabled = editable) {
         Text(if (isZh) "整组不回答" else "Decline all", color = sec.ink)
       }
+      val canAdvance = current != null && current.answered(selectedMap[current.id].orEmpty(), otherMap[current.id].orEmpty())
       Button(
-        enabled = enabled && question.prompts.isNotEmpty() && question.prompts.all { it.answered(selectedMap[it.id].orEmpty(), otherMap[it.id].orEmpty()) },
-        onClick = { onSubmit(selectedMap.toMap(), otherMap.toMap(), false) },
+        enabled = editable && (if (hasNext) canAdvance else question.answers(selectedMap, otherMap) != null),
+        onClick = { if (hasNext) step++ else onSubmit(selectedMap.toMap(), otherMap.toMap(), false) },
         colors = ButtonDefaults.buttonColors(containerColor = sec.ink, contentColor = sec.canvas),
         shape = RoundedCornerShape(999.dp),
         modifier = Modifier
@@ -3024,7 +3106,13 @@ internal fun QuestionSecurityDrawer(
           .heightIn(min = 46.dp)
           .testTag("question_submit_btn"),
       ) {
-        Text(if (isZh) "提交回答" else "Submit Answer")
+        val skip = current != null && selectedMap[current.id].isNullOrEmpty() && otherMap[current.id].isNullOrBlank()
+        Text(when {
+          hasNext && skip -> if (isZh) "跳过" else "Skip"
+          hasNext -> if (isZh) "下一题" else "Next"
+          question.asyncReply == "new-turn" -> if (isZh) "发送回答" else "Send"
+          else -> if (isZh) "提交回答" else "Submit Answer"
+        })
       }
     }
   }

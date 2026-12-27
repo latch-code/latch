@@ -1631,7 +1631,8 @@ export const Transcript = memo(function Transcript({
   // A long conversation mounts the settled turns near the viewport; find needs every turn in the document.
   const historyKeys = useMemo(() => projection.history.map(turn => turn.key), [projection.history])
   const indexOfMessage = useMemo(() => turnIndexOf(projection.history), [projection.history])
-  const questions = detail.questions
+  // Async replies belong to assistant messages. Only tool forms need a scan of the nested tool rows.
+  const toolQuestions = useMemo(() => detail.questions?.filter(question => !question.asyncReply), [detail.questions])
   const keepIds = useMemo(() => {
     const ids = [revealMessageId, contextToolMessageId].filter(id => id !== undefined)
     for (const approval of approvals) {
@@ -1639,9 +1640,9 @@ export const Transcript = memo(function Transcript({
       if (row) ids.push(row)
       if (approval.subagentId) ids.push(approval.subagentId)
     }
-    for (const question of questions ?? []) ids.push(`tool:${question.toolCallId}`)
+    for (const question of toolQuestions ?? []) ids.push(`tool:${question.toolCallId}`)
     return ids
-  }, [revealMessageId, contextToolMessageId, approvals, questions])
+  }, [revealMessageId, contextToolMessageId, approvals, toolQuestions])
   const windowing = useTranscriptWindow({
     scroller: replyViewport,
     sessionId,
@@ -1710,13 +1711,13 @@ export const Transcript = memo(function Transcript({
         if (message.subagent) collectRowIds(message.subagent.steps)
       }
     }
-    if (approvals.length || detail.questions?.length) collectRowIds(committed.replies)
+    if (approvals.length || toolQuestions?.length) collectRowIds(committed.replies)
     const ownApprovals = approvals.length
       ? approvals.filter(
           approval => rowIds.has(toolRowId(approval) ?? '') || (approval.subagentId ? rowIds.has(approval.subagentId) : false),
         )
       : NONE
-    const ownQuestions = detail.questions?.length ? detail.questions.filter(question => rowIds.has(`tool:${question.toolCallId}`)) : NONE
+    const ownQuestions = toolQuestions?.length ? toolQuestions.filter(question => rowIds.has(`tool:${question.toolCallId}`)) : NONE
     const streaming = liveId !== undefined && (synthetic || turn.replies.some(message => message.id === liveId))
     const stamped = latest ? tailModel : turnModel(turn)
     const hasSourceLinks = latest ? tailHasSourceLinks : showSourceLinks && committed.replies.some(isChatHistoryResult)

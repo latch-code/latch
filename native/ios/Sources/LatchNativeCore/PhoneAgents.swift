@@ -716,6 +716,8 @@ public enum PhonePending {
         guard let target = questionAnswerTarget(write),
               detail["summary"]["id"].string == target.sessionId,
               case let .array(list) = detail["questions"] else { return false }
+        // A newer run can retire async questions even if this write never arrived. Wait for the matching receipt.
+        if (try? NativeJSON.decode(write.body))?["asyncReply"].string != nil { return false }
         return !list.contains { $0["id"].string == target.questionId && $0["state"].string == "pending" }
     }
     /**

@@ -116,6 +116,7 @@ sources:
 
 - 派发确认仅接受显式点击确认或取消（禁用数字键快捷选择），Host 先持久化首份合法回答的设备、`requestId` 与内容哈希再唤醒原轮，重试仅取回执。
 - 普通提问先列阻塞式（与审批共用等待状态和暂停计时），再列 `nonBlocking`（执行期间可答，不占等待计时、不发待处理提醒，本轮结束或撤回即关；显式跳过记 `declined: true`）。提交前持久化 `requestId` 与 `answers`（Android 存入对应电脑需正文窗口解锁的加密待发箱），工具结果落盘后才收起卡片；Host 崩溃重启时仅当实际 completed 输出完全匹配才恢复已答回执。多设备并发作答先到生效，后到收 `409 question-answered`（或 `question-closed`/`question-not-found`）时清本地草稿并重读会话。计划审批（`Approval.plan`）在审批抽屉内完整渲染 Markdown 并沿用审批回执。
+- Codex 的异步消息题也随 `detail.questions` 下发。卡片的 `asyncReply` 在运行时是当前 `runId`，空闲后是 `new-turn`。提交与重试原样带回该值，跨轮返回 `409 question-target-changed`，刷新后保留已填答案，由用户决定是否重提。投递中同一提交复用回执，另一份提交收到 `409 question-answering` 并保留草稿。送达后原助手消息带 `suggestedAnswer`。这类回答不会从追加自动转为排队或新一轮。
 
 ## 附件输入
 

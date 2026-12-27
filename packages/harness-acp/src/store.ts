@@ -53,7 +53,7 @@ import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
 import { harnessQuota } from './quota.ts'
 import { contextBreakdown, contextCompaction, contextEpoch, contextSource } from './context-telemetry.ts'
-import { suggestedQuestions } from './questions.ts'
+import { suggestedItemId, suggestedQuestions } from './questions.ts'
 import { RowBytesBySession, sessionJson, type RowBytes } from './row-json.ts'
 
 interface LiveDraft {
@@ -476,6 +476,8 @@ const message = z.object({
   toolName: z.string().optional(),
   codexPhase: z.enum(['commentary', 'partial_answer', 'final_answer', 'unknown', 'unconfirmed']).optional(),
   suggestedQuestions: suggestedQuestions.optional().catch(undefined),
+  suggestedItemId: suggestedItemId.optional().catch(undefined),
+  questionReplyTo: z.string().min(1).max(256).optional(),
   proposedPlan: z.literal(true).optional(),
   state: z.enum(['queued', 'awaiting-approval', 'running', 'completed', 'failed', 'cancelled']).optional(),
   interrupted: z.literal(true).optional(),

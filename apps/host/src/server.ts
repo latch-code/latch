@@ -197,6 +197,7 @@ import {
 } from './conversation-references.ts'
 import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor, type QueueOptions } from './prompt-queues.ts'
 import { Questions } from './questions.ts'
+import { ASYNC_QUESTION, targetChanged } from './async-questions.ts'
 import { buildDispatchProfiles } from './dispatch-profiles.ts'
 import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch } from './agent-dispatch.ts'
 import { createGenerativeUiPlugin } from './plugins/tools/generative-ui/index.ts'
@@ -923,6 +924,9 @@ const queuedPromptSchema = promptSchema.extend({
   /** This turn starts a new context: the agent sees none of the earlier messages, which stay in the history. */
   freshContext: z.literal(true).optional(),
 })
+
+// Only the question route may add correlation metadata. The public prompt parser strips it.
+type SessionPrompt = z.infer<typeof queuedPromptSchema> & Pick<PromptOptions, 'questionReply'>
 
 /** A cached enqueue receipt can predate a native refusal. Only a matching delivery can resolve an unknown send. */
 const checkSteerReceipt = (row: Message | undefined, uncertain = false) => {
@@ -5601,10 +5605,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       while (splitTurns.size > 256) splitTurns.delete(splitTurns.keys().next().value!)
     }
     /** What a turn's retry must repeat to be the same request. */
-    const turnBodyHash = (input: z.infer<typeof queuedPromptSchema>) =>
+    const turnBodyHash = (input: SessionPrompt) =>
       sha256Hex(
         canonicalJson({
           prompt: input.prompt,
+          ...(input.questionReply ? { questionReply: input.questionReply } : {}),
           ...(input.model ? { model: input.model } : {}),
           ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
           ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
@@ -9420,15 +9425,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (pluginAssets.has(id) && (!pluginAssets.get(id).enabled || heldPlugins.isHeld(id))) return undefined
       return pluginSettingsOwner(id)
     }
+    // Published settings are immutable. Cache only the wire, never command verification or permissions.
+    const codexWires = new WeakMap<AgentRecord, boolean>()
+    function isNativeCodex(harnessId: string): boolean {
+      const record = config.settings().agents.find(agent => agent.id === harnessId)
+      if (!record) return false
+      const known = codexWires.get(record)
+      if (known !== undefined) return known
+      const native = selectProfile(record).profile?.wire === 'codex'
+      codexWires.set(record, native)
+      return native
+    }
     const reconcileReplyDrafts = async (sessionId: string) => {
       await collectSourceReplyDrafts(
         pluginReplies,
         sessionId,
         () => hub!.detail(sessionId),
-        harnessId => {
-          const record = config.settings().agents.find(agent => agent.id === harnessId)
-          return record !== undefined && selectProfile(record).profile?.wire === 'codex'
-        },
+        isNativeCodex,
         async (input, reviewOnly) => {
           if (!reviewOnly && pluginReplies.directDevice(sessionId, input.id)) {
             try {
@@ -9536,10 +9549,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       replyState: (sessionId, eventId) => pluginReplies.replyState(sessionId, eventId),
       detail: id => hub!.detail(id),
       hasPendingQuestion: id => questions.hasBlockingPending(id),
-      isNativeCodex: harnessId => {
-        const record = config.settings().agents.find(agent => agent.id === harnessId)
-        return record !== undefined && selectProfile(record).profile?.wire === 'codex'
-      },
+      isNativeCodex,
       verifySource: (sessionId, event) => verifyReplySource(sessionId, event),
       verifyDirect: (sessionId, event) => {
         verifyReplySource(sessionId, event)
@@ -18261,12 +18271,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const detail = await hub!.detail(sessionId)
       const { canReferenceConversation: _driverClaim, ...content } = detail
       const level = hub!.levelOf(detail.summary.harnessId)
+      const pending = questions.view(sessionId)
+      const nativeCodex = isNativeCodex(detail.summary.harnessId)
+      const card = nativeCodex && !pending.length ? questions.replyCard(detail) : undefined
       return {
         ...content,
+        ...(nativeCodex ? { messages: questions.withReplies(sessionId, detail.messages) } : {}),
         summary: questionSummary(detail.summary),
         queue: promptQueues.view(sessionId, detail.steerAttachments),
         ...(supportsConversationReference(detail.summary) ? { canReferenceConversation: true as const } : {}),
-        questions: questions.view(sessionId),
+        questions: card ? [card] : pending,
         ...(memoryRefusals.get(sessionId)?.length ? { memoryRefusals: memoryRefusals.get(sessionId)! } : {}),
         // Cards go only into topics of 我的 Agent, which are private: only a device with the full data scope reads them.
         ...(hub!.agentPrivate(sessionId) && automations.resultsIn(sessionId).length ? { results: automations.resultsIn(sessionId) } : {}),
@@ -22351,7 +22365,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function sendPrompt(
       caller: DeviceCaller,
       id: string,
-      input: z.infer<typeof queuedPromptSchema>,
+      input: SessionPrompt,
       withoutPrivateContext = false,
       /** A 待办 thread's delivery: the turn carries outside content, recorded with it (`PromptOptions.outsideContent`). */
       outsideContent = false,
@@ -22408,7 +22422,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function recordAgentPrompt(
       caller: DeviceCaller,
       id: string,
-      input: z.infer<typeof queuedPromptSchema>,
+      input: SessionPrompt,
       outcome: 'accepted' | 'steered',
     ): Promise<void> {
       if (!hub!.agentOf(id)?.customAgentId) return
@@ -22426,7 +22440,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function sendPromptChecked(
       caller: DeviceCaller,
       id: string,
-      input: z.infer<typeof queuedPromptSchema>,
+      input: SessionPrompt,
       withoutPrivateContext: boolean,
       outsideContent = false,
       writers: TurnWriters = {},
@@ -22459,8 +22473,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const coauthors = [...new Set(writers.coauthors ?? [])].filter(deviceId => deviceId !== caller.device.id)
       const queued = { ...input, ...(coauthors.length ? { coauthors } : {}) }
-      if ((input.queue || input.steer) && promptQueues.knows(id, caller.device.id, input.requestId))
+      if ((input.queue || input.steer || input.questionReply) && promptQueues.knows(id, caller.device.id, input.requestId)) {
+        if (input.questionReply) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入')
         return { queued: await promptQueues.submit(queueActor(caller), id, queued, true) }
+      }
       const chatOwner = hub!.agentOf(id)?.customAgentId
       const historical = await historicalChat(caller, id)
       const elsewhere = customAgents.worksElsewhere(chatOwner)
@@ -22508,8 +22524,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return 'replayed'
       }
       customAgents.assertWorksHere(hub!.agentOf(id)?.customAgentId)
-      const codeContext = codeContextStart(input.prompt)
-      const reference = mentionsConversationReference(input.prompt)
+      // Neither quoted titles nor answer choices carry a grant to read another conversation.
+      const codeContext = input.questionReply ? undefined : codeContextStart(input.prompt)
+      const reference = !input.questionReply && mentionsConversationReference(input.prompt)
       const carriesOutsideContent = outsideContent || reference || codeContext !== undefined
       if (codeContext !== undefined) {
         checkCodeContext(input.prompt, codeContext, input.teamRequest)
@@ -22641,7 +22658,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             id,
             input.prompt,
             input.requestId,
-            { authorize, beforeSteer, ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}) },
+            {
+              authorize,
+              beforeSteer,
+              ...(input.questionReply ? { questionReply: input.questionReply } : {}),
+              ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
+            },
             attachments,
           )
           if (steered === 'injected') {
@@ -22650,6 +22672,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (attachments) await bindPromptAttachments(caller.device.id, ids, id)
             return 'steered'
           }
+          if (input.questionReply) throw targetChanged()
           return { queued: await promptQueues.submit(writer, id, queued) }
         } catch (error) {
           if (error instanceof AppError && error.code === 'steer-unknown') turnReceipts.set(turnKey, turnBodyHash(input), true)
@@ -22760,6 +22783,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                     ? { consultation: true, recordConsultationGuard: writers.recordConsultationGuard }
                     : {}),
                   ...(writers.followGuard ? { authorizeUnattended: await writers.followGuard() } : {}),
+                  ...(input.questionReply ? { questionReply: input.questionReply } : {}),
                   ...(fileRefs.length ? { fileRefs } : {}),
                   ...(input.model ? { model: input.model } : {}),
                   ...(attachments.length ? { attachments } : {}),
@@ -23151,6 +23175,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const sessionId = safeDecode(match[1]!),
         questionId = safeDecode(match[2]!)
       if (sessionId.length > 256 || questionId.length > 256) throw new AppError(400, 'invalid-input', '问答标识过长')
+      const reply = questionId.startsWith(ASYNC_QUESTION)
       const authorize = async () => {
         recheck(caller, 'run')
         if (devices.get(caller.device.id)?.dataScope !== caller.device.dataScope) throw scopeRequired('run')
@@ -23159,11 +23184,37 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         assertWritable(sessionId)
         await assertSessionWorkspace(sessionId)
         const detail = await harnessHub.detailHead(sessionId)
+        // An archived session may still owe a receipt. replyCard rejects fresh submissions to it.
+        if (reply && !isNativeCodex(detail.summary.harnessId)) throw new AppError(409, 'question-closed', '本次提问已结束')
         if (detail.permission?.drift || detail.summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
         recheck(caller, 'run')
       }
       await authorize()
       const input = await jsonBody(req, TASK_BODY_LIMIT)
+      const auditAnswer = async () => {
+        try {
+          await audited({ action: 'task.question.answered', actor: actorOf(caller), detail: { sessionId, questionId } })
+        } catch {
+          throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，本次回答尚未接收，请重试')
+        }
+      }
+      if (reply) {
+        const receipt = await questions.answerMessage(
+          sessionId,
+          questionId,
+          caller.device.id,
+          input,
+          authorize,
+          auditAnswer,
+          async delivery => {
+            const steer = delivery.questionReply.target !== 'new-turn'
+            // A quoted question includes agent-authored text. Never bind direct-chat grants to this turn.
+            await sendPrompt(caller, sessionId, { ...delivery, ...(steer ? { steer: true } : {}) })
+          },
+        )
+        json(res, receipt)
+        return true
+      }
       json(
         res,
         await questions.answer(
@@ -23172,13 +23223,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           caller.device.id,
           input,
           authorize,
-          async () => {
-            try {
-              await audited({ action: 'task.question.answered', actor: actorOf(caller), detail: { sessionId, questionId } })
-            } catch {
-              throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，本次回答尚未接收，请重试')
-            }
-          },
+          auditAnswer,
           // Any answer, a choice too, is a narrower device steering the turn: the turn keeps no device-input grant.
           () => {
             if (!simulatorDeviceAllowed(caller.device.id)) removeSimulatorRun(sessionId)
@@ -23308,7 +23353,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // Counted as read only below, where a body leaves: a 304 gives the reader nothing newer than it held.
         const detail: TaskDetail =
           record && record.count > 0
-            ? { summary: record.summary, messages: record.message ? [record.message] : [], approvals: [], liveText: '', cursor: 0 }
+            ? {
+                summary: record.summary,
+                messages: record.message ? questions.withReplies(id, [record.message]) : [],
+                approvals: [],
+                liveText: '',
+                cursor: 0,
+              }
             : await decoratedDetail(id)
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)

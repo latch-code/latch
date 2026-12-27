@@ -919,6 +919,7 @@ struct PhoneWindowKey: Equatable {
             if resumeAfterListing?.requiresRetainedLease == false { resumeAfterListing = nil }
             if sessionId != nil && newSessionDraft != nil { newSessionDraft = nil }
             if oldValue != sessionId {
+                if !questionDrafts.isEmpty { questionDrafts = questionDrafts.filter { $0.value.asyncSession == nil } }
                 if let preview = startingSessionPreview, sessionId == nil || (preview.sessionId != nil && preview.sessionId != sessionId) {
                     startingSessionPreview = nil
                 }
@@ -2402,6 +2403,7 @@ struct PhoneWindowKey: Equatable {
         // A verification that answers while the App is in the background opens nothing on screen.
         guard current == generation, !hold.holding else { throw NativeFailure.expired }; try lease.requireValid()
         if bodyLease?.sameWindow(as: lease) != true {
+            questionDrafts.removeAll()
             clearBodyReading()
             clearSessionBodyCaches()
             windowCache.clear()

@@ -1568,9 +1568,10 @@ class LatchWorkspaceClient(
     decline: Boolean = false,
   ): JsonObject = submitQuestionAnswer(sessionId, questionId, questionAnswerBody(answers, requestId, decline))
 
-  fun questionAnswerBody(answers: List<QuestionAnswerItem>, requestId: String, decline: Boolean): JsonObject =
+  fun questionAnswerBody(answers: List<QuestionAnswerItem>, requestId: String, decline: Boolean, asyncReply: String? = null): JsonObject =
     buildJsonObject {
       require(!decline || answers.isEmpty())
+      asyncReply?.let { put("asyncReply", it) }
       if (decline) put("decline", true)
       put("requestId", requestId)
       put(

@@ -999,7 +999,33 @@ data class SteeredPromptNote(
   val delivery: String? = null,
 )
 
-data class SuggestedReply(val title: String, val options: List<String>)
+data class SuggestedReply(
+  val messageId: String,
+  val title: String,
+  val options: List<String>,
+  val answer: String?,
+  val declined: Boolean,
+)
+
+/** Pair by field ID: a skipped field must not shift the later answers up by one. */
+private fun suggestedReplies(message: JsonObject, messageId: String): List<SuggestedReply> {
+  val questions = message["suggestedQuestions"] as? JsonArray ?: return emptyList()
+  val result = message["suggestedAnswer"] as? JsonObject
+  val answers = (result?.get("answers") as? JsonArray).orEmpty().take(10).filterIsInstance<JsonObject>()
+  val declined = (result?.get("declined") as? JsonPrimitive)?.booleanOrNull == true
+  return questions.take(10).mapIndexedNotNull { i, item ->
+    val choice = item as? JsonObject ?: return@mapIndexedNotNull null
+    val title = choice["title"]?.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 1000 } ?: return@mapIndexedNotNull null
+    val options = (choice["options"] as? JsonArray).orEmpty().take(20).mapNotNull { option ->
+      option.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 500 }?.let(SecurityText::escapeSecurityText)
+    }
+    val answer = answers.firstOrNull { it["questionId"]?.strOrNull() == "q$i" }?.let { row ->
+      val selected = (row["choices"] as? JsonArray).orEmpty().mapNotNull { it.strOrNull() }
+      (selected + listOfNotNull(row["other"]?.strOrNull())).joinToString(", ").takeIf { it.isNotBlank() }
+    }
+    SuggestedReply(messageId, SecurityText.escapeSecurityText(title), options, answer?.let(SecurityText::escapeSecurityText), declined)
+  }
+}
 
 /**
  * Structured conversation turn grouping 1 user prompt + any steered follow-ups + reasoning + tool segments + assistant replies.
@@ -1155,15 +1181,14 @@ object TranscriptTurnProjector {
       val steered = (m["steered"] as? JsonPrimitive)?.booleanOrNull == true
       val rawText = m["text"]?.strOrNull() ?: m["content"]?.strOrNull() ?: ""
       val msgState = m["state"]?.strOrNull()
+      var repeatsQuestions = false
       if (rawRole == "assistant") {
         if ((m["proposedPlan"] as? JsonPrimitive)?.booleanOrNull == true) proposedPlan = true
-        for (item in (m["suggestedQuestions"] as? JsonArray).orEmpty().take(10)) {
-          val choice = item as? JsonObject ?: continue
-          val title = choice["title"]?.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 1000 } ?: continue
-          val options = (choice["options"] as? JsonArray).orEmpty().take(20).mapNotNull { option ->
-            option.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 500 }?.let { SecurityText.escapeSecurityText(it) }
-          }
-          suggestions.add(SuggestedReply(SecurityText.escapeSecurityText(title), options))
+        val batch = suggestedReplies(m, mid)
+        if (batch.isNotEmpty()) {
+          suggestions.addAll(batch)
+          repeatsQuestions = rawText == batch.joinToString("\n") { it.title } ||
+            rawText == batch.joinToString("\n\n") { it.title + it.options.joinToString("") { option -> "\n- $option" } }
         }
       }
       if (msgState == "failed") outcome = "failed"
@@ -1263,7 +1288,7 @@ object TranscriptTurnProjector {
       }
 
       val suppressToolJsonEcho = rawRole == "tool" || (extractedTools > 0 && (rawText.trim() == "{}" || rawText.trim().startsWith("{\n  \"prompt\"")))
-      if (!suppressToolJsonEcho && rawText.isNotBlank()) {
+      if (!suppressToolJsonEcho && !repeatsQuestions && rawText.isNotBlank()) {
         proseParts.add(rawText)
       }
       assistantAttachments.addAll(AttachmentLabel.fromMessage(m))
@@ -1279,6 +1304,7 @@ object TranscriptTurnProjector {
       combinedReasoning == null &&
       toolCalls.isEmpty() &&
       uiCards.isEmpty() &&
+      suggestions.isEmpty() &&
       steeredNotes.isEmpty() &&
       assistantAttachments.isEmpty() &&
       subagents.isEmpty()

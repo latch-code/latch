@@ -197,7 +197,7 @@ Harness 派出的子 Agent 与 Codex 原生团队委派统一收敛在 `Message.
 
 ### Agent 提问与回答
 
-派发确认与工具提问统一经详情 `questions` 进入输入框上方的 `QuestionDrawer`（区分阻塞式与 `nonBlocking`），提交前持久化 `requestId` 与答案，多设备并发作答以首份到达为准（后到回 `409 question-answered`）。[详见消息、审批与取消](streaming/turns-and-approvals.md#agent-提问与回答)。
+派发确认、工具提问和 Codex 异步问题统一经详情 `questions` 进入输入框上方的 `QuestionDrawer`（区分阻塞式与 `nonBlocking`），提交前持久化 `requestId` 与答案，多设备并发作答只接收一份，异步回答提交时须绑定界面所示的运行轮次或明确开始新一轮。[详见消息、审批与取消](streaming/turns-and-approvals.md#agent-提问与回答)。
 
 ### 时间与用量
 

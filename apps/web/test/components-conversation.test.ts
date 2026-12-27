@@ -172,6 +172,44 @@ describe('a turn whose agent fetched an MCP prompt', () => {
   })
 })
 
+it('folds async questions and their answers at the original message without offering draft shortcuts', () => {
+  const row = (text: string, suggestedAnswer?: Message['suggestedAnswer']) =>
+    renderToStaticMarkup(
+      createElement(MessageRow, {
+        message: {
+          id: 'prompt',
+          role: 'assistant',
+          text,
+          suggestedQuestions: [
+            { title: 'Which branch?', options: ['Main', 'Feature'] },
+            { title: 'Any constraints?', options: [] },
+          ],
+          ...(suggestedAnswer ? { suggestedAnswer } : {}),
+        },
+      }),
+    )
+  const body = 'Which branch?\n- Main\n- Feature\n\nAny constraints?'
+  const pending = row(body)
+  expect(pending).toContain('2 个问题')
+  expect(pending.match(/Which branch/gu)).toHaveLength(1)
+  expect(pending).toContain('Feature')
+  expect(pending).not.toContain('填入草稿')
+  expect(pending).not.toContain('message-text')
+  const answered = row(body, { answers: [{ questionId: 'q1', label: 'Any constraints?', choices: [], other: 'Local only' }] })
+  expect(answered).toContain('已回答 1 题')
+  expect(answered.match(/Which branch\?|已跳过|Any constraints\?|Local only/gu)).toEqual([
+    'Which branch?',
+    '已跳过',
+    'Any constraints?',
+    'Local only',
+  ])
+  expect(answered.match(/data-message-id="prompt"/gu)).toHaveLength(1)
+  const declined = row('This part is still running.', { declined: true, answers: [] })
+  expect(declined).toContain('This part is still running.')
+  expect(declined).toContain('已跳过提问')
+  expect(declined).toContain('Which branch?')
+})
+
 describe('with the connection down', () => {
   it('names the helper on a failed reply without replacing the Host reason or message identity', () => {
     const message: Message = { id: 'failed-note', role: 'system', state: 'failed', text: '本地验收模型暂时不可用' }

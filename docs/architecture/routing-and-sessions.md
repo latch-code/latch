@@ -21,6 +21,7 @@ sources:
   - apps/host/src/side-questions.ts
   - apps/host/src/prompt-queues.ts
   - apps/host/src/questions.ts
+  - apps/host/src/async-questions.ts
   - apps/host/src/agent-dispatch.ts
   - apps/host/src/agent-batches.ts
   - apps/host/src/agent-relay.ts
@@ -136,6 +137,12 @@ sources:
 ### 普通提问
 
 内置 `user-questions:ask_user` 为 R0（第三方同名工具仍为 R2），存于 strict `0600` `questions.json`（上限 128 个活跃问题）。`POST /tasks/:id/questions/:questionId/answer` 需 `run`，校验必答项与疑似凭据、绑定 `(deviceId, requestId, payloadHash)` 幂等重放，先落盘 `answering` 再交工具执行，Standard 工具结果落盘后才返回 `answered`；重启不重发未决表单。
+
+### Codex 异步提问
+
+Host 从当前会话原始助手消息中的 `suggestedQuestions` 生成独立答题卡，按会话与消息 ID 定位。阻塞提问和工具表单优先，之后一次展示一组异步问题。未作答不影响运行、看板或通知。一次回答开启的新轮保留同批其他题组的入口，新的普通回合、清空上下文、归档或异常结束后只显示历史记录。
+
+回答沿用提问接口和审计，按题号核对单选与自填互斥，提交时至少答一道。整组跳过只写回执。Host 将已选编号与自填内容保存在原有 `questions.json` 的 `result` 字段，题干与选项从原消息重建；写入前按启动读取上限 128 MiB 校验。投递前落盘 `answering`，确定拒绝才允许改答。重启后须同时对上用户消息的 `requestId`、`questionReplyTo`、投递方式与正文，才能恢复回执。回执未知时不再次投递。详见[提问与回答](../streaming/turns-and-approvals.md#agent-提问与回答)。
 
 ## 附件内容与 Agent 领域
 

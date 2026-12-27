@@ -9,6 +9,7 @@ import { AppError, type QueuedSteerOptions, type SteerOptions, type SteerOutcome
 import { checkedAttachments, promptBlocks } from '../attachments.ts'
 import { clip } from '../mapping.ts'
 import { harnessPromptSource } from '../prompt-source.ts'
+import { codexQuestionReply } from '../questions.ts'
 import { addTurnTokens, promptResult, STEER_METHOD, steerResult } from '../protocol.ts'
 import { ConnectionClosed, ConnectionStopping, RequestTimeout } from '../wires/process.ts'
 import type { CatalogueReads } from './catalogue-reads.ts'
@@ -89,7 +90,12 @@ export class TurnSteering {
     assertNoModeCommand(this.context, prompt)
     const userText = harnessPromptSource({ method: 'steer', sessionId, requestId }, prompt)
     const key = digest(['steer', sessionId, requestId])
-    const input = attachments.length ? { prompt, attachments } : prompt
+    if (options?.questionReply && attachments.length) throw new AppError(400, 'question-invalid', '请单独提交回答。')
+    const input = options?.questionReply
+      ? { prompt, questionReply: options.questionReply }
+      : attachments.length
+        ? { prompt, attachments }
+        : prompt
     const queued = options && 'runId' in options ? options : undefined
     // Metadata may come back from storage in a different key order. Old text-only receipts hash the same JSON.
     const payloadHash = sha256Hex(canonicalJson(queued ? [input, queued.runId, queued.queuedAt] : input))
@@ -122,6 +128,7 @@ export class TurnSteering {
       || !this.steerable(run)
       || (attachments.length && !run.live?.capabilities.steerAttachments)
       || (queued && run.id !== queued.runId)
+      || (options?.questionReply && run.id !== options.questionReply.target)
     ) {
       // The caller now sends or queues the text as a turn; a retry must get that answer, not steer it into the turn.
       this.host.writePump.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' })
@@ -178,12 +185,15 @@ export class TurnSteering {
   ): Promise<SteerOutcome> {
     const live = run.live!
     const queued = options && 'runId' in options ? options : undefined
+    const wireText = options?.questionReply
+      ? codexQuestionReply(this.context, this.host.task(run.taskId), options.questionReply, run.id, prompt, userText)
+      : prompt
     this.host.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
     this.host.writePump.markWrite()
     await this.host.flush(run.taskId)
     let blocks: unknown[] | undefined
     try {
-      blocks = await this.inputBlocks(run, live, prompt, attachments).catch((error: unknown) => {
+      blocks = await this.inputBlocks(run, live, wireText, attachments).catch((error: unknown) => {
         // A cancelled copy missed the turn, just like one that finished after the turn ended.
         if (run.cancelRequested && error instanceof AppError && error.code === 'cancelled-before-send') return undefined
         throw error
@@ -242,6 +252,7 @@ export class TurnSteering {
         text: prompt,
         requestId,
         steered: true,
+        ...(options?.questionReply ? { questionReplyTo: options.questionReply.messageId } : {}),
         ...(delivery ? { steerDelivery: delivery } : {}),
         ...(attachments.length ? { attachments } : {}),
         createdAt: this.host.now(),
@@ -277,7 +288,7 @@ export class TurnSteering {
             timeoutMs,
             undefined,
             add,
-            { userText, steerDelivery },
+            { userText: options?.questionReply ? undefined : userText, steerDelivery },
           )
       const answer = steerResult.safeParse(result)
       outcome = answer.success ? answer.data.outcome : 'unknown'

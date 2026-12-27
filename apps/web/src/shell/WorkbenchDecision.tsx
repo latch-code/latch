@@ -209,15 +209,19 @@ export function WorkbenchDecision({
   const project = projectOf(task, shell.catalog?.workspaces ?? [])
   const gate = composerGate({ summary: detail?.summary ?? task, permission: detail?.permission, access: shell.access, stopped: false })
   const canAnswer = enabled && gate.kind === 'open'
-  const asked = useQuestionDrawer(detail?.questions?.[0], task.id, {
-    deviceId: shell.snapshot.device.id,
-    canAnswer,
-    onChanged: async () => {
-      await shell.refresh()
-      read.retry()
+  const asked = useQuestionDrawer(
+    detail?.questions?.find(item => !item.asyncReply),
+    task.id,
+    {
+      deviceId: shell.snapshot.device.id,
+      canAnswer,
+      onChanged: async () => {
+        await shell.refresh()
+        read.retry()
+      },
+      onSettledElsewhere: text => shell.setToast({ text, tone: 'ok' }),
     },
-    onSettledElsewhere: text => shell.setToast({ text, tone: 'ok' }),
-  })
+  )
   const status = workStatus(task, { connected: enabled, now: useHostNow() })
   const [index, setIndex] = useState<number>()
   // Offscreen decisions start reading only after they intersect the room viewport.

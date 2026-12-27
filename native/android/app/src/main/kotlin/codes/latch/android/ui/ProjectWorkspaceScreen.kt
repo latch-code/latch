@@ -476,6 +476,7 @@ private fun ProjectDiscussion(
   val access = state.projectAccess ?: return
   val text = state.projectDrafts[id].orEmpty()
   val writable = access.writable && !state.projectBusy && state.pendingWrite == null && !lead.startPending && id !in state.unavailableProjects
+  val asyncDraft = rememberAsyncQuestionDraft(state, lead.sessionId, detail.questions)
   val list = reader.list
   val rows = detail.messages
   LaunchedEffect(reader) {
@@ -549,8 +550,8 @@ private fun ProjectDiscussion(
             }
           } else if (!question.isDispatchReview) {
             Box(Modifier.heightIn(max = 400.dp)) {
-              QuestionSecurityDrawer(question, zh, writable && state.sendingAnswerId == null) { choices, other, decline ->
-                model.submitQuestionAnswers(session, question.id, choices, other, decline)
+              QuestionSecurityDrawer(question, zh, writable && state.sendingAnswerId == null, asyncDraft) { choices, other, decline ->
+                model.submitQuestionAnswers(session, question, choices, other, decline)
               }
             }
           } else Text(if (zh) "分工等待确认" else "Dispatch needs review", color = c.amber)

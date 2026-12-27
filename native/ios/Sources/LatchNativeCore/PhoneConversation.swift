@@ -2,6 +2,48 @@ import Foundation
 
 /** Mirror the Host's text and numeric checks before sending a question answer. */
 public enum PhoneQuestionField {
+    /** Bind an async answer to the destination shown when the person pressed submit, including on retries. */
+    public static func submission(_ question: NativeJSON, choices: [String: Set<String>], other: [String: String],
+                                  decline: Bool) -> [String: NativeJSON]? {
+        var payload: [String: NativeJSON] = [:]
+        if let destination = question["asyncReply"].string {
+            guard !destination.isEmpty else { return nil }
+            payload["asyncReply"] = .string(destination)
+        }
+        var answers: [NativeJSON] = []
+        if decline {
+            guard question["canDecline"].bool else { return nil }
+            payload["decline"] = .bool(true)
+        } else {
+            for item in question["questions"].array {
+                guard let id = item["id"].string else { return nil }
+                let selected = choices[id] ?? []
+                let text = (other[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if selected.isEmpty && text.isEmpty {
+                    guard item["optional"].bool else { return nil }
+                    if payload["asyncReply"] != nil { continue }
+                }
+                guard problem(item, text: text) == nil else { return nil }
+                var fields: [String: NativeJSON] = ["questionId": .string(id), "optionIds": .array(selected.sorted().map(NativeJSON.string))]
+                if !text.isEmpty { fields["other"] = .string(text) }
+                answers.append(.object(fields))
+            }
+            guard !answers.isEmpty else { return nil }
+        }
+        payload["answers"] = .array(answers)
+        return payload
+    }
+    /** Codex can repeat the card verbatim in its Markdown message. Keep any surrounding prose. */
+    public static func repeatsQuestions(_ message: NativeJSON) -> Bool {
+        let items = message["suggestedQuestions"].array
+        guard !items.isEmpty, items.count <= 10, let text = message["text"].string else { return false }
+        let titles = items.compactMap { $0["title"].string }
+        guard titles.count == items.count else { return false }
+        if text == titles.joined(separator: "\n") { return true }
+        return text == zip(titles, items).map { title, item in
+            title + item["options"].array.compactMap(\.string).map { "\n- " + $0 }.joined()
+        }.joined(separator: "\n\n")
+    }
     private static func bound(_ value: NativeJSON) -> Double? {
         if case let .number(number) = value { return number }
         return nil
@@ -813,7 +855,7 @@ public enum PhoneConversation {
     }
     private static func isQuestion(_ message: NativeJSON) -> Bool { message["toolName"].string == "ask_user" }
     private static func hasProse(_ message: NativeJSON) -> Bool {
-        !(message["text"].string ?? "").isEmpty || !message["attachments"].array.isEmpty
+        !(message["text"].string ?? "").isEmpty || !message["attachments"].array.isEmpty || !message["suggestedQuestions"].array.isEmpty
     }
     /** A status line only needs to know if the first block exists, without grouping the command history. */
     public static func waitingForReply(_ turn: PhoneTurn) -> Bool {

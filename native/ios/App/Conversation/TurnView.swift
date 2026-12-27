@@ -158,7 +158,7 @@ struct TurnView: View, Equatable {
                             }
                             if let delivered, message["id"].string == deliveredAnchor {
                                 DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
-                            } else if let text = message["text"].string, !text.isEmpty {
+                            } else if let text = message["text"].string, !text.isEmpty, !PhoneQuestionField.repeatsQuestions(message) {
                                 // Keep one SwiftUI identity across the final publication, including the code cards' folds.
                                 let liveReplyId = running && message["state"].string == "streaming" ? message["id"].string : nil
                                 if let helper {
@@ -210,7 +210,7 @@ struct TurnView: View, Equatable {
                                 }
                             }
                             if !message["suggestedQuestions"].array.isEmpty {
-                                SuggestedReplies(items: message["suggestedQuestions"].array)
+                                SuggestedReplies(items: message["suggestedQuestions"].array, result: message["suggestedAnswer"])
                             }
                             messageCards(message)
                             ReplyAttachments(message: message, open: open)
@@ -309,27 +309,36 @@ struct TurnView: View, Equatable {
 }
 
 private struct SuggestedReplies: View {
-    @Environment(\.generativeUIActions) private var actions
     let items: [NativeJSON]
+    let result: NativeJSON
 
+    private var summary: String {
+        if result["declined"].bool { return "已跳过提问" }
+        if result["answers"].array.isEmpty { return "查看 \(items.count) 个问题" }
+        return "已回答 \(result["answers"].array.count) 题"
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(items.prefix(10).enumerated()), id: \.offset) { _, question in
-                if let title = question["title"].string {
-                    let options = question["options"].array.compactMap(\.string)
-                    Text(PhoneConversation.visible(title)).font(.subheadline).foregroundStyle(PhoneTheme.ink)
-                    ForEach(Array((options.isEmpty ? [""] : options).prefix(20).enumerated()), id: \.offset) { _, option in
-                        Button(option.isEmpty ? "起草回答" : PhoneConversation.visible(option)) {
-                            guard actions.canWrite else { return }
-                            actions.fillPrompt?(option.isEmpty ? "关于「\(title)」，" : "关于「\(title)」，我选择「\(option)」。")
+        DisclosureGroup(summary) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(items.prefix(10).enumerated()), id: \.offset) { index, question in
+                    if let title = question["title"].string {
+                        Text(PhoneConversation.visible(title)).font(.subheadline).foregroundStyle(PhoneTheme.ink)
+                        if let answer = result["answers"].array.first(where: { $0["questionId"].string == "q\(index)" }) {
+                            let values = answer["choices"].array.compactMap(\.string) + [answer["other"].string].compactMap { $0 }
+                            Text(PhoneConversation.visible(values.joined(separator: "、"))).foregroundStyle(PhoneTheme.ink2)
+                        } else if result != .null {
+                            Text("已跳过").foregroundStyle(PhoneTheme.muted)
+                        } else {
+                            ForEach(Array(question["options"].array.prefix(20).enumerated()), id: \.offset) { _, option in
+                                Text("• " + PhoneConversation.visible(option.string ?? "")).foregroundStyle(PhoneTheme.ink2)
+                            }
                         }
-                        .buttonStyle(PhoneActionStyle(.secondary))
-                        .disabled(!actions.canWrite || actions.fillPrompt == nil)
                     }
                 }
-            }
-            Text("选择后填入草稿，可编辑再发送").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }
+        .font(PhoneTheme.caption)
+        .foregroundStyle(PhoneTheme.muted)
     }
 }
 

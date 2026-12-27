@@ -334,8 +334,10 @@ async function allowed(method, params) {
 }
 
 async function play(text) {
-  const word = text.trim().split(/\s+/u)[0]
-  if (word === 'async-choices' || word === 'interleaved-choices') {
+  const githubQuestion = text.endsWith('async-choices-github')
+  const word = githubQuestion ? 'async-choices' : text.trim().split(/\s+/u)[0]
+  if (text.endsWith('\n</send_user_message_question_reply>')) return reply('Answer received', 'final_answer')
+  if (word === 'async-choices' || word === 'async-choices-running' || word === 'async-choices-multiple' || word === 'interleaved-choices') {
     const message = {
       type: 'agentMessage',
       id: randomUUID(),
@@ -343,7 +345,10 @@ async function play(text) {
       phase: 'commentary',
       delivery: 'async',
       questions: [
-        { title: 'Which branch?', options: ['feature', 'main'] },
+        {
+          title: githubQuestion ? 'Which branch for https://github.com/octo-org/other/pull/42?' : 'Which branch?',
+          options: ['feature', 'main'],
+        },
         { title: 'Any constraints?', options: null },
       ],
     }
@@ -355,7 +360,31 @@ async function play(text) {
     done()
     done()
     turn.items.push(message)
-    if (word === 'async-choices') await reply('Next step', 'final_answer')
+    if (word === 'async-choices-running') {
+      while (!turn.cancelled && !turn.steered.length) await sleep(10)
+      if (turn.cancelled) return 'interrupted'
+      turn.steered.shift()
+      return reply('Answer received', 'final_answer')
+    }
+    if (word === 'async-choices-multiple') {
+      const questions = [
+        {
+          title:
+            '当前的导出工具可以生成表格、摘要和插图。新方案允许在导出之前预览多种版式，还需要额外的空间来保存缩略图，并定期清理临时文件。这次更新需要加入完整的预览功能吗？',
+          options: ['沿用现有导出方式，只补上缺失的格式（推荐）', '增加导出预览，同时在任务结束后清理生成的缩略图'],
+        },
+        {
+          title: '现在每次导出都会重新选择版式。下次打开同一项目时，是否要直接使用上次选中的版式？',
+          options: ['每次重新选择，允许手动保存常用版式（推荐）', '记住上次选择，另提供恢复默认版式的入口'],
+        },
+      ]
+      // Codex includes the same questions and choices in its Markdown fallback.
+      const body = questions.map(({ title, options }) => [title, ...options.map(option => `- ${option}`)].join('\n')).join('\n\n')
+      const next = { ...message, id: randomUUID(), text: body, phase: 'final_answer', questions }
+      item({ ...next, text: '' }, () => next)()
+      turn.items.push(next)
+    }
+    if (word !== 'interleaved-choices') await reply('Next step', 'final_answer')
     return
   }
   if (word === 'native-plan' || word === 'interleaved-plan') {

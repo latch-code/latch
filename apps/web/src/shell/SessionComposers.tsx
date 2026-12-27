@@ -128,6 +128,7 @@ import {
   type SideQuestion,
 } from '../conversation/SideQuestion.tsx'
 import type { ShellState } from './useShellLayout.tsx'
+import { privateSession } from './frontSession.ts'
 import { RouteWarning } from '../agents/parts.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -160,6 +161,7 @@ const COMPOSER_COPY = defineCopy(
     creatorUnsupported: '请选择支持创造模式的 Harness。',
     creatorPrompt: '描述想要的功能、界面或工作方法',
     busy: '正在切换，请稍后。',
+    messagePending: '请先确认上一条消息的发送结果。',
     startingSettings: '显示发送时的选择，正在等待 Harness 确认设置。',
     pendingSettings: '下一条消息发出前会先设置这些选择。',
     accountIdle: '会话空闲后才能换账号',
@@ -202,6 +204,7 @@ const COMPOSER_COPY = defineCopy(
     creatorUnsupported: 'Choose a Harness that supports creation mode.',
     creatorPrompt: 'Describe the feature, interface or workflow you want',
     busy: 'Switching. Try again in a moment.',
+    messagePending: 'Check the delivery of your previous message first.',
     startingSettings: 'Showing the submitted choices while the Harness confirms the settings.',
     pendingSettings: 'These choices are set before the next message is sent.',
     accountIdle: 'Change accounts once the session is idle',
@@ -670,7 +673,7 @@ export function SessionComposer({
       ? {
           ...(current.summary.modelRoute
             ? { blocked: terminalResumeRouted() }
-            : shell.active || current.summary.status === 'waiting-approval' || (current.questions?.length ?? 0) > 0
+            : shell.active || current.summary.status === 'waiting-approval' || current.questions?.some(item => !item.asyncReply)
               ? { blocked: terminalResumeBusy() }
               : {}),
           onResume: () => {
@@ -689,23 +692,6 @@ export function SessionComposer({
           },
         }
       : undefined
-  const question = current?.questions?.[0]
-  const dispatchOffline = !!question?.dispatch && shell.connection !== 'connected'
-  const questionActions = {
-    deviceId: shell.snapshot.device.id,
-    canAnswer: gate.kind === 'open' && sessionBlock === undefined && !dispatchOffline,
-    onChanged: refresh,
-    onSettledElsewhere: (text: string) => setToast({ text, tone: 'ok' }),
-  }
-  const asked = useQuestionDrawer(question, selectedId ?? '', questionActions)
-  // A dispatch needs its own explicit decision. The composer still holds the person's next message.
-  const answersQuestion =
-    asked !== undefined
-    && !asked.question.dispatch
-    && !asked.question.canDecline
-    && !asked.locked
-    && gate.kind === 'open'
-    && !earlierDraft.held
   const draftReading = useReading(chosenHarness)
   const startingChoice = selectedId === null ? undefined : shell.startingChoice
   const delegationAccepted = selectedId === null ? undefined : shell.delegation.acceptedForSession(selectedId)
@@ -959,6 +945,39 @@ export function SessionComposer({
   if (queueEdit && !editing) setQueueEdit(undefined)
   const editedIndex = editing ? (current?.queue?.findIndex(item => item.id === editing.id) ?? -1) : -1
   const editedItem = current?.queue?.[editedIndex]
+  // Optional message replies never replace an approval or borrow the composer for an answer.
+  const firstQuestion = current?.questions?.[0]
+  const question =
+    firstQuestion?.asyncReply
+    && (approvals.length || shell.retainedDetail || shell.frozenAt !== undefined || selectedId !== current?.summary.id)
+      ? undefined
+      : firstQuestion
+  const questionBlocked = (() => {
+    if ((question?.dispatch || question?.asyncReply) && shell.connection !== 'connected')
+      return shell.connection === 'offline' ? CONNECTION_COPY.offline : SHELL_COPY.reconnecting
+    if (!question?.asyncReply) return undefined
+    if (permissionBlocked) return SHELL_COPY.unverified
+    if (permissionWriting) return COMPOSER_COPY.busy
+    if (submission.pending || submission.sending || shell.preparingSend) return COMPOSER_COPY.messagePending
+    return undefined
+  })()
+  const questionActions = {
+    privateSession: privateSession(current?.summary) || privateSession(summary),
+    deviceId: shell.snapshot.device.id,
+    canAnswer: gate.kind === 'open' && sessionBlock === undefined && questionBlocked === undefined,
+    onChanged: refresh,
+    onSettledElsewhere: (text: string) => setToast({ text, tone: 'ok' }),
+  }
+  const asked = useQuestionDrawer(question, selectedId ?? '', questionActions)
+  // A dispatch needs its own explicit decision. The composer still holds the person's next message.
+  const composerQuestion = asked?.question.asyncReply ? undefined : asked
+  const answersQuestion =
+    composerQuestion !== undefined
+    && !composerQuestion.question.dispatch
+    && !composerQuestion.question.canDecline
+    && !composerQuestion.locked
+    && gate.kind === 'open'
+    && !earlierDraft.held
   // Keyed, in order: the stack slides each one in and out as it comes and goes.
   const drawers = [
     current && workspaceChanged.has(current.summary.id) && (
@@ -997,7 +1016,7 @@ export function SessionComposer({
         state={asked}
         asker={speaker?.name ?? (activeRunning ? harnessName(activeRunning) : 'Harness')}
         canAnswer={questionActions.canAnswer}
-        disabledReason={dispatchOffline ? (shell.connection === 'offline' ? CONNECTION_COPY.offline : SHELL_COPY.reconnecting) : undefined}
+        disabledReason={questionBlocked}
         onOther={
           editing
             ? undefined
@@ -1092,7 +1111,7 @@ export function SessionComposer({
         running={shell.active || current.approvals.length > 0}
         editingId={editing?.id}
         onEdit={
-          asked || noting || submission.sending || shell.preparingSend
+          composerQuestion || noting || submission.sending || shell.preparingSend
             ? undefined
             : (id, content) => setQueueEdit({ sessionId: selectedId, deviceId: shell.snapshot.device.id, id, content })
         }
@@ -1142,14 +1161,14 @@ export function SessionComposer({
     const sent = askSideQuestion(shell.api, mayAskSide, question, projectFor(catalog, mayAskSide.summary), shell.active)
     if (sent) setSubmissionDraft('')
   }
-  const answer = asked
+  const answer = composerQuestion
     ? answersQuestion
       ? {
           kind: 'question' as const,
           onSubmit: () => {
             const reply = removeAgentAnswers(draftText).trim()
             if (!reply) return
-            asked.answerOther(reply)
+            composerQuestion.answerOther(reply)
             setSubmissionDraft('')
           },
         }
@@ -1350,7 +1369,7 @@ export function SessionComposer({
     selectedId === null ? choice.harnessId : summary?.harnessId,
   )
   // During a turn or an answer, the placeholder says how to send that message.
-  const showHints = canSend && !shell.active && !asked && !answer && !submission.pending && !submission.sending && !speaker
+  const showHints = canSend && !shell.active && !composerQuestion && !answer && !submission.pending && !submission.sending && !speaker
   const mentionFiles = showHints && mentionChoice.enabled && (selectedId === null ? !!mentionChoice.workspaceId : !!summary?.cwd)
   const chooseCommand =
     showHints
@@ -1508,7 +1527,7 @@ export function SessionComposer({
           !home
           && visible
           && speaker
-          && !asked
+          && !composerQuestion
           && !sideQuestion
           && gate.kind === 'open'
           && (selectedId === current?.summary.id || (current === null && (selectedId === summary?.id || delegationAccepted !== undefined)))
@@ -1516,7 +1535,12 @@ export function SessionComposer({
             : undefined
         }
         sideQuestionMentions={
-          visible && !home && !asked && selectedId === current?.summary.id && sideQuestions?.canOpen && sideQuestions.targets.length
+          visible
+          && !home
+          && !composerQuestion
+          && selectedId === current?.summary.id
+          && sideQuestions?.canOpen
+          && sideQuestions.targets.length
             ? {
                 label: SIDE_QUESTION_COPY.agents,
                 items: sideQuestions.targets.map(target => ({
