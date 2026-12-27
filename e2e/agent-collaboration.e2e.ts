@@ -1078,7 +1078,9 @@ it('previews a role, rejects a colliding local name and carries the chosen style
       })
       expect(detail.agent.instructions).toBe('把每个问题还原为一次操作。')
       expect(snapshot.tasks.filter(t => t.agent?.customAgentId === created!.id)).toHaveLength(0)
-      await page.getByText('我是 岚，负责移动端体验与可用性评审。', { exact: true }).waitFor()
+      const opening = page.locator('.agent-opening')
+      await opening.getByText('我是 岚。想从哪件事开始？', { exact: true }).waitFor()
+      await button(opening, '移动端体验与可用性评审').waitFor()
       await themes(page, 'new-agent')
     } catch (error) {
       await capture(page, 'last-role').catch(() => {})
