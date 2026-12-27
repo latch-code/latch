@@ -257,18 +257,47 @@ it("drops a private session's draft from storage once the device may no longer s
   expect(JSON.stringify(storedDrafts())).not.toContain('私密的草稿')
 })
 
+const spaceButton = (index: number) => container!.querySelectorAll<HTMLButtonElement>('.space-switch [role="radio"]')[index]
+
+function expectSpaceSwitch(index: number) {
+  expect(spaceButton(index).getAttribute('aria-checked')).toBe('true')
+  for (const part of ['TitleBar', 'Sidebar', 'ConversationView']) expect(renders.counts.get(part), part).toBe(1)
+}
+
+it('switches the sidebar list without opening the Agent overview or replacing the active draft', async () => {
+  wideViewport()
+  await mountApp([summary('s1')], 's1', { agents: true })
+  await type('留下草稿')
+  const draft = editor()
+  for (const index of [1, 0, 1]) {
+    renders.counts.clear()
+    await act(async () => spaceButton(index).click())
+    await settle()
+    expectSpaceSwitch(index)
+    expect(overview()).toBeNull()
+    expect(editor()).toBe(draft)
+    expect(draft.state.doc.toString()).toBe('留下草稿')
+    expect(draft.dom.closest('[hidden], [inert]')).toBeNull()
+    expect(renders.counts.has('Transcript')).toBe(false)
+  }
+})
+
 it('renders the title, sidebar and conversation only once per local Code and Agent switch', async () => {
   wideViewport()
   await mountApp([summary('s1')], 's1', { agents: true })
   expect(overview()).toBeNull()
   for (const index of [1, 0, 1]) {
-    const button = container!.querySelectorAll<HTMLButtonElement>('.space-switch [role="radio"]')[index]
+    // The space shortcuts navigate the main view as well as the list.
+    const key = String(index + 1)
+    const shortcut = new KeyboardEvent('keydown', { code: 'Digit' + key, key, metaKey: true, shiftKey: true, cancelable: true })
     renders.counts.clear()
-    await act(async () => button.click())
+    await act(async () => {
+      window.dispatchEvent(shortcut)
+    })
     await settle()
-    expect(button.getAttribute('aria-checked')).toBe('true')
+    expect(shortcut.defaultPrevented).toBe(true)
+    expectSpaceSwitch(index)
     expect(overview()?.hidden).toBe(index === 0)
-    for (const part of ['TitleBar', 'Sidebar', 'ConversationView']) expect(renders.counts.get(part), part).toBe(1)
   }
 })
 
