@@ -1,5 +1,5 @@
 import { TextQuote } from 'lucide-react'
-import type { Handoff } from '@latch-code/protocol'
+import { handoffAcceptanceLine, type Handoff } from '@latch-code/protocol'
 import { Button, ICON_STROKE, EnterGlyph, FileGlyph, LockGlyph, MessageGlyph, StatusWord } from '@latch-code/ui'
 import { MessageContent } from '../MessageContent.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -11,6 +11,7 @@ import { DeliveryDraft, type DeliveryAccess } from './DeliveryDraft.tsx'
 const COPY = defineCopy(
   {
     result: '交回的结果',
+    reply: '代码会话回复',
     delivery: '交付',
     removed: '内容已随会话删除',
     withheld: '无权查看',
@@ -27,6 +28,7 @@ const COPY = defineCopy(
   },
   {
     result: 'Returned result',
+    reply: 'Code session reply',
     delivery: 'Delivery',
     removed: 'Content deleted with the session',
     withheld: 'Unavailable to this device',
@@ -43,13 +45,41 @@ const COPY = defineCopy(
   },
 )
 
+// A person can return first, even on an automatic handoff. Never infer authorship from the words or action type.
+function Summary({ handoff, review }: { handoff: Handoff; review: boolean }) {
+  const { result, acceptance, locale } = handoff
+  const summary = result?.summary ?? ''
+  const boundary = summary.indexOf('\n\n')
+  if (!review || !result?.byHost || boundary < 1) return <MessageContent text={summary} />
+  const [status = '', ...facts] = summary.slice(0, boundary).split('\n')
+  // Only remove an exact repeat of the separately displayed contract, never any part of the reply.
+  if (acceptance && facts[0] === handoffAcceptanceLine(locale, acceptance.replace(/\s+/gu, ' ').trim())) facts.shift()
+  return (
+    <>
+      <div className="agent-return-facts">
+        <strong>
+          <VisibleText text={status} />
+        </strong>
+        {!!facts.length && (
+          <span>
+            <VisibleText text={facts.join('\n')} />
+          </span>
+        )}
+      </div>
+      <div className="agent-return-author">{COPY.reply}</div>
+      <MessageContent text={summary.slice(boundary + 2)} />
+    </>
+  )
+}
+
 type EvidenceActions = {
+  revealAcceptance?: boolean | undefined
   onOpenFile?: ((file: { root: string; path: string }) => void) | undefined
   onOpenMessage?: ((messageId: string) => void) | undefined
 }
 
 // The Host does not assign evidence to criteria or report per-criterion verdicts. Keep the contract verbatim.
-function ReviewSources({ handoff, onOpenFile, onOpenMessage }: EvidenceActions & { handoff: Handoff }) {
+function ReviewSources({ handoff, onOpenFile, onOpenMessage, revealAcceptance }: EvidenceActions & { handoff: Handoff }) {
   const { result, acceptance, contentRemoved, returnScope } = handoff
   if (!result || contentRemoved || result.summaryWithheld || (!acceptance && !result.evidence.length)) return null
   const at = Date.parse(result.at)
@@ -60,7 +90,7 @@ function ReviewSources({ handoff, onOpenFile, onOpenMessage }: EvidenceActions &
   return (
     <div className="handoff-review-sources">
       {acceptance && (
-        <details open={!handoff.autoReturn && acceptance.length <= 160}>
+        <details open={(!handoff.autoReturn || revealAcceptance) && acceptance.length <= 160}>
           <summary>{COPY.acceptance}</summary>
           <p>
             <VisibleText text={acceptance} />
@@ -131,6 +161,7 @@ export function ReturnedResult({
   onOpenTarget,
   onOpenFile,
   onOpenMessage,
+  revealAcceptance,
   onQuote,
   delivery,
   agentDelivery,
@@ -189,10 +220,10 @@ export function ReturnedResult({
           </p>
         ) : (
           <div className="message-text">
-            <MessageContent text={result.summary ?? ''} />
+            <Summary handoff={handoff} review={!!revealAcceptance} />
           </div>
         )}
-        <ReviewSources handoff={handoff} onOpenFile={onOpenFile} onOpenMessage={onOpenMessage} />
+        <ReviewSources handoff={handoff} onOpenFile={onOpenFile} onOpenMessage={onOpenMessage} revealAcceptance={revealAcceptance} />
         {draft && handoff.targetSessionId ? (
           // A newer draft replaces texts nobody edited; edited ones stay, and the newer one is offered beside them.
           <DeliveryDraft sessionId={handoff.targetSessionId} draft={draft} access={delivery} actions={actions} heading={!!result} />

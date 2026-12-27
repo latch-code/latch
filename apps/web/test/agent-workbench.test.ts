@@ -718,6 +718,6 @@ describe('Agent home routing and templates', () => {
       canUseGitHub: true,
       canSearchWeb: true,
     })
-    expect(poweredOpening.map(item => item.id)).toEqual(['dispatch-code', 'github-read', 'web-research'])
+    expect(poweredOpening.map(item => item.id)).toEqual(['duty', 'dispatch-code', 'github-read', 'web-research', 'folder'])
   })
 })

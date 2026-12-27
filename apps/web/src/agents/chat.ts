@@ -1,6 +1,7 @@
 import { GENERAL_AGENT_ID, type AppSnapshot, type CustomAgentSummary, type ModelRef, type TaskSummary } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { rowStatus } from '../sessions.ts'
+import type { WakeEvent } from './wakes.ts'
 import { personActivity, WAITS_ON_YOU } from './personWords.ts'
 import type { MyAgentTab, MyAgentTarget, ShellRoute } from '../shell/routes.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -54,6 +55,7 @@ export type ProfileSection =
   | 'settings'
   | 'dispatch'
   | 'consult'
+  | `wake-${WakeEvent}`
 
 /** The old tabs of an Agent's page, as the profile's sections; 委托 is the conversation itself. */
 export function profileSection(tab: MyAgentTab | undefined): ProfileSection | undefined {

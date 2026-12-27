@@ -80,6 +80,33 @@ it('renders the original criteria as text, preserving distinct sources without d
   expect(withEvidence).not.toContain('a'.repeat(64))
 })
 
+const render = (source: Handoff) => renderToStaticMarkup(createElement(ReturnedResult, { handoff: source, revealAcceptance: true }))
+
+it('splits only Host-generated reports and shows a repeated agreement exactly once outside the reply', () => {
+  const acceptance = '验证超时后只重试一次，附上测试记录。'
+  const summary = '结果：已完成\n约定验收标准：' + acceptance + '\n改动 1 个文件\n\n提交测试记录'
+  const host: Handoff = { ...handoff, autoReturn: true, acceptance, result: { ...handoff.result, summary, byHost: true } }
+  const markup = render(host)
+  expect(markup.split(acceptance)).toHaveLength(2)
+  expect(markup).toContain('改动 1 个文件')
+  expect(markup).toContain('代码会话回复')
+  expect(markup).toContain('提交测试记录')
+  expect(render({ ...host, acceptance: '改动后的要求' })).toContain('约定验收标准：' + acceptance)
+  const manual = render({ ...host, result: { ...handoff.result, summary } })
+  expect(manual).toContain('约定验收标准：' + acceptance)
+  expect(manual).not.toContain('代码会话回复')
+  const quoted = render({ ...host, result: { ...handoff.result, byHost: true, summary: summary + '\n' + acceptance } })
+  expect(quoted.split(acceptance)).toHaveLength(3)
+  expect(
+    render({
+      ...host,
+      locale: 'en',
+      acceptance: 'Run tests',
+      result: { ...handoff.result, byHost: true, summary: 'Outcome: completed\nAgreed acceptance (Done means): Run tests\n\nReport' },
+    }).split('Run tests'),
+  ).toHaveLength(2)
+})
+
 it('distinguishes a summary-only request, missing evidence, and evidence removed or withheld from this device', () => {
   expect(receipt({})).toContain('本次只约定交回摘要')
   expect(receipt({ returnScope: 'summary-and-evidence' })).toContain('这次没有附上证据')

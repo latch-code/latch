@@ -14,6 +14,7 @@ import {
   type ScheduleIntervalHours,
   type TaskSummary,
 } from '@latch-code/protocol'
+import { clock as localClock, daysBetween } from '../format.ts'
 import { worksIn } from './model.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
@@ -191,24 +192,20 @@ export function schedulePatch(base: ScheduleDraft, next: ScheduleDraft): Omit<Au
   return patch
 }
 
-const pad = (value: number) => String(value).padStart(2, '0')
-const dayKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
-
 /** A time in this device's clock: 今天 09:00, 明天 09:00, 昨天 09:00 or 11月17日 09:00. */
 export function whenWords(at: string, now = Date.now()): string {
   const date = new Date(at)
   if (Number.isNaN(date.getTime())) return at
-  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const clock = localClock(date)
   const today = new Date(now)
-  const offset = (days: number) => dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days))
-  const key = dayKey(date)
-  if (key === offset(0)) return COPY.today(clock)
-  if (key === offset(1)) return COPY.tomorrow(clock)
-  if (key === offset(-1)) return COPY.yesterday(clock)
+  const days = daysBetween(date, today)
+  if (days === 0) return COPY.today(clock)
+  if (days === -1) return COPY.tomorrow(clock)
+  if (days === 1) return COPY.yesterday(clock)
   return COPY.date(date, clock, date.getFullYear() !== today.getFullYear())
 }
 
-const needsReview = (run: AutomationRun) => run.state === 'unknown' || run.state === 'failed' || run.state === 'interrupted'
+export const needsReview = (run: AutomationRun) => run.state === 'unknown' || run.state === 'failed' || run.state === 'interrupted'
 
 /** The Host's run records and next times, with waiting sessions already represented by decision cards. */
 export function scheduleOverview(

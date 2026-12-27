@@ -212,6 +212,26 @@ export function TopicFrame({
           : 'overview'
   // A topic GitHub started says so beside its title, with the way out to what woke it.
   const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
+  const wakeSource = woken?.href ? (
+    <ButtonLink
+      variant="ghost"
+      size="sm"
+      className="agent-wake-chip"
+      href={woken.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={woken.open}
+      aria-label={woken.open}>
+      <span className="agent-wake-words">{woken.words}</span>
+      <span className="agent-wake-thing">{woken.thing}</span>
+      <Icon icon={ExternalGlyph} size={phone ? 16 : 12} />
+    </ButtonLink>
+  ) : woken ? (
+    <span className="agent-wake-chip" title={woken.line}>
+      <span className="agent-wake-words">{woken.words}</span>
+      <span className="agent-wake-thing">{woken.thing}</span>
+    </span>
+  ) : null
   return (
     <AgentFrame
       name={name}
@@ -221,10 +241,13 @@ export function TopicFrame({
       word={word}
       unavailable={unavailable}
       note={
-        dispatches ? (
+        dispatches || (phone && wakeSource) ? (
           <>
             {permission}
-            <DispatchNote mark={dispatches} onSettings={canReadProfile ? () => shell.openProfile(owner, 'dispatch') : undefined} />
+            {dispatches && (
+              <DispatchNote mark={dispatches} onSettings={canReadProfile ? () => shell.openProfile(owner, 'dispatch') : undefined} />
+            )}
+            {phone && wakeSource}
           </>
         ) : (
           permission
@@ -312,26 +335,7 @@ export function TopicFrame({
               </span>
             </Button>
           )}
-          {woken?.href ? (
-            <ButtonLink
-              variant="ghost"
-              size="sm"
-              className="agent-wake-chip"
-              href={woken.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={woken.open}
-              aria-label={woken.open}>
-              <span className="agent-wake-words">{woken.words}</span>
-              <span className="agent-wake-thing">{woken.thing}</span>
-              <Icon icon={ExternalGlyph} size={12} />
-            </ButtonLink>
-          ) : woken ? (
-            <span className="agent-wake-chip" title={woken.line}>
-              <span className="agent-wake-words">{woken.words}</span>
-              <span className="agent-wake-thing">{woken.thing}</span>
-            </span>
-          ) : null}
+          {!phone && wakeSource}
           {actions}
         </>
       }

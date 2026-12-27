@@ -112,11 +112,11 @@ const COPY = defineCopy(
     execution: '执行方式',
     runner: '由谁运行',
     runsOn: (name: string) => `由 ${name} 运行`,
-    fixedHarness: '运行方式在创建时确定。要换一种，可以按相同职责新建 Agent。',
+    fixedHarness: '只换模型请看下方「模型」。换运行方式需要新建 Agent，原对话会保留。',
     reuse: '按此职责新建',
     reuseHint: '只带入职责。另选运行方式，原 Agent 和聊天保持不变。',
     saveFirst: '请先保存或放弃当前修改。',
-    fixedHarnessShared: '建好后不能换 Harness；同 Harness 共用会话记录的账号可在下方「模型」里切换。',
+    fixedHarnessShared: '下方「模型」可切换模型或共用会话记录的账号。换运行方式需要新建 Agent。',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}。${detail}` : ` ${label}`),
     budget: '本月预算',
     project: '工作位置',
@@ -196,11 +196,11 @@ const COPY = defineCopy(
     execution: 'Execution',
     runner: 'Harness',
     runsOn: (name: string) => `Runs on ${name}`,
-    fixedHarness: 'To use a different Harness, create a new Agent.',
+    fixedHarness: 'See Model below to change models. A different Harness needs a new Agent. Original chats stay here.',
     reuse: 'Reuse role',
     reuseHint: 'Copy only the role and choose a Harness. The original Agent and chats stay unchanged.',
     saveFirst: 'Save or discard these edits first.',
-    fixedHarnessShared: 'Harness is fixed; switch between accounts that share session history under Model below.',
+    fixedHarnessShared: 'Use Model below to switch models or accounts that share session history. A different Harness needs a new Agent.',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}. ${detail}` : ` ${label}`),
     budget: 'Monthly budget',
     project: 'Work location',
@@ -923,6 +923,7 @@ export function AgentForm({
                 />
               )}
               <GitHubSetting
+                wakeSetup={wakesEnabled && !showWakes}
                 on={!!draft.canUseGitHub}
                 repos={draft.githubRepos ?? []}
                 disabled={locked}

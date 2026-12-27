@@ -96,6 +96,12 @@
     border-block-start: 1px solid var(--line);
   }
 
+  @media (max-width: 767px), (pointer: coarse) {
+    .external-chat-footer > .ui-button {
+      min-height: max(var(--touch), 44px);
+    }
+  }
+
   .external-chat-footer > [role='note'] {
     display: flex;
     align-items: center;

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { promptInputOf } from '../composer/PromptEditor.tsx'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
-import { ArrowDownLeft, Users } from 'lucide-react'
+import { ArrowDownLeft, Columns2, Users } from 'lucide-react'
 import {
   Button,
   Collapse,
@@ -60,6 +60,7 @@ import { LockedAgents } from './parts.tsx'
 import { ProjectQuestion } from './ProjectWork.tsx'
 import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { suggestedWake } from './wakes.ts'
 import { firstSchedule, templateForDuty } from './templates.ts'
 import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
@@ -94,6 +95,8 @@ const COPY = defineCopy(
     retryRead: '重新读取',
     schedule: (when: string) => `设置定时任务 · ${when}`,
     scheduleHint: '先核对时间和任务，确认后才启用',
+    wake: { reviewRequested: '设置 PR 邀审跟进', ciFailed: '设置 CI 失败跟进', issueLabel: '设置 Issue 标签跟进' },
+    wakeHint: '打开 GitHub 设置。添加仓库并手动开启事件后才会自动查看和汇报。',
   },
   {
     opening: (name: string) => `Start with ${name}`,
@@ -122,10 +125,12 @@ const COPY = defineCopy(
     retryRead: 'Retry loading',
     schedule: (when: string) => `Set up schedule · ${when}`,
     scheduleHint: 'Review the time and instructions before enabling',
+    wake: { reviewRequested: 'Set up PR review requests', ciFailed: 'Set up CI failure checks', issueLabel: 'Set up issue label checks' },
+    wakeHint: 'Opens GitHub settings. Add a repository and enable the event to start automatic reports.',
   },
 )
 
-/** The three things `owner` offers before its first message, from what it can really do here. */
+/** The relevant examples `owner` offers before its first message, from what it can really do here. */
 export function agentOpening(shell: Pick<ShellState, 'api' | 'snapshot' | 'catalog'>, owner: string): OpeningAction[] {
   const { api, snapshot, catalog } = shell
   const agent = findAgent(snapshot, owner)
@@ -153,6 +158,8 @@ function suggestionIcon(id: string): IconComponent {
   if (id.startsWith('preset:')) return Users
   if (id.startsWith('schedule-')) return ScheduleGlyph
   switch (id) {
+    case 'compare':
+      return Columns2
     case 'dispatch-code':
       return CodeGlyph
     case 'github-read':
@@ -247,6 +254,10 @@ function Opening({
     ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
   ]
   const canConfigure = Boolean(agent && !agent.workComputer && canRun && !disabled)
+  const wake =
+    !afterResult && canConfigure && catalog?.features?.agentWakes && shell.access.scopes.has('view')
+      ? suggestedWake(template, agent)
+      : undefined
   const [moreOpen, setMoreOpen] = useState(false)
   const detail = useAgentDetail(snapshot, owner)
   const savedPersona = detail.value?.detail.agent.persona
@@ -264,11 +275,20 @@ function Opening({
         text: COPY.recapRoomDraft(memberRooms[0].title),
       }
     : undefined
+  // Leave the primary example visible even with a team or room. Setup never adds a fourth action.
+  const showWake = wake && (!schedule || (!roomAction && !presetActions.length))
+  const wakeAction = wake && (
+    <Button variant="ghost" className="agent-opening-action" title={COPY.wakeHint} onClick={() => shell.openProfile(owner, `wake-${wake}`)}>
+      <Icon icon={PullRequestGlyph} size={16} />
+      <span>{COPY.wake[wake]}</span>
+      <Icon icon={ChevronRightGlyph} size={16} />
+    </Button>
+  )
   const { first, rest } = openingChoices(
     schedule ? actions.filter(item => item.id !== 'schedule-new') : actions,
     roomAction,
     presetActions,
-    schedule ? 2 : 3,
+    3 - Number(!!schedule) - Number(!!showWake),
   )
   const more = afterResult ? [...first, ...rest] : rest
   const included = draft ? [...first, ...rest].filter(action => inOpeningDraft(draft, action.text)) : []
@@ -303,6 +323,7 @@ function Opening({
             </div>
             <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
               {first.map(offer)}
+              {showWake && wakeAction}
               {schedule && (
                 <Button
                   variant="ghost"
@@ -322,7 +343,7 @@ function Opening({
           <FoldHeader open={moreOpen} onOpenChange={setMoreOpen}>
             {afterResult ? COPY.examples : COPY.moreFold}
           </FoldHeader>
-          {!disabled && (!afterResult || moreOpen) && (!schedule || included.length > 0) && (
+          {!disabled && (!afterResult || moreOpen) && ((!schedule && !wake) || included.length > 0) && (
             <span className="agent-opening-caption" role="status">
               {included.length > 0 ? COPY.inDraft : COPY.suggestedDrafts}
             </span>
@@ -331,7 +352,12 @@ function Opening({
       </div>
       <Collapse open={moreOpen} lazy>
         <div className="agent-opening-more-body">
-          {more.length > 0 && <div className="agent-opening-actions">{more.map(offer)}</div>}
+          {(more.length > 0 || (wake && !showWake)) && (
+            <div className="agent-opening-actions">
+              {more.map(offer)}
+              {!showWake && wakeAction}
+            </div>
+          )}
           <div className="agent-opening-eyebrow">
             {styleWord && <span className="agent-persona-badge">{styleWord}</span>}
             {memoryCount > 0 && (

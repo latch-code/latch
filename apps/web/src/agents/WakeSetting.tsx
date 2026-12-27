@@ -85,9 +85,9 @@ export function WakeSetting({
   const problem = wakeLabelProblem(draft)
   const row = (event: WakeEvent, title: string, hint: string) => (
     <SwitchRow
+      className={`agent-grant-wake-${event}`}
       title={title}
       description={hint}
-      tooltip={hint}
       checked={wakeOn?.[event] !== undefined}
       disabled={disabled || !ready}
       onCheckedChange={on => onChange(toggleWake(draft.wakeOn, event, on))}

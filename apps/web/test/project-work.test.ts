@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_PROJECT_SELECTION,
   PROJECT_DAY,
+  projectAttention,
   projectBuckets,
   projectQuestion,
   projectSourceTask,
@@ -221,8 +222,41 @@ describe('the overview’s project starter', () => {
       ...values,
     }) as unknown as AppSnapshot
 
+  const general = { id: 'general', name: '通用', harnessId: 'standard', mode: 'agent', available: true } as CustomAgentSummary
+
+  it('offers only a count from the Host attention group of the fixed chat’s unambiguous default project', () => {
+    const agent = { ...general, defaultProjectId: project.id }
+    const current = tasks('own', { generalChat: true, mode: 'agent' })
+    const pending = tasks('pending', { title: 'private title', board: { group: 'attention', reason: 'approval' } })
+    const live = snapshot({
+      agentChats: { general: { state: 'ready', sessionId: current.id } },
+      tasksComplete: true,
+      tasks: [
+        current,
+        pending,
+        { ...pending, id: 'second' },
+        { ...pending, id: 'other', workspaceId: other.id },
+        { ...pending, id: 'archived', archived: true },
+        { ...pending, id: 'personal', agentPrivate: true },
+        { ...pending, id: 'scheduled', automationId: 'daily' },
+        { ...pending, id: 'waiting', status: 'waiting-approval', board: { group: 'running' } },
+      ],
+    })
+    const offer = (source = live) => projectAttention(source, agent, current, new Set())
+    expect(offer()).toEqual({ name: project.name, count: 2 })
+    expect(offer({ ...live, tasksComplete: undefined })).toBeUndefined()
+    expect(offer({ ...live, tasks: live.tasks.slice(3) })).toBeUndefined()
+    expect(offer({ ...live, agentChats: { general: { state: 'ready', sessionId: 'replacement' } } })).toBeUndefined()
+    expect(offer({ ...live, device: { ...live.device, dataScope: 'work' } })).toBeUndefined()
+    expect(projectAttention(live, agent, { ...current, harnessId: 'external' }, new Set())).toBeUndefined()
+    expect(projectAttention(live, agent, current, new Set(['pending']))).toBeUndefined()
+    expect(projectAttention(live, { ...agent, defaultProjectId: 'default' }, current, new Set())).toBeUndefined()
+    for (const name of [other.name, other.id, 'default', 'A@someone', 'book\u202e', 'x\nrun', 'test」']) {
+      expect(offer({ ...live, catalog: { ...live.catalog!, workspaces: [{ ...project, name }, other] } })).toBeUndefined()
+    }
+  })
+
   it('asks a kept 通用 about the saved project that changed last, only where its chat can look sessions up', () => {
-    const general = { id: 'general', name: '通用', harnessId: 'standard', mode: 'agent', available: true } as CustomAgentSummary
     const asked = recentProjectQuestion(snapshot(), 'general', general, now)
     expect(asked?.project).toBe('Build')
     expect(asked?.text).toBe(

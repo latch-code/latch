@@ -246,7 +246,11 @@ export function AgentProfile({
         }
       : undefined
   const viewOf = (wanted: ProfileSection | undefined): View =>
-    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
+    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' || (typeof wanted === 'string' && wanted.startsWith('wake-'))
+      ? 'settings'
+      : wanted === 'schedules'
+        ? 'schedules'
+        : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
   const highlight = typeof section === 'object' ? section.skillUse : undefined
   const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : 'memory')
@@ -322,11 +326,17 @@ export function AgentProfile({
   const value = detail.value
   const canLocateGrant = !!value && view === 'settings'
   useEffect(() => {
-    if (!canLocateGrant || (section !== 'dispatch' && section !== 'consult')) return
+    if (!canLocateGrant || typeof section !== 'string') return
+    const wake = section.startsWith('wake-')
+    if (section !== 'dispatch' && section !== 'consult' && !wake) return
     const frame = requestAnimationFrame(() => {
       const row = body.current?.querySelector<HTMLElement>(`.agent-grant-${section}`)
-      row?.scrollIntoView({ block: 'center' })
-      row?.querySelector<HTMLElement>('[role="switch"]')?.focus({ preventScroll: true })
+      const repos = !row && wake ? body.current?.querySelector<HTMLElement>('.agent-github') : undefined
+      const target = row ?? repos
+      target?.scrollIntoView({ block: 'center' })
+      const control =
+        repos?.querySelector<HTMLElement>('.agent-github-add input:enabled') ?? target?.querySelector<HTMLElement>('[role="switch"]')
+      control?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
   }, [canLocateGrant, section, nonce])

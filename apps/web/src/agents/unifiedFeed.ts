@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentAvatar, AgentRoomDetail, AgentRoomSummary, AppSnapshot, CustomAgent } from '@latch-code/protocol'
 import { ApiError, errorMessage, newRequestId, type HostApi } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
-import { currentLocale, defineCopy, plural } from '../core/i18n.ts'
+import { defineCopy, plural } from '../core/i18n.ts'
+import { clock, daysBetween } from '../format.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import type { FoldSummary } from '../components/ProjectNavigation.tsx'
-import { listedAgentMap } from './model.ts'
+import { agentWeekday, listedAgentMap } from './model.ts'
 import type { RosterRow, RosterState } from './roster.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
@@ -68,36 +69,17 @@ export const UNIFIED_COPY = defineCopy(
   },
 )
 
-/** Cached Intl formatters so formatting IM timestamps in a list allocates zero Intl objects per render. */
-const fmtCache = new Map<string, Intl.DateTimeFormat>()
-function cachedFmt(key: string, locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const full = `${locale}:${key}`
-  let hit = fmtCache.get(full)
-  if (!hit) {
-    hit = new Intl.DateTimeFormat(locale, options)
-    fmtCache.set(full, hit)
-  }
-  return hit
-}
-
 /** Formats an ISO timestamp like a real IM app: `21:02` today, `昨天`, `周一` within 6 days, else `12/15`. */
 export function formatImTime(iso: string | undefined, nowMs: number): string {
   if (!iso) return ''
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return ''
-  const locale = currentLocale() === 'en' ? 'en-US' : 'zh-CN'
   const date = new Date(ts)
-  const now = new Date(nowMs)
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  const diffDays = Math.floor((startOfToday - new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) / 86_400_000)
-  if (diffDays === 0) {
-    return cachedFmt('hm', locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
-  }
+  const diffDays = daysBetween(date, new Date(nowMs))
+  if (diffDays === 0) return clock(date)
   if (diffDays === 1) return UNIFIED_COPY.yesterday
-  if (diffDays > 1 && diffDays < 7) {
-    return cachedFmt('wd', locale, { weekday: 'short' }).format(date)
-  }
-  return cachedFmt('md', locale, { month: 'numeric', day: 'numeric' }).format(date)
+  if (diffDays > 1 && diffDays < 7) return agentWeekday(date)
+  return `${date.getMonth() + 1}/${date.getDate()}`
 }
 
 export type UnifiedChatKind = 'agent' | 'room'

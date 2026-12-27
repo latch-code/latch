@@ -197,12 +197,22 @@ it.each([
       expect(fileSearches.every(path => path === `/link/api/tasks/${neutralId}/files/search`)).toBe(true)
       await noHorizontalOverflow(page, preview)
       await page.screenshot({ path: `test-results/workbench-keyboard/file-${width}-${theme}.png`, animations: 'disabled' })
+      if (width === 1440) await input.focus()
       await page.keyboard.press('Alt+w')
       await preview.waitFor({ state: 'hidden' })
       expect(await page.getByRole('tab', { name: 'keyboard-navigation.txt', exact: true }).count()).toBe(0)
       expect(await promptValue(input)).toBe(draft)
+      if (width === 1440) {
+        // Closing a side-by-side preview must not pull focus out of the draft on the next frame.
+        await settleShell(page)
+        expect(await input.evaluate(element => element === document.activeElement)).toBe(true)
+        await page.getByRole('button', { name: '收起侧栏', exact: true }).focus()
+        expect(await input.evaluate(element => element === document.activeElement)).toBe(false)
+      }
       await page.keyboard.press('Alt+l')
       await expect.poll(() => input.evaluate(element => element === document.activeElement)).toBe(true)
+      await settleShell(page)
+      expect(await input.evaluate(element => element === document.activeElement)).toBe(true)
       expect(await promptValue(input)).toBe(draft)
       expect(submissions).toEqual([])
       expect(modelCalls).toBe(callsBefore)

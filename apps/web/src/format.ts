@@ -213,9 +213,9 @@ const weekday = (date: Date) => {
   weekdays.set(key, words)
   return words
 }
-const clock = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`
+export const clock = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`
 /** Calendar days from `then` to `now`, by the local calendar. */
-const daysBetween = (then: Date, now: Date) => Math.round((startOfDay(now) - startOfDay(then)) / 86_400_000)
+export const daysBetween = (then: Date, now: Date) => Math.round((startOfDay(now) - startOfDay(then)) / 86_400_000)
 
 /** Conversation lists with a dedicated date column show the local time today, then a calendar date. */
 export function conversationDate(iso: string, now: Date): string {

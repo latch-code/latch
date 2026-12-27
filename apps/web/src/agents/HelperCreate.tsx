@@ -43,6 +43,7 @@ import {
   WarningGlyph,
   type IconComponent,
 } from '@latch-code/ui'
+import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { ModelPicker, ProjectPicker } from '../components/Pickers.tsx'
 import { harnessName } from '../composerChoice.ts'
@@ -57,11 +58,13 @@ import { DraftAvatarPicker } from './AvatarPicker.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
 import {
   ABILITY_WORDS,
+  HELPER_NAME_LIMIT,
   firstFace,
   helperCandidates,
   helperCardLine,
   helperMode,
   isolationBrief,
+  suggestedHelperName,
   supportsDelegation,
   type HelperCandidate,
 } from './helpers.ts'
@@ -105,7 +108,9 @@ const COPY = defineCopy(
     abandon: '放弃等待',
     choose: '用哪个 Harness 运行',
     fixedHint: '建好后不可更换',
-    reused: '只带入职责。请选择运行方式，记忆、技能和权限不会复制。',
+    reused: (name: string) => `沿用「${name}」的职责。原对话、指令、记忆、技能和权限不会复制。`,
+    original: '原 Agent 使用',
+    suggested: '建议名字',
     selectRuntime: '选择运行方式',
     reuseName: '给新 Agent 起名',
     candidates: '候选',
@@ -195,7 +200,10 @@ const COPY = defineCopy(
     abandon: 'Stop waiting',
     choose: 'Which Harness should run your Agent?',
     fixedHint: 'Fixed after creation',
-    reused: 'Only the role is copied. Choose a Harness. Memory, skills and permissions stay with the original Agent.',
+    reused: (name: string) =>
+      `Reuse the role of “${name}”. Chats, instructions, memory, skills and permissions stay with the original Agent.`,
+    original: 'Original',
+    suggested: 'Suggested name',
     selectRuntime: 'Choose a Harness',
     reuseName: 'Name the new Agent',
     candidates: 'Available Harnesses',
@@ -304,11 +312,13 @@ function Abilities({ candidate }: { candidate: HelperCandidate }) {
  */
 function CandidateCard({
   candidate,
+  original,
   selected,
   disabled,
   onChoose,
 }: {
   candidate: HelperCandidate
+  original: boolean
   selected: boolean
   disabled: boolean
   onChoose: () => void
@@ -324,6 +334,7 @@ function CandidateCard({
         aria-pressed={selected}
         disabled={disabled}
         aria-label={name}
+        aria-description={original ? COPY.original : undefined}
         onClick={onChoose}>
         <span className="helper-card-head">
           <span className="helper-card-brand" aria-hidden="true">
@@ -331,6 +342,7 @@ function CandidateCard({
           </span>
           <span className="helper-card-name">
             <span className="helper-card-title">{name}</span>
+            {original && <StatusWord tone="neutral">{COPY.original}</StatusWord>}
             {candidate.unasked && (
               <StatusWord tone="warn" className="helper-unasked">
                 {COPY.unasked}
@@ -777,7 +789,7 @@ export function HelperCreate({
   onOptionsRead,
   workComputer,
   initialTemplate,
-  initialDuty,
+  initialRole,
   hostName,
 }: {
   catalog: HostCatalog
@@ -799,14 +811,15 @@ export function HelperCreate({
   workComputer?: CustomAgentSummary['workComputer']
   /** Pre-fills the creation form from a template when opened via a quick-start template card. */
   initialTemplate?: string | undefined
-  initialDuty?: string | undefined
+  initialRole?: Pick<CustomAgentSummary, 'name' | 'description' | 'harnessId'> | undefined
 }) {
   const { ready, waiting } = helperCandidates(catalog)
   const starting = findAgentTemplate(initialTemplate)
   const [templateId, setTemplateId] = useState<string | undefined>(() => starting?.id)
   const [name, setName] = useState(() => starting?.name ?? '')
-  const [description, setDescription] = useState(() => starting?.description ?? initialDuty ?? '')
-  const [reusing, setReusing] = useState(!!initialDuty && !starting)
+  const [description, setDescription] = useState(() => starting?.description ?? initialRole?.description ?? '')
+  const [reusing, setReusing] = useState(starting ? undefined : initialRole)
+  const [editedName, setEditedName] = useState(false)
   const [draft, setDraft] = useState<Omit<HelperDraft, 'name' | 'description'> | null>(() =>
     reusing
       ? {
@@ -852,7 +865,7 @@ export function HelperCreate({
 
   useEffect(() => {
     if (hadCreation.current && !writes.held && !writes.saving && state === null) {
-      setReusing(false)
+      setReusing(undefined)
       setReplacement(undefined)
       editedIdentity.current = false
       setTemplateId(undefined)
@@ -977,6 +990,7 @@ export function HelperCreate({
     })
   }
   const choose = (candidate: HelperCandidate) => {
+    if (reusing && !editedName) setName(suggestedHelperName(reusing.name, harnessName(candidate.harness), agents))
     setStep(1)
     setDraft(previous => ({
       ...(previous?.skills ? { skills: previous.skills } : {}),
@@ -1020,7 +1034,7 @@ export function HelperCreate({
             onClose={() => setAbandon(undefined)}
             onConfirm={async () => {
               if (await writes.abandon?.(abandon)) {
-                setReusing(false)
+                setReusing(undefined)
                 setName('')
                 setDescription('')
                 setDraft(makeInitialDraft(ready[0], agents, undefined))
@@ -1049,12 +1063,13 @@ export function HelperCreate({
           className="helper-who-name"
           label={COPY.name}
           value={name}
-          maxLength={80}
+          maxLength={HELPER_NAME_LIMIT}
           placeholder={reusing ? COPY.reuseName : COPY.namePrompt}
           required
           disabled={locked}
           onChange={event => {
             editedIdentity.current = true
+            setEditedName(true)
             setName(event.target.value)
           }}
         />
@@ -1243,7 +1258,7 @@ export function HelperCreate({
       {step === 1 && (
         <div className="helper-step-body">
           {reusing ? (
-            <span className="agent-profile-quiet">{COPY.reused}</span>
+            <span className="agent-profile-quiet helper-reuse">{COPY.reused(escapeHiddenCharacters(reusing.name))}</span>
           ) : (
             <TemplatePicker selected={templateId} disabled={locked} onPick={changeTemplate} onClear={() => changeTemplate('blank')} />
           )}
@@ -1297,6 +1312,7 @@ export function HelperCreate({
                       <CandidateCard
                         key={candidate.harness.id}
                         candidate={candidate}
+                        original={reusing?.harnessId === candidate.harness.id}
                         selected={candidate.harness.id === harness?.id}
                         disabled={locked}
                         onChoose={() => {
@@ -1350,6 +1366,11 @@ export function HelperCreate({
 
           {harness && (
             <div className="helper-defaults-bar" role="group" aria-label={COPY.permissions}>
+              {reusing && !editedName && !!name && (
+                <span className="helper-reuse" role="status">
+                  <span className="helper-defaults-lead">{COPY.suggested}</span> <VisibleText text={name} />
+                </span>
+              )}
               <div className="helper-review-scope">
                 <span>{COPY.onComputer(computerLabel(access.local, hostName))}</span>
                 <BeforeActing harness={harness} mode={helperMode(harness)} choice={effectiveDraft.engineOptions} scopes={access.scopes} />

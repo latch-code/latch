@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Button, EditGlyph, Kbd, TextAreaField, Tooltip, ValuePicker } from '@latch-code/ui'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { useViewport } from '../breakpoints.ts'
-import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { currentShell } from '../core/shell.ts'
 import { shortcutButtonKeys } from '../workbenchShortcuts.ts'
@@ -10,7 +10,10 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { personalChat } from './chat.ts'
 import { addressee, defaultAddressee, type RosterRow } from './roster.ts'
-import { workbenchDraftState } from './workbench.ts'
+import { agentIndex } from './agentIndex.ts'
+import { findAgent } from './model.ts'
+import { PROJECT_WORK_COPY, projectAttention } from './projectWork.ts'
+import { canSuggestDraft, workbenchDraftState } from './workbench.ts'
 
 const COPY = defineCopy(
   {
@@ -18,6 +21,9 @@ const COPY = defineCopy(
     newTask: '下一步想做什么？',
     shortTask: '写下任务',
     follow: '梳理上次对话',
+    project: (n: number) => `梳理 ${formatNumber(n)} 项待办`,
+    projectWhy: (name: string) => `默认项目「${name}」有代码会话等你处理。只填入草稿，确认后再发送。`,
+    reviewOnly: '请标出来源，先不要审批或执行其他操作。',
     interrupted: '检查上次中断的任务',
     explain: '只填入草稿，确认后再发送',
     resumeCheck: '上次任务中断了。请先核对已完成的步骤、可能留下的改动和仍缺的验证，给我一个安全的续做方案。先不要修改或重复执行任何操作。',
@@ -39,6 +45,9 @@ const COPY = defineCopy(
     newTask: 'What would you like to do next?',
     shortTask: 'New task',
     follow: 'Recap last chat',
+    project: (n: number) => plural(n, { one: 'Review {n} session', other: 'Review {n} sessions' }),
+    projectWhy: (name: string) => `Code sessions in the default project “${name}” need you. Fills a draft for review before sending.`,
+    reviewOnly: ' Cite your sources. Do not approve anything or take any other action.',
     interrupted: 'Check interrupted task',
     explain: 'Fills a draft for you to review before sending',
     resumeCheck:
@@ -202,6 +211,14 @@ function DraftInput({
     setText(value)
   }
   const offer = !!suggest && !text && !reason
+  const { snapshot, stopping } = shell
+  const agent = offer && suggest === 'recap' ? findAgent(snapshot, row.id) : undefined
+  const chat = agent?.defaultProjectId && personalChat(snapshot, row.id)
+  const session = chat && chat.state === 'ready' && canSuggestDraft(shell, row.id, chat.sessionId) ? chat.sessionId : undefined
+  const pending = useMemo(() => {
+    const task = session && agentIndex(snapshot).tasks.get(session)
+    return task && agent ? projectAttention(snapshot, agent, task, stopping) : undefined
+  }, [snapshot, agent, session, stopping])
   const showRecipient = !single || started || offer
   const name = escapeHiddenCharacters(row.name)
   const review = () => {
@@ -245,17 +262,28 @@ function DraftInput({
       />
       {showRecipient && children}
       {offer && (
-        <Tooltip content={COPY.explain}>
+        <Tooltip content={pending ? COPY.projectWhy(pending.name) : COPY.explain}>
           <Button
             className="agent-draft-confirm"
+            data-project={pending ? '' : undefined}
             size="sm"
             icon={EditGlyph}
             variant="ghost"
             onClick={() => {
-              save(suggest === 'interrupted' ? COPY.resumeCheck : COPY.outline)
+              if (pending) save(PROJECT_WORK_COPY.askAttention(PROJECT_WORK_COPY.projectLabel(pending.name)) + COPY.reviewOnly)
+              else save(suggest === 'interrupted' ? COPY.resumeCheck : COPY.outline)
               input.current?.focus()
             }}>
-            {suggest === 'interrupted' ? COPY.interrupted : COPY.follow}
+            {pending ? (
+              <>
+                <span className="agent-draft-project">{pending.name}</span>
+                <span>{COPY.project(pending.count)}</span>
+              </>
+            ) : suggest === 'interrupted' ? (
+              COPY.interrupted
+            ) : (
+              COPY.follow
+            )}
           </Button>
         </Tooltip>
       )}

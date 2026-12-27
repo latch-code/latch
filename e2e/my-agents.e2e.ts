@@ -1,11 +1,12 @@
 import { chromium, type Locator, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { AppSnapshot, CustomAgent, CustomAgentDetail, CustomAgentList, Handoff, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, installFakeGh, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { closeSettings, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
@@ -312,7 +313,13 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     expect(header!.height).toBeLessThan(160)
     expect(header!.y).toBeLessThan(90)
     expect(stage!.y + stage!.height - (field!.y + field!.height)).toBeLessThan(144)
+    const examples = page.getByRole('group', { name: '可以这样开始' })
+    expect(await examples.getByRole('button').allTextContents()).toEqual(['查资料，写成一页摘要', '联网调研一个问题', '对比几份材料'])
     await page.screenshot({ path: `${OUT}/chat-empty-1440.png` })
+    const extra = page.getByRole('button', { name: '更多建议与设置', exact: true })
+    await extra.click()
+    await page.locator('.agent-opening-more-body [data-opening="dispatch-code"]').waitFor()
+    await extra.click()
     const { agents } = await owner.json<CustomAgentList>('custom-agents')
     expect(agents).toHaveLength(1)
     const agent = agents[0]!
@@ -1787,6 +1794,87 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
   }
 })
 
+it('opens the role’s GitHub settings and waits for an explicit choice before watching', async () => {
+  await mkdir(OUT, { recursive: true })
+  const root = await mkdtemp(join(tmpdir(), 'latch-wake-'))
+  const gh = await installFakeGh(root, {
+    repo: 'github.com/example/docs',
+    login: 'fixture',
+    headChecks: { sha: 'a'.repeat(40), runs: [{ name: 'test', conclusion: 'failure' }] },
+  })
+  const host = await startTestHost({
+    plugins: [fixture],
+    githubCli: { shell: gh.shell, hostEnv: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: root } },
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    for (const ready of [false, true]) {
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: ready ? '构建助手' : '审阅助手',
+          harnessId: 'standard',
+          mode: 'agent',
+          canUseGitHub: true,
+          ...(ready ? { githubRepos: ['example/docs'] } : {}),
+          description: ready
+            ? '排查构建与测试失败，区分偶发波动与真实回归并给出修复方案'
+            : '审阅仓库 PR、跟踪评审意见与失败检查，并按需派发修复任务',
+        },
+      })
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+      page.setDefaultTimeout(10_000)
+      await stillMotion(page.context())
+      await fullScopeBrowser(page, host, owner, agent.name)
+      let patches = 0
+      page.on('request', req => {
+        if (req.method() === 'PATCH' && new URL(req.url()).pathname.endsWith('/custom-agents/' + agent.id)) patches++
+      })
+      await place(page, '我的 Agent').click()
+      await agentRow(page, agent.id).click()
+      const actions = page.locator('.agent-opening-turn .agent-opening-actions')
+      const setup = actions.getByRole('button', { name: ready ? '设置 CI 失败跟进' : '设置 PR 邀审跟进', exact: true })
+      await setup.waitFor()
+      expect(await actions.getByRole('button').count()).toBeLessThanOrEqual(3)
+      if (ready) await actions.locator('[data-opening-schedule]').waitFor()
+      await page.screenshot({ path: OUT + (ready ? '/wake-setup-ci.png' : '/wake-setup-pr.png') })
+      await setup.press('Enter')
+      const target = ready
+        ? page.getByRole('switch', { name: '默认分支 CI 失败', exact: true })
+        : page.getByRole('textbox', { name: '直接读取的仓库', exact: true })
+      await expect.poll(() => target.evaluate(el => document.activeElement === el)).toBe(true)
+      if (ready) expect(await target.getAttribute('aria-checked')).toBe('false')
+      else expect(await target.inputValue()).toBe('')
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: OUT + (ready ? '/wake-settings-ci.png' : '/wake-settings-pr.png') })
+      expect(patches).toBe(0)
+      const saved = (await owner.json<CustomAgentDetail>('custom-agents/' + agent.id)).agent
+      expect(saved.wakeOn).toBeUndefined()
+      expect(saved.githubRepos ?? []).toEqual(ready ? ['example/docs'] : [])
+      expect((await gh.calls()).some(args => args.includes('api'))).toBe(false)
+      if (ready) {
+        await target.click()
+        const settings = async () => (await owner.json<CustomAgentDetail>('custom-agents/' + agent.id)).agent.wakeOn
+        await expect.poll(settings).toEqual({ ciFailed: true })
+        await expect
+          .poll(async () => (await gh.calls()).some(args => args.some(arg => arg.includes('/check-runs'))), { timeout: 12_000 })
+          .toBe(true)
+        expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(task => task.wake)).toBe(false)
+        await target.click()
+        await expect.poll(settings).toBeUndefined()
+      }
+      await page.close()
+    }
+    expect(await gh.violations()).toEqual([])
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('reuses only the visible role and requires an explicit new Harness without mutating the source', async () => {
   await mkdir(OUT, { recursive: true })
   const host = await startTestHost({ plugins: [fixture] })
@@ -1837,6 +1925,19 @@ it('reuses only the visible role and requires an explicit new Harness without mu
     expect(await form.getByLabel('名字').inputValue()).toBe('')
     expect(await form.getByLabel('指令', { exact: true }).inputValue()).toBe('')
     expect(await form.locator('.helper-card[aria-pressed=true]').count()).toBe(0)
+    await form.getByText('原 Agent 使用', { exact: true }).waitFor()
+    const runner = (name: string) => form.getByRole('list', { name: '候选' }).getByRole('button', { name, exact: true })
+    await runner('Fake Agent').click()
+    expect(await form.getByLabel('名字').inputValue()).toBe('发布审阅 · Fake Agent')
+    await form.getByText('建议名字', { exact: true }).waitFor()
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: OUT + '/reuse-suggested.png' })
+    await runner('Latch 内置').click()
+    expect(await form.getByLabel('名字').inputValue()).toBe('发布审阅 · Latch 内置')
+    await form.getByLabel('名字').fill('')
+    await runner('Fake Agent').click()
+    expect(await form.getByLabel('名字').inputValue()).toBe('')
+    expect(await form.getByRole('button', { name: '直接创建', exact: true }).isDisabled()).toBe(true)
     await form.getByRole('button', { name: '取消', exact: true }).click()
     await reuse.waitFor()
     expect((await owner.json<CustomAgentList>('custom-agents')).agents).toHaveLength(1)
@@ -1844,7 +1945,8 @@ it('reuses only the visible role and requires an explicit new Harness without mu
     await form.getByLabel('名字').fill('新发布审阅')
     const create = form.getByRole('button', { name: '直接创建', exact: true })
     expect(await create.isDisabled()).toBe(true)
-    await form.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Fake Agent', exact: true }).click()
+    await runner('Fake Agent').click()
+    expect(await form.getByLabel('名字').inputValue()).toBe('新发布审阅')
     await noHorizontalOverflow(page)
     await page.screenshot({ path: OUT + '/reuse-role.png' })
     await create.click()
@@ -1903,11 +2005,15 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     })
     const item = (await read()).items!.find(row => row.from?.proposalId === proposal.id)!
     expect(item.board.group).toBe('todo')
+    // Accepted work inherits the private personal chat's scope. Only the same chat on a full device may receive a draft.
+    expect(item).toMatchObject({ private: true, from: { customAgentId: agent.id, sessionId } })
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
     await stillMotion(context)
     const page = await context.newPage()
     page.setDefaultTimeout(10_000)
     const deviceId = await fullScopeBrowser(page, host, owner, '待办回访')
+    const listPage = page.locator('.agents-page')
+    expect(await listPage.count()).toBe(0)
     await place(page, '我的 Agent').click()
     const group = page.getByRole('group', { name: '建议跟进' })
     const open = group.getByRole('button', { name: /查看待办/u })
@@ -1926,10 +2032,15 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     expect(await open.count()).toBe(0)
     await undo.press('Enter')
     await expect.poll(() => open.evaluate(el => el === document.activeElement)).toBe(true)
+    const follow = group.getByRole('button', { name: '起草跟进' })
     await open.press('Tab')
+    await expect.poll(() => follow.evaluate(el => el === document.activeElement)).toBe(true)
+    await follow.press('Tab')
     await expect.poll(() => hide.evaluate(el => el === document.activeElement)).toBe(true)
+    await hide.press('Escape')
     await hide.blur()
     await page.mouse.move(0, 0)
+    await page.locator('.ui-tooltip:popover-open').waitFor({ state: 'hidden' })
     for (const [width, height] of [
       [320, 700],
       [390, 844],
@@ -1940,7 +2051,20 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
       await settleShell(page)
       await noHorizontalOverflow(page)
       await reachable(open)
+      await reachable(follow)
       await reachable(hide)
+      const targets = await Promise.all([open, follow, hide].map(control => control.boundingBox()))
+      for (const box of targets) {
+        if (width <= 390) expect(Math.min(box!.height, box!.width)).toBeGreaterThanOrEqual(44)
+        for (const other of targets)
+          if (other !== box)
+            expect(
+              box!.x + box!.width <= other!.x
+                || other!.x + other!.width <= box!.x
+                || box!.y + box!.height <= other!.y
+                || other!.y + other!.height <= box!.y,
+            ).toBe(true)
+      }
       expect(
         await open
           .locator('.agent-follow-origin')
@@ -1982,6 +2106,28 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     await page.keyboard.press('Escape')
     await expect.poll(() => recipient.evaluate(button => document.activeElement === button)).toBe(true)
     await expect.poll(() => menus.count()).toBe(0)
+    // Desktop Code keeps the existing overview inert. Its scroll position, expanded list and draft survive together.
+    await page.setViewportSize({ width: 1440, height: 550 })
+    const fullRoster = page.getByRole('button', { name: '收起名单', exact: true })
+    await page.getByRole('button', { name: '全部 Agent · 8', exact: true }).click()
+    const overviewField = listPage.locator('[data-agent-overview-draft]')
+    await overviewField.fill('待核对')
+    const overviewArea = listPage.locator('.workbench-home.agents-home')
+    await settleShell(page)
+    const scrollAt = await overviewArea.evaluate(el => {
+      el.scrollTop = 120
+      return el.scrollTop
+    })
+    expect(scrollAt).toBeGreaterThan(0)
+    await place(page, 'Code').click()
+    await expect.poll(() => listPage.evaluate(el => el.matches('[hidden][inert]'))).toBe(true)
+    await place(page, '我的 Agent').click()
+    await fullRoster.waitFor()
+    await settleShell(page)
+    expect(await overviewArea.evaluate(el => el.scrollTop)).toBeCloseTo(scrollAt, 0)
+    expect(await overviewField.inputValue()).toBe('待核对')
+    await overviewField.fill('')
+    await fullRoster.click()
     await page.setViewportSize({ width: 390, height: 844 })
     await settleShell(page)
     const roster = page.getByRole('list', { name: '我的 Agent', exact: true })
@@ -2000,7 +2146,10 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     ] as const) {
       await page.setViewportSize({ width, height })
       await settleShell(page)
-      await noHorizontalOverflow(page)
+      await noHorizontalOverflow(page, page.locator('.agents-root'))
+      await reachable(hide)
+      await reachable(follow)
+      await reachable(roster.locator('.agent-row-more').first())
       await reachable(draft.locator('.ui-value-picker'))
       const label = draft.locator('.ui-value-picker-text[data-shown]')
       expect(await label.innerText()).toBe(agent.name)
@@ -2060,21 +2209,95 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     expect(await people.count()).toBe(2)
     await undo.waitFor()
     await page.screenshot({ path: OUT + '/daily-draft-stable-390.png', animations: 'disabled' })
+    // Crossing the phone breakpoint must not reset the editor, its selection or the dismissed suggestion.
+    for (const [width, height] of [
+      [820, 1024],
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await settleShell(page)
+      expect(
+        await editor.evaluate((field: HTMLTextAreaElement) => [
+          field === document.activeElement,
+          field.selectionStart,
+          field.selectionEnd,
+          field.value,
+        ]),
+      ).toEqual([true, 2, 4, '明天继续核对'])
+      await undo.waitFor()
+    }
     await editor.fill('')
     await undo.press('Enter')
+    const beforeFollow = (await read()).tasks.find(task => task.id === sessionId)
+    await follow.press('Enter')
+    await expect.poll(() => listPage.count()).toBe(0)
+    const followInput = page.locator('main.workspace .composer-input [role="textbox"]:visible').first()
+    await expect.poll(() => promptValue(followInput)).toContain(JSON.stringify(item.title))
+    const followText = await promptValue(followInput)
+    expect(followText).toContain('先不要执行')
+    expect(followText).not.toContain('核对失败用例并比较前后耗时')
+    expect(followText).not.toContain('保留我的排期草稿')
+    await expect.poll(() => followInput.evaluate(el => el === document.activeElement)).toBe(true)
+    expect((await read()).tasks.find(task => task.id === sessionId)?.runId).toBe(beforeFollow?.runId)
+    await page.screenshot({ path: OUT + '/follow-draft-390.png', animations: 'disabled' })
+    await page.getByRole('button', { name: '返回', exact: true }).first().click()
+    await roster.getByRole('button', { name: /专业 Reviewer.*继续草稿/u }).waitFor()
+    expect(await follow.count()).toBe(0)
+    await roster.getByRole('button', { name: /专业 Reviewer.*继续草稿/u }).click()
+    await expect.poll(() => promptValue(followInput)).toBe(followText)
+    await followInput.fill('')
+    await page.getByRole('button', { name: '返回', exact: true }).first().click()
+    await follow.waitFor()
     await page.setViewportSize({ width: 1440, height: 900 })
     await settleShell(page)
     await open.press('Enter')
     await page.locator(`.item-page[data-item-id="${item.id}"]`).waitFor()
     expect((await read()).items!.find(row => row.id === item.id)).toEqual(item)
     expect((await read()).tasks.map(row => row.id)).toEqual([sessionId])
-    const reader = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    const reader = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', hasTouch: true })
+    reader.setDefaultTimeout(10_000)
     const readerId = await fullScopeBrowser(reader, host, owner, '只读操作')
+    await place(reader, '我的 Agent').click()
+    await reader.setViewportSize({ width: 820, height: 1024 })
+    await settleShell(reader)
+    const tabletFollow = reader.getByRole('button', { name: '起草跟进', exact: true })
+    await tabletFollow.waitFor()
+    for (const control of [
+      tabletFollow,
+      reader.getByRole('searchbox', { name: '查找 Agent', exact: true }),
+      reader.getByRole('button', { name: '全部 Agent · 9', exact: true }),
+    ]) {
+      await reachable(control)
+      expect(await control.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
+    }
+    // In a narrow touch sidebar a timestamp used to leave room only for the shared prefix of the Agent's name.
+    const contact = agentRow(reader, agent.id)
+    const tabletMenu = agentsNav(reader).getByRole('button', { name: '更多操作：专业 Reviewer', exact: true })
+    await reachable(tabletMenu)
+    const title = contact.locator('.unified-im-title')
+    const clock = contact.locator('.unified-im-time')
+    await clock.waitFor()
+    const [nameBox, timeBox, menuBox] = await Promise.all([title.boundingBox(), clock.boundingBox(), tabletMenu.boundingBox()])
+    expect(nameBox!.width).toBeGreaterThanOrEqual(78)
+    expect(timeBox!.y + timeBox!.height).toBeLessThanOrEqual(menuBox!.y)
+    expect(Math.min(menuBox!.width, menuBox!.height)).toBeGreaterThanOrEqual(44)
+    await tabletMenu.tap()
+    await reader.getByRole('menu', { name: '专业 Reviewer 的操作', exact: true }).waitFor()
+    await reader.keyboard.press('Escape')
+    await expect.poll(() => tabletMenu.evaluate(el => el === document.activeElement)).toBe(true)
+    await tabletFollow.tap()
+    const tabletInput = reader.locator('main.workspace .composer-input [role="textbox"]:visible').first()
+    await expect.poll(() => promptValue(tabletInput)).toBe(followText)
+    await settleShell(reader)
+    expect(await tabletInput.evaluate(el => el === document.activeElement)).toBe(false)
+    await reader.setViewportSize({ width: 1440, height: 900 })
     await owner.json(`devices/${readerId}`, { method: 'PATCH', body: { scopes: ['view'] } })
     await reader.reload()
     await connected(reader)
     await place(reader, '我的 Agent').click()
     await agentsNav(reader).getByRole('button', { name: '更多操作：专业 Reviewer', exact: true }).press('Enter')
+    expect(await reader.getByRole('button', { name: '起草跟进' }).count()).toBe(0)
     const readOnlyMenu = reader.getByRole('menu', { name: '专业 Reviewer 的操作', exact: true })
     await readOnlyMenu.getByRole('menuitem', { name: '设置', exact: true }).waitFor()
     expect(await readOnlyMenu.getByRole('menuitem', { name: '删除 Agent', exact: true }).count()).toBe(0)

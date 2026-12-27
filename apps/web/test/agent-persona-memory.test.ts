@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { placeSkillUses } from '../src/agents/TopicLearning.tsx'
 import { SkillText } from '../src/agents/SkillProposalRow.tsx'
 import { SkillFeedback } from '../src/agents/SkillFeedback.tsx'
-import { overviewVersion, updatePreview } from '../src/agents/LearningOverview.tsx'
+import { overviewVersion, updatePreview, visibleSkillCount } from '../src/agents/LearningOverview.tsx'
 import { skillOutcomes } from '../src/agents/skillOutcomes.ts'
 import { SkillHistory, skillComparison } from '../src/agents/SkillHistory.tsx'
 import type {
@@ -904,6 +904,14 @@ describe('the daily learning summary', () => {
     }
     expect(updatePreview(item).text).toEqual(['从 V1 恢复', '这一版还没用过'])
     expect(updatePreview({ ...item, uses: 1 }).text).toContain('暂无可比评价')
+    const first = { ...item, uses: 1, focusUse: { kind: 'first-unrated' as const, id: 'first' } }
+    expect(updatePreview(first)).toMatchObject({ action: '查看首次采用', advice: undefined })
+    expect(updatePreview({ ...first, focusUse: { kind: 'unrated', id: 'second' } }).action).toBe('查看待评价记录')
+    const initial = { ...item, version: 1, origin: 'manual' as const }
+    expect(visibleSkillCount([first, initial, initial])).toBe(1)
+    expect(visibleSkillCount([first, item, initial])).toBe(3)
+    expect(visibleSkillCount([initial, initial, first])).toBe(3)
+    expect(visibleSkillCount([initial, initial, initial])).toBe(3)
     const few = { ...item, uses: 2, rated: 2, reworked: 2, corrections: 2 }
     expect(updatePreview(few)).toMatchObject({ action: '查看记录', text: ['采用 2 次', '一次通过 0 / 2', '返工后通过 2 次'] })
     const ready = { ...few, uses: 4, rated: 3, passed: 1 }
@@ -915,7 +923,8 @@ describe('the daily learning summary', () => {
     const mixed = { ...ready, passed: 0, failed: 1, corrections: 1, delta: -33 }
     expect(updatePreview(mixed)).toMatchObject({
       action: '对照上版',
-      text: ['采用 4 次', '一次通过 0 / 3', '返工后通过 2 次', '未通过 1 次', '一次通过率较上版下降 33 个百分点'],
+      text: ['采用 4 次', '一次通过 0 / 3', '返工后通过 2 次', '未通过 1 次'],
+      trend: '一次通过率较上版下降 33 个百分点',
       detail: '3 次可比评价 · 1 条纠正',
     })
     expect(updatePreview({ ...mixed, failed: 2, reworked: 1, delta: 0 }).action).toBe('核对未通过的任务')

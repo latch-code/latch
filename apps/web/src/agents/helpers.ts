@@ -3,7 +3,9 @@ import {
   AGENT_PRESETS,
   BUILTIN_HELPER_CARD,
   DEFAULT_MATRIX_ICONS,
+  escapeSecurityText,
   fallbackMatrixIcon,
+  looksSecret,
   type AgentAvatar,
   type HarnessInfo,
   type HelperAbility,
@@ -130,6 +132,26 @@ export function helperCandidates(catalog: HostCatalog | undefined): { ready: Hel
       return { harness, words, ...(message ? { detail: message } : {}) }
     })
   return { ready: ready.map(harness => candidate(catalog, harness)), waiting }
+}
+
+export const HELPER_NAME_LIMIT = 80
+
+/** Never shorten an identity or copy a hidden character, credential or account address into an Agent's name. */
+export function suggestedHelperName(source: string, runner: string, taken: readonly { name: string }[]): string {
+  const base = source.trim() + ' · ' + runner.trim()
+  if (
+    !source.trim()
+    || !runner.trim()
+    || base.length > HELPER_NAME_LIMIT
+    || /[@\p{Cc}\p{Cf}]/u.test(base)
+    || escapeSecurityText(base) !== base
+    || looksSecret(base)
+  )
+    return ''
+  const names = new Set(taken.map(agent => agent.name.trim().toLowerCase()))
+  let name = base
+  for (let suffix = 2; names.has(name.toLowerCase()); suffix++) name = base + ' ' + String(suffix)
+  return name.length <= HELPER_NAME_LIMIT ? name : ''
 }
 
 /**

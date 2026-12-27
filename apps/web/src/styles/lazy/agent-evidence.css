@@ -1,4 +1,27 @@
 @layer app.feature {
+  .agent-return-facts {
+    display: grid;
+    gap: var(--sp-4);
+    margin-block-end: var(--sp-12);
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .agent-return-facts strong {
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .agent-return-author {
+    font-weight: 500;
+    font-size: var(--fs-caption);
+    color: var(--muted);
+    margin-block-end: var(--sp-4);
+    line-height: var(--lh-caption);
+  }
   .handoff-review-sources {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -53,5 +76,16 @@
     .handoff-evidence-list .handoff-link {
       min-height: var(--sp-32);
     }
+  }
+  :is(.agent-chat-return, .agent-wb-sessions) .handoff-result :is(.handoff-link, summary, .handoff-result-actions .ui-button) {
+    min-height: max(var(--touch), 44px);
+    display: inline-flex;
+    align-items: center;
+  }
+  :is(.agent-chat-return, .agent-wb-sessions) .handoff-review-sources summary {
+    display: list-item;
+    align-content: center;
+    line-height: var(--lh-ui);
+    padding-block: 0;
   }
 }

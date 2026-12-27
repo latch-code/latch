@@ -10,6 +10,7 @@ import {
   type CustomAgentSummary,
   type GeneralAgentSummary,
   type HostCatalog,
+  type HandoffSummary,
   type TaskSummary,
   type WorkItemSummary,
 } from '@latch-code/protocol'
@@ -19,7 +20,9 @@ import { AgentsSpaceList, currentAgent, faceState, hasChatDraft, RosterMark } fr
 import { delegatedAttention, delegatedPrompt } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData, todayBrief } from '../src/agents/AgentsHome.tsx'
 import { agentSnapshot } from './agentSnapshot.ts'
-import { nextWorkItem } from '../src/agents/FollowUp.tsx'
+import { chatOwnerForRun } from '../src/agents/model.ts'
+import { latestChatReturn } from '../src/agents/workbench.ts'
+import { followUpDraft, nextWorkItem } from '../src/agents/FollowUp.tsx'
 import { OverviewRoster, type OverviewEntry } from '../src/agents/OverviewRoster.tsx'
 import { hasAgentTopics } from '../src/agents/AgentTopics.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
@@ -115,6 +118,74 @@ const followUpSnapshot = (...items: WorkItemSummary[]): AppSnapshot => ({
   items,
 })
 
+describe('opening the fixed chat from an automated run', () => {
+  it('navigates only to the locally confirmed owner with no content or borrowed destination', () => {
+    const base = followUpSnapshot()
+    const run = topic('run', 'a', 8, { automationId: 'daily' })
+    const wake = topic('event', 'b', 8, {
+      wake: { source: 'github', kind: 'ci', repo: 'example/docs', url: 'https://github.com/example/docs/actions' },
+    })
+    const runs = { ...base, tasks: [...base.tasks, run, wake] }
+    const owner = (changes: Partial<AppSnapshot>) => chatOwnerForRun({ ...runs, ...changes }, run.id)
+    expect(owner({})).toBe('a')
+    expect(chatOwnerForRun(runs, wake.id)).toBe('b')
+    expect(chatOwnerForRun(runs, 'a1')).toBeUndefined()
+    expect(owner({ agentChats: { a: { state: 'empty' } } })).toBe('a')
+    expect(owner({ agentChats: { a: { state: 'starting' } } })).toBeUndefined()
+    for (const sessionId of ['old', 'b1', 'run', 'missing']) {
+      expect(owner({ agentChats: { a: { state: 'ready', sessionId } } })).toBeUndefined()
+    }
+    expect(owner({ customAgents: [] })).toBeUndefined()
+    expect(owner({ customAgents: [agent('a', '校对', { available: false })] })).toBeUndefined()
+    expect(owner({ tasksComplete: undefined })).toBeUndefined()
+    expect(owner({ device: { ...base.device, scopes: ['view'] } })).toBeUndefined()
+    expect(owner({ device: { ...base.device, dataScope: 'work' } })).toBeUndefined()
+  })
+})
+
+describe('return evidence for the latest chat', () => {
+  it('only offers the latest confirmed dispatch from the present local chat to a full, current viewer', () => {
+    const since = '2026-12-07T10:06:00.000Z'
+    const source = topic('a2', 'a', 7)
+    const code: TaskSummary = { id: 'returned-code', status: 'idle', updatedAt: since, harnessId: 'standard', title: 'Review' }
+    const receipt: HandoffSummary = {
+      id: 'done',
+      sourceSessionId: source.id,
+      targetSessionId: code.id,
+      agentDispatched: true,
+      status: 'returned',
+      returnScope: 'summary-and-evidence',
+      updatedAt: since,
+      agentDelivery: { state: 'sent', since },
+    }
+    const base = { ...followUpSnapshot(), tasks: [source, code], handoffs: [receipt] }
+    const result = (change: Partial<AppSnapshot>) => latestChatReturn({ ...base, ...change }, 'a')
+    expect(result({})?.handoff.id).toBe(receipt.id)
+    expect(result({ device: { ...base.device, dataScope: 'work' } })).toBeUndefined()
+    expect(result({ device: { ...base.device, scopes: [] } })).toBeUndefined()
+    const partial: AppSnapshot = { ...base }
+    delete partial.tasksComplete
+    expect(latestChatReturn(partial, 'a')).toBeUndefined()
+    expect(result({ agentChats: {} })).toBeUndefined()
+    expect(result({ tasks: [source] })).toBeUndefined()
+    expect(result({ tasks: [source, { ...code, archived: true }] })).toBeUndefined()
+    expect(result({ tasks: [source, { ...code, status: 'running' }] })).toBeUndefined()
+    expect(result({ tasks: [source, { ...code, agent: source.agent! }] })).toBeUndefined()
+    for (const change of [
+      { status: 'starting' },
+      { status: 'closed' },
+      { status: 'started' },
+      { status: 'start-unknown' },
+      { hasDeliveryDraft: true },
+      { returnScope: 'none' },
+      { agentDelivery: { state: 'carry', since } },
+      { agentDelivery: { state: 'waiting', since } },
+      { agentDelivery: { state: 'dropped', since } },
+    ] as const)
+      expect(result({ handoffs: [receipt, { ...receipt, ...change, id: 'new' }] })).toBeUndefined()
+  })
+})
+
 describe('follow-up for a real accepted to-do', () => {
   it('uses explicit priority first, then the current chat and open items whose sessions have settled', () => {
     const recent = todo('todo', 'a2')
@@ -126,6 +197,26 @@ describe('follow-up for a real accepted to-do', () => {
     expect(nextWorkItem(followUpSnapshot(recent, review, { ...other, priority: 'high' }), 'a2')?.item.id).toBe('other')
     expect(nextWorkItem(followUpSnapshot(recent, { ...recent, id: 'newer', updatedAt: at(7) }), 'a2')?.item.id).toBe('newer')
   })
+  it('quotes just the title to the exact proposing Agent and asks for verification after work is settled', () => {
+    const from = { proposalId: 'proposal', sessionId: 'a2', customAgentId: 'a' }
+    const item = todo('a', 'a2', { from, note: 'Only visible on the board', title: 'Check "pay"' })
+    const next = followUpDraft(item, 'a')
+    expect(next).toContain(JSON.stringify(item.title))
+    expect(next).toContain('先不要执行')
+    expect(next).not.toContain(item.note)
+    expect(followUpDraft({ ...item, board: { group: 'deliver', reason: 'settled' } }, 'a')).toContain('缺少的证据')
+    expect(followUpDraft(item, 'b')).toBeUndefined()
+    for (const unsafe of [
+      todo('old', 'a2'),
+      { ...item, from: { ...from, external: true as const } },
+      { ...item, title: '1\n2' },
+      { ...item, title: 'a\u202eb' },
+      { ...item, title: '@another' },
+      { ...item, title: 'https://example.org/?token=abcdefghij' },
+    ])
+      expect(followUpDraft(unsafe, 'a')).toBeUndefined()
+  })
+
   it('ignores unverified links, closed tasks and stale scopes even when a label is identical', () => {
     const item = todo('a', 'a2')
     const hidden = followUpSnapshot(item)
@@ -576,6 +667,46 @@ describe('what the rows draw', () => {
       ...extra,
     }) as unknown as ShellState
   const list = (extra: Partial<ShellState> = {}) => renderToStaticMarkup(createElement(AgentsSpaceList, { shell: shell(extra) }))
+
+  it('keeps the unread mark attached to the avatar, outside the resume card’s text grid', () => {
+    const resume = topic('m1', 'man', 8)
+    const state = followUpSnapshot()
+    const home = shell({
+      snapshot: {
+        ...state,
+        tasks: [resume],
+        automations: [
+          {
+            id: 'daily',
+            name: '定期检查',
+            customAgentId: 'man',
+            schedule: { kind: 'daily', time: '09:30' },
+            notify: true,
+            enabled: true,
+            state: 'ready',
+            revision: 1,
+            nextRunAt: '2099-12-07T09:30:00.000Z',
+          },
+        ],
+        customAgents: [agent('man', '小满')],
+        agentChats: {
+          man: { state: 'ready', sessionId: 'm1', lastMessage: { at: '2099-12-07T08:00:00.000Z', role: 'assistant', preview: '整理好了' } },
+        },
+      },
+      route: { entry: 'agents' },
+      selectedId: null,
+      access: { ...shell().access, scopes: new Set(['view']) },
+    })
+    const render = (scheduledBelow: string[]) =>
+      renderToStaticMarkup(createElement(AgentsSpaceList, { shell: home, page: true, resume, scheduledBelow }))
+    const html = render(['man'])
+    expect(html).not.toContain('space-agent-next')
+    expect(render(['other'])).toContain('space-agent-next')
+    expect(html).toContain('aria-description="有新回复"')
+    expect(html).toContain('agent-resume-line')
+    expect(html.match(/class="unified-im-unread"/gu)).toHaveLength(1)
+    expect(html.indexOf('unified-im-unread')).toBeLessThan(html.indexOf('unified-im-body'))
+  })
 
   it('keeps the Agent chat separate and steps over one conversation without losing the opened topic', () => {
     const base = shell()

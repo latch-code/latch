@@ -12,7 +12,12 @@ import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 it('shows a receive-only external conversation on the Agents overview as soon as a message arrives', async () => {
   let bridge: PluginAgentBridge | undefined
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => {
+    finish = resolve
+  })
   const host = await startTestHost({
+    providerId: 'inbound-fixture',
     plugins: [
       {
         id: 'lark',
@@ -21,6 +26,16 @@ it('shows a receive-only external conversation on the Agents overview as soon as
         description: '',
         activate(context) {
           bridge = context.agents
+          context.registerProvider({
+            id: 'inbound-fixture',
+            name: 'Inbound fixture',
+            model: 'local',
+            async *stream() {
+              await pending
+              yield { type: 'text', text: '周会纪要已归档。' }
+              yield { type: 'finish', reason: 'stop' }
+            },
+          })
         },
       },
     ],
@@ -55,9 +70,18 @@ it('shows a receive-only external conversation on the Agents overview as soon as
     const incoming = page.getByRole('region', { name: '外部消息', exact: true })
     const topic = incoming.getByRole('button', { name: /飞书私聊 · 周会纪要/u })
     await topic.waitFor()
+    const home = page.locator('.agents-home')
+    await home.getByText('1 项进行中', { exact: true }).waitFor()
+    expect(await home.getByText(title, { exact: true }).count()).toBe(1)
+    const running = topic.getByText('运行中', { exact: true })
+    await running.waitFor()
     await mkdir('test-results/plugin-topics', { recursive: true })
+    await topic.focus()
+    const focused = await topic.elementHandle()
     for (const viewport of VISUAL_VIEWPORTS) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height })
+      await page.locator(`.app-shell[data-viewport="${viewport.name}"]`).waitFor()
+      expect(await topic.evaluate((button, initial) => button === initial && button === document.activeElement, focused)).toBe(true)
       for (const scheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme: scheme })
         await reachable(topic)
@@ -65,9 +89,14 @@ it('shows a receive-only external conversation on the Agents overview as soon as
         await page.screenshot({ path: `test-results/plugin-topics/inbound--${viewport.name}--${scheme}.png`, animations: 'disabled' })
       }
     }
+    finish()
+    await running.waitFor({ state: 'detached' })
+    expect(await topic.evaluate((button, initial) => button === initial && button === document.activeElement, focused)).toBe(true)
+    await focused.dispose()
     await topic.click()
     await page.getByLabel('会话记录', { exact: true }).locator('.message-user', { hasText: message }).waitFor()
   } finally {
+    finish()
     await browser.close()
     await host.close()
   }

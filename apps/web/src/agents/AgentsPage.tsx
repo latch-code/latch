@@ -138,7 +138,11 @@ export const AgentsPage = memo(
       back()
     }
     const canCreate = shell.access.scopes.has('run') && !locked
-    const inlineNav = phone || drawerMode
+    const allTopics = phone && !locked && hasAgentTopics(shell) && (
+      <Button variant="ghost" className="agents-root-topics" icon={HistoryGlyph} onClick={() => shell.openAgentTopics()}>
+        {COPY.allTopics}
+      </Button>
+    )
     return (
       <section
         aria-label={COPY.myAgents}
@@ -175,199 +179,202 @@ export const AgentsPage = memo(
             titleSlot,
           )}
         <div className="settings-layout" data-level={phone ? (pushed ? 'section' : 'root') : undefined}>
-          {inlineNav && (
-            <div className="settings-nav-pane" inert={pushed || undefined}>
-              {phone ? (
-                <>
-                  <header className="settings-bar">
-                    {shell.canBrowseMarketplace ? (
+          {!phone && drawerMode && (
+            <div className="settings-nav-pane">
+              <AgentsNav shell={shell} />
+            </div>
+          )}
+          {/* Keep the same overview, its draft and its focused row across the phone breakpoint. */}
+          {(home || phone) && (
+            <section
+              className={phone ? 'settings-nav-pane' : 'settings-panel'}
+              aria-label={phone ? undefined : COPY.overview}
+              inert={pushed || undefined}>
+              {phone && (
+                <header className="settings-bar">
+                  {shell.canBrowseMarketplace ? (
+                    <IconButton
+                      size="lg"
+                      label={SHELL_COPY.marketplace}
+                      icon={Store}
+                      data-marketplace-nav=""
+                      onClick={shell.openMarketplace}
+                    />
+                  ) : (
+                    <span />
+                  )}
+                  <h2>{COPY.myAgents}</h2>
+                  {offline ? (
+                    <span className="agents-offline" title={unreachable}>
+                      <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+                      {COPY.offline}
+                    </span>
+                  ) : (
+                    canCreate && (
                       <IconButton
                         size="lg"
-                        label={SHELL_COPY.marketplace}
-                        icon={Store}
-                        data-marketplace-nav=""
-                        onClick={shell.openMarketplace}
+                        label={COPY.newAgent}
+                        icon={PlusGlyph}
+                        onClick={() => {
+                          shell.openMyAgent({ id: 'new' })
+                        }}
                       />
-                    ) : (
-                      <span />
-                    )}
-                    <h2>{COPY.myAgents}</h2>
-                    {offline ? (
-                      <span className="agents-offline" title={unreachable}>
-                        <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-                        {COPY.offline}
-                      </span>
-                    ) : (
-                      canCreate && (
-                        <IconButton
-                          size="lg"
-                          label={COPY.newAgent}
-                          icon={PlusGlyph}
-                          onClick={() => {
-                            shell.openMyAgent({ id: 'new' })
+                    )
+                  )}
+                </header>
+              )}
+              {home && (!phone || !locked) ? (
+                <AgentsHome shell={shell} active={active} compact={phone} footer={allTopics} />
+              ) : (
+                <div className="settings-scroll">
+                  <div className="settings-content agents-root">
+                    <AgentsSpaceList shell={shell} page />
+                    {allTopics}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+          {(!home || phone) && (
+            <section
+              className={chat || roomId ? 'settings-panel agent-chat-panel' : 'settings-panel'}
+              aria-label={
+                roomId
+                  ? (roomSummary?.title ?? '协作房间')
+                  : chat
+                    ? (findAgent(snapshot, id)?.name ?? 'Agent')
+                    : topics
+                      ? COPY.allTopics
+                      : schedules
+                        ? SHELL_COPY.schedules
+                        : home
+                          ? COPY.overview
+                          : creating
+              }
+              aria-hidden={(phone && !pushed) || undefined}
+              inert={(phone && !pushed) || undefined}>
+              {roomId
+                && (!phone || pushed)
+                && (!locked && shell.access.scopes.has('view') ? (
+                  <AgentRoomView
+                    key={JSON.stringify([snapshotAuthority(snapshot), roomId])}
+                    shell={shell}
+                    roomId={roomId}
+                    active={active}
+                    onBack={back}
+                  />
+                ) : (
+                  <LockedAgents />
+                ))}
+              {chat
+                && (!phone || pushed)
+                && (target?.tab === 'home' ? (
+                  <AgentWorkbench key={`home:${id}`} shell={shell} owner={id} onBack={back} />
+                ) : (
+                  <AgentChat key={JSON.stringify([shell.firstChatDraftScope, id])} shell={shell} owner={id} onBack={back} />
+                ))}
+              {topics && <AgentTopics shell={shell} onBack={back} />}
+              {schedules && <AgentSchedules shell={shell} onBack={back} />}
+              {id === 'new' && (
+                <>
+                  {phone && (
+                    <header className="settings-bar">
+                      <IconButton label={COPY.back} icon={ChevronLeftGlyph} onClick={back} />
+                      <h2>{creating}</h2>
+                    </header>
+                  )}
+                  <div className="settings-scroll">
+                    <div className="settings-content agents-content settings-enter">
+                      {locked && <LockedAgents />}
+                      {!locked && importing && (
+                        <AgentImport
+                          writes={writes}
+                          offline={offline}
+                          unreachable={unreachable}
+                          onImported={agent => {
+                            writes.clear()
+                            shell.adoptAgent(agent)
+                            void shell.refresh()
+                            shell.setRoute({ entry: 'agents', myAgent: { id: agent.id } })
+                          }}
+                          onCancel={() => {
+                            if (writes.saving || writes.held) return
+                            writes.clear()
+                            setImporting(false)
                           }}
                         />
-                      )
-                    )}
-                  </header>
-                  <div className="settings-scroll">
-                    <div className="settings-content agents-root">
-                      {home && !locked ? <AgentsHome shell={shell} active={active} compact /> : <AgentsSpaceList shell={shell} page />}
-                      {!locked && hasAgentTopics(shell) && (
-                        <Button
-                          variant="ghost"
-                          className="agents-root-topics"
-                          icon={HistoryGlyph}
-                          onClick={() => {
-                            shell.openAgentTopics()
-                          }}>
-                          {COPY.allTopics}
-                        </Button>
+                      )}
+                      {!locked && !importing && (
+                        <div className="agent-page">
+                          <div className="agents-create-head">
+                            {!phone && <h1 className="settings-title">{COPY.newAgent}</h1>}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="agents-import"
+                              disabled={offline || writes.saving || writes.held}
+                              onClick={() => {
+                                writes.clear()
+                                setImporting(true)
+                              }}>
+                              {COPY.importFile}
+                            </Button>
+                          </div>
+                          {registry && allComputers.length > 1 && createHostId && (
+                            <SettingsHostBar
+                              computers={allComputers}
+                              selectedHostId={createHostId}
+                              onSelect={nextHostId => {
+                                if (writes.saving || writes.held) return
+                                writes.clear()
+                                shell.navigateComputer(nextHostId, { kind: 'new-agent' })
+                              }}
+                            />
+                          )}
+                          {!target?.roleFrom && !target?.template && <BotWords fold />}
+                          {target?.roleFrom && (!role?.description.trim() || role.workComputer) && !writes.held && !writes.saving ? (
+                            <InlineNotice action={<Button onClick={back}>{COPY.back}</Button>}>{COPY.roleUnavailable}</InlineNotice>
+                          ) : snapshot.catalog ? (
+                            <HelperCreate
+                              initialTemplate={target?.roleFrom ? undefined : target?.template}
+                              initialRole={
+                                role && !role.workComputer
+                                  ? { name: role.name, description: role.description, harnessId: role.harnessId }
+                                  : undefined
+                              }
+                              key={`${snapshot.host?.hostId ?? ''}:${snapshot.device.id}:${target?.template ?? ''}:${target?.roleFrom ?? ''}`}
+                              catalog={snapshot.catalog}
+                              hostName={snapshot.hostName}
+                              access={shell.access}
+                              agents={listedAgents(snapshot) ?? []}
+                              plugins={creationList.state === 'ready' ? creationList.value.plugins : undefined}
+                              writes={writes}
+                              onOptionsRead={() => shell.refresh()}
+                              disabled={offline || locked}
+                              onCreated={agent => {
+                                writes.clear()
+                                shell.adoptAgent(agent)
+                                void shell.refresh()
+                                askDelegateFocus()
+                                shell.setRoute({ entry: 'agents', myAgent: { id: agent.id } })
+                              }}
+                              onCancel={back}
+                              {...(shell.owner || shell.remoteControl
+                                ? {
+                                    onSettings: () => shell.openSettings('engines', { targetHostId: createHostId }),
+                                    onManageProviders: () => shell.openSettings('providers', { targetHostId: createHostId }),
+                                  }
+                                : {})}
+                            />
+                          ) : null}
+                        </div>
                       )}
                     </div>
                   </div>
                 </>
-              ) : (
-                <AgentsNav shell={shell} />
               )}
-            </div>
+            </section>
           )}
-          <section
-            className={chat || roomId ? 'settings-panel agent-chat-panel' : 'settings-panel'}
-            aria-label={
-              roomId
-                ? (roomSummary?.title ?? '协作房间')
-                : chat
-                  ? (findAgent(snapshot, id)?.name ?? 'Agent')
-                  : topics
-                    ? COPY.allTopics
-                    : schedules
-                      ? SHELL_COPY.schedules
-                      : home
-                        ? COPY.overview
-                        : creating
-            }
-            aria-hidden={(phone && !pushed) || undefined}
-            inert={(phone && !pushed) || undefined}>
-            {roomId
-              && (!phone || pushed)
-              && (!locked && shell.access.scopes.has('view') ? (
-                <AgentRoomView
-                  key={JSON.stringify([snapshotAuthority(snapshot), roomId])}
-                  shell={shell}
-                  roomId={roomId}
-                  active={active}
-                  onBack={back}
-                />
-              ) : (
-                <LockedAgents />
-              ))}
-            {chat
-              && (!phone || pushed)
-              && (target?.tab === 'home' ? (
-                <AgentWorkbench key={`home:${id}`} shell={shell} owner={id} onBack={back} />
-              ) : (
-                <AgentChat key={JSON.stringify([shell.firstChatDraftScope, id])} shell={shell} owner={id} onBack={back} />
-              ))}
-            {/* A phone's root page is the roster; the 总览 is a wide window's. */}
-            {home && !phone && <AgentsHome shell={shell} active={active} />}
-            {topics && <AgentTopics shell={shell} onBack={back} />}
-            {schedules && <AgentSchedules shell={shell} onBack={back} />}
-            {id === 'new' && (
-              <>
-                {phone && (
-                  <header className="settings-bar">
-                    <IconButton label={COPY.back} icon={ChevronLeftGlyph} onClick={back} />
-                    <h2>{creating}</h2>
-                  </header>
-                )}
-                <div className="settings-scroll">
-                  <div className="settings-content agents-content settings-enter">
-                    {locked && <LockedAgents />}
-                    {!locked && importing && (
-                      <AgentImport
-                        writes={writes}
-                        offline={offline}
-                        unreachable={unreachable}
-                        onImported={agent => {
-                          writes.clear()
-                          shell.adoptAgent(agent)
-                          void shell.refresh()
-                          shell.setRoute({ entry: 'agents', myAgent: { id: agent.id } })
-                        }}
-                        onCancel={() => {
-                          if (writes.saving || writes.held) return
-                          writes.clear()
-                          setImporting(false)
-                        }}
-                      />
-                    )}
-                    {!locked && !importing && (
-                      <div className="agent-page">
-                        <div className="agents-create-head">
-                          {!phone && <h1 className="settings-title">{COPY.newAgent}</h1>}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="agents-import"
-                            disabled={offline || writes.saving || writes.held}
-                            onClick={() => {
-                              writes.clear()
-                              setImporting(true)
-                            }}>
-                            {COPY.importFile}
-                          </Button>
-                        </div>
-                        {registry && allComputers.length > 1 && createHostId && (
-                          <SettingsHostBar
-                            computers={allComputers}
-                            selectedHostId={createHostId}
-                            onSelect={nextHostId => {
-                              if (writes.saving || writes.held) return
-                              writes.clear()
-                              shell.navigateComputer(nextHostId, { kind: 'new-agent' })
-                            }}
-                          />
-                        )}
-                        {!target?.roleFrom && !target?.template && <BotWords fold />}
-                        {target?.roleFrom && (!role || role.workComputer) && !writes.held && !writes.saving ? (
-                          <InlineNotice action={<Button onClick={back}>{COPY.back}</Button>}>{COPY.roleUnavailable}</InlineNotice>
-                        ) : snapshot.catalog ? (
-                          <HelperCreate
-                            initialTemplate={target?.template}
-                            initialDuty={role && !role.workComputer ? role.description : undefined}
-                            key={`${snapshot.host?.hostId ?? ''}:${snapshot.device.id}:${target?.template ?? ''}:${target?.roleFrom ?? ''}`}
-                            catalog={snapshot.catalog}
-                            hostName={snapshot.hostName}
-                            access={shell.access}
-                            agents={listedAgents(snapshot) ?? []}
-                            plugins={creationList.state === 'ready' ? creationList.value.plugins : undefined}
-                            writes={writes}
-                            onOptionsRead={() => shell.refresh()}
-                            disabled={offline || locked}
-                            onCreated={agent => {
-                              writes.clear()
-                              shell.adoptAgent(agent)
-                              void shell.refresh()
-                              askDelegateFocus()
-                              shell.setRoute({ entry: 'agents', myAgent: { id: agent.id } })
-                            }}
-                            onCancel={back}
-                            {...(shell.owner || shell.remoteControl
-                              ? {
-                                  onSettings: () => shell.openSettings('engines', { targetHostId: createHostId }),
-                                  onManageProviders: () => shell.openSettings('providers', { targetHostId: createHostId }),
-                                }
-                              : {})}
-                          />
-                        ) : null}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </>
-            )}
-          </section>
         </div>
       </section>
     )

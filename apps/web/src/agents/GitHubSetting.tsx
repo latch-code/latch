@@ -38,6 +38,7 @@ const COPY = defineCopy(
     install: 'cli.github.com',
     copyLogin: '复制登录命令',
     repos: '直接读取的仓库',
+    wakeSetup: '添加的仓库可以直接读取。自动跟进需要再选事件并开启。',
     repoPrompt: 'owner/name',
     add: '添加',
     remove: (repo: string) => `移除 ${repo}`,
@@ -57,6 +58,7 @@ const COPY = defineCopy(
     install: 'cli.github.com',
     copyLogin: 'Copy login command',
     repos: 'Read without asking',
+    wakeSetup: 'Listed repositories allow direct reads. To follow events automatically, choose and enable an event separately.',
     repoPrompt: 'owner/name',
     add: 'Add',
     remove: (repo: string) => `Remove ${repo}`,
@@ -118,12 +120,14 @@ function StatusLine({ status }: { status: GitHubCliStatus | undefined }) {
 
 export function GitHubSetting({
   on,
+  wakeSetup,
   repos,
   disabled,
   onChange,
   onReposChange,
 }: {
   on: boolean
+  wakeSetup?: boolean
   repos: readonly string[]
   disabled: boolean
   onChange(on: boolean): void
@@ -179,7 +183,7 @@ export function GitHubSetting({
                 autoCapitalize="off"
                 autoComplete="off"
                 maxLength={400}
-                {...(problem ? { error: problem } : full ? { hint: COPY.full } : {})}
+                {...(problem ? { error: problem } : full ? { hint: COPY.full } : wakeSetup ? { hint: COPY.wakeSetup } : {})}
                 onKeyDown={event => {
                   if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
                   event.preventDefault()

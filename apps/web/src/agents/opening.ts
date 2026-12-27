@@ -42,6 +42,8 @@ const COPY = defineCopy(
     greetClause: (name: string, clause: string) => `我是 ${name}，${clause}。`,
     greetAction: (name: string, action: string) => `我是 ${name}，主要帮你${action}。`,
     rememberPrompt: '记住：',
+    compare: '对比几份材料',
+    comparePrompt: '请对比我贴出的材料，列出一致和冲突的结论，分别标明出处。材料如下：',
     summarize: '把材料整理成摘要',
     summarizePrompt: '帮我把下面的材料整理成一页摘要，先写结论，再列三条要点：',
     steps: '拆解下一步',
@@ -121,6 +123,8 @@ const COPY = defineCopy(
     greetClause: (name: string, clause: string) => `I’m ${name}—${clause}.`,
     greetAction: (name: string, action: string) => `I’m ${name}—here to help you ${action}.`,
     rememberPrompt: 'Remember: ',
+    compare: 'Compare sources',
+    comparePrompt: 'Compare the material I paste here. Show where the sources agree or conflict, with references for each claim: ',
     summarize: 'Summarize my notes',
     summarizePrompt: 'Turn the material below into a one-page summary. Start with the conclusion and list three key points: ',
     steps: 'Plan my next steps',
@@ -199,7 +203,8 @@ const clip = (text: string, limit: number) => {
 
 const ROLE_NOUN_RE =
   /(?:搭档|助手|顾问|专家|专员|工程师|架构师|设计师|评审员|审查员|管家|秘书|成员|负责人|Reviewer|Architect|Partner|Assistant|Advisor|Engineer|Specialist)$/iu
-const REVIEW_ROLE_RE = /(?:评审|审阅|审查|review)/iu
+const REVIEW_ROLE_RE = /(?:评审|审阅|审查|\breview(?:er|ing)?\b)/iu
+const RESEARCH_ROLE_RE = /(?:资料|调研|研究|检索|摘要|文献|\b(?:research(?:er)?|survey|summari[sz]e|sources?)\b)/iu
 const LEADING_CLAUSE_RE = /^(?:专注|负责|主要负责|专门负责|擅长|主攻|聚焦)/u
 const EN_ROLE_PREFIX_RE = /^(?:a|an|the|your)\s+/iu
 
@@ -251,8 +256,20 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
     ?.replace(/\s+/gu, ' ')
     .trim()
     .replace(/[。.！!？?]+$/u, '')
-  if (input.canDispatchCode) {
+  // A duty is explicit intent. Enabled tools describe possibilities, not the reason this Agent was created.
+  const research = RESEARCH_ROLE_RE.test(duty ?? '')
+  const review = REVIEW_ROLE_RE.test(duty ?? '')
+  if (!input.firstStep && duty)
     actions.push(
+      !ROLE_NOUN_RE.test(duty)
+        ? { id: 'duty', label: clip(duty, 18), text: COPY.dutyPrompt(duty) }
+        : review
+          ? { id: 'duty', label: COPY.reviewCode, text: COPY.reviewCodePrompt }
+          : { id: 'duty', label: COPY.consultRole, text: COPY.consultRolePrompt(duty) },
+    )
+  const tools: OpeningAction[] = []
+  if (input.canDispatchCode) {
+    tools.push(
       input.project
         ? {
             id: 'dispatch-code',
@@ -262,26 +279,26 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
         : { id: 'dispatch-code', label: COPY.dispatchAny, text: COPY.dispatchAnyPrompt },
     )
   }
-  if (input.canUseGitHub) actions.push({ id: 'github-read', label: COPY.githubReview, text: COPY.githubReviewPrompt })
-  if (input.canSearchWeb) actions.push({ id: 'web-research', label: COPY.webResearch, text: COPY.webResearchPrompt })
-  // A template's first step already is the example of its duty.
-  if (!input.firstStep)
-    actions.push(
-      !duty
-        ? { id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt }
-        : ROLE_NOUN_RE.test(duty)
-          ? REVIEW_ROLE_RE.test(duty)
-            ? { id: 'duty', label: COPY.reviewCode, text: COPY.reviewCodePrompt }
-            : { id: 'duty', label: COPY.consultRole, text: COPY.consultRolePrompt(duty) }
-          : { id: 'duty', label: clip(duty, 18), text: COPY.dutyPrompt(duty) },
-    )
+  if (input.canUseGitHub) tools.push({ id: 'github-read', label: COPY.githubReview, text: COPY.githubReviewPrompt })
+  if (input.canSearchWeb) tools.push({ id: 'web-research', label: COPY.webResearch, text: COPY.webResearchPrompt })
+  if (!input.firstStep && !duty) tools.push({ id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt })
   if (input.mode !== 'chat' && can('files') && input.project)
-    actions.push({ id: 'folder', label: COPY.project(clip(input.project, 12)), text: COPY.projectPrompt(input.project) })
+    tools.push({ id: 'folder', label: COPY.project(clip(input.project, 12)), text: COPY.projectPrompt(input.project) })
+  const preferred = review ? ['github-read'] : research ? ['web-research', 'folder'] : []
+  for (const id of preferred) {
+    const tool = tools.find(item => item.id === id)
+    if (tool) actions.push(tool)
+  }
+  if (research && !review && actions.length < 3 && (input.canSearchWeb || input.canDispatchCode || input.canUseGitHub))
+    actions.push({ id: 'compare', label: COPY.compare, text: COPY.comparePrompt })
+  actions.push(...tools.filter(tool => !preferred.includes(tool.id)))
+  // Keep displaced capabilities reachable in the disclosure. Generic fillers only fill vacant slots.
+  const count = Math.max(3, actions.length)
   if (!input.schedules.length && can('schedule') && input.canAutomate)
     actions.push({ id: 'schedule-new', label: COPY.scheduleNew, text: COPY.newSchedulePrompt })
   actions.push({ id: 'remember', label: COPY.remember, text: COPY.rememberPrompt })
   actions.push({ id: 'steps', label: COPY.steps, text: COPY.stepsPrompt })
-  return actions.slice(0, 3)
+  return actions.slice(0, count)
 }
 
 /**
@@ -295,8 +312,8 @@ export function openingChoices(
   limit = 3,
 ) {
   const all = [...(room ? [room] : []), ...tasks, ...presets]
-  const first = all.slice(0, presets.length ? limit - 1 : limit)
-  const firstPreset = presets[0]
+  const firstPreset = limit > (room && tasks.length ? 2 : 1) ? presets[0] : undefined
+  const first = all.slice(0, firstPreset ? limit - 1 : limit)
   if (firstPreset && !first.includes(firstPreset)) first.push(firstPreset)
   const rest = all.filter(action => !first.includes(action))
   return { first, rest }

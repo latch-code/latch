@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
@@ -145,7 +145,38 @@ it('goes from the project overview or a personal chat to the exact Code session 
     expect(await home.getByRole('region', { name: '项目会话', exact: true }).count()).toBe(0)
     expect(await home.getByText(waitingTitle, { exact: true }).count()).toBe(0)
     await home.getByText(privateTitle, { exact: true }).first().waitFor()
+    const pending = home.getByRole('button', { name: /结算台.*梳理 1 项待办/u })
+    const draft = home.getByRole('textbox', { name: '任务草稿' })
+    await pending.waitFor()
     await capture(page, 'agent-home')
+    for (const [width, height] of [
+      [320, 700],
+      [390, 844],
+      [820, 1024],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await settleShell(page)
+      await pending.waitFor()
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await reachable(pending)
+        expect(await home.locator('.agent-draft-owner > span:last-child').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+        await capture(page, `project-draft-${width}-${colorScheme}`)
+      }
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    await pending.click()
+    const proposal = await draft.inputValue()
+    expect(proposal).toContain(projectName)
+    expect(proposal).toContain('先不要审批')
+    for (const text of [waitingTitle, otherTitle, privateTitle, projectId, waitingId]) expect(proposal).not.toContain(text)
+    expect(toolResults).toEqual([])
+    expect((await owner.json<TaskDetail>('tasks/' + waitingId)).approvals[0]?.id).toBe(approval.id)
+    await draft.fill('保留另一个计划')
+    expect(await pending.count()).toBe(0)
+    await draft.fill('')
+    await pending.waitFor()
     await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     const region = page.getByRole('region', { name: '项目会话', exact: true })

@@ -30,6 +30,54 @@ export function workbenchDraftState(shell: ShellState, owner: string) {
   return { held, available: !held && !!writable, busy: current?.status === 'running' || current?.status === 'waiting-approval' }
 }
 
+/** A suggestion can only point back to an idle local chat with no unsent work. Never change recipients. */
+export function canSuggestDraft(shell: ShellState, owner: string, sessionId: string) {
+  const { snapshot, access } = shell
+  if (
+    shell.connection !== 'connected'
+    || snapshot.device.status !== 'active'
+    || snapshot.device.dataScope !== 'all'
+    || !snapshot.tasksComplete
+    || !access.scopes.has('run')
+    || !access.scopes.has('view')
+  )
+    return false
+  const agent = findAgent(snapshot, owner)
+  const chat = personalChat(snapshot, owner)
+  if (!agent?.available || agent.workComputer || chat?.state !== 'ready' || chat.sessionId !== sessionId) return false
+  const task = agentIndex(snapshot).tasks.get(sessionId)
+  return (
+    task?.status === 'idle'
+    && task.runOutcome !== 'interrupted'
+    && !task.automationId
+    && workbenchDraftState(shell, owner).available
+    && !shell.hasSessionDraft(sessionId)
+  )
+}
+
+/** The last dispatch in this chat, in Host order. Never fall back to an older success while a new result is missing. */
+export function latestChatReturn(snapshot: AppSnapshot, owner: string) {
+  const chat = personalChat(snapshot, owner)
+  if (!snapshot.tasksComplete || snapshot.device.dataScope !== 'all' || !snapshot.device.scopes.includes('view') || chat?.state !== 'ready')
+    return undefined
+  const index = agentIndex(snapshot)
+  const source = index.tasks.get(chat.sessionId)
+  const agent = findAgent(snapshot, owner)
+  if (!agent || agent.workComputer || source?.status !== 'idle' || source.archived || topicOwner(source) !== owner) return undefined
+  const last = snapshot.handoffs?.findLast(item => item.agentDispatched && item.sourceSessionId === chat.sessionId)
+  if (
+    last?.status !== 'returned'
+    || !last.targetSessionId
+    || last.hasDeliveryDraft
+    || last.returnScope === 'none'
+    || (last.agentDelivery?.state !== 'sent' && last.agentDelivery?.state !== 'carried')
+  )
+    return undefined
+  const result = index.work.get(owner)?.code.get(last.targetSessionId)
+  if (result?.handoff !== last || result.group !== 'settled' || result.task.archived || result.task.status !== 'idle') return undefined
+  return result
+}
+
 export type { AgentCodeSession, TeamDecision } from './agentIndex.ts'
 
 type WorkSnapshot = Pick<AppSnapshot, 'device' | 'tasks' | 'handoffs' | 'teams'> & Partial<Pick<AppSnapshot, 'approvals'>>

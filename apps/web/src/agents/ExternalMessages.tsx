@@ -117,7 +117,32 @@ function channel(kind: LarkConversationPreview['kind']) {
   return kind === 'private' ? COPY.privateChat : kind === 'group' ? COPY.group : undefined
 }
 
-export function ExternalMessages({ shell, owner: agentId, showOwner = false }: { shell: ShellState; owner?: string; showOwner?: boolean }) {
+// The inbox button opens only its newest topic. Never hide work in an older topic, a
+// collapsed conversation, or a row whose status already describes an outgoing reply.
+export function visibleInboxRuns(groups: readonly Conversation[], running: readonly TaskSummary[], stopping: ReadonlySet<string>) {
+  if (!running.length || !groups.length) return undefined
+  const visible = new Set<string>()
+  for (const group of groups.slice(0, OVERVIEW_ROWS)) {
+    const latest = group.topics[0]
+    if (!latest || group.draftCount || group.unknownCount || stopping.has(latest.task.id)) continue
+    if (latest.preview && (latest.preview.outgoing || latest.preview.status !== 'available')) continue
+    const { id, runId } = latest.task
+    if (running.some(task => task.id === id && task.runId === runId && task.status === 'running')) visible.add(id)
+  }
+  return visible.size ? visible : undefined
+}
+
+export function ExternalMessages({
+  shell,
+  owner: agentId,
+  showOwner = false,
+  running,
+}: {
+  shell: ShellState
+  owner?: string
+  showOwner?: boolean
+  running?: ReadonlySet<string> | undefined
+}) {
   const now = useMinuteClock()
   const [expanded, setExpanded] = useState(false)
   const inbox = shell.external
@@ -175,7 +200,11 @@ export function ExternalMessages({ shell, owner: agentId, showOwner = false }: {
                     </span>
                   )}
                 </span>
-                <InboxStatus counts={group} status={row?.status} />
+                {running?.has(task.id) ? (
+                  <StatusWord tone="running">{AGENT_SPACE_COPY.running}</StatusWord>
+                ) : (
+                  <InboxStatus counts={group} status={row?.status} />
+                )}
                 <Icon icon={ChevronRightGlyph} size={14} />
               </button>
             </li>

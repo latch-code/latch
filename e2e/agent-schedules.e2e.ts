@@ -8,6 +8,7 @@ import type { TestDevice } from '@latch-code/testkit'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { promptValue } from './helpers/prompt.ts'
 import { motionEnded, noHorizontalOverflow, reachable, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-schedules'
@@ -246,6 +247,14 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     expect(current.sessionId).not.toBe(ran.sessionId)
     await page.getByRole('button', { name: '打开运行' }).first().waitFor()
     await page.screenshot({ path: `${OUT}/result-card-1440.png` })
+    const chatInput = page.locator('.composer .cm-content:visible')
+    await chatInput.fill('保留这份草稿')
+    await page.getByRole('button', { name: '打开运行' }).first().click()
+    const resume = page.getByRole('button', { name: '打开当前聊天', exact: true })
+    await reachable(resume)
+    await page.screenshot({ path: `${OUT}/run-history-1440.png` })
+    await resume.press('Enter')
+    await expect.poll(() => promptValue(chatInput)).toBe('保留这份草稿')
     await context.close()
     // Back to the real time, which a new browser's enrollment is checked against.
     shift = 0
@@ -483,6 +492,16 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
     await results.getByRole('button', { name: /会议提纲.*查看这次结果/u }).click()
     await page.locator('.transcript-shell').getByText('echo: 整理明天例会的议题', { exact: true }).waitFor()
     expect(await page.locator('.transcript-shell').getByText('echo: 整理本周已经完成的三件事', { exact: true }).count()).toBe(0)
+    const back = page.getByRole('button', { name: '打开当前聊天', exact: true })
+    await reachable(back)
+    expect((await back.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: `${OUT}/run-history-390-dark.png` })
+    await back.click()
+    const fresh = page.getByRole('textbox', { name: '给回访发消息', exact: true })
+    await fresh.waitFor()
+    expect(await promptValue(fresh)).toBe('')
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]?.state).toBe('empty')
     await page.close()
 
     // Only this second browser sees an unresolved start without a session and a confirmed quiet completion.

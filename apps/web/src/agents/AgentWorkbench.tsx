@@ -252,12 +252,16 @@ function DelegatedRow({
   const delivery = agentDeliveryWords(handoff)
   // The safe way to hand it on now is the person's own message in the Agent's chat, which takes held results with it.
   const draftState = workbenchDraftState(shell, owner)
-  const mayHand = delivery?.carry && shell.connection === 'connected' && shell.access.scopes.has('run') && draftState.available
-  // One press does it only where that message would carry this result: the chat the result waits in, with no turn
-  // running. Anywhere else the button opens the chat with the sentence in its draft, as before.
+  // Only the source chat can carry the result. Its replacement must never get a misleading follow-up.
   const chat = personalChat(shell.snapshot, owner)
-  const handSession =
-    mayHand && chat?.state === 'ready' && chat.sessionId === handoff.sourceSessionId && !draftState.busy ? chat.sessionId : undefined
+  const mayHand =
+    delivery?.carry
+    && shell.connection === 'connected'
+    && shell.access.scopes.has('run')
+    && draftState.available
+    && chat?.state === 'ready'
+    && chat.sessionId === handoff.sourceSessionId
+  const handSession = mayHand && !draftState.busy ? handoff.sourceSessionId : undefined
   const handing = useHandNow(shell, handSession)
   const prompt = target && handoff.status === 'started' && item.bucket === 'attention' ? delegatedPrompt(shell, target) : undefined
   const source = !target && agentIndex(shell.snapshot).tasks.get(handoff.sourceSessionId)

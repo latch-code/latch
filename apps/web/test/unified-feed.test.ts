@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRoomSummary, AppSnapshot, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import { topicOwner } from '../src/agents/chat.ts'
-import { agentActivity, agentLiveWord } from '../src/agents/model.ts'
+import { agentActivity, agentCalendar, agentLiveWord } from '../src/agents/model.ts'
+import { currentLocale, setLocale } from '../src/core/i18n.ts'
 import { rosterRows, type RosterRow } from '../src/agents/roster.ts'
 import {
   activeChatReplyAt,
@@ -169,10 +170,32 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     const yesterday = new Date(2026, 11, 17, 18, 0, 0).toISOString()
     const older = new Date(2026, 10, 3, 12, 0, 0).toISOString()
 
-    expect(formatImTime(today, now)).toMatch(/^09:05$/u)
+    expect(formatImTime(today, now)).toBe('09:05')
+    expect(formatImTime(new Date(2026, 11, 18, 0, 3).toISOString(), now)).toBe('00:03')
+    expect(formatImTime('invalid', now)).toBe('')
     expect(formatImTime(yesterday, now)).toBe('昨天')
     expect(formatImTime(older, now)).toMatch(/11\/3|11月3日/u)
     expect(formatImTime(undefined, now)).toBe('')
+  })
+
+  it('shares the weekday with the overview, including across local midnight and daylight-saving changes', () => {
+    const language = currentLocale()
+    const now = new Date(2026, 2, 9, 0, 1).getTime()
+    const previous = new Date(2026, 2, 8, 23, 59).toISOString()
+    const friday = new Date(2026, 2, 6, 10, 15).toISOString()
+    try {
+      setLocale('zh-CN')
+      expect(agentCalendar(now)).toBe('3月9日周一')
+      expect(formatImTime(previous, now)).toBe('昨天')
+      expect(formatImTime(friday, now)).toBe('周五')
+      setLocale('en')
+      expect(agentCalendar(now)).toBe('Mon, Mar 9')
+      expect(formatImTime(previous, now)).toBe('Yesterday')
+      expect(formatImTime(friday, now)).toBe('Fri')
+      expect(formatImTime(new Date(now).toISOString(), now)).toBe('00:01')
+    } finally {
+      setLocale(language)
+    }
   })
 
   it('keeps settled optimistic pins alive until the Host snapshot matches, eliminating pin/unpin flicker', () => {

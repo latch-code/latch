@@ -61,6 +61,23 @@ describe('an Agent speaks first', () => {
     })
   })
 
+  it('reserves the first three slots for the role and related enabled tools without losing other examples', () => {
+    const full = { ...base, canSearchWeb: true, canUseGitHub: true, canDispatchCode: true, abilities: ['files'] as const, project: 'Notes' }
+    for (const description of [base.description, 'Research assistant']) {
+      const { first, rest } = openingChoices(openingActions({ ...full, description }), undefined, [])
+      expect(first.map(item => item.id)).toEqual(['duty', 'web-research', 'folder'])
+      expect(rest.map(item => item.id)).toEqual(['dispatch-code', 'github-read'])
+    }
+    const noFiles = openingChoices(openingActions({ ...full, abilities: [] }), undefined, [])
+    expect(noFiles.first.map(item => item.id)).toEqual(['duty', 'web-research', 'compare'])
+    expect(noFiles.first[2]?.text).toContain('我贴出的材料')
+    const reviewer = openingActions({ ...full, description: '代码评审搭档' })
+    expect(reviewer[0]).toMatchObject({ id: 'duty', label: '帮我审阅一段代码或方案' })
+    expect(reviewer[1]?.id).toBe('github-read')
+    const limited = openingActions({ ...full, mode: 'chat', canSearchWeb: false, canDispatchCode: false, canUseGitHub: false })
+    expect(limited.map(item => item.id)).toEqual(['duty', 'remember', 'steps'])
+  })
+
   it('avoids claiming a paused schedule will run, and can still explain its previous run', () => {
     const input = { ...base, abilities: ['schedule'] as const, canAutomate: true }
     const paused = { name: '周报', enabled: false }
@@ -85,6 +102,9 @@ describe('an Agent speaks first', () => {
     const { first, rest } = openingChoices(tasks, room, presets)
     expect(first.map(item => item.id)).toEqual(['room:one', 'duty', 'preset:one'])
     expect(rest.map(item => item.id)).toEqual(['remember', 'steps', 'preset:two'])
+    const withSetup = openingChoices(tasks, room, presets, 2)
+    expect(withSetup.first.map(item => item.id)).toEqual(['room:one', 'duty'])
+    expect(withSetup.rest).toEqual([...tasks.slice(1), ...presets])
     expect(fillDraft('已有草稿', first[0]!.text)).toBe('已有草稿\n回顾群聊')
   })
 
@@ -148,7 +168,7 @@ describe('a new Agent’s first day', () => {
     const firstStep = { label: template.firstStepLabel, text: template.firstStepPrompt }
     const made = { ...base, description: template.description, firstStep }
     const actions = openingActions({ ...made, canDispatchCode: true, canUseGitHub: true })
-    expect(actions.map(action => action.id)).toEqual(['first-step', 'dispatch-code', 'github-read'])
+    expect(actions.map(action => action.id)).toEqual(['first-step', 'github-read', 'dispatch-code'])
     expect(actions[0]).toEqual({
       id: 'first-step',
       label: '审阅一个 PR 并列出高优先级问题',

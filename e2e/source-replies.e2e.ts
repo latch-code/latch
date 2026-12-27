@@ -99,8 +99,10 @@ it('reviews the full reply to one bound message and checks an unknown delivery w
     const page = await context.newPage()
     page.setDefaultTimeout(10_000)
     const listQueries = new Set<string>()
+    let detailReads = 0
     page.on('request', request => {
       const url = new URL(request.url())
+      if (request.method() === 'GET' && url.pathname.startsWith(`/link/api/tasks/${sessionId}/source-replies/`)) detailReads++
       if (request.method() === 'GET' && url.pathname === `/link/api/tasks/${sessionId}/source-replies`) listQueries.add(url.search)
     })
     await enrollBrowser(page, host, { name: '回复审阅' })
@@ -116,7 +118,49 @@ it('reviews the full reply to one bound message and checks an unknown delivery w
     await page.reload()
     await connected(page)
     const workbench = page.locator('[data-agent-workbench]')
-    const dialog = await openReply(page)
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    const home = page.locator('.agents-home:visible')
+    const quick = home.getByRole('button', { name: /1 条待审回复.*审阅草稿/u })
+    const dialog = page.getByRole('dialog', { name: '回复原消息' })
+    await quick.waitFor()
+    expect(detailReads).toBe(0)
+    await quick.press('Enter')
+    await dialog.getByText('文档机器人', { exact: true }).waitFor()
+    await dialog.getByText('文档组私聊', { exact: true }).waitFor()
+    await dialog.getByText(body, { exact: true }).waitFor()
+    expect(detailReads).toBe(1)
+    expect(sends).toEqual([])
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    await expect.poll(() => quick.evaluate(button => document.activeElement === button)).toBe(true)
+    // The overview must never guess between drafts to different recipients.
+    const second = await bridge!.trigger({
+      requestId: 'event-1000099',
+      threadKey: 'thread-2',
+      agentId: agent.id,
+      title: '设计组私聊',
+      prompt: '请整理设计稿。',
+      reply: {
+        conversation: { ...conversation, key: 'b'.repeat(64) },
+        account: '文档机器人',
+        destination: '设计组私聊',
+        message: '请整理设计稿。',
+        target: { original: 'other' },
+      },
+    })
+    await home.getByRole('button', { name: /2 条待审回复.*去主页处理/u }).click()
+    const review = workbench.getByRole('button', { name: /审阅外部消息回复/u })
+    await expect.poll(() => review.count()).toBe(2)
+    expect(await dialog.count()).toBe(0)
+    const path = `tasks/${second.sessionId}/source-replies`
+    const other = (await owner.json<{ replies: PluginReplySummary[] }>(path + '?summary=1')).replies[0]
+    await owner.json(path + '/' + other.id + '/decision', {
+      method: 'POST',
+      body: { requestId: randomUUID(), baseRevision: other.revision, decision: 'reject' },
+    })
+    expect(sends).toEqual([])
+    await expect.poll(() => review.count()).toBe(1)
+    await review.click()
     await dialog.getByText('文档机器人', { exact: true }).waitFor()
     await dialog.getByText('文档组私聊', { exact: true }).waitFor()
     await dialog.getByText(body, { exact: true }).waitFor()

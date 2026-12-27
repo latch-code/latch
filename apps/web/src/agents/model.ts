@@ -25,7 +25,7 @@ import { cleanModelPicks, findProvider, servicePick, withServicePick, type Compo
 import { projectName } from '../projects.tsx'
 import { rowStatus, waitsOnYou } from '../sessions.ts'
 import type { AvatarState } from './avatarFace.ts'
-import { agentTopics, topicOwner } from './chat.ts'
+import { agentTopics, personalChat, topicOwner } from './chat.ts'
 import { agentIndex } from './agentIndex.ts'
 import { personActivity, WAITS_ON_YOU } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -40,6 +40,7 @@ const COPY = defineCopy(
     interrupted: '连接中断，Mac 可能已经保存。',
     refused: '没有保存，请重试。',
     days: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+    calendar: (date: Date, weekday: string) => `${date.getMonth() + 1}月${date.getDate()}日${weekday}`,
     interval: (hours: number, time: string) => `每 ${hours} 小时（${time} 起）`,
     daily: (time: string) => `每天 ${time}`,
     weekdays: (time: string) => `工作日 ${time}`,
@@ -53,6 +54,10 @@ const COPY = defineCopy(
     interrupted: 'The connection dropped. Your Mac may have saved the changes.',
     refused: 'Changes weren’t saved. Try again.',
     days: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+    calendar: (date: Date, weekday: string) => {
+      const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][date.getMonth()]
+      return `${weekday}, ${month} ${date.getDate()}`
+    },
     interval: (hours: number, time: string) => `Every ${hours}h from ${time}`,
     daily: (time: string) => `Every day at ${time}`,
     weekdays: (time: string) => `Weekdays at ${time}`,
@@ -75,6 +80,33 @@ export function listedAgents(snapshot: AgentList): readonly CustomAgentSummary[]
 /** One of the Host's Agents by ID, a kept 通用 included; undefined once it is gone or while the list is withheld. */
 export function findAgent(snapshot: AgentList, id: string): CustomAgentSummary | undefined {
   return listedAgentMap(snapshot)?.get(id)
+}
+
+/** Return from a read-only run without treating its inputs or GitHub content as the person's message. */
+export function chatOwnerForRun(snapshot: AppSnapshot, sessionId: string) {
+  const { device } = snapshot
+  if (
+    !snapshot.tasksComplete
+    || device.status !== 'active'
+    || !readsAgents(snapshot)
+    || !device.scopes.includes('view')
+    || !device.scopes.includes('run')
+  )
+    return undefined
+  const { tasks } = agentIndex(snapshot)
+  const source = tasks.get(sessionId)
+  if (!source || source.archived || source.imported || source.forkOf || (!source.automationId && source.wake?.source !== 'github'))
+    return undefined
+  const owner = topicOwner(source)
+  if (!owner) return undefined
+  const agent = findAgent(snapshot, owner)
+  const chat = personalChat(snapshot, owner)
+  if (!agent?.available || agent.workComputer || !chat) return undefined
+  if (chat.state !== 'ready') return chat.state === 'empty' ? owner : undefined
+  const target = tasks.get(chat.sessionId)
+  return target && target.id !== sessionId && !target.archived && !target.automationId && !target.wake && topicOwner(target) === owner
+    ? owner
+    : undefined
 }
 
 /** The Harnesses an Agent can run on now: ready, saved, and able to receive an Agent's instructions. */
@@ -570,11 +602,11 @@ const DELIVERY_COPY = defineCopy(
       refused: '对话没有接下这一轮',
       gone: 'Agent 或它的对话已不在',
     },
-    handNow: '现在交给 Agent',
+    handNow: '发消息交给 Agent',
     handNowHint: '以你的名义给 Agent 发一条消息，交回的结果随它一起带过去',
     handNowSent: '已发给 Agent。结果送到后，这一行会写「Agent 已收到」',
     handNowUnknown: '不确定这条消息有没有发出去，可以再按一次，不会重复发送',
-    handInChat: '去对话里交给 Agent',
+    handInChat: '起草交回消息',
     handNowDraft: '看看刚交回的代码会话结果。',
   },
   {
@@ -589,11 +621,11 @@ const DELIVERY_COPY = defineCopy(
       refused: 'The chat did not take the turn',
       gone: 'The Agent or its chat is gone',
     },
-    handNow: 'Hand over now',
+    handNow: 'Send message with result',
     handNowHint: 'Sends the Agent a message from you; the returned result goes with it',
     handNowSent: 'Sent to the Agent. This row reads “The Agent has it” once the result is there',
     handNowUnknown: 'This message may not have been sent. Press again; it will not be sent twice',
-    handInChat: 'Hand over in the chat',
+    handInChat: 'Draft handoff message',
     handNowDraft: 'Take a look at the code task result that just came back.',
   },
 )
@@ -621,6 +653,16 @@ export function agentDeliveryWords(
     case 'dropped':
       return { word: DELIVERY_COPY.dropped, tone: 'failed', ...(reason ? { reason } : {}), carry: false }
   }
+}
+
+/** Reuse the schedule's local weekday names. The two UI locales need no Intl setup on the first chat list render. */
+export function agentWeekday(date: Date): string {
+  return COPY.days[date.getDay()].slice(0, 3)
+}
+
+export function agentCalendar(now: number): string {
+  const date = new Date(now)
+  return COPY.calendar(date, agentWeekday(date))
 }
 
 /** 定时任务's schedule in words: 每天 09:00, 工作日 09:00, 每周一 09:00. */
