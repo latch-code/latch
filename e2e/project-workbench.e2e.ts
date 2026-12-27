@@ -555,7 +555,7 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
     expect(await button(form, '每周交接').count()).toBe(0)
     await form.getByLabel('每次的输入', { exact: true }).fill('核对当前测试和工作区状态并列出未完成项。')
     await capture(page, '07-project-schedule')
-    await form.getByRole('button', { name: /^(创建|保存为关闭)$/u }).click()
+    await form.getByRole('button', { name: /^(创建并启用|保存为关闭)$/u }).click()
     await form.waitFor({ state: 'hidden' })
     const state = () => owner.json<AppSnapshot>('snapshot')
     await expect
