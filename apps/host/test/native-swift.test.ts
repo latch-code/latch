@@ -417,6 +417,19 @@ async function invoke(input: unknown, timeoutMs = 15_000): Promise<Record<string
   })
 }
 
+// Model latency without changing TCP order. Two wall-clock reads can turn a 75 ms
+// delay into 74 ms and let a later chunk overtake one already waiting.
+function delayedRelay(to: { readonly destroyed: boolean; write(chunk: Buffer): void }) {
+  const waiting: Buffer[] = []
+  return (chunk: Buffer) => {
+    waiting.push(chunk)
+    setTimeout(() => {
+      const next = waiting.shift()!
+      if (!to.destroyed) to.write(next)
+    }, 75)
+  }
+}
+
 describe.skipIf(process.platform !== 'darwin')('Swift native core interoperability', () => {
   it('checks Harness question constraints on iOS before sending the answer', async () => {
     const number = { input: 'integer', minimum: -2, maximum: 5 }
@@ -5523,6 +5536,26 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       await host.close()
     }
   }, 90_000)
+  it('keeps adjacent chunks ordered when the simulated return link crosses a millisecond boundary', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    const wall = vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(1)
+    try {
+      const sent: Buffer[] = []
+      const forward = delayedRelay({ destroyed: false, write: chunk => sent.push(chunk) })
+      const first = Buffer.of(1)
+      const second = Buffer.of(2)
+      forward(first)
+      forward(second)
+      vi.advanceTimersByTime(74)
+      expect(sent).toEqual([])
+      vi.advanceTimersByTime(1)
+      expect(sent).toEqual([first, second])
+    } finally {
+      wall.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('measures returning to a conversation from the background on loopback and behind a 150 ms round trip', async () => {
     const model = { providerId: 'return-fixture', model: 'fixture' }
     const host = await startTestHost({
@@ -5552,15 +5585,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     const nativePort = host.host.nativePort!
     const slow = createServer(client => {
       const upstream = connect(nativePort, '127.0.0.1')
-      const relay = (to: typeof client) => {
-        let due = 0
-        return (chunk: Buffer) => {
-          due = Math.max(Date.now() + 75, due)
-          setTimeout(() => to.destroyed || to.write(chunk), due - Date.now())
-        }
-      }
-      client.on('data', relay(upstream))
-      upstream.on('data', relay(client))
+      client.on('data', delayedRelay(upstream))
+      upstream.on('data', delayedRelay(client))
       const end = () => setTimeout(() => (client.destroy(), upstream.destroy()), 80)
       client.on('error', end).on('close', end)
       upstream.on('error', end).on('close', end)
