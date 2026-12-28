@@ -1,0 +1,287 @@
+// @vitest-environment happy-dom
+// A project's page in the real shell over one Host, with only the network stood in for.
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { AppSnapshot, ProjectCoordinatorDetail, ProjectCoordinatorSummary, TaskSummary } from '@latch-code/protocol'
+import { pageApi } from '../src/core/api.ts'
+import type { EventStreamHandlers } from '../src/core/eventStream.ts'
+import { setLocale } from '../src/core/i18n.ts'
+import { useHarness } from '../src/core/useHarness.ts'
+import { setPreference } from '../src/preferences.ts'
+import { AuthenticatedShell } from '../src/shell/AuthenticatedShell.tsx'
+
+/** The page's change stream, answered once the page is drawn. */
+const stream = vi.hoisted(() => ({ open: () => {} }))
+vi.mock('../src/core/eventStream.ts', async original => ({
+  ...(await original<typeof import('../src/core/eventStream.ts')>()),
+  connectEventStream: (_url: string, handlers: EventStreamHandlers) => {
+    stream.open = handlers.onOpen
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  },
+}))
+
+const at = '2026-12-28T00:00:00.000Z'
+const LEAD = 'agt_00000000-0000-4000-8000-000000000001'
+const PEER = 'agt_00000000-0000-4000-8000-000000000002'
+const agent = (id: string, name: string, extra: object = {}) => ({
+  id,
+  name,
+  description: name + '的职责',
+  avatar: { kind: 'face', bracket: 'square', hue: 'slate', eyes: 'dots' },
+  harnessId: 'standard',
+  mode: 'agent',
+  revision: 1,
+  skillCount: 0,
+  memoryCount: 0,
+  sessionCount: 0,
+  available: true,
+  canAutomate: false,
+  canDispatchCode: true,
+  ...extra,
+})
+const chat = (id: string, owner: string): TaskSummary =>
+  ({ id, title: id, status: 'idle', harnessId: 'standard', updatedAt: at, agent: { customAgentId: owner } }) as TaskSummary
+const coordinator = {
+  agentId: LEAD,
+  name: '研发统筹',
+  sharePersonalMemory: false,
+  dispatchMode: 'defaults',
+  canDispatch: true,
+} satisfies ProjectCoordinatorSummary['coordinator']
+const summary = (extra: Partial<ProjectCoordinatorSummary> = {}): ProjectCoordinatorSummary => ({
+  projectId: 'work',
+  revision: 1,
+  milestone: 1,
+  memoryCount: 0,
+  ...extra,
+})
+
+const snapshotOf = (extra: object = {}, scopes = ['view', 'run'], dataScope = 'all') =>
+  ({
+    instanceId: 'host',
+    host: { hostId: 'a'.repeat(52), devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'mac',
+    revision: 1,
+    tasksComplete: true,
+    approvals: [],
+    customAgents: [agent(PEER, '评审', { defaultProjectId: 'work' }), agent(LEAD, '研发统筹', { defaultProjectId: 'docs' })],
+    tasks: [
+      chat('lead-chat', LEAD),
+      chat('peer-chat', PEER),
+      {
+        id: 'code-1',
+        title: '修复重连',
+        status: 'running',
+        harnessId: 'standard',
+        updatedAt: at,
+        workspaceId: 'work',
+        board: { card: true, group: 'running' },
+      },
+    ],
+    handoffs: [
+      {
+        id: 'hf_1',
+        sourceSessionId: 'peer-chat',
+        targetSessionId: 'code-1',
+        status: 'started',
+        returnScope: 'summary',
+        agentDispatched: true,
+        updatedAt: at,
+      },
+    ],
+    agentChats: { [LEAD]: { state: 'ready', sessionId: 'lead-chat' }, [PEER]: { state: 'ready', sessionId: 'peer-chat' } },
+    agentRooms: [{ id: 'room-1', title: '发布讨论', workspaceId: 'work', memberIds: [LEAD, PEER], revision: 1, updatedAt: at }],
+    projectCoordinators: [summary({ coordinator })],
+    catalog: {
+      features: {
+        messageIdentity: true,
+        customAgents: true,
+        singleAgentChat: true,
+        agentDirectDispatch: true,
+        agentRooms: true,
+        projectCoordinators: true,
+        projectGovernance: true,
+        workItems: true,
+      },
+      defaults: { harnessId: 'standard', workspaceId: 'work', providerId: 'svc', model: 'm1' },
+      harnesses: [
+        {
+          id: 'standard',
+          name: 'Standard',
+          kind: 'builtin',
+          level: 'L1',
+          status: 'ready',
+          skills: 'server',
+          modes: ['agent', 'chat'],
+          capabilities: {
+            display: { label: 'Standard', mark: 'latch' },
+            tools: { shell: true },
+            permission: { readback: false, rejectionNote: false },
+            models: { owner: 'latch', accountSwitch: false },
+            cancel: true,
+            queue: true,
+            steer: false,
+          },
+        },
+      ],
+      workspaces: [
+        { id: 'default', name: 'Default', path: '/tmp' },
+        { id: 'docs', name: '文档', path: '/srv/docs' },
+        { id: 'work', name: '重连', path: '/srv/work' },
+      ],
+      providers: [{ id: 'svc', name: 'Svc', kind: 'openai-compatible', models: ['m1'], defaultModel: 'm1' }],
+    },
+    device: {
+      id: 'dev_' + 'a'.repeat(22),
+      name: 'Device',
+      current: true,
+      listener: 'unix',
+      scopes,
+      status: 'active',
+      dataScope,
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+    ...extra,
+  }) as unknown as AppSnapshot
+
+let snapshot: AppSnapshot
+let root: Root
+let container: HTMLElement
+const read: string[] = []
+
+function Page() {
+  const harness = useHarness(false, { api: pageApi })
+  return harness.snapshot ? createElement(AuthenticatedShell, { harness, snapshot: harness.snapshot }) : null
+}
+const settle = async () => {
+  for (let round = 0; round < 6; round++) await act(async () => new Promise(resolve => setTimeout(resolve, 10)))
+}
+const named = (scope: ParentNode, name: string | RegExp) =>
+  [...scope.querySelectorAll<HTMLElement>('button')].find(item => {
+    const label = item.getAttribute('aria-label') ?? item.textContent ?? ''
+    return typeof name === 'string' ? label === name : name.test(label)
+  })
+const press = async (element: Element | null | undefined) => {
+  expect(element).toBeTruthy()
+  await act(async () => (element as HTMLElement).click())
+  await settle()
+}
+const open = async (next: AppSnapshot) => {
+  snapshot = next
+  await act(async () => root.render(createElement(Page)))
+  await settle()
+  await act(async () => vi.dynamicImportSettled())
+  await act(async () => stream.open())
+  await settle()
+  await press(named(container, '打开项目 重连'))
+  await act(async () => vi.dynamicImportSettled())
+  await settle()
+}
+const nav = () => container.querySelector<HTMLElement>('.pj-facets')!
+const facets = () => [...nav().querySelectorAll<HTMLElement>(':scope > button')]
+const pressed = () => facets().flatMap(item => (item.getAttribute('aria-pressed') === 'true' ? [item.textContent] : []))
+const more = () => facets().at(-1)!
+const folded = (name: string) =>
+  [...nav().querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(item => item.dataset.label === name)
+const dialog = () => document.querySelector<HTMLElement>('.pj-dialog')
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  setLocale('zh-CN')
+  setPreference('sidebarLens', 'projects')
+  setPreference('workView', 'chat')
+  setPreference('classicNavigation', false)
+  read.length = 0
+  window.latchShell = { kind: 'electron', platform: 'darwin', devMode: true }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init: RequestInit = {}) => {
+      if ((init.method ?? 'GET') !== 'GET') return new Promise<Response>(() => {})
+      const path = url.replace('/link/api/', '')
+      read.push(path)
+      if (path.startsWith('snapshot')) return Promise.resolve(Response.json(snapshot))
+      if (path.startsWith('workspaces/work/coordinator')) {
+        const row = snapshot.projectCoordinators?.find(item => item.projectId === 'work') ?? summary({ revision: 0 })
+        return Promise.resolve(Response.json({ ...row, memories: [], history: [], messages: [] } satisfies ProjectCoordinatorDetail))
+      }
+      return new Promise<Response>(() => {})
+    }),
+  )
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  localStorage.clear()
+  sessionStorage.clear()
+  delete window.latchShell
+  vi.unstubAllGlobals()
+})
+
+it('keeps three facets in sight and opens the others from 更多, which then names the one that is open', async () => {
+  await open(snapshotOf())
+  expect(facets().map(item => item.textContent)).toEqual(['总览', '聊天室', '任务1', '更多'])
+  expect(pressed()).toEqual(['总览'])
+  expect(more().getAttribute('aria-haspopup')).toBe('menu')
+  expect(more().hasAttribute('aria-description')).toBe(false)
+  expect([...nav().querySelectorAll<HTMLElement>('[role="menuitemradio"]')].map(item => item.dataset.label)).toEqual([
+    '交付验收',
+    '环境与治理',
+    '约定',
+  ])
+
+  await press(folded('环境与治理'))
+  const page = () => dialog()?.querySelector('.pj-tabs [aria-pressed="true"]')?.textContent
+  expect(page()).toBe('环境与治理')
+  expect(pressed()).toEqual(['更多 · 环境与治理'])
+  expect(folded('环境与治理')!.getAttribute('aria-checked')).toBe('true')
+  await press(named(dialog()!, '目标与记忆'))
+  expect(pressed()).toEqual(['更多 · 约定'])
+  await press(named(dialog()!, '关闭'))
+  expect(pressed()).toEqual(['总览'])
+
+  await press(folded('约定'))
+  expect(page()).toBe('目标与记忆')
+  await press(named(dialog()!, '关闭'))
+
+  await press(folded('交付验收'))
+  expect(pressed()).toEqual(['更多 · 交付验收'])
+  expect(document.querySelector('.pj-panel')).not.toBeNull()
+  await press(facets().find(item => item.textContent?.startsWith('任务')))
+  expect(pressed()).toEqual(['任务1'])
+})
+
+it('carries what waits in a folded facet on 更多 and on its row', async () => {
+  await open(snapshotOf({ projectCoordinators: [summary({ coordinator, governancePending: true })] }))
+  const words = '治理设置有提醒需要你处理'
+  expect(more().getAttribute('aria-description')).toBe(words)
+  expect(more().querySelector('.space-dot')).not.toBeNull()
+  expect(folded('环境与治理')!.querySelector('.ui-menu-item-label')!.textContent).toBe('环境与治理' + words)
+  expect(folded('约定')!.querySelector('.space-dot')).toBeNull()
+  // The count beside the project's name still leads straight there.
+  await press(container.querySelector('.sidebar .project-jump'))
+  expect(pressed()).toEqual(['更多 · 环境与治理'])
+})
+
+it('names the levels of 派活 as the Agent’s own settings do', async () => {
+  await open(snapshotOf())
+  const head = container.querySelector<HTMLElement>('.pj-head')!
+  expect(head.querySelector('.pj-dispatch-label')!.textContent).toBe('派活不先问你')
+  await press(named(head, '项目统筹与记忆'))
+  const level = dialog()!.querySelector<HTMLSelectElement>('select')!
+  expect(level.closest('label')!.firstChild!.textContent).toBe('本项目的派活权限')
+  expect([...level.options].map(option => [option.value, option.textContent])).toEqual([
+    ['always', '先给我看'],
+    ['smart', '熟活直接做'],
+    ['defaults', '放手做'],
+  ])
+  expect(level.value).toBe('defaults')
+})

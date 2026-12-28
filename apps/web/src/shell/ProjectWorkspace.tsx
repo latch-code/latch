@@ -28,6 +28,7 @@ import { WorkBoardNew, type NewMode } from '../board/WorkBoardNew.tsx'
 import { CONVERSATION_MIN, placeRightPanel, PROJECT_PANEL_DEFAULT, RIGHT_PANEL_MIN, rightPanelMax } from './panelLayout.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DraftFilePanel } from './DraftFilePanel.tsx'
+import { MoreFacets } from './ProjectFacets.tsx'
 import { ProjectSettings, ProjectError, type ProjectSettingPage } from './ProjectSettings.tsx'
 import { useProjectVisit } from './useProjectVisit.ts'
 import { ProjectConversation, type ProjectPage } from './ProjectConversation.tsx'
@@ -536,34 +537,36 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             {COPY.compactTasks}
             {taskTotal > 0 && <small>{formatNumber(taskTotal)}</small>}
           </button>
-          <button
-            type="button"
-            aria-pressed={activeFacet === 'delivery'}
-            onClick={() => {
-              const ready = cards.groups.deliver
-              const only = ready.length === 1 ? ready[0] : undefined
-              if (only?.kind === 'item' && shell.access.scopes.has('run')) setReview({ id: only.id, scope: authority })
-              else {
-                go(only ? { id: only.id } : undefined)
-                setFilter({ group: 'deliver' })
-              }
-            }}>
-            {COPY.proofFacet}
-            {stages.counts.deliver > 0 && <small>{formatNumber(stages.counts.deliver)}</small>}
-          </button>
-          {shell.catalog?.features?.projectGovernance && (
-            <button
-              type="button"
-              aria-pressed={activeFacet === 'governance'}
-              aria-description={row?.coordinator?.governancePending ? COPY.govWait : undefined}
-              onClick={() => setSettings('governance')}>
-              {COPY.govFacet}
-              {row?.coordinator?.governancePending && <i className="space-dot" aria-hidden="true" />}
-            </button>
-          )}
-          <button type="button" aria-pressed={activeFacet === 'context'} onClick={() => setSettings('context')}>
-            {COPY.rulesFacet}
-          </button>
+          <MoreFacets
+            active={activeFacet}
+            facets={[
+              {
+                id: 'delivery',
+                label: COPY.proofFacet,
+                count: stages.counts.deliver,
+                onSelect: () => {
+                  const ready = cards.groups.deliver
+                  const only = ready.length === 1 ? ready[0] : undefined
+                  if (only?.kind === 'item' && shell.access.scopes.has('run')) setReview({ id: only.id, scope: authority })
+                  else {
+                    go(only ? { id: only.id } : undefined)
+                    setFilter({ group: 'deliver' })
+                  }
+                },
+              },
+              ...(shell.catalog?.features?.projectGovernance
+                ? [
+                    {
+                      id: 'governance',
+                      label: COPY.govFacet,
+                      wait: row?.coordinator?.governancePending ? COPY.govWait : undefined,
+                      onSelect: () => setSettings('governance'),
+                    },
+                  ]
+                : []),
+              { id: 'context', label: COPY.rulesFacet, onSelect: () => setSettings('context') },
+            ]}
+          />
         </>
       )}
     </nav>
