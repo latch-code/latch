@@ -914,6 +914,14 @@
     gap: var(--sp-12);
     min-width: 0;
   }
+  .file-text-line[data-target-line] {
+    background: var(--content-note-wash);
+    box-shadow: inset 2px 0 0 var(--content-link-ink);
+  }
+  .file-text-line[data-target-line] > .file-line-number {
+    color: var(--content-link-ink);
+    font-weight: 500;
+  }
   .file-text-line > code {
     min-width: 0;
   }

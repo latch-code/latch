@@ -2,6 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type KeyboardEven
 import { FileText, Hash, UserRound } from 'lucide-react'
 import type { AgentRoomFileRef, AgentRoomUi, CustomAgentSummary } from '@latch-code/protocol'
 import { Button, Icon, InlineNotice } from '@latch-code/ui'
+import { GitHubLinkScopeContext } from '../../core/githubLinkSummaries.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import { GenerativeUiCard } from '../../generative-ui/GenerativeUiCard.tsx'
 import { useSeen } from '../../preview/viewportGate.ts'
@@ -9,27 +10,62 @@ import { VisibleText } from '../../components/VisibleText.tsx'
 import { MessageLink } from '../../components/MessageLink.tsx'
 import { fencedParts } from '../../conversation/fencedParts.ts'
 import { usePacedText } from '../../hooks/usePacedText.ts'
+import { parseInlineColor, splitInlineColorHead } from '../../markdown/inlineColor.ts'
 import { MessageContent, MessageInlineTextContext } from '../../MessageContent.tsx'
 import { webLinks } from '../../webLinks.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { ROOM_COPY, splitRoomMentions } from './roomsModel.ts'
 
-function renderLinkedText(text: string): ReactNode {
+const ROOM_INLINE_CODE = /(?<!`)`([^`\n]+)`(?!`)/gu
+
+function renderPlainLinkedText(text: string, keyPrefix: string): ReactNode {
   const links = webLinks(text)
   if (!links.length) return <VisibleText text={text} />
   const out: ReactNode[] = []
   let cursor = 0
   for (const { start, end } of links) {
-    if (start > cursor) out.push(<VisibleText key={`t:${cursor}`} text={text.slice(cursor, start)} />)
+    if (start > cursor) out.push(<VisibleText key={`${keyPrefix}:t:${cursor}`} text={text.slice(cursor, start)} />)
     const address = text.slice(start, end)
     out.push(
-      <MessageLink key={`a:${start}`} href={address}>
+      <MessageLink key={`${keyPrefix}:a:${start}`} href={address} label={address}>
         <VisibleText text={address} />
       </MessageLink>,
     )
     cursor = end
   }
-  if (cursor < text.length) out.push(<VisibleText key={`t:${cursor}`} text={text.slice(cursor)} />)
+  if (cursor < text.length) out.push(<VisibleText key={`${keyPrefix}:t:${cursor}`} text={text.slice(cursor)} />)
+  return out
+}
+
+function renderLinkedText(text: string): ReactNode {
+  if (!text.includes('`')) return renderPlainLinkedText(text, 'p')
+  const out: ReactNode[] = []
+  let cursor = 0
+  for (const match of text.matchAll(ROOM_INLINE_CODE)) {
+    const start = match.index!
+    const inner = match[1]!
+    if (start > cursor) out.push(<Fragment key={`s:${cursor}`}>{renderPlainLinkedText(text.slice(cursor, start), `s:${cursor}`)}</Fragment>)
+    const swatch = parseInlineColor(inner)
+    const [head, rest] = swatch ? splitInlineColorHead(inner) : [inner, '']
+    out.push(
+      <code key={`c:${start}`} className={swatch ? 'user-inline-code message-color-code' : 'user-inline-code'}>
+        {swatch ? (
+          <>
+            <span className="message-color-head">
+              <span className="message-color-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
+              <VisibleText text={head} />
+            </span>
+            {rest && <VisibleText text={rest} />}
+          </>
+        ) : (
+          <VisibleText text={inner} />
+        )}
+      </code>,
+    )
+    cursor = start + match[0].length
+  }
+  if (cursor === 0) return renderPlainLinkedText(text, 'p')
+  if (cursor < text.length) out.push(<Fragment key={`s:${cursor}`}>{renderPlainLinkedText(text.slice(cursor), `s:${cursor}`)}</Fragment>)
   return out
 }
 
@@ -166,6 +202,7 @@ function renderMentionSegments(
 
 /** Person bubble text with Code-session fenced code blocks, clickable web links, and per-agent `@mention` chips. */
 export const RoomPersonText = memo(function RoomPersonText({
+  roomId,
   text,
   agents,
   fileRefs,
@@ -173,6 +210,7 @@ export const RoomPersonText = memo(function RoomPersonText({
   onMentionClick,
   onSessionClick,
 }: {
+  roomId?: string
   text: string
   agents: readonly CustomAgentSummary[]
   fileRefs?: readonly AgentRoomFileRef[]
@@ -181,14 +219,12 @@ export const RoomPersonText = memo(function RoomPersonText({
   onSessionClick?: (sessionId: string) => void
 }) {
   const parts = fencedParts(text)
-  if (!parts.some(part => part.kind === 'code')) {
-    return (
-      <p className="agent-room-person-text">
-        {renderMentionSegments(text, agents, fileRefs, onMentionClick, true, sessionLabels, onSessionClick)}
-      </p>
-    )
-  }
-  return (
+  const linkScope = useMemo(() => (roomId ? { roomId, enabled: true } : undefined), [roomId])
+  const content = !parts.some(part => part.kind === 'code') ? (
+    <p className="agent-room-person-text">
+      {renderMentionSegments(text, agents, fileRefs, onMentionClick, true, sessionLabels, onSessionClick)}
+    </p>
+  ) : (
     <div className="agent-room-person-text">
       {parts.map((part, index) =>
         part.kind === 'code' ? (
@@ -213,6 +249,7 @@ export const RoomPersonText = memo(function RoomPersonText({
       )}
     </div>
   )
+  return linkScope ? <GitHubLinkScopeContext.Provider value={linkScope}>{content}</GitHubLinkScopeContext.Provider> : content
 })
 
 /** Quiet system event line with inline per-agent tinted `@Agent` chips. */
@@ -327,7 +364,8 @@ export const RoomAgentText = memo(function RoomAgentText({
     return chunk => renderMentionSegments(chunk, agents, undefined, onMentionClick, false, sessionLabels, onSessionClick)
   }, [hasRoomTokens, agents, onMentionClick, sessionLabels, onSessionClick])
 
-  const body = hasVisibleText ? (
+  const linkScope = useMemo(() => ({ roomId, enabled: !streaming }), [roomId, streaming])
+  const rawBody = hasVisibleText ? (
     decorate ? (
       <MessageInlineTextContext.Provider value={decorate}>
         <MessageContent text={paced} streaming={streaming} messageId={messageId} messageAt={messageAt} />
@@ -336,6 +374,7 @@ export const RoomAgentText = memo(function RoomAgentText({
       <MessageContent text={paced} streaming={streaming} messageId={messageId} messageAt={messageAt} />
     )
   ) : null
+  const body = rawBody ? <GitHubLinkScopeContext.Provider value={linkScope}>{rawBody}</GitHubLinkScopeContext.Provider> : null
 
   return (
     <>

@@ -32,6 +32,36 @@ export interface GitHubItemRef extends GitHubRepoRef {
   kind?: 'issue' | 'pull'
 }
 
+export type GitHubIssueReason = 'completed' | 'not-planned' | 'reopened' | 'duplicate'
+
+/** Read-only metadata summary for a linked GitHub pull request or issue, resolved via the person's own `gh`. */
+export interface GitHubItemSummary extends GitHubRepoRef {
+  kind: 'pull' | 'issue'
+  number: number
+  title: string
+  state: 'open' | 'closed' | 'merged'
+  draft?: boolean
+  stateReason?: GitHubIssueReason
+  reviewDecision?: 'approved' | 'changes-requested' | 'review-required'
+  author?: string
+  additions?: number
+  deletions?: number
+  changedFiles?: number
+  base?: string
+  head?: string
+  updatedAt?: string
+}
+
+/** A recognized destination on a GitHub host for inline link decoration and preview cards. */
+export type GitHubLinkRef =
+  | (GitHubRepoRef & { kind: 'pull'; number: number })
+  | (GitHubRepoRef & { kind: 'issue'; number: number })
+  | (GitHubRepoRef & { kind: 'commit'; sha: string })
+  | (GitHubRepoRef & { kind: 'code'; ref: string; path: string; line?: number; endLine?: number })
+  | (GitHubRepoRef & { kind: 'compare'; spec: string })
+  | (GitHubRepoRef & { kind: 'actions'; runId?: string; jobId?: string })
+  | (GitHubRepoRef & { kind: 'repo'; subpath?: string })
+
 export function githubHostName(value: string): boolean {
   return HOST.test(value)
 }
@@ -106,6 +136,105 @@ export function githubItemsInText(text: string, limit = 32): GitHubItemRef[] {
 /** Whether two references name the same repository. */
 export function sameGitHubRepo(a: GitHubRepoRef, b: GitHubRepoRef): boolean {
   return githubRepoKey(a) === githubRepoKey(b)
+}
+
+/** Canonical lookup key for a pull request or issue summary. */
+export function githubItemSummaryKey(item: Pick<GitHubItemSummary, 'host' | 'owner' | 'name' | 'kind' | 'number'>): string {
+  return `${githubRepoKey(item)}#${item.kind}:${item.number}`
+}
+
+const RESERVED_GITHUB_OWNERS = new Set([
+  'about',
+  'codespaces',
+  'collections',
+  'customer-stories',
+  'enterprise',
+  'events',
+  'explore',
+  'features',
+  'gist',
+  'issues',
+  'login',
+  'marketplace',
+  'new',
+  'notifications',
+  'orgs',
+  'pricing',
+  'pulls',
+  'search',
+  'security',
+  'settings',
+  'signup',
+  'sponsors',
+  'topics',
+  'trending',
+  'users',
+])
+
+const GITHUB_WEB_URL =
+  /^https:\/\/([A-Za-z0-9.-]{1,253})(\/[^?#\\\u0000-\u001f\u007f]*)?(?:\?[^#\\\u0000-\u001f\u007f]*)?(?:#([^\\\u0000-\u001f\u007f]*))?$/iu
+const BLOB_LINES = /^L([1-9]\d{0,7})(?:C\d{1,6})?(?:-L?([1-9]\d{0,7})(?:C\d{1,6})?)?$/iu
+
+function decodeUrlSegment(segment: string): string {
+  try {
+    const decoded = decodeURIComponent(segment)
+    return /[\u0000-\u001f\u007f]/u.test(decoded) ? segment : decoded
+  } catch {
+    return segment
+  }
+}
+
+/**
+ * Classifies a safe HTTPS URL on a GitHub host (default port, no credentials) into pull request, issue, commit,
+ * code blob (with `#L10-L20` line range), branch comparison, Actions run, or repository page.
+ */
+export function parseGitHubLinkUrl(url: string): GitHubLinkRef | undefined {
+  const match = GITHUB_WEB_URL.exec(url.trim())
+  if (!match) return undefined
+  const host = match[1]!.toLowerCase()
+  const segments = (match[2] ?? '').split('/').filter(Boolean)
+  if (segments.length < 2) return undefined
+  const [owner, rawName, ...rest] = segments
+  if (host === GITHUB_DEFAULT_HOST && RESERVED_GITHUB_OWNERS.has(owner!.toLowerCase())) return undefined
+  const repo = parseGitHubRepo(`${host}/${owner!}/${rawName!}`)
+  if (!repo) return undefined
+  const section = rest[0]?.toLowerCase()
+  if ((section === 'pull' || section === 'issues') && rest[1] && /^[1-9]\d{0,8}$/u.test(rest[1])) {
+    const number = Number(rest[1])
+    if (Number.isSafeInteger(number)) return { ...repo, kind: section === 'pull' ? 'pull' : 'issue', number }
+  }
+  if (section === 'commit' && rest[1] && /^[0-9a-f]{7,64}$/iu.test(rest[1])) {
+    return { ...repo, kind: 'commit', sha: rest[1].toLowerCase() }
+  }
+  if (section === 'blob' && rest.length >= 3) {
+    const ref = decodeUrlSegment(rest[1]!)
+    const path = rest.slice(2).map(decodeUrlSegment).join('/')
+    const lineMatch = match[3] ? BLOB_LINES.exec(match[3]) : null
+    const start = lineMatch ? Number(lineMatch[1]) : undefined
+    const finish = lineMatch?.[2] ? Number(lineMatch[2]) : undefined
+    const line = start && Number.isSafeInteger(start) ? start : undefined
+    const endLine = line && finish && Number.isSafeInteger(finish) && finish >= line ? finish : undefined
+    return {
+      ...repo,
+      kind: 'code',
+      ref,
+      path,
+      ...(line ? { line } : {}),
+      ...(line && endLine && endLine > line ? { endLine } : {}),
+    }
+  }
+  if (section === 'compare' && rest.length >= 2) {
+    return { ...repo, kind: 'compare', spec: rest.slice(1).map(decodeUrlSegment).join('/') }
+  }
+  if (section === 'actions') {
+    if (rest[1]?.toLowerCase() === 'runs' && rest[2] && /^[1-9]\d{0,19}$/u.test(rest[2])) {
+      const jobId = rest[3]?.toLowerCase() === 'job' && rest[4] && /^[1-9]\d{0,19}$/u.test(rest[4]) ? rest[4] : undefined
+      return { ...repo, kind: 'actions', runId: rest[2], ...(jobId ? { jobId } : {}) }
+    }
+    return { ...repo, kind: 'actions' }
+  }
+  const subpath = rest.length ? rest.map(decodeUrlSegment).join('/') : undefined
+  return { ...repo, kind: 'repo', ...(subpath ? { subpath } : {}) }
 }
 
 /** `gh` on this Mac, as `GET /github/status` answers: never more than host names and the logins on them. */

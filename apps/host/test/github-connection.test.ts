@@ -371,3 +371,78 @@ test('through the ACP tool gateway: listed only when on, a watched read runs, an
   expect(await readCalls(gh)).toHaveLength(1)
   expect((await audit(host)).filter(record => record.action === 'github.read').map(record => record.detail.grant)).toEqual(['watched'])
 }, 60_000)
+
+test('github/link-summaries requires all-data view access and queries only items actually cited in the session', async () => {
+  const { host, gh, user } = await setup()
+  await gh.update(state => {
+    state.prs.push(
+      {
+        number: 89,
+        url: 'https://github.com/octo-org/example/pull/89',
+        title: 'Rich PR card',
+        state: 'MERGED',
+        isDraft: false,
+        reviewDecision: 'APPROVED',
+        headRefName: 'feat/links',
+        baseRefName: 'main',
+        headRefOid: 'a'.repeat(40),
+        isCrossRepository: false,
+        author: { login: 'octocat' },
+        additions: 18,
+        deletions: 4,
+        changedFiles: 2,
+        statusCheckRollup: [],
+        reviews: [],
+        comments: [],
+        lineComments: [],
+      },
+      {
+        number: 99,
+        url: 'https://github.com/octo-org/example/pull/99',
+        title: 'Uncited PR must never be queried',
+        state: 'OPEN',
+        isDraft: false,
+        reviewDecision: '',
+        headRefName: 'secret-branch',
+        baseRefName: 'main',
+        headRefOid: null,
+        isCrossRepository: false,
+        statusCheckRollup: [],
+        reviews: [],
+        comments: [],
+        lineComments: [],
+      },
+    )
+  })
+  const created = await user.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { requestId: randomUUID(), prompt: 'See https://github.com/octo-org/example/pull/89 please' },
+  })
+  await settled(user, created.sessionId)
+
+  const narrow = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+  const denied = await narrow.request('github/link-summaries', {
+    method: 'POST',
+    body: {
+      sessionId: created.sessionId,
+      items: [{ host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 89 }],
+    },
+  })
+  expect(denied.status).toBe(403)
+
+  const response = await user.json<{ items: Array<{ number: number; title: string; additions?: number; state: string }> }>(
+    'github/link-summaries',
+    {
+      method: 'POST',
+      body: {
+        sessionId: created.sessionId,
+        items: [
+          { host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 89 },
+          { host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 99 },
+        ],
+      },
+    },
+  )
+  expect(response.items).toHaveLength(1)
+  expect(response.items[0]).toMatchObject({ number: 89, title: 'Rich PR card', additions: 18, state: 'merged' })
+}, 60_000)

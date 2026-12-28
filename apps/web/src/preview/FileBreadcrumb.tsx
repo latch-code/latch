@@ -4,7 +4,7 @@ import { escapeSecurityText, isFileDirectoryListing, type FileContext, type File
 import { Icon, Menu, MenuFooterNote, CheckGlyph, ChevronRightGlyph, InfoGlyph } from '@latch-code/ui'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
-import { referenceIcon, referenceText } from '../fileReference.ts'
+import { referenceIcon, referenceText, withoutPosition } from '../fileReference.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { fileContextBody, fileRoute } from './fileContext.ts'
 
@@ -42,7 +42,8 @@ export function breadcrumbFolders(rootName: string, path: string): Array<{ name:
  * so a path outside the session's folders never reads as one inside them.
  */
 export function writtenPlace(reference: string): { folder: string; name: string } | undefined {
-  const text = referenceText(reference)
+  const raw = referenceText(reference)
+  const text = raw ? withoutPosition(raw) || raw : undefined
   if (!text || !(text.startsWith('/') || text.startsWith('~/'))) return undefined
   const cut = text.lastIndexOf('/')
   const name = text.slice(cut + 1)

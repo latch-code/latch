@@ -25,6 +25,7 @@ import { currentShell, revealLabel, shellFiles } from '../core/shell.ts'
 import { editorLabel, openInEditor, useEditors } from '../components/OpenInEditor.tsx'
 import { describeFailure, fileRefusalText } from '../core/securityCopy.ts'
 import { basename, formatSize } from '../format.ts'
+import { referenceName, withoutPosition } from '../fileReference.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { DocumentPreview } from '../composer/AttachmentDrafts.tsx'
 import { FileSandbox } from './FileSandbox.tsx'
@@ -244,6 +245,7 @@ export function FilePreview({
   current.current = file
   resolved.current = onResolved
   const { reference, attachmentId } = tab.target
+  const cleanReference = withoutPosition(reference) || reference
   // Resolving an attachment fills in the tab's root. Only its ID selects the file, so keep the current handle.
   const rootId = attachmentId ? undefined : tab.target.rootId
   const context = contextOf(tab.target)
@@ -273,7 +275,7 @@ export function FilePreview({
         method: 'POST',
         body: {
           ...fileContextBody(context),
-          paths: [reference],
+          paths: [cleanReference],
           ...(rootId ? { rootId } : {}),
           ...(showSecret ? { showSecret: true } : {}),
         },
@@ -302,7 +304,7 @@ export function FilePreview({
       setError('')
       setRetained(false)
     },
-    [api, contextKey, reference, rootId, showSecret, attachmentId, openFolder, tab.id],
+    [api, contextKey, cleanReference, rootId, showSecret, attachmentId, openFolder, tab.id],
   )
   useEffect(() => {
     const controller = new AbortController()
@@ -649,8 +651,8 @@ export function FilePreview({
           context={context}
           {...(file && file.folder === undefined ? { root: file.root } : {})}
           rootName={base ? basename(base) : (rootLabel ?? COPY.sessionFolder)}
-          path={file?.path ?? written?.name ?? reference}
-          name={file?.name ?? written?.name ?? reference}
+          path={file?.path ?? written?.name ?? cleanReference}
+          name={file?.name ?? written?.name ?? (referenceName(cleanReference) || cleanReference)}
           folder={file ? file.folder : written?.folder}
           attachment={file?.source === 'attachment' || attachmentId !== undefined}
           browsable={browsable && file?.folder === undefined}
@@ -918,7 +920,16 @@ export function FilePreview({
                     <Loading label={COPY.reading} />
                   )
                 ) : (
-                  <TextPreview text={text} path={file.path} line={tab.target.line} lineRequest={tab.target} paged={pagedText} sensitive />
+                  <TextPreview
+                    text={text}
+                    path={file.path}
+                    line={tab.target.line}
+                    endLine={tab.target.endLine}
+                    highlightRange={tab.target.line !== undefined}
+                    lineRequest={tab.target}
+                    paged={pagedText}
+                    sensitive
+                  />
                 )
               ) : ['pptx', 'docx', 'xlsx', 'pdf', 'csv'].includes(file.kind) ? (
                 <DocumentPreview
@@ -961,6 +972,8 @@ export function FilePreview({
                   text={text}
                   path={file.path}
                   line={tab.target.line}
+                  endLine={tab.target.endLine}
+                  highlightRange={tab.target.line !== undefined}
                   lineRequest={tab.target}
                   paged={pagedText}
                   readingLine={pagedText ? undefined : tab.readingLine}

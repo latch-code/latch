@@ -35,13 +35,30 @@ it('links web addresses in sent prose while preserving the surrounding text and 
   const text = [`**看**：${first}，以及 (${second}).`, '```', first, '```'].join('\n')
   const html = renderToStaticMarkup(createElement(UserText, { text }))
   const shown = first.replace('&', '&amp;')
-  expect(html).toBe(
-    [
-      `**看**：<a href="${shown}" target="_blank" rel="noopener noreferrer">${shown}</a>，以及 (`,
-      `<a href="${second}" target="_blank" rel="noopener noreferrer">${second}</a>).`,
-      `<pre class="user-code"><code>${shown}</code></pre>`,
-    ].join(''),
+  expect(html).toContain(`**看**：<a href="${shown}" target="_blank" rel="noopener noreferrer">${shown}</a>，以及 (`)
+  expect(html).toContain(
+    `href="${second}" target="_blank" rel="noopener noreferrer" data-icon-link="" data-local-link="" data-compact-link=""`,
   )
+  expect(html).toContain('<span class="message-link-compact" aria-hidden="true">[::1]:8080/wiki/Path_(example)</span>')
+  expect(html).toContain(`<span class="prompt-chip-token">${second}</span>`)
+  expect(html).toContain(`<pre class="user-code"><code>${shown}</code></pre>`)
+})
+
+it('shortens bare GitHub and long web URLs in user bubbles while keeping the raw URL in the copy token and inline code literal', () => {
+  const issue = 'https://github.com/latch-code/latch/issues/92'
+  const longUrl = 'https://review.example.org/regression/sets/00000000-1111-4222-8333-444444444444'
+  const text = `请看 ${issue}、${longUrl}，主色 \`#6b9bfa\`，命令 \`curl https://github.com/org/repo\``
+  const html = renderToStaticMarkup(createElement(UserText, { text }))
+  expect(html).toContain(`href="${issue}"`)
+  expect(html).toContain('<span class="message-link-compact" aria-hidden="true">latch-code/latch#92</span>')
+  expect(html).toContain(`<span class="prompt-chip-token">${issue}</span>`)
+  expect(html).toContain('<span class="message-link-compact" aria-hidden="true">review.example.org/…/00000000-11…333-444444444444</span>')
+  expect(html).toContain(`<span class="prompt-chip-token">${longUrl}</span>`)
+  expect(html).toContain(
+    '<code class="user-inline-code message-color-code"><span class="message-color-head"><span class="message-color-swatch" style="background-color:#6b9bfa" aria-hidden="true"></span>#6b9bfa</span></code>',
+  )
+  expect(html).toContain('<code class="user-inline-code">curl https://github.com/org/repo</code>')
+  expect(html).not.toContain('href="https://github.com/org/repo"')
 })
 
 it('keeps malformed addresses, credentials and non-web schemes as text', () => {

@@ -45,6 +45,8 @@ export function TextPreview({
   text,
   path,
   line = 1,
+  endLine,
+  highlightRange = false,
   lineRequest,
   readingLine,
   sensitive = false,
@@ -53,6 +55,8 @@ export function TextPreview({
   text: string
   path?: string
   line?: number
+  endLine?: number
+  highlightRange?: boolean
   /** A new value asks for `line` again, so choosing the same line twice comes back to it. */
   lineRequest?: unknown
   readingLine?: RefObject<number | null>
@@ -216,14 +220,18 @@ export function TextPreview({
         </div>
       )}
       <pre ref={content} className="file-text" data-wrap={wrap ? '' : undefined} tabIndex={0}>
-        {lines.slice(start, start + 200).map((text, index) => (
-          <span className="file-text-line" key={start + index}>
-            <span className="file-line-number" aria-hidden="true">
-              {start + index + 1}
+        {lines.slice(start, start + 200).map((text, index) => {
+          const lineNumber = start + index + 1
+          const inTargetRange = highlightRange && lineNumber >= line && lineNumber <= Math.max(line, endLine ?? line)
+          return (
+            <span className="file-text-line" data-target-line={inTargetRange ? '' : undefined} key={start + index}>
+              <span className="file-line-number" aria-hidden="true">
+                {lineNumber}
+              </span>
+              <code>{text ? <SyntaxLine text={text} tokens={tokens?.[start + index]} /> : ' '}</code>
             </span>
-            <code>{text ? <SyntaxLine text={text} tokens={tokens?.[start + index]} /> : ' '}</code>
-          </span>
-        ))}
+          )
+        })}
       </pre>
       {lines.length > 200 && (
         <div className="file-preview-controls file-text-pages">

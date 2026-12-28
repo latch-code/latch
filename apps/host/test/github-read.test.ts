@@ -10,9 +10,12 @@ import {
   GITHUB_STATUS_FRESH_MS,
   GITHUB_STATUS_MS,
   GitHubCli,
+  GitHubLinkSummaryCache,
   GitHubRuns,
   ISSUE_JQ,
   PR_JQ,
+  citedGitHubSummaryKeys,
+  filterCitedSummaryTargets,
   githubReadGrant,
   namedGitHubItems,
   parseAuthStatus,
@@ -357,5 +360,102 @@ describe('github_read', () => {
     await expect(reading).rejects.toThrow('stopped')
     expect(Date.now() - started).toBeLessThan(4500)
     expect(await gh.calls()).toHaveLength(1)
+  })
+
+  it('caches read-only PR and issue link summaries with diff stats and redacts secrets without returning bodies', async () => {
+    const secret = `sk-ant-api03-${'x'.repeat(32)}`
+    const { gh, cli, clock } = await fakeGh({
+      prs: [
+        {
+          number: 89,
+          url: 'https://github.com/octo-org/example/pull/89',
+          title: `fix(web): draw session ${secret}`,
+          state: 'MERGED',
+          isDraft: false,
+          reviewDecision: 'APPROVED',
+          headRefName: 'fix/draw',
+          baseRefName: 'main',
+          headRefOid: 'a'.repeat(40),
+          isCrossRepository: false,
+          author: { login: 'Nirvana-Jie' },
+          additions: 35,
+          deletions: 19,
+          changedFiles: 5,
+          mergedAt: '2026-12-26T12:00:00.000Z',
+          body: 'PRIVATE_BODY_NEVER_RETURNED',
+          statusCheckRollup: [],
+          reviews: [],
+          comments: [],
+          lineComments: [],
+        },
+      ],
+      issues: [
+        {
+          number: 92,
+          title: 'Link colours vanish in mono theme',
+          state: 'CLOSED',
+          stateReason: 'COMPLETED',
+          author: { login: 'octocat' },
+          closedAt: '2026-12-27T01:00:00.000Z',
+          body: 'ISSUE_BODY_NEVER_RETURNED',
+        },
+      ],
+    })
+    const keys = citedGitHubSummaryKeys([
+      '参见 https://github.com/octo-org/example/pull/89/files?diff=split 与 https://github.com/octo-org/example/issues/92#issuecomment-1',
+    ])
+    expect([...keys]).toEqual(['github.com/octo-org/example#pull:89', 'github.com/octo-org/example#issue:92'])
+
+    const cache = new GitHubLinkSummaryCache(cli, () => clock.at)
+    const items = await cache.readBatch(
+      [
+        { host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 89 },
+        { host: 'github.com', owner: 'octo-org', name: 'example', kind: 'issue', number: 92 },
+      ],
+      new AbortController().signal,
+    )
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({
+      kind: 'pull',
+      number: 89,
+      state: 'merged',
+      reviewDecision: 'approved',
+      author: 'Nirvana-Jie',
+      additions: 35,
+      deletions: 19,
+      changedFiles: 5,
+      base: 'main',
+      head: 'fix/draw',
+    })
+    expect(items[0]!.title).not.toContain(secret)
+    expect(JSON.stringify(items)).not.toContain('PRIVATE_BODY_NEVER_RETURNED')
+    expect(JSON.stringify(items)).not.toContain('ISSUE_BODY_NEVER_RETURNED')
+    expect(items[1]).toMatchObject({
+      kind: 'issue',
+      number: 92,
+      state: 'closed',
+      stateReason: 'completed',
+      author: 'octocat',
+    })
+    const callsAfterFirst = (await gh.calls()).length
+    // Cached within TTL: zero additional gh invocations.
+    const cached = await cache.readBatch(
+      [{ host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 89 }],
+      new AbortController().signal,
+    )
+    expect(cached).toHaveLength(1)
+    expect((await gh.calls()).length).toBe(callsAfterFirst)
+
+    // Newest-first target matching finds URL #200 in the latest message even after 199 earlier citations.
+    const history = Array.from({ length: 199 }, (_, i) => `旧记录 https://github.com/octo-org/example/issues/${i + 1}`)
+    history.push('最新回合推送：https://github.com/octo-org/example/pull/89。')
+    const matched = filterCitedSummaryTargets(
+      [
+        { host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 89 },
+        { host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 999 },
+      ],
+      history,
+    )
+    expect(matched).toEqual([{ host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 89 }])
   })
 })

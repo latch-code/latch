@@ -181,13 +181,41 @@ if (command === 'repo' && sub === 'view') {
   const issue = (state.issues ?? []).find(item => String(item.number) === positional[2])
   if (!issue) fail(`GraphQL: Could not resolve to an Issue with the number of ${positional[2]}. (repository.issue)`)
   if (option('jq') === undefined) fail('fake gh: issue view is answered only with --jq')
-  out(JSON.stringify(itemOf(issue, false)))
+  if ((option('json') ?? '').includes('stateReason'))
+    out(
+      JSON.stringify({
+        number: issue.number,
+        title: (issue.title ?? '').slice(0, 300),
+        state: issue.state,
+        stateReason: issue.stateReason ?? null,
+        author: issue.author?.login ?? null,
+        updatedAt: issue.closedAt ?? issue.updatedAt ?? null,
+      }),
+    )
+  else out(JSON.stringify(itemOf(issue, false)))
 } else if (command === 'pr' && sub === 'view') {
   const pr = state.prs.find(item => String(item.number) === positional[2])
   if (!pr) fail(`GraphQL: Could not resolve to a PullRequest with the number of ${positional[2]}. (repository.pullRequest)`)
   if (state.readDelayMs) await new Promise(resolve => setTimeout(resolve, state.readDelayMs))
   // No exit after writing: on macOS a pipe is written asynchronously, and exiting would cut a long answer.
   if (option('jq') !== undefined && (option('json') ?? '').startsWith('number,title,state,author,')) out(JSON.stringify(itemOf(pr, true)))
+  else if (option('jq') !== undefined && (option('json') ?? '').startsWith('number,title,state,isDraft,'))
+    out(
+      JSON.stringify({
+        number: pr.number,
+        title: (pr.title ?? '').slice(0, 300),
+        state: pr.state,
+        isDraft: pr.isDraft,
+        reviewDecision: pr.reviewDecision || null,
+        author: pr.author?.login ?? null,
+        additions: pr.additions ?? null,
+        deletions: pr.deletions ?? null,
+        changedFiles: pr.changedFiles ?? null,
+        base: pr.baseRefName ?? null,
+        head: pr.headRefName ?? null,
+        updatedAt: pr.mergedAt ?? pr.updatedAt ?? null,
+      }),
+    )
   // The discussion as the Host's --jq keeps it: the newest 100 of each, and how many there are.
   else if (option('jq') !== undefined && option('json') === 'reviews,comments')
     out(

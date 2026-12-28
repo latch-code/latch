@@ -514,12 +514,15 @@ import {
   webSearchUpdateSchema,
 } from './web-search.ts'
 import {
+  filterCitedSummaryTargets,
   GITHUB_READ_DEFINITION,
   GITHUB_READ_TOOL,
   GitHubCli,
+  GitHubLinkSummaryCache,
   GitHubRuns,
   githubReadGrant,
   namedGitHubItems,
+  normalizeSummaryTarget,
   parseGitHubRead,
   readGitHubItem,
   type GitHubCliOptions,
@@ -3441,6 +3444,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const githubRevocations = new Map<string, symbol>()
     const externalProjectReadRevocations = new Map<string, symbol>()
     const githubCli = new GitHubCli(options.githubCli, now)
+    const githubLinkSummaries = new GitHubLinkSummaryCache(githubCli, now)
     const githubRuns = new GitHubRuns()
     /** How the runtime classed each `github_read` call it is about to run, by session and arguments. */
     const githubClassified = new Map<string, 'R0' | 'R2'>()
@@ -18134,6 +18138,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         pinnedDefaults: true,
         worktreeLifecycle: true,
         extensions: true,
+        githubLinkSummaries: true,
         ...routes.features(caller),
       }
     }
@@ -24745,6 +24750,60 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/github/wakes' && method === 'GET') {
         agentAccess(caller)
         json(res, (githubWakes?.status() ?? { failing: [], skipped: [] }) satisfies GitHubWakeStatus)
+        return true
+      }
+      if (path === '/link/api/github/link-summaries' && method === 'POST') {
+        requireDevice(caller)
+        agentAccess(caller)
+        limits.files.take(caller.device.id)
+        const input = z
+          .strictObject({
+            sessionId: z.string().min(1).max(256).optional(),
+            roomId: z.string().min(1).max(256).optional(),
+            items: z
+              .array(
+                z.strictObject({
+                  host: z.string().min(1).max(253),
+                  owner: z.string().min(1).max(100),
+                  name: z.string().min(1).max(100),
+                  kind: z.enum(['pull', 'issue']),
+                  number: z.number().int().min(1).max(999_999_999),
+                }),
+              )
+              .min(1)
+              .max(16),
+          })
+          .refine(value => (value.sessionId !== undefined) !== (value.roomId !== undefined), '请指定一个会话或聊天室。')
+          .parse(await jsonBody(req, CONFIG_BODY_LIMIT))
+        const candidates = input.items.map(normalizeSummaryTarget).filter((item): item is NonNullable<typeof item> => item !== undefined)
+        let allowed: typeof candidates = []
+        if (candidates.length > 0) {
+          if (input.sessionId !== undefined) {
+            const detail = await hub!.detail(input.sessionId)
+            const texts = detail.messages.map(message => message.text)
+            if (detail.summary.wake?.url) texts.push(detail.summary.wake.url)
+            allowed = filterCitedSummaryTargets(candidates, texts)
+          } else {
+            const room = agentRooms?.get(input.roomId!)
+            if (!room) throw new AppError(404, 'room-not-found', '找不到这个聊天室。')
+            allowed = filterCitedSummaryTargets(
+              candidates,
+              room.messages.map(message => message.text),
+            )
+          }
+        }
+        agentAccess(caller)
+        const controller = new AbortController()
+        const onClose = () => controller.abort()
+        res.once('close', onClose)
+        let items: Awaited<ReturnType<typeof githubLinkSummaries.readBatch>> = []
+        try {
+          items = allowed.length ? await githubLinkSummaries.readBatch(allowed, controller.signal) : []
+        } finally {
+          res.off('close', onClose)
+        }
+        agentAccess(caller)
+        json(res, { items, observedAt: new Date(now()).toISOString() })
         return true
       }
       if (path === '/link/api/web-search' && method === 'GET') {

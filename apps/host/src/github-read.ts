@@ -5,15 +5,20 @@ import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
   githubHostName,
+  githubItemSummaryKey,
   githubItemsInText,
   githubLogin,
   githubRepoKey,
   parseGitHubItemUrl,
+  parseGitHubLinkUrl,
   parseGitHubRepo,
   sameGitHubRepo,
   type GitHubCliHost,
   type GitHubCliStatus,
+  type GitHubIssueReason,
   type GitHubItemRef,
+  type GitHubItemSummary,
+  type GitReviewDecision,
 } from '@latch-code/protocol'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { runAsYou, signal as signalGroup } from './git-delivery.ts'
@@ -509,4 +514,268 @@ function bounded(text: string): string {
   // Back to the start of a UTF-8 character.
   while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--
   return `${bytes.subarray(0, end).toString('utf8')}${marker}`
+}
+
+const SUMMARY_PR_FIELDS =
+  'number,title,state,isDraft,reviewDecision,author,additions,deletions,changedFiles,baseRefName,headRefName,updatedAt,mergedAt'
+const SUMMARY_PR_JQ =
+  '{number, title: ((.title // "")[:300]), state, isDraft, reviewDecision, author: (.author.login // null), additions, deletions, changedFiles, base: (.baseRefName // null), head: (.headRefName // null), updatedAt: (.mergedAt // .updatedAt // null)}'
+const SUMMARY_ISSUE_FIELDS = 'number,title,state,stateReason,author,updatedAt,closedAt'
+const SUMMARY_ISSUE_JQ =
+  '{number, title: ((.title // "")[:300]), state, stateReason, author: (.author.login // null), updatedAt: (.closedAt // .updatedAt // null)}'
+const SUMMARY_TIMEOUT_MS = 10_000
+const SUMMARY_TTL_MS = 5 * 60_000
+const SUMMARY_MISS_TTL_MS = 60_000
+const SUMMARY_CACHE_MAX = 256
+const SUMMARY_CONCURRENCY = 2
+const SUMMARY_URL_SCAN =
+  /https:\/\/[A-Za-z0-9.-]{1,253}\/[A-Za-z0-9_-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/(?:issues|pull)\/[1-9]\d{0,8}(?![\d])/giu
+const SUMMARY_SCAN_CHAR_BUDGET = 2_000_000
+
+const summaryView = z.object({
+  number: z.number().int().positive(),
+  title: text(500),
+  state: text(40),
+  isDraft: z.boolean().nullish(),
+  stateReason: text(40),
+  reviewDecision: text(40),
+  author: login,
+  additions: z.number().int().min(0).max(100_000_000).nullish(),
+  deletions: z.number().int().min(0).max(100_000_000).nullish(),
+  changedFiles: z.number().int().min(0).max(1_000_000).nullish(),
+  base: text(300),
+  head: text(300),
+  updatedAt: text(60),
+})
+
+const SUMMARY_STATE: Record<string, GitHubItemSummary['state']> = {
+  OPEN: 'open',
+  CLOSED: 'closed',
+  MERGED: 'merged',
+}
+const SUMMARY_REASON: Record<string, GitHubIssueReason> = {
+  COMPLETED: 'completed',
+  NOT_PLANNED: 'not-planned',
+  REOPENED: 'reopened',
+  DUPLICATE: 'duplicate',
+}
+const SUMMARY_DECISION: Record<string, GitReviewDecision> = {
+  APPROVED: 'approved',
+  CHANGES_REQUESTED: 'changes-requested',
+  REVIEW_REQUIRED: 'review-required',
+}
+
+export type SummaryItemTarget = GitHubItemRef & { kind: 'pull' | 'issue' }
+
+/** Collects canonical `githubItemSummaryKey` values for every GitHub PR or issue URL cited across `texts` (newest first). */
+export function citedGitHubSummaryKeys(texts: Iterable<string>): Set<string> {
+  const list = Array.isArray(texts) ? texts : [...texts]
+  const keys = new Set<string>()
+  let budget = SUMMARY_SCAN_CHAR_BUDGET
+  for (let index = list.length - 1; index >= 0 && budget > 0; index--) {
+    const source = list[index]
+    if (!source || !source.includes('://')) continue
+    const slice = source.length > budget ? source.slice(source.length - budget) : source
+    budget -= slice.length
+    for (const match of slice.matchAll(SUMMARY_URL_SCAN)) {
+      const parsed = parseGitHubLinkUrl(match[0])
+      if (parsed && (parsed.kind === 'pull' || parsed.kind === 'issue')) {
+        keys.add(githubItemSummaryKey(parsed))
+        if (keys.size >= 128) return keys
+      }
+    }
+  }
+  return keys
+}
+
+/**
+ * Filters `targets` down to those actually cited across `texts`, scanning from newest text to oldest with a bounded
+ * character budget and stopping as soon as every requested target is accounted for.
+ */
+export function filterCitedSummaryTargets(targets: readonly SummaryItemTarget[], texts: readonly string[]): SummaryItemTarget[] {
+  if (!targets.length || !texts.length) return []
+  const wanted = new Map<string, SummaryItemTarget>()
+  for (const target of targets) {
+    const key = githubItemSummaryKey(target)
+    if (!wanted.has(key)) wanted.set(key, target)
+  }
+  const matched = new Set<string>()
+  let budget = SUMMARY_SCAN_CHAR_BUDGET
+  for (let index = texts.length - 1; index >= 0 && budget > 0 && matched.size < wanted.size; index--) {
+    const source = texts[index]
+    if (!source || !source.includes('://')) continue
+    const slice = source.length > budget ? source.slice(source.length - budget) : source
+    budget -= slice.length
+    for (const match of slice.matchAll(SUMMARY_URL_SCAN)) {
+      const parsed = parseGitHubLinkUrl(match[0])
+      if (!parsed || (parsed.kind !== 'pull' && parsed.kind !== 'issue')) continue
+      const key = githubItemSummaryKey(parsed)
+      if (wanted.has(key)) {
+        matched.add(key)
+        if (matched.size >= wanted.size) break
+      }
+    }
+  }
+  return targets.filter(target => matched.has(githubItemSummaryKey(target)))
+}
+
+export function normalizeSummaryTarget(raw: {
+  host: string
+  owner: string
+  name: string
+  kind: 'pull' | 'issue'
+  number: number
+}): SummaryItemTarget | undefined {
+  const repo = parseGitHubRepo(`${raw.host.toLowerCase()}/${raw.owner}/${raw.name}`)
+  if (!repo || !Number.isSafeInteger(raw.number) || raw.number < 1) return undefined
+  return { ...repo, kind: raw.kind, number: raw.number }
+}
+
+/**
+ * Bounded read-only cache of GitHub PR and issue card metadata via the person's own `gh`.
+ * Never writes, never reads bodies or comments, never logs outputs, and returns empty when `gh` is unavailable.
+ */
+export class GitHubLinkSummaryCache {
+  private readonly entries = new Map<string, { value: GitHubItemSummary | null; expiresAt: number }>()
+  private readonly inflight = new Map<string, Promise<GitHubItemSummary | null>>()
+  private active = 0
+  private readonly queue: Array<() => void> = []
+
+  constructor(
+    private readonly cli: Pick<GitHubCli, 'status' | 'run'>,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  async readBatch(items: readonly SummaryItemTarget[], signal: AbortSignal): Promise<GitHubItemSummary[]> {
+    if (!items.length || signal.aborted) return []
+    const unique: SummaryItemTarget[] = []
+    const seen = new Set<string>()
+    for (const item of items) {
+      const key = githubItemSummaryKey(item)
+      if (seen.has(key)) continue
+      seen.add(key)
+      unique.push(item)
+      if (unique.length >= 16) break
+    }
+    const now = this.now()
+    const needFetch = unique.some(item => {
+      const cached = this.entries.get(githubItemSummaryKey(item))
+      return !cached || cached.expiresAt <= now
+    })
+    if (needFetch) {
+      const status = await this.cli.status()
+      if (status.gh !== 'ready' || signal.aborted) {
+        return unique.flatMap(item => {
+          const cached = this.entries.get(githubItemSummaryKey(item))
+          return cached && cached.expiresAt > this.now() && cached.value ? [cached.value] : []
+        })
+      }
+    }
+    const settled = await Promise.all(unique.map(item => this.readOne(item, signal)))
+    return settled.filter((value): value is GitHubItemSummary => value !== null)
+  }
+
+  private async readOne(item: SummaryItemTarget, signal: AbortSignal): Promise<GitHubItemSummary | null> {
+    const key = githubItemSummaryKey(item)
+    const now = this.now()
+    const cached = this.entries.get(key)
+    if (cached && cached.expiresAt > now) {
+      this.entries.delete(key)
+      this.entries.set(key, cached)
+      return cached.value
+    }
+    let pending = this.inflight.get(key)
+    if (!pending) {
+      pending = this.withSlot(async () => {
+        const callSignal = AbortSignal.timeout(SUMMARY_TIMEOUT_MS)
+        const args =
+          item.kind === 'pull'
+            ? ['pr', 'view', String(item.number), '--repo', repoArgument(item), '--json', SUMMARY_PR_FIELDS, '--jq', SUMMARY_PR_JQ]
+            : ['issue', 'view', String(item.number), '--repo', repoArgument(item), '--json', SUMMARY_ISSUE_FIELDS, '--jq', SUMMARY_ISSUE_JQ]
+        const outcome = await this.cli.run(args, callSignal).catch(() => undefined)
+        const parsed = outcome && outcome.code === 0 && !outcome.timedOut ? parseSummaryStdout(item, outcome.stdout) : null
+        this.store(key, parsed)
+        return parsed
+      }).finally(() => {
+        this.inflight.delete(key)
+      })
+      this.inflight.set(key, pending)
+    }
+    if (signal.aborted) return null
+    let onAbort: (() => void) | undefined
+    return Promise.race([
+      pending,
+      new Promise<null>(resolve => {
+        onAbort = () => resolve(null)
+        signal.addEventListener('abort', onAbort, { once: true })
+      }),
+    ]).finally(() => {
+      if (onAbort) signal.removeEventListener('abort', onAbort)
+    })
+  }
+
+  private store(key: string, value: GitHubItemSummary | null): void {
+    this.entries.delete(key)
+    this.entries.set(key, { value, expiresAt: this.now() + (value ? SUMMARY_TTL_MS : SUMMARY_MISS_TTL_MS) })
+    while (this.entries.size > SUMMARY_CACHE_MAX) {
+      const oldest = this.entries.keys().next().value
+      if (oldest === undefined) break
+      this.entries.delete(oldest)
+    }
+  }
+
+  private async withSlot<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active >= SUMMARY_CONCURRENCY) {
+      await new Promise<void>(resolve => {
+        this.queue.push(resolve)
+      })
+    }
+    this.active++
+    try {
+      return await task()
+    } finally {
+      this.active--
+      this.queue.shift()?.()
+    }
+  }
+}
+
+function parseSummaryStdout(item: SummaryItemTarget, stdout: string): GitHubItemSummary | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  const result = summaryView.safeParse(raw)
+  if (!result.success || result.data.number !== item.number) return null
+  const view = result.data
+  const title = redactKnownSecrets(line(view.title, 240))
+  if (!title) return null
+  const state = (view.state ? SUMMARY_STATE[view.state.toUpperCase()] : undefined) ?? 'open'
+  const reason = view.stateReason ? SUMMARY_REASON[view.stateReason.toUpperCase()] : undefined
+  const decision = view.reviewDecision ? SUMMARY_DECISION[view.reviewDecision.toUpperCase()] : undefined
+  const author = view.author && githubLogin(view.author) ? view.author : undefined
+  const base = view.base ? redactKnownSecrets(line(view.base, 120)) : undefined
+  const head = view.head ? redactKnownSecrets(line(view.head, 120)) : undefined
+  const updatedAt = view.updatedAt && !Number.isNaN(Date.parse(view.updatedAt)) ? view.updatedAt : undefined
+  return {
+    host: item.host,
+    owner: item.owner,
+    name: item.name,
+    kind: item.kind,
+    number: item.number,
+    title,
+    state,
+    ...(item.kind === 'pull' && view.isDraft ? { draft: true } : {}),
+    ...(reason ? { stateReason: reason } : {}),
+    ...(decision ? { reviewDecision: decision } : {}),
+    ...(author ? { author } : {}),
+    ...(typeof view.additions === 'number' ? { additions: view.additions } : {}),
+    ...(typeof view.deletions === 'number' ? { deletions: view.deletions } : {}),
+    ...(typeof view.changedFiles === 'number' ? { changedFiles: view.changedFiles } : {}),
+    ...(base ? { base } : {}),
+    ...(head ? { head } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  }
 }

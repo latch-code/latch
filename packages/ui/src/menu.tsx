@@ -36,6 +36,7 @@ import {
   firstMeaningful,
   HOLD_MS,
   HOLD_SLOP,
+  LayerClose,
   mergeRefs,
   nextIndex,
   onAnchorScrolled,
@@ -253,9 +254,6 @@ function useContextGesture(
     }
   }, [enabled])
 }
-
-/** Closes the layer something is shown in, giving focus back to its trigger; outside a layer it does nothing. */
-const LayerClose = createContext<() => void>(() => {})
 
 /** Inside a menu's list, where the arrow keys move between items (a footer row is one of them). */
 export const InMenu = createContext(false)
