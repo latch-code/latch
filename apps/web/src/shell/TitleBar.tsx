@@ -100,7 +100,6 @@ export function TitleBar({
     startNew,
     goEntry,
     snapshot,
-    openApprovals,
     needsYou,
     needsYouHere,
     setTitleSlot,
@@ -260,10 +259,7 @@ export function TitleBar({
                   label={COPY.waiting(waiting)}
                   icon={InboxGlyph}
                   badge={<Count tone="warn" value={waiting} from={waitingBefore} />}
-                  // Straight to the oldest request of a conversation here; whatever else waits is on its own page.
-                  onClick={() => {
-                    if (!openApprovals()) shell.visitInbox()
-                  }}
+                  onClick={() => shell.visitInbox()}
                 />
               )}
             </div>

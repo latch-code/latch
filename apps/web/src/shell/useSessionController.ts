@@ -114,7 +114,7 @@ import { mayReadAhead, privateSession } from './frontSession.ts'
 import { sessionMenuSections, type BoardMarkActions, type SessionPatch } from '../sessionMenu.ts'
 import { askJoinItem, leaveItem } from '../board/ItemPageJoin.tsx'
 import { codeSession, itemOfSession } from '../board/items.ts'
-import { isUnread, markSeen, markUnread, inAttention, waitsOnYou, projectOf, projectForCoordinator } from '../sessions.ts'
+import { isUnread, markSeen, markUnread, projectOf, projectForCoordinator } from '../sessions.ts'
 import { useNewContentMark, useReadingPosition } from '../core/useReadingPosition.ts'
 import { useWindowedReading } from '../hooks/useWindowedReading.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
@@ -1662,28 +1662,6 @@ export function useSessionController({
     }
   }, [openBlocking, stopBlocking, snapshot, api])
   const { reveal, jumpToLatest } = reading
-  /** The session that waits longest: its oldest request, or a run still waiting for another kind of input. False: none here. */
-  const openApprovals = () => {
-    const reachable = (id: string) => !hiddenBackingIds.has(id) || !!projectForCoordinator(snapshot, id)
-    const oldest = snapshot.approvals
-      .filter(approval => reachable(approval.sessionId))
-      .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
-    if (oldest) {
-      openApproval(oldest.sessionId, oldest.id)
-      return true
-    }
-    const awaiting = snapshot.tasks
-      .filter(task => reachable(task.id) && waitsOnYou(task))
-      .toSorted((a, b) => (a.live?.lastEventAt ?? '').localeCompare(b.live?.lastEventAt ?? ''))[0]
-    // Else the newest session the Host keeps in 需要你: a failure not yet opened, results not yet checked.
-    const settled = snapshot.tasks
-      .filter(task => !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && !task.personal && inAttention(task))
-      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
-    const next = awaiting ?? settled
-    if (next) choose(next.id)
-    return next !== undefined
-  }
-
   const visibleSessionId = inFront ? selectedId : (visibleProjectSession ?? null)
   const focusedSessionId = appFocused ? visibleSessionId : null
   const focusedRoomId = appFocused ? visibleRoomId : null
@@ -3293,7 +3271,6 @@ export function useSessionController({
     reveal,
     jumpToLatest,
     newMark,
-    openApprovals,
     openApproval,
     previousApprovals,
     approvalToast,

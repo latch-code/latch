@@ -8,6 +8,7 @@ import { App } from '../src/App.tsx'
 import { pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { draftsKey } from '../src/core/sessionDrafts.ts'
+import { setPreference } from '../src/preferences.ts'
 
 vi.mock('../src/core/api.ts', async original => ({
   ...(await original<typeof import('../src/core/api.ts')>()),
@@ -653,4 +654,31 @@ it('gives an Agent nobody has talked with its first task from the first-chat inp
   expect(dialog()).toBeNull()
   expect(container!.querySelector('.agent-chat-composer')).toBeNull()
   expect(sessionStorage.getItem(`latch.selected.${location.origin}.${host.snapshot.device.id}`)).toBe('chat')
+})
+
+it('leads from the number in the title row to the list it counts, not to one of its conversations', async () => {
+  wideViewport()
+  // The classic layout with its sidebar shut: nothing else on screen says what waits.
+  setPreference('classicNavigation', true)
+  setPreference('sidebar', { collapsed: true })
+  const waits = { card: true, group: 'attention', settle: 'run' } as const
+  const { host } = await mountApp(
+    [
+      summary('failed', { status: 'failed', board: { ...waits, reason: 'failed' } }),
+      summary('asks', { status: 'waiting-approval', board: { ...waits, reason: 'approval' } }),
+      summary('open'),
+    ],
+    'open',
+  )
+  const button = [...container!.querySelectorAll<HTMLElement>('.titlebar-shut-actions button')].find(
+    item => item.getAttribute('aria-label') === '2 items need you',
+  )
+  expect(button).toBeDefined()
+  await act(async () => button!.click())
+  await act(async () => vi.dynamicImportSettled())
+  await settle()
+  expect(container!.querySelector('.app-shell')!.getAttribute('data-inbox')).toBe('')
+  expect(container!.querySelectorAll('.inbox-list [data-inbox-host]')).toHaveLength(2)
+  // No conversation was opened over the one in hand.
+  expect(sessionStorage.getItem(`latch.selected.${location.origin}.${host.snapshot.device.id}`)).toBe('open')
 })
