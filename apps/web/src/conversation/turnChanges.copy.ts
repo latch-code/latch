@@ -9,6 +9,7 @@ export const BLOCKED_COPY = defineCopy(
       notSettled: '这一轮没有正常结束，不能撤销',
       changedSince: '之后又改过这些文件，不能撤销',
       notRetained: '这些文件的内容没有留存，不能撤销',
+      notCovered: '不在撤销范围',
     },
     redo: {
       offline: '离线时不能恢复',
@@ -16,6 +17,7 @@ export const BLOCKED_COPY = defineCopy(
       notSettled: '这一轮没有正常结束，不能恢复',
       changedSince: '之后又改过这些文件，不能恢复',
       notRetained: '这些文件的内容没有留存，不能恢复',
+      notCovered: '不在恢复范围',
     },
   },
   {
@@ -25,6 +27,7 @@ export const BLOCKED_COPY = defineCopy(
       notSettled: 'Turn didn’t finish, can’t undo',
       changedSince: 'Files changed since, can’t undo',
       notRetained: 'File contents weren’t kept, can’t undo',
+      notCovered: 'Outside undo',
     },
     redo: {
       offline: 'Can’t redo offline',
@@ -32,6 +35,7 @@ export const BLOCKED_COPY = defineCopy(
       notSettled: 'Turn didn’t finish, can’t redo',
       changedSince: 'Files changed since, can’t redo',
       notRetained: 'File contents weren’t kept, can’t redo',
+      notCovered: 'Outside redo',
     },
   },
 )

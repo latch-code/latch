@@ -1,14 +1,20 @@
 import type { FilePreview as FilePreviewBody } from '../preview/FilePreview.tsx'
 import { deferredComponent } from './DeferredContent.tsx'
 import { FileHistoryPreview } from '../preview/FileHistoryPreview.tsx'
-import { fileHistories, recordedFileHistory } from '../preview/fileHistory.ts'
+import {
+  fileHistories,
+  outsideFileHistories,
+  recordedFileHistory,
+  recordedFileHistoryForPath,
+  type FileHistory,
+} from '../preview/fileHistory.ts'
 import type { FileTab } from '../preview/useFileTabs.ts'
 import type { FileContext, FileMetadata, FileMention } from '@latch-code/protocol'
 import { FileTree } from '../preview/FileTree.tsx'
 import { fileContextKey } from '../preview/fileContext.ts'
 import type { FileQuote } from '../preview/quote.ts'
 import type { FileTreeView } from '../preview/treeFiles.ts'
-import { memo, useEffect, useId, useMemo, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   earlierFacts,
   escapeSecurityText,
@@ -34,6 +40,7 @@ import { SessionContextPanel } from '../panel/SessionContextPanel.tsx'
 import { useSessionContext } from '../panel/sessionContext.ts'
 import { appRef, offersPanelApp } from '../plugin-pages/model.ts'
 import { useWholeHistory } from '../core/sessionHistory.ts'
+import { filterEditTurnMessages } from '../panel/changes/uncoveredPaths.ts'
 
 /** The preview stack (editors, documents, sheets) loads on first use; the shell warms it when idle. */
 export const FilePreview = deferredComponent<Parameters<typeof FilePreviewBody>[0]>(
@@ -168,6 +175,7 @@ export const SessionPanels = memo(function SessionPanels({
   onRevealTurn,
   onRevealTool,
   onFileView,
+  onSelectHistory,
   fileContext,
   fileRevision,
   treeView,
@@ -242,6 +250,7 @@ export const SessionPanels = memo(function SessionPanels({
   onRevealTurn?: (messageId: string) => void
   onRevealTool?: (messageId: string) => void
   onFileView?(id: string, view: 'preview' | 'changes'): void
+  onSelectHistory?(file: FileHistory): void
   panels?: UiPanelInfo[]
   /** Format-2 isolated pages (`placement: 'panel'`) eligible for the session sidebar. */
   appPages?: AppSummary[]
@@ -328,8 +337,26 @@ export const SessionPanels = memo(function SessionPanels({
       && activeFile.target.sessionId === detail?.summary.id
       && (earlierFacts(detail).steps > 0 || earlierFacts(detail).outputs === true),
   )
-  // Only parse tool call histories when a file preview tab is actually open, memoized per detail reference.
-  const histories = useMemo(() => (activeFile && detail ? fileHistories(detail) : []), [activeFile !== undefined, detail])
+  // Only parse tool call histories when a file preview tab is actually open, memoized against edit-bearing messages so
+  // live assistant text streaming does not re-walk the session's tool history every frame.
+  const editMessagesRef = useRef<readonly TaskDetail['messages'][number][]>([])
+  const editMessages = detail ? (editMessagesRef.current = filterEditTurnMessages(detail.messages, editMessagesRef.current)) : undefined
+  const historyFoldersKey = detail ? JSON.stringify([detail.summary.id, detail.summary.folders ?? null, detail.summary.cwd ?? null]) : ''
+  const historyDetail = useMemo(
+    () => (detail && editMessages ? { summary: detail.summary, messages: editMessages as TaskDetail['messages'] } : undefined),
+    [historyFoldersKey, editMessages],
+  )
+  const histories = useMemo(
+    () => (activeFile && historyDetail ? fileHistories(historyDetail) : []),
+    [activeFile !== undefined, historyDetail],
+  )
+  const allHistories = useMemo(
+    () =>
+      activeFile?.target.view === 'changes' && historyDetail
+        ? [...histories, ...outsideFileHistories(historyDetail, histories)]
+        : histories,
+    [activeFile?.target.view, histories, historyDetail],
+  )
   const observedFiles = useMemo(() => {
     const turnStart = Math.max(0, detail?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? 0)
     return detail?.fileChanges?.files ?? detail?.messages.slice(turnStart).flatMap(message => message.outputs ?? []) ?? []
@@ -352,6 +379,9 @@ export const SessionPanels = memo(function SessionPanels({
         ? (histories.find(item => item.path === activeFile.target.reference && item.root === activeFile.target.rootId)
           ?? (detail && activeFile.diffFocus
             ? recordedFileHistory(detail, activeFile.diffFocus.messageId, activeFile.diffFocus.diffIndex)?.history
+            : undefined)
+          ?? (detail && activeFile.target.view === 'changes' && !activeFile.target.rootId
+            ? recordedFileHistoryForPath(detail, activeFile.target.reference)?.history
             : undefined))
         : undefined,
     [activeFile, histories, detail],
@@ -532,11 +562,12 @@ export const SessionPanels = memo(function SessionPanels({
         {activeFile?.target.view === 'changes' ? (
           <FileHistoryPreview
             history={history}
-            histories={histories}
+            histories={allHistories}
             expanded={expanded}
             name={activeFile.target.reference.split(/[\\/]/u).at(-1) ?? activeFile.target.reference}
             {...(activeFile.diffFocus ? { focus: activeFile.diffFocus } : {})}
             {...(activeFile.recordedOnly ? {} : { onPreview: () => onFileView?.(activeFile.id, 'preview') })}
+            {...(onSelectHistory ? { onSelectHistory } : {})}
             onExpand={() => onExpand?.()}
             {...(onRevealTool ? { onRevealTool } : {})}
           />

@@ -48,6 +48,16 @@ describe('matching a turn to its record', () => {
     expect(matched.get('u3')?.turnId).toBe('now')
     expect(matched.has('u2')).toBe(false)
   })
+
+  it('matches an opening prompt by its explicit turnId even when snapshot capture delayed startedAt', () => {
+    const explicit = turnsOf([
+      { ...prompt('u1', 0), turnId: 'r1' },
+      { ...prompt('u2', 100), turnId: 'r2' },
+    ])
+    const matched = matchTurnChanges(explicit, [record('r1', 12), record('r2', 115)])
+    expect(matched.get('u1')?.turnId).toBe('r1')
+    expect(matched.get('u2')?.turnId).toBe('r2')
+  })
 })
 
 const changed = (path: string, extra: Partial<ChangedFile> = {}): ChangedFile => ({ root: 'main', path, status: 'M', ...extra })
@@ -87,6 +97,89 @@ describe("a turn's summary", () => {
   it("takes the Host's record over anything the turn says about itself", () => {
     const summary = turnSummary(turn, list([changed('b.ts', { add: 3, del: 1, byCommand: true })]), [])
     expect(summary).toEqual({ files: [{ root: 'main', path: 'b.ts', add: 3, del: 1, byCommand: true }], add: 64, del: 8 })
+  })
+
+  it('keeps uncovered outside-folder edits alongside snapshot-covered files, and withholds line counts on secret paths', () => {
+    const mixed = turnsOf([
+      prompt('u', 0),
+      {
+        id: 't1',
+        role: 'tool',
+        text: '',
+        state: 'completed',
+        tool: { kind: 'edit', diffs: [{ path: '/project/src/app.ts', oldText: 'a\n', newText: 'b\n' }] },
+      },
+      {
+        id: 't2',
+        role: 'tool',
+        text: '',
+        state: 'completed',
+        tool: { kind: 'edit', diffs: [{ path: '/Users/me/.gemini/config/GEMINI.md', oldText: 'old\n', newText: 'old\n1\n2\n3\n4\n' }] },
+      },
+      {
+        id: 't3',
+        role: 'tool',
+        text: '',
+        state: 'completed',
+        tool: { kind: 'edit', diffs: [{ path: '/Users/me/.aws/credentials', oldText: '', newText: 'secret\n', previous: 'none' }] },
+      },
+    ])[0]!
+    const withOutside = turnSummary(
+      mixed,
+      list([changed('src/app.ts', { add: 1, del: 1 })], {
+        totals: { files: 1, add: 1, del: 1 },
+        notCovered: ['/Users/me/.gemini/config/GEMINI.md'],
+      }),
+      [],
+    )
+    expect(withOutside).toEqual({
+      files: [
+        { root: 'main', path: 'src/app.ts', add: 1, del: 1 },
+        { path: '/Users/me/.gemini/config/GEMINI.md', add: 4, del: 0 },
+      ],
+      add: 5,
+      del: 1,
+    })
+
+    const withSecret = turnSummary(
+      mixed,
+      list([changed('src/app.ts', { add: 1, del: 1 })], {
+        totals: { files: 1, add: 1, del: 1 },
+        notCovered: ['/Users/me/.aws/credentials'],
+      }),
+      [],
+    )
+    expect(withSecret).toEqual({
+      files: [{ root: 'main', path: 'src/app.ts', add: 1, del: 1 }, { path: '/Users/me/.aws/credentials' }],
+    })
+
+    const sequentialOutside = turnsOf([
+      prompt('u-seq', 1000),
+      {
+        id: 't-seq',
+        role: 'tool',
+        text: '',
+        state: 'completed',
+        tool: {
+          kind: 'edit',
+          diffs: [
+            { path: '/tmp/plan.md', previous: 'none', newText: 'one\n' },
+            { path: '/tmp/plan.md', oldText: 'one\n', newText: 'one\ntwo\n', previous: 'text' },
+            { path: '/Users/me/.codex/auth.json', oldText: '{}', newText: '{"token":"x"}' },
+          ],
+        },
+      },
+    ])[0]!
+    expect(turnSummary(sequentialOutside, list([], { totals: { files: 0, add: 0, del: 0 }, notCovered: ['/tmp/plan.md'] }), [])).toEqual({
+      files: [{ path: '/tmp/plan.md', add: 2, del: 0 }],
+      add: 2,
+      del: 0,
+    })
+    expect(
+      turnSummary(sequentialOutside, list([], { totals: { files: 0, add: 0, del: 0 }, notCovered: ['/Users/me/.codex/auth.json'] }), []),
+    ).toEqual({
+      files: [{ path: '/Users/me/.codex/auth.json' }],
+    })
   })
 
   it('without a record sums what its edits applied, and never a call its approval kept from running', () => {
@@ -191,6 +284,11 @@ describe('undo', () => {
     })
     expect(turnUndo(turn({ undo: blocked('not-settled') }), settled, rights)).toEqual({ kind: 'why', text: '这一轮没有正常结束，不能撤销' })
     expect(turnUndo(turn({ undo: blocked('no-changes') }), settled, rights)).toEqual({ kind: 'none' })
+    expect(
+      turnUndo(list([], { undo: blocked('no-changes'), notCovered: ['/Users/me/.gemini/config/GEMINI.md'] }), settled, rights),
+    ).toEqual({
+      kind: 'none',
+    })
     // An interrupted turn reads as running in the list; its own state says which.
     expect(turnUndo(turn({ running: true }), { ...settled, state: 'interrupted' }, rights)).toEqual({
       kind: 'why',

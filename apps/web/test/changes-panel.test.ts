@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { nextUnviewed, changedLineMatches, fileGroup, reviewedVersion } from '../src/panel/changes/reviewProgress.ts'
-import type { ChangedFile, ChangeList, FileChangeDetail, TurnChanges } from '@latch-code/protocol'
+import type { ChangedFile, ChangeList, FileChangeDetail, Message, TaskSummary, TurnChanges } from '@latch-code/protocol'
+import { IGNORED_CHANGE_ROOT, OUTSIDE_CHANGE_ROOT, foldUncoveredDiffs, mergeUncoveredChanges } from '../src/panel/changes/uncovered.ts'
+import { filterEditTurnMessages } from '../src/panel/changes/uncoveredPaths.ts'
 import {
   baseLabel,
   canUndoFile,
@@ -495,5 +497,228 @@ describe('review progress and search', () => {
     expect(fileGroup(file('a.generated.go'))).toBe('generated')
     expect(fileGroup(file('a.generated.go', { secret: true }))).toBe('uncounted')
     expect(fileGroup(file('README.md'))).toBe('other')
+  })
+})
+
+describe('uncovered outside-folder and snapshot-ignored edits', () => {
+  const summary: Pick<TaskSummary, 'id' | 'runId' | 'folders' | 'cwd'> = {
+    id: 'session-1',
+    runId: 'run-2',
+    cwd: '/Users/me/project',
+    folders: [{ id: 'default', path: '/Users/me/project' }],
+  }
+  const turns: TurnChanges[] = [
+    { turnId: 'run-1', startedAt: '2026-12-27T16:00:00.000Z', state: 'settled', files: 0 },
+    { turnId: 'run-2', startedAt: '2026-12-27T16:05:00.000Z', state: 'settled', files: 1 },
+  ]
+  const messages: Message[] = [
+    { id: 'u1', role: 'user', text: 'turn 1', turnId: 'run-1', createdAt: '2026-12-27T16:00:00.000Z' },
+    {
+      id: 't1',
+      role: 'tool',
+      text: '',
+      state: 'completed',
+      tool: {
+        kind: 'edit',
+        diffs: [
+          {
+            path: '/Users/me/.gemini/antigravity-cli/brain/s1/learning_proposal.md',
+            newText: 'line 1\nline 2\nline 3\n',
+            previous: 'none',
+          },
+        ],
+      },
+    },
+    { id: 'u2', role: 'user', text: 'turn 2', turnId: 'run-2', createdAt: '2026-12-27T16:05:00.000Z' },
+    {
+      id: 't2',
+      role: 'tool',
+      text: '',
+      state: 'completed',
+      tool: {
+        kind: 'edit',
+        diffs: [
+          { path: '/Users/me/project/src/index.ts', oldText: 'const a = 1\n', newText: 'const a = 2\n', previous: 'text' },
+          { path: '/Users/me/.gemini/config/GEMINI.md', oldText: 'header\n', newText: 'header\nrule 1\nrule 2\n', previous: 'text' },
+          { path: 'node_modules/pkg/index.js', oldText: 'x\n', newText: 'y\n', previous: 'text' },
+        ],
+      },
+    },
+  ]
+
+  it('surfaces recorded outside-folder diffs in a settled turn with zero snapshot changes instead of an empty state', () => {
+    const emptySnapshot: ChangeList = {
+      scope: 'turn',
+      turnId: 'run-1',
+      files: [],
+      totals: { files: 0, add: 0, del: 0 },
+      undo: { available: false, reason: 'no-changes' },
+      redo: { available: false, reason: 'not-undone' },
+      notCovered: ['/Users/me/.gemini/antigravity-cli/brain/s1/learning_proposal.md'],
+    }
+    const merged = mergeUncoveredChanges(emptySnapshot, turns, summary, messages)
+    expect(emptyState(merged.list)).toBeUndefined()
+    expect(merged.list?.totals).toEqual({ files: 1, add: 3, del: 0 })
+    expect(merged.list?.files).toEqual([
+      {
+        root: OUTSIDE_CHANGE_ROOT,
+        path: '/Users/me/.gemini/antigravity-cli/brain/s1/learning_proposal.md',
+        status: 'A',
+        add: 3,
+        del: 0,
+      },
+    ])
+    const only = merged.list!.files[0]!
+    expect(fileNote(only)).toEqual({
+      text: '在文件夹之外',
+      title: '不在会话文件夹内，仅展示工具记录的改动，不能撤销',
+    })
+    expect(canUndoFile({ kind: 'undo' }, only)).toBe(false)
+    expect(scopeAction(merged.list, turns[0], rights)).toEqual({
+      kind: 'why',
+      text: '不在撤销范围',
+    })
+    expect(turnRow(turns[0]!, new Map([['run-1', 1]]), merged.uncoveredCountByTurn.get('run-1'))).toMatchObject({
+      label: '第 1 轮',
+      meta: expect.stringMatching(/1 个文件$/u),
+    })
+    const detail = merged.uncoveredById.get(`${OUTSIDE_CHANGE_ROOT}\n${only.path}`)?.detail
+    expect(detail?.hunks?.[0]?.lines.map(line => [line.kind, line.text])).toEqual([
+      ['add', 'line 1'],
+      ['add', 'line 2'],
+      ['add', 'line 3'],
+    ])
+  })
+
+  it('merges workspace and uncovered files without duplicating workspace files or inflating undo restore counts', () => {
+    const mixedSnapshot: ChangeList = {
+      scope: 'turn',
+      turnId: 'run-2',
+      files: [file('src/index.ts', { add: 1, del: 1 })],
+      totals: { files: 1, add: 1, del: 1 },
+      undo: { available: true },
+      redo: { available: false, reason: 'not-undone' },
+      notCovered: ['/Users/me/.gemini/config/GEMINI.md', 'node_modules/pkg/index.js'],
+    }
+    const merged = mergeUncoveredChanges(mixedSnapshot, turns, summary, messages)
+    const sorted = merged.list!.files.toSorted(compareFiles)
+    expect(sorted.map(item => [item.root, item.path, item.add, item.del])).toEqual([
+      ['default', 'src/index.ts', 1, 1],
+      [IGNORED_CHANGE_ROOT, 'node_modules/pkg/index.js', 1, 1],
+      [OUTSIDE_CHANGE_ROOT, '/Users/me/.gemini/config/GEMINI.md', 2, 0],
+    ])
+    expect(merged.list?.totals).toEqual({ files: 3, add: 4, del: 2 })
+    expect(fileNote(sorted[1]!)?.text).toBe('不在快照范围')
+    expect(fileNote(sorted[2]!)?.text).toBe('在文件夹之外')
+    expect(canUndoFile({ kind: 'undo' }, sorted[0]!)).toBe(true)
+    expect(canUndoFile({ kind: 'undo' }, sorted[1]!)).toBe(false)
+    expect(canUndoFile({ kind: 'undo' }, sorted[2]!)).toBe(false)
+    expect(undoWarning(merged.list!)).toEqual({
+      restore: 1,
+      remove: 0,
+      missed: [
+        { path: '/Users/me/.gemini/config/GEMINI.md', why: '在文件夹之外或被忽略' },
+        { path: 'node_modules/pkg/index.js', why: '在文件夹之外或被忽略' },
+      ],
+    })
+    const tree = treeRows(sorted, new Set(), new Map([['default', 'project']]))
+    expect(tree.filter(row => row.kind === 'folder' && row.depth === 0).map(row => row.name)).toEqual([
+      'project',
+      '不在快照范围',
+      '文件夹之外',
+    ])
+  })
+
+  it('folds sequential whole-file edits while preserving disjoint snippet edits, secret redaction and missing-diff notices', () => {
+    expect(
+      foldUncoveredDiffs([
+        { path: '/tmp/a.md', previous: 'none', newText: 'one\n' },
+        { path: '/tmp/a.md', oldText: 'one\n', newText: 'one\ntwo\n', previous: 'text' },
+      ]),
+    ).toEqual([{ path: '/tmp/a.md', previous: 'none', newText: 'one\ntwo\n' }])
+
+    const disjoint = foldUncoveredDiffs([
+      { path: '/tmp/b.md', oldText: 'alpha\n', newText: 'ALPHA\n', previous: 'text' },
+      { path: '/tmp/b.md', oldText: 'omega\n', newText: 'OMEGA\n', previous: 'text' },
+    ])
+    expect(disjoint).toHaveLength(2)
+
+    const secretAndMissing = mergeUncoveredChanges(
+      {
+        scope: 'turn',
+        turnId: 'older-run',
+        files: [],
+        totals: { files: 0, add: 0, del: 0 },
+        undo: { available: false, reason: 'no-changes' },
+        notCovered: ['/Users/me/.ssh/id_ed25519', '/Users/me/notes/unpaged.md'],
+      },
+      [{ turnId: 'older-run', startedAt: '2026-12-27T15:00:00.000Z', state: 'settled', files: 0 }],
+      summary,
+      messages,
+    )
+    expect(secretAndMissing.needsOlderTurns).toBe(true)
+    expect(secretAndMissing.list?.files).toEqual([
+      { root: OUTSIDE_CHANGE_ROOT, path: '/Users/me/.ssh/id_ed25519', status: 'M', secret: true },
+      { root: OUTSIDE_CHANGE_ROOT, path: '/Users/me/notes/unpaged.md', status: 'M' },
+    ])
+    expect(fileNote(secretAndMissing.list!.files[0]!)).toEqual({
+      text: '可能含密钥，只列路径',
+      title: '在文件夹之外',
+    })
+    expect(secretAndMissing.uncoveredById.get(`${OUTSIDE_CHANGE_ROOT}\n/Users/me/notes/unpaged.md`)?.missingDiff).toBe(true)
+  })
+
+  it('keeps outside files sharing a basename with workspace files, expands ~/ against inferred home, and preserves message slice identity while streaming', () => {
+    const namesakeMessages: Message[] = [
+      { id: 'u1', role: 'user', text: 'edit both readmes', turnId: 'run-readme', createdAt: '2026-12-27T16:20:00.000Z' },
+      {
+        id: 't1',
+        role: 'tool',
+        text: '',
+        state: 'completed',
+        tool: {
+          kind: 'edit',
+          diffs: [
+            { path: '~/project/README.md', oldText: 'old\n', newText: 'new\n', previous: 'text' },
+            { path: '/tmp/outside/README.md', previous: 'none', newText: 'outside readme\n' },
+          ],
+        },
+      },
+    ]
+    const sessionList: ChangeList = {
+      scope: 'session',
+      files: [file('README.md', { add: 1, del: 1 })],
+      totals: { files: 1, add: 1, del: 1 },
+    }
+    const mergedSession = mergeUncoveredChanges(
+      sessionList,
+      [{ turnId: 'run-readme', startedAt: '2026-12-27T16:20:00.100Z', state: 'settled', files: 1 }],
+      summary,
+      namesakeMessages,
+    )
+    expect(mergedSession.list?.files.map(item => [item.root, item.path])).toEqual([
+      ['default', 'README.md'],
+      [OUTSIDE_CHANGE_ROOT, '/tmp/outside/README.md'],
+    ])
+
+    const rootTree = treeRows(
+      [
+        { root: OUTSIDE_CHANGE_ROOT, path: '/root.md', status: 'M' },
+        { root: OUTSIDE_CHANGE_ROOT, path: '/etc/hosts.txt', status: 'M' },
+      ],
+      new Set(),
+    )
+    expect(rootTree.filter(row => row.kind === 'folder').map(row => row.name)).toEqual(['/', '/etc'])
+
+    const initialSlice = filterEditTurnMessages(namesakeMessages)
+    const afterStreamingText = filterEditTurnMessages(
+      [
+        ...namesakeMessages,
+        { id: 'a1', role: 'assistant', text: 'streaming chunk 1...' },
+        { id: 't-read', role: 'tool', text: '', state: 'completed', tool: { kind: 'read', title: 'Read package.json' } },
+      ],
+      initialSlice,
+    )
+    expect(afterStreamingText).toBe(initialSlice)
   })
 })

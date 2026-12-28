@@ -1,7 +1,8 @@
-import type { ChangedFile, ChangeList, ChangeReceipt, FileChange, Message, TurnChanges, UndoBlock } from '@latch-code/protocol'
+import type { ChangedFile, ChangeList, ChangeReceipt, FileChange, FileDiff, Message, TurnChanges, UndoBlock } from '@latch-code/protocol'
 import { parseTime } from '../core/hostClock.ts'
 import { appliedDiffs, type Turn } from '../conversation.ts'
 import { diffCounts } from '../diff.ts'
+import { foldUncoveredDiffs, foldedDiffSummary, isSecretUncoveredPath, normalizeUncoveredPath } from '../panel/changes/uncoveredPaths.ts'
 import { BLOCKED_COPY, TURN_CHANGES_COPY } from './turnChanges.copy.ts'
 
 /*
@@ -28,6 +29,19 @@ export function matchTurnChanges(turns: readonly Turn[], records: readonly TurnC
   }
   const matched = new Map<string, TurnChanges>()
   for (const [key, list] of found) if (list.length === 1) matched.set(key, list[0]!)
+  // An explicit `Message.turnId` on the opening prompt settles the match even when a large snapshot walk delayed `startedAt`.
+  const byTurnId = new Map<string, Turn[]>()
+  for (const turn of turns) {
+    const id = turn.user?.turnId
+    if (id) byTurnId.set(id, [...(byTurnId.get(id) ?? []), turn])
+  }
+  for (const record of records) {
+    const named = byTurnId.get(record.turnId)
+    if (named?.length !== 1) continue
+    const target = named[0]!
+    for (const [key, existing] of matched) if (existing === record && key !== target.key) matched.delete(key)
+    matched.set(target.key, record)
+  }
   // The latest turn is named outright, which settles it whatever the times say.
   const latestRecord = latestRunId === undefined ? undefined : records.find(record => record.turnId === latestRunId)
   const latestTurn = turns.at(-1)
@@ -84,12 +98,62 @@ function editedFiles(replies: readonly Message[]): SummaryFile[] {
   return [...byPath.values()]
 }
 
+function foldedUncoveredFiles(replies: readonly Message[]): Map<string, SummaryFile> {
+  const byKey = new Map<string, { path: string; diffs: FileDiff[] }>()
+  for (const message of replies) {
+    if (message.role !== 'tool') continue
+    for (const diff of appliedDiffs(message)) {
+      if (!diff.path) continue
+      const key = normalizeUncoveredPath(diff.path) ?? diff.path
+      const group = byKey.get(key)
+      if (group) group.diffs.push(diff)
+      else byKey.set(key, { path: diff.path, diffs: [diff] })
+    }
+  }
+  const summaries = new Map<string, SummaryFile>()
+  for (const [key, { path, diffs }] of byKey) {
+    if (isSecretUncoveredPath(path)) {
+      summaries.set(key, { path })
+    } else {
+      const { add, del } = foldedDiffSummary(foldUncoveredDiffs(diffs))
+      summaries.set(key, { path, add, del })
+    }
+  }
+  return summaries
+}
+
 /** The query that lists one recorded turn's files, as its card and whatever reads ahead of it both ask. */
 export const turnListSearch = (turnId: string) => new URLSearchParams({ scope: 'turn', turn: turnId }).toString()
 
 /** Files the turn changed: from the Host's record when there is one, else its tools' edits and the watched changes. */
 export function turnSummary(turn: Turn, list: ChangeList | undefined, outputs: readonly FileChange[]): TurnSummary {
-  if (list) return fromList(list)
+  if (list) {
+    const base = fromList(list)
+    if (!list.notCovered?.length) return base
+    const edits = foldedUncoveredFiles(turn.replies)
+    if (!edits.size) return base
+    const covered = new Set(list.files.map(file => file.path))
+    const extra: SummaryFile[] = []
+    for (const path of list.notCovered) {
+      if (covered.has(path)) continue
+      const key = normalizeUncoveredPath(path) ?? path
+      const edit = edits.get(key)
+      if (!edit) continue
+      extra.push(isSecretUncoveredPath(path) ? { path } : { ...edit, path })
+    }
+    if (!extra.length) return base
+    const files = [...base.files, ...extra]
+    const counted = files.every(file => file.add !== undefined)
+    return {
+      files,
+      ...(counted
+        ? {
+            add: (base.add ?? 0) + extra.reduce((sum, file) => sum + (file.add ?? 0), 0),
+            del: (base.del ?? 0) + extra.reduce((sum, file) => sum + (file.del ?? 0), 0),
+          }
+        : {}),
+    }
+  }
   // Most agents name a file from the disk's root and the watched folders from their own: each edit takes one watched file.
   // The longest name that fits is the one meant, so a file is not taken for its namesake higher up. Where two folders
   // have a file of that name the edit still counts once, under its own name: which folder it is in is not known here.

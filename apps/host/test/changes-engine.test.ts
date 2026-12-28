@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FileDiff } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { editsByFile, uncoveredEdits } from '../src/changes/attribution.ts'
 import { ChangesEngine, type ChangeLimits, type ChangesSession } from '../src/changes/engine.ts'
 import { sha256 } from '../src/changes/sides.ts'
 import { findGit, GitReader } from '../src/changes/git.ts'
@@ -756,5 +757,24 @@ describe('visual image comparison payloads on file details', () => {
     const spoof = await f.engine.file({ session: f.session, scope: 'turn', file: { root: 'main', path: 'spoof.png' } })
     expect(spoof.file.binary).toBe(true)
     expect(spoof.images).toBeUndefined()
+  })
+})
+
+describe('home-prefixed and file-URI edit path attribution', () => {
+  it('attributes ~/ and file:// edits inside a session folder and records outside ones in notCovered', () => {
+    const home = '/Users/alice'
+    const folders = [{ id: 'main', paths: ['/Users/alice/project'] }]
+    const edits: FileDiff[] = [
+      { path: '~/project/src/app.ts', oldText: 'a\n', newText: 'b\n' },
+      { path: 'file:///Users/alice/project/src/util.ts', oldText: 'a\n', newText: 'b\n' },
+      { path: '~/.gemini/config/GEMINI.md', oldText: 'a\n', newText: 'a\nb\n' },
+      { path: 'file:///Users/alice/.gemini/brain/s1/learning_proposal.md', newText: 'plan\n', previous: 'none' },
+    ]
+    const byFile = editsByFile(edits, folders, home)
+    expect([...byFile.keys()]).toEqual([fileKey('main', 'src/app.ts'), fileKey('main', 'src/util.ts')])
+    expect(uncoveredEdits(edits, folders, undefined, home)).toEqual([
+      '~/.gemini/config/GEMINI.md',
+      'file:///Users/alice/.gemini/brain/s1/learning_proposal.md',
+    ])
   })
 })

@@ -18,6 +18,7 @@ import { escapeHiddenCharacters } from '../../components/VisibleText.tsx'
 import type { useChanges } from './useChanges.ts'
 import { changedLineMatches, fileGroup, reviewedVersion, type DiffMatch } from './reviewProgress.ts'
 import { contentHidden, fileId } from './model.ts'
+import { isUncoveredFile, isUncoveredRoot } from './uncovered.ts'
 
 export const REVIEW_COPY = defineCopy(
   {
@@ -115,7 +116,10 @@ export function useDiffReview(
       setExtra(new Set())
     }
   }
-  const textFiles = useMemo(() => files.filter(file => !contentHidden(file)), [files])
+  const textFiles = useMemo(
+    () => files.filter(file => !contentHidden(file) && !(isUncoveredFile(file) && file.add === undefined && file.del === undefined)),
+    [files],
+  )
   const acceptVersion = useCallback(
     (id: string, detail: FileChangeDetail) => {
       const digest = reviewedVersion(detail)
@@ -317,7 +321,7 @@ function Groups({ list, label, reveal, rootNames }: TotalsProps) {
   const multiple = new Set(list.files.map(file => file.root)).size > 1
   const names = [...rootNames.values()]
   const pathOf = (file: ChangedFile) => {
-    if (!multiple) return file.path
+    if (!multiple || isUncoveredRoot(file.root)) return file.path
     const root = rootNames.get(file.root)
     return (root && names.indexOf(root) === names.lastIndexOf(root) ? root : file.root) + '/' + file.path
   }

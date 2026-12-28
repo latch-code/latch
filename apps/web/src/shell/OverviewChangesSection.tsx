@@ -1,9 +1,11 @@
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useRef, type ReactNode } from 'react'
 import { earlierFacts, type ChangeStatus, type FileChange, type Message, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
 import { Button, DiffGlyph, Icon, LockGlyph, WarningGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import type { ChangesTarget } from '../panel/changes/ChangesPanel.tsx'
+import { isUncoveredRoot, mergeUncoveredChanges } from '../panel/changes/uncovered.ts'
+import { filterEditTurnMessages } from '../panel/changes/uncoveredPaths.ts'
 import { useChanges } from '../panel/changes/useChanges.ts'
 
 const PREVIEW = 6
@@ -95,7 +97,12 @@ function FileList({
                 <button
                   type="button"
                   className="session-overview-link"
-                  onClick={() => onOpen({ ...target, file: { root: file.root, path: file.path } })}>
+                  onClick={() =>
+                    onOpen({
+                      ...target,
+                      file: { ...(isUncoveredRoot(file.root) ? {} : { root: file.root }), path: file.path },
+                    })
+                  }>
                   <VisibleText text={file.path} />
                 </button>
               </span>
@@ -122,6 +129,7 @@ function FileList({
 /** Changes and its overview use the same Host list, including its partial flag and rename status. */
 function RecordedChanges({
   summary,
+  messages,
   choice,
   hasEarlier,
   watched,
@@ -129,6 +137,7 @@ function RecordedChanges({
   onOpen,
 }: {
   summary: TaskSummary
+  messages: readonly Message[]
   choice: Choice
   hasEarlier: boolean
   /** What the session's own rows name: the list stands on it until the Host's record is read. */
@@ -136,7 +145,18 @@ function RecordedChanges({
   fallback: ReactNode
   onOpen: Open
 }) {
-  const { list, turns, failure } = useChanges(summary, choice)
+  const { list: rawList, turns, failure } = useChanges(summary, choice)
+  const editMessagesRef = useRef<readonly Message[]>([])
+  const editMessages = (editMessagesRef.current = filterEditTurnMessages(messages, editMessagesRef.current))
+  const foldersKey = JSON.stringify([summary.folders ?? null, summary.cwd ?? null])
+  const folderScope = useMemo(
+    () => ({ id: summary.id, runId: summary.runId, folders: summary.folders, cwd: summary.cwd }),
+    [summary.id, summary.runId, foldersKey],
+  )
+  const { list, uncoveredCountByTurn } = useMemo(
+    () => mergeUncoveredChanges(rawList, turns, folderScope, editMessages),
+    [rawList, turns, folderScope, editMessages],
+  )
   if (failure?.kind === 'turn-gone' || (!failure && list?.unavailable === 'no-turns')) return fallback
   if (!failure && !list) return <FileList files={watched.files} choice={watched.choice} reading onOpen={onOpen} />
   if (failure || !list) return <FileList choice={choice} notice={failure?.kind === 'denied' ? 'denied' : 'unavailable'} onOpen={onOpen} />
@@ -145,11 +165,13 @@ function RecordedChanges({
     && !list.running
     && !list.partial
     && !list.files.length
-    && (hasEarlier || turns.some(turn => turn.turnId !== choice.turnId && turn.files))
+    && (hasEarlier
+      || turns.some(turn => turn.turnId !== choice.turnId && (turn.files ?? 0) + (uncoveredCountByTurn.get(turn.turnId) ?? 0) > 0))
   ) {
     return (
       <RecordedChanges
         summary={summary}
+        messages={messages}
         choice={{ kind: 'session' }}
         hasEarlier={false}
         watched={watched}
@@ -239,6 +261,7 @@ export function OverviewChangesSection({
   return (
     <RecordedChanges
       summary={summary}
+      messages={detail?.messages ?? []}
       choice={{ kind: 'turn', turnId: watched.turnId }}
       hasEarlier={watched.hasEarlier}
       watched={watched}

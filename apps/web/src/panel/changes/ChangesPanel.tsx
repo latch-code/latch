@@ -75,6 +75,8 @@ import {
   type ScopeChoice,
 } from './model.ts'
 import { useChanges, type ChangesActions, type ChangesResult } from './useChanges.ts'
+import { isUncoveredFile, mergeUncoveredChanges } from './uncovered.ts'
+import { filterEditTurnMessages } from './uncoveredPaths.ts'
 import { useCoarsePointer } from '../../breakpoints.ts'
 import { useReviewNotes } from './useReviewNotes.ts'
 import { noteTally, sameFile } from './notes.ts'
@@ -895,11 +897,38 @@ function ReadableChanges({
   const [choice, setChoice] = useState<ScopeChoice>(
     target?.turnId ? { kind: 'turn', turnId: target.turnId } : target?.scope ? { kind: target.scope } : { kind: 'latest' },
   )
-  const { list, turns, running, failure, busy, actionError, result, undoneFiles, revision, reload, actions, readFile } = useChanges(
-    summary,
-    choice,
-    offline,
-    true,
+  const {
+    list: rawList,
+    turns,
+    running,
+    failure,
+    busy,
+    actionError,
+    result,
+    undoneFiles,
+    revision,
+    reload,
+    actions,
+    readFile: readSnapshotFile,
+  } = useChanges(summary, choice, offline, true)
+  const editMessagesRef = useRef<readonly Message[]>([])
+  const editMessages = (editMessagesRef.current = filterEditTurnMessages(messages, editMessagesRef.current))
+  const foldersKey = JSON.stringify([summary.folders ?? null, summary.cwd ?? null])
+  const folderScope = useMemo(
+    () => ({ id: summary.id, runId: summary.runId, folders: summary.folders, cwd: summary.cwd }),
+    [summary.id, summary.runId, foldersKey],
+  )
+  const { list, uncoveredById, uncoveredCountByTurn, needsOlderTurns } = useMemo(
+    () => mergeUncoveredChanges(rawList, turns, folderScope, editMessages),
+    [rawList, turns, folderScope, editMessages],
+  )
+  const readFile = useMemo<typeof readSnapshotFile>(
+    () => (file, signal, heldImages) => {
+      const uncovered = uncoveredById.get(fileId(file))
+      if (uncovered) return Promise.resolve(uncovered.readDetail())
+      return readSnapshotFile(file, signal, heldImages)
+    },
+    [uncoveredById, readSnapshotFile],
   )
   // A list that comes at once is drawn at once, with no word flashing before it.
   const slowRead = useDelayedFlag(!list && !failure, 300)
@@ -946,11 +975,18 @@ function ReadableChanges({
     setGit(undefined)
     setChoice(next)
   }
-  const numbers = useMemo(() => turnNumbers(messages, earlierTurns), [messages, earlierTurns])
+  const numbers = useMemo(() => turnNumbers(editMessages, earlierTurns), [editMessages, earlierTurns])
+  const onNeedOlderTurnsRef = useRef(onNeedOlderTurns)
+  onNeedOlderTurnsRef.current = onNeedOlderTurns
+  const requestedOlderKey = useRef<string>(undefined)
   useEffect(() => {
-    if (!hasOlderTurns || !onNeedOlderTurns || !turns.length) return
-    if (turns.some(item => !numbers.has(item.turnId))) onNeedOlderTurns()
-  }, [hasOlderTurns, onNeedOlderTurns, turns, numbers])
+    if (!shown || !hasOlderTurns || !onNeedOlderTurnsRef.current) return
+    if (!needsOlderTurns && !(turns.length > 0 && turns.some(item => !numbers.has(item.turnId)))) return
+    const key = `${summary.id}:${earlierTurns}:${list?.turnId ?? ''}:${turns.length}`
+    if (requestedOlderKey.current === key) return
+    requestedOlderKey.current = key
+    onNeedOlderTurnsRef.current()
+  }, [shown, hasOlderTurns, summary.id, earlierTurns, list?.turnId, turns, numbers, needsOlderTurns])
   const panel = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(660)
   useLayoutEffect(() => {
@@ -1065,11 +1101,13 @@ function ReadableChanges({
   useEffect(() => {
     const wanted = target?.file
     if (!wanted || revealed.current === target.nonce) return
-    const file = list?.files.find(item => item.path === wanted.path && (wanted.root === undefined || item.root === wanted.root))
+    if (target.turnId && list?.turnId !== target.turnId) return
+    if (target.scope && target.scope !== 'latest' && list?.scope !== target.scope) return
+    const file = files.find(item => item.path === wanted.path && (wanted.root === undefined || item.root === wanted.root))
     if (!file) return
     revealed.current = target.nonce
     reveal(file)
-  }, [target?.nonce, list])
+  }, [target?.nonce, target?.turnId, target?.scope, list?.turnId, list?.scope, files])
 
   const canUndoRow = (file: ChangedFile) => canUndoFile(action, file) && !undoneFiles.has(fileId(file))
   const askDiscard = () => {
@@ -1091,12 +1129,13 @@ function ReadableChanges({
   const copyPatch = () => {
     actions.patch().then(
       async patch => {
+        const omitted = patch.omitted + uncoveredById.size
         if (!patch.text) {
-          onToast(patch.omitted ? COPY.noPatchFiles(patch.omitted) : COPY.noPatchChanges)
+          onToast(omitted ? COPY.noPatchFiles(omitted) : COPY.noPatchChanges)
           return
         }
         await writeClipboard(patch.text)
-        const left = patch.omitted ? COPY.leftOut(patch.omitted) : ''
+        const left = omitted ? COPY.leftOut(omitted) : ''
         onToast(patch.truncated ? COPY.partialPatch(left) : COPY.copiedPatch(left), 'ok')
       },
       (cause: unknown) => {
@@ -1109,7 +1148,7 @@ function ReadableChanges({
     id: 'turns',
     label: COPY.keptTurns,
     items: turns.toReversed().map(item => {
-      const row = turnRow(item, numbers)
+      const row = turnRow(item, numbers, uncoveredCountByTurn.get(item.turnId) ?? 0)
       return {
         id: `turn:${item.turnId}`,
         label: row.label,
@@ -1226,7 +1265,7 @@ function ReadableChanges({
           progress.show()
         }
       }}
-      data-undone={list?.undone ? '' : undefined}
+      data-undone={list?.undone && uncoveredById.size === 0 ? '' : undefined}
       data-phone={phone ? '' : undefined}
       data-wrap={preferences.diffWrap ? '' : undefined}>
       {appDraft}
@@ -1250,7 +1289,7 @@ function ReadableChanges({
         )}
         {!git && !stagingPending && (
           <span className="changes-scope-action">
-            <ScopeOptions action={action} list={list} actions={actions} busy={busy} turnId={shownTurnId} onDiscard={askDiscard} />
+            <ScopeOptions action={action} list={rawList} actions={actions} busy={busy} turnId={shownTurnId} onDiscard={askDiscard} />
           </span>
         )}
         {(git ? git.kind === 'staging' : choice.kind === 'uncommitted') && onDeliver && (
@@ -1463,6 +1502,8 @@ function ReadableChanges({
               <div ref={listRef} className="changes-list" data-undone={list.undone ? '' : undefined}>
                 {files.slice(0, limit).map(file => {
                   const id = fileId(file)
+                  const uncovered = uncoveredById.get(id)
+                  const outsideSnapshot = isUncoveredFile(file)
                   return (
                     <div key={id} data-file={id}>
                       <ChangesFile
@@ -1471,9 +1512,11 @@ function ReadableChanges({
                         progress={progress.row(id)}
                         selected={selected === id}
                         undone={undoneFiles.has(id)}
+                        turnUndone={Boolean(list.undone) && !outsideSnapshot}
                         layout={layout}
                         revision={revision}
                         read={readFile}
+                        uncovered={uncovered}
                         twoLines={phone}
                         onToggle={() => {
                           const next = new Set(opened)
@@ -1487,10 +1530,14 @@ function ReadableChanges({
                           } else next.add(id)
                           setOpened(next)
                         }}
-                        onOpenFile={() => {
-                          onOpenFile(file)
-                        }}
-                        {...(editorText ? { editor: { label: editorText, run: () => void openEditor(file) } } : {})}
+                        {...(!outsideSnapshot
+                          ? {
+                              onOpenFile: () => {
+                                onOpenFile(file)
+                              },
+                            }
+                          : {})}
+                        {...(!outsideSnapshot && editorText ? { editor: { label: editorText, run: () => void openEditor(file) } } : {})}
                         {...(gitHunks
                         && file.root === primaryRoot
                         && (choice.kind === 'uncommitted' || choice.kind === 'base')
@@ -1508,7 +1555,7 @@ function ReadableChanges({
                               },
                             }
                           : {})}
-                        {...(reviewNotes
+                        {...(!outsideSnapshot && reviewNotes
                           ? {
                               notes: {
                                 notes: kept.filter(note => sameFile(note, file)),
