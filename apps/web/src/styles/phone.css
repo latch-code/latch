@@ -133,3 +133,12 @@
   border-radius: var(--r-full);
   background: var(--amber);
 }
+.phone-tab > .space-unread {
+  position: absolute;
+  top: 1px;
+  left: calc(50% + 4px);
+  box-shadow: 0 0 0 2px var(--canvas);
+}
+.phone-tab[aria-current='page'] > .space-unread {
+  box-shadow: 0 0 0 2px var(--raised);
+}

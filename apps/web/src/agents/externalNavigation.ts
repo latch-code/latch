@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import type { AppSnapshot, LarkConversationPreview, TaskSummary } from '@latch-code/protocol'
 import { externalTopics, groupExternalTopics } from './ExternalMessages.tsx'
 import { useLarkConversations } from './useAgentData.ts'
-import { useUnifiedSeen } from './unifiedFeed.ts'
+import { useUnifiedSeen, type SeenMarks } from './unifiedFeed.ts'
 
 export type ExternalGroup = ReturnType<typeof groupExternalTopics>[number]
 
@@ -46,7 +46,7 @@ export function useExternalNavigation(snapshot: AppSnapshot, enabled: boolean, v
     if (sessionId && at && scope) setRead({ sessionId, at, scope })
   }, [sessionId, at, scope])
   // One topic becoming visible must not acknowledge its siblings or the Agent's 1:1 chat.
-  const seen = useUnifiedSeen(
+  const seen: SeenMarks = useUnifiedSeen(
     scope,
     read?.scope === scope ? read?.sessionId : undefined,
     read?.scope === scope ? read?.at : undefined,

@@ -1,4 +1,4 @@
-import { WORK_NAV } from './SpaceNav.tsx'
+import { spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { Icon, type IconComponent, CodeGlyph, PluginsGlyph, SettingsGlyph } from '@latch-code/ui'
@@ -24,10 +24,14 @@ export function PhoneTabBar({ shell }: { shell: ShellState }) {
       {entries.flatMap(entry => {
         // A tab not shown carries a dot while something of its own waits; with 我的 Agent, each tab counts only its place.
         const agents = entries.includes('agents')
-        const waits =
-          route.entry !== entry
-          && ((entry === 'sessions' && waitingCount(snapshot, agents ? 'code' : undefined) > 0)
-            || (entry === 'agents' && waitingCount(snapshot, 'agents') > 0))
+        const space = entry === 'sessions' ? 'code' : entry === 'agents' ? 'agents' : undefined
+        const indicator =
+          space
+          && spaceIndicator(space, {
+            waiting: waitingCount(snapshot, agents ? space : undefined) > 0,
+            unread: shell.chatUnread.count,
+            current: route.entry === entry,
+          })
         return [
           <button
             key={entry}
@@ -36,6 +40,7 @@ export function PhoneTabBar({ shell }: { shell: ShellState }) {
             data-entry={entry}
             data-testid={entry === 'settings' ? 'open-settings' : undefined}
             aria-current={route.entry === entry ? 'page' : undefined}
+            aria-description={indicator?.words}
             onClick={() => {
               // Code's root page is its session list; 新会话 there opens the start screen.
               if (entry !== 'sessions') goEntry(entry)
@@ -46,7 +51,8 @@ export function PhoneTabBar({ shell }: { shell: ShellState }) {
             }}>
             <Icon icon={TABS[entry]} size={20} solid={route.entry === entry} />
             <span>{entry === 'sessions' ? WORK_NAV.project : entry === 'agents' ? WORK_NAV.agents : SHELL_COPY[entry]}</span>
-            {waits && <span className="phone-tab-dot" aria-hidden="true" />}
+            {indicator
+              && (indicator.kind === 'dot' ? <span className="phone-tab-dot" aria-hidden="true" /> : <SpaceMark indicator={indicator} />)}
           </button>,
         ]
       })}

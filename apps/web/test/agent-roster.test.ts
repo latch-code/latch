@@ -689,6 +689,7 @@ describe('what the rows draw', () => {
       now: Date.UTC(2026, 10, 14, 10, 0),
       access: { scopes: new Set(['run', 'view']) },
       preferences: {},
+      chatUnread: { count: 0, readingKey: undefined, seen: { baseline: '2026-11-14T00:00:00.000Z', seen: {}, advance: () => {} } },
       agentRemovals: { state: null, held: false, saving: false },
       ...extra,
     }) as unknown as ShellState

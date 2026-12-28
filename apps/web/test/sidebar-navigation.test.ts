@@ -367,7 +367,9 @@ describe('workbench keys', () => {
 
   it('prints the keys a place is bound to now', () => {
     const buttons = () =>
-      renderToStaticMarkup(createElement(SpaceButtons, { space: 'code', onSpace: () => {}, waits: { code: false, agents: false } }))
+      renderToStaticMarkup(
+        createElement(SpaceButtons, { space: 'code', onSpace: () => {}, waits: { code: false, agents: false }, unread: 0 }),
+      )
     expect(buttons()).toContain('<kbd>Ctrl Shift 1</kbd>')
     vi.spyOn(shortcutBindings, 'bindings').mockReturnValue({ 'space-code': 'Alt+Shift+KeyC' })
     expect(buttons()).toContain('<kbd>Alt Shift C</kbd>')

@@ -1,6 +1,6 @@
 import { useApi } from '../core/hostScope.tsx'
 import { SHELL_COPY } from './copy.ts'
-import { defineCopy, useLocale } from '../core/i18n.ts'
+import { defineCopy, plural, useLocale } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { HistoryGlyph, InboxGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
 import { Store, UserRoundPlus, UsersRound, Settings } from 'lucide-react'
@@ -45,6 +45,8 @@ export interface SpacesProps {
   space: Space | null
   onSpace: (space: Space) => void
   waits: Record<Space, boolean>
+  /** Agent chats and rooms with an unread reply. */
+  unread: number
   lens?: true
 }
 
@@ -99,22 +101,69 @@ function SpaceGlyph({ space, size = 16, solid = false }: { space: Space; size?: 
 }
 
 /** The amber dot on the other place while something waits for you there. */
-export const WAITS_TITLE = defineCopy<Record<Space, string>>(
+const WAITS_TITLE = defineCopy<Record<Space, string>>(
   { code: 'Code 里有等你处理的会话', agents: '我的 Agent 里有等你处理的会话' },
   { code: 'A Code session needs you', agents: 'A session in My Agents needs you' },
 )
 
+const UNREAD = defineCopy(
+  { count: (n: number) => plural(n, { other: '{n} 个未读' }) },
+  { count: (n: number) => plural(n, { other: '{n} unread' }) },
+)
+
+export type SpaceIndicator =
+  | { kind: 'dot'; words: string }
+  /** `waits`: the number takes the amber of 等你处理, so both facts keep to one mark. */
+  | { kind: 'count'; text: string; waits: boolean; words: string }
+
+/**
+ * What the way to a place carries. A number stays while the place is the one shown, since the list may hold it out of
+ * sight; the amber dot only calls from the other place. Code has no unread number.
+ */
+export function spaceIndicator(
+  space: Space,
+  { waiting, unread, current }: { waiting: boolean; unread: number; current: boolean },
+): SpaceIndicator | undefined {
+  if (space === 'agents' && unread > 0) {
+    const words = UNREAD.count(unread)
+    return {
+      kind: 'count',
+      text: unread > 99 ? '99+' : String(unread),
+      waits: waiting,
+      words: waiting ? `${words} · ${WAITS_TITLE[space]}` : words,
+    }
+  }
+  return waiting && !current ? { kind: 'dot', words: WAITS_TITLE[space] } : undefined
+}
+
+/** The tooltip of a way drawn as an icon alone: a number keeps the place's name before it. */
+export const indicatorTip = (name: string, indicator: SpaceIndicator): string =>
+  indicator.kind === 'count' ? `${name} · ${indicator.words}` : indicator.words
+
+export function SpaceMark({ indicator }: { indicator: SpaceIndicator }) {
+  return indicator.kind === 'count' ? (
+    <span className="space-unread" data-waits={indicator.waits ? '' : undefined} aria-hidden="true">
+      {indicator.text}
+    </span>
+  ) : (
+    <span className="space-dot" aria-hidden="true" />
+  )
+}
+
 /**
  * The sidebar filters only its list. The compact navigation on a closed sidebar still opens a destination.
  */
-function SpaceSwitch({ space, onSpace, waits, lens }: SpacesProps) {
+function SpaceSwitch({ space, onSpace, waits, unread, lens }: SpacesProps) {
   const option = (value: Space) => {
-    const dot = waits[value] && value !== space
+    const indicator = spaceIndicator(value, { waiting: waits[value], unread, current: value === space })
+    const mark = indicator && <SpaceMark indicator={indicator} />
+    const title = indicator ? { title: indicator.words } : {}
     if (lens)
       return {
         value,
         label: WORK_NAV[value],
-        ...(dot ? { badge: <span className="space-dot" aria-hidden="true" />, title: WAITS_TITLE[value] } : {}),
+        ...(mark ? { badge: mark } : {}),
+        ...title,
       }
     return {
       value,
@@ -123,10 +172,12 @@ function SpaceSwitch({ space, onSpace, waits, lens }: SpacesProps) {
       icon: (
         <span className="space-glyph">
           <SpaceGlyph space={value} solid={value === space} />
-          {dot && <span className="space-dot" aria-hidden="true" />}
+          {indicator?.kind === 'dot' && mark}
         </span>
       ),
-      ...(dot ? { title: WAITS_TITLE[value] } : {}),
+      // A number is wider than the glyph's corner has room for, so it follows the name.
+      ...(indicator?.kind === 'count' ? { badge: mark } : {}),
+      ...title,
     }
   }
   return (
@@ -145,20 +196,20 @@ function SpaceSwitch({ space, onSpace, waits, lens }: SpacesProps) {
  * The places as two icon buttons, where the sidebar is shut: the title row keeps the way between them in reach, with the
  * same amber dot.
  */
-export function SpaceButtons({ space, onSpace, waits }: SpacesProps) {
+export function SpaceButtons({ space, onSpace, waits, unread }: SpacesProps) {
   useShortcutBindings()
   const desktop = currentShell() !== null
   return (
     <span className="space-buttons" role="group" aria-label={SHELL_COPY.spaces}>
       {(['code', 'agents'] as const).map(value => {
-        const dot = waits[value] && value !== space
+        const indicator = spaceIndicator(value, { waiting: waits[value], unread, current: value === space })
         return (
           <IconButton
             key={value}
             label={spaceLabel(value)}
             icon={value === 'agents' ? AgentsGlyph : CodeGlyph}
             pressed={value === space}
-            {...(dot ? { tooltip: WAITS_TITLE[value], badge: <span className="space-dot" /> } : {})}
+            {...(indicator ? { tooltip: indicatorTip(spaceLabel(value), indicator), badge: <SpaceMark indicator={indicator} /> } : {})}
             shortcut={shortcutKeys(value === 'code' ? 'space-code' : 'space-agents', desktop) ?? undefined}
             onClick={() => {
               if (value !== space) onSpace(value)
@@ -546,7 +597,7 @@ export function NavFoot({
 
 /** The switch's state and way, where the Host has 我的 Agent. */
 export function shellSpaces(
-  shell: Pick<ShellState, 'entries' | 'space' | 'goSpace' | 'waits' | 'route'> & { remoteStageActive?: boolean },
+  shell: Pick<ShellState, 'entries' | 'space' | 'goSpace' | 'waits' | 'chatUnread' | 'route'> & { remoteStageActive?: boolean },
 ): SpacesProps | undefined {
   if (!shell.entries.includes('agents')) return undefined
   // 应用 belongs to both places: either segment goes back to its own place.
@@ -555,6 +606,7 @@ export function shellSpaces(
     space: shared ? null : shell.route.start && !shell.remoteStageActive ? 'code' : shell.space,
     onSpace: shell.goSpace,
     waits: shell.waits,
+    unread: shell.chatUnread.count,
   }
 }
 

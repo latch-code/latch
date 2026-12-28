@@ -1890,7 +1890,10 @@ export function useSessionController({
     }))
     syncAcknowledgedEntry(entry)
   })
+  /** The shell's read marks of Agent chats and rooms, bound by `useChatUnread`. */
+  const readAllChats = useRef<() => void>(() => {})
   const markAllNotificationsRead = useStableCallback(() => {
+    readAllChats.current()
     const clearable = notificationCenter.entries.filter(entry => !isActionRequiredEntry(entry))
     const ids = clearable.map(entry => entry.eventId)
     if (ids.length) {
@@ -3313,6 +3316,7 @@ export function useSessionController({
     markNotificationRead,
     dismissNotification,
     markAllNotificationsRead,
+    readAllChats,
     clearReadNotifications,
     openNotification,
     approvalCursor,

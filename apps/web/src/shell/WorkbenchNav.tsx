@@ -24,7 +24,7 @@ import { BoardGlyph } from './railGlyphs.tsx'
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
 import type { ConnectionStatus } from '../core/useHarness.ts'
-import { WORK_NAV } from './SpaceNav.tsx'
+import { indicatorTip, spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
 import { BrandMark } from '../components/ui.tsx'
 import { ComputerChip, SidebarComputerTrigger } from '../components/Computers.tsx'
 import { CONNECTION_WORDS, connectionTransport } from '../core/computers.ts'
@@ -67,6 +67,8 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
     shell.setLens(lens)
     drawer.show()
   }
+  // This rail shows the number only: what waits is already counted on its inbox.
+  const unread = spaceIndicator('agents', { waiting: shell.waits.agents, unread: shell.chatUnread.count, current: true })
   return (
     // Under a page the rail's column is the page's own list: nothing here is in the focus order then.
     <nav
@@ -100,6 +102,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
           tipSide="right"
           label={WORK_NAV.agents}
           icon={AgentsGlyph}
+          {...(unread ? { tooltip: indicatorTip(WORK_NAV.agents, unread), badge: <SpaceMark indicator={unread} /> } : {})}
           aria-controls="session-navigation"
           aria-expanded={drawer.open && sidebarLens === 'agents'}
           onClick={() => openList('agents')}

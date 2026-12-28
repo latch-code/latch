@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { AgentAvatar, AgentRoomDetail, AgentRoomSummary, AppSnapshot, CustomAgent } from '@latch-code/protocol'
+import type { AgentAvatar, AgentRoomDetail, AgentRoomSummary, AppSnapshot, CustomAgent, PersonalAgentChat } from '@latch-code/protocol'
 import { ApiError, errorMessage, newRequestId, type HostApi } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
@@ -140,6 +140,45 @@ function avatarSig(avatar: AgentAvatar | 'unknown'): string {
   return `f:${avatar.bracket}:${avatar.eyes}:${avatar.hue}`
 }
 
+/** What this browser has read: one time per chat key, `baseline` for a chat never opened here. */
+export interface SeenMarks {
+  readonly baseline: string
+  readonly seen: Readonly<Record<string, string>>
+}
+
+export interface ReadMarks extends Partial<SeenMarks> {
+  readonly seen: SeenMarks['seen']
+  /** The chat in front of the person: it is being read, so it is never unread. */
+  readonly readingKey?: string | undefined
+}
+
+const unseen = (key: string, at: string | undefined, { seen, baseline, readingKey }: ReadMarks): boolean => {
+  if (!at || key === readingKey) return false
+  const seenAt = seen[key] ?? baseline
+  return !seenAt || at > seenAt
+}
+
+/** The latest reply of an Agent's own chat; undefined while the person's message is the last one. */
+const chatReplyAt = (slot: PersonalAgentChat | undefined): string | undefined =>
+  slot?.state === 'ready' && slot.lastMessage?.role === 'assistant' ? slot.lastMessage.at : undefined
+
+/** A system line is no reply: nobody wrote it, and the Host never marks it opened. */
+const roomReply = (room: AgentRoomSummary) => (room.lastMessage?.authorKind === 'agent' ? room.lastMessage : undefined)
+
+export const agentChatUnread = (id: string, slot: PersonalAgentChat | undefined, marks: ReadMarks): boolean =>
+  unseen(`agent:${id}`, chatReplyAt(slot), marks)
+
+export function roomUnread(room: AgentRoomSummary, marks: ReadMarks): { unread: boolean; unreadMention: boolean } {
+  const key = `room:${room.id}`
+  const reply = roomReply(room)
+  const unreadMention = room.lastMention?.opened !== true && unseen(key, room.lastMention?.at, marks)
+  return { unread: unreadMention || (reply?.opened !== true && unseen(key, reply?.at, marks)), unreadMention }
+}
+
+/** Whether an unread chat asks for notice (the number, the row's weight): a muted room only when it mentions the person. */
+export const countsUnread = (item: Pick<UnifiedChatItem, 'unread' | 'unreadMention' | 'muted'>): boolean =>
+  item.unread && (!item.muted || item.unreadMention === true)
+
 export interface BuildUnifiedChatsInput {
   readonly snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'agentChats' | 'agentRooms'>
   readonly rows: readonly RosterRow[]
@@ -194,6 +233,7 @@ export function buildUnifiedChats({
   pinOrder,
 }: BuildUnifiedChatsInput): { pinned: UnifiedChatItem[]; feed: UnifiedChatItem[] } {
   const agentById = listedAgentMap(snapshot)
+  const marks: ReadMarks = { seen: seenMap, baseline: seenBaseline, readingKey: activeKey }
 
   const chats = snapshot.agentChats ?? {}
   const items: UnifiedChatItem[] = []
@@ -237,8 +277,7 @@ export function buildUnifiedChats({
       previewText = row.duty || UNIFIED_COPY.noChatsYet
     }
 
-    const seenAt = seenMap[key] ?? seenBaseline
-    const unread = Boolean(key !== activeKey && last?.at && lastReplyFromOther && (!seenAt || last.at > seenAt))
+    const unread = agentChatUnread(row.id, slot, marks)
 
     items.push({
       kind: 'agent',
@@ -283,7 +322,7 @@ export function buildUnifiedChats({
     // Real IM ordering uses last actual message timestamp (or creation time for brand-new empty rooms),
     // never jumping an idle room simply because the user pinned or renamed it.
     const activityAt = latestSpeakerAt && (!last?.at || latestSpeakerAt > last.at) ? latestSpeakerAt : (last?.at ?? room.createdAt)
-    const lastReplyFromOther = last ? last.authorKind !== 'person' : false
+    const lastReplyFromOther = roomReply(room) !== undefined
 
     let previewPrefix: string | undefined
     let previewText: string
@@ -324,13 +363,7 @@ export function buildUnifiedChats({
       sigParts.push(avatarSig(av))
     }
 
-    const seenAt = seenMap[key] ?? seenBaseline
-    const unreadMention = Boolean(
-      key !== activeKey && room.lastMention?.at && room.lastMention.opened !== true && (!seenAt || room.lastMention.at > seenAt),
-    )
-    const unread = Boolean(
-      unreadMention || (key !== activeKey && last?.at && last.opened !== true && lastReplyFromOther && (!seenAt || last.at > seenAt)),
-    )
+    const { unread, unreadMention } = roomUnread(room, marks)
     const muted = room.notifications === 'mute'
 
     items.push({
@@ -480,14 +513,12 @@ export function activeChatReplyAt(
   if (activeKey.startsWith('agent:')) {
     const id = activeKey.slice(6)
     if (listedAgentMap(snapshot)?.has(id) === false) return undefined
-    const slot = snapshot.agentChats?.[id]
-    if (slot?.state === 'ready' && slot.lastMessage?.role === 'assistant') return slot.lastMessage.at
-    return undefined
+    return chatReplyAt(snapshot.agentChats?.[id])
   }
   if (activeKey.startsWith('room:')) {
     const id = activeKey.slice(5)
     const room = rooms.find(r => r.id === id)
-    const replyAt = room?.lastMessage && room.lastMessage.authorKind !== 'person' ? room.lastMessage.at : undefined
+    const replyAt = room && roomReply(room)?.at
     const mentionAt = room?.lastMention?.at
     if (replyAt && mentionAt) return replyAt > mentionAt ? replyAt : mentionAt
     return replyAt ?? mentionAt
@@ -615,7 +646,7 @@ export function useUnifiedSeen(
   activeKey: string | undefined,
   activeReplyAt: string | null | undefined,
   domain: 'agent-im' | 'external' = 'agent-im',
-) {
+): SeenMarks & { advance: (marks: Readonly<Record<string, string>>) => void } {
   const storageKey = hostId ? `latch.${domain}-seen.${hostId}` : undefined
   const [state, setState] = useState<{ baseline: string; seen: Record<string, string> }>(() => {
     const nowIso = new Date().toISOString()
@@ -681,7 +712,27 @@ export function useUnifiedSeen(
     })
   }, [activeKey, activeReplyAt, storageKey])
 
-  return state
+  /** Moves several marks at once, each only forward. */
+  const advance = useCallback(
+    (marks: Readonly<Record<string, string>>) => {
+      setState(prev => {
+        const newer = Object.entries(marks).filter(([key, at]) => at > (prev.seen[key] ?? prev.baseline))
+        if (newer.length === 0) return prev
+        const next = { ...prev, seen: { ...prev.seen, ...Object.fromEntries(newer) } }
+        if (storageKey) {
+          try {
+            window.localStorage.setItem(storageKey, JSON.stringify(next))
+          } catch {
+            /* ignore quota errors */
+          }
+        }
+        return next
+      })
+    },
+    [storageKey],
+  )
+
+  return useMemo(() => ({ ...state, advance }), [state, advance])
 }
 
 /** Condensed status mark & tooltip summary for pinned Agents/Rooms hidden while the 置顶 dock is collapsed. */
