@@ -323,6 +323,7 @@ const detailOf = (summary: TaskSummary) =>
     cursor: 2,
     sync: { instanceId: 'host', revision: 1 },
   }) as unknown as TaskDetail
+let dispatchCard: object
 const card = {
   basis: 'a'.repeat(64),
   review: {
@@ -390,6 +391,9 @@ const write = async (text: string) => {
 }
 const drafted = () => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!.state.doc.toString()
 
+/** The card as an Agent that starts its tasks in a worktree, as they do unless it was set otherwise. */
+const inWorktree = { ...card, review: { ...card.review, tasks: [{ ...card.review.tasks[0], worktree: true }] } }
+
 describe('from the open session', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -400,6 +404,7 @@ describe('from the open session', () => {
     setPreference('classicNavigation', false)
     read.length = 0
     sent.length = 0
+    dispatchCard = card
     window.latchShell = { kind: 'electron', platform: 'darwin', devMode: true }
     vi.stubGlobal(
       'fetch',
@@ -413,7 +418,7 @@ describe('from the open session', () => {
         }
         read.push(path)
         if (path.startsWith('snapshot')) return Promise.resolve(Response.json(snapshot))
-        if (/^custom-agents\/[^/]+\/dispatch\?/u.test(path)) return Promise.resolve(Response.json(card))
+        if (/^custom-agents\/[^/]+\/dispatch\?/u.test(path)) return Promise.resolve(Response.json(dispatchCard))
         const task = snapshot.tasks.find(row => row.id === /^tasks\/([^/?]+)(?:\?.*)?$/u.exec(path)?.[1])
         if (task) return Promise.resolve(Response.json(detailOf(task)))
         return new Promise<Response>(() => {})
@@ -493,6 +498,33 @@ describe('from the open session', () => {
     expect(sessionStorage.getItem(`latch.selected.${location.origin}.${snapshot.device.id}`)).toBe('code-9')
     // It belongs to the session it was handed over from, not to the task.
     expect(line()).toBeNull()
+  })
+
+  it('says that uncommitted changes stay behind while the task is set to start in a worktree', async () => {
+    const stays = '任务在独立工作树里开始，只看得到已提交的内容和这里写的说明，没提交的改动带不过去。'
+    dispatchCard = inWorktree
+    await open(snapshotOf())
+    await openMenu()
+    await press(item('交给 Agent…'))
+    expect(picker()!.textContent).not.toContain('没提交的改动')
+    await press(picker()!.querySelector('[data-agent-taker]'))
+    expect(form()!.textContent).toContain(stays)
+    // In the project's own folder the task finds them.
+    await press(form()!.querySelector('.dispatch-settings'))
+    await press([...form()!.querySelectorAll('label')].find(row => row.textContent === '独立工作树')?.control)
+    expect(form()!.textContent).not.toContain(stays)
+    await press(byLabel(form()!, '关闭'))
+    await press(byLabel(picker()!, '关闭'))
+
+    // Those of a session with a worktree of its own are there, wherever the task starts.
+    const [first, ...others] = snapshot.tasks
+    const apart = (task: TaskSummary) => (task.id === 'code-1' ? { ...task, worktree: { branch: 'fix/reconnect' } } : task)
+    await refresh({ tasks: [apart(first!), ...others.map(apart)] as TaskSummary[] })
+    await openMenu()
+    await press(item('交给 Agent…'))
+    expect(picker()!.textContent).toContain('没提交的改动留在这个会话的工作树里。')
+    await press(picker()!.querySelector('[data-agent-taker]'))
+    expect(form()!.textContent).not.toContain(stays)
   })
 
   it('greys the Agents that have to wait, with the reason, and takes no press on them', async () => {

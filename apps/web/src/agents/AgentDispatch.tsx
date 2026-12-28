@@ -34,6 +34,7 @@ const COPY = defineCopy(
     first: '点「派活」立即开始，同时建立它的主对话。结果会交回那里，由它跟进。',
     team: '团队分工先写进这位 Agent 的对话草稿。发送后由它按编制派活，再由你确认。',
     attached: '附件和引用的内容留在对话里，不会随任务带过去。',
+    apart: '任务在独立工作树里开始，只看得到已提交的内容和这里写的说明，没提交的改动带不过去。',
     reading: '正在读取执行配置…',
     reread: '重新读取',
     stale: '派活条件刚刚变了，没有开始。已换成最新配置，请核对后再派。',
@@ -65,6 +66,7 @@ const COPY = defineCopy(
     first: 'Starts right away and opens this Agent’s chat, where the result returns for it to follow up.',
     team: 'Team work goes to this Agent’s draft first. Once you send it, the Agent sets up the team and asks you to confirm.',
     attached: 'Attachments and references stay in the chat. They don’t go with the task.',
+    apart: 'The task starts in a separate worktree. It sees committed work and what is written here, not uncommitted changes.',
     reading: 'Loading task settings…',
     reread: 'Reload',
     stale: 'The conditions just changed, so nothing was started. Review the updated settings and start again.',
@@ -134,8 +136,11 @@ export function AgentDispatch({
   initialProjectId?: string | undefined
   /** The Agent's draft takes nothing now, so nothing can be left to it. */
   blocked: boolean
-  /** The words in the input, and whether it holds something beside them that no task takes along. */
-  task?: { goal: string; acceptance?: string; projectId?: string; attached?: boolean }
+  /**
+   * The words in the input, and whether it holds something beside them that no task takes along. `inFolder`: they carry on
+   * a session that works in the project's own folder, whose uncommitted changes only a task in that folder would see.
+   */
+  task?: { goal: string; acceptance?: string; projectId?: string; attached?: boolean; inFolder?: boolean }
   /** Opened outside the Agent's own page, where nothing else on screen says whose task this is: the title does. */
   away?: boolean
   onStarted?: (made: Handoff) => void
@@ -406,6 +411,7 @@ export function AgentDispatch({
           </InlineNotice>
         )}
         {task?.attached && <InlineNotice>{COPY.attached}</InlineNotice>}
+        {task?.inFolder && solo && !problem && selection?.tasks[0]?.worktree && <InlineNotice>{COPY.apart}</InlineNotice>}
         {problem || attempted ? (
           <InlineNotice tone="warn">{problem ?? COPY.retry}</InlineNotice>
         ) : (

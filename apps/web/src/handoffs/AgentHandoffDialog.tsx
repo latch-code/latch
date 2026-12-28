@@ -112,7 +112,7 @@ function Handoff({ shell, ask }: { shell: ShellState; ask: AgentHandoffAsk }) {
           owner={taker.id}
           away
           blocked={false}
-          task={{ goal: ask.goal, projectId: ask.projectId, attached: ask.attached }}
+          task={{ goal: ask.goal, projectId: ask.projectId, attached: ask.attached, inFolder: !ask.worktree }}
           onStarted={handoff => {
             noteHandedOver(ask, { handoff, agentId: taker.id, name: taker.name })
             close()

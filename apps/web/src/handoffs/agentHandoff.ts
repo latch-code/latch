@@ -132,7 +132,10 @@ export interface AgentHandoffAsk {
   attached: boolean
   /** Text was left out because it may hold a credential. */
   secret: boolean
-  /** Its uncommitted changes are in a worktree of its own. */
+  /**
+   * Its uncommitted changes are in a worktree of its own, which no task sees. Otherwise they are in the project's folder,
+   * and the form says so while the task is set to start in a worktree.
+   */
   worktree: boolean
 }
 
