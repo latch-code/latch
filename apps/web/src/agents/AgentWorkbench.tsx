@@ -1147,7 +1147,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
         />
       )}
       {!phone && shell.profileRetained?.owner === owner && (
-        <AgentProfileAside owner={owner} leaving={shell.profileShown?.owner !== owner} />
+        <AgentProfileAside shell={shell} owner={owner} leaving={shell.profileShown?.owner !== owner} />
       )}
     </div>
   )

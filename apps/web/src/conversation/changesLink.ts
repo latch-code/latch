@@ -35,6 +35,13 @@ export const ChangesLinkContext = createContext<ChangesLink | null>(null)
 export const ToolDiffOpenContext = createContext<((target: ToolDiffTarget) => void) | null>(null)
 export const OutputsOpenContext = createContext<((target?: OutputsOpenTarget) => void) | null>(null)
 
+/** In-workbench panel jump from a bound pull request or repository commit link inside a conversation. */
+export interface DeliveryLink {
+  openPullRequest?: () => void
+  openCommit?: (commitSha: string) => void
+}
+export const DeliveryLinkContext = createContext<DeliveryLink | null>(null)
+
 /** The shell's link, or, where no shell provides one (a transcript alone), the session's per-file history. */
 export function useChangesLink(): ChangesLink | null {
   const shell = useContext(ChangesLinkContext)

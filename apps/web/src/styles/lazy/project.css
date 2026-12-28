@@ -1,4 +1,10 @@
 @layer app.post-shell {
+  /* Only the title row and the project grid follow the divider. Stop at their content boundaries. */
+  .pj-head,
+  .pj-main,
+  .pj-panel {
+    --project-panel-width: initial;
+  }
   .app-shell[data-project-wide] .pj-main {
     margin-top: var(--title-row);
     border-top: 1px solid var(--line);
@@ -27,6 +33,13 @@
     display: grid;
     grid-template-rows: minmax(0, 1fr);
     grid-template-columns: minmax(0, 1fr);
+  }
+  .pj-body[data-dual] {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) var(--project-panel-width);
+  }
+  .pj-resize {
+    inset: 0 calc(var(--project-panel-width) - 3px) 0 auto;
   }
   .pj-main,
   .pj-panel,
@@ -448,6 +461,9 @@
     justify-content: space-between;
     flex: none;
     border-bottom: 1px solid var(--line);
+  }
+  .pj-panel-head > .pj-tabs {
+    flex: 1;
   }
   .pj-tabs {
     gap: var(--sp-2);

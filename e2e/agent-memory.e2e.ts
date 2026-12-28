@@ -588,6 +588,8 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await page.screenshot({ path: OUT + '/skill-update.png' })
     await proposal.getByRole('button', { name: '确认更新', exact: true }).click()
     await expect.poll(async () => (await history()).current.version).toBe(2)
+    // The version is written before the proposal turn finishes.
+    await idle()
     await ask('核对周二的发布报告')
     expect(await answer()).toBe('支付用例失败，耗时增加 50%')
     expect((await history()).uses).toMatchObject([
@@ -674,6 +676,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
           .getByRole('navigation', { name: width === 390 ? '主导航' : '工作台导航', exact: true })
           .getByRole('button', { name: 'Agent 与聊天室', exact: true })
           .click()
+        if (width === 768) await view.getByRole('dialog', { name: '会话导航' }).getByRole('button', { name: '总览', exact: true }).click()
         const boundary = view.getByRole('region', { name: '最近的技能' }).locator('[data-skill-update]')
         await boundary.getByText('上版末次 · 返工后通过 → 新版首次 · 一次通过', { exact: true }).waitFor()
         const summaryText = await boundary.innerText()
@@ -698,7 +701,10 @@ it('shows how a personal skill was learned, used and rated across versions, and 
           await records.getByText('新版首次采用', { exact: true }).waitFor()
           await records.getByText('上版末次', { exact: true }).waitFor()
           await records.getByText('要核对前后两次耗时', { exact: true }).waitFor()
-          await view.getByRole('button', { name: '关闭资料', exact: true }).click()
+          await view
+            .getByRole('region', { name: agent.name + ' 的资料', exact: true })
+            .getByRole('button', { name: '关闭资料', exact: true })
+            .click()
         }
         await view.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
         await view
@@ -968,8 +974,14 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await editor.fill('')
     await overview.click()
     await fromOverview.waitFor()
-    await place(page, 'Code').click()
-    await update.waitFor({ state: 'hidden' })
+    const leaveOverview = async () => {
+      await place(page, 'Code').click()
+      // Switching the sidebar list alone leaves the overview visible.
+      await update.waitFor()
+      await page.locator('.sidebar').getByRole('button', { name: '新建会话', exact: true }).click()
+      await update.waitFor({ state: 'hidden' })
+    }
+    await leaveOverview()
     reads.length = 0
     const beforeUses = (await history()).uses.length
     await ask('核对下一份发布报告')
@@ -987,6 +999,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await rateLatest(4, 'passed')
     expect(reads.filter(item => item !== 'references')).toEqual([])
     await place(page, '我的 Agent').click()
+    await overview.click()
     await expect.poll(() => update.innerText()).toContain('一次通过 1 / 4')
     expect(await page.locator('.agents-home [data-agent-overview-draft]').count()).toBe(1)
     expect(await update.innerText()).toContain('下降 35 个百分点')
@@ -1017,12 +1030,12 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     expect(await more.evaluate(el => document.activeElement === el)).toBe(true)
     expect(reads).toEqual(previousReads)
     const readCount = reads.filter(item => item === 'overview').length
-    await place(page, 'Code').click()
-    await update.waitFor({ state: 'hidden' })
+    await leaveOverview()
     expect((await owner.confirmed('devices/' + deviceId, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
     await expect.poll(() => page.locator('[data-skill-update]').count()).toBe(0)
     await place(page, '我的 Agent').click()
-    await page.getByText('这台设备看不到 Agent', { exact: true }).first().waitFor()
+    await overview.click()
+    await page.locator('.agents-home').getByText('这台设备看不到 Agent', { exact: true }).waitFor()
     expect(await page.locator('[data-skill-update]').count()).toBe(0)
     expect(reads.filter(item => item === 'overview')).toHaveLength(readCount)
   } finally {

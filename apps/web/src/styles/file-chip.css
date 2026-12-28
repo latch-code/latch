@@ -123,6 +123,19 @@
   color: var(--ink-2);
   font-weight: 400;
 }
+.file-chip-lines {
+  flex: none;
+  align-self: baseline;
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-4);
+  background: var(--content-chip-wash);
+  color: var(--content-path-ink);
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+}
 .message-content .file-chip:not(.prompt-chip) .file-chip-icon,
 .message-local-link > .ui-icon {
   color: var(--kind-read);

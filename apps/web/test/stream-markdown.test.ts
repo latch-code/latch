@@ -573,6 +573,32 @@ describe('whole parses while a reply arrives', () => {
       expect(tip()).not.toContain(pr.title)
       await draw(key)
       expect(tip()).toContain(pr.title)
+      await act(async () =>
+        workbenchDeliveryCache.set(key, {
+          sessionId: 'session-a',
+          observedAt,
+          prObservedAt: observedAt,
+          pr: {
+            pr: {
+              ...pr,
+              state: 'merged',
+              draft: false,
+              author: 'Nirvana-Jie',
+              additions: 35,
+              deletions: 19,
+              changedFiles: 5,
+            },
+            checks: [],
+          },
+        }),
+      )
+      expect(host.querySelector('.message-link-icon')?.getAttribute('data-tone')).toBe('merged')
+      expect(host.ownerDocument.querySelector('.message-link-state')?.getAttribute('data-tone')).toBe('merged')
+      expect(tip()).toContain('已合并')
+      expect(tip()).toContain('Nirvana-Jie')
+      expect(tip()).toContain('+35')
+      expect(tip()).toContain('-19')
+      expect(tip()).toContain('5 个文件')
       await act(async () => workbenchDeliveryCache.delete(key))
       expect(tip()).not.toContain(pr.title)
       expect(host.textContent).toBe('查看改动')

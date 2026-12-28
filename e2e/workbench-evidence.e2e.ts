@@ -10,7 +10,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { installFakeGh } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openPanelTab, reachable, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openPanelTab, openSession, reachable, settleShell } from './helpers/layout.ts'
 import { switchView } from './helpers/workbench.ts'
 
 const OUT = 'test-results/workbench-evidence'
@@ -314,6 +314,247 @@ it('shows real evidence on the board, decides there, and continues the original 
   } finally {
     for (const id of sessions) await host.host.bridge.cancel(id).catch(() => {})
     await context.close()
+    await browser.close()
+    await host.close()
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+it('renders colored links, state-tinted GitHub summaries, file line ranges, semantic alerts, color swatches and diff rows across breakpoints', async () => {
+  const RICH_OUT = 'test-results/rich-rendering'
+  const issueUrl = 'https://github.com/latch-code/latch/issues/92'
+  const mergedPrUrl = 'https://github.com/latch-code/latch/pull/89'
+  const localUrl = 'http://localhost:5173/link/'
+  const assistantReply = [
+    `已合并关联修复：${mergedPrUrl}。配置入口位于 \`settings.ts:1-2\`（详见 [settings.ts](settings.ts#L2-L3)），主色令牌为 \`#1d52c4\` 与 \`oklch(0.68 0.14 255)\`。`,
+    '> [!NOTE]\n> 默认单色外观下仅正文链接与语义块着色，应用壳层保持克制。',
+    '> [!WARNING]\n> 悬停卡片仅通过本机只读 `gh` 查询标题与变更统计，不请求外部图片。',
+    '```diff\n@@ -1,2 +1,2 @@\n-color: var(--accent-ink);\n+color: var(--content-link-ink);\n```',
+  ].join('\n\n')
+  const plugin: HarnessPlugin = {
+    id: 'rich-rendering-fixture',
+    name: '富文本验收夹具',
+    version: '1',
+    description: 'Local scripted rich rendering reply.',
+    activate(context) {
+      context.registerProvider({
+        id: 'rich-model',
+        name: '本地富文本模型',
+        model: 'fixture',
+        async *stream() {
+          yield { type: 'text', text: assistantReply }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+  const scratch = await mkdtemp(join(tmpdir(), 'latch-rich-render-'))
+  const nowIso = new Date(Date.now() - 22 * 3600_000).toISOString()
+  const gh = await installFakeGh(join(scratch, 'gh'), {
+    repo: 'github.com/latch-code/latch',
+    prs: [
+      {
+        number: 89,
+        url: mergedPrUrl,
+        title: 'fix(web): draw a running session once when its listing answers slowly',
+        state: 'MERGED',
+        isDraft: false,
+        reviewDecision: 'APPROVED',
+        headRefName: 'fix/running-session',
+        baseRefName: 'main',
+        headRefOid: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2',
+        isCrossRepository: false,
+        statusCheckRollup: [],
+        reviews: [],
+        comments: [],
+        lineComments: [],
+        author: { login: 'Nirvana-Jie' },
+        additions: 35,
+        deletions: 19,
+        changedFiles: 5,
+        mergedAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+    issues: [
+      {
+        number: 92,
+        title: '支持消息富文本与状态链接渲染',
+        state: 'OPEN',
+        author: { login: 'Nirvana-Jie' },
+        updatedAt: nowIso,
+      },
+    ],
+  })
+  const homeDir = join(scratch, 'home')
+  await mkdir(homeDir)
+  const host = await startTestHost({
+    demo: false,
+    plugins: [plugin],
+    providerId: 'rich-model',
+    hostName: '富文本验收电脑',
+    githubCli: {
+      hostEnv: { HOME: homeDir, USER: 'fixture', PATH: '/usr/bin:/bin', TMPDIR: scratch },
+      shell: gh.shell,
+    },
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  let sessionId = ''
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const folder = join(host.root, 'rich-project')
+    await mkdir(folder)
+    await writeFile(
+      join(folder, 'settings.ts'),
+      [
+        'export const linkToken = "--content-link-ink"',
+        'export const accentToken = "--accent-ink"',
+        'export const keepRestrained = true',
+        '',
+      ].join('\n'),
+    )
+    const added = await owner.addFolders({ name: '富文本项目', paths: [folder] })
+    const { workspace } = (await added.json()) as { workspace: WorkspaceInfo }
+    const prompt = `请对照 ${issueUrl} 和本地预览 ${localUrl} 检查 \`#6b9bfa\` 的富文本渲染。`
+    const created = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt, workspaceId: workspace.id, model: { providerId: 'rich-model', model: 'fixture' } },
+    })
+    sessionId = created.sessionId
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+    await mkdir(RICH_OUT, { recursive: true })
+
+    for (const [width, height] of [
+      [320, 844],
+      [390, 844],
+      [768, 1024],
+      [1440, 900],
+    ] as const) {
+      const touch = width < 1000
+      const context = await browser.newContext({
+        viewport: { width, height },
+        isMobile: touch,
+        hasTouch: touch,
+        locale: 'zh-CN',
+        reducedMotion: 'reduce',
+      })
+      const page = await context.newPage()
+      page.setDefaultTimeout(15_000)
+      try {
+        const external: string[] = []
+        await context.route(/^https?:\/\/(?!(?:[^/?#]+\.)?localhost:|127\.0\.0\.1:)/iu, route => {
+          external.push(new URL(route.request().url()).host)
+          return route.abort()
+        })
+        const deviceName = `富文本视口-${width}`
+        await enrollBrowser(page, host, { name: deviceName, scopes: ['admin'] })
+        const { devices } = await owner.json<{ devices: Device[] }>('devices')
+        const device = devices.find(item => item.name === deviceName)!
+        await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
+        await page.reload()
+        await connected(page)
+        await openSession(page, sessionId)
+        const bubble = page.locator('.user-bubble-text')
+        const reply = page.locator('main.workspace:not([inert]) .transcript-content .message-content')
+        await reply.waitFor()
+
+        const issueLink = bubble.getByRole('link', { name: issueUrl, exact: true })
+        await expect
+          .poll(() => issueLink.locator('.message-link-compact').innerText(), { timeout: 10_000 })
+          .toContain('latch-code/latch#92 · 支持消息富文本与状态链接渲染')
+        expect(await issueLink.locator('.prompt-chip-token').textContent()).toBe(issueUrl)
+        expect(await issueLink.locator('.message-link-icon').getAttribute('data-tone')).toBe('open')
+        expect(await bubble.locator('a[data-local-link] .message-link-compact').innerText()).toBe('localhost:5173/link')
+        expect(await bubble.locator('.message-color-swatch').count()).toBe(1)
+
+        const prLink = reply.getByRole('link', { name: mergedPrUrl, exact: true })
+        await expect
+          .poll(() => prLink.locator('.message-link-compact').innerText(), { timeout: 10_000 })
+          .toContain('latch-code/latch#89 · fix(web): draw a running session once')
+        expect(await prLink.locator('.message-link-icon').getAttribute('data-tone')).toBe('merged')
+        expect(await reply.locator('.message-alert[data-alert="note"]').count()).toBe(1)
+        expect(await reply.locator('.message-alert[data-alert="warning"]').count()).toBe(1)
+        expect(await reply.locator('.message-color-swatch').count()).toBe(2)
+        expect(await reply.locator('.message-diff-line[data-diff="add"]').count()).toBe(1)
+        expect(await reply.locator('.message-diff-line[data-diff="del"]').count()).toBe(1)
+
+        const fileChip = reply.locator('.file-chip').first()
+        const hashRangeChip = reply.locator('.file-chip').nth(1)
+        await expect.poll(() => fileChip.locator('.file-chip-lines').innerText(), { timeout: 10_000 }).toBe('L1–2')
+        await expect.poll(() => hashRangeChip.locator('.file-chip-lines').innerText(), { timeout: 10_000 }).toBe('L2–3')
+
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await settleShell(page)
+          await page.evaluate(() => document.fonts.ready)
+          const blueEnough = await prLink.evaluate(el => {
+            const nums = (getComputedStyle(el).color.match(/\d+/gu) ?? []).map(Number)
+            return nums.length >= 3 && nums[2]! > nums[0]! + 35
+          })
+          expect(blueEnough).toBe(true)
+          await noHorizontalOverflow(page)
+          await page.screenshot({ path: `${RICH_OUT}/rich--${width}--${theme}.png`, animations: 'disabled' })
+        }
+
+        const card = page.locator('.message-link-preview')
+        if (touch) {
+          await prLink.scrollIntoViewIfNeeded()
+          const point = await prLink.evaluate(el => {
+            const rect = el.getClientRects()[0]!
+            return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+          })
+          const client = await context.newCDPSession(page)
+          try {
+            await client.send('Input.dispatchTouchEvent', {
+              type: 'touchStart',
+              touchPoints: [point],
+            })
+            await card.waitFor()
+            await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          } finally {
+            await client.detach()
+          }
+        } else {
+          await prLink.hover()
+        }
+        await card.getByText('fix(web): draw a running session once when its listing answers slowly').waitFor()
+        expect(await card.locator('.message-link-state').getAttribute('data-tone')).toBe('merged')
+        expect(await card.locator('.message-link-state').innerText()).toBe('已合并')
+        expect(await card.locator('.message-link-review').innerText()).toBe('已批准')
+        expect(await card.locator('.message-link-author').innerText()).toContain('Nirvana-Jie')
+        expect(await card.locator('.message-link-add').innerText()).toBe('+35')
+        expect(await card.locator('.message-link-del').innerText()).toBe('-19')
+        expect(await card.innerText()).toContain('5 个文件')
+
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await noHorizontalOverflow(page, card)
+          await page.screenshot({ path: `${RICH_OUT}/pr-card--${width}--${theme}.png`, animations: 'disabled' })
+        }
+        if (touch) await page.touchscreen.tap(8, 8)
+        else await page.keyboard.press('Escape')
+        await card.waitFor({ state: 'detached' })
+
+        if (width === 1440) {
+          await page.emulateMedia({ colorScheme: 'light' })
+          await fileChip.click()
+          await expect.poll(() => page.locator('[data-target-line]').count(), { timeout: 10_000 }).toBe(2)
+          expect(await page.locator('.file-crumb-current').innerText()).toBe('settings.ts')
+          expect(await page.locator('[data-target-line]').first().innerText()).toContain('linkToken')
+          await hashRangeChip.click()
+          await expect.poll(() => page.locator('[data-target-line]').first().innerText(), { timeout: 10_000 }).toContain('accentToken')
+          expect(await page.locator('.file-crumb-current').innerText()).toBe('settings.ts')
+          expect(await page.locator('[data-target-line]').count()).toBe(2)
+          await page.screenshot({ path: `${RICH_OUT}/file-target-lines--1440--light.png`, animations: 'disabled' })
+        }
+        expect(external).toEqual([])
+      } finally {
+        await context.close()
+      }
+    }
+    expect(await gh.violations()).toEqual([])
+  } finally {
+    if (sessionId) await host.host.bridge.cancel(sessionId).catch(() => {})
     await browser.close()
     await host.close()
     await rm(scratch, { recursive: true, force: true })

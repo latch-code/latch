@@ -1,4 +1,8 @@
 import { useLayoutEffect, useRef } from 'react'
+import { ResizeHandle } from '@latch-code/ui'
+import type { ShellState } from '../shell/useShellLayout.tsx'
+import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { useAgentPanelWidth } from './useAgentPanelWidth.ts'
 
 export function primePanelEnter(slot: HTMLElement | null, panel: HTMLElement) {
   if (slot) {
@@ -38,8 +42,8 @@ export function ProfileSlot({ owner, phone = false, leaving = false }: { owner: 
   )
 }
 
-export function AgentProfileAside({ owner, leaving }: { owner: string; leaving: boolean }) {
-  const slotRef = useRef<HTMLDivElement>(null)
+export function AgentProfileAside({ shell, owner, leaving }: { shell: ShellState; owner: string; leaving: boolean }) {
+  const { slotRef, style, handle, column } = useAgentPanelWidth(shell, 'profile', !leaving)
   const panelRef = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     if (leaving || !slotRef.current || !panelRef.current) return
@@ -48,7 +52,8 @@ export function AgentProfileAside({ owner, leaving }: { owner: string; leaving: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   return (
-    <div ref={slotRef} className="agent-chat-profile-slot" data-open={!leaving ? '' : undefined} inert={leaving || undefined}>
+    <div ref={slotRef} className="agent-chat-profile-slot" data-open={!leaving ? '' : undefined} inert={leaving || undefined} style={style}>
+      {column && !leaving && <ResizeHandle className="agent-chat-profile-resize" label={AGENT_SPACE_COPY.profileWidth} {...handle} />}
       <aside ref={panelRef} className="agent-chat-profile">
         <ProfileSlot owner={owner} />
       </aside>

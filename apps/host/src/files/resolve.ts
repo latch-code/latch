@@ -110,20 +110,20 @@ export function parseReference(input: string, home: string): FileReference | und
       return undefined
     }
     if (!text || CONTROL.test(text) || text.includes('\\')) return undefined
-    const hash = /^#L(\d+)(?:C(\d+))?$/u.exec(url.hash)
+    const hash = /^#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/iu.exec(url.hash)
     if (hash) {
       line = parseLine(hash[1])
       column = parseLine(hash[2])
     } else if (url.hash) return undefined
   } else {
-    const hash = /#L(\d+)(?:C(\d+))?$/u.exec(text)
+    const hash = /#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/iu.exec(text)
     if (hash) {
       line = parseLine(hash[1])
       column = parseLine(hash[2])
       text = text.slice(0, hash.index)
     }
   }
-  const position = line === undefined ? /:(\d+)(?::(\d+))?$/u.exec(text) : null
+  const position = line === undefined ? /:(\d+)(?::(\d+)|-\d+)?$/u.exec(text) : null
   if (position && position.index > 0) {
     line = parseLine(position[1])
     column = parseLine(position[2])

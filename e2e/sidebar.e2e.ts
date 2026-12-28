@@ -9,7 +9,7 @@ import type { TestDevice } from '@latch-code/testkit'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions, showShelvesWhole, tooltipText } from './helpers/layout.ts'
+import { backToPhoneSessions, reachable, showShelvesWhole, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/sidebar'
 
@@ -24,7 +24,8 @@ async function addProject(host: TestHost, owner: TestDevice, name: string) {
 
 /**
  * The sidebar from 1024px: dragging its edge, double-click reset, the keyboard steps and snapping shut (sliding, not
- * jumping), with the width remembered on this device and the conversation never narrower than 480; the title row's title moving one way as the column shuts and opens.
+ * jumping), with the width remembered on this device and the conversation never narrower than 440. The title moves
+ * one way as the column shuts and opens.
  */
 describe('resizable sidebar', () => {
   let testHost: TestHost
@@ -133,7 +134,9 @@ describe('resizable sidebar', () => {
     await reload()
     expect(await sidebarWidth()).toBe(324)
     await drag(400)
-    await expect.poll(sidebarWidth).toBe(400)
+    await expect.poll(sidebarWidth).toBe(724)
+    await reload()
+    expect(await sidebarWidth()).toBe(724)
     await handle().dblclick()
     await expect.poll(sidebarWidth).toBe(264)
     await reload()
@@ -149,13 +152,14 @@ describe('resizable sidebar', () => {
     await page.keyboard.press('Home')
     await expect.poll(sidebarWidth).toBe(220)
     await page.keyboard.press('End')
-    await expect.poll(sidebarWidth).toBe(400)
+    await expect.poll(sidebarWidth).toBe(1000)
+    expect(await paperWidth()).toBe(440)
     await page.keyboard.press('Enter')
     await page.locator('.app-shell[data-sidebar="collapsed"]').waitFor()
     await expect.poll(sidebarWidth).toBe(SHUT)
     expect(await page.locator('#session-navigation').evaluate(element => element instanceof HTMLElement && element.inert)).toBe(true)
     await page.keyboard.press('Enter')
-    await expect.poll(sidebarWidth).toBe(400)
+    await expect.poll(sidebarWidth).toBe(1000)
     await handle().dblclick()
     await expect.poll(sidebarWidth).toBe(264)
   })
@@ -301,17 +305,20 @@ describe('resizable sidebar', () => {
       .toEqual({ opacity: '1', transform: 'none', left: 0 })
   })
 
-  it('keeps one remembered width and the conversation at least 480 wide', async () => {
+  it('restores the chosen width after narrowing the sidebar to keep the conversation 440px wide', async () => {
     await drag(80)
     await expect.poll(sidebarWidth).toBe(344)
     await page.setViewportSize({ width: 1100, height: 900 })
     await expect.poll(sidebarWidth).toBe(344)
     await drag(400)
-    await expect.poll(sidebarWidth).toBe(400)
+    await expect.poll(sidebarWidth).toBe(660)
+    expect(await paperWidth()).toBe(440)
     await page.setViewportSize({ width: 1024, height: 900 })
-    await expect.poll(sidebarWidth).toBe(400)
-    expect(await paperWidth()).toBeGreaterThanOrEqual(480)
+    await expect.poll(sidebarWidth).toBe(584)
+    expect(await paperWidth()).toBe(440)
+    await handle().click()
     await page.setViewportSize({ width: 1440, height: 900 })
+    await expect.poll(sidebarWidth).toBe(660)
     await handle().dblclick()
     await expect.poll(sidebarWidth).toBe(264)
   })
@@ -378,6 +385,111 @@ describe('resizable sidebar', () => {
       await expect.poll(order).toEqual(['网站', '文档'])
       expect(await source.evaluate(button => document.activeElement === button)).toBe(true)
       expect(await disclosure.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      await view.close()
+      await host.close()
+    }
+  })
+
+  it('keeps a pinned project steady across hover, unpin and pointer focus', async () => {
+    const host = await startTestHost()
+    const view = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const long = '跨电脑工作台交互与布局回归验收记录'
+      const site = await addProject(host, owner, '网站')
+      await addProject(host, owner, long)
+      await enrollBrowser(view, host, { name: '项目置顶', scopes: ['admin'] })
+      const list = view.locator('nav.session-list')
+      const original = (name: string) => list.getByRole('button', { name: '打开项目 ' + name, exact: true })
+      const pin = list.locator('.project-pin')
+      const pinProject = async (name: string) => {
+        await original(name).click({ button: 'right' })
+        await view.getByRole('menuitem', { name: '置顶项目', exact: true }).click()
+        await view.mouse.move(0, 0)
+        return pin.getByRole('button', { name, exact: true })
+      }
+      const open = await pinProject('网站')
+      const remove = pin.getByRole('button', { name: '取消置顶 网站' })
+      const opacity = () => remove.evaluate(el => getComputedStyle(el).opacity)
+      const width = () => open.getByText('网站', { exact: true }).evaluate(el => el.clientWidth)
+      const background = () => pin.evaluate(el => getComputedStyle(el).backgroundColor)
+      const clear = 'rgba(0, 0, 0, 0)'
+      await expect.poll(opacity).toBe('0')
+      const before = await width()
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await view.emulateMedia({ colorScheme })
+        await open.hover()
+        await expect.poll(opacity).toBe('1')
+        // Give a redundant title time to appear after the tooltip's 400ms delay.
+        await view.waitForTimeout(500)
+        expect(await view.locator('.ui-tooltip:popover-open').count()).toBe(0)
+        expect(await width()).toBe(before)
+        const highlight = await background()
+        expect(highlight).not.toBe(clear)
+        const fills = await pin.getByRole('button').evaluateAll(buttons => buttons.map(el => getComputedStyle(el).backgroundColor))
+        expect(fills).toEqual([clear, clear])
+        await list.screenshot({ path: `${OUT}/project-pin-hover-${colorScheme}.png` })
+        await remove.hover()
+        expect(await background()).toBe(highlight)
+      }
+      await open.click()
+      await view.mouse.move(0, 0)
+      await view.locator('.project-workspace').waitFor()
+      await expect.poll(opacity).toBe('0')
+      expect(await open.getAttribute('aria-current')).toBe('page')
+      const selected = await background()
+      expect(selected).not.toBe(clear)
+      await open.press('Tab')
+      await expect.poll(opacity).toBe('1')
+      expect(await remove.evaluate(el => el === document.activeElement)).toBe(true)
+      await remove.hover()
+      expect(await background()).toBe(selected)
+      await original('网站').click()
+      await view.mouse.move(0, 0)
+      const actions = list.locator(`[data-shelf="project:${site}"] .shelf-actions`)
+      await expect.poll(() => actions.evaluate(el => getComputedStyle(el).opacity)).toBe('0')
+      await open.hover()
+      await remove.click()
+      await pin.waitFor({ state: 'detached' })
+      const longPin = await pinProject(long)
+      expect(await tooltipText(view, longPin)).toBe(long)
+      expect(await tooltipText(view, original(long))).toBe(long)
+    } finally {
+      await view.close()
+      await host.close()
+    }
+  })
+
+  it('keeps the touch target for unpin separate from opening the project on tablet and phone', async () => {
+    const host = await startTestHost()
+    const view = await browser.newPage({ viewport: { width: 768, height: 900 }, locale: 'zh-CN', hasTouch: true, reducedMotion: 'reduce' })
+    try {
+      await addProject(host, await host.enroll({ listener: 'unix' }), '网站')
+      await enrollBrowser(view, host, { name: '触屏置顶', scopes: ['admin'] })
+      await view.getByRole('button', { name: '打开会话列表', exact: true }).tap()
+      const menu = view.getByRole('button', { name: '网站 的项目操作' })
+      await reachable(menu, { touchTarget: true })
+      await menu.tap()
+      await view.getByRole('menuitem', { name: '置顶项目', exact: true }).tap()
+      const row = view.locator('.project-pin:visible')
+      const unpin = row.getByRole('button', { name: '取消置顶 网站' })
+      for (const width of [768, 390]) {
+        if (width === 390) {
+          await view.setViewportSize({ width, height: 844 })
+          await backToPhoneSessions(view)
+        }
+        await reachable(row.getByRole('button', { name: '网站', exact: true }), { touchTarget: true })
+        await reachable(unpin, { touchTarget: true })
+        expect(await unpin.evaluate(el => getComputedStyle(el).opacity)).toBe('1')
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await view.emulateMedia({ colorScheme })
+          await view.screenshot({ path: `${OUT}/project-pin-${width}-${colorScheme}.png`, animations: 'disabled' })
+        }
+      }
+      await unpin.tap()
+      await row.waitFor({ state: 'detached' })
+      expect(await view.locator('.project-workspace').count()).toBe(0)
     } finally {
       await view.close()
       await host.close()

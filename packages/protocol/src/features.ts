@@ -108,6 +108,8 @@ export interface HostFeatures {
   customAgents?: true
   /** `wakeOn` on an Agent, `TaskSummary.wake`, `GET /github/wakes`: GitHub events start a turn (docs/ARCHITECTURE.md#事件叫醒). */
   agentWakes?: true
+  /** `POST /github/link-summaries`: read-only cached PR and issue metadata for links cited in a conversation. */
+  githubLinkSummaries?: true
   /** The Host stores and enforces each assistant’s explicitly selected work computer. */
   agentWorkComputer?: true
   /** The Host owns the stable interactive conversation for each Personal Agent. */

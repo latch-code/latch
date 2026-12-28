@@ -43,7 +43,6 @@ import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { PhoneTabBar } from './PhoneTabBar.tsx'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { TitleBar } from './TitleBar.tsx'
-import { RIGHT_PANEL_MIN } from './panelLayout.ts'
 import { AfterFirstVisit, deferredComponent, preloadWhenIdle } from '../components/DeferredContent.tsx'
 import { preloadFileTypeIcons } from '../components/FileTypeIcon.tsx'
 import {
@@ -168,7 +167,6 @@ export function AppShell({
     placement,
     pageMode,
     columnOpen,
-    inspectorWidth,
     sidebarCollapsed,
     drawer,
     openFile,
@@ -182,7 +180,6 @@ export function AppShell({
     sidebarWidth,
     setSidebarShut,
     resizeSidebar,
-    resizeInspector,
     searchResults,
     archiveBatch,
     archiveUndo,
@@ -979,14 +976,10 @@ export function AppShell({
                   )}
                   {placement !== null && placement.kind !== 'page' && columnOpen && (sidebarColumn || shell.layer) && (
                     <ResizeHandle
+                      key={shell.profileColumn ? 'profile' : 'inspector'}
                       className="inspector-resize"
                       label={SHELL_COPY.panelWidth}
-                      edge="start"
-                      value={inspectorWidth}
-                      min={RIGHT_PANEL_MIN}
-                      max={shell.inspectorMax}
-                      onDragStart={shell.startInspectorDrag}
-                      onResize={resizeInspector}
+                      {...shell.inspectorResize}
                       onReset={resetInspector}
                     />
                   )}

@@ -68,9 +68,13 @@ describe('file references as messages write them', () => {
     ['file:///Users/me/My%20Deck.pptx', { path: '/Users/me/My Deck.pptx' }],
     ['file://localhost/tmp/a.txt', { path: '/tmp/a.txt' }],
     ['src/app.ts:12', { path: 'src/app.ts', line: 12 }],
+    ['src/app.ts:12-28', { path: 'src/app.ts', line: 12 }],
     ['src/app.ts:12:4', { path: 'src/app.ts', line: 12, column: 4 }],
     ['src/app.ts#L7', { path: 'src/app.ts', line: 7 }],
+    ['src/app.ts#L7-L19', { path: 'src/app.ts', line: 7 }],
+    ['src/app.ts#L7-19', { path: 'src/app.ts', line: 7 }],
     ['file:///tmp/a.ts#L3', { path: '/tmp/a.ts', line: 3 }],
+    ['file:///tmp/a.ts#L3-L9', { path: '/tmp/a.ts', line: 3 }],
     ['~/Desktop/a.md', { path: '/home/me/Desktop/a.md' }],
   ])('reads %s', (input, expected) => {
     expect(parseReference(input, '/home/me')).toEqual(expected)

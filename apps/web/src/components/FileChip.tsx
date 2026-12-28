@@ -48,7 +48,7 @@ const CHIP_COPY = defineCopy(
 )
 import { currentShell, revealLabel, shellFiles, type FileActionResult, type FileInspection, type ShellFiles } from '../core/shell.ts'
 import { useApi } from '../core/hostScope.tsx'
-import { absoluteReference, referenceName, splitPath } from '../fileReference.ts'
+import { absoluteReference, parseReferencePosition, referenceName, splitPath, withoutPosition } from '../fileReference.ts'
 import { editorLabel, openInEditor, useEditors } from './OpenInEditor.tsx'
 import { ReplyFileIcon } from './ReplyFileIcon.tsx'
 import { FileMediaContext, KnownFilesContext, ReplySettled, useKnownFolder } from './FileReferences.tsx'
@@ -107,31 +107,39 @@ export function FileChip(props: ChipProps) {
   const rootId = props.rootId ?? inheritedRoot
   const settled = useContext(ReplySettled)
   const known = useContext(KnownFilesContext)
-  const answer = useKnownFolder(props.path, !!open && settled && !props.prompt && !props.directory, rootId)
+  const cleanPath = withoutPosition(props.path) || props.path
+  const answer = useKnownFolder(cleanPath, !!open && settled && !props.prompt && !props.directory, rootId)
   const isFolder = props.directory === true || !!answer
-  const position = /(?::([1-9]\d*)(?::\d+)?|#L([1-9]\d*)(?:C\d+)?)$/u.exec(props.path)
-  const line = position ? Math.min(10_000_000, Number(position[1] ?? position[2])) : undefined
+  const position = parseReferencePosition(props.path)
+  const line = position?.line
+  const endLine = position?.endLine
   const folder = rootId
     ? (session?.folders?.find(folder => folder.id === rootId)?.path ?? (rootId === 'default' ? session?.folder : undefined))
     : session?.folder
-  const nativePath = folder ? absoluteReference(props.path, folder) : props.path
+  const nativePath = folder ? absoluteReference(props.path, folder) : cleanPath
   let preview: ChipProps['onPreview']
   let onPeek: ChipProps['onPeek']
   if (open && session) {
-    const target = { sessionId: session.id, reference: props.path, ...(line ? { line } : {}), ...(rootId ? { rootId } : {}) }
-    const openReference = (button: HTMLButtonElement) => previewFile(button, { path: props.path, root: rootId }, () => open(target))
+    const target = {
+      sessionId: session.id,
+      reference: cleanPath,
+      ...(line ? { line } : {}),
+      ...(endLine ? { endLine } : {}),
+      ...(rootId ? { rootId } : {}),
+    }
+    const openReference = (button: HTMLButtonElement) => previewFile(button, { path: cleanPath, root: rootId }, () => open(target))
     if (props.directory) {
       if (openFolder) {
         preview = async button => {
           if (known) {
             const focus = document.activeElement
-            const fresh = await known.refreshFolder(props.path, rootId)
+            const fresh = await known.refreshFolder(cleanPath, rootId)
             if (!fresh || !button.isConnected || document.activeElement !== focus) return
             if (typeof fresh === 'object' && fresh.directory) openFolder(session.id, fresh.directory.root, fresh.directory.path)
             else if (fresh === 'file') openReference(button)
             return
           }
-          openFolder(session.id, rootId ?? 'default', props.path)
+          openFolder(session.id, rootId ?? 'default', cleanPath)
         }
       }
     } else if (!answer) {
@@ -140,7 +148,7 @@ export function FileChip(props: ChipProps) {
     } else if (answer.directory && openFolder && known) {
       preview = async button => {
         const focus = document.activeElement
-        const fresh = await known.refreshFolder(props.path, rootId)
+        const fresh = await known.refreshFolder(cleanPath, rootId)
         if (!fresh || !button.isConnected || document.activeElement !== focus) return
         if (typeof fresh === 'object' && fresh.directory) openFolder(session.id, fresh.directory.root, fresh.directory.path)
         else openReference(button)
@@ -194,7 +202,11 @@ function ChipBody({ path, rootId, label, image, alt, mono = true, icon, prompt, 
       </>
     )
   const described = image === true && alt !== undefined && alt !== name
-  const text = label === undefined ? path : typeof label === 'string' ? label : undefined
+  const position = !image ? parseReferencePosition(path) : undefined
+  const rawText = label === undefined ? path : typeof label === 'string' ? label : undefined
+  const stripPosition = position !== undefined && rawText !== undefined && parseReferencePosition(rawText)?.label === position.label
+  const text = stripPosition ? withoutPosition(rawText) || rawText : rawText
+  const showLines = position !== undefined && (rawText === undefined || stripPosition || parseReferencePosition(rawText) === undefined)
   return (
     <>
       {icon}
@@ -211,6 +223,11 @@ function ChipBody({ path, rootId, label, image, alt, mono = true, icon, prompt, 
       ) : (
         <span className="file-chip-text" data-mono={mono ? '' : undefined}>
           {label ?? path}
+        </span>
+      )}
+      {showLines && (
+        <span className="file-chip-lines" data-mono="" aria-hidden="true">
+          {position.label}
         </span>
       )}
     </>

@@ -465,6 +465,43 @@ it('moves the stage of the computer in front with the sidebar’s edge as it is 
   expect(stack.style.getPropertyValue('--stage-left')).toBe(`${from + 24}px`)
 })
 
+it('reserves space in the shared sidebar only for the computer with a visible right panel', async () => {
+  vi.stubGlobal('innerWidth', 2560)
+  await act(async () => void window.dispatchEvent(new Event('resize')))
+  const limit = () => Number(mac().querySelector('.sidebar-resize')!.getAttribute('aria-valuemax'))
+  await goToB()
+  expect(limit()).toBe(2120)
+  await press(button(layer()!, '侧边面板'))
+  const right = layer()!.querySelector('.inspector-resize')!
+  expect(right).toBeTruthy()
+  const width = Number(right.getAttribute('aria-valuenow'))
+  expect(width).toBeGreaterThan(0)
+  expect(limit()).toBe(2120 - width)
+  await goToMac()
+  expect(limit()).toBe(2120)
+  await goToB()
+  expect(limit()).toBe(2120 - width)
+})
+
+it('offers a profile divider on another computer only while the profile occupies a column', async () => {
+  const resize = async (width: number) => {
+    vi.stubGlobal('innerWidth', width)
+    await act(async () => void window.dispatchEvent(new Event('resize')))
+    await settle()
+  }
+  await resize(1440)
+  await act(async () => navigate(B, { kind: 'agent', agentId: HELPER }))
+  await settle()
+  await press(button(layer()!, 'bravo的助手 的资料'))
+  const divider = () => layer()!.querySelector('.agent-chat-profile-resize')
+  expect(divider()).toBeTruthy()
+  await resize(900)
+  expect(layer()!.querySelector('.agent-chat-profile-slot[data-open]')).toBeTruthy()
+  expect(divider()).toBeNull()
+  await resize(1440)
+  expect(divider()).toBeTruthy()
+})
+
 it('takes nothing from a computer that answers in this Mac’s name', async () => {
   const honest = hosts[B]!.snapshot
   // What the page keeps of a Host, such as the last audit record it saw there, goes by the ID the snapshot states.

@@ -9,7 +9,18 @@ import { FileSession } from '../src/components/FileChip.tsx'
 import { FileTypeIcon, preloadFileTypeIcons } from '../src/components/FileTypeIcon.tsx'
 import { FILE_COPY, fileNote, fileRefusalText } from '../src/core/securityCopy.ts'
 import { shellFiles } from '../src/core/shell.ts'
-import { absoluteReference, linkTarget, namesPath, referenceIcon, referenceName, referenceText, splitPath } from '../src/fileReference.ts'
+import {
+  absoluteReference,
+  codePathCandidate,
+  linkTarget,
+  namesPath,
+  parseReferencePosition,
+  referenceIcon,
+  referenceName,
+  referenceText,
+  splitPath,
+  withoutPosition,
+} from '../src/fileReference.ts'
 import { nonIconHrefs } from './file-icon-markup.ts'
 import { fakeHostApi } from './host-api.ts'
 
@@ -43,6 +54,10 @@ describe('link targets in replies', () => {
     ['file:///Users/me/My%20Deck.pptx', { kind: 'path', path: '/Users/me/My Deck.pptx' }],
     ['file://localhost/tmp/a.txt', { kind: 'path', path: '/tmp/a.txt' }],
     ['file:///tmp/a.ts#L12', { kind: 'path', path: '/tmp/a.ts#L12' }],
+    ['file:///tmp/a.ts#L12-L28', { kind: 'path', path: '/tmp/a.ts#L12-L28' }],
+    ['src/app.ts#L7-L19', { kind: 'path', path: 'src/app.ts#L7-L19' }],
+    ['src/app.ts:10-20', { kind: 'path', path: 'src/app.ts:10-20' }],
+    ['Makefile:12-20', { kind: 'path', path: 'Makefile:12-20' }],
     ['%E6%8A%A5%E5%91%8A.md', { kind: 'path', path: '报告.md' }],
     ['src/app.ts:12', { kind: 'path', path: 'src/app.ts:12' }],
     // A file name with a line number only looks like a scheme.
@@ -89,6 +104,14 @@ describe('link targets in replies', () => {
   it('names the file and picks its glyph by extension', () => {
     expect(referenceName('out/deck.pptx:3')).toBe('deck.pptx')
     expect(referenceName('/tmp/a.ts#L12')).toBe('a.ts')
+    expect(referenceName('/tmp/a.ts#L12-L28')).toBe('a.ts')
+    expect(referenceName('src/app.ts:10-20')).toBe('app.ts')
+    expect(parseReferencePosition('src/app.ts#L12-L28')).toEqual({ line: 12, endLine: 28, label: 'L12–28' })
+    expect(parseReferencePosition('src/app.ts:10-20')).toEqual({ line: 10, endLine: 20, label: 'L10–20' })
+    expect(codePathCandidate('src/app.ts:10-20')).toBe('src/app.ts:10-20')
+    expect(codePathCandidate('src/app.ts#L10-L20')).toBe('src/app.ts#L10-L20')
+    const chipHtml = render('[MessageLink.tsx](apps/web/src/components/MessageLink.tsx#L29-L43)', 'task-1')
+    expect(chipHtml).toContain('<span class="file-chip-lines" data-mono="" aria-hidden="true">L29–43</span>')
     expect(referenceName('src/')).toBe('src')
     expect(referenceIcon('deck.pptx')).toBe(Presentation)
     expect(referenceIcon('chart.svg')).toBe(FileImage)
@@ -244,6 +267,10 @@ describe('path chips', () => {
     expect(splitPath('/Users/me/acme/out/deck.pptx')).toEqual(['/Users/me/acme/out/', 'deck.pptx'])
     expect(splitPath('deck.pptx')).toEqual(['', 'deck.pptx'])
     expect(splitPath('site/')).toEqual(['', 'site/'])
+    expect(withoutPosition('apps/host/src/github-read.ts#L334-L371')).toBe('apps/host/src/github-read.ts')
+    expect(withoutPosition('src/app.ts:12-24')).toBe('src/app.ts')
+    expect(withoutPosition(':12')).toBe(':12')
+    expect(parseReferencePosition(':12')).toBeUndefined()
   })
 
   it('mark a refusal with the lock and a failure or a way forward without it, and give a reason with every refusal', () => {

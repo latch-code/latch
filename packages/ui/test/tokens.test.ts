@@ -645,6 +645,8 @@ it('keeps the content palette readable where it sits: on the canvas, on sunken c
     }
     const inks = [
       '--syn-flag',
+      '--content-link-ink',
+      '--content-merged-ink',
       '--kind-read',
       '--kind-search',
       '--kind-edit',
@@ -659,12 +661,15 @@ it('keeps the content palette readable where it sits: on the canvas, on sunken c
       '--ansi-cyan',
     ]
     for (const ink of inks)
-      for (const background of ['--canvas', '--sunken'])
+      for (const background of ['--canvas', '--sunken', '--bubble'])
         expect(contrast(get(ink), get(background)), `${name} ${ink} on ${background}`).toBeGreaterThanOrEqual(4.5)
     // A chip's words on its tint, over every surface a chip sits on (a reply, a row's details, a card, a menu).
     for (const [ink, tint] of [
       ['--content-code-ink', '--content-code-tint'],
       ['--content-path-ink', '--content-path-tint'],
+      ['--content-link-ink', '--content-note-wash'],
+      ['--content-merged-ink', '--content-merged-wash'],
+      ['--green', '--content-open-wash'],
     ])
       for (const surface of ['--canvas', '--sunken', '--raised', '--card', '--pop'])
         expect(contrast(get(ink), over(get(tint), get(surface))), `${name} ${ink} on its tint over ${surface}`).toBeGreaterThanOrEqual(4.5)

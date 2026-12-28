@@ -1,4 +1,7 @@
-import { useCallback, useRef, useSyncExternalStore, type Ref, type RefCallback } from 'react'
+import { createContext, useCallback, useRef, useSyncExternalStore, type Ref, type RefCallback } from 'react'
+
+/** Closes the layer something is shown in, giving focus back to its trigger; outside a layer it does nothing. */
+export const LayerClose = createContext<() => void>(() => {})
 
 declare module 'react' {
   // Components pass their geometry to their stylesheet as custom properties (--count, --index, --progress).

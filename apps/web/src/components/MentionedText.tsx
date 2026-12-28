@@ -12,6 +12,7 @@ import { QUOTE_COPY, ReplyQuoteSource } from '../conversation/ReplyQuoteControl.
 import { replyQuotes, type ReplyQuote } from '../conversation/replyQuote.ts'
 import { useLocale } from '../core/i18n.ts'
 import { mentionRange } from '../fileMentions.ts'
+import { parseInlineColor, splitInlineColorHead } from '../markdown/inlineColor.ts'
 import { webLinks } from '../webLinks.ts'
 import { promptChips, type PromptCatalogue } from '../composer/prompt-tokens.ts'
 import { PromptChipView } from '../composer/PromptChip.tsx'
@@ -231,7 +232,9 @@ function UserTextParts({ text, refs }: { text: string; refs?: readonly FileMenti
   )
 }
 
-function linkedText(text: string): ReactNode {
+const USER_INLINE_CODE = /(?<!`)`([^`\n]+)`(?!`)/gu
+
+function plainLinkedChunk(text: string, keyPrefix: string): ReactNode {
   const links = webLinks(text)
   if (!links.length) return text
   const fragments: ReactNode[] = []
@@ -240,13 +243,45 @@ function linkedText(text: string): ReactNode {
     const address = text.slice(start, end)
     fragments.push(
       text.slice(at, start),
-      <MessageLink key={start} href={address}>
+      <MessageLink key={`${keyPrefix}:${start}`} href={address} label={address}>
         {address}
       </MessageLink>,
     )
     at = end
   }
   fragments.push(text.slice(at))
+  return fragments
+}
+
+function linkedText(text: string): ReactNode {
+  if (!text.includes('`')) return plainLinkedChunk(text, 'a')
+  const fragments: ReactNode[] = []
+  let at = 0
+  for (const match of text.matchAll(USER_INLINE_CODE)) {
+    const start = match.index!
+    const inner = match[1]!
+    if (start > at) fragments.push(plainLinkedChunk(text.slice(at, start), `a:${at}`))
+    const swatch = parseInlineColor(inner)
+    const [head, rest] = swatch ? splitInlineColorHead(inner) : [inner, '']
+    fragments.push(
+      <code key={`c:${start}`} className={swatch ? 'user-inline-code message-color-code' : 'user-inline-code'}>
+        {swatch ? (
+          <>
+            <span className="message-color-head">
+              <span className="message-color-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
+              <VisibleText text={head} />
+            </span>
+            {rest && <VisibleText text={rest} />}
+          </>
+        ) : (
+          <VisibleText text={inner} />
+        )}
+      </code>,
+    )
+    at = start + match[0].length
+  }
+  if (at === 0) return plainLinkedChunk(text, 'a')
+  if (at < text.length) fragments.push(plainLinkedChunk(text.slice(at), `a:${at}`))
   return fragments
 }
 

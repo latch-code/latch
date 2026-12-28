@@ -51,8 +51,23 @@ import { quotedEmphasis } from './markdown/quotedEmphasis.ts'
 import { TerminalFillButton } from './components/TerminalFillButton.tsx'
 import { isShellLanguage } from './panel/terminal/fill.ts'
 import { FillPlace } from './panel/terminal/fills.ts'
+import { Lightbulb, MessageSquareWarning } from 'lucide-react'
 import { isGenerativeUiFenceLanguage } from '@latch-code/protocol'
-import { ICON_STROKE, CheckGlyph, ChevronDownGlyph, ChevronUpGlyph, CopyGlyph, writeClipboard } from '@latch-code/ui'
+import {
+  AlertGlyph,
+  CheckGlyph,
+  ChevronDownGlyph,
+  ChevronUpGlyph,
+  CopyGlyph,
+  ICON_STROKE,
+  Icon,
+  InfoGlyph,
+  WarningGlyph,
+  writeClipboard,
+  type IconComponent,
+} from '@latch-code/ui'
+import { parseInlineColor, splitInlineColorHead } from './markdown/inlineColor.ts'
+import { webLinks } from './webLinks.ts'
 import { GenerativeUiFence } from './generative-ui/GenerativeUiCard.tsx'
 import { defineCopy, plural, useLocale } from './core/i18n.ts'
 import { useApi } from './core/hostScope.tsx'
@@ -79,6 +94,11 @@ const COPY = defineCopy(
     table: '表格，可横向滚动',
     footnotes: '注释',
     plainText: '结构过深，按纯文本显示',
+    alertNote: '说明',
+    alertTip: '建议',
+    alertImportant: '重点',
+    alertWarning: '注意',
+    alertCaution: '警告',
   },
   {
     code: 'Code',
@@ -100,6 +120,11 @@ const COPY = defineCopy(
     table: 'Table, scrolls sideways',
     footnotes: 'Footnotes',
     plainText: 'Nested too deep, shown as plain text',
+    alertNote: 'Note',
+    alertTip: 'Tip',
+    alertImportant: 'Important',
+    alertWarning: 'Warning',
+    alertCaution: 'Caution',
   },
 )
 
@@ -137,10 +162,153 @@ function limitDepth() {
 
 interface MarkdownNode {
   type: string
+  url?: string
   value?: string
   lang?: string
+  data?: { hProperties?: Record<string, unknown> }
   children?: MarkdownNode[]
   position?: { start: { offset?: number }; end: { offset?: number } }
+}
+
+const CJK_AUTOLINK_BEFORE =
+  /^[\s([*_~"'\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}，。；！？：、（）【】《》“”‘’「」『』—…]$/u
+const NON_PROSE_PARENTS = new Set(['link', 'linkReference', 'definition', 'code', 'inlineCode', 'image', 'imageReference', 'html'])
+
+function splitProseAutolinks(value: string): MarkdownNode[] | undefined {
+  if (!/https?:\/\//iu.test(value)) return undefined
+  const found = webLinks(value).filter(({ start }) => start === 0 || CJK_AUTOLINK_BEFORE.test(value.charAt(start - 1)))
+  if (found.length === 0) return undefined
+  const out: MarkdownNode[] = []
+  let at = 0
+  for (const { start, end } of found) {
+    if (start > at) out.push({ type: 'text', value: value.slice(at, start) })
+    const raw = value.slice(start, end)
+    out.push({ type: 'link', url: raw, children: [{ type: 'text', value: raw }] })
+    at = end
+  }
+  if (at < value.length) out.push({ type: 'text', value: value.slice(at) })
+  return out
+}
+
+/**
+ * GFM autolinks assume ASCII whitespace around URLs: in Chinese prose (`推送：https://…/pull/89。新…`), they neither start
+ * after CJK characters/fullwidth punctuation nor stop before `。，；：！？`. Trim overrun bare GFM autolinks and link CJK-adjacent URLs.
+ */
+function cjkAutolinks() {
+  const walk = (parent: MarkdownNode) => {
+    const children = parent.children
+    if (!children || NON_PROSE_PARENTS.has(parent.type)) return
+    let next: MarkdownNode[] | undefined
+    for (let index = 0; index < children.length; index++) {
+      const node = children[index]!
+      let replacement: MarkdownNode[] | undefined
+      if (node.type === 'link' && node.children?.length === 1 && node.children[0]?.type === 'text') {
+        const raw = node.children[0].value ?? ''
+        const start = node.position?.start.offset
+        const end = node.position?.end.offset
+        const isBareLiteral = /^https?:\/\//iu.test(raw) && start !== undefined && end !== undefined && end - start === raw.length
+        if (isBareLiteral) {
+          const split = splitProseAutolinks(raw)
+          if (split && (split.length > 1 || (split[0]?.type === 'link' && split[0].url !== raw))) {
+            replacement = split
+          }
+        }
+      } else if (node.type === 'text' && node.value) {
+        replacement = splitProseAutolinks(node.value)
+      } else {
+        walk(node)
+      }
+      if (replacement) {
+        next ??= children.slice(0, index)
+        next.push(...replacement)
+      } else if (next) {
+        next.push(node)
+      }
+    }
+    if (next) parent.children = next
+  }
+  return (tree: MarkdownNode, file?: { value?: unknown }) => {
+    if (file?.value !== undefined && !/https?:\/\//iu.test(String(file.value))) return
+    walk(tree)
+  }
+}
+
+type GfmAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+const GFM_ALERT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+([^\n]*))?(?:\n([\s\S]*))?$/iu
+const ALERT_ICONS: Record<GfmAlertKind, IconComponent> = {
+  note: InfoGlyph,
+  tip: Lightbulb,
+  important: MessageSquareWarning,
+  warning: WarningGlyph,
+  caution: AlertGlyph,
+}
+function alertDefaultTitle(kind: GfmAlertKind): string {
+  switch (kind) {
+    case 'note':
+      return COPY.alertNote
+    case 'tip':
+      return COPY.alertTip
+    case 'important':
+      return COPY.alertImportant
+    case 'warning':
+      return COPY.alertWarning
+    case 'caution':
+      return COPY.alertCaution
+  }
+}
+
+/** Transforms GitHub-style `> [!NOTE]` … `> [!CAUTION]` blockquotes into semantic callouts while keeping nested Markdown intact. */
+const GFM_ALERT_QUICK = /\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/iu
+function gfmAlerts() {
+  const walk = (parent: MarkdownNode) => {
+    if (!parent.children) return
+    for (const node of parent.children) {
+      if (node.type === 'blockquote' && node.children?.length) {
+        const firstBlock = node.children[0]
+        const firstChild = firstBlock?.type === 'paragraph' ? firstBlock.children?.[0] : undefined
+        const match = firstChild?.type === 'text' && firstChild.value ? GFM_ALERT_MARKER.exec(firstChild.value) : null
+        if (match && firstBlock && firstBlock.children) {
+          const kind = match[1]!.toLowerCase() as GfmAlertKind
+          const sameLineText = (match[2] ?? '').trim()
+          const hasLineBreak = firstChild!.value!.includes('\n')
+          let customTitle: string | undefined
+          if (hasLineBreak) {
+            if (sameLineText) customTitle = sameLineText
+            const rest = match[3] ?? ''
+            if (rest) firstChild!.value = rest
+            else firstBlock.children.shift()
+          } else if (firstBlock.children[1]?.type === 'break') {
+            if (sameLineText) customTitle = sameLineText
+            firstBlock.children.splice(0, 2)
+          } else if (sameLineText || firstBlock.children.length > 1) {
+            if (node.children.length > 1 && firstBlock.children.length === 1) {
+              customTitle = sameLineText
+              firstBlock.children.shift()
+            } else {
+              firstChild!.value = sameLineText ? (match[2] ?? '').replace(/^[ \t]+/u, '') : ''
+              if (!firstChild!.value) firstBlock.children.shift()
+            }
+          } else {
+            firstBlock.children.shift()
+          }
+          if (firstBlock.children.length === 0) node.children.shift()
+          node.data = {
+            ...node.data,
+            hProperties: {
+              ...(node.data?.hProperties ?? {}),
+              'data-alert': kind,
+              ...(customTitle ? { 'data-alert-title': customTitle } : {}),
+            },
+          }
+        }
+      }
+      walk(node)
+    }
+  }
+  return (tree: MarkdownNode, file?: { value?: unknown }) => {
+    if (file?.value !== undefined && !GFM_ALERT_QUICK.test(String(file.value))) return
+    walk(tree)
+  }
 }
 const BLOCK_PARENTS = new Set(['root', 'blockquote', 'listItem', 'footnoteDefinition'])
 const LINE_BREAK = /^<br\s*\/?>$/iu
@@ -205,12 +373,12 @@ function reasoningOnly() {
 }
 
 const markdownGuards = [restrictInlineMath, limitDepth]
-const remarkPlugins = [gfm, remarkMath, ...markdownGuards]
+const remarkPlugins = [gfm, remarkMath, ...markdownGuards, cjkAutolinks, gfmAlerts]
 // No GFM and no math: a table, an address or a formula in a thought stays the text it is.
 const reasoningPlugins = [quotedEmphasis, limitDepth, reasoningOnly]
 const REASONING_ELEMENTS = ['p', 'strong', 'em', 'code', 'pre', 'ul', 'ol', 'li', 'br']
 const replyPlugins = [...remarkPlugins, quotedEmphasis, literalHtml]
-const replyPluginsWithoutMath = [gfm, quotedEmphasis, ...markdownGuards, literalHtml]
+const replyPluginsWithoutMath = [gfm, quotedEmphasis, ...markdownGuards, cjkAutolinks, gfmAlerts, literalHtml]
 const MarkdownFileContext = createContext<MarkdownFiles>({})
 const relativeBase = 'https://markdown.invalid/'
 const relativeOrigin = new URL(relativeBase).origin
@@ -312,8 +480,12 @@ const CodeBlock = memo(function CodeBlock({
     }
   }
 
+  const isDiff = language === 'diff' || language === 'patch'
+
   return (
-    <div className={`message-code${collapsed ? ' is-collapsed' : ''}${closed ? '' : ' is-open'}${tail ? ' is-tail' : ''}`}>
+    <div
+      className={`message-code${collapsed ? ' is-collapsed' : ''}${closed ? '' : ' is-open'}${tail ? ' is-tail' : ''}`}
+      data-diff={isDiff ? '' : undefined}>
       <div className="message-code-toolbar">
         <span className="message-code-language">{language || COPY.code}</span>
         {note && <span className="message-code-note">{note}</span>}
@@ -465,7 +637,21 @@ function InlineCode({ children, ...props }: ComponentProps<'code'>) {
   const text = typeof children === 'string' ? children : undefined
   const candidate = text === undefined ? undefined : codePathCandidate(text)
   const files = useKnownFiles(candidate === undefined ? [] : [candidate], settled)
-  return candidate !== undefined && files.length > 0 ? <FileChip path={candidate} label={text} /> : <code {...props}>{children}</code>
+  if (candidate !== undefined && files.length > 0) return <FileChip path={candidate} label={text} />
+  const swatch = text !== undefined ? parseInlineColor(text) : undefined
+  if (swatch && text !== undefined) {
+    const [head, rest] = splitInlineColorHead(text)
+    return (
+      <code {...props} className={props.className ? `${props.className} message-color-code` : 'message-color-code'}>
+        <span className="message-color-head">
+          <span className="message-color-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
+          {head}
+        </span>
+        {rest}
+      </code>
+    )
+  }
+  return <code {...props}>{children}</code>
 }
 
 function relativeFile(reference: string, path?: string): string | undefined {
@@ -914,7 +1100,30 @@ const components = {
       </del>
     )
   },
-  blockquote({ node: _node, children, ...props }) {
+  blockquote({
+    node: _node,
+    children,
+    'data-alert': alertKind,
+    'data-alert-title': alertTitle,
+    ...props
+  }: ComponentProps<'blockquote'> & { node?: unknown; 'data-alert'?: unknown; 'data-alert-title'?: unknown }) {
+    if (typeof alertKind === 'string' && alertKind in ALERT_ICONS) {
+      const kind = alertKind as GfmAlertKind
+      const custom = typeof alertTitle === 'string' ? alertTitle : undefined
+      return (
+        <div className="message-alert" role="note" data-alert={kind}>
+          <div className="message-alert-title">
+            <Icon icon={ALERT_ICONS[kind]} size={16} />
+            <span>{custom ? <VisibleText text={custom} /> : alertDefaultTitle(kind)}</span>
+          </div>
+          {Children.count(children) > 0 && (
+            <div className="message-alert-body">
+              <DecoratedFlow>{children}</DecoratedFlow>
+            </div>
+          )}
+        </div>
+      )
+    }
     return (
       <blockquote {...props}>
         <DecoratedFlow>{children}</DecoratedFlow>
@@ -1304,7 +1513,7 @@ export const DeliveredMarkdown = memo(function DeliveredMarkdown({ text }: { tex
         ? null
         : renderMarkdown({
             children: text,
-            remarkPlugins: [gfm, limitDepth],
+            remarkPlugins: [gfm, limitDepth, cjkAutolinks],
             urlTransform: deliveredUrl,
             components: deliveredComponents,
             allowElement: node => {

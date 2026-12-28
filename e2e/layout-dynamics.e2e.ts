@@ -110,6 +110,17 @@ test('dragging both panes to their extremes and resizing the window never pushes
       await page.locator('.inspector-resize').waitFor()
       await fits(page, 'panel open')
 
+      await page.setViewportSize({ width: 2560, height: 1024 })
+      await settleShell(page)
+      await drag(page, '.inspector-resize', -2000)
+      await fits(page, 'wide inspector')
+      expect((await page.locator('.inspector-column').boundingBox())!.width).toBe(1856)
+      expect((await page.locator('main.workspace').boundingBox())!.width).toBe(440)
+      await page.screenshot({ path: `${OUT}/wide-2560-${colorScheme}.png` })
+      await page.locator('.inspector-resize').dblclick()
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await settleShell(page)
+
       // Both edges to their extremes and back, in both orders.
       await drag(page, '.sidebar-resize', 400)
       await fits(page, 'sidebar widest')
@@ -120,7 +131,9 @@ test('dragging both panes to their extremes and resizing the window never pushes
       await drag(page, '.sidebar-resize', 400)
       await drag(page, '.inspector-resize', -900)
       await fits(page, 'both widest')
-      await drag(page, '.sidebar-resize', -400)
+      // The right panel keeps 360px and the conversation 440px, leaving 640px for the sidebar.
+      expect((await page.locator('#session-navigation').boundingBox())!.width).toBe(640)
+      await drag(page, '.sidebar-resize', -640)
       await expect.poll(() => page.locator('.app-shell').getAttribute('data-sidebar')).toBe('collapsed')
       await fits(page, 'sidebar snapped shut')
       await page.getByRole('button', { name: '展开侧栏', exact: true }).filter({ visible: true }).first().click()

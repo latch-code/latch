@@ -24,7 +24,7 @@ import { useApi } from '../core/hostScope.tsx'
 import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import type { FileKind, FileMention, Message, TaskDetail } from '@latch-code/protocol'
 import { FILE_COPY } from '../core/securityCopy.ts'
-import { codePathCandidate, referenceName } from '../fileReference.ts'
+import { codePathCandidate, referenceName, withoutPosition } from '../fileReference.ts'
 import { MediaPreview } from './MediaPreview.tsx'
 import { shellFiles, type FileKnownResult } from '../core/shell.ts'
 import { useLasting } from '../hooks/useMounted.ts'
@@ -54,20 +54,28 @@ type KnownResult = FileKnownResult & { folders?: Map<string, FolderAnswer> }
 type Known = (sessionId: string, paths: string[], rootId?: string) => Promise<KnownResult>
 
 async function askKnown(api: HostApi, sessionId: string, paths: string[], rootId?: string): Promise<KnownResult> {
+  const uniqueClean = [...new Set(paths.map(path => withoutPosition(path) || path))]
   const result = await api<{ files: Array<{ input: string; status: string; directory?: unknown }> }>(
     `tasks/${encodeURIComponent(sessionId)}/files/resolve`,
     {
       method: 'POST',
-      body: { paths, ...(rootId ? { rootId } : {}) },
+      body: { paths: uniqueClean, ...(rootId ? { rootId } : {}) },
     },
   )
+  const byClean = new Map(result.files.map(entry => [entry.input, entry]))
   const folders = new Map<string, FolderAnswer>()
-  for (const entry of result.files) {
-    if (entry.status !== 'folder') continue
-    const directory = resolvedFolder(entry.directory)
-    folders.set(entry.input, { kind: 'folder', ...(directory ? { directory } : {}) })
+  const known: string[] = []
+  for (const original of paths) {
+    const entry = byClean.get(withoutPosition(original) || original)
+    if (!entry) continue
+    if (entry.status === 'ok') {
+      known.push(original)
+    } else if (entry.status === 'folder') {
+      const directory = resolvedFolder(entry.directory)
+      folders.set(original, { kind: 'folder', ...(directory ? { directory } : {}) })
+    }
   }
-  return { status: 'ok', known: result.files.filter(file => file.status === 'ok').map(file => file.input), folders }
+  return { status: 'ok', known, folders }
 }
 
 /** One question per Host, so a session's kept answers find the one they were asked with again. */
