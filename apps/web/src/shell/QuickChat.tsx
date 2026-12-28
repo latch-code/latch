@@ -12,7 +12,15 @@ import type { ShellState } from './useShellLayout.tsx'
 const Panel = lazy(() => import('./QuickChatPanel.tsx'))
 const C = defineCopy({ open: '同事快聊' }, { open: 'Quick chat' })
 type Peers = readonly CustomAgentSummary[]
-type Launcher = { peers: Peers; toggle: (owner?: string) => void; active?: string | undefined; compact: boolean }
+type Launcher = {
+  peers: Peers
+  toggle: (owner?: string) => void
+  talk: (owner: string, from: HTMLElement) => void
+  active?: string | undefined
+  compact: boolean
+}
+/** `over`: asked for inside a dialog, which would cover a docked chat. `visit` counts the times a name asked for the chat. */
+type Seat = { scope: string; owner: string; open: boolean; over: boolean; visit: number }
 const Trigger = createContext<Launcher | undefined>(undefined)
 const Current = createContext<
   | {
@@ -23,13 +31,15 @@ const Current = createContext<
       peers: Peers
       pick: (id: string) => void
       close: (restoreFocus?: boolean) => void
+      over: boolean
+      visit: number
     }
   | undefined
 >(undefined)
 
 export function QuickChatProvider({ shell, children }: { shell: ShellState; children: ReactNode }) {
   const { snapshot, route, firstChatDraftScope: scope } = shell
-  const [seat, setSeat] = useState<{ scope: string; owner: string; open: boolean }>()
+  const [seat, setSeat] = useState<Seat>()
   const quick = useMemo(() => new QuickDrafts(shell.firstChatDrafts), [shell.firstChatDrafts])
   const [checks, setChecks] = useState<QuickSend[]>([])
   const check = (send: QuickSend) => setChecks(old => [...old, send])
@@ -66,7 +76,14 @@ export function QuickChatProvider({ shell, children }: { shell: ShellState; chil
     setSeat(old => old && { ...old, open: false })
     if (restoreFocus && opener.current?.isConnected) opener.current.focus({ preventScroll: true })
   })
-  const pick = useStableCallback((owner: string) => setSeat({ scope, owner, open: true }))
+  const pick = useStableCallback((owner: string) =>
+    setSeat(old => ({ scope, owner, open: true, over: !!old?.open && old.over, visit: old?.visit ?? 0 })),
+  )
+  // A name leads to its chat however often it is pressed. Only the toggle closes one.
+  const talk = useStableCallback((owner: string, from: HTMLElement) => {
+    opener.current = from
+    setSeat(old => ({ scope, owner, open: true, over: !!from.closest('dialog'), visit: (old?.visit ?? 0) + 1 }))
+  })
   const toggle = useStableCallback((owner?: string) => {
     if (current && (!owner || current.id === owner)) return close()
     const lead = snapshot.projectCoordinators?.find(p => p.projectId === route.projectId)?.coordinator?.agentId
@@ -78,12 +95,15 @@ export function QuickChatProvider({ shell, children }: { shell: ShellState; chil
   })
   const compact = shell.windowWidth < 1250
   const controls = useMemo(
-    () => (peers.length ? { peers, active: current?.id, toggle, compact } : undefined),
-    [peers, current?.id, toggle, compact],
+    () => (peers.length ? { peers, active: current?.id, toggle, talk, compact } : undefined),
+    [peers, current?.id, toggle, talk, compact],
   )
   return (
     <Trigger.Provider value={controls}>
-      <Current.Provider value={current ? { quick, check, shell, peer: current, peers, pick, close } : undefined}>
+      <Current.Provider
+        value={
+          current && seat ? { quick, check, shell, peer: current, peers, pick, close, over: seat.over, visit: seat.visit } : undefined
+        }>
         {children}
       </Current.Provider>
     </Trigger.Provider>
@@ -101,6 +121,12 @@ export function QuickChatButton({ owner, compact }: { owner?: string | undefined
       {C.open}
     </Button>
   )
+}
+
+/** Opens this Agent's chat and hands it the focus, or undefined where this device has no chat with it. */
+export function useQuickChatWith(owner: string | undefined): ((from: HTMLElement) => void) | undefined {
+  const context = useContext(Trigger)
+  return owner && context?.peers.some(peer => peer.id === owner) ? from => context.talk(owner, from) : undefined
 }
 
 export function QuickChatPane() {

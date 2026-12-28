@@ -27,6 +27,8 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { ShellNewAgent, SpaceButtons, shellSpaces, WORK_NAV } from './SpaceNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
+import { hostNow } from '../core/hostClock.ts'
+import { projectItemOf } from './projectCards.ts'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { WorkbenchPanes } from './WorkbenchPanes.tsx'
@@ -383,7 +385,13 @@ export function TitleBar({
             )}
             {/* Every computer's row has these two, so they stand after what only one computer's row holds. */}
             {draftSummary}
-            {codeProject && <IconButton label={COPY.overview} icon={LayoutDashboard} onClick={() => shell.showProject(codeProject.id)} />}
+            {codeProject && (
+              <IconButton
+                label={COPY.overview}
+                icon={LayoutDashboard}
+                onClick={() => shell.showProject(codeProject.id, projectItemOf(snapshot, shell.summary, hostNow(shell.api))?.itemId)}
+              />
+            )}
             {/* What only one page or one computer has stands before the bell, which is followed by two places at most. */}
             {embedded ? <span ref={bellSlot} className="titlebar-frame-slot" /> : <NotificationCenter shell={shell} />}
             {!itemPage && !route.projectId && !route.inbox && <WorkbenchPanes shell={shell} />}

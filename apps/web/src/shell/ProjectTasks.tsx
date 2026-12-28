@@ -46,6 +46,7 @@ import { useStagingWrites } from '../panel/changes/useStaging.ts'
 import type { ChangesTarget } from '../panel/changes/ChangesPanel.tsx'
 import { stopProjectRun } from './projectOperations.ts'
 import { ProjectSessions } from './ProjectSessions.tsx'
+import { DispatcherName, type LeadInput } from './DispatcherName.tsx'
 import { ProjectReview } from './ProjectReview.tsx'
 import { WorkbenchDecision } from './WorkbenchDecision.tsx'
 import { useOutputSettlement, useWorkbenchSession, useWorkbenchDelivery, deliveryChecks } from './useWorkbenchEvidence.ts'
@@ -486,10 +487,13 @@ function ProjectTaskDetail({
   select,
   review,
   compose,
-}: {
+  actors,
+  ...leading
+}: LeadInput & {
   shell: ShellState
   ledger: LedgerController
   card: BoardCard
+  actors: ReadonlyMap<string, ProjectActor>
   focus: ProjectFocus
   select: (focus?: ProjectFocus) => void
   review: (id: string) => void
@@ -515,6 +519,8 @@ function ProjectTaskDetail({
   if (!details && !visitedGit) setVisitedGit(true)
   const singleHarness = members.length === 1 && task ? runningHarness(catalog, task) : undefined
   const singleBranch = members.length === 1 && task ? (task.worktree?.branch ?? task.branch) : undefined
+  // Every member's, so that choosing another session leaves the head as it is.
+  const dispatchers = new Map(members.flatMap(member => actors.get(member.id)?.dispatch ?? []).map(person => [person.id, person]))
   const needsDecision = !!task && (task.board?.group === 'attention' || task.status === 'waiting-approval' || !!task.pendingQuestions)
   const canReviewEvidence = !!task && canReviewSessions(shell.snapshot) && projectSessionEligible(task, task.workspaceId ?? 'default')
   return (
@@ -537,7 +543,7 @@ function ProjectTaskDetail({
           <h3>
             <VisibleText text={cardName(card) || COPY.untitled} />
           </h3>
-          {(singleHarness || singleBranch) && (
+          {(singleHarness || singleBranch || dispatchers.size > 0) && (
             <div className="pj-detail-meta">
               {singleHarness && (
                 <span className="pj-detail-fact">
@@ -545,6 +551,11 @@ function ProjectTaskDetail({
                   <span>{harnessName(singleHarness)}</span>
                 </span>
               )}
+              {[...dispatchers.values()].map(person => (
+                <span key={person.id} className="pj-dispatcher">
+                  <DispatcherName person={person} {...leading} /> {COPY.dispatch}
+                </span>
+              ))}
               {singleBranch && (
                 <span className="pj-detail-fact">
                   <GitBranch size={12} />
@@ -796,7 +807,8 @@ export function ProjectTasks({
   select,
   review,
   compose,
-}: {
+  ...leading
+}: LeadInput & {
   shell: ShellState
   ledger: LedgerController
   stages: ProjectStages
@@ -901,7 +913,17 @@ export function ProjectTasks({
   return (
     <>
       {selected && focus && (
-        <ProjectTaskDetail ledger={ledger} shell={shell} card={selected} focus={focus} select={select} review={review} compose={compose} />
+        <ProjectTaskDetail
+          {...leading}
+          actors={actors}
+          ledger={ledger}
+          shell={shell}
+          card={selected}
+          focus={focus}
+          select={select}
+          review={review}
+          compose={compose}
+        />
       )}
       <div ref={list} className="pj-list" tabIndex={-1} hidden={!!selected} aria-label={changes ? COPY.diff : COPY.openFeed}>
         {!changes && (filtered || total > 0) && (

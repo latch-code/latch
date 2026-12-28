@@ -253,8 +253,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const [lastPlace, setLastPlace] = useState(place.kind)
   if (lastPlace !== place.kind) {
     setLastPlace(place.kind)
-    // Entering a narrower layout must never put a modal on top of a live conversation.
-    setRevealed(false)
+    // Entering a narrower layout must never put a modal on top of a live conversation. A wider one keeps the open task.
+    if (!column) setRevealed(false)
   }
   const open = (column && preference.open) || (lastPlace === place.kind && revealed)
   const takeOver = open && phone
@@ -358,17 +358,27 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     if (lead) input.current?.focus()
     else if (!history && choiceMatches) shell.homeComposerRef.current?.focus()
   })
+  const reachLead = useStableCallback(() => {
+    const covered = open && !column
+    if (!covered && !history) return focusInput()
+    // The input is behind the panel, or an earlier period has its place.
+    focusAfterPanel.current = 'input'
+    setHistory(undefined)
+    if (covered) close()
+  })
   // Hand off focus in the panel commit. A later animation frame can steal it back from the next shortcut.
   useLayoutEffect(() => {
     const target = focusAfterPanel.current
-    if (!target) return
+    if (!target || target === 'input') return
     focusAfterPanel.current = undefined
-    if (target === 'input') {
-      focusInput()
-      return
-    }
     const next = target === 'button' ? panelButton : selectedTab
     next.current?.focus({ preventScroll: true })
+  })
+  // A sheet hands focus back to its opener as it unmounts, after layout effects. The input takes it from there.
+  useEffect(() => {
+    if (focusAfterPanel.current !== 'input') return
+    focusAfterPanel.current = undefined
+    focusInput()
   })
   useImperativeHandle(shell.projectKeys, () => action => {
     if (action === 'compose') {
@@ -660,6 +670,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           setFilter={setFilter}
           lastVisit={lastVisit}
           changes={tab === 'changes'}
+          lead={lead?.agentId}
+          reachLead={state.available && !state.locked && !lead?.unavailable && access.scopes.has('run') ? reachLead : undefined}
           focus={focus}
           select={setFocus}
           review={item => setReview({ id: item, scope: snapshotAuthority(snapshot) })}
