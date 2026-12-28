@@ -12,7 +12,6 @@ import {
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
-import { RoleAccess, type TrialAccess } from './RoleAccess.tsx'
 import { RoleSuggestions } from './RoleSuggestions.tsx'
 
 const COPY = defineCopy(
@@ -20,7 +19,6 @@ const COPY = defineCopy(
     title: '回复方式与工作边界',
     pane: '试用角色',
     preferences: '回复偏好',
-    compare: '示例与协作',
     ruleHint: '写入角色指令，不改变工具权限或派活设置。',
     open: '试用角色',
     edit: '编辑角色',
@@ -65,7 +63,6 @@ const COPY = defineCopy(
     title: 'Response style and boundaries',
     pane: 'Role preview',
     preferences: 'Preferences',
-    compare: 'Preview & access',
     ruleHint: 'These instructions leave tool access and dispatch settings unchanged.',
     open: 'Try a role',
     edit: 'Edit role',
@@ -120,13 +117,12 @@ type Props = {
   description: string
   instructions: string
   avatar: CustomAgent['avatar'] | 'unknown'
-  access?: TrialAccess | undefined
   value: AgentPersona | undefined
   change: (value: AgentPersona | undefined) => void
   disabled: boolean
 }
 
-function Editor({ name, description, instructions, avatar, value, change, close, disabled, access }: Props & { close: () => void }) {
+function Editor({ name, description, instructions, avatar, value, change, close, disabled }: Props & { close: () => void }) {
   const [pane, view] = useState<'edit' | 'preview'>('edit')
   const [example, cycle] = useState(0)
   const [style, select] = useState<AgentResponseStyle | undefined>(value?.response)
@@ -168,19 +164,6 @@ function Editor({ name, description, instructions, avatar, value, change, close,
         </>
       }>
       <div className="collab-stack persona-body">
-        <div className="collab-scope persona-profile">
-          <AgentAvatar avatar={avatar} size={36} />
-          <div>
-            <strong>
-              <VisibleText text={name.trim() || COPY.emptyName} />
-            </strong>
-            {description && (
-              <p>
-                <VisibleText text={description} />
-              </p>
-            )}
-          </div>
-        </div>
         <SegmentedControl<'edit' | 'preview'>
           className="persona-panes"
           label={COPY.pane}
@@ -189,7 +172,7 @@ function Editor({ name, description, instructions, avatar, value, change, close,
           onValueChange={view}
           options={[
             { value: 'edit', label: COPY.preferences },
-            { value: 'preview', label: access ? COPY.compare : COPY.sample },
+            { value: 'preview', label: COPY.sample },
           ]}
         />
         <div className="persona-layout" data-pane={pane}>
@@ -288,7 +271,7 @@ function Editor({ name, description, instructions, avatar, value, change, close,
               </div>
               <small className="collab-detail">{COPY.preview}</small>
             </div>
-            {access ? <RoleAccess access={access} /> : <p className="collab-detail">{COPY.detail}</p>}
+            <p className="collab-detail">{COPY.detail}</p>
           </aside>
         </div>
       </div>

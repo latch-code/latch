@@ -203,7 +203,7 @@ describe('where the 上手 steps stand', () => {
     expect(view.querySelector('.agent-opening-more button')?.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('goes back behind 更多建议与设置 once there has been a conversation, now or before', () => {
+  it('goes back behind 更多建议 once there has been a conversation, now or before', () => {
     for (const [why, view] of [
       ['a session of its own', page({ sessionCount: 2 })],
       ['a chat before this one', page({ chat: { state: 'empty', history: ['old'] } })],

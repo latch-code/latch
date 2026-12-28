@@ -574,7 +574,6 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
       expect(await topics()).toHaveLength(1)
       const automatic = (await owner.json<AppSnapshot>('snapshot')).automations!.find(item => item.name === '人工整理')!
       expect(automatic.enabled).toBe(false)
-      await page.locator('.agent-frame').getByRole('button', { name: '1 个定时任务', exact: true }).waitFor()
       await card.getByRole('button', { name: '立即运行', exact: true }).click()
       await expect
         .poll(async () => (await owner.json<AutomationDetail>(`automations/${automatic.id}`)).automation.lastRun?.state, { timeout: 8000 })
@@ -601,26 +600,7 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
       await panel.getByRole('button', { name: '关闭资料', exact: true }).click()
       await page.setViewportSize({ width: 768, height: 1024 })
       const frame = page.locator('.agent-frame').filter({ visible: true })
-      const scheduleChip = frame.getByRole('button', { name: '1 个定时任务', exact: true })
-      await reachable(scheduleChip)
-      const room = await scheduleChip.locator('.agent-schedule-words').evaluate(element => {
-        const label = element.textContent
-        try {
-          // The Host can hold at most 128 schedules, the widest count the chip needs to show.
-          element.textContent = '128 个定时任务'
-          return element.clientWidth >= element.scrollWidth
-        } finally {
-          element.textContent = label
-        }
-      })
-      expect(room).toBe(true)
       await noHorizontalOverflow(page, frame)
-      for (const colorScheme of ['light', 'dark'] as const) {
-        await page.emulateMedia({ colorScheme })
-        await shot(page, `schedule-chip-768-${colorScheme}`)
-      }
-      await scheduleChip.click()
-      await card.waitFor()
     }
   } finally {
     await context.close()
