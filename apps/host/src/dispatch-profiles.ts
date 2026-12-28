@@ -244,7 +244,16 @@ export function buildDispatchProfiles(input: {
     else if (pickedMode && !tier) throw unavailable()
     return profile
   }
-  return { catalog, resolve, fromPreset }
+  /** What every offered choice would start, which its ID and label in the catalogue need not tell. For comparing only. */
+  const starts = () =>
+    Array.from(engines, ([id, { options, modes, initial, fallback }]) => ({
+      id,
+      models: Array.from(options, ([model, item]) => [model, item.service ?? null, item.pick ?? null, thinking(item.options)?.id ?? null]),
+      modes: [...modes],
+      initial: initial?.choice.id ?? null,
+      fallback: fallback ?? null,
+    }))
+  return { catalog, resolve, fromPreset, starts }
 }
 
 function addSpeed(config: TeamStartConfig, role: Role, harnessId: string, options: Options) {

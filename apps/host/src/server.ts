@@ -15101,7 +15101,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         if (press) {
-          const basis = sha256Hex(canonicalJson([identity, revision]))
+          // All the card shows but the words, which are the page's own, and all its choices would start: the offers below
+          // are this request's, so nothing else could tell that the catalogue changed since the person read it.
+          const shown = { ...plan, tasks: tasks.map(({ goal: _goal, ...task }) => task) }
+          const basis = sha256Hex(canonicalJson([identity, revision, shown, projectIds.map(id => offers.get(id)!.starts())]))
           if (press.selection === undefined) {
             press.show(plan, basis)
             return undefined

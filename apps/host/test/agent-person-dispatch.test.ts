@@ -47,7 +47,7 @@ async function setup() {
   const project = { id: '' }
   let release = () => {}
   const held = new Promise<void>(resolve => (release = resolve))
-  const provider: ModelProvider = {
+  const provider = {
     id: 'press-model',
     name: 'Press fixture',
     model: 'test',
@@ -72,7 +72,7 @@ async function setup() {
       yield { type: 'text', text: last.content.includes(RETURNED) ? 'Noted the result.' : 'Done; tests pass.' }
       yield { type: 'finish', reason: 'stop' }
     },
-  }
+  } satisfies ModelProvider as ModelProvider & { name: string }
   const host = await startTestHost({
     providerId: provider.id,
     plugins: [{ id: 'press-fixture', name: 'Press', version: '1', description: '', activate: ctx => ctx.registerProvider(provider) }],
@@ -87,7 +87,7 @@ async function setup() {
   await exec('git', ['-C', repo, '-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '-m', 'Initial commit'])
   expect((await user.addFolders({ paths: [repo], name: 'example' })).status).toBeLessThan(300)
   project.id = (await user.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(item => item.name === 'example')!.id
-  return { host, user, projectId: project.id, asked, release: () => release() }
+  return { host, user, projectId: project.id, provider, asked, release: () => release() }
 }
 
 const agentOf = (user: User, extra: Record<string, unknown> = {}) =>
@@ -472,6 +472,27 @@ test('记住这套执行配置 waits for the task to be on record, so a press th
   expect(started.status).toBe(201)
   expect(await current()).toEqual(plain)
   expect(await handoffsOf(user, chat)).toHaveLength(2)
+}, 60_000)
+
+test('a press on a card whose choices have changed since starts nothing, though every ID on it still stands', async () => {
+  const { user, projectId, provider } = await setup()
+  const agent = await agentOf(user)
+  const chat = await chatWith(user, agent)
+  await settled(user, chat)
+  const card = await cardOf(user, agent, projectId)
+  expect((await cardOf(user, agent, projectId)).basis).toBe(card.basis)
+  const ids = (from: PersonDispatchCard) => from.review.catalog.harnesses.map(item => [item.id, item.models.map(model => model.id)])
+  Object.assign(provider, { name: 'Another service' })
+  const press = pressOf(card, projectId)
+  const stale = await send(user, agent, press)
+  expect(stale.status).toBe(409)
+  expect(await stale.json()).toMatchObject({ error: 'dispatch-stale' })
+  expect(await handoffsOf(user, chat)).toEqual([])
+  // Read again, the card says so, and the same choices start on it.
+  const fresh = await cardOf(user, agent, projectId)
+  expect(ids(fresh)).toEqual(ids(card))
+  expect(JSON.stringify(fresh.review.catalog)).toContain('Another service')
+  expect((await send(user, agent, { ...press, basis: fresh.basis })).status).toBe(201)
 }, 60_000)
 
 test('a press while the Agent replies leaves the reply alone, and the result waits for it to end', async () => {
