@@ -41,6 +41,9 @@ export interface ProjectAgent {
   ties: Tie[]
 }
 
+/** The words beside a name: more of them would say less. */
+export const SHOWN_TIES = 2
+
 export function tieWords({ kind, count }: Tie): string {
   return kind === 'attention' || kind === 'running' ? COPY[kind](count) : COPY[kind]
 }

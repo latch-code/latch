@@ -4,7 +4,7 @@ import { directDispatch, usableProjects } from '../agents/directDispatch.ts'
 import { dutyLine } from '../agents/model.ts'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
-import { tieWords, type ProjectAgent } from './projectAgents.ts'
+import { SHOWN_TIES, tieWords, type ProjectAgent } from './projectAgents.ts'
 import { useQuickChatWith } from './QuickChat.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 
@@ -34,9 +34,6 @@ const COPY = defineCopy(
     dispatchTo: (name: string) => `Start task for ${name}`,
   },
 )
-
-/** The words beside a name. The rest of an Agent's ties are in the row's tooltip. */
-const SHOWN_TIES = 2
 
 interface RowActions {
   /** Focuses the coordinator's input on this page; absent where this device has none to write in. */

@@ -26,6 +26,7 @@ import { EditProjectDialog } from '../components/EditProjectDialog.tsx'
 import { RemoveWorktreeDialog, batchRemovalWords, removalWords } from '../components/RemoveWorktreeDialog.tsx'
 import { knownTags, SessionTagsDialog } from '../components/SessionTagsDialog.tsx'
 import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
+import { AgentHandoffDialog } from '../handoffs/AgentHandoffDialog.tsx'
 import { triggerNotificationCenter } from './NotificationCenter.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { spaceOf } from '../sessions.ts'
@@ -490,6 +491,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
         />
       )}
       <ItemJoinDialog shell={shell} />
+      <AgentHandoffDialog shell={shell} />
       {tagging && (
         <SessionTagsDialog
           task={tagging}

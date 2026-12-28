@@ -432,6 +432,36 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
+  /* 交给 Agent: an Agent's name over what it does, or why it has to wait. Only the reason keeps its colour then. */
+  .item-pick-person {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+  .item-pick-person > strong {
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .item-pick-person > small {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .item-pick-person > small[data-reason] {
+    white-space: normal;
+  }
+  .item-pick-option[aria-disabled='true'] {
+    cursor: default;
+  }
+  .item-pick-option[aria-disabled='true'] > :is(.agent-avatar, .item-pick-meta),
+  .item-pick-option[aria-disabled='true'] > .item-pick-person > strong {
+    opacity: 0.45;
+  }
   .item-pick-meta,
   .item-pick-empty {
     flex: none;

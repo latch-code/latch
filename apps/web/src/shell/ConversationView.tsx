@@ -62,6 +62,7 @@ import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
 import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { DirectDispatchLine } from '../handoffs/DirectDispatchLine.tsx'
+import { handedOverNow, useHandedOver } from '../handoffs/agentHandoff.ts'
 import { forgetSelection, recentSelection, useTranscriptSelection } from '../handoffs/transcriptSelection.ts'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
 import { codeReturnRequests, placeByTime, quotedSummary } from '../handoffs/model.ts'
@@ -685,7 +686,7 @@ export function ConversationView({
     && !!current.messages.length
   const importedFrom = current?.summary.imported && catalog?.harnesses.find(item => item.id === current.summary.imported!.from)
   const handoffNonce = useRef(0)
-  // The text last selected in the conversation: a message action takes it along.
+  // The text last selected in the conversation: a message action, or 交给 Agent, takes it along.
   useTranscriptSelection(handing)
   const takeHandoff = (messageIds: string[]) => {
     const text = recentSelection(id => messageIds.includes(id))
@@ -821,6 +822,28 @@ export function ConversationView({
       ]),
     )
   }
+  // What the person handed to an Agent from this session, at the moment the task started.
+  const handedOver = useHandedOver(shell.api.scope, current?.summary.id)
+  const handed = useMemo(() => handedOverNow(handedOver, snapshot), [handedOver, snapshot.handoffs])
+  const placeHanded = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+    const placed = placeByTime(
+      turns,
+      handed.map(item => ({ at: item.handoff.createdAt, item })),
+    )
+    return new Map(
+      [...placed].map(([key, items]) => [
+        key,
+        items.map(({ item: { handoff, agentId, name } }) => (
+          <DirectDispatchLine
+            key={handoff.id}
+            handoff={handoff}
+            to={findAgent(snapshot, agentId)?.name ?? name}
+            onOpen={handoff.targetSessionId ? () => choose(handoff.targetSessionId!) : undefined}
+          />
+        )),
+      ]),
+    )
+  }
   const placeReturned = (turns: ReadonlyArray<{ key: string; at: number | undefined }>, groupedIds?: ReadonlySet<string>) => {
     const placed = placeByTime(
       turns,
@@ -834,6 +857,7 @@ export function ConversationView({
     if (
       !returned.length
       && !pressed.length
+      && !handed.length
       && !placeLearning
       && !placeProposals
       && !placeResults
@@ -856,7 +880,7 @@ export function ConversationView({
             joinPlaced(
               joinPlaced(
                 joinPlaced(
-                  pressed.length ? placePressed(turns) : undefined,
+                  pressed.length ? placePressed(turns) : handed.length ? placeHanded(turns) : undefined,
                   returned.length ? placeReturned(turns, grouped?.handoffs) : undefined,
                 ),
                 joinPlaced(placeLearning?.(turns), placeProposals?.(turns)),
@@ -876,6 +900,7 @@ export function ConversationView({
     current?.summary.id,
     projectOwner,
     pressed,
+    handed,
     returned,
     placeLearning,
     placeProposals,
