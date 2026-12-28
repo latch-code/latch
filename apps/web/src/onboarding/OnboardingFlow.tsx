@@ -4,18 +4,22 @@ import { Button, ChevronLeftGlyph, GlobeGlyph, Menu, Modal, SelectButton, Toolti
 import { defineCopy, useLocale, type LocalePreference } from '../core/i18n.ts'
 import { setPreference, usePreferences } from '../preferences.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
-import { primaryShortcut } from './gate.ts'
+import type { AgentTemplate } from '../agents/templates.ts'
+import { offersFirstAgent, primaryShortcut } from './gate.ts'
 import { HarnessStep } from './HarnessStep.tsx'
 import { AppearanceStep } from './AppearanceStep.tsx'
 import { NotificationStep, type StepCommit } from './NotificationStep.tsx'
 import { PhoneStep } from './PhoneStep.tsx'
+import { AgentStep } from './AgentStep.tsx'
 
 const COPY = defineCopy(
   {
     label: '开始使用 Latch',
     steps: ['Harness', '外观', '通知', '手机'],
+    agent: '第一位 Agent',
     step: (name: string) => `第 ${name} 步`,
     later: '稍后设置',
+    notNow: '稍后',
     back: '返回',
     next: '继续',
     firstProject: '选择第一个项目',
@@ -26,8 +30,10 @@ const COPY = defineCopy(
   {
     label: 'Get started with Latch',
     steps: ['Harness', 'Appearance', 'Notifications', 'Phone'],
+    agent: 'First Agent',
     step: (name: string) => `Step ${name}`,
     later: 'Set up later',
+    notNow: 'Not now',
     back: 'Back',
     next: 'Continue',
     firstProject: 'Choose a first project',
@@ -42,7 +48,6 @@ const LANGUAGES: ReadonlyArray<{ value: LocalePreference; label: () => string }>
   { value: 'zh-CN', label: () => '简体中文' },
   { value: 'en', label: () => 'English' },
 ]
-const LAST = 3
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 export interface OnboardingFlowProps {
@@ -53,15 +58,20 @@ export interface OnboardingFlowProps {
 export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
   useLocale()
   const preferences = usePreferences()
-  const [step, setStep] = useState(0)
+  const [at, setStep] = useState(0)
   const busy = useRef(false)
   const [working, setWorking] = useState(false)
   const commit = useRef<StepCommit | null>(null)
   const body = useRef<HTMLDivElement>(null)
   const createProject = shell.createProject
+  const firstAgent = offersFirstAgent(shell)
+  const names = firstAgent ? [...COPY.steps, COPY.agent] : COPY.steps
+  const end = names.length - 1
+  // The Agent step goes when another device creates one meanwhile; the flow then stands on the step before it.
+  const step = Math.min(at, end)
 
   const go = (next: number) => {
-    setStep(Math.max(0, Math.min(LAST, next)))
+    setStep(Math.max(0, Math.min(end, next)))
     body.current?.scrollTo?.({ top: 0 })
   }
   const primary = async () => {
@@ -73,7 +83,7 @@ export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
         const saved = await commit.current()
         if (!saved) return
       }
-      if (step < LAST) {
+      if (step < end) {
         go(step + 1)
         return
       }
@@ -83,6 +93,17 @@ export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
     } finally {
       busy.current = false
       setWorking(false)
+    }
+  }
+  /** A starter or 「从空白开始」: the flow is over, and the creation page opens for this Host as the empty state opens it. */
+  const createAgent = async (template?: AgentTemplate['id']) => {
+    if (busy.current) return
+    busy.current = true
+    try {
+      await onFinish()
+      shell.openMyAgent({ id: 'new', ...(template && { template }) }, true)
+    } finally {
+      busy.current = false
     }
   }
   const primaryRef = useRef(primary)
@@ -103,15 +124,15 @@ export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
-  const names = COPY.steps
-  const last = step === LAST
+  const last = step === end
   const primaryLabel = last ? (createProject ? COPY.firstProject : COPY.start) : COPY.next
   const language = LANGUAGES.find(item => item.value === preferences.locale) ?? LANGUAGES[0]!
   let content: ReactNode
   if (step === 0) content = <HarnessStep shell={shell} />
   else if (step === 1) content = <AppearanceStep />
   else if (step === 2) content = <NotificationStep deviceId={shell.snapshot.device.id} commit={commit} />
-  else content = <PhoneStep shell={shell} onLeave={onFinish} />
+  else if (step === 3) content = <PhoneStep shell={shell} onLeave={onFinish} />
+  else content = <AgentStep shell={shell} onPick={template => void createAgent(template)} onHarness={() => go(0)} />
   return (
     <Modal label={COPY.label} variant="page" className="onboarding" dismissible={false} onClose={() => {}}>
       <div ref={body} className="onboarding-frame" data-step={step}>
@@ -161,7 +182,7 @@ export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
         </main>
         <footer className="onboarding-foot">
           <Button variant="ghost" onClick={() => void onFinish()}>
-            {last ? COPY.start : COPY.later}
+            {!last ? COPY.later : firstAgent ? COPY.notNow : COPY.start}
           </Button>
           <span className="onboarding-foot-end">
             {step > 0 && (

@@ -17,7 +17,8 @@ const OnboardingFlow = lazy<FunctionComponent<OnboardingFlowProps>>(() =>
  * The first-run flow, over the whole workbench. It shows by itself once, in this Mac's own desktop window while the Host
  * has no session (`onboardingGate`); 设置 › 通用 › 重新查看引导 opens it on any device that manages the Host. Every
  * choice in it is an existing setting applied where it is made; only 「继续」 on the notification step saves those
- * switches. 「稍后设置」, 「直接开始」 and the last 「继续」 close it and write main's record. Esc does not close it.
+ * switches. 「稍后设置」, the last step's buttons and a starter there (「第一位 Agent」, which opens the creation page) close it
+ * and write main's record. Esc does not close it.
  */
 export function OnboardingLayer({ shell }: { shell: ShellState }) {
   const { snapshot, access, catalog } = shell
