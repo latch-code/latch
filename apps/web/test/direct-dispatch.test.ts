@@ -14,6 +14,7 @@ import type {
   WorkspaceInfo,
 } from '@latch-code/protocol'
 import { AgentDispatch } from '../src/agents/AgentDispatch.tsx'
+import { AgentSessions, DispatchEntry as TasksPageEntry } from '../src/agents/AgentSessions.tsx'
 import { DispatchEntry } from '../src/agents/DispatchEntry.tsx'
 import { defaultDispatchProject, directDispatch, draftTask, taskProblem } from '../src/agents/directDispatch.ts'
 import { dispatchDraft } from '../src/composer/dispatchDraft.ts'
@@ -24,6 +25,7 @@ import { describeFailure } from '../src/core/securityCopy.ts'
 import { DirectDispatchLine } from '../src/handoffs/DirectDispatchLine.tsx'
 import { retryBody } from '../src/handoffs/model.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
+import type { AgentCodeSession } from '../src/agents/workbench.ts'
 import { agentSnapshot } from './agentSnapshot.ts'
 import { fakeHostApi } from './host-api.ts'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -433,6 +435,72 @@ describe('the form on 任务', () => {
     await click('去对话确认')
     expect(old.fillAgentDraft).toHaveBeenCalledOnce()
     expect(api).not.toHaveBeenCalled()
+  })
+})
+
+describe('任务 beside a chat that cannot take a message', () => {
+  const done = (): AgentCodeSession => ({
+    task: { id: 'code-1', title: '修好登录', status: 'idle', harnessId: 'gone', updatedAt: at },
+    handoff: {
+      id: 'hf_1',
+      sourceSessionId: 'chat',
+      targetSessionId: 'code-1',
+      status: 'returned',
+      returnScope: 'summary',
+      updatedAt: at,
+    },
+    group: 'settled',
+    dispatches: 1,
+  })
+  const page = async (setup: Setup = {}, extra: Partial<ShellState> = {}) => {
+    const made = shellOf(setup)
+    const shell = Object.assign(made.shell, {
+      agentSessionView: () => undefined,
+      agentMentions: {},
+      delegation: { isBusy: () => false },
+      submission: { isTargetBusy: () => false },
+      stopping: new Set<string>(),
+      ...extra,
+    })
+    const Page = () =>
+      createElement(
+        'div',
+        null,
+        createElement(TasksPageEntry, { shell, owner, onDispatch: () => {} }),
+        createElement(AgentSessions, { shell, owner, work: { code: [done()], teams: [], leads: new Map() }, frozen: false }),
+      )
+    await show(Page, {})
+    return made
+  }
+
+  it('starts a task by a press while the chat replies or holds something, and lets 追问 wait for the chat it writes in', async () => {
+    const free = await page()
+    expect([blocked('派活'), blocked('追问')]).toEqual([false, false])
+    await click('追问')
+    expect(free.fillAgentDraft).toHaveBeenCalledExactlyOnceWith(owner, expect.stringContaining('code-1'))
+
+    const waits: Array<[Setup, Partial<ShellState>]> = [
+      [{ chat: { status: 'running' } }, {}],
+      [{ chat: { pendingQuestions: 1 } }, {}],
+      [{}, { submission: { isTargetBusy: () => true } as unknown as ShellState['submission'] }],
+      [{}, { agentMentions: { targetId: 'agt_other' } as unknown as ShellState['agentMentions'] }],
+    ]
+    for (const [setup, extra] of waits) {
+      const made = await page(setup, extra)
+      expect([blocked('派活'), blocked('追问')], JSON.stringify([setup, Object.keys(extra)])).toEqual([false, true])
+      await click('追问')
+      expect(made.fillAgentDraft).not.toHaveBeenCalled()
+    }
+    await page({ connection: 'offline' })
+    expect([blocked('派活'), blocked('追问')]).toEqual([true, true])
+  })
+
+  it('holds both back alike where 派活 is a draft too', async () => {
+    const older = { catalog: { features: { singleAgentChat: true } } as Partial<HostCatalog> }
+    await page(older)
+    expect([blocked('派活'), blocked('追问')]).toEqual([false, false])
+    await page({ ...older, chat: { status: 'running' } })
+    expect([blocked('派活'), blocked('追问')]).toEqual([true, true])
   })
 })
 

@@ -94,7 +94,10 @@ const COPY = defineCopy(
 
 type Props = { shell: ShellState; owner: string; work: ReturnType<typeof agentWork>; frozen: boolean }
 
-/** Whether this Agent can be handed work from here now, and why not. */
+/**
+ * Whether this Agent can be handed work from here now, and why not. `draft` is for what goes through its chat's draft;
+ * `entry` for 「派活」 itself, which a press can start without one.
+ */
 function dispatchState(shell: ShellState, owner: string) {
   const agent = findAgent(shell.snapshot, owner)
   const harness = shell.catalog?.harnesses.find(item => item.id === agent?.harnessId)
@@ -103,19 +106,22 @@ function dispatchState(shell: ShellState, owner: string) {
   const enabled = canWrite && supported && !!agent.canDispatchCode
   const { held, available, busy } = workbenchDraftState(shell, owner)
   const waiting = !available || busy || shell.connection !== 'connected' || !agent?.available
+  const draft = {
+    blocked: waiting,
+    hint: held ? COPY.contactPending : busy ? COPY.busy : waiting ? AGENT_SPACE_COPY.cannotStart : COPY.draft,
+  }
   // Its own press needs no free chat. The form says what else is missing, and can still leave the task to the Agent.
   const direct = directDispatch(shell, owner)
-  const blocked = direct ? shell.connection !== 'connected' : waiting
-  const draftHint = held ? COPY.contactPending : busy ? COPY.busy : waiting ? AGENT_SPACE_COPY.cannotStart : COPY.draft
-  return { supported, canWrite, enabled, blocked, hint: direct ? direct.reason : draftHint }
+  const entry = direct ? { blocked: shell.connection !== 'connected', hint: direct.reason } : draft
+  return { supported, canWrite, enabled, entry, draft }
 }
 
 /** 「派活」 beside the name of the list its tasks land in, or the way to the switch that allows it. */
 export function DispatchEntry({ shell, owner, onDispatch }: { shell: ShellState; owner: string; onDispatch: () => void }) {
-  const { supported, canWrite, enabled, blocked, hint } = dispatchState(shell, owner)
+  const { supported, canWrite, enabled, entry } = dispatchState(shell, owner)
   if (enabled)
     return (
-      <Button size="sm" variant="outline" icon={PlusGlyph} disabled={blocked} tooltip={hint} onClick={onDispatch}>
+      <Button size="sm" variant="outline" icon={PlusGlyph} disabled={entry.blocked} tooltip={entry.hint} onClick={onDispatch}>
         {COPY.dispatch}
       </Button>
     )
@@ -205,7 +211,7 @@ export function AgentSessions({ shell, owner, work, frozen }: Props) {
   const anchor = useRef<HTMLButtonElement>(null)
   const authority = snapshotAuthority(snapshot)
   const connected = shell.connection === 'connected'
-  const { supported, canWrite, enabled, blocked, hint } = dispatchState(shell, owner)
+  const { supported, canWrite, enabled, draft } = dispatchState(shell, owner)
   return (
     <section className="agent-wb-sessions" aria-label={COPY.code}>
       <h3 className="sr-only">{COPY.code}</h3>
@@ -287,8 +293,8 @@ export function AgentSessions({ shell, owner, work, frozen }: Props) {
                   <Button
                     size="xs"
                     variant="ghost"
-                    disabled={blocked}
-                    tooltip={hint}
+                    disabled={draft.blocked}
+                    tooltip={draft.hint}
                     onClick={() => shell.fillAgentDraft(owner, COPY.followUp(task.id))}>
                     {COPY.continue}
                   </Button>
