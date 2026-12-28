@@ -135,7 +135,7 @@ export function WorkRail({ shell, agents, preview }: { shell: ShellState; agents
     )
   }
   const dark = useShellTheme() === 'dark'
-  const inboxCount = shell.inbox.length
+  const inboxCount = shell.inboxCount
   return (
     <>
       <nav className="work-rail" aria-label={C.nav}>

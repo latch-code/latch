@@ -585,6 +585,12 @@ func phoneAgentPagesFixture(_ input: [String: Any]) throws -> [String: Any] {
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     let tasks = value["tasks"].array, owner = value["owner"].string ?? ""
     let snapshot = value["snapshot"]
+    let segments = PhoneAgentChat.history(snapshot, owner: owner)
+    let returns = PhoneAgentChat.historyReturns(snapshot, segments: segments)
+    let sources = value["historyInputs"].array.map { item in
+        PhoneAgentChat.historySource(item["message"], returns: returns[item["sessionId"].string ?? ""])?.rawValue ?? ""
+    }
+    let clear = try? PhoneAgentChat.clearCarry(snapshot, owner: owner)
     let topic = try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: ["prompt": .string("你好"), "customAgentId": .string(owner)])
     let other = try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: ["prompt": .string("别的"), "customAgentId": .string(PhoneAgents.generalId)])
     let proposal = try PhoneProposals.save(owner: owner, proposalId: "prp_0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
@@ -605,6 +611,10 @@ func phoneAgentPagesFixture(_ input: [String: Any]) throws -> [String: Any] {
     let closedToken = closed.begin(owner)
     let closedAdopted = closed.finish(owner, token: closedToken, list: list, windowOpen: false)
     return [
+        "segments": segments.map(\.id),
+        "sources": sources,
+        "clear": try clear.map { try JSONSerialization.jsonObject(with: $0.body) } ?? NSNull(),
+        "switchBlocker": PhoneAgentChat.switchBlocker(snapshot, owner: owner) as Any? ?? NSNull(),
         "shown": [
             PhoneAgentChat.session(snapshot, owner: owner) ?? "",
             PhoneAgentChat.session(snapshot, owner: PhoneAgents.generalId) ?? "",

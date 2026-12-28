@@ -14,7 +14,7 @@ import {
   ListChecks,
   MessageSquare,
 } from 'lucide-react'
-import { Button, CloseGlyph, IconButton, Modal } from '@latch-code/ui'
+import { Button, CloseGlyph, IconButton, Modal, StatusWord } from '@latch-code/ui'
 import { canReviewSessions, EVIDENCE_COPY } from '../agents/collaboration/evidence.ts'
 import {
   projectSessionEligible,
@@ -35,8 +35,11 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { GROUP_LABELS, reasonWords, type BoardCard, type BoardColumnGroup } from '../board/model.ts'
 import { ProjectProposalRecovery, ProposalReview } from '../board/ProposalReview.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
+import { livePhase } from '../conversation.ts'
 import { MessageContent } from '../MessageContent.tsx'
 import { harnessName, runningHarness } from '../composerChoice.ts'
+import { rowStatus, workStatus } from '../sessions.ts'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { LazyChangesPanel as ChangesPanel, LazyDeliveryPanel as DeliveryPanel } from '../panel/lazyPanels.tsx'
 import { useStagingWrites } from '../panel/changes/useStaging.ts'
@@ -81,6 +84,7 @@ const COPY = defineCopy(
     more: '显示更多',
     accept: '审阅提议',
     suggest: '待办提议',
+    loading: '正在读取…',
     working: '正在执行',
     stop: '停止',
     stopping: '正在停止…',
@@ -142,6 +146,7 @@ const COPY = defineCopy(
     more: 'Show more',
     accept: 'Review proposal',
     suggest: 'Proposed task',
+    loading: 'Loading…',
     working: 'Running',
     stop: 'Stop',
     stopping: 'Stopping…',
@@ -192,7 +197,45 @@ function sessionScope(shell: ShellState) {
   return device.id + ':' + device.dataScope + ':' + device.scopes.join(',')
 }
 
-function TaskExcerpt({ task, shell }: { task: TaskSummary; shell: ShellState }) {
+export function isCurrentTaskDetail(task: TaskSummary, detail: TaskDetail | undefined): detail is TaskDetail {
+  if (!detail || detail.summary.id !== task.id || detail.summary.runId !== task.runId) return false
+  return (task.status === 'running' && Boolean(task.runId)) || detail.summary.updatedAt === task.updatedAt
+}
+
+function TaskRunningStatus({
+  task,
+  detail,
+  shell,
+  showStep = false,
+}: {
+  task: TaskSummary
+  detail?: TaskDetail | undefined
+  shell: ShellState
+  showStep?: boolean
+}) {
+  const connected = shell.connection === 'connected'
+  const stopping = shell.stopping.has(task.id) || task.live?.activity === 'cancelling'
+  useTicker(connected && shell.onStage && Boolean(task.live?.runStartedAt) ? 'second' : false)
+  const now = useHostNow()
+  const status = workStatus(task, { connected, now, stopping })
+  const stepText = useMemo(() => {
+    if (!showStep || !connected || !detail) return undefined
+    const phase = livePhase(detail, { cancelling: stopping, approvals: detail.approvals.length, hostNow: 0 })
+    return phase.kind === 'tool' ? phase.text : undefined
+  }, [showStep, connected, detail, stopping])
+  return (
+    <>
+      <StatusWord tone={status.tone}>{status.words}</StatusWord>
+      {stepText && (
+        <p className="pj-excerpt-step">
+          <VisibleText text={stepText} />
+        </p>
+      )}
+    </>
+  )
+}
+
+function TaskExcerpt({ task, shell, canReview }: { task: TaskSummary; shell: ShellState; canReview: boolean }) {
   const { element, detail, error, retry, loading } = useWorkbenchSession<HTMLDivElement>(
     task,
     sessionScope(shell),
@@ -201,46 +244,67 @@ function TaskExcerpt({ task, shell }: { task: TaskSummary; shell: ShellState }) 
   )
   const [source, setSource] = useState<TaskDetail>()
   const offer = canOfferCloudHandoff(shell, task)
+  const running = task.status === 'running'
   const start = detail?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? -1
-  const current = detail?.summary.runId === task.runId && detail?.summary.updatedAt === task.updatedAt
+  const current = isCurrentTaskDetail(task, detail)
   const last =
-    current && start >= 0 ? detail?.messages.slice(start + 1).findLast(message => message.role === 'assistant' && message.text) : undefined
-  const reply = current ? detail?.liveText || last?.text : undefined
+    current && start >= 0 ? detail.messages.slice(start + 1).findLast(message => message.role === 'assistant' && message.text) : undefined
+  const reply = current ? detail.liveText || last?.text : undefined
+  const ended = !running ? rowStatus(task) : undefined
   return (
-    <div ref={element} className="pj-excerpt">
-      {error ? (
-        <div className="pj-notice" role="alert">
-          {error || COPY.readError}
-          <Button size="xs" onClick={retry}>
-            {COPY.retry}
-          </Button>
-        </div>
-      ) : reply ? (
-        <>
-          <h4>{task.runOutcome === 'completed' && task.status === 'idle' && !last?.outputsPending ? COPY.final : COPY.last}</h4>
-          <div className="message-text">
-            <MessageContent text={reply} streaming={!!detail?.liveText} />
+    <>
+      <div ref={element} className="pj-excerpt" data-error={error ? '' : undefined}>
+        {error ? (
+          <div className="pj-notice" role="alert">
+            <span>{error || COPY.readError}</span>
+            <Button size="xs" variant="outline" onClick={retry}>
+              {COPY.retry}
+            </Button>
           </div>
-        </>
-      ) : (
-        <p>{loading ? '…' : task.status === 'running' ? COPY.working : COPY.emptyResult}</p>
-      )}
-      {offer && (
+        ) : reply ? (
+          <>
+            <div className="pj-excerpt-head">
+              <h4>{task.runOutcome === 'completed' && task.status === 'idle' && !last?.outputsPending ? COPY.final : COPY.last}</h4>
+              {running && <TaskRunningStatus task={task} shell={shell} />}
+            </div>
+            <div className="message-text">
+              <MessageContent text={reply} streaming={!!detail?.liveText} />
+            </div>
+          </>
+        ) : running ? (
+          <TaskRunningStatus task={task} detail={current ? detail : undefined} shell={shell} showStep />
+        ) : loading ? (
+          <StatusWord tone="running">{COPY.loading}</StatusWord>
+        ) : (
+          <>
+            {ended?.kind === 'ended' && <StatusWord tone="neutral">{ended.word}</StatusWord>}
+            <p className="pj-excerpt-empty">{COPY.emptyResult}</p>
+          </>
+        )}
+      </div>
+      {(offer || canReview) && (
         <div className="pj-actions">
-          <Button
-            size="xs"
-            variant="outline"
-            icon={CloudUpload}
-            disabled={!detail || shell.connection !== 'connected'}
-            onClick={() => setSource(detail)}>
-            {COPY.handoff}
-          </Button>
+          {offer && (
+            <Button
+              size="sm"
+              variant="outline"
+              icon={CloudUpload}
+              disabled={!detail || detail.summary.id !== task.id || shell.connection !== 'connected'}
+              onClick={() => setSource(detail)}>
+              {COPY.handoff}
+            </Button>
+          )}
+          {canReview && (
+            <Button variant="outline" size="sm" icon={ListChecks} onClick={() => shell.openEvidence({ sessionId: task.id })}>
+              {EVIDENCE_COPY.manage}
+            </Button>
+          )}
           {source && source.summary.id === task.id && (
             <CloudHandoffDialog shell={shell} source={{ ...source, summary: task }} onClose={() => setSource(undefined)} />
           )}
         </div>
       )}
-    </div>
+    </>
   )
 }
 
@@ -439,85 +503,123 @@ function ProjectTaskDetail({
   const details = surface === 'details' || !task
   const [visitedGit, setVisitedGit] = useState(!details)
   if (!details && !visitedGit) setVisitedGit(true)
+  const singleHarness = members.length === 1 && task ? runningHarness(catalog, task) : undefined
+  const singleBranch = members.length === 1 && task ? (task.worktree?.branch ?? task.branch) : undefined
+  const needsDecision = !!task && (task.board?.group === 'attention' || task.status === 'waiting-approval' || !!task.pendingQuestions)
+  const canReviewEvidence = !!task && canReviewSessions(shell.snapshot) && projectSessionEligible(task, task.workspaceId ?? 'default')
   return (
     <div className="pj-detail">
-      <div className="pj-detail-top">
-        <Button ref={back} size="xs" variant="ghost" onClick={() => select()}>
-          <span aria-hidden="true">←</span> {COPY.back}
-        </Button>
-        {task && (
-          <>
-            <StopTask task={task} shell={shell} />
-            <Button size="xs" variant="outline" icon={ArrowUpRight} onClick={() => open(task.id)}>
-              {COPY.open}
-            </Button>
-          </>
-        )}
-      </div>
-      <h3>
-        <VisibleText text={cardName(card) || COPY.untitled} />
-      </h3>
-      {members.length > 1 && task && (
-        <ProjectSessions catalog={catalog} members={members} current={task.id} choose={id => select({ id })} />
-      )}
-      {task && (
-        <div className="pj-tabs" role="group" aria-label={COPY.tabs}>
-          <button type="button" aria-pressed={details} onClick={() => show('details')}>
-            {COPY.details}
-          </button>
-          {catalog?.features?.changes && task.mode !== 'chat' && (
-            <button type="button" aria-pressed={surface === 'diff'} onClick={() => show('diff')}>
-              {COPY.diff}
-            </button>
-          )}
-          {catalog?.features?.gitDelivery && task.mode !== 'chat' && (
-            <button type="button" aria-pressed={surface === 'delivery'} onClick={() => show('delivery')}>
-              {COPY.delivery}
-            </button>
+      <div className="pj-detail-head">
+        <div className="pj-detail-top">
+          <Button ref={back} size="xs" variant="ghost" onClick={() => select()}>
+            <span aria-hidden="true">←</span> {COPY.back}
+          </Button>
+          {task && (
+            <>
+              <StopTask task={task} shell={shell} />
+              <Button size="xs" variant="outline" icon={ArrowUpRight} onClick={() => open(task.id)}>
+                {COPY.open}
+              </Button>
+            </>
           )}
         </div>
-      )}
+        <div className="pj-detail-title">
+          <h3>
+            <VisibleText text={cardName(card) || COPY.untitled} />
+          </h3>
+          {(singleHarness || singleBranch) && (
+            <div className="pj-detail-meta">
+              {singleHarness && (
+                <span className="pj-detail-fact">
+                  <HarnessTile harness={singleHarness} size={14} />
+                  <span>{harnessName(singleHarness)}</span>
+                </span>
+              )}
+              {singleBranch && (
+                <span className="pj-detail-fact">
+                  <GitBranch size={12} />
+                  <span>
+                    <VisibleText text={singleBranch} />
+                  </span>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+        {members.length > 1 && task && (
+          <ProjectSessions catalog={catalog} members={members} current={task.id} choose={id => select({ id })} />
+        )}
+        {task && (
+          <div className="pj-tabs" role="group" aria-label={COPY.tabs}>
+            <button type="button" aria-pressed={details} onClick={() => show('details')}>
+              {COPY.details}
+            </button>
+            {catalog?.features?.changes && task.mode !== 'chat' && (
+              <button type="button" aria-pressed={surface === 'diff'} onClick={() => show('diff')}>
+                {COPY.diff}
+              </button>
+            )}
+            {catalog?.features?.gitDelivery && task.mode !== 'chat' && (
+              <button type="button" aria-pressed={surface === 'delivery'} onClick={() => show('delivery')}>
+                {COPY.delivery}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
       {details && (
         <div className="pj-list">
           <TaskExcerpts ledger={ledger} shell={shell} item={card.id} />
           {task
-            && (task.board?.group === 'attention' || task.status === 'waiting-approval' || !!task.pendingQuestions ? (
-              <WorkbenchDecision shell={shell} task={task} onOpenSession={open} emphasis />
-            ) : (
-              <TaskExcerpt key={sessionScope(shell) + ':' + task.id} task={task} shell={shell} />
-            ))}
-          {task && canReviewSessions(shell.snapshot) && projectSessionEligible(task, task.workspaceId ?? 'default') && (
-            <div className="pj-actions">
-              <Button variant="outline" size="sm" icon={ListChecks} onClick={() => shell.openEvidence({ sessionId: task.id })}>
-                {EVIDENCE_COPY.manage}
-              </Button>
-            </div>
-          )}
-          {card.kind === 'item' && (
-            <>
-              <ProjectReview key={sessionScope(shell) + card.item.id} shell={shell} item={card.item} tasks={members} review={review} />
-              {card.item.sessionIds.length > members.length && <p>{COPY.mixed}</p>}
-              <div className="pj-actions">
-                {!card.item.closedAt && !card.item.sessionIds.length && shell.canStart && (
-                  <Button size="sm" variant="primary" icon={Play} onClick={() => compose({ kind: 'start', item: card.item })}>
-                    {COPY.start}
-                  </Button>
+            && (needsDecision ? (
+              <>
+                <WorkbenchDecision shell={shell} task={task} onOpenSession={open} emphasis />
+                {canReviewEvidence && (
+                  <div className="pj-actions">
+                    <Button variant="outline" size="sm" icon={ListChecks} onClick={() => shell.openEvidence({ sessionId: task.id })}>
+                      {EVIDENCE_COPY.manage}
+                    </Button>
+                  </div>
                 )}
-                {card.item.roomSource
-                  && shell.snapshot.agentRooms?.some(room => room.id === card.item.roomSource?.roomId && !room.archived) && (
+              </>
+            ) : (
+              <TaskExcerpt key={sessionScope(shell) + ':' + task.id} task={task} shell={shell} canReview={canReviewEvidence} />
+            ))}
+          {card.kind === 'item' && (
+            <div className={task ? 'pj-item-section' : 'pj-item-body'}>
+              {card.item.roomSource
+                && shell.snapshot.agentRooms?.some(room => room.id === card.item.roomSource?.roomId && !room.archived) && (
+                  <div className="pj-actions">
                     <Button
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       icon={ArrowUpRight}
                       onClick={() => shell.openAgentRoom(card.item.roomSource!.roomId, undefined, card.item.roomSource!.messageId)}>
                       {COPY.original}
                     </Button>
-                  )}
-                <Button size="sm" variant="outline" icon={MessageSquare} onClick={() => shell.openItem(card.id)}>
-                  {COPY.viewItem}
-                </Button>
-              </div>
-            </>
+                  </div>
+                )}
+              <ProjectReview
+                key={sessionScope(shell) + card.item.id}
+                shell={shell}
+                item={card.item}
+                tasks={members}
+                review={review}
+                actions={
+                  <>
+                    <Button size="sm" variant="outline" icon={MessageSquare} onClick={() => shell.openItem(card.id)}>
+                      {COPY.viewItem}
+                    </Button>
+                    {!card.item.closedAt && !card.item.sessionIds.length && shell.canStart && (
+                      <Button size="sm" variant="primary" icon={Play} onClick={() => compose({ kind: 'start', item: card.item })}>
+                        {COPY.start}
+                      </Button>
+                    )}
+                  </>
+                }
+              />
+              {card.item.sessionIds.length > members.length && <p className="pj-muted">{COPY.mixed}</p>}
+            </div>
           )}
           {card.kind === 'proposal' && (
             <ProposalReview

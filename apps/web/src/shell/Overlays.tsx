@@ -113,7 +113,8 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
       // A decision above the composer must also remain clickable when a different session raises a toast.
       const composers = [
         ...document.querySelectorAll<HTMLElement>(
-          '.handoff-status, .collab-decision-strip, .collab-tools, .composer-stack, .agent-room-composer, .pj-compose, '
+          '.handoff-status, .agent-room-timeline-shell > .agent-room-question-feedback, .collab-decision-strip, '
+            + '.collab-tools, .composer-stack, .agent-room-composer, .pj-compose, '
             + '.side-question-resume, .side-question-actions, .item-thread-post:last-child .item-thread-reply-actions, .item-thread-input',
         ),
       ]

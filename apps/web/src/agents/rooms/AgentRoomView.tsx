@@ -70,7 +70,8 @@ import {
 } from '@latch-code/ui'
 import { RoomExchange, EXCHANGE_COPY, type ExchangeOrigin } from '../collaboration/RoomExchange.tsx'
 import { RoomWork } from '../collaboration/RoomWork.tsx'
-import { RoomRound, DecisionBar } from '../collaboration/RoomRound.tsx'
+import { RoomRound, DecisionBar, RemainingQuestions } from '../collaboration/RoomRound.tsx'
+import { IgnoredQuestionMenu, useQuestionReminders } from '../collaboration/QuestionReminders.tsx'
 import { useResponseDrafts } from '../collaboration/roomResponseDrafts.ts'
 import { projectGitFolderCount } from '../../composerChoice.ts'
 import { errorMessage, hostApi, MessageError, storageScope } from '../../core/api.ts'
@@ -682,6 +683,7 @@ interface MessageRowProps {
   onHandoff: (agentId: string, harnessId: string) => void
   onMentionClick: (agentName: string) => void
   onReply: (message: AgentRoomMessage) => void
+  restoreQuestion?: ((id: string) => void) | undefined
   onRetry: (message: AgentRoomMessage) => void
   onStopMember: (agentId: string) => void
 }
@@ -872,6 +874,7 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.onHandoff === b.onHandoff
     && a.onMentionClick === b.onMentionClick
     && a.onReply === b.onReply
+    && a.restoreQuestion === b.restoreQuestion
     && a.onRetry === b.onRetry
     && a.onStopMember === b.onStopMember
   )
@@ -1200,6 +1203,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   onHandoff,
   onMentionClick,
   onReply,
+  restoreQuestion,
   onRetry,
   onStopMember,
 }: MessageRowProps) {
@@ -1324,6 +1328,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
     && !remoteCanCancel
     && !remoteCanRefresh
     && !remoteWaitingApproval
+    && !restoreQuestion
     && !hasSteps
     && !canInspectRemote
     && !isLatestAgent
@@ -1520,6 +1525,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             )}
 
             {settledDuration && <span className="agent-room-duration-pill">{settledDuration}</span>}
+            {restoreQuestion && <IgnoredQuestionMenu restore={() => restoreQuestion(message.id)} />}
 
             {running && !remote && canWrite && (
               <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
@@ -1638,8 +1644,30 @@ export function AgentRoomView({
   const [drawerTab, setDrawerTab] = useState<RoomDrawerMode>()
   const [exchange, setExchange] = useState<ExchangeOrigin>()
   const [workSource, setWorkSource] = useState<AgentRoomMessage>()
-  const [selectedQuestion, chooseQuestion] = useState<string>()
   const collaborationOn = shell.catalog?.features?.roomCollaboration === true
+  const { reminders, feedback, selectedQuestion, chooseQuestion, compact } = useQuestionReminders(
+    shell,
+    detail,
+    active && canWrite && collaborationOn && !!snapshotRoom && !snapshotRoom.archived,
+    setDetail,
+  )
+  const ignoredQuestions = useMemo(() => detail?.ignoredQuestionIds && new Set(detail.ignoredQuestionIds), [detail?.ignoredQuestionIds])
+  const roundRef = useRef<HTMLDivElement>(null)
+  const stripRef = useRef<HTMLDivElement>(null)
+  const fromRemaining = useRef(false)
+  useLayoutEffect(() => {
+    if (!fromRemaining.current) return
+    if (drawerTab === 'round') {
+      roundRef.current?.querySelector<HTMLElement>('.collab-cue > button')?.focus({ preventScroll: true })
+    } else {
+      fromRemaining.current = false
+      stripRef.current?.querySelector('button')?.focus({ preventScroll: true })
+    }
+  }, [drawerTab])
+  const openRound = () => {
+    setDrawerTarget(undefined)
+    setDrawerTab('round')
+  }
   const responseDrafts = useResponseDrafts(
     snapshot,
     active && collaborationOn && shell.access.scopes.has('run') ? snapshotRoom : undefined,
@@ -1894,6 +1922,7 @@ export function AgentRoomView({
   const hasDetail = detail !== undefined
   const detailMatchesRoom = detail?.room.id === roomId
   const roomFocus = shell.route.entry === 'agents' && shell.route.roomId === roomId ? shell.route.roomFocus : undefined
+  const focusedDecision = detail?.room.decision
   const handledFocusSeqRef = useRef(0)
   const focusTargetReady = Boolean(
     roomFocus
@@ -1907,10 +1936,12 @@ export function AgentRoomView({
     const messageId = roomFocus.messageId
     const frame = requestAnimationFrame(() => {
       handledFocusSeqRef.current = seq
+      // Returning via the inbox must also retarget the action buttons in a room kept mounted offstage.
+      if (focusedDecision?.id === messageId || focusedDecision?.earlier?.some(m => m.id === messageId)) chooseQuestion(messageId)
       handleJumpToMessage(messageId)
     })
     return () => cancelAnimationFrame(frame)
-  }, [active, roomFocus, focusTargetReady, handleJumpToMessage])
+  }, [active, roomFocus, focusTargetReady, handleJumpToMessage, focusedDecision, chooseQuestion])
 
   // Pre-paint anchoring ONLY for structural events: room entry/reactivation, loadOlder prepend, and immediate user send.
   useLayoutEffect(() => {
@@ -2103,9 +2134,16 @@ export function AgentRoomView({
   }, [detail, canProxyRemote])
   const waitingCount = attentionTasks.length + remoteWaitingCount
 
-  /** Memoized per-message timeline derivation so React.memo(AgentRoomMessageRow) keeps stable object references across UI updates. */
+  const history = detail?.messages
+  const hasOlder = detail?.hasOlder
+  const hasDecisions = collaborationOn && !!detail?.room.decision
+  const pendingDecisions = useMemo(
+    () => (hasDecisions && history ? roomQuestions(history, detail?.ignoredQuestionIds) : []),
+    [hasDecisions, history, detail?.ignoredQuestionIds],
+  )
+  // Reminder-only updates have no effect on the transcript or its window of visible rows.
   const timelineDerived = useMemo(() => {
-    const messages = detail ? mergeOptimisticRoomMessages(detail.messages, optimisticMsg) : []
+    const messages = history ? mergeOptimisticRoomMessages(history, optimisticMsg) : []
     const timelineBlocks = groupRoomTimeline(messages)
     const messageById = new Map(messages.map(m => [m.id, m]))
     let latestAgentIdx = -1
@@ -2161,7 +2199,7 @@ export function AgentRoomView({
         const q = previewOf(messageById.get(msg.replyToId))
         if (q) {
           replyPreviewByMsgId.set(msg.id, q)
-        } else if (detail?.hasOlder) {
+        } else if (hasOlder) {
           replyPreviewByMsgId.set(msg.id, {
             messageId: msg.replyToId,
             speaker: ROOM_COPY.earlierMessage,
@@ -2209,7 +2247,8 @@ export function AgentRoomView({
       timeDividerByMsgId,
     }
   }, [
-    detail,
+    history,
+    hasOlder,
     optimisticMsg,
     agentById,
     snapshot.customAgents,
@@ -2840,20 +2879,23 @@ export function AgentRoomView({
   const drawerOpen = active && drawerWanted
   const inlineDrawer = !phone && !shell.drawerMode
   if (drawerOpen && inlineDrawer && drawerMountedRoomId !== roomId) setDrawerMountedRoomId(roomId)
-  const pendingDecisions = collaborationOn && currentRoom.decision ? roomQuestions(messages) : []
   const waitingQuestion =
     pendingDecisions.find(m => m.id === selectedQuestion) ?? pendingDecisions.find(m => m.id === currentRoom.decision?.id)
   const waitingAuthor = waitingQuestion?.author
   const collaboration =
     drawerTab === 'round' && collaborationOn ? (
       <RoomRound
+        ref={roundRef}
         drafts={responseDrafts}
         detail={detail}
         shell={shell}
         canWrite={canWrite}
         act={openExchange}
-        selected={selectedQuestion}
+        waiting={pendingDecisions}
+        question={waitingQuestion}
         chooseQuestion={chooseQuestion}
+        reminders={reminders}
+        feedback={feedback}
         files={() => setDrawerTab('files')}
         locate={handleLocateFile}
         onProfile={owner => {
@@ -3025,10 +3067,7 @@ export function AgentRoomView({
             pressed={drawerTab === 'round'}
             onClick={() => {
               if (drawerTab === 'round') closeDrawer()
-              else {
-                setDrawerTarget(undefined)
-                setDrawerTab('round')
-              }
+              else openRound()
             }}
           />
         )}
@@ -3338,6 +3377,7 @@ export function AgentRoomView({
                               onHandoff={handleHandoff}
                               onMentionClick={insertStarterMention}
                               onReply={handleReply}
+                              restoreQuestion={ignoredQuestions?.has(msg.id) ? reminders?.restore : undefined}
                               onRetry={handleRetry}
                               onStopMember={handleStopMember}
                             />
@@ -3399,6 +3439,7 @@ export function AgentRoomView({
                     </div>
                   </div>
                 </ReplyViewport.Provider>
+                {drawerTab !== 'round' && feedback}
                 <JumpLatest
                   key={`room-latest:${currentRoom.id}`}
                   show={away && messages.length > 0}
@@ -3410,19 +3451,30 @@ export function AgentRoomView({
                 />
               </div>
 
-              {canWrite && waitingQuestion && drawerTab !== 'round' && (
-                <div className="collab-decision-strip">
-                  <DecisionBar
-                    drafts={responseDrafts}
-                    question={waitingQuestion}
-                    act={openExchange}
-                    locate={handleLocateFile}
-                    from={
-                      waitingAuthor?.kind === 'agent'
-                        ? (findAgent(snapshot, waitingAuthor.agentId)?.name ?? waitingAuthor.agentName)
-                        : undefined
-                    }
-                  />
+              {canWrite && drawerTab !== 'round' && collaborationOn && currentRoom.decision && (
+                <div className="collab-decision-strip" ref={stripRef}>
+                  {compact || !waitingQuestion ? (
+                    <RemainingQuestions
+                      count={currentRoom.decision.count}
+                      open={() => {
+                        fromRemaining.current = true
+                        openRound()
+                      }}
+                    />
+                  ) : (
+                    <DecisionBar
+                      reminders={reminders}
+                      drafts={responseDrafts}
+                      question={waitingQuestion}
+                      act={openExchange}
+                      locate={handleLocateFile}
+                      from={
+                        waitingAuthor?.kind === 'agent'
+                          ? (findAgent(snapshot, waitingAuthor.agentId)?.name ?? waitingAuthor.agentName)
+                          : undefined
+                      }
+                    />
+                  )}
                 </div>
               )}
               <AgentRoomComposer

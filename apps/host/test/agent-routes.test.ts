@@ -2384,7 +2384,99 @@ test("an Agent's computer: missed times with their cause, its switches, the desk
   expect(await limited.json<AppSnapshot>('snapshot')).not.toHaveProperty('computer')
 })
 
-test('an Agent keeps the Harness it was created on: a change is refused, and so is a start on another', async () => {
+test('a confirmed Harness switch keeps one identity and visible history, seeds only the first turn and replays once', async () => {
+  const { owner, seen } = await fixture()
+  for (const id of ['switch-one', 'switch-two']) {
+    expect(
+      (
+        await owner.confirmed('agents', {
+          method: 'POST',
+          body: { id, name: id, command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+        })
+      ).status,
+    ).toBe(201)
+  }
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    method: 'POST',
+    body: definition({
+      mode: 'agent',
+      engineOptions: { mode: 'plan' },
+      useOwnPermissionsForConsultations: true,
+    }),
+  })
+  const path = `custom-agents/${agent.id}`
+  const start = async (prompt: string) => {
+    const result = await owner.confirmed('tasks', { method: 'POST', body: { customAgentId: agent.id, prompt, requestId: randomUUID() } })
+    const { sessionId } = (await result.json()) as { sessionId: string }
+    expect(result.status).toBe(201)
+    await settled(owner, sessionId)
+    return sessionId
+  }
+  const first = await start('prior user text')
+  const patch = (harnessId: string, baseRevision: number) => ({ requestId: randomUUID(), switchHarness: true, harnessId, baseRevision })
+  const update = async (body: object) => owner.json<CustomAgent>(path, { method: 'PATCH', body })
+  const chat = async () => (await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]
+  const move = patch('switch-one', 1)
+  const changed = await update(move)
+  expect(changed).toMatchObject({ id: agent.id, revision: 2, harnessId: 'switch-one', instructions: 'AGENT INSTRUCTIONS' })
+  expect(changed.useOwnPermissionsForConsultations).toBeUndefined()
+  expect(changed.model).toBeUndefined()
+  expect(changed.engineOptions?.mode).toBeUndefined()
+  expect(await update(move)).toEqual(changed)
+  await update(patch('switch-two', 2))
+  expect(await chat()).toMatchObject({
+    state: 'empty',
+    carryContextFrom: first,
+    history: [{ sessionId: first, fromHarnessId: 'standard', toHarnessId: 'switch-two', reason: 'harness-changed' }],
+  })
+  const old = await owner.request(`tasks/${first}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: 'old' } })
+  expect(await old.json()).toMatchObject({ error: 'agent-chat-history-read-only' })
+  const second = await start('echo new input')
+  expect(await chat()).toMatchObject({ state: 'ready', sessionId: second, history: [{ sessionId: first }] })
+  const detail = await owner.json<TaskDetail>(`tasks/${second}`)
+  expect(detail.summary.harnessId).toBe('switch-two')
+  expect(detail.messages[0]?.text).toBe('echo new input')
+  expect(detail.messages[0]?.agentBrief?.segments.at(-1)).toMatchObject({
+    source: 'material',
+    text: expect.stringContaining('prior user text'),
+  })
+  await update({ ...patch('standard', 3), model })
+  await start('back again')
+  expect(JSON.stringify(seen.at(-1))).toContain('echo new input')
+  await update(patch('switch-one', 4))
+  await update({ clearCarryContext: true, baseRevision: 5, requestId: randomUUID() })
+  expect(await chat()).not.toHaveProperty('carryContextFrom')
+  const blank = await start('echo fresh')
+  expect(JSON.stringify((await owner.json<TaskDetail>(`tasks/${blank}`)).messages[0]?.agentBrief)).not.toContain('back again')
+})
+
+test('a running personal turn blocks a confirmed switch without changing the Agent', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const { owner } = await fixture({}, () => gate)
+  try {
+    await owner.confirmed('agents', {
+      method: 'POST',
+      body: { id: 'switch-one', name: 'Switch', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+    })
+    const agent = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ mode: 'agent' }) })
+    await owner.json('tasks', { method: 'POST', body: { customAgentId: agent.id, prompt: 'wait', requestId: randomUUID() } })
+    const path = `custom-agents/${agent.id}`
+    const result = await owner.request(path, {
+      method: 'PATCH',
+      body: { switchHarness: true, harnessId: 'switch-one', baseRevision: 1, requestId: randomUUID() },
+    })
+    expect(result.status).toBe(409)
+    expect(await result.json()).toMatchObject({ error: 'agent-chat-move-pending' })
+    expect((await owner.json<CustomAgentDetail>(path)).agent).toMatchObject({ harnessId: 'standard', revision: 1 })
+  } finally {
+    release()
+  }
+})
+
+test('an unconfirmed Agent patch or start may not change the saved Harness', async () => {
   const { owner } = await fixture()
   const defined = await owner.confirmed('agents', {
     method: 'POST',
@@ -2452,6 +2544,20 @@ test('a start on another Harness is refused before that Harness is confirmed or 
     expect(host.presence.requests).toHaveLength(asked)
     expect(await records()).toBe(before)
     expect(JSON.parse(await readFile(file, 'utf8')).agents[0]).not.toHaveProperty('confirmedCommand')
+    const other = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ mode: 'agent' }) })
+    const path = `custom-agents/${other.id}`
+    const remote = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'all' })
+    const move = {
+      method: 'PATCH',
+      body: { baseRevision: other.revision, requestId: randomUUID(), switchHarness: true, harnessId: 'fake-engine' },
+    }
+    const denied = await remote.request(path, move)
+    expect(denied.status).toBe(409)
+    expect(await denied.json()).toMatchObject({ error: 'harness-unconfirmed' })
+    expect((await owner.json<CustomAgentDetail>(path)).agent.harnessId).toBe('standard')
+    expect((await owner.confirmed(path, move)).status).toBe(200)
+    expect((await owner.json<CustomAgentDetail>(path)).agent.harnessId).toBe('fake-engine')
+    expect(JSON.parse(await readFile(file, 'utf8')).agents[0]).toHaveProperty('confirmedCommand')
   } finally {
     await active?.close()
     await rm(root, { recursive: true, force: true })

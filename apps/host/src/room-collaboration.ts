@@ -1,5 +1,12 @@
 import { z } from 'zod'
-import { AGENT_ROOM_LIMITS, roomQuestions, type AgentRoomMessage, type AgentRoomPlan } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import {
+  AGENT_ROOM_LIMITS,
+  roomQuestions,
+  type AgentRoomMessage,
+  type AgentRoomPlan,
+  type AgentRoomQuestionControl,
+} from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 
 const agentId = z.string().regex(/^(general|agt_[a-f0-9-]{36})$/u)
@@ -37,12 +44,22 @@ export const roomPlanSchema = z
     return mode === 'parallel' || mode === 'relay' ? responders.length >= 2 : responders.length === 1
   })
 
+/** Private reminder metadata expires with its message. Legacy questions start at revision one. */
+export const roomQuestionStateSchema = z.strictObject({
+  revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  ignored: z.literal(true).optional(),
+})
+
 interface Room {
   members: readonly { agentId: string }[]
   workspaceId?: string
   autoRelay: boolean
   archived?: true
-  messages: readonly AgentRoomMessage[]
+  messages: readonly (AgentRoomMessage & { questionState?: z.infer<typeof roomQuestionStateSchema> | undefined })[]
+}
+
+export function roomQuestionPayloadHash(action: AgentRoomQuestionControl['action'], messageId: string) {
+  return sha256Hex(canonicalJson({ action, messageId }))
 }
 
 /** A status report that merely addresses the person must not create a new decision. */
@@ -78,7 +95,7 @@ export function validateRoomPlan(
   if (plan.mode === 'relay' && !room.autoRelay)
     throw new AppError(409, 'room-relay-paused', '接力已暂停。请先恢复接力，或选择其他回应方式。')
   if (plan.mode === 'decision' || plan.mode === 'clarify') {
-    if (!replyToId || !roomQuestions(room.messages).some(m => m.id === replyToId))
+    if (!replyToId || !roomQuestions(room.messages).some(m => m.id === replyToId && !m.questionState?.ignored))
       throw new AppError(409, 'room-question-changed', '原问题已处理或不可用，请查看最新讨论。')
   }
   if (!plan.responders.every(isLocal))

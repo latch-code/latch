@@ -12,6 +12,7 @@ import {
   AgentCodeReturns,
   carriedNewsText,
   type AgentTurnItem,
+  type AgentCodeReturnsOptions,
   MAX_RESULT_TURNS_PER_HOUR,
   newsFacts,
   newsRecord,
@@ -850,7 +851,7 @@ describe("an Agent's code result on its way back to the Agent", () => {
     const state = options.state ?? (await fake())
     const service = await state.open()
     const control = {
-      chat: options.chat ?? ('ready' as 'ready' | 'gone' | 'later'),
+      chat: options.chat ?? ('ready' as ReturnType<AgentCodeReturnsOptions['chat']>),
       newsLive: 'ready' as 'ready' | 'gone' | 'later',
       onAuthorize: undefined as ((item: AgentTurnItem) => void) | undefined,
       clockOffset: 0,
@@ -859,13 +860,15 @@ describe("an Agent's code result on its way back to the Agent", () => {
       refuse: undefined as AppError | undefined,
       sendFails: undefined as AppError | Error | undefined,
       held: new Set<string>(),
-      sent: [] as Array<{ id: string; requestId: string; prompt: string }>,
+      removed: new Set<string>(),
+      lookup: undefined as AgentCodeReturnsOptions['holds'] | undefined,
+      sent: [] as Array<{ id: string; requestId: string; prompt: string; sessionId: string }>,
     }
     const returns = new AgentCodeReturns({
       handoffs: service,
       now: () => Date.now() + control.clockOffset,
       log: text => state.logs.push(text),
-      summary: async id => state.sessions.get(id)!.summary as TaskSummary,
+      recorded: id => !control.removed.has(id),
       detail: async id => {
         const found = state.sessions.get(id)
         if (!found) throw new AppError(404, 'task-not-found', '找不到该任务')
@@ -885,11 +888,11 @@ describe("an Agent's code result on its way back to the Agent", () => {
         if (control.sendFails) throw control.sendFails
         const live = input.live?.() ?? 'ready'
         if (live !== 'ready') return live === 'gone' ? 'dropped' : 'later'
-        control.sent.push({ id: delivery.id, requestId: input.requestId, prompt: input.prompt })
+        control.sent.push({ id: delivery.id, requestId: input.requestId, prompt: input.prompt, sessionId: delivery.sourceSessionId })
         control.held.add(input.requestId)
         return 'sent'
       },
-      holds: async (_session, requestId) => control.held.has(requestId),
+      holds: async (session, requestId) => control.lookup?.(session, requestId) ?? control.held.has(requestId),
       tickMs: 3_600_000,
     })
     cleanups.push(() => returns.close())
@@ -924,6 +927,99 @@ describe("an Agent's code result on its way back to the Agent", () => {
     await pass()
     expect(control.sent).toHaveLength(1)
     expect(service.deliveries()).toEqual([])
+  })
+
+  it('routes a late result only to the current successor, even if it changes again during authorization', async () => {
+    const { service, control, settle, pass } = await loop()
+    const made = await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.chat = { current: 'new', history: ['source'] }
+    control.onAuthorize = item => {
+      expect(item.sourceSessionId).toBe('new')
+      control.chat = { current: 'newest', history: ['source', 'new'] }
+    }
+    await pass()
+    expect(control.sent).toEqual([])
+    control.onAuthorize = undefined
+    await pass()
+    await pass()
+    expect(control.sent).toMatchObject([{ id: made.value.id, sessionId: 'newest', requestId: resultRequestId(made.value.id) }])
+    expect(service.deliveries()).toEqual([])
+  })
+
+  it('does not redirect a result after its dispatch source was deleted during authorization', async () => {
+    const { service, control, settle, pass } = await loop()
+    await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.chat = { current: 'next', history: ['source'] }
+    control.onAuthorize = () => control.removed.add('source')
+    await pass()
+    expect(control.sent).toEqual([])
+    expect(service.deliveries()).toEqual([])
+  })
+
+  it('checks batch receipts only in surviving successors and never treats a temporarily missing driver as deletion', async () => {
+    const { service, control, settle, pass } = await loop()
+    await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1', batchId: randomUUID() })
+    settle(1)
+    control.chat = { current: 'last', history: ['before-dispatch', 'source', 'unmounted', 'deleted'] }
+    control.removed.add('deleted')
+    const reads: string[] = []
+    let restored = false
+    control.lookup = async id => {
+      reads.push(id)
+      if (!restored && id === 'unmounted') throw new AppError(404, 'task-not-found', 'Harness 尚未就绪')
+      return false
+    }
+    await pass()
+    expect(reads).toEqual(['last', 'unmounted'])
+    expect(control.attempted).toEqual([])
+    expect(service.deliveries()).toMatchObject([{ state: 'pending' }])
+    restored = true
+    reads.length = 0
+    await pass()
+    expect(reads).toEqual(['last', 'unmounted', 'source'])
+    expect(control.sent).toMatchObject([{ sessionId: 'last' }])
+    expect(service.deliveries()).toEqual([])
+  })
+
+  it('finds a previously accepted result in an earlier successor even if a later segment was deleted', async () => {
+    const { service, control, settle, pass } = await loop()
+    await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.chat = { current: 'accepted', history: ['source'] }
+    control.sendFails = new AppError(503, 'harness-unavailable', '等待确认')
+    await pass()
+    expect(service.deliveries()).toMatchObject([{ state: 'sending' }])
+    control.sendFails = undefined
+    control.chat = { current: 'last', history: ['source', 'accepted', 'deleted'] }
+    control.removed.add('deleted')
+    const reads: string[] = []
+    control.lookup = async (id, request) => {
+      reads.push(id)
+      return id === 'accepted' && request === control.attempted[0]
+    }
+    await pass()
+    await pass()
+    expect(reads).toEqual(['last', 'accepted'])
+    expect(control.attempted).toHaveLength(1)
+    expect(service.deliveries()).toEqual([])
+  })
+
+  it.each([undefined, 'running'])('carries a late result for an empty or busy successor (%s) instead of dropping it', async current => {
+    const { service, control, returns, settle, pass } = await loop()
+    const made = await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.chat = { ...(current ? { current } : {}), history: ['source'] }
+    control.idle = false
+    await pass()
+    await pass()
+    expect(control.sent).toEqual([])
+    expect(returns.carryFor(current, 'agt_1', ['source']).map(entry => entry.item.id)).toEqual([made.value.id])
+    expect(returns.carryFor(current, 'agt_1')).toEqual([])
+    expect(returns.carryFor(current, 'another', ['source'])).toEqual([])
+    control.removed.add('source')
+    expect(returns.carryFor(current, 'agt_1', ['source'])).toEqual([])
   })
 
   it('waits while the chat is busy and sends when it is free', async () => {
@@ -1017,6 +1113,25 @@ describe("an Agent's code result on its way back to the Agent", () => {
     expect(control.sent).toHaveLength(MAX_RESULT_TURNS_PER_HOUR)
     expect(service.sentWithinHour('source')).toBe(MAX_RESULT_TURNS_PER_HOUR)
     expect(returns.carryFor('source', 'agt_1')).toHaveLength(1)
+  })
+
+  it('shares the hourly budget with the new chat while excluding other chats and duplicate segment IDs', async () => {
+    const { state, service, control, settle, pass } = await loop()
+    const next = structuredClone(state.sessions.get('source')!)
+    next.summary.id = 'next'
+    state.sessions.set('next', next)
+    for (let n = 1; n <= MAX_RESULT_TURNS_PER_HOUR + 1; n++) {
+      if (n === 2) control.chat = { current: 'next', history: ['source'] }
+      const sourceSessionId = n === 1 ? 'source' : 'next'
+      await service.create(callerOf('dev_owner'), { ...agentBody(n), sourceSessionId }, res, { agentId: 'agt_1' })
+      settle(n)
+      await pass()
+    }
+    expect(service.sentWithinHour('another')).toBe(0)
+    expect(service.sentWithinHour('source', 'next', 'source')).toBe(MAX_RESULT_TURNS_PER_HOUR)
+    expect(service.sentWithinHour('next')).toBe(MAX_RESULT_TURNS_PER_HOUR - 1)
+    expect(control.sent).toHaveLength(MAX_RESULT_TURNS_PER_HOUR)
+    expect(service.deliveries()).toMatchObject([{ state: 'carry', sourceSessionId: 'next' }])
   })
 
   it('delivers nothing and fails nothing once the Agent or its chat is gone', async () => {

@@ -186,10 +186,11 @@ function Generated({ sources, active, ...actions }: { sources: AgentRoomFiles['s
 export const RoomFiles = memo(function RoomFiles({
   open = true,
   room,
+  ignoredCount,
   connected,
   canReadOutputs,
   ...actions
-}: { open?: boolean; room: AgentRoomSummary; connected: boolean; canReadOutputs: boolean } & FileActions) {
+}: { open?: boolean; room: AgentRoomSummary; ignoredCount: number; connected: boolean; canReadOutputs: boolean } & FileActions) {
   const api = useApi()
   const { id: roomId, revision, updatedAt, messageCount } = room
   const lastId = room.lastMessage?.id
@@ -253,7 +254,7 @@ export const RoomFiles = memo(function RoomFiles({
     const justOpened = open && !wasOpenRef.current
     wasOpenRef.current = open
     if (!open || !connected) return
-    const next = { roomId, revision, updatedAt, messageCount, lastId, opened, refresh }
+    const next = { roomId, revision, updatedAt, messageCount, lastId, opened, ignoredCount, refresh }
     if (lastRead.current && sameRoomFileRead(lastRead.current, next)) {
       lastRead.current = next
       return
@@ -269,7 +270,7 @@ export const RoomFiles = memo(function RoomFiles({
     return () => {
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [api, open, roomId, revision, updatedAt, messageCount, lastId, opened, connected, refresh])
+  }, [api, open, roomId, revision, updatedAt, messageCount, lastId, opened, ignoredCount, connected, refresh])
 
   const attachments = useMemo(
     () =>

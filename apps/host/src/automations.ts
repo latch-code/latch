@@ -328,6 +328,9 @@ interface Options {
   /** A due schedule can be temporarily held by its project budget. Manual runs stay available. */
   projectPaused?: (projectId: string) => boolean
   plan(config: AutomationConfig, trigger: AutomationRun['trigger']): AutomationPlan
+  /** Reconcile an explicit schedule model only when its owner's execution Harness actually changed. */
+  agentHarness?(owner: string): string | undefined
+  resetScheduleModel?(owner: string, from: string, model: ModelRef): boolean
   /** The source is chosen by the Host's route or scheduler, never by request data. */
   authorize(deviceId: string, config: AutomationConfig, trigger: AutomationRun['trigger']): void
   start(input: AutomationStartInput): Promise<{ sessionId: string }>
@@ -787,6 +790,7 @@ export class Automations {
     }
     const move = Symbol()
     const before = hash()
+    const from = before !== undefined ? this.options.agentHarness?.(owner) : undefined
     this.editing.set(owner, (this.editing.get(owner) ?? 0) + 1)
     try {
       // The agent journal invokes this only after checking the receipt, revision, body and audit. A crash between
@@ -817,7 +821,7 @@ export class Automations {
         this.options.changed()
       })
       const after = hash()
-      if (before === undefined || after === undefined || before !== after) await this.rebind(customAgent, actor)
+      if (before === undefined || after === undefined || before !== after) await this.rebind(customAgent, actor, from)
       return saved
     } finally {
       if (this.moving.get(owner) === move) this.moving.delete(owner)
@@ -874,40 +878,63 @@ export class Automations {
     this.options.changed()
   }
 
-  private async rebind(customAgent: string | undefined, actor: AgentActor): Promise<void> {
+  private async rebind(customAgent: string | undefined, actor: AgentActor, from?: string): Promise<void> {
     let anyChanged = false
+    const switched = from !== undefined && customAgent !== undefined && this.options.agentHarness?.(customAgent) !== from
     for (const item of this.journal.read().rows) {
-      if (item.automation.customAgentId !== customAgent || !item.automation.enabled || !item.grant) continue
+      if (item.automation.customAgentId !== customAgent) continue
+      if (!item.automation.enabled && !(switched && item.automation.model)) continue
       const key = item.automation.id
       const updated = await this.journal
-        .change(`rebind:${key}`, 'rebind', async state => {
-          const target = this.find(state, key)
-          if (
-            target.automation.customAgentId !== customAgent
-            || !target.automation.enabled
-            || !target.grant
-            || this.moving.has(customAgent ?? '')
-          )
-            return { value: false, changed: false }
-          let plan: AutomationPlan
-          try {
-            this.options.authorize(actor.actor.deviceId, configOf(target.automation), 'schedule')
-            plan = this.options.plan(configOf(target.automation), 'schedule')
-          } catch {
-            this.pause(target, 'agent-unavailable')
+        .change(
+          `rebind:${key}`,
+          'rebind',
+          async state => {
+            const target = this.find(state, key)
+            if (target.automation.customAgentId !== customAgent || this.moving.has(customAgent ?? ''))
+              return { value: false, changed: false }
+            const definition = configOf(target.automation)
+            const reset = switched && definition.model && this.options.resetScheduleModel?.(customAgent, from, definition.model)
+            const active = target.automation.enabled && target.grant
+            if (!active && !reset) return { value: false, changed: false }
+            const before = digest({ grant: target.grant ?? null, model: definition.model ?? null })
+            // Reconcile the manual choice on disabled schedules without granting them background execution.
+            if (reset) delete definition.model
+            if (active) {
+              try {
+                this.options.authorize(actor.actor.deviceId, definition, 'schedule')
+                const plan = this.options.plan(definition, 'schedule')
+                target.grant = { deviceId: actor.actor.deviceId, basis: this.basis(definition, plan), persistent: plan.persistent }
+              } catch (error) {
+                // An in-flight start still owns its receipt. Only disable future runs.
+                this.pause(target, refusedPause(error), true)
+                delete target.grant
+              }
+            }
+            const after = digest({ grant: target.grant ?? null, model: definition.model ?? null })
+            try {
+              await this.options.audit.append({
+                action: 'automation.changed',
+                actor: actor.actor,
+                target: key,
+                detail: { operation: 'update', before, after },
+              })
+            } catch {
+              // No model or grant change may slip through an audit failure. A pause still takes effect.
+              if (!active) return { value: false, changed: false }
+              if (target.grant) this.pause(target, 'audit-unavailable', true)
+              delete target.grant
+              return { value: true }
+            }
+            if (reset) {
+              delete target.automation.model
+              target.automation.revision++
+              target.automation.updatedAt = this.stamp()
+            }
             return { value: true }
-          }
-          const basis = this.basis(configOf(target.automation), plan),
-            before = digest(target.grant ?? null)
-          await this.options.audit.append({
-            action: 'automation.changed',
-            actor: actor.actor,
-            target: key,
-            detail: { operation: 'update', before, after: digest({ deviceId: actor.actor.deviceId, basis }) },
-          })
-          target.grant = { deviceId: actor.actor.deviceId, basis, persistent: plan.persistent }
-          return { value: true }
-        })
+          },
+          () => actor.authorize(),
+        )
         .catch(() => false)
       if (updated) anyChanged = true
     }
@@ -1313,13 +1340,13 @@ export class Automations {
     })
     this.options.changed()
   }
-  private pause(item: Row, reason: AutomationPauseReason): void {
+  private pause(item: Row, reason: AutomationPauseReason, keepAttempt = false): void {
     item.automation.enabled = false
-    item.automation.state = 'paused'
+    if (!keepAttempt || !item.attempt) item.automation.state = 'paused'
     item.automation.pause = { reason, message: PAUSE_MESSAGES[reason] }
     delete item.automation.nextRunAt
     delete item.queued
-    if (item.attempt && !item.attempt.sessionId) {
+    if (!keepAttempt && item.attempt && !item.attempt.sessionId) {
       this.update(item, { state: 'unknown' })
       delete item.attempt
     }

@@ -124,8 +124,9 @@ export const AGENT_ACTIONS = {
   }),
   'agent.room.control': z.strictObject({
     roomId: opaqueId,
-    operation: z.enum(['pause', 'resume', 'stop', 'continue-limit', 'steer', 'retry']),
+    operation: z.enum(['pause', 'resume', 'stop', 'continue-limit', 'steer', 'retry', 'ignore-question', 'restore-question']),
     sessionId: opaqueId.optional(),
+    messageId: opaqueId.optional(),
   }),
   'agent.side-question.asked': z.strictObject({ requestHash: hex64 }),
   /**

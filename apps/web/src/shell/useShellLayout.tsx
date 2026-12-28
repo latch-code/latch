@@ -133,7 +133,7 @@ import { useApi } from '../core/hostScope.tsx'
 import { useHostRegistry, type StageColumn } from '../core/hostRegistry.tsx'
 import { isActionRequiredEntry, mergeRemoteNotifications, projectReadKey, queueEntries } from '../core/notificationCenter.ts'
 import type { Handoff } from '@latch-code/protocol'
-import { inboxOf } from '../core/inbox.ts'
+import { inboxCount, inboxOf } from '../core/inbox.ts'
 import { sameData } from '../conversation.ts'
 
 import type { PaletteLevel } from '../palette/model.ts'
@@ -3019,6 +3019,7 @@ export function useShellLayout({
         : inboxOf(queueEntries(unifiedNotificationCenter), snapshot, desktopComputers?.computers ?? [], liveSnapshotsByHost),
     [layer, frame?.inbox, unifiedNotificationCenter, snapshot, desktopComputers?.computers, liveSnapshotsByHost],
   )
+  const pendingCount = useMemo(() => inboxCount(inbox), [inbox])
   // One entry point for the window, with a private return route in each workbench. Never carry drafts between Hosts.
   const inboxComputer = useRef<string | undefined>(undefined)
   const inboxOrigin = useRef<ShellRoute | undefined>(undefined)
@@ -4911,6 +4912,7 @@ export function useShellLayout({
     sidebarLens,
     setLens,
     inbox,
+    inboxCount: pendingCount,
     visitInbox,
     leaveInbox,
     showInbox,

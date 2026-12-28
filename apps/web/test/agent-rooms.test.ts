@@ -14,6 +14,7 @@ import type {
   TaskSummary,
 } from '@latch-code/protocol'
 import {
+  AGENT_ROOM_LIMITS,
   activeRoomMemberMode,
   latestRoomRound,
   matchesRoomPost,
@@ -85,11 +86,25 @@ const makeRoom = (overrides: Partial<AgentRoomSummary>): AgentRoomSummary => ({
 })
 
 describe('agent rooms web model', () => {
-  it('reuses a room file index only for the same read or a single acknowledgement of the same reply', () => {
-    const prior = { roomId: 'one', revision: 4, updatedAt: 'same', messageCount: 2, lastId: 'reply', opened: false, refresh: 0 }
+  it('reuses a room file index only for the same read, a single acknowledgement or a reminder change', () => {
+    const prior = {
+      roomId: 'one',
+      revision: 4,
+      updatedAt: 'same',
+      messageCount: 2,
+      lastId: 'reply',
+      opened: false,
+      ignoredCount: 0,
+      refresh: 0,
+    }
     const marked = { ...prior, revision: 5, opened: true }
     expect(sameRoomFileRead(prior, prior)).toBe(true)
     expect(sameRoomFileRead(prior, marked)).toBe(true)
+    const ignored = { ...marked, revision: 6, ignoredCount: 1 }
+    expect(sameRoomFileRead(marked, ignored)).toBe(true)
+    expect(sameRoomFileRead(ignored, { ...marked, revision: 7 })).toBe(true)
+    expect(sameRoomFileRead(prior, ignored)).toBe(false)
+    expect(sameRoomFileRead(marked, { ...ignored, lastId: 'changed' })).toBe(false)
     for (const next of [
       { ...marked, lastId: 'different' },
       { ...marked, roomId: 'two' },
@@ -364,6 +379,57 @@ describe('agent rooms web model', () => {
     expect(merged.messages[1]?.text).toBe('完整回复内容')
     expect(merged.messages[1]?.toolCount).toBe(2)
     expect(merged.messages[2]?.id).toBe('rmsg_3333333333333333')
+  })
+
+  it('replaces ignored question IDs on another device’s delta even when the transcript did not change', () => {
+    const prior: AgentRoomDetail = { room: makeRoom({}), members: [], messages: [] }
+    const ignored: AgentRoomDetail = {
+      ...prior,
+      room: makeRoom({ revision: 2 }),
+      ignoredQuestionIds: ['older'],
+      delta: true,
+    }
+    const hidden = mergeRoomDelta(prior, ignored)
+    expect(hidden.ignoredQuestionIds).toEqual(['older'])
+    expect(hidden.messages).toBe(prior.messages)
+    const restored = mergeRoomDelta(hidden, { ...prior, room: makeRoom({ revision: 3 }), delta: true })
+    expect(restored.ignoredQuestionIds).toBeUndefined()
+    expect(mergeRoomDelta(restored, ignored)).toBe(restored)
+    const changed = mergeRoomDelta(restored, {
+      ...ignored,
+      room: makeRoom({ revision: 4 }),
+      messages: [{ id: 'new', author: { kind: 'system' }, at: prior.room.updatedAt, text: 'ready' }],
+    })
+    expect(changed.ignoredQuestionIds).toEqual(['older'])
+    expect(changed.messages.at(-1)?.id).toBe('new')
+  })
+
+  it('retires an ignored question along with its ID at the history limit', () => {
+    const question: AgentRoomMessage = {
+      id: 'old',
+      author: { kind: 'agent', agentId: 'a', harnessId: 'standard', sessionId: 's' },
+      at: makeRoom({}).updatedAt,
+      status: 'completed',
+      text: 'Next?',
+      asksPerson: true,
+    }
+    const messages = Array.from({ length: AGENT_ROOM_LIMITS.messages }, (_, i) => ({ ...question, id: String(i) }))
+    const prior: AgentRoomDetail = {
+      room: makeRoom({ messageCount: messages.length }),
+      members: [],
+      messages: [question, ...messages.slice(0, -1)],
+      ignoredQuestionIds: ['old'],
+    }
+    for (const delta of [true, undefined] as const) {
+      const merged = mergeRoomDelta(prior, {
+        room: makeRoom({ revision: 2, messageCount: messages.length }),
+        members: [],
+        messages: messages.slice(delta ? -1 : -2),
+        delta,
+      })
+      expect(merged.ignoredQuestionIds).toBeUndefined()
+      expect(merged.messages).toEqual(messages)
+    }
   })
 
   it('resolves sticky default responder and splits inline @root:path file tokens', () => {

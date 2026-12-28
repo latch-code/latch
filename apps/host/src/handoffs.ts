@@ -1504,11 +1504,12 @@ export class Handoffs {
     })
   }
 
-  /** Results sent to this chat as a turn within the last hour. */
-  sentWithinHour(session: string): number {
+  /** One shared hourly budget across a chat's segments. Never clone the handoff bodies to count stamps. */
+  sentWithinHour(...sessions: string[]): number {
     if (this.journal.hasPending()) return Number.POSITIVE_INFINITY
     const since = (this.options.now ?? Date.now)() - SENT_WINDOW_MS
-    return this.journal.read().sent.filter(entry => entry.sessionId === session && Date.parse(entry.at) > since).length
+    const ids = new Set(sessions)
+    return this.journal.read(state => state.sent.filter(entry => ids.has(entry.sessionId) && Date.parse(entry.at) > since).length)
   }
 
   /**

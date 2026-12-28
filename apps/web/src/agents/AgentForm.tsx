@@ -1,7 +1,7 @@
 import { conflictingAgentName } from './RoleTrial.tsx'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import type { CustomAgentList, DispatchPreferences, HostCatalog } from '@latch-code/protocol'
+import type { CustomAgent, CustomAgentList, DispatchPreferences, HostCatalog } from '@latch-code/protocol'
 import {
   Button,
   Checkbox,
@@ -40,6 +40,7 @@ import { PersonaStudioFields } from './PersonaStudio.tsx'
 import { isolationBrief, supportsDelegation } from './helpers.ts'
 import type { AgentWrites, WriteState } from './useAgentWrites.ts'
 import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './PersonalSkills.tsx'
+import { HarnessSwitch, switchTargets, type ExecutionControl } from './HarnessSwitch.tsx'
 import { AgentDefaults } from './AgentDefaults.tsx'
 import { DispatchPreferencesSetting, dispatchPreferenceProblem, useDispatchOptions } from './DispatchPreferencesSetting.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
@@ -93,7 +94,7 @@ const COPY = defineCopy(
       '开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不返回源码全文、文件路径细节或敏感内容。',
     effect: '何时生效',
     effectDetail:
-      '开关与选项改动会立即保存；空闲中的当前聊天会自动同步新的账号、模型和默认权限。修改名称、职责、人格设定、指令或专属技能后需点「保存」；新增与更新的人格、指令和记忆会在下一轮对话自动增量同步，删除外部 Harness 已收到的旧内容需清空上下文。',
+      '切换运行方式需要确认。更改模型、共用会话的账号或权限时会自动保存，并同步到空闲的当前聊天。修改名称、职责、人格设定、指令或专属技能后需点「保存」。新的人格、指令和记忆会在下一轮对话同步。删除外部 Harness 已收到的旧内容需清空上下文。',
     unknown: '结果未知',
     requestId: '请求编号',
     retry: '重试同一请求',
@@ -113,11 +114,11 @@ const COPY = defineCopy(
     execution: '执行方式',
     runner: '由谁运行',
     runsOn: (name: string) => `由 ${name} 运行`,
-    fixedHarness: '只换模型请看下方「模型」。换运行方式需要新建 Agent，原对话会保留。',
+    fixedHarness: '可在下方「模型」中切换此 Harness 的模型。',
     reuse: '按此职责新建',
     reuseHint: '只带入职责。另选运行方式，原 Agent 和聊天保持不变。',
     saveFirst: '请先保存或放弃当前修改。',
-    fixedHarnessShared: '下方「模型」可切换模型或共用会话记录的账号。换运行方式需要新建 Agent。',
+    fixedHarnessShared: '下方「模型」可切换模型或共用会话记录的账号。',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}。${detail}` : ` ${label}`),
     budget: '本月预算',
     project: '工作位置',
@@ -129,6 +130,7 @@ const COPY = defineCopy(
     skillsUnavailableDetail: '技能经内置加载或技能服务送达；这个 Harness 两种都不接受，所选技能不会发送。',
     tools: '可以使用',
     toolsPending: '工具列表暂不可用',
+    toolsInactive: '已保留以下限制，仅在切回内置 Harness 后生效。',
     restrict: '只收紧',
     restrictDetail: '只对内置 Harness 生效：它只能调用勾选的插件的工具，不会因此获得新的能力。',
     allPlugins: '全部已启用的插件',
@@ -143,7 +145,7 @@ const COPY = defineCopy(
     discard: '放弃修改',
     conflictTip: '已在别处修改，载入最新后再保存',
     save: '保存',
-    autoSaveIdle: '开关与选项自动保存',
+    autoSaveIdle: '日常选项自动保存',
     autoSaving: '正在保存…',
     autoSaved: '已自动保存',
   },
@@ -177,7 +179,7 @@ const COPY = defineCopy(
       'When enabled, outside messages (such as Lark) can read saved project Code session statuses, branches, and short summaries without exposing source code or secrets.',
     effect: 'When changes take effect',
     effectDetail:
-      'Switches and option picks save right away; updated account, model and permission defaults sync to an idle current chat automatically. Save name, role, persona, instructions and personal skills with the Save button; updated persona, instructions and new memories sync incrementally on the next turn, while removing content an external Harness already received requires clearing context.',
+      'Changing the Harness requires confirmation. Models, shared accounts and permissions save immediately and sync to an idle chat. Use Save for the name, role, persona, instructions and personal skills. Updated persona, instructions and new memories sync on the next turn. Clear context to remove previous content from an external Harness.',
     unknown: 'Outcome unknown',
     requestId: 'Request ID',
     retry: 'Retry the same request',
@@ -197,11 +199,11 @@ const COPY = defineCopy(
     execution: 'Execution',
     runner: 'Harness',
     runsOn: (name: string) => `Runs on ${name}`,
-    fixedHarness: 'See Model below to change models. A different Harness needs a new Agent. Original chats stay here.',
+    fixedHarness: 'Use Model below to change models on this Harness.',
     reuse: 'Reuse role',
     reuseHint: 'Copy only the role and choose a Harness. The original Agent and chats stay unchanged.',
     saveFirst: 'Save or discard these edits first.',
-    fixedHarnessShared: 'Use Model below to switch models or accounts that share session history. A different Harness needs a new Agent.',
+    fixedHarnessShared: 'Use Model below to switch models or accounts that share session history.',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}. ${detail}` : ` ${label}`),
     budget: 'Monthly budget',
     project: 'Work location',
@@ -216,6 +218,7 @@ const COPY = defineCopy(
     restrict: 'Limits tool access',
     restrictDetail:
       'This applies to the built-in Harness only. Its tool access is limited to the selected plugins and their existing capabilities.',
+    toolsInactive: 'These restrictions are saved. They only apply when you switch back to the built-in Harness.',
     toolsPending: 'Tool list unavailable',
     allPlugins: 'All enabled plugins',
     conflictDetail: 'This record has changed. Load the latest version before editing it.',
@@ -229,7 +232,7 @@ const COPY = defineCopy(
     discard: 'Discard',
     conflictTip: 'Changed elsewhere. Load the latest version before saving.',
     save: 'Save',
-    autoSaveIdle: 'Switches & options auto-save',
+    autoSaveIdle: 'Routine options auto-save',
     autoSaving: 'Saving…',
     autoSaved: 'Saved automatically',
   },
@@ -572,6 +575,7 @@ export function AgentForm({
   catalog,
   access,
   settingsQueue,
+  execution,
   plugins,
   writes,
   disabled,
@@ -592,6 +596,7 @@ export function AgentForm({
   access: DeviceAccess
   /** Shared optimistic revision-chained write queue covering all Agent settings controls. */
   settingsQueue: AgentSettingsQueue
+  execution: ExecutionControl
   /** A kept 通用: the Host keeps its chat out of projects, so there is no default project to choose. */
   projectless?: boolean
   /** Joined non-archived room titles for the live `身份.md` preview. */
@@ -777,6 +782,31 @@ export function AgentForm({
       setPendingDispatch(undefined)
     }
   }
+  const canSwitch =
+    catalog.features?.agentHarnessSwitch
+    && !agent.workComputer
+    && access.scopes.has('run')
+    && access.scopes.has('view')
+    && switchTargets(catalog, effectiveBase).length > 0
+  const defaults = {
+    catalog,
+    draft: effectiveBase,
+    access,
+    disabled: locked,
+    onDraft: commitInstant,
+    ...(onOptionsRead ? { onRead: onOptionsRead } : {}),
+    ...(onManageProviders ? { onManage: onManageProviders } : {}),
+  }
+  const reuse = canReuse && (
+    <Button
+      size="xs"
+      variant="outline"
+      disabled={locked || changed || settingsQueue.syncing}
+      title={changed ? COPY.saveFirst : COPY.reuseHint}
+      onClick={onReuseRole}>
+      {COPY.reuse}
+    </Button>
+  )
   const isolation = harness ? isolationBrief(harness) : undefined
   const builtIn = harness?.agentContext === 'private'
   const textOnlyReceive = harness?.textOnlyConsultations === true
@@ -874,37 +904,42 @@ export function AgentForm({
           />
         </div>
         <Section title={COPY.execution} aside={<TakesEffect />}>
-          <dl className="agent-facts is-controls">
-            <dt>{COPY.runner}</dt>
-            <dd>
-              {/* Fixed at creation: another Harness is another Agent. Latch does not isolate it either way. */}
-              <Hint
-                label={COPY.runsOn(harness ? harnessName(harness) : draft.harnessId)}
-                lead={harness ? <HarnessTile harness={harness} size={14} /> : undefined}>
-                {canSwitchSharedAccount ? COPY.fixedHarnessShared : COPY.fixedHarness}
-                {isolation ? COPY.boundary(isolation.label, isolation.detail) : ''}
-              </Hint>
-              {canReuse && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={locked || changed || settingsQueue.syncing}
-                  title={changed ? COPY.saveFirst : COPY.reuseHint}
-                  onClick={onReuseRole}>
-                  {COPY.reuse}
-                </Button>
-              )}
-            </dd>
-            <AgentDefaults
-              catalog={catalog}
-              draft={effectiveBase}
-              access={access}
-              disabled={locked}
-              onDraft={commitInstant}
-              {...(onOptionsRead ? { onRead: onOptionsRead } : {})}
-              {...(onManageProviders ? { onManage: onManageProviders } : {})}
-            />
-          </dl>
+          {canSwitch ? (
+            <HarnessSwitch
+              {...defaults}
+              {...execution}
+              owner={agent.id}
+              revision={serverRevision}
+              changed={changed}
+              syncing={settingsQueue.syncing}>
+              {reuse}
+            </HarnessSwitch>
+          ) : (
+            <dl className="agent-facts is-controls">
+              <dt>{COPY.runner}</dt>
+              <dd>
+                <Hint
+                  label={COPY.runsOn(harness ? harnessName(harness) : draft.harnessId)}
+                  lead={harness ? <HarnessTile harness={harness} size={14} /> : undefined}>
+                  {canSwitchSharedAccount ? COPY.fixedHarnessShared : COPY.fixedHarness}
+                  {isolation ? COPY.boundary(isolation.label, isolation.detail) : ''}
+                </Hint>
+                {reuse}
+              </dd>
+              <AgentDefaults {...defaults} />
+            </dl>
+          )}
+          <WriteNotice
+            state={execution.writes.state}
+            onRetry={() => {
+              void execution.writes.retry<CustomAgent>().then(saved => {
+                if (saved && execution.writes.state?.write.key === 'switchHarness') execution.onSaved(saved)
+              })
+            }}
+            onAbandon={() => void execution.writes.abandonPending()}
+            {...(onReload ? { onReload } : {})}
+            stacked
+          />
         </Section>
 
         {!agent.workComputer && (
@@ -1084,7 +1119,7 @@ export function AgentForm({
                   />
                 </Section>
               )}
-              {builtIn && (
+              {(builtIn || draft.tools !== undefined) && (
                 <Section
                   title={COPY.tools}
                   aside={
@@ -1092,6 +1127,7 @@ export function AgentForm({
                       {COPY.restrictDetail}
                     </Hint>
                   }>
+                  {!builtIn && <p className="agent-form-empty">{COPY.toolsInactive}</p>}
                   {plugins === undefined ? (
                     <p className="agent-form-empty">{COPY.toolsPending}</p>
                   ) : (
@@ -1100,7 +1136,7 @@ export function AgentForm({
                         <Checkbox
                           label={COPY.allPlugins}
                           checked={draft.tools === undefined}
-                          disabled={locked}
+                          disabled={locked || !builtIn}
                           onChange={event => {
                             const { tools: _previous, ...rest } = effectiveBase
                             commitInstant(event.target.checked ? rest : { ...rest, tools: toolPlugins.map(plugin => plugin.id) })
@@ -1112,7 +1148,7 @@ export function AgentForm({
                           <Checkbox
                             label={plugin.name}
                             checked={draft.tools === undefined || draft.tools.includes(plugin.id)}
-                            disabled={locked || draft.tools === undefined}
+                            disabled={locked || !builtIn || draft.tools === undefined}
                             onChange={event => {
                               const current = effectiveBase.tools ?? []
                               const nextTools = event.target.checked ? [...current, plugin.id] : current.filter(id => id !== plugin.id)

@@ -362,6 +362,18 @@ import { WritePump } from './runtime/write-pump.ts'
 export { ownTool, proposalTurn } from './runtime/own-tools.ts'
 export { CLIENT_VERSION } from './runtime/types.ts'
 
+// Only the current context's brief can be replayed. Reaching a reset without a brief is a hard boundary.
+function replayBrief(task: AcpTask): AgentBrief | undefined {
+  if (task.acp.contextCleared) return undefined
+  for (let i = task.messages.length - 1; i >= 0; i--) {
+    const row = task.messages[i]!
+    if (row.role !== 'user') continue
+    if (row.agentBrief) return row.agentBrief as AgentBrief
+    if (row.freshContext) break
+  }
+  return undefined
+}
+
 const promptMentionsConversationReference = (prompt: string): boolean => {
   const quote = codeContextStart(prompt)
   return /\[conversation-ref:[\da-f-]{36}\]/u.test(quote === undefined ? prompt : prompt.slice(0, quote))
@@ -1146,6 +1158,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     delete task.acp.seed
     delete task.acp.seedFrom
     if (task.acp.contextCleared) return
+    const brief = replayBrief(task)
     task.acp.contextCleared = true
     task.acp.contextEpoch = (task.acp.contextEpoch ?? 0) + 1
     for (const event of task.contextEvents ?? []) if (event.status === 'in_progress') event.status = 'unknown'
@@ -1182,8 +1195,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       retireSession(this.context, task.acp, prior, task.acp.account)
       preserveLegacyPlan(task)
       delete task.plan
-      const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
-      if (brief && !task.acp.brief) task.acp.brief = brief as AgentBrief
+      if (brief && !task.acp.brief) task.acp.brief = brief
       if (live?.sessions.get(prior) === task.summary.id) {
         live.sessions.delete(prior)
         if (live.capabilities.close && !live.wire.stopping)
@@ -2057,14 +2069,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
             await binding.promise.catch(() => {})
           const current = this.task(sessionId)
           this.clearContext(current)
+          // Replace a pending brief too, even if the previous command never consumed it or reattaching fails.
+          if (matchingOwner || (!owner && current.summary.agentPrivate && supplied?.generalChat)) {
+            if (supplied?.brief) current.acp.brief = supplied.brief
+            else delete current.acp.brief
+            delete current.acp.note
+          }
           // Both runners bind one native session per process. A fresh context needs a fresh process.
           const oldLive = this.lives.get(sessionId)
           const wire = this.selection.profile?.wire
           if (oldLive && (wire === 'codex' || wire === 'cursor')) await oldLive.wire.stop('stop', this.limits.stopGraceMs)
-          if (matchingOwner && supplied?.brief) {
-            current.acp.brief = supplied.brief
-            delete current.acp.note
-          }
         }
         if (options.generativeUi && !options.consultation) await this.enableGenerativeUi(sessionId)
         // The digest as it stands now; a turn sends it only when it differs from the last one this context carried.
@@ -2863,8 +2877,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
           delete acp.turnSessionTotals
           delete acp.noteSent
           delete task.plan
-          const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
-          if (brief && !acp.brief) acp.brief = brief as AgentBrief
+          const brief = replayBrief(task)
+          if (brief && !acp.brief) acp.brief = brief
           if (before.acpSessionId === undefined && before.seed !== undefined && !reseed) {
             acp.seed = before.seed
             if (before.seedFrom !== undefined) acp.seedFrom = before.seedFrom
@@ -2989,8 +3003,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         delete acp.turnSessionTotals
         delete acp.noteSent
         delete task.plan
-        const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
-        if (brief && !acp.brief) acp.brief = brief as AgentBrief
+        const brief = replayBrief(task)
+        if (brief && !acp.brief) acp.brief = brief
         if (before.acpSessionId === undefined && before.seed !== undefined && !reseed) {
           acp.seed = before.seed
           if (before.seedFrom !== undefined) acp.seedFrom = before.seedFrom
@@ -6102,6 +6116,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
     live.idleTimer.unref()
   }
 
+  private readonly releaseAfterWarm = new Set<string>()
+
+  async releaseIdle(sessionId: string): Promise<void> {
+    if (this.warming.has(sessionId)) {
+      this.releaseAfterWarm.add(sessionId)
+      return
+    }
+    const live = this.lives.get(sessionId)
+    if (!live || this.busy(sessionId) || live.wire.hasRunningExecution || hasUnsettledChildren(live, sessionId)) return
+    this.holdIdle(live)
+    await live.wire.stop('stop', this.limits.stopGraceMs)
+  }
+
   /** How long a session's idle process stays: longer for a person's helper than for a Code session or an unattended run. */
   private idleFor(key: string): number {
     const task = this.state.tasks[key]
@@ -6168,6 +6195,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return false
     } finally {
       this.warming.delete(sessionId)
+      if (this.releaseAfterWarm.delete(sessionId)) await this.releaseIdle(sessionId)
     }
   }
 

@@ -9,6 +9,7 @@ import {
   ownChoice,
   serviceChoice,
   type AgentSettings,
+  type AppSnapshot,
   type CustomAgent,
   type HarnessInfo,
   type ProviderSettings,
@@ -277,7 +278,7 @@ it('uses a cached target catalogue to switch accounts and thinking levels withou
   expect(turn.params).toMatchObject({ model: 'gpt-fake-mini', effort: 'medium' })
 })
 
-it('lets a saved personal Agent and its chat switch only between ready shared-session-store accounts of its preset', async () => {
+it('keeps shared-store account changes in place and requires a confirmed switch for independent stores', async () => {
   const c = await computer()
   const homeC = join(c.root, 'home-c')
   await mkdir(homeC)
@@ -312,7 +313,7 @@ it('lets a saved personal Agent and its chat switch only between ready shared-se
       skills: [],
     },
   })
-  // Separate-store account of the same preset and another Harness are both refused.
+  // An unconfirmed change to another session store or Harness is refused.
   const toSeparate = await owner.request(`custom-agents/${created.id}`, {
     method: 'PATCH',
     body: { requestId: randomUUID(), baseRevision: created.revision, harnessId: C },
@@ -369,4 +370,14 @@ it('lets a saved personal Agent and its chat switch only between ready shared-se
   const movedChat = await readChat()
   expect(movedChat.summary).toMatchObject({ harnessId: A, account: B })
   expect(movedChat.messages.at(-1)).toMatchObject({ role: 'system', text: '账号改为 Work B' })
+  const moved = await owner.json<CustomAgent>(`custom-agents/${created.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: patched.revision, harnessId: C, switchHarness: true },
+  })
+  expect(moved.harnessId).toBe(C)
+  expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[created.id]).toMatchObject({
+    state: 'empty',
+    carryContextFrom: sessionId,
+    history: [{ sessionId, fromHarnessId: B, toHarnessId: C }],
+  })
 })

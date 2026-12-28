@@ -673,6 +673,7 @@ export function AgentRoomDrawer({
           <RoomFiles
             open={active}
             room={room}
+            ignoredCount={detail.ignoredQuestionIds?.length ?? 0}
             connected={shell.connection === 'connected'}
             canReadOutputs={catalog?.features?.changes === true}
             onPreview={target => onPreview(target)}

@@ -29,7 +29,7 @@ sources:
 
 ### 数据目录文件清单
 
-- 格式修订号 9。工作项可保存版本化交付证据与验收回执。`projects/ledger.json` 和 `projects/governance.json` 分别保存项目协作记录和治理配置。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
+- 格式修订号 11，保留第 9 版的同事聊天历史和第 10 版的聊天室问题提醒。工作项可保存版本化交付证据与验收回执。`projects/ledger.json` 和 `projects/governance.json` 分别保存项目协作记录和治理配置。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
 - 聊天室消息可附 `plan` 和 `asksPerson`，待办可附 `roomSource` 与 `reviewed`。共享摘要、普通快照、私有设备窗口与导出使用各自的投影，不能把个人角色或跟进记录并入项目摘要。
 
 数据目录本身权限 `0700`（非符号链接、属当前用户），所有私有目录与原子写入临时前缀登记于 `apps/host/src/data-entries.ts` 的 `PRIVATE_ENTRIES`。
@@ -151,6 +151,7 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `/workspaces/:id/memories` | GET、POST、DELETE 读写项目记忆，个人和共享模式分开。 |
 | `/agent-context/inspect`、`/agent-context/follows` | POST 核对一次只读预览，或按 `requestId` 开始、停止、确认跟进。先审计读取和新增，再返回内容或开放持续观察。 |
 | `/work/items/:id/review` | POST 核对所有来源并记录人的验收。 |
+| `/agent-rooms/:id/control` | `roomQuestionDismissal` 可用时，POST 携带 `action`（`ignore-question` 或 `restore-question`）、`messageId`、`baseRevision` 和 UUID `requestId`，要求 `view`、`run` 和全部数据范围。成功返回房间详情和原请求号。可传 `after` 只取增量，游标无效或缺失时返回最近 40 条。房间的 `compactThroughRevision`、消息的 `questionState` 与控制审计字段从 Host 数据格式 10 起支持。 |
 | `/agent-context/receipt` | POST 只读核对本设备原请求是否已有持久回执。仅返回请求号、操作种类和能否确认。聊天室、私有待办和跟进要求全部数据权限，项目验收还核对该待办对本设备是否可见。查不到回执保持未知。 |
 
 ### 领域模块与系统配置路由（`routes/*`、`server.ts`）
@@ -169,7 +170,7 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `/work/items…`、`/work/proposals…`、`/work/items/:id/posts…`、`GET /work/remote-posts` | `routes/work-*.ts`：读 `view`，写 `run`（私有或 `@` Agent 需 `all`；`remote-posts` 限本机桌面 `view` + `run` + `all`） | [待办](routing-and-sessions.md#待办)、[委托跟进](desktop-and-computers.md#单页多机切换聚合视图云端交接与跨机委托) |
 | `/teams…`、`/tasks/:id/team`、`/team-presets…`、`/handoffs…`、`/tasks/:id/reviews…`、`/conversation-references…` | `routes/teams*.ts`、`handoffs.ts`、`session-reviews.ts`：读 `view`，写 `run`（私有对象或借用个人 Agent 需 `all`） | [团队与交接](agents-and-teams.md#团队与交接) |
 | `POST /automations/:id/run` | `routes/automations.ts` 要求 `run` + `all`。声明 `automationResultRetry` 时支持可选的 `fromResult`，先按设备和请求查回执，再核对原结果与定时修订。 | [从结果卡再次运行](agents-and-teams.md#从结果卡再次运行) |
-| `/custom-agents…`、`/agent-deliveries…`、`/agent-dispatch/options`、`/automations…`、`/agent-rooms…`、`/github/(status\|wakes\|link-summaries)`、`/tasks/:id/side-questions`、`/tasks/:id/source-replies…`、`/lark-conversations` | `routes/agents.ts`、`automations.ts`、`agent-rooms.ts`、`server.ts` 等：全部强制 `dataScope: 'all'`，读 `view`、写 `run`（`link-summaries` 另校验目标实际出现在该会话/聊天室正文中并走内存 LRU 缓存，不返正文评论；开启直接回复与替答决定另需本机 `admin` + `approve:elevated` + 本机确认；聊天室远端回写限本机桌面） | [我的 Agent](agents-and-teams.md#我的-agent-与定时)、[协作房间](security-rules.md#协作房间) |
+| `/custom-agents…`、`/agent-deliveries…`、`/agent-dispatch/options`、`/automations…`、`/agent-rooms…`、`/github/(status\|wakes\|link-summaries)`、`/tasks/:id/side-questions`、`/tasks/:id/source-replies…`、`/lark-conversations` | `routes/agents.ts`、`automations.ts`、`agent-rooms.ts`、`server.ts` 等：全部强制 `dataScope: 'all'`，读 `view`、写 `run`（[更换 Harness](agents-and-teams.md#更换-harness-与模型) 还需 `view`；`link-summaries` 另校验目标实际出现在该会话/聊天室正文中并走内存 LRU 缓存，不返正文评论；开启直接回复与替答决定另需本机 `admin` + `approve:elevated` + 本机确认；聊天室远端回写限本机桌面） | [我的 Agent](agents-and-teams.md#我的-agent-与定时)、[协作房间](security-rules.md#协作房间) |
 | `/history/…`、`/harnesses/:id/(login-status\|login-terminal\|logout)`、`/quota/refresh`、`/agents/:id/quota/reset…` | `routes/history.ts`、`agent-login.ts`：历史接入需 `run` + `all`；登录与额度需 `run`（开登录终端限本机） | [HARNESSES.md](../HARNESSES.md) |
 | `/apps/:pluginId/…`、`/app-modules/…`、`/ui-modules/…`、`/plugin-catalog`、`/plugin-packages…`、`/plugins…` | `routes/apps.ts`、`plugin-*.ts`：面板与目录读 `view`；资产包管理限本机 `admin` + `all`；插件设置 `secret`/`path`、服务重启/换端口与工具信任放宽限本机 | [PLUGIN-DEVELOPMENT.md](../PLUGIN-DEVELOPMENT.md)、[APP-PAGES.md](../APP-PAGES.md) |
 | `/providers…`、`/provider(-origins\|-checks)`、`/(harness\|model-service)-offers`、`/agents…`、`/acp-registry`、`/extensions`、`/workspaces…`、`/folder-grants`、`/mcp…`、`/policy`、`/preferences`、`/customization…`、`/(model-)usage`、`/model-(spend\|prices\|budgets)`、`/host/update-window…`、`/traffic`、`POST /diagnostics` | `server.ts`、`routes/mcp.ts`、`customization.ts`：配置写需 `admin`；填密钥（另需 `secrets`）、新地址/自定义命令/新增放宽 MCP/加文件夹与克隆（另需主进程签名）、`pinned` 偏好、更新窗口（`run`）与诊断导出均限 `host.sock` | [模型网关](security-rules.md#模型网关)、[路径与项目目录](host-and-paths.md#路径与项目目录) |

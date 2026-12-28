@@ -1,4 +1,4 @@
-import type { HostCatalog } from '@latch-code/protocol'
+import { agentSwitchMode, LADDER_MODE, type HostCatalog } from '@latch-code/protocol'
 import { Button } from '@latch-code/ui'
 import { DraftModelControl } from '../composer/ModelPanel.tsx'
 import { PermissionChip } from '../composer/PermissionChip.tsx'
@@ -36,11 +36,13 @@ export function AgentDefaults({
   onDraft,
   onRead,
   onManage,
+  staging = false,
 }: {
   catalog: HostCatalog
   draft: AgentDraft
   access: DeviceAccess
   disabled: boolean
+  staging?: boolean
   onDraft(draft: AgentDraft): void
   onRead?: () => void | Promise<void>
   onManage?: (providerId?: string) => void
@@ -49,10 +51,15 @@ export function AgentDefaults({
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const choice = agentDefaultChoice(catalog, draft)
   const reading = useReading(harness)
+  // Display the Host's safe default without adding a synthetic choice to the PATCH or exposing a spurious reset.
+  const fallback = staging && harness ? agentSwitchMode(harness) : undefined
+  const modeId = harness?.catalogue?.options.find(item => item.category === 'mode')?.id ?? LADDER_MODE
+  const picks =
+    fallback && !choice.config?.[modeId] && !choice.config?.[LADDER_MODE] ? { ...choice.config, [modeId]: fallback } : choice.config
   const permission = draftPermission(
     harness,
     draft.mode,
-    withLadderMode(harness, draftConfig(harness, choice.config)?.config, choice.config),
+    withLadderMode(harness, draftConfig(harness, picks)?.config, picks),
     draftRead(harness, access, reading),
     access.scopes,
   )
@@ -65,7 +72,7 @@ export function AgentDefaults({
       <dd>
         <DraftModelControl
           withLevel
-          chooseAccount="shared"
+          chooseAccount={staging ? false : 'shared'}
           catalog={catalog}
           choice={choice}
           onChoice={update}

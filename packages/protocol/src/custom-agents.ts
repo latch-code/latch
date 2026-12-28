@@ -13,8 +13,22 @@ export interface AgentChatLastMessage {
   preview: string
 }
 
-/** The Host's one interactive conversation for an Agent. Absent from the projection until it can verify old history. */
-export type PersonalAgentChat = { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string; lastMessage?: AgentChatLastMessage }
+/** An earlier read-only segment of this same Agent's conversation, oldest first. */
+export interface RetiredAgentChat {
+  sessionId: string
+  fromHarnessId: string
+  toHarnessId: string
+  toModelLabel?: string
+  reason: 'harness-changed' | 'home-moved'
+  retiredAt: string
+}
+
+/** Only the Host chooses a successor and its context. A device can decline carry-over, never pick a source. */
+export type PersonalAgentChat = { history?: RetiredAgentChat[] } & (
+  | { state: 'empty'; carryContextFrom?: string }
+  | { state: 'starting' }
+  | { state: 'ready'; sessionId: string; lastMessage?: AgentChatLastMessage }
+)
 
 /** The bracket face: a pair of brackets around two eyes on a soft plate. */
 export const AGENT_BRACKETS = ['round', 'curly', 'square', 'angle'] as const
@@ -333,10 +347,7 @@ export interface CustomAgentConfig {
   description: string
   /** Structured persona (`身份.md` / `SOUL`), kept behind the same private gate as `instructions`. */
   persona?: AgentPersona
-  /**
-   * The engine, chosen at creation: the Host refuses to change it to another Harness or a separate-store account
-   * (409 `agent-harness-fixed`), while allowing switches between ready shared-session-store accounts of the same preset.
-   */
+  /** The default execution engine. A change of session store starts a new segment within the same chat. */
   harnessId: string
   /** Default mode on an engine that has several. */
   mode: TaskMode
@@ -483,13 +494,17 @@ export type CustomAgentCreate = CustomAgentConfig
     /** Refused with 400 `agent-wake-needs-github` unless GitHub is on and a repository is listed. */
     wakeOn?: AgentWakeOn
   }
-/** `harnessId` may only repeat the Agent's own or switch to a ready shared-store account of the same preset (else 409 `agent-harness-fixed`). */
+/** Compatible account changes keep the session. Crossing stores requires an explicit confirmed switch. */
 export type CustomAgentPatch = Partial<
   Omit<CustomAgentConfig, 'persona' | 'model' | 'tools' | 'defaultProjectId' | 'workComputer' | 'engineOptions' | 'dispatchPreferences'>
 >
   & AgentConsultationSettings & {
     requestId: string
     baseRevision: number
+    /** Confirms the change of execution environment, context transfer and schedule rebind. */
+    switchHarness?: true
+    /** Discard pending context before the first message without deleting the history. */
+    clearCarryContext?: true
     /** Structured persona (`身份.md` / `SOUL`); `null` clears it. */
     persona?: AgentPersona | null
     /** A face: choosing one also puts the face back in a picture's place. A picture is set only by its upload. */
@@ -528,10 +543,12 @@ export type GeneralAgent = CustomAgent & { id: typeof GENERAL_AGENT_ID }
 export type GeneralAgentSummary = CustomAgentSummary & { id: typeof GENERAL_AGENT_ID }
 /**
  * The 通用 patch older clients send (`PATCH /custom-agents/general`): as `CustomAgentPatch`, except that `harnessId`
- * may only repeat the Agent's own (409 `agent-harness-fixed` otherwise) and `skills` must name the skills it takes
+ * accepts null to mean Standard and `skills` must name the skills it takes
  * (`null`, which once meant 「all of them」, is refused with 400 `agent-skills-required`).
  */
 export interface GeneralAgentPatch extends AgentConsultationSettings {
+  switchHarness?: true
+  clearCarryContext?: true
   requestId: string
   baseRevision: number
   harnessId?: string | null

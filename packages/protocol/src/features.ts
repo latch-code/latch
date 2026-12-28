@@ -116,6 +116,8 @@ export interface HostFeatures {
   singleAgentChat?: true
   /** GET /custom-agents/learning-overview serves recent personal skill updates to full-data viewers. */
   agentLearningOverview?: true
+  /** Confirmed changes of a personal Agent's engine, with continuous read-only history. */
+  agentHarnessSwitch?: true
   /** A direct personal Agent turn can look up Code project session summaries. */
   projectSessionLookup?: true
   automations?: true
@@ -144,6 +146,8 @@ export interface HostFeatures {
   roomCollaboration?: true
   /** Opt-in room text posts can freeze the visible audience without requesting a reply. */
   roomTextRouting?: true
+  /** Room questions can be ignored or restored across devices without posting a reply. */
+  roomQuestionDismissal?: true
   /** A pending operation can check the original device's receipt without replaying its input. */
   collaborationReceipts?: true
   /** Explicit, version-bound read previews and private result notices. */

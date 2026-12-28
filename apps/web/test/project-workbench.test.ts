@@ -28,7 +28,7 @@ import { sessionTargets } from '../src/handoffs/model.ts'
 import { projectSessionCount } from '../src/projects.tsx'
 import { canStartTeam } from '../src/teams/model.ts'
 import { joinableSessions } from '../src/board/items.ts'
-import { inboxOf } from '../src/core/inbox.ts'
+import { inboxCount, inboxOf } from '../src/core/inbox.ts'
 import {
   buildNotificationCenter,
   emptyNotificationLedger,
@@ -611,6 +611,32 @@ describe('task ownership and project attention', () => {
     expect(readyInProject(notice, undefined, list)).toBe(false)
     expect(readyInProject({ ...notice, at: '2026-12-24T12:01:00Z' }, 'lead', list)).toBe(false)
     for (const category of ['decision', 'problem'] as const) expect(readyInProject({ ...notice, category }, 'lead', list)).toBe(false)
+  })
+
+  it('keeps one row per room and counts the outstanding questions beyond the preview window', () => {
+    const countFor = (count: number) => {
+      const state = snapshot([], {
+        agentRooms: [
+          {
+            id: 'room',
+            title: 'Review',
+            memberIds: ['one'],
+            autoRelay: true,
+            relayLimit: 2,
+            consecutiveBotTurns: 0,
+            messageCount: 15,
+            revision: 1,
+            createdAt: time,
+            updatedAt: time,
+            ...(count ? { decision: { id: 'q' + count, at: time, count } } : {}),
+          },
+        ],
+      })
+      const rows = inboxOf([], state, [], new Map())
+      expect(rows).toHaveLength(count ? 1 : 0)
+      return inboxCount(rows)
+    }
+    expect([12, 11, 1, 0].map(countFor)).toEqual([12, 11, 1, 0])
   })
 
   it('does not duplicate a project decision when the device also sees the backing session', () => {

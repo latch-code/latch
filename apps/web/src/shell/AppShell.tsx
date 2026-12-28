@@ -390,7 +390,7 @@ export function AppShell({
   const workLinks = useMemo(
     () => ({
       rail: shell.workbenchRail,
-      count: shell.inbox.length,
+      count: shell.inboxCount,
       inbox: atInbox,
       openInbox,
       openBoard: openGlobalBoard,
@@ -400,7 +400,7 @@ export function AppShell({
     }),
     [
       shell.workbenchRail,
-      shell.inbox.length,
+      shell.inboxCount,
       atInbox,
       openInbox,
       openGlobalBoard,
@@ -764,7 +764,7 @@ export function AppShell({
                     <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} onView={shell.showView} />
                   </div>
                   <PhoneSessionList
-                    inbox={{ count: shell.inbox.length, label: WORK_NAV.inbox, open: openInbox }}
+                    inbox={{ count: shell.inboxCount, label: WORK_NAV.inbox, open: openInbox }}
                     host={<PhoneComputer shell={shell} />}
                     notifications={<NotificationCenter shell={shell} size="lg" />}
                     space={entries.includes('agents') ? 'code' : undefined}

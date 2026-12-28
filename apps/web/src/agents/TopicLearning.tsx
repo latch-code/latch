@@ -5,7 +5,7 @@ import { Button, ChevronRightGlyph, Icon } from '@latch-code/ui'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
-import { topicOwner, isPersonalChat } from './chat.ts'
+import { topicOwner, isPersonalChat, personalChat } from './chat.ts'
 import { reachesHost } from './connection.ts'
 import { useSessionSkills } from './useAgentData.ts'
 import { useLearningWrites } from './useLearningWrites.ts'
@@ -44,9 +44,11 @@ export function placeSkillUses(uses: readonly SessionSkillUse[], sessionId: stri
   return target
 }
 
-export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
+export function useTopicLearning(shell: ShellState, detail: TaskDetail | null, latestSegment = true) {
   const { snapshot, access, connection, refresh } = shell
-  const owner = detail && isPersonalChat(snapshot, detail.summary) && !detail.summary.archived ? (topicOwner(detail.summary) ?? '') : ''
+  const candidate = topicOwner(detail?.summary)
+  const previous = candidate && personalChat(snapshot, candidate)?.history?.some(chat => chat.sessionId === detail?.summary.id)
+  const owner = candidate && detail && (previous || (isPersonalChat(snapshot, detail.summary) && !detail.summary.archived)) ? candidate : ''
   const sessionId = detail?.summary.id ?? ''
   const { read, reload, fresh } = useSessionSkills(snapshot, owner, sessionId)
   const uses = read.state === 'ready' ? read.value.uses : undefined
@@ -54,7 +56,7 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
   const writes = useLearningWrites(
     owner,
     snapshot.device.id,
-    canRate && !!uses?.length,
+    canRate && !!uses && (latestSegment || !!uses.length),
     useCallback(() => {
       reload()
       void refresh()
@@ -68,7 +70,7 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
     [uses, sessionId, messages],
   )
   const disabled = !fresh || !reachesHost(connection) || writes.storageBlocked
-  const draft = canRate && uses?.some(item => item.hasCorrection) ? workbenchDraftState(shell, owner) : undefined
+  const draft = !previous && canRate && uses?.some(item => item.hasCorrection) ? workbenchDraftState(shell, owner) : undefined
   const improve = draft?.available && !draft.busy && connection === 'connected' ? shell.fillAgentDraft : undefined
   return useMemo(() => {
     if (!owner) return undefined
@@ -118,7 +120,7 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
                     use={use}
                     writes={writes}
                     disabled={disabled}
-                    quick={turn.key === turns.at(-1)?.key}
+                    quick={latestSegment && turn.key === turns.at(-1)?.key}
                   />
                 )}
                 {improve && use.hasCorrection && turn.key === turns.at(-1)?.key && (
@@ -136,9 +138,10 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
           </div>,
         )
       }
-      // A pending restore or lost private note may have no matching message. Keep its controls outside the turn’s rating.
+      // One device-wide request is shared by the visible segments. Only the latest can host an unplaced notice,
+      // and a known rating must never appear beside a different session's skill.
       const end = turns.at(-1)
-      if (notice && !placedNotice && end) {
+      if (notice && !placedNotice && latestSegment && end && (!noticeId || uses?.some(use => use.id === noticeId))) {
         placed.set(
           end.key,
           <Fragment key={'learning:' + owner}>
@@ -149,5 +152,5 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
       }
       return placed
     }
-  }, [owner, rows, writes, disabled, canRate, reload, improve])
+  }, [owner, rows, uses, writes, disabled, canRate, reload, improve, latestSegment])
 }

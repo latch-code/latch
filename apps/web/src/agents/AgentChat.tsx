@@ -31,6 +31,8 @@ import {
   type IconComponent,
 } from '@latch-code/ui'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { useReadingPosition } from '../core/useReadingPosition.ts'
+import { AgentChatHistory } from './AgentChatHistory.tsx'
 import { hostNow } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentWorkDestination } from './AgentWorkComputer.tsx'
@@ -70,6 +72,7 @@ import { unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
   {
+    history: (name: string) => `与${name}的聊天记录`,
     opening: (name: string) => `${name}的开场`,
     suggestions: '可以这样开始',
     missing: '找不到这个 Agent',
@@ -100,6 +103,7 @@ const COPY = defineCopy(
     wakeHint: '打开 GitHub 设置。添加仓库并手动开启事件后才会自动查看和汇报。',
   },
   {
+    history: (name: string) => `Chat history with ${name}`,
     opening: (name: string) => `Start with ${name}`,
     suggestions: 'Suggestions to get started',
     missing: 'Agent not found',
@@ -463,8 +467,22 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   // Only while nothing has been said: a first message on its way, or another device's chat, has no opening.
   const mentions = shell.agentMentions.source === owner ? shell.agentMentions : undefined
   const hasMentions = !!(mentions?.rows.length || mentions?.readError || mentions?.before)
+  const continuing = !locked && !missing && !confirming && !!chat?.history?.length && shell.access.scopes.has('view')
+  const reading = useReadingPosition({
+    sessionId: continuing ? owner : null,
+    ready: continuing,
+    contentVersion: sendingView?.submission.requestId ?? '',
+  })
   const opening =
-    !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere && !sendingHere
+    !continuing
+    && !hasMentions
+    && !locked
+    && !missing
+    && !confirming
+    && !agent?.workComputer
+    && chat?.state === 'empty'
+    && !pendingHere
+    && !sendingHere
   // An actual result belongs above onboarding. Keep quiet-only summaries and the first send in their usual places.
   const pendingResult =
     opening
@@ -514,6 +532,22 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
     shell.consumeAgentDraftSeed(owner)
   }, [seed, locked, missing, confirming, fill, owner, shell.consumeAgentDraftSeed])
   const queryProjects = projectQueryAvailable(snapshot, owner, undefined, agent) ? shell.projectWorkIndex?.projects : undefined
+  const earlier = mentions && (
+    <>
+      <EarlierMentions mentions={mentions} />
+      <AgentMentionHistory mentions={mentions} snapshot={snapshot} open={shell.openMentionTarget} />
+    </>
+  )
+  const sending = !locked && !missing && !confirming && sendingView && (
+    <div className="agent-chat-sending">
+      <SendingMessage
+        key={sendingView.submission.requestId}
+        view={sendingView}
+        showUnknown={false}
+        speaker={agent ? { name: agent.name, avatar: agent.avatar ?? 'unknown' } : undefined}
+      />
+    </div>
+  )
   return (
     <div className="agent-chat" data-profile={shell.profileShown && !phone ? '' : undefined}>
       <div className="agent-chat-main">
@@ -521,44 +555,54 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           {phone && <IconButton size="lg" className="topbar-back" label={AGENT_SPACE_COPY.back} icon={ChevronLeftGlyph} onClick={onBack} />}
           {frame}
         </header>
-        {(locked || missing || confirming || waiting.length > 0 || opening || hasMentions || sendingView !== null) && (
-          <div className="agent-chat-body">
-            {mentions && <EarlierMentions mentions={mentions} />}
-            {mentions && <AgentMentionHistory mentions={mentions} snapshot={snapshot} open={shell.openMentionTarget} />}
-            {resultFirst && results}
-            {opening && (
-              <Opening
-                key={owner}
-                shell={shell}
-                owner={owner}
-                name={name}
-                draft={draft}
-                afterResult={resultFirst}
-                disabled={!shell.access.scopes.has('run') || sendingHere}
-                onFill={fill}
-                onWrite={write}
-              />
-            )}
-            {!locked && !missing && !confirming && sendingView && (
-              <div className="agent-chat-sending">
-                <SendingMessage
-                  key={sendingView.submission.requestId}
-                  view={sendingView}
-                  showUnknown={false}
-                  speaker={agent ? { name: agent.name, avatar: agent.avatar ?? 'unknown' } : undefined}
-                />
-              </div>
-            )}
-            {locked ? (
-              <LockedAgents />
-            ) : missing ? (
-              <EmptyState title={COPY.missing} description={COPY.maybeDeleted} action={<Button onClick={onBack}>{COPY.backList}</Button>} />
-            ) : confirming ? (
-              <EmptyState title={AGENT_SPACE_COPY.confirming} />
-            ) : (
-              !resultFirst && results
-            )}
+        {continuing ? (
+          <div
+            className="agent-chat-body has-past"
+            ref={reading.containerRef}
+            {...reading.handlers}
+            tabIndex={0}
+            aria-label={COPY.history(name)}>
+            <div className="transcript-content" ref={reading.contentRef}>
+              <AgentChatHistory shell={shell} owner={owner} reading={reading} />
+              {earlier}
+              {results}
+              {sending}
+            </div>
           </div>
+        ) : (
+          (locked || missing || confirming || waiting.length > 0 || opening || hasMentions || sendingView !== null) && (
+            <div className="agent-chat-body">
+              {earlier}
+              {resultFirst && results}
+              {opening && (
+                <Opening
+                  key={owner}
+                  shell={shell}
+                  owner={owner}
+                  name={name}
+                  draft={draft}
+                  afterResult={resultFirst}
+                  disabled={!shell.access.scopes.has('run') || sendingHere}
+                  onFill={fill}
+                  onWrite={write}
+                />
+              )}
+              {sending}
+              {locked ? (
+                <LockedAgents />
+              ) : missing ? (
+                <EmptyState
+                  title={COPY.missing}
+                  description={COPY.maybeDeleted}
+                  action={<Button onClick={onBack}>{COPY.backList}</Button>}
+                />
+              ) : confirming ? (
+                <EmptyState title={AGENT_SPACE_COPY.confirming} />
+              ) : (
+                !resultFirst && results
+              )}
+            </div>
+          )
         )}
         {!locked && !missing && !confirming && (
           <div className="agent-chat-composer">

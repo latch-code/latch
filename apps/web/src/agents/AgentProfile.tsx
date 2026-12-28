@@ -60,6 +60,7 @@ import { personalChat, topicOwner, type ProfileSection } from './chat.ts'
 import { ActivityTab, LibraryTab } from './Activity.tsx'
 import { firstSchedule } from './templates.ts'
 import { activityVersion, type SchedulePrefill } from './activity.ts'
+import { useExecutionWrites } from './useExecutionWrites.ts'
 import { useLearningWrites } from './useLearningWrites.ts'
 import { improvementDraft } from './improvementDraft.ts'
 import { workbenchDraftState } from './workbench.ts'
@@ -385,7 +386,7 @@ export function AgentProfile({
 
   const syncSavedToIdleChat = useCallback(
     async (saved: CustomAgent, patch?: Partial<CustomAgentPatch>) => {
-      if (!patch || !canRun || offline || chat?.state !== 'ready') return
+      if (!patch || patch.switchHarness || !canRun || offline || chat?.state !== 'ready') return
       const chatTask = snapshot.tasks.find(item => item.id === chat.sessionId)
       if (!chatTask || chatTask.archived || isActive(chatTask.status)) return
       if (patch.model !== undefined) {
@@ -986,7 +987,8 @@ function AgentSettingsView({
   onDeleted: (notice?: string) => void
 }) {
   const { snapshot, connection, access } = shell
-  const readOnly = offline || !canRun || writes.held || shell.agentRemovals.held
+  const execution = useExecutionWrites(shell, owner)
+  const readOnly = offline || !canRun || writes.held || shell.agentRemovals.held || execution.held || execution.saving
   const settingsQueue = useAgentSettingsQueue({
     agent,
     disabled: readOnly,
@@ -1005,6 +1007,15 @@ function AgentSettingsView({
         catalog={catalog}
         access={access}
         settingsQueue={settingsQueue}
+        execution={{
+          shell,
+          writes: execution,
+          onSaved: saved => {
+            onAdopt(saved, { switchHarness: true })
+            shell.closeProfile()
+            shell.setRoute({ entry: 'agents', myAgent: { id: owner } })
+          },
+        }}
         chatSource={chatSource}
         projectless={general}
         rooms={rooms}
