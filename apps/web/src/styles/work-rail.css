@@ -15,25 +15,72 @@
   padding-block-end: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter));
   padding-inline-end: var(--stage-gutter);
 }
-/* Last in this shell and over the stage of another computer (z 4), so it cuts that one's corners too. */
-.v3-frame:not([data-view='board'])::after {
-  content: '';
+/*
+ * Last in this shell and over the stage of another computer (z 4), so it cuts that one's corners too. It is four strips,
+ * each a layer of its own, around no box: one box over the stage, an empty one included, or strips left to merge with
+ * what else lies over the stage, is a layer the size of the stage, redrawn at each step of a drag.
+ */
+.app-shell > .stage-outline {
+  display: none;
+}
+.v3-frame:not([data-view='board']) > .stage-outline {
+  --outline-top: var(--stage-gutter);
+  --outline-right: var(--stage-gutter);
+  --outline-bottom: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter));
+  display: contents;
+}
+.stage-outline > span {
+  --out: calc(-1 * var(--stage-gutter));
   position: absolute;
-  inset: var(--stage-gutter) var(--stage-gutter) calc(var(--workbench-connection-height, 0px) + var(--stage-gutter)) var(--sidebar-width);
   z-index: 5;
+  box-sizing: border-box;
   pointer-events: none;
+  will-change: transform;
+}
+/* Two corners and the line between them. The ring fills what a square page leaves outside the curve; the clip ends it where the sides begin. */
+.stage-outline > :is([data-edge='top'], [data-edge='bottom']) {
+  right: var(--outline-right);
+  left: var(--sidebar-width);
+  height: var(--r-12);
   border: 1px solid var(--line);
-  border-radius: var(--r-12);
   box-shadow: 0 0 0 var(--stage-gutter) var(--sidebar);
 }
-.v3-frame[data-lights][data-sidebar='collapsed']:not([data-view='board'])::after {
-  top: calc(var(--lights-line, 27px) * 2);
+.stage-outline > [data-edge='top'] {
+  top: var(--outline-top);
+  border-bottom: 0;
+  border-radius: var(--r-12) var(--r-12) 0 0;
+  clip-path: inset(var(--out) var(--out) 0 var(--out));
+}
+.stage-outline > [data-edge='bottom'] {
+  bottom: var(--outline-bottom);
+  border-top: 0;
+  border-radius: 0 0 var(--r-12) var(--r-12);
+  clip-path: inset(0 var(--out) var(--out) var(--out));
+}
+/* A side carries the ring outside its line as a border. */
+.stage-outline > :is([data-edge='left'], [data-edge='right']) {
+  top: calc(var(--outline-top) + var(--r-12));
+  bottom: calc(var(--outline-bottom) + var(--r-12));
+  width: calc(var(--stage-gutter) + 1px);
+  border: 0 solid var(--sidebar);
+  background: var(--line) padding-box;
+}
+.stage-outline > [data-edge='left'] {
+  left: calc(var(--sidebar-width) - var(--stage-gutter));
+  border-left-width: var(--stage-gutter);
+}
+.stage-outline > [data-edge='right'] {
+  right: calc(var(--outline-right) - var(--stage-gutter));
+  border-right-width: var(--stage-gutter);
+}
+.v3-frame[data-lights][data-sidebar='collapsed']:not([data-view='board']) > .stage-outline {
+  --outline-top: calc(var(--lights-line, 27px) * 2);
 }
 .v3-frame[data-inspector='open']:not([data-view='board'], [data-quick-chat]) > .inspector-resize {
   right: calc(var(--inspector-width) + var(--stage-gutter) - 3px);
 }
-.v3-frame[data-quick-chat]::after {
-  right: var(--quick-chat-width);
+.v3-frame[data-quick-chat] > .stage-outline {
+  --outline-right: var(--quick-chat-width);
 }
 .v3-frame:not([data-view='board']) > .sidebar {
   position: relative;
