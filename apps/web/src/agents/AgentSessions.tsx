@@ -158,7 +158,18 @@ function codeState(shell: ShellState, { task, handoff, team }: AgentCodeSession,
   return <StatusWord>{COPY.idle}</StatusWord>
 }
 
-function SessionMeta({ shell, item, frozen }: { shell: ShellState; item: AgentCodeSession; frozen: boolean }) {
+function SessionMeta({
+  shell,
+  item,
+  frozen,
+  usual,
+}: {
+  shell: ShellState
+  item: AgentCodeSession
+  frozen: boolean
+  /** The Agent's own Harness. A session names its Harness only when it runs on another one. */
+  usual: string | undefined
+}) {
   const now = useMinuteClock()
   const { task, handoff, dispatches } = item
   const harness = runningHarness(shell.catalog ?? undefined, task)
@@ -167,7 +178,7 @@ function SessionMeta({ shell, item, frozen }: { shell: ShellState; item: AgentCo
   return (
     <span className="agent-wb-row-meta">
       <UnaskedWord handoff={handoff} target={task} frozen={frozen} />
-      {harness && <span>{harnessName(harness)}</span>}
+      {harness && harness.id !== usual && <span>{harnessName(harness)}</span>}
       {branch && (
         <span className="is-mono">
           <VisibleText text={branch} />
@@ -200,6 +211,7 @@ export function AgentSessions({ shell, owner, work, frozen }: Props) {
   const authority = snapshotAuthority(snapshot)
   const connected = shell.connection === 'connected'
   const { supported, canWrite, enabled, draft } = dispatchState(shell, owner)
+  const usual = findAgent(snapshot, owner)?.harnessId
   return (
     <section className="agent-wb-sessions" aria-label={COPY.code}>
       <h3 className="sr-only">{COPY.code}</h3>
@@ -264,7 +276,7 @@ export function AgentSessions({ shell, owner, work, frozen }: Props) {
                             <span className="agent-wb-row-title">
                               <VisibleText text={task.title || AGENT_SPACE_COPY.untitled} />
                             </span>
-                            <SessionMeta shell={shell} item={item} frozen={frozen} />
+                            <SessionMeta shell={shell} item={item} frozen={frozen} usual={usual} />
                           </span>
                           {codeState(shell, item, frozen, decision)}
                         </button>

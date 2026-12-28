@@ -8,6 +8,7 @@ import { useLasting } from '../hooks/useMounted.ts'
 import type { FoldSummary } from '../components/ProjectNavigation.tsx'
 import { agentWeekday, listedAgentMap } from './model.ts'
 import type { RosterRow, RosterState } from './roster.ts'
+import { roomAttentionLabel } from './rooms/roomsModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
 export const UNIFIED_COPY = defineCopy(
@@ -22,11 +23,10 @@ export const UNIFIED_COPY = defineCopy(
     collapsePins: '收起',
     yesterday: '昨天',
     you: '你',
-    roomGroupBadge: '聊天室',
+    room: '聊天室',
     roomEmpty: '暂无消息',
     roomRunningSingle: (name: string) => `${name} 正在回复…`,
     roomRunningMulti: (count: number) => `${count} 位成员并行回复中…`,
-    roomWaiting: '需要你',
     roomFailed: '回应失败',
     mentionedYou: '[有人@你]',
     mutedRoom: '已开启免打扰',
@@ -50,11 +50,10 @@ export const UNIFIED_COPY = defineCopy(
     collapsePins: 'Collapse',
     yesterday: 'Yesterday',
     you: 'You',
-    roomGroupBadge: 'Room',
+    room: 'Chat room',
     roomEmpty: 'No messages yet',
     roomRunningSingle: (name: string) => `${name} is replying…`,
     roomRunningMulti: (count: number) => `${count} members replying…`,
-    roomWaiting: 'Needs you',
     roomFailed: 'Reply failed',
     mentionedYou: '[Mentioned]',
     mutedRoom: 'Notifications muted',
@@ -327,9 +326,10 @@ export function buildUnifiedChats({
     let previewPrefix: string | undefined
     let previewText: string
     let previewTone: UnifiedChatItem['previewTone']
-    if (state === 'waiting' && !frozen) {
-      previewText = UNIFIED_COPY.roomWaiting
-      previewTone = 'waiting'
+    const attention = frozen ? undefined : roomAttentionLabel(room)
+    if (attention) {
+      previewText = attention
+      previewTone = state === 'failed' ? 'failed' : 'waiting'
     } else if (state === 'running' && !frozen) {
       if (speakers.length > 1) {
         previewText = UNIFIED_COPY.roomRunningMulti(speakers.length)
@@ -338,9 +338,6 @@ export function buildUnifiedChats({
         previewText = UNIFIED_COPY.roomRunningSingle(who)
       }
       previewTone = 'running'
-    } else if (state === 'failed' && !frozen && !last) {
-      previewText = UNIFIED_COPY.roomFailed
-      previewTone = 'failed'
     } else if (last?.preview) {
       if (last.authorKind === 'person') {
         previewPrefix = UNIFIED_COPY.you

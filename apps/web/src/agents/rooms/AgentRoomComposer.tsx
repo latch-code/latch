@@ -915,6 +915,25 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     return false
   }
 
+  // Offered beside the line that says who will answer, so an empty input has nothing standing above it.
+  const chooseResponders = plan
+    && canWrite
+    && draft.trim()
+    && !dictating
+    && !sessionRefs.length
+    && !fileRefs.length
+    && !attachments.items.length
+    && !replyTarget
+    && !pendingUnknown && (
+      <button
+        type="button"
+        className="collab-select agent-room-responder-pick"
+        disabled={sending || steering}
+        onClick={() => plan({ kind: 'discuss', draft })}>
+        {EXCHANGE_COPY.plan}
+      </button>
+    )
+
   const placeholderText = !members.length
     ? ROOM_COPY.composerNoMembers
     : activeSpeakerCount > 0
@@ -1024,7 +1043,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                           {entry.agent.workComputer && (
                             <RoomRemoteBadge badge={computerBadgeOf(entry.agent.workComputer.hostId, computers)!} />
                           )}
-                          <span className="agent-room-suggest-meta">{entry.inRoom ? ROOM_COPY.inRoom : ROOM_COPY.autoInviteTag}</span>
+                          {!entry.inRoom && <span className="agent-room-suggest-meta">{ROOM_COPY.autoInviteTag}</span>}
                         </button>
                       ) : entry.kind === 'direct-remote' ? (
                         <button
@@ -1140,29 +1159,13 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
           </InlineNotice>
         )}
 
-        {plan
-          && canWrite
-          && !dictating
-          && !sessionRefs.length
-          && !fileRefs.length
-          && !attachments.items.length
-          && !replyTarget
-          && !pendingUnknown && (
-            <div className="collab-composer-target">
-              <button
-                type="button"
-                className="collab-select"
-                disabled={sending || steering}
-                onClick={() => plan({ kind: 'discuss', draft })}>
-                {EXCHANGE_COPY.plan}
-              </button>
-              <span>{EXCHANGE_COPY.audience}</span>
-            </div>
-          )}
         {addressProblem && !(showSuggestPopover && mentionTrigger?.kind === 'agent' && mentionCount > 0) && (
-          <p className="collab-warn collab-address" role="status">
-            <VisibleText text={addressProblem} />
-          </p>
+          <div className="agent-room-responder-hint">
+            <p className="collab-warn collab-address" role="status">
+              <VisibleText text={addressProblem} />
+            </p>
+            {chooseResponders}
+          </div>
         )}
         {!addressProblem && responder && (
           <div className="agent-room-responder-hint" data-interrupts={responder.interrupts ? '' : undefined} aria-live="polite">
@@ -1184,6 +1187,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                 {ROOM_COPY.steerInstead}
               </Button>
             )}
+            {chooseResponders}
           </div>
         )}
 
@@ -1218,7 +1222,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                 <span key={ref.id} className="agent-room-ref-chip">
                   <Icon icon={Hash} size={12} />
                   <VisibleText text={ref.title} />
-                  <button type="button" aria-label="移除引用" onClick={() => removeSessionRef(ref)}>
+                  <button type="button" aria-label={ROOM_COPY.removeRef} onClick={() => removeSessionRef(ref)}>
                     <Icon icon={CloseGlyph} size={12} />
                   </button>
                 </span>

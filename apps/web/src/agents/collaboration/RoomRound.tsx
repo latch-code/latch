@@ -50,13 +50,11 @@ const COPY = defineCopy(
     ask: '查看原问题',
     yours: '你的决定',
     participant: '查看资料',
-    role: '参与讨论',
     newRoom: '还没有发言。选择回应人，再告诉大家要讨论什么。',
-    noMaterial: '本室尚未分享会话或文件。',
+    noMaterial: '还没有分享会话或文件。',
     source: '查看来源',
     preceded: (name: string) => '接 ' + name + ' 的发言',
     order: '按用户指定的顺序',
-    agentReply: '成员接力',
     proposal: '带回项目',
     project: '回到项目',
     discuss: '发起讨论',
@@ -65,9 +63,7 @@ const COPY = defineCopy(
     excerpt: '分享的文字',
     reply: '回复',
     yoursOnly: '你的发言',
-    route: '接力记录',
     unavailable: '请定位原问题，载入更早的消息。',
-    alt: '也可以继续追问。决定只留在本室。',
     view: '回到发言',
     attachment: '附件或文件',
     askMe: '成员请你决定',
@@ -106,13 +102,11 @@ const COPY = defineCopy(
     ask: 'Original question',
     yours: 'Your decision',
     participant: 'Open profile',
-    role: 'Room member',
     newRoom: 'No messages yet. Choose who should respond and ask the room.',
     noMaterial: 'No sessions or files have been shared yet.',
     source: 'View source',
     preceded: (name: string) => 'After ' + name,
     order: 'In your chosen order',
-    agentReply: 'Relay',
     proposal: 'Take to project',
     project: 'Open project',
     discuss: 'Start discussion',
@@ -121,9 +115,7 @@ const COPY = defineCopy(
     excerpt: 'Shared text',
     reply: 'Reply',
     yoursOnly: 'Your message',
-    route: 'Relay history',
     unavailable: 'Locate the question to load earlier messages.',
-    alt: 'You can ask first. The decision stays in this room.',
     view: 'Locate message',
     attachment: 'Attachments or files',
     askMe: 'A member needs your decision',
@@ -342,21 +334,6 @@ export function RoomRound({
   const route: Array<{ id: string; msg?: AgentRoomMessage }> = steps
   if (plan?.mode === 'relay') for (const id of plan.responders) if (!ids.has(id)) route.push({ id })
 
-  const planNames: Record<AgentRoomPlan['mode'], string> = {
-    relay: C.relay,
-    parallel: C.parallel,
-    single: C.single,
-    clarify: C.clarify,
-    decision: C.decision,
-  }
-  const scope = plan
-    ? planNames[plan.mode]
-    : replies.some(m => m.relayDepth)
-      ? COPY.agentReply
-      : replies.some(m => m.dispatchGroupId) && replies.length > 1
-        ? C.parallel
-        : COPY.latest
-
   return (
     <div className="collab-round" ref={ref}>
       <SegmentedControl
@@ -441,10 +418,11 @@ export function RoomRound({
             {prompt && (
               <div className="collab-block collab-start">
                 <div className="collab-line">
-                  <h3>{scope}</h3>
-                  {route.length > 0 && (
-                    <span>{COPY.responseCount(route.filter(step => step.msg?.status === 'completed').length, route.length)}</span>
-                  )}
+                  <h3>
+                    {route.length > 0
+                      ? COPY.responseCount(route.filter(step => step.msg?.status === 'completed').length, route.length)
+                      : COPY.latest}
+                  </h3>
                 </div>
                 {question ? (
                   <button className="collab-select" type="button" onClick={() => locate(prompt.id)}>
@@ -530,7 +508,6 @@ export function RoomRound({
         )}
         {tab === 'people' && (
           <>
-            <h3>{C.audience}</h3>
             {room.memberIds.map(id => {
               const info = findAgent(shell.snapshot, id)
               return (
@@ -540,15 +517,16 @@ export function RoomRound({
                     <strong>
                       <VisibleText text={name(id)} />
                     </strong>
-                    <small>
-                      <VisibleText text={info?.description || COPY.role} />
-                    </small>
+                    {info?.description && (
+                      <small>
+                        <VisibleText text={info.description} />
+                      </small>
+                    )}
                   </span>
                   <Icon icon={ArrowUpRight} size={16} />
                 </button>
               )
             })}
-            <p className="collab-detail">{C.whole}</p>
           </>
         )}
         {tab === 'sources' && (

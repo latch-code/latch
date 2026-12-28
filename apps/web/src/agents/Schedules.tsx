@@ -113,7 +113,6 @@ const COPY = defineCopy(
     template: '模板建议 · 尚未启用',
     noRun: '没有运行',
     runNow: '立即运行',
-    onSchedule: '按时运行',
     edit: '编辑',
     delete: '删除',
     pause: '暂停',
@@ -191,7 +190,6 @@ const COPY = defineCopy(
     template: 'Template suggestion · Not enabled yet',
     noRun: 'No run',
     runNow: 'Run now',
-    onSchedule: 'Scheduled run',
     edit: 'Edit',
     delete: 'Delete',
     pause: 'Pause',
@@ -524,7 +522,7 @@ function RunRow({ run, onOpen }: { run: AutomationRun; onOpen: (id: string) => v
     <>
       <span className="agent-recent-text">
         <span className="agent-recent-title">{whenWords(run.at)}</span>
-        <span className="agent-schedule-meta">{reason ? COPY.noRun : run.trigger === 'manual' ? COPY.runNow : COPY.onSchedule}</span>
+        {(reason || run.trigger === 'manual') && <span className="agent-schedule-meta">{reason ? COPY.noRun : COPY.runNow}</span>}
       </span>
       {reason ? (
         <Hint label={RUN_WORDS[run.state]} lead={<Icon icon={BlockedGlyph} size={12} />}>
@@ -664,7 +662,8 @@ function ScheduleCard({
               {status.reason}
             </Hint>
           ) : (
-            <StatusWord tone={status.tone}>{status.label}</StatusWord>
+            // 暂停 or 恢复 below already says on or off; a device without that button still needs the word.
+            (!canRun || running || automation.state === 'paused') && <StatusWord tone={status.tone}>{status.label}</StatusWord>
           )}
         </span>
       </div>

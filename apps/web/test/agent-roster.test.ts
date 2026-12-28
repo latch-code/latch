@@ -731,7 +731,8 @@ describe('what the rows draw', () => {
     expect(html).not.toContain('space-agent-next')
     expect(render(['other'])).toContain('space-agent-next')
     expect(html).toContain('aria-description="有新回复"')
-    expect(html).toContain('agent-resume-line')
+    // The row opens the chat, so it carries no second link and no topic line of its own.
+    expect(html).not.toMatch(/接着聊|继续对话|继续草稿/u)
     expect(html.match(/class="unified-im-unread"/gu)).toHaveLength(1)
     expect(html.indexOf('unified-im-unread')).toBeLessThan(html.indexOf('unified-im-body'))
   })
@@ -849,7 +850,7 @@ describe('what the rows draw', () => {
       const actions = { onNavigate, onManage: () => {}, onTogglePin: () => {} }
       await act(async () => root.render(createElement(RemoteUnifiedRow, { item: item!, active: false, now: 0, ...actions })))
       const items = [...mount.querySelectorAll<HTMLElement>('[role="menu"] [data-label]')]
-      expect(items.map(entry => entry.dataset.label)).toEqual(['置顶', '主页', '任务', '记忆', '设置', '管理电脑连接…'])
+      expect(items.map(entry => entry.dataset.label)).toEqual(['置顶', '主页', '任务', '设置', '管理电脑连接…'])
       await act(async () => items[2]!.click())
       // 任务 there holds both halves; an earlier version opens its tasks, with the tab for the other list beside them.
       expect(onNavigate).toHaveBeenCalledExactlyOnceWith(hostId, { kind: 'agent', agentId: 'agt_far', tab: 'code' })
@@ -886,9 +887,84 @@ describe('what the rows draw', () => {
     const task = topic('wait', 'remote', 5, { status: 'waiting-approval' })
     const state = { ...shell().snapshot, tasks: [task], customAgents: [remote] }
     const html = list({ snapshot: state })
-    expect(html).toContain('绑定的其他电脑')
+    // The computer is the badge's: named for a screen reader and in the tooltip, never written before the preview.
+    expect(html).toMatch(/class="sr-only">绑定的其他电脑</u)
+    expect(html).not.toMatch(/class="unified-im-preview"[^>]*>(?:<[^>]*>)*绑定的其他电脑/u)
     expect(html).not.toContain('data-unavailable=')
     expect(html).toContain('需要你')
+  })
+
+  it('says what a room waits for on its own row, without a group above the list or a tag', () => {
+    const room = (id: string, extra: object) =>
+      ({
+        id,
+        title: `室 ${id}`,
+        revision: 1,
+        createdAt: at(1),
+        updatedAt: at(1),
+        memberIds: ['man', 'zhou'],
+        memberCount: 2,
+        messageCount: 1,
+        lastMessage: { at: at(1), authorKind: 'agent', authorAgentId: 'man', preview: '写好了' },
+        ...extra,
+      }) as unknown as NonNullable<AppSnapshot['agentRooms']>[number]
+    const state = {
+      ...shell().snapshot,
+      catalog: { ...catalog, features: { agentRooms: true } },
+      tasks: [...tasks, topic('old', 'man', 1, { archived: true })],
+      agentRooms: [
+        room('ask', { pinnedAt: at(1), attention: { kind: 'approval', count: 2 } }),
+        room('fail', { attention: { kind: 'failed', count: 1 } }),
+        room('held', { pausedReason: 'relay-limit' }),
+        room('rest', {}),
+      ],
+    } as AppSnapshot
+    const html = list({ snapshot: state })
+    const row = (title: string) =>
+      html
+        .slice(html.indexOf('unified-im-list'))
+        .split('<li')
+        .find(part => part.includes(title))!
+    expect(row('室 ask')).toContain('2 项需要你审批')
+    expect(row('室 fail')).toContain('回应失败')
+    expect(row('室 held')).toContain('连续回应已暂停')
+    expect(row('室 rest')).toContain('写好了')
+    expect(row('室 rest')).toMatch(/class="sr-only">聊天室</u)
+    // The mark and the dot keep their places while empty.
+    expect(row('室 rest')).toContain('<span class="unified-im-mark"></span>')
+    expect(html).not.toMatch(/agent-rooms-inbox|>群</u)
+    expect(html).toContain('已归档')
+  })
+
+  it('leaves an idle row of another computer without words, and names its computer once', () => {
+    const computer = (state: 'online' | 'offline') =>
+      [
+        {
+          hostId: 'b'.repeat(52),
+          name: '客厅电脑',
+          local: false,
+          state,
+          canRun: true,
+          agents: [{ id: 'agt_1', name: '巡检', status: 'idle', available: true }],
+          rooms: [],
+        },
+      ] as unknown as Parameters<typeof buildRemoteFeedItems>[0]
+    const row = (state: 'online' | 'offline') => {
+      const [item] = buildRemoteFeedItems(computer(state), [], [], {}, at(0), undefined)
+      return renderToStaticMarkup(
+        createElement(RemoteUnifiedRow, {
+          item: item!,
+          active: false,
+          now: Date.UTC(2026, 10, 14, 10, 0),
+          onNavigate: () => {},
+          onManage: () => {},
+          onTogglePin: () => {},
+        }),
+      )
+    }
+    expect(row('online')).toMatch(/class="unified-im-preview"[^>]*><\/span>/u)
+    expect(row('online')).toMatch(/class="sr-only">客厅电脑</u)
+    expect(row('offline')).toMatch(/class="unified-im-preview"[^>]*>离线</u)
   })
 
   it('points the deleted owner’s row and prefetch at the pending topic even after a later chat settled', () => {

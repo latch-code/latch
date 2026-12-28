@@ -16,7 +16,7 @@ import {
   updateRoomCreateDraft,
   useRoomCreateDraft,
 } from './roomCreateStore.ts'
-import { AGENT_ROOM_LIMITS, computerBadgeOf, directRemoteRoomAgentsOf, ROOM_COPY, roomAgentsOf, roomHarnessLabel } from './roomsModel.ts'
+import { AGENT_ROOM_LIMITS, computerBadgeOf, directRemoteRoomAgentsOf, ROOM_COPY, roomAgentsOf } from './roomsModel.ts'
 
 export function AgentRoomCreateDialog({
   shell,
@@ -94,7 +94,7 @@ export function AgentRoomCreateDialog({
         .filter((name): name is string => Boolean(name)),
     [effectiveSelected, agents, directRemoteByKey],
   )
-  const autoTitle = selectedNames.length ? selectedNames.slice(0, 3).join('、') : '新聊天室'
+  const autoTitle = selectedNames.length ? selectedNames.slice(0, 3).join('、') : ROOM_COPY.untitledRoom
   // With one member there is no one else who could answer, so nothing to explain.
   const firstName = selectedNames.length > 1 ? selectedNames[0] : undefined
 
@@ -152,7 +152,6 @@ export function AgentRoomCreateDialog({
               {agents.map(agent => {
                 const picked = effectiveSelected.includes(agent.id)
                 const remoteBadge = agent.workComputer ? computerBadgeOf(agent.workComputer.hostId, computers?.computers) : undefined
-                const hLabel = roomHarnessLabel(shell.catalog, agent.harnessId)
                 return (
                   <button
                     key={agent.id}
@@ -167,11 +166,7 @@ export function AgentRoomCreateDialog({
                       <span className="agent-room-member-pick-name">
                         <VisibleText text={agent.name} />
                       </span>
-                      {remoteBadge ? (
-                        <RoomRemoteBadge badge={remoteBadge} />
-                      ) : (
-                        <span className="agent-room-member-pick-meta">{hLabel}</span>
-                      )}
+                      {remoteBadge && <RoomRemoteBadge badge={remoteBadge} />}
                     </span>
                   </button>
                 )
@@ -255,15 +250,11 @@ export function AgentRoomCreateDialog({
                   })
                 }}>
                 <option value="">{ROOM_COPY.noProject}</option>
-                {workspaces.map(w => {
-                  const count = projectGitFolderCount(w)
-                  return (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                      {count > 1 ? ` · ${ROOM_COPY.roomWorktreesCount(count)}` : ''}
-                    </option>
-                  )
-                })}
+                {workspaces.map(w => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -295,7 +286,6 @@ export function AgentRoomCreateDialog({
                   <span className="worktree-mode-card-head">
                     <Icon icon={FolderGit2} size={14} />
                     <strong>{ROOM_COPY.worktreeModeIsolated}</strong>
-                    {gitFolderCount > 1 && <span className="worktree-mode-badge">{ROOM_COPY.roomWorktreesCount(gitFolderCount)}</span>}
                   </span>
                   <span className="worktree-mode-card-desc">
                     {!canUseWorktree

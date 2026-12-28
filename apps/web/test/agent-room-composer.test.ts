@@ -42,6 +42,7 @@ function mount(
     replies?: AgentRoomReplies
     replyTarget?: AgentRoomMessage
     agents?: CustomAgentSummary[]
+    plan?: (origin: unknown) => void
   } = {},
 ) {
   const agents = options.agents ?? [xiaoman, laozhou]
@@ -73,6 +74,7 @@ function mount(
           relayPaused: options.relayPaused ?? false,
           allRoomAgents: agents,
           directRemotes: [],
+          plan: options.plan,
           agentSnapshot: { customAgents: [xiaoman, laozhou] },
           memberIds: new Set([xiaoman.id, laozhou.id]),
           workspaceNameById: new Map(),
@@ -297,6 +299,24 @@ it('warns when sending would interrupt a member that is still answering, and off
     await view.render('')
     expect(view.hint()?.hasAttribute('data-interrupts')).toBe(false)
     expect(view.container.querySelector('[aria-label="打断并发送"]')).toBeNull()
+  } finally {
+    view.unmount()
+  }
+})
+
+it('stands nothing above an empty input, and offers a choice of responders beside who will answer', async () => {
+  quietPage()
+  const plan = vi.fn()
+  const view = mount({ plan })
+  try {
+    await view.start()
+    expect(view.hint()).toBeNull()
+    expect(view.container.textContent).not.toContain('全室可见')
+    expect(view.container.textContent).not.toContain('选择回应人')
+    await view.type('帮我看一下这个报错')
+    expect(view.hint()?.textContent).toBe('由 小满 回应选择回应人')
+    act(() => view.hint()!.querySelector('button')!.click())
+    expect(plan).toHaveBeenCalledExactlyOnceWith({ kind: 'discuss', draft: '帮我看一下这个报错' })
   } finally {
     view.unmount()
   }
