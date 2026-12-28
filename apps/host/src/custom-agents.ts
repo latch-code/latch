@@ -268,7 +268,7 @@ const githubRepos = z
     }
     return normalized
   })
-/** 「什么时候叫醒它」 as stored: only what is on, the label already in its stored form; never an empty object. */
+/** 「按事件」 as stored: only what is on, the label already in its stored form; never an empty object. */
 const storedWakeOn = z
   .strictObject({
     reviewRequested: z.literal(true).optional(),

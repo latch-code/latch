@@ -477,7 +477,7 @@ export interface CustomAgent extends CustomAgentConfig, AgentConsultationSetting
    */
   githubRepos?: string[]
   /**
-   * 「什么时候叫醒它」: GitHub events that start a turn by themselves. Absent: none. The Host drops it when GitHub goes off
+   * 「按事件」: GitHub events that start a turn by themselves. Absent: none. The Host drops it when GitHub goes off
    * or the last repository is removed.
    */
   wakeOn?: AgentWakeOn

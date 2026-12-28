@@ -28,7 +28,7 @@ export const personDispatchReceipt = (owner: string, { requestId: _requestId, ..
 export function pressDenied(reason: 'direct' | 'unattended' | 'expired' | 'mode' | 'disabled') {
   switch (reason) {
     case 'disabled':
-      return new AppError(403, 'agent-dispatch-off', '这位 Agent 没有开启「允许派活」。请在它的「设置 › 协作与外部能力」中开启后重试。')
+      return new AppError(403, 'agent-dispatch-off', '这位 Agent 没有开启「允许派活」。请在它的「设置 › 权限」中开启后重试。')
     case 'direct':
       return new AppError(403, 'agent-dispatch-chat', '请先和这位 Agent 说一句话。有了主对话，任务结果才有地方交回。')
     case 'mode':

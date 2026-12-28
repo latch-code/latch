@@ -499,7 +499,7 @@ const turnDenials = {
   expired: '本轮授权已失效。请核对当前权限，等对话空闲后直接发一条新消息。',
   mode: '当前模式不支持派活或主动联系其他 Agent。请在 Agent 模式下直接发一条新消息。',
 }
-const dispatchDisabled = '发消息时未开启「允许派活」。如需派活，请在这位 Agent 的「设置 › 协作与外部能力」中开启并保存，再发一条新消息。'
+const dispatchDisabled = '发消息时未开启「允许派活」。如需派活，请在这位 Agent 的「设置 › 权限」中开启并保存，再发一条新消息。'
 const dispatchDenials = {
   ...turnDenials,
   disabled: dispatchDisabled,
@@ -507,7 +507,8 @@ const dispatchDenials = {
 }
 const consultationDenials = {
   ...turnDenials,
-  disabled: '发消息时未开启「允许主动联系其他 Agent」。如需联系，请在这位 Agent 的「设置 › 协作与外部能力」中开启并保存，再发一条新消息。',
+  disabled:
+    '发消息时未开启「允许主动联系其他 Agent」。如需联系，请在这位 Agent 的「设置 › 高级 › 协作与外部能力」中开启并保存，再发一条新消息。',
   target: '这位 Agent 当前不可联系。请用 list_personal_agents 重新查看可联系的 Agent。',
 }
 export const consultDenied = (reason: keyof typeof consultationDenials) =>

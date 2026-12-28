@@ -117,7 +117,7 @@ pnpm desktop
 
 ### 我的 Agent 工作台、团队编制与通知中心
 
-「我的 Agent」提供 9 个角色模板、派活与 `draft_delivery` 一键起草提交/PR、多 Agent 聊天室（支持共享目录或独立工作树、`@` 接力与聊天室文件）、最多 32 套可复用团队编制及跨端同步的通知中心与批量审批。[详见桌面工作台与远程接入](usage/workbench-and-remote.md#我的-agent-工作台团队编制与通知中心)（含 GitHub 事件自动叫醒与飞书/Lark 机器人对话接入）。
+「我的 Agent」提供 9 个角色模板、派活与 `draft_delivery` 一键起草提交/PR、多 Agent 聊天室（支持共享目录或独立工作树、`@` 接力与聊天室文件）、最多 32 套可复用团队编制及跨端同步的通知中心与批量审批。[详见桌面工作台与远程接入](usage/workbench-and-remote.md#我的-agent-工作台团队编制与通知中心)（含按 GitHub 事件自动开始与飞书/Lark 机器人对话接入）。
 
 #### 设置派活权限
 
