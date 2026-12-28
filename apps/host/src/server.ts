@@ -16446,6 +16446,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /**
      * Every settings write the Host makes is recorded with its before and after hashes, so the next start can tell it
      * from an edit made outside Latch. The record is a baseline, not the action's own audit, so a failed append only logs.
+     * The default Harness and model have no other record and decide what later starts run on, some with nobody asked:
+     * a write that changes them is refused instead.
      */
     function writeSettings(
       caller: Caller,
@@ -16470,6 +16472,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         try {
           seq = (await audit.append({ action: 'settings.changed', actor, detail: { before, after } })).seq
         } catch (error) {
+          if (startDefaults(config.settings()) !== startDefaults(next)) throw error
           logNoted('audit-write-failed', { error: error }, `审计记录写入失败（settings.changed）：${errorText(error)}`)
         }
         try {
@@ -16480,6 +16483,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw error
         }
       })
+    }
+
+    /** The saved defaults a start takes when it names no Harness or model. The others only preselect in a page. */
+    function startDefaults({ defaults }: HostSettings): string {
+      return canonicalJson([defaults.harnessId ?? null, defaults.model ?? null, defaults.gateway ?? null])
     }
 
     /** The primary folder of a session whose folders are still available, for its page draft. */

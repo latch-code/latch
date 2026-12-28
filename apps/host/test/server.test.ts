@@ -3526,6 +3526,77 @@ describe('workspaces, policy and audit', () => {
     expect((await defaults()).pinned).toBeUndefined()
   })
 
+  it('refuses a new default Harness or model it cannot audit, and still saves what only preselects', async () => {
+    const model = await localModel()
+    const t = await testHost({ demo: false, agentPlugin: agent => createAcpAgentPlugin(agent, { stopGraceMs: 100, cancelGraceMs: 500 }) })
+    const desktop = await t.enroll({ listener: 'unix' })
+    const browser = await t.enroll({ scopes: [...ADMIN] })
+    await desktop.confirmed('providers', {
+      method: 'POST',
+      body: {
+        id: 'ollama',
+        name: 'Ollama',
+        kind: 'openai-compatible',
+        presetId: 'ollama',
+        baseURL: model.baseURL,
+        models: ['alpha', 'beta'],
+        defaultModel: 'alpha',
+        confirmOrigin: true,
+      },
+    })
+    const fake = { id: 'fake', name: 'Fake agent', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} }
+    expect((await desktop.confirmed('agents', { method: 'POST', body: fake })).status).toBe(201)
+    await addProject(desktop, [await realpath(await temporaryDirectory('latch-project-'))], 'project')
+    const put = (device: TestDevice, defaults: Record<string, unknown>) =>
+      device.request('preferences', { method: 'PUT', body: { defaults } })
+    const alpha = { providerId: 'ollama', model: 'alpha' }
+    const beta = { providerId: 'ollama', model: 'beta' }
+    expect((await put(browser, { harnessId: 'fake', model: alpha })).status).toBe(200)
+    const saved = () => t.host.config.settings().defaults
+    const written = async () => (await auditRecords(t)).filter(record => record.action === 'settings.changed').length
+    const before = await written()
+
+    const { audit } = t.host.security
+    const append = audit.append.bind(audit)
+    let failing = 'settings.changed'
+    const spy = vi
+      .spyOn(audit, 'append')
+      .mockImplementation(event =>
+        event.action === failing ? Promise.reject(new AppError(503, 'audit-unavailable', '审计不可用')) : append(event),
+      )
+    for (const [device, change] of [
+      [browser, { harnessId: 'standard' }],
+      [browser, { model: beta }],
+      [browser, { model: null }],
+      // Where a Harness's model comes from is part of the default model.
+      [desktop, { harnessId: 'fake', gateway: null }],
+      // Nothing of a refused write stays, also what would be saved on its own.
+      [browser, { harnessId: 'standard', mode: 'chat', pinned: true }],
+    ] as const) {
+      const refused = await put(device, change)
+      expect(refused.status, JSON.stringify(change)).toBe(503)
+      expect(await body(refused)).toMatchObject({ error: 'audit-unavailable' })
+      expect(saved()).toEqual({ harnessId: 'fake', model: alpha })
+    }
+
+    // What a page only preselects, with the same Harness and model sent along, is not held back.
+    for (const change of [{ mode: 'chat' }, { workspaceId: 'project' }, { harnessId: 'fake', model: alpha, pinned: true }])
+      expect((await put(browser, change)).status, JSON.stringify(change)).toBe(200)
+    expect(saved()).toEqual({ harnessId: 'fake', model: alpha, mode: 'chat', workspaceId: 'project', pinned: true })
+    // A project's default model has its own record; the settings baseline beside it may be missing.
+    const project = (defaultModel: unknown) => browser.request('workspaces/project', { method: 'PATCH', body: { defaultModel } })
+    expect((await project(beta)).status).toBe(200)
+    failing = 'workspace.changed'
+    expect(await body(await project(alpha))).toMatchObject({ error: 'audit-unavailable' })
+    expect(t.host.config.settings().workspaces.find(item => item.id === 'project')?.defaultModel).toEqual(beta)
+    expect(await written()).toBe(before)
+
+    spy.mockRestore()
+    expect((await put(browser, { model: beta })).status).toBe(200)
+    expect(saved().model).toEqual(beta)
+    expect(await written()).toBe(before + 1)
+  })
+
   it('stops calling a model a pin once that model cannot start, and again when it can', async () => {
     const model = await localModel()
     const t = await testHost({ demo: false })
