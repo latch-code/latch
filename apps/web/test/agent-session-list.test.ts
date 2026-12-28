@@ -74,7 +74,7 @@ describe('dispatched code sessions on an Agent’s home', () => {
     expect(render(code)).not.toContain('type="search"')
     const filtered = render(code, { ...INITIAL_SESSION_VIEW, filter: 'attention' })
     expect(filtered).toContain('type="search"')
-    expect(filtered).toContain('没有符合条件的代码会话')
+    expect(filtered).toContain('没有符合条件的任务')
   })
 
   it('bounds mounted rows and restores only a matching session if it moved below the current page', () => {

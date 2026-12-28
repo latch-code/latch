@@ -29,7 +29,7 @@ export interface DropFacts {
   stopping: boolean
 }
 
-/** What dropping `card` on `target` does, or null where it may not go. 等你处理 and 可交付 never take a drop. */
+/** What dropping `card` on `target` does, or null where it may not go. 需要你 and 可交付 never take a drop. */
 export function dropAction(card: BoardCard, target: BoardColumnGroup, facts: DropFacts): DropAction | null {
   const from = groupOf(card)
   if (target === from || target === 'attention' || target === 'deliver' || target === 'todo') return null
@@ -53,7 +53,7 @@ export function dropAction(card: BoardCard, target: BoardColumnGroup, facts: Dro
   const opened = openedSettle(task)
   const checked = facts.canMark ? checkSettle(task) : undefined
   const settle = opened ?? checked
-  // Unknown results come first in the Host's reasons: opening alone would leave the run in 等你处理.
+  // Unknown results come first in the Host's reasons: opening alone would leave the run in 需要你.
   if (settle === undefined || (task.board?.reason === 'unknown' && checked === undefined)) return null
   return {
     kind: 'attend',

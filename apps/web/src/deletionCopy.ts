@@ -20,9 +20,9 @@ export const DELETION_COPY = defineCopy(
     projectRemoval:
       '保留项目文件、会话记录和改动快照。已有会话不能继续，原统筹和项目记忆将无法从工作台打开。即使重新添加同一文件夹，也会创建独立项目。',
     folderRemoval: '文件夹里的文件不会删除。在这个项目中使用这个文件夹的已有会话仍可查看，但不能继续。',
-    agent: '它的记忆会删除，聊天记录保留。',
-    agentFolder: '它的记忆和文件夹会删除，文件夹无法恢复；聊天记录保留。',
-    agentEmptyFolder: '它的记忆和空文件夹会删除，聊天记录保留。',
+    agent: '它的记忆会删除，对话记录保留。',
+    agentFolder: '它的记忆和文件夹会删除，文件夹无法恢复；对话记录保留。',
+    agentEmptyFolder: '它的记忆和空文件夹会删除，对话记录保留。',
     agentPending: (path?: string) =>
       `待保存的提议和可撤销的修改一并删除；它在内置 Harness 上的会话不再接受输入。${path ? `文件夹：${path}` : ''}`,
     agentExternal: '外部 Harness 已收到的上下文留在原会话里，直到清空上下文。已发给模型服务的内容无法撤回。此操作无法撤销。',

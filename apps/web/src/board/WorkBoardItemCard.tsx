@@ -177,7 +177,7 @@ export interface ItemCardProps {
   onDone?: ((item: WorkItemSummary) => void) | undefined
   onRetry: (id: string) => void
   onDismiss: (id: string) => void
-  /** In 等你处理: the request of the session it waits on, answered on the card. */
+  /** In 需要你: the request of the session it waits on, answered on the card. */
   decision?: ReactNode
   /** Sessions started from it that the Host could not add (it was full): they stand as cards of their own. */
   outside?: number

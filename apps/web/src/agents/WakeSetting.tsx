@@ -57,7 +57,7 @@ function useWakeStatus(on: boolean): GitHubWakeStatus | undefined {
 }
 
 /**
- * 「什么时候叫醒它」: three events on GitHub that start this Agent by themselves. Part of the Agent's form: the switches
+ * 「自动开始 · 按事件」: three events on GitHub that start this Agent by themselves. Part of the Agent's form: the switches
  * edit its draft and are saved with it. They need GitHub on and a repository listed, both just above in the same form.
  */
 export function WakeSetting({

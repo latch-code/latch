@@ -41,7 +41,7 @@ const TOAST_COPY = defineCopy(
     busyRestartMessage: (running: number, waiting: number, terminals: number) => {
       const parts = [
         running > 0 ? `${running} 个运行中的会话` : '',
-        waiting > 0 ? `${waiting} 个等待处理的审批` : '',
+        waiting > 0 ? `${waiting} 个需要你处理的审批` : '',
         terminals > 0 ? `${terminals} 个运行中的终端` : '',
       ].filter(Boolean)
       return `当前还有 ${parts.join('、')}。强制重启会中断这些任务，确认继续吗？`

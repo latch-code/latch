@@ -21,7 +21,7 @@ describe('「电脑」 of an Agent', () => {
     expect(awake.status.label).toBe('保持唤醒中')
     expect(awake.awakeFor).toBe('定时任务快到点了')
     expect(computerView({ ...base, reachable: true, sleeping: false, computer: { desktop: true, keepAwake: 'busy' } }).awakeFor).toBe(
-      '有会话在运行或等你处理',
+      '有对话在运行或需要你',
     )
     // The Host's own sleep announcement wins over whatever was last read.
     expect(computerView({ ...base, reachable: false, sleeping: true, computer: { desktop: true, keepAwake: 'busy' } }).status).toEqual({

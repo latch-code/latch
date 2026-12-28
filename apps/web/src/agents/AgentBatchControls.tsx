@@ -17,11 +17,11 @@ type Action = AgentBatchControl['action']
 
 const COPY = defineCopy(
   {
-    actions: { pause: '暂停新派发', resume: '恢复派发', stop: '停止本次', revoke: '收回追加权限' },
+    actions: { pause: '暂停派活', resume: '恢复派活', stop: '停止本次', revoke: '收回追加权限' },
     effect: {
-      pause: '暂停这份清单里尚未开始的工作。已发出的咨询和代码会话继续运行。',
-      resume: '这份清单里已确认、满足前置条件的工作将继续派发，可能产生模型用量。',
-      stop: '取消这份清单里未开始的工作，停止追加，并请求停止本次新建代码会话的原始轮次。已发出的咨询继续等回复，其他聊天和已完成的修改保留。',
+      pause: '暂停这份清单里尚未开始的工作。已发出的咨询和任务继续运行。',
+      resume: '这份清单里已确认、满足前置条件的工作将继续派出，可能产生模型用量。',
+      stop: '取消这份清单里未开始的工作，停止追加，并请求停止本次新建任务的原始轮次。已发出的咨询继续等回复，其他对话和已完成的修改保留。',
       revoke: '之后的追加工作需要重新确认。清单内已经确认的工作照常进行。',
     },
     cancel: '取消',
@@ -35,9 +35,9 @@ const COPY = defineCopy(
   {
     actions: { pause: 'Pause dispatch', resume: 'Resume dispatch', stop: 'Stop this batch', revoke: 'Revoke additions' },
     effect: {
-      pause: 'Pause work that hasn’t started in this batch. Questions already sent and active code sessions will continue.',
+      pause: 'Pause work that hasn’t started in this batch. Questions already sent and active tasks will continue.',
       resume: 'Approved work in this batch can start once its dependencies are met. This may use additional model credits.',
-      stop: 'Cancel pending work and prevent additions. Latch will request a stop only for the original turns of new code sessions in this batch. Sent questions can still receive replies. Other chats and existing edits are preserved.',
+      stop: 'Cancel pending work and prevent additions. Latch will request a stop only for the original turns of new tasks in this batch. Sent questions can still receive replies. Other chats and existing edits are preserved.',
       revoke: 'Future additions will need confirmation. Work already approved will continue.',
     },
     cancel: 'Cancel',

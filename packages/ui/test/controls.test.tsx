@@ -189,13 +189,13 @@ describe('segmented control', () => {
         onValueChange={() => {}}
         options={[
           { value: 'code', label: 'Code', icon: <svg data-testid="glyph" aria-hidden="true" /> },
-          { value: 'agents', label: '我的 Agent', badge: <span data-testid="dot" aria-hidden="true" />, title: '有等你处理的会话' },
+          { value: 'agents', label: '我的 Agent', badge: <span data-testid="dot" aria-hidden="true" />, title: '有会话需要你' },
         ]}
       />,
     )
     const agents = screen.getByRole('radio', { name: '我的 Agent' })
     await expect.element(agents).toBeInTheDocument()
-    await expect.element(agents).toHaveAccessibleDescription('有等你处理的会话')
+    await expect.element(agents).toHaveAccessibleDescription('有会话需要你')
     const code = screen.getByRole('radio', { name: 'Code' }).element()
     expect(code.firstElementChild?.getAttribute('data-testid')).toBe('glyph')
     expect(agents.element().lastElementChild?.getAttribute('data-testid')).toBe('dot')

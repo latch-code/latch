@@ -28,7 +28,7 @@ export const RAIL_COPY = defineCopy(
     name: '所在聊天室',
     feedback: '邀请室内成员评审',
     waiting: '等待下次更新',
-    privacy: '「仅列表」表示只看过列表摘要。私聊内容不会自动分享给聊天室。',
+    privacy: '「仅列表」表示只看过列表摘要。主对话的内容不会自动分享给聊天室。',
     later: '本次依据来自先前的答复。',
     proof: '查看详情',
     finished: '已交回',
@@ -56,7 +56,7 @@ export const RAIL_COPY = defineCopy(
     feedback: 'Invite a room review',
     waiting: 'Waiting for updates',
     privacy:
-      'Listed only means the Agent saw the listing without opening the session. Your private chat stays private until you share an excerpt.',
+      'Listed only means the Agent saw the listing without opening the session. Your main chat stays private until you share an excerpt.',
     later: 'These sources belong to an earlier reply.',
     proof: 'Details',
     finished: 'Returned',

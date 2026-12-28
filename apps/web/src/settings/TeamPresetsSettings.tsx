@@ -75,7 +75,7 @@ const TIER_ICONS: Record<PermissionTier, keyof typeof MODE_ICONS> = {
 const COPY = defineCopy(
   {
     title: '团队编制',
-    subtitle: '配置好团队角色职责，为每个角色绑定 Agent 与思考强度、速率和权限边界，日常直接按角色循环派发任务。',
+    subtitle: '配置好团队角色职责，为每个角色绑定 Agent 与思考强度、速率和权限边界，日常直接按角色循环派活。',
     newPreset: '新建编制',
     savedHeading: '已保存的团队编制',
     emptySaved: '还没有保存团队编制。可以直接从下方模板一键创建，或在任意团队分工面板点击「存为团队编制」。',
@@ -91,7 +91,7 @@ const COPY = defineCopy(
     namePlaceholder: '例如：全栈功能交付组',
     descLabel: '一句话说明（选填）',
     descPlaceholder: '例如：前后端独立工作树并行，完成后触发高思考安全审阅',
-    wayLabel: '默认派发方式',
+    wayLabel: '默认派活方式',
     wayAgent: '带队按角色派活',
     wayManual: '按角色直派',
     leadHeading: '带队统筹配置',
@@ -103,7 +103,7 @@ const COPY = defineCopy(
     dutyLabel: '角色职责与工作约定',
     dutyPlaceholder: '说明这个角色专注什么、遵循哪些规范、输出什么结论（每次运行自动注入执行侧，不占任务正文）',
     bindAgent: '绑定 Agent',
-    personalAgentsSection: '我的 Agent（复用模型与算力配置，隔离私聊记忆）',
+    personalAgentsSection: '我的 Agent（复用模型与算力配置，隔离主对话记忆）',
     harnessesSection: '直接绑定 Harness',
     thinkingLabel: '思考强度',
     speedLabel: '速率档位',

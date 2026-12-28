@@ -73,7 +73,7 @@ it('sends the person a message to the Agent chat in one press, without claiming 
     const sent = prompts()
     expect(sent).toHaveLength(1)
     expect(sent[0]!.url).toContain(`tasks/${chatSession}/prompt`)
-    expect(sent[0]!.body.prompt).toBe('看看刚交回的代码会话结果。')
+    expect(sent[0]!.body.prompt).toBe('看看刚交回的任务结果。')
     expect(sent[0]!.body.requestId).toBeTruthy()
     expect(view.setToast).toHaveBeenCalledWith({ text: '已发给 Agent。结果送到后，这一行会写「Agent 已收到」', tone: 'ok' })
     expect(view.refresh).toHaveBeenCalled()

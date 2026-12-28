@@ -35,7 +35,7 @@ const COPY = defineCopy(
     disableDirect: '恢复先审后发',
     privateGrant: '后续私聊可由这个机器人直接回复。对方可能收到此 Agent 有权读取的资料。',
     groupGrant: '群内有人 @ 这个机器人时，整个群可直接收到答复，包括答复中引用的资料。',
-    localGrant: '可在执行电脑上开启直接回复。',
+    localGrant: '可在运行这个 Agent 的电脑上开启直接回复。',
     currentDraft: '这份草稿仍需审阅。',
     draft: '起草回复',
     review: '审阅回复',
@@ -77,7 +77,7 @@ const COPY = defineCopy(
     deciderSomeone: '这条消息的发送者',
     deciderWhat: (name: string) =>
       `允许后，这个 Agent 在这个对话里提出的单选问题会发到对话中，${name}可以直接在那里选，选了就算你的回答。你仍然可以在 Latch 里回答同一个问题。`,
-    deciderLimits: '只包括 Agent 的提问。工具审批、放宽权限、派发代码任务、提交和合并，仍然只能由你在 Latch 里确认。',
+    deciderLimits: '只包括 Agent 的提问。工具审批、放宽权限、派活、提交和合并，仍然只能由你在 Latch 里确认。',
     deciderScope: '只对这个话题里的这个对话和这一个人有效；对话里原先被允许的人会被换掉。来源插件更新或它的设置改动后，需要重新允许。',
     deciderUndo: '想收回时，回到这里点「收回」，立刻生效。',
     deciderEnable: (name: string) => `允许${name}在这里替你回答`,
@@ -85,7 +85,7 @@ const COPY = defineCopy(
     deciderCancel: '先不',
     deciderRevoke: '收回',
     deciderNeedsDirect: '先把这个会话改为直接回复，才能把提问发到对话里。',
-    deciderLocal: '可在执行电脑上开启。',
+    deciderLocal: '可在运行这个 Agent 的电脑上开启。',
     status: {
       available: '可起草',
       draft: '待审批',
@@ -150,7 +150,7 @@ const COPY = defineCopy(
     deciderWhat: (name: string) =>
       `Once allowed, single-choice questions this Agent asks in this conversation are posted there, and ${name} can choose right there. Their choice counts as your answer. You can still answer the same question in Latch.`,
     deciderLimits:
-      'Only the Agent’s questions. Tool approvals, wider permissions, dispatching code tasks, commits and merges still need you in Latch.',
+      'Only the Agent’s questions. Tool approvals, wider permissions, dispatching work, commits and merges still need you in Latch.',
     deciderScope:
       'Applies to this conversation in this topic and to this one person; anyone allowed here before is replaced. After the source plugin or its settings change, allow it again.',
     deciderUndo: 'To take it back, return here and choose Take back. It applies at once.',

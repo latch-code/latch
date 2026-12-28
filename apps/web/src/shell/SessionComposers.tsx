@@ -136,9 +136,9 @@ const COMPOSER_COPY = defineCopy(
   {
     service: (harness: string) => `${harness} 用的模型服务`,
     privateChat: '私下聊',
-    runRecord: '记录只读，内容不会带入聊天',
-    currentChat: '打开当前聊天',
-    queueNotice: '排队消息无法搜索聊天记录或项目会话。如需查询，请等本轮结束再发送。',
+    runRecord: '记录只读，内容不会带入对话',
+    currentChat: '打开当前对话',
+    queueNotice: '排队消息无法搜索对话记录或项目会话。如需查询，请等本轮结束再发送。',
     rebuild: '第一条消息会把重建的对话文字一起发给',
     fork: (title: string) => `从「${title}」分叉`,
     moved: (title: string) => `接着「${title}」聊`,

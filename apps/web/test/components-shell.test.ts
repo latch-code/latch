@@ -77,8 +77,8 @@ describe('top bar', () => {
     expect(pill({ status: 'running', live })).toBeNull()
     expect(pill({ status: 'running' })).toBeNull()
     expect(pill({ status: 'idle' })).toBeNull()
-    expect(pill({ status: 'waiting-approval' })).toEqual(['waiting', '等你处理'])
-    expect(pill({ status: 'running', pendingQuestions: 1 })).toEqual(['waiting', '等你处理'])
+    expect(pill({ status: 'waiting-approval' })).toEqual(['waiting', '需要你'])
+    expect(pill({ status: 'running', pendingQuestions: 1 })).toEqual(['waiting', '需要你'])
     expect(pill({ status: 'failed' })).toEqual(['failed', '失败'])
     expect(pill({ status: 'cancelled' })).toEqual(['neutral', '已停止'])
     expect(pill({ status: 'interrupted' })).toEqual(['neutral', '已中断'])
@@ -277,7 +277,7 @@ it('shows the configured local Host name and the registered remote name in the d
   const view: ComputersView = {
     computers: [
       { hostId: snapshot.host.hostId, name: 'system-hostname', local: true, state: 'online' },
-      { hostId: remoteId, name: '配对的云电脑', local: false, state: 'online' },
+      { hostId: remoteId, name: '配对的 Linux 主机', local: false, state: 'online' },
     ],
   }
   const render = (hostname: string, hostName: string, listed = true) => {
@@ -301,7 +301,7 @@ it('shows the configured local Host name and the registered remote name in the d
   expect(local).not.toContain('system-hostname')
   expect(render('app', '')).toContain('>system-hostname</button>')
   expect(render('app', '', false)).toContain('>这台 Mac</button>')
-  expect(render(`h-${remoteId}`, '远程 Host 另一个名称')).toContain('>配对的云电脑</button>')
+  expect(render(`h-${remoteId}`, '远程 Host 另一个名称')).toContain('>配对的 Linux 主机</button>')
 })
 
 describe('设置 sections', () => {

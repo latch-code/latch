@@ -50,7 +50,7 @@ export interface ShellRoute {
   agent?: AgentPageTarget
   /** 我的 Agent: the Agent whose page is open, and its tab; absent, the space's own 总览 (a phone's roster). */
   myAgent?: MyAgentTarget
-  /** 我的 Agent: 全部聊天, every topic grouped by its Agent, in the place of the 总览. */
+  /** 我的 Agent: 全部对话, every topic grouped by its Agent, in the place of the 总览. */
   topics?: boolean
   /** 我的 Agent: 定时任务, every Agent's schedules grouped by Agent, in the place of the 总览. */
   schedules?: boolean

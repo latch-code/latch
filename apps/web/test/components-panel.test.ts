@@ -630,7 +630,7 @@ describe('the session overview', () => {
       cursor: 0,
     }
     const html = render(createElement(SessionOverview, { shell: baseShell(current), summary }))
-    expect(html).toContain('aria-label="等你处理"')
+    expect(html).toContain('aria-label="需要你"')
     expect(html).toContain('写入 src/index.ts')
     expect(html).toContain('选择目录结构')
     expect(html).toContain('aria-label="计划"')

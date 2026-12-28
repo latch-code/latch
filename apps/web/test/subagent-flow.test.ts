@@ -62,7 +62,7 @@ describe('subagent execution flow presentation', () => {
       steps: [],
     }
     expect(subagentTicker(base)).toBe('后台运行中')
-    expect(subagentTicker(base, approval)).toContain('等你批准：')
+    expect(subagentTicker(base, approval)).toContain('需要你审批：')
 
     const runningTool: Subagent = {
       title: 'Worker',
@@ -353,7 +353,7 @@ describe('subagent execution flow presentation', () => {
     expect(rowHtml).not.toContain('aria-expanded')
     // A history preview with no navigation still offers the contents in place.
     const envelopeHtml = renderToStaticMarkup(createElement(SubagentRow, { message: worker2, frozen: false }))
-    expect(envelopeHtml).toContain('此 Harness 只报告委托与结果')
+    expect(envelopeHtml).toContain('此 Harness 只报告任务与结果')
     expect(envelopeHtml).not.toContain('没有输出')
 
     const groupHtml = renderToStaticMarkup(
@@ -382,7 +382,7 @@ describe('subagent execution flow presentation', () => {
       }),
     )
     expect(envelope).not.toContain(parentRequest.text)
-    expect(envelope).toContain('此 Harness 只报告委托与结果')
+    expect(envelope).toContain('此 Harness 只报告任务与结果')
     expect(roster.children[0]!.siblingIds).toEqual(['sub-1', 'sub-2'])
     const inspectorHtml = renderToStaticMarkup(
       createElement(SubagentInspector, {
@@ -398,13 +398,13 @@ describe('subagent execution flow presentation', () => {
     )
     expect(inspectorHtml).toContain('回主对话追问')
     expect(inspectorHtml).toContain('子 Agent 对话')
-    expect(inspectorHtml).toContain('主 Agent · 委托指令')
+    expect(inspectorHtml).toContain('主 Agent · 任务指令')
     expect(inspectorHtml).toContain('读取 3 个文件')
     expect(inspectorHtml).toContain('主 Agent · 追加指令')
     expect(inspectorHtml).toContain('Double check')
     expect(inspectorHtml).toContain('Output 123 Worker · 结论回报')
     expect(inspectorHtml.match(/>123</gu)).toHaveLength(1)
-    expect(inspectorHtml.indexOf('>123<')).toBeLessThan(inspectorHtml.indexOf('主 Agent · 委托指令'))
+    expect(inspectorHtml.indexOf('>123<')).toBeLessThan(inspectorHtml.indexOf('主 Agent · 任务指令'))
     expect(inspectorHtml).not.toContain('contenteditable')
     expect(inspectorHtml).not.toContain('<textarea')
     expect(inspectorHtml).toContain('1 / 2')

@@ -1549,7 +1549,7 @@ button.update-check-item-main:focus-visible {
 }
 
 /*
- * 等你处理's rows from other computers, under a quiet 「其他电脑」: the computer's name with its laptop glyph on the second
+ * 需要你's rows from other computers, under a quiet 「其他电脑」: the computer's name with its laptop glyph on the second
  * line. A computer that does not answer is one grey row, 「离线前 N 项」, never in amber: it is not live.
  */
 .other-computers > .other-computers-label {

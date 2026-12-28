@@ -52,7 +52,7 @@ export interface SpacesProps {
 
 export const WORK_NAV = defineCopy(
   {
-    inbox: '待你处理',
+    inbox: '需要你',
     board: '全局看板',
     all: '全部',
     computers: '电脑范围',
@@ -102,8 +102,8 @@ function SpaceGlyph({ space, size = 16, solid = false }: { space: Space; size?: 
 
 /** The amber dot on the other place while something waits for you there. */
 const WAITS_TITLE = defineCopy<Record<Space, string>>(
-  { code: 'Code 里有等你处理的会话', agents: '我的 Agent 里有等你处理的会话' },
-  { code: 'A Code session needs you', agents: 'A session in My Agents needs you' },
+  { code: 'Code 里有会话需要你', agents: '我的 Agent 里有对话需要你' },
+  { code: 'A Code session needs you', agents: 'A chat in My Agents needs you' },
 )
 
 const UNREAD = defineCopy(
@@ -113,7 +113,7 @@ const UNREAD = defineCopy(
 
 export type SpaceIndicator =
   | { kind: 'dot'; words: string }
-  /** `waits`: the number takes the amber of 等你处理, so both facts keep to one mark. */
+  /** `waits`: the number takes the amber of 需要你, so both facts keep to one mark. */
   | { kind: 'count'; text: string; waits: boolean; words: string }
 
 /**

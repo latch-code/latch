@@ -540,7 +540,7 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
     // Drawn as this Mac's rows: the Harness's icon with the state on its corner, said in words to a screen reader.
     expect(projectNode.querySelector('.session-row-glyph[data-tone="waiting"] .session-row-state')).toBeTruthy()
     expect(projectNode.querySelector('.session-row-glyph img')).toBeTruthy()
-    expect(projectNode.querySelector('[data-other-task="task-1"] .sr-only')!.textContent).toContain('等你处理')
+    expect(projectNode.querySelector('[data-other-task="task-1"] .sr-only')!.textContent).toContain('需要你')
     act(() => projectNode.querySelector<HTMLButtonElement>('.other-project-toggle')!.click())
     expect(onFold).toHaveBeenLastCalledWith(`computer:${remoteId}:project:p1`)
 
@@ -1183,22 +1183,22 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     await act(async () => {
       root.render(handoffDialog(makeShell(removedProjectComputers)))
     })
-    expect(container.textContent).toContain('所选项目已从云电脑移除')
+    expect(container.textContent).toContain('所选项目已从接手的电脑移除')
     expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我编辑好的交接正文')
-    const submitWhenRemoved = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    const submitWhenRemoved = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给其他电脑'))!
     expect(submitWhenRemoved.getAttribute('aria-disabled')).toBe('true')
     act(() => submitWhenRemoved.click())
     expect(cloudHandoff).not.toHaveBeenCalled()
-    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Agent 接手'))!.click())
-    expect(container.textContent).not.toContain('所选项目已从云电脑移除')
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Agent 接手'))!.click())
+    expect(container.textContent).not.toContain('所选项目已从接手的电脑移除')
     expect(submitWhenRemoved.getAttribute('aria-disabled')).not.toBe('true')
-    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Code 会话'))!.click())
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Code 会话'))!.click())
 
     // Restore proj-1 and submit -> returns unknown, storing pending request outside dialog state.
     await act(async () => {
       root.render(handoffDialog(makeShell(onlineComputers)))
     })
-    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给其他电脑'))!
     await act(async () => {
       submitBtn.click()
     })
@@ -1218,13 +1218,13 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     })
     expect(container.textContent).toContain('linux-a')
     expect(container.textContent).toContain('已保留原请求号和目标绑定')
-    expect(container.textContent).toContain('不会停止远端任务')
+    expect(container.textContent).toContain('不会停止那边的任务')
     expect(getPendingCloudHandoff('sess-local-1')?.requestId).toBe(firstArg.requestId)
 
     // 4. Click "放弃" to explicitly clear pending state.
     const discardBtn = [...container.querySelectorAll('button')].find(b => b.textContent === '放弃')!
     act(() => discardBtn.click())
-    expect(container.textContent).toContain('云电脑上的任务可能仍在运行')
+    expect(container.textContent).toContain('那台电脑上的任务可能仍在运行')
     expect(getPendingCloudHandoff('sess-local-1')?.requestId).toBe(firstArg.requestId)
     act(() => [...container.querySelectorAll('button')].find(b => b.textContent === '确认放弃')!.click())
     expect(getPendingCloudHandoff('sess-local-1')).toBeUndefined()
@@ -1233,15 +1233,15 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     await act(async () => {
       root.render(handoffDialog(makeShell(onlineComputers)))
     })
-    const agentModeBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Agent 接手'))!
+    const agentModeBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Agent 接手'))!
     act(() => agentModeBtn.click())
-    const submitAgentBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    const submitAgentBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给其他电脑'))!
     await act(async () => {
       submitAgentBtn.click()
     })
-    expect(container.textContent).toContain('云端 Agent 执行未成功')
+    expect(container.textContent).toContain('那位 Agent 执行未成功')
     expect(container.textContent).toContain('远端审批已拒绝')
-    expect(container.textContent).not.toContain('目标云电脑已接收交接任务')
+    expect(container.textContent).not.toContain('接手的电脑已接收交接任务')
   } finally {
     act(() => root.unmount())
     clearPendingCloudHandoff('sess-local-1')
@@ -1418,7 +1418,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
     expect(inspectCloudHandoff).toHaveBeenCalledTimes(1)
 
     // Start submit, immediately unmount (Esc mid-flight), remount while still submitting, then settle!
-    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给其他电脑'))!
     act(() => submitBtn.click())
     const originalRequestId = (cloudHandoff.mock.calls[0]![0] as { requestId: string }).requestId
     // A8: transitioning to submitting MUST NOT re-trigger inspectCloudHandoff.
@@ -1428,7 +1428,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
     await act(async () => {
       root.render(handoffDialog(shell))
     })
-    expect(container.textContent).toContain('正在交给云电脑')
+    expect(container.textContent).toContain('正在交出')
 
     // Release first attempt with unknown -> reopened dialog immediately transitions from submitting to unknown!
     await act(async () => {
@@ -1456,7 +1456,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
       retryBtn2.click()
     })
     expect(container.textContent).toContain('尚未确认开始执行')
-    expect(container.textContent).not.toContain('目标云电脑已开始执行')
+    expect(container.textContent).not.toContain('接手的电脑已开始执行')
     expect(getPendingCloudHandoff('sess-live-1')?.state).toBe('sending')
 
     // Refreshing status once Host reports `running` transitions cleanly to done!
@@ -1464,7 +1464,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
     await act(async () => {
       refreshBtn.click()
     })
-    expect(container.textContent).toContain('目标云电脑已开始执行')
+    expect(container.textContent).toContain('接手的电脑已开始执行')
   } finally {
     act(() => root.unmount())
     clearPendingCloudHandoff('sess-live-1')
@@ -1717,7 +1717,7 @@ it('hydrates locked pending Cloud Handoff record from Electron main process afte
         sourceKey: 'sess-reloaded-1',
       }),
     )
-    expect(container.textContent).toContain('目标云电脑已开始执行')
+    expect(container.textContent).toContain('接手的电脑已开始执行')
   } finally {
     act(() => root.unmount())
     clearPendingCloudHandoff('sess-reloaded-1')
@@ -1952,7 +1952,7 @@ it.each(['live', 'hidden', 'rejected'])('restores a reloaded Cloud Handoff after
     await act(async () => {
       root.render(handoffDialog(shell))
     })
-    expect(container.textContent).toContain('正在交给云电脑')
+    expect(container.textContent).toContain('正在交出')
 
     const result =
       scenario === 'rejected'
@@ -1973,8 +1973,8 @@ it.each(['live', 'hidden', 'rejected'])('restores a reloaded Cloud Handoff after
       expect(getPendingCloudHandoff(basePending.sourceKey)).toBeUndefined()
       return
     }
-    expect(container.textContent).toContain('目标云电脑已开始执行')
-    expect(container.textContent).toContain('切到云电脑查看')
+    expect(container.textContent).toContain('接手的电脑已开始执行')
+    expect(container.textContent).toContain('切到那台电脑查看')
   } finally {
     act(() => root.unmount())
     clearPendingCloudHandoff('sess-inflight-reload')

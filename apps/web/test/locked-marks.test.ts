@@ -29,7 +29,7 @@ describe('the marks that stay the same under every customisation', () => {
     for (const [tone, words] of [
       ['warn', '来自外部内容'],
       ['warn', '结果未知'],
-      ['waiting', '等你处理'],
+      ['waiting', '需要你'],
       ['failed', '失败'],
     ] as const)
       expect(pinned(html(createElement(StatusWord, { tone, children: words }))), words).toBe(true)

@@ -35,7 +35,7 @@ import { orderedWake, wakeSetting } from './wakes.ts'
 const COPY = defineCopy(
   {
     removedService: (model: string) => `${model}（服务已移除）`,
-    home: '家',
+    home: '默认文件夹',
     removedProject: '项目已移除',
     failed: '失败',
     interrupted: '连接中断，Mac 可能已经保存。',
@@ -49,7 +49,7 @@ const COPY = defineCopy(
   },
   {
     removedService: (model: string) => `${model} (service removed)`,
-    home: 'Home',
+    home: 'Default folder',
     removedProject: 'Project removed',
     failed: 'Failed',
     interrupted: 'The connection dropped. Your Mac may have saved the changes.',
@@ -182,7 +182,7 @@ export const canDelegate = (snapshot: Pick<AppSnapshot, 'device' | 'catalog'>, a
   snapshot.catalog?.features?.customAgents === true && access.scopes.has('run') && readsAgents(snapshot)
 
 /**
- * What an Agent's face shows, from the Host's own data: its sessions by `agent.customAgentId`, 等你处理 before 运行中,
+ * What an Agent's face shows, from the Host's own data: its sessions by `agent.customAgentId`, 需要你 before 运行中,
  * then 休息 while it cannot start, then a failure of its latest session, else nothing.
  */
 export function agentActivity(
@@ -267,7 +267,7 @@ export interface AgentDraft {
   canReadProjectSessionsExternally?: boolean
   /** As stored: `owner/name`, or `host/owner/name` off github.com. */
   githubRepos?: string[]
-  /** 「什么时候叫醒它」 as edited: kept while GitHub is off in the form, sent only while it can apply (`wakeSetting`). */
+  /** 「自动开始 · 按事件」 as edited: kept while GitHub is off in the form, sent only while it can apply (`wakeSetting`). */
   wakeOn?: AgentWakeOn
   /** Absent: every enabled plugin (no extra limit). */
   tools?: string[]
@@ -583,7 +583,7 @@ export function agentDelegatedHandoffs(
 const DELIVERY_COPY = defineCopy(
   {
     waiting: '正在交给 Agent',
-    carry: '等你下次发消息时带给 Agent',
+    carry: '随你的下一条消息交回 Agent',
     sent: 'Agent 已收到',
     dropped: '没有交给 Agent',
     reasons: {
@@ -598,7 +598,7 @@ const DELIVERY_COPY = defineCopy(
     handNowSent: '已发给 Agent。结果送到后，这一行会写「Agent 已收到」',
     handNowUnknown: '不确定这条消息有没有发出去，可以再按一次，不会重复发送',
     handInChat: '起草交回消息',
-    handNowDraft: '看看刚交回的代码会话结果。',
+    handNowDraft: '看看刚交回的任务结果。',
   },
   {
     waiting: 'Passing to the Agent',
@@ -617,7 +617,7 @@ const DELIVERY_COPY = defineCopy(
     handNowSent: 'Sent to the Agent. This row reads “The Agent has it” once the result is there',
     handNowUnknown: 'This message may not have been sent. Press again; it will not be sent twice',
     handInChat: 'Draft handoff message',
-    handNowDraft: 'Take a look at the code task result that just came back.',
+    handNowDraft: 'Take a look at the task result that just came back.',
   },
 )
 export { DELIVERY_COPY as AGENT_DELIVERY_COPY }
@@ -668,7 +668,7 @@ export function scheduleWords(schedule: AutomationSummary['schedule']): string {
 export const RUN_WORDS = defineCopy(
   {
     running: '运行中',
-    waiting: '等你处理',
+    waiting: '需要你',
     completed: '完成',
     failed: '失败',
     cancelled: '已取消',

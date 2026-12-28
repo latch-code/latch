@@ -17,7 +17,7 @@ it('says a live session waits on the person exactly where the Host’s board rul
       expect(waitsOnYou(vector.task), vector.name).toBe(vector.wait !== null)
       continue
     }
-    // 等你处理 counts the Host's group; a listed approval counts on its own until the summary carries it.
+    // 需要你 counts the Host's group; a listed approval counts on its own until the summary carries it.
     const approvals: Approval[] = [
       { id: 'a-1', sessionId: vector.task.id, toolName: 'write', reason: 'vector', requestedAt: vector.task.updatedAt },
     ]

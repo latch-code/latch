@@ -197,7 +197,7 @@ describe('the mark on the way to a place', () => {
 
   it('is the amber dot from the other place only, as long as nothing is unread', () => {
     expect(spaceIndicator('agents', quiet)).toBeUndefined()
-    expect(spaceIndicator('agents', { ...quiet, waiting: true })).toEqual({ kind: 'dot', words: '我的 Agent 里有等你处理的会话' })
+    expect(spaceIndicator('agents', { ...quiet, waiting: true })).toEqual({ kind: 'dot', words: '我的 Agent 里有对话需要你' })
     expect(spaceIndicator('agents', { ...quiet, waiting: true, current: true })).toBeUndefined()
   })
 
@@ -212,7 +212,7 @@ describe('the mark on the way to a place', () => {
       kind: 'count',
       text: '99',
       waits: true,
-      words: '99 个未读 · 我的 Agent 里有等你处理的会话',
+      words: '99 个未读 · 我的 Agent 里有对话需要你',
     })
     expect(spaceIndicator('agents', { ...quiet, unread: 100 })).toMatchObject({ text: '99+', words: '100 个未读' })
     expect(spaceIndicator('code', { ...quiet, unread: 3 })).toBeUndefined()

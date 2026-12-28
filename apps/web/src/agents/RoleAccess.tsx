@@ -9,7 +9,7 @@ const COPY = defineCopy(
   {
     title: '表单中的协作设置',
     project: '默认项目',
-    dispatch: '派出代码会话',
+    dispatch: '派活',
     consult: '联系 Agent',
     incoming: '外部消息查会话',
     none: '未指定',
@@ -17,12 +17,12 @@ const COPY = defineCopy(
     local: '本机成员',
     limited: '指定成员',
     read: '可只读查询',
-    note: '试用不会发消息。修改回答偏好不会改变工具权限或派发设置。',
+    note: '试用不会发消息。修改回答偏好不会改变工具权限或派活设置。',
   },
   {
     title: 'Collaboration settings on the form',
     project: 'Default project',
-    dispatch: 'Delegate code',
+    dispatch: 'Dispatch work',
     consult: 'Contact Agents',
     incoming: 'Outside session queries',
     none: 'Not set',
@@ -30,7 +30,7 @@ const COPY = defineCopy(
     local: 'Local members',
     limited: 'Selected members',
     read: 'Read-only',
-    note: 'The preview sends no messages. Response preferences leave tools and delegation settings unchanged.',
+    note: 'The preview sends no messages. Response preferences leave tools and dispatch settings unchanged.',
   },
 )
 

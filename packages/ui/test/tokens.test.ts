@@ -293,7 +293,7 @@ describe('design tokens', () => {
     }
   })
 
-  it('keeps secondary words and 等你处理 at 4.5:1 where they rest, secondary words on a hovered row, and 等你处理 on its hover fill', () => {
+  it('keeps secondary words and 需要你 at 4.5:1 where they rest, secondary words on a hovered row, and 需要你 on its hover fill', () => {
     const all = themes()
     for (const name of ['light', 'dark'] as const) {
       const theme = all[name]

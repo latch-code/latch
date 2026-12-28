@@ -11,9 +11,9 @@ const COPY = defineCopy(
   {
     prepared: '待发送',
     unknown: '未确认送达',
-    offline: '工作电脑离线',
+    offline: '绑定的电脑离线',
     running: '执行中',
-    'waiting-approval': '等你审批',
+    'waiting-approval': '需要你审批',
     completed: '已完成',
     failed: '执行失败',
     undelivered: '没有送达',
@@ -28,9 +28,9 @@ const COPY = defineCopy(
   {
     prepared: 'Ready to send',
     unknown: 'Delivery unconfirmed',
-    offline: 'Work computer offline',
+    offline: 'Linked computer offline',
     running: 'Running',
-    'waiting-approval': 'Waiting for your approval',
+    'waiting-approval': 'Needs your approval',
     completed: 'Completed',
     failed: 'Failed',
     undelivered: 'Not delivered',

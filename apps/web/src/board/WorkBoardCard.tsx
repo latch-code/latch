@@ -47,7 +47,7 @@ export const BOARD_CARD_COPY = defineCopy(
   },
 )
 
-/** What the card's third line says, and in which tone: the Host's reason in 等你处理, the delivery facts in 可交付. */
+/** What the card's third line says, and in which tone: the Host's reason in 需要你, the delivery facts in 可交付. */
 export function cardState(
   task: TaskSummary,
   {
@@ -78,7 +78,7 @@ export function cardState(
     return { tone: 'waiting', words: reasonWords(task) }
   }
   const status = workStatus(task, { connected, now, stopping })
-  // A failed run the person has opened stays red here; only 等你处理 lets it go.
+  // A failed run the person has opened stays red here; only 需要你 lets it go.
   if (status.tone === 'failed' || status.tone === 'running' || !connected) return { tone: status.tone, words: status.words }
   if (group === 'deliver') {
     const pr = delivery?.pr?.pr

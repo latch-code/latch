@@ -23,7 +23,7 @@ export interface RosterRow {
   /** Its role in one line; empty when it has none. */
   duty: string
   state: RosterState
-  /** 等你点头, or what it is doing, from its topic's own events; absent at rest. */
+  /** 需要你, or what it is doing, from its topic's own events; absent at rest. */
   word?: PersonWord
   /** Why a new topic cannot start on it now (its Harness is missing or too old); its topics stay readable. */
   unavailable?: string
@@ -207,7 +207,7 @@ export function addressee(rows: readonly RosterRow[], picked: string): RosterRow
 }
 
 /**
- * The topic a flagged row opens: among its topics that wait for you, the same order as the 总览's 等你处理 (approvals
+ * The topic a flagged row opens: among its topics that wait for you, the same order as the 总览's 需要你 (approvals
  * first, then questions and silence, newest first within each).
  */
 export function waitingTopic(row: Pick<RosterRow, 'topics'>, cancelling: ReadonlySet<string> = new Set()): TaskSummary | undefined {

@@ -67,7 +67,7 @@ describe('an unknown config change in place', () => {
 describe('why 核对 could not settle', () => {
   it('says what holds it up, in a few words', async () => {
     const { checkReasonText } = await import('../src/core/configRequest.ts')
-    expect(checkReasonText('running', 'OpenCode')).toBe('会话正在运行或等你处理，结束后再核对。')
+    expect(checkReasonText('running', 'OpenCode')).toBe('会话正在运行或需要你处理，结束后再核对。')
     expect(checkReasonText('subagents', 'OpenCode')).toBe('子 Agent 可能还在运行，结束后再核对。')
     expect(checkReasonText('neither', 'OpenCode')).toContain('OpenCode 现在用的既不是原来的值')
     expect(checkReasonText(undefined, 'OpenCode')).toBe('没有读到 OpenCode 的设置，稍后再核对。')

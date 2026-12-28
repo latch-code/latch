@@ -32,7 +32,7 @@ export type BoardColumnGroup = WorkItemPlace['group']
 /** The columns, left to right then top to bottom. */
 export const BOARD_GROUPS: readonly BoardColumnGroup[] = ['todo', 'attention', 'running', 'deliver', 'done']
 export const GROUP_LABELS = defineCopy<Record<BoardColumnGroup, string>>(
-  { todo: '未开始', attention: '等你处理', running: '进行中', deliver: '可交付', done: '已结束' },
+  { todo: '未开始', attention: '需要你', running: '进行中', deliver: '可交付', done: '已结束' },
   { todo: 'Not started', attention: 'Needs you', running: 'In progress', deliver: 'Ready to deliver', done: 'Ended' },
 )
 /** 已结束 on the board holds the last seven days; the list holds all of it. */
@@ -228,7 +228,7 @@ const cardReason = (card: BoardCard): BoardReason | undefined => {
 
 /**
  * Proposals first in 未开始 (they wait for the person, and have no priority: only a person sets one), then priority (高,
- * 中, 低), then within 等你处理 the Host's reason in rule order, then activity unless the project requests creation order.
+ * 中, 低), then within 需要你 the Host's reason in rule order, then activity unless the project requests creation order.
  */
 function compareCards(a: BoardCard, b: BoardCard, order: 'activity' | 'creation' = 'activity'): number {
   return (
@@ -367,7 +367,7 @@ export function listRows(
 export const startAllItems = (cards: readonly BoardCard[]): WorkItemSummary[] =>
   cards.flatMap(card => (card.kind === 'item' && card.item.board.group === 'todo' && !card.item.from?.external ? [card.item] : []))
 
-/** The phone's first state: 等你处理, or 进行中 when nothing waits. */
+/** The phone's first state: 需要你, or 进行中 when nothing waits. */
 export const firstPhoneState = (counts: Record<BoardColumnGroup, number>): BoardColumnGroup =>
   counts.attention > 0 ? 'attention' : 'running'
 
@@ -420,7 +420,7 @@ export function filterOptions(
   }
 }
 
-/** What a card in 等你处理 says it waits for, from the Host's reason. */
+/** What a card in 需要你 says it waits for, from the Host's reason. */
 export function reasonWords(task: TaskSummary): string {
   const unknown = task.runEnd?.unknownResultCount ?? 0
   const words: Record<BoardReason, string> = {

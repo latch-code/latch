@@ -74,9 +74,9 @@ const COPY = defineCopy(
     readOnly: '这台设备只能看',
     decideOffline: '连接恢复后可以处理',
     unconfirmed: '执行结果尚未确认',
-    topicFailure: '这一轮失败了，打开聊天看原因',
+    topicFailure: '这一轮失败了，打开对话看原因',
     sessionFailure: '本轮失败，打开会话查看原因',
-    viewTopic: '查看聊天',
+    viewTopic: '查看对话',
   },
   {
     other: 'Write another answer',

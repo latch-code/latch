@@ -139,7 +139,7 @@ const SOURCE_FRAGMENTS: Readonly<Record<string, { reason: string; values: readon
   },
   'apps/web/src/plugin-pages/parentBridge.ts': {
     reason: 'Sent only as a diagnostic; the plugin receives the original error code.',
-    values: ['等你处理的会话请从列表打开'],
+    values: ['需要你处理的会话请从列表打开'],
   },
   'apps/web/src/plugin-pages/previewBridge.ts': {
     reason: 'Fixed fictional sessions returned by the page preview bridge in place of user records.',

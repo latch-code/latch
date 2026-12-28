@@ -19,7 +19,7 @@ const COPY = defineCopy(
     turnTime: (clock: string) => `本轮 ${clock}`,
     queued: '排队中',
     queuedAt: (position: number) => `排队中 · 第 ${position} 位`,
-    waiting: '等你处理',
+    waiting: '需要你',
     failed: '失败',
     fresh: '有新内容',
     unknown: (count: number) => plural(count, { other: '{n} 条结果未知' }),
@@ -146,7 +146,7 @@ export function SessionRowGlyph({ status, mark }: { status: RowStatus; mark: str
 
 /**
  * A session row's status slot. The words come from what the Host last said and change at most once a second. In
- * 等你处理 the shelf says that the row waits and its second line says on what, so the slot shows the time.
+ * 需要你 the shelf says that the row waits and its second line says on what, so the slot shows the time.
  */
 export function SessionStatus({
   status,

@@ -2,7 +2,7 @@
  * Latch design tokens: every colour, shadow, type size, space, radius and duration the browser client uses.
  *
  * Colour is restrained: neutral ink on near-white or near-black. Blue (accent) is only for the primary action, focus,
- * links and checked controls; amber only for 等你处理 and warnings; red only for a real failure or a real risk; green
+ * links and checked controls; amber only for 需要你 and warnings; red only for a real failure or a real risk; green
  * only for added lines, a passed check, a live connection's dot and a short-lived success tick. Amber and red always
  * come with words. Running work, counts, selected rows and every resting icon are neutral (a work row's kind glyph takes
  * the content palette below). The background layer (Backdrop) is the one decoration: its points take --fx-ink, a
@@ -217,7 +217,7 @@
     --on-color: #ffffff;
     --switch-thumb: #ffffff;
 
-    /* Amber: 等你处理 and warnings, always on a neutral surface. amber is text, amber-icon a glyph or dot, amber-soft only an
+    /* Amber: 需要你 and warnings, always on a neutral surface. amber is text, amber-icon a glyph or dot, amber-soft only an
      * amber control's hover fill, amber-line the outline of an inline mark. */
     --amber: #884a06;
     --amber-icon: #c46f06;

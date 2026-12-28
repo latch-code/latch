@@ -1,6 +1,6 @@
 /*
  * Phones (below 768px) stack their pages instead of placing columns. The session list is the root page, on the ground:
- * 会话 with settings, search and 新建会话, the filter pills, then paper cards (等你处理, and one per group of sessions).
+ * 会话 with settings, search and 新建会话, the filter pills, then paper cards (需要你, and one per group of sessions).
  * Opening a session pushes its page over the list: the new page slides in from the right over --m-push while the list
  * moves a quarter to the left and dims; going back slides it away in 70% of that and the list returns. The page's header is
  * on the canvas with the conversation under it. A new session is a

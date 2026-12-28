@@ -11,7 +11,7 @@ import { DeliveryDraft, type DeliveryAccess } from './DeliveryDraft.tsx'
 const COPY = defineCopy(
   {
     result: '交回的结果',
-    reply: '代码会话回复',
+    reply: '任务的回复',
     delivery: '交付',
     removed: '内容已随会话删除',
     withheld: '无权查看',
@@ -21,14 +21,14 @@ const COPY = defineCopy(
     missing: '这次没有附上证据。',
     files: (n: number) => `${formatNumber(n)} 个文件`,
     messages: (n: number) => `${formatNumber(n)} 条消息`,
-    message: (n: number) => `代码会话消息 ${formatNumber(n)}`,
+    message: (n: number) => `任务消息 ${formatNumber(n)}`,
     returnedAt: (at: string) => `${at} 交回`,
-    openCode: '打开代码会话',
+    openCode: '打开任务',
     insert: '带入输入框',
   },
   {
     result: 'Returned result',
-    reply: 'Code session reply',
+    reply: 'Task reply',
     delivery: 'Delivery',
     removed: 'Content deleted with the session',
     withheld: 'Unavailable to this device',
@@ -38,9 +38,9 @@ const COPY = defineCopy(
     missing: 'No evidence was attached.',
     files: (n: number) => plural(n, { one: '{n} file', other: '{n} files' }),
     messages: (n: number) => plural(n, { one: '{n} message', other: '{n} messages' }),
-    message: (n: number) => `Code session message ${formatNumber(n)}`,
+    message: (n: number) => `Task message ${formatNumber(n)}`,
     returnedAt: (at: string) => `Returned ${at}`,
-    openCode: 'Open code session',
+    openCode: 'Open task',
     insert: 'Add to composer',
   },
 )

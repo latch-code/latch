@@ -15,7 +15,7 @@ export const PIN_COPY = defineCopy(
   {
     workers: '后台会话',
     coordinated: '已指定统筹',
-    room: '讨论室',
+    room: '聊天室',
     pin: '置顶项目',
     unpin: '取消置顶',
     session: '置顶会话',
@@ -29,7 +29,7 @@ export const PIN_COPY = defineCopy(
   {
     workers: 'Background sessions',
     coordinated: 'Has coordinator',
-    room: 'Discussion',
+    room: 'Room',
     pin: 'Pin project',
     unpin: 'Unpin',
     session: 'Pin session',

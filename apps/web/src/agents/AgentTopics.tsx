@@ -36,12 +36,12 @@ const TONE = { waiting: 'waiting', running: 'running', failed: 'failed', idle: '
 const NOTHING_READ = { tasks: [] }
 const COPY = defineCopy(
   {
-    untitled: '未命名聊天',
-    topicActions: (title: string) => `聊天操作：${title}`,
+    untitled: '未命名对话',
+    topicActions: (title: string) => `对话操作：${title}`,
     more: (title: string) => `更多操作：${title}`,
     archived: '已归档',
-    emptyArchive: '没有已归档的聊天',
-    empty: '还没有聊天',
+    emptyArchive: '没有已归档的对话',
+    empty: '还没有对话',
     larkGroup: '飞书群',
     larkPrivate: '飞书私聊',
     source: '外部消息',
@@ -149,7 +149,7 @@ function TopicRow({
   )
 }
 
-/** The rows 全部聊天 lists: each Agent's topics (or archived ones), and archived topics of Agents since deleted. */
+/** The rows 全部对话 lists: each Agent's topics (or archived ones), and archived topics of Agents since deleted. */
 function topicGroups(shell: Pick<ShellState, 'snapshot' | 'catalog'>, archived: boolean) {
   const rows = shellRoster(shell)
   const orphans: TaskSummary[] = []
@@ -168,7 +168,7 @@ function topicGroups(shell: Pick<ShellState, 'snapshot' | 'catalog'>, archived: 
   return { groups, orphans }
 }
 
-/** Whether 全部聊天 has anything to list, open or archived. */
+/** Whether 全部对话 has anything to list, open or archived. */
 export function hasAgentTopics(shell: Pick<ShellState, 'snapshot' | 'catalog'>): boolean {
   if (!readsAgents(shell.snapshot)) return false
   const agents = listedAgentMap(shell.snapshot)
@@ -179,7 +179,7 @@ export function hasAgentTopics(shell: Pick<ShellState, 'snapshot' | 'catalog'>):
 }
 
 /**
- * 全部聊天: every topic of 我的 Agent grouped under its Agent (the queue's rows hold only people), newest first, with the
+ * 全部对话: every topic of 我的 Agent grouped under its Agent (the queue's rows hold only people), newest first, with the
  * archived ones behind 已归档. A deleted Agent's topics stay, under 「已删除的 Agent」.
  */
 export function AgentTopics({ shell, onBack }: { shell: ShellState; onBack: () => void }) {

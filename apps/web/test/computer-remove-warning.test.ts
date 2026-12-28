@@ -43,8 +43,8 @@ it('says before removing a computer which Agents work on it and that running wor
   const bound = vi.fn((hostId: string) => (hostId === remoteId ? ['云端助手', '发布助手'] : []))
   const { dialog, remove, unmount } = await openRemove({ running: 1 }, bound)
   expect(dialog.textContent).toContain('这台 Mac 上保存的它的连接与页面数据会被删除。')
-  expect(dialog.textContent).toContain('这些 Agent 的工作电脑是它：云端助手、发布助手')
-  expect(dialog.textContent).toContain('还在执行的委托，这台 Mac 之后收不到结果')
+  expect(dialog.textContent).toContain('这些 Agent 绑定在它上面：云端助手、发布助手')
+  expect(dialog.textContent).toContain('还在执行的任务，这台 Mac 之后收不到结果')
   // It warns and leaves the choice: nothing is removed until the person confirms.
   expect(remove).not.toHaveBeenCalled()
   unmount()
@@ -53,7 +53,7 @@ it('says before removing a computer which Agents work on it and that running wor
 it('adds nothing to the question when nothing depends on that computer', async () => {
   const { dialog, unmount } = await openRemove({})
   expect(dialog.textContent).toContain('这台 Mac 上保存的它的连接与页面数据会被删除。')
-  expect(dialog.textContent).not.toContain('工作电脑是它')
+  expect(dialog.textContent).not.toContain('绑定在它上面')
   expect(dialog.textContent).not.toContain('收不到结果')
   unmount()
 })

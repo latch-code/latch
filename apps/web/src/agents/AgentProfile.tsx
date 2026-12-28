@@ -106,7 +106,7 @@ const COPY = defineCopy(
     enabled: (name: string) => `${name} 开启`,
     profile: '资料',
     back: '返回资料',
-    sourceSettings: '这里修改原电脑上的配置。要调整新委托使用的技能和工具，请打开工作电脑上的 Agent。',
+    sourceSettings: '这里修改原来的电脑上的配置。要调整新任务使用的技能和工具，请打开绑定的其他电脑上的 Agent。',
     missing: '找不到这个 Agent',
     missingDetail: '它可能已在别处删除。',
     readFailed: '读取失败',
@@ -135,7 +135,7 @@ const COPY = defineCopy(
     profile: 'Profile',
     back: 'Back to profile',
     sourceSettings:
-      'These settings belong to the original computer. Open the Agent on its work computer to change the skills and tools for new requests.',
+      'These settings belong to the original computer. Open the Agent on its linked computer to change the skills and tools for new tasks.',
     missing: 'Agent not found',
     missingDetail: 'It may have been deleted elsewhere.',
     readFailed: 'Couldn’t load the Agent',

@@ -117,15 +117,15 @@ it('holds the reviewed revision, then replays an unanswered control verbatim aft
   const post = api.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ accepted: true })
   const row = batch([item('one', 'queued')])
   const first = mount([row])
-  act(() => first.button('暂停新派发').click())
-  expect(document.body.textContent).toContain('已发出的咨询和代码会话继续运行')
+  act(() => first.button('暂停派活').click())
+  expect(document.body.textContent).toContain('已发出的咨询和任务继续运行')
   row.revision++
   first.render()
-  act(() => first.button('暂停新派发').click())
+  act(() => first.button('暂停派活').click())
   expect(post).not.toHaveBeenCalled()
   act(() => first.button('取消').click())
-  act(() => first.button('暂停新派发').click())
-  await act(async () => first.button('暂停新派发').click())
+  act(() => first.button('暂停派活').click())
+  await act(async () => first.button('暂停派活').click())
   expect(post).toHaveBeenCalledTimes(1)
   expect(post.mock.calls[0]).toEqual([
     'custom-agents/lead/batches/batch',

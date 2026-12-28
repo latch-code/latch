@@ -600,7 +600,7 @@ span.topbar-handoff:hover {
   }
 }
 
-/* Cloud Handoff dialog ("交给云电脑继续执行"). */
+/* Cloud Handoff dialog ("交给其他电脑继续"). */
 .cloud-handoff-body,
 .cloud-handoff-done {
   display: grid;

@@ -36,7 +36,7 @@ import { hasHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { useArmed } from '../composer/useArmed.ts'
 import { approvalCommand, toolHeading } from '../conversation.ts'
 import { useTicker } from '../core/hostClock.ts'
-import { defineCopy, useLocale } from '../core/i18n.ts'
+import { defineCopy, plural, useLocale } from '../core/i18n.ts'
 import {
   filterNotificationEntries,
   isActionRequiredEntry,
@@ -58,7 +58,7 @@ const COPY = defineCopy(
     clearRead: '清空已读',
     settings: '通知设置',
     all: '全部',
-    decisions: '待处理',
+    decisions: '需要你',
     problems: '异常',
     ready: '已完成',
     untitled: '未命名会话',
@@ -69,10 +69,10 @@ const COPY = defineCopy(
     read: '已读',
     unread: '未读',
     emptyUnread: '没有未读通知',
-    unreadHint: '需要你确认的请求仍在「待处理」中。',
+    unreadHint: '需要你确认的请求仍在「需要你」中。',
     emptyAllTitle: '暂无新通知',
     emptyAllDetail: '会话完成、出错或需要你确认时会在这里提醒。',
-    emptyDecisionTitle: '没有待处理项',
+    emptyDecisionTitle: '没有需要你的事项',
     emptyDecisionDetail: '审批、方案确认与提问都会显示在这里。',
     emptyProblemTitle: '没有异常记录',
     emptyProblemDetail: '会话失败、意外中断或结果未知时会显示在这里。',
@@ -84,7 +84,7 @@ const COPY = defineCopy(
     desktopDisabledHint: '桌面系统通知已关闭',
     openSettings: '去设置',
     tooltipIdle: '通知 · 暂无未读',
-    tooltipDecision: (n: number) => `${n} 项待处理`,
+    tooltipDecision: (n: number) => `${n} 项需要你`,
     tooltipProblem: (n: number) => `${n} 项异常`,
     tooltipReady: (n: number) => `${n} 个已完成`,
     reject: '拒绝',
@@ -126,7 +126,7 @@ const COPY = defineCopy(
     desktopDisabledHint: 'Desktop notifications are turned off',
     openSettings: 'Settings',
     tooltipIdle: 'Notifications · All caught up',
-    tooltipDecision: (n: number) => `${n} waiting`,
+    tooltipDecision: (n: number) => plural(n, { one: '{n} needs you', other: '{n} need you' }),
     tooltipProblem: (n: number) => `${n} errors`,
     tooltipReady: (n: number) => `${n} finished`,
     reject: 'Reject',

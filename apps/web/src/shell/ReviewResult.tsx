@@ -13,7 +13,7 @@ const COPY = defineCopy(
     handle: '处理行级反馈',
     changed: (n: number) => '本轮观察到 ' + formatNumber(n) + ' 个文件变化',
     partial: '本轮文件记录不完整',
-    notes: (n: number) => '还有 ' + formatNumber(n) + ' 条行级反馈待处理',
+    notes: (n: number) => '还有 ' + formatNumber(n) + ' 条行级反馈需要你处理',
     checked: (n: number) => '已复核 ' + formatNumber(n) + ' 条行级反馈',
     restricted: '请在有文件权限的设备上处理反馈。',
     queue: '还有排队消息，请先回原会话处理。',

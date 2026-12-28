@@ -10,7 +10,7 @@ const COPY = defineCopy(
   {
     query: '搜索项目任务',
     hint: '搜索项目任务',
-    examples: '按任务、会话、分支、执行者或派发人搜索',
+    examples: '按任务、会话、分支、执行者或派活人搜索',
     clear: '清空搜索',
     status: '按状态筛选任务',
     all: '全部状态',

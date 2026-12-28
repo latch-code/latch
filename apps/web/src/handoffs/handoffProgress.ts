@@ -31,7 +31,7 @@ export function handoffProgress(trail: CloudHandoffTrail, computer: ComputerSumm
 const COPY = defineCopy(
   {
     code: {
-      waiting: '在等你审批或回答',
+      waiting: '需要你审批或回答',
       running: '正在执行',
       failed: '执行失败',
       stopped: '这一轮已结束',
@@ -40,7 +40,7 @@ const COPY = defineCopy(
       unconfirmed: '',
     },
     agent: {
-      waiting: '那位 Agent 在等你审批或回答',
+      waiting: '那位 Agent 需要你审批或回答',
       running: '那位 Agent 正在执行',
       failed: '那位 Agent 执行失败',
       stopped: '那位 Agent 已停下',
@@ -51,7 +51,7 @@ const COPY = defineCopy(
   },
   {
     code: {
-      waiting: 'waiting for your approval or answer',
+      waiting: 'needs your approval or answer',
       running: 'running',
       failed: 'failed',
       stopped: 'this turn has ended',
@@ -60,7 +60,7 @@ const COPY = defineCopy(
       unconfirmed: '',
     },
     agent: {
-      waiting: 'that Agent is waiting for your approval or answer',
+      waiting: 'that Agent needs your approval or answer',
       running: 'that Agent is running',
       failed: 'that Agent failed',
       stopped: 'that Agent has stopped',

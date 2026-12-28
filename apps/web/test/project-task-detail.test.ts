@@ -223,7 +223,7 @@ describe('ProjectTasks detail polish and stability', () => {
       desktopComputers: {
         computers: [
           { hostId: 'local', name: '这台 Mac', local: true, state: 'online' },
-          { hostId: 'cloud', name: '云电脑', local: false, state: 'online' },
+          { hostId: 'cloud', name: 'Linux 主机', local: false, state: 'online' },
         ] as unknown as NonNullable<ShellState['desktopComputers']>['computers'],
       },
     })
@@ -263,7 +263,7 @@ describe('ProjectTasks detail polish and stability', () => {
       const actionRows = detail.querySelectorAll('.pj-list > .pj-actions')
       expect(actionRows).toHaveLength(1)
       const buttons = Array.from(actionRows[0]!.querySelectorAll<HTMLButtonElement>('button.ui-button'))
-      expect(buttons.map(b => b.textContent?.trim())).toEqual(['交给云电脑继续', '查看依据与跟进'])
+      expect(buttons.map(b => b.textContent?.trim())).toEqual(['交给其他电脑继续', '查看依据与跟进'])
       expect(buttons.map(b => b.getAttribute('data-size'))).toEqual(['sm', 'sm'])
       expect(buttons[0]!.getAttribute('aria-disabled')).toBeNull()
     } finally {

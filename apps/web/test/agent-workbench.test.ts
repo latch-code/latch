@@ -609,7 +609,7 @@ describe('Per-Agent Home workbench projection', () => {
     expect(wb.needsYouCount).toBe(1)
 
     const held = agentDeliveryWords(snapshot.handoffs[0]!)
-    expect(held).toMatchObject({ word: '等你下次发消息时带给 Agent', tone: 'warn', carry: true })
+    expect(held).toMatchObject({ word: '随你的下一条消息交回 Agent', tone: 'warn', carry: true })
     expect(held?.reason).toBeTruthy()
     expect(agentDeliveryWords(snapshot.handoffs[1]!)).toMatchObject({ word: '正在交给 Agent', tone: 'running', carry: false })
     expect(agentDeliveryWords(snapshot.handoffs[2]!)).toMatchObject({ word: 'Agent 已收到', tone: 'done' })

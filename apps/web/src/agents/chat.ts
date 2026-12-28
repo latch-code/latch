@@ -96,7 +96,7 @@ export function askAgentLabel(name?: string): string {
 }
 
 /**
- * A topic's state as its helper says it (agents/personWords.ts): what it is doing, 等你点头, 正在停止, 失败 or how it
+ * A topic's state as its helper says it (agents/personWords.ts): what it is doing, 需要你, 正在停止, 失败 or how it
  * ended; a topic at rest says nothing.
  */
 export function topicWords(task: TaskSummary, frozen: boolean): string | undefined {

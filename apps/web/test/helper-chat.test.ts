@@ -81,13 +81,13 @@ describe('the status words of a helper, from real events only', () => {
     expect(mcpServer('mcp__')).toBeUndefined()
   })
 
-  it('says the phase when no tool runs: 在准备, 在想, 在回复, 等你点头, 在停下', () => {
+  it('says the phase when no tool runs: 在准备, 在想, 在回复, 需要你, 在停下', () => {
     const base = running({ state: 'completed' })
     expect(personStatus({ ...base, activity: { phase: 'starting' } }, opts).words).toBe('在准备')
     expect(personStatus({ ...base, liveReasoning: '嗯' }, opts).words).toBe('在想')
     expect(personStatus(base, opts).words).toBe('在想')
     expect(personStatus({ ...base, liveText: '好的' }, opts).words).toBe('在回复')
-    expect(personStatus(base, { ...opts, approvals: 1 })).toEqual({ words: '等你点头', tone: 'waiting' })
+    expect(personStatus(base, { ...opts, approvals: 1 })).toEqual({ words: '需要你', tone: 'waiting' })
     expect(personStatus(base, { ...opts, cancelling: true }).words).toBe('在停下')
   })
 
@@ -98,7 +98,7 @@ describe('the status words of a helper, from real events only', () => {
     expect(personActivity(live('model'))?.words).toBe('在想')
     expect(personActivity(live('command'))?.words).toBe('在跑命令')
     expect(personActivity(live('tool'))?.words).toBe('在动手')
-    expect(personActivity(live('approval'))).toEqual({ words: '等你点头', tone: 'waiting' })
+    expect(personActivity(live('approval'))).toEqual({ words: '需要你', tone: 'waiting' })
     expect(personActivity(live('cancelling'))?.words).toBe('在停下')
     expect(toolWord({ toolName: undefined })).toBe('在动手')
   })

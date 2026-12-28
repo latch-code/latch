@@ -284,7 +284,7 @@ describe('handoffProgress', () => {
     expect(handoffNeedsLook('waiting')).toBe(true)
     expect(handoffNeedsLook('failed')).toBe(true)
     expect(handoffNeedsLook('running')).toBe(false)
-    expect(handoffProgressText('waiting', 'code')).toBe('在等你审批或回答')
+    expect(handoffProgressText('waiting', 'code')).toBe('需要你审批或回答')
     expect(handoffProgressText('unknown', 'agent')).toBe('')
   })
 })
@@ -441,7 +441,7 @@ describe('CloudHandoffDialog', () => {
       ])
       expect(notReady.textContent).toContain('手机要和每台电脑各配对一次')
       // The check does not block the handoff: leaving anyway is the person's call.
-      expect(button(container, '交给云电脑')?.hasAttribute('disabled')).toBe(false)
+      expect(button(container, '交给其他电脑')?.hasAttribute('disabled')).toBe(false)
     } finally {
       act(() => root.unmount())
     }
@@ -699,9 +699,9 @@ describe('CloudHandoffDialog', () => {
       const picker = container.querySelector<HTMLSelectElement>('#cloud-handoff-agent')!
       // The directory folds an Agent's background sessions and schedules into its status: this says what is known.
       expect([...picker.options].map(option => option.textContent)).toEqual(['研发助手（有工作在执行）', '发布助手'])
-      expect(container.textContent).toContain('研发助手 有工作正在执行。如果是它的聊天在处理另一轮，这次交接会被拒绝')
+      expect(container.textContent).toContain('研发助手 有工作正在执行。如果是它的对话在处理另一轮，这次交接会被拒绝')
       // It warns and leaves the choice: the directory can be a few seconds behind.
-      expect(button(container, '交给云电脑')?.hasAttribute('disabled')).toBe(false)
+      expect(button(container, '交给其他电脑')?.hasAttribute('disabled')).toBe(false)
       await act(async () => {
         picker.value = idleId
         picker.dispatchEvent(new Event('change', { bubbles: true }))
@@ -803,7 +803,7 @@ describe('CloudHandoffDialog', () => {
       await act(async () => {})
       expect(verifyCloudHandoff).toHaveBeenCalledTimes(3)
       const arrived = second.container.querySelector('[data-cloud-handoff-trail]')!
-      expect(arrived.textContent).toContain('交给 linux-b（云端 Code 会话）')
+      expect(arrived.textContent).toContain('交给 linux-b（Code 会话）')
       expect(second.container.querySelector('[data-cloud-handoff-verify]')).toBeNull()
       await act(async () => {
         button(second.container, '打开')!.click()
@@ -916,7 +916,7 @@ describe('CloudHandoffDialog', () => {
     const { container, root } = await mount(makeShell(computers), hostApi(undefined))
     const refuse = async () => {
       await act(async () => {
-        button(container, '交给云电脑')!.click()
+        button(container, '交给其他电脑')!.click()
       })
       await act(async () => {})
       expect(container.textContent).toContain(refusal)
@@ -1003,7 +1003,7 @@ describe('CloudHandoffDialog', () => {
       expect(container.querySelector('[data-cloud-handoff-trail]')).toBeNull()
 
       await act(async () => {
-        button(container, '交给云电脑')!.click()
+        button(container, '交给其他电脑')!.click()
       })
       await act(async () => {})
       expect(cloudHandoff).toHaveBeenCalledTimes(1)
@@ -1026,7 +1026,7 @@ describe('CloudHandoffDialog', () => {
       const again = await mount(shell, hostApi(undefined))
       await act(async () => {})
       const trail = again.container.querySelector('[data-cloud-handoff-trail]')!
-      expect(trail.textContent).toContain('交给 linux-b（云端 Code 会话）')
+      expect(trail.textContent).toContain('交给 linux-b（Code 会话）')
       await act(async () => {
         button(again.container, '打开')!.click()
       })

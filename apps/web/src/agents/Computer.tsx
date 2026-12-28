@@ -11,7 +11,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     computer: '电脑',
-    original: '原电脑',
+    original: '原来的电脑',
     loading: '正在读取',
     missedNote: 'Mac 睡眠、关机或 Latch 没有运行时，定时任务不会运行，醒来后也不补跑。',
     missedSchedules: '错过的定时',
@@ -22,8 +22,7 @@ const COPY = defineCopy(
       '从这个 Agent 的定时任务前 2 分钟起不让这台 Mac 闲置睡眠，直到这次运行结束，最长 32 分钟。已经睡眠或合上盖子的 Mac 不会被唤醒，也不改系统的唤醒计划。',
     notifications: '通知',
     macApp: '通知范围',
-    notificationScope:
-      '这个 Agent 的聊天和定时运行完成、失败或等你处理时，已开启提醒的桌面端、浏览器和 iPhone / iPad 按这里决定是否发通知。',
+    notificationScope: '这个 Agent 的对话和定时运行完成、失败或需要你时，已开启提醒的桌面端、浏览器和 iPhone / iPad 按这里决定是否发通知。',
     woke: (when: string) => `上次唤醒 ${when}`,
     missed: (count: number) => `错过 ${formatNumber(count)} 次`,
   },

@@ -53,7 +53,7 @@ import type { ShellState } from './useShellLayout.tsx'
 
 const COPY = defineCopy(
   {
-    attention: '等你处理',
+    attention: '需要你',
     approvePlan: '批准计划',
     proposedTodo: '提议待办',
     proposedTodos: (count: number) => `提议 ${formatNumber(count)} 条待办`,

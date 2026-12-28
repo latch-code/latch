@@ -240,7 +240,7 @@ export const AgentsPage = memo(
               className={chat || roomId ? 'settings-panel agent-chat-panel' : 'settings-panel'}
               aria-label={
                 roomId
-                  ? (roomSummary?.title ?? '协作房间')
+                  ? (roomSummary?.title ?? '聊天室')
                   : chat
                     ? (findAgent(snapshot, id)?.name ?? 'Agent')
                     : topics

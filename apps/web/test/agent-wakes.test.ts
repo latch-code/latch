@@ -37,7 +37,7 @@ const agent = (extra: Partial<CustomAgentDetail['agent']> = {}) =>
 
 const onGitHub = { canUseGitHub: true, githubRepos: ['octo-org/example'] }
 
-describe('「什么时候叫醒它」: the setting', () => {
+describe('「自动开始 · 按事件」: the setting', () => {
   it('suggests only a supported role event, without enabling it, inferring access or repeating an enabled event', () => {
     const base = { available: true, canAutomate: true, canUseGitHub: true }
     const template = findAgentTemplate('pr-review')
@@ -124,7 +124,7 @@ describe('「什么时候叫醒它」: the setting', () => {
   })
 })
 
-describe('「什么时候叫醒它」: the state line', () => {
+describe('「自动开始 · 按事件」: the state line', () => {
   const draft = { ...onGitHub, wakeOn: { reviewRequested: true as const } }
   const status = (extra: Partial<GitHubWakeStatus> = {}): GitHubWakeStatus => ({ failing: [], skipped: [], ...extra })
 
@@ -151,8 +151,8 @@ describe('「什么时候叫醒它」: the state line', () => {
     })
     const skipped = status({ skipped: [{ agentId: 'agt_1', reason: 'hour-limit', at: '2026-12-07T10:00:00.000Z' }] })
     expect(wakeStateLine(skipped, 'agt_1', draft)).toEqual({
-      label: '最近一次没有叫醒它',
-      detail: '这一小时已经叫醒 6 次，这件事不再补。',
+      label: '最近一次事件没有让它开始',
+      detail: '这一小时已经自动开始 6 次，这件事不再补。',
     })
     setLocale('en')
     expect(wakeStateLine(failing, 'agt_1', draft)?.label).toBe('Cannot read GitHub, trying again later')
@@ -172,11 +172,11 @@ describe('the chip of a topic GitHub started', () => {
   it('names what woke it and links to it', () => {
     expect(wakeChip(undefined)).toBeUndefined()
     expect(wakeChip(wake())).toEqual({
-      words: '被 GitHub 叫醒',
+      words: '由 GitHub 事件开始',
       thing: 'octo-org/example#123',
-      line: '被 GitHub 叫醒 · octo-org/example#123',
+      line: '由 GitHub 事件开始 · octo-org/example#123',
       href: 'https://github.com/octo-org/example/pull/123',
-      open: '被 GitHub 叫醒：在 GitHub 打开 octo-org/example#123',
+      open: '由 GitHub 事件开始：在 GitHub 打开 octo-org/example#123',
     })
     const issue = wake({ kind: 'issue', number: 7, url: 'https://github.com/octo-org/example/issues/7' })
     expect(wakeChip(issue)?.href).toBe('https://github.com/octo-org/example/issues/7')
@@ -186,7 +186,7 @@ describe('the chip of a topic GitHub started', () => {
     const enterprise = wake({ repo: 'github.example.test/octo-org/example', url: 'https://github.example.test/octo-org/example/pull/123' })
     expect(wakeChip(enterprise)).toMatchObject({ thing: 'github.example.test/octo-org/example#123', href: enterprise.url })
     setLocale('en')
-    expect(wakeChip(wake())).toMatchObject({ words: 'Woken by GitHub', line: 'Woken by GitHub · octo-org/example#123' })
+    expect(wakeChip(wake())).toMatchObject({ words: 'Started by a GitHub event', line: 'Started by a GitHub event · octo-org/example#123' })
   })
 
   it('is words alone when the address is not the one its repository and number give', () => {
@@ -197,7 +197,11 @@ describe('the chip of a topic GitHub started', () => {
       'javascript:alert(1)',
     ]) {
       const chip = wakeChip(wake({ url }))
-      expect(chip).toEqual({ words: '被 GitHub 叫醒', thing: 'octo-org/example#123', line: '被 GitHub 叫醒 · octo-org/example#123' })
+      expect(chip).toEqual({
+        words: '由 GitHub 事件开始',
+        thing: 'octo-org/example#123',
+        line: '由 GitHub 事件开始 · octo-org/example#123',
+      })
     }
     expect(wakeChip(wake({ repo: 'not a repository', url: 'https://github.com/x/y/pull/123' }))).not.toHaveProperty('href')
   })

@@ -13,14 +13,14 @@ import { useApi } from '../core/hostScope.tsx'
 const COPY = defineCopy(
   {
     model: '模型',
-    beforeActing: '默认执行权限',
+    beforeActing: '对话权限',
     confirmingWrite: '正在确认修改结果',
     resetDefaults: '恢复默认模型和权限',
     defaultHarness: '用 Harness 默认',
   },
   {
     model: 'Model',
-    beforeActing: 'Default permission',
+    beforeActing: 'Chat permission',
     confirmingWrite: 'Confirming the change',
     resetDefaults: 'Restore default model and permissions',
     defaultHarness: 'Use Harness default',

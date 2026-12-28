@@ -113,7 +113,7 @@ describe('project work', () => {
   it('uses the explicit view in project questions and adds an ID only to disambiguate a name', () => {
     const index = projectWorkIndex([], [project, other])
     const ask = projectQuestion(project, index, now, DEFAULT_PROJECT_SELECTION)
-    expect(ask).toContain('目前等我处理')
+    expect(ask).toContain('目前需要我处理')
     expect(ask).not.toContain('过去 24 小时')
     expect(ask).not.toContain(project.id)
     const duplicate = projectWorkIndex([], [project, { ...other, name: project.name }])

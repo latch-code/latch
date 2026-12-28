@@ -32,7 +32,7 @@ export const SESSION_LIST_COPY = defineCopy(
     searchSessions: '搜索会话',
     search: '搜索',
     cancel: '取消',
-    waiting: '等你处理',
+    waiting: '需要你',
     projects: '项目',
     browseProjects: '查看项目会话',
     addProject: '添加项目',

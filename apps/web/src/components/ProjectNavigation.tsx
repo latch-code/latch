@@ -29,7 +29,7 @@ import type { ProjectReorder } from './useProjectReorder.ts'
 
 const COPY = defineCopy(
   {
-    jump: (title: string) => `打开待处理会话「${title}」`,
+    jump: (title: string) => `打开需要你的会话「${title}」`,
     newIn: (name: string) => `在 ${name} 中新建会话`,
     newSession: '新会话',
     actions: (name: string) => `${name} 的项目操作`,
@@ -44,21 +44,21 @@ const COPY = defineCopy(
     draft: '新会话草稿',
     resume: '继续编辑',
     governance: '环境与治理',
-    governanceAlert: '环境与治理待处理',
-    projectJump: (name: string, count: number) => name + ' · ' + count + ' 项待处理',
-    pending: '待处理',
-    roomQuestion: '等你决定',
-    room: '讨论室',
-    newRoom: '新建项目讨论室…',
+    governanceAlert: '环境与治理需要你确认',
+    projectJump: (name: string, count: number) => name + ' · ' + count + ' 项需要你',
+    pending: '需要你',
+    roomQuestion: '需要你确认',
+    room: '聊天室',
+    newRoom: '新建项目聊天室…',
     reorder: '拖动调整项目顺序，或按 Alt + ↑ / ↓',
-    waiting: (count: number) => plural(count, { other: '{n} 个等你处理' }),
+    waiting: (count: number) => plural(count, { other: '{n} 项需要你' }),
     failed: (count: number) => plural(count, { other: '{n} 个失败' }),
     running: (count: number) => plural(count, { other: '{n} 个运行中' }),
     unread: (count: number) => plural(count, { other: '{n} 个有新内容' }),
     separator: ' · ',
   },
   {
-    jump: (title: string) => `Open pending session “${title}”`,
+    jump: (title: string) => `Open session that needs you “${title}”`,
     newIn: (name: string) => `New session in ${name}`,
     newSession: 'New session',
     actions: (name: string) => `Project actions for ${name}`,
@@ -73,12 +73,12 @@ const COPY = defineCopy(
     draft: 'New session draft',
     resume: 'Resume',
     governance: 'Environment and policies',
-    governanceAlert: 'Check environment and policies',
-    projectJump: (name: string, count: number) => name + ' · ' + count + ' pending',
-    pending: 'pending',
-    roomQuestion: 'Your decision',
-    room: 'Discussion',
-    newRoom: 'New project discussion…',
+    governanceAlert: 'Environment and policies need you',
+    projectJump: (name: string, count: number) => name + ' · ' + plural(count, { one: '{n} needs you', other: '{n} need you' }),
+    pending: 'waiting on you',
+    roomQuestion: 'Needs your decision',
+    room: 'Room',
+    newRoom: 'New project room…',
     reorder: 'Drag to reorder projects or press Alt + ↑ / ↓',
     waiting: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
     failed: (count: number) => plural(count, { other: '{n} failed' }),
@@ -92,13 +92,13 @@ const COPY = defineCopy(
 export interface FoldSummary {
   /** The one mark drawn: something waits on you or failed, else something runs, else something is new. */
   mark: 'waiting' | 'failed' | 'running' | 'unread'
-  /** Each kind that is there, in that order: 「1 个等你处理 · 2 个运行中」. */
+  /** Each kind that is there, in that order: 「1 项需要你 · 2 个运行中」. */
   words: string
 }
 
 /**
  * The rows' marks (`rowMark`) gathered for a folded shelf's header. Waiting comes before failed, as the Host orders
- * 等你处理 (approvals and questions, unknown results, then failures); results nobody can vouch for count as waiting.
+ * 需要你 (approvals and questions, unknown results, then failures); results nobody can vouch for count as waiting.
  */
 export function foldSummary(statuses: readonly RowStatus[]): FoldSummary | undefined {
   const counts = { waiting: 0, failed: 0, running: 0, unread: 0 }

@@ -12,10 +12,10 @@ const COPY = defineCopy(
   {
     scheduled: '定时',
     quietOk: '巡检正常 · 未打扰',
-    runDeleted: '运行的会话已删除',
+    runDeleted: '运行的对话已删除',
     collapse: '收起',
     expand: '展开',
-    completeReply: '完整回复在运行的会话里',
+    completeReply: '完整回复在运行的对话里',
     files: '文件',
     created: '新增',
     deleted: '已删除',

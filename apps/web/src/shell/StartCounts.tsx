@@ -4,7 +4,7 @@ import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
-    attention: '等你处理',
+    attention: '需要你',
     running: '进行中',
     ready: '可交付',
     board: '看板',
@@ -42,8 +42,8 @@ const COUNTED = [
 ] as const satisfies readonly { group: BoardGroup; label: string; icon: IconComponent }[]
 
 /**
- * The start screen's one line under its input: 等你处理 · 进行中 · 可交付, each only while it is not zero, amber only for
- * 等你处理. Each opens 看板 on its group. The line keeps its height when it is empty, so the input never moves.
+ * The start screen's one line under its input: 需要你 · 进行中 · 可交付, each only while it is not zero, amber only for
+ * 需要你. Each opens 看板 on its group. The line keeps its height when it is empty, so the input never moves.
  */
 export function StartCounts({ counts, onGroup }: { counts: Record<BoardGroup, number>; onGroup: (group: BoardGroup) => void }) {
   const shown = COUNTED.filter(item => counts[item.group] > 0)

@@ -30,11 +30,11 @@ const COPY = defineCopy(
   {
     available: '可用',
     unavailable: '不可用',
-    cannotChat: '现在不能开始聊天。',
+    cannotChat: '现在不能开始对话。',
     repairHere: ' 在这台 Mac 的 设置 里修复。',
     repair: '去修复',
     locked: '这台设备看不到 Agent',
-    unlock: 'Agent 的指令、记忆和会话只对能读取全部数据的设备开放。在这台 Mac 的 设置 › 设备 里为这台设备打开「也能看私有内容」后可见。',
+    unlock: 'Agent 的指令、记忆和对话只对能读取全部数据的设备开放。在这台 Mac 的 设置 › 设备 里为这台设备打开「也能看私有内容」后可见。',
     detailOf: (words: string) => `${words}：说明`,
     isolation: (label: string, detail?: string) => `${label}。${detail ? `${detail} ` : ''}`,
     otherModes: '其他档位在开始时设置尚未实现。',
@@ -42,7 +42,7 @@ const COPY = defineCopy(
     bypassed: '有一轮没经过 Latch',
     bypassDetail: '那一轮可能用了它自己的登录或配置，内容可能发给了别的服务。',
     details: '说明',
-    changeLevel: '改放手程度',
+    changeLevel: '改派活权限',
   },
   {
     available: 'Available',
@@ -60,7 +60,7 @@ const COPY = defineCopy(
     bypassed: 'A turn bypassed Latch',
     bypassDetail: 'That turn may have used its own login or configuration and sent content to another service.',
     details: 'Details',
-    changeLevel: 'Change autonomy',
+    changeLevel: 'Change dispatch permission',
   },
 )
 

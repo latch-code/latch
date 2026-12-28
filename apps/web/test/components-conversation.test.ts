@@ -355,8 +355,8 @@ describe('a run that has gone quiet', () => {
 
 describe('the jump button', () => {
   it('says what waits for the person, in the words it is given, when its card is out of view', () => {
-    const html = renderToStaticMarkup(createElement(JumpLatest, { show: true, onJump: noop, waiting: '等你回答', onRevealWaiting: noop }))
-    expect(html).toContain('等你回答')
+    const html = renderToStaticMarkup(createElement(JumpLatest, { show: true, onJump: noop, waiting: '需要你回答', onRevealWaiting: noop }))
+    expect(html).toContain('需要你回答')
     expect(html).toContain('is-waiting')
     expect(renderToStaticMarkup(createElement(JumpLatest, { show: true, onJump: noop }))).toContain('回到最新')
   })
@@ -625,13 +625,13 @@ it('links historical excerpts only within this chat and deduplicates repeated se
         { id: 'm1', role: 'user', text: '周四发布' },
         { id: 'current', role: 'user', text: '哪天发布？' },
       ],
-      replies: [here, here, search('elsewhere', '其他聊天'), search('s', '无效的摘录')],
+      replies: [here, here, search('elsewhere', '其他对话'), search('s', '无效的摘录')],
       onReveal: noop,
     }),
   )
-  expect(html).toContain('查看 1 条聊天原文')
+  expect(html).toContain('查看 1 条对话原文')
   expect(html).toContain('周四发布')
-  expect(html).not.toContain('其他聊天')
+  expect(html).not.toContain('其他对话')
   expect(html).not.toContain('无效的摘录')
 })
 

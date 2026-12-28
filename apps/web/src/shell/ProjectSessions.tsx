@@ -9,7 +9,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     progress: '会话进展',
-    pending: (n: number) => formatNumber(n) + ' 条等你处理',
+    pending: (n: number) => formatNumber(n) + ' 项需要你',
     browse: (n: number) => '切换会话（' + formatNumber(n) + '）',
   },
   {

@@ -368,7 +368,7 @@ describe('session row status', () => {
     expect(silentWords(undefined, last)).toBe('没有动静')
   })
 
-  it('names the project in 等你处理, the branch elsewhere, and results nobody can vouch for first', () => {
+  it('names the project in 需要你, the branch elsewhere, and results nobody can vouch for first', () => {
     const summary = task('a', at(23), { branch: 'main' })
     expect(rowMeta(summary, { kind: 'running' }, undefined)).toBe('main')
     expect(rowMeta(summary, { kind: 'waiting' }, 'latch')).toBe('latch')
@@ -387,7 +387,7 @@ describe('session row status', () => {
   })
 })
 
-describe('等你处理', () => {
+describe('需要你', () => {
   const quiet: RunLive = { runId: 'r', activity: 'model', since: at(20).toISOString(), lastEventAt: at(20).toISOString(), silent: true }
   it('says what a row waits on from the summary alone: the kind and how many, never what or where', () => {
     expect(waitWords(task('a', at(21), { status: 'waiting-approval' }))).toBe('审批')
@@ -410,7 +410,7 @@ describe('等你处理', () => {
     expect(waitWords(task('a', at(21), { status: 'waiting-approval', live: stopping }))).toBeUndefined()
   })
 
-  it('gathers what the Host puts in 等你处理 ahead of the projects, and leaves it there when nothing else asks', () => {
+  it('gathers what the Host puts in 需要你 ahead of the projects, and leaves it there when nothing else asks', () => {
     const tasks = [
       task('approval', at(21), { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
       task('silent', at(22), { status: 'running', live: quiet, board: { group: 'running' } }),
@@ -420,7 +420,7 @@ describe('等你处理', () => {
       task('done', at(19), { board: { group: 'done' } }),
     ]
     const groups = groupSessions(tasks, [], { waitingFrom: tasks })
-    // A failure stays in 等你处理 until it is opened; then the Host moves it, and the row follows.
+    // A failure stays in 需要你 until it is opened; then the Host moves it, and the row follows.
     expect(groups.map(group => [group.id, group.tasks.map(item => item.id)])).toEqual([
       ['waiting', ['approval', 'failed']],
       ['other', ['running', 'silent', 'done', 'opened']],
@@ -440,7 +440,7 @@ describe('等你处理', () => {
     ])
   })
 
-  it('counts sessions, not requests, and only what the Host puts in 等你处理', () => {
+  it('counts sessions, not requests, and only what the Host puts in 需要你', () => {
     const approval = (sessionId: string) => ({ sessionId }) as AppSnapshot['approvals'][number]
     const tasks = [
       task('a', at(21), { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
@@ -481,7 +481,7 @@ describe('stepping through the list', () => {
   const ids = (folded: string[] = [], filter: SessionFilter = 'all', search = '') =>
     listedSessions(tasks, workspaces, { filter, search, folded: new Set(folded) }).map(item => item.id)
 
-  it('follows the rows as drawn: 等你处理 first, including an archived session that waits', () => {
+  it('follows the rows as drawn: 需要你 first, including an archived session that waits', () => {
     expect(ids()).toEqual(['asks', 'asks-archived', 'site', 'chat'])
   })
 
@@ -503,7 +503,7 @@ describe('stepping through the list', () => {
     expect(treeIds(['pinned', 'other'])).toEqual(['site'])
   })
 
-  it('keeps sessions in place under the archive and a search, where nothing moves to 等你处理', () => {
+  it('keeps sessions in place under the archive and a search, where nothing moves to 需要你', () => {
     expect(ids([], 'archived')).toEqual(['asks-archived'])
     // The project's name finds both of its sessions; the one that waits stays on the project's shelf.
     expect(ids([], 'all', 'site')).toEqual(['site', 'asks'])
@@ -685,7 +685,7 @@ describe('arranging and ordering the sidebar', () => {
     expect(groupSessions([], workspaces, { layout: 'merged', includeEmpty: true })).toEqual([])
   })
 
-  it('keeps 等你处理 above the one shelf and a team’s members under the session that started it', () => {
+  it('keeps 需要你 above the one shelf and a team’s members under the session that started it', () => {
     const lead = task('lead', at(5))
     const member = task('member', at(25), { teamOf: { teamId: 'team', leadSessionId: 'lead' } })
     const asks = task('asks', at(3), { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })
@@ -702,7 +702,7 @@ describe('a shelf cut to its first sessions', () => {
   const rows = (count: number) => Array.from({ length: count }, (_, index) => task(`s${index + 1}`, at(28 - index)))
   const ids = (list: readonly TaskSummary[]) => list.map(item => item.id)
 
-  it('cuts each project, 无项目 and this computer’s shelf, never 等你处理, 置顶 or the one merged list', () => {
+  it('cuts each project, 无项目 and this computer’s shelf, never 需要你, 置顶 or the one merged list', () => {
     expect(['project:site', 'dir:/code/site', 'other', 'here'].map(cutsShelf)).toEqual([true, true, true, true])
     expect(['waiting', 'pinned', 'all'].map(cutsShelf)).toEqual([false, false, false])
     expect(shelfMoreKey('project:site')).toBe('more:project:site')

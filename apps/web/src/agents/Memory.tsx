@@ -47,7 +47,7 @@ type MemoryFilter = 'all' | 'core' | AgentMemoryCategory
 const COPY = defineCopy(
   {
     external: '来自外部内容',
-    untitled: '未命名聊天',
+    untitled: '未命名对话',
     modified: '已修改',
     aboutYou: '关于你',
     profileLimit: '超过 6 KB，请缩短后再保存。',
@@ -105,7 +105,7 @@ const COPY = defineCopy(
     deleted: '已删除',
     deletedAt: '已删除 ·',
     sevenDays: '7 天',
-    undoWindow: '7 天后或按「清除」后不能再撤销，记忆与它的提议里不再留这段文字；聊天里的对话记录不变。',
+    undoWindow: '7 天后或按「清除」后不能再撤销，记忆与它的提议里不再留这段文字；对话里的记录不变。',
     undo: '撤销',
     clear: '清除',
     confirmClear: '清除这条记忆？',

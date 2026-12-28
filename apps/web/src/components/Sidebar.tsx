@@ -212,7 +212,7 @@ function RowTitleField({ title, onDone }: { title: string; onDone: (next: string
 /**
  * A session row: the Harness's icon with the row's state on its corner, then the title. The hover says the state and
  * the time, and names the Harness, the model the session runs on now where one was reported, and the gateway where the model goes through it. Where the
- * row has a second line (the other computers' rows), it carries what waits and the project in 等你处理.
+ * row has a second line (the other computers' rows), it carries what waits and the project in 需要你.
  */
 const SessionItem = memo(function SessionItem({
   approvalHint,
@@ -258,7 +258,7 @@ const SessionItem = memo(function SessionItem({
   task: TaskSummary
   harnessLabel: string
   harnessMark?: string | undefined
-  /** Named on the second line in 等你处理, where the shelf no longer says where the session belongs. */
+  /** Named on the second line in 需要你, where the shelf no longer says where the session belongs. */
   project: string | undefined
   inWaitingShelf: boolean
   /** Drawn inside the 置顶 shelf above 项目, where the shelf itself says it is pinned. */
@@ -655,7 +655,7 @@ const SessionGroupView = memo(function SessionGroupView({
   pinnedProject: boolean
   linked: boolean
   pins?: ReturnType<typeof resolvePins>
-  /** 等你处理 only: what waits on other computers, after this computer's own rows. */
+  /** 需要你 only: what waits on other computers, after this computer's own rows. */
   others?: readonly OtherWaiting[]
   onOpenRemoteSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
   onSwitchComputer?: ((hostId: string) => void) | undefined
@@ -898,7 +898,7 @@ const SessionGroupView = memo(function SessionGroupView({
 /**
  * The whole navigation of a wide window. At the top: the computer's name where the page is not the Latch app on that
  * computer, the switch between Code and 我的 Agent (where the Host has it), the place's primary and 搜索 (the palette
- * searches). Code lists its shelves: 等你处理, each project, 无项目 and a quiet 已归档 row, without the sessions delegated to
+ * searches). Code lists its shelves: 需要你, each project, 无项目 and a quiet 已归档 row, without the sessions delegated to
  * an Agent; 我的 Agent lists your Agents and their recent delegations. 「项目」 heads the projects with a + that adds one (on
  * this Mac). Global controls stay on the rail or in the classic footer. A shelf folds with its chevron; what ended up there stays one click away.
  */
@@ -1663,7 +1663,7 @@ const CodeList = memo(function CodeList({
       .join('')
   // Collapse already moves the shelves in layout. Refresh the list's positions once the height transition ends.
   const remeasure = useListMotion(list, context, signature, shelfLayoutMoving)
-  // 「项目」 heads the projects (and 无项目), after 等你处理 and 置顶; its + adds one.
+  // 「项目」 heads the projects (and 无项目), after 需要你 and 置顶; its + adds one.
   const headAt = groups.findIndex(group => group.id !== 'waiting' && group.id !== 'pinned')
   const waitingGroup = multiDevice ? groups.find(group => group.id === 'waiting') : undefined
   const localGroups = multiDevice ? groups.filter(group => group.id !== 'waiting') : groups

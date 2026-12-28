@@ -568,7 +568,7 @@ describe('分叉 in the session Harness popover', () => {
 
   it('offers a fork of the latest turn, with the lock on the chip as its tooltip and no line under the row', () => {
     const html = render({ onFork() {} })
-    expect(html).toMatch(/role="tooltip"[^>]*>.*开始后不能换 Harness/su)
+    expect(html).toMatch(/role="tooltip"[^>]*>.*开始后不能更换运行方式/su)
     expect(html).not.toContain('从最后一轮')
     expect(html).not.toContain('aria-disabled')
   })

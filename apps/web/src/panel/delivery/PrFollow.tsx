@@ -20,7 +20,7 @@ const COPY = defineCopy(
     start: '开始跟进',
     following: (mode: string) => `正在跟进 · ${mode}`,
     sent: '已发到原会话',
-    busy: '会话有待处理的工作，由你继续',
+    busy: '会话需要你处理，由你继续',
     policy: '当前权限或 Harness 需要你继续',
     changed: '分支、提交或授权已变化，由你继续',
     unknown: '自动发送结果未知，已暂停自动续办',

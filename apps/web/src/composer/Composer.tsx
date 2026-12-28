@@ -99,7 +99,7 @@ const COPY = defineCopy(
     retry: '重试',
     attachments: (count: number) => `${count} 个附件`,
     checkDetails: (harness: string) =>
-      `核对会先结束这个会话的 ${harness} 进程，再让它重新打开会话、报告现在的设置；不会再发送一次修改。会话运行中、等你处理或子 Agent 可能还在运行时不核对。`,
+      `核对会先结束这个会话的 ${harness} 进程，再让它重新打开会话、报告现在的设置；不会再发送一次修改。会话运行中、需要你处理或子 Agent 可能还在运行时不核对。`,
   },
   {
     actionUnavailable: 'This action is unavailable here',

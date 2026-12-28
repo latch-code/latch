@@ -85,7 +85,7 @@ const COPY = defineCopy(
     offlineTitle: (value1: string | number) => `${value1} · 不是实时`,
     offlineItems: (count: number) => `离线前 ${formatNumber(count)} 项`,
     offlineState: (value1: string | number) => `，${value1}，不是实时`,
-    waiting: '等你处理',
+    waiting: '需要你',
     running: '运行中',
     failed: '失败',
     notLive: '不是实时',
@@ -98,7 +98,7 @@ const COPY = defineCopy(
     switchToSession: '切换到此会话',
     newSessionOn: (name: string) => `在 ${name} 上新建会话`,
     newSession: '新建会话',
-    waitingCount: (count: number) => `${formatNumber(count)} 个等你处理`,
+    waitingCount: (count: number) => `${formatNumber(count)} 项需要你`,
     failedCount: (count: number) => `${formatNumber(count)} 个失败`,
     runningCount: (count: number) => `${formatNumber(count)} 个运行中`,
     onlineReady: '在线',
@@ -467,7 +467,7 @@ export function OtherWaitingTitle() {
 }
 
 /**
- * 等你处理's rows from other computers, after this computer's own: a computer that answers lists its sessions, each with
+ * 需要你's rows from other computers, after this computer's own: a computer that answers lists its sessions, each with
  * its name on the second line, and clicking one switches the main window's stage to that session (⌘+click opens a
  * separate window). One that does not answer is a single grey row, 「离线前 N 项」: what waited before it went, not live.
  */

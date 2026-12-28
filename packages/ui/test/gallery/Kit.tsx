@@ -249,10 +249,10 @@ function Drawers() {
   return (
     <Section title="附在输入框上的抽屉">
       <Row label="一个">
-        <Cell caption="等你处理">
+        <Cell caption="需要你">
           <div className="gallery-drawers">
             <DrawerStack>
-              <Drawer key="a" label="等你处理">
+              <Drawer key="a" label="需要你">
                 <Waiting text="写入 Sidebar.tsx" count="1/2" />
               </Drawer>
             </DrawerStack>
@@ -281,7 +281,7 @@ function Drawers() {
                   <span>接下来 · 2</span>
                 </div>
               </Drawer>
-              <Drawer key="a" label="等你处理">
+              <Drawer key="a" label="需要你">
                 <Waiting text="运行 git push" />
               </Drawer>
             </DrawerStack>
@@ -293,7 +293,7 @@ function Drawers() {
             <div className="gallery-drawers">
               <DrawerStack>
                 {Array.from({ length: count }, (_, index) => (
-                  <Drawer key={index} label="等你处理">
+                  <Drawer key={index} label="需要你">
                     <Waiting text={`第 ${index + 1} 项`} />
                   </Drawer>
                 ))}
