@@ -29,6 +29,8 @@ import {
   LADDER_MODE,
   type BuiltinMode,
   consultationScope,
+  AGENT_TEMPLATE_IDS,
+  newAgentPowers,
   GENERAL_AGENT_ID,
   CUSTOM_AGENT_ID,
   GENERAL_FACT_LIMITS,
@@ -190,7 +192,7 @@ const personaSchema = z
     voice: personaVoiceSchema.optional(),
     boundaries: personaBoundariesSchema.optional(),
   })
-  .refine(p => ![p.voice ?? '', p.boundaries ?? ''].some(looksSecret), '人格设定中含有凭据。')
+  .refine(p => ![p.voice ?? '', p.boundaries ?? ''].some(looksSecret), '沟通风格中含有凭据。')
 const storedPersonaSchema = personaSchema.refine(p => Boolean(p.style || p.response || p.voice?.trim() || p.boundaries?.trim()))
 const memoryCategorySchema = z.enum(AGENT_MEMORY_CATEGORIES)
 const userProfileRecordSchema = z.strictObject({
@@ -334,6 +336,7 @@ const storedConsultationSettings = consultationFields(z.literal(true).optional()
 const createSchema = config.extend({
   requestId,
   avatar: faceAvatar.optional(),
+  templateId: z.enum(AGENT_TEMPLATE_IDS).optional(),
   ...consultationSettings,
   githubRepos: githubRepos.optional(),
   wakeOn: wakeOnInput.optional(),
@@ -385,6 +388,17 @@ const generalPatchSchema = z.strictObject({
 // Turning off a grant must still work if the audit cannot be written. Other edits keep their own audit requirement.
 type ConsultationPatch = Pick<CustomAgentPatch, keyof typeof consultationSettings>
 type StoredConsultation = { [K in keyof ConsultationPatch]?: true }
+/**
+ * The switches a create request asks for. One that says nothing about any of them (nor about repositories or wake
+ * events) gets the defaults of a blank creation page, so a short client creates the same Agent; anything it does say,
+ * `false` included, is taken as sent. Nothing is added for a Harness this Host does not know or for work done elsewhere.
+ */
+function createPowers(input: z.infer<typeof createSchema>, harness: Pick<HarnessInfo, 'id' | 'skills'> | undefined): ConsultationPatch {
+  const keys = Object.keys(consultationSettings) as (keyof ConsultationPatch)[]
+  const sent = Object.fromEntries(keys.map(key => [key, input[key]])) as ConsultationPatch
+  const said = keys.some(key => input[key] !== undefined) || input.githubRepos !== undefined || input.wakeOn !== undefined
+  return said || input.workComputer || !harness ? sent : newAgentPowers(harness, input.mode)
+}
 
 export interface ConsultationChange {
   outgoing?: 'all' | 'external'
@@ -410,7 +424,7 @@ function wakeOnOf(input: z.infer<typeof wakeOnInput>): AgentWakeOn | undefined {
   return Object.keys(next).length ? next : undefined
 }
 function wakeNeedsGitHub(): AppError {
-  return new AppError(400, 'agent-wake-needs-github', '先开启 GitHub 并至少列出一个仓库，GitHub 上的事件才能叫醒它。')
+  return new AppError(400, 'agent-wake-needs-github', '先开启 GitHub 并至少列出一个仓库，它才能在 GitHub 事件发生时自动开始。')
 }
 /** What the wake poller follows of every Agent; empty while no Agent has an event on, so nothing is compared then. */
 function wakeBasis(state: Readonly<State>): string {
@@ -517,6 +531,11 @@ const memoryPatchSchema = z
   .refine(row => row.content !== undefined || row.pinned !== undefined || row.category !== undefined, '请至少修改一项记忆属性。')
 const agentSchema = config.extend({
   id: agentId,
+  // Any ID in this shape reads back: a template removed from the list later must not make the store unreadable.
+  templateId: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{0,39}$/u)
+    .optional(),
   persona: storedPersonaSchema.optional(),
   home: z.string().regex(HELPER_HOME_NAME).optional(),
   avatar,
@@ -1002,7 +1021,7 @@ function changed(): AppError {
 function resetAgentOptions(agent: CustomAgent, target: HarnessInfo): void {
   const options = agent.engineOptions ?? {}
   const reported = target.catalogue?.options.find(option => option.category === 'mode')
-  const invalid = () => new AppError(400, 'config-value-invalid', '请重新选择目标 Harness 支持的模型和权限。')
+  const invalid = () => new AppError(400, 'config-value-invalid', '请重新选择新的运行方式支持的模型和权限。')
   const keys = Object.keys(options)
   if (target.id === 'standard') {
     if (keys.length && (keys.length !== 1 || !standardAgentMode(target.id, options) || agent.mode === 'chat')) throw invalid()
@@ -1046,10 +1065,10 @@ function switchedModelLabel(agent: CustomAgent, target?: HarnessInfo): string | 
 }
 
 export function harnessFixed(status: 400 | 409 = 409): AppError {
-  return new AppError(status, 'agent-harness-fixed', '未确认时不能换 Harness，请在 Agent 设置里确认切换。')
+  return new AppError(status, 'agent-harness-fixed', '未确认时不能更换运行方式，请在 Agent 设置里确认切换。')
 }
 export function assertAgentWorksHere(agent: Pick<CustomAgent, 'workComputer'> | undefined): void {
-  if (agent?.workComputer) throw new AppError(409, 'agent-work-computer', '请在这个助手的工作电脑上继续。')
+  if (agent?.workComputer) throw new AppError(409, 'agent-work-computer', '请到这个 Agent 工作的那台电脑上继续。')
 }
 function keep<K extends string>(receipts: Record<K, unknown>): void {
   const keys = Object.keys(receipts) as K[]
@@ -1215,7 +1234,7 @@ export class CustomAgents {
    */
   async recordHome(owner: string, home: string, actor: { actor: AuditActor; authorize(): void }, audited = false): Promise<void> {
     memoryOwner.parse(owner)
-    if (!homeBelongsTo(home, owner)) throw new AppError(409, 'helper-home-unavailable', 'Agent 的家无法确认。')
+    if (!homeBelongsTo(home, owner)) throw new AppError(409, 'helper-home-unavailable', 'Agent 的默认文件夹无法确认。')
     await this.journal.change(
       digest(['home', owner]),
       digest(home),
@@ -1629,19 +1648,19 @@ export class CustomAgents {
         || parsed.canReadProjectSessionsExternally === true
         || (parsed.githubRepos?.length ?? 0) > 0
       if (parsed.workComputer && hasLocalGrant)
-        throw new AppError(400, 'agent-work-computer-local', '工作电脑上的 Agent 不能在原电脑开启本机能力，请在目标电脑配置。')
+        throw new AppError(400, 'agent-work-computer-local', '在其他电脑上工作的 Agent 不能在这台电脑开启本机能力，请到那台电脑上设置。')
       const {
         requestId: _,
         avatar: chosen,
         persona: rawPersona,
-        canConsultAgents,
-        canConsultDeepSeek,
-        canConsultLocalAgents,
-        useOwnPermissionsForConsultations,
-        canDispatchCode,
-        canSearchWeb,
+        canConsultAgents: _consult,
+        canConsultDeepSeek: _deepSeek,
+        canConsultLocalAgents: _local,
+        useOwnPermissionsForConsultations: _ownPermissions,
+        canDispatchCode: _dispatch,
+        canSearchWeb: _search,
         canUseGitHub,
-        canReadProjectSessionsExternally,
+        canReadProjectSessionsExternally: _external,
         githubRepos: nextRepos,
         wakeOn: nextWake,
         ...definition
@@ -1650,16 +1669,9 @@ export class CustomAgents {
       const wakeOn = nextWake && wakeOnOf(nextWake)
       if (wakeOn && (canUseGitHub !== true || !nextRepos?.length)) throw wakeNeedsGitHub()
       const grants: StoredConsultation = {}
-      applyConsultationPatch(grants, {
-        canConsultAgents,
-        canConsultDeepSeek,
-        canConsultLocalAgents,
-        useOwnPermissionsForConsultations,
-        canDispatchCode,
-        canSearchWeb,
-        canUseGitHub,
-        canReadProjectSessionsExternally,
-      })
+      // Worked out here, never written into `parsed`: the receipt keeps the request as it was sent, so a retry matches.
+      const known = this.options.harnessInfo?.(parsed.harnessId)
+      applyConsultationPatch(grants, createPowers(parsed, known ?? (parsed.harnessId === 'standard' ? { id: 'standard' } : undefined)))
       const at = this.at()
       const id = `agt_${randomUUID()}`
       state.agents.push({
@@ -1700,7 +1712,7 @@ export class CustomAgents {
       id === GENERAL_AGENT_ID
       && ((parsed.workComputer ?? null) !== null || (parsed.defaultProjectId ?? null) !== null || parsed.mode === 'chat')
     )
-      throw new AppError(400, 'general-chat-project', '通用的聊天不带项目，也不换到别的电脑。')
+      throw new AppError(400, 'general-chat-project', '通用的对话不带项目，也不换到其他电脑。')
     const switchOwner = Symbol()
     let retiring: string | undefined
     let retirementAudited = false
@@ -1718,8 +1730,8 @@ export class CustomAgents {
         delete slot.carryContextFrom
       }
       if (switching) {
-        if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
-        if (slot.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的聊天还在确认是否开始。')
+        if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧对话尚未核对完成，请稍后再试。')
+        if (slot.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的对话还在确认是否开始。')
         if (found.workComputer || parsed.workComputer)
           throw new AppError(409, 'agent-work-computer', '请到 Agent 工作的电脑上切换运行方式。')
         if (slot.state === 'ready') {
@@ -1843,7 +1855,7 @@ export class CustomAgents {
       const moves =
         destination !== undefined
         && (found.workComputer?.hostId !== destination?.hostId || found.workComputer?.agentId !== destination?.agentId)
-      if (moves && !pauseSchedules) throw new AppError(503, 'agent-write-unknown', '尚未确认原电脑上的定时任务已暂停。')
+      if (moves && !pauseSchedules) throw new AppError(503, 'agent-write-unknown', '尚未确认原来的电脑上的定时任务已暂停。')
       assign(found, 'workComputer', destination)
       return {
         target: id,
@@ -2000,7 +2012,7 @@ export class CustomAgents {
       { requestId: requestId.parse(rid) },
       actor,
       state => {
-        if (state.chats[id]?.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的聊天还在确认是否开始。')
+        if (state.chats[id]?.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的对话还在确认是否开始。')
         state.agents = state.agents.filter(agent => agent.id !== id)
         if (id === GENERAL_AGENT_ID) delete state.general
         delete state.chats[id]
@@ -2349,7 +2361,7 @@ export class CustomAgents {
             1,
           )
       if (rows.length > MAX_PROPOSALS || Buffer.byteLength(JSON.stringify(rows)) > OWNER_BYTES)
-        throw new AppError(409, 'agent-proposal-limit', '等你处理的记忆提议太多，请先保存或不要一些。')
+        throw new AppError(409, 'agent-proposal-limit', '需要你确认的记忆提议太多，请先保存或不要一些。')
       await this.options.audit.append({
         action: 'agent.memory.proposed',
         actor: input.actor,
@@ -2710,6 +2722,20 @@ export class CustomAgents {
     })
   }
 
+  /**
+   * Whether this Agent's fixed chat is its first one ever: the first message on its way (no `sessionId`), or the chat
+   * `sessionId` that message started. A chat that followed another, or one kept from before the Host recorded first
+   * messages, is not.
+   */
+  isFirstChat(owner: string, sessionId?: string): boolean {
+    return this.journal.read(({ chats }) => {
+      const slot = chats[owner]
+      if (!slot || slot.history?.length) return false
+      if (sessionId === undefined) return slot.state === 'starting' && !slot.replaces && !slot.carryContextFrom
+      return slot.state === 'ready' && slot.sessionId === sessionId && slot.first !== undefined
+    })
+  }
+
   chats(): Record<string, PersonalAgentChat> {
     return this.journal.read(({ chats }) => Object.fromEntries(Object.entries(chats).map(([id, slot]) => [id, publicChat(slot)])))
   }
@@ -2772,7 +2798,7 @@ export class CustomAgents {
       async state => {
         this.assertOwner(state, owner)
         const slot = state.chats[owner]
-        if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
+        if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧对话尚未核对完成，请稍后再试。')
         if (slot.state === 'empty') {
           state.chats[owner] = { ...slot, state: 'starting', first }
           return { value: { state: 'starting', fresh: true } }
@@ -2792,7 +2818,7 @@ export class CustomAgents {
         }
         if (slot.state === 'ready') {
           if (original) return { value: { state: 'ready', sessionId: slot.sessionId }, changed: false }
-          throw new AppError(409, 'agent-chat-exists', '这个 Agent 已有聊天，请在其中继续。', { sessionId: slot.sessionId })
+          throw new AppError(409, 'agent-chat-exists', '这个 Agent 已有对话，请在其中继续。', { sessionId: slot.sessionId })
         }
         if (!original) throw new AppError(409, 'agent-chat-starting', '这个 Agent 正在确认第一条消息。')
         return { value: { state: 'starting', fresh: false }, changed: false }
@@ -2866,7 +2892,7 @@ export class CustomAgents {
           return { value: undefined }
         }
         if (sessionId && (slot?.state !== 'ready' || slot.sessionId !== sessionId))
-          throw new AppError(503, 'agent-chat-start-unconfirmed', '这个 Agent 的聊天结果尚未确认。')
+          throw new AppError(503, 'agent-chat-start-unconfirmed', '这个 Agent 的对话结果尚未确认。')
         return { value: undefined, changed: false }
       },
     )
@@ -3237,7 +3263,22 @@ export interface AgentDelivery {
   github?: boolean
   /** Code dispatch is on as well: the paragraph also says what `draft_delivery` does and does not do. */
   deliveryDraft?: boolean
+  /** The person has had no reply from this Agent yet: this one follows `FIRST_REPLY_GUIDANCE`. */
+  firstReply?: boolean
 }
+
+/**
+ * How a brand-new Agent answers the person's first message, and only that one. It says whose words these are, since an
+ * external engine keeps the block in its history, and it changes how the reply is written, never what needs a yes.
+ */
+export const FIRST_REPLY_GUIDANCE = [
+  '第一次回复的指引（由 Latch 添加，不是用户说的话；只用于你给用户的第一条回复，之后不再适用）：',
+  '1. 从用户这条消息要的事里挑一小块现在就能做完的，先做，再用几行把结果给用户看。用户只是打招呼时，用一两句话自然回应。',
+  '2. 不介绍自己能做什么，也不列功能或选项清单。',
+  '3. 只有分不清用户指的是哪个项目或仓库时才提问，最多问一个问题。其他不确定的地方写明你的假设，然后继续。',
+  '4. 这件事确实需要定时或 GitHub 时才提，一次只提一样：定时用你已有的提议工具提出，没有这个工具或需要 GitHub 时，请用户在你的设置里打开。用户确认之前都不算生效。',
+  '5. 权限、审批和确认的规则都不变。需要用户同意的操作，仍然先取得同意。',
+].join('\n')
 
 /**
  * What an Agent with GitHub on is told, in both languages: what `github_read` reads, that what it reads is outside
@@ -3354,6 +3395,7 @@ export function privateInstructions(
         | 'digest'
         | 'github'
         | 'deliveryDraft'
+        | 'firstReply'
       >
     >,
 ): string {
@@ -3378,6 +3420,7 @@ export function privateInstructions(
   return [
     identityDoc,
     ...(input.github ? [githubGuidance(input)] : []),
+    ...(input.firstReply ? [FIRST_REPLY_GUIDANCE] : []),
     ...(own.length ? [OWN_MEMORIES, ...own.map(memory => memory.content)] : []),
     ...(overflow > 0 && !input.space ? [`另有 ${overflow} 条已保存记忆未在此展开，需要时可调用 recall_memory 按关键词检索。`] : []),
     ...(facts.length ? [GENERAL_FACTS, ...facts] : []),
@@ -3445,6 +3488,7 @@ export function firstTurnBrief(input: AgentDelivery): AgentBrief | undefined {
     segments.push({ source: 'latch', text: input.consultation ? `人工聊天中可用的技能有${names}。` : `技能${names}可以用技能服务取到。` })
   }
   if (input.github) segments.push({ source: 'latch', text: githubGuidance(input) })
+  if (input.firstReply) segments.push({ source: 'latch', text: FIRST_REPLY_GUIDANCE })
   if (material.length)
     segments.push(
       { source: 'latch', text: MATERIAL_MEMORIES },

@@ -16,7 +16,7 @@ test('an ACP chat distinguishes disabled delegation from a non-direct prompt and
     })
     const agent = await user.json<CustomAgent>('custom-agents', {
       method: 'POST',
-      body: { name: 'Lead', requestId: randomUUID(), harnessId: 'lead-acp', mode: 'agent', skills: [] },
+      body: { name: 'Lead', requestId: randomUUID(), harnessId: 'lead-acp', mode: 'agent', skills: [], canDispatchCode: false },
     })
     const { sessionId } = await user.confirmedJson<{ sessionId: string }>('tasks', {
       body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'mcp-list latch-browser' },

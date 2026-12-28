@@ -115,7 +115,7 @@ import { SessionReviews } from './session-reviews.ts'
 import { AgentRoomStore, ROOM_ENTER_WORKTREE_TOOL } from './agent-rooms.ts'
 import { AgentChatPreviews } from './agent-chat-preview.ts'
 import { computerDirectory } from './computer-directory.ts'
-import { withChatHistory, AgentPlans, canPropose } from './agent-plans.ts'
+import { withChatHistory, AgentPlans, canPropose, FIRST_REPLY_TRIES, firstReplyPending } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
 import { agentDigest } from './agent-digest.ts'
 import { resultContent, sessionOwner as taskOwner } from './agent-activity.ts'
@@ -22074,6 +22074,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'run')
         const prompt = fork ? fork.text + (input.prompt || '请接着这个会话继续。') : input.prompt
         const startScope = withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope
+        // Only the person's own first message to an Agent nobody has talked with; never another Agent, a schedule, an
+        // event, a plugin, a room or a planning turn.
+        const firstReply =
+          customAgentId !== undefined
+          && !generalChat
+          && consultationTurns.isPersonPrompt(customAgentId, input.requestId)
+          && !agentConsultation
+          && !outsideStart
+          && !pageStart
+          && !seed
+          && !fork
+          && !edited
+          && !input.autoTeam
+          && codeContext === undefined
+          && customAgents.isFirstChat(customAgentId)
         // A session that names no Agent carries no Agent's instructions or memories at all.
         const roomAgentContext: AgentExecutionContext | undefined = roomMemberStart
           ? (() => {
@@ -22111,7 +22126,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ?? (generalChat
             ? agentPlans.generalChatContext(harnessId, startScope)
             : customAgentId
-              ? agentPlans.agentContext(customAgentId, harnessId, startScope, agentConsultation === 'text-only')
+              ? agentPlans.agentContext(customAgentId, harnessId, startScope, agentConsultation === 'text-only', firstReply)
               : undefined)
           ?? (fork && privateSession(fork.source)
             ? { instructions: '', revision: sha256Hex(canonicalJson(['fork', fork.source.id])) }
@@ -23248,6 +23263,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const sessionHarness = await hub!.harnessOf(id)
       await rereadOutdated(sessionHarness)
       refuseOutdated(sessionHarness)
+      const firstReply =
+        !projectTurn
+        && !withoutPrivateContext
+        && !carriesOutsideContent
+        && !unattended
+        && !input.teamRequest
+        && !input.autoTeam
+        && !input.freshContext
+        && (await awaitsFirstReply(id, input.requestId))
       const harnessId = sessionHarness,
         liveSync: { commit?: () => void } = {},
         agentTurn =
@@ -23258,6 +23282,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope,
             input.freshContext,
             liveSync,
+            firstReply,
           ),
         attachmentModel = input.model ?? agentTurn?.defaultModel,
         attachments = await promptAttachments(
@@ -23480,6 +23505,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!context || !model) throw queueContextChanged()
       return { binding: context.revision, model, agentContext: context }
     }
+    /**
+     * Whether the person's message `requestId` continues an Agent's first chat in which no reply has finished yet: the
+     * earlier tries failed or were stopped, so `FIRST_REPLY_GUIDANCE` still holds. Only for an engine that is told its
+     * context each turn; one that keeps the first-turn block already has it. Gives up after a few tries.
+     */
+    async function awaitsFirstReply(sessionId: string, requestId: string): Promise<boolean> {
+      const owner = hub!.agentOf(sessionId)?.customAgentId
+      if (!owner || !consultationTurns.isPersonPrompt(owner, requestId) || !customAgents.isFirstChat(owner, sessionId)) return false
+      const { runOutcome, harnessId } = await hub!.summary(sessionId)
+      if (!runOutcome || runOutcome === 'completed' || hub!.info(harnessId)?.agentContext !== 'private') return false
+      return firstReplyPending((await hub!.detailRows(sessionId, { recentDirectTurns: FIRST_REPLY_TRIES })).messages)
+    }
     /** What this turn of a session sends: an engine that got the first-turn block keeps it in its own history. */
     function turnContext(
       sessionId: string,
@@ -23487,6 +23524,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       dataScope: DataScope | undefined,
       freshContext = false,
       liveSync?: { commit?: () => void },
+      firstReply = false,
     ): AgentExecutionContext | undefined {
       const contextKind = hub!.info(harnessId)?.agentContext
       const roomTurn = roomTurnInput.getStore()
@@ -23520,7 +23558,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       try {
         const context = isGeneral
           ? agentPlans.generalChatContext(harnessId, dataScope)
-          : agentPlans.agentContext(owner.customAgentId, harnessId, dataScope)
+          : agentPlans.agentContext(owner.customAgentId, harnessId, dataScope, false, firstReply)
         if (!context) return undefined
         if (freshContext && contextKind === 'first-turn') {
           const apply = agentPlans.prepareSessionLiveSync(owner.customAgentId, harnessId, dataScope)

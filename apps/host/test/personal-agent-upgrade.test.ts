@@ -121,7 +121,7 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
 
     const agent = await user.json<CustomAgent>('custom-agents', {
       method: 'POST',
-      body: { name: 'Coordinator', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [] },
+      body: { name: 'Coordinator', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [], canDispatchCode: false },
     })
 
     // Without canDispatchCode, tools are not offered.

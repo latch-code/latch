@@ -111,7 +111,7 @@ type User = Awaited<ReturnType<TestHost['enroll']>>
 async function agentWith(user: User, name: string, switches: { dispatch?: boolean; github?: boolean }): Promise<CustomAgent> {
   const agent = await user.json<CustomAgent>('custom-agents', {
     method: 'POST',
-    body: { name, requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [] },
+    body: { name, requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [], canDispatchCode: false },
   })
   if (!switches.dispatch && !switches.github) return agent
   return user.json<CustomAgent>(`custom-agents/${agent.id}`, {
@@ -318,7 +318,7 @@ test('through the ACP tool gateway: listed only with both switches, and a draft 
   })
   const agent = await user.json<CustomAgent>('custom-agents', {
     method: 'POST',
-    body: { name: 'Lead', requestId: randomUUID(), harnessId: 'draft-acp', mode: 'agent', skills: [] },
+    body: { name: 'Lead', requestId: randomUUID(), harnessId: 'draft-acp', mode: 'agent', skills: [], canDispatchCode: false },
   })
   const lastReply = async (sessionId: string) =>
     (await user.json<TaskDetail>(`tasks/${sessionId}`)).messages.findLast(message => message.role === 'assistant')?.text ?? ''

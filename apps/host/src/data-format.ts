@@ -20,7 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  // Who answers a room message by default (12) follows project decisions, delivery evidence and governance (11).
+  // Rooms record who answers by default and Agents name the role template they came from (12); project governance is
+  // 11, room reminders 10, chat history 9.
   revision: 12,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
