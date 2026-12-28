@@ -1060,12 +1060,11 @@ describe('the topic header', () => {
     }
     const html = frame(quiet as never)
     const hint = html.match(/<span class="agent-frame-about">([^<]*)<\/span>/u)?.[1]
-    expect(hint).toContain('熟活直接做')
     expect(hint).toContain('09:30')
     expect(hint).toContain('由 GitHub 事件开始 · example/docs CI')
-    // At rest the one word says nobody pressed for this. The link, the schedule and the level are not in the row.
+    // At rest the one word says nobody pressed for this. The link and the schedule are not in the row.
     expect(html).toMatch(/class="agent-frame-actions"><span class="ui-status-word"[^>]*>由 GitHub 事件开始/u)
-    for (const gone of ['agent-dispatch-note', 'agent-wake-chip', 'agent-schedule-chip', '查看本次依据']) expect(html).not.toContain(gone)
+    for (const gone of ['agent-wake-chip', 'agent-schedule-chip', '查看本次依据']) expect(html).not.toContain(gone)
     // A phone's second line says it in full.
     expect(frame({ ...quiet, phone: true } as never)).toContain('class="agent-frame-topic">由 GitHub 事件开始 · example/docs CI')
     // Work under way is the word instead: there is only ever one.
@@ -1077,6 +1076,29 @@ describe('the topic header', () => {
     } as never)
     expect(said(running)).toHaveLength(1)
     expect(running.match(/class="agent-frame-actions">.*?由 GitHub 事件开始/u)).toBeNull()
+  })
+
+  it('marks repeat work it starts unasked by its glyph alone on every width, and not one that always asks', () => {
+    const at = (mode: 'smart' | 'always', phone: boolean) => {
+      const agents = [agent('man', '小满', { canDispatchCode: true, dispatchPreferences: { mode } })]
+      return frame({
+        snapshot: { ...snapshot([topic('m1', 'man', 9)], agents), device, automations: [] },
+        catalog: {
+          features: { agentMentions: true },
+          harnesses: [{ id: 'standard', skills: true, status: 'ready', modes: ['agent'] }],
+        },
+        phone,
+      } as never)
+    }
+    for (const phone of [false, true]) {
+      const mark = at('smart', phone).match(/<button[^>]*agent-dispatch-note[^>]*>.*?<\/button>/u)?.[0]
+      expect(mark).toContain('is-neutral')
+      expect(mark).toContain('aria-label="熟活直接做：说明"')
+      expect(mark).toContain('title="熟活直接做"')
+      expect(mark).toContain('data-icon-only=""')
+      expect(mark).not.toContain('agent-dispatch-note-words')
+      expect(at('always', phone)).not.toContain('agent-dispatch-note')
+    }
   })
 
   it('keeps the amber mark of work it dispatches unasked in the header on every width', () => {

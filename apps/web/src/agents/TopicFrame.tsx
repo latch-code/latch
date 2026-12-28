@@ -201,7 +201,6 @@ export function TopicFrame({
   // Quiet facts of the conversation are one press away in the profile, and the way in says which there are.
   const inProfile = canReadProfile
     ? [
-        dispatches?.tone === 'neutral' && dispatches.words,
         shell.catalog?.features?.automations
           && schedules.length > 0
           && (schedules.length === 1 && schedules[0]!.enabled ? scheduleWords(schedules[0]!.schedule) : COPY.schedules(schedules.length)),
@@ -218,12 +217,16 @@ export function TopicFrame({
       word={word ?? started}
       unavailable={unavailable}
       note={
-        // Work it dispatches without asking stays said here on every width. A quieter level is in the profile.
-        dispatches?.tone === 'warn' || (phone && orphanSource) ? (
+        // Work it may dispatch without asking stays marked here on every width: in words when it never asks.
+        dispatches || (phone && orphanSource) ? (
           <>
             {permission}
-            {dispatches?.tone === 'warn' && (
-              <DispatchNote mark={dispatches} onSettings={canReadProfile ? () => shell.openProfile(owner, 'dispatch') : undefined} />
+            {dispatches && (
+              <DispatchNote
+                compact
+                mark={dispatches}
+                onSettings={canReadProfile ? () => shell.openProfile(owner, 'dispatch') : undefined}
+              />
             )}
             {phone && orphanSource}
           </>

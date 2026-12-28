@@ -217,12 +217,21 @@ function DispatchNoteDetail({ mark, onSettings }: { mark: DispatchMark; onSettin
 }
 
 /**
- * How far the Agent goes on code work without a task card first (agents/dispatchLevels.ts): 「派活不先问你」 amber, beside
- * its permission note in the header on every width; 「熟活直接做」 neutral, in the profile only. What the level does, and
- * what always stays a person's press, is behind it.
+ * How far the Agent goes on code work without a task card first (agents/dispatchLevels.ts), in the profile and beside its
+ * permission note in the header: 「派活不先问你」 amber, with its words on every width; 「熟活直接做」 neutral, in the header
+ * (`compact`) its glyph alone. What the level does, and what always stays a person's press, is behind it.
  */
-export function DispatchNote({ mark, onSettings }: { mark: DispatchMark; onSettings?: (() => void) | undefined }) {
+export function DispatchNote({
+  mark,
+  compact = false,
+  onSettings,
+}: {
+  mark: DispatchMark
+  compact?: boolean
+  onSettings?: (() => void) | undefined
+}) {
   const warn = mark.tone === 'warn'
+  const glyph = compact && !warn
   return (
     <Popover
       label={COPY.detailOf(mark.words)}
@@ -237,8 +246,9 @@ export function DispatchNote({ mark, onSettings }: { mark: DispatchMark; onSetti
           className={`agent-dispatch-note agent-boundary-trigger is-${mark.tone}`}
           data-lock={warn ? '' : undefined}
           aria-label={COPY.detailOf(mark.words)}
+          data-icon-only={glyph ? '' : undefined}
           title={warn ? undefined : mark.words}>
-          <span className="agent-dispatch-note-words">{mark.words}</span>
+          {!glyph && <span className="agent-dispatch-note-words">{mark.words}</span>}
         </Button>
       )}>
       <DispatchNoteDetail mark={mark} onSettings={onSettings} />
