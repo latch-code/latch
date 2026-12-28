@@ -397,11 +397,23 @@
     --rail-hit: 44px;
   }
 }
-/* Only transform the list. Interpolating the grid would reflow the full conversation on each animation frame. */
+/*
+ * Only transform the list. Interpolating the grid would reflow the full conversation on each animation frame, and so
+ * would sliding the stage under its title row: the column, the stage and its head land in the same frame.
+ */
 .v3-frame[data-sidebar-toggled],
-.v3-frame[data-sidebar-toggled] :is(.titlebar-lead, .sidebar-resize),
-.v3-frame[data-sidebar-toggled] > .titlebar:not([data-embedded])::before {
+.v3-frame[data-sidebar-toggled] :is(.titlebar-lead, .sidebar-resize, .inspector-column, .inspector-resize),
+.v3-frame[data-sidebar-toggled] > .titlebar:not([data-embedded])::before,
+.v3-frame[data-sidebar-toggled] > :is(.workspace, .workbench-home, .agents-page),
+.v3-frame[data-sidebar-toggled] > .workspace > .workspace-view > .topbar {
   transition: none;
+}
+/* The list comes back in a short step, not across the column it already fills. */
+.v3-frame:not([data-view='board']) > .sidebar > .sidebar-body {
+  transition-duration: var(--m-enter);
+}
+.v3-frame[data-sidebar='collapsed']:not([data-preview-space], [data-view='board']) > .sidebar > .sidebar-body {
+  transform: translateX(calc(-1 * var(--sp-8)));
 }
 
 .pj-room-entry {
