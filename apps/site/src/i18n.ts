@@ -191,13 +191,13 @@ const en = {
   orchestra: {
     eyebrow: 'Personal Agents × Rooms × Every Computer',
     title: 'Personal Agents with a pulse, working together in one room.',
-    body: 'Pick from nine scenario templates and 32 expressive 11×11 dot-matrix companions, @mention teammates across Mac and Linux in one room, and ship from interactive cards.',
+    body: 'Pick from nine role templates and 32 expressive 11×11 dot-matrix companions, @mention teammates across Mac and Linux in one room, and ship from interactive cards.',
     modesLabel: 'Explore how Personal Agents work',
     modes: [
       {
         id: 'studio',
         badge: '01 · Persona & memory',
-        title: '9 scenario templates & 32 matrix companions',
+        title: '9 role templates & 32 matrix companions',
         body: 'Each Personal Agent carries persistent memory, schedules, and personal skills. Click any companion on the stage to inspect its setup.',
       },
       {
@@ -301,7 +301,7 @@ const en = {
       askAuthor: 'Mochi & Hoot will answer together',
       askText: 'wire delta-v2 streaming, run the 2,001-turn Linux benchmark, and prepare the release diff.',
       m1Author: 'Mochi',
-      m1Relay: 'picked up from Hoot · Studio Mac',
+      m1Relay: 'Relayed by Hoot · Studio Mac',
       m1Text: 'In-place crash recovery verified. Opening the benchmark interactive view side by side:',
       cardTitle: 'v0.2 streaming & long-session benchmark',
       cardTag: 'Interactive view · MCP App',
@@ -311,7 +311,7 @@ const en = {
         { label: 'Regression suite', value: '42 / 42', note: '↗ 100% passed' },
       ],
       dispatchTitle: 'Parallel work · 2 tasks across 2 computers · All done',
-      dispatchAction: '✨ Synthesize',
+      dispatchAction: '✨ Summarize results',
       dispatchRows: [
         { who: 'Mochi', host: 'This Mac', diff: '2f +94 -12', state: 'Done · View diff ›' },
         { who: 'Kaito', host: 'SSH · Linux gpu-01', diff: '1f +54 -10', state: 'Done · View process ›' },
@@ -410,7 +410,7 @@ const en = {
         tab: 'My Agents',
         title: 'Personal Agents, chat rooms, and interactive replies.',
         body: 'Create Agents from nine built-in templates and 32 dot-matrix companions with memory and personal skills. Collaborate in multi-Agent rooms with @mentions and interactive charts or MCP Apps, dispatch worktree code tasks, and ship drafted PRs.',
-        alt: 'Latch New Agent creation screen showing nine built-in scenario templates, category filters, and expressive dot-matrix companion avatars in the sidebar.',
+        alt: 'Latch New Agent creation screen showing nine built-in role templates, category filters, and expressive dot-matrix companion avatars in the sidebar.',
       },
       board: {
         tab: 'Board',
@@ -722,7 +722,7 @@ const zh: Copy = {
     alsoLink: 'iPhone 和 iPad',
     alsoB: '。Windows 与 Android 版即将推出。',
     film: 'Latch 工作中：Mac 上一队 Agent，iPhone 上一次批准',
-    chapters: { ask: '提出需求', team: '团队并行', needs: '等你处理', allow: '手机上允许', done: '交回结果' },
+    chapters: { ask: '提出需求', team: '团队并行', needs: '需要你', allow: '手机上允许', done: '交回结果' },
     steps: '演示的步骤',
     hint: '点「Allow」',
     play: '播放演示',
@@ -731,7 +731,7 @@ const zh: Copy = {
     allow: '在手机上允许',
     macAlt: {
       running: 'Mac 全屏的 Latch：「Review offline drafts」会话把工作分给三个成员，都在运行。',
-      needs: 'Mac 上的 Latch：Draft storage 和 Reconnect sync 已完成，Recovery tests 等你处理。',
+      needs: 'Mac 上的 Latch：Draft storage 和 Reconnect sync 已完成，Recovery tests 需要你处理。',
       done: 'Mac 上的 Latch：三个成员都已完成，工作已交回，列出了各自的结果。',
     },
     phoneAlt: {
@@ -749,21 +749,21 @@ const zh: Copy = {
   },
   orchestra: {
     eyebrow: '我的 Agent × 协作聊天室 × 全电脑同栏',
-    title: '有生命感的个人 Agent，\u200b群聊接力、出图与交付。',
+    title: '有生命感的个人 Agent，\u200b聊天室接力、出图与交付。',
     body: '从 9 个内置模板与 32 款 11×11 点阵伙伴创建你的 AI 队友，在多 Agent 聊天室跨 Mac 与 Linux @接力、直接输出交互图表并起草 PR。',
     modesLabel: '切换查看个人 Agent 的三种协作方式',
     modes: [
       {
         id: 'studio',
         badge: '01 · 模板与点阵伙伴',
-        title: '9 大场景模板与 32 款点阵伙伴',
+        title: '9 大角色模板与 32 款点阵伙伴',
         body: '每位个人 Agent 自带持久记忆、定时计划与专属技能。点击右侧任意点阵伙伴，实时预览它的职责配置。',
       },
       {
         id: 'room',
         badge: '02 · 聊天室与互动卡片',
         title: '多 Agent 聊天室与交互式视图',
-        body: '最多 8 位 Agent 在同一个房间 @自动接力（闲聊零开销、编码按需建工作树），直接回复原生图表、MCP Apps 与一键 PR 草稿。',
+        body: '最多 8 位 Agent 在同一个聊天室 @自动接力（闲聊零开销、编码按需建工作树），直接回复原生图表、MCP Apps 与一键 PR 草稿。',
       },
       {
         id: 'computers',
@@ -778,7 +778,7 @@ const zh: Copy = {
       pickLabel: '点击切换点阵伙伴预览',
       memoryLabel: '记忆与专属技能',
       scheduleLabel: '触发时机',
-      templatesLabel: '9 个内置场景模板',
+      templatesLabel: '9 个内置角色模板',
     },
     companions: [
       {
@@ -788,8 +788,8 @@ const zh: Copy = {
         role: '核心架构守护',
         harness: 'Claude Code · Studio Mac',
         schedule: '@提及 与 PR 开启时',
-        skills: ['模块边界检查', '架构决策记忆', '多仓工作树派发'],
-        summary: '守护模块依赖边界，审阅关键 diff，并按职责范围派发独立工作树会话。',
+        skills: ['模块边界检查', '架构决策记忆', '多仓工作树派活'],
+        summary: '守护模块依赖边界，审阅关键 diff，并按职责范围派活到独立工作树。',
       },
       {
         icon: 'shiba' as const,
@@ -845,12 +845,12 @@ const zh: Copy = {
     templates: ['研发统筹', 'PR 审阅', 'CI 值班', '每日简报', '资料调研', 'Issue 分拣', '发版跟进', '依赖升级', '值班记录'],
     room: {
       title: 'Fieldnotes 0.2 发布室',
-      groupTag: '群',
+      groupTag: '聊天室',
       badge: '3 位成员 · 跨 2 台电脑 · ◫ 分栏视图',
       askAuthor: '小满、老周 同时回应',
       askText: '接入 delta-v2 增量同步，在 Linux 跑完 2,001 轮压测并汇总改动。',
       m1Author: '小满',
-      m1Relay: '接 老周 的交接 · Studio Mac',
+      m1Relay: '接 老周 的接力 · Studio Mac',
       m1Text: '已补齐断线原地恢复测试，压测交互视图可一键在右侧分栏展开：',
       cardTitle: 'v0.2 增量同步与长会话压测',
       cardTag: '交互视图 · MCP App',
@@ -860,7 +860,7 @@ const zh: Copy = {
         { label: '回归测试套件', value: '42 / 42', note: '↗ 100% 全部绿灯' },
       ],
       dispatchTitle: '并行协作 · 2 项任务 · 跨 2 台电脑 · 全部完成',
-      dispatchAction: '✨ 汇总交接',
+      dispatchAction: '✨ 汇总结果',
       dispatchRows: [
         { who: '小满', host: '这台电脑', diff: '2f +94 -12', state: '已完成 · 查看改动 ›' },
         { who: '小鲸', host: 'SSH · Linux gpu-01', diff: '1f +54 -10', state: '已完成 · 查看过程 ›' },
@@ -958,14 +958,14 @@ const zh: Copy = {
       agents: {
         tab: '我的 Agent',
         title: '个人 Agent、协作聊天室与\u200b互动视图。',
-        body: '从 9 个内置模板与 32 款点阵伙伴创建带记忆与专属技能的个人 Agent。可在多 Agent 聊天室 @接力讨论、分栏查看交互图表与 MCP Apps，派出代码任务并一键交付 PR。',
-        alt: 'Latch 新建个人 Agent 界面，展示 9 个内置场景模板、类别筛选与侧栏中的点阵伙伴头像。',
+        body: '从 9 个内置模板与 32 款点阵伙伴创建带记忆与专属技能的个人 Agent。可在多 Agent 聊天室 @接力讨论、分栏查看交互图表与 MCP Apps，派活写代码并一键交付 PR。',
+        alt: 'Latch 新建个人 Agent 界面，展示 9 个内置角色模板、类别筛选与侧栏中的点阵伙伴头像。',
       },
       board: {
         tab: '看板',
         title: 'Mac、iPhone 与 iPad\u200b统一看板。',
-        body: 'Agent 提议、待办及其关联会话、独立 Code 与定时会话汇总在同一块看板，全设备按项目、优先级、标签或来源一致筛选。',
-        alt: '看板视图：等你处理、进行中、待交付和已结束几列，摆满会话卡片。',
+        body: 'Agent 提议、待办及其关联会话、独立的 Code 会话与定时任务汇总在同一块看板，全设备按项目、优先级、标签或来源一致筛选。',
+        alt: '看板视图：需要你、进行中、待交付和已结束几列，摆满会话卡片。',
       },
       models: {
         tab: '账号与模型',
@@ -1047,7 +1047,7 @@ const zh: Copy = {
       },
     ],
     alts: [
-      'iPhone App 的统一原生看板（「会话 | 看板」）：顶部状态胶囊、筛选与多列切换，同屏展示等你处理、进行中与未开始的待办、关联会话与标签。',
+      'iPhone App 的统一原生看板（「会话 | 看板」）：顶部状态胶囊、筛选与多列切换，同屏展示需要你处理、进行中与未开始的待办、关联会话与标签。',
       'iPhone App 里，Codex 请求修改一个文件，下面是更多、拒绝与允许。',
       'iPhone 的额度与用量页显示 Claude Agent、Codex 等各账号已用的套餐窗口百分比与重置时间。',
     ],

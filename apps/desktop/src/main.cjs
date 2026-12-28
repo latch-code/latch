@@ -215,7 +215,7 @@ const desktopLocale = createLocale(app.getPath('userData'), () => app.getPreferr
 const NATIVE_COPY = defineCopy(
   {
     chooseConnectionFile: '选择连接文件',
-    newWorkAgent: '在这台电脑新建助手…',
+    newWorkAgent: '在这台电脑新建 Agent…',
     exportDiagnostics: '导出诊断',
     workbenchUnavailable: '工作台未能打开',
     reloadWorkbench: '重新载入',
@@ -224,7 +224,7 @@ const NATIVE_COPY = defineCopy(
   },
   {
     chooseConnectionFile: 'Choose connection file',
-    newWorkAgent: 'Create an assistant on this computer…',
+    newWorkAgent: 'Create an Agent on this computer…',
     exportDiagnostics: 'Export diagnostics',
     workbenchUnavailable: 'The workbench could not open',
     reloadWorkbench: 'Reload',
@@ -1947,11 +1947,15 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
                   : english
                     ? 'Project: Default workspace'
                     : '项目：默认目录',
-                folderName ? (english ? `Folder: ${visible(folderName)}` : `启动目录：${visible(folderName)}`) : '',
+                folderName ? (english ? `Folder: ${visible(folderName)}` : `文件夹：${visible(folderName)}`) : '',
                 repoKey ? visible(repoKey) : '',
                 branch || commit ? [branch ? visible(branch) : '', commit ? `@${visible(commit)}` : ''].filter(Boolean).join(' ') : '',
                 harnessName ? `Harness: ${visible(harnessName)}` : '',
-                useWorktree ? (english ? 'New Git worktree from verified target HEAD' : '从已核验的目标机 HEAD 新建独立 Git 工作树') : '',
+                useWorktree
+                  ? english
+                    ? 'New Git worktree from verified target HEAD'
+                    : '从接手的电脑上已核验的 HEAD 新建独立 Git 工作树'
+                  : '',
               ]
                 .filter(Boolean)
                 .join(' · ')

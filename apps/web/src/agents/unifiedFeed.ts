@@ -22,7 +22,7 @@ export const UNIFIED_COPY = defineCopy(
     collapsePins: '收起',
     yesterday: '昨天',
     you: '你',
-    roomGroupBadge: '群',
+    roomGroupBadge: '聊天室',
     roomEmpty: '暂无消息',
     roomRunningSingle: (name: string) => `${name} 正在回复…`,
     roomRunningMulti: (count: number) => `${count} 位成员并行回复中…`,

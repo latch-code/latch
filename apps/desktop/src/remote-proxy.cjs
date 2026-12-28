@@ -161,7 +161,7 @@ const REVOKED_PAGE = defineCopy(
 const UI_MISMATCH_PAGE = defineCopy(
   {
     desktopTooOld: '这台电脑上的 Latch 服务协议版本较新，请先更新这台 Mac 上的 Latch 桌面端。',
-    localUiMissing: '本机 Latch 桌面端缺少工作区页面资源，请重新安装或构建桌面端。',
+    localUiMissing: '本机 Latch 桌面端缺少工作台页面资源，请重新安装或构建桌面端。',
   },
   {
     desktopTooOld: 'This computer runs a newer Latch API protocol. Update Latch on this Mac first.',

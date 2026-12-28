@@ -363,7 +363,7 @@ const unavailableAgent = () => refusal(409, 'work-computer-unavailable', '那台
 // What this Mac can say without naming anything of the other computer's roster: that it does not answer, what this
 // device may do there by its own grant, and whether that Latch knows work computers at all.
 const offlineWorkComputer = () => refusal(409, 'work-computer-offline', '绑定的电脑现在连不上。')
-const noWorkAccess = () => refusal(403, 'work-computer-access', '这台 Mac 在那台电脑上缺少查看、运行权限或全部数据范围。')
+const noWorkAccess = () => refusal(403, 'work-computer-access', '这台 Mac 在那台电脑上缺少查看或运行权限，或不能查看全部数据。')
 const outdatedWorkComputer = () => refusal(409, 'work-computer-outdated', '那台电脑上的 Latch 不支持绑定到其他电脑。')
 
 /** Why an answering computer offers no assistants to this device; one that is deleted, unavailable or bound stays "unavailable". */

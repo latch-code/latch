@@ -154,18 +154,18 @@ type PushAttention = 'approval' | 'question' | 'completed' | 'failed'
 
 function closedAlertBody(attention: PushAttention, detail: string | undefined): string {
   if (attention === 'approval') {
-    if (detail === 'elevated') return '有一个高风险审批等你确认，解锁后查看。'
+    if (detail === 'elevated') return '有一个高风险审批需要你确认，解锁后查看。'
     if (detail === 'plan-approval') return '实现方案已就绪，解锁后确认。'
     if (detail === 'proposal-ready') return '团队分工草案待确认，解锁后查看。'
-    return '有审批等你处理，解锁后查看。'
+    return '有审批需要你处理，解锁后查看。'
   }
   if (attention === 'question') {
     if (detail === 'stuck') return '一个会话遇到阻塞，点按处理。'
-    return 'Agent 有问题等你回答。'
+    return 'Agent 有问题需要你回答。'
   }
   if (attention === 'completed') {
     if (detail === 'schedule-result') return '定时任务已完成，点按查看结果。'
-    if (detail === 'team-ready') return '团队本轮已完成汇总，点按查看结果。'
+    if (detail === 'team-ready') return '团队本轮已完成汇总，点按查看。'
     if (detail === 'pr-feedback') return 'PR 有新反馈，点按查看。'
     return '一个会话已完成，点按查看结果。'
   }
