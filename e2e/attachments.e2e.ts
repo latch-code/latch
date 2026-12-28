@@ -1479,9 +1479,9 @@ describe('the attach button and @ on every Harness', () => {
           await permission.getByRole('button', { name: '关闭', exact: true }).click()
           await permission.waitFor({ state: 'hidden' })
         }
-        // A browser on the work scope: @ says so instead of staying silent.
+        // A browser on the work scope: the line offers sessions at @ and no files, and @ says so instead of staying silent.
         const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-        expect(await input.getAttribute('aria-placeholder')).toBe('输入消息 · / 选择命令')
+        expect(await input.getAttribute('aria-placeholder')).toBe('输入消息 · @ 引用会话 · / 选择命令')
         await input.fill('看看 @app')
         await page
           .getByRole('listbox', { name: '引用项目文件', exact: true })

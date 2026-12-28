@@ -132,12 +132,16 @@ it('opens a 待办 inside 看板 with its sessions, starts another, brings a rep
     ).sessionId
     await expect.poll(async () => (await summaryOf(loose))?.status, { timeout: 20_000 }).toBe('idle')
 
-    // The session's header names its 待办; the name opens the 待办's page in 看板, with no sidebar.
+    // The 待办's card on 看板 opens its page there, with no sidebar. The name in a session's header leads to the task on
+    // its project's page instead, which project-workbench.e2e.ts follows.
     await page.reload()
     await connected(page)
     await openSession(page, reviewed)
-    const link = page.locator('main.workspace .topbar').getByRole('button', { name: /升级依赖并审查/u })
-    await link.click()
+    const openCard = async (id: string) => {
+      if ((await page.locator('.app-shell').getAttribute('data-view')) !== 'board') await switchView(page, 'board')
+      await page.locator(`.work-board-card[data-work-item="${id}"] .work-board-card-main`).click()
+    }
+    await openCard(mixed.id)
     await itemPage(page).waitFor()
     expect(await page.locator('.app-shell').getAttribute('data-view')).toBe('board')
     expect(await page.locator('.work-board-columns').count()).toBe(0)
@@ -153,20 +157,17 @@ it('opens a 待办 inside 看板 with its sessions, starts another, brings a rep
     await page.keyboard.press('Escape')
     await page.locator('.work-board-columns').waitFor()
     expect(await itemPage(page).count()).toBe(0)
-    await switchView(page, 'chat')
-    await link.click()
+    await openCard(mixed.id)
     await itemPage(page).waitFor()
     await page.reload()
     await connected(page)
     await itemPage(page).waitFor()
     await page.goBack()
     await page.locator('.work-board-columns').waitFor()
-    await switchView(page, 'chat')
-    await link.click()
+    await openCard(mixed.id)
     await itemPage(page).getByRole('button', { name: '看板', exact: true }).click()
     await page.locator('.work-board-columns').waitFor()
-    await switchView(page, 'chat')
-    await link.click()
+    await openCard(mixed.id)
     await itemPage(page).waitFor()
 
     // A row opens its session in 对话; back on 看板 the page is still there, the row marked.
@@ -336,7 +337,6 @@ it('opens a 待办 inside 看板 with its sessions, starts another, brings a rep
 
     // Done: 重新打开 in the head, no 再开一个.
     const showBoard = () => itemPage(page).getByRole('button', { name: '看板', exact: true }).click()
-    const openCard = (id: string) => page.locator(`.work-board-card[data-work-item="${id}"] .work-board-card-main`).click()
     await showBoard()
     await openCard(finished.id)
     await itemPage(page).getByRole('button', { name: '重新打开', exact: true }).waitFor()

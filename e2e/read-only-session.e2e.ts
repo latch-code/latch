@@ -104,11 +104,12 @@ it.each([
     await page.screenshot({ path: join(OUT, `session--${width}--${theme}.png`) })
 
     if (width === 390) return
-    await page.getByRole('button', { name: '改动', exact: true }).click()
-    const panel = page.locator('.changes-panel')
-    await panel.getByText('made.txt', { exact: true }).first().waitFor()
-    await panel.getByText('这个会话只能查看', { exact: true }).waitFor()
-    expect(await panel.getByRole('button', { name: /撤销|恢复/ }).count()).toBe(0)
+    // A session of a removed Agent has no 改动 panel: 打开改动 shows the file the turn wrote, and nothing there undoes it.
+    expect(await page.getByRole('button', { name: '改动', exact: true }).count()).toBe(0)
+    await card.getByRole('button', { name: '打开改动', exact: true }).click()
+    await page.getByRole('region', { name: '文件预览', exact: true }).getByText('made by this turn', { exact: true }).waitFor()
+    expect(await page.locator('.changes-panel').count()).toBe(0)
+    expect(await page.getByRole('button', { name: /撤销|恢复/ }).count()).toBe(0)
     await page.screenshot({ path: join(OUT, `changes--${width}--${theme}.png`) })
   } finally {
     await context.close()
