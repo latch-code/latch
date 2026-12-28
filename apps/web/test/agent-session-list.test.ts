@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { TaskSummary } from '@latch-code/protocol'
 import { AgentSessions } from '../src/agents/AgentSessions.tsx'
-import { agentSessionPage, INITIAL_SESSION_VIEW, sessionActions, type AgentSessionView } from '../src/agents/agentSessionList.ts'
+import { AgentProjectName } from '../src/agents/AgentProject.tsx'
+import { agentSessionGroups, INITIAL_SESSION_VIEW, sessionActions, type AgentSessionView } from '../src/agents/agentSessionList.ts'
 import type { AgentCodeSession } from '../src/agents/workbench.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
@@ -23,8 +24,13 @@ const row = (id: string, group: AgentCodeSession['group'] = 'settled', task: Par
   dispatches: 1,
 })
 
-function render(code: AgentCodeSession[], view?: AgentSessionView, restoringAgentSession?: string) {
+const page = (code: AgentCodeSession[], view = INITIAL_SESSION_VIEW, restoreId?: string) =>
+  agentSessionGroups(code, projects, '无项目', view, restoreId)
+const ids = ({ groups }: ReturnType<typeof page>) => groups.map(group => [group.id, ...group.rows.map(item => item.task.id)])
+
+function render(code: AgentCodeSession[], view?: AgentSessionView, restoringAgentSession?: string, workspaces: object[] = []) {
   const shell = {
+    catalog: { workspaces, harnesses: [] },
     snapshot: {
       tasks: code.map(item => item.task),
       device: { scopes: ['view', 'run'], dataScope: 'all' },
@@ -60,8 +66,9 @@ describe('dispatched code sessions on an Agent’s home', () => {
     const current = row('latest', 'settled', { branch: 'fix/retry', worktree: { branch: 'original' } })
     const code = [attention, running, ...Array.from({ length: 30 }, (_, index) => row(String(index))), current, past]
     const find = (query: string, filter: AgentSessionView['filter'] = 'all') =>
-      agentSessionPage(code, projects, { ...INITIAL_SESSION_VIEW, query, filter }).rows
-    expect(find('  CHECKOUT ')).toEqual([attention, running, past])
+      page(code, { ...INITIAL_SESSION_VIEW, query, filter }).groups.flatMap(group => group.rows)
+    expect(find('  CHECKOUT ')).toEqual([running, attention, past])
+    expect(find('无项目', 'attention')).toEqual([attention])
     expect(find('checkout', 'attention')).toEqual([attention])
     expect(find('checkout', 'running')).toEqual([running])
     expect(find('checkout', 'settled')).toEqual([past])
@@ -82,13 +89,79 @@ describe('dispatched code sessions on an Agent’s home', () => {
     const first = render(code)
     expect(first.match(/data-agent-session=/gu)).toHaveLength(20)
     expect(first).toContain('查看更多')
-    const view = { ...INITIAL_SESSION_VIEW, query: 'task', limit: 40 }
+    const view = { ...INITIAL_SESSION_VIEW, query: 'task', limits: { '': 40 } }
     const back = render(code, view, 'task-299')
     expect(back.match(/data-agent-session=/gu)).toHaveLength(41)
     expect(back).toContain('data-agent-session="task-299"')
     expect(back).not.toContain('data-agent-session="task-298"')
-    expect(agentSessionPage(code, projects, view, 'task-20').rows).toHaveLength(40)
-    expect(agentSessionPage(code, projects, { ...view, filter: 'running' }, 'task-299').rows).toEqual([])
+    expect(page(code, view, 'task-20').groups[0]!.rows).toHaveLength(40)
+    expect(page(code, { ...view, filter: 'running' }, 'task-299').groups).toEqual([])
+  })
+
+  it('orders projects by what waits, then what runs, then the latest activity, and keeps sessions of no project last', () => {
+    const names = new Map(['a', 'b', 'c', 'd'].map(id => [id, `Project ${id}`]))
+    const at = (minute: number) => `2026-12-10T10:0${minute}:00Z`
+    const code = [
+      row('waits', 'attention', { workspaceId: 'c', updatedAt: at(1) }),
+      row('loose', 'attention', { workspaceId: 'default', updatedAt: at(9) }),
+      row('runs', 'running', { workspaceId: 'b', updatedAt: at(2) }),
+      row('newest', 'settled', { workspaceId: 'd' }),
+      row('later', 'settled', { workspaceId: 'c' }),
+      row('older', 'settled', { workspaceId: 'a' }),
+      row('removed', 'settled', { workspaceId: 'ws_removed' }),
+      row('undated', 'settled', {}),
+    ]
+    code[3]!.handoff.updatedAt = at(8)
+    code[5]!.handoff.updatedAt = at(7)
+    const { groups, count } = agentSessionGroups(code, names, '无项目', INITIAL_SESSION_VIEW)
+    expect(ids({ groups, count, showFilters: true })).toEqual([
+      ['c', 'waits', 'later'],
+      ['b', 'runs'],
+      ['d', 'newest'],
+      ['a', 'older'],
+      ['', 'loose', 'removed', 'undated'],
+    ])
+    expect(groups.map(group => group.name)).toEqual(['Project c', 'Project b', 'Project d', 'Project a', '无项目'])
+    expect(count).toBe(8)
+  })
+
+  it('adds rows only to the project that was asked for more, and never hides another project’s waiting session', () => {
+    const code = [
+      row('first', 'attention', { workspaceId: 'p' }),
+      row('second', 'attention'),
+      ...Array.from({ length: 30 }, (_, index) => row('p' + index, 'settled', { workspaceId: 'p' })),
+      ...Array.from({ length: 30 }, (_, index) => row('n' + index)),
+    ]
+    const before = page(code)
+    expect(before.groups.map(group => [group.rows.length, group.count, group.next])).toEqual([
+      [20, 31, 'p19'],
+      [20, 31, 'n19'],
+    ])
+    expect(before.groups[1]!.rows[0]!.task.id).toBe('second')
+    const after = page(code, { ...INITIAL_SESSION_VIEW, limits: { p: 40 } })
+    expect(after.groups.map(group => [group.rows.length, group.next])).toEqual([
+      [31, undefined],
+      [20, 'n19'],
+    ])
+  })
+
+  it('links a project this device can open and never shows another one by its id', () => {
+    const workspaces = [
+      { id: 'default', name: 'home', path: '/home/me' },
+      { id: 'p', name: 'Checkout', path: '/work/checkout' },
+    ]
+    const code = [row('one', 'settled', { workspaceId: 'p' }), row('two', 'settled', { workspaceId: 'ws_removed' })]
+    const html = render(code, undefined, undefined, workspaces)
+    const headings = html.match(/<h4.*?<\/h4>/gu)!
+    expect(headings).toHaveLength(2)
+    expect(headings[0]).toMatch(/<button.*Checkout.*<\/button>/u)
+    expect(headings[1]).toContain('无项目')
+    expect(headings[1]).not.toContain('<button')
+    expect(html).not.toContain('home')
+    expect(html.replaceAll(/ data-[a-z-]+="[^"]*"/gu, '')).not.toContain('ws_removed')
+    const name = (id: string | undefined) => renderToStaticMarkup(createElement(AgentProjectName, { workspaces: workspaces as never, id }))
+    expect(name('p')).toBe('<span>Checkout</span>')
+    for (const id of ['default', 'ws_removed', undefined]) expect(name(id)).toBe('')
   })
 
   it('keeps the returned result separate from an unrelated approval or question in the same target', () => {

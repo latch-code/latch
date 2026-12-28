@@ -5284,6 +5284,16 @@
     gap: var(--sp-8);
     margin-block: var(--sp-8);
   }
+  .agent-project-heading {
+    height: max(36px, var(--touch));
+    margin-block: var(--sp-12) 0;
+  }
+  .agent-session-groups > :first-child > .agent-project-heading {
+    margin-block-start: 0;
+  }
+  .agent-project-heading > .project-group-name {
+    padding-inline: var(--sp-8);
+  }
   .agent-wb-sessions .agent-session-more {
     margin-top: var(--sp-8);
   }

@@ -43,6 +43,7 @@ import { AgentCollaboration } from './AgentCollaboration.tsx'
 import { AgentDispatch } from './AgentDispatch.tsx'
 import { supportsDelegation } from './helpers.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
+import { AgentProjectName } from './AgentProject.tsx'
 import { AgentSessions } from './AgentSessions.tsx'
 import { DelegatedAttention, DelegatedPrompt, delegatedPrompt } from './DelegatedAttention.tsx'
 import { AgentTeams } from './AgentTeams.tsx'
@@ -301,6 +302,7 @@ function DelegatedRow({
               </span>
             )}
             <UnaskedWord handoff={handoff} target={target} />
+            {target && <AgentProjectName workspaces={shell.catalog?.workspaces} id={target.workspaceId} />}
             {target?.worktree?.branch && <span className="is-mono">{target.worktree.branch}</span>}
             <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, now)}</time>
             {delivery?.reason && <span>{delivery.reason}</span>}
