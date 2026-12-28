@@ -345,6 +345,10 @@ function SchedulesCard({
   )
 }
 
+/** Its Harness may not run in the background: only the built-in one may. */
+const builtinOnly = (agent: CustomAgentSummary | undefined, harness: HarnessInfo | undefined) =>
+  harness !== undefined && agent?.available === true && !agent.canAutomate
+
 /** Where the Agent works and what it may use, with the way to change either. */
 function Powers({
   shell,
@@ -372,8 +376,8 @@ function Powers({
           <span>{COPY.place}</span>
           <VisibleText text={worksIn(catalog ?? undefined, agent?.defaultProjectId)} />
         </span>
-        {harness && agent?.available && !agent.canAutomate && (
-          <span className="agent-wb-cap agent-wb-posture" data-warn="" data-lock={agent?.available && !agent.canAutomate ? '' : undefined}>
+        {builtinOnly(agent, harness) && (
+          <span className="agent-wb-cap agent-wb-posture" data-warn="" data-lock="">
             {COPY.bgBuiltinOnly}
           </span>
         )}
@@ -419,7 +423,8 @@ export interface LastReply {
 /**
  * 「更多」: everything on an Agent's 主页 that waits for nobody, in one fold under the three lists. It starts shut and
  * opens by itself while a schedule missed its time, an outside reply cannot be vouched for, or a schedule's switch has a
- * write without an answer. Nothing about it is stored.
+ * write without an answer. A limit that always stands opens nothing, or the fold would never be shut: its header says it.
+ * Nothing about it is stored.
  */
 export function HomeMore({
   shell,
@@ -456,7 +461,12 @@ export function HomeMore({
   const unanswered = writes.held && writes.state?.write.key.startsWith('automation:') === true
   const [open, setOpen] = useAutoFold(missed > 0 || unverified > 0 || unanswered)
   const schedulesOn = shell.catalog?.features?.automations === true && (!agent?.workComputer || data.schedules.length > 0)
-  const warning = missed > 0 ? COPY.missed(missed) : unverified > 0 ? COPY.unverified(unverified) : undefined
+  const warning = [
+    missed > 0 ? COPY.missed(missed) : unverified > 0 && COPY.unverified(unverified),
+    builtinOnly(agent, harness) && COPY.bgBuiltinOnly,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   const summary = [
     schedulesOn && data.schedules.length > 0 && COPY.schedulesCount(data.schedules.length),
     otherTopics.length > 0 && COPY.otherCount(otherTopics.length),

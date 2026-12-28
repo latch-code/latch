@@ -297,6 +297,26 @@ describe('更多 under the three lists', () => {
     expect(more().getAttribute('aria-expanded')).toBe('true')
   })
 
+  it('says a limit that always stands on its own line, without opening for it', async () => {
+    const limited = (state?: 'missed' | 'completed') =>
+      shellOf({ agent: agent({ canAutomate: false }), automations: state ? [schedule('晨报', state)] : [] })
+    await show(limited())
+    expect(more().getAttribute('aria-expanded')).toBe('false')
+    expect(more().querySelector('.agent-fold-warn')?.textContent).toBe('后台仅限内置')
+    // Open, it stands beside the powers it limits, once.
+    await pressed(more())
+    expect(more().textContent).not.toContain('后台仅限内置')
+    expect(group('more')!.querySelector('[data-warn]')?.textContent).toBe('后台仅限内置')
+    await pressed(more())
+    await show(limited('missed'))
+    expect(more().getAttribute('aria-expanded')).toBe('true')
+    await pressed(more())
+    expect(more().querySelector('.agent-fold-warn')?.textContent).toBe('错过 1 次 · 后台仅限内置')
+    // One that cannot run at all says that instead.
+    await show(shellOf({ agent: agent({ canAutomate: false, available: false }) }))
+    expect(more().textContent).not.toContain('后台仅限内置')
+  })
+
   it('counts the schedules that missed their time and the outside replies nobody can vouch for', () => {
     expect(moreAttention({ missedSchedules: [] }, undefined)).toEqual({ missed: 0, unverified: 0 })
     expect(moreAttention({ missedSchedules: [schedule('a', 'missed')] }, [{ unknownCount: 0 }, { unknownCount: 2 }])).toEqual({
