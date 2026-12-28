@@ -9,7 +9,7 @@ import {
   type CustomAgentCreate,
   type ProjectCoordinatorUpdate,
 } from '@latch-code/protocol'
-import { findAgentTemplate, templateAvatar } from '../agents/templates.ts'
+import { EARLIER_CHIEF_WORDS, findAgentTemplate, templateAvatar } from '../agents/templates.ts'
 import { errorMessage, isUncertain } from '../core/api.ts'
 import type { ShellState } from './useShellLayout.tsx'
 
@@ -195,8 +195,11 @@ export function restoreOperation(raw: string | null, all: boolean): Operation | 
         && typeof creation.harnessId === 'string'
         && /^[a-zA-Z0-9_-]{1,128}$/u.test(creation.harnessId)
       ) {
-        const expected = chiefCreation(creation.harnessId, creation.requestId)
-        if (JSON.stringify(creation) === JSON.stringify(expected)) return { action, payload, creation: expected }
+        // The Host matches a repeat with its receipt by the whole request, so one saved before an upgrade keeps its words.
+        const now = chiefCreation(creation.harnessId, creation.requestId)
+        const saved = JSON.stringify(creation)
+        const sent = [now, ...EARLIER_CHIEF_WORDS.map(words => ({ ...now, ...words }))].find(known => JSON.stringify(known) === saved)
+        if (sent) return { action, payload, creation: sent }
       }
       break
   }
