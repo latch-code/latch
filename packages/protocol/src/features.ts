@@ -144,6 +144,8 @@ export interface HostFeatures {
   agentRooms?: true
   /** Reviewed room plans, ordered handoffs and explicit human decisions. */
   roomCollaboration?: true
+  /** Room questions can be ignored or restored across devices without posting a reply. */
+  roomQuestionDismissal?: true
   /** A pending operation can check the original device's receipt without replaying its input. */
   collaborationReceipts?: true
   /** Explicit, version-bound read previews and private result notices. */

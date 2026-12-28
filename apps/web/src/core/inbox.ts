@@ -7,8 +7,14 @@ export interface InboxEntry {
   notification: NotificationCenterEntry
   replyId?: string
   roomDecisionId?: string
+  roomQuestionCount?: number
   followNotice?: { id: string; agentId: string; kind: 'result' | 'attention' }
   projectId?: string
+}
+
+/** Rooms keep one row, but the badge counts every question, including those beyond the preview limit. */
+export function inboxCount(entries: readonly InboxEntry[]) {
+  return entries.reduce((count, entry) => count + (entry.roomQuestionCount ?? 1), 0)
 }
 
 /** A directory wait is enriched by a live snapshot on opening the computer. Keep its selection by
@@ -103,7 +109,7 @@ export function inboxOf(
         }
       }
     }
-    // Opening a room can mark a mention as read, but only the person's decision resolves the question.
+    // Reading a mention does not change the Host's list of questions still needing a decision.
     if (snapshot.device.dataScope === 'all')
       for (const room of snapshot.agentRooms ?? []) {
         const request = room.decision
@@ -113,6 +119,7 @@ export function inboxOf(
           key,
           hostId,
           roomDecisionId: request.id,
+          roomQuestionCount: request.count,
           notification: {
             eventId: key,
             category: 'decision',

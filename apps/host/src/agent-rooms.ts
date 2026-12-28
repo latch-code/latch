@@ -28,6 +28,7 @@ import {
   type AgentRoomMembership,
   type AgentRoomMessage,
   type AgentRoomNotificationMode,
+  type AgentRoomQuestionControl,
   type AgentRoomSummary,
   type AttachmentRef,
   type ModelRef,
@@ -37,10 +38,11 @@ import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 
 // The addressing rules live in the protocol package so the composer can show who will answer before a message is sent.
 export { parseRoomMentions, resolveMentionDispatchTargets, roomMessageMentionsUser } from '@latch-code/protocol'
-import { roomPlanSchema } from './room-collaboration.ts'
+import { roomPlanSchema, roomQuestionPayloadHash, roomQuestionStateSchema } from './room-collaboration.ts'
 import { remoteWorkReceipt } from './remote-work-posts.ts'
 
 export const AGENT_ROOMS_DIR = join('agents', 'rooms')
+const ROOM_RECEIPT_LIMIT = 64
 
 export const ROOM_ID_RE = /^rm_[A-Za-z0-9_-]{22}$/u
 const FILE_RE = /^(rm_[A-Za-z0-9_-]{22})\.json$/u
@@ -108,6 +110,7 @@ const remoteDispatchSchema = z.strictObject({
 const messageSchema = z.strictObject({
   plan: roomPlanSchema.optional(),
   asksPerson: z.literal(true).optional(),
+  questionState: roomQuestionStateSchema.optional(),
   id: z.string().regex(MSG_ID_RE),
   at: z.string().regex(ISO_RE),
   author: authorSchema,
@@ -176,8 +179,10 @@ const roomFileSchema = z.strictObject({
     .optional(),
   /** Completed Agent message IDs in the current round whose `@用户` or round-ready notification was opened across devices. */
   seenNotificationIds: z.array(z.string().regex(MSG_ID_RE)).max(32).optional(),
+  /** Only questions already pending when the user ignored one should stay collapsed. */
+  compactThroughRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   messages: z.array(messageSchema).max(AGENT_ROOM_LIMITS.messages),
-  receipts: z.array(receiptSchema).max(64),
+  receipts: z.array(receiptSchema).max(ROOM_RECEIPT_LIMIT),
   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   createdAt: z.string().regex(ISO_RE),
   updatedAt: z.string().regex(ISO_RE),
@@ -565,6 +570,8 @@ interface CachedRoomStaticProjection {
   lastMessage: AgentRoomLastMessage | undefined
   lastMention: AgentRoomLastMention | undefined
   decision: AgentRoomSummary['decision']
+  unanswered: AgentRoomRecord['messages']
+  ignoredQuestionIds: string[]
   baseFailures: RoomFailureRef[]
   runningSideChecks: Array<{ messageId: string; sessionId: string }>
   activeRemoteMessages: Array<AgentRoomRecord['messages'][number]>
@@ -627,26 +634,34 @@ export function getRoomStaticProjection(record: AgentRoomRecord): CachedRoomStat
   const lastMessage = projectRoomLastMessage(record.messages, seenNotifs)
   const lastMention = projectRoomLastMention(record.messages, lastPersonIdx, seenNotifs)
 
-  const questions = roomQuestions(record.messages)
+  const unanswered = roomQuestions(record.messages)
+  const ignoredQuestionIds: string[] = []
+  let questions = unanswered
+  const compactThrough = record.compactThroughRevision ?? 0
+  if (compactThrough && unanswered.length) {
+    questions = []
+    const compact: AgentRoomRecord['messages'] = []
+    for (const m of unanswered) {
+      if (m.questionState?.ignored) ignoredQuestionIds.push(m.id)
+      else if ((m.questionState?.revision ?? 1) <= compactThrough) compact.push(m)
+      else questions.push(m)
+    }
+    questions.push(...compact)
+  }
   const question = questions[0]
-  const earlier = questions.slice(1, AGENT_ROOM_LIMITS.members).flatMap(message =>
-    message.author.kind === 'agent'
-      ? [
-          {
-            id: message.id,
-            at: message.at,
-            authorAgentId: message.author.agentId,
-            preview: summarizeImPreview(message.text),
-          },
-        ]
-      : [],
-  )
+  const earlier: Array<AgentRoomLastMention & { preview: string }> = []
+  for (let i = 1; i < questions.length && i < AGENT_ROOM_LIMITS.members; i++) {
+    const message = questions[i]!
+    if (message.author.kind === 'agent')
+      earlier.push({ id: message.id, at: message.at, authorAgentId: message.author.agentId, preview: summarizeImPreview(message.text) })
+  }
   const decision =
     question?.author.kind === 'agent'
       ? {
           id: question.id,
           at: question.at,
           count: questions.length,
+          ...((question.questionState?.revision ?? 1) <= compactThrough ? { compact: true as const } : {}),
           ...(earlier.length ? { earlier } : {}),
           preview: summarizeImPreview(question.text),
           authorAgentId: question.author.agentId,
@@ -655,6 +670,8 @@ export function getRoomStaticProjection(record: AgentRoomRecord): CachedRoomStat
       : undefined
   const computed: CachedRoomStaticProjection = {
     decision,
+    unanswered,
+    ignoredQuestionIds,
     lastPersonIdx,
     roundKey,
     lastMessage,
@@ -665,6 +682,42 @@ export function getRoomStaticProjection(record: AgentRoomRecord): CachedRoomStat
   }
   roomStaticCache.set(record, computed)
   return computed
+}
+
+/** Validate once against the observed record and again inside the write queue if the record changed. */
+export function prepareQuestionReminder(
+  room: AgentRoomRecord,
+  deviceId: string,
+  { action, messageId, requestId, baseRevision }: AgentRoomQuestionControl,
+): ((at: string) => AgentRoomRecord) | undefined {
+  const payloadHash = roomQuestionPayloadHash(action, messageId)
+  const prior = room.receipts.find(r => r.deviceId === deviceId && r.requestId === requestId)
+  if (prior) {
+    if (prior.payloadHash !== payloadHash || prior.resultId !== messageId) throw new AppError(409, 'request-conflict', '请核对原来的请求。')
+    return undefined
+  }
+  const { unanswered } = getRoomStaticProjection(room)
+  const question = unanswered.find(m => m.id === messageId)
+  const ignore = action === 'ignore-question'
+  // The target's own revision survives receipt eviction and rejects stale replays even after an undo.
+  if (
+    !question
+    || room.archived
+    || baseRevision > room.revision
+    || (question.questionState?.revision ?? 1) > baseRevision
+    || !!question.questionState?.ignored === ignore
+  )
+    throw new AppError(409, 'room-question-changed', '原问题已处理或不可用，请查看最新讨论。')
+
+  // Completion order need not match placeholder order. Keep questions arriving during the write visible.
+  return at => ({
+    ...room,
+    ...(ignore ? { compactThroughRevision: Math.max(room.compactThroughRevision ?? 0, baseRevision) } : {}),
+    messages: room.messages.map(m =>
+      m === question ? { ...m, questionState: { revision: room.revision + 1, ...(ignore ? { ignored: true as const } : {}) } } : m,
+    ),
+    receipts: [...room.receipts, { deviceId, requestId, payloadHash, at, resultId: messageId }],
+  })
 }
 
 /**
@@ -839,7 +892,13 @@ export function projectRoomMessage(
   msg: AgentRoomRecord['messages'][number],
   overlays?: ReadonlyMap<string, RoomLiveMessageOverlay>,
 ): AgentRoomMessage {
-  const { triggerDeviceId: _internalDeviceId, remoteDispatch: _internalDispatch, replySyncPending: _internalReplySyncPending, ...pub } = msg
+  const {
+    triggerDeviceId: _internalDeviceId,
+    remoteDispatch: _internalDispatch,
+    replySyncPending: _internalReplySyncPending,
+    questionState: _state,
+    ...pub
+  } = msg
   const live = overlays?.get(msg.id)
   if (!live) return { ...pub }
   return {
@@ -894,10 +953,12 @@ export function projectRoomDetail(
     slice = hasOlder ? all.slice(all.length - limit) : all
   }
 
+  const { ignoredQuestionIds } = getRoomStaticProjection(record)
   return {
     room: projectRoomSummary(record, live),
     members: record.members.map(member => ({ ...member })),
     messages: slice.map(msg => projectRoomMessage(msg, live?.liveMessages)),
+    ...(ignoredQuestionIds.length ? { ignoredQuestionIds: [...ignoredQuestionIds] } : {}),
     ...(hasOlder ? { hasOlder: true as const } : {}),
     ...(delta ? { delta: true as const } : {}),
   }
@@ -1199,7 +1260,11 @@ export class AgentRoomStore {
       // Keep the creation receipt for the lifetime of the room, including after a long offline retry.
       const creation = next.receipts[0]?.resultId === id ? next.receipts[0] : undefined
       const boundedReceipts =
-        next.receipts.length <= 64 ? next.receipts : creation ? [creation, ...next.receipts.slice(-63)] : next.receipts.slice(-64)
+        next.receipts.length <= ROOM_RECEIPT_LIMIT
+          ? next.receipts
+          : creation
+            ? [creation, ...next.receipts.slice(1 - ROOM_RECEIPT_LIMIT)]
+            : next.receipts.slice(-ROOM_RECEIPT_LIMIT)
       const final: AgentRoomRecord = {
         ...next,
         messages: boundedMessages,

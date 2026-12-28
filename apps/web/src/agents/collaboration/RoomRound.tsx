@@ -1,13 +1,25 @@
-import { useState } from 'react'
-import { roomQuestions, type AgentRoomDetail, type AgentRoomMessage, type AgentRoomPlan } from '@latch-code/protocol'
-import { Button, Icon, SegmentedControl, StatusWord } from '@latch-code/ui'
+import { memo, useId, useState, type ReactNode, type Ref } from 'react'
+import type { AgentRoomDetail, AgentRoomMessage, AgentRoomPlan } from '@latch-code/protocol'
+import {
+  Button,
+  ChevronRightGlyph,
+  CloseGlyph,
+  Collapse,
+  Count,
+  FoldHeader,
+  Icon,
+  IconButton,
+  SegmentedControl,
+  StatusWord,
+  Tooltip,
+} from '@latch-code/ui'
 import { ArrowUpRight, CornerDownRight, MessageSquarePlus } from 'lucide-react'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { defineCopy, formatNumber } from '../../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { findAgent } from '../model.ts'
-import { latestRoomRound } from '../rooms/roomsModel.ts'
+import { latestRoomRound, plainRoomQuoteExcerpt } from '../rooms/roomsModel.ts'
 import type { RoomResponseDrafts } from './roomResponseDrafts.ts'
 import { EXCHANGE_COPY as C, type ExchangeOrigin } from './RoomExchange.tsx'
 
@@ -21,6 +33,11 @@ const COPY = defineCopy(
     latest: '最近发起',
     locate: '定位发言',
     pending: '等你决定',
+    ignore: '忽略此问题',
+    ignored: '已忽略的问题',
+    restore: '恢复提醒',
+    earlierIgnored: '查看更早忽略的问题',
+    remaining: (n: number) => '还有 ' + formatNumber(n) + ' 个问题待决定',
     nextQuestion: '下一条问题',
     otherQuestions: (n: string) => '还有 ' + n + ' 条更早的问题，处理后可继续查看。',
     ended: '已回应',
@@ -72,6 +89,11 @@ const COPY = defineCopy(
     latest: 'Latest prompt',
     locate: 'Locate reply',
     pending: 'Your decision',
+    ignore: 'Ignore this question',
+    ignored: 'Ignored questions',
+    restore: 'Restore reminder',
+    earlierIgnored: 'View earlier ignored questions',
+    remaining: (n: number) => plural(n, { one: '{n} question still needs a decision', other: '{n} questions still need a decision' }),
     nextQuestion: 'Next question',
     otherQuestions: (n: string) => n + ' earlier questions will be available after these.',
     ended: 'Replied',
@@ -129,47 +151,152 @@ function stepLabel(message?: AgentRoomMessage) {
   return label[message.status ?? 'running']
 }
 
+export type QuestionReminders = {
+  busy: boolean
+  ignore: (id: string) => void
+  restore: (id: string) => void
+}
+
+export function RemainingQuestions({ count, open }: { count: number; open: () => void }) {
+  return (
+    <button type="button" className="collab-select collab-remaining" onClick={open}>
+      {COPY.remaining(count)}
+      <Icon icon={ChevronRightGlyph} size={12} />
+    </button>
+  )
+}
+
+const IgnoredPreview = memo(function IgnoredPreview({ text }: { text: string }) {
+  return (
+    <span className="collab-snippet">
+      <VisibleText text={plainRoomQuoteExcerpt(text)} />
+    </span>
+  )
+})
+
+type IgnoredListProps = {
+  ids: string[]
+  messages: AgentRoomMessage[]
+  name: (id: string) => string
+  locate: (id: string) => void
+  reminders?: QuestionReminders | undefined
+}
+
+function IgnoredQuestions(props: IgnoredListProps) {
+  const [open, setOpen] = useState(false)
+  const prefix = useId()
+  return (
+    <section className="collab-ignored">
+      <FoldHeader
+        open={open}
+        onOpenChange={setOpen}
+        aria-label={COPY.ignored}
+        aria-controls={prefix}
+        meta={<Count value={props.ids.length} />}>
+        {COPY.ignored}
+      </FoldHeader>
+      <Collapse id={prefix} open={open} onReveal={() => setOpen(true)} lazy>
+        <IgnoredRows {...props} />
+      </Collapse>
+    </section>
+  )
+}
+
+function IgnoredRows({ ids, messages, name, locate, reminders }: IgnoredListProps) {
+  const prefix = useId()
+  const byId = new Map(messages.map(msg => [msg.id, msg]))
+  const earlier = ids.find(id => !byId.has(id))
+  return (
+    <>
+      {ids.map(id => {
+        const question = byId.get(id)
+        if (question?.author.kind !== 'agent') return null
+        const previewId = prefix + id
+        return (
+          <div key={id} className="collab-ignored-row">
+            <button type="button" className="collab-select" id={previewId} aria-description={COPY.ask} onClick={() => locate(id)}>
+              <strong>
+                <VisibleText text={name(question.author.agentId)} />
+                <Icon icon={ArrowUpRight} size={12} />
+              </strong>
+              <IgnoredPreview text={question.text} />
+            </button>
+            {reminders && (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-describedby={previewId}
+                disabled={reminders.busy}
+                onClick={() => reminders.restore(id)}>
+                {COPY.restore}
+              </Button>
+            )}
+          </div>
+        )
+      })}
+      {earlier && (
+        <Button size="sm" variant="ghost" onClick={() => locate(earlier)}>
+          {COPY.earlierIgnored}
+        </Button>
+      )}
+    </>
+  )
+}
+
 export function DecisionBar({
   drafts,
   question,
   from,
   act,
   locate,
+  reminders,
 }: {
   drafts: RoomResponseDrafts
   question: AgentRoomMessage
   from?: string | undefined
   act: (value: ExchangeOrigin) => void
   locate: (id: string) => void
+  reminders?: QuestionReminders | undefined
 }) {
   return (
-    <div className="collab-decision">
-      <button className="collab-select" type="button" aria-label={COPY.ask} title={COPY.ask} onClick={() => locate(question.id)}>
-        <Icon icon={CornerDownRight} size={14} />
-        {from ? (
-          <>
-            <strong>
-              <VisibleText text={from} />
-            </strong>
-            {COPY.yourTurn}
-          </>
-        ) : (
-          COPY.ask
-        )}
-      </button>
+    <div className="collab-decision" key={question.id}>
+      <Tooltip content={from ? COPY.ask : undefined} describe={false}>
+        <button className="collab-select" type="button" aria-label={COPY.ask} onClick={() => locate(question.id)}>
+          <Icon icon={CornerDownRight} size={14} />
+          {from ? (
+            <>
+              <strong>
+                <VisibleText text={from} />
+              </strong>
+              {COPY.yourTurn}
+            </>
+          ) : (
+            COPY.ask
+          )}
+        </button>
+      </Tooltip>
       <div className="collab-actions">
-        <Button size="sm" variant="outline" onClick={() => act({ kind: 'clarify', question })}>
+        <Button size="sm" variant="outline" disabled={!!reminders?.busy} onClick={() => act({ kind: 'clarify', question })}>
           {drafts.get(question.id, 'clarify') ? C.continueAsking : C.clarify}
         </Button>
-        <Button size="sm" variant="primary" aria-description={COPY.recorded} onClick={() => act({ kind: 'decision', question })}>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!!reminders?.busy}
+          aria-description={COPY.recorded}
+          onClick={() => act({ kind: 'decision', question })}>
           {drafts.get(question.id, 'decision') ? C.continueDecision : C.decision}
         </Button>
+        {reminders && (
+          <IconButton icon={CloseGlyph} label={COPY.ignore} disabled={reminders.busy} onClick={() => reminders.ignore(question.id)} />
+        )}
       </div>
     </div>
   )
 }
 
 export function RoomRound({
+  ref,
   drafts,
   detail,
   shell,
@@ -179,8 +306,11 @@ export function RoomRound({
   onProfile,
   onTask,
   files,
-  selected,
+  waiting,
+  question,
   chooseQuestion,
+  reminders,
+  feedback,
 }: {
   drafts: RoomResponseDrafts
   detail: AgentRoomDetail
@@ -191,15 +321,17 @@ export function RoomRound({
   onProfile: (id: string) => void
   onTask?: (msg: AgentRoomMessage) => void
   files: () => void
-  selected: string | undefined
+  ref?: Ref<HTMLDivElement>
+  waiting: readonly AgentRoomMessage[]
+  question: AgentRoomMessage | undefined
   chooseQuestion: (id: string | undefined) => void
+  reminders?: QuestionReminders | undefined
+  feedback?: ReactNode
 }) {
   const [tab, show] = useState<'round' | 'people' | 'sources'>('round')
   const { room, messages } = detail
   const name = (id: string) => findAgent(shell.snapshot, id)?.name ?? C.other
-  const waiting = room.decision ? roomQuestions(messages) : []
   const pendingIds = new Set(waiting.map(m => m.id))
-  const question = waiting.find(m => m.id === selected) ?? waiting.find(m => m.id === room.decision?.id)
   const position = waiting.findIndex(m => m.id === question?.id)
   const earlier = (room.decision?.count ?? 0) - waiting.length
   const asker = question?.author.kind === 'agent' ? findAgent(shell.snapshot, question.author.agentId) : undefined
@@ -226,7 +358,7 @@ export function RoomRound({
         : COPY.latest
 
   return (
-    <div className="collab-round">
+    <div className="collab-round" ref={ref}>
       <SegmentedControl
         label={COPY.tabs}
         value={tab}
@@ -237,6 +369,7 @@ export function RoomRound({
           { value: 'sources', label: COPY.material },
         ]}
       />
+      {feedback}
       <div className="collab-scroll">
         {tab === 'round' && (
           <>
@@ -290,10 +423,20 @@ export function RoomRound({
                 {question && canWrite && (
                   <>
                     <p className="collab-detail">{COPY.visibility}</p>
-                    <DecisionBar drafts={drafts} question={question} act={act} locate={locate} />
+                    <DecisionBar drafts={drafts} question={question} act={act} locate={locate} reminders={reminders} />
                   </>
                 )}
               </section>
+            )}
+            {!!detail.ignoredQuestionIds?.length && (
+              <IgnoredQuestions
+                key={room.id}
+                ids={detail.ignoredQuestionIds}
+                messages={messages}
+                name={name}
+                locate={locate}
+                reminders={canWrite ? reminders : undefined}
+              />
             )}
             {prompt && (
               <div className="collab-block collab-start">
@@ -441,7 +584,7 @@ export function RoomRound({
       {canWrite && (!question || tab !== 'round') && (
         <div className="collab-footer">
           {question ? (
-            <DecisionBar drafts={drafts} question={question} act={act} locate={locate} />
+            <DecisionBar drafts={drafts} question={question} act={act} locate={locate} reminders={reminders} />
           ) : (
             <>
               {taskSource && onTask && (

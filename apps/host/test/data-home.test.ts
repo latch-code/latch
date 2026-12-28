@@ -75,14 +75,14 @@ describe('sharing a release directory with a source Host', () => {
     expect(await readFile(policy, 'utf8')).toBe(pinned)
   })
 
-  it('keeps the project and room format distinct from a directory written by revision five', async () => {
+  it.each([5, 8, 9])('keeps the project and room format distinct from a directory written by revision %i', async revision => {
     const { root } = await home({ old: false })
     const file = join(root, 'host-format.json')
     await recordHostFormat(root)
     const current = JSON.parse(await readFile(file, 'utf8'))
-    expect(current.revision).toBeGreaterThan(5)
+    expect(current.revision).toBeGreaterThan(revision)
     // An unchanged action list alone cannot make an older strict record compatible.
-    const previous = JSON.stringify({ ...current, revision: 5 })
+    const previous = JSON.stringify({ ...current, revision })
     await writeFile(file, previous)
     expect(await planHostFormat(root, false)).toBe('ask')
     expect(await planHostFormat(root, true)).toBe('record')

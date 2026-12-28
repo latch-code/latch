@@ -6,12 +6,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  AGENT_ROOM_LIMITS,
+  roomQuestions,
   unknownRoomAddress,
   ROOM_ENTER_WORKTREE_MARKER,
   ROOM_ENTER_WORKTREE_TOOL_NAME,
   type AgentRoomDetail,
   type AgentRoomFiles,
   type AgentRoomMessage,
+  type AgentRoomQuestionControl,
+  type AgentRoomQuestionResult,
   type AgentRoomSummary,
   type AppSnapshot,
   type AttachmentRef,
@@ -34,6 +38,8 @@ import {
   newRoomId,
   newRoomMessageId,
   parseRoomMentions,
+  prepareQuestionReminder,
+  projectRoomDetail,
   projectRoomSummary,
   resolveDefaultRoomTarget,
   resolveMentionDispatchTargets,
@@ -268,6 +274,94 @@ describe('agent-rooms helpers and persistence', () => {
     expect(recovered?.messages[0]?.status).toBe('unknown')
   })
 
+  it('keeps only questions visible at dismissal compact, including across restarts, out-of-order completions and undo', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-questions-'))
+    tempDirs.push(dir)
+    const store = await AgentRoomStore.open(dir)
+    const { id, createdAt } = await store.create({
+      title: '待决定',
+      memberIds: ['general'],
+      receipt: { deviceId: 'dev_test', requestId: 'req-create-1', payloadHash: 'a'.repeat(64) },
+    })
+    const question = () => ({
+      id: newRoomMessageId(),
+      at: createdAt,
+      author: { kind: 'agent' as const, agentId: 'general', harnessId: 'standard', sessionId: 's' },
+      text: '@你 继续吗？',
+      status: 'completed' as const,
+      asksPerson: true as const,
+    })
+    const slow = question()
+    const first = question()
+    const middle = question()
+    const last = question()
+    const original = await store.update(id, record => ({
+      ...record,
+      // Include legacy messages without private state and an earlier placeholder settling after the last reply.
+      messages: [{ ...slow, status: 'running', text: '', asksPerson: undefined }, first, middle, last],
+    }))
+    const change = (target: AgentRoomStore, body: AgentRoomQuestionControl) =>
+      target.update(id, (record, at) => prepareQuestionReminder(record, 'dev_test', body)?.(at), { touchUpdatedAt: false })
+    const ignore = {
+      action: 'ignore-question' as const,
+      messageId: first.id,
+      requestId: randomUUID(),
+      baseRevision: original.revision,
+    }
+    await change(store, ignore)
+    await change(store, { ...ignore, messageId: last.id, requestId: randomUUID() })
+    const quiet = projectRoomDetail(store.get(id)!)
+    expect(quiet.room.decision).toMatchObject({ id: middle.id, count: 1, compact: true })
+    expect(roomQuestions(quiet.messages, quiet.ignoredQuestionIds)).toEqual([middle])
+    const finished = await store.update(id, record => ({
+      ...record,
+      messages: [{ ...slow, questionState: { revision: record.revision + 1 } }, ...record.messages.slice(1)],
+    }))
+    expect(projectRoomSummary(finished).decision).toMatchObject({ id: slow.id, count: 2, earlier: [{ id: middle.id }] })
+    expect(projectRoomSummary(finished).decision?.compact).toBeUndefined()
+    const reopened = await AgentRoomStore.open(dir)
+    const row = reopened.get(id)!
+    expect(projectRoomSummary(row).decision).toEqual(projectRoomSummary(finished).decision)
+    expect(projectRoomDetail(row, undefined, { after: last.id })).toMatchObject({
+      delta: true,
+      messages: [],
+      ignoredQuestionIds: [last.id, first.id],
+    })
+    expect(projectRoomDetail(row).messages).toEqual([slow, first, middle, last])
+    // The message appeared after the action's original revision, even though its placeholder was first.
+    const concurrent = await change(reopened, { ...ignore, messageId: middle.id, requestId: randomUUID() })
+    expect(projectRoomSummary(concurrent).decision?.compact).toBeUndefined()
+    const restored = await change(reopened, { ...ignore, action: 'restore-question', requestId: randomUUID(), baseRevision: row.revision })
+    expect(projectRoomSummary(restored).decision).toMatchObject({ id: first.id, count: 2 })
+    expect(projectRoomSummary(restored).decision?.compact).toBeUndefined()
+    const replayed = await change(reopened, ignore)
+    expect(replayed.revision).toBe(restored.revision)
+    const evicted = await reopened.update(id, record => ({
+      ...record,
+      receipts: [...record.receipts, ...Array.from({ length: 70 }, () => ({ ...record.receipts[1]!, requestId: randomUUID() }))],
+    }))
+    expect(evicted.receipts.some(r => r.requestId === ignore.requestId)).toBe(false)
+    await expect(change(reopened, ignore)).rejects.toMatchObject({ code: 'room-question-changed' })
+    expect(reopened.get(id)?.revision).toBe(evicted.revision)
+    const fresh = Array.from({ length: AGENT_ROOM_LIMITS.messages }, () => ({
+      ...question(),
+      questionState: { revision: evicted.revision + 1 },
+    }))
+    const trimmed = await reopened.update(id, record => ({
+      ...record,
+      messages: [...record.messages, ...fresh],
+    }))
+    expect(projectRoomDetail(trimmed).ignoredQuestionIds).toBeUndefined()
+    expect(projectRoomSummary(trimmed).decision?.count).toBe(AGENT_ROOM_LIMITS.messages)
+    expect(projectRoomSummary(trimmed).decision?.compact).toBeUndefined()
+    for (const after of [undefined, last.id]) {
+      const fallback = projectRoomDetail(trimmed, undefined, { limit: AGENT_ROOM_LIMITS.initialMessages, after })
+      expect(fallback.delta).toBeUndefined()
+      expect(fallback.hasOlder).toBe(true)
+      expect(fallback.messages).toHaveLength(40)
+    }
+  })
+
   it('keeps room UI after reopening without a backing session, and removes it with the message or room', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'latch-room-ui-'))
     tempDirs.push(dir)
@@ -462,11 +556,11 @@ describe('agent-rooms helpers and persistence', () => {
 })
 
 describe('Host Agent Chat Rooms integration', () => {
-  it('pins a reviewed audience, relays in order and lets only an explicit decision close a human question', SLOW, async () => {
+  it('pins a reviewed audience, relays in order and distinguishes ignoring a question from explicitly answering it', SLOW, async () => {
     const host = await startTestHost({ demo: false })
     hosts.push(host)
     const owner = await host.enroll({ listener: 'unix' })
-    const create = async (id: string, name: string, answers: string[]) => {
+    const create = async (id: string, name: string, answers: (string | { text: string; until: string })[]) => {
       const file = join(host.root, id + '-answers.json')
       await writeFile(file, JSON.stringify(answers))
       const harness = await owner.confirmed('agents', {
@@ -496,8 +590,13 @@ describe('Host Agent Chat Rooms integration', () => {
       const result = (await response.json()) as { id?: string; agent?: { id: string } }
       return result.id ?? result.agent!.id
     }
-    const a = await create('ux-acp', '阿岚', ['我建议保留语境。@旁观 请检查。', '只回答自己的问题。'])
-    const b = await create('qa-acp', '阿白', ['@你 回退到前一条还是下一条？ @阿岚 请继续。', '前后都没有时显示空状态。'])
+    const gate = join(host.root, 'late-question')
+    const a = await create('ux-acp', '阿岚', ['我建议保留语境。@旁观 请检查。', { text: '@你 需要记住上次的位置吗？', until: gate }])
+    const b = await create('qa-acp', '阿白', [
+      '@你 回退到前一条还是下一条？ @阿岚 请继续。',
+      '前后都没有时显示空状态。',
+      '@你 要保留筛选吗？',
+    ])
     const other = await create('observer-acp', '旁观', ['不应出现在讨论里。'])
     // A duplicate outside this room must not be silently selected or invited by an unqualified mention.
     await create('also-qa-acp', '阿白', ['同名的另一位不应被邀请。'])
@@ -539,6 +638,57 @@ describe('Host Agent Chat Rooms integration', () => {
       replyToId: id,
       plan: { ...plan, mode: 'clarify', responders: [b] },
     }
+    const control = (body: unknown) => owner.request(path + '/control', { method: 'POST', body })
+    const lookup = (body: unknown) => owner.json('agent-context/receipt', { method: 'POST', body })
+    const ignore = { requestId: randomUUID(), action: 'ignore-question', messageId: id, baseRevision: waiting.room.revision, after: id }
+    const restore = { ...ignore, requestId: randomUUID(), action: 'restore-question' }
+    const receipt = { requestId: ignore.requestId, kind: ignore.action, messageId: id, roomId: waiting.room.id }
+    const viewer = await host.enroll({ listener: 'unix', scopes: ['view'], dataScope: 'all' })
+    const work = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
+    expect((await work.json<AppSnapshot>('snapshot')).catalog?.features?.roomQuestionDismissal).toBeUndefined()
+    expect((await owner.json<AppSnapshot>('snapshot')).catalog?.features?.roomQuestionDismissal).toBe(true)
+    for (const device of [viewer, work]) {
+      expect((await device.request(path + '/control', { method: 'POST', body: ignore })).status).toBe(403)
+      expect((await device.request('agent-context/receipt', { method: 'POST', body: receipt })).status).toBe(403)
+    }
+    expect((await control({ ...ignore, messageId: undefined })).status).toBe(400)
+    expect((await control({ ...ignore, baseRevision: undefined })).status).toBe(400)
+    expect((await control({ ...ignore, baseRevision: Number.MAX_SAFE_INTEGER })).status).toBe(409)
+    expect((await control({ ...ignore, after: 'bad' })).status).toBe(400)
+    expect((await control({ ...ignore, agentId: b })).status).toBe(400)
+    expect((await control({ ...ignore, messageId: messages[0]!.id })).status).toBe(409)
+    expect((await control(restore)).status).toBe(409)
+    const before = await room()
+    const concurrent = await Promise.all([control(ignore), control(ignore)])
+    expect(concurrent.every(r => r.ok)).toBe(true)
+    const ignored = (await concurrent[0].json()) as AgentRoomQuestionResult
+    expect(ignored).toMatchObject({ requestId: ignore.requestId, ignoredQuestionIds: [id] })
+    expect(ignored.room.decision).toBeUndefined()
+    expect(ignored.delta).toBe(true)
+    expect(ignored.messages).toEqual([])
+    expect((await room()).messages).toEqual(before.messages)
+    expect(ignored.room.updatedAt).toBe(before.room.updatedAt)
+    expect(ignored.room.lastMention).toEqual(before.room.lastMention)
+    expect((await viewer.json<AgentRoomDetail>(path)).room.revision).toBe(before.room.revision + 1)
+    expect((await owner.json<AppSnapshot>('snapshot')).agentRooms?.find(r => r.id === waiting.room.id)?.decision).toBeUndefined()
+    expect(await lookup(receipt)).toMatchObject({ recorded: true })
+    expect(await lookup({ ...receipt, kind: restore.action })).toMatchObject({ recorded: false })
+    expect(await lookup({ ...receipt, messageId: messages[0]!.id })).toMatchObject({ recorded: false })
+    expect(await (await control({ ...ignore, action: restore.action })).json()).toMatchObject({ error: 'request-conflict' })
+    expect(await (await send(follow)).json()).toMatchObject({ error: 'room-question-changed' })
+    expect((await send({ ...follow, plan: { ...plan, mode: 'decision', responders: [] } })).status).toBe(409)
+    expect((await control(restore)).status).toBe(409)
+    expect((await control({ ...restore, baseRevision: ignored.room.revision })).ok).toBe(true)
+    expect(await lookup({ ...receipt, kind: restore.action, requestId: restore.requestId })).toMatchObject({ recorded: true })
+    // A late replay after undo confirms the original receipt without dismissing the restored question again.
+    const replay = (await (await control({ ...ignore, after: undefined })).json()) as AgentRoomQuestionResult
+    expect(replay.requestId).toBe(ignore.requestId)
+    expect(replay.messages).toEqual(before.messages)
+    const restored = await room()
+    expect(restored.room.decision?.id).toBe(id)
+    expect(restored.room.revision).toBe(before.room.revision + 2)
+    expect(restored.ignoredQuestionIds).toBeUndefined()
+    expect(restored.messages).toEqual(before.messages)
     expect((await send(follow)).status).toBe(201)
     const again = await waitFor(async () => {
       const row = await room()
@@ -557,7 +707,8 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(rows.room.decision).toBeUndefined()
     expect(rows.messages.filter(m => m.plan?.mode === 'decision')).toHaveLength(1)
     expect(rows.messages.at(-1)?.text).toBe(save.text)
-    const lookup = (body: unknown) => owner.json('agent-context/receipt', { method: 'POST', body })
+    expect((await control({ ...ignore, requestId: randomUUID() })).status).toBe(409)
+    expect((await control({ ...restore, requestId: randomUUID() })).status).toBe(409)
     const identify = { kind: 'post', requestId: save.requestId, roomId: rows.room.id, mode: 'decision', replyToId: id }
     expect(await lookup(identify)).toEqual({ kind: 'post', requestId: save.requestId, recorded: true })
     expect(await lookup({ ...identify, mode: 'clarify' })).toMatchObject({ recorded: false })
@@ -582,6 +733,33 @@ describe('Host Agent Chat Rooms integration', () => {
       (await owner.request(path + '/control', { method: 'POST', body: { action: 'retry', agentId: b, requestId: randomUUID() } })).status,
     ).toBe(409)
     expect((await room()).messages).toHaveLength(rows.messages.length)
+    // A's placeholder comes first, but B has already finished and been dismissed by the time A asks.
+    expect((await send({ requestId: randomUUID(), plan: { ...plan, mode: 'parallel' }, text: '请分别提问。' })).status).toBe(201)
+    const fast = await waitFor(async () => {
+      const state = await room()
+      return state.room.decision?.authorAgentId === b ? state : undefined
+    })
+    expect(fast.messages.at(-2)?.author).toMatchObject({ agentId: a })
+    expect(
+      (
+        await control({
+          ...ignore,
+          requestId: randomUUID(),
+          messageId: fast.room.decision!.id,
+          baseRevision: fast.room.revision,
+          after: fast.messages.at(-3)!.id,
+        })
+      ).ok,
+    ).toBe(true)
+    await writeFile(gate, 'ready')
+    const late = await waitFor(async () => {
+      const state = await room()
+      return state.room.decision?.authorAgentId === a ? state : undefined
+    })
+    expect(late.room.decision?.compact).toBeUndefined()
+    expect(late.room.decision?.count).toBe(1)
+    expect(late.ignoredQuestionIds).toEqual([fast.room.decision!.id])
+    expect(late.messages.some(m => 'questionState' in m)).toBe(false)
   })
 
   it(

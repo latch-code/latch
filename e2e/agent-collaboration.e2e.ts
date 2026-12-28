@@ -264,6 +264,7 @@ it('pins responders in the room, keeps one decision through the inbox and follow
           .toBe(true)
         await reachable(followUp)
         await reachable(button(strip, '回复决定'))
+        await reachable(button(strip, '忽略此问题'), { touchTarget: true })
         if (viewport.name === 'phone') {
           const targets = page.locator('.agent-room-timeline .agent-room-trace-row').last().locator('button')
           const sizes = await targets.evaluateAll(buttons =>
@@ -281,6 +282,7 @@ it('pins responders in the room, keeps one decision through the inbox and follow
         await panel.locator('.collab-question').waitFor()
         await themes(page, 'round', panel)
         await reachable(button(panel, '先追问'))
+        await reachable(button(panel, '忽略此问题'), { touchTarget: true })
         if (viewport.touch) {
           await page.keyboard.press('Escape')
           await panel.waitFor({ state: 'hidden' })
@@ -1657,6 +1659,242 @@ it('requires a named recipient on a collision and retries only that recipient af
     const record = await state()
     expect(record.room.memberIds).toEqual([alex.id, joe.id])
     expect(record.messages.filter(m => m.author.kind === 'person')).toHaveLength(1)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('dismisses a question without posting, recovers its receipt and keeps older questions quiet until a new one arrives', async () => {
+  const host = await startTestHost({ demo: false, hostName: '演示 Mac' })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    await mkdir(output, { recursive: true })
+    const owner = await host.enroll({ listener: 'unix' })
+    const { state, room } = await fixture(host, owner)
+    const firstQuestion = '@你 没有历史时直接回到项目吗？'
+    const secondQuestion = '@你 要保留原来的筛选条件吗？'
+    const newQuestion = '@你 需要记住上次的阅读位置吗？'
+    await writeFile(join(host.root, 'verify-answers.json'), JSON.stringify([firstQuestion, secondQuestion, newQuestion]))
+    const context = await browser.newContext({ viewport: desktop, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    await prepare(page, host, owner)
+    const panel = page.locator('.collab-round')
+    const input = page.locator('.agent-room-input-wrap [role="textbox"]')
+    const strip = page.locator('.collab-decision-strip')
+    const ignore = button(strip, '忽略此问题')
+    const inbox = button(page, '待你处理')
+    const badge = inbox.getByText('1', { exact: true })
+    const history = button(panel, '已忽略的问题')
+    const restore = button(panel, '恢复提醒')
+    const ask = async (topic: string, question: string) => {
+      await input.click()
+      await page.keyboard.press('ControlOrMeta+a')
+      await page.keyboard.insertText('@小乔 ' + topic)
+      await button(page, '发送').click()
+      await expect.poll(async () => (await state()).messages.at(-1), { timeout: 10000 }).toMatchObject({ text: question, asksPerson: true })
+      await page
+        .locator('.agent-room-timeline')
+        .getByText(question.replace(/^@你 /u, ''))
+        .first()
+        .waitFor()
+      await ignore.waitFor()
+    }
+    try {
+      await selectRoom(page)
+      await ask('核对空历史的返回规则', firstQuestion)
+      const original = await state()
+      const id = original.room.decision!.id
+      await badge.waitFor()
+      await input.click()
+      await page.keyboard.insertText(note)
+      await ignore.press('Enter')
+      await page.getByText('已忽略此问题', { exact: true }).waitFor()
+      await ignore.waitFor({ state: 'hidden' })
+      await badge.waitFor({ state: 'hidden' })
+      expect(await promptValue(input)).toBe(note)
+      expect((await state()).ignoredQuestionIds).toEqual([id])
+      const undo = button(page, '撤销')
+      await expect.poll(() => undo.evaluate(el => el === document.activeElement)).toBe(true)
+      await undo.press('Enter')
+      await ignore.waitFor()
+      await badge.waitFor()
+      expect((await state()).room.decision?.id).toBe(id)
+      await expect.poll(() => button(strip, '查看原问题').evaluate(el => el === document.activeElement)).toBe(true)
+
+      // Drop only the committed write's response. Reloading must check the original receipt without replaying the mutation.
+      const writes: string[] = []
+      const path = '**/link/api/agent-rooms/' + room.room.id + '/control'
+      await page.route(path, async route => {
+        const body: unknown = route.request().postDataJSON()
+        expect(body).toMatchObject({ action: 'ignore-question', messageId: id })
+        writes.push(checkedRequestId(body))
+        expect((await route.fetch()).ok()).toBe(true)
+        return route.abort('failed')
+      })
+      await ignore.click()
+      const check = button(page, '核对上次操作')
+      await check.waitFor()
+      await page.reload()
+      await connected(page)
+      await check.click()
+      await check.waitFor({ state: 'hidden' })
+      expect(writes).toHaveLength(1)
+      await page.unroute(path)
+      const ignored = await state()
+      expect(ignored.room.decision).toBeUndefined()
+      expect(ignored.ignoredQuestionIds).toEqual([id])
+      expect(ignored.messages).toEqual(original.messages)
+      await inbox.click()
+      await page.getByText('暂时没有待处理项', { exact: true }).waitFor()
+      await button(page, '返回工作台').click()
+      await selectRoom(page)
+      await input.waitFor()
+      expect(await ignore.count()).toBe(0)
+      await button(page, '本轮协作').first().click()
+      await history.click()
+      await restore.click()
+      await panel.locator('.collab-question').filter({ hasText: firstQuestion }).waitFor()
+      expect((await state()).messages).toEqual(original.messages)
+      await button(page, '本轮协作').first().click()
+      await panel.waitFor({ state: 'hidden' })
+
+      await page.locator('.toast').filter({ hasText: '已找到原请求的回执' }).waitFor({ state: 'hidden' })
+      await ask('核对筛选条件', secondQuestion)
+      const both = await state()
+      expect(both.room.decision?.count).toBe(2)
+      await inbox.getByText('2', { exact: true }).waitFor()
+      // Keyboard activation must not leave the same close button targeting the next question.
+      await button(page, '本轮协作').first().click()
+      await button(panel, '忽略此问题').press('Enter')
+      await expect.poll(() => button(panel, '撤销').evaluate(el => el === document.activeElement)).toBe(true)
+      await page.keyboard.press('Enter')
+      await panel.locator('.collab-question').filter({ hasText: secondQuestion }).waitFor()
+      await button(page, '本轮协作').first().click()
+      await panel.waitFor({ state: 'hidden' })
+      await ignore.click()
+      const compact = button(page, '还有 1 个问题待决定')
+      await compact.waitFor()
+      await badge.waitFor()
+      expect(await ignore.count()).toBe(0)
+      const remaining = await state()
+      expect(remaining.room.decision).toMatchObject({ id, count: 1 })
+      expect(remaining.ignoredQuestionIds).toEqual([both.room.decision!.id])
+      expect(remaining.messages).toEqual(both.messages)
+      for (const port of VISUAL_VIEWPORTS) {
+        await page.setViewportSize(port)
+        await settleShell(page)
+        await reachable(compact, { touchTarget: true })
+        await themes(page, 'questions-compact')
+        await compact.press('Enter')
+        await panel.locator('.collab-question').filter({ hasText: firstQuestion }).waitFor()
+        await expect.poll(() => panel.evaluate(el => el.contains(document.activeElement))).toBe(true)
+        await reachable(history, { touchTarget: true })
+        await history.click()
+        await reachable(restore, { touchTarget: true })
+        await themes(page, 'questions-ignored', panel)
+        await page.keyboard.press('Escape')
+        await panel.waitFor({ state: 'hidden' })
+        await expect.poll(() => compact.evaluate(el => el === document.activeElement)).toBe(true)
+      }
+      await ask('核对阅读位置', newQuestion)
+      await button(strip, '回复决定').click()
+      const dialog = page.locator('.collab-dialog')
+      await dialog.locator('blockquote').filter({ hasText: newQuestion }).waitFor()
+      await button(dialog, '取消').click()
+      expect((await state()).room.decision?.count).toBe(2)
+      await button(page, '已忽略的问题，更多操作').click()
+      await page.getByRole('menuitem', { name: '恢复提醒' }).click()
+      await button(strip, '回复决定').click()
+      await dialog.locator('blockquote').filter({ hasText: secondQuestion }).waitFor()
+      expect((await state()).room.decision?.count).toBe(3)
+      await button(dialog, '取消').click()
+      await inbox.click()
+      await button(page, '回到聊天室回复').click()
+      await button(strip, '回复决定').click()
+      await dialog.locator('blockquote').filter({ hasText: newQuestion }).waitFor()
+      await button(dialog, '取消').click()
+      await page.setViewportSize({ width: 320, height: 680 })
+      await changeLanguage(page, 'en')
+      await settleShell(page)
+      await reachable(button(strip, 'Ignore this question'), { touchTarget: true })
+      await reachable(button(strip, 'Reply with a decision'), { touchTarget: true })
+      await themes(page, 'question-en', strip)
+    } catch (error) {
+      await capture(page, 'last-ignored-question').catch(() => {})
+      throw error
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('keeps the same history page and reading position when dismissing a question in a long room', async () => {
+  const roomId = 'rm_' + 'a'.repeat(22)
+  const at = '2026-12-25T08:00:00.000Z'
+  const messages = Array.from({ length: 160 }, (_, i) => ({
+    id: 'rmsg_' + String(i).padStart(16, '0'),
+    at,
+    author: i % 2 ? { kind: 'agent', agentId: 'general', harnessId: 'standard', sessionId: '' } : { kind: 'person', deviceId: 'test' },
+    ...(i % 2 ? { status: 'completed' } : {}),
+    ...(i === 159 ? { asksPerson: true, mentionsUser: true } : {}),
+    text: i === 159 ? '@你 要保留上一次的筛选条件吗？' : '核对讨论记录 ' + i,
+  }))
+  const host = await startTestHost({
+    async seed({ dataDir }) {
+      const dir = join(dataDir, 'agents', 'rooms')
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      const record = {
+        version: 1,
+        id: roomId,
+        title,
+        members: [{ agentId: 'general', addedAt: at }],
+        autoRelay: true,
+        relayLimit: 4,
+        consecutiveBotTurns: 0,
+        revision: 1,
+        receipts: [],
+        createdAt: at,
+        updatedAt: at,
+        messages,
+      }
+      await writeFile(join(dir, roomId + '.json'), JSON.stringify(record), { mode: 0o600 })
+    },
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const page = await browser.newPage({ viewport: desktop, locale: 'zh-CN', reducedMotion: 'reduce' })
+    await prepare(page, host, owner)
+    await selectRoom(page)
+    const timeline = page.locator('.agent-room-timeline')
+    const ignore = button(page.locator('.collab-decision-strip'), '忽略此问题')
+    await ignore.waitFor()
+    await timeline.hover()
+    await page.mouse.wheel(0, -1300)
+    await page.locator('.agent-room-timeline-shell > .jump-latest').waitFor()
+    const position = () =>
+      timeline.evaluate(el => {
+        const rows = el.querySelectorAll('[data-room-message-id]')
+        const top = el.getBoundingClientRect().top
+        const row = [...rows].find(item => item.getBoundingClientRect().bottom > top + 1)
+        return {
+          count: rows.length,
+          id: row?.getAttribute('data-room-message-id'),
+          offset: row && Math.round(row.getBoundingClientRect().top - top),
+        }
+      })
+    const before = await position()
+    expect(before.id).toBeTruthy()
+    const result = page.waitForResponse(r => r.url().endsWith('/' + roomId + '/control'))
+    await ignore.click()
+    expect(await (await result).json()).toMatchObject({ delta: true, messages: [] })
+    await ignore.waitFor({ state: 'hidden' })
+    await settleShell(page)
+    expect(await position()).toEqual(before)
+    await reachable(button(page, '撤销'))
   } finally {
     await browser.close()
     await host.close()

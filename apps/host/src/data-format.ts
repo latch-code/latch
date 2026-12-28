@@ -20,8 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  // Revision 9 adds read-only history and pending context to strict personal chat slots.
-  revision: 9,
+  // Revision 10 adds room question reminders and their audit operations after personal chat history (v9).
+  revision: 10,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

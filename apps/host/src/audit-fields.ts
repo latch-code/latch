@@ -52,7 +52,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     textHash: 'short',
   },
   'agent.room.handoff': { roomId: 'short', agentId: 'short', fromHarnessId: 'short', toHarnessId: 'short', sessionId: 'short' },
-  'agent.room.control': { roomId: 'short', operation: 'show', sessionId: 'short' },
+  'agent.room.control': { roomId: 'short', operation: 'show', sessionId: 'short', messageId: 'short' },
   'agent.side-question.asked': { requestHash: 'hidden' },
   'agent.chat.retired': { customAgentId: 'short', sessionId: 'short', reason: 'show' },
   'agent.defined': { agentId: 'short', definitionHash: 'short', created: 'show', sharedSessions: 'show' },

@@ -1,9 +1,10 @@
-import type { AgentRoomPlan } from './agent-rooms.ts'
+import type { AgentRoomPlan, AgentRoomQuestionControl } from './agent-rooms.ts'
 
 /** Enough to identify the original write after a tab reload. Never carries a prompt, excerpt, or a replayable command. */
 export type CollaborationTarget =
   | { kind: 'follow' }
   | { kind: 'post'; roomId: string; mode: AgentRoomPlan['mode']; replyToId?: string }
+  | { kind: AgentRoomQuestionControl['action']; roomId: string; messageId: string }
   | { kind: 'task'; roomId: string; messageId: string }
   | { kind: 'review'; itemId: string }
 
