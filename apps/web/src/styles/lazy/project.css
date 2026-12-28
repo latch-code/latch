@@ -112,6 +112,7 @@
   .pj-person > svg,
   .pj-goal svg,
   .pj-assignee svg,
+  .pj-host svg,
   .pj-card-facts svg,
   .pj-scope svg,
   .pj-history svg {
@@ -119,7 +120,7 @@
   }
   .pj-name h1,
   .pj-assignee span,
-  .pj-host,
+  .pj-host span,
   .pj-goal span,
   .pj-refs button span,
   .pj-detail h3,
@@ -137,12 +138,13 @@
     line-height: var(--lh-ui);
   }
   .pj-host {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
     font-size: var(--fs-caption);
-    color: var(--ink-2);
+    color: var(--muted);
     max-width: 160px;
-    padding: var(--sp-4) var(--sp-8);
-    background: var(--sunken);
-    border-radius: var(--r-full);
+    padding-inline: var(--sp-4);
   }
   .pj-assignee,
   .pj-dispatch-label,
@@ -167,11 +169,10 @@
   }
   .pj-assignee,
   .pj-head .pj-assign {
-    min-height: 30px;
-    padding: 0 var(--sp-10);
+    min-height: 28px;
+    padding: 0 var(--sp-8);
     color: var(--ink-2);
-    border-radius: var(--r-full);
-    border: 1px solid var(--line-strong);
+    border-radius: var(--r-6);
     gap: var(--sp-6);
     font-weight: 500;
     flex: 0 1 auto;
@@ -237,6 +238,11 @@
     text-wrap: balance;
     overflow-wrap: anywhere;
   }
+  /* Both heads start under the title row. One height keeps their rules on one line at every width. */
+  .pj-context,
+  .pj-panel-head {
+    height: 40px;
+  }
   .pj-context {
     flex: none;
     width: 100%;
@@ -245,20 +251,13 @@
   }
   .pj-context-inner {
     display: flex;
-    flex-wrap: nowrap;
     align-items: center;
     width: min(100%, 840px);
+    height: 100%;
     margin-inline: auto;
-    padding: var(--sp-6) var(--sp-24);
-    gap: var(--sp-4) var(--sp-8);
+    padding-inline: var(--sp-24);
+    gap: var(--sp-16);
     min-width: 0;
-  }
-  .pj-context:is([data-has-goal], [data-dense]) > .pj-context-inner {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    padding-block: var(--sp-8) var(--sp-6);
-    row-gap: var(--sp-2);
   }
   .pj-records,
   .pj-stages,
@@ -280,54 +279,30 @@
       background-color var(--m-micro) var(--e-micro),
       color var(--m-micro) var(--e-micro);
   }
+  /* The goal gives way first and keeps its icon; the counts and records keep their words. */
   .pj-context .pj-goal {
-    flex: none;
-    justify-self: start;
-    max-width: 100%;
+    flex: 0 9999 auto;
+    min-width: 26px;
     margin-left: calc(-1 * var(--sp-6));
     color: var(--muted);
     font-weight: 500;
     gap: var(--sp-6);
   }
-  .pj-context:is([data-has-goal], [data-dense]) .pj-goal {
-    grid-column: 1;
-    grid-row: 1;
-  }
-  .pj-context .pj-goal-text {
-    align-items: flex-start;
-    max-width: calc(100% + var(--sp-6));
-    padding-block: var(--sp-4);
-  }
-  .pj-context .pj-goal-text svg {
-    margin-top: var(--sp-2);
-    color: var(--muted);
-  }
   .pj-goal strong {
     color: var(--ink);
     font-size: var(--fs-ui);
-    line-height: var(--lh-ui-para);
     font-weight: 600;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    min-width: 0;
     overflow: hidden;
-    max-width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .pj-records {
     flex: none;
-    flex-flow: row wrap;
-    justify-content: flex-end;
     margin-inline-start: auto;
     margin-right: calc(-1 * var(--sp-6));
     gap: var(--sp-2);
     color: var(--ink-2);
-  }
-  .pj-context:is([data-has-goal], [data-dense]) .pj-records {
-    grid-column: 2;
-    grid-row: 1;
-    max-width: min(50cqw, 320px);
   }
   .pj-record span:nth-of-type(2) {
     display: none;
@@ -405,37 +380,18 @@
       min-height: 44px;
     }
   }
+  /* Scrolls only where even the counts alone do not fit. */
   .pj-status {
-    position: relative;
-    display: flex;
-    align-items: center;
     min-width: 0;
-    padding-inline-start: var(--sp-8);
-  }
-  .pj-status::before {
-    content: '';
-    position: absolute;
-    inset-inline-start: 0;
-    top: 50%;
-    width: 1px;
-    height: 12px;
-    transform: translateY(-50%);
-    background: var(--line-strong);
-  }
-  .pj-context:is([data-has-goal], [data-dense]) .pj-status {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    padding-inline-start: 0;
-  }
-  .pj-context:is([data-has-goal], [data-dense]) .pj-status::before {
-    display: none;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .pj-stages {
-    margin-inline: calc(-1 * var(--sp-6));
-    gap: var(--sp-2) var(--sp-4);
-    flex-wrap: wrap;
+    width: max-content;
+    gap: var(--sp-2);
   }
   .pj-stage {
+    position: relative;
     color: var(--muted);
   }
   .pj-stage svg {
@@ -487,8 +443,7 @@
     border-left: 1px solid var(--line);
   }
   .pj-panel-head {
-    padding: var(--sp-8) var(--sp-12);
-    min-height: 48px;
+    padding-inline: var(--sp-12);
     justify-content: space-between;
     flex: none;
     border-bottom: 1px solid var(--line);
@@ -522,6 +477,9 @@
     background: var(--sunken);
     color: var(--ink);
     font-weight: 600;
+  }
+  .pj-panel-head > .pj-tabs [aria-pressed='true'] {
+    background: var(--press);
   }
   .pj-tabs button span {
     font-size: var(--fs-meta);
@@ -1014,6 +972,9 @@
   }
   .pj-files {
     border-top: 1px solid var(--line);
+  }
+  .pj-panel-head + .pj-files {
+    border-top: 0;
   }
   /* Put the sync actions on the next line before a remote or branch name becomes ambiguous. */
   .pj-git .delivery-remote-name {
@@ -1688,28 +1649,22 @@
       padding-inline: var(--sp-12);
     }
   }
-  @container pj-main (max-width: 720px) {
-    .pj-context-inner {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-      row-gap: var(--sp-2);
-    }
-    .pj-context .pj-goal {
-      grid-column: 1;
-      grid-row: 1;
-    }
-    .pj-records {
-      grid-column: 2;
-      grid-row: 1;
-    }
-    .pj-status {
-      grid-column: 1 / -1;
-      grid-row: 2;
-      padding-inline-start: 0;
-    }
-    .pj-status::before {
+  /* On a crowded strip words leave before the goal does. The accessible names stay. */
+  @container pj-main (max-width: 840px) {
+    :is(.pj-record:nth-last-child(n + 2), .pj-record + .pj-record) span:first-of-type {
       display: none;
+    }
+    :is(.pj-record:nth-last-child(n + 2), .pj-record + .pj-record) span:nth-of-type(2) {
+      display: inline;
+    }
+  }
+  @container pj-main (max-width: 720px) {
+    :is(.pj-stage:nth-last-child(n + 3), .pj-stage:nth-last-child(n + 3) ~ .pj-stage) > span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
     }
   }
   @container pj-main (max-width:540px) {
@@ -1719,16 +1674,14 @@
       padding-inline: var(--sp-16);
     }
     .pj-context-inner {
-      padding-block: var(--sp-4);
+      gap: var(--sp-8);
     }
-    .pj-stages {
-      column-gap: var(--sp-2);
-    }
-    .pj-stage {
-      gap: var(--sp-4);
-    }
-    .pj-stage svg {
-      display: none;
+    :is(.pj-stage:nth-last-child(n + 2), .pj-stage + .pj-stage) > span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
     }
     .pj-shortcuts button {
       font-size: var(--fs-caption);
@@ -1819,6 +1772,9 @@
       height: 6px;
       border-radius: 50%;
       background: var(--amber);
+    }
+    .pj-context {
+      height: 48px;
     }
     .pj-direct {
       padding: var(--sp-12);
@@ -2044,18 +2000,6 @@
     }
     .pj-record span:nth-of-type(2) {
       display: inline;
-    }
-  }
-  @media (max-height: 650px) {
-    .pj-context-inner,
-    .pj-context:is([data-has-goal], [data-dense]) > .pj-context-inner {
-      padding-block: var(--sp-4);
-    }
-    .pj-status {
-      display: none;
-    }
-    .pj-goal strong {
-      -webkit-line-clamp: 1;
     }
   }
   @media (max-width: 767.98px) and (max-height: 700px) {

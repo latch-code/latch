@@ -294,6 +294,23 @@ test('a held sidebar edge never moves the page up or down, and past the snap poi
     expect(runs(reopened.map(frame => `${frame.column} ${frame.parts}`)).length).toBeLessThanOrEqual(2)
     // The width it had before the drag, not the minimum the drag passed through.
     expect(reopened.at(-1)).toMatchObject({ sidebar: 'open', column: open, parts: held[0]!.parts })
+
+    // The project page: its head and goal strip keep one line at every width the column passes through.
+    await page.getByRole('button', { name: '打开项目 studio', exact: true }).click()
+    await page.locator('.project-workspace .pj-context').waitFor()
+    await settleShell(page)
+    const edge = (await page.locator('.sidebar-resize').boundingBox())!
+    const from = edge.x + edge.width / 2
+    stop = await recordFrames(page, ['.pj-head', '.pj-context', '.pj-main'])
+    await page.mouse.move(from, y)
+    await page.mouse.down()
+    await travel(page, from, y, [from + 320, from - 30])
+    const widened = (await stop()).filter(frame => frame.held)
+    await page.mouse.up()
+    expect(widened.length).toBeGreaterThan(20)
+    expect(Math.max(...widened.map(frame => frame.column))).toBeGreaterThan(open + 100)
+    expect(widened[0]!.parts).not.toContain('-')
+    expect(runs(widened.map(frame => frame.parts))).toHaveLength(1)
     await context.close()
   } finally {
     await browser.close()

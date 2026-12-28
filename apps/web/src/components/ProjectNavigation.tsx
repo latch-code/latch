@@ -514,8 +514,10 @@ export function ProjectFacets({
     || row?.work.length
     || row?.rooms.length
   )
+  // The dispatched shelf sits right above. Name the sessions only when there are two groups to tell apart.
+  const caption = (hasSessions || drafting || resume) && (!rail || !!row?.work.length)
   const showWorkspace = !rail && (hasTeam || active === id)
-  if (rail && !hasSessions && !drafting && !resume) return null
+  if (rail && !caption && !drafting && !resume) return null
   if (!showWorkspace && !drafting && !resume && !rail) return null
   return (
     <div className="project-facets">
@@ -547,7 +549,7 @@ export function ProjectFacets({
           )}
         </>
       )}
-      {(hasSessions || drafting || resume) && <div className="project-section-caption">{rail ? COPY.direct : COPY.personal}</div>}
+      {caption && <div className="project-section-caption">{rail ? COPY.direct : COPY.personal}</div>}
       {resume && <ParkedProjectDraft id={id} />}
       {drafting && onNewIn && (
         <button className="project-child project-draft" type="button" aria-current="page" onClick={() => onNewIn(id)}>
