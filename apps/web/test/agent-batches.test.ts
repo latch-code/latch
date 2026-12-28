@@ -113,6 +113,15 @@ it('keeps decisions ahead of 1,000 receipts, renders a page, and counts blocked 
   expect(host.querySelectorAll('.agent-batch-item')).toHaveLength(26)
 })
 
+it('says a pause once for the batch and keeps each row on its own state', () => {
+  const { host } = mount([{ ...batch([item('one', 'queued'), item('two', 'queued')]), paused: true }])
+  expect(host.querySelector('.agent-batch-counts')?.textContent).toContain('已暂停派活')
+  for (const row of host.querySelectorAll('.agent-batch-item')) {
+    expect(row.textContent).toContain('排队中')
+    expect(row.textContent).not.toContain('已暂停派活')
+  }
+})
+
 it('holds the reviewed revision, then replays an unanswered control verbatim after leaving the chat', async () => {
   const post = api.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ accepted: true })
   const row = batch([item('one', 'queued')])

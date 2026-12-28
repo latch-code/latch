@@ -28,9 +28,11 @@ const page = (code: AgentCodeSession[], view = INITIAL_SESSION_VIEW, restoreId?:
   agentSessionGroups(code, projects, '无项目', view, restoreId)
 const ids = ({ groups }: ReturnType<typeof page>) => groups.map(group => [group.id, ...group.rows.map(item => item.task.id)])
 
+const harnesses = ['standard', 'codex'].map(id => ({ id, capabilities: { display: { label: `Harness ${id}` } } }))
+
 function render(code: AgentCodeSession[], view?: AgentSessionView, restoringAgentSession?: string, workspaces: object[] = []) {
   const shell = {
-    catalog: { workspaces, harnesses: [] },
+    catalog: { workspaces, harnesses },
     snapshot: {
       tasks: code.map(item => item.task),
       device: { scopes: ['view', 'run'], dataScope: 'all' },
@@ -45,6 +47,7 @@ function render(code: AgentCodeSession[], view?: AgentSessionView, restoringAgen
     agentMentions: {},
     delegation: { isBusy: () => false },
     stopping: new Set(),
+    cancelUncertain: new Set(),
     now: Date.parse(updatedAt),
   } as unknown as ShellState
   return renderToStaticMarkup(
@@ -81,6 +84,21 @@ describe('dispatched code sessions on an Agent’s home', () => {
     const filtered = render(code, { ...INITIAL_SESSION_VIEW, filter: 'attention' })
     expect(filtered).toContain('type="search"')
     expect(filtered).toContain('没有符合条件的任务')
+  })
+
+  it('names a session’s Harness only where it is not the Agent’s own', () => {
+    expect(render([row('own')])).not.toContain('Harness standard')
+    expect(render([row('other', 'settled', { harnessId: 'codex' })])).toContain('Harness codex')
+  })
+
+  it('says 派出时未询问 in amber with 停止 while a row runs, and in the neutral colour with nothing to stop once it finished', () => {
+    const unasked = (item: AgentCodeSession): AgentCodeSession => ({ ...item, handoff: { ...item.handoff, unasked: true } })
+    const running = render([unasked(row('build', 'running', { status: 'running' }))])
+    expect(running).toMatch(/data-tone="warn"[^>]*>(?:<[^>]*>)*派出时未询问/u)
+    expect(running).toMatch(/<button[^>]*>(?:<[^>]*>)*停止</u)
+    const finished = render([unasked(row('done'))])
+    expect(finished).toMatch(/data-tone="neutral"[^>]*>(?:<[^>]*>)*派出时未询问/u)
+    expect(finished).not.toMatch(/>停止</u)
   })
 
   it('bounds mounted rows and restores only a matching session if it moved below the current page', () => {

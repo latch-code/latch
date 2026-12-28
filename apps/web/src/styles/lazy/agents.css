@@ -2928,6 +2928,9 @@
   .agents-home-schedule-row time {
     flex-shrink: 0;
   }
+  .agents-home-schedule-name[data-off] {
+    color: var(--muted);
+  }
   .agents-home-schedule-text {
     display: grid;
     flex: 1;
@@ -3014,16 +3017,6 @@
     margin-inline-end: auto;
     color: var(--ink-2);
     font-size: var(--fs-caption);
-  }
-  .space-list[data-page] .agents-home-link[data-draft] {
-    margin-inline-start: var(--sp-6);
-    gap: var(--sp-4);
-    color: var(--accent);
-    font-weight: 500;
-  }
-  .space-list[data-page] .unified-im-bottom:has([data-draft]) .space-agent-next {
-    flex-shrink: 1;
-    min-width: 0;
   }
   .space-list[data-page] .agent-roster {
     display: grid;
@@ -3427,7 +3420,6 @@
   }
   .agent-row[data-current] .space-agent {
     color: var(--ink);
-    font-weight: 600;
   }
   @media (pointer: coarse) {
     .agent-roster:not([data-page]) .agent-row:has(.agent-row-more) .space-agent {
@@ -3487,53 +3479,20 @@
   .agent-live-toggle span:where(:not(:first-of-type)) {
     margin-inline-start: auto;
   }
-  .agent-live .agent-live-task {
-    min-height: max(var(--touch), 46px);
-    gap: var(--sp-10);
-    padding-inline: var(--sp-8);
-  }
   .agent-live .agent-live-all {
     justify-content: center;
     color: var(--muted);
   }
-  .agent-live-body {
-    display: grid;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-  .agent-live-title,
-  .agent-live-detail > span {
+  .agent-live-title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .agent-live-title {
     color: var(--ink);
     font-size: var(--fs-ui);
     line-height: var(--lh-ui);
   }
-  .agent-live-detail {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-    gap: var(--sp-6);
-    color: var(--muted);
-  }
-  .agent-live-detail > span:where(:not(:first-child)) {
-    flex-shrink: 0;
-  }
-  .agent-live-detail > span:where(:not(:first-child))::before {
-    content: '·';
-    margin-inline-end: var(--sp-6);
-    color: var(--muted);
-  }
-  .agent-live-wait,
-  .agent-live-detail [data-state='waiting'],
-  .agent-live-detail [data-unasked='open'] {
+  .agent-live-wait {
     color: var(--amber);
-  }
-  .agent-live-detail [data-state='failed'] {
-    color: var(--red);
   }
   @media (hover: hover) {
     .agent-live button:hover {
@@ -5509,7 +5468,6 @@
   .unified-pin-btn[data-current] {
     background: var(--hover);
     color: var(--ink);
-    font-weight: 500;
   }
   .unified-pin-avatar-wrap {
     position: relative;
@@ -5667,9 +5625,6 @@
   .unified-im-remote-badge[data-stale] {
     opacity: 0.45;
   }
-  .unified-im-prefix[data-stale] {
-    opacity: 0.45;
-  }
   .remote-computer-footer {
     display: flex;
     flex-direction: column;
@@ -5705,7 +5660,7 @@
     line-height: var(--lh-caption);
     text-align: start;
   }
-  .remote-computer-strip-main:hover {
+  button.remote-computer-strip-main:hover {
     background: var(--hover);
     color: var(--ink);
   }
@@ -5747,23 +5702,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .agent-row[data-current] .unified-im-title {
-    font-weight: 600;
-  }
-  .unified-im-group-tag {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    height: 18px;
-    padding: 0 var(--sp-4);
-    border-radius: var(--r-4);
-    background: color-mix(in srgb, var(--ink) 8%, transparent);
-    color: var(--muted);
-    font-size: var(--fs-meta);
-    line-height: var(--lh-meta);
-    font-weight: 500;
-  }
   .unified-im-top-tail {
     display: inline-flex;
     align-items: center;
@@ -5781,11 +5719,17 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  /* The mark, the unread dot and the second line keep their places while empty, so no row moves when one comes or goes. */
+  .unified-im-mark {
+    display: inline-flex;
+    flex: 0 0 14px;
+  }
   .unified-im-bottom {
     display: flex;
     align-items: center;
     gap: var(--sp-6);
     min-width: 0;
+    min-height: var(--lh-caption);
   }
   .unified-im-preview {
     flex: 1;
@@ -5827,6 +5771,10 @@
     align-items: center;
     flex-shrink: 0;
     color: var(--faint);
+  }
+  .unified-im-unread-slot {
+    display: inline-flex;
+    flex: 0 0 7px;
   }
   .unified-im-unread {
     flex-shrink: 0;
@@ -5935,7 +5883,6 @@
 
   .agent-source-row[aria-current] {
     background: var(--hover);
-    font-weight: 600;
   }
 
   .agent-source-row .agent-live-title {
@@ -6558,10 +6505,6 @@
     font-size: var(--fs-meta);
     line-height: var(--lh-meta);
     font-weight: 500;
-  }
-  .agent-memory-badge.is-core {
-    border: 1px solid var(--line-strong);
-    color: var(--ink);
   }
   .agent-memory-row[data-pinned] {
     box-shadow: inset 2px 0 0 var(--line-strong);

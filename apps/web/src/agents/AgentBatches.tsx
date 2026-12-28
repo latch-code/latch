@@ -47,7 +47,6 @@ const COPY = defineCopy(
     blocked: (names: string) => names + ' 未完成',
     after: (names: string) => '前置工作 · ' + names,
     consult: '等回复',
-    worktree: '独立工作树',
     delivery: { pending: '等待交回', sent: '已交回对话', carry: '等下次对话读取' },
     open: '打开任务',
     follow: '起草追问',
@@ -86,7 +85,6 @@ const COPY = defineCopy(
     blocked: (names: string) => 'Blocked by ' + names,
     after: (names: string) => 'Depends on ' + names,
     consult: 'Waiting for reply',
-    worktree: 'Separate worktree',
     delivery: { pending: 'Awaiting return', sent: 'Returned to chat', carry: 'Held for the next message' },
     open: 'Open task',
     follow: 'Draft a follow-up',
@@ -233,11 +231,12 @@ function ItemDetail({ batch, item, dependencies, view }: { batch: AgentBatch; it
           <VisibleText text={COPY.after(dependencies)} />
         </span>
       )}
-      <span className="agent-wb-row-meta">
-        {item.worktree && <span>{COPY.worktree}</span>}
-        {item.mode && !mention && <span>{MENTION_COPY.modes[item.mode]}</span>}
-        {item.delivery && <span>{COPY.delivery[item.delivery]}</span>}
-      </span>
+      {((item.mode && !mention) || item.delivery) && (
+        <span className="agent-wb-row-meta">
+          {item.mode && !mention && <span>{MENTION_COPY.modes[item.mode]}</span>}
+          {item.delivery && <span>{COPY.delivery[item.delivery]}</span>}
+        </span>
+      )}
       {task && (
         <div className="agent-batch-actions">
           <Button
@@ -328,8 +327,7 @@ function BatchItem({
             : status === 'completed' || status === 'returned'
               ? 'done'
               : 'neutral'
-  const word =
-    batch.paused && status === 'queued' ? COPY.paused : status === 'running' && item.kind === 'consult' ? COPY.consult : COPY.state[status]
+  const word = status === 'running' && item.kind === 'consult' ? COPY.consult : COPY.state[status]
   const showGoal = item.kind === 'code' && (item.summary || dependencies)
   const heading = item.name || COPY.unnamed[item.kind]
   const label = !open && showGoal && item.goal ? item.goal.slice(0, 240) + ' · ' + heading : heading

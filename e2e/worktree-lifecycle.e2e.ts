@@ -443,7 +443,7 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
     await roomDialog.locator('select').first().selectOption(ws.id)
     await roomDialog.locator('.worktree-mode-cards').waitFor({ timeout: 15_000 })
     expect(await roomDialog.getByRole('radio', { name: /共享项目目录/u }).getAttribute('aria-checked')).toBe('true')
-    await roomDialog.locator('.worktree-mode-badge', { hasText: '2 仓' }).waitFor()
+    await roomDialog.getByText('改代码时在 2 个仓库各建工作树', { exact: false }).waitFor()
     await page.screenshot({ path: `${OUT}/room-create-isolation--1440--light.png` })
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.screenshot({ path: `${OUT}/room-create-isolation--1440--dark.png` })

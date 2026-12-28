@@ -107,69 +107,6 @@
   }
 
   /* ---- Sidebar sections ---- */
-  .agent-rooms-head {
-    justify-content: space-between;
-    gap: var(--sp-6);
-  }
-  .agent-rooms-inbox-list {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-4);
-    margin: 0;
-    padding: 0 var(--sp-4);
-    list-style: none;
-  }
-  .agent-room-inbox-row {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-8);
-    width: 100%;
-    padding: var(--sp-6) var(--sp-8);
-    border: 1px solid var(--amber-line);
-    border-radius: var(--r-8);
-    background: var(--amber-soft);
-    color: var(--ink);
-    text-align: left;
-    transition: background-color var(--m-micro) var(--e-micro);
-  }
-  .agent-room-inbox-row[data-tone='failed'] {
-    border-color: var(--red-line);
-    background: var(--red-soft);
-  }
-  .agent-room-inbox-row > svg {
-    flex-shrink: 0;
-    margin-top: var(--sp-2);
-    color: var(--amber-icon);
-  }
-  .agent-room-inbox-row[data-tone='failed'] > svg {
-    color: var(--red);
-  }
-  @media (hover: hover) {
-    .agent-room-inbox-row:hover {
-      background: var(--hover);
-    }
-  }
-  .agent-room-inbox-body {
-    display: grid;
-    min-width: 0;
-    gap: var(--sp-2);
-  }
-  .agent-room-inbox-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    font-weight: 500;
-  }
-  .agent-room-inbox-meta {
-    color: var(--amber);
-    font-size: var(--fs-meta);
-    line-height: var(--lh-meta);
-  }
-  .agent-room-inbox-row[data-tone='failed'] .agent-room-inbox-meta {
-    color: var(--red);
-  }
   .agent-rooms-list {
     display: grid;
     gap: var(--sp-2);
@@ -189,7 +126,6 @@
   .agent-room-nav-row[data-current] {
     background: var(--hover);
     color: var(--ink);
-    font-weight: 500;
   }
   .agent-room-nav-editing {
     cursor: default;
@@ -293,9 +229,6 @@
     max-width: var(--content-width);
     width: 100%;
     margin: 0 auto;
-  }
-  .agent-room-loading-identity {
-    gap: var(--sp-4);
   }
   .agent-room-avatar-stack-static {
     cursor: default;
@@ -454,9 +387,11 @@
     padding: 2px;
     border-radius: var(--r-8);
   }
+  /* One line: a project or a reply starting never changes where the title stands. */
   .agent-room-identity-text {
-    display: grid;
-    gap: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
     flex: 1;
     min-width: 0;
   }
@@ -475,9 +410,10 @@
     line-height: var(--lh-ui);
     font-weight: 600;
   }
+  /* The start margin pulls the button out by its padding, so it may be that much wider than the title's own line. */
   .agent-room-title-btn {
     display: block;
-    max-width: 100%;
+    max-width: calc(100% + var(--sp-4));
     margin-inline-start: calc(-1 * var(--sp-4));
     padding: 0 var(--sp-4);
     border: 0;
@@ -520,16 +456,14 @@
     line-height: var(--lh-meta);
     font-weight: 400;
   }
-  .agent-room-subtitle[data-tone='running'] {
-    color: var(--accent-ink);
-  }
-  .agent-room-subtitle-sep {
-    flex-shrink: 0;
-    color: var(--faint);
-  }
-  .agent-room-subtitle-text {
+  /* These words give way first, so a reply starting or ending never cuts the title. */
+  .agent-room-speaking {
+    flex: 0 1000 auto;
     min-width: 0;
     overflow: hidden;
+    color: var(--accent-ink);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -554,13 +488,6 @@
     color: inherit;
     font-size: inherit;
     line-height: inherit;
-  }
-  .agent-room-muted-indicator {
-    display: inline-flex;
-    align-items: center;
-    flex-shrink: 0;
-    margin-inline-start: var(--sp-6);
-    color: var(--muted);
   }
   .agent-room-paused-pill {
     display: inline-flex;
@@ -669,12 +596,6 @@
     align-items: center;
     gap: var(--sp-16);
     text-align: center;
-  }
-  .agent-room-empty-faces {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-10);
   }
   .agent-room-empty p {
     margin: 0;
@@ -1301,23 +1222,6 @@
     gap: var(--sp-2);
     padding: var(--sp-4);
   }
-  .agent-room-pop-head {
-    padding: var(--sp-6) var(--sp-8);
-    border-bottom: 1px solid var(--line);
-    margin-bottom: var(--sp-4);
-  }
-  .agent-room-pop-head strong {
-    display: block;
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    font-weight: 600;
-  }
-  .agent-room-pop-head p {
-    margin: var(--sp-2) 0 0;
-    color: var(--muted);
-    font-size: var(--fs-meta);
-    line-height: var(--lh-meta);
-  }
   .agent-room-pop-item {
     display: flex;
     align-items: center;
@@ -1361,11 +1265,6 @@
   .agent-room-pop-note {
     margin: 0;
     padding: var(--sp-4) var(--sp-8);
-    color: var(--muted);
-    font-size: var(--fs-meta);
-    line-height: var(--lh-meta);
-  }
-  .agent-room-pop-tag {
     color: var(--muted);
     font-size: var(--fs-meta);
     line-height: var(--lh-meta);
@@ -1613,6 +1512,7 @@
     color: var(--ink);
   }
   .agent-room-drawer-sub {
+    min-height: var(--lh-meta);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2113,6 +2013,9 @@
   .agent-room-responder-line {
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .agent-room-responder-pick {
+    margin-inline-start: auto;
   }
   .agent-room-responder-warn {
     color: var(--amber);
@@ -2925,9 +2828,18 @@
     }
     .agent-room-header .agent-room-identity-text {
       position: relative;
+      display: grid;
       min-height: 44px;
       align-content: center;
-      grid-template-columns: minmax(0, 1fr);
+      column-gap: var(--sp-8);
+      row-gap: 0;
+      grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    }
+    .agent-room-header .agent-room-subtitle {
+      grid-area: 2 / 1 / auto / -1;
+    }
+    .agent-room-header .agent-room-speaking {
+      grid-area: 1 / 2;
     }
     .agent-room-header .agent-room-project-crumb {
       flex-shrink: 1;
@@ -2968,10 +2880,6 @@
         justify-content: center;
       }
       .agent-room-header .agent-room-paused-pill > span {
-        display: none;
-      }
-      .agent-room-header .agent-room-project-crumb + .agent-room-subtitle-sep,
-      .agent-room-header .agent-room-project-crumb ~ .agent-room-subtitle-text {
         display: none;
       }
     }

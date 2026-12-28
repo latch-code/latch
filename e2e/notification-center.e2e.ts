@@ -440,11 +440,11 @@ describe('Notification Center and floating session reminders', () => {
       const notifyGroup = page.getByRole('radiogroup', { name: '消息提醒', exact: true })
       await notifyGroup.waitFor({ state: 'visible' })
       await notifyGroup.getByRole('radio', { name: '免打扰', exact: true }).click()
-      await page.locator('.agent-room-muted-indicator').waitFor({ state: 'visible' })
+      await roomNavRow.locator('.unified-im-muted').waitFor({ state: 'visible' })
       await motionEnded(page)
       await page.screenshot({ path: `${OUTPUT}/desktop-light-room-settings.png` })
       await notifyGroup.getByRole('radio', { name: '全部完成', exact: true }).click()
-      await expect.poll(() => page.locator('.agent-room-muted-indicator').count()).toBe(0)
+      await expect.poll(() => roomNavRow.locator('.unified-im-muted').count()).toBe(0)
       await page.keyboard.press('Escape')
 
       // 4. Return to `总览`, release `前端助手` so the room round finishes -> `聊天室本轮已完成` toast pops on `总览`!

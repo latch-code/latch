@@ -677,22 +677,6 @@
   .agent-overview-time {
     flex-shrink: 0;
   }
-  .agent-resume-line {
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption-para);
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .unified-im-body:has(.agent-resume-line) .unified-im-preview {
-    color: var(--ink-2);
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
   .space-list[data-page] .agent-row[data-resume]:only-child {
     margin-inline: var(--sp-12);
     border-radius: var(--r-16);
@@ -722,44 +706,6 @@
     inset-block-start: 0;
     inset-inline-end: 0;
     box-shadow: 0 0 0 2px var(--raised);
-  }
-  .agent-row[data-resume]:only-child .unified-im-body:has(.agent-resume-line) .space-agent-next {
-    grid-column: 1 / -1;
-    max-width: 100%;
-  }
-  .agent-row[data-resume]:only-child .unified-im-body:has(.agent-resume-line) .space-agent-next::before {
-    content: none;
-  }
-  .agent-row[data-resume]:only-child .unified-im-body:has(.agent-resume-line) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: baseline;
-  }
-  .agent-row[data-resume]:only-child .unified-im-body:has(.agent-resume-line) .unified-im-bottom {
-    display: contents;
-  }
-  .agent-row[data-resume]:only-child :is(.unified-im-top, .unified-im-preview) {
-    grid-column: 1 / -1;
-  }
-  .agent-row[data-resume]:only-child .agent-resume-line {
-    grid-column: 1;
-    grid-row: 3;
-  }
-  .agent-row[data-resume]:only-child .agents-home-link {
-    grid-column: 2;
-    grid-row: 3;
-    margin-inline-start: var(--sp-4);
-  }
-  @media (max-width: 359px) {
-    .agent-row[data-resume]:only-child .agent-resume-line {
-      grid-column: 1 / -1;
-    }
-    .agent-row[data-resume]:only-child .agents-home-link {
-      grid-column: 1 / -1;
-      grid-row: 4;
-      justify-self: start;
-      margin-inline-start: 0;
-    }
   }
   .agent-overview-reply {
     display: -webkit-box;

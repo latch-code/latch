@@ -210,7 +210,7 @@ it(
       await expect
         .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
         .toContain('老周并行汇报')
-      // Verify the structured multi-agent dispatch orchestration card renders with both rows & synthesis handoff!
+      // Verify the structured multi-agent dispatch orchestration card renders with both rows.
       const dispatchCard = page.locator('.agent-room-dispatch-card').first()
       await dispatchCard.waitFor({ state: 'visible', timeout: 5_000 })
       await expect.poll(() => dispatchCard.locator('.agent-room-dispatch-row').count(), { timeout: 5_000 }).toBe(2)
@@ -478,7 +478,6 @@ it(
         const bar = document.querySelector<HTMLElement>('.titlebar .titlebar-page:has(.agent-room-titlebar-inner)')!
         const avatar = bar.querySelector<HTMLElement>('.agent-room-header-avatar')!
         const title = bar.querySelector<HTMLElement>('.agent-room-title')!
-        const subtitle = bar.querySelector<HTMLElement>('.agent-room-subtitle')!
         const stack = bar.querySelector<HTMLElement>('.agent-room-avatar-stack')!
         const views = document.querySelector<HTMLElement>('.titlebar .titlebar-views')!
         const barRect = bar.getBoundingClientRect()
@@ -490,14 +489,15 @@ it(
           avatarSize: Math.round(avatarRect.width),
           avatarLeft: Math.round(avatarRect.left),
           titleSize: getComputedStyle(title).fontSize,
-          subtitleText: subtitle.textContent?.trim() ?? '',
+          identityText: bar.querySelector('.agent-room-identity-text')?.textContent ?? '',
           stackMidY: Math.round(stackRect.top + stackRect.height / 2),
           viewsMidY: Math.round(viewsRect.top + viewsRect.height / 2),
         }
       })
       expect(Math.abs(roomHeaderMetrics.height - 52)).toBeLessThanOrEqual(2)
       expect(roomHeaderMetrics.avatarSize).toBe(32)
-      expect(roomHeaderMetrics.subtitleText).toContain('小满')
+      // The avatar stack is the one place that says who is in the room.
+      expect(roomHeaderMetrics.identityText).not.toContain('小满')
       expect(Math.abs(roomHeaderMetrics.stackMidY - roomHeaderMetrics.viewsMidY)).toBeLessThanOrEqual(3)
 
       // Collapsing the sidebar steps the Group Chat Room header cleanly to row 2 below the shut titlebar (matching Single Agent).

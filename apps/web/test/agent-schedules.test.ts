@@ -1,9 +1,12 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { promptTitle, type Automation, type AutomationRun, type Message } from '@latch-code/protocol'
 import { ApiError } from '../src/core/api.ts'
 import { projectScheduleIdea } from '../src/shell/ProjectScheduleIdeas.tsx'
 import { writeOutcome } from '../src/agents/model.ts'
-import { scheduleGroups } from '../src/agents/AgentSchedules.tsx'
+import { AgentSchedules, scheduleGroups } from '../src/agents/AgentSchedules.tsx'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import type { RosterRow } from '../src/agents/roster.ts'
 import {
   automationsVersion,
@@ -225,6 +228,35 @@ describe('a schedule on the page', () => {
       tone: 'warn',
       reason: '开启它的设备已不能运行任务',
     })
+  })
+
+  it('says 已暂停 on another computer only for a pause the Host made, and never its timezone', () => {
+    const schedule = { customAgentId: 'agt', agentName: '小满' }
+    const shell = {
+      snapshot: { customAgents: [], device: { scopes: ['view', 'run'], dataScope: 'all' } },
+      localHostId: 'here',
+      desktopComputers: {
+        computers: [
+          {
+            hostId: 'there',
+            name: '工作室',
+            state: 'online',
+            timezone: 'Asia/Tokyo',
+            schedules: [
+              { ...schedule, id: 'a', name: '早报', enabled: false, state: 'off' },
+              { ...schedule, id: 'b', name: '周报', enabled: false, state: 'paused' },
+            ],
+          },
+        ],
+      },
+    } as unknown as ShellState
+    const html = renderToStaticMarkup(createElement(AgentSchedules, { shell, onBack: () => {} }))
+    expect(html).not.toContain('Asia/Tokyo')
+    const [, off, paused] = html.split('<li')
+    expect(off).toContain('data-off=""')
+    expect(off).toContain('<span class="sr-only">已关闭</span>')
+    expect(paused).toContain('已暂停')
+    expect(paused).not.toContain('data-off')
   })
 
   it('compares consecutive runs without counting skipped times, uncertain outcomes or manual retries as failures', () => {

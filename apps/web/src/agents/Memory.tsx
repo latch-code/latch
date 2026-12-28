@@ -40,7 +40,10 @@ import { SkillProposalRow } from './SkillProposalRow.tsx'
 import { originWords } from './proposals.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
 import { MessageError } from '../core/api.ts'
-import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
+
+/** How many pins before the limit its count appears, while there is still room to choose. */
+const CORE_NEAR_LIMIT = 4
 
 type MemoryFilter = 'all' | 'core' | AgentMemoryCategory
 
@@ -51,15 +54,12 @@ const COPY = defineCopy(
     modified: '已修改',
     aboutYou: '关于你',
     profileLimit: '超过 6 KB，请缩短后再保存。',
-    aboutYouBadge: '跨 Agent 共享',
     aboutYouEmpty: '写下你的技术栈、沟通习惯或汇报偏好，开启共享的 Agent 都会记住。',
     editAboutYou: '编辑',
     writeAboutYou: '填写',
+    aboutYouBadge: '跨 Agent 共享',
     aboutYouLabel: '关于你',
     aboutYouPlaceholder: '例如：代码默认使用 TypeScript 和 pnpm；汇报先给结论和需要我拍板的选项。',
-    generalFacts: '已确认的共享画像',
-    generalEmpty: '还没有填写',
-    facts: (total: number, sent?: number) => `${sent === undefined ? '' : `${formatNumber(sent)} / `}${formatNumber(total)} 条`,
     shareGeneral: '对这位 Agent 共享「关于你」',
     shareDetail:
       '把「关于你」（及曾保留的通用记忆）只读带给这个 Agent，标明是你告诉 Latch 的。导入的和来自外部内容的不带。最多带最近的 24 条、6 KB。只有能查看全部内容的设备发出的对话才会带入。',
@@ -121,18 +121,12 @@ const COPY = defineCopy(
     modified: 'Edited',
     aboutYou: 'About you',
     profileLimit: 'Over 6 KB. Shorten this before saving.',
-    aboutYouBadge: 'Shared across Agents',
     aboutYouEmpty: 'Add your tech stack, working style, or reporting preferences so Agents with sharing enabled remember you.',
     editAboutYou: 'Edit',
     writeAboutYou: 'Add',
+    aboutYouBadge: 'Shared across Agents',
     aboutYouLabel: 'About you',
     aboutYouPlaceholder: 'e.g. Default to TypeScript and pnpm; lead with conclusions and decisions waiting on me.',
-    generalFacts: 'Confirmed shared profile',
-    generalEmpty: 'Nothing added yet',
-    facts: (total: number, sent?: number) =>
-      sent === undefined
-        ? plural(total, { one: '{n} entry', other: '{n} entries' })
-        : `${formatNumber(sent)} of ${formatNumber(total)} entries`,
     shareGeneral: 'Share “About you” with this Agent',
     shareDetail:
       'Shares “About you” (and any confirmed General memories) read-only with this Agent as your own words. Excludes imports and external content. Up to 24 entries and 6 KB, only in conversations started on devices with full access.',
@@ -248,21 +242,10 @@ function KnowsYou({ binding, disabled, writes }: { binding: SharedProfileBinding
   const [baseRevision, setBaseRevision] = useState(0)
   const tooLong = editing && new TextEncoder().encode(draft.trim()).length > GENERAL_FACT_LIMITS.bytes
   const on = agent.generalFactsOff !== true
-  const facts = agent.generalFacts
   const switchState = writeFor(writes.state, `knows-you:${agent.id}`)
   const profileState = writeFor(writes.state, 'user-profile')
   const locked = !canRun || disabled || writes.saving || writes.held
   const content = profile?.content.trim() ?? ''
-  const words = !facts
-    ? COPY.generalFacts
-    : facts.total === 0 && !content
-      ? COPY.generalEmpty
-      : on && facts.sent < facts.total
-        ? COPY.facts(facts.total, facts.sent)
-        : facts.total > 0
-          ? COPY.facts(facts.total)
-          : COPY.aboutYouBadge
-
   const saveProfile = async () => {
     if (locked || tooLong) return
     const saved = await writes.run<AgentUserProfile>('user-profile', 'custom-agents/user-profile', 'PUT', {
@@ -281,7 +264,7 @@ function KnowsYou({ binding, disabled, writes }: { binding: SharedProfileBinding
         <div className="agent-shared-profile-main">
           <div className="agent-shared-profile-title">
             <h4>{COPY.aboutYou}</h4>
-            <Hint label={`${COPY.aboutYouBadge}${facts && facts.total > 0 ? ` · ${words}` : ''}`}>{COPY.shareDetail}</Hint>
+            <Hint label={COPY.aboutYouBadge}>{COPY.shareDetail}</Hint>
           </div>
           {!editing && profile !== undefined && (
             <p className={content ? 'agent-shared-profile-preview' : 'agent-shared-profile-preview is-empty'}>
@@ -565,7 +548,9 @@ export function MemoryTab({
       {effectiveProfileBinding && <KnowsYou binding={effectiveProfileBinding} disabled={disabled} writes={writes} />}
       <div className="agent-memory-bar">
         <Hint label={COPY.thisAgent}>{COPY.memoryDetail}</Hint>
-        {coreCount > 0 && <span className="agent-memory-core-meter">{COPY.coreCount(coreCount, CORE_MEMORY_LIMITS.count)}</span>}
+        {coreCount >= CORE_MEMORY_LIMITS.count - CORE_NEAR_LIMIT && (
+          <span className="agent-memory-core-meter">{COPY.coreCount(coreCount, CORE_MEMORY_LIMITS.count)}</span>
+        )}
         <TakesEffect />
         <span className="agent-form-spacer" />
         {!adding && (
@@ -792,10 +777,9 @@ export function MemoryTab({
             return (
               <li key={memory.id} className="agent-memory-row" data-pinned={memory.pinned ? '' : undefined}>
                 <div className="agent-memory-text">
-                  {(memory.pinned || memory.category) && (
+                  {memory.category && (
                     <span className="agent-memory-badges">
-                      {memory.pinned && <span className="agent-memory-badge is-core">{COPY.coreBadge}</span>}
-                      {memory.category && <span className="agent-memory-badge">{COPY.categories[memory.category]}</span>}
+                      <span className="agent-memory-badge">{COPY.categories[memory.category]}</span>
                     </span>
                   )}
                   <p>{memory.content}</p>

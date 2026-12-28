@@ -48,10 +48,7 @@ export const EXCHANGE_COPY = defineCopy(
     relay: '依次接力',
     clarify: '先追问',
     decision: '回复决定',
-    park: '暂存文字',
-    kept: '文字已暂存，离开聊天室后清除。',
-    parkHint: '只在本次打开聊天室期间保留文字。',
-    discard: '清除暂存',
+    dropped: '文字中可能有密钥或登录信息，没有保留。',
     continueAsking: '继续追问',
     continueDecision: '继续写决定',
     settled: '原问题已处理或发生变化，请返回聊天室核对。',
@@ -73,9 +70,8 @@ export const EXCHANGE_COPY = defineCopy(
     up: (name: string) => '提前 ' + name,
     recipients: '谁来回应',
     room: '发到哪里',
-    whole: '只有选中的成员会回应。文字中的 @ 不会邀请其他人。',
     caution: '只分享这里的文字，不附主对话历史、记忆或原文件。成员沿用自己在聊天室里的上下文与权限。',
-    noRelay: '自动接力已暂停。请先在聊天室恢复，或选择同时回应。',
+    noRelay: '自动回应已暂停。请先在聊天室恢复，或选择同时回应。',
     missing: '这间聊天室已不可用，或其项目、成员已变化。请返回重新核对。',
     unavailable: '不可用',
     remote: '在其他电脑上，请在聊天室里 @ 它',
@@ -84,8 +80,6 @@ export const EXCHANGE_COPY = defineCopy(
     defaultQuestion: '请分别说说你看到的风险和还需要我决定的地方。',
     none: '请选择一位成员',
     multi: '请至少选两位成员',
-    preview: '接力顺序',
-    speakers: '回应人',
     literal: '@ 不改变回应人',
     more: '在场成员',
     all: '选中全部可用成员',
@@ -110,10 +104,7 @@ export const EXCHANGE_COPY = defineCopy(
     relay: 'In order',
     clarify: 'Ask first',
     decision: 'Reply with a decision',
-    park: 'Save text',
-    kept: 'Text saved until you leave this room.',
-    parkHint: 'Only the text stays while this room is open.',
-    discard: 'Clear saved text',
+    dropped: 'Possible key or sign-in details, so the text was not kept.',
     continueAsking: 'Resume question',
     continueDecision: 'Resume decision',
     settled: 'The question changed or was answered. Check the room before continuing.',
@@ -135,10 +126,9 @@ export const EXCHANGE_COPY = defineCopy(
     up: (name: string) => 'Move up ' + name,
     recipients: 'Who responds',
     room: 'Destination',
-    whole: 'Only selected members will respond. Quoted @names do not invite anyone.',
     caution:
       'Only this text is shared. No private history, memories or source files are attached. Members keep their room sessions and permissions.',
-    noRelay: 'Handoffs are paused. Resume them first or choose parallel responses.',
+    noRelay: 'Auto-replies are paused. Resume them first or choose parallel responses.',
     missing: 'The room is unavailable, or its members or project changed. Go back and check again.',
     unavailable: 'Unavailable',
     remote: 'Use the room to contact remote members',
@@ -147,8 +137,6 @@ export const EXCHANGE_COPY = defineCopy(
     defaultQuestion: 'Please flag risks and any decisions you need me to make.',
     none: 'Choose one member',
     multi: 'Choose at least two members',
-    preview: 'Order',
-    speakers: 'Responders',
     literal: '@names are text only',
     more: 'Members',
     all: 'Select all available members',
@@ -173,16 +161,16 @@ type Props = {
 
 const RECORD = defineCopy(
   {
-    publish: '同时记入项目决议',
-    next: '本次只记录，不添加到会话草稿。记录后打开「项目总览」中的「项目决议」，核对编号和执行范围，再选「加入原会话草稿」。',
+    publish: '同时记入项目决定',
+    next: '本次只记录，不添加到会话草稿。记录后打开「项目记录」中的「项目决定」，核对编号和执行范围，再选「加入原会话草稿」。',
     scope: '项目成员和统筹可见决定原文。关联任务将按这项决定核对交付。不会自动派发。',
     target: '适用任务',
     general: '仅记入项目',
-    long: '项目决议限 2,400 字。',
+    long: '项目决定限 2,400 字。',
   },
   {
     publish: 'Also record in project decisions',
-    next: 'Recording leaves your draft unchanged. Open Decisions in Project overview, check the decision number and review the scope. Then choose “Add to the session draft”.',
+    next: 'Recording leaves your draft unchanged. Open Decisions in Project records, check the decision number and review the scope. Then choose “Add to the session draft”.',
     scope: 'Project members and the coordinator can read this decision. A linked task will require matching evidence. No work starts.',
     target: 'Applies to',
     general: 'Project only',
@@ -275,6 +263,14 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
     copy.splice(i - 1, 0, copy.splice(i, 1)[0])
     select(copy)
   }
+  // Closing keeps the text for the rest of this visit to the room. Text that looks like a secret is never kept.
+  const leave = () => {
+    if (drafts && 'question' in origin && validAudience && pending) {
+      drafts.save(origin.question.id, origin.kind, secret ? '' : message)
+      if (secret && message.trim()) shell.setToast({ tone: 'error', text: C.dropped })
+    }
+    close()
+  }
   return (
     <ReviewedAction
       shell={shell}
@@ -308,7 +304,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
         && length <= cap
         && !disabled
       }
-      close={close}
+      close={leave}
       submit={async requestId => {
         const sent = {
           requestId,
@@ -435,34 +431,6 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
           {C.settled}
         </p>
       )}
-      {drafts && 'question' in origin && validAudience && pending && (
-        <div className="collab-line collab-draft-choice">
-          <span className="collab-detail">{C.parkHint}</span>
-          {saved && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                drafts.save(origin.question.id, origin.kind, '')
-                if (message === saved) write('')
-              }}>
-              {C.discard}
-            </Button>
-          )}
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!message.trim() || secret || saved === message}
-            onClick={() => {
-              if (drafts.save(origin.question.id, origin.kind, message)) {
-                close()
-                shell.setToast({ tone: 'ok', text: C.kept })
-              }
-            }}>
-            {C.park}
-          </Button>
-        </div>
-      )}
       {deciding
         && (publish ? (
           <p role="status" className="collab-detail">
@@ -544,23 +512,11 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
               })}
             </div>
             <p className="collab-order" aria-live="polite">
-              {disabled ? (
-                C.noRelay
-              ) : ok ? (
-                <>
-                  <span className="collab-detail">{mode === 'relay' ? C.preview : C.speakers}</span>
-                  <VisibleText text={selected.map(nameOf).join(mode === 'relay' ? ' → ' : '、')} />
-                </>
-              ) : single ? (
-                C.none
-              ) : (
-                C.multi
-              )}
+              {disabled ? C.noRelay : ok ? '' : single ? C.none : C.multi}
             </p>
           </div>
         </>
       )}
-      {!deciding && !clarifying && !share && !literal && <p className="collab-detail">{C.whole}</p>}
     </ReviewedAction>
   )
 }
