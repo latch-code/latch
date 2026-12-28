@@ -29,7 +29,7 @@ sources:
 
 ### 数据目录文件清单
 
-- 格式修订号 11，保留第 9 版的同事聊天历史和第 10 版的聊天室问题提醒。工作项可保存版本化交付证据与验收回执。`projects/ledger.json` 和 `projects/governance.json` 分别保存项目协作记录和治理配置。`projects/worktree-cleanups.json` 保存设备范围内的工作树回收请求摘要、批次指纹和回执。回执过期后保留不可重放的请求标识摘要。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
+- 格式修订号 12，保留第 9 版的同事聊天历史、第 10 版的聊天室问题提醒，第 12 版在聊天室记录中增加 `replies`。工作项可保存版本化交付证据与验收回执。`projects/ledger.json` 和 `projects/governance.json` 分别保存项目协作记录和治理配置。`projects/worktree-cleanups.json` 保存设备范围内的工作树回收请求摘要、批次指纹和回执。回执过期后保留不可重放的请求标识摘要。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
 - 聊天室消息可附 `plan` 和 `asksPerson`，待办可附 `roomSource` 与 `reviewed`。共享摘要、普通快照、私有设备窗口与导出使用各自的投影，不能把个人角色或跟进记录并入项目摘要。
 
 数据目录本身权限 `0700`（非符号链接、属当前用户），所有私有目录与原子写入临时前缀登记于 `apps/host/src/data-entries.ts` 的 `PRIVATE_ENTRIES`。

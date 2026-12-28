@@ -25,6 +25,35 @@ export type AgentRoomLetterKind = (typeof AGENT_ROOM_LETTER_KINDS)[number]
 export const AGENT_ROOM_NOTIFICATION_MODES = ['all', 'mentions', 'mute'] as const
 export type AgentRoomNotificationMode = (typeof AGENT_ROOM_NOTIFICATION_MODES)[number]
 
+export const AGENT_ROOM_REPLY_MODES = ['one', 'all', 'mentions'] as const
+export type AgentRoomReplyMode = (typeof AGENT_ROOM_REPLY_MODES)[number]
+
+/** Who answers a message that `@`s nobody: one chosen member, every member on this computer, or no one. */
+export interface AgentRoomReplies {
+  mode: AgentRoomReplyMode
+  /** Only with `one`. */
+  agentId?: string
+}
+
+/** The rule in force. A room stored before this setting, or whose chosen member left, answers with its first member. */
+export function roomRepliesOf(replies: AgentRoomReplies | undefined, memberIds: readonly string[]): AgentRoomReplies {
+  const mode = replies?.mode ?? 'one'
+  if (mode !== 'one') return { mode }
+  const agentId = replies?.agentId !== undefined && memberIds.includes(replies.agentId) ? replies.agentId : memberIds[0]
+  return { mode, ...(agentId ? { agentId } : {}) }
+}
+
+/** The Host routes by this and the composer shows it, so what a person reads before sending is what happens. */
+export function roomDefaultResponders(
+  replies: AgentRoomReplies | undefined,
+  memberIds: readonly string[],
+  isLocal: (agentId: string) => boolean,
+): string[] {
+  const { mode, agentId } = roomRepliesOf(replies, memberIds)
+  if (mode === 'all') return memberIds.filter(isLocal)
+  return agentId ? [agentId] : []
+}
+
 /** Special directive marker emitted by an Agent when transitioning from lightweight chat/read-only into isolated worktree coding. */
 export const ROOM_ENTER_WORKTREE_MARKER = '[[LATCH_ENTER_WORKTREE]]'
 
@@ -238,6 +267,14 @@ export interface AgentRoomActiveSpeaker {
   waitingApproval?: true
 }
 
+/** A member that is still answering and takes this up next. The Host keeps it in memory until then. */
+export interface AgentRoomWaiting {
+  agentId: string
+  messageId: string
+  /** The member whose `@` it takes over. Absent when it owes a person's message an answer. */
+  fromAgentId?: string
+}
+
 /** Bounded single-line preview of a room's latest message, populated only inside an open body window. */
 export interface AgentRoomLastMessage {
   id: string
@@ -270,6 +307,8 @@ export interface AgentRoomSummary {
   worktree?: boolean
   /** Per-room notification filter (`all` by default: `@用户` mentions + round completions; `mentions`: `@用户` & issues only; `mute`: silent). */
   notifications?: AgentRoomNotificationMode
+  /** The rule in force, already resolved to a current member. Absent only from a Host without this setting. */
+  replies?: AgentRoomReplies
   memberIds: string[]
   /** Distinct paired work-computer hostIds among this room's members (no secrets or names). */
   remoteHosts?: string[]
@@ -283,6 +322,7 @@ export interface AgentRoomSummary {
   activeSpeaker?: AgentRoomActiveSpeaker
   /** All members currently executing in parallel in this room. */
   activeSpeakers?: AgentRoomActiveSpeaker[]
+  waiting?: AgentRoomWaiting[]
   attention?: AgentRoomAttention
   messageCount: number
   /** Latest non-empty room message preview for real IM-style recent-reply ordering and display. */
@@ -344,6 +384,8 @@ export interface AgentRoomCreate {
   autoRelay?: boolean
   syncRemoteReplies?: boolean
   notifications?: AgentRoomNotificationMode
+  /** Defaults to `one` with the first of `memberIds`. */
+  replies?: AgentRoomReplies
 }
 
 export interface AgentRoomPatch {
@@ -356,6 +398,7 @@ export interface AgentRoomPatch {
   syncRemoteReplies?: boolean
   relayLimit?: number
   notifications?: AgentRoomNotificationMode
+  replies?: AgentRoomReplies
   addMemberId?: string
   removeMemberId?: string
   pinned?: boolean
@@ -377,8 +420,13 @@ export function roomQuestions<T extends AgentRoomMessage>(messages: readonly T[]
 }
 
 export interface AgentRoomPost {
-  /** Share text with the current room only. Older clients omit this and keep their usual default speaker. */
+  /** Share text with the current room only, whatever its `replies` rule says. Sent by older web clients. */
   postOnly?: Pick<AgentRoomPlan, 'audience' | 'workspaceId'>
+  /**
+   * Who the sender was shown would answer a message that `@`s nobody (empty: no one). The room's rule decides; the
+   * Host refuses the post when it would now pick others. Clients that show nothing leave it out.
+   */
+  expectedResponders?: string[]
   /** Only the currently visible replies the person explicitly agreed to interrupt. Empty means none. */
   interruptMessageIds?: string[]
   plan?: AgentRoomPlan
