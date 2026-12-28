@@ -67,6 +67,7 @@ export interface ShellFrame {
   readonly computerFocus?: string
   /** Width of what stands left of the stage: the open sidebar, a narrow window's rail, or nothing. */
   readonly stageLeft: number
+  readonly sidebarResizing: boolean
   setStageColumn(column: StageColumn | undefined): void
   /** The sidebar is shut, or a drawer: the workbench's title row then holds the way to open it. */
   readonly sidebarShut: boolean
