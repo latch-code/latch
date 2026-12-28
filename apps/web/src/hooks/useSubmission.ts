@@ -428,6 +428,32 @@ export function useSubmission({
   const setWorktree = (start: WorktreeStart | undefined) => {
     setWorktreePicked({ projectId: choice.workspaceId, start: start ?? null })
   }
+  // A parked direct start keeps its own transient picks. Only the usual device preferences survive a reload.
+  const parkedPicks = useRef(new Map<string, { stored: typeof stored; draft: typeof draftPick; tree: typeof worktreePicked }>())
+  useLayoutEffect(() => {
+    parkedPicks.current.clear()
+  }, [pendingKey, snapshot.device.dataScope, snapshot.device.scopes.includes('view'), snapshot.device.scopes.includes('run')])
+  const canSwitchStart = () =>
+    !itemRef.current
+    && !stayRef.current
+    && !fork
+    && !creating
+    && !sendingTargetsRef.current.has('new')
+    && !heldByTargetRef.current.has('new')
+  const switchStart = (current: string, next: string, parked: string[]) => {
+    const picks = parkedPicks.current
+    const restored = picks.get(next)
+    for (const id of picks.keys()) if (!parked.includes(id)) picks.delete(id)
+    if (parked.includes(current)) picks.set(current, { stored, draft: draftPick, tree: worktreePicked })
+    const prior = restored ? restored.stored : stored
+    const updated = { ...prior, workspaceId: next, projectSkipped: next === 'default' }
+    setStored(updated)
+    writeChoice(api, deviceId, { ...updated, mode: updated.mode ?? remembered.mode })
+    setDraftPick(restored?.draft ?? null)
+    setWorktreePicked(restored?.tree ?? null)
+    setError('', 'new')
+  }
+
   /** Sessions whose next prompt starts a new context, as chosen on this device; nothing is sent until that prompt. */
   const [clearing, setClearing] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -1156,8 +1182,11 @@ export function useSubmission({
     /** What a fork's draft could not take from its source as it was. */
     forkMissed: forked?.missed ?? [],
     updateChoice,
+    canSwitchStart,
+    switchStart,
     /** The pin just moved, so a pick made before that says nothing about the new one. */
     forgetDraftPick: () => {
+      for (const value of parkedPicks.current.values()) value.draft = null
       setDraftPick(null)
     },
     submit,

@@ -6,6 +6,8 @@ export type CollaborationTarget =
   | { kind: 'post'; roomId: string; mode: AgentRoomPlan['mode']; replyToId?: string }
   | { kind: 'task'; roomId: string; messageId: string }
   | { kind: 'review'; itemId: string }
+  | { kind: 'rework'; itemId: string }
+  | { kind: 'proofReview'; itemId: string }
 
 export type CollaborationCheck = CollaborationTarget & { requestId: string }
 

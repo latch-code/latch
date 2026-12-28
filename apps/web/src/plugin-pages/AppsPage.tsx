@@ -155,7 +155,7 @@ function AppsNav({ shell, current }: { shell: ShellState; current: AppTarget | u
           shell.space === 'agents' && spaces ? (
             <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />
           ) : (
-            <NewSessionRow onNew={shell.startNew} active={false} drawer={false} />
+            <NewSessionRow onNew={shell.startNew} drawer={false} />
           )
         }
         onSearch={shell.openSearch}

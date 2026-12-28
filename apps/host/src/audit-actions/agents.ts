@@ -3,6 +3,23 @@ import { count, hex64, opaqueId } from './fields.ts'
 
 /** Engine definitions and their probes; 我的 Agent and 通用; 定时任务. */
 export const AGENT_ACTIONS = {
+  'project.ledger.changed': z.strictObject({
+    projectId: opaqueId,
+    operation: z.enum(['excerpt', 'proposal', 'decision', 'accept', 'dismiss', 'assign', 'start-readonly', 'complete', 'retry']),
+    requestHash: hex64,
+  }),
+  'project.governance.changed': z.strictObject({
+    projectId: opaqueId,
+    operation: z.enum(['limits', 'adopt', 'rollback', 'rehearse', 'propose']),
+    customAgentId: opaqueId.optional(),
+    revision: count,
+    requestHash: hex64,
+  }),
+  'project.patrol.proposed': z.strictObject({ projectId: opaqueId, requestHash: hex64 }),
+  'project.governance.clamped': z.strictObject({ projectId: opaqueId }),
+  'project.setup.approved': z.strictObject({ projectId: opaqueId, requestHash: hex64 }),
+  'project.setup.revoked': z.strictObject({ projectId: opaqueId }),
+  'project.setup.started': z.strictObject({ projectId: opaqueId, requestHash: hex64 }),
   'project.coordinator.changed': z.strictObject({
     projectId: opaqueId,
     operation: z.enum(['bind', 'unbind', 'retire', 'abandon-start', 'settings', 'goal', 'memory-add', 'memory-remove']),

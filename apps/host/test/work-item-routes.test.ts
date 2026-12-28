@@ -6,8 +6,18 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as files from '@latch-code/core/node-kit'
 import { reviewedReply } from '@latch-code/protocol'
-import type { AppSnapshot, TaskDetail, WorkItem, WorkItemAnswer, WorkItemStartAnswer } from '@latch-code/protocol'
-import { AppError, type HarnessPlugin } from '@latch-code/sdk'
+import type {
+  AppSnapshot,
+  TaskDetail,
+  ProjectProofAnswer,
+  SessionReviewList,
+  WorkItem,
+  WorkItemAnswer,
+  WorkItemStartAnswer,
+} from '@latch-code/protocol'
+import { ProjectLedger } from '../src/project-ledger.ts'
+import { readProjectProof } from '../src/project-proofs.ts'
+import { AppError, type HarnessPlugin, type ModelProvider } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { WORK_RECEIPT_TTL_MS, WorkItemStore } from '../src/work-items.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -819,3 +829,154 @@ it(
     expect((await read()).closedAt).toBeUndefined()
   },
 )
+
+it('binds project acceptance to a fresh decision, a distinct reviewer and the exact delivery, retaining prior versions', SLOW, async () => {
+  const provider: ModelProvider = {
+    id: 'proof-fixture',
+    name: 'Project proof fixture',
+    model: 'test',
+    async *stream() {
+      yield {
+        type: 'text',
+        text: '```latch-review\n{"verdict":"[PASS] Confirmed single delivery in the local replay.","findings":[]}\n```',
+      }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+  const t = await startTestHost({
+    providerId: provider.id,
+    plugins: [{ id: 'proof-test', name: 'Test proof', version: '1', description: '', activate: ctx => ctx.registerProvider(provider) }],
+  })
+  hosts.push(t)
+  const owner = await t.enroll({ listener: 'unix' })
+  const restricted = await t.enroll({ listener: 'unix', dataScope: 'work', scopes: ['view', 'run'] })
+  const folder = join(t.root, 'proof-project')
+  await mkdir(folder)
+  const { workspace } = (await (await owner.addFolders({ paths: [folder], name: 'Proof' })).json()) as { workspace: { id: string } }
+  const projectId = workspace.id
+  const reviewer = await owner.json<{ id: string }>('custom-agents', {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      name: 'Verifier',
+      harnessId: 'standard',
+      mode: 'agent',
+      skills: [],
+      instructions: 'Check the candidate independently.',
+    },
+  })
+  const item = await create(owner, { projectId, harnessId: 'standard', prompt: 'Verify the delivery.' })
+  const decision = { id: 'D-01', choice: 'Keep the request ID', milestone: 1, decidedAt: 0, goal: 'One message only' }
+  // The ledger has its own room authorization tests. Drive the actual task and read-only review services here.
+  vi.spyOn(ProjectLedger.prototype, 'decision').mockImplementation((project, id) =>
+    project === projectId && id === item.id ? { ...decision } : undefined,
+  )
+  const path = 'work/items/' + item.id
+  const get = () => owner.json<ProjectProofAnswer>(path + '/proof?projectId=' + projectId)
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      workspaceId: projectId,
+      harnessId: 'standard',
+      mode: 'agent',
+      prompt: '[D-01] ' + decision.choice,
+    },
+  })
+  const settle = async () => {
+    await expect.poll(async () => !!reviewedReply(await owner.json<TaskDetail>('tasks/' + sessionId)), { timeout: 10000 }).toBe(true)
+  }
+  await settle()
+  await owner.json(path + '/sessions', { method: 'POST', body: { sessionId } })
+  const prepare = async () => {
+    const { item: current } = await owner.json<WorkItemAnswer>(path)
+    const { summary } = await owner.json<TaskDetail>('tasks/' + sessionId)
+    const { proof } = await get()
+    return {
+      projectId,
+      baseRevision: current.revision,
+      threadRevision: current.threadRevision ?? 0,
+      requestId: randomUUID(),
+      proof: { version: proof!.version, token: proof!.token },
+      sources: [{ sessionId, runId: summary.runId, updatedAt: summary.updatedAt }],
+    }
+  }
+  const post = (action: string, body: unknown) => owner.request(path + '/' + action, { method: 'POST', body })
+  const check = async () => {
+    const { proof } = await get()
+    const { focus, turnMessageId } = proof!.checks[0]!
+    const request = { requestId: randomUUID(), focus, turnMessageId, reviewer: { kind: 'agent', agentId: reviewer.id }, scope: 'turn' }
+    const route = 'tasks/' + sessionId + '/reviews'
+    await owner.json(route, { method: 'POST', body: request })
+    await expect.poll(async () => (await owner.json<SessionReviewList>(route)).reviews.at(-1)?.status, { timeout: 10000 }).toBe('completed')
+    await expect.poll(async () => (await get()).proof?.checks[0]?.status).toBe('verified')
+    expect(
+      await owner.json('agent-context/receipt', {
+        method: 'POST',
+        body: { kind: 'proofReview', itemId: item.id, requestId: request.requestId },
+      }),
+    ).toMatchObject({ recorded: true })
+  }
+  expect((await restricted.request(path + '/proof?projectId=' + projectId)).status).toBe(403)
+  const first = await prepare()
+  expect((await get()).proof?.batch?.criteria.map(c => [c.id, c.verified])).toEqual([
+    ['C-01', true],
+    ['C-02', true],
+    ['C-03', false],
+  ])
+  expect(first.proof.version).toBe(1)
+  // A prior return may have no independent reviewer yet. Detaching its session must not make its receipt public.
+  const batch = (await get()).proof!.batch!
+  const history = [{ batch, reason: 'Recheck', byDeviceId: owner.id, at: new Date().toISOString() }]
+  let privateSession = false
+  const limitedProof = await readProjectProof(
+    {
+      full: false,
+      check: () => {},
+      proofDecision: () => undefined,
+      proofReviews: { revisionOf: () => 0, proofSource: async () => ({ revision: 0, reviews: [] }) },
+      read: async () => undefined,
+      sessionRoots: async () => undefined,
+      sessionPrivate: sid => privateSession && sid === sessionId,
+    },
+    projectId,
+    { id: item.id, sessionIds: [], proofHistory: history },
+  )
+  expect(limitedProof.proof?.history[0]).toMatchObject({ reason: 'Recheck' })
+  expect(limitedProof.proof?.history[0]).not.toHaveProperty('byDeviceId')
+  expect(history[0]?.byDeviceId).toBe(owner.id)
+  privateSession = true
+  expect(limitedProof.recheck).toThrow(expect.objectContaining({ status: 403 }))
+  expect((await post('review', first)).status).toBe(409)
+  expect((await post('review', { ...first, proof: undefined })).status).toBe(409)
+  await check()
+  const rework = { ...(await prepare()), reason: 'Cover a second device' }
+  expect((await post('rework', rework)).status).toBe(200)
+  expect((await post('rework', rework)).status).toBe(200)
+  expect((await post('rework', { ...rework, reason: 'different' })).status).toBe(409)
+  expect(
+    await owner.json('agent-context/receipt', { method: 'POST', body: { kind: 'rework', itemId: item.id, requestId: rework.requestId } }),
+  ).toMatchObject({ recorded: true })
+  expect((await get()).proof).toMatchObject({
+    version: 2,
+    waitingFor: 'revision',
+    history: [{ reason: rework.reason, byDeviceId: owner.id, batch: { version: 1 } }],
+  })
+  await owner.json('tasks/' + sessionId + '/prompt', {
+    method: 'POST',
+    body: { requestId: randomUUID(), prompt: '[D-01] ' + decision.choice + ' and check both devices' },
+  })
+  await settle()
+  expect((await get()).proof?.checks[0]?.status).toBe('needed')
+  expect((await post('review', await prepare())).status).toBe(409)
+  await check()
+  const final = await prepare()
+  decision.id = 'D-02'
+  expect((await post('review', final)).status).toBe(409)
+  decision.id = 'D-01'
+  expect((await post('review', final)).status).toBe(200)
+  expect((await post('review', final)).status).toBe(200)
+  decision.goal = 'Updated goal'
+  expect((await get()).proof?.history.at(-1)?.batch).toMatchObject({ version: 2, decision: { id: 'D-01', goal: 'One message only' } })
+  expect((await items(owner)).find(entry => entry.id === item.id)).not.toHaveProperty('proofHistory')
+})

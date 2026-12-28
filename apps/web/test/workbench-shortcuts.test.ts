@@ -115,9 +115,8 @@ describe('workbench key routing', () => {
     expect(shortcutKeys('space-agents', false, false)).toBe('Ctrl Shift 2')
     // Only where the Host has 我的 Agent.
     expect(shortcutRows(true, true, { spaces: false }).some(row => row.id === 'space-code')).toBe(false)
-    // ⌘N says 新对话 too only where this device can start one.
-    expect(shortcutRows(true, true).find(row => row.id === 'new')?.label).toBe('新会话 · 新对话')
-    expect(shortcutRows(true, true, { delegate: false }).find(row => row.id === 'new')?.label).toBe('新会话')
+    // The global shortcut always opens the direct composer, including while the chat list is in front.
+    expect(shortcutRows(true, true).find(row => row.id === 'new')?.label).toBe('新会话')
     expect(shortcutRows(true, true, { spaces: false }).find(row => row.id === 'new')?.label).toBe('新会话')
     expect(shortcutRows(true, true).some(row => row.id === 'space-agents')).toBe(true)
   })

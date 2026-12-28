@@ -71,6 +71,20 @@ describe('recovery of unconfirmed project writes', () => {
     bindProjectRequests(origin, device)
     expect(new CollaborationPending(projectRequestStorage(origin, device, ':collaboration:host')).read()).toBeUndefined()
   })
+  it('keeps only the task and request identities for proof checks and returns across refreshes', () => {
+    markStorageDevice(origin, device.id)
+    bindProjectRequests(origin, device)
+    const storage = projectRequestStorage(origin, device, ':collaboration:host')
+    for (const kind of ['proofReview', 'rework'] as const) {
+      const query = { kind, itemId: 'itm_' + 'a'.repeat(22), requestId: newRequestId() }
+      const wider = { ...query, reason: 'discard this note', focus: 'do not persist', prompt: 'not a command' }
+      expect(new CollaborationPending(storage).begin(wider)).toBe(true)
+      const restored = new CollaborationPending(storage)
+      expect(restored.read()).toEqual(query)
+      expect(JSON.parse(storage.read()!)).toEqual(query)
+      restored.finish(query.requestId)
+    }
+  })
   it('checks message identity, milestone and known session before dropping an unconfirmed draft', () => {
     const op = restoreOperation(JSON.stringify(message), false)!
     const answer = { requestId: base.requestId, milestone: 2, sessionId: 'lead' }

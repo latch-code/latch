@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useState } from 'react'
 import { projectTreeOf, type AppSnapshot, type ProjectBranch, type TaskSummary } from '@latch-code/protocol'
 import { sameData } from '../conversation.ts'
+import { projectSources } from '../core/projectNavigation.ts'
 
 type Branches = ReturnType<typeof projectTreeOf>
 
@@ -22,17 +23,22 @@ function branchSelector() {
   }
 }
 
-export function useProjectBranches({ tasks, items, projectCoordinators, agentRooms }: AppSnapshot, scope: string) {
+export function useProjectBranches(snapshot: AppSnapshot, scope: string) {
   const [select] = useState(branchSelector)
   return useMemo(
-    () => select(scope, { tasks, items, projectCoordinators, agentRooms }),
-    [select, scope, tasks, items, projectCoordinators, agentRooms],
+    () => select(scope, projectSources(snapshot)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scope includes the authority, device permissions and data scope.
+    [select, scope, snapshot.tasks, snapshot.items, snapshot.projectCoordinators, snapshot.agentRooms],
   )
 }
 
 export interface ProjectTree {
+  drafting?: string | undefined
+  parked?: ReadonlySet<string> | undefined
+  resume?: ((id: string) => void) | undefined
+  governance?: string | undefined
   roomId?: string | undefined
-  open: (id: string, itemId?: string, settings?: boolean) => void
+  open: (id: string, itemId?: string, settings?: boolean | 'governance') => void
   room: (id: string) => void
   createRoom?: ((id: string) => void) | undefined
   settings: boolean

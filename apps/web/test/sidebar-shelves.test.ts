@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
+import { ProjectTreeContext, type ProjectTree } from '../src/components/projectTree.ts'
 import { Sidebar } from '../src/components/Sidebar.tsx'
 import { readPreferences, setPreference } from '../src/preferences.ts'
 
@@ -39,30 +40,40 @@ const snapshot = {
 describe('the wide window’s session list', () => {
   let root: Root | undefined
   let host: HTMLElement | undefined
-  const mount = async (selectedId: string | null = null, source = snapshot, onSelect: (id: string) => void = noop) => {
+  const mount = async (
+    selectedId: string | null = null,
+    source = snapshot,
+    onSelect: (id: string) => void = noop,
+    tree: ProjectTree | null = null,
+  ) => {
     host ??= document.body.appendChild(document.createElement('div'))
     root ??= createRoot(host)
     await act(async () => {
       root!.render(
-        createElement(Sidebar, {
-          snapshot: source,
-          selectedId,
-          isUnread: () => false,
-          cancelling: new Set<string>(),
-          filter: 'all',
-          onFilter: noop,
-          onSelect,
-          onNew: noop,
-          onSearch: noop,
-          drawer: false,
-          onClose: noop,
-          connection: 'connected',
-          onRefresh: noop,
-          sessionMenu: () => [],
-          now: 0,
-          hostProblem: null,
-          projectTree: true,
-        }),
+        createElement(
+          ProjectTreeContext.Provider,
+          { value: tree },
+          createElement(Sidebar, {
+            snapshot: source,
+            selectedId,
+            isUnread: () => false,
+            cancelling: new Set<string>(),
+            filter: 'all',
+            onFilter: noop,
+            onSelect,
+            onNew: noop,
+            onNewIn: noop,
+            onSearch: noop,
+            drawer: false,
+            onClose: noop,
+            connection: 'connected',
+            onRefresh: noop,
+            sessionMenu: () => [],
+            now: 0,
+            hostProblem: null,
+            projectTree: true,
+          }),
+        ),
       )
     })
   }
@@ -88,6 +99,44 @@ describe('the wide window’s session list', () => {
     setPreference('sessionLayout', 'project')
     setPreference('sessionSort', 'updated')
     localStorage.clear()
+  })
+
+  it('keeps only the direct draft selected and jumps to a pending proposal without expanding the shelf', async () => {
+    const visits: Array<[string, string | undefined]> = []
+    await mount(null, snapshot, noop, {
+      drafting: 'agent',
+      settings: true,
+      room: noop,
+      open: (project, item) => visits.push([project, item]),
+      grouped: new Set(),
+      children: new Map([
+        [
+          'agent',
+          {
+            attention: 0,
+            failed: 0,
+            running: 0,
+            work: [],
+            rooms: [],
+            coordinator: {
+              projectId: 'agent',
+              revision: 0,
+              milestone: 1,
+              memoryCount: 0,
+              proposals: [{ id: 'p1', title: 'Review', state: 'open' }],
+            },
+          },
+        ],
+      ]),
+    })
+    expect(host!.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
+    expect(host!.querySelector('.project-draft')?.getAttribute('aria-current')).toBe('page')
+    expect(host!.querySelector('[data-space-primary]')?.hasAttribute('aria-pressed')).toBe(false)
+    const fold = host!.querySelector<HTMLButtonElement>('.project-fold')!
+    await press(fold)
+    await press(host!.querySelector<HTMLButtonElement>('.project-jump')!)
+    expect(visits).toEqual([['agent', 'proposal:p1']])
+    expect(fold.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('keeps the fold separate from jumping to a pending session, skipping the current one', async () => {

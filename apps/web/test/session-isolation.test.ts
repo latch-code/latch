@@ -151,6 +151,61 @@ it('isolates in-flight, unconfirmed, and refused submissions per session so anot
   }
 })
 
+it('restores each parked start’s own launch options and blocks another swap while its write is unconfirmed', async () => {
+  const snapshot = fixtureSnapshot()
+  snapshot.catalog!.harnesses.push({ ...snapshot.catalog!.harnesses[0]!, id: 'alternate' })
+  snapshot.catalog!.workspaces.push(
+    { id: 'alpha', name: 'Alpha', path: '/alpha', branch: 'main' },
+    { id: 'beta', name: 'Beta', path: '/beta', branch: 'base' },
+  )
+  const requests: unknown[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body ?? '{}')))
+      return Response.json({ error: 'agent-timeout', message: 'timeout' }, { status: 504 })
+    }),
+  )
+  let submission!: ReturnType<typeof useSubmission>
+  function Harness() {
+    submission = useSubmission({
+      snapshot,
+      access: { legacy: false, local: true },
+      selectedId: null,
+      atStart: () => true,
+      creating: false,
+      creatorAllowed: false,
+      select: vi.fn(),
+      refresh: async () => {},
+      onSent: vi.fn(),
+    })
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  try {
+    act(() => root.render(createElement(Harness)))
+    act(() => submission.updateChoice({ workspaceId: 'alpha', mode: 'agent' }))
+    act(() => submission.setWorktree({ from: 'branch', branch: 'release' }))
+    expect(submission.canSwitchStart()).toBe(true)
+    act(() => submission.switchStart('alpha', 'beta', ['alpha']))
+    expect(submission.worktree).toBeUndefined()
+    act(() => submission.updateChoice({ harnessId: 'alternate' }))
+    expect(submission.choice).toMatchObject({ harnessId: 'alternate', workspaceId: 'beta' })
+    act(() => submission.switchStart('beta', 'alpha', ['beta']))
+    expect(submission.choice).toMatchObject({ harnessId: 'standard', workspaceId: 'alpha' })
+    expect(submission.worktree).toEqual({ from: 'branch', branch: 'release' })
+    act(() => submission.setDraft('Only for Alpha'))
+    await act(async () => {
+      expect(await submission.submit()).toBe(false)
+    })
+    expect(submission.canSwitchStart()).toBe(false)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ requestId: submission.pending?.requestId, workspaceId: 'alpha', prompt: 'Only for Alpha' })
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
 it('keeps a definitive refusal scoped to its originating session and honors originTarget after switching away mid-preparation', async () => {
   const snapshot = fixtureSnapshot()
   const fetchMock = vi.fn(async (url: string) => {

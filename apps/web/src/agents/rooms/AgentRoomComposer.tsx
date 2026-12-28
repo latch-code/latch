@@ -51,6 +51,7 @@ import {
   filterMentionSessions,
   filterMentionUnavailableRemotes,
   roomRecipients,
+  roomTextAddress,
   roomMemberLabel,
   isPickedRecipient,
   insertMentionToken,
@@ -109,7 +110,7 @@ function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'fail
   return { tone: 'idle', label: ROOM_COPY.sessionStatusIdle }
 }
 
-type RoomAddress = Pick<AgentRoomPost, 'targetAgentId' | 'targetAgentIds'>
+type RoomAddress = Pick<AgentRoomPost, 'targetAgentId' | 'targetAgentIds' | 'postOnly' | 'plan'>
 
 interface PendingUnknownRoomSend {
   interruptMessageIds?: string[]
@@ -138,6 +139,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   connectionReported,
   roomId,
   roomWorkspaceId,
+  textRouting = false,
   members,
   activeSpeakerCount,
   speakingLocalIds,
@@ -174,6 +176,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   connectionReported: boolean
   roomId: string
   roomWorkspaceId: string | undefined
+  textRouting?: boolean
   members: readonly AgentRoomMember[]
   activeSpeakerCount: number
   /** Comma-joined ids of local members answering right now. A string so streaming updates never re-render the composer. */
@@ -521,11 +524,20 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
   const hasContent = Boolean(draft.trim() || attachments.items.length > 0)
   const recipients = useMemo(() => roomRecipients(draft, directRemotes, picks, allRoomAgents), [draft, directRemotes, picks, allRoomAgents])
+  const plainText = textRouting && !sessionRefs.length && !fileRefs.length && !attachments.items.length && !replyTarget
+  const addressPreview = useMemo(
+    () =>
+      plainText ? roomTextAddress(draft, recipients, roomWorkspaceId, members, allRoomAgents, relayPaused, speakingLocalIds) : undefined,
+    [plainText, draft, recipients, roomWorkspaceId, members, allRoomAgents, relayPaused, speakingLocalIds],
+  )
+  const busyPlan = addressPreview?.plan?.responders.some(id => speakingLocalIds.split(',').includes(id))
   const addressProblem = recipients.ambiguous
     ? ROOM_COPY.ambiguousAddress(recipients.ambiguous)
-    : recipients.unknown && plan
+    : recipients.unknown && (plan || textRouting)
       ? ROOM_COPY.unknownAddress(recipients.unknown)
-      : undefined
+      : busyPlan
+        ? ROOM_COPY.busyRelay
+        : undefined
   const sendable =
     !pendingUnknown && !addressProblem && canWrite && !sending && !steering && !dictating && !attachments.preparing && hasContent
 
@@ -534,26 +546,29 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   // interrupts a member that is still answering.
   const responder = useMemo(() => {
     if (!canWrite || !members.length || !draft.trim()) return null
-    if (addressProblem || recipients.directs.length) return null
+    if (addressProblem || recipients.directs.length || addressPreview?.postOnly) return null
     const nameOf = (id: string) => {
       const person = allRoomAgents.find(agent => agent.id === id)
       return person ? roomMemberLabel(person, allRoomAgents) : id
     }
     const resolved = recipients
-    const targets = resolved.targets.length ? resolved.targets : defaultResponder ? [defaultResponder.id] : []
+    const targets =
+      addressPreview?.plan?.responders ?? (resolved.targets.length ? resolved.targets : defaultResponder ? [defaultResponder.id] : [])
     if (!targets.length) return null
     const speaking = new Set(speakingLocalIds ? speakingLocalIds.split(',') : [])
     const interrupted = targets.filter(id => speaking.has(id))
     const names = targets.map(nameOf)
     const later = resolved.mentions.slice(1).map(nameOf)
     const line =
-      resolved.mentions.length > 1 && !resolved.parallel
-        ? relayPaused
-          ? ROOM_COPY.responderSequentialPaused(names[0]!, later)
-          : ROOM_COPY.responderSequential(names[0]!, later)
-        : names.length > 1
-          ? ROOM_COPY.responderParallel(names)
-          : ROOM_COPY.responderOne(names[0]!)
+      addressPreview?.plan?.mode === 'relay'
+        ? ROOM_COPY.ordered(names)
+        : resolved.mentions.length > 1 && (!resolved.parallel || addressPreview?.plan?.mode === 'single')
+          ? relayPaused
+            ? ROOM_COPY.responderSequentialPaused(names[0]!, later)
+            : ROOM_COPY.responderSequential(names[0]!, later)
+          : names.length > 1
+            ? ROOM_COPY.responderParallel(names)
+            : ROOM_COPY.responderOne(names[0]!)
     // Adding to a running turn without restarting it only works for one member, with text alone.
     const steerSessionId =
       interrupted.length === 1 && targets.length === 1 ? members.find(member => member.agentId === interrupted[0])?.sessionId : undefined
@@ -564,7 +579,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       interrupts: interrupted.length ? ROOM_COPY.responderInterrupts(interrupted.map(nameOf)) : undefined,
       steer: steerSessionId ? { sessionId: steerSessionId, name: nameOf(interrupted[0]!) } : undefined,
     }
-  }, [canWrite, members, draft, recipients, addressProblem, allRoomAgents, defaultResponder, speakingLocalIds, relayPaused])
+  }, [canWrite, members, draft, recipients, addressProblem, addressPreview, allRoomAgents, defaultResponder, speakingLocalIds, relayPaused])
   const canSteer = Boolean(responder?.steer) && sendable && attachments.items.length === 0 && sessionRefs.length === 0 && !replyTarget
 
   /** Sends the draft into the running member's own turn, so what it has done so far is kept. */
@@ -592,12 +607,13 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     }
   }
 
-  const interruptMessageIds = plan
-    ? localReplies.split(',').flatMap(pair => {
-        const [id, messageId] = pair.split(':')
-        return id && messageId && responder?.interrupted.includes(id) ? [messageId] : []
-      })
-    : undefined
+  const interruptMessageIds =
+    plan && !addressPreview
+      ? localReplies.split(',').flatMap(pair => {
+          const [id, messageId] = pair.split(':')
+          return id && messageId && responder?.interrupted.includes(id) ? [messageId] : []
+        })
+      : undefined
   const confirmationKey = JSON.stringify([responder?.targets, interruptMessageIds, replyTarget?.id, draft])
   const submitMessage = async (event?: FormEvent, confirmed = false) => {
     event?.preventDefault()
@@ -662,7 +678,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     onOptimisticMessage(optimisticBase)
 
     // Scope the choice to this send. Resolving again by display name during a retry could pick a different Agent.
-    let bound: RoomAddress | undefined
+    let bound: RoomAddress | undefined = addressPreview
     const address = async (): Promise<RoomAddress> => {
       if (bound) return bound
       if (mentionedDirects.length > 0 || recipients.pinned) {
@@ -854,13 +870,15 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   }
 
   const placeholderText =
-    activeSpeakerCount > 0
-      ? ROOM_COPY.composerInterrupt
-      : members.length === 0
-        ? ROOM_COPY.composerNoMembers
-        : defaultResponderName
-          ? ROOM_COPY.composerTo(defaultResponderName)
-          : ROOM_COPY.composerPlaceholder
+    plainText && members.length
+      ? ROOM_COPY.mentionHint
+      : activeSpeakerCount > 0
+        ? ROOM_COPY.composerInterrupt
+        : members.length === 0
+          ? ROOM_COPY.composerNoMembers
+          : defaultResponderName
+            ? ROOM_COPY.composerTo(defaultResponderName)
+            : ROOM_COPY.composerPlaceholder
 
   return (
     <footer className="agent-room-composer-wrap" data-backdrop-clear={backdropClear ? '' : undefined}>
@@ -1100,6 +1118,11 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
           <p className="collab-warn collab-address" role="status">
             <VisibleText text={addressProblem} />
           </p>
+        )}
+        {canWrite && addressPreview?.postOnly && (
+          <div className="agent-room-responder-hint" role="status">
+            <span className="agent-room-responder-line">{ROOM_COPY.postOnly}</span>
+          </div>
         )}
         {!addressProblem && responder && (
           <div className="agent-room-responder-hint" data-interrupts={responder.interrupts ? '' : undefined} aria-live="polite">

@@ -142,6 +142,8 @@ export interface HostFeatures {
   agentRooms?: true
   /** Reviewed room plans, ordered handoffs and explicit human decisions. */
   roomCollaboration?: true
+  /** Opt-in room text posts can freeze the visible audience without requesting a reply. */
+  roomTextRouting?: true
   /** A pending operation can check the original device's receipt without replaying its input. */
   collaborationReceipts?: true
   /** Explicit, version-bound read previews and private result notices. */
@@ -150,6 +152,9 @@ export interface HostFeatures {
   agentPersona?: true
   /** Project-scoped coordinator slots, goals, project notes and scoped conversations. */
   projectCoordinators?: true
+  /** Audited project limits, patrol handovers and scoped practice revisions. */
+  projectGovernance?: true
+  projectLedger?: true
   /** `/agent-rooms/.../remote`: cross-computer (HTTPS & SSH) member receipts and multi-host dispatch orchestration. */
   agentRoomsRemote?: true
   /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
@@ -157,6 +162,7 @@ export interface HostFeatures {
   /** `/work/items`: 待办 with 0–16 sessions, started through the same path as `POST /tasks` (docs/ARCHITECTURE.md#待办). */
   workItems?: true
   workItemReview?: true
+  projectProofs?: true
   /** A pending create can look up its original receipt without creating another item. */
   workItemCreateReceipt?: true
   /** Exact work-discussion turns and bounded reply reads. */

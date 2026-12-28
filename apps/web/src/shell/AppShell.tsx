@@ -1,3 +1,4 @@
+import { ProjectTransferProvider } from './ProjectTransfer.tsx'
 import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
@@ -214,16 +215,57 @@ export function AppShell({
   const openRoomFromProject = useStableCallback((id: string) => shell.openAgentRoom(id))
   const projectIdentity = snapshotScope(snapshot)
   const projectBranches = useProjectBranches(listed, projectIdentity)
+  // Only a saved project on a Host with project shelves can own a persistent draft row.
+  // Otherwise keep the selected conversation as the way back from the start page.
+  const drafting =
+    route.entry === 'sessions'
+    && filter === 'all'
+    && shell.preferences.sessionLayout === 'project'
+    && shell.canStart
+    && catalog?.projectFolders !== undefined
+    && choice.workspaceId !== 'default'
+    && catalog.workspaces.some(project => project.id === choice.workspaceId)
+    && route.start
+    && !route.projectId
+    && !route.inbox
+    && !board
+    && !shell.remoteStageActive
+    && !shell.marketplace
+    && !shell.creator
+    && !submission.startingMessage
+      ? choice.workspaceId
+      : undefined
+  const parked =
+    shell.canStart && shell.access.scopes.has('view') && !shell.remoteStageActive
+      ? shell.sessionDrafts.current.parkedProjects().join(',')
+      : ''
+  const governance = !shell.remoteStageActive && route.projectSettings === 'governance' ? route.projectId : undefined
   const tree = useMemo(
     () => ({
       ...projectBranches,
+      drafting,
+      parked: parked ? new Set(parked.split(',')) : undefined,
+      resume: shell.openProjectDraft,
+      governance,
       open: shell.showProject,
       room: openRoomFromProject,
       settings: projectSettings,
       createRoom: canDiscuss ? setRoomProject : undefined,
       roomId: !shell.remoteStageActive ? route.roomId : undefined,
     }),
-    [projectBranches, shell.showProject, openRoomFromProject, route.roomId, shell.remoteStageActive, projectSettings, canDiscuss],
+    [
+      projectBranches,
+      drafting,
+      parked,
+      shell.openProjectDraft,
+      governance,
+      shell.showProject,
+      openRoomFromProject,
+      route.roomId,
+      shell.remoteStageActive,
+      projectSettings,
+      canDiscuss,
+    ],
   )
   // 对话's start screen: the new session's input over the session kept under it. Under 看板 it is not drawn at all, so
   // only one new-session input is ever mounted (看板's 新建 holds it then).
@@ -339,7 +381,6 @@ export function AppShell({
   const openInbox = useStableCallback(() => shell.visitInbox())
   const openGlobalBoard = useStableCallback(() => shell.openBoard())
   const atInbox = !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
-  const atStart = start && !route.projectId && !route.inbox && !shell.remoteStageActive && !shell.marketplace
   const workLinks = useMemo(
     () => ({
       count: shell.inbox.length,
@@ -349,9 +390,8 @@ export function AppShell({
       start: shell.startOnStage,
       choose: shell.focusComputer,
       focus: shell.computerFocus,
-      primaryActive: atStart,
     }),
-    [shell.inbox.length, atInbox, openInbox, openGlobalBoard, shell.startOnStage, shell.focusComputer, shell.computerFocus, atStart],
+    [shell.inbox.length, atInbox, openInbox, openGlobalBoard, shell.startOnStage, shell.focusComputer, shell.computerFocus],
   )
   const sidebarLinks = useMemo(
     () => shellSidebarLinks(shell, shell.sidebarLens),
@@ -387,7 +427,7 @@ export function AppShell({
           }
         : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-create agent sidebar slots while Agents space is active, or when what computers share changes.
-    [hasAgents, shell.sidebarLens === 'agents' ? shell : null, shared],
+    [hasAgents, shell.sidebarLens === 'agents' ? shell : null, shared, projectIdentity],
   )
   const sidebarKeepAwake = lifecycle.view?.keepAwake.active ? keepAwakeLine(lifecycle.view.keepAwake) : undefined
   const hasConnectionStrip =
@@ -768,7 +808,11 @@ export function AppShell({
                     snapshot={listed}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
-                    selectedId={shell.marketplace || offStage || route.projectId || route.inbox ? null : selectedId}
+                    selectedId={
+                      shell.marketplace || offStage || route.projectId || route.inbox || drafting || route.entry !== 'sessions'
+                        ? null
+                        : selectedId
+                    }
                     isUnread={unread}
                     cancelling={stopping}
                     onSearch={openSearch}
@@ -786,7 +830,6 @@ export function AppShell({
                     hostProblem={hostProblem}
                     onEditProject={openProjectEditor}
                     onBrowseProjects={shell.browseCodeProjects}
-                    newActive={false}
                     drawer={drawerMode}
                     onClose={sidebarClose}
                     connection={shell.connectionShown}
@@ -1009,7 +1052,7 @@ export function AppShell({
                         <div className="workbench-home-composer">
                           <SendingBubble shell={homeShell} />
                           <AttachmentDropTarget.Provider value={homeDrop}>
-                            <SessionComposer shell={shell} home />
+                            <SessionComposer key={shell.startRevision} shell={shell} home />
                           </AttachmentDropTarget.Provider>
                         </div>
                       </div>
@@ -1094,7 +1137,7 @@ export function AppShell({
                         {phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
                         <SendingBubble shell={homeShell} />
                         <AttachmentDropTarget.Provider value={homeDrop}>
-                          <SessionComposer shell={shell} home />
+                          <SessionComposer key={shell.startRevision} shell={shell} home />
                         </AttachmentDropTarget.Provider>
                       </div>
                       {!phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
@@ -1309,7 +1352,9 @@ export function AppShell({
         }>
         <ReferenceDrag.Provider value={referenceDrag.channel}>
           <ProjectShortcutsProvider value={shortcuts} current={shell.remoteStageActive ? undefined : route.projectId}>
-            <ProjectTreeContext.Provider value={tree}>{workbench}</ProjectTreeContext.Provider>
+            <ProjectTreeContext.Provider value={tree}>
+              <ProjectTransferProvider shell={shell}>{workbench}</ProjectTransferProvider>
+            </ProjectTreeContext.Provider>
           </ProjectShortcutsProvider>
         </ReferenceDrag.Provider>
       </CodeSideQuestions>

@@ -60,6 +60,7 @@ export const PRESENCE_ACTIONS: Readonly<Record<PresenceAction, { title: string; 
   // found at another path than the one it is bound to: the program sessions start. A preset's command as the Host's
   // table names it takes none (stepup `preset`).
   'harness.command.apply': { title: '确认 Harness 命令' },
+  'project.setup.apply': { title: '允许团队新工作树自动执行本机脚本' },
 }
 
 /** The refusal's text; clients show their own words for the code. */

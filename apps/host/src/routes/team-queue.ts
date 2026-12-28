@@ -6,6 +6,7 @@ import { errorText } from '../http-util.ts'
 import {
   authorizeTeamFileEdits,
   membersAtWork,
+  projectMemberRoom,
   nameOf,
   predecessorHandoff,
   startedMemberSession,
@@ -82,7 +83,10 @@ export function createTeamQueue(env: TeamQueueEnv) {
     if (team.state !== 'running') return team
     const queued = team.members.filter(member => member.state === 'queued' && !member.held && !waking.has(member.itemId))
     if (!queued.length) return team
-    let room = team.maxRunning ? team.maxRunning - membersAtWork(team) : Infinity
+    const projectId = items.get(queued[0]!.itemId)?.projectId ?? 'default'
+    const available = () =>
+      projectMemberRoom(store.list(), projectId, deps.projectLimit?.(projectId), itemId => items.get(itemId)?.projectId)
+    let room = Math.min(available(), (team.maxRunning ?? Infinity) - membersAtWork(team))
     const holds = new Map<string, string | undefined>()
     /** Ready, but the device that queued it cannot act now (a phone past its verification window): said, and kept queued. */
     const later = new Set<string>()
@@ -113,6 +117,8 @@ export function createTeamQueue(env: TeamQueueEnv) {
     const claimed = new Set<string>()
     const updated = await store.update(team.id, row => {
       if (row.state !== 'running') return false
+      // Another team's reservation may have won the journal turn after the optimistic read above.
+      let capacity = Math.min(available(), (row.maxRunning ?? Infinity) - membersAtWork(row))
       for (const member of row.members) {
         if (member.state !== 'queued' || member.held) continue
         if (holds.has(member.itemId)) {
@@ -123,7 +129,8 @@ export function createTeamQueue(env: TeamQueueEnv) {
         } else if (later.has(member.itemId)) member.refusal = WAKE_WAIT
         else {
           const wake = wakes.find(wake => wake.itemId === member.itemId)
-          if (!wake) continue
+          if (!wake || capacity <= 0) continue
+          capacity--
           member.state = 'starting'
           const previous = member.startRequest
           if (row.automaticMembers?.includes(member.itemId) && !(previous?.automatic && previous.deviceId === wake.caller.device.id))

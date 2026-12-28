@@ -1,4 +1,20 @@
 @layer app.post-shell {
+  .pl-choice {
+    min-width: 0;
+    width: 100%;
+    background: var(--canvas);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-8);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 400;
+    padding: var(--sp-10) var(--sp-12);
+    line-height: var(--lh-ui-para);
+  }
+  [data-project-transfer='done'] {
+    color: var(--accent-ink);
+  }
+
   .collab-stack,
   .collab-block,
   .collab-step-main,

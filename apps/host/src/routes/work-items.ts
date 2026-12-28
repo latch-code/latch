@@ -3,6 +3,9 @@ import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
   reviewedReply,
+  readsProjectFiles,
+  type TaskDetail,
+  type ProjectProofAnswer,
   normalizeBoardTags,
   WORK_ITEM_LIMITS,
   type DataScope,
@@ -34,10 +37,12 @@ import {
   WORK_ITEMS_STORED,
 } from '../work-items.ts'
 import type { AuditEvent, DeviceCaller, RouteContext, RouteModule } from './registry.ts'
-import { confirmItemReview, itemReviewInput, type ReviewChanges } from '../work-item-review.ts'
+import { coordinatorScope } from '../project-coordinators.ts'
+import { readProjectProof, type ProjectProofDeps } from '../project-proofs.ts'
+import { confirmItemReview, itemReviewInput, itemReworkInput, type ReviewChanges } from '../work-item-review.ts'
 import type { WorkThreadRoutes } from './work-threads.ts'
 
-export interface WorkItemRouteDeps {
+export interface WorkItemRouteDeps extends ProjectProofDeps {
   store: WorkItemStore
   reviews: ReviewChanges
   reviewBlocked: (id: string, notesRevision?: number) => boolean
@@ -78,7 +83,7 @@ export interface WorkItemRouteDeps {
 }
 
 const ROOT = '/link/api/work/items'
-const ONE = /^\/link\/api\/work\/items\/(itm_[A-Za-z0-9_-]{22})(?:\/(start|sessions|review)(?:\/([^/]+))?)?$/u
+const ONE = /^\/link\/api\/work\/items\/(itm_[A-Za-z0-9_-]{22})(?:\/(start|sessions|review|proof|rework)(?:\/([^/]+))?)?$/u
 /** 16,000 characters of prompt, with room for JSON escapes. */
 const ITEM_BODY_LIMIT = 256 * KIB
 const TAG_PROBLEMS = {
@@ -762,8 +767,34 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
     }
   }
 
+  function proofRead(caller: DeviceCaller, projectId: string, item: WorkItemRecord, details?: Map<string, TaskDetail>) {
+    const range = scopeOf(caller)
+    function check() {
+      context.recheck(caller, 'view')
+      if (details) context.recheck(caller, 'run')
+      if (range !== scopeOf(caller)) throw coordinatorScope()
+      projectOf(projectId)
+      if (visible(caller, item.id).revision !== item.revision) throw changedError()
+    }
+    check()
+    if (!readsProjectFiles(range) && (deps.proofDecision(projectId, item.id) || item.proofHistory?.length)) throw coordinatorScope()
+    return readProjectProof(
+      {
+        proofDecision: deps.proofDecision,
+        sessionPrivate,
+        proofReviews: deps.proofReviews,
+        sessionRoots: context.sessionRoots,
+        check,
+        full: range === 'all',
+        read: async sessionId => (details ? details.get(sessionId) : context.hub.detail(sessionId).catch(() => undefined)),
+      },
+      projectId,
+      item,
+    )
+  }
+
   const module: RouteModule = {
-    features: () => ({ workItems: true, workItemReview: true, workItemCreateReceipt: true }) satisfies HostFeatures,
+    features: () => ({ workItems: true, workItemReview: true, projectProofs: true, workItemCreateReceipt: true }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
       if (path !== ROOT && !path.startsWith(`${ROOT}/`)) return false
       context.requireScope(caller, 'view')
@@ -785,13 +816,24 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
         json(res, { item } satisfies WorkItemAnswer)
       } else if (!action && method === 'PATCH') await patch(req, res, caller, id)
       else if (!action && method === 'DELETE') await remove(req, res, caller, id)
-      else if (action === 'review' && member === undefined && method === 'POST') {
+      else if (action === 'proof' && member === undefined && method === 'GET') {
+        const item = visible(caller, id)
+        if (!readsProjectFiles(scopeOf(caller))) throw coordinatorScope()
+        context.limits.files.take(caller.device.id)
+        const projectId = suggestions.projectId.parse(new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('projectId'))
+        const { proof, recheck } = await proofRead(caller, projectId, item)
+        recheck()
+        json(res, { itemId: id, revision: item.revision, ...(proof ? { proof } : {}) } satisfies ProjectProofAnswer)
+      } else if ((action === 'review' || action === 'rework') && member === undefined && method === 'POST') {
         writing(caller)
-        const body = itemReviewInput.parse(await jsonBody(req, ITEM_BODY_LIMIT))
+        const body = (action === 'rework' ? itemReworkInput : itemReviewInput).parse(await jsonBody(req, ITEM_BODY_LIMIT))
+        if ((body.proof || action === 'rework') && !readsProjectFiles(scopeOf(caller))) throw coordinatorScope()
+        const details = new Map<string, TaskDetail>()
         const receipt = await confirmItemReview(
           {
             store,
             changes: deps.reviews,
+            proof: item => proofRead(caller, body.projectId, item, details),
             starting: () => starting.has(id),
             current: () => {
               context.recheck(caller, 'view')
@@ -802,12 +844,25 @@ export function createWorkItemRoutes(context: RouteContext, deps: WorkItemRouteD
             read: async sessionId => {
               const detail = await context.hub.detail(sessionId).catch(() => undefined)
               again(caller, id)
+              if (detail) details.set(sessionId, detail)
               return detail && reviewedReply(detail) ? detail.summary : undefined
             },
             pending: (sessionId, notesRevision) =>
               deps.reviewBlocked(sessionId, notesRevision) || context.hub.approvals().some(a => a.sessionId === sessionId),
             thread: () => deps.threadRevision?.(id) ?? 0,
-            audit: async () => {
+            audit: async batch => {
+              if (batch) {
+                await context.audited(
+                  {
+                    action: action === 'rework' ? 'project.proof.reworked' : 'project.proof.accepted',
+                    actor: context.actorOf(caller),
+                    target: id,
+                    detail: { itemId: id, revision: batch.version, patchHash: batch.patchHash },
+                  },
+                  action === 'rework' ? res : undefined,
+                )
+                return
+              }
               await context.audited(
                 { action: 'work.item.closed', actor: context.actorOf(caller), target: id, detail: { itemId: id, closed: true } },
                 res,

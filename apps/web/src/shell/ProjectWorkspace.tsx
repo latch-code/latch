@@ -1,3 +1,6 @@
+import { projectStages } from './projectTaskFilter.ts'
+import { ProjectLog } from './ProjectLedger.tsx'
+import { useProjectLedger } from './useProjectLedger.ts'
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, PanelRight, Plus, Terminal, MessagesSquare, X, FolderGit2, FilePenLine } from 'lucide-react'
@@ -75,6 +78,9 @@ const COPY = defineCopy(
     held: '新会话草稿已保留',
     heldAt: '原草稿所在项目',
     heldHelp: '先回到原草稿发送或清空内容，再在这里新建会话。',
+    keepHelp: '文字会留在原项目。可以随时从「我的会话」继续编辑。',
+    keep: '保留原草稿，在此新建',
+    resume: '继续此项目草稿',
     continue: '在此项目新建会话',
     readonly: '你可以查看项目状态。这台设备没有发起会话的权限。',
     local: '本机',
@@ -124,6 +130,9 @@ const COPY = defineCopy(
     held: 'New session draft saved',
     heldAt: 'Original project',
     heldHelp: 'Send or clear the draft before starting a session here.',
+    keepHelp: 'Your text stays in its original project. Resume it anytime under My sessions.',
+    keep: 'Keep draft and start here',
+    resume: 'Resume this project’s draft',
     continue: 'Start in this project',
     readonly: 'You can review this project. This device cannot start a session.',
     local: 'Here',
@@ -153,6 +162,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const id = workspace.id
   const name = projectName(workspace)
   const state = useProjectController(shell, id, buffers)
+  const ledger = useProjectLedger(shell, id, shell.onStage && !state.locked)
+  const routeRecord = route.projectItemId?.match(/^(proposal:|excerpt:)/u) ? route.projectItemId : undefined
+  const [record, selectRecord] = useState<string | undefined>(routeRecord)
   const { row, tree } = useProjectBranch(id)
   const lead = state.coordinator
   const agent = lead && findAgent(snapshot, lead.agentId)
@@ -175,13 +187,17 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   if (handoff && !handing) setHandoff(undefined)
   const [review, setReview] = useState<{ id: string; scope: string }>()
   const reviewing = review && review.scope === snapshotAuthority(snapshot) ? cards.byId.get(review.id) : undefined
-  const [settings, setSettings] = useState<ProjectSettingPage | undefined>(route.projectSettings ? 'role' : undefined)
+  const [settings, setSettings] = useState<ProjectSettingPage | undefined>(
+    route.projectSettings === 'governance' ? 'governance' : route.projectSettings ? 'role' : undefined,
+  )
   const [history, setHistory] = useState<ProjectPage>()
   const [tab, setTab] = useState<ProjectPanelTab>('tasks')
   const [filter, setFilter] = useState<ProjectFilter>({})
-  const [focus, setFocus] = useState<ProjectFocus | undefined>(route.projectItemId ? { id: route.projectItemId } : undefined)
+  const [focus, setFocus] = useState<ProjectFocus | undefined>(
+    route.projectItemId && !routeRecord ? { id: route.projectItemId } : undefined,
+  )
   // Visiting a task or file can reveal the panel without overriding a hidden column on the next project.
-  const [revealed, setRevealed] = useState(!!route.projectItemId)
+  const [revealed, setRevealed] = useState(!!route.projectItemId && !routeRecord)
   const [compose, setCompose] = useState<{ mode: NewMode; since: ShellState['submission']['acceptedStartMessage'] }>()
   const preference = shell.preferences.projectPanel
   const place = placeRightPanel({ windowWidth, left: panelLeft, width: preference.width ?? PROJECT_PANEL_DEFAULT })
@@ -243,13 +259,14 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const [lastRoute, setLastRoute] = useState(route)
   if (lastRoute !== route) {
     setLastRoute(route)
-    if (route.projectItemId) {
+    selectRecord(routeRecord)
+    if (route.projectItemId && !routeRecord) {
       setRevealed(true)
       setTab('tasks')
       setFilter({})
       setFocus({ id: route.projectItemId })
     }
-    if (route.projectSettings) setSettings('role')
+    if (route.projectSettings) setSettings(route.projectSettings === 'governance' ? 'governance' : 'role')
   }
   useEffect(() => {
     if (draftFilesOpen) {
@@ -261,11 +278,17 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   useBackLayer(phoneTasks && tab !== 'tasks' && shell.onStage, () => go())
   useBackLayer(phone && open && !!focus && shell.onStage, () => setFocus(undefined))
   useBackLayer(phone && !!history && shell.onStage, () => setHistory(undefined))
-  const count = cards.groups.attention.length
-  const taskTotal = Object.values(cards.groups).reduce((sum, group) => sum + group.length, 0)
+  const stages = useMemo(
+    () => projectStages(cards.groups, ledger.value?.proposals, hostNow(shell.api)),
+    [cards.groups, ledger.value, shell.api],
+  )
+  const count = stages.counts.attention
+  const taskTotal = Object.values(stages.counts).reduce((total, n) => total + n, 0)
   const routines = snapshot.automations?.filter(a => a.projectId === id).length ?? 0
   const choiceMatches = shell.choice.workspaceId === id && !shell.creator && !shell.submission.fork
   const blockedDraft = !choiceMatches && shell.hasStartDraft()
+  const canPark = blockedDraft && shell.canSwitchDraft() && !workspace.unavailable
+  const switchLabel = shell.sessionDrafts.current.parkedProjects().includes(id) ? COPY.resume : COPY.keep
   const draftOrigin =
     blockedDraft && !shell.creator && !shell.submission.fork
       ? shell.catalog?.workspaces.find(p => p.id === shell.choice.workspaceId && p.id !== 'default')
@@ -438,9 +461,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
         )}
         {!phoneTasks && lead && shell.canStart && (
           <IconButton
-            label={blockedDraft ? COPY.returnDraft : COPY.newCode}
+            label={canPark ? switchLabel : blockedDraft ? COPY.returnDraft : COPY.newCode}
             icon={blockedDraft ? FilePenLine : Plus}
-            onClick={() => (blockedDraft ? shell.showHome() : shell.startIn?.(id))}
+            onClick={() => (canPark ? shell.openProjectDraft(id) : blockedDraft ? shell.showHome() : shell.startIn?.(id))}
           />
         )}
         {!phone && shell.canTerminal && !shell.openSshTools && (
@@ -494,6 +517,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       )}
       {tab === 'tasks' || tab === 'changes' ? (
         <ProjectTasks
+          stages={stages}
+          ledger={ledger}
+          openProposal={selectRecord}
           shell={shell}
           cards={cards}
           filter={filter}
@@ -540,12 +566,13 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           {state.available && !state.locked && state.detail && (
             <ProjectBrief
               detail={state.detail}
-              groups={cards.groups}
+              counts={stages.counts}
               settings={setSettings}
               handoff={snapshot.device.dataScope === 'all' && taskTotal > 0 && !history ? () => setHandoff(authority) : undefined}
               show={stage => {
                 const items = cards.groups[stage]
-                if (items.length === 1) go({ id: items[0].id, ...(items[0].kind === 'proposal' ? { proposal: true } : {}) })
+                if (stages.counts[stage] === 1 && !items.length) selectRecord('proposal:' + stages.accepted[stage][0].id)
+                else if (stages.counts[stage] === 1) go({ id: items[0].id, ...(items[0].kind === 'proposal' ? { proposal: true } : {}) })
                 else {
                   go()
                   setFilter({ group: stage })
@@ -553,15 +580,37 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
               }}
             />
           )}
+          {state.detail && !history && (
+            <ProjectLog
+              shell={shell}
+              control={state}
+              cards={cards}
+              ledger={ledger}
+              settings={setSettings}
+              show={id => go({ id })}
+              review={id => setReview({ id, scope: authority })}
+              selected={record}
+              select={selectRecord}
+            />
+          )}
           {workspace.unavailable && <p className="pj-notice">{workspace.unavailable}</p>}
           {lead || history ? (
             <ProjectConversation
               key={roleKey}
+              decision={!history ? ledger.value?.decisions.findLast(d => d.milestone === state.milestone) : undefined}
+              showDecision={selectRecord}
               input={input}
               shell={shell}
               control={state}
               visible={
-                !shell.drawer.open && !takeOver && !settings && !handing && !editingRoutine && !compose && !(open && place.kind === 'sheet')
+                !shell.drawer.open
+                && !takeOver
+                && !settings
+                && !record
+                && !handing
+                && !editingRoutine
+                && !compose
+                && !(open && place.kind === 'sheet')
               }
               cards={cards}
               focus={go}
@@ -581,7 +630,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
                       <VisibleText text={shell.computer || COPY.local} /> · <VisibleText text={projectName(draftOrigin)} />
                     </p>
                   )}
-                  <p>{COPY.heldHelp}</p>
+                  <p>{canPark ? COPY.keepHelp : COPY.heldHelp}</p>
+                  {canPark && <Button onClick={() => shell.openProjectDraft(id)}>{switchLabel}</Button>}
                   <Button variant="outline" onClick={shell.showHome}>
                     {COPY.returnDraft}
                   </Button>

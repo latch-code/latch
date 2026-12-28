@@ -28,6 +28,13 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'agent.chat.restored': { customAgentId: 'short', sessionId: 'short', reason: 'show' },
   'agent.consultation.guard-verified': { harnessId: 'short', sessionId: 'short', runId: 'short', version: 'show', executionId: 'short' },
   'agent.batch.control': { customAgentId: 'short', batchId: 'short', operation: 'show' },
+  'project.ledger.changed': { projectId: 'short', operation: 'show', requestHash: 'short' },
+  'project.governance.changed': { projectId: 'short', operation: 'show', customAgentId: 'short', revision: 'show', requestHash: 'short' },
+  'project.patrol.proposed': { projectId: 'short', requestHash: 'short' },
+  'project.governance.clamped': { projectId: 'short' },
+  'project.setup.approved': { projectId: 'short', requestHash: 'short' },
+  'project.setup.revoked': { projectId: 'short' },
+  'project.setup.started': { projectId: 'short', requestHash: 'short' },
   'project.coordinator.changed': {
     projectId: 'short',
     operation: 'show',
@@ -556,6 +563,8 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'team.preset.deleted': { presetId: 'short' },
   'terminal.open': { sessionId: 'short', workspaceId: 'short', terminalId: 'short' },
   'work.item.changed': { itemId: 'short', revision: 'show', op: 'show', sessionId: 'short', titleHash: 'short' },
+  'project.proof.reworked': { itemId: 'short', revision: 'show', patchHash: 'short' },
+  'project.proof.accepted': { itemId: 'short', revision: 'show', patchHash: 'short' },
   'work.item.closed': { itemId: 'short', closed: 'show' },
   'work.item.posted': {
     itemId: 'short',

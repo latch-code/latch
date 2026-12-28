@@ -1534,6 +1534,23 @@ export class Worktrees {
     }
   }
 
+  /** A setup command is never authorized by a marker alone. This process must still own this exact fresh start. */
+  async freshForSetup(tree: Worktree, workspaceId: string, requestId: string): Promise<boolean> {
+    if (this.unbound.get(tree.path)?.workspaceId !== workspaceId || this.requestOf.get(tree.path) !== requestId) return false
+    const { found, facts, own } = await this.inspect(tree.path)
+    return (
+      found.marker.workspaceId === workspaceId
+      && !found.marker.sessionId
+      && found.marker.request === sha256Hex(requestId)
+      && found.marker.base === tree.base
+      && own?.tip === tree.base
+      && facts.branch === tree.branch
+      && facts.tier === 'pristine'
+      && facts.ignored === 0
+      && facts.files === 0
+    )
+  }
+
   /**
    * What removing a worktree would lose: uncommitted files (staged, unstaged, untracked), a short diffstat, and commits
    * not pushed. Read with the restricted Git, every filter driver emptied, so nothing the repository names runs.

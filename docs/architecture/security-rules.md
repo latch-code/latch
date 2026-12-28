@@ -117,6 +117,8 @@ sources:
 - **工作树隔离与多仓工作树组。** 工作树根不得与仓库、数据目录或 Latch 程序目录互相包含。新建时关闭 attributes、LFS 下载与 replace 对象，`safe.bareRepository=explicit`，先 `--no-checkout` 置空 filter 再检出；仓库含 `includeIf`、异常名 filter/hook、LFS 程序或链接路径时拒绝。`.worktreeinclude` 仅复制既匹配又被忽略的普通文件并记录 SHA-256（`copiedFiles`）。多文件夹项目经 `preflightProject` 按 `commonDir` 去重（嵌套仓库拒绝），在 `bundles/<projectBucket>/<bundleId>/<slotName>` 原子建立同分支名 `latch/<id>` 的工作树组（任一失败全组回滚）。只认带本用户标记的链接工作树，绝不删 `modules/` 或强制删分支（仅对已合并、人明确要求且由 Latch 创建的 `latch/*` 分支经 `update-ref --stdin` 核对删除）。跨 Agent 只读审查可经 `worktree.sharedFrom` 借用原会话有效工作树（不转移所有权）；普通分叉不共用工作树。
 - **五档安全分级与保守回收。** `inspect` 将工作树分为 `pristine`、`merged-clean`、`committed-unmerged`、`dirty`、`blocked`。多仓会话支持按仓部分释放（全部移除后会话才只读）。会话与聊天室删除提供清理空白/已合并、保留全部或逐项选择；后台回收（`GET/PUT /worktree-cleanup-policy`）仅在无运行回合、无交付锁、无终端且无借用者时回收 `pristine` 或到期 `merged-clean` 槽位，先写 `worktree.auto_reclaimed` 审计，绝不自动触碰 `dirty`、`committed-unmerged` 或 `blocked`。
 
+- **工作树自定义命令。** 单仓根目录的 `latch-worktree-setup.sh` 默认停用。经 `host.sock` 由有全部数据、运行、管理员和高权限审批权的设备用 `PresenceService` 确认 `project.setup.apply`。绑定设备授权期、目录、脚本 SHA-256 和 HEAD。只在同设备团队新建的干净工作树上复核所有权、请求标记与两端脚本，审计并持久占位后才经标准输入交给 `/bin/sh -s`。命令以系统用户身份运行，可访问文件与网络。环境仅含固定 PATH、LANG 和关闭 Git 终端提示的开关，丢弃输出，30 秒超时。已观察到的脚本或基线变化会暂停授权，即使恢复旧内容也要重新确认。撤权或失败不能撤销已发生的副作用，未知结果不重跑。
+
 ## 终端
 
 - **无沙箱与本机独占。** 终端命令不受 Latch 审批、路径或出站策略约束，因此所有终端路由强制 `host.sock`（否则 403 `local-only`）、`run` 与 `dataScope: 'all'`（`work` 报 403 `terminal-scope`），在读请求体前后与写 `terminal.open` 审计后三次核验授权，失权即断流；更新窗口提交后拒 409 `host-updating`。终端未关时归档/删除会话报 409 `terminal-running`，移除项目报 409 `workspace-terminal-open`。

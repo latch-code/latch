@@ -1,4 +1,4 @@
-import { ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } from './ProjectPins.tsx'
+import { LocalProject, ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } from './ProjectPins.tsx'
 import { ProjectTreeContext, useDirectSessions } from './projectTree.ts'
 import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { AfterFirstVisit } from './DeferredContent.tsx'
@@ -10,12 +10,14 @@ import {
   NoProjectMark,
   ProjectGroupHeading,
   ProjectChildren,
+  ProjectFacets,
   ShelfHead,
   type FoldSummary,
   type ProjectNavigationActions,
 } from './ProjectNavigation.tsx'
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Coffee, FolderGit2, ListFilter } from 'lucide-react'
+import { useProjectTransfer } from '../shell/ProjectTransfer.tsx'
+import { Coffee, CornerUpRight, FolderGit2, ListFilter } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { HARNESS_MARKS, presetOf } from '../brands.ts'
 import { harnessName, runningHarness } from '../composerChoice.ts'
@@ -106,12 +108,16 @@ export const connectionLabels = defineCopy<Record<ConnectionStatus, string>>(
 const SIDEBAR_COPY = defineCopy(
   {
     keepingAwake: '保持唤醒中',
+    share: '分享摘要到项目',
+    shareSession: (title: string) => '分享「' + title + '」摘要到项目',
     computers: '电脑',
     onlineCount: (count: number) => `${formatNumber(count)} 台在线`,
     addComputer: '添加电脑',
   },
   {
     keepingAwake: 'Keeping awake',
+    share: 'Share summary with project',
+    shareSession: (title: string) => 'Share summary of “' + title + '” with project',
     computers: 'Computers',
     onlineCount: (count: number) => `${formatNumber(count)} online`,
     addComputer: 'Add computer',
@@ -271,6 +277,12 @@ const SessionItem = memo(function SessionItem({
 }) {
   useLocale()
   const referenceDrag = useContext(ReferenceDrag)
+  const transfer = useProjectTransfer()
+  const projectId = task.workspaceId
+  const share =
+    transfer && projectId && projectId !== 'default' && !task.archived && !task.agent && !task.generalChat && !task.agentPrivate
+      ? () => transfer({ sessionId: task.id, projectId })
+      : undefined
   const [editing, setEditing] = useState(false)
   // The title just saved, shown until the Host answers; then the Host's title stands, whatever it says.
   const [saving, setSaving] = useState<string | null>(null)
@@ -484,6 +496,16 @@ const SessionItem = memo(function SessionItem({
                 onClick={() => onPin(task)}
               />
             )}
+            {share && (
+              <IconButton
+                className="session-item-share"
+                size="xs"
+                label={SIDEBAR_COPY.shareSession(title)}
+                tooltip={SIDEBAR_COPY.share}
+                icon={CornerUpRight}
+                onClick={share}
+              />
+            )}
             {onArchive && !task.archived && (
               <IconButton
                 className="session-item-archive"
@@ -503,13 +525,19 @@ const SessionItem = memo(function SessionItem({
               label={COPY.actionsFor(title)}
               placement="bottom-end"
               context={rowOf('.session-item')}
-              sections={() =>
-                onRename
-                  ? renameInPlace(menu(task, clearing), () => {
-                      setEditing(true)
-                    })
-                  : menu(task, clearing)
-              }
+              sections={() => {
+                const sections = menu(task, clearing)
+                const rows = onRename ? renameInPlace(sections, () => setEditing(true)) : sections
+                return share
+                  ? [
+                      ...rows,
+                      {
+                        id: 'project-transfer',
+                        items: [{ id: 'project-transfer', label: SIDEBAR_COPY.share, icon: CornerUpRight, onSelect: share }],
+                      },
+                    ]
+                  : rows
+              }}
               frosted
               trigger={props => (
                 <IconButton
@@ -602,7 +630,9 @@ const SessionGroupView = memo(function SessionGroupView({
   limited = false,
   whole = false,
   linked,
+  pinnedProject,
 }: ProjectNavigationActions & {
+  pinnedProject: boolean
   linked: boolean
   pins?: ReturnType<typeof resolvePins>
   /** 等你处理 only: what waits on other computers, after this computer's own rows. */
@@ -776,6 +806,7 @@ const SessionGroupView = memo(function SessionGroupView({
         && (group.project ? (
           <ProjectGroupHeading
             project={group.project}
+            pinnedProject={pinnedProject}
             reorder={reorder}
             folded={folded}
             onFold={onFold}
@@ -811,6 +842,7 @@ const SessionGroupView = memo(function SessionGroupView({
       {(!group.project || rows.length > 0 || linked) && (
         <Collapse open={hideHead || !folded}>
           {pins && <ProjectPins rows={pins} />}
+          {linked && group.project && <ProjectFacets id={group.project.id} hasSessions={rows.length > 0} onNewIn={onNewIn} />}
           <ul>{rows.map(row)}</ul>
           {more && (
             <>
@@ -825,7 +857,7 @@ const SessionGroupView = memo(function SessionGroupView({
               </Tooltip>
             </>
           )}
-          {linked && group.project && <ProjectChildren id={group.project.id} />}
+          {linked && group.project && <ProjectChildren id={group.project.id} withRooms={false} />}
           {waiting && (
             <OtherComputersWaiting
               sharedShelf={!remoteOnly}
@@ -879,7 +911,6 @@ export const Sidebar = memo(function Sidebar({
   onEditProject,
   onSettings,
   hostProblem,
-  newActive = false,
   drawer,
   onClose,
   connection,
@@ -960,8 +991,6 @@ export const Sidebar = memo(function Sidebar({
   onNewIn?: (workspaceId: string) => void
   onNewWithoutProject?: () => void
   onSearch: () => void
-  /** The new-session page is open: 新会话 shows as a toggle that is on. */
-  newActive?: boolean
   drawer: boolean
   onClose: () => void
   connection: ConnectionStatus
@@ -980,7 +1009,13 @@ export const Sidebar = memo(function Sidebar({
   hostProblem: { text: string } | null
 }) {
   const inAgents = spaces?.space === 'agents' && agents !== undefined
-  const shared = sharedKey(computersView?.computers)
+  const shared = JSON.stringify([
+    snapshot.instanceId,
+    snapshot.device.id,
+    snapshot.device.dataScope,
+    snapshot.device.scopes,
+    sharedKey(computersView?.computers),
+  ])
   const awake = keepAwake !== undefined && keepAwake !== '' && connection === 'connected'
   return (
     <div className="sidebar-body" data-space={spaces?.space ?? 'code'}>
@@ -988,7 +1023,7 @@ export const Sidebar = memo(function Sidebar({
         snapshot={snapshot}
         spaces={spaces}
         work={work}
-        primary={inAgents ? agents.primary : <NewSessionRow onNew={onNew} active={newActive} drawer={drawer} />}
+        primary={inAgents ? agents.primary : <NewSessionRow onNew={onNew} drawer={drawer} />}
         onSearch={onSearch}
         drawer={drawer}
         onClose={onClose}
@@ -1428,10 +1463,17 @@ const CodeList = memo(function CodeList({
   const handleReorderRemoteProjects = useCallback((hostId: string, ids: string[]) => {
     setRemoteProjectOrder(hostId, ids)
   }, [])
-  const branches = useContext(ProjectTreeContext)?.children
+  const tree = useContext(ProjectTreeContext)
+  const active = useContext(LocalProject)
   const hasLinks = (project: SessionGroup['project']) => {
-    const branch = byProject && project ? branches?.get(project.id) : undefined
-    return !!(branch?.rooms.length || branch?.work.length)
+    if (!tree || !byProject || !project || project.id === 'default') return false
+    const branch = tree.children.get(project.id)
+    return (
+      active === project.id
+      || tree.drafting === project.id
+      || tree.parked?.has(project.id)
+      || !!(branch?.coordinator || branch?.rooms.length || branch?.work.length)
+    )
   }
   const direct = useDirectSessions(visible, byProject)
   const shelves = useMemo(
@@ -1572,15 +1614,21 @@ const CodeList = memo(function CodeList({
       </span>
     </div>
   )
+  const selectedPin = !folded.has('pinned') && pinnedGroup?.tasks.some(task => task.id === selectedId)
+  const activePin =
+    shortcuts?.activeHostId === localHostId
+    && !folded.has('pinned')
+    && pins.some(({ pin }) => pin.kind === 'project' && pin.hostId === localHostId && pin.id === active)
   const renderGroup = (group: Shelf) => (
     <SessionGroupView
       group={group}
       linked={hasLinks(group.project)}
+      pinnedProject={activePin && group.project?.id === active}
       reorder={reorder}
       snapshot={rowData}
       context={context}
       settled={remeasure}
-      selectedId={selectedId}
+      selectedId={selectedPin && group.id !== 'pinned' ? null : selectedId}
       cancelling={cancelling}
       frozen={frozen}
       folded={folded.has(group.id)}

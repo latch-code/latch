@@ -1,3 +1,4 @@
+import { useProjectBranch } from './projectTree.ts'
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { FolderGlyph, Icon, IconButton, Tooltip, PinGlyph } from '@latch-code/ui'
 import { MessageSquare, PinOff } from 'lucide-react'
@@ -143,13 +144,17 @@ export function resolvePins(
 export function ProjectPins({ rows }: { rows: ReturnType<typeof resolvePins> }) {
   const links = useContext(ProjectShortcuts)
   const local = useContext(LocalProject)
+  const { tree } = useProjectBranch(local)
   if (!links || !rows.length) return null
   return (
     <div className="project-pins">
       {rows.map(row => {
         const { pin } = row
         const project = pin.hostId === links.home ? local : links.active
-        const active = links.activeHostId === pin.hostId && (pin.kind === 'project' ? project : links.task) === pin.id
+        const active =
+          (pin.hostId !== links.home || pin.id !== tree?.governance)
+          && links.activeHostId === pin.hostId
+          && (pin.kind === 'project' ? project : links.task) === pin.id
         return <PinnedRow key={projectPinKey(pin)} row={row} active={active} open={links.open} />
       })}
     </div>

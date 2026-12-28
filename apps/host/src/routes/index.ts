@@ -7,6 +7,8 @@ import { createAgentRoutes, type AgentRouteDeps } from './agents.ts'
 import { createAppRoutes, type AppPluginDeps, type AppRouteDeps, type AppRoutes } from './apps.ts'
 import { createAutomationRoutes, type AutomationRouteDeps } from './automations.ts'
 import { createBranchRoutes, type BranchRouteDeps } from './branches.ts'
+import { createGovernanceRoutes, type GovernanceDeps } from './project-governance.ts'
+import { createLedgerRoutes, type LedgerDeps } from './project-ledger.ts'
 import { createCoordinatorRoutes, type CoordinatorDeps } from './project-coordinators.ts'
 import { createBrowserRoutes, type BrowserRouteDeps } from './browser.ts'
 import { createChangeRoutes, type ChangeRoutes } from './changes.ts'
@@ -60,6 +62,8 @@ export interface RouteDeps {
   git?: GitRouteOptions
   branches: BranchRouteDeps
   sessionFollows: FollowDeps
+  projectGovernance: GovernanceDeps
+  projectLedger: LedgerDeps
   projectCoordinators: CoordinatorDeps
   apps: AppRouteDeps
   browser: BrowserRouteDeps
@@ -108,7 +112,8 @@ export function createRoutes(
   const native = createNativeRoutes(context, { ...deps.native, terminals: deps.terminals })
   const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation, deps.terminalResume)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
-  const agentRooms = createAgentRoomRoutes(context, deps.agentRooms)
+  const ledger = createLedgerRoutes(context, deps.projectLedger)
+  const agentRooms = createAgentRoomRoutes(context, { ...deps.agentRooms, projectDecisions: ledger })
   const agentUpdate = createAgentUpdateRoutes(context, {
     updateCommand: deps.agentUpdate.updateCommand,
     terminals: deps.terminals,
@@ -173,7 +178,14 @@ export function createRoutes(
       createGitRoutes(context, deps.git),
       createBranchRoutes(context, deps.branches),
       createSessionFollowRoutes(context, deps.sessionFollows),
-      collaborationReceipts(context, { rooms: deps.agentRooms.store, work: deps.workItems.store, follows: deps.sessionFollows.store }),
+      collaborationReceipts(context, {
+        rooms: deps.agentRooms.store,
+        work: deps.workItems.store,
+        follows: deps.sessionFollows.store,
+        reviews: deps.sessionReviews.store,
+      }),
+      createGovernanceRoutes(scoped('workspaces'), deps.projectGovernance),
+      ledger.routes,
       createCoordinatorRoutes(context, deps.projectCoordinators),
       terminal,
       createBrowserRoutes(context, deps.browser),

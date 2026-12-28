@@ -1,5 +1,4 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { canDelegate } from '../agents/model.ts'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { Radio, Blocks, Cable, Database, Palette } from 'lucide-react'
 import type { AppSnapshot, PluginPackageBundle } from '@latch-code/protocol'
@@ -711,7 +710,6 @@ export function SettingsPage({
                           {panel === 'shortcuts' && (
                             <ShortcutsSettings
                               spaces={snapshot.catalog?.features?.customAgents === true}
-                              delegate={canDelegate(snapshot, access)}
                               editable={snapshot.catalog?.features?.shortcuts === true}
                             />
                           )}

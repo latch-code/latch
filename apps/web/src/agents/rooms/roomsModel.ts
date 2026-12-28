@@ -6,6 +6,7 @@ import {
   LADDER_MODE,
   isValidUserTokenBoundary,
   resolveMentionDispatchTargets,
+  requestsParallelRoomReplies,
   unknownRoomAddress,
   modeScopes,
   type AgentRoomActiveSpeaker,
@@ -148,6 +149,10 @@ export const ROOM_COPY = defineCopy(
     interruptedChanged: '回应或消息已变化，请返回核对。',
     waitInstead: '继续等待',
     responderOne: (name: string) => `由 ${name} 回应`,
+    mentionHint: '发消息，@ 点名请成员回应…',
+    postOnly: '仅发到聊天室，不会唤醒成员',
+    ordered: (names: string[]) => names.join(' → ') + ' · 按顺序各回应一次',
+    busyRelay: '点名的成员还在回应。请等本轮结束，或只点名一位成员补充。',
     responderParallel: (names: readonly string[]) => `${names.join('、')} 同时回应`,
     ambiguousAddress: (name: string) => '有多位 @' + name + '。请从点名列表选择一位，或指定回应人。',
     unknownAddress: (name: string) => '找不到 @' + name + '。请选择成员，或移除点名。',
@@ -391,6 +396,10 @@ export const ROOM_COPY = defineCopy(
     interruptedChanged: 'The reply or draft changed. Go back and check before sending.',
     waitInstead: 'Keep waiting',
     responderOne: (name: string) => `${name} will answer`,
+    mentionHint: 'Post a message, @mention members to ask for a reply…',
+    postOnly: 'Post to the room without starting an Agent',
+    ordered: (names: string[]) => names.join(' → ') + ' · one reply each, in order',
+    busyRelay: 'A named member is still replying. Wait for the turn to finish, or mention just one member to add to it.',
     responderParallel: (names: readonly string[]) => `${names.join(', ')} will answer at the same time`,
     ambiguousAddress: (name: string) => 'More than one @' + name + ' matched. Pick a name from the list or choose responders.',
     unknownAddress: (name: string) => 'No match for @' + name + '. Select a member or remove the mention.',
@@ -582,6 +591,8 @@ export function matchesRoomPost(
     && message.replyToId === sent.replyToId
     && echo?.mode === plan.mode
     && echo.workspaceId === plan.workspaceId
+    && echo.decisionFor?.milestone === plan.decisionFor?.milestone
+    && echo.decisionFor?.workItemId === plan.decisionFor?.workItemId
     && echo.excerptOnly === plan.excerptOnly
     && matchesRoomIds(echo.audience, plan.audience)
     && matchesRoomIds(echo.responders, plan.responders)
@@ -1410,6 +1421,33 @@ export function roomRecipients(
       && candidates.some(other => other.id !== item.id && other.name.trim().toLowerCase() === item.name.trim().toLowerCase()),
   )
   return { ...resolved, directs, pinned, unknown: unknownRoomAddress(text, selected) }
+}
+
+/**
+ * Pin a text post to the audience shown at send time. Invitations, cross-computer handoffs and explicit
+ * agent-led handoffs retain their original dispatch protocol. A plan never expands its audience.
+ */
+export function roomTextAddress(
+  text: string,
+  recipients: ReturnType<typeof roomRecipients>,
+  workspaceId: string | undefined,
+  members: readonly Pick<AgentRoomMember, 'agentId'>[],
+  agents: readonly Pick<CustomAgentSummary, 'id' | 'workComputer'>[],
+  paused: boolean,
+  speakingLocalIds: string,
+): Pick<AgentRoomPost, 'plan' | 'postOnly'> | undefined {
+  const { mentions, ambiguous, unknown, directs, parallel } = recipients
+  if (!text.trim() || ambiguous || unknown || directs.length) return undefined
+  const audience = members.map(member => member.agentId)
+  const scope = { audience, workspaceId: workspaceId ?? null }
+  if (!mentions.length) return { postOnly: scope }
+  if (!mentions.every(id => audience.includes(id) && agents.some(a => a.id === id && !a.workComputer))) return undefined
+  // A person who explicitly says “hand off to” asks the first speaker to decide how to involve the next one.
+  if (mentions.length > 1 && !parallel) return undefined
+  if (mentions.length === 1 && speakingLocalIds.split(',').includes(mentions[0])) return undefined
+  const concurrent = mentions.length > 1 && requestsParallelRoomReplies(text)
+  const responders = paused && !concurrent ? mentions.slice(0, 1) : mentions
+  return { plan: { ...scope, mode: concurrent ? 'parallel' : responders.length === 1 ? 'single' : 'relay', responders } }
 }
 
 function sessionMentionPriority(task: TaskSummary, preferWorkspaceId?: string): number {

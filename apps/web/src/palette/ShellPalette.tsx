@@ -17,6 +17,8 @@ import {
   ScanSearch,
   Shield,
   SquareKanban,
+  ListChecks,
+  ClipboardList,
 } from 'lucide-react'
 import {
   Icon,
@@ -54,11 +56,12 @@ import { composerActions } from '../shell/composerActions.ts'
 import { shortcutKeys, type ShortcutId } from '../workbenchShortcuts.ts'
 import { AgentAvatar, AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { ownerName, topicOwner } from '../agents/chat.ts'
-import { findAgent, listedAgents } from '../agents/model.ts'
+import { canDelegate, findAgent, listedAgents } from '../agents/model.ts'
 import { openUsage } from '../usage/surface.ts'
 import { CommandPalette } from './CommandPalette.tsx'
 import { recentSessions, type PaletteEntry } from './model.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
+import { projectSources, projectTaskIndex, proposalTitle } from '../core/projectNavigation.ts'
 
 const COPY = defineCopy(
   {
@@ -69,6 +72,10 @@ const COPY = defineCopy(
     addComputer: '添加电脑',
     startProject: (project: string) => `在「${project}」中新建会话`,
     openProject: '打开项目工作台',
+    projectTask: '项目任务',
+    proposal: '待办提议',
+    review: '待核查',
+    chat: '与最近的 Agent 对话',
     changes: '查看项目改动',
     room: '聊天室',
     offline: '离线 · 管理连接',
@@ -112,6 +119,10 @@ const COPY = defineCopy(
     addComputer: 'Add computer',
     startProject: (project: string) => `New session in ${project}`,
     openProject: 'Open project workspace',
+    projectTask: 'Project task',
+    proposal: 'Task proposal',
+    review: 'Awaiting verification',
+    chat: 'Chat with a recent Agent',
     changes: 'View project changes',
     room: 'Chat room',
     offline: 'Offline · Manage connection',
@@ -233,7 +244,11 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     [folders],
   )
 
-  const allAgents = useMemo(() => listedAgents(localSnapshot), [localSnapshot.customAgents, localSnapshot.generalAgent])
+  const canReadChats = localSnapshot.device.dataScope === 'all' && access.scopes.has('view')
+  const allAgents = useMemo(
+    () => (canReadChats ? listedAgents(localSnapshot) : undefined),
+    [canReadChats, localSnapshot.customAgents, localSnapshot.generalAgent],
+  )
   const spaces = shell.entries.includes('agents')
   const { desktopComputers, navigateComputer, switchToComputer, openSettings: showSettings } = shell
   const onlineRemoteAgentTargets = useMemo(() => {
@@ -278,17 +293,18 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       }
     })
   // This computer's chat rooms sit beside its Agents, so a room is found by its title like any other chat.
-  const myRooms: PaletteEntry[] = spaces
-    ? (localSnapshot.agentRooms ?? [])
-        .filter(room => !room.archived)
-        .map(room => ({
-          id: `my-room:${room.id}`,
-          label: room.title,
-          sub: COPY.room,
-          icon: glyph(MessagesSquare),
-          run: () => shell.openAgentRoom(room.id),
-        }))
-    : []
+  const myRooms: PaletteEntry[] =
+    spaces && canReadChats
+      ? (localSnapshot.agentRooms ?? [])
+          .filter(room => !room.archived)
+          .map(room => ({
+            id: `my-room:${room.id}`,
+            label: room.title,
+            sub: COPY.room,
+            icon: glyph(MessagesSquare),
+            run: () => shell.openAgentRoom(room.id),
+          }))
+      : []
   const projects: PaletteEntry[] = (localCatalog?.workspaces ?? [])
     .filter(item => item.id !== 'default')
     .map(item => ({
@@ -298,6 +314,49 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       icon: glyph(FolderTree),
       run: () => shell.showProject(item.id),
     }))
+  const projectWork = useMemo(() => {
+    const source = projectSources(localSnapshot)
+    const entries: PaletteEntry[] = []
+    const names = new Map((localCatalog?.workspaces ?? []).map(item => [item.id, projectName(item)]))
+    for (const project of source.projectCoordinators ?? []) {
+      const name = names.get(project.projectId)
+      if (!name) continue
+      for (const proposal of project.proposals ?? []) {
+        const hint = proposal.state === 'open' ? COPY.proposal : proposal.state === 'pending_verify' ? COPY.review : COPY.projectTask
+        entries.push({
+          id: 'project-proposal:' + project.projectId + ':' + proposal.id,
+          label: proposalTitle(proposal),
+          sub: name + ' · ' + hint,
+          keywords: [name, proposal.id, proposal.no, hint].join(' '),
+          icon: glyph(ClipboardList),
+          run: () => shell.showProject(project.projectId, 'proposal:' + proposal.id),
+        })
+      }
+    }
+    for (const [id, items] of projectTaskIndex(source)) {
+      const name = names.get(id)
+      if (!name) continue
+      for (const item of items)
+        entries.push({
+          id: 'project-item:' + id + ':' + item.id,
+          label: item.title,
+          sub: name + ' · ' + COPY.projectTask,
+          keywords: [name, item.id, ...(item.tags ?? [])].join(' '),
+          icon: glyph(ListChecks),
+          run: () => shell.showProject(id, item.id),
+        })
+    }
+    return entries
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Local index includes only the current device's visible summary fields.
+  }, [
+    locale,
+    localCatalog?.workspaces,
+    localSnapshot.tasks,
+    localSnapshot.items,
+    localSnapshot.projectCoordinators,
+    localSnapshot.device,
+    shell.showProject,
+  ])
   // These are already authorized, projected rows. Typing here never sends a query to other computers.
   const remote = useMemo(() => {
     const rows: PaletteEntry[] = []
@@ -426,8 +485,10 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   // A session its conversation left for another Harness is found as the one it went on in; internal sessions stay out.
   const listed = useMemo(() => {
     const left = movedFrom(localSnapshot.tasks)
-    return localSnapshot.tasks.filter(task => !left.has(task.id) && !isBackingSession(task))
-  }, [localSnapshot.tasks])
+    return localSnapshot.tasks.filter(
+      task => !left.has(task.id) && !isBackingSession(task) && (canReadChats || (!task.agentPrivate && !task.agent && !task.generalChat)),
+    )
+  }, [localSnapshot.tasks, canReadChats])
   const hiddenBackingIds = useMemo(() => {
     const localRoomIds = new Set((localSnapshot.agentRooms ?? []).filter(r => !r.archived).map(r => r.id))
     return new Set(
@@ -530,6 +591,9 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
             },
           },
         ]
+      : []),
+    ...(spaces && canDelegate(localSnapshot, access) && connection === 'connected'
+      ? [{ id: 'chat:recent', label: COPY.chat, icon: glyph(MessageCircle), run: () => shell.delegate() }]
       : []),
     ...composerActions(
       shell.inputTarget === 'new' ? { ...shell, ...shell.homeComposerState, composerRef: shell.homeComposerRef } : shell,
@@ -791,7 +855,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       level={commandMode}
       recent={recent}
       sessions={sessions}
-      projects={projects}
+      projects={[...projects, ...projectWork]}
       agents={agents}
       myAgents={[...myAgents, ...myRooms]}
       remote={remote}

@@ -6,6 +6,7 @@ import {
   type AgentAvatar as Avatar,
   type ProjectCoordinatorDetail,
   type ProjectCoordinatorMessage,
+  type ProjectDecisionRecord,
 } from '@latch-code/protocol'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { findAgent } from '../agents/model.ts'
@@ -68,6 +69,8 @@ const COPY = defineCopy(
     pendingStart: '首条消息还没确认',
     checkOriginal: '请在原设备重试。无法使用原设备时，可在有全部数据和运行权限的设备上核对。',
     intro: '我会结合项目约定和当前任务，帮你梳理进度、拆分工作、核对交回。',
+    latestDecision: '最新决议',
+    checkDecision: '查看决议',
     introTalk: '可以一起分析项目、梳理目标和进展。当前 Agent 尚未开启代码派发。',
     start: '新一期对话',
     goal: '当前目标',
@@ -124,6 +127,8 @@ const COPY = defineCopy(
     pendingStart: 'First message unconfirmed',
     checkOriginal: 'Retry from the original device. If you cannot, review this on a device with full data and run access.',
     intro: 'I can review progress, split the work and check results against this project’s guidance and tasks.',
+    latestDecision: 'Latest decision',
+    checkDecision: 'Review decision',
     introTalk: 'Discuss your project and review progress. Code dispatch is off for this agent.',
     start: 'New milestone',
     goal: 'Current goal',
@@ -332,6 +337,8 @@ function fitPrompt(field: HTMLTextAreaElement | null, draft: string) {
 }
 
 export function ProjectConversation({
+  decision,
+  showDecision,
   input,
   shell,
   visible,
@@ -344,6 +351,8 @@ export function ProjectConversation({
 }: {
   shell: ShellState
   visible: boolean
+  decision: ProjectDecisionRecord | undefined
+  showDecision: (key: string) => void
   input: RefObject<HTMLTextAreaElement | null>
   control: ProjectController
   cards: ProjectCards
@@ -404,6 +413,7 @@ export function ProjectConversation({
     resize.observe(field)
     return () => resize.disconnect()
   }, [input, showInput])
+  const decisionTask = decision?.workItemId && cards.labels.get(decision.workItemId)
   const blocked = control.disabled || lead?.startPending || lead?.unavailable || !lead
   const plainEnter = !shell.coarse && shell.preferences.sendKey === 'enter'
   const running = lead?.status === 'running' || lead?.status === 'waiting-approval'
@@ -502,17 +512,39 @@ export function ProjectConversation({
           ) : (
             <div className="pj-welcome" data-pending={lead.startPending || undefined}>
               <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={42} still />
-              <h2>{lead.startPending ? COPY.pendingStart : detail.goal || COPY.opening}</h2>
-              <p>{lead.startPending ? COPY.checkOriginal : lead.canDispatch ? COPY.intro : COPY.introTalk}</p>
+              {decision && !lead.startPending ? (
+                <>
+                  <h2 className="pj-decision-title">
+                    <VisibleText text={decisionTask || COPY.latestDecision} />
+                  </h2>
+                  <p className="pj-decision-choice">
+                    {decision.id} · <VisibleText text={decision.choice} />
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h2>{lead.startPending ? COPY.pendingStart : detail.goal || COPY.opening}</h2>
+                  <p>{lead.startPending ? COPY.checkOriginal : lead.canDispatch ? COPY.intro : COPY.introTalk}</p>
+                </>
+              )}
               {lead.startPending && <ProjectStartCheck shell={shell} control={control} />}
-              {!blocked && (
+              {(!blocked || (decision && !lead.startPending)) && (
                 <div className="pj-actions">
-                  <Button variant="outline" size="sm" onClick={() => ask(COPY.recap)}>
-                    {COPY.track}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => ask(COPY.plan)}>
-                    {COPY.split}
-                  </Button>
+                  {decision && (
+                    <Button size="sm" variant="primary" onClick={() => showDecision('decision:' + decision.id)}>
+                      {COPY.checkDecision}
+                    </Button>
+                  )}
+                  {!blocked && (
+                    <>
+                      <Button variant="outline" size="sm" onClick={() => ask(COPY.recap)}>
+                        {COPY.track}
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => ask(COPY.plan)}>
+                        {COPY.split}
+                      </Button>
+                    </>
+                  )}
                 </div>
               )}
             </div>

@@ -46,6 +46,7 @@ import {
   teamOpen,
   outOfBoundsPaths,
   queuedPlan,
+  projectMemberRoom,
   teamMemberBrief,
   teamReturnText,
   teamSummary,
@@ -87,6 +88,7 @@ export interface TeamRouteDeps {
    * that refuses a worktree now still answers true, so each member is refused with the reason instead of sharing a folder.
    */
   worktrees: (projectId: string) => Promise<boolean>
+  projectLimit?: (projectId: string) => number
   /** Why this Harness cannot start a member without a confirmation of its own on this Mac; undefined when it can. */
   harnessRefusal: (harnessId: string) => string | undefined
   harnessName: (harnessId: string) => string
@@ -1269,9 +1271,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     }
     if (plan.length > TEAM_LIMITS.members) throw new AppError(400, 'invalid-input', `一个团队最多 ${TEAM_LIMITS.members} 个成员。`)
     const waits = checkedAfter(plan.map(member => member.after))
-    const queued = queuedPlan(waits, body.maxRunning)
-    // A queued member starts later, unattended: what it is to start on is kept, and checked now.
-    const kept = plan.map((member, index) => (queued[index] ? keptChoices(member) : undefined))
+    // A project slot may be claimed by another team before the records are saved.
+    const kept = plan.map(member => keptChoices(member))
     const goal = goalText ?? row?.goal
     const leadPrivate = () => hub.agentPrivate(leadId)
     if (automatic?.specialists?.some(Boolean) && !(leadPrivate() && fullData(caller))) throw scopeRequired()
@@ -1359,6 +1360,10 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       if (draft.filter(one => one.leadSessionId === leadId && teamOpen(one)).length >= TEAM_LIMITS.openPerLead) throw teamOpenError()
       if (draft.length >= TEAM_LIMITS.stored && draft.every(teamOpen))
         throw new AppError(409, 'team-store-full', '这台电脑上的团队记录已满，请先等一些结束。')
+      const capacity = worktree
+        ? projectMemberRoom(draft, projectId, deps.projectLimit?.(projectId), itemId => items.get(itemId)?.projectId)
+        : Infinity
+      const queued = queuedPlan(waits, Math.min(body.maxRunning ?? Infinity, capacity))
       const record: TeamRecord = {
         id,
         leadSessionId: leadId,

@@ -29,7 +29,7 @@ sources:
 
 ### 数据目录文件清单
 
-- 格式修订号 7。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
+- 格式修订号 9。工作项可保存版本化交付证据与验收回执。`projects/ledger.json` 和 `projects/governance.json` 分别保存项目协作记录和治理配置。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
 - 聊天室消息可附 `plan` 和 `asksPerson`，待办可附 `roomSource` 与 `reviewed`。共享摘要、普通快照、私有设备窗口与导出使用各自的投影，不能把个人角色或跟进记录并入项目摘要。
 
 数据目录本身权限 `0700`（非符号链接、属当前用户），所有私有目录与原子写入临时前缀登记于 `apps/host/src/data-entries.ts` 的 `PRIVATE_ENTRIES`。
@@ -143,6 +143,10 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 
 | 路径 | 协议 |
 | --- | --- |
+| `/workspaces/:id/ledger` | GET 项目决议、摘录、提议和已返回的只读结果。要求查看和项目文件权限。 |
+| `/workspaces/:id/excerpts`、`/workspaces/:id/proposals`、`/workspaces/:id/decisions` | POST 编辑确认后的项目资料，要求查看、运行、全部数据权限和有效来源。 |
+| `/workspaces/:id/proposals/:proposalId/transition` | POST 接纳、忽略、指定执行人、只读启动、核对启动和确认完成。指定、启动与重查要求全部数据权限。 |
+| `/work/items/:id/proof`、`/work/items/:id/rework` | GET 当前证据，POST 退回。沿用待办和来源会话可见性，禁止复用过期凭据。 |
 | `/workspaces/:id/coordinator` | GET 读授权范围内的对话，PUT 指定或变更统筹，DELETE 解绑。子路由 GET `role` 预览角色，POST `messages` 发送，POST `retire` 换期或核对未确认的首条消息。 |
 | `/workspaces/:id/memories` | GET、POST、DELETE 读写项目记忆，个人和共享模式分开。 |
 | `/agent-context/inspect`、`/agent-context/follows` | POST 核对一次只读预览，或按 `requestId` 开始、停止、确认跟进。先审计读取和新增，再返回内容或开放持续观察。 |

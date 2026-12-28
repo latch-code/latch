@@ -670,6 +670,7 @@ describe('PresenceService', () => {
       'plugin.package.apply',
       'mcp.server.apply',
       'harness.command.apply',
+      'project.setup.apply',
     ] as const
     // Anonymous / uninvited requests are still held back with 409 presence-blocked and learn nothing about the sessions.
     for (const action of actions) {

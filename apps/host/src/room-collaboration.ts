@@ -8,15 +8,30 @@ const agents = z
   .max(AGENT_ROOM_LIMITS.members)
   .refine(ids => new Set(ids).size === ids.length)
 
+export const roomAudienceSchema = z.strictObject({
+  audience: agents,
+  workspaceId: z.string().min(1).max(128).nullable(),
+})
+
 export const roomPlanSchema = z
   .strictObject({
     mode: z.enum(['single', 'parallel', 'relay', 'clarify', 'decision']),
     audience: agents.refine(ids => ids.length > 0),
     workspaceId: z.string().min(1).max(128).nullable(),
     responders: agents,
+    decisionFor: z
+      .strictObject({
+        milestone: z.number().int().nonnegative(),
+        workItemId: z
+          .string()
+          .regex(/^itm_[A-Za-z0-9_-]{22}$/u)
+          .optional(),
+      })
+      .optional(),
     excerptOnly: z.literal(true).optional(),
   })
-  .refine(({ mode, responders, audience }) => {
+  .refine(({ mode, responders, audience, decisionFor, workspaceId }) => {
+    if (decisionFor && (mode !== 'decision' || !workspaceId)) return false
     if (!responders.every(id => audience.includes(id))) return false
     if (mode === 'decision') return responders.length === 0
     return mode === 'parallel' || mode === 'relay' ? responders.length >= 2 : responders.length === 1
@@ -40,7 +55,7 @@ export function asksPerson(text: string, addressed: boolean) {
   )
 }
 
-function sameAudience(plan: AgentRoomPlan, room: Room) {
+function sameAudience(plan: Pick<AgentRoomPlan, 'audience' | 'workspaceId'>, room: Room) {
   return (
     !room.archived
     && (room.workspaceId ?? null) === plan.workspaceId
@@ -49,13 +64,17 @@ function sameAudience(plan: AgentRoomPlan, room: Room) {
   )
 }
 
+export function validateRoomAudience(plan: Pick<AgentRoomPlan, 'audience' | 'workspaceId'>, room: Room | undefined): asserts room is Room {
+  if (!room || !sameAudience(plan, room)) throw new AppError(409, 'project-room-changed', '讨论室的项目或成员已变化，请重新打开后核对。')
+}
+
 export function validateRoomPlan(
   plan: AgentRoomPlan,
   room: Room | undefined,
   replyToId: string | undefined,
   isLocal: (id: string) => boolean,
 ) {
-  if (!room || !sameAudience(plan, room)) throw new AppError(409, 'project-room-changed', '讨论室的项目或成员已变化，请重新打开后核对。')
+  validateRoomAudience(plan, room)
   if (plan.mode === 'relay' && !room.autoRelay)
     throw new AppError(409, 'room-relay-paused', '接力已暂停。请先恢复接力，或选择其他回应方式。')
   if (plan.mode === 'decision' || plan.mode === 'clarify') {
@@ -127,13 +146,13 @@ export function reviewedRoomTargets(room: Room, replyId: string, mentions: strin
   const agent = reply.author.agentId
   idx = roomInstructionIndex(messages, idx)
   if (idx < 0) return []
+  // A newer human turn supersedes even a late unplanned reply. Never resume a superseded local chain.
+  if (!reply.remote && messages.slice(idx + 1).some(m => m.author.kind === 'person' || m.asksPerson)) return []
   const plan = messages[idx].plan
   if (!plan) return mentions
   if (plan.mode !== 'relay' || !sameAudience(plan, room)) return []
   const pos = plan.responders.indexOf(agent)
   const next = plan.responders[pos + 1]
   if (pos === -1 || !next || !isLocal(next)) return []
-  // A newer instruction supersedes this itinerary. Older replies are still shown as history.
-  if (messages.slice(idx + 1).some(m => m.author.kind === 'person' || m.asksPerson)) return []
   return [next]
 }

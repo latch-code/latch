@@ -303,6 +303,9 @@ export class ProjectCoordinators {
     return new ProjectCoordinators(journal, now)
   }
 
+  hasPending() {
+    return this.journal.hasPending()
+  }
   async close() {
     await Promise.allSettled(this.tails.values())
     await this.journal.close()

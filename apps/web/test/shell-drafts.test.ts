@@ -247,6 +247,52 @@ it("keeps each session's draft through a switch, and stores each under its own s
   expect(Object.values(drafts).filter(draft => draft.text.includes('给会话'))).toHaveLength(2)
 })
 
+it('keeps the open session and each project’s direct draft separate when explicitly switching starts', async () => {
+  wideViewport()
+  const { host, resync } = await mountApp([summary('s1')], 's1')
+  const catalog = host.snapshot.catalog!
+  host.snapshot = {
+    ...host.snapshot,
+    revision: 2,
+    catalog: {
+      ...catalog,
+      projectFolders: { max: 8 },
+      workspaces: [...catalog.workspaces, { id: 'alpha', name: 'Alpha', path: '/alpha' }, { id: 'beta', name: 'Beta', path: '/beta' }],
+    },
+  }
+  await resync()
+  await type('Open conversation')
+  const click = async (selector: string) => {
+    const button = container!.querySelector<HTMLButtonElement>(selector)
+    expect(button, selector).not.toBeNull()
+    await act(async () => button!.click())
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+  }
+  const home = () => EditorView.findFromDOM(container!.querySelector<HTMLElement>('.workbench-home .cm-content')!)!
+  const write = async (text: string) => {
+    expect(home().state.doc.toString()).toBe('')
+    await act(async () => home().dispatch({ changes: { from: 0, insert: text } }))
+  }
+  await click('.project-open[aria-label$="Alpha"]')
+  await write('First draft')
+  await click('.project-open[aria-label$="Beta"]')
+  expect(container!.querySelectorAll('.pj-direct .pj-empty button')).toHaveLength(2)
+  await click('.pj-direct .pj-empty button')
+  await write('Second draft')
+  expect(container!.querySelectorAll('.sidebar [aria-current="page"]')).toHaveLength(1)
+  expect(container!.querySelector('.sidebar .project-draft[aria-current="page"]')).not.toBeNull()
+  const parked = '.project-draft:not([aria-current])'
+  await click(parked)
+  expect(home().state.doc.toString()).toBe('First draft')
+  expect(storedDrafts()['']).toMatchObject({ text: 'First draft', workspaceId: 'alpha' })
+  await click(parked)
+  expect(home().state.doc.toString()).toBe('Second draft')
+  expect(storedDrafts()['']).toMatchObject({ text: 'Second draft', workspaceId: 'beta' })
+  await open('s1')
+  expect(editor().state.doc.toString()).toBe('Open conversation')
+})
+
 it("drops a private session's draft from storage once the device may no longer see private data", async () => {
   const { host, resync } = await mountApp([summary('s1'), summary('p1', { agentPrivate: true })], 'p1')
   await type('私密的草稿')

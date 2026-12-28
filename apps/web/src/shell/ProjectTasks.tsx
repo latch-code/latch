@@ -1,3 +1,5 @@
+import { ProposalRow, matchesProposal, TaskExcerpts } from './ProjectLedger.tsx'
+import type { LedgerController } from './useProjectLedger.ts'
 import { useState, useMemo, useLayoutEffect, useRef } from 'react'
 import {
   ArrowUpRight,
@@ -17,6 +19,7 @@ import { canReviewSessions, EVIDENCE_COPY } from '../agents/collaboration/eviden
 import {
   projectSessionEligible,
   readsProjectFiles,
+  type ProjectProposal,
   type TaskDetail,
   type TaskSummary,
   type WorkbenchDeliveryEntry,
@@ -56,7 +59,7 @@ import {
 } from './projectCards.ts'
 import { ProjectTaskSearch, type ProjectFilter } from './ProjectTaskSearch.tsx'
 import { ProjectAssignments } from './ProjectAssignments.tsx'
-import { projectActors, projectAssignments, projectMatches, type ProjectActor } from './projectTaskFilter.ts'
+import { projectActors, projectAssignments, projectMatches, type ProjectActor, type ProjectStages } from './projectTaskFilter.ts'
 import type { NewMode } from '../board/WorkBoardNew.tsx'
 
 const COPY = defineCopy(
@@ -402,6 +405,7 @@ function Evidence({ entry }: { entry?: WorkbenchDeliveryEntry | undefined }) {
 }
 
 function ProjectTaskDetail({
+  ledger,
   shell,
   card,
   focus,
@@ -410,6 +414,7 @@ function ProjectTaskDetail({
   compose,
 }: {
   shell: ShellState
+  ledger: LedgerController
   card: BoardCard
   focus: ProjectFocus
   select: (focus?: ProjectFocus) => void
@@ -474,6 +479,7 @@ function ProjectTaskDetail({
       )}
       {details && (
         <div className="pj-list">
+          <TaskExcerpts ledger={ledger} shell={shell} item={card.id} />
           {task
             && (task.board?.group === 'attention' || task.status === 'waiting-approval' || !!task.pendingQuestions ? (
               <WorkbenchDecision shell={shell} task={task} onOpenSession={open} emphasis />
@@ -534,6 +540,8 @@ function ProjectTaskDetail({
 }
 
 function TaskGroup({
+  proposals,
+  openProposal,
   actors,
   updates,
   filtered,
@@ -545,6 +553,8 @@ function TaskGroup({
   compose,
   changes,
 }: {
+  proposals: ProjectProposal[]
+  openProposal: (id: string) => void
   group: BoardColumnGroup
   actors: ReadonlyMap<string, ProjectActor>
   updates: ReadonlySet<string>
@@ -559,17 +569,19 @@ function TaskGroup({
   const [closed, fold] = useState<boolean>()
   const folded = closed ?? (group === 'done' && !filtered)
   const [limit, more] = useState(16)
-  if (!cards.length) return null
+  const total = cards.length + proposals.length
+  if (!total) return null
   return (
     <section className="pj-group" data-group={group}>
       <button type="button" className="pj-group-label" aria-expanded={!folded} onClick={() => fold(!folded)}>
         <ChevronDown size={14} aria-hidden="true" />
         <span>{GROUP_LABELS[group]}</span>
-        <span className="pj-group-total">{cards.length}</span>
+        <span className="pj-group-total">{total}</span>
         {group === 'done' && <small>{COPY.earlier}</small>}
       </button>
+      {!folded && proposals.slice(0, limit).map(p => <ProposalRow key={p.id} p={p} shell={shell} show={openProposal} />)}
       {!folded
-        && cards.slice(0, limit).map(card => {
+        && cards.slice(0, Math.max(0, limit - proposals.length)).map(card => {
           const task = primaryTask(card)
           const entry = task ? entries.get(task.id) : undefined
           const actor = task ? actors.get(task.id) : undefined
@@ -649,7 +661,7 @@ function TaskGroup({
             </div>
           )
         })}
-      {!folded && limit < cards.length && (
+      {!folded && limit < total && (
         <Button size="sm" variant="ghost" onClick={() => more(limit + 32)}>
           {COPY.more}
         </Button>
@@ -659,6 +671,9 @@ function TaskGroup({
 }
 
 export function ProjectTasks({
+  stages,
+  ledger,
+  openProposal,
   shell,
   cards,
   lastVisit,
@@ -671,6 +686,9 @@ export function ProjectTasks({
   compose,
 }: {
   shell: ShellState
+  ledger: LedgerController
+  stages: ProjectStages
+  openProposal: (id: string) => void
   cards: ProjectCards
   filter: ProjectFilter
   setFilter: (next: ProjectFilter) => void
@@ -683,13 +701,21 @@ export function ProjectTasks({
 }) {
   const { groups } = cards
   const selected = focus && cards.byId.get(focus.id)
-  const updates = useMemo(() => projectUpdates(groups, changes ? undefined : lastVisit), [groups, changes, lastVisit])
+  const updates = useMemo(() => {
+    const current = projectUpdates(groups, changes ? undefined : lastVisit)
+    if (!changes && lastVisit !== undefined)
+      for (const proposals of Object.values(stages.accepted))
+        for (const proposal of proposals) {
+          if (Date.parse(proposal.updatedAt ?? proposal.createdAt) > lastVisit) current.add(proposal.id)
+        }
+    return current
+  }, [groups, changes, lastVisit, stages])
   const { snapshot, route } = shell
   const actors = useMemo(() => projectActors(snapshot, route.projectId ?? '', cards), [snapshot, route.projectId, cards])
   const recent = !!filter.recent && updates.size > 0 && !changes
   const assignments = useMemo(
-    () => (!changes && (filter.assignments || filter.assignedTo) ? projectAssignments(groups, actors) : undefined),
-    [changes, filter.assignments, filter.assignedTo, groups, actors],
+    () => (!changes && (filter.assignments || filter.assignedTo) ? projectAssignments(groups, actors, { stages, snapshot }) : undefined),
+    [changes, filter.assignments, filter.assignedTo, groups, actors, stages, snapshot],
   )
   const selectedTasks = filter.assignedTo ? assignments?.get(filter.assignedTo)?.cards : undefined
   const filtered = !changes && (recent || !!filter.group || !!filter.query?.trim() || !!filter.assignedTo)
@@ -737,6 +763,15 @@ export function ProjectTasks({
   const shown = changes ? (['deliver', 'running', 'attention'] as const) : PROJECT_GROUPS
   const visible = shown.map(group => ({
     group,
+    proposals:
+      changes || (filter.group && filter.group !== group)
+        ? []
+        : stages.accepted[group].filter(
+            p =>
+              (!filter.assignedTo || selectedTasks?.has(p.id))
+              && (!recent || group === 'attention' || updates.has(p.id))
+              && matchesProposal(shell, p, filter.query ?? ''),
+          ),
     items: changes
       ? groups[group].filter(card => cardMembers(card).some(t => t.mode !== 'chat'))
       : filter.group && filter.group !== group
@@ -750,20 +785,26 @@ export function ProjectTasks({
             )
           : groups[group],
   }))
-  const total = visible.reduce((sum, section) => sum + section.items.length, 0)
+  const total = visible.reduce((sum, section) => sum + section.items.length + section.proposals.length, 0)
   return (
     <>
       {selected && focus && (
-        <ProjectTaskDetail shell={shell} card={selected} focus={focus} select={select} review={review} compose={compose} />
+        <ProjectTaskDetail ledger={ledger} shell={shell} card={selected} focus={focus} select={select} review={review} compose={compose} />
       )}
       <div ref={list} className="pj-list" tabIndex={-1} hidden={!!selected} aria-label={changes ? COPY.diff : COPY.openFeed}>
-        {!changes && (filtered || Object.values(groups).some(items => items.length > 0)) && (
+        {!changes && (filtered || total > 0) && (
           <ProjectTaskSearch
             filter={filter}
             setFilter={setFilter}
-            groups={groups}
+            counts={stages.counts}
             total={total}
-            breakdown={!!filter.assignedTo || !!filter.assignments || actors.size > 0 || groups.todo.some(card => card.kind === 'item')}
+            breakdown={
+              !!filter.assignedTo
+              || !!filter.assignments
+              || actors.size > 0
+              || Object.values(stages.accepted).some(items => items.length)
+              || groups.todo.some(card => card.kind === 'item')
+            }
           />
         )}
         {assignments && <ProjectAssignments filter={filter} setFilter={setFilter} rows={assignments} />}
@@ -821,8 +862,10 @@ export function ProjectTasks({
             )}
           </div>
         )}
-        {visible.map(({ group, items }) => (
+        {visible.map(({ group, items, proposals }) => (
           <TaskGroup
+            proposals={proposals}
+            openProposal={openProposal}
             key={group + (filtered ? '-filtered' : '')}
             actors={actors}
             group={group}

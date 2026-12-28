@@ -1,0 +1,73 @@
+@layer app.post-shell {
+  .pj-proof {
+    display: grid;
+    gap: var(--sp-8);
+    min-width: 0;
+    padding: var(--sp-12);
+    font-size: var(--fs-ui);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--sunken);
+    overflow-wrap: anywhere;
+  }
+
+  .pj-proof p {
+    margin: 0;
+    color: var(--ink-2);
+  }
+
+  .pj-proof small {
+    display: block;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+  }
+
+  .pj-proof-line {
+    display: flex;
+    gap: var(--sp-8);
+    align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .pj-proof-line strong {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: 600;
+  }
+
+  .pj-proof label {
+    cursor: pointer;
+    padding-block: var(--sp-4);
+  }
+
+  .pj-proof-history summary {
+    font-size: var(--fs-caption);
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .pj-proof-history > div,
+  .pj-proof-check {
+    display: grid;
+    gap: var(--sp-6);
+    justify-items: start;
+    padding-block-start: var(--sp-8);
+    border-block-start: 1px solid var(--line);
+  }
+
+  .pj-proof-history > div {
+    margin-block-start: var(--sp-8);
+  }
+
+  .pj-proof textarea {
+    width: 100%;
+    resize: vertical;
+    font: inherit;
+    padding: var(--sp-8);
+    color: var(--ink);
+    border-radius: var(--r-6);
+    border: 1px solid var(--line);
+    background: var(--canvas);
+  }
+}

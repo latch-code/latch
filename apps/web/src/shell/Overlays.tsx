@@ -29,7 +29,7 @@ import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
 import { triggerNotificationCenter } from './NotificationCenter.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { spaceOf } from '../sessions.ts'
-import { canDelegate, listedAgentMap, readsAgents } from '../agents/model.ts'
+import { listedAgentMap, readsAgents } from '../agents/model.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const TOAST_COPY = defineCopy(
@@ -410,7 +410,6 @@ export function Overlays({ shell }: { shell: ShellState }) {
       {shortcutsOpen && (
         <ShortcutsOverlay
           spaces={shell.entries.includes('agents')}
-          delegate={canDelegate(shell.snapshot, shell.access)}
           onClose={() => {
             setShortcutsOpen(false)
             // The dialog gives the focus back to where it was; opened from nowhere in particular, it lands in the input.

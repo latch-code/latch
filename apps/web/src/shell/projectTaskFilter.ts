@@ -1,4 +1,4 @@
-import type { AgentAvatar, AppSnapshot, HarnessInfo, TaskSummary } from '@latch-code/protocol'
+import type { AgentAvatar, AppSnapshot, ProjectProposal, HarnessInfo, TaskSummary } from '@latch-code/protocol'
 import { findAgent, readsAgents, sessionAgent } from '../agents/model.ts'
 import { GROUP_LABELS, groupOf, type BoardCard, type BoardColumnGroup } from '../board/model.ts'
 import { runningHarness, harnessName } from '../composerChoice.ts'
@@ -73,10 +73,30 @@ export type ProjectAssignment = {
   counts: Partial<Record<BoardColumnGroup, number>>
 }
 
+export type ProjectStages = ReturnType<typeof projectStages>
+export function projectStages(groups: ProjectCards['groups'], proposals: ProjectProposal[] = [], now: number) {
+  const accepted: Record<BoardColumnGroup, ProjectProposal[]> = { attention: [], running: [], deliver: [], todo: [], done: [] }
+  const counts = { attention: 0, running: 0, deliver: 0, todo: 0, done: 0 }
+  for (const p of proposals) {
+    if (!p.no) continue
+    if (p.state === 'completed') {
+      if (now - Date.parse(p.updatedAt ?? p.createdAt) <= 7 * 86_400_000) accepted.done.push(p)
+    } else if (p.state === 'pending_verify' || p.failed || p.unavailable) accepted.attention.push(p)
+    else if (p.state === 'running') accepted.running.push(p)
+    else accepted.todo.push(p)
+  }
+  for (const stage of PROJECT_GROUPS) counts[stage] = groups[stage].length + accepted[stage].length
+  return { accepted, counts }
+}
+
 /** A multi-session item can involve several people. Count it once per role and identity, using its board status. */
-export function projectAssignments(groups: ProjectCards['groups'], actors: ReadonlyMap<string, ProjectActor>) {
+export function projectAssignments(
+  groups: ProjectCards['groups'],
+  actors: ReadonlyMap<string, ProjectActor>,
+  extra?: { stages: ProjectStages; snapshot: AppSnapshot },
+) {
   const rows = new Map<string, ProjectAssignment>()
-  const add = (card: BoardCard, group: BoardColumnGroup, role: ProjectAssignment['role'], person?: Identity) => {
+  const add = (card: Pick<BoardCard, 'id'>, group: BoardColumnGroup, role: ProjectAssignment['role'], person?: Identity) => {
     const key = JSON.stringify([role, person?.harness ? 'engine' : 'agent', person?.id])
     let row = rows.get(key)
     if (!row) {
@@ -88,6 +108,11 @@ export function projectAssignments(groups: ProjectCards['groups'], actors: Reado
     row.counts[group] = (row.counts[group] ?? 0) + 1
   }
   for (const group of PROJECT_GROUPS) {
+    for (const p of extra?.stages.accepted[group] ?? []) {
+      const owner = p.owner && extra && findAgent(extra.snapshot, p.owner)
+      if (owner) add(p, group, 'execution', owner)
+      else if (!p.owner) add(p, group, 'unstarted')
+    }
     for (const card of groups[group]) {
       const members = cardMembers(card)
       if (!members.length && card.kind === 'item' && card.item.sessionIds.length === 0) add(card, group, 'unstarted')

@@ -855,13 +855,38 @@ export function keptChoices(from: {
  * past `maxRunning` among those that do not wait.
  */
 export function queuedPlan(after: ReadonlyArray<readonly unknown[] | undefined>, maxRunning: number | undefined, atWork = 0): boolean[] {
-  let room = maxRunning ? maxRunning - atWork : Infinity
+  let room = maxRunning === undefined ? Infinity : maxRunning - atWork
   return after.map(waits => {
     if (waits?.length) return true
     if (room <= 0) return true
     room -= 1
     return false
   })
+}
+
+/**
+ * Budget the next NEW team members across concurrent teams in one saved project. Evaluate this
+ * inside TeamStore.transact, where other teams' reservations are already visible as starting.
+ */
+export function projectMemberRoom(
+  teams: readonly TeamRecord[],
+  projectId: string,
+  limit: number | undefined,
+  projectOf: (itemId: string) => string | undefined,
+): number {
+  if (!Number.isFinite(limit) || projectId === 'default') return Infinity
+  let left = limit!
+  for (const team of teams) {
+    if (!teamOpen(team)) continue
+    for (const member of team.members) {
+      if (
+        (member.state === 'starting' || member.state === 'running' || member.state === 'waiting')
+        && projectOf(member.itemId) === projectId
+      )
+        left--
+    }
+  }
+  return Math.max(0, left)
 }
 
 /** Members at work now, as `maxRunning` counts them: starting, running or waiting for the person. */

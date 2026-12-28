@@ -75,6 +75,11 @@ async function projectFixture() {
         async *stream({ messages, signal }) {
           const prompt = messages.findLast(item => item.role === 'user')?.content
           const last = messages.at(-1)
+          if (last?.role === 'user' && last.content.includes('请为长期离线提出两个可选方案')) {
+            yield { type: 'text', text: '@你 离线超时后是先核对回执，还是保留草稿？' }
+            yield { type: 'finish', reason: 'stop' }
+            return
+          }
           if (last?.role === 'user' && (last.content === '分项目提议' || last.content === '多条混合提议')) {
             yield {
               type: 'tool-call',
@@ -2764,3 +2769,151 @@ it('preserves the original target of a direct draft through template setup, lens
     await host.close()
   }
 }, 50_000)
+
+it('moves an edited excerpt into a project and reviews a room proposal without dispatching code', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, id, agent, release, complete } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8500)
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.name))
+  let safe = false
+  try {
+    const path = 'workspaces/' + id + '/'
+    const room = await owner.json<{ room: { room: { id: string } } }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '跨端体验茶水间', memberIds: [agent.id] },
+    })
+    const roomId = room.room.room.id
+    const { message } = await owner.json<{ message: { id: string } }>('agent-rooms/' + roomId + '/messages', {
+      method: 'POST',
+      body: { requestId: randomUUID(), text: '先讨论回执，不改代码。' },
+    })
+    const proposal = await owner.json<{ id: string }>(path + 'proposals', {
+      method: 'POST',
+      body: {
+        kind: 'proposal',
+        roomId,
+        messageId: message.id,
+        requestId: randomUUID(),
+        baseRevision: 0,
+        milestone: 0,
+        title: '核对切换网络时的送达状态',
+        text: '检查双设备交替重连会不会重复写入。',
+      },
+    })
+    await enrollBrowser(page, host, { name: '协作验收', scopes: ['view', 'run', 'admin'] })
+    const device = host.host.security.devices.list().find(row => row.name === '协作验收')!.id
+    expect((await owner.confirmed('devices/' + device, { method: 'PATCH', body: { dataScope: 'all' } })).ok).toBe(true)
+    await page.reload()
+    await connected(page)
+    safe = true
+    await openSession(page, complete)
+    const share = page.locator('.turn-footer [data-project-transfer]').last()
+    await page.locator('.turn-footer').last().hover()
+    await share.click()
+    const dialog = page.getByRole('dialog').last()
+    const edited = '仅同步结论，保留原请求号并核对回执。'
+    await dialog.getByRole('textbox', { name: '核对摘录' }).fill(edited)
+    await capture(page, 'v2-share')
+    await button(dialog, '确认转入项目').click()
+    await button(dialog, '在项目中查看').click()
+    await dialog.getByText(edited, { exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await openSession(page, complete)
+    await page.locator('.turn-footer').last().hover()
+    await page.locator('.turn-footer [data-project-transfer=done]').last().click()
+    await dialog.getByText(edited, { exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.pl-strip .pl-highlight').click()
+    await button(dialog, '接受为项目待办').click()
+    await button(dialog, '接受为项目待办').click()
+    await button(dialog, '指定负责人').click()
+    await dialog.getByRole('combobox').selectOption(agent.id)
+    await button(dialog, '保存分工').click()
+    await button(dialog, '发起只读核查').click()
+    await button(dialog, '确认只读执行').waitFor()
+    await capture(page, 'v2-check')
+    await button(dialog, '确认只读执行').click()
+    await button(dialog, '核对并完成').click()
+    await button(dialog, '核对并完成').click()
+    const record = () => owner.json<import('@latch-code/protocol').ProjectLedgerView>(path + 'ledger')
+    await expect.poll(async () => (await record()).proposals[0]?.state).toBe('completed')
+    expect((await record()).excerpts.map(n => n.text)).toEqual([edited])
+    await dialog.waitFor({ state: 'hidden' })
+    await owner.json(path + 'coordinator', { method: 'PUT', body: { requestId: randomUUID(), baseRevision: 0, agentId: agent.id } })
+    await owner.json(path + 'coordinator', {
+      method: 'PUT',
+      body: { requestId: randomUUID(), baseRevision: 1, goal: '弱网重连后，每条消息只发送一次' },
+    })
+    const audience = [agent.id]
+    const projectRoom = await owner.json<{ room: { room: { id: string } } }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '交付讨论室', memberIds: audience, workspaceId: id },
+    })
+    const discussion = 'agent-rooms/' + projectRoom.room.room.id
+    const post = (text: string, details: object, replyToId?: string) =>
+      owner.json(discussion + '/messages', {
+        method: 'POST',
+        body: { requestId: randomUUID(), text, replyToId, plan: { audience, workspaceId: id, ...details } },
+      })
+    await post('请为长期离线提出两个可选方案', { mode: 'single', responders: audience })
+    const readRoom = () => owner.json<import('@latch-code/protocol').AgentRoomDetail>(discussion)
+    await expect.poll(async () => (await readRoom()).room.decision?.id).toBeTruthy()
+    const item = (await owner.json<AppSnapshot>('snapshot')).items!.find(entry => entry.sessionIds.includes(complete))!
+    await post(
+      '离线超过 24 小时先核对回执，状态未知时保留草稿。',
+      { mode: 'decision', responders: [], decisionFor: { milestone: 1, workItemId: item.id } },
+      (await readRoom()).room.decision!.id,
+    )
+    await page.locator('.pl-primary').filter({ hasText: 'D-01' }).waitFor()
+    await page.locator('.pl-overview .pj-proof').waitFor()
+    const done = page.locator('.pj-stage[data-group=done]')
+    await done.getByText('1', { exact: true }).waitFor()
+    await page.locator('.pj-welcome').getByText('查看决议').waitFor()
+    await capture(page, 'v2-overview')
+    await done.click()
+    await dialog.getByText('LT-1', { exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.pj-welcome').getByText('查看决议').click()
+    await dialog.locator('select').first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.pl-primary').click()
+    await dialog
+      .locator('[data-proposal="' + proposal.id + '"]')
+      .getByText('已完成')
+      .waitFor()
+    const records = dialog.getByRole('searchbox', { name: '搜索决议、待办或摘录' })
+    await records.fill('d-01')
+    await dialog.getByText('离线超过 24 小时先核对回执，状态未知时保留草稿。', { exact: true }).waitFor()
+    expect(await dialog.locator('[data-proposal]').count()).toBe(0)
+    await records.fill('LT-1')
+    await dialog.locator('[data-proposal]').waitFor()
+    await records.fill('')
+    for (const width of [1440, 820, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 920 })
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await noHorizontalOverflow(page, dialog)
+        await capture(page, 'v2-ledger-' + width + '-' + theme)
+      }
+    }
+    await page.keyboard.press('Escape')
+    await page.locator('.pl-primary').waitFor()
+    await capture(page, 'v2-overview-390')
+    await page.setViewportSize({ width: 1440, height: 920 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await button(page.locator('.pl-strip'), '环境与治理').click()
+    await dialog.getByText('预算', { exact: false }).first().waitFor()
+    await capture(page, 'v2-governance')
+    expect(errors).toEqual([])
+  } catch (e) {
+    if (safe) await capture(page, 'v2-error')
+    throw e
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 90000)

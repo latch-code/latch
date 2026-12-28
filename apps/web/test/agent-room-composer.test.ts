@@ -29,7 +29,9 @@ type Handle = { setDraftText(text: string, append?: boolean): void }
 /** Another computer's storage name, as `storageScope` gives it. */
 const otherComputer = 'latch://h-0123456789abcdef'
 
-function mount(options: { speakingLocalIds?: string; room?: string; deviceId?: string; relayPaused?: boolean } = {}) {
+function mount(
+  options: { speakingLocalIds?: string; room?: string; deviceId?: string; relayPaused?: boolean; textRouting?: boolean } = {},
+) {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -45,6 +47,7 @@ function mount(options: { speakingLocalIds?: string; room?: string; deviceId?: s
           connectionReported: false,
           roomId: options.room ?? roomId,
           roomWorkspaceId: undefined,
+          textRouting: options.textRouting ?? false,
           members: [
             { agentId: xiaoman.id, addedAt: stamp, sessionId: 'ses-xiaoman' },
             { agentId: laozhou.id, addedAt: stamp, sessionId: 'ses-laozhou' },
@@ -125,6 +128,46 @@ it('says before sending who will answer: the default responder, several members 
     // A time range is not a hand-off: both are asked at once.
     await view.type('@小满 @老周 看一下 10 点之后的日志')
     expect(view.hint()?.textContent).toBe('小满、老周 同时回应')
+  } finally {
+    view.unmount()
+  }
+})
+
+it('only posts plain text, orders local mentions once each, and preserves explicit parallel requests', async () => {
+  quietPage()
+  const sent: unknown[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input instanceof Request ? input.url : input).endsWith('/messages'))
+        sent.push(JSON.parse(input instanceof Request ? await input.text() : String(init?.body)))
+      return new Response(JSON.stringify({ room: {}, message: {} }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }),
+  )
+  const view = mount({ textRouting: true })
+  const send = async () => {
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    await act(async () => view.container.querySelector('form')?.requestSubmit())
+  }
+  try {
+    await view.start()
+    await view.type('留个记录，示例 `@小满` 不点名')
+    expect(view.hint()?.textContent).toContain('不会唤醒成员')
+    await send()
+    const audience = [xiaoman.id, laozhou.id]
+    expect(sent[0]).toMatchObject({ postOnly: { audience, workspaceId: null } })
+    expect(sent[0]).not.toHaveProperty('interruptMessageIds')
+    await view.type('@老周 @小满 @老周 看看 `并行` 的使用场景')
+    expect(view.hint()?.textContent).toContain('老周 → 小满')
+    await send()
+    expect(sent[1]).toMatchObject({ plan: { audience, workspaceId: null, mode: 'relay', responders: [laozhou.id, xiaoman.id] } })
+    await view.type('@小满 @老周 各自给一个方案')
+    expect(view.hint()?.textContent).toBe('小满、老周 同时回应')
+    await send()
+    expect(sent[2]).toMatchObject({ plan: { mode: 'parallel', responders: audience } })
+    await view.type('@小满 帮我看一下')
+    await send()
+    expect(sent[3]).toMatchObject({ plan: { mode: 'single', responders: [xiaoman.id] } })
   } finally {
     view.unmount()
   }

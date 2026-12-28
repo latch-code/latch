@@ -165,6 +165,18 @@ describe('agent-rooms helpers and persistence', () => {
     const room = { autoRelay: true, members: plan.audience.map(agentId => ({ agentId })), messages: [person, reply] }
     const local = () => true
     expect(reviewedRoomTargets(room, 'first', ['unselected'], local)).toEqual(['b'])
+    expect(reviewedRoomTargets({ ...room, messages: [person, { ...reply, asksPerson: true }] }, 'first', ['b'], local)).toEqual([])
+    expect(
+      reviewedRoomTargets(
+        { ...room, messages: [person, reply, { id: 'note', at: '', text: 'Pause', author: { kind: 'person', deviceId: 'd' } }] },
+        'first',
+        ['b'],
+        local,
+      ),
+    ).toEqual([])
+    expect(
+      reviewedRoomTargets({ ...room, messages: [person, reply, { ...reply, id: 'question', asksPerson: true }] }, 'first', ['b'], local),
+    ).toEqual([])
     expect(reviewedRoomTargets({ ...room, members: [...room.members, { agentId: 'c' }] }, 'first', ['b'], local)).toEqual([])
     const follow: AgentRoomMessage = { ...person, id: 'follow', plan: { ...plan, mode: 'clarify', responders: ['a'] }, replyToId: 'first' }
     room.messages.push(follow, { ...reply, id: 'second', triggerMessageId: 'follow' }, { ...follow, id: 'again', replyToId: 'second' })
@@ -519,6 +531,17 @@ describe('Host Agent Chat Rooms integration', () => {
     expect((await send({ ...post, plan: { ...plan, responders: [a, a] } })).status).toBe(400)
     expect((await send({ ...post, sessionRefs: ['foreign'] })).status).toBe(400)
     expect((await room()).messages).toHaveLength(0)
+    const note = { requestId: randomUUID(), text: '先记录一条线索。', postOnly: { workspaceId: null, audience } }
+    expect((await send({ ...note, targetAgentId: a })).status).toBe(400)
+    expect((await send({ ...note, plan })).status).toBe(400)
+    expect((await send({ ...note, postOnly: { workspaceId: null, audience: [a] } })).status).toBe(409)
+    expect((await send(note)).status).toBe(201)
+    expect((await send(note)).status).toBe(200)
+    expect((await send({ requestId: note.requestId, text: note.text })).status).toBe(409)
+    const noted = await room()
+    expect(noted.messages).toHaveLength(1)
+    expect(noted.messages[0]).toMatchObject({ author: { kind: 'person' }, text: note.text, letter: 'chat' })
+    expect(noted.members.some(m => m.sessionId)).toBe(false)
     expect((await send(post)).status).toBe(201)
     const waiting = await waitFor(async () => {
       const row = await room()

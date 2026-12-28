@@ -1,4 +1,5 @@
 import type { AppSnapshot, ComputerSummary } from '@latch-code/protocol'
+import { projectActions, projectSources, projectTaskIndex, type ProjectAction } from './projectNavigation.ts'
 import { needsReview, type NotificationCenterEntry } from './notificationCenter.ts'
 
 export interface InboxEntry {
@@ -9,6 +10,7 @@ export interface InboxEntry {
   roomDecisionId?: string
   followNotice?: { id: string; agentId: string; kind: 'result' | 'attention' }
   projectId?: string
+  projectAction?: ProjectAction
 }
 
 /** A directory wait is enriched by a live snapshot on opening the computer. Keep its selection by
@@ -127,13 +129,42 @@ export function inboxOf(
           },
         })
       }
+    // Human checkpoints never get cleared by reading a notification. Keep them out of the bell ledger.
+    const source = projectSources(snapshot)
+    const projectNames = new Map(snapshot.catalog?.workspaces.map(p => [p.id, p.name]))
+    const byProject = projectTaskIndex(source)
+    const summaries = new Map(source.projectCoordinators?.map(p => [p.projectId, p]))
+    for (const projectId of new Set([...summaries.keys(), ...byProject.keys()])) {
+      const project = summaries.get(projectId)
+      const projectName = projectNames.get(projectId)
+      for (const action of projectActions(project, byProject.get(projectId) ?? [])) {
+        const key = JSON.stringify([hostId, 'project', projectId, action.kind, 'itemId' in action ? action.itemId : null])
+        add({
+          key,
+          hostId,
+          projectId,
+          projectAction: action,
+          notification: {
+            eventId: key,
+            category: 'decision',
+            kind: action.kind === 'proposal' ? 'proposal-ready' : 'question',
+            active: true,
+            unread: true,
+            at: '',
+            ...('title' in action ? { sessionTitle: action.title } : projectName ? { sessionTitle: projectName } : {}),
+            ...(projectName ? { projectName } : {}),
+            ...(computerName ? { computerName } : {}),
+          },
+        })
+      }
+    }
     // A files-scope device gets the project projection without the backing personal session.
-    for (const project of snapshot.projectCoordinators ?? []) {
+    for (const project of source.projectCoordinators ?? []) {
       const lead = project.coordinator
       if (!lead?.sessionId || (lead.status !== 'waiting-approval' && !(lead.pendingQuestions && lead.status === 'running'))) continue
       const key = JSON.stringify([hostId, 'session', lead.sessionId])
       if (projected.has(key)) continue
-      const projectName = snapshot.catalog?.workspaces.find(p => p.id === project.projectId)?.name
+      const projectName = projectNames.get(project.projectId)
       add({
         key,
         hostId,

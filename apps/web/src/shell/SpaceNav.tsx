@@ -86,7 +86,6 @@ export interface WorkbenchLinks {
   start: () => void
   focus?: string | undefined
   choose: (id: string | undefined) => void
-  primaryActive: boolean
 }
 
 /** The places' names and glyphs, wherever a way to them is drawn. */
@@ -190,8 +189,8 @@ function capsOf(id: 'new' | 'palette' | 'view', drawer: boolean) {
   return keys ? { keys } : {}
 }
 
-/** Code's primary: 新会话, on (pressed) while the new-session page is open. */
-export function NewSessionRow({ onNew, active, drawer }: { onNew: () => void; active: boolean; drawer: boolean }) {
+/** This command always starts a direct session. The active draft is shown in its project. */
+export function NewSessionRow({ onNew, drawer }: { onNew: () => void; drawer: boolean }) {
   useShortcutBindings()
   return (
     <Button
@@ -199,7 +198,6 @@ export function NewSessionRow({ onNew, active, drawer }: { onNew: () => void; ac
       className="sidebar-nav-row"
       aria-label={SHELL_COPY.startSession}
       data-space-primary=""
-      aria-pressed={drawer ? undefined : active}
       {...capsOf('new', drawer)}
       onClick={onNew}>
       <NewSessionGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
@@ -210,7 +208,7 @@ export function NewSessionRow({ onNew, active, drawer }: { onNew: () => void; ac
 
 /**
  * 我的 Agent's primary: 新建 Agent, on (pressed) while the creation page is open. A new topic starts from the space's 总览
- * (its input addresses an Agent) or from 话题 ▾, so the same key as 新会话 opens the 总览 with the input ready.
+ * (its input addresses an Agent) or from 话题 ▾. The global new-session key stays in Code.
  */
 function NewAgentRow({
   active,
@@ -307,7 +305,7 @@ export function NavTop({
       {work && (
         <>
           <div className="sidebar-nav-line">
-            <NewSessionRow onNew={work.start} active={work.primaryActive} drawer={drawer} />
+            <NewSessionRow onNew={work.start} drawer={drawer} />
           </div>
           {search}
           <div className="sidebar-nav-line">

@@ -64,6 +64,7 @@ import { useLearningWrites } from './useLearningWrites.ts'
 import { improvementDraft } from './improvementDraft.ts'
 import { workbenchDraftState } from './workbench.ts'
 import { SkillHistory } from './SkillHistory.tsx'
+import { AgentProjectSkills } from './AgentProjectSkills.tsx'
 import { MemoryTab } from './Memory.tsx'
 import { agentActivity, dutyLine, findAgent, scheduleWords } from './model.ts'
 import { IdentityContractDialog, voiceStyleLabel } from './PersonaStudio.tsx'
@@ -787,30 +788,33 @@ export function AgentProfile({
                 tabIndex={0}
                 hidden={tab !== 'learning'}>
                 {tab === 'learning' && !summary?.workComputer && (
-                  <SkillHistory
-                    key={owner + nonce}
-                    highlight={highlight}
-                    skillId={typeof section === 'object' ? section.skillId : undefined}
-                    {...(improveChat && draft?.available && !draft.busy
-                      ? {
-                          improveSessionId: improveChat,
-                          onImprove: (version, use) => {
-                            if (use.sessionId !== improveChat || use.version !== version.version || !use.correction) return
-                            shell.fillAgentDraft(owner, improvementDraft(version.skill.name, version.version), shell.closeProfile)
-                          },
-                        }
-                      : {})}
-                    owner={owner}
-                    read={learning.read}
-                    reload={learning.reload}
-                    disabled={held || !canRun}
-                    writes={skillWrites}
-                    open={(sessionId, messageId) => {
-                      shell.closeProfile()
-                      if (messageId) shell.selectSearchHit({ sessionId, messageId })
-                      else shell.choose(sessionId)
-                    }}
-                  />
+                  <>
+                    <AgentProjectSkills shell={shell} owner={owner} disabled={held} />
+                    <SkillHistory
+                      key={owner + nonce}
+                      highlight={highlight}
+                      skillId={typeof section === 'object' ? section.skillId : undefined}
+                      {...(improveChat && draft?.available && !draft.busy
+                        ? {
+                            improveSessionId: improveChat,
+                            onImprove: (version, use) => {
+                              if (use.sessionId !== improveChat || use.version !== version.version || !use.correction) return
+                              shell.fillAgentDraft(owner, improvementDraft(version.skill.name, version.version), shell.closeProfile)
+                            },
+                          }
+                        : {})}
+                      owner={owner}
+                      read={learning.read}
+                      reload={learning.reload}
+                      disabled={held || !canRun}
+                      writes={skillWrites}
+                      open={(sessionId, messageId) => {
+                        shell.closeProfile()
+                        if (messageId) shell.selectSearchHit({ sessionId, messageId })
+                        else shell.choose(sessionId)
+                      }}
+                    />
+                  </>
                 )}
               </div>
               <div
@@ -1019,16 +1023,19 @@ function AgentSettingsView({
         }}
         {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
         afterSkills={
-          catalog.features?.mcp === true ? (
-            <McpSection
-              agentId={owner}
-              assignable={!general}
-              harness={harness}
-              builtin={harness !== undefined && harness.id === builtinHarness(catalog)?.id}
-              access={access}
-              disabled={offline || writes.held || settingsQueue.held}
-            />
-          ) : undefined
+          <>
+            {!effective.workComputer && <AgentProjectSkills shell={shell} owner={owner} disabled={controlDisabled} />}
+            {catalog.features?.mcp === true ? (
+              <McpSection
+                agentId={owner}
+                assignable={!general}
+                harness={harness}
+                builtin={harness !== undefined && harness.id === builtinHarness(catalog)?.id}
+                access={access}
+                disabled={offline || writes.held || settingsQueue.held}
+              />
+            ) : undefined}
+          </>
         }
         afterAdvanced={
           <div className="helper-fold agent-runtime-fold">

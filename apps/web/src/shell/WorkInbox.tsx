@@ -47,6 +47,11 @@ const COPY = defineCopy(
     offline: '电脑已断开，重新连接后可以继续。',
     replyHint: '发送前请核对接收方、对话和实际回复内容。',
     project: '在项目中处理',
+    proposal: '项目提议待确认',
+    governance: '检查项目环境与预算',
+    verification: '核对只读检查结果',
+    proof: '核对交付证据',
+    resume: '核对统筹的启动结果',
   },
   {
     roomQuestion: 'A member needs your decision',
@@ -77,9 +82,15 @@ const COPY = defineCopy(
     offline: 'Computer disconnected. Reconnect to continue.',
     replyHint: 'Check the recipient, conversation and exact reply before sending.',
     project: 'Review in project',
+    proposal: 'Review project proposal',
+    governance: 'Check project environment and budget',
+    verification: 'Verify read-only findings',
+    proof: 'Review delivery evidence',
+    resume: 'Confirm coordinator startup',
   },
 )
 function label(item: InboxEntry) {
+  if (item.projectAction) return COPY[item.projectAction.kind]
   if (item.followNotice) return EVIDENCE_COPY.notice + ' · ' + EVIDENCE_COPY[item.followNotice.kind]
   return item.roomDecisionId ? COPY.roomQuestion : item.replyId ? COPY.reply : notificationDescription(item.notification)
 }
@@ -118,7 +129,11 @@ function Review({ item, shell }: { item: InboxEntry; shell: ShellState }) {
   }
   const open = () => {
     if (remote) return shell.visitInbox(item.key)
-    if (item.projectId) return shell.showProject(item.projectId)
+    if (item.projectId) {
+      const action = item.projectAction
+      if (action?.kind === 'governance') return shell.showProject(item.projectId, undefined, 'governance')
+      return shell.showProject(item.projectId, action && 'itemId' in action ? action.itemId : undefined)
+    }
     if (entry.roomId)
       return shell.openAgentRoom(
         entry.roomId,
@@ -185,7 +200,7 @@ function Review({ item, shell }: { item: InboxEntry; shell: ShellState }) {
       ) : (
         <>
           {!enabled && <div role="status">{COPY.offline}</div>}
-          {item.projectId && entry.category === 'decision' ? (
+          {item.projectId && !item.projectAction && entry.category === 'decision' ? (
             <LeadReview approvalId={entry.targetId} id={item.projectId} sessionId={entry.sessionId} shell={shell} />
           ) : (
             task && <WorkbenchDecision shell={shell} task={task} approvalId={entry.targetId} emphasis onOpenSession={open} />
@@ -202,7 +217,7 @@ function Review({ item, shell }: { item: InboxEntry; shell: ShellState }) {
                 {COPY.unknown}
               </Button>
             )}
-            {!isActionRequiredEntry(entry) && (
+            {!item.projectAction && !isActionRequiredEntry(entry) && (
               <Button size="sm" disabled={!enabled} variant="outline" onClick={markRead}>
                 {COPY.read}
               </Button>
@@ -319,7 +334,7 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
                       <small>{label(item)}</small>
                       <small>
                         <VisibleText
-                          text={[entry.computerName ?? COPY.here, entry.projectName, notificationRelativeTime(entry.at, now)]
+                          text={[entry.computerName ?? COPY.here, entry.projectName, entry.at && notificationRelativeTime(entry.at, now)]
                             .filter(Boolean)
                             .join(' · ')}
                         />

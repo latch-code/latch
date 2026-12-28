@@ -23,7 +23,12 @@ function decode(raw: string | null): CollaborationCheck | undefined {
     return undefined
   const { requestId, kind } = value
   if (kind === 'follow') return { requestId, kind }
-  if (kind === 'review' && 'itemId' in value && typeof value.itemId === 'string' && item.test(value.itemId))
+  if (
+    (kind === 'review' || kind === 'rework' || kind === 'proofReview')
+    && 'itemId' in value
+    && typeof value.itemId === 'string'
+    && item.test(value.itemId)
+  )
     return { requestId, kind, itemId: value.itemId }
   if (!('roomId' in value) || typeof value.roomId !== 'string' || !room.test(value.roomId)) return undefined
   const { roomId } = value

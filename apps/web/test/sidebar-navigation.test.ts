@@ -8,10 +8,97 @@ import { shortcutBindings } from '../src/core/shortcutBindings.ts'
 import { SpaceButtons } from '../src/shell/SpaceNav.tsx'
 import { ignoresRepeat } from '../src/shell/useShellLayout.tsx'
 import type { RowStatus } from '../src/sessions.ts'
+import { projectTreeOf, type ProjectCoordinatorSummary, type WorkItemSummary } from '@latch-code/protocol'
+import { snapshot } from './collaboration-snapshot.ts'
+import { projectSources, projectAttention, projectTaskIndex } from '../src/core/projectNavigation.ts'
+import { inboxOf } from '../src/core/inbox.ts'
+import { placeWaits } from '../src/shell/spaces.ts'
 
 afterEach(() => {
   vi.restoreAllMocks()
   document.body.replaceChildren()
+})
+
+describe('project navigation', () => {
+  const at = '2026-12-28T01:00:00Z'
+  const project: ProjectCoordinatorSummary = {
+    projectId: 'p',
+    revision: 1,
+    milestone: 1,
+    memoryCount: 0,
+    governancePending: true,
+    proposals: [
+      { id: 'read', title: 'Inspect response', state: 'pending_verify', no: 44 },
+      { id: 'new', title: 'New proposal', state: 'open' },
+      { id: 'old', title: 'Earlier item', state: 'completed', no: 43 },
+    ],
+  }
+  const work: WorkItemSummary = {
+    id: 'item',
+    projectId: 'p',
+    title: 'Fix',
+    sessionIds: ['t'],
+    dispatchedSessionIds: ['t'],
+    revision: 1,
+    board: { group: 'deliver' },
+    createdAt: at,
+    updatedAt: at,
+  }
+  const source = () =>
+    snapshot([{ id: 't', workspaceId: 'p', harnessId: 'standard', title: 'Session', status: 'idle', updatedAt: at }], {
+      items: [work],
+      projectCoordinators: [project],
+      agentRooms: [
+        {
+          id: 'r',
+          workspaceId: 'p',
+          title: 'Decide',
+          memberIds: ['a', 'b'],
+          autoRelay: false,
+          relayLimit: 2,
+          consecutiveBotTurns: 0,
+          messageCount: 1,
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+          decision: { id: 'd', at, count: 1 },
+        },
+      ],
+    })
+  it('retains action priority and stable work numbers across the project, inbox and room lists', () => {
+    const state = source()
+    const branch = projectTreeOf(projectSources(state)).children.get('p')!
+    expect(projectAttention(branch)).toMatchObject({ home: 3, total: 5, governance: true })
+    const queue = inboxOf([], state, [], new Map())
+    expect(queue).toHaveLength(5)
+    expect(queue.find(item => item.projectAction?.kind === 'verification')?.notification.sessionTitle).toBe('LT-44 · Inspect response')
+    expect(placeWaits(state, true).agents).toBe(true)
+    const proposals = project.proposals!.map(row => ({ ...row }))
+    branch.coordinator = { ...project, proposals }
+    delete branch.coordinator.governancePending
+    expect(projectAttention(branch).itemId).toBe('proposal:new')
+    proposals.find(row => row.id === 'new')!.state = 'unassigned'
+    expect(projectAttention(branch).itemId).toBe('proposal:read')
+    proposals.find(row => row.id === 'read')!.state = 'completed'
+    expect(projectAttention(branch).roomId).toBe('r')
+    branch.rooms = []
+    expect(projectAttention(branch).itemId).toBe('item')
+  })
+  it('drops hidden rooms, private work and personal-memory projects before searching or counting', () => {
+    const state = source()
+    state.device.dataScope = 'files'
+    state.items = [{ ...work, private: true }]
+    state.projectCoordinators = [
+      { ...project, coordinator: { agentId: 'a', name: 'Private', sharePersonalMemory: true, dispatchMode: 'always', canDispatch: false } },
+    ]
+    expect(projectTaskIndex(projectSources(state)).size).toBe(0)
+    expect(projectTreeOf(projectSources(state)).children.size).toBe(0)
+    expect(inboxOf([], state, [], new Map())).toEqual([])
+    expect(placeWaits(state, true).agents).toBe(false)
+    state.projectCoordinators = [project]
+    state.device.dataScope = 'work'
+    expect(inboxOf([], state, [], new Map())).toEqual([])
+  })
 })
 
 describe('a folded shelf', () => {

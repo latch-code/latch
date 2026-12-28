@@ -41,6 +41,7 @@ async function fixture(atomicFs?: Parameters<typeof Automations.open>[0]['atomic
     dataDir,
     clock: Date.parse('2026-11-02T08:00:00Z'),
     zone: 'UTC',
+    pausedProject: undefined as string | undefined,
     basis: '1'.repeat(64),
     planFailure: undefined as Error | undefined,
     ownerFailure: undefined as Error | undefined,
@@ -61,6 +62,7 @@ async function fixture(atomicFs?: Parameters<typeof Automations.open>[0]['atomic
         audit: f.audit,
         now: () => f.clock,
         timeZone: () => f.zone,
+        projectPaused: id => id === f.pausedProject,
         plan: (_config, trigger): AutomationPlan => {
           f.triggers.push(trigger)
           f.onPlan?.()
@@ -89,6 +91,18 @@ async function fixture(atomicFs?: Parameters<typeof Automations.open>[0]['atomic
   services.push(service)
   return { ...f, f, service }
 }
+
+test('keeps scheduled work paused at the project cap without withdrawing its manual run', async () => {
+  const { service, f, start } = await fixture()
+  const { value } = await service.create(definition({ projectId: 'governed', quietWhenIdle: true }), actor)
+  f.pausedProject = 'governed'
+  f.clock += 3_600_000
+  await service.tick()
+  expect(start).not.toHaveBeenCalled()
+  expect(service.get(value.id).enabled).toBe(true)
+  await service.runNow(value.id, { requestId: randomUUID() }, actor)
+  expect(start).toHaveBeenCalledTimes(1)
+})
 
 test('is on once saved, keeps the prompt out of its summary, and audits no text', async () => {
   const { service, audit } = await fixture()

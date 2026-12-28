@@ -255,6 +255,7 @@ export type PresenceAction =
   | 'provider.confirm-origin'
   | 'mcp.server.apply'
   | 'harness.command.apply'
+  | 'project.setup.apply'
 
 /** A full-access session, running or waiting for an answer, that holds back a confirmation (`presence-blocked`). */
 export interface BlockingTask {
@@ -303,6 +304,7 @@ export type PresenceReasonForm =
   | 'mcp.server.apply-runner'
   | 'mcp.server.apply-remote'
   | 'harness.command.apply'
+  | 'project.setup.apply'
   | 'relay.add'
 
 /** The Host-derived facts a confirmation names: one fixed form and the text of each of its slots (escaped). */

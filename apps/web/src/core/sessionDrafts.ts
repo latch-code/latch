@@ -23,7 +23,15 @@ const KEY_PREFIX = 'latch.drafts.'
 /** A draft not edited for this long is dropped at the next load. */
 // The ordinary new draft keeps its legacy empty-string key. A non-string key cannot collide with a Harness session ID.
 export const PLUGIN_CREATION_DRAFT = null
-type DraftId = string | null
+// A parked new draft uses a structured key, distinct even from a Harness session named after the project.
+interface ProjectSlot {
+  project: string
+}
+type DraftId = string | null | ProjectSlot
+function projectSlot(drafts: ReadonlyMap<DraftId, Draft>, project: string): ProjectSlot {
+  for (const id of drafts.keys()) if (id && typeof id === 'object' && id.project === project) return id
+  return { project }
+}
 
 export const DRAFT_EXPIRY_MS = 14 * 24 * 60 * 60_000
 /** Set on sign-out; a window that saw another value stops writing, so its next `pagehide` cannot bring drafts back. */
@@ -153,8 +161,12 @@ export function forgetRoomCreate(origin: string, deviceId: string): void {
   }
 }
 
+function validWorkspace(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,47}$/u.test(id)
+}
+
 function draftWorkspace(id: DraftId, workspaceId: unknown) {
-  return id === '' && typeof workspaceId === 'string' && /^[a-z0-9][a-z0-9_-]{0,47}$/u.test(workspaceId) ? { workspaceId } : {}
+  return id === '' && validWorkspace(workspaceId) ? { workspaceId } : {}
 }
 
 function parse(value: string | null): Map<DraftId, Draft> {
@@ -166,12 +178,12 @@ function parse(value: string | null): Map<DraftId, Draft> {
     const entries = (stored as { drafts?: unknown }).drafts
     if (!Array.isArray(entries)) return drafts
     for (const entry of entries.slice(0, MAX_DRAFTS)) {
-      if (
-        !Array.isArray(entry)
-        || entry.length !== 2
-        || (entry[0] !== PLUGIN_CREATION_DRAFT && (typeof entry[0] !== 'string' || entry[0].length > 256))
-      )
-        continue
+      if (!Array.isArray(entry) || entry.length !== 2) continue
+      const key: unknown = entry[0]
+      let id: DraftId
+      if (key === PLUGIN_CREATION_DRAFT || (typeof key === 'string' && key.length <= 256)) id = key
+      else if (key && typeof key === 'object' && 'project' in key && validWorkspace(key.project)) id = projectSlot(drafts, key.project)
+      else continue
       const draft = entry[1] as Record<string, unknown> | null
       if (
         typeof draft !== 'object'
@@ -184,12 +196,14 @@ function parse(value: string | null): Map<DraftId, Draft> {
         || draft.at < Date.now() - DRAFT_EXPIRY_MS
       )
         continue
-      const selected = entry[0] === '' && isConversationRefIds(draft.conversationRefIds) ? new Set(draft.conversationRefIds) : undefined
+      const selected = id === '' && isConversationRefIds(draft.conversationRefIds) ? new Set(draft.conversationRefIds) : undefined
+      // Only a plain new draft may be parked. Excerpts and references remain tied to their original input.
+      if (id && typeof id === 'object' && (draft.private || holdsExcerpt(draft.text) || conversationIdsIn(draft.text).length)) continue
       const refs = selected && conversationIdsIn(draft.text).filter(id => selected.has(id))
-      drafts.set(entry[0], {
+      drafts.set(id, {
         text: draft.text,
-        ...draftWorkspace(entry[0], draft.workspaceId),
-        private: entry[0] === PLUGIN_CREATION_DRAFT || draft.private || holdsExcerpt(draft.text),
+        ...draftWorkspace(id, draft.workspaceId),
+        private: id === PLUGIN_CREATION_DRAFT || draft.private || holdsExcerpt(draft.text),
         at: draft.at,
         ...(refs?.length ? { conversationRefIds: refs } : {}),
       })
@@ -282,25 +296,64 @@ export class SessionDrafts {
     return this.attachmentWorkspace
   }
 
+  parkedProjects(): string[] {
+    const projects: string[] = []
+    for (const id of this.drafts.keys()) if (id && typeof id === 'object') projects.push(id.project)
+    return projects
+  }
+
+  // Exchange only the text of ordinary starts. Keep the active draft at the legacy key and persist the swap in one write.
+  switchProject(current: string, next: string, text: string): string | false {
+    const active = this.live?.id === '' ? this.live.draft : this.drafts.get('')
+    if (
+      !validWorkspace(next)
+      || (text && (!validWorkspace(current) || current === next || this.drafts.has(projectSlot(this.drafts, current))))
+      || this.attachmentWorkspace
+      || active?.private
+      || (active?.workspaceId && active.workspaceId !== current)
+      || holdsExcerpt(text)
+      || conversationIdsIn(text).length
+    )
+      return false
+    const destination = projectSlot(this.drafts, next)
+    const restored = this.drafts.get(destination)?.text ?? ''
+    if (text.length + restored.length > MAX_CHARACTERS) return false
+    if (restored) {
+      this.drop(destination)
+      this.note(destination, null, false)
+    }
+    this.drop('')
+    if (this.live?.id === '') this.live = null
+    this.newConversationRefs.clear()
+    if (text) this.store({ project: current }, text, false, undefined, false)
+    this.store('', restored, false, next, false)
+    this.flush()
+    return restored
+  }
+
   save(id: DraftId, text: string, isPrivate: boolean, workspaceId?: string): boolean {
+    return this.store(id, text, isPrivate, workspaceId, true)
+  }
+
+  private store(id: DraftId, text: string, isPrivate: boolean, workspaceId: string | undefined, now: boolean): boolean {
     if (text.length > MAX_CHARACTERS) return false
     isPrivate ||= id === PLUGIN_CREATION_DRAFT || holdsExcerpt(text)
     this.drop(id)
     if (this.live?.id === id) this.live = null
     if (!text) {
-      this.note(id, null)
+      this.note(id, null, now)
       return true
     }
     while (this.drafts.size >= MAX_DRAFTS || this.characters + text.length > MAX_CHARACTERS) {
       const oldest = this.drafts.keys().next().value
       if (oldest === undefined) break
       this.drop(oldest)
-      this.note(oldest, null)
+      this.note(oldest, null, now)
     }
     const draft = { text, ...draftWorkspace(id, workspaceId), private: isPrivate, at: Date.now() }
     this.drafts.set(id, draft)
     this.characters += text.length
-    this.note(id, draft)
+    this.note(id, draft, now)
     return true
   }
 
@@ -352,8 +405,8 @@ export class SessionDrafts {
 
   /** Removes every draft not for one of `ids` (or the new-session draft): sessions that are gone. */
   retain(ids: ReadonlySet<string>): void {
-    for (const id of [...this.drafts.keys()]) if (id !== '' && id !== PLUGIN_CREATION_DRAFT && !ids.has(id)) this.remove(id)
-    if (this.live && this.live.id !== '' && this.live.id !== PLUGIN_CREATION_DRAFT && !ids.has(this.live.id)) this.remove(this.live.id)
+    for (const id of [...this.drafts.keys()]) if (id && typeof id === 'string' && !ids.has(id)) this.remove(id)
+    if (this.live?.id && typeof this.live.id === 'string' && !ids.has(this.live.id)) this.remove(this.live.id)
   }
 
   clearPrivate(): void {
@@ -395,7 +448,8 @@ export class SessionDrafts {
     this.changed.clear()
     this.write(current => {
       const next = parse(current)
-      for (const [id, draft] of changes) {
+      for (const [key, draft] of changes) {
+        const id = key && typeof key === 'object' ? projectSlot(next, key.project) : key
         if (draft) next.set(id, { ...draft, ...this.selectedReferences(id, draft.text) })
         else next.delete(id)
       }

@@ -1073,6 +1073,14 @@
     gap: var(--sp-8);
     flex-wrap: wrap;
   }
+  .pj-decision-title,
+  .pj-decision-choice {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    max-width: min(100%, 460px);
+    overflow: hidden;
+  }
   .pj-welcome .pj-actions {
     justify-content: center;
     margin-top: var(--sp-8);

@@ -611,6 +611,17 @@
       "reason": "让 Agent 运行 …h/to/a/server/bin/mcp-server-filesystem（MCP 服务器「files\\u{202E} f…」）"
     },
     {
+      "action": "project.setup.apply",
+      "subject": {
+        "form": "project.setup.apply",
+        "slots": {
+          "project": "alpha",
+          "hash": "a0e001bddae8"
+        }
+      },
+      "reason": "允许项目「alpha」新团队工作树自动执行本机脚本（a0e001bddae8）"
+    },
+    {
       "action": "harness.command.apply",
       "subject": {
         "form": "harness.command.apply",

@@ -28,21 +28,18 @@ export function ShortcutsOverlay({
   onClose,
   onSettings,
   spaces = true,
-  delegate = true,
 }: {
   onClose: () => void
   onSettings?: (() => void) | undefined
   /** The Host has 我的 Agent: the keys between the two places do something. */
   spaces?: boolean
-  /** This device can delegate (it runs sessions and reads Agents): ⌘N is also 委托 in 我的 Agent. */
-  delegate?: boolean
 }) {
   useShortcutBindings()
   const { followUpDefault, sendKey } = usePreferences()
   const coarse = useCoarsePointer()
   const [query, setQuery] = useState('')
   const needle = query.trim().toLocaleLowerCase()
-  const rows = shortcutRows(currentShell() !== null, undefined, { spaces, delegate, followUpDefault, sendKey, coarse }).filter(row =>
+  const rows = shortcutRows(currentShell() !== null, undefined, { spaces, followUpDefault, sendKey, coarse }).filter(row =>
     `${row.label} ${row.keys}`.toLocaleLowerCase().includes(needle),
   )
   const half = Math.ceil(rows.length / 2)
