@@ -22,7 +22,7 @@ const COPY = defineCopy(
     stopping: '正在停止…',
     unreported: '未报告状态',
     active: (count: number) => `${formatNumber(count)} 个运行中`,
-    waiting: (count: number) => `${formatNumber(count)} 项需要你`,
+    waiting: (count: number) => `${formatNumber(count)} 个在等你`,
   },
   {
     members: 'Team members',
@@ -34,7 +34,7 @@ const COPY = defineCopy(
     stopping: 'Stopping…',
     unreported: 'No status reported',
     active: (count: number) => `${formatNumber(count)} running`,
-    waiting: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
+    waiting: (count: number) => plural(count, { one: '{n} is waiting for you', other: '{n} are waiting for you' }),
   },
 )
 

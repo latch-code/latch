@@ -97,6 +97,7 @@ import {
   focusOverviewDraft,
   initialRoute,
   keepSwitchFocus,
+  placeWaits,
   readHomeProject,
   readHomeShown,
   useSpaces,
@@ -108,7 +109,7 @@ import { useChatUnread } from '../agents/chatUnread.ts'
 import { conversationRows, useExternalNavigation } from '../agents/externalNavigation.ts'
 import { evictAgentData } from '../agents/useAgentData.ts'
 import { prefetchAgentRoom } from '../agents/rooms/roomsModel.ts'
-import { mayReadAhead } from './frontSession.ts'
+import { mayReadAhead, windowTitle } from './frontSession.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
 import { useAgentBatches } from '../agents/agentBatches.ts'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
@@ -135,7 +136,9 @@ import { useApi } from '../core/hostScope.tsx'
 import { useHostRegistry, type StageColumn } from '../core/hostRegistry.tsx'
 import { isActionRequiredEntry, mergeRemoteNotifications, projectReadKey, queueEntries } from '../core/notificationCenter.ts'
 import type { Handoff } from '@latch-code/protocol'
-import { inboxCount, inboxOf } from '../core/inbox.ts'
+import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
+import { findNeedsYou, needsYouIn, type NeedsYouItem } from '../core/needsYou.ts'
+import { needsYouOf } from '../needsYouList.ts'
 import { sameData } from '../conversation.ts'
 
 import type { PaletteLevel } from '../palette/model.ts'
@@ -291,6 +294,15 @@ function focusNextFrame(target: RefObject<PromptInput | null>) {
     if (now !== before && now !== null && now !== document.body && now !== target.current?.element) return
     target.current?.focus({ preventScroll: true })
   })
+}
+
+/** Returns the value it returned last while the next one says the same, so what is drawn from it is not drawn again. */
+function equalKeeper<T>() {
+  let last: T | undefined
+  return (next: T): T => {
+    if (last === undefined || !sameData(last, next)) last = next
+    return last
+  }
 }
 
 /**
@@ -1717,11 +1729,7 @@ export function useShellLayout({
     setRoute(entry === 'sessions' && routeRef.current.entry !== 'sessions' ? { entry, ...codePlace.current } : { entry })
   })
   /** Code and 我的 Agent: which one the shell is in, and the way to the other. */
-  const {
-    space: localSpace,
-    goSpace: moveSpace,
-    waits,
-  } = useSpaces({
+  const { space: localSpace, goSpace: moveSpace } = useSpaces({
     snapshot,
     agents: entries.includes('agents'),
     route,
@@ -3140,14 +3148,33 @@ export function useShellLayout({
     liveSnapshotsByHost,
     localRoomTitles,
   ])
-  const inbox = useMemo(
+  // The one 「需要你」 list of this window. Every count of it, wherever it is drawn, is this list's size or a part's.
+  const windowNeedsYou = layer ? frame?.needsYou : undefined
+  const [keepNeedsYou] = useState(equalKeeper<readonly NeedsYouItem[]>)
+  const needsYou = useMemo(
     () =>
-      layer && frame?.inbox
-        ? frame.inbox
-        : inboxOf(queueEntries(unifiedNotificationCenter), snapshot, desktopComputers?.computers ?? [], liveSnapshotsByHost),
-    [layer, frame?.inbox, unifiedNotificationCenter, snapshot, desktopComputers?.computers, liveSnapshotsByHost],
+      windowNeedsYou
+      ?? keepNeedsYou(
+        needsYouOf(queueEntries(unifiedNotificationCenter), snapshot, desktopComputers?.computers ?? [], liveSnapshotsByHost),
+      ),
+    [windowNeedsYou, keepNeedsYou, unifiedNotificationCenter, snapshot, desktopComputers?.computers, liveSnapshotsByHost],
   )
-  const pendingCount = useMemo(() => inboxCount(inbox), [inbox])
+  const hasAgentsPlace = entries.includes('agents')
+  /** The part of it on this page's computer: its projects, Agents, places and board speak for that alone. */
+  const needsYouHere = useMemo(() => needsYouIn(needsYou, { host: snapshot.host?.hostId ?? '' }), [needsYou, snapshot.host?.hostId])
+  const waits = useMemo(() => placeWaits(needsYouHere, hasAgentsPlace), [needsYouHere, hasAgentsPlace])
+  // The Dock and the menu bar show this same number while the window is open. Only this Mac's own shell says it.
+  const reportNeedsYou = layer || currentShell()?.remote ? undefined : currentShell()?.notifications?.needsYou
+  const needsHere = needsYouHere.length
+  const needsElsewhere = needsYou.length - needsHere
+  useEffect(() => {
+    reportNeedsYou?.(needsHere, needsElsewhere)
+  }, [reportNeedsYou, needsHere, needsElsewhere])
+  const { hasUnreadReady, windowFront } = session
+  const title = windowTitle(windowFront, SHELL_COPY.untitled, needsYou.length, hasUnreadReady)
+  useEffect(() => {
+    if (onStage) document.title = DEVELOPMENT_PROFILE ? `[Dev] ${title}` : title
+  }, [title, onStage])
   // One entry point for the window, with a private return route in each workbench. Never carry drafts between Hosts.
   const inboxComputer = useRef<string | undefined>(undefined)
   const inboxOrigin = useRef<ShellRoute | undefined>(undefined)
@@ -3179,7 +3206,7 @@ export function useShellLayout({
   const visitInbox = useStableCallback((key?: string) => {
     if (!key && !layer && !(remoteStageActive ? computers.position?.inbox : routeRef.current.inbox))
       inboxComputer.current = registry?.stageHostId ?? ownHostId
-    const target = key ? inbox.find(row => row.key === key) : inbox[0]
+    const target = key ? findNeedsYou(needsYou, key) : needsYou[0]
     if (target?.hostId && target.hostId !== ownHostId) {
       const from = routeRef.current
       drawer.setOpen(false)
@@ -3203,15 +3230,13 @@ export function useShellLayout({
   const frameVisit = useStableCallback(computers.visitComputer)
   const canAddComputer = layer ? registry?.frame?.canAddComputer === true : entries.includes('settings') && access.admin
   const provideFrame = registry?.provideFrame
-  // Only mounted remote workbenches consume the shared queue. Publishing a fresh but equivalent array
-  // on each session heartbeat would force a second synchronous render of every shell in this window.
-  const previousInbox = registry?.frame?.inbox
-  const sharedInbox =
-    !layer && registry?.layers.length ? (previousInbox && sameData(previousInbox, inbox) ? previousInbox : inbox) : undefined
+  // Only mounted remote workbenches consume the shared list, and a heartbeat that changes nothing in it must not
+  // publish it again: that would force a second synchronous render of every shell in this window (`equalKeeper`).
+  const sharedNeedsYou = !layer && registry?.layers.length ? needsYou : undefined
   useLayoutEffect(() => {
     if (layer || !provideFrame) return
     provideFrame({
-      ...(sharedInbox ? { inbox: sharedInbox } : {}),
+      ...(sharedNeedsYou ? { needsYou: sharedNeedsYou } : {}),
       markInboxRead: session.markNotificationRead,
       returnFromInbox,
       ...(computerFocus ? { computerFocus } : {}),
@@ -3231,7 +3256,7 @@ export function useShellLayout({
   }, [
     layer,
     provideFrame,
-    sharedInbox,
+    sharedNeedsYou,
     returnFromInbox,
     computerFocus,
     session.markNotificationRead,
@@ -5080,8 +5105,8 @@ export function useShellLayout({
     goSpace,
     sidebarLens,
     setLens,
-    inbox,
-    inboxCount: pendingCount,
+    needsYou,
+    needsYouHere,
     visitInbox,
     leaveInbox,
     showInbox,

@@ -799,6 +799,15 @@ export function roomInboxItems(snapshot: Pick<AppSnapshot, 'agentRooms'>): RoomI
         ...(sessionId ? { sessionId } : {}),
         updatedAt: room.updatedAt,
       })
+    } else if (room.decision) {
+      items.push({
+        roomId: room.id,
+        roomTitle: room.title,
+        kind: 'question',
+        label: ROOM_COPY.inboxQuestion(room.decision.count),
+        count: room.decision.count,
+        updatedAt: room.updatedAt,
+      })
     } else if (room.pausedReason === 'relay-limit') {
       items.push({
         roomId: room.id,

@@ -198,7 +198,7 @@ function useVisibleDecision(id: string | undefined, hostId: string | undefined) 
     const session = id && CSS.escape(id)
     const inbox =
       session && hostId
-        ? document.querySelector(`.inbox-list [data-inbox-host="${CSS.escape(hostId)}"][data-inbox-decision="${session}"]`)
+        ? document.querySelector(`.inbox-list [data-inbox-host="${CSS.escape(hostId)}"][data-inbox-decision~="${session}"]`)
         : null
     const next =
       inbox

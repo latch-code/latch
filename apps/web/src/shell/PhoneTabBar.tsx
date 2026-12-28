@@ -2,7 +2,7 @@ import { spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { Icon, type IconComponent, CodeGlyph, PluginsGlyph, SettingsGlyph } from '@latch-code/ui'
-import { waitingCount } from '../sessions.ts'
+import { needsYouCount } from '../core/needsYou.ts'
 import type { ShellEntry } from './routes.ts'
 import type { ShellState } from './useShellLayout.tsx'
 
@@ -18,7 +18,7 @@ const TABS: Record<Exclude<ShellEntry, 'marketplace'>, IconComponent> = {
  * applied) and 设置. A pushed page covers it.
  */
 export function PhoneTabBar({ shell }: { shell: ShellState }) {
-  const { entries, route, goEntry, snapshot } = shell
+  const { entries, route, goEntry, needsYouHere } = shell
   return (
     <nav className="phone-tabs" aria-label={SHELL_COPY.navigation}>
       {entries.flatMap(entry => {
@@ -28,7 +28,7 @@ export function PhoneTabBar({ shell }: { shell: ShellState }) {
         const indicator =
           space
           && spaceIndicator(space, {
-            waiting: waitingCount(snapshot, agents ? space : undefined) > 0,
+            waiting: needsYouCount(needsYouHere, agents ? { space } : {}) > 0,
             unread: shell.chatUnread.count,
             current: route.entry === entry,
           })

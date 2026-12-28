@@ -130,6 +130,6 @@ describe('starting a 待办 from the board', () => {
       { sessionIds: ['a', 'b'], board: { group: 'attention' as const } },
       { sessionIds: [], board: { group: 'todo' as const } },
     ]
-    expect(boardCounts(tasks, items)).toEqual({ attention: 1, running: 1, deliver: 0, done: 0 })
+    expect(boardCounts(tasks, items)).toEqual({ running: 1, deliver: 0, done: 0 })
   })
 })

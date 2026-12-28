@@ -28,7 +28,7 @@ import { sessionTargets } from '../src/handoffs/model.ts'
 import { projectSessionCount } from '../src/projects.tsx'
 import { canStartTeam } from '../src/teams/model.ts'
 import { joinableSessions } from '../src/board/items.ts'
-import { inboxCount, inboxOf } from '../src/core/inbox.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
 import {
   buildNotificationCenter,
   emptyNotificationLedger,
@@ -657,7 +657,7 @@ describe('task ownership and project attention', () => {
     for (const category of ['decision', 'problem'] as const) expect(readyInProject({ ...notice, category }, 'lead', list)).toBe(false)
   })
 
-  it('keeps one row per room and counts the outstanding questions beyond the preview window', () => {
+  it('keeps a room one thing to answer and says how many questions wait in it, beyond the preview window', () => {
     const countFor = (count: number) => {
       const state = snapshot([], {
         agentRooms: [
@@ -676,9 +676,9 @@ describe('task ownership and project attention', () => {
           },
         ],
       })
-      const rows = inboxOf([], state, [], new Map())
+      const rows = needsYouOf([], state)
       expect(rows).toHaveLength(count ? 1 : 0)
-      return inboxCount(rows)
+      return rows[0]?.requests ?? 0
     }
     expect([12, 11, 1, 0].map(countFor)).toEqual([12, 11, 1, 0])
   })
@@ -705,7 +705,7 @@ describe('task ownership and project attention', () => {
       ],
     })
     const local = buildNotificationCenter(state, options)
-    const direct = inboxOf(local.entries, state, [], new Map())
+    const direct = needsYouOf(local.entries, state)
     expect(direct).toHaveLength(1)
     expect(direct[0]?.projectId).toBe('web')
     const restricted = snapshot([], { projectCoordinators: state.projectCoordinators })
@@ -713,10 +713,10 @@ describe('task ownership and project attention', () => {
     expect(projectForCoordinator(restricted, 'lead')).toBe('web')
     expect(projectForCoordinator(restricted, 'previous-lead')).toBeUndefined()
     restricted.device.dataScope = 'files'
-    const fallback = inboxOf([], restricted, [], new Map())
+    const fallback = needsYouOf([], restricted)
     expect(fallback.map(row => row.key)).toEqual(direct.map(row => row.key))
   })
-  it('keeps all active decisions beyond the 50-entry bell, including separate approvals of one task', () => {
+  it('keeps every waiting conversation beyond the 50-entry bell, two approvals of one being one thing', () => {
     const tasks = Array.from({ length: 54 }, (_, i) => task('t' + i, 'web', { status: 'waiting-approval' }))
     const state = snapshot(tasks)
     state.approvals = [...tasks, tasks[0]].map(({ id }, i) => ({
@@ -729,10 +729,10 @@ describe('task ownership and project attention', () => {
     const center = buildNotificationCenter(state, options)
     expect(center.entries).toHaveLength(50)
     const rows = queueEntries(center)
-    const queue = inboxOf([...rows, rows[0]], state, [], new Map())
-    expect(queue).toHaveLength(55)
-    expect(new Set(queue.map(row => row.notification.targetId)).size).toBe(55)
-    expect(queue.filter(row => row.notification.sessionId === 't0')).toHaveLength(2)
+    const queue = needsYouOf([...rows, rows[0]!], state)
+    expect(queue).toHaveLength(54)
+    expect(new Set(queue.flatMap(row => row.notices.map(notice => notice.targetId))).size).toBe(55)
+    expect(queue.find(row => row.sessions[0] === 't0')).toMatchObject({ requests: 2 })
   })
   it('keeps only needs-action or unread problem rows and scopes identical task IDs to their computer', () => {
     const state = snapshot([task('same', 'web', { pendingQuestions: 1, status: 'waiting-approval' })])
@@ -751,7 +751,7 @@ describe('task ownership and project attention', () => {
         ledger: options.ledger,
         liveSnapshots,
       })
-      return inboxOf(queueEntries(mixed), state, [computer], liveSnapshots)
+      return needsYouOf(queueEntries(mixed), state, [computer], liveSnapshots)
     }
     const directory = merge(null)
     const live = merge(snapshot([task('same', 'web', { pendingQuestions: 1, status: 'waiting-approval' })]))
@@ -760,15 +760,13 @@ describe('task ownership and project attention', () => {
     computer.state = 'offline'
     expect(merge(null).map(row => row.hostId)).toEqual(['local'])
     const problem = { category: 'problem', kind: 'failed', active: true, unread: false, at: time } as const
-    const queue = inboxOf(
+    const queue = needsYouOf(
       [
         { ...problem, eventId: 'read' },
         { ...problem, eventId: 'unread', unread: true },
         { ...problem, eventId: 'verify', kind: 'unknown-outcome' },
       ],
       snapshot([]),
-      [],
-      new Map(),
     )
     expect(queue.map(row => row.notification.eventId)).toEqual(['unread', 'verify'])
   })

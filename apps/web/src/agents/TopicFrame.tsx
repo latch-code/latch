@@ -14,6 +14,7 @@ import {
 } from '@latch-code/ui'
 import { BookOpen } from 'lucide-react'
 import { canReviewSessions } from './collaboration/evidence.ts'
+import { needsYouCount } from '../core/needsYou.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -32,7 +33,7 @@ import { draftConfig, withLadderMode, type ComposerChoice } from '../composerCho
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { dispatchMark } from './dispatchLevels.ts'
 import { supportsDelegation } from './helpers.ts'
-import { agentNeedsYouCount, agentWork } from './workbench.ts'
+import { agentWork } from './workbench.ts'
 import { reachesHost, unreachableWords } from './connection.ts'
 import { wakeChip } from './wakes.ts'
 
@@ -200,10 +201,7 @@ export function TopicFrame({
   ) : topicPanel ? (
     <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
   ) : null
-  const needsYou = useMemo(
-    () => (canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0),
-    [canReadProfile, snapshot, owner, shell.stopping],
-  )
+  const needsYou = canReadProfile ? needsYouCount(shell.needsYouHere, { agent: owner }) : 0
   const external = current !== null && viewMode === 'chat' && shell.external?.bySession.has(current)
   const showTasks = canReadProfile && !phone && !found?.workComputer && !external
   const codeCount = useMemo(() => (showTasks ? agentWork(snapshot, owner).code.length : 0), [showTasks, snapshot, owner])

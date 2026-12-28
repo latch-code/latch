@@ -21,6 +21,7 @@ import { AgentsSpaceList, currentAgent, faceState, hasChatDraft, RosterMark } fr
 import { buildRemoteFeedItems, RemoteUnifiedRow } from '../src/agents/ComputerAgents.tsx'
 import { delegatedAttention, delegatedPrompt } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData, todayBrief } from '../src/agents/AgentsHome.tsx'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { agentSnapshot } from './agentSnapshot.ts'
 import { chatOwnerForRun } from '../src/agents/model.ts'
 import { latestChatReturn } from '../src/agents/workbench.ts'
@@ -249,6 +250,12 @@ describe('follow-up for a real accepted to-do', () => {
     ]
     for (const state of excluded) expect(nextWorkItem(state, 'a2')).toBeUndefined()
   })
+})
+
+/** The shell's one 「需要你」 list, from the snapshot it is drawn with. */
+const withNeeds = (shell: ShellState): ShellState => ({
+  ...shell,
+  needsYouHere: needsYouOf([], { ...shell.snapshot, approvals: shell.snapshot.approvals ?? [] }),
 })
 
 describe('the roster of 我的 Agent', () => {
@@ -1006,7 +1013,7 @@ describe('总览 in the navigation', () => {
 })
 
 describe('the topic header', () => {
-  const device = { id: 'd1', dataScope: 'all' }
+  const device = { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] }
   const frame = (extra: Partial<ShellState> = {}, agents = [agent('man', '小满')]) => {
     const tasks = [topic('m1', 'man', 9, { title: '今天的晨报', status: 'running', live: live('command') })]
     const shell = {
@@ -1023,7 +1030,7 @@ describe('the topic header', () => {
       owner: true,
       ...extra,
     } as unknown as ShellState
-    return renderToStaticMarkup(createElement(TopicFrame, { shell, owner: 'man', current: 'm1', title: '今天的晨报' }))
+    return renderToStaticMarkup(createElement(TopicFrame, { shell: withNeeds(shell), owner: 'man', current: 'm1', title: '今天的晨报' }))
   }
 
   // The header's own state word.
@@ -1090,7 +1097,7 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
       lifecycle: {},
       audit: {},
     } as unknown as ShellState
-    return renderToStaticMarkup(createElement(AgentsHome, { shell }))
+    return renderToStaticMarkup(createElement(AgentsHome, { shell: withNeeds(shell) }))
   }
   const waiting = topic('m1', 'man', 3, { status: 'waiting-approval', live: live('approval') })
 
@@ -1111,6 +1118,8 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
     expect(html).toContain('aria-label="需要你"')
     expect(html.match(/条待审回复/gu)).toHaveLength(1)
     expect(html).toContain('2 条待审回复')
+    // Two drafts to review: neither the archived topic's nor one under another Agent's topic is on this page.
+    expect(html).toMatch(/<h3>需要你<\/h3>(?:<[^>]*>)*2</u)
     expect(html).toContain('对话 source')
     expect(html).toContain('去对话')
     expect(html).not.toMatch(/已删除的 Agent|agents-external-section|data-empty="agents"/u)
@@ -1145,7 +1154,7 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
       lifecycle: {},
       audit: {},
     } as unknown as ShellState
-    const html = renderToStaticMarkup(createElement(AgentsHome, { shell }))
+    const html = renderToStaticMarkup(createElement(AgentsHome, { shell: withNeeds(shell) }))
     expect(html).toContain('data-empty="agents"')
     expect(html).toContain('想先交给 Agent 什么事？')
     expect(html).toContain('data-onboard-template="chief"')

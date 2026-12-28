@@ -28,6 +28,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { useMounted } from '../hooks/useMounted.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { needsYouCount, needsYouIn } from '../core/needsYou.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
@@ -98,6 +99,7 @@ const COPY = defineCopy(
     tasks: '派出的任务',
     together: '分工与咨询',
     proposalsGroup: '需要你确认的提议',
+    reachGroup: '外面来的消息',
     replyDraft: '审阅外部消息回复',
     deliveryReady: '交付草稿就绪',
     goDeliver: '去对话交付',
@@ -138,6 +140,7 @@ const COPY = defineCopy(
     tasks: 'Dispatched tasks',
     together: 'Teams & consultations',
     proposalsGroup: 'Proposals that need you',
+    reachGroup: 'Outside messages',
     replyDraft: 'Review outgoing reply',
     deliveryReady: 'Delivery draft ready',
     goDeliver: 'Review & deliver',
@@ -389,14 +392,26 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     shell.openMyAgent({ id: owner, tab: 'delegate' })
   }
 
-  const needsYouCount =
-    data.attentionSessions.length
-    + data.attentionMembers.length
-    + data.attentionDelegated.length
-    + data.readyDeliveries.length
-    + data.replyDrafts.length
-    + reach.requests.length
-    + pendingProposals.length
+  // The number is the one every other surface shows for this Agent. The rows have what is loaded here, and let a session
+  // go the moment this page asks it to stop.
+  const needsYou = needsYouCount(shell.needsYouHere, { agent: owner })
+  const hasNeeds =
+    data.attentionSessions.length > 0
+    || data.attentionMembers.length > 0
+    || data.attentionDelegated.length > 0
+    || data.readyDeliveries.length > 0
+    || data.replyDrafts.length > 0
+    || reach.requests.length > 0
+    || pendingProposals.length > 0
+  // Two dispatched sessions of one 待办 are one thing to go through, so they share its row.
+  const delegatedThings = new Map<string, DelegatedWorkItem[]>()
+  for (const item of data.attentionDelegated) {
+    const id = item.target?.id
+    const key = (id && needsYouIn(shell.needsYouHere, { sessions: new Set([id]) })[0]?.key) || item.handoff.id
+    const rows = delegatedThings.get(key)
+    if (rows) rows.push(item)
+    else delegatedThings.set(key, [item])
+  }
 
   const lastChat = chat?.state === 'ready' ? agentIndex(snapshot).tasks.get(chat.sessionId) : undefined
   const lastReply =
@@ -418,8 +433,8 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   // The snapshot counts what two reads have yet to bring: nothing may be called quiet until they have.
   const proposalsOut = data.pendingProposals > 0 && !('value' in proposalRead && proposalRead.value)
   const readFailed = (proposalsOut && proposalRead.state === 'failed') || (data.heldRequests > 0 && reach.failed)
-  const reading = !readFailed && needsYouCount === 0 && (proposalsOut || (data.heldRequests > 0 && reach.requests.length === 0))
-  const calm = !readFailed && !reading && needsYouCount === 0 && inProgress === 0 && completed === 0
+  const reading = !readFailed && !hasNeeds && (proposalsOut || (data.heldRequests > 0 && reach.requests.length === 0))
+  const calm = !readFailed && !reading && !hasNeeds && inProgress === 0 && completed === 0
   const hasDraft =
     calm
     && canDraft
@@ -470,7 +485,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                       {
                         value: 'home',
                         label: COPY.overview,
-                        ...(data.needsYouCount > 0 ? { badge: <Count value={data.needsYouCount} tone="warn" /> } : {}),
+                        ...(needsYou > 0 ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
                       },
                       {
                         value: 'tasks',
@@ -534,7 +549,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                 )}
                 {overview && reading && <Loading label={COPY.checking} />}
 
-                {overview && needsYouCount > 0 && (
+                {overview && hasNeeds && (
                   <section
                     className="work-overview work-overview-group agents-home-waiting"
                     data-group="attention"
@@ -542,7 +557,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     <header className="work-overview-group-heading">
                       <Icon icon={WaitingGlyph} size={16} />
                       <h3>{COPY.needsYou}</h3>
-                      <Count value={needsYouCount} />
+                      {needsYou > 0 && <Count value={needsYou} />}
                       <BatchApprovalAction shell={shell} tasks={batchApprovalTasks} agentNameFor={() => name} />
                     </header>
                     {data.attentionSessions.length > 0 && (
@@ -596,7 +611,14 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                       </ul>
                     )}
                     {reach.requests.length > 0 && agent && (
-                      <div className="agent-wb-reach">
+                      <div className="agent-wb-reach" role="group" aria-label={COPY.reachGroup}>
+                        {reach.requests.length > 1 && (
+                          <div className="agent-wb-proposals-head">
+                            <span>
+                              {COPY.reachGroup} · {formatNumber(reach.requests.length)}
+                            </span>
+                          </div>
+                        )}
                         {reach.requests.map(request => (
                           <ReachRequestRow
                             key={request.id}
@@ -613,9 +635,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     )}
                     {data.attentionDelegated.length > 0 && (
                       <ul className="work-overview-list">
-                        {data.attentionDelegated.map(item => (
-                          <li key={item.handoff.id}>
-                            <DelegatedRow shell={shell} owner={owner} item={item} />
+                        {[...delegatedThings].map(([key, rows]) => (
+                          <li key={key}>
+                            {rows.map(item => (
+                              <DelegatedRow key={item.handoff.id} shell={shell} owner={owner} item={item} />
+                            ))}
                           </li>
                         ))}
                       </ul>
@@ -631,20 +655,24 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     )}
                     {pendingProposals.length > 0 && (
                       <div className="agent-wb-proposals" role="group" aria-label={COPY.proposalsGroup}>
-                        {memoryProposals.length >= 2 && canRun && (
+                        {pendingProposals.length > 1 && (
                           <div className="agent-wb-proposals-head">
-                            <span>{COPY.proposalsGroup}</span>
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              icon={CircleCheckGlyph}
-                              loading={acceptingMemories}
-                              disabled={acceptingMemories || writes.saving || writes.held}
-                              onClick={() => {
-                                void acceptAllMemories()
-                              }}>
-                              {COPY.acceptAllMemories(memoryProposals.length)}
-                            </Button>
+                            <span>
+                              {COPY.proposalsGroup} · {formatNumber(pendingProposals.length)}
+                            </span>
+                            {memoryProposals.length >= 2 && canRun && (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                icon={CircleCheckGlyph}
+                                loading={acceptingMemories}
+                                disabled={acceptingMemories || writes.saving || writes.held}
+                                onClick={() => {
+                                  void acceptAllMemories()
+                                }}>
+                                {COPY.acceptAllMemories(memoryProposals.length)}
+                              </Button>
+                            )}
                           </div>
                         )}
                         {pendingProposals.map(proposal =>

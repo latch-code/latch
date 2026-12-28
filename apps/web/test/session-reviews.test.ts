@@ -23,7 +23,9 @@ import {
 import { buildNotificationCenter, emptyNotificationLedger } from '../src/core/notificationCenter.ts'
 import { sessionTargets } from '../src/handoffs/model.ts'
 import { projectSessionCount } from '../src/projects.tsx'
-import { filterSessions, inSpace, waitingCount } from '../src/sessions.ts'
+import { filterSessions, inSpace } from '../src/sessions.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
+import { snapshot } from './collaboration-snapshot.ts'
 
 function makeHarness(id: string, label: string, owner: 'latch' | 'harness' = 'harness'): HarnessInfo {
   return {
@@ -229,18 +231,11 @@ describe('session review selection and slash command model', () => {
     }
     expect(inSpace([source, reviewChild], 'code').map(t => t.id)).toEqual(['s_main'])
     expect(filterSessions([source, reviewChild], 'all', '').map(t => t.id)).toEqual(['s_main'])
-    expect(waitingCount({ tasks: [source, reviewChild], approvals: [] }, 'code')).toBe(0)
-    expect(
-      waitingCount(
-        {
-          tasks: [source, reviewChild],
-          approvals: [
-            { id: 'apr_child', sessionId: 's_child', toolName: 'run_command', reason: 'run', requestedAt: '2026-12-17T01:01:00.000Z' },
-          ],
-        },
-        'code',
-      ),
-    ).toBe(0)
+    const approvals = [
+      { id: 'apr_child', sessionId: 's_child', toolName: 'run_command', reason: 'run', requestedAt: '2026-12-17T01:01:00.000Z' },
+    ]
+    expect(needsYouOf([], snapshot([source, reviewChild]))).toEqual([])
+    expect(needsYouOf([], snapshot([source, reviewChild], { approvals }))).toEqual([])
     expect(projectSessionEligible(reviewChild, 'default')).toBe(false)
     expect(sessionTargets([source, reviewChild], source)).toEqual([])
     expect(

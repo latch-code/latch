@@ -375,7 +375,7 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     ]
     expect(unifiedPinsFoldSummary(mixed, false)).toEqual({
       mark: 'waiting',
-      words: '1 项需要你 · 1 个失败 · 1 个运行中 · 1 个有新内容',
+      words: '1 个对话需要你 · 1 个失败 · 1 个运行中 · 1 个有新内容',
     })
     // When disconnected/frozen, live states pause so only settled unread badges stay visible.
     expect(unifiedPinsFoldSummary(mixed, true)).toEqual({

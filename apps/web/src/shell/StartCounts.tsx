@@ -1,6 +1,7 @@
 import type { BoardGroup } from '@latch-code/protocol'
 import { Icon, PullRequestGlyph, RunningGlyph, WaitingGlyph, type IconComponent } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
+import type { boardCounts } from '../sessions.ts'
 
 const COPY = defineCopy(
   {
@@ -43,9 +44,21 @@ const COUNTED = [
 
 /**
  * The start screen's one line under its input: 需要你 · 进行中 · 可交付, each only while it is not zero, amber only for
- * 需要你. Each opens 看板 on its group. The line keeps its height when it is empty, so the input never moves.
+ * 需要你. 需要你 is the window's own number, the one its rail shows, and opens the list it counts; the other two are the
+ * board's columns and open 看板 there. The line keeps its height when it is empty, so the input never moves.
  */
-export function StartCounts({ counts, onGroup }: { counts: Record<BoardGroup, number>; onGroup: (group: BoardGroup) => void }) {
+export function StartCounts({
+  needsYou,
+  work,
+  onNeedsYou,
+  onGroup,
+}: {
+  needsYou: number
+  work: ReturnType<typeof boardCounts>
+  onNeedsYou: () => void
+  onGroup: (group: BoardGroup) => void
+}) {
+  const counts = { ...work, attention: needsYou }
   const shown = COUNTED.filter(item => counts[item.group] > 0)
   return (
     <nav className="start-counts" aria-label={COPY.board} data-empty={shown.length === 0 ? '' : undefined}>
@@ -56,7 +69,8 @@ export function StartCounts({ counts, onGroup }: { counts: Record<BoardGroup, nu
           className="start-count"
           data-group={item.group}
           onClick={() => {
-            onGroup(item.group)
+            if (item.group === 'attention') onNeedsYou()
+            else onGroup(item.group)
           }}>
           <Icon icon={item.icon} size={12} />
           <span className="start-count-value">{counts[item.group]}</span>

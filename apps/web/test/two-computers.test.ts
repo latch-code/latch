@@ -683,9 +683,24 @@ it('opens a 待办 of the computer on stage there, with its session behind it, a
     expect(view()).toBe('board')
     await goToB()
     expect(view()).toBe('chat')
-    // What its start page counts is on 看板, which is this Mac's and shows that computer's then.
+    // What its start page says waits is the window's number, and leads to the one list, here on what is that computer's.
     await press(button(mac().querySelector('.sidebar')!, '新建会话'))
-    await press(layer()!.querySelector('.start-count[data-group="attention"]'))
+    const waits = () => layer()!.querySelector<HTMLElement>('.start-count[data-group="attention"]')
+    expect(waits()!.querySelector('.start-count-value')?.textContent).toBe(
+      mac().querySelector('.sidebar [aria-label^="需要你"] .rail-count, .work-rail [aria-label="需要你"] .rail-count')?.textContent,
+    )
+    await press(waits())
+    expect([onStage(), layer()!.querySelector('.work-inbox') !== null]).toEqual(['bravo', true])
+    // What is under way there is on 看板, which is this Mac's and shows that computer's then.
+    hosts[B]!.snapshot = {
+      ...saved,
+      items: [{ ...item, board: { group: 'running' } }],
+      tasks: saved.tasks.map(task => ({ ...task, workspaceId: 'default' })),
+    } as AppSnapshot
+    await goToMac()
+    await goToB()
+    await press(button(mac().querySelector('.sidebar')!, '新建会话'))
+    await press(layer()!.querySelector('.start-count[data-group="running"]'))
     expect([onStage(), mac().dataset.view]).toEqual(['mac', 'board'])
     expect(mac().querySelector('.work-board-computers [aria-pressed="true"]')?.textContent).toBe('bravo')
   } finally {

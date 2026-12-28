@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import { expect, it } from 'vitest'
 import type { Approval, TaskSummary } from '@latch-code/protocol'
-import { waitingCount, waitsOnYou } from '../src/sessions.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
+import { waitsOnYou } from '../src/sessions.ts'
+import { snapshot } from './collaboration-snapshot.ts'
 
 interface Vector {
   name: string
@@ -21,6 +23,6 @@ it('says a live session waits on the person exactly where the Host’s board rul
     const approvals: Approval[] = [
       { id: 'a-1', sessionId: vector.task.id, toolName: 'write', reason: 'vector', requestedAt: vector.task.updatedAt },
     ]
-    expect(waitingCount({ tasks: [vector.task], approvals }), vector.name).toBe(vector.wait === null ? 0 : 1)
+    expect(needsYouOf([], snapshot([vector.task], { approvals })), vector.name).toHaveLength(vector.wait === null ? 0 : 1)
   }
 })

@@ -2,7 +2,7 @@ import { LocalProject, ProjectShortcuts } from './ProjectPins.tsx'
 import { memo, useState, useContext, type ReactNode } from 'react'
 import { MessagesSquare, ListChecks, UserRoundCog, FolderGit2, LayoutDashboard, SquarePen } from 'lucide-react'
 import { projectAttention } from '../core/projectNavigation.ts'
-import { SidebarRail, useProjectBranch, type ProjectTree } from './projectTree.ts'
+import { SidebarRail, useProjectBranch, useProjectNeeds, type ProjectTree } from './projectTree.ts'
 import type { WorkspaceInfo } from '@latch-code/protocol'
 import {
   ICON_STROKE,
@@ -98,19 +98,33 @@ export interface FoldSummary {
 
 /**
  * The rows' marks (`rowMark`) gathered for a folded shelf's header. Waiting comes before failed, as the Host orders
- * 需要你 (approvals and questions, unknown results, then failures); results nobody can vouch for count as waiting.
+ * 需要你 (approvals and questions, unknown results, then failures); results nobody can vouch for count as waiting. With
+ * `needsYou` the words say how many things of that list are in there, and only the failures it has let go beside them.
  */
-export function foldSummary(statuses: readonly RowStatus[]): FoldSummary | undefined {
-  const counts = { waiting: 0, failed: 0, running: 0, unread: 0 }
-  for (const status of statuses) {
+export function foldSummary(
+  statuses: readonly RowStatus[],
+  needsYou?: { rows: readonly boolean[]; count: number },
+): FoldSummary | undefined {
+  const drawn = { waiting: 0, failed: 0, running: 0, unread: 0 }
+  const counts = { ...drawn }
+  for (const [index, status] of statuses.entries()) {
     const mark = rowMark(status)
     if (mark === undefined) continue
-    counts[mark === 'unknown' ? 'waiting' : mark] += 1
+    const kind = mark === 'unknown' ? 'waiting' : mark
+    drawn[kind] += 1
+    if (!needsYou?.rows[index]) counts[kind] += 1
   }
-  const kinds = (['waiting', 'failed', 'running', 'unread'] as const).filter(kind => counts[kind] > 0)
-  const mark = kinds[0]
+  const kinds = ['waiting', 'failed', 'running', 'unread'] as const
+  const mark = kinds.find(kind => drawn[kind] > 0)
   if (mark === undefined) return undefined
-  return { mark, words: kinds.map(kind => COPY[kind](counts[kind])).join(COPY.separator) }
+  if (needsYou?.rows.includes(true)) counts.waiting = needsYou.count
+  return {
+    mark,
+    words: kinds
+      .filter(kind => counts[kind] > 0)
+      .map(kind => COPY[kind](counts[kind]))
+      .join(COPY.separator),
+  }
 }
 
 /** The 12px mark before a folded shelf's count, in the tone of the row mark it stands for. */
@@ -232,7 +246,8 @@ interface HeadingProps extends ProjectNavigationActions {
 export function ProjectGroupHeading(props: HeadingProps) {
   const active = useContext(LocalProject)
   const { tree, row } = useProjectBranch(props.project.id)
-  const attention = projectAttention(row)
+  const needsYou = useProjectNeeds(props.project.id)
+  const attention = projectAttention(row, needsYou)
   // A single project can change the whole tree. Only its own heading needs to redraw its menu and badge.
   return (
     <ProjectHeading
@@ -247,7 +262,7 @@ export function ProjectGroupHeading(props: HeadingProps) {
       pendingItem={attention.itemId}
       governance={attention.governance}
       openRoom={tree?.room}
-      allFailed={!!attention.total && row?.failed === attention.total}
+      allFailed={needsYou.length > 0 && needsYou.every(item => item.notification.kind === 'failed')}
       running={!!row?.running}
     />
   )
@@ -503,10 +518,11 @@ export function ProjectFacets({
   const { tree, row } = useProjectBranch(id)
   const active = useContext(LocalProject)
   const rail = useContext(SidebarRail)
+  const needsYou = useProjectNeeds(id)
   if (!tree || id === 'default') return null
   const drafting = tree.drafting === id
   const resume = tree.parked?.has(id) ? tree.resume : undefined
-  const { home, governance } = projectAttention(row)
+  const { home, governance } = projectAttention(row, needsYou)
   const hasTeam = !!(
     row?.coordinator?.coordinator
     || row?.coordinator?.proposals?.length

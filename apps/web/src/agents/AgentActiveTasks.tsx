@@ -6,6 +6,7 @@ import { useFoldedShelves } from '../components/TeamFold.tsx'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { needsYouCount } from '../core/needsYou.ts'
 import { projectName } from '../projects.tsx'
 import { rowStatus, type RowStatus } from '../sessions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -70,6 +71,10 @@ export function AgentActiveTasks({ shell, owner, items, frozen, storageKey }: Pr
   const [folded, toggle] = useFoldedShelves(storageKey)
   const expanded = !folded.has(owner)
   const attention = items.filter(item => item.group === 'attention' && !shell.stopping.has(item.task.id)).length
+  // Its dispatched tasks as 「需要你」 has them: a team's waiting member counts, not only the lead's row that stands for it.
+  const needs =
+    needsYouCount(shell.needsYouHere, { agent: owner, space: 'code' })
+    + needsYouCount(shell.needsYouHere, { agent: owner, kind: 'dispatch' })
   return (
     <div
       className="agent-live"
@@ -95,7 +100,9 @@ export function AgentActiveTasks({ shell, owner, items, frozen, storageKey }: Pr
         {frozen ? (
           <span>{COPY.last}</span>
         ) : (
-          attention > 0 && <span className="agent-live-wait">{attention === items.length ? COPY.allWaiting : COPY.needs(attention)}</span>
+          attention > 0 && (
+            <span className="agent-live-wait">{attention === items.length || !needs ? COPY.allWaiting : COPY.needs(needs)}</span>
+          )
         )}
       </button>
       <div id={panel} hidden={!expanded}>

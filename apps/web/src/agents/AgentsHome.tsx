@@ -31,6 +31,7 @@ import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { SHELL_COPY } from '../shell/copy.ts'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
+import { needsYouCount } from '../core/needsYou.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useMinuteClock } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -640,7 +641,7 @@ export function AgentsHome({
   const last = recent && liveAgents.find(row => row.id === topicOwner(recent))
   const activeDecision = attention.some(task => task.id === opened) ? opened : attention.find(task => !delegated.has(task.id))?.id
   const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === automation.customAgentId)
-  const attentionTotal =
+  const attentionRows =
     attention.length
     + roomInbox.length
     + orphanReplies.length
@@ -649,11 +650,14 @@ export function AgentsHome({
     + extraAttention.failedStarts.length
     + extraAttention.held.length
     + remoteActivity.attention.length
+  // The rows are laid out here; how many things they are is the window's one number. Another computer's directory says
+  // only which of its Agents and rooms wait, so each of those is one.
+  const attentionTotal = attentionRows && needsYouCount(shell.needsYouHere, { overview: true }) + remoteActivity.attention.length
   const runningTotal = running.length + runningRooms.length + extraAttention.runningDelegated.length + remoteActivity.running.length
   const inboxRuns = frozen ? undefined : visibleInboxRuns(incoming, running, shell.stopping)
   const otherRuns = inboxRuns ? running.filter(task => !inboxRuns.has(task.id)) : running
   const otherRunningTotal = runningTotal - (inboxRuns?.size ?? 0)
-  const quiet = attentionTotal === 0 && runningTotal === 0
+  const quiet = attentionRows === 0 && runningTotal === 0
   const showAttentionHeading = attentionTotal > 1 || runningTotal > 0
   const interrupted = recent?.status === 'interrupted' || recent?.runOutcome === 'interrupted'
   const canSuggest =
@@ -731,7 +735,7 @@ export function AgentsHome({
           ? target
           : undefined
       const wb = workbenches.get(row.id)
-      const needs = wb?.needsYouCount ?? 0
+      const needs = needsYouCount(shell.needsYouHere, { agent: row.id })
       const current = chat?.state === 'ready' ? agentIndex(snapshot).tasks.get(chat.sessionId) : undefined
       const continued = resume && current === resume ? resume : undefined
       const topic = continued
@@ -849,14 +853,14 @@ export function AgentsHome({
             )}
           </header>
         )}
-        {attentionTotal > 0 && (
+        {attentionRows > 0 && (
           <section className="work-overview work-overview-group agents-home-waiting" data-group="attention" aria-label={COPY.needsYou}>
             <div className={showAttentionHeading ? 'work-overview-group-heading' : undefined}>
               {showAttentionHeading && (
                 <>
                   <Icon icon={WaitingGlyph} size={16} />
                   <h3>{COPY.needsYou}</h3>
-                  <Count value={attentionTotal} />
+                  {attentionTotal > 0 && <Count value={attentionTotal} />}
                 </>
               )}
               <BatchApprovalAction shell={shell} tasks={batchApprovalTasks} agentNameFor={task => rowFor(rows, task)?.name} />

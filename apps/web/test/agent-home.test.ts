@@ -2,10 +2,11 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AutomationSummary, CustomAgentSummary, HandoffSummary, TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, AutomationSummary, CustomAgentSummary, HandoffSummary, TaskSummary } from '@latch-code/protocol'
 import { AgentWorkbench } from '../src/agents/AgentWorkbench.tsx'
 import { moreAttention } from '../src/agents/workbench.ts'
 import { pageApi } from '../src/core/api.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { agentPageTab, agentPageTarget } from '../src/shell/routes.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
@@ -79,22 +80,24 @@ const shellOf = ({ tasks = [], handoffs = [], automations = [], agent: one = age
     workspaces: [],
     defaults: {},
   }
+  const state = {
+    instanceId: 'i1',
+    hostName: 'Mac',
+    host: { hostId: 'h1' },
+    tasks: [chat, ...tasks],
+    handoffs,
+    approvals: [],
+    automations,
+    customAgents: [one],
+    agentChats: { agt_1: { state: 'ready', sessionId: 'chat' } },
+    tasksComplete: true,
+    catalog,
+    device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] },
+    ...snapshot,
+  }
   return {
-    snapshot: {
-      instanceId: 'i1',
-      hostName: 'Mac',
-      host: { hostId: 'h1' },
-      tasks: [chat, ...tasks],
-      handoffs,
-      approvals: [],
-      automations,
-      customAgents: [one],
-      agentChats: { agt_1: { state: 'ready', sessionId: 'chat' } },
-      tasksComplete: true,
-      catalog,
-      device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] },
-      ...snapshot,
-    },
+    snapshot: state,
+    needsYouHere: needsYouOf([], state as unknown as AppSnapshot),
     catalog,
     api: pageApi,
     connection: 'connected',

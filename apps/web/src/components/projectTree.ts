@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useState } from 'react'
 import { projectTreeOf, type AppSnapshot, type ProjectBranch, type TaskSummary } from '@latch-code/protocol'
 import { sameData } from '../conversation.ts'
+import { needsYouIn, type NeedsYouItem } from '../core/needsYou.ts'
 import { projectSources } from '../core/projectNavigation.ts'
 
 type Branches = ReturnType<typeof projectTreeOf>
@@ -49,6 +50,13 @@ export interface ProjectTree {
 }
 
 export const SidebarRail = createContext(false)
+/** The window's 「需要你」 list, for the counts of the lists that are not given the shell. */
+export const NeedsYouContext = createContext<{ all: readonly NeedsYouItem[]; here: readonly NeedsYouItem[] }>({ all: [], here: [] })
+/** One project of this page's computer in it. */
+export function useProjectNeeds(id: string) {
+  const { here } = useContext(NeedsYouContext)
+  return useMemo(() => needsYouIn(here, { project: id }), [here, id])
+}
 export const ProjectTreeContext = createContext<ProjectTree | null>(null)
 export function useProjectBranch(id?: string) {
   const tree = useContext(ProjectTreeContext)

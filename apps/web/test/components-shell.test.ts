@@ -19,7 +19,7 @@ import { pageApi } from '../src/core/api.ts'
 import { deviceAccess } from '../src/core/permissions.ts'
 import { settingsSections } from '../src/settings/SettingsPage.tsx'
 import type { ComputersView } from '../src/core/shell.ts'
-import type { InboxEntry } from '../src/core/inbox.ts'
+import type { NeedsYouItem } from '../src/core/needsYou.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import WorkInbox from '../src/shell/WorkInbox.tsx'
 
@@ -37,27 +37,36 @@ const session = (extra: Partial<TaskSummary> = {}): TaskSummary => ({
 })
 
 describe('inbox', () => {
-  const entry = (hostId: string, computerName?: string): InboxEntry => ({
-    key: hostId,
-    hostId,
-    notification: {
+  const entry = (hostId: string, computerName?: string): NeedsYouItem => {
+    const notification = {
       eventId: hostId,
-      category: 'decision',
-      kind: 'approval',
+      category: 'decision' as const,
+      kind: 'approval' as const,
       active: true,
       unread: true,
       at: '',
       sessionTitle: '修复超时',
       projectName: '工作台',
       ...(computerName ? { computerName } : {}),
-    },
-  })
-  const render = (inbox: InboxEntry[], computers: number) =>
+    }
+    return {
+      key: hostId,
+      hostId,
+      kind: 'notice',
+      spaces: ['code'],
+      projects: [],
+      agents: [],
+      sessions: [],
+      requests: 1,
+      notification,
+      notices: [notification],
+    }
+  }
+  const render = (needsYou: NeedsYouItem[], computers: number) =>
     renderToStaticMarkup(
       createElement(WorkInbox, {
         shell: {
-          inbox,
-          inboxCount: inbox.length,
+          needsYou,
           route: { entry: 'sessions', inbox: true },
           phone: true,
           onStage: true,

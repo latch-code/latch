@@ -5,6 +5,7 @@ import {
   type ProjectCoordinatorSummary,
   type WorkItemSummary,
 } from '@latch-code/protocol'
+import type { NeedsYouItem } from './needsYou.ts'
 
 export type ProjectAction =
   | { kind: 'governance' | 'resume' }
@@ -50,17 +51,19 @@ export function projectActions(project: ProjectCoordinatorSummary | undefined, w
   return pending
 }
 
-export function projectAttention(row: ProjectBranch | undefined) {
+/**
+ * A project's part of 「需要你」 (`needsYou`, already narrowed to it) and where its number leads: `home` is what its
+ * overview holds, beside the rooms and the governance page that have rows of their own.
+ */
+export function projectAttention(row: ProjectBranch | undefined, needsYou: readonly Pick<NeedsYouItem, 'kind' | 'projectAction'>[]) {
   const actions = projectActions(row?.coordinator, row?.work ?? [])
   const question = row?.rooms.find(room => room.decision)
   const governance = actions[0]?.kind === 'governance'
   const next = actions[0]
   const roomId = !next || next.kind === 'proof' ? question?.id : undefined
-  // ProjectBranch.attention already counts a coordinator's uncertain first turn.
-  const home = (row?.attention ?? 0) + actions.length - Number(governance) - Number(!!row?.coordinator?.coordinator?.startPending)
-  const total = home + Number(governance) + (row?.rooms.filter(room => room.decision).length ?? 0)
+  const total = needsYou.length
   return {
-    home,
+    home: needsYou.filter(item => item.kind !== 'room' && item.projectAction?.kind !== 'governance').length,
     total,
     governance,
     roomId,

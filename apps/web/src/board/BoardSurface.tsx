@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import {
-  CARD_NOTE_CHARS,
-  escapeSecurityText,
-  isBackingSession,
-  type BoardGroup,
-  type ComputerSummary,
-  type TaskSummary,
-  type WorkItemSummary,
-} from '@latch-code/protocol'
+import { CARD_NOTE_CHARS, escapeSecurityText, type ComputerSummary, type TaskSummary, type WorkItemSummary } from '@latch-code/protocol'
 import {
   Button,
   EditGlyph,
@@ -73,6 +65,7 @@ import { closeItemPage, openItemPage, useItemPage } from './itemPage.ts'
 import { WorkBoardNew, type NewMode } from './WorkBoardNew.tsx'
 import { WorkBoardTable } from './WorkBoardTable.tsx'
 import { changeFor, type ChangeProposal, type TodoProposal } from './proposals.ts'
+import { remoteCards, type RemoteCardMeta } from './remote.ts'
 import { ProposalRecovery } from './ProposalRecovery.tsx'
 import { WorkBoardProposalCard } from './WorkBoardProposalCard.tsx'
 import { CardSuggestion } from './CardSuggestion.tsx'
@@ -245,68 +238,14 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
   useTicker(boardVisible && connection === 'connected' ? 'minute' : false)
   const now = useHostNow()
   const { tasks, remoteTaskMeta } = useMemo(() => {
-    const meta = new Map<string, { hostId: string; taskId: string; computerName: string; projectName?: string }>()
+    const meta = new Map<string, RemoteCardMeta>()
     const combined: TaskSummary[] = []
-    if (effectiveComputerFilter === 'all' || effectiveComputerFilter === localHostId) {
-      combined.push(...snapshot.tasks)
-    }
+    if (effectiveComputerFilter === 'all' || effectiveComputerFilter === localHostId) combined.push(...snapshot.tasks)
     for (const computer of onlineRemoteComputers) {
       if (effectiveComputerFilter !== 'all' && effectiveComputerFilter !== computer.hostId) continue
-      const liveEntry = registry?.entries.get(computer.hostId)
-      const liveSnapshot = liveEntry?.snapshot
-      if (liveSnapshot) {
-        const remoteWorkspaces = liveSnapshot.catalog?.workspaces ?? []
-        for (const task of liveSnapshot.tasks) {
-          if (task.archived || isBackingSession(task) || task.teamOf) continue
-          const syntheticId = `${computer.hostId}::${task.id}`
-          const projectName = remoteWorkspaces.find(ws => ws.id === task.workspaceId && ws.id !== 'default')?.name
-          meta.set(syntheticId, {
-            hostId: computer.hostId,
-            taskId: task.id,
-            computerName: computer.name,
-            ...(projectName ? { projectName } : {}),
-          })
-          combined.push({ ...task, id: syntheticId })
-        }
-        continue
-      }
-      for (const session of computer.sessions ?? []) {
-        const syntheticId = `${computer.hostId}::${session.taskId}`
-        const group: BoardGroup =
-          session.boardGroup
-          ?? (session.status === 'waiting' || session.status === 'failed' ? 'attention' : session.status === 'running' ? 'running' : 'done')
-        meta.set(syntheticId, {
-          hostId: computer.hostId,
-          taskId: session.taskId,
-          computerName: computer.name,
-          ...(session.project?.name ? { projectName: session.project.name } : {}),
-        })
-        combined.push({
-          id: syntheticId,
-          title: session.title || COPY.untitled,
-          harnessId: 'remote',
-          mode: 'agent',
-          status:
-            session.status === 'waiting'
-              ? 'waiting-approval'
-              : session.status === 'running'
-                ? 'running'
-                : session.status === 'failed'
-                  ? 'failed'
-                  : 'idle',
-          createdAt: session.updatedAt,
-          updatedAt: session.updatedAt,
-          workspaceId: session.project?.id ?? 'default',
-          board: {
-            card: true,
-            group,
-            ...(session.status === 'waiting'
-              ? { reason: 'approval' as const }
-              : session.status === 'failed'
-                ? { reason: 'failed' as const }
-                : {}),
-          },
-        } as TaskSummary)
+      for (const card of remoteCards(computer, registry?.entries.get(computer.hostId)?.snapshot, COPY.untitled)) {
+        meta.set(card.task.id, card.meta)
+        combined.push(card.task)
       }
     }
     return { tasks: combined, remoteTaskMeta: meta }

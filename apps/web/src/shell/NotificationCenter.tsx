@@ -78,7 +78,7 @@ const COPY = defineCopy(
     browserBlockedHint: '浏览器通知已被拦截',
     openSettings: '去设置',
     tooltipIdle: '通知 · 暂无未读',
-    tooltipDecision: (n: number) => `${n} 项需要你`,
+    tooltipDecision: (n: number) => `${n} 条请求待处理`,
     tooltipProblem: (n: number) => `${n} 项异常`,
     tooltipReady: (n: number) => `${n} 个已完成`,
     reject: '拒绝',
@@ -114,7 +114,7 @@ const COPY = defineCopy(
     browserBlockedHint: 'Browser notifications are blocked',
     openSettings: 'Settings',
     tooltipIdle: 'Notifications · All caught up',
-    tooltipDecision: (n: number) => plural(n, { one: '{n} needs you', other: '{n} need you' }),
+    tooltipDecision: (n: number) => plural(n, { one: '{n} open request', other: '{n} open requests' }),
     tooltipProblem: (n: number) => `${n} errors`,
     tooltipReady: (n: number) => `${n} finished`,
     reject: 'Reject',
@@ -356,8 +356,9 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
       label: notificationCenter.unreadCount > 0 ? `${COPY.unread} ${notificationCenter.unreadCount}` : COPY.unread,
     },
     {
+      // The bell lists requests, and several can belong to one thing: the number beside 「需要你」 is that page's alone.
       value: 'decision' as const,
-      label: notificationCenter.decisionCount > 0 ? `${COPY.decisions} ${notificationCenter.decisionCount}` : COPY.decisions,
+      label: COPY.decisions,
     },
     {
       value: 'problem' as const,

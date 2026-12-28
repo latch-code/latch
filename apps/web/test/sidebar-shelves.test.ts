@@ -3,8 +3,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
-import { ProjectTreeContext, type ProjectTree } from '../src/components/projectTree.ts'
+import { NeedsYouContext, ProjectTreeContext, type ProjectTree } from '../src/components/projectTree.ts'
 import { Sidebar } from '../src/components/Sidebar.tsx'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { readPreferences, setPreference } from '../src/preferences.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -23,7 +24,7 @@ const session = (index: number, extra: Partial<TaskSummary> = {}): TaskSummary =
 })
 const snapshot = {
   instanceId: 'host',
-  device: { id: 'd', name: 'Browser', scopes: ['view', 'run', 'admin'], listener: 'unix' },
+  device: { id: 'd', name: 'Browser', scopes: ['view', 'run', 'admin'], dataScope: 'all', listener: 'unix' },
   host: { hostId: 'h', devMode: false, presence: { status: 'available' }, tls: null },
   catalog: {
     harnesses: [],
@@ -48,31 +49,37 @@ describe('the wide window’s session list', () => {
   ) => {
     host ??= document.body.appendChild(document.createElement('div'))
     root ??= createRoot(host)
+    const projectCoordinators = [...(tree?.children.values() ?? [])].flatMap(row => row.coordinator ?? [])
+    const all = needsYouOf([], { ...source, projectCoordinators })
     await act(async () => {
       root!.render(
         createElement(
-          ProjectTreeContext.Provider,
-          { value: tree },
-          createElement(Sidebar, {
-            snapshot: source,
-            selectedId,
-            isUnread: () => false,
-            cancelling: new Set<string>(),
-            filter: 'all',
-            onFilter: noop,
-            onSelect,
-            onNew: noop,
-            onNewIn: noop,
-            onSearch: noop,
-            drawer: false,
-            onClose: noop,
-            connection: 'connected',
-            onRefresh: noop,
-            sessionMenu: () => [],
-            now: 0,
-            hostProblem: null,
-            projectTree: true,
-          }),
+          NeedsYouContext.Provider,
+          { value: { all, here: all } },
+          createElement(
+            ProjectTreeContext.Provider,
+            { value: tree },
+            createElement(Sidebar, {
+              snapshot: source,
+              selectedId,
+              isUnread: () => false,
+              cancelling: new Set<string>(),
+              filter: 'all',
+              onFilter: noop,
+              onSelect,
+              onNew: noop,
+              onNewIn: noop,
+              onSearch: noop,
+              drawer: false,
+              onClose: noop,
+              connection: 'connected',
+              onRefresh: noop,
+              sessionMenu: () => [],
+              now: 0,
+              hostProblem: null,
+              projectTree: true,
+            }),
+          ),
         ),
       )
     })

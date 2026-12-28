@@ -24,7 +24,6 @@ import {
   type RowStatus,
   runningWords,
   silentWords,
-  waitingCount,
   waitsOnYou,
   listedSessions,
   steppedSession,
@@ -440,30 +439,10 @@ describe('需要你', () => {
     ])
   })
 
-  it('counts sessions, not requests, and only what the Host puts in 需要你', () => {
-    const approval = (sessionId: string) => ({ sessionId }) as AppSnapshot['approvals'][number]
-    const tasks = [
-      task('a', at(21), { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
-      task('b', at(21), { status: 'running', live: quiet, board: { group: 'running' } }),
-      task('c', at(21), { status: 'running', board: { group: 'running' } }),
-      task('d', at(21), { status: 'idle', board: { group: 'done' } }),
-      task('e', at(21), { status: 'running', pendingQuestions: 2, board: { group: 'attention', reason: 'question' } }),
-      task('f', at(21), { status: 'failed', board: { group: 'attention', reason: 'failed' } }),
-    ]
-    expect(waitingCount({ tasks, approvals: [approval('a'), approval('a')] })).toBe(3)
-    const pending = [approval('outside'), approval('outside'), approval('b')]
-    const mix = { tasks, approvals: pending }
-    expect(waitingCount(mix)).toBe(5)
-    expect(waitingCount(mix, 'agents')).toBe(0)
-    expect(waitingCount(mix, 'code')).toBe(4)
-    expect(waitingCount({ tasks, approvals: [] })).toBe(3)
-    expect(waitingCount({ tasks: tasks.slice(0, 1), approvals: pending }, 'code')).toBe(1)
-    expect(waitingCount({ tasks: [], approvals: [approval('outside')] })).toBe(1)
-    expect(waitingCount({ tasks: tasks.slice(2, 4), approvals: [] })).toBe(0)
-    // A stop already asked for answers it: the row says 正在停止 and has left the shelf.
-    const stopping = task('s', at(21), { status: 'waiting-approval', live: { ...quiet, activity: 'cancelling' } })
-    expect(waitsOnYou(stopping)).toBe(false)
-    expect(waitingCount({ tasks: [stopping], approvals: [approval('s')] })).toBe(0)
+  it('takes a stop already asked for as the answer: the row says 正在停止 and has left the shelf', () => {
+    const waiting = task('s', at(21), { status: 'waiting-approval' })
+    expect(waitsOnYou(waiting)).toBe(true)
+    expect(waitsOnYou({ ...waiting, live: { ...quiet, activity: 'cancelling' } })).toBe(false)
   })
 })
 

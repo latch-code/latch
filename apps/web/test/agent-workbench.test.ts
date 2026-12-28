@@ -16,7 +16,6 @@ import { openingActions } from '../src/agents/opening.ts'
 import { agentTemplates, findAgentTemplate, templateBadges } from '../src/agents/templates.ts'
 import {
   agentActiveCode,
-  agentNeedsYouCount,
   agentWork,
   agentWorkbenchData,
   teamDecisions,
@@ -24,6 +23,8 @@ import {
   workbenchApprovalTasks,
 } from '../src/agents/workbench.ts'
 import { delegatedAttention, delegatedPrompt, delegatedSummary, sharedWarning } from '../src/agents/DelegatedAttention.tsx'
+import { needsYouIn } from '../src/core/needsYou.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { approvalActions } from '../src/core/permissions.ts'
 import { agentDeliveryWords } from '../src/agents/model.ts'
 
@@ -36,6 +37,13 @@ const task = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary =>
     harnessId: 'standard',
     ...extra,
   }) as TaskSummary
+
+/** What the window's list holds of one Agent. */
+const needsOf = (state: Partial<AppSnapshot>, id: string) => {
+  const customAgents = ['agt_1', 'agt_2'].map(agent => ({ id: agent, name: agent })) as unknown as NonNullable<AppSnapshot['customAgents']>
+  const device = { dataScope: 'all', scopes: ['view'] } as unknown as AppSnapshot['device']
+  return needsYouIn(needsYouOf([], { device, tasks: [], approvals: [], customAgents, ...state } as AppSnapshot), { agent: id })
+}
 
 const handoff = (id: string, extra: Partial<HandoffSummary> = {}): HandoffSummary => ({
   id,
@@ -281,11 +289,10 @@ describe('Per-Agent Home workbench projection', () => {
     const none = new Set<string>()
     const decisions = delegatedAttention(snapshot, none, lead.id)
     expect([...decisions.values()]).toEqual([{ owner: 'agt_1', member: '编辑', target: member }])
-    expect(agentNeedsYouCount(snapshot, 'agt_1')).toBe(1)
+    expect(needsOf(snapshot, 'agt_1')).toHaveLength(1)
     expect(agentActiveCode(snapshot, 'agt_1')).toMatchObject([{ group: 'attention', team: { id: team.id } }])
-    expect(agentNeedsYouCount(snapshot, 'agt_1', new Set([member.id]))).toBe(0)
-    expect(agentNeedsYouCount({ ...snapshot, teams: [{ ...team, members: [...team.members, ...team.members] }] }, 'agt_1')).toBe(1)
-    expect(agentNeedsYouCount(snapshot, 'agt_2')).toBe(0)
+    expect(needsOf({ ...snapshot, teams: [{ ...team, members: [...team.members, ...team.members] }] }, 'agt_1')).toHaveLength(1)
+    expect(needsOf(snapshot, 'agt_2')).toHaveLength(0)
     expect(delegatedAttention(snapshot, none, 'other').size).toBe(0)
     expect(delegatedAttention(snapshot, new Set([member.id])).size).toBe(0)
     const other = task('other', { agent: { customAgentId: 'agt_2' } })
@@ -296,8 +303,8 @@ describe('Per-Agent Home workbench projection', () => {
     }
     expect(delegatedAttention(shared, none, lead.id).get(member.id)?.owner).toBe('agt_1')
     expect(delegatedAttention(shared, none).get(member.id)?.owner).toBe('agt_2')
-    expect(agentNeedsYouCount(shared, 'agt_1')).toBe(0)
-    expect(agentNeedsYouCount(shared, 'agt_2')).toBe(1)
+    expect(needsOf(shared, 'agt_1')).toHaveLength(0)
+    expect(needsOf(shared, 'agt_2')).toHaveLength(1)
     expect(delegatedAttention({ ...snapshot, handoffs: [] }, none).size).toBe(0)
     expect(delegatedAttention({ ...snapshot, teams: [{ ...team, state: 'returned' }] }, none).size).toBe(0)
     const settled = { ...team, members: [{ ...team.members[0]!, state: 'done' as const }] }
@@ -357,7 +364,7 @@ describe('Per-Agent Home workbench projection', () => {
     const none = new Set<string>()
     expect([...delegatedAttention(waiting, none, source.id).keys()]).toEqual(['code'])
     const later = { ...waiting, handoffs: [original, { ...next, status: 'returned' as const }] }
-    expect(agentNeedsYouCount(later, 'agt_1')).toBe(0)
+    expect(needsOf(later, 'agt_1')).toHaveLength(0)
     expect(delegatedAttention(later, none, source.id).size).toBe(0)
     expect(delegatedAttention(later, none).size).toBe(0)
   })
@@ -388,7 +395,7 @@ describe('Per-Agent Home workbench projection', () => {
     const none = new Set<string>()
     expect(teamDecisions(snapshot, none)).toEqual([])
     expect(delegatedAttention(snapshot, none, source.id).size).toBe(0)
-    expect(agentNeedsYouCount(snapshot, 'agt_1')).toBe(0)
+    expect(needsOf(snapshot, 'agt_1')).toHaveLength(0)
   })
 
   it('ranks waiting sessions above active and recently completed work', () => {
@@ -500,12 +507,19 @@ describe('Per-Agent Home workbench projection', () => {
       expect(agentActiveCode(snapshot, owner)).toHaveLength(4)
       expect(agentWork(snapshot, owner).teams).toHaveLength(1)
       expect(agentWorkbenchData(snapshot, owner).schedules).toHaveLength(1)
-      expect(agentNeedsYouCount(snapshot, owner)).toBe(0)
     }
-    expect(visits).toBe(snapshot.tasks.length + snapshot.handoffs.length + snapshot.automations.length + snapshot.teams.length)
+    const once = snapshot.tasks.length + snapshot.handoffs.length + snapshot.automations.length + snapshot.teams.length
+    expect(visits).toBe(once)
+    // The one list costs a fixed number of passes over the conversations, and an Agent's part of it none.
+    const customAgents = owners.map(id => ({ id, name: id })) as unknown as NonNullable<AppSnapshot['customAgents']>
+    const list = needsYouOf([], Object.assign(snapshot, { approvals: [], customAgents }) as unknown as AppSnapshot)
+    const passes = (visits - once) / snapshot.tasks.length
+    for (const owner of owners) expect(needsYouIn(list, { agent: owner })).toEqual([])
+    expect((visits - once) / snapshot.tasks.length).toBe(passes)
+    expect(passes).toBe(3)
   })
 
-  it('partitions every active topic and delegated handoff into disjoint buckets with exact needsYouCount', () => {
+  it('partitions every active topic and delegated handoff into disjoint buckets, as many as the list has', () => {
     const snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs' | 'automations' | 'agentChats' | 'agentProposals' | 'catalog'> = {
       catalog: {
         features: { singleAgentChat: true },
@@ -575,9 +589,10 @@ describe('Per-Agent Home workbench projection', () => {
     expect(new Set(allDelegatedIds).size).toBe(allDelegatedIds.length)
     expect(allDelegatedIds.toSorted()).toEqual(['h_deliver', 'h_done', 'h_fail', 'h_open', 'h_run', 'h_starting', 'h_unknown', 'h_wait'])
 
-    // needsYouCount = 1 attention session + 3 attention delegated + 1 ready delivery + 2 pending proposals = 7
-    expect(wb.needsYouCount).toBe(7)
-    expect(agentNeedsYouCount(snapshot, 'agt_1')).toBe(7)
+    // 1 waiting topic + 3 dispatches that need a decision + 1 result to hand on + its proposals, which are one thing.
+    const needs = needsOf(snapshot, 'agt_1')
+    expect(needs).toHaveLength(6)
+    expect(needs.find(item => item.kind === 'proposals')?.requests).toBe(2)
   })
 
   it('puts a returned result the Agent has not received where the person sees it, and says so', () => {
@@ -603,10 +618,10 @@ describe('Per-Agent Home workbench projection', () => {
     }
     const wb = agentWorkbenchData(snapshot, 'agt_1')
     // Held for the person's next message: it needs them, so it counts.
+    expect(needsOf(snapshot, 'agt_1').map(item => item.kind)).toEqual(['dispatch'])
     expect(wb.attentionDelegated.map(item => item.handoff.id)).toEqual(['h_held'])
     expect(wb.waitingReturn.map(item => item.handoff.id)).toEqual(['h_sending'])
     expect(wb.returnedDelegated.map(item => item.handoff.id)).toEqual(['h_got'])
-    expect(wb.needsYouCount).toBe(1)
 
     const held = agentDeliveryWords(snapshot.handoffs[0]!)
     expect(held).toMatchObject({ word: '随你的下一条消息交回 Agent', tone: 'warn', carry: true })
@@ -632,7 +647,6 @@ describe('Per-Agent Home workbench projection', () => {
     const wb = agentWorkbenchData(snapshot, 'agt_1', new Set(['chat_1']))
     expect(wb.attentionSessions).toHaveLength(0)
     expect(wb.runningSessions.map(item => item.id)).toEqual(['chat_1'])
-    expect(wb.needsYouCount).toBe(0)
   })
 })
 

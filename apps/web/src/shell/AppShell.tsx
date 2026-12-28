@@ -26,7 +26,8 @@ import { Sidebar, SidebarFoot } from '../components/Sidebar.tsx'
 import type { ProjectBuffers } from './useProjectController.ts'
 import { ProjectShortcutsProvider, useProjectShortcuts } from '../components/ProjectPins.tsx'
 import { readsProjectFiles } from '@latch-code/protocol'
-import { ProjectTreeContext, useProjectBranches } from '../components/projectTree.ts'
+import { NeedsYouContext, ProjectTreeContext, useProjectBranches } from '../components/projectTree.ts'
+import { needsYouCount } from '../core/needsYou.ts'
 import WorkInbox from './WorkInbox.tsx'
 import { AgentRoomView } from '../agents/rooms/LazyAgentRoom.tsx'
 import { AgentRoomCreateDialog } from '../agents/rooms/AgentRoomCreateDialog.tsx'
@@ -308,6 +309,11 @@ export function AppShell({
   const panes = workbenchPanes(shell)
   const lights = useTrafficLights()
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
+  const needsYou = useMemo(() => ({ all: shell.needsYou, here: shell.needsYouHere }), [shell.needsYou, shell.needsYouHere])
+  const boardWaits = needsYouCount(shell.needsYouHere, { board: true }) > 0
+  const startCounts = (
+    <StartCounts needsYou={shell.needsYou.length} work={counts} onNeedsYou={() => shell.visitInbox()} onGroup={shell.openBoard} />
+  )
   // Warm heavy optional preview, terminal, and file-icon sprite assets once idle and connected.
   useEffect(() => {
     if (connection !== 'connected') return undefined
@@ -401,7 +407,7 @@ export function AppShell({
   const workLinks = useMemo(
     () => ({
       rail: shell.workbenchRail,
-      count: shell.inboxCount,
+      count: shell.needsYou.length,
       inbox: atInbox,
       openInbox,
       openBoard: openGlobalBoard,
@@ -411,7 +417,7 @@ export function AppShell({
     }),
     [
       shell.workbenchRail,
-      shell.inboxCount,
+      shell.needsYou.length,
       atInbox,
       openInbox,
       openGlobalBoard,
@@ -749,15 +755,8 @@ export function AppShell({
                       : '0px',
                 '--workbench-pane-count': Number(panes.terminal) + Number(panes.right),
               }}>
-              {!phone && (
-                <TitleBar
-                  shell={shell}
-                  draftSummary={draftSummary}
-                  boardWaiting={counts.attention}
-                  onOpenCloudHandoff={() => setCloudHandoffOpen(true)}
-                />
-              )}
-              {viewport === 'tablet' && !shell.layer && <TabletRail shell={shell} boardWaiting={counts.attention} />}
+              {!phone && <TitleBar shell={shell} draftSummary={draftSummary} onOpenCloudHandoff={() => setCloudHandoffOpen(true)} />}
+              {viewport === 'tablet' && !shell.layer && <TabletRail shell={shell} />}
               {!shell.layer && (
                 <Scrim
                   open={drawerMode && drawer.open}
@@ -783,10 +782,10 @@ export function AppShell({
                     || undefined
                   }>
                   <div className="phone-view-switch">
-                    <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} onView={shell.showView} />
+                    <ViewSwitch value={shell.preferences.workView} waiting={boardWaits} onView={shell.showView} />
                   </div>
                   <PhoneSessionList
-                    inbox={{ count: shell.inboxCount, label: WORK_NAV.inbox, open: openInbox }}
+                    inbox={{ count: shell.needsYou.length, label: WORK_NAV.inbox, open: openInbox }}
                     host={<PhoneComputer shell={shell} />}
                     notifications={<NotificationCenter shell={shell} size="lg" />}
                     space={entries.includes('agents') ? 'code' : undefined}
@@ -1189,7 +1188,7 @@ export function AppShell({
                       }
                       under={
                         <>
-                          {!phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
+                          {!phone && startCounts}
                           {!submission.fork && !shell.creator && (
                             <div className="workbench-home-history">
                               <HistoryImportEntry snapshot={snapshot} workspaceId={choice.workspaceId} phone={phone} onOpen={choose} />
@@ -1199,7 +1198,7 @@ export function AppShell({
                       }>
                       <div className="workbench-home-composer" data-backdrop-clear="">
                         {/* On a phone the input keeps to the foot, and the count line stands over it. */}
-                        {phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
+                        {phone && startCounts}
                         <SendingBubble shell={homeShell} />
                         <AttachmentDropTarget.Provider value={homeDrop}>
                           <SessionComposer key={shell.startRevision} shell={shell} home />
@@ -1212,7 +1211,7 @@ export function AppShell({
                 {/* A phone's 看板 keeps the switch over it, where the list had it. */}
                 {board && phone && (
                   <div className="phone-view-switch board-phone-switch">
-                    <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} onView={shell.showView} />
+                    <ViewSwitch value={shell.preferences.workView} waiting={boardWaits} onView={shell.showView} />
                   </div>
                 )}
                 {(shell.keepBoard || shell.itemReturn) && <BoardSurface shell={shell} />}
@@ -1421,11 +1420,13 @@ export function AppShell({
             value={shortcuts}
             current={shell.givenWay?.marketplace || shell.givenWay?.app ? undefined : route.projectId}>
             <ProjectTreeContext.Provider value={tree}>
-              <ProjectTransferProvider shell={shell}>
-                <WorkHistory shell={shell}>
-                  <QuickChatProvider shell={shell}>{workbench}</QuickChatProvider>
-                </WorkHistory>
-              </ProjectTransferProvider>
+              <NeedsYouContext.Provider value={needsYou}>
+                <ProjectTransferProvider shell={shell}>
+                  <WorkHistory shell={shell}>
+                    <QuickChatProvider shell={shell}>{workbench}</QuickChatProvider>
+                  </WorkHistory>
+                </ProjectTransferProvider>
+              </NeedsYouContext.Provider>
             </ProjectTreeContext.Provider>
           </ProjectShortcutsProvider>
         </ReferenceDrag.Provider>

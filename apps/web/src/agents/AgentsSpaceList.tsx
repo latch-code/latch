@@ -33,6 +33,7 @@ import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { errorMessage, storageScope } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
+import { needsYouCount } from '../core/needsYou.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
@@ -1277,7 +1278,7 @@ export function AgentsSpaceList({
         <section className="space-group agent-rooms-inbox-group" aria-label={ROOM_COPY.inbox}>
           <h2 className="space-head agent-rooms-head">
             <span>{ROOM_COPY.inbox}</span>
-            <Count tone="warn" value={inbox.length} />
+            <Count tone="warn" value={needsYouCount(shell.needsYouHere, { kind: 'room' }) || inbox.length} />
           </h2>
           <ul className="agent-rooms-inbox-list">
             {inbox.map(item => (

@@ -61,8 +61,8 @@ const COPY = defineCopy(
 )
 
 /** On tablets the project tree is a drawer beside a persistent 60px navigation rail. */
-export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWaiting: number }) {
-  const { tabletRail, sidebarToggle, route, marketplace, board, drawer, inboxCount, sidebarLens } = shell
+export function TabletRail({ shell }: { shell: ShellState }) {
+  const { tabletRail, sidebarToggle, route, marketplace, board, drawer, needsYou, sidebarLens } = shell
   const openList = (lens: 'code' | 'agents') => {
     shell.setLens(lens)
     drawer.show()
@@ -84,7 +84,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         tipSide="right"
         label={WORK_NAV.inbox}
         pressed={!!route.inbox}
-        badge={inboxCount ? <Count tone="warn" value={inboxCount} /> : undefined}
+        badge={needsYou.length ? <Count tone="warn" value={needsYou.length} /> : undefined}
         onClick={() => shell.visitInbox()}
       />
       <IconButton
@@ -108,13 +108,8 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
           onClick={() => openList('agents')}
         />
       )}
-      <IconButton
-        icon={BoardGlyph}
-        tipSide="right"
-        label={WORK_NAV.board}
-        badge={boardWaiting ? <Count tone="warn" value={boardWaiting} /> : undefined}
-        onClick={() => shell.openBoard()}
-      />
+      {/* What waits is counted on 「需要你」 above, cards included: the same number is not drawn twice on one rail. */}
+      <IconButton icon={BoardGlyph} tipSide="right" label={WORK_NAV.board} onClick={() => shell.openBoard()} />
       <IconButton tipSide="right" label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startOnStage} />
       <IconButton tipSide="right" label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
       {shell.canBrowseMarketplace && (

@@ -116,7 +116,7 @@ export function WorkRail({
     if (sidebarCollapsed || space === sidebarLens) shell.setSidebarShut(!sidebarCollapsed)
   }
   const dark = useShellTheme() === 'dark'
-  const inboxCount = shell.inboxCount
+  const needsYou = shell.needsYou.length
   const inboxActive = !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
   const spaceButton = (space: Space) => {
     const active = (preview.peek ?? sidebarLens) === space
@@ -256,12 +256,12 @@ export function WorkRail({
               className="rail-place"
               aria-label={WORK_NAV.inbox}
               aria-pressed={inboxActive}
-              aria-description={inboxCount > 0 ? String(inboxCount) : undefined}
+              aria-description={needsYou > 0 ? String(needsYou) : undefined}
               onClick={() => shell.visitInbox()}>
               <Icon icon={InboxGlyph} size={20} solid={inboxActive} />
-              {inboxCount > 0 && (
+              {needsYou > 0 && (
                 <span className="rail-count" aria-hidden="true">
-                  {inboxCount > 99 ? '99+' : inboxCount}
+                  {needsYou > 99 ? '99+' : needsYou}
                 </span>
               )}
             </button>

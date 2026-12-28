@@ -1,5 +1,5 @@
 import type { AgentAvatar, AppSnapshot, TaskSummary } from '@latch-code/protocol'
-import { retiredAgentChat } from '../core/projection.ts'
+import { mutedAgentFailure, retiredAgentChat } from '../core/projection.ts'
 import { rowStatus, spaceOf, waitsOnYou } from '../sessions.ts'
 import { personalChat, topicOwner } from './chat.ts'
 import { agentIndex, isLive, newestFirst } from './agentIndex.ts'
@@ -141,7 +141,7 @@ export function agentsOverview(
   tasks: readonly TaskSummary[],
   cancelling: ReadonlySet<string> = new Set(),
   delegated?: { has(id: string): boolean },
-  agents?: { has(id: string): boolean },
+  agents?: ReturnType<typeof listedAgentMap>,
 ): { attention: TaskSummary[]; running: TaskSummary[] } {
   const attention: TaskSummary[] = []
   const running: TaskSummary[] = []
@@ -150,7 +150,7 @@ export function agentsOverview(
     if (cancelling.has(task.id) && isLive(task)) running.push(task)
     else if (task.board?.group === 'attention') {
       // A deletion can reach this device before the next board placement. Keep independently tracked work.
-      if (task.board.reason === 'failed' && retiredAgentChat(task, agents)) continue
+      if (task.board.reason === 'failed' && (retiredAgentChat(task, agents) || mutedAgentFailure(task, agents))) continue
       attention.push(task)
     } else if (task.board?.group === 'running') running.push(task)
   }
