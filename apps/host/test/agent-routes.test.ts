@@ -2634,12 +2634,12 @@ test('changes CustomAgentSummary.memoryStamp when memory content changes without
   expect(snap2.memoryStamp).not.toBe(snap1.memoryStamp)
 })
 
-test('a request as short as the phone’s makes the same Agent as a blank page, and a template ID the Host does not know makes none', async () => {
+test('a page’s request that names no capability turns none on, and a template ID the Host does not know makes no Agent', async () => {
   const { owner } = await fixture()
   const post = (extra: Record<string, unknown> = {}) =>
     owner.request('custom-agents', {
       method: 'POST',
-      // What the phone app sends: no capability is named.
+      // What a page loaded before the Host's upgrade sends once the person has turned every switch off.
       body: {
         requestId: randomUUID(),
         name: '小助',
@@ -2652,10 +2652,13 @@ test('a request as short as the phone’s makes the same Agent as a blank page, 
       },
     })
   const made = (await (await post()).json()) as CustomAgent
-  const powers = { canDispatchCode: true, canConsultAgents: true, canConsultLocalAgents: true, canSearchWeb: true, canUseGitHub: true }
-  expect(made).toMatchObject(powers)
   const listed = async () => (await owner.json<AppSnapshot>('snapshot')).customAgents!
-  expect((await listed()).find(agent => agent.id === made.id)).toMatchObject(powers)
+  for (const key of ['canDispatchCode', 'canConsultAgents', 'canConsultLocalAgents', 'canSearchWeb', 'canUseGitHub']) {
+    expect(made).not.toHaveProperty(key)
+    expect((await listed()).find(agent => agent.id === made.id)).not.toHaveProperty(key)
+  }
+  // Nor can a request claim to come from the phone app.
+  expect((await post({ nativeApp: true })).status).toBe(400)
 
   const templated = (await (await post({ templateId: 'research', canSearchWeb: true })).json()) as CustomAgent
   expect((await listed()).find(agent => agent.id === templated.id)).toMatchObject({ templateId: 'research', canSearchWeb: true })

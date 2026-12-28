@@ -330,7 +330,7 @@ describe('a team started by an authorized turn', () => {
     const { host, owner } = await automaticFixture()
     const agent = await owner.json<CustomAgent>('custom-agents', {
       method: 'POST',
-      body: { requestId: randomUUID(), name: '协调员', harnessId: 'standard', mode: 'agent', canDispatchCode: false },
+      body: { requestId: randomUUID(), name: '协调员', harnessId: 'standard', mode: 'agent' },
     })
     const submission = { customAgentId: agent.id, autoTeam: true, prompt }
     expect(await errorOf(await owner.request('tasks', { method: 'POST', body: { requestId: randomUUID(), ...submission } }))).toEqual({

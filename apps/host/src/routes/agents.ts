@@ -438,7 +438,9 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         if (method === 'POST') {
           const body = await jsonBody(req, AGENT_DEFINITION_BYTES)
           checkWorkComputer(body)
-          reply(await agents.create(body as Parameters<CustomAgents['create']>[0], actor), 201)
+          // An app's connection carries the certificate it paired with; no page can open one (`checkRequest`, `native.ts`).
+          const nativeApp = isNativeListener(caller.connection.listener)
+          reply(await agents.create(body as Parameters<CustomAgents['create']>[0], actor, { nativeApp }), 201)
           return true
         }
         throw new AppError(404, 'not-found', '接口不存在。')

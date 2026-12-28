@@ -55,7 +55,7 @@ sources:
 - **头像、专属技能、导入导出与绑定其他电脑。** 头像交空环境限时限内存一次性子进程按魔数重编码剥离元数据，`GET` 仅响应在用哈希并附 `sandbox` CSP 与 `nosniff`。专属技能随定义保存并计入 `definitionHash`，更新会改变无人值守授权基准。概览不返回技能正文。可选 `workComputer`（目标 Host 指纹 + 助手 ID）仅限本机 `host.sock` + `run` + `all` 修改，绑定后原 Host 暂停本地定时并拒绝新启动与续聊（仅保留已收请求回执核对），且禁止开启本机能力（400 `agent-work-computer-local`）。
 
 - **创建默认值与第一次回复。**
-  - `POST /custom-agents` 不带任何能力开关（含 `githubRepos`、`wakeOn`）时，Host 按 `newAgentPowers` 开启派活、联系其他 Agent、联网与 GitHub 只读，与空白新建页一致，各端得到同样的 Agent。对话模式不开，运行方式不支持派活时只开 GitHub 只读。带了任一开关（含 `false`）就按原样保存。Harness 不在目录里或工作在其他电脑时不补。创建前先写 `agent.changed` 审计。
+  - `POST /custom-agents` 里没写的能力开关一律是关。网页与桌面的新建页逐项写明，空白页预先打开 `newAgentPowers` 给出的派活、联系其他 Agent、联网与 GitHub 只读。只有手机与平板 App 例外：它们的新建页没有这些开关，请求经 Host 自己认定的原生入口（`native-direct` / `native-relay`，网页到不了，请求体也不能自称）到达，且不带任何开关、`githubRepos` 与 `wakeOn` 时，Host 才按 `newAgentPowers` 补上同一组默认值。对话模式不补，运行方式不支持派活时只补 GitHub 只读，Harness 不在目录里或工作在其他电脑时也不补；带了任一开关（含 `false`）就按原样保存。创建前先写 `agent.changed` 审计。
   - `templateId` 记下来源模板，只在 `catalog.features.agentTemplateId` 可用时发送，未知 ID 返回 400。它不计入 `definitionHash`，修改职责后保留。
   - 从没聊过的 Agent 首次由本人直接发起回合时，Host 附上 `FIRST_REPLY_GUIDANCE`：先做一小块并给出结果，最多问一个问题，不改变任何权限与确认。内置 Agent 随该回合指令送入，有一条完成的回复后不再附上，一直没完成时最多附三次。外部 Harness 只在首轮的 `latch` 段送一次。提及、代发、定时与插件回合不带。
 

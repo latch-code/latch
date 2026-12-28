@@ -73,14 +73,7 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     // A missed background run requires a Harness within the Host's unattended ceiling.
     const agent = await owner.json<CustomAgent>('custom-agents', {
       method: 'POST',
-      body: {
-        requestId: randomUUID(),
-        name: '晨报助手',
-        description: '每天早上写一页晨报',
-        harnessId: 'standard',
-        mode: 'agent',
-        canUseGitHub: false,
-      },
+      body: { requestId: randomUUID(), name: '晨报助手', description: '每天早上写一页晨报', harnessId: 'standard', mode: 'agent' },
     })
     const at = new Date(Date.now() + 10 * 60_000)
     const automation = await owner.json<Automation>('automations', {

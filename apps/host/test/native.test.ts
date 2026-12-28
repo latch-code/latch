@@ -32,6 +32,7 @@ import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import type {
   AppSnapshot,
+  CustomAgent,
   GitPrState,
   TaskDetail,
   WorkItemAnswer,
@@ -277,6 +278,52 @@ describe('native Host entry with existing authorization', () => {
     },
   )
 
+  it('gives an Agent made in the app the defaults of a blank creation page, and one made on a page only what it names', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    cleanup.push(() => host.close())
+    const phone = await pair(host)
+    await verifyDevice(host, phone.client, phone.deviceId, phone.verification.privateKey)
+    const powers = ['canDispatchCode', 'canConsultAgents', 'canConsultLocalAgents', 'canSearchWeb', 'canUseGitHub'] as const
+    // What the iPhone and Android apps send: their creation page has no switches, so none is named.
+    const request = (extra: object = {}) => ({
+      requestId: randomUUID(),
+      name: '手机建的',
+      instructions: '先给结论。',
+      harnessId: 'standard',
+      mode: 'agent',
+      ...extra,
+    })
+    const on = (agent: object) => powers.filter(key => (agent as Record<string, unknown>)[key] === true)
+    const fromApp = async (extra?: object) =>
+      body<CustomAgent>(await phone.client.request('POST', '/link/api/custom-agents', request(extra)), 201)
+    expect(on(await fromApp())).toEqual([...powers])
+    expect(on(await fromApp({ mode: 'chat' }))).toEqual([])
+    expect(on(await fromApp({ canSearchWeb: false }))).toEqual([])
+    expect(on(await fromApp({ canSearchWeb: true }))).toEqual(['canSearchWeb'])
+    for (const listener of ['unix', 'loopback-tcp'] as const) {
+      const page = await host.enroll({ listener, scopes: ['view', 'run', 'admin'], dataScope: 'all' })
+      const made = await page.json<CustomAgent>('custom-agents', { method: 'POST', body: request() })
+      expect(on(made)).toEqual([])
+      expect(on(await page.json<CustomAgent>('custom-agents', { method: 'POST', body: request({ canUseGitHub: true }) }))).toEqual([
+        'canUseGitHub',
+      ])
+    }
+    // A page cannot pass as the app: what a browser adds to a request is refused on the app's own connection.
+    const session = Reflect.get(phone.client, 'session') as ClientHttp2Session
+    for (const [header, value] of [
+      ['origin', 'https://example.test'],
+      ['cookie', 'harness_link=x'],
+      ['authorization', 'Bearer x'],
+    ] as const) {
+      const status = await new Promise<number>((resolve, reject) => {
+        const sent = session.request({ ':method': 'POST', ':path': '/link/api/custom-agents', [header]: value })
+        sent.once('response', headers => resolve(Number(headers[':status'])))
+        sent.once('error', reject)
+        sent.end(JSON.stringify(request()))
+      })
+      expect(status).toBe(403)
+    }
+  })
   it('fits the newest PR discussion within the native JSON budget after checking the current scope', { timeout: 20_000 }, async () => {
     const limit = 960 * 1024
     let time = Date.now()

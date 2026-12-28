@@ -433,7 +433,7 @@ interface HelperDraft {
   templateId?: AgentTemplateId
 }
 
-/** What a blank page starts with: the defaults the Host itself gives a request that names no capability. */
+/** What a blank page starts with, as an Agent made in the phone app. The request names each: to the Host, absent is off. */
 const BLANK = newAgentPowers({ id: 'standard' }, 'agent')
 const DEFAULT_OPEN_POWERS = {
   canDispatchCode: BLANK.canDispatchCode === true,

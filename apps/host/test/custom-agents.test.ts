@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, open, stat, writeFile } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { canonicalJson, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { AGENT_HUES, DEFAULT_MATRIX_ICONS, GENERAL_AGENT_ID, type CustomAgentCreate, type HarnessInfo } from '@latch-code/protocol'
 import { testHarness, writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
@@ -511,7 +511,7 @@ test('DeepSeek consent is per Agent, survives restart and must be renewed after 
 test('receiving with own permissions is independent, persists locally, and can be revoked when audit is down', async () => {
   const { store, open: reopen, audit } = await fixture({}, LEGACY)
   await keepGeneral(store)
-  const agent = (await store.create({ ...definition(), canConsultAgents: false }, actor)).value
+  const agent = (await store.create(definition(), actor)).value
   const grant = { requestId: randomUUID(), baseRevision: agent.revision, useOwnPermissionsForConsultations: true }
   audit.append.mockRejectedValueOnce(new Error('audit down'))
   await expect(store.patch(agent.id, grant, actor)).rejects.toThrow('audit down')
@@ -713,10 +713,7 @@ test('migration only preserves old schedule hashes that still describe how the s
     ...['rule', 'model', 'never'].map(mode => ({ engineOptions: { mode }, retain: false })),
   ]
   const rows = await Promise.all(
-    cases.map(async ({ retain, ...config }) => ({
-      agent: (await store.create({ ...definition(), canUseGitHub: false, ...config }, actor)).value,
-      retain,
-    })),
+    cases.map(async ({ retain, ...config }) => ({ agent: (await store.create({ ...definition(), ...config }, actor)).value, retain })),
   )
   await store.close()
   const path = join(dataDir, 'agents/custom.json')
@@ -905,7 +902,7 @@ test('the avatar changes through the audited patch: strict, answered by its rece
 test('GitHub: turning it on or adding a repository is audited first; turning it off or removing one is not held up', async () => {
   const changed = vi.fn()
   const { store, audit, open: reopen } = await fixture({ consultationChanged: changed })
-  const agent = (await store.create({ ...definition(), canUseGitHub: false }, actor)).value
+  const agent = (await store.create(definition(), actor)).value
   const before = store.definitionHash(agent.id)
   const on = { requestId: randomUUID(), baseRevision: agent.revision, canUseGitHub: true, githubRepos: ['octo-org/example'] }
   audit.append.mockRejectedValueOnce(new Error('audit down'))
@@ -1129,7 +1126,7 @@ test('dispatch defaults survive restarts and unrelated edits without granting di
     permission: 'ask',
   } as const
   const dispatchPreferences = { mode: 'always', profile, worktree: false, returnScope: 'none' } as const
-  const created = (await store.create({ ...definition(), canDispatchCode: false, dispatchPreferences }, actor)).value
+  const created = (await store.create({ ...definition(), dispatchPreferences }, actor)).value
   expect(created.canDispatchCode).toBeUndefined()
   expect(created.dispatchPreferences).toEqual(dispatchPreferences)
   const before = store.definitionHash(created.id)
@@ -1680,15 +1677,16 @@ test('pinning and unpinning an Agent persists pinnedAt across reloads without mu
 
 const POWERS = ['canDispatchCode', 'canConsultAgents', 'canConsultLocalAgents', 'canSearchWeb', 'canUseGitHub'] as const
 const powersOf = (agent: object) => POWERS.filter(key => (agent as Record<string, unknown>)[key] === true)
+const APP = { nativeApp: true }
 
-test('a create request that names no capability gets the defaults of a blank creation page, within what its Harness can use', async () => {
+test('a phone app’s request that names no capability gets the defaults of a blank creation page, within what its Harness can use', async () => {
   const harnesses: Record<string, HarnessInfo> = {
     standard: { ...testHarness('standard', { kind: 'builtin' }), skills: 'native' },
     gateway: { ...testHarness('gateway'), skills: 'server' },
     plain: testHarness('plain'),
   }
   const { store, audit, open: reopen } = await fixture({ harnessInfo: id => harnesses[id] })
-  const make = async (extra: object = {}) => (await store.create({ ...definition(), ...extra } as CustomAgentCreate, actor)).value
+  const make = async (extra: object = {}) => (await store.create({ ...definition(), ...extra } as CustomAgentCreate, actor, APP)).value
   const blank = await make()
   expect(powersOf(blank)).toEqual([...POWERS])
   // Nothing that lets others in, and no repository to read without asking, is ever a default.
@@ -1720,37 +1718,57 @@ test('a create request that names no capability gets the defaults of a blank cre
   expect(powersOf(again.get(blank.id))).toEqual([...POWERS])
 })
 
-test.each([
-  [{ canDispatchCode: false }, []],
-  [{ canConsultAgents: false }, []],
-  [{ canSearchWeb: false }, []],
-  [{ canUseGitHub: false }, []],
-  [{ canDispatchCode: false, canConsultAgents: false, canSearchWeb: false, canUseGitHub: false }, []],
-  [{ canDispatchCode: true }, ['canDispatchCode']],
-  [{ canSearchWeb: true, canUseGitHub: false }, ['canSearchWeb']],
-  [{ canConsultAgents: true, canConsultLocalAgents: true }, ['canConsultAgents', 'canConsultLocalAgents']],
-  [{ useOwnPermissionsForConsultations: false }, []],
-  [{ canReadProjectSessionsExternally: false }, []],
-  [{ githubRepos: ['octo-org/example'] }, []],
-])('a create request that says %o is taken as sent', async (sent, expected) => {
-  const { store } = await fixture()
-  expect(powersOf((await store.create({ ...definition(), ...sent }, actor)).value)).toEqual(expected)
+test('a switch left out is off for every caller but a phone app, whatever the Harness can use', async () => {
+  const harnesses: Record<string, HarnessInfo> = {
+    standard: { ...testHarness('standard', { kind: 'builtin' }), skills: 'native' },
+    gateway: { ...testHarness('gateway'), skills: 'server' },
+    plain: testHarness('plain'),
+  }
+  const { store } = await fixture({ harnessInfo: id => harnesses[id] })
+  // A page loaded before this Host was upgraded leaves out each switch the person turned off.
+  for (const extra of [{}, { harnessId: 'gateway' }, { harnessId: 'plain' }, { mode: 'chat' }, { templateId: 'research' }]) {
+    const body = { ...definition(), ...extra } as CustomAgentCreate
+    expect(powersOf((await store.create(body, actor)).value)).toEqual([])
+    expect(powersOf((await store.create({ ...body, requestId: randomUUID() }, actor, { nativeApp: false })).value)).toEqual([])
+  }
 })
+
+describe.each([
+  ['a phone app', true],
+  ['any other caller', false],
+])('from %s', (_name, nativeApp) =>
+  test.each([
+    [{ canDispatchCode: false }, []],
+    [{ canConsultAgents: false }, []],
+    [{ canSearchWeb: false }, []],
+    [{ canUseGitHub: false }, []],
+    [{ canDispatchCode: false, canConsultAgents: false, canSearchWeb: false, canUseGitHub: false }, []],
+    [{ canDispatchCode: true }, ['canDispatchCode']],
+    [{ canSearchWeb: true, canUseGitHub: false }, ['canSearchWeb']],
+    [{ canConsultAgents: true, canConsultLocalAgents: true }, ['canConsultAgents', 'canConsultLocalAgents']],
+    [{ useOwnPermissionsForConsultations: false }, []],
+    [{ canReadProjectSessionsExternally: false }, []],
+    [{ githubRepos: ['octo-org/example'] }, []],
+  ])('a create request that says %o is taken as sent', async (sent, expected) => {
+    const { store } = await fixture()
+    expect(powersOf((await store.create({ ...definition(), ...sent }, actor, { nativeApp })).value)).toEqual(expected)
+  }),
+)
 
 test('the defaults do not change what a retry sends, and a wake event still needs GitHub named with its repository', async () => {
   const { store } = await fixture()
   const body = definition()
-  const first = (await store.create(body, actor)).value
-  expect((await store.create({ ...body }, actor)).value.id).toBe(first.id)
+  const first = (await store.create(body, actor, APP)).value
+  expect((await store.create({ ...body }, actor, APP)).value.id).toBe(first.id)
   expect(store.list()).toHaveLength(1)
-  await expect(store.create({ ...definition(), wakeOn: { ciFailed: true } }, actor)).rejects.toMatchObject({
+  await expect(store.create({ ...definition(), wakeOn: { ciFailed: true } }, actor, APP)).rejects.toMatchObject({
     code: 'agent-wake-needs-github',
   })
 })
 
 test('importing a file grants nothing, whatever a new Agent gets', async () => {
   const { store } = await fixture()
-  const source = (await store.create({ ...definition(), templateId: 'research' }, actor)).value
+  const source = (await store.create({ ...definition(), templateId: 'research' }, actor, APP)).value
   expect(powersOf(source)).toEqual([...POWERS])
   const { file } = store.exportFile(source.id, [])
   expect(JSON.stringify(file)).not.toContain('templateId')

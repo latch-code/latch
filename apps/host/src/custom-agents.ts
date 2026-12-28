@@ -389,15 +389,20 @@ const generalPatchSchema = z.strictObject({
 type ConsultationPatch = Pick<CustomAgentPatch, keyof typeof consultationSettings>
 type StoredConsultation = { [K in keyof ConsultationPatch]?: true }
 /**
- * The switches a create request asks for. One that says nothing about any of them (nor about repositories or wake
- * events) gets the defaults of a blank creation page, so a short client creates the same Agent; anything it does say,
- * `false` included, is taken as sent. Nothing is added for a Harness this Host does not know or for work done elsewhere.
+ * The switches a create request asks for. Absent means off, except from the paired phone and tablet apps: their creation
+ * page has no switches, so a request of theirs that says nothing about any of them (nor about repositories or wake
+ * events) gets the defaults of a blank creation page. Anything a request does say, `false` included, is taken as sent.
+ * Nothing is added for a Harness this Host does not know or for work done elsewhere.
  */
-function createPowers(input: z.infer<typeof createSchema>, harness: Pick<HarnessInfo, 'id' | 'skills'> | undefined): ConsultationPatch {
+function createPowers(
+  input: z.infer<typeof createSchema>,
+  harness: Pick<HarnessInfo, 'id' | 'skills'> | undefined,
+  nativeApp: boolean,
+): ConsultationPatch {
   const keys = Object.keys(consultationSettings) as (keyof ConsultationPatch)[]
   const sent = Object.fromEntries(keys.map(key => [key, input[key]])) as ConsultationPatch
   const said = keys.some(key => input[key] !== undefined) || input.githubRepos !== undefined || input.wakeOn !== undefined
-  return said || input.workComputer || !harness ? sent : newAgentPowers(harness, input.mode)
+  return !nativeApp || said || input.workComputer || !harness ? sent : newAgentPowers(harness, input.mode)
 }
 
 export interface ConsultationChange {
@@ -1632,7 +1637,8 @@ export class CustomAgents {
     })
   }
 
-  create(input: CustomAgentCreate, actor: AgentActor): Promise<AgentMutation<CustomAgent>> {
+  /** `nativeApp`: the Host's own word that the request came over a phone or tablet app's connection, never the request's. */
+  create(input: CustomAgentCreate, actor: AgentActor, { nativeApp = false } = {}): Promise<AgentMutation<CustomAgent>> {
     const parsed = createSchema.parse(input)
     if (parsed.ownSkills && !unique(parsed.ownSkills.map(s => skillName(s.name))))
       throw new AppError(400, 'agent-skill-invalid', '请为每项专属技能使用不同的名称。')
@@ -1671,7 +1677,8 @@ export class CustomAgents {
       const grants: StoredConsultation = {}
       // Worked out here, never written into `parsed`: the receipt keeps the request as it was sent, so a retry matches.
       const known = this.options.harnessInfo?.(parsed.harnessId)
-      applyConsultationPatch(grants, createPowers(parsed, known ?? (parsed.harnessId === 'standard' ? { id: 'standard' } : undefined)))
+      const harness = known ?? (parsed.harnessId === 'standard' ? { id: 'standard' } : undefined)
+      applyConsultationPatch(grants, createPowers(parsed, harness, nativeApp))
       const at = this.at()
       const id = `agt_${randomUUID()}`
       state.agents.push({

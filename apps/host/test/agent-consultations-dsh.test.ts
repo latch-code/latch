@@ -102,7 +102,7 @@ test('only the source may grant DSH access; the reply returns to its human turn 
     const create = (name: string, harnessId: string, options: object) =>
       user.json<CustomAgent>('custom-agents', {
         method: 'POST',
-        body: { name, harnessId, mode: 'agent', skills: [], canConsultAgents: false, ...options, requestId: randomUUID() },
+        body: { name, harnessId, mode: 'agent', skills: [], ...options, requestId: randomUUID() },
       })
     const peer = await create('编辑', 'dsh', {
       description: '展签文案',

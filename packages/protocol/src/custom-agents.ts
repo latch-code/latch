@@ -414,8 +414,8 @@ type NewAgentPowers = Pick<
 >
 /**
  * What a new Agent may do on the person's own turns when nobody said otherwise: the one default of a blank creation page
- * and of a create request that names no capability. Never what its Harness or mode cannot use, and nothing that lets
- * others in (`useOwnPermissionsForConsultations`, `canReadProjectSessionsExternally`).
+ * and of the phone and tablet apps, whose creation page has no switches. Never what its Harness or mode cannot use, and
+ * nothing that lets others in (`useOwnPermissionsForConsultations`, `canReadProjectSessionsExternally`).
  */
 export function newAgentPowers(harness: Pick<HarnessInfo, 'id' | 'skills'>, mode: TaskMode): NewAgentPowers {
   if (mode !== 'agent') return {}
@@ -528,9 +528,9 @@ export type CustomAgentSummary = Omit<
   generalFacts?: { sent: number; total: number }
 }
 /**
- * `avatar`: the face chosen while creating (never a picture); absent, the Host assigns an unused one. With none of the
- * capability switches (nor `githubRepos` or `wakeOn`) the Host turns on `newAgentPowers`; a request that names any of
- * them, `false` included, is taken as sent.
+ * `avatar`: the face chosen while creating (never a picture); absent, the Host assigns an unused one. A capability switch
+ * left out is off. Only over a phone or tablet app's own connection does a request with none of them (nor `githubRepos`
+ * or `wakeOn`) get `newAgentPowers`; one that names any of them, `false` included, is taken as sent there too.
  */
 export type CustomAgentCreate = CustomAgentConfig
   & AgentConsultationSettings & {

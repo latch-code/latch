@@ -98,7 +98,7 @@ async function setup(options: { webPublicFetch?: () => Promise<Response> } = {})
   const user = await host.enroll({ listener: 'unix' })
   const agent = await user.json<CustomAgent>('custom-agents', {
     method: 'POST',
-    body: { name: 'Reviewer', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [], canUseGitHub: false },
+    body: { name: 'Reviewer', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [] },
   })
   const chat = await user.json<{ sessionId: string }>('tasks', {
     method: 'POST',
@@ -342,7 +342,7 @@ test('through the ACP tool gateway: listed only when on, a watched read runs, an
   })
   const agent = await user.json<CustomAgent>('custom-agents', {
     method: 'POST',
-    body: { name: 'Reviewer', requestId: randomUUID(), harnessId: 'github-acp', mode: 'agent', skills: [], canUseGitHub: false },
+    body: { name: 'Reviewer', requestId: randomUUID(), harnessId: 'github-acp', mode: 'agent', skills: [] },
   })
   await user.json('github/status')
   const lastReply = async (sessionId: string) =>
