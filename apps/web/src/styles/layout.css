@@ -304,8 +304,16 @@ body {
       opacity calc(var(--m-panel) * 0.7) var(--e-exit),
       content-visibility 0s linear calc(var(--m-panel) * 0.7) allow-discrete;
   }
+  /* While the divider is held the list only ever changes by stepping back (below); its width follows the pointer. */
   .app-shell[data-resizing] .sidebar > .sidebar-body {
-    transition: none;
+    transition:
+      transform var(--m-micro) var(--e-micro),
+      opacity var(--m-micro) var(--e-micro);
+  }
+  /* Held past the snap point: the list steps back to say that letting go shuts the column. Nothing is laid out again. */
+  .app-shell[data-sidebar-arming] .sidebar > .sidebar-body {
+    opacity: 0.45;
+    transform: translateX(calc(-1 * var(--sp-8)));
   }
   :root[data-motion='reduce'] .sidebar > .sidebar-body,
   :root[data-motion='reduce'] .app-shell[data-sidebar='collapsed'] .sidebar,

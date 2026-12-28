@@ -174,6 +174,9 @@ export function useSidebarReorder({
             source.dataset.projectSource = ''
             list.dataset.projectDrag = ''
             list.append(ghost)
+            // Placed before its first paint, so it never shows at the window's corner.
+            paint()
+            return
           }
           schedule()
         },
@@ -244,6 +247,8 @@ export function useProjectReorder(ids: string[], save: ((order: string[]) => voi
     itemSelector: '.session-group[data-shelf^="project:"]',
     itemIdOf: element => element.dataset.shelf?.slice('project:'.length),
     gripSelector: '.project-grip',
+    // The row also carries its coordinator's name; the floating label is the project alone.
+    labelOf: button => button.querySelector('.shelf-label')?.textContent ?? button.textContent ?? '',
   })
 }
 

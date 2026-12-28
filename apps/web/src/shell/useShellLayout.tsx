@@ -755,8 +755,8 @@ export function useShellLayout({
   /** Shut by the person (its button, a drag past the snap point, the keyboard), as opposed to shut for the column. */
   const sidebarShut = sidebarColumn && (sidebarDrag !== null ? sidebarDrag.collapsed : preferences.sidebar.collapsed)
   /**
-   * A drag that has just snapped the column shut, or pulled it open again: for one track transition the column slides
-   * instead of following the pointer. Each snap restarts the window.
+   * A drag that has just pulled the shut column open: for one track transition the column slides instead of following
+   * the pointer. A drag never shuts it under the pointer; that waits for the release (`armSidebar`).
    */
   const [sidebarSnapping, setSidebarSnapping] = useState(false)
   const snapTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -3135,6 +3135,7 @@ export function useShellLayout({
   const resetSidebar = () => {
     cancelAnimationFrame(sidebarRafRef.current)
     sidebarRafRef.current = 0
+    appShell.current?.removeAttribute('data-sidebar-arming')
     sidebarDragCollapsedRef.current = null
     sidebarDragWidthRef.current = null
     setSidebarDrag(null)
@@ -3151,43 +3152,48 @@ export function useShellLayout({
     // A release can beat the pending frame. Resolve that last change before React restores the transitions.
     if (commit) void shell.offsetWidth
   }
+  /** A drag below the snap point shuts the column on release, not under the pointer: the stage never jumps mid-drag. */
+  const armSidebar = (armed: boolean) => {
+    const shell = appShell.current
+    if (shell && shell.hasAttribute('data-sidebar-arming') !== armed) shell.toggleAttribute('data-sidebar-arming', armed)
+  }
   const resizeSidebar = (raw: number, step: ResizePhase) => {
     const next = sidebarAfterDrag(raw, windowWidth, inspectorBeside, adjacent?.mainMin)
     if (step === 'drag') {
-      const currentCollapsed = sidebarDragCollapsedRef.current ?? sidebarCollapsed
-      // Passing the snap point either way slides the column; widths in between follow the pointer at 1 layout per vsync.
-      if (next.collapsed !== currentCollapsed) {
+      const shown = sidebarDragCollapsedRef.current ?? sidebarCollapsed
+      // Pulled open from shut: the column appears once, then follows the pointer like any open column.
+      if (shown && !next.collapsed) {
         cancelAnimationFrame(sidebarRafRef.current)
         sidebarRafRef.current = 0
-        sidebarDragCollapsedRef.current = next.collapsed
-        sidebarDragWidthRef.current = next.collapsed ? null : next.width
+        sidebarDragCollapsedRef.current = false
+        sidebarDragWidthRef.current = next.width
         snapSidebar()
-        setSidebarDrag({ collapsed: next.collapsed })
+        setSidebarDrag({ collapsed: false })
         return
       }
-      if (sidebarDragCollapsedRef.current === null) {
-        sidebarDragCollapsedRef.current = next.collapsed
-        if (!sidebarSnappingRef.current) appShell.current?.setAttribute('data-resizing', '')
-        setSidebarDrag({ collapsed: next.collapsed })
-      }
-      if (!next.collapsed) {
-        sidebarDragWidthRef.current = next.width
-        if (!sidebarSnappingRef.current) appShell.current?.setAttribute('data-resizing', '')
-        if (!sidebarRafRef.current) {
-          sidebarRafRef.current = requestAnimationFrame(() => {
-            sidebarRafRef.current = 0
-            const live = sidebarDragWidthRef.current
-            if (live !== null && sidebarDragCollapsedRef.current === false) paintSidebar(live)
-          })
-        }
+      if (shown) return
+      armSidebar(next.collapsed)
+      // Past the snap point the column waits at its minimum; widths above it follow the pointer at 1 layout per vsync.
+      const width = next.collapsed ? clampSidebar(0, windowWidth, inspectorBeside, adjacent?.mainMin) : next.width
+      if (width === sidebarDragWidthRef.current) return
+      sidebarDragWidthRef.current = width
+      if (!sidebarRafRef.current) {
+        sidebarRafRef.current = requestAnimationFrame(() => {
+          sidebarRafRef.current = 0
+          const live = sidebarDragWidthRef.current
+          if (live !== null && sidebarDragCollapsedRef.current === false) paintSidebar(live)
+        })
       }
       return
     }
     cancelAnimationFrame(sidebarRafRef.current)
     sidebarRafRef.current = 0
+    armSidebar(false)
+    const open = sidebarColumn && sidebarDragCollapsedRef.current === false && !sidebarSnappingRef.current
     // Returning to the saved width is a React no-op, even if a different width is still on screen.
-    if (sidebarColumn && sidebarDragCollapsedRef.current === false && !sidebarSnappingRef.current && !next.collapsed)
-      paintSidebar(next.width, true)
+    if (open && !next.collapsed) paintSidebar(next.width, true)
+    // Shut on release: the next opening starts from the saved width, not from where this drag left the column.
+    if (open && next.collapsed) appShell.current?.style.setProperty('--sidebar-open-width', `${sidebarWidth}px`)
     sidebarDragCollapsedRef.current = null
     sidebarDragWidthRef.current = null
     setSidebarDrag(null)

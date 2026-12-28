@@ -599,7 +599,8 @@
 .session-list[data-project-drag] :is(.shelf-toggle, .device-select) {
   cursor: grabbing;
 }
-:is(.session-group, .device-section, .other-computer-project)[data-project-source] {
+/* Only the lifted heading fades: its sessions stay readable under the drop line. */
+:is(.session-group, .device-section, .other-computer-project)[data-project-source] > :is(.shelf-head, .device-head, .other-project-head) {
   opacity: 0.45;
 }
 .sidebar .device-section[data-project-source] > .device-head .device-select:focus-visible {
@@ -628,7 +629,8 @@
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 2;
+  /* Above the stage's frame, which the label crosses when dragged toward it. */
+  z-index: 8;
   max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;

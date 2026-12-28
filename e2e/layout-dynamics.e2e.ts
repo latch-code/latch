@@ -50,6 +50,95 @@ async function fits(page: Page, step: string): Promise<void> {
   expect({ step, clipped }).toEqual({ step, clipped: [] })
 }
 
+/** A project in a git repository with one finished session whose content is far wider than any window. */
+async function studio(host: Awaited<ReturnType<typeof startTestHost>>): Promise<{ sessionId: string }> {
+  const owner = await host.enroll({ listener: 'unix' })
+  await owner.confirmedJson('agents', {
+    method: 'POST',
+    body: { id: 'fake-agent', name: 'Fake Agent', command: process.execPath, args: [FAKE_ACP_AGENT] },
+  })
+  const project = join(host.root, 'studio')
+  await mkdir(project)
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+      cwd: project,
+      stdio: 'pipe',
+    })
+  git('init', '-q')
+  await writeFile(join(project, 'README.md'), '# studio\n')
+  git('add', '-A')
+  git('commit', '-qm', 'first')
+  expect((await owner.addFolders({ paths: [project] })).ok).toBe(true)
+  const workspaces = await owner.json<{ workspaces: Array<{ id: string; path: string }> }>('workspaces')
+  const workspaceId = workspaces.workspaces.find(item => item.path.endsWith('/studio'))!.id
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { harnessId: 'fake-agent', prompt: WIDE, requestId: randomUUID(), workspaceId },
+  })
+  await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, { timeout: 20_000 }).toBe('idle')
+  return { sessionId }
+}
+
+interface ShellFrame {
+  sidebar: string | null
+  held: boolean
+  arming: boolean
+  column: number
+  /** Top and height of each named part, so a part that moves up or down or changes height shows. */
+  parts: string
+}
+
+/** One entry per painted frame until the returned function is called: the shell's state and where the named parts sit. */
+async function recordFrames(page: Page, parts: string[]): Promise<() => Promise<ShellFrame[]>> {
+  await page.evaluate(selectors => {
+    const shell = document.querySelector<HTMLElement>('.app-shell')!
+    const column = document.querySelector<HTMLElement>('#session-navigation')!
+    const frames: ShellFrame[] = []
+    let recording = true
+    const frame = () => {
+      if (!recording) return
+      frames.push({
+        sidebar: shell.getAttribute('data-sidebar'),
+        held: shell.hasAttribute('data-resizing'),
+        arming: shell.hasAttribute('data-sidebar-arming'),
+        column: Math.round(column.getBoundingClientRect().width),
+        parts: selectors
+          .map(selector => {
+            const part = [...document.querySelectorAll<HTMLElement>(selector)].find(item => item.getClientRects().length > 0)
+            const box = part?.getBoundingClientRect()
+            return box ? `${Math.round(box.top)}/${Math.round(box.height)}` : '-'
+          })
+          .join(' '),
+      })
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+    Object.assign(window, {
+      stopShellFrames: () => {
+        recording = false
+        return frames
+      },
+    })
+  }, parts)
+  return () => page.evaluate(() => (window as unknown as { stopShellFrames: () => ShellFrame[] }).stopShellFrames())
+}
+
+/** Move the held pointer through the stops slowly enough for every frame to paint, resting at each one. */
+async function travel(page: Page, from: number, y: number, stops: number[]): Promise<void> {
+  let x = from
+  for (const stop of stops) {
+    for (let step = 1; step <= 8; step++) {
+      await page.mouse.move(x + ((stop - x) * step) / 8, y)
+      await page.waitForTimeout(16)
+    }
+    x = stop
+    await page.waitForTimeout(240)
+  }
+}
+
+/** Values in order with repeats folded, so [a, a, b, b, a] reads [a, b, a]. */
+const runs = <T>(values: T[]): T[] => values.filter((value, index) => index === 0 || value !== values[index - 1])
+
 async function drag(page: Page, selector: string, dx: number): Promise<void> {
   const box = (await page.locator(selector).boundingBox())!
   const x = box.x + box.width / 2,
@@ -65,30 +154,7 @@ test('dragging both panes to their extremes and resizing the window never pushes
   const host = await startTestHost({ uiDir: resolve('dist/web') }),
     browser = await chromium.launch(browserLaunchOptions())
   try {
-    const owner = await host.enroll({ listener: 'unix' })
-    await owner.confirmedJson('agents', {
-      method: 'POST',
-      body: { id: 'fake-agent', name: 'Fake Agent', command: process.execPath, args: [FAKE_ACP_AGENT] },
-    })
-    const project = join(host.root, 'studio')
-    await mkdir(project)
-    const git = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
-        cwd: project,
-        stdio: 'pipe',
-      })
-    git('init', '-q')
-    await writeFile(join(project, 'README.md'), '# studio\n')
-    git('add', '-A')
-    git('commit', '-qm', 'first')
-    expect((await owner.addFolders({ paths: [project] })).ok).toBe(true)
-    const workspaces = await owner.json<{ workspaces: Array<{ id: string; path: string }> }>('workspaces')
-    const workspaceId = workspaces.workspaces.find(item => item.path.endsWith('/studio'))!.id
-    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
-      method: 'POST',
-      body: { harnessId: 'fake-agent', prompt: WIDE, requestId: randomUUID(), workspaceId },
-    })
-    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, { timeout: 20_000 }).toBe('idle')
+    const { sessionId } = await studio(host)
 
     for (const colorScheme of ['light', 'dark'] as const) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' }),
@@ -178,3 +244,59 @@ test('dragging both panes to their extremes and resizing the window never pushes
     await host.close()
   }
 }, 240_000)
+
+test('a held sidebar edge never moves the page up or down, and past the snap point the column shuts on release in one frame', async () => {
+  const host = await startTestHost({ uiDir: resolve('dist/web') }),
+    browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const { sessionId } = await studio(host)
+    // Motion on: a part that slides into place late is what this case is for.
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' }),
+      page = await context.newPage()
+    await enrollBrowser(page, host, { name: '拖拽' })
+    await page.locator(`[data-task-id="${sessionId}"]`).first().click()
+    await page.locator('.transcript').filter({ visible: true }).waitFor()
+    await settleShell(page)
+    const shell = page.locator('.app-shell'),
+      column = page.locator('#session-navigation')
+    const open = (await column.boundingBox())!.width
+    const session = ['main.workspace .topbar', '.transcript', '.composer']
+
+    const box = (await page.locator('.sidebar-resize').boundingBox())!
+    const x = box.x + box.width / 2,
+      y = box.y + 200
+    let stop = await recordFrames(page, session)
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // To the minimum, past the snap point, back above it, past it again, and let go there.
+    await travel(page, x, y, [x - 44, x - 150, x - 60, x - 160])
+    const held = (await stop()).filter(frame => frame.held)
+    expect(held.length).toBeGreaterThan(20)
+    expect(runs(held.map(frame => frame.parts))).toHaveLength(1)
+    expect(runs(held.map(frame => frame.sidebar))).toEqual(['open'])
+    expect(Math.min(...held.map(frame => frame.column))).toBe(220)
+    expect(runs(held.map(frame => frame.arming))).toEqual([false, true, false, true])
+
+    stop = await recordFrames(page, session)
+    await page.mouse.up()
+    await expect.poll(() => shell.getAttribute('data-sidebar')).toBe('collapsed')
+    await page.waitForTimeout(400)
+    const shut = await stop()
+    // Either the frame before the release or the settled one: nothing in between.
+    expect(runs(shut.map(frame => `${frame.column} ${frame.parts}`)).length).toBeLessThanOrEqual(2)
+    expect(shut.at(-1)).toMatchObject({ sidebar: 'collapsed', held: false, arming: false })
+
+    stop = await recordFrames(page, session)
+    await page.getByRole('button', { name: '展开侧栏', exact: true }).filter({ visible: true }).first().click()
+    await expect.poll(() => shell.getAttribute('data-sidebar')).toBe('open')
+    await page.waitForTimeout(400)
+    const reopened = await stop()
+    expect(runs(reopened.map(frame => `${frame.column} ${frame.parts}`)).length).toBeLessThanOrEqual(2)
+    // The width it had before the drag, not the minimum the drag passed through.
+    expect(reopened.at(-1)).toMatchObject({ sidebar: 'open', column: open, parts: held[0]!.parts })
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 120_000)
