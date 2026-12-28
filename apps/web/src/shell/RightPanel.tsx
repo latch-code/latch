@@ -471,6 +471,24 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       deviceId={snapshot.device.id}
       detail={access.scopes.has('view') ? current : null}
       onFileView={fileTabs.view}
+      onSelectHistory={file => {
+        const latest = file.entries.at(-1)
+        const diffIndex = latest ? Number(latest.id.slice(latest.toolId.length + 1)) : 0
+        const canPreview = Boolean(file.root) && catalog?.features?.filePreview === true
+        fileTabs.open(file.target, {
+          ...(latest
+            ? {
+                diffFocus: {
+                  entryId: latest.id,
+                  messageId: latest.toolId,
+                  diffIndex: Number.isFinite(diffIndex) ? diffIndex : 0,
+                  nonce: Date.now(),
+                },
+              }
+            : {}),
+          recordedOnly: !canPreview,
+        })
+      }}
       onCloseFile={id => {
         const last = fileTabs.tabs.length === 1 && panelShown.tabs.length === 0
         fileTabs.close(id, () => {

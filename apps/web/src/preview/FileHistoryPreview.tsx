@@ -24,6 +24,7 @@ const HISTORY_COPY = defineCopy(
     split: '左右对照',
     wrap: '自动换行',
     locateInChat: '在对话中定位',
+    outsideFolder: '在文件夹之外',
     toolEdits: (n: number) => `${n} 次工具修改`,
     files: '改动的文件',
     noneThisRun: '这个文件在本轮没有修改。可以切换历史查看之前的改动。',
@@ -43,6 +44,7 @@ const HISTORY_COPY = defineCopy(
     split: 'Side by side',
     wrap: 'Wrap lines',
     locateInChat: 'Locate in conversation',
+    outsideFolder: 'Outside folder',
     toolEdits: (n: number) => plural(n, { one: '1 tool edit', other: '{n} tool edits' }),
     files: 'Changed files',
     noneThisRun: 'No edits to this file in this run. Switch to History to see earlier changes.',
@@ -59,6 +61,7 @@ export function FileHistoryPreview({
   expanded = false,
   focus,
   onPreview,
+  onSelectHistory,
   onExpand,
   onRevealTool,
 }: {
@@ -68,6 +71,7 @@ export function FileHistoryPreview({
   expanded?: boolean
   focus?: FileDiffFocus
   onPreview?: (() => void) | undefined
+  onSelectHistory?: ((file: FileHistory) => void) | undefined
   onExpand(): void
   onRevealTool?: ((messageId: string) => void) | undefined
 }) {
@@ -123,6 +127,7 @@ export function FileHistoryPreview({
           </strong>
         </span>
         <span className="file-preview-actions">
+          {history && !history.root && <span className="file-preview-updated">{HISTORY_COPY.outsideFolder}</span>}
           {history && <span className="file-preview-updated">{HISTORY_COPY.toolEdits(entries.length)}</span>}
           {onPreview && (
             <Button size="xs" variant="ghost" onClick={onPreview}>
@@ -193,10 +198,11 @@ export function FileHistoryPreview({
                   variant="ghost"
                   size="sm"
                   aria-current={file.root === history.root && file.path === history.path ? 'true' : undefined}
-                  title={`${file.folder} / ${file.path}`}
+                  title={file.folder ? `${file.folder} / ${file.path}` : file.path}
                   onClick={() => {
                     setLimit(5)
-                    openFile?.(file.target)
+                    if (onSelectHistory) onSelectHistory(file)
+                    else openFile?.(file.target)
                   }}>
                   <Icon icon={FileCode2} size={14} />
                   <span>
@@ -204,7 +210,7 @@ export function FileHistoryPreview({
                       <VisibleText text={file.path.split('/').at(-1) ?? file.path} />
                     </strong>
                     <small>
-                      <VisibleText text={`${file.folder} / ${file.path}`} />
+                      <VisibleText text={file.folder ? `${file.folder} / ${file.path}` : HISTORY_COPY.outsideFolder} />
                     </small>
                   </span>
                 </Button>
