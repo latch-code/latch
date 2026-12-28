@@ -354,7 +354,7 @@ const ProjectHeading = memo(function ProjectHeading({
           data-folded={folded ? '' : undefined}
           data-active={selected ? '' : undefined}>
           <button type="button" className="project-fold" aria-expanded={!folded} aria-label={COPY.fold(name)} onClick={onFold}>
-            <ChevronRightGlyph size={12} aria-hidden="true" />
+            <ChevronRightGlyph className="project-fold-icon" size={12} aria-hidden="true" />
           </button>
           <Tooltip content={hint}>
             <button
@@ -365,9 +365,7 @@ const ProjectHeading = memo(function ProjectHeading({
               aria-description={lead}
               onClick={open}
               {...reorder}>
-              <span className="project-grip" title={COPY.reorder}>
-                {icon}
-              </span>
+              <span className="project-grip">{icon}</span>
               <span ref={labelRef} className="shelf-label">
                 <VisibleText text={rawName} />
               </span>
@@ -410,15 +408,7 @@ const ProjectHeading = memo(function ProjectHeading({
         <ShelfHead
           className="project-group-heading"
           reorder={reorder}
-          lead={
-            reorder ? (
-              <span className="project-grip" title={COPY.reorder}>
-                {icon}
-              </span>
-            ) : (
-              icon
-            )
-          }
+          lead={reorder ? <span className="project-grip">{icon}</span> : icon}
           folded={folded}
           onFold={onFold}
           count={folded ? count : undefined}
@@ -594,7 +584,7 @@ export function ProjectChildren({ id, withRooms = true }: { id: string; withRoom
             ) : running ? (
               <FoldMark mark="running" />
             ) : null}
-            <ChevronRightGlyph size={12} aria-hidden="true" />
+            <ChevronRightGlyph className="project-fold-icon" size={12} aria-hidden="true" />
           </button>
           {expanded
             && row.work.map(item => (

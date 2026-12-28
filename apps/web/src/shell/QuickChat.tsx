@@ -22,7 +22,7 @@ const Current = createContext<
       peer: CustomAgentSummary
       peers: Peers
       pick: (id: string) => void
-      close: () => void
+      close: (restoreFocus?: boolean) => void
     }
   | undefined
 >(undefined)
@@ -62,9 +62,9 @@ export function QuickChatProvider({ shell, children }: { shell: ShellState; chil
   // The Host briefly withholds its roster while committing a first message. Hide the body but keep its seat.
   const removed = !!(snapshot.customAgents && snapshot.agentChats && !current)
   if (seat && (seat.scope !== scope || (seat.open && (!visible || removed)))) setSeat(undefined)
-  const close = useStableCallback(() => {
+  const close = useStableCallback((restoreFocus = true) => {
     setSeat(old => old && { ...old, open: false })
-    if (opener.current?.isConnected) opener.current.focus({ preventScroll: true })
+    if (restoreFocus && opener.current?.isConnected) opener.current.focus({ preventScroll: true })
   })
   const pick = useStableCallback((owner: string) => setSeat({ scope, owner, open: true }))
   const toggle = useStableCallback((owner?: string) => {

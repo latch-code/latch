@@ -1436,8 +1436,8 @@ export function roomTextAddress(
   paused: boolean,
   speakingLocalIds: string,
 ): Pick<AgentRoomPost, 'plan' | 'postOnly'> | undefined {
-  const { mentions, ambiguous, unknown, directs, parallel } = recipients
-  if (!text.trim() || ambiguous || unknown || directs.length) return undefined
+  const { mentions, ambiguous, unknown, directs, parallel, pinned } = recipients
+  if (!text.trim() || ambiguous || unknown || directs.length || pinned) return undefined
   const audience = members.map(member => member.agentId)
   const scope = { audience, workspaceId: workspaceId ?? null }
   if (!mentions.length) return { postOnly: scope }

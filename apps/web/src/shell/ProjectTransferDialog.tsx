@@ -65,15 +65,28 @@ function prefill(value: string) {
   if (looksSecret(value) || hasLocalPath(value)) return ''
   return Array.from(value.trim()).slice(0, 480).join('')
 }
+function suggestProposalTitle(value: string) {
+  const cleaned = prefill(value)
+    .replace(/^(@\S+\s*)+/u, '')
+    .split(/[\r\n]+/u)[0]
+    ?.replace(/\s+/gu, ' ')
+    .trim()
+  if (!cleaned) return ''
+  const clause = cleaned.split(/[。！？；!?;]/u)[0]?.trim() || cleaned
+  return Array.from(clause).slice(0, 42).join('')
+}
+
 export default function ProjectTransferDialog({
   shell,
   source,
   close,
+  onNavigate,
   transferred,
 }: {
   shell: ShellState
   source: TransferSource
   close: () => void
+  onNavigate?: () => void
   transferred: (target: TransferTarget) => void
 }) {
   const room = 'roomId' in source
@@ -90,17 +103,7 @@ export default function ProjectTransferDialog({
   const [fresh, setFresh] = useState<Pick<Message, 'id' | 'text'>>()
   const [error, fail] = useState('')
   const [edit, write] = useState<string>()
-  const [title, setTitle] = useState(() =>
-    room
-      ? Array.from(
-          prefill(source.text)
-            .replace(/^(@\S+\s*)+/u, '')
-            .replace(/\s+/gu, ' '),
-        )
-          .slice(0, 42)
-          .join('')
-      : '',
-  )
+  const [title, setTitle] = useState(() => (room ? suggestProposalTitle(source.text) : ''))
   const [saved, save] = useState<TransferTarget>()
   const messageId = source.messageId ?? fresh?.id
   const text = edit ?? prefill(source.text ?? fresh?.text ?? '')
@@ -141,6 +144,7 @@ export default function ProjectTransferDialog({
       return
     }
     close()
+    onNavigate?.()
     shell.showProject(entry.projectId, entry.record)
   }
   if (saved)
@@ -177,7 +181,7 @@ export default function ProjectTransferDialog({
         save(entry)
         transferred(entry)
       }}>
-      <div className="pl-form" data-secure="">
+      <div className="pl-form" data-lock="">
         <label>
           {C.project}
           <select

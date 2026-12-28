@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { ArrowUp, Expand, X } from 'lucide-react'
 import { Button, IconButton, Modal, ValuePicker } from '@latch-code/ui'
 import type { CustomAgentSummary, TaskDetail, TaskSummary } from '@latch-code/protocol'
@@ -16,7 +16,7 @@ import { defineCopy } from '../core/i18n.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { hasAttachmentTray } from '../hooks/useAttachments.ts'
-import { TransferAction, TransferSession } from './ProjectTransfer.tsx'
+import { TransferAction, TransferDismiss, TransferSession } from './ProjectTransfer.tsx'
 import { useWorkbenchSession } from './useWorkbenchEvidence.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import '../styles/lazy/quick-chat.css'
@@ -79,24 +79,52 @@ interface Props {
   peer: CustomAgentSummary
   peers: readonly CustomAgentSummary[]
   pick: (id: string) => void
-  close: () => void
+  close: (restoreFocus?: boolean) => void
 }
 
 export default function QuickChatPanel({ quick, check, shell, peer, peers, pick, close }: Props) {
-  const { appShell, route } = shell
+  const { appShell, route, setQuickChatDocked } = shell
   const projectSide = shell.inlinePanelWidth
   const docked =
     !shell.phone
     && !shell.layer
     && (route.projectId ? shell.windowWidth - shell.panelLeft - projectSide : shell.conversationWidth) >= CONVERSATION_MIN + 352
     && shell.placement?.kind !== 'sheet'
-  useBackLayer(shell.phone, close)
+  const initialFocus = useRef(true)
+  useBackLayer(shell.phone, () => close())
   useLayoutEffect(() => {
     const host = appShell.current
-    if (!host || !docked) return
+    setQuickChatDocked(docked)
+    if (!host || !docked) return () => setQuickChatDocked(false)
     host.setAttribute('data-quick-chat', '')
-    return () => host.removeAttribute('data-quick-chat')
-  }, [appShell, docked])
+    return () => {
+      host.removeAttribute('data-quick-chat')
+      setQuickChatDocked(false)
+    }
+  }, [appShell, docked, setQuickChatDocked])
+  useEffect(() => {
+    if (!docked) return
+    const onEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape'
+        || event.defaultPrevented
+        || event.isComposing
+        || event.keyCode === 229
+        || document.querySelector('dialog[open],:popover-open:not([role=tooltip])')
+      )
+        return
+      if (event.target instanceof HTMLElement && event.target.closest('.quick-chat')) {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      } else if (!shell.access.scopes.has('run') || shell.coarse) {
+        event.preventDefault()
+        close()
+      }
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [docked, close, shell.access.scopes, shell.coarse])
   const { snapshot } = shell
   const slot = personalChat(snapshot, peer.id)
   const task = slot?.state === 'ready' ? agentIndex(snapshot).tasks.get(slot.sessionId) : undefined
@@ -113,7 +141,7 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
   const full = () => {
     const { text } = quick.read(peer.id)
     const revision = quick.revision()
-    close()
+    close(false)
     if (
       text.trim()
       && shell.connection === 'connected'
@@ -145,7 +173,7 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
             </small>
           </div>
           <IconButton size="sm" label={C.full} icon={Expand} onClick={full} />
-          <IconButton size="sm" label={C.close} icon={X} onClick={close} />
+          <IconButton size="sm" label={C.close} icon={X} onClick={() => close()} />
         </div>
         {peers.length > 1
           && (peers.length > 5 ? (
@@ -155,12 +183,23 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
               label={C.peers}
               value={peer.id}
               options={peers.map(agent => ({ value: agent.id, label: escapeHiddenCharacters(agent.name) }))}
-              onValueChange={pick}
+              onValueChange={id => {
+                initialFocus.current = true
+                pick(id)
+              }}
             />
           ) : (
             <div className="qc-peers" role="group" aria-label={C.peers}>
               {peers.map(agent => (
-                <button type="button" key={agent.id} onClick={() => pick(agent.id)} aria-pressed={agent.id === peer.id}>
+                <button
+                  type="button"
+                  key={agent.id}
+                  onClick={e => {
+                    // Pointer switch moves focus to the input; keyboard switch keeps focus on the peer strip.
+                    initialFocus.current = e.detail > 0
+                    pick(agent.id)
+                  }}
+                  aria-pressed={agent.id === peer.id}>
                   <AgentAvatar avatar={agent.avatar} size={18} still />
                   <span>
                     <VisibleText text={agent.name} />
@@ -178,15 +217,18 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
         peer={peer}
         task={ready}
         full={full}
+        initialFocus={initialFocus}
       />
     </>
   )
   if (!docked)
     return (
-      <Modal variant="page" label={C.title} onClose={close} className="qc-sheet">
-        <div className="quick-chat" data-area="rightpane">
-          {body}
-        </div>
+      <Modal variant="page" label={C.title} onClose={() => close()} className="qc-sheet">
+        <TransferDismiss.Provider value={() => close(false)}>
+          <div className="quick-chat" data-area="rightpane">
+            {body}
+          </div>
+        </TransferDismiss.Provider>
       </Modal>
     )
   return (
@@ -252,6 +294,11 @@ const Messages = memo(function Messages({ detail, name }: { detail: TaskDetail; 
         ))}
         {detail.liveText && (
           <article className="qc-message">
+            <div className="qc-author">
+              <strong>
+                <VisibleText text={name} />
+              </strong>
+            </div>
             <div className="qc-text">
               <VisibleText text={detail.liveText.slice(-QUICK_CHAT_PREVIEW)} />
             </div>
@@ -372,11 +419,13 @@ function Chat({
   task,
   peer,
   full,
+  initialFocus,
 }: Pick<Props, 'quick' | 'check'> & {
   shell: ShellState
   task: TaskSummary | undefined
   peer: CustomAgentSummary
   full: () => void
+  initialFocus: { current: boolean }
 }) {
   const { snapshot, submission, delegation, firstChatDrafts: drafts } = shell
   const owner = peer.id
@@ -411,8 +460,10 @@ function Chat({
                   ? C.busy
                   : ''
   useLayoutEffect(() => {
+    if (!initialFocus.current) return
+    initialFocus.current = false
     if (!shell.coarse) input.current?.focus({ preventScroll: true })
-  }, [shell.coarse])
+  }, [shell.coarse, initialFocus])
   const send = async () => {
     if (reason || hasAttachmentTray(shell.api, session ?? 'topic:' + owner)) return
     const claim = quick.begin(owner, session)
@@ -476,13 +527,22 @@ function Chat({
                   || event.defaultPrevented
                 )
                   return
-                if (shell.preferences.sendKey === 'mod-enter' && !event.metaKey && !event.ctrlKey) return
+                if ((shell.preferences.sendKey === 'mod-enter' || shell.coarse) && !event.metaKey && !event.ctrlKey) return
                 event.preventDefault()
                 event.stopPropagation()
                 if (!event.repeat) void send()
               }}
             />
-            <IconButton type="submit" label={C.send} icon={ArrowUp} size="sm" round busy={!!active} disabled={!text.trim() || !!reason} />
+            <IconButton
+              type="submit"
+              label={C.send}
+              tooltip={reason || undefined}
+              icon={ArrowUp}
+              size="sm"
+              round
+              busy={!!active}
+              disabled={!text.trim() || !!reason}
+            />
           </form>
         )}
       </div>

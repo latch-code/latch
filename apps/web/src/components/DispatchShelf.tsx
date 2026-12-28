@@ -217,7 +217,7 @@ function DispatchList({ id, work, open }: { id: string; work: WorkItemSummary[];
             <span>
               {COPY.returned} · {formatNumber(returned.length)}
             </span>
-            <ChevronRightGlyph size={12} aria-hidden />
+            <ChevronRightGlyph className="project-fold-icon" size={12} aria-hidden />
           </button>
           {expanded && returned.map(card)}
         </>

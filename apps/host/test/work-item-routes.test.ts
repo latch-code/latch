@@ -964,7 +964,7 @@ it('binds project acceptance to a fresh decision, a distinct reviewer and the ex
   })
   await owner.json('tasks/' + sessionId + '/prompt', {
     method: 'POST',
-    body: { requestId: randomUUID(), prompt: '[D-01] ' + decision.choice + ' and check both devices' },
+    body: { requestId: randomUUID(), prompt: 'Check both devices after rework without repeating the decision text' },
   })
   await settle()
   expect((await get()).proof?.checks[0]?.status).toBe('needed')
@@ -978,5 +978,9 @@ it('binds project acceptance to a fresh decision, a distinct reviewer and the ex
   expect((await post('review', final)).status).toBe(200)
   decision.goal = 'Updated goal'
   expect((await get()).proof?.history.at(-1)?.batch).toMatchObject({ version: 2, decision: { id: 'D-01', goal: 'One message only' } })
+  // Reopening an accepted item must wait for a fresh revision run rather than re-bundling R2 runs into R3.
+  const currentRevision = (await owner.json<WorkItemAnswer>(path)).item.revision
+  expect((await owner.request(path, { method: 'PATCH', body: { baseRevision: currentRevision, closed: false } })).status).toBe(200)
+  expect((await get()).proof).toMatchObject({ version: 3, waitingFor: 'revision' })
   expect((await items(owner)).find(entry => entry.id === item.id)).not.toHaveProperty('proofHistory')
 })

@@ -5,7 +5,7 @@ import { defineCopy } from '../core/i18n.ts'
 import { currentShell } from '../core/shell.ts'
 import { ShortcutCaps } from '../settings/shortcutCaps.tsx'
 import { shortcutRows } from '../workbenchShortcuts.ts'
-import { useCoarsePointer } from '../breakpoints.ts'
+import { useCoarsePointer, useViewport } from '../breakpoints.ts'
 import { usePreferences } from '../preferences.ts'
 
 const OVERLAY_COPY = defineCopy(
@@ -47,11 +47,12 @@ export function ShortcutsOverlay({
   useShortcutBindings()
   const { followUpDefault, sendKey, classicNavigation } = usePreferences()
   const coarse = useCoarsePointer()
+  const viewport = useViewport()
   const [query, setQuery] = useState('')
   const needle = query.trim().toLocaleLowerCase()
   const rows = [
     ...shortcutRows(currentShell() !== null, undefined, { spaces, followUpDefault, sendKey, coarse }),
-    ...(!classicNavigation && window.innerWidth >= 1024
+    ...(!classicNavigation && viewport === 'desktop'
       ? [
           { id: 'recent-visits', label: OVERLAY_COPY.recent, keys: currentShell() ? '⌥⇧H' : 'Alt Shift H' },
           { id: 'cycle-areas', label: OVERLAY_COPY.focus, keys: 'F6' },

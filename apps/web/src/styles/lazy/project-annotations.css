@@ -33,12 +33,15 @@
     min-width: 0;
   }
   .pj-annotated-diff .diff-line {
-    /* Secure diffs show both line numbers on wide screens. The note button sizes its own track. */
+    /* Show both line numbers on wide screens. The note button sizes its own track. */
     grid-template-columns: 4ch 4ch auto 2ch minmax(0, 1fr);
     align-items: baseline;
     padding-inline: var(--sp-4);
     line-height: var(--lh-code);
     white-space: pre-wrap;
+  }
+  .pj-annotated-diff .diff-ln-one {
+    display: none;
   }
   .pj-annotated-diff .diff-ln {
     white-space: nowrap;
@@ -76,6 +79,16 @@
     font-size: var(--fs-ui);
     line-height: var(--lh-ui-para);
   }
+  .pj-annotation textarea {
+    width: 100%;
+    resize: vertical;
+    font: inherit;
+    padding: var(--sp-8) var(--sp-10);
+    color: var(--ink);
+    border-radius: var(--r-6);
+    border: 1px solid var(--line-strong);
+    background: var(--canvas);
+  }
   .pj-annotation p {
     white-space: pre-wrap;
   }
@@ -87,13 +100,21 @@
     .pj-annotated-diff .diff-line {
       grid-template-columns: 4ch auto 2ch minmax(0, 1fr);
     }
+    .pj-annotated-diff .diff-ln-old,
+    .pj-annotated-diff .diff-ln-new {
+      display: none;
+    }
+    .pj-annotated-diff .diff-ln-one {
+      display: block;
+    }
   }
   @media (pointer: coarse) {
     .pj-add-note {
       width: 44px;
       height: 44px;
     }
-    .pj-annotations select {
+    .pj-annotations select,
+    .pj-annotation textarea {
       min-height: 44px;
       font-size: var(--fs-input);
     }

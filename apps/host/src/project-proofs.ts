@@ -103,6 +103,10 @@ function sourceEvidence(detail: TaskDetail, projectId: string, decision: Project
   const { summary: task, messages } = detail
   const user = messages.findLast(m => m.role === 'user' && !m.steered)
   const reply = reviewedReply(detail)
+  const marker = '[' + decision.id + '] ' + decision.choice
+  const carriesDecision = messages.some(
+    m => m.role === 'user' && !m.steered && Date.parse(m.createdAt ?? task.updatedAt) >= decision.decidedAt && m.text.includes(marker),
+  )
   if (
     !user
     || !reply
@@ -116,7 +120,7 @@ function sourceEvidence(detail: TaskDetail, projectId: string, decision: Project
     || detail.queue?.length
     || (task.runEnd?.unknownResultCount ?? task.runEnd?.unknownResults?.length ?? 0) > 0
     || !(Date.parse(user.createdAt ?? task.updatedAt) >= decision.decidedAt)
-    || !user.text.includes('[' + decision.id + '] ' + decision.choice)
+    || !carriesDecision
   )
     return undefined
   return {
@@ -256,7 +260,7 @@ export async function readProjectProof(
   }
   const previous = log.at(-1)
   if (
-    previous?.reason
+    previous
     && !sources.some(source => !previous.batch.sources.some(old => old.sessionId === source.sessionId && old.runId === source.runId))
   ) {
     proof.waitingFor = 'revision'

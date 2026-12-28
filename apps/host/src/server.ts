@@ -5011,6 +5011,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ]
         },
         projectContexts: () => projectCoordinators.export(),
+        projectLedgers: () => projectLedger.export(),
         workItems: () =>
           workItems.list().map(item => ({
             id: item.id,
@@ -5022,6 +5023,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             createdAt: item.createdAt,
             updatedAt: item.updatedAt,
             sessionIds: item.sessionIds,
+            ...(item.proofHistory?.length
+              ? {
+                  proofHistory: item.proofHistory.map(entry => ({
+                    outcome: entry.reason ? ('reworked' as const) : ('accepted' as const),
+                    at: entry.at,
+                    version: entry.batch.version,
+                    patchHash: entry.batch.patchHash,
+                    ...(entry.reason ? { reason: entry.reason } : {}),
+                  })),
+                }
+              : {}),
             posts: (workThreads.get(item.id)?.posts ?? []).map(post => ({
               at: post.at,
               text: post.text,
@@ -15161,11 +15173,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const selected = chosen.roles[index + 1]!
           const resolved = approvedProfiles.resolve(selected.profile, role)
           const helper = linked[index]
+          const helperPractice = helper ? projectGovernance.pin(parsed.projectId, helper.id) : undefined
           const basePrompt = selected.goal ?? taskOverrides.get(role.id)?.prompt ?? parsed.goal
           const linkedInstructions =
             helper?.instructions && !looksSecret(helper.instructions) && redactKnownSecrets(helper.instructions) === helper.instructions
-              ? `角色绑定的工作指令（${helper.name}）：\n${helper.instructions}\n\n`
-              : ''
+              ? `角色绑定的工作指令（${helper.name}）：\n${helper.instructions}${
+                  helperPractice ? `\n本项目技能规则 v${helperPractice.version}：${helperPractice.rule}` : ''
+                }\n\n`
+              : helperPractice
+                ? `本项目技能规则 v${helperPractice.version}：${helperPractice.rule}\n\n`
+                : ''
           const promptText = `${linkedInstructions}${basePrompt}`.slice(0, TEAM_LIMITS.promptChars)
           const firstLine = basePrompt.split(/\r?\n/u)[0]?.trim() || role.name
           const title = `${role.name}：${firstLine}`.slice(0, TEAM_LIMITS.titleChars)
@@ -15188,6 +15205,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         startingPresetRequests.add(handoffRequestId)
         try {
           const leadRequirements = `你是本次按团队编制「${preset.name}」派出的带队会话。团队成员已在各自独立工作树中并行开始，请先简短确认已知晓以下总目标（不要自己修改项目文件），等所有成员交回结果后再按验收要求核对并输出最终汇总：\n\n${parsed.goal}`
+          const leadDecision =
+            parsed.workItemId
+            && (() => {
+              const row = projectCoordinators.get(parsed.projectId)
+              const active = row ? projectLedger.decision(parsed.projectId, parsed.workItemId, row) : undefined
+              return active ? `[${active.id}] ${active.choice}` : undefined
+            })()
           const { value: handoff } = await consultationTurns.prompt(undefined, () =>
             handoffs.create(
               caller,
@@ -15205,7 +15229,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 materials: [],
                 requirements: withPractice(leadRequirements),
                 ...(acceptance ? { acceptance } : {}),
-                decisions: [],
+                decisions: leadDecision ? [leadDecision] : [],
                 returnScope: chosen.returnScope,
               },
               undefined,
@@ -15270,6 +15294,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!uniqueProjects.has(projectId)) uniqueProjects.set(projectId, await dispatchProject(projectId))
       const projects = inputs.map(input => uniqueProjects.get(input.projectId)!)
       const peers = consultations.length ? prepareConsultations(sessionId, runId, signal, consultations) : undefined
+      const resolvedDecisions = inputs.map(input => {
+        const list = [...(input.decisions ?? [])]
+        const workItemId = input.workItemId
+        if (workItemId) {
+          const row = projectCoordinators.get(input.projectId)
+          const active = row ? projectLedger.decision(input.projectId, workItemId, row) : undefined
+          if (active) {
+            const line = `[${active.id}] ${active.choice}`
+            if (!list.some(entry => entry.includes(line))) list.unshift(line)
+          }
+        }
+        return list
+      })
       const tasks: DispatchTask[] = inputs.map((input, index) => {
         const project = projects[index]!
         if (input.acceptance && looksSecret(input.acceptance)) throw new AppError(422, 'dispatch-secret', '验收标准不能包含密钥或凭据。')
@@ -15300,7 +15337,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             [
               withPractice(input.requirements),
               ...(input.acceptance ? [`验收标准：${input.acceptance}`] : []),
-              ...(input.decisions ?? []),
+              ...resolvedDecisions[index]!,
             ].join('\n'),
           ),
           worktreeSupported: project.worktreeSupported,
@@ -15342,7 +15379,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               materials: [],
               requirements: withPractice(input.requirements),
               ...(input.acceptance ? { acceptance: input.acceptance } : {}),
-              decisions: input.decisions ?? [],
+              decisions: resolvedDecisions[i]!,
               returnScope: task.returnScope,
             },
             undefined,
@@ -22004,9 +22041,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               privateLead: !!input.customAgentId,
             })
           : undefined
+        const startPracticeOwner = customAgentId ?? roomMemberStart?.agentId
+        const startPracticeProject =
+          (chosen ? workspaceId : undefined) ?? (roomMemberStart ? agentRooms.get(roomMemberStart.roomId)?.workspaceId : undefined)
+        const startPractice =
+          startPracticeProject && startPracticeProject !== 'default' && startPracticeOwner
+            ? projectGovernance.pin(startPracticeProject, startPracticeOwner)
+            : undefined
+        const startPracticeGuide = startPractice ? `本项目技能规则 v${startPractice.version}：${startPractice.rule}` : undefined
         const turnGuide = auto
           ? automaticTeamGuide(auto)
-          : [originalGuide, codeContext === undefined ? undefined : CODE_CONTEXT_GUIDE].filter(Boolean).join('\n\n')
+          : [
+              originalGuide,
+              startPracticeGuide && !originalGuide?.includes(startPracticeGuide) ? startPracticeGuide : undefined,
+              codeContext === undefined ? undefined : CODE_CONTEXT_GUIDE,
+            ]
+              .filter(Boolean)
+              .join('\n\n')
         const forkFolder =
           !chosen && !customAgentId && fork?.source.workspaceId === 'default' && fork.source.sessionFolder && mode === 'agent'
             ? fork.source.cwd
@@ -23063,7 +23114,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       try {
         authorizeDispatch()
         const historyOwner = sessionOwner(id)
-        const turnGuide = [splitGuide, writers.guide, codeContext === undefined ? undefined : CODE_CONTEXT_GUIDE]
+        const roomMember = roomMembershipForTurn(id)
+        const turnPracticeOwner = historyOwner ?? roomMember?.agentId ?? hub!.projectCoordinatorOf(id)?.agentId
+        const hubProject = hub!.projectOf(id)
+        const turnPracticeProject =
+          (hubProject && hubProject !== 'default' ? hubProject : undefined)
+          ?? (roomMember ? agentRooms.get(roomMember.roomId)?.workspaceId : undefined)
+        const turnPractice =
+          turnPracticeProject && turnPracticeProject !== 'default' && turnPracticeOwner
+            ? projectGovernance.pin(turnPracticeProject, turnPracticeOwner)
+            : undefined
+        const turnPracticeGuide = turnPractice ? `本项目技能规则 v${turnPractice.version}：${turnPractice.rule}` : undefined
+        const turnGuide = [
+          splitGuide,
+          writers.guide,
+          !auto && turnPracticeGuide && !writers.guide?.includes(turnPracticeGuide) ? turnPracticeGuide : undefined,
+          codeContext === undefined ? undefined : CODE_CONTEXT_GUIDE,
+        ]
           .filter(Boolean)
           .join('\n\n')
         const directPersonalInput =

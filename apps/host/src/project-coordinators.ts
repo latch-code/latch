@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import {
   CUSTOM_AGENT_ID,
   GENERAL_AGENT_ID,
@@ -203,7 +203,7 @@ function mutate(row: ProjectRecord, change: Change, at: number): ProjectChangeOp
   if (current?.starting) throw startPending()
   if (change.kind === 'memory-add') {
     const { text, outsideMemory } = change.input
-    if (looksSecret(text)) throw secret()
+    if (looksSecret(text) || redactKnownSecrets(text) !== text) throw secret()
     if (
       row.memories.length >= PROJECT_CONTEXT_LIMITS.memories
       || row.memories.reduce((bytes, m) => bytes + Buffer.byteLength(m.text), Buffer.byteLength(text)) > PROJECT_CONTEXT_LIMITS.memoryBytes
@@ -233,7 +233,7 @@ function mutate(row: ProjectRecord, change: Change, at: number): ProjectChangeOp
   }
   const input = change.input
   if (input.goal !== undefined) {
-    if (looksSecret(input.goal)) throw secret()
+    if (looksSecret(input.goal) || redactKnownSecrets(input.goal) !== input.goal) throw secret()
     const owner = privateOwner(row)
     if (owner) row.privateGoals = { ...row.privateGoals, [owner]: input.goal }
     else if (input.goal) row.goal = input.goal

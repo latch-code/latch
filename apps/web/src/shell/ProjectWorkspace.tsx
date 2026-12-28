@@ -12,7 +12,7 @@ import type { WorkspaceInfo } from '@latch-code/protocol'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useVisualViewportFit } from '../hooks/useVisualViewportFit.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { currentShell } from '../core/shell.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
@@ -51,6 +51,8 @@ const COPY = defineCopy(
     proofFacet: '交付验收',
     rulesFacet: '约定',
     govFacet: '环境与治理',
+    roomDecisionWait: '讨论室有待拍板的问题',
+    govWait: '治理设置有待处理提醒',
     project: '项目工作台',
     lead: '统筹',
     start: '开始',
@@ -109,6 +111,8 @@ const COPY = defineCopy(
     proofFacet: 'Delivery',
     rulesFacet: 'Memory',
     govFacet: 'Governance',
+    roomDecisionWait: 'A room discussion needs your decision',
+    govWait: 'Project safeguards need attention',
     project: 'Project workspace',
     lead: 'Lead',
     start: 'Start',
@@ -244,7 +248,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const [revealed, setRevealed] = useState(!!route.projectItemId && !routeRecord)
   const [compose, setCompose] = useState<{ mode: NewMode; since: ShellState['submission']['acceptedStartMessage'] }>()
   const preference = shell.preferences.projectPanel
-  const place = placeRightPanel({ windowWidth, left: panelLeft, width: preference.width ?? PROJECT_PANEL_DEFAULT })
+  const availableWindowWidth = Math.max(0, windowWidth - (shell.quickChatDocked ? 352 : 0))
+  const place = placeRightPanel({ windowWidth: availableWindowWidth, left: panelLeft, width: preference.width ?? PROJECT_PANEL_DEFAULT })
   const column = place.kind === 'column'
   const [lastPlace, setLastPlace] = useState(place.kind)
   if (lastPlace !== place.kind) {
@@ -257,7 +262,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const phoneTasks = takeOver && tab !== 'files'
   const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose)
   const width = column && open ? place.width : 0
-  const maxWidth = rightPanelMax(windowWidth, panelLeft)
+  const maxWidth = rightPanelMax(availableWindowWidth, panelLeft)
   const facets = shell.workbenchRail && state.available && !state.locked
   const wide = !facets && windowWidth >= 1280 && !shell.sidebarCollapsed && shell.onStage
   const { draftFilesOpen, setDraftFilesOpen, setInlinePanel } = shell
@@ -405,14 +410,25 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     setCompose({ mode, since: shell.submission.acceptedStartMessage })
   }
   const roomCount = row?.rooms.length ?? 0
+  const roomNeedsDecision = Boolean(row?.rooms.some(room => room.decision))
   const roomTrigger = (props: MenuTriggerProps) =>
     facets ? (
-      <button type="button" {...props} aria-label={COPY.room + (roomCount ? ' · ' + roomCount : '')}>
+      <button
+        type="button"
+        {...props}
+        aria-label={COPY.room + (roomCount ? ' · ' + formatNumber(roomCount) : '')}
+        aria-description={roomNeedsDecision ? COPY.roomDecisionWait : undefined}>
         {COPY.roomFacet}
-        {row?.rooms.some(room => room.decision) && <i className="space-dot" />}
+        {roomNeedsDecision && <i className="space-dot" aria-hidden="true" />}
       </button>
     ) : (
-      <IconButton {...props} size="sm" label={COPY.room + (roomCount ? ' · ' + roomCount : '')} icon={MessagesSquare} />
+      <IconButton
+        {...props}
+        size="sm"
+        label={COPY.room + (roomCount ? ' · ' + formatNumber(roomCount) : '')}
+        aria-description={roomNeedsDecision ? COPY.roomDecisionWait : undefined}
+        icon={MessagesSquare}
+      />
     )
   const viewTrigger = (props: MenuTriggerProps) => (
     <button {...props} type="button" className="pj-task-view" aria-label={COPY.views}>
@@ -470,7 +486,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
         {facets && (
           <button
             type="button"
-            aria-pressed={!settings && !review && !focus && !filter.group}
+            aria-pressed={record === 'all' || (!record && !settings && !review && !focus && !filter.group && !(open && !column))}
             onClick={() => {
               setHistory(undefined)
               if (ledger.visible && ledger.online) selectRecord('all')
@@ -505,13 +521,18 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           <>
             <button
               type="button"
-              aria-pressed={open && tab === 'tasks' && !!focus}
+              aria-pressed={
+                !record
+                && !settings
+                && !review
+                && Boolean((open && tab === 'tasks' && (!column || !!focus)) || (filter.group && filter.group !== 'deliver'))
+              }
               onClick={() => {
                 go()
                 focusAfterPanel.current = 'tab'
               }}>
               {COPY.compactTasks}
-              {taskTotal > 0 && <small>{taskTotal}</small>}
+              {taskTotal > 0 && <small>{formatNumber(taskTotal)}</small>}
             </button>
             <button
               type="button"
@@ -527,12 +548,16 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
                 }
               }}>
               {COPY.proofFacet}
-              {stages.counts.deliver > 0 && <small>{stages.counts.deliver}</small>}
+              {stages.counts.deliver > 0 && <small>{formatNumber(stages.counts.deliver)}</small>}
             </button>
             {shell.catalog?.features?.projectGovernance && (
-              <button type="button" aria-pressed={settings === 'governance'} onClick={() => setSettings('governance')}>
+              <button
+                type="button"
+                aria-pressed={settings === 'governance'}
+                aria-description={row?.coordinator?.governancePending ? COPY.govWait : undefined}
+                onClick={() => setSettings('governance')}>
                 {COPY.govFacet}
-                {row?.coordinator?.governancePending && <i className="space-dot" />}
+                {row?.coordinator?.governancePending && <i className="space-dot" aria-hidden="true" />}
               </button>
             )}
             <button type="button" aria-pressed={settings === 'context'} onClick={() => setSettings('context')}>
@@ -596,7 +621,6 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
         ref={!phone && selected ? selectedTab : undefined}
         aria-label={label}
         aria-description={to === 'tasks' ? COPY.taskCounts(taskTotal, count) : undefined}
-        title={to === 'tasks' ? COPY.taskCounts(taskTotal, count) : undefined}
         aria-pressed={selected}
         onClick={() => (to === 'primary' ? close() : show(to))}>
         {label}
@@ -670,7 +694,11 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
         </div>
       )}
       <div ref={body} className="pj-body" data-dual={open && column ? '' : undefined}>
-        <section className="pj-main" hidden={takeOver} aria-label={COPY.overview}>
+        <section
+          className="pj-main"
+          data-project-drop={lead && (!open || !column) ? '' : undefined}
+          hidden={takeOver}
+          aria-label={COPY.overview}>
           {state.available && !state.locked && state.detail && (
             <ProjectBrief
               detail={state.detail}

@@ -13,6 +13,7 @@ import { startTestHost } from './helpers/host.ts'
 import { UsageLedger } from '../src/model-usage.ts'
 import { inspectProjectSetup, inspectSetupTarget, runTeamSetup, setupMatches, setupOwner } from '../src/project-setup.ts'
 import { ProjectGovernance } from '../src/project-governance.ts'
+import { ProjectLedger } from '../src/project-ledger.ts'
 import { projectMemberRoom, queuedPlan, type TeamRecord } from '../src/teams.ts'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -299,5 +300,121 @@ test.skipIf(!git || process.platform === 'win32')(
     expect(await readFile(join(tree.path, 'result.txt'), 'utf8')).toBe('prepared')
     expect(await runTeamSetup(start, run)).toBe(false)
     expect(run).not.toHaveBeenCalled()
+    await writeFile(join(path, '.worktreeinclude'), '.env\n')
+    expect(await inspectSetupTarget({ folders: project.folders, guarded: [], home: base, base: src => worktrees.base(src) })).toEqual({
+      unavailable: true,
+    })
   },
 )
+
+test('ledger tolerates audit failure on dismiss reduction and records room decisions across concurrent revision bumps', async () => {
+  const root = await folder()
+  let nowMs = 1_700_000_000_000
+  const ledger = await ProjectLedger.open(root, () => ++nowMs)
+  cleanup.push(() => ledger.close())
+  await ledger.proposeExternal(
+    { projectId: 'alpha', sourceId: 'patrol-1', title: '核对巡检结果', text: '巡检发现待核对项' },
+    () => {},
+    async () => {},
+  )
+  await ledger.proposeExternal(
+    { projectId: 'alpha', sourceId: 'patrol-2', title: '核对第二条巡检', text: '第二条待核对项' },
+    () => {},
+    async () => {},
+  )
+  const initial = ledger.get('alpha')
+  expect(initial.proposals).toHaveLength(2)
+  const [first, second] = initial.proposals
+  await expect(
+    ledger.write(
+      'alpha',
+      {
+        kind: 'transition',
+        proposalId: first!.id,
+        action: 'accept',
+        baseRevision: initial.revision,
+        milestone: 1,
+        requestId: randomUUID(),
+      },
+      {
+        deviceId: 'dev-a',
+        authorize: () => {},
+        audit: async reduction => {
+          if (!reduction) throw new Error('audit-unavailable')
+          return false
+        },
+      },
+      async () => ({ origin: { author: 'user' } }),
+    ),
+  ).rejects.toThrow('audit-unavailable')
+
+  const dismissReq = randomUUID()
+  const dismissed = await ledger.write(
+    'alpha',
+    {
+      kind: 'transition',
+      proposalId: second!.id,
+      action: 'dismiss',
+      baseRevision: initial.revision,
+      milestone: 1,
+      requestId: dismissReq,
+    },
+    {
+      deviceId: 'dev-a',
+      authorize: () => {},
+      audit: async reduction => {
+        expect(reduction).toBe(true)
+        return false
+      },
+    },
+    async () => ({ origin: { author: 'user' } }),
+  )
+  expect(dismissed.auditMissing).toBe(true)
+  expect(ledger.get('alpha').proposals.find(p => p.id === second!.id)?.state).toBe('dismissed')
+  const replayed = await ledger.write(
+    'alpha',
+    {
+      kind: 'transition',
+      proposalId: second!.id,
+      action: 'dismiss',
+      baseRevision: initial.revision,
+      milestone: 1,
+      requestId: dismissReq,
+    },
+    { deviceId: 'dev-a', authorize: () => {}, audit: async () => true },
+    async () => ({ origin: { author: 'user' } }),
+  )
+  expect(replayed.auditMissing).toBe(true)
+
+  // Concurrent excerpt increments revision, yet room decision sync still commits D-01 without 409 baseRevision rejection.
+  await ledger.write(
+    'alpha',
+    {
+      kind: 'excerpt',
+      sessionId: 'sess-1',
+      messageId: 'msg-1',
+      text: '已确认摘录',
+      baseRevision: ledger.get('alpha').revision,
+      milestone: 1,
+      requestId: randomUUID(),
+    },
+    { deviceId: 'dev-a', authorize: () => {}, audit: async () => true },
+    async () => ({ origin: { author: 'user' } }),
+  )
+  const roomId = `rm_${'A'.repeat(22)}`
+  const messageId = `rmsg_${'1'.repeat(16)}`
+  const decisionId = await ledger.recordRoomDecision(
+    'alpha',
+    { roomId, messageId, milestone: 1, choice: '采用幂等恢复方案' },
+    { deviceId: 'dev-a', requestId: randomUUID(), authorize: () => {}, audit: async () => {} },
+  )
+  expect(decisionId).toBe('D-01')
+  expect(
+    await ledger.recordRoomDecision(
+      'alpha',
+      { roomId, messageId, milestone: 1, choice: '采用幂等恢复方案' },
+      { deviceId: 'dev-a', requestId: randomUUID(), authorize: () => {}, audit: async () => {} },
+    ),
+  ).toBe('D-01')
+  expect(ledger.get('alpha').decisions).toHaveLength(1)
+})

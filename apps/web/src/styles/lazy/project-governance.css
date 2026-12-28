@@ -78,9 +78,17 @@
   .pj-governance .pj-gov-rule p {
     color: var(--ink);
   }
-  .pj-gov-rule div {
-    color: var(--accent);
+  .pj-gov-passed {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    color: var(--green);
     font-size: var(--fs-caption);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .pj-gov-passed[data-partial] {
+    color: var(--amber);
   }
   .pj-gov-hash code,
   .pj-gov-row span {

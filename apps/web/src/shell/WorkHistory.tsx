@@ -17,6 +17,7 @@ import { isPersonalChat, topicOwner } from '../agents/chat.ts'
 import { findAgent, readsAgents } from '../agents/model.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { currentShell } from '../core/shell.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { projectName } from '../projects.tsx'
@@ -121,12 +122,14 @@ function resolve(shell: ShellState, { kind, id, work }: Visit): Destination | un
 }
 const History = createContext<{ back?: () => void; forward?: () => void; recent: () => void } | null>(null)
 const focusSelector =
-  'button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),[contenteditable="true"],[tabindex="0"]'
+  'button:not([disabled]):not([aria-disabled="true"]),a[href]:not([aria-disabled="true"]),input:not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"],[tabindex="0"]:not([aria-disabled="true"])'
+const preferredSelector =
+  '[aria-current="page"]:not([disabled]):not([aria-disabled="true"]),[aria-checked="true"]:not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"]'
 function cycle(frame: HTMLElement, reverse: boolean) {
   const areas = [
     '.work-rail',
     '.sidebar-body',
-    '.project-workspace:not([inert]),.workspace:not([inert]),.code-home:not([inert]),.agents-page:not([hidden])',
+    '.project-workspace:not([inert]),.work-inbox:not([inert]),.workspace:not([inert]),.code-home:not([inert]),.agents-page:not([hidden]):not([inert]),.marketplace-workspace:not([hidden]):not([inert]),.apps-page:not([hidden]):not([inert])',
     '.pj-panel,.inspector-column,.quick-chat',
     '.terminal-dock',
   ]
@@ -135,9 +138,10 @@ function cycle(frame: HTMLElement, reverse: boolean) {
     !node.closest('[hidden],[inert],[aria-hidden=true]') && node.checkVisibility({ checkVisibilityCSS: true })
   const zones = areas.flatMap(sel => Array.from(frame.querySelectorAll<HTMLElement>(sel)).filter(visible))
   const targets = zones.flatMap(zone => {
-    const target = Array.from(zone.querySelectorAll<HTMLElement>(focusSelector)).find(
-      t => visible(t) && !zones.some(z => z !== zone && zone.contains(z) && z.contains(t)),
-    )
+    const inside = (t: HTMLElement) => visible(t) && !zones.some(z => z !== zone && zone.contains(z) && z.contains(t))
+    const target =
+      Array.from(zone.querySelectorAll<HTMLElement>(preferredSelector)).find(inside)
+      ?? Array.from(zone.querySelectorAll<HTMLElement>(focusSelector)).find(inside)
     return target ? [{ zone, target }] : []
   })
   if (!targets.length) return false
@@ -226,30 +230,56 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
       {children}
       {enabled && dialog && trail.scope === scope && (
         <Dialog title={C.recent} open onClose={() => open(false)} size="md">
-          <div className="work-recent">
-            {trail.recent.flatMap(v => {
-              const dest = resolve(shell, v)
-              if (!dest) return []
-              const Icon = dest.icon
-              return (
-                <button
-                  key={v.kind + ':' + v.id}
-                  type="button"
-                  aria-current={here && same(here, v) ? 'page' : undefined}
-                  onClick={() => {
-                    open(false)
-                    if (!same(here, v)) dest.go()
-                  }}>
-                  <Icon size={16} aria-hidden />
-                  <span>
-                    <VisibleText text={dest.label} />
-                  </span>
-                  <small>
-                    <VisibleText text={dest.caption} />
-                  </small>
-                </button>
+          <div
+            className="work-recent"
+            onKeyDown={e => {
+              if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+              const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'))
+              if (!items.length) return
+              e.preventDefault()
+              const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+              const next =
+                e.key === 'Home'
+                  ? 0
+                  : e.key === 'End'
+                    ? items.length - 1
+                    : e.key === 'ArrowDown'
+                      ? (idx + 1) % items.length
+                      : (idx - 1 + items.length) % items.length
+              items[next]?.focus()
+            }}>
+            {(() => {
+              const entries = trail.recent.flatMap(v => {
+                const dest = resolve(shell, v)
+                return dest ? [{ v, dest }] : []
+              })
+              const focusIdx = Math.max(
+                0,
+                entries.findIndex(({ v }) => !here || !same(here, v)),
               )
-            })}
+              return entries.map(({ v, dest }, idx) => {
+                const Icon = dest.icon
+                return (
+                  <button
+                    key={v.kind + ':' + v.id}
+                    type="button"
+                    autoFocus={idx === focusIdx}
+                    aria-current={here && same(here, v) ? 'page' : undefined}
+                    onClick={() => {
+                      open(false)
+                      if (!same(here, v)) dest.go()
+                    }}>
+                    <Icon size={16} aria-hidden />
+                    <span>
+                      <VisibleText text={dest.label} />
+                    </span>
+                    <small>
+                      <VisibleText text={dest.caption} />
+                    </small>
+                  </button>
+                )
+              })
+            })()}
             {!trail.recent.length && <p>{C.empty}</p>}
           </div>
         </Dialog>
@@ -268,7 +298,8 @@ export function HistoryButtons() {
 }
 export function RecentButton() {
   const h = useContext(History)
+  const shortcut = currentShell() ? '⌥⇧H' : 'Alt Shift H'
   return h ? (
-    <IconButton size="md" aria-keyshortcuts="Alt+Shift+H" icon={Clock3} label={C.recent} shortcut="⌥⇧H" onClick={h.recent} />
+    <IconButton size="md" aria-keyshortcuts="Alt+Shift+H" icon={Clock3} label={C.recent} shortcut={shortcut} onClick={h.recent} />
   ) : null
 }

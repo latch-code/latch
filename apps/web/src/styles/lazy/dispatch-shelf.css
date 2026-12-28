@@ -146,6 +146,9 @@
     color: inherit;
     min-height: var(--touch);
   }
+  .v3-frame .sidebar .archive-undo button:focus-visible {
+    outline-color: currentColor;
+  }
   @media (hover: hover) {
     .dispatch-shelf .dispatch-card:hover {
       background: var(--hover);

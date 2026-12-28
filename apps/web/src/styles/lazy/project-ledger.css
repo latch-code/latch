@@ -61,6 +61,11 @@
   .pl-entry:hover {
     background: var(--hover);
   }
+  @media (hover: hover) {
+    .pl-highlight:hover {
+      background: var(--amber-soft);
+    }
+  }
   .pl-primary .pl-grow > span,
   .pl-entry small,
   .pl-block small,
@@ -86,11 +91,14 @@
   }
   .pl-highlight,
   .pl-status[data-needs] {
-    background: var(--amber-soft);
     color: var(--amber);
     border: 1px solid var(--amber-line);
   }
+  .pl-status[data-needs] {
+    background: var(--amber-soft);
+  }
   .pl-highlight {
+    background: transparent;
     font-size: var(--fs-caption);
     line-height: var(--lh-ui);
     max-width: 38%;
@@ -163,7 +171,7 @@
   }
   .pl-block,
   .pl-proposals {
-    padding: var(--sp-14) var(--sp-16);
+    padding: var(--sp-12) var(--sp-16);
     background: var(--sunken);
     border-radius: var(--r-12);
     border: 1px solid var(--line);
@@ -197,7 +205,7 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  @media (max-width: 760px) {
+  @media (max-width: 767.98px) {
     .pl-strip,
     .pl-overview > .pj-proof {
       padding: var(--sp-6) var(--sp-10);
@@ -219,6 +227,19 @@
     .pl-form textarea,
     .pl-form select {
       font-size: var(--fs-input);
+    }
+  }
+  @media (pointer: coarse) {
+    .pl-form input,
+    .pl-form textarea,
+    .pl-form select {
+      min-height: 44px;
+      font-size: var(--fs-input);
+    }
+  }
+  @media (max-height: 520px) {
+    .pj-main:has(.pj-input:focus-within, .pj-compose > .work-decision) .pl-overview {
+      display: none;
     }
   }
 }

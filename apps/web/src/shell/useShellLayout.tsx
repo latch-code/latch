@@ -210,6 +210,7 @@ const COPY = defineCopy(
     roomUnavailable: '聊天室已不可用，请刷新列表。',
     originalDraft: '已打开原草稿，项目保持不变。需要换项目时，请在输入框上方选择。',
     blockedSwitch: '已保留原草稿。请先处理附件、引用或待确认的提交，再切换草稿。',
+    unassignedSwitch: '请先为当前草稿选择项目、发送或清空后，再切换项目草稿。',
     draftConflict: '此项目已有草稿。请从项目下的「新会话草稿」继续编辑。',
     projectRemoved: '原项目已移除，请重新选择项目。',
     noRunHere: '这台电脑未授予运行权限。请切换电脑或在设备设置中调整权限。',
@@ -236,6 +237,7 @@ const COPY = defineCopy(
     backToWorkspace: (name: string) => 'Back to ' + name,
     originalDraft: 'Opened the existing draft in its original project. Use the picker above the input to change the project.',
     blockedSwitch: 'Your draft is unchanged. Resolve attachments, references or pending submissions before switching drafts.',
+    unassignedSwitch: 'Choose a project for the current draft, send it or clear it before switching drafts.',
     draftConflict: 'This project already has a draft. Choose “New session draft” under the project to resume it.',
     projectRemoved: 'The project was removed. Choose a project to continue.',
     missingFolder: 'Can’t find the selected project’s folder',
@@ -1357,8 +1359,10 @@ export function useShellLayout({
       : placement !== null && placement.kind !== 'page'
         ? placement.width
         : RIGHT_PANEL_DEFAULT
+  const [quickChatDocked, setQuickChatDocked] = useState(false)
+  const inspectorReserve = quickChatDocked && route.entry === 'sessions' ? 352 : 0
   // Beside the conversation the panel widens only as far as the conversation keeps its minimum.
-  const inspectorMax = rightPanelMax(windowWidth, panelLeft, inspectorMin)
+  const inspectorMax = rightPanelMax(Math.max(0, windowWidth - inspectorReserve), panelLeft, inspectorMin)
   const drawer = useDrawer({
     enabled: drawerMode && !board,
     navigation,
@@ -4378,8 +4382,15 @@ export function useShellLayout({
   })
   // Invoked by an explicit "keep & switch" action or a parked draft row. The quick-start '+' still protects the active target.
   const openProjectDraft = useStableCallback((workspaceId: string) => {
+    const unassignedOnly =
+      canStart
+      && !session.canSwitchDraft()
+      && (!choice.workspaceId || choice.workspaceId === 'default')
+      && session.hasStartDraft()
+      && !session.creator
+      && !submission.fork
     if (!canStart || !session.canSwitchDraft()) {
-      setToast({ text: COPY.blockedSwitch, tone: 'error' })
+      setToast({ text: unassignedOnly ? COPY.unassignedSwitch : COPY.blockedSwitch, tone: 'error' })
       return
     }
     if (remoteStageActive) returnToLocalStage()
@@ -4394,6 +4405,7 @@ export function useShellLayout({
     showHome()
   })
   const startUnassigned = useStableCallback(() => startInProject('default'))
+  const deferredProjectChoice = useRef<string | undefined>(undefined)
   const showProject = useStableCallback(
     (id: string, itemId?: string, withSettings?: boolean | 'governance', projectSkillAgentId?: string) => {
       if (!catalog?.workspaces.some(w => w.id === id && w.id !== 'default')) return
@@ -4413,10 +4425,41 @@ export function useShellLayout({
       if (routeRef.current.projectId !== id) return
       setWorkspaceVisit(undefined)
       // Viewing the lead's discussion must not reconfigure a dormant Code composer or probe its attachment support.
-      if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) return
-      if (!session.hasStartDraft() && !session.homeComposerState.newChoicesLocked) restoreOrChooseProject(id)
+      if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) {
+        deferredProjectChoice.current = undefined
+        return
+      }
+      if (!session.hasStartDraft() && !session.homeComposerState.newChoicesLocked) {
+        deferredProjectChoice.current = undefined
+        restoreOrChooseProject(id)
+      } else if (session.homeComposerState.newChoicesLocked) {
+        deferredProjectChoice.current = id
+      }
     },
   )
+  useLayoutEffect(() => {
+    const id = deferredProjectChoice.current
+    if (!id) return
+    if (route.entry !== 'sessions' || !route.start || route.projectId !== id) {
+      deferredProjectChoice.current = undefined
+      return
+    }
+    if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) {
+      deferredProjectChoice.current = undefined
+      return
+    }
+    if (!session.homeComposerState.newChoicesLocked) {
+      deferredProjectChoice.current = undefined
+      if (!session.hasStartDraft() && choice.workspaceId !== id) restoreOrChooseProject(id)
+    }
+  }, [
+    route.entry,
+    route.start,
+    route.projectId,
+    choice.workspaceId,
+    snapshot.projectCoordinators,
+    session.homeComposerState.newChoicesLocked,
+  ])
   const promoteProjectSession = useStableCallback((taskId: string, itemId: string) => {
     const id = routeRef.current.projectId
     if (!id) return
@@ -5242,6 +5285,8 @@ export function useShellLayout({
     showRemoteProject,
     promoteProjectSession,
     panelLeft,
+    quickChatDocked,
+    setQuickChatDocked,
     setReadingProject,
     connectionProblem,
     /** The connection as the page's indicators draw it (`useGrace`); writes and waits go by `connection`. */

@@ -29,19 +29,20 @@ const C = defineCopy(
 export type TransferSource =
   | { sessionId: string; messageId?: string; text?: string; projectId?: string | undefined; targetProjectId?: string }
   | { roomId: string; messageId: string; text: string }
-type Transfer = (source: TransferSource) => void
+type Transfer = (source: TransferSource, onNavigate?: () => void) => void
 const TransferContext = createContext<Transfer | undefined>(undefined)
 export type TransferTarget = { projectId: string; record: string }
 const Posted = createContext<ReadonlyMap<string, TransferTarget> | undefined>(undefined)
 export const TransferSession = createContext<string | undefined>(undefined)
+export const TransferDismiss = createContext<(() => void) | undefined>(undefined)
 export const useProjectTransfer = () => useContext(TransferContext)
 function keyOf(source: TransferSource) {
   return JSON.stringify('roomId' in source ? ['room', source.roomId, source.messageId] : ['session', source.sessionId, source.messageId])
 }
 export function ProjectTransferProvider({ shell, children }: { shell: ShellState; children: ReactNode }) {
-  const [active, show] = useState<{ authority: string; source: TransferSource }>()
+  const [active, show] = useState<{ authority: string; source: TransferSource; onNavigate?: () => void }>()
   const [sent, mark] = useState<{ authority: string; keys: Map<string, TransferTarget> }>()
-  const [checking, check] = useState<{ authority: string; key: string; target: TransferTarget }>()
+  const [checking, check] = useState<{ authority: string; key: string; target: TransferTarget; onNavigate?: () => void }>()
   const available =
     shell.snapshot.device.dataScope === 'all'
     && shell.access.scopes.has('run')
@@ -49,17 +50,17 @@ export function ProjectTransferProvider({ shell, children }: { shell: ShellState
     && shell.catalog?.features?.projectLedger
     && shell.catalog.workspaces.some(w => w.id !== 'default')
   const authority = snapshotAuthority(shell.snapshot)
-  const open = useStableCallback((source: TransferSource) => {
+  const open = useStableCallback((source: TransferSource, onNavigate?: () => void) => {
     if (!available) return
     const key = keyOf(source)
     // A sidebar action without a message always resolves its own fresh source.
     const target = source.messageId && sent?.authority === authority ? sent.keys.get(key) : undefined
     if (!target) {
       check(undefined)
-      show({ source, authority })
+      show({ source, authority, ...(onNavigate ? { onNavigate } : {}) })
       return
     }
-    check({ authority, key, target })
+    check({ authority, key, target, ...(onNavigate ? { onNavigate } : {}) })
   })
   const online = shell.connection === 'connected'
   const reachable = shell.catalog?.workspaces.some(w => w.id === checking?.target.projectId && !w.unavailable)
@@ -76,7 +77,7 @@ export function ProjectTransferProvider({ shell, children }: { shell: ShellState
       return
     }
     const controller = new AbortController()
-    const { key, target } = checking
+    const { key, target, onNavigate } = checking
     const missing = () => {
       mark(current => {
         if (current?.authority !== authority || current.keys.get(key) !== target) return current
@@ -92,8 +93,10 @@ export function ProjectTransferProvider({ shell, children }: { shell: ShellState
         check(undefined)
         const found =
           value.proposals.some(p => 'proposal:' + p.id === target.record) || value.excerpts.some(e => 'excerpt:' + e.id === target.record)
-        if (found) showProject(target.projectId, target.record)
-        else missing()
+        if (found) {
+          onNavigate?.()
+          showProject(target.projectId, target.record)
+        } else missing()
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
@@ -114,6 +117,7 @@ export function ProjectTransferProvider({ shell, children }: { shell: ShellState
             shell={shell}
             source={active.source}
             close={() => show(undefined)}
+            onNavigate={active.onNavigate}
             transferred={target => {
               if (!active.source.messageId) return
               mark(current => ({
@@ -130,6 +134,7 @@ export function ProjectTransferProvider({ shell, children }: { shell: ShellState
 export function TransferAction({ message, roomId }: { message: Pick<Message, 'id' | 'text'>; roomId?: string }) {
   const transfer = useProjectTransfer(),
     sessionId = useContext(TransferSession),
+    dismiss = useContext(TransferDismiss),
     sent = useContext(Posted)
   if (!transfer || !message.text.trim() || (!roomId && !sessionId)) return null
   const source = roomId
@@ -142,7 +147,7 @@ export function TransferAction({ message, roomId }: { message: Pick<Message, 'id
       label={done ? C.sent : roomId ? C.proposal : C.excerpt}
       icon={done ? Check : roomId ? ListPlus : CornerUpRight}
       data-project-transfer={done ? 'done' : 'ready'}
-      onClick={() => transfer(source)}
+      onClick={() => transfer(source, dismiss)}
     />
   )
 }

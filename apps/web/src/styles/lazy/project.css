@@ -1252,7 +1252,7 @@
     height: 32px;
     border-radius: var(--r-full);
     background: var(--accent);
-    color: var(--canvas);
+    color: var(--on-accent);
   }
   .pj-send:disabled {
     background: var(--line-strong);

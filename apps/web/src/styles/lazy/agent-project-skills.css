@@ -19,4 +19,10 @@
     padding-inline: var(--sp-8);
     text-overflow: ellipsis;
   }
+  @media (pointer: coarse) {
+    .agent-project-skills select {
+      min-height: 44px;
+      font-size: var(--fs-input);
+    }
+  }
 }

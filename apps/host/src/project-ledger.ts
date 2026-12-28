@@ -74,13 +74,24 @@ const schema = z.strictObject({
   version: z.literal(1),
   records: z.array(record),
   receipts: z
-    .array(z.strictObject({ key: id, hash: id, at: rev, id, revision: rev, launch: z.enum(['pending', 'started', 'refused']).optional() }))
+    .array(
+      z.strictObject({
+        key: id,
+        hash: id,
+        at: rev,
+        id,
+        revision: rev,
+        launch: z.enum(['pending', 'started', 'refused']).optional(),
+        auditMissing: z.literal(true).optional(),
+      }),
+    )
     .max(10000),
 })
 type Row = z.infer<typeof record>
 type State = z.infer<typeof schema>
 type Entry = z.infer<typeof proposal>
-type Actor = { deviceId: string; authorize: () => void; audit: () => Promise<void> }
+type Actor = { deviceId: string; authorize: () => void; audit: (reduction: boolean) => Promise<boolean> }
+export type LedgerWriteOutcome = { receipt: ProjectLedgerReceipt; auditMissing?: true }
 export type LedgerSource = { author: string; at?: string; choice?: string }
 type ReadResult = { text?: string; failed?: true; recoveredSessionId?: string }
 export const ledgerChanged = () => new AppError(409, 'project-coordinator-changed', '项目或来源已变化，请刷新后核对。')
@@ -211,6 +222,32 @@ export class ProjectLedger {
   }
   recover() {
     return this.journal.recover()
+  }
+  export() {
+    return this.journal.read(state =>
+      state.records
+        .filter(r => r.decisions.length > 0 || r.excerpts.length > 0 || r.proposals.length > 0)
+        .map(r => ({
+          projectId: r.projectId,
+          decisions: r.decisions.map(d => ({
+            id: d.id,
+            milestone: d.milestone,
+            ...(d.workItemId ? { workItemId: d.workItemId } : {}),
+            choice: d.choice,
+            decidedAt: d.decidedAt,
+            source: d.source,
+          })),
+          excerpts: r.excerpts.map(e => ({
+            id: e.id,
+            author: e.author,
+            createdAt: e.createdAt,
+            ...(e.workItemId ? { workItemId: e.workItemId } : {}),
+            text: e.text,
+            source: e.source,
+          })),
+          proposals: r.proposals.map(({ launchKey: _launch, externalKey: _ext, ...p }) => p),
+        })),
+    )
   }
   assertDecision(projectId: string, choice: string) {
     if (!text.safeParse(choice).success || this.get(projectId).decisions.length >= 500) throw ledgerChanged()
@@ -347,14 +384,59 @@ export class ProjectLedger {
     if (!known) return undefined
     if (known.hash !== sha256Hex(canonicalJson([projectId, input]))) throw new AppError(409, 'request-conflict', '请使用原请求核对操作。')
     if (known.launch === 'refused') throw ledgerChanged()
-    return { receipt: { id: known.id, revision: known.revision, requestId: input.requestId }, pending: known.launch === 'pending' }
+    return {
+      receipt: { id: known.id, revision: known.revision, requestId: input.requestId },
+      pending: known.launch === 'pending',
+      ...(known.auditMissing ? { auditMissing: true as const } : {}),
+    }
+  }
+  async recordRoomDecision(
+    projectId: string,
+    source: { roomId: string; messageId: string; milestone: number; workItemId?: string | undefined; choice: string },
+    actor: { deviceId: string; requestId: string; authorize: () => void; audit: () => Promise<void> },
+  ): Promise<string> {
+    const key = sha256Hex(canonicalJson([actor.deviceId, actor.requestId])),
+      hash = sha256Hex(canonicalJson(['room-decision', projectId, source.roomId, source.messageId]))
+    return this.journal.change(
+      key,
+      hash,
+      async state => {
+        const now = this.now()
+        state.receipts = state.receipts.filter(r => r.launch === 'pending' || r.at >= now - WORK_RECEIPT_TTL_MS)
+        const known = state.receipts.find(x => x.key === key)
+        if (known) {
+          if (known.hash !== hash) throw new AppError(409, 'request-conflict', '请使用原请求核对操作。')
+          return { value: known.id, changed: false }
+        }
+        const row = ensure(state, projectId)
+        const existing = posted(row, source)
+        if (existing) return { value: existing.id, changed: false }
+        if (!text.safeParse(source.choice).success || row.decisions.length >= 500) throw ledgerChanged()
+        actor.authorize()
+        await actor.audit()
+        actor.authorize()
+        const id = label('D', row.decisions.length)
+        row.decisions.push({
+          id,
+          source: { roomId: source.roomId, messageId: source.messageId },
+          ...(source.workItemId ? { workItemId: source.workItemId } : {}),
+          milestone: source.milestone,
+          choice: source.choice,
+          decidedAt: now,
+        })
+        const revision = ++row.revision
+        state.receipts.push({ key, hash, id, revision, at: now })
+        return { value: id }
+      },
+      actor.authorize,
+    )
   }
   async write(
     projectId: string,
     input: ProjectLedgerInput,
     actor: Actor,
     verify: (row: Row) => Promise<{ origin: LedgerSource; result?: ReadResult }>,
-  ): Promise<ProjectLedgerReceipt> {
+  ): Promise<LedgerWriteOutcome> {
     const key = sha256Hex(canonicalJson([actor.deviceId, input.requestId])),
       hash = sha256Hex(canonicalJson([projectId, input]))
     return this.journal.change(
@@ -367,13 +449,21 @@ export class ProjectLedger {
         if (known) {
           if (known.launch === 'refused') throw ledgerChanged()
           if (known.hash !== hash) throw new AppError(409, 'request-conflict', '请使用原请求核对操作。')
-          return { value: { id: known.id, revision: known.revision, requestId: input.requestId }, changed: false }
+          return {
+            value: {
+              receipt: { id: known.id, revision: known.revision, requestId: input.requestId },
+              ...(known.auditMissing ? { auditMissing: true as const } : {}),
+            },
+            changed: false,
+          }
         }
         const row = ensure(state, projectId)
         if (input.baseRevision !== row.revision) throw ledgerChanged()
         const { origin, result } = await verify(row)
         actor.authorize()
         const launch = input.kind === 'transition' && input.action === 'start-readonly'
+        const reduction =
+          input.kind === 'transition' && (input.action === 'dismiss' || (input.action === 'retry' && !result?.recoveredSessionId))
         if (input.kind === 'transition' && input.action === 'retry') {
           const prior = row.proposals.find(x => x.id === input.proposalId)
           if (prior?.launchKey && !prior.sessionId) {
@@ -383,11 +473,24 @@ export class ProjectLedger {
           }
         }
         const id = next(row, input, origin, actor, now, result)
-        await actor.audit()
+        const audited = await actor.audit(reduction)
         actor.authorize()
         const revision = ++row.revision
-        state.receipts.push({ key, hash, id, revision, at: now, ...(launch ? { launch: 'pending' as const } : {}) })
-        return { value: { requestId: input.requestId, revision, id } }
+        state.receipts.push({
+          key,
+          hash,
+          id,
+          revision,
+          at: now,
+          ...(launch ? { launch: 'pending' as const } : {}),
+          ...(!audited ? { auditMissing: true as const } : {}),
+        })
+        return {
+          value: {
+            receipt: { requestId: input.requestId, revision, id },
+            ...(!audited ? { auditMissing: true as const } : {}),
+          },
+        }
       },
       actor.authorize,
     )

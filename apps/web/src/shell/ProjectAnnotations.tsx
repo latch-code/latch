@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useCallback, useState } from 'react'
+import { memo, useEffect, useMemo, useCallback, useRef, useState } from 'react'
 import { MessageSquarePlus, Pencil, Plus, Trash2 } from 'lucide-react'
 import { Button, IconButton, InlineNotice } from '@latch-code/ui'
 import { escapeSecurityText, type ChangedFile, type FileChangeDetail, type TaskSummary } from '@latch-code/protocol'
@@ -114,12 +114,23 @@ type PickLine = { editor: Editor | undefined; edit: (value?: Editor) => void }
 type Source = Notes & PickLine & { task: TaskSummary }
 const AnnotatedDiff = memo(function AnnotatedDiff({ detail, task, notes, change, editor, edit }: Source & { detail: FileChangeDetail }) {
   const file = detail.file
+  const containerRef = useRef<HTMLDivElement>(null)
   const { view, newText, oldText } = useMemo(() => reviewOf(detail.hunks ?? []), [detail])
   const current = useMemo(
     () =>
       new Map(notes.filter(n => n.sessionId === task.id && n.root === file.root && n.path === file.path).map(n => [n.side + n.number, n])),
     [notes, task.id, file],
   )
+  const firstAnnotatableKey = useMemo(() => {
+    for (const hunk of view.hunks) {
+      for (const line of hunk.lines) {
+        const candidate =
+          (line.kind === 'remove' ? current.get('old' + line.oldLine) : current.get('new' + line.newLine)) ?? noteAt(task.id, file, line)
+        if (candidate) return candidate.side + ':' + candidate.number
+      }
+    }
+    return undefined
+  }, [view.hunks, current, task.id, file])
   const match = (line: DiffLine) => current.get(line.kind === 'remove' ? 'old' + line.oldLine : 'new' + line.newLine)
   const selected = (line: DiffLine) =>
     editor
@@ -127,15 +138,36 @@ const AnnotatedDiff = memo(function AnnotatedDiff({ detail, task, notes, change,
     && editor.note.path === file.path
     && editor.note.sessionId === task.id
     && (editor.note.side === 'old' ? line.kind === 'remove' && line.oldLine === editor.note.number : line.newLine === editor.note.number)
+  const focusLineButton = (note: PatchNote) => {
+    requestAnimationFrame(() => {
+      const key = note.side + ':' + note.number
+      const btn = containerRef.current?.querySelector<HTMLButtonElement>(`.pj-add-note[data-line-key="${CSS.escape(key)}"]`)
+      btn?.focus({ preventScroll: true })
+    })
+  }
   const done = () => {
     edit()
     requestAnimationFrame(() => {
       if (editor?.trigger.isConnected) editor.trigger.focus({ preventScroll: true })
+      else if (editor) focusLineButton(editor.note)
     })
   }
   if (!detail.hunks?.length || contentHidden(file)) return <small>{fileNote(file)?.text ?? COPY.missing}</small>
   return (
-    <div className="pj-annotated-diff">
+    <div
+      ref={containerRef}
+      className="pj-annotated-diff"
+      onKeyDown={e => {
+        if (editor || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
+        const target = e.target
+        if (!(target instanceof HTMLButtonElement) || !target.classList.contains('pj-add-note')) return
+        const buttons = Array.from(containerRef.current?.querySelectorAll<HTMLButtonElement>('.pj-add-note:not(:disabled)') ?? [])
+        const idx = buttons.indexOf(target)
+        if (idx < 0) return
+        e.preventDefault()
+        const next = buttons[e.key === 'ArrowDown' ? Math.min(buttons.length - 1, idx + 1) : Math.max(0, idx - 1)]
+        next?.focus()
+      }}>
       <DiffLines
         view={view}
         diff={{
@@ -150,12 +182,15 @@ const AnnotatedDiff = memo(function AnnotatedDiff({ detail, task, notes, change,
           const note = match(line) ?? noteAt(task.id, file, line)
           if (!note) return null
           const title = COPY.add(label(note))
+          const lineKey = note.side + ':' + note.number
+          const tabStop = Boolean(match(line) || selected(line) || lineKey === firstAnnotatableKey)
           return (
             <button
               type="button"
               className="pj-add-note"
+              data-line-key={lineKey}
+              tabIndex={tabStop ? 0 : -1}
               aria-label={title}
-              title={title}
               disabled={!!editor}
               onClick={e => edit({ note, trigger: e.currentTarget })}>
               <Plus size={14} aria-hidden="true" />
@@ -177,7 +212,16 @@ const AnnotatedDiff = memo(function AnnotatedDiff({ detail, task, notes, change,
                   disabled={!!editor}
                   onClick={e => edit({ note, trigger: e.currentTarget })}
                 />
-                <IconButton size="xs" icon={Trash2} label={COPY.remove} disabled={!!editor} onClick={() => change({ ...note, text: '' })} />
+                <IconButton
+                  size="xs"
+                  icon={Trash2}
+                  label={COPY.remove}
+                  disabled={!!editor}
+                  onClick={() => {
+                    change({ ...note, text: '' })
+                    focusLineButton(note)
+                  }}
+                />
               </div>
               <p>
                 <VisibleText text={note.text} />
@@ -274,11 +318,19 @@ export function ProjectAnnotations({ tasks, notes, change, writing }: Notes & { 
     [writing],
   )
   useEffect(() => () => writing(false), [writing])
+  const toggleRef = useRef<HTMLButtonElement>(null)
   if (!task?.runId) return null
   return (
-    <div className="pj-annotations" data-secure="">
+    <div className="pj-annotations" data-lock="">
       <div className="pj-proof-line">
-        <Button size="sm" variant="outline" icon={MessageSquarePlus} aria-expanded={open} disabled={!!editor} onClick={() => toggle(!open)}>
+        <Button
+          ref={toggleRef}
+          size="sm"
+          variant="outline"
+          icon={MessageSquarePlus}
+          aria-expanded={open}
+          disabled={!!editor}
+          onClick={() => toggle(!open)}>
           {open ? COPY.hide : COPY.show}
         </Button>
         {notes.length > 0 && <small>{COPY.count(notes.length)}</small>}
@@ -309,7 +361,10 @@ export function ProjectAnnotations({ tasks, notes, change, writing }: Notes & { 
                     icon={Trash2}
                     label={COPY.remove}
                     disabled={!!editor}
-                    onClick={() => change({ ...note, text: '' })}
+                    onClick={() => {
+                      change({ ...note, text: '' })
+                      requestAnimationFrame(() => toggleRef.current?.focus({ preventScroll: true }))
+                    }}
                   />
                 </div>
               ))}

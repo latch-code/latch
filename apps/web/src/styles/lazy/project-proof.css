@@ -40,6 +40,25 @@
     cursor: pointer;
     padding-block: var(--sp-4);
   }
+  .pj-proof-choice {
+    padding: var(--sp-6) var(--sp-8);
+    border-radius: var(--r-8);
+  }
+  @media (hover: hover) {
+    .pj-proof-choice:hover {
+      background: var(--hover);
+    }
+  }
+  @media (pointer: coarse) {
+    .pj-proof-choice,
+    .pj-proof-history summary {
+      min-height: 44px;
+    }
+    .pj-proof textarea {
+      min-height: 44px;
+      font-size: var(--fs-input);
+    }
+  }
 
   .pj-proof-history summary {
     font-size: var(--fs-caption);

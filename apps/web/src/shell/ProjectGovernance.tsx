@@ -9,6 +9,7 @@ import type {
 } from '@latch-code/protocol'
 import { Button, Dialog, Meter } from '@latch-code/ui'
 import { listedAgents } from '../agents/model.ts'
+import { projectTimeStamp } from '../agents/projectWork.ts'
 import { batchRemovalWords, worktreeTierBadge } from '../components/RemoveWorktreeDialog.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -28,6 +29,7 @@ const COPY = defineCopy(
     reading: '正在核对项目治理设置…',
     reload: '重新读取',
     review: '请先核对上一次操作的结果。',
+    reviewOp: (label: string) => '上次「' + label + '」结果未知，请先用原请求核对。',
     retry: '原号重试',
     drop: '放弃重试',
     keep: '保留请求',
@@ -51,7 +53,7 @@ const COPY = defineCopy(
     none: '未发现 Latch 管理的工作树。',
     clean: '回收空白与已合并工作树',
     cleanHelp: '只回收未关联或已归档的干净工作树，并删除可安全删除的分支。保留会话记录、未提交的改动和未合并的提交。',
-    unknown: '回收结果还没确认，请重新读取工作树列表。',
+    unknown: '回收结果还没确认。请沿用原请求重试，或核对列表后放弃重试。',
     cancel: '取消',
     confirm: '确认回收',
     script: '默认停用仓库脚本。可在单仓根目录提交 latch-worktree-setup.sh，再到这里核对指纹。',
@@ -96,7 +98,7 @@ const COPY = defineCopy(
     samples: '本地规则样例，不调用模型，不读取私聊。',
     passed: '样例通过',
     noAgent: '添加本地同事后可评估项目技能。',
-    future: '仅用于后续统筹派发与待办核查。已派出的会话沿用原版本。',
+    future: '仅用于后续本项目的回合、派发与核查。已开始的回合沿用原版本。',
     rework: '最近退回的补丁',
     reworkHint: '只参考返工批次，返工原文不会写入技能。',
   },
@@ -107,6 +109,7 @@ const COPY = defineCopy(
     reading: 'Checking project safeguards…',
     reload: 'Refresh',
     review: 'Check the previous operation before continuing.',
+    reviewOp: (label: string) => 'Outcome unknown for “' + label + '”. Check with the original request.',
     retry: 'Retry original',
     drop: 'Stop retrying',
     keep: 'Keep request',
@@ -131,7 +134,7 @@ const COPY = defineCopy(
     clean: 'Reclaim pristine and merged worktrees',
     cleanHelp:
       'Only clean unlinked or archived worktrees and branches safe to delete are removed. History, dirty trees and unmerged commits are kept.',
-    unknown: 'Cleanup is unconfirmed. Refresh the worktree list.',
+    unknown: 'Cleanup outcome is unconfirmed. Retry the original request or stop retrying after checking the list.',
     cancel: 'Cancel',
     confirm: 'Confirm cleanup',
     script:
@@ -179,7 +182,7 @@ const COPY = defineCopy(
     samples: 'Local rule examples only. No model or private messages.',
     passed: 'Examples passed',
     noAgent: 'Add a local agent to evaluate project skills.',
-    future: 'Applies to future project dispatches and proposal checks only. Existing sessions keep their original version.',
+    future: 'Applies to subsequent project turns, dispatches and checks. Active turns keep their version.',
     rework: 'Most recent returned patch',
     reworkHint: 'Only the revision is shown. Return comments are never copied into skills.',
   },
@@ -275,6 +278,8 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
   const setup = info.setup
   const [trees, setTrees] = useState<LatchWorktree[]>()
   const [check, setCheck] = useState(false)
+  const [dropClean, setDropClean] = useState(false)
+  const [cleanRequest, setCleanRequest] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
   const [note, setNote] = useState('')
@@ -298,19 +303,27 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
   }, [api, path, reload])
   const clean = async () => {
     if (busy || disabled) return
+    const requestId = cleanRequest ?? newRequestId()
     setCheck(false)
     setBusy(true)
-    setTrees(undefined)
+    setNote('')
     try {
       const result = await api<WorktreeBatchRemovalResult>(path + '/cleanup', {
         method: 'POST',
-        body: { requestId: newRequestId(), mode: 'clean', includeArchived: true },
+        body: { requestId, mode: 'clean', includeArchived: true },
       })
+      setCleanRequest(undefined)
       setNote(batchRemovalWords(result))
       setReload(n => n + 1)
       void shell.refresh()
     } catch (error) {
-      setNote(isUncertain(error) ? COPY.unknown : errorMessage(error))
+      if (isUncertain(error)) {
+        setCleanRequest(requestId)
+        setNote(COPY.unknown)
+      } else {
+        setCleanRequest(undefined)
+        setNote(errorMessage(error))
+      }
     } finally {
       setBusy(false)
     }
@@ -326,7 +339,7 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
         <Button
           size="xs"
           variant="ghost"
-          disabled={disabled || busy}
+          disabled={disabled || busy || !!cleanRequest}
           loading={busy}
           onClick={() => {
             setNote('')
@@ -352,7 +365,7 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
           <p className="pj-warning">{COPY.blocked}</p>
         ))}
       {setup && 'sha256' in setup && (
-        <div className="pj-gov-rule" data-secure>
+        <div className="pj-gov-rule" data-lock="">
           <small>
             {COPY.base} · <code>{setup.commit}</code>
           </small>
@@ -389,14 +402,48 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
           {tree.tier && <small>{worktreeTierBadge(tree.tier).label}</small>}
         </div>
       ))}
-      {reclaimable && (
+      {reclaimable && !cleanRequest && (
         <div>
           <Button size="sm" variant="outline" disabled={busy || disabled} onClick={() => setCheck(true)}>
             {COPY.clean}
           </Button>
         </div>
       )}
-      {note && <p role="status">{note}</p>}
+      {cleanRequest ? (
+        <div className="pj-notice" role="alert">
+          {note || COPY.unknown}
+          <Button size="xs" disabled={busy || disabled} onClick={() => void clean()}>
+            {COPY.retry}
+          </Button>
+          <Button size="xs" variant="ghost" disabled={busy} onClick={() => setDropClean(true)}>
+            {COPY.drop}
+          </Button>
+        </div>
+      ) : (
+        note && <p role="status">{note}</p>
+      )}
+      {dropClean && (
+        <Dialog
+          open
+          title={COPY.drop}
+          onClose={() => setDropClean(false)}
+          footer={
+            <>
+              <Button onClick={() => setDropClean(false)}>{COPY.keep}</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setDropClean(false)
+                  setCleanRequest(undefined)
+                  setNote('')
+                }}>
+                {COPY.drop}
+              </Button>
+            </>
+          }>
+          {COPY.dropDetail}
+        </Dialog>
+      )}
       {check && (
         <Dialog
           open
@@ -455,7 +502,7 @@ function Patrols({ info, shell, projectId, disabled, save }: Controls) {
               <div key={run.id} className="pj-gov-row">
                 <span>
                   {run.failed ? COPY.failed : COPY.result}
-                  <small>{new Date(run.at).toLocaleString()}</small>
+                  <small>{projectTimeStamp(Date.parse(run.at))}</small>
                 </span>
                 <Button size="xs" disabled={disabled} onClick={() => save({ operation: 'propose', resultId: run.id })}>
                   {COPY.propose}
@@ -470,7 +517,7 @@ function Patrols({ info, shell, projectId, disabled, save }: Controls) {
           <div key={run.id} className="pj-gov-row">
             <span>
               {COPY.wake}
-              <small>{new Date(run.at).toLocaleString()}</small>
+              <small>{projectTimeStamp(Date.parse(run.at))}</small>
             </span>
             <Button size="xs" disabled={disabled} onClick={() => save({ operation: 'propose', resultId: run.id })}>
               {COPY.propose}
@@ -546,7 +593,7 @@ function Practices({ info, shell, disabled, save }: Controls) {
           <div className="pj-gov-rule">
             <p>{selected === 'verification' ? COPY.verificationRule : COPY.recoveryRule}</p>
             {replay && (
-              <div role="status">
+              <div className="pj-gov-passed" data-partial={passed !== replay.passed.length ? '' : undefined} role="status">
                 <Check size={14} aria-hidden="true" />
                 {COPY.passed} · {passed} / {replay.passed.length}
               </div>
@@ -630,6 +677,25 @@ export function ProjectGovernance({ shell, projectId }: Props) {
   )
 }
 
+function pendingLabel(operation: ProjectGovernanceChange['operation']): string {
+  switch (operation) {
+    case 'approve-hook':
+      return COPY.approve
+    case 'disable-hook':
+      return COPY.disable
+    case 'limits':
+      return COPY.save
+    case 'propose':
+      return COPY.propose
+    case 'rehearse':
+      return COPY.rehearse
+    case 'adopt':
+      return COPY.adopt
+    case 'rollback':
+      return COPY.revert
+  }
+}
+
 function Panel({ shell, projectId }: Props) {
   const { info, busy, pending, error, message, reload, send, drop } = useGovernance(shell, projectId)
   const [confirm, setConfirm] = useState(false)
@@ -641,7 +707,7 @@ function Panel({ shell, projectId }: Props) {
       <InlineConfirm active={busy && pending?.operation === 'approve-hook'} rank={3} reveal />
       {pending && !busy ? (
         <div className="pj-notice" role="alert">
-          {error || COPY.review}
+          {error || COPY.reviewOp(pendingLabel(pending.operation))}
           <Button size="xs" disabled={!info} onClick={() => void send(pending)}>
             {COPY.retry}
           </Button>

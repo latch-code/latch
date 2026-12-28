@@ -62,6 +62,8 @@ const C = defineCopy(
     draftOnly: '预览新段落，不会写入文件。合并前请先核对已有约定。',
     load: '正在核对项目记录…',
     refresh: '重新读取',
+    retryWrite: '原号重试',
+    dropWrite: '放弃重试',
     accept: '接受为项目待办',
     dismiss: '暂不纳入',
     pick: '指定负责人',
@@ -135,6 +137,8 @@ const C = defineCopy(
     draftOnly: 'Preview only. Check existing rules before applying. No file will change.',
     load: 'Checking project records…',
     refresh: 'Reload',
+    retryWrite: 'Retry original',
+    dropWrite: 'Stop retrying',
     accept: 'Accept as task',
     dismiss: 'Dismiss',
     pick: 'Assign owner',
@@ -341,7 +345,7 @@ function ProposalDetail({
           ledger.reload()
           if (action === 'dismiss' || action === 'complete') close()
         }}>
-        <div className="pl-form" data-secure="">
+        <div className="pl-form" data-lock="">
           {record}
           {action === 'assign' && (
             <label>
@@ -391,7 +395,7 @@ function ProposalDetail({
   }
   return (
     <Dialog open title={heading} size="lg" onClose={close}>
-      <div className="pl-form" data-secure="">
+      <div className="pl-form" data-lock="">
         {record}
         {p.no && (
           <div className="pl-line">
@@ -575,10 +579,19 @@ function Decision({ props, d, close, initial }: { initial: boolean; props: Props
           </Button>
         )}
       </div>
-      {control.error && (
-        <div role="alert">
-          {control.error}
-          {control.uncertain && <Button onClick={() => void control.retry()}>{C.refresh}</Button>}
+      {current && control.error && (
+        <div className="pl-line" role="alert">
+          <span>{control.error}</span>
+          {control.uncertain && (
+            <span className="pl-actions">
+              <Button size="xs" onClick={() => void control.retry()}>
+                {C.retryWrite}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={control.dismiss}>
+                {C.dropWrite}
+              </Button>
+            </span>
+          )}
         </div>
       )}
       {patch && (
@@ -844,7 +857,7 @@ export function ProjectLog({
       ) : (
         selected && (
           <Dialog open size="lg" title={C.overview} onClose={close}>
-            <div className="pl-form" data-secure="">
+            <div className="pl-form" data-lock="">
               <div className="pl-line">
                 <strong>
                   <VisibleText text={where ? projectName(where) : control.id} />

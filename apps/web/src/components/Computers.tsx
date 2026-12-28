@@ -1290,7 +1290,7 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
               <span>
                 {PIN_COPY.workers} · {background.length}
               </span>
-              <ChevronRightGlyph aria-hidden="true" size={12} />
+              <ChevronRightGlyph className="project-fold-icon" aria-hidden="true" size={12} />
             </button>
             {expanded && (
               <ul className="other-project-sessions">

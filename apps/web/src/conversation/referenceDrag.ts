@@ -1,4 +1,4 @@
-import { createContext, useMemo, useRef, useState, type DragEvent, type RefObject } from 'react'
+import { createContext, useEffect, useMemo, useRef, useState, type DragEvent, type RefObject } from 'react'
 import type { TaskSummary } from '@latch-code/protocol'
 import { newRequestId } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -43,6 +43,15 @@ export function useReferenceDrag(draggable: boolean, enabled: boolean) {
   const project = useRef<Receiver | null>(null)
   const drag = useRef<{ source: TaskSummary; destination: Receiver | null; project: Receiver | null; nonce: string } | null>(null)
   const [over, setOver] = useState<false | 'project' | 'reference'>(false)
+  const clear = useStableCallback(() => {
+    drag.current = null
+    setOver(false)
+  })
+  useEffect(() => {
+    if (!draggable) return
+    window.addEventListener('dragend', clear)
+    return () => window.removeEventListener('dragend', clear)
+  }, [draggable, clear])
   const start = useStableCallback((event: DragEvent, source: TaskSummary) => {
     const destination = enabled && receiver.current?.accepts(source) ? receiver.current : null
     const excerpt = project.current?.accepts(source) ? project.current : null
@@ -60,12 +69,9 @@ export function useReferenceDrag(draggable: boolean, enabled: boolean) {
       receiver,
       project,
       start,
-      end() {
-        drag.current = null
-        setOver(false)
-      },
+      end: clear,
     }),
-    [start],
+    [start, clear],
   )
   const active = (event: DragEvent) => {
     const item = drag.current

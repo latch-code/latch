@@ -98,7 +98,7 @@ function SpaceGlyph({ space, size = 16, solid = false }: { space: Space; size?: 
 }
 
 /** The amber dot on the other place while something waits for you there. */
-const WAITS_TITLE = defineCopy<Record<Space, string>>(
+export const WAITS_TITLE = defineCopy<Record<Space, string>>(
   { code: 'Code 里有等你处理的会话', agents: '我的 Agent 里有等你处理的会话' },
   { code: 'A Code session needs you', agents: 'A session in My Agents needs you' },
 )
@@ -340,17 +340,21 @@ export function NavTop({
               <button type="button" aria-pressed={!work.focus} onClick={() => work.choose(undefined)}>
                 {WORK_NAV.all}
               </button>
-              {computers.computers.map(c => (
-                <button
-                  type="button"
-                  key={c.hostId}
-                  aria-pressed={work.focus === c.hostId}
-                  onClick={() => work.choose(c.hostId)}
-                  title={c.name + ' · ' + (c.state === 'online' ? WORK_NAV.online : WORK_NAV.offline)}>
-                  <span className="sidebar-host-dot" data-live={c.state === 'online' ? '' : undefined} />
-                  <span>{c.local ? WORK_NAV.here : c.name}</span>
-                </button>
-              ))}
+              {computers.computers.map(c => {
+                const statusLabel = c.name + ' · ' + (c.state === 'online' ? WORK_NAV.online : WORK_NAV.offline)
+                return (
+                  <Tooltip key={c.hostId} content={statusLabel}>
+                    <button
+                      type="button"
+                      aria-pressed={work.focus === c.hostId}
+                      aria-description={statusLabel}
+                      onClick={() => work.choose(c.hostId)}>
+                      <span className="sidebar-host-dot" data-live={c.state === 'online' ? '' : undefined} />
+                      <span>{c.local ? WORK_NAV.here : c.name}</span>
+                    </button>
+                  </Tooltip>
+                )
+              })}
             </div>
           )}
         </>

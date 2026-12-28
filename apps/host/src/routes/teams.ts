@@ -1360,9 +1360,15 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       if (draft.filter(one => one.leadSessionId === leadId && teamOpen(one)).length >= TEAM_LIMITS.openPerLead) throw teamOpenError()
       if (draft.length >= TEAM_LIMITS.stored && draft.every(teamOpen))
         throw new AppError(409, 'team-store-full', '这台电脑上的团队记录已满，请先等一些结束。')
-      const capacity = worktree
-        ? projectMemberRoom(draft, projectId, deps.projectLimit?.(projectId), itemId => items.get(itemId)?.projectId)
-        : Infinity
+      const memberProject = (key: string, sessionId?: string, leadSessionId?: string) => {
+        const own = sessionId ? hub.projectOf(sessionId) : undefined
+        if (own && own !== 'default') return own
+        const item = items.get(key)?.projectId
+        if (item && item !== 'default') return item
+        const lead = leadSessionId ? hub.projectOf(leadSessionId) : undefined
+        return lead ?? own ?? item
+      }
+      const capacity = worktree ? projectMemberRoom(draft, projectId, deps.projectLimit?.(projectId), memberProject) : Infinity
       const queued = queuedPlan(waits, Math.min(body.maxRunning ?? Infinity, capacity))
       const record: TeamRecord = {
         id,

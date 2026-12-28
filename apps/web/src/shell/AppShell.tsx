@@ -94,7 +94,7 @@ import { backdropLevel } from '../preferences.ts'
 import type { AppSnapshot, ComputerDestination } from '@latch-code/protocol'
 import { snapshotScope, type useHarness } from '../core/useHarness.ts'
 import { canEditPluginPackages } from '../settings/pluginAssets.ts'
-import { shellComputers, type ComputersView } from '../core/shell.ts'
+import { shellComputers, useTrafficLights, type ComputersView } from '../core/shell.ts'
 
 type Harness = ReturnType<typeof useHarness>
 
@@ -302,6 +302,7 @@ export function AppShell({
   const pendingStartId = pendingStart ? pendingStart.submission.requestId : undefined
   const homeShell = { ...shell, ...shell.homeComposerState }
   const panes = workbenchPanes(shell)
+  const lights = useTrafficLights()
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
   // Warm heavy optional preview, terminal, and file-icon sprite assets once idle and connected.
   useEffect(() => {
@@ -691,6 +692,7 @@ export function AppShell({
             <div
               ref={appShell}
               className={`app-shell viewport-${viewport}${shell.workbenchRail ? ' v3-frame' : ''}`}
+              data-lights={lights && !shell.layer ? '' : undefined}
               data-preview-space={preview.peek}
               data-viewport={viewport}
               data-connection={connection}

@@ -336,8 +336,14 @@ export function RequestProof({
         <strong>{COPY.reviewer}</strong>
         {options.length ? (
           options.map(option => (
-            <label key={option.key} className="pj-proof-line">
-              <input name="proof-reviewer" type="radio" checked={choice === option} onChange={() => pick(option.key)} />
+            <label key={option.key} className="pj-proof-line pj-proof-choice">
+              <input
+                className="ui-radio"
+                name="proof-reviewer"
+                type="radio"
+                checked={choice === option}
+                onChange={() => pick(option.key)}
+              />
               <VisibleText text={option.name} />
               {option.subtitle && (
                 <small>

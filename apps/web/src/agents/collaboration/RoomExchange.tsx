@@ -365,7 +365,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
         </p>
       )}
       {canPublish && (
-        <div className="collab-block" data-secure="">
+        <div className="collab-block" data-lock="">
           <Checkbox checked={publish} onChange={e => setPublish(e.target.checked)} label={RECORD.publish} description={RECORD.scope} />
           {publish && (
             <label className="collab-detail">

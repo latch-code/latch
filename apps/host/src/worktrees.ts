@@ -1922,6 +1922,8 @@ export class Worktrees {
         env: { ...WRITE_ENV, ...filterOverrides(drivers) },
       })
     } catch {
+      this.requests.delete(requestId)
+      this.unbound.delete(made.path)
       this.options.log(`会话没有开始，它的工作树里已有改动或无法检查，保留：${made.path}`)
       return false
     }

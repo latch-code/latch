@@ -3,13 +3,13 @@ import { FolderGit2, MessagesSquare, Search, Inbox, Columns3, SquarePen, Sun, Mo
 import { currentShell } from '../core/shell.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { shortcutKeys, shortcutButtonKeys } from '../workbenchShortcuts.ts'
-import { IconButton, ariaKeyShortcuts } from '@latch-code/ui'
+import { IconButton, Tooltip, ariaKeyShortcuts } from '@latch-code/ui'
 import { useShellTheme } from '../hooks/useShellTheme.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { setPreference } from '../preferences.ts'
 import type { Space } from '../sessions.ts'
 import { SHELL_COPY } from './copy.ts'
-import { WORK_NAV } from './SpaceNav.tsx'
+import { WAITS_TITLE, WORK_NAV } from './SpaceNav.tsx'
 import { RecentButton } from './WorkHistory.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -103,35 +103,39 @@ export function WorkRail({ shell, agents, preview }: { shell: ShellState; agents
   }
   const spaceButton = (space: Space) => {
     const active = (preview.peek ?? sidebarLens) === space
+    const waiting = !active && Boolean(waits[space])
     const Icon = space === 'code' ? FolderGit2 : MessagesSquare
     return (
-      <button
-        type="button"
-        role="radio"
-        aria-checked={active}
-        aria-label={WORK_NAV[space]}
-        tabIndex={active ? 0 : -1}
-        className="rail-space"
-        title={preview.peek ? undefined : WORK_NAV[space]}
-        onPointerEnter={e => preview.hover(e, space)}
-        onPointerLeave={preview.cancel}
-        onClick={() => choose(space)}
-        onKeyDown={e => {
-          if (!agents || !['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight'].includes(e.key)) return
-          e.preventDefault()
-          const other = space === 'code' ? 'agents' : 'code'
-          preview.close()
-          shell.setLens(other)
-          if (sidebarCollapsed) shell.setSidebarShut(false)
-          e.currentTarget.parentElement?.closest('.space-switch')?.querySelector<HTMLButtonElement>('[aria-checked=false]')?.focus()
-        }}>
-        <Icon size={18} aria-hidden />
-        <span className="sr-only">{WORK_NAV[space]}</span>
-        {!active && waits[space] && <i className="space-dot" aria-hidden />}
-      </button>
+      <Tooltip key={space} content={preview.peek ? undefined : waiting ? WAITS_TITLE[space] : WORK_NAV[space]}>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={active}
+          aria-label={WORK_NAV[space]}
+          aria-description={waiting ? WAITS_TITLE[space] : undefined}
+          tabIndex={active ? 0 : -1}
+          className="rail-space"
+          onPointerEnter={e => preview.hover(e, space)}
+          onPointerLeave={preview.cancel}
+          onClick={() => choose(space)}
+          onKeyDown={e => {
+            if (!agents || !['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight'].includes(e.key)) return
+            e.preventDefault()
+            const other = space === 'code' ? 'agents' : 'code'
+            preview.close()
+            shell.setLens(other)
+            if (sidebarCollapsed) shell.setSidebarShut(false)
+            e.currentTarget.parentElement?.closest('.space-switch')?.querySelector<HTMLButtonElement>('[aria-checked=false]')?.focus()
+          }}>
+          <Icon size={18} aria-hidden />
+          <span className="sr-only">{WORK_NAV[space]}</span>
+          {waiting && <i className="space-dot" aria-hidden />}
+        </button>
+      </Tooltip>
     )
   }
   const dark = useShellTheme() === 'dark'
+  const inboxCount = shell.inbox.length
   return (
     <>
       <nav className="work-rail" aria-label={C.nav}>
@@ -151,12 +155,12 @@ export function WorkRail({ shell, agents, preview }: { shell: ShellState; agents
         </div>
         <IconButton
           size="md"
-          aria-description={String(shell.inbox.length)}
+          aria-description={inboxCount > 0 ? String(inboxCount) : undefined}
           icon={Inbox}
           label={WORK_NAV.inbox}
           pressed={!!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)}
           onClick={() => shell.visitInbox()}
-          badge={shell.inbox.length ? <span className="rail-count">{Math.min(shell.inbox.length, 99)}</span> : undefined}
+          badge={inboxCount ? <span className="rail-count">{inboxCount > 99 ? '99+' : inboxCount}</span> : undefined}
         />
         <IconButton size="md" {...keys('view')} icon={Columns3} label={WORK_NAV.board} onClick={() => shell.openBoard()} />
         <span className="rail-end" />

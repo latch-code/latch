@@ -12,7 +12,7 @@
     line-height: var(--lh-ui-para);
   }
   [data-project-transfer='done'] {
-    color: var(--accent-ink);
+    color: var(--ink-2);
   }
 
   .collab-stack,

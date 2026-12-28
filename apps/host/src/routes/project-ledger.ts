@@ -99,6 +99,7 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
         context.refresh()
       }
       authorizeReceipt()
+      if (known.auditMissing) res?.setHeader('x-latch-audit', 'failed')
       return known.receipt
     } finally {
       launching.delete(key)
@@ -129,20 +130,22 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
     }
     const deviceId = caller.device.id
     authorize()
-    const result = await ledger.write(
+    const outcome = await ledger.write(
       projectId,
       input,
       {
         deviceId,
         authorize,
-        audit: async () => {
-          await context.audited({
-            action: 'project.ledger.changed',
-            actor: context.actorOf(caller),
-            target: projectId,
-            detail: { projectId, operation: op, requestHash: sha256Hex(input.requestId) },
-          })
-        },
+        audit: async reduction =>
+          (await context.audited(
+            {
+              action: 'project.ledger.changed',
+              actor: context.actorOf(caller),
+              target: projectId,
+              detail: { projectId, operation: op, requestHash: sha256Hex(input.requestId) },
+            },
+            reduction ? true : undefined,
+          )) !== undefined,
       },
       async row => {
         if (input.kind === 'excerpt') {
@@ -197,6 +200,8 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
         return { origin: { author: 'user' }, ...(['complete', 'retry'].includes(input.action) ? { result: await read(projectId, p) } : {}) }
       },
     )
+    const { receipt: result, auditMissing } = outcome
+    if (auditMissing) res?.setHeader('x-latch-audit', 'failed')
     if (input.kind === 'transition' && input.action === 'start-readonly' && res && receiptOnly) {
       const current = ledger.get(projectId).proposals.find(x => x.id === result.id)
       const key = sha256Hex(canonicalJson([deviceId, input.requestId]))
@@ -267,17 +272,55 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
       const target = msg?.plan?.decisionFor
       if (!room?.workspaceId || !target || msg?.plan?.mode !== 'decision') return
       const projectId = room.workspaceId
-      check(caller, projectId, true, true)
+      const range = scope(caller),
+        opening = caller.nativeOpening?.windowHash
+      const authorize = () => {
+        const project = check(caller, projectId, true, true)
+        if (range !== scope(caller) || opening !== caller.nativeOpening?.windowHash || target.milestone !== project.milestone)
+          throw coordinatorScope()
+        if (target.workItemId && !deps.target(projectId, target.workItemId)) throw ledgerChanged()
+        const latestRoom = deps.room(roomId),
+          latestMsg = latestRoom?.messages.find(m => m.id === messageId)
+        if (
+          !latestRoom
+          || latestRoom.archived
+          || latestRoom.workspaceId !== projectId
+          || !latestMsg
+          || latestMsg.author.kind !== 'person'
+          || latestMsg.plan?.mode !== 'decision'
+          || latestMsg.plan.workspaceId !== projectId
+        )
+          throw ledgerChanged()
+      }
+      authorize()
       const row = ledger.get(projectId)
       if (row.decisions.some(d => d.source.roomId === roomId && d.source.messageId === messageId)) return
-      await write(caller, projectId, {
-        kind: 'decision',
-        ...target,
-        baseRevision: row.revision,
-        requestId: derivedUuid(['project-decision', roomId, messageId]),
-        roomId,
-        messageId,
-      })
+      const requestId = derivedUuid(['project-decision', roomId, messageId])
+      await ledger.recordRoomDecision(
+        projectId,
+        {
+          roomId,
+          messageId,
+          milestone: target.milestone,
+          workItemId: target.workItemId,
+          choice: msg.text,
+        },
+        {
+          deviceId: caller.device.id,
+          requestId,
+          authorize,
+          audit: async () => {
+            await context.audited({
+              action: 'project.ledger.changed',
+              actor: context.actorOf(caller),
+              target: projectId,
+              detail: { projectId, operation: 'decision', requestHash: sha256Hex(requestId) },
+            })
+          },
+        },
+      )
+      context.refresh()
+      authorize()
     },
   }
 }

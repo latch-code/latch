@@ -8,6 +8,9 @@
   padding-block-end: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter));
   padding-inline-end: var(--stage-gutter);
 }
+.v3-frame[data-lights]:not([data-view='board'], [data-remote-stage]) {
+  padding-block-start: 0;
+}
 .v3-frame:not([data-view='board'], [data-remote-stage])::after {
   content: '';
   position: absolute;
@@ -17,6 +20,12 @@
   border: 1px solid var(--line);
   border-radius: var(--r-12);
   box-shadow: 0 0 0 var(--stage-gutter) var(--sidebar);
+}
+.v3-frame[data-lights][data-sidebar='collapsed']:not([data-view='board'], [data-remote-stage])::after {
+  top: calc(var(--lights-line, 27px) * 2);
+}
+.v3-frame:not([data-view='board'], [data-remote-stage]) > .inspector-resize {
+  right: calc(var(--inspector-width) + var(--stage-gutter) - 3px);
 }
 .v3-frame[data-quick-chat]::after {
   right: 352px;
@@ -55,7 +64,7 @@
   gap: var(--sp-10);
 }
 .v3-frame .titlebar:not([data-board], [data-lights]) .titlebar-wordmark > .brand-mark {
-  margin-inline: var(--sp-14);
+  margin-inline: var(--sp-12);
   flex: none;
 }
 .v3-frame .titlebar-wordmark-text {
@@ -71,7 +80,7 @@
 }
 .v3-frame .titlebar[data-shut] .titlebar-lead > .brand-mark {
   position: absolute;
-  inset-inline-start: var(--sp-14);
+  inset-inline-start: var(--sp-12);
 }
 /* Leave the same three actions reachable at the default width after deducting the rail. */
 @media (hover: hover) and (pointer: fine) {
@@ -170,6 +179,14 @@
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
 }
+.v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true'] {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-2);
+}
+.v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true']::before {
+  display: none;
+}
 .v3-frame[data-sidebar='collapsed']:not([data-preview-space]) > .sidebar > .sidebar-body {
   visibility: hidden;
   pointer-events: none;
@@ -200,7 +217,7 @@
   z-index: 1;
   inset: 0 auto auto calc(var(--rail-size) + var(--sp-4));
   width: max(254px, calc(var(--sidebar-open-width) - var(--rail-size)));
-  padding: var(--sp-6) var(--sp-10) var(--sp-6) var(--sp-14);
+  padding: var(--sp-6) var(--sp-10) var(--sp-6) var(--sp-12);
   font-size: var(--fs-ui);
   font-weight: 600;
   border-bottom: 1px solid var(--line);
@@ -223,8 +240,13 @@
   cursor: pointer;
   text-align: start;
 }
-.work-recent button:is(:hover, [aria-current]) {
+.work-recent button:hover {
   background: var(--hover);
+}
+.work-recent button[aria-current] {
+  background: var(--selected);
+  box-shadow: var(--selected-ring);
+  font-weight: 500;
 }
 .work-recent span,
 .work-recent small {
@@ -260,6 +282,9 @@
     width: 44px;
     height: 44px;
   }
+  .rail-space[aria-checked='true']::before {
+    inset-inline-start: calc(-1 * var(--sp-2));
+  }
 }
 /* Only transform the list. Interpolating the grid would reflow the full conversation on each animation frame. */
 .v3-frame[data-sidebar-toggled],
@@ -272,7 +297,7 @@
   display: contents;
 }
 .v3-frame .pj-head {
-  container: pj-heading / inline-size;
+  container: pj-title pj-heading / inline-size;
 }
 .pj-facets {
   display: flex;
@@ -297,6 +322,7 @@
   border: 0;
   border-radius: var(--r-6);
   font-size: var(--fs-caption);
+  font-weight: 500;
   line-height: var(--lh-ui);
   min-height: 26px;
   cursor: pointer;
@@ -307,7 +333,6 @@
 .pj-facets button[aria-pressed='true'] {
   background: var(--raised);
   color: var(--ink);
-  font-weight: 600;
   box-shadow: var(--sh-1);
 }
 .pj-facets small {
@@ -318,6 +343,14 @@
 @container pj-heading (max-width: 950px) {
   .pj-facets button {
     padding-inline: var(--sp-6);
+  }
+  .pj-head .pj-assignee:has(.pj-assignee-mode) {
+    min-height: 38px;
+    flex-shrink: 0;
+    max-width: 176px;
+  }
+  .pj-head .pj-assignee .pj-compact-dispatch {
+    display: block;
   }
   .pj-facets small,
   .pj-head .pj-assignee small,
@@ -331,7 +364,7 @@
     overflow: auto;
     scrollbar-width: none;
   }
-  .pj-head .pj-assignee {
+  .pj-head .pj-assignee:not(:has(.pj-assignee-mode)) {
     max-width: 112px;
   }
   .pj-head .pj-name {

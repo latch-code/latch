@@ -872,7 +872,7 @@ export function projectMemberRoom(
   teams: readonly TeamRecord[],
   projectId: string,
   limit: number | undefined,
-  projectOf: (itemId: string) => string | undefined,
+  projectOf: (itemId: string, sessionId?: string, leadSessionId?: string) => string | undefined,
 ): number {
   if (!Number.isFinite(limit) || projectId === 'default') return Infinity
   let left = limit!
@@ -881,7 +881,7 @@ export function projectMemberRoom(
     for (const member of team.members) {
       if (
         (member.state === 'starting' || member.state === 'running' || member.state === 'waiting')
-        && projectOf(member.itemId) === projectId
+        && projectOf(member.itemId, member.sessionId, team.leadSessionId) === projectId
       )
         left--
     }

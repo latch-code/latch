@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
 import { canonicalJson, containsSecret, sha256Hex } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import type { Worktree, Worktrees } from './worktrees.ts'
@@ -48,6 +49,10 @@ export async function inspectSetupTarget({ folders, guarded, home, base }: Sourc
   const info = await inspectProjectSetup(root, guarded, home)
   if (!info || 'unavailable' in info) return info
   if (folders.length !== 1 || process.platform === 'win32') return { unavailable: true }
+  const hasWorktreeInclude = await lstat(join(root.path, '.worktreeinclude'))
+    .then(() => true)
+    .catch((err: NodeJS.ErrnoException) => err?.code !== 'ENOENT')
+  if (hasWorktreeInclude) return { unavailable: true }
   const { commit } = await base(root.path)
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)) return { unavailable: true }
   return { ...info, commit, sourceHash: sha256Hex(canonicalJson([root.id, root.path])) }
