@@ -287,7 +287,8 @@ it('previews the rail without moving the stage and keeps navigation, focus and p
     await page.keyboard.press('Alt+Shift+h')
     await dialog.getByText(finished, { exact: true }).waitFor()
     await capture(page, 'v3-recent')
-    await dialog.getByText(finished, { exact: true }).click()
+    await focused(dialog.getByRole('button').filter({ hasText: finished }))
+    await page.keyboard.press('Enter')
     await expect.poll(() => promptValue(editor)).toBe(draft)
     await button(page, '展开侧栏').click()
     await body.waitFor()
@@ -2254,6 +2255,90 @@ it('keeps the dispatch warning and memory scope readable on a narrow English pro
     await host.close()
   }
 }, 35_000)
+
+it('keeps the composer and quick chat in place when project tasks need a sheet', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, complete, release } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1080, height: 800 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(7000)
+  try {
+    const empty = '新项目'
+    await register(host, owner, empty)
+    await enrollBrowser(page, host, { name: '同屏协作布局', scopes: ['view', 'run', 'admin'] })
+    const device = host.host.security.devices.list().find(row => row.name === '同屏协作布局')!.id
+    await owner.confirmedJson('devices/' + device, { method: 'PATCH', body: { dataScope: 'all' } })
+    await page.reload()
+    await connected(page)
+    await openSession(page, complete)
+    const inspector = button(page, '侧边面板').filter({ visible: true }).first()
+    await inspector.click()
+    const checkEdge = async (mode: 'sheet' | 'open') => {
+      const shell = page.locator(`.app-shell[data-inspector="${mode}"]`)
+      await expect
+        .poll(() =>
+          shell.evaluate(node => {
+            const handle = node.querySelector('.inspector-resize')!.getBoundingClientRect()
+            const panel = node.querySelector('.inspector-column')!.getBoundingClientRect()
+            return panel.width > 0 && Math.abs(panel.left - handle.left - handle.width / 2) <= 1
+          }),
+        )
+        .toBe(true)
+    }
+    await checkEdge('open')
+    await page.setViewportSize({ width: 1024, height: 800 })
+    await checkEdge('sheet')
+    await capture(page, 'inspector-sheet-1024')
+    await page.setViewportSize({ width: 1080, height: 800 })
+    await checkEdge('open')
+    await inspector.click()
+
+    await button(page, '打开项目 ' + name).click()
+    const nav = page.locator('.pj-facets')
+    const tasks = nav.getByRole('button', { name: /^任务/u })
+    const selected = () => nav.locator('[aria-pressed="true"]').allTextContents()
+    await tasks.click()
+    await expect.poll(selected).toEqual([expect.stringMatching(/^任务/u)])
+    await button(page, '隐藏项目面板').click()
+    await page.locator('.pj-panel').waitFor({ state: 'hidden' })
+    const main = page.locator('.pj-main')
+    const editor = main.locator('.composer .cm-content:visible').first()
+    await editor.fill(draft)
+    await button(page, '同事快聊').click()
+    const chat = page.locator('.qc-docked')
+    await chat.waitFor()
+    await chat.getByRole('textbox').fill('只给同事看的草稿')
+    await noHorizontalOverflow(page, nav)
+    await capture(page, 'project-quick-chat-1080')
+    const before = await main.boundingBox()
+    expect(before!.height).toBeGreaterThan(500)
+    await tasks.click()
+    const sheet = page.getByRole('dialog', { name: '项目面板' })
+    await sheet.waitFor()
+    await expect.poll(selected).toEqual([expect.stringMatching(/^任务/u)])
+    expect(await main.boundingBox()).toEqual(before)
+    await capture(page, 'project-quick-tasks-1080')
+    await page.keyboard.press('Escape')
+    await sheet.waitFor({ state: 'hidden' })
+    await reachable(editor)
+    expect(await promptValue(editor)).toBe(draft)
+    expect(await chat.getByRole('textbox').inputValue()).toBe('只给同事看的草稿')
+    await expect.poll(selected).toEqual(['总览'])
+    await button(page, '打开项目 ' + empty).click()
+    await page.locator('.pj-name h1').filter({ hasText: empty }).waitFor()
+    await chat.waitFor()
+    await nav.getByRole('button', { name: /^交付验收/u }).click()
+    await sheet.waitFor()
+    await expect.poll(selected).toEqual(['交付验收'])
+    await button(sheet, '关闭项目面板').click()
+    await sheet.waitFor({ state: 'hidden' })
+    await expect.poll(selected).toEqual(['总览'])
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 45000)
 
 it('resizes and hides the project panel independently of the session inspector', async () => {
   const { host, release } = await projectFixture()

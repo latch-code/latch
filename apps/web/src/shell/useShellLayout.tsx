@@ -71,6 +71,7 @@ import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl, type Marketpla
 import { conversationShown } from '../composer/useArmed.ts'
 import {
   RIGHT_PANEL_DEFAULT,
+  QUICK_CHAT_WIDTH,
   RIGHT_PANEL_MIN,
   AGENT_PANEL_MIN,
   CONVERSATION_MIN,
@@ -1360,9 +1361,9 @@ export function useShellLayout({
         ? placement.width
         : RIGHT_PANEL_DEFAULT
   const [quickChatDocked, setQuickChatDocked] = useState(false)
-  const inspectorReserve = quickChatDocked && route.entry === 'sessions' ? 352 : 0
+  const panelInset = panelLeft + (quickChatDocked && route.entry === 'sessions' ? QUICK_CHAT_WIDTH : 0)
   // Beside the conversation the panel widens only as far as the conversation keeps its minimum.
-  const inspectorMax = rightPanelMax(Math.max(0, windowWidth - inspectorReserve), panelLeft, inspectorMin)
+  const inspectorMax = rightPanelMax(windowWidth, panelInset, inspectorMin)
   const drawer = useDrawer({
     enabled: drawerMode && !board,
     navigation,
@@ -5287,7 +5288,7 @@ export function useShellLayout({
     showRemoteProject,
     promoteProjectSession,
     panelLeft,
-    quickChatDocked,
+    panelInset,
     setQuickChatDocked,
     setReadingProject,
     connectionProblem,

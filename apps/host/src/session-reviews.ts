@@ -151,6 +151,11 @@ function cleanPlain(text: string, limit: number): string {
   return clipText(sanitized, limit)
 }
 
+// Proof checks must only rely on request text visible to the independent reviewer.
+export function reviewRequestText(text: string, opening: boolean) {
+  return cleanPlain(text, opening ? PROMPT_BUDGET.opening : PROMPT_BUDGET.turnRequest)
+}
+
 function cleanOneLine(text: string, limit: number): string {
   return clipText(
     cleanPlain(text, limit * 2)
@@ -514,8 +519,8 @@ export function resolveReviewedTurn(
     turnMessageId: turnUser.id,
     upToMessageId: upToMessage.id,
     ...(turnUser.turnId ? { turnId: turnUser.turnId } : {}),
-    firstUserText: cleanPlain(firstUser.text, PROMPT_BUDGET.opening),
-    turnUserText: turnUser.id !== firstUser.id ? cleanPlain(turnUser.text, PROMPT_BUDGET.turnRequest) : '',
+    firstUserText: reviewRequestText(firstUser.text, true),
+    turnUserText: turnUser.id !== firstUser.id ? reviewRequestText(turnUser.text, false) : '',
     conclusionText,
     ...(lastAssistant ? { conclusionMessageId: lastAssistant.id } : {}),
     ...(planText ? { planText } : {}),

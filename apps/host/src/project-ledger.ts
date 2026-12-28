@@ -7,6 +7,7 @@ import {
   AGENT_ROOM_MESSAGE_ID_RE,
   CUSTOM_AGENT_ID,
   PROJECT_MULTILINE,
+  PROJECT_LEDGER_TEXT_LIMIT,
   type ProjectLedgerInput,
   type ProjectLedgerReceipt,
   type ProjectLedgerView,
@@ -21,7 +22,7 @@ import { PROJECT_ID, WORK_RECEIPT_TTL_MS } from './work-items.ts'
 const id = z.string().min(1).max(256)
 const rev = z.number().int().nonnegative()
 const safe = (value: string) => !looksSecret(value) && value === redactKnownSecrets(value)
-const text = z.string().trim().min(1).max(2400).regex(PROJECT_MULTILINE).refine(safe)
+const text = z.string().trim().min(1).max(PROJECT_LEDGER_TEXT_LIMIT).regex(PROJECT_MULTILINE).refine(safe)
 const title = z
   .string()
   .trim()

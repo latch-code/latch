@@ -175,7 +175,7 @@ interface Props {
 }
 
 export default function ProjectWorkspace({ shell, workspace, buffers, children, onBack }: Props) {
-  const { route, phone, snapshot, access, appShell, panelLeft, windowWidth } = shell
+  const { route, phone, snapshot, access, appShell, panelInset, windowWidth } = shell
   useShortcutBindings()
   useVisualViewportFit(appShell, shell.coarse && shell.onStage && !shell.layer && !shell.settings && !shell.board, true)
   const id = workspace.id
@@ -248,8 +248,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const [revealed, setRevealed] = useState(!!route.projectItemId && !routeRecord)
   const [compose, setCompose] = useState<{ mode: NewMode; since: ShellState['submission']['acceptedStartMessage'] }>()
   const preference = shell.preferences.projectPanel
-  const availableWindowWidth = Math.max(0, windowWidth - (shell.quickChatDocked ? 352 : 0))
-  const place = placeRightPanel({ windowWidth: availableWindowWidth, left: panelLeft, width: preference.width ?? PROJECT_PANEL_DEFAULT })
+  const place = placeRightPanel({ windowWidth, left: panelInset, width: preference.width ?? PROJECT_PANEL_DEFAULT })
   const column = place.kind === 'column'
   const [lastPlace, setLastPlace] = useState(place.kind)
   if (lastPlace !== place.kind) {
@@ -262,8 +261,10 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const phoneTasks = takeOver && tab !== 'files'
   const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose)
   const width = column && open ? place.width : 0
-  const maxWidth = rightPanelMax(availableWindowWidth, panelLeft)
+  const maxWidth = rightPanelMax(windowWidth, panelInset)
   const facets = shell.workbenchRail && state.available && !state.locked
+  // Above a narrow work area, give navigation its own row rather than clipping controls next to the title.
+  const separateNavigation = facets && windowWidth - panelInset < 960
   const wide = !facets && windowWidth >= 1280 && !shell.sidebarCollapsed && shell.onStage
   const { draftFilesOpen, setDraftFilesOpen, setInlinePanel } = shell
   const body = useRef<HTMLDivElement>(null)
@@ -304,6 +305,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const go = useStableCallback((where?: ProjectFocus) => show('tasks', where))
   const close = useStableCallback(() => {
     setRevealed(false)
+    setFilter({})
     setFocus(undefined)
   })
   const [lastRoute, setLastRoute] = useState(route)
@@ -436,6 +438,89 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       <ChevronDown size={14} />
     </button>
   )
+  const taskPage = open && tab === 'tasks' && (!column || revealed || focus || filter.group)
+  const activeFacet =
+    settings ?? (reviewing ? 'delivery' : !record && taskPage ? (filter.group === 'deliver' ? 'delivery' : 'tasks') : 'overview')
+  const navigation = (
+    <nav aria-label={COPY.facets} className={facets ? 'pj-facets' : 'pj-room-entry'}>
+      {facets && (
+        <button
+          type="button"
+          aria-pressed={activeFacet === 'overview'}
+          onClick={() => {
+            setHistory(undefined)
+            if (ledger.visible && ledger.online) selectRecord('all')
+            else focusInput()
+          }}>
+          {COPY.homeFacet}
+        </button>
+      )}
+      {!phoneTasks && Boolean(roomCount || tree?.createRoom) && (
+        <Menu
+          label={COPY.room}
+          align="end"
+          trigger={roomTrigger}
+          sections={[
+            {
+              id: 'project-rooms',
+              items: [
+                ...(row?.rooms ?? []).map(room => ({
+                  id: room.id,
+                  label: room.title,
+                  icon: MessagesSquare,
+                  onSelect: () => shell.openAgentRoom(room.id),
+                })),
+                ...(tree?.createRoom ? [{ id: 'new', label: COPY.createRoom, icon: Plus, onSelect: () => tree.createRoom?.(id) }] : []),
+              ],
+            },
+          ]}
+        />
+      )}
+
+      {facets && (
+        <>
+          <button
+            type="button"
+            aria-pressed={activeFacet === 'tasks'}
+            onClick={() => {
+              go()
+              focusAfterPanel.current = 'tab'
+            }}>
+            {COPY.compactTasks}
+            {taskTotal > 0 && <small>{formatNumber(taskTotal)}</small>}
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeFacet === 'delivery'}
+            onClick={() => {
+              const ready = cards.groups.deliver
+              const only = ready.length === 1 ? ready[0] : undefined
+              if (only?.kind === 'item' && shell.access.scopes.has('run')) setReview({ id: only.id, scope: authority })
+              else {
+                go(only ? { id: only.id } : undefined)
+                setFilter({ group: 'deliver' })
+              }
+            }}>
+            {COPY.proofFacet}
+            {stages.counts.deliver > 0 && <small>{formatNumber(stages.counts.deliver)}</small>}
+          </button>
+          {shell.catalog?.features?.projectGovernance && (
+            <button
+              type="button"
+              aria-pressed={activeFacet === 'governance'}
+              aria-description={row?.coordinator?.governancePending ? COPY.govWait : undefined}
+              onClick={() => setSettings('governance')}>
+              {COPY.govFacet}
+              {row?.coordinator?.governancePending && <i className="space-dot" aria-hidden="true" />}
+            </button>
+          )}
+          <button type="button" aria-pressed={activeFacet === 'context'} onClick={() => setSettings('context')}>
+            {COPY.rulesFacet}
+          </button>
+        </>
+      )}
+    </nav>
+  )
   const header = (
     <div className="pj-head">
       {phone && <IconButton size="lg" label={SHELL_COPY.backToSessions} icon={ChevronLeft} onClick={onBack} />}
@@ -482,90 +567,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           <StatusPill tone={lead?.dispatchMode === 'defaults' ? 'warn' : 'neutral'}>{dispatchLabel}</StatusPill>
         </button>
       )}
-      <nav aria-label={COPY.facets} className={facets ? 'pj-facets' : 'pj-room-entry'}>
-        {facets && (
-          <button
-            type="button"
-            aria-pressed={record === 'all' || (!record && !settings && !review && !focus && !filter.group && !(open && !column))}
-            onClick={() => {
-              setHistory(undefined)
-              if (ledger.visible && ledger.online) selectRecord('all')
-              else focusInput()
-            }}>
-            {COPY.homeFacet}
-          </button>
-        )}
-        {!phoneTasks && Boolean(roomCount || tree?.createRoom) && (
-          <Menu
-            label={COPY.room}
-            align="end"
-            trigger={roomTrigger}
-            sections={[
-              {
-                id: 'project-rooms',
-                items: [
-                  ...(row?.rooms ?? []).map(room => ({
-                    id: room.id,
-                    label: room.title,
-                    icon: MessagesSquare,
-                    onSelect: () => shell.openAgentRoom(room.id),
-                  })),
-                  ...(tree?.createRoom ? [{ id: 'new', label: COPY.createRoom, icon: Plus, onSelect: () => tree.createRoom?.(id) }] : []),
-                ],
-              },
-            ]}
-          />
-        )}
-
-        {facets && (
-          <>
-            <button
-              type="button"
-              aria-pressed={
-                !record
-                && !settings
-                && !review
-                && Boolean((open && tab === 'tasks' && (!column || !!focus)) || (filter.group && filter.group !== 'deliver'))
-              }
-              onClick={() => {
-                go()
-                focusAfterPanel.current = 'tab'
-              }}>
-              {COPY.compactTasks}
-              {taskTotal > 0 && <small>{formatNumber(taskTotal)}</small>}
-            </button>
-            <button
-              type="button"
-              aria-pressed={!!review || filter.group === 'deliver'}
-              onClick={() => {
-                const ready = cards.groups.deliver
-                const only = ready.length === 1 ? ready[0] : undefined
-                if (only?.kind === 'item' && shell.access.scopes.has('run')) setReview({ id: only.id, scope: authority })
-                else if (only) go({ id: only.id })
-                else {
-                  go()
-                  setFilter({ group: 'deliver' })
-                }
-              }}>
-              {COPY.proofFacet}
-              {stages.counts.deliver > 0 && <small>{formatNumber(stages.counts.deliver)}</small>}
-            </button>
-            {shell.catalog?.features?.projectGovernance && (
-              <button
-                type="button"
-                aria-pressed={settings === 'governance'}
-                aria-description={row?.coordinator?.governancePending ? COPY.govWait : undefined}
-                onClick={() => setSettings('governance')}>
-                {COPY.govFacet}
-                {row?.coordinator?.governancePending && <i className="space-dot" aria-hidden="true" />}
-              </button>
-            )}
-            <button type="button" aria-pressed={settings === 'context'} onClick={() => setSettings('context')}>
-              {COPY.rulesFacet}
-            </button>
-          </>
-        )}
-      </nav>
+      {!separateNavigation && navigation}
       <div className="pj-head-tools">
         {!phone && <QuickChatButton compact={windowWidth < 1400} />}
         {phoneTasks && !focus && (
@@ -683,6 +685,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   return (
     <>
       {phone ? header : shell.titleSlot ? createPortal(header, shell.titleSlot) : null}
+      {separateNavigation && navigation}
       {phone && (
         <div className="pj-phone-tools">
           <div className="pj-tabs pj-phone-tabs" role="group" aria-label={COPY.project}>

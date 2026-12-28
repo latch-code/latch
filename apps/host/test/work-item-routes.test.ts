@@ -927,6 +927,32 @@ it('binds project acceptance to a fresh decision, a distinct reviewer and the ex
   expect(first.proof.version).toBe(1)
   // A prior return may have no independent reviewer yet. Detaching its session must not make its receipt public.
   const batch = (await get()).proof!.batch!
+  const original = await owner.json<TaskDetail>('tasks/' + sessionId)
+  // An intervening decision, even in this same project and session, cannot attest to an unrelated new turn.
+  const unrelated = await readProjectProof(
+    {
+      full: true,
+      check: () => {},
+      proofDecision: () => decision,
+      proofReviews: { revisionOf: () => 0, proofSource: async () => ({ revision: 0, reviews: [] }) },
+      read: async () => ({
+        ...original,
+        summary: { ...original.summary, runId: 'different-run' },
+        messages: [
+          { id: 'opening', role: 'user', text: 'Explore the project', turnId: 'first-run' },
+          ...original.messages,
+          { id: 'another', role: 'user', text: 'Suggest a logo for the docs', turnId: 'different-run' },
+          { id: 'another-reply', role: 'assistant', text: 'A red leaf' },
+        ],
+      }),
+      sessionRoots: async () => undefined,
+      sessionPrivate: () => false,
+    },
+    projectId,
+    { id: item.id, sessionIds: [sessionId] },
+  )
+  expect(unrelated.proof?.waitingFor).toBe('delivery')
+  expect(unrelated.proof?.batch).toBeUndefined()
   const history = [{ batch, reason: 'Recheck', byDeviceId: owner.id, at: new Date().toISOString() }]
   let privateSession = false
   const limitedProof = await readProjectProof(
@@ -968,6 +994,7 @@ it('binds project acceptance to a fresh decision, a distinct reviewer and the ex
   })
   await settle()
   expect((await get()).proof?.checks[0]?.status).toBe('needed')
+  expect((await get()).proof?.batch?.sources[0]?.inheritedFrom).toBe(1)
   expect((await post('review', await prepare())).status).toBe(409)
   await check()
   const final = await prepare()

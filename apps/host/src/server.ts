@@ -95,7 +95,7 @@ import {
 import { PluginTriggers, type PluginTriggersOptions } from './plugin-triggers.ts'
 import { GitHubWakes } from './github-wakes.ts'
 import { Handoffs, type HandoffPrNews } from './handoffs.ts'
-import { prepareProjectWork, assertProjectWork, joinProjectWork, type ProjectWorkIntent } from './project-work.ts'
+import { prepareProjectWork, assertProjectWork, dispatchDecisions, joinProjectWork, type ProjectWorkIntent } from './project-work.ts'
 import { prFollowLive, type PrFollowNews } from './pr-follow.ts'
 import {
   AgentCodeReturns,
@@ -142,6 +142,7 @@ import { executionBuildRevision } from './execution-build.ts'
 import {
   AUTO_CONTINUE_CONFIG_ID,
   BUILTIN_DEFAULT_MODE,
+  HANDOFF_LIMITS,
   LADDER_MODE,
   RESEED_CONFIG_ID,
   TEAM_LIMITS,
@@ -696,6 +697,7 @@ import { SessionLifecycle, projectIdOf, type LifecycleBounds, type LifecycleList
 import { RUN_ID, type ApprovalRecord, type CancelRecord } from './session-meta.ts'
 import { sendNotFoundPage } from './not-found.ts'
 import { SessionFolders, homeBelongsTo } from './session-folders.ts'
+import { WorktreeCleanupReceipts } from './worktree-cleanup-receipts.ts'
 import { WORKTREE_NAME, Worktrees, type MarkedWorktree, type Worktree, type WorktreeBundle } from './worktrees.ts'
 import { RepositoryHolds } from './git-delivery.ts'
 import { writeProjectContext } from './project-context.ts'
@@ -976,6 +978,7 @@ const removeWorktreeBundleSchema = z.strictObject({
   slots: z.array(removeWorktreeSlotSchema).min(1).max(16),
 })
 const projectWorktreesCleanupSchema = z.strictObject({
+  receiptOnly: z.literal(true).optional(),
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
   mode: z.enum(['pristine', 'clean', 'selected']),
   includeArchived: z.boolean().optional(),
@@ -4426,6 +4429,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => sessionFollows.close())
     const projectCoordinators = await ProjectCoordinators.open(dataDir, now)
     startupCleanup.push(() => projectCoordinators.close())
+    const cleanupReceipts = await WorktreeCleanupReceipts.open(dataDir, now)
+    startupCleanup.push(() => cleanupReceipts.close())
     const projectLedger = await ProjectLedger.open(dataDir, now)
     startupCleanup.push(() => projectLedger.close())
     const projectGovernance = await ProjectGovernance.open(dataDir, usageLedger, now)
@@ -14815,12 +14820,32 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
       }
       const priorDispatches = new Set(lead?.personalMemoryTainted ? handoffs.dispatchedBy(sessionId) : [])
+      const decisionFor = (itemId: string) => {
+        if (!lead) return undefined
+        const current = projectLedger.decision(lead.projectId, itemId, projectCoordinators.get(lead.projectId))
+        return current && { id: current.id, choice: current.choice }
+      }
+      const checkDecision = (work: ProjectWorkIntent | undefined) => {
+        if (work?.revision === undefined) return
+        const current = decisionFor(work.itemId)
+        if (current?.id !== work.decision?.id || current?.choice !== work.decision?.choice) throw staleDispatch()
+      }
       const prepareWork = async (requirements: string, itemId?: string) => {
         if (!lead) {
           if (itemId) throw codeDispatchDenied('direct')
           return undefined
         }
-        return prepareProjectWork(workItems, lead.projectId, requirements, itemId, id => harnessHub.summary(id), priorDispatches)
+        const intent = await prepareProjectWork(
+          workItems,
+          lead.projectId,
+          requirements,
+          itemId,
+          id => harnessHub.summary(id),
+          priorDispatches,
+        )
+        const decision = itemId && decisionFor(itemId)
+        if (decision) intent.decision = decision
+        return intent
       }
       const workTarget = (name: string, work?: ProjectWorkIntent) =>
         name
@@ -14897,6 +14922,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const practice = lead && projectGovernance.pin(lead.projectId, owner)
       const withPractice = (requirements: string) =>
         practice ? requirements + '\n\n本项目技能规则 v' + practice.version + '：' + practice.rule : requirements
+      const handoffRequirements = (requirements: string) => {
+        const text = withPractice(requirements)
+        if (Buffer.byteLength(text, 'utf8') > HANDOFF_LIMITS.requirementsBytes)
+          throw new AppError(400, 'dispatch-selection-invalid', '派发要求与项目规则合计超过交接上限，请精简任务要求后重新派发。')
+        return text
+      }
       const clamped = !!lead && budgetExhausted(lead.projectId)
       const preferences: DispatchPreferences = binding
         ? { ...(sharedProject ? {} : agent.dispatchPreferences), mode: clamped ? 'always' : binding.dispatchMode }
@@ -14904,7 +14935,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const review = async (
         tasks: DispatchTask[],
         projects: string[],
-        extraCheck?: (person: DeviceCaller) => void,
+        extraCheck?: (person: DeviceCaller, selection?: DispatchSelection) => void,
         peers?: ReturnType<typeof prepareConsultations>,
         appendTo?: string,
         joinsExisting = false,
@@ -14969,13 +15000,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw staleDispatch()
         const identity = snapshotKey()
         let revision = agent.revision
-        const current = (person = caller) => {
+        const current = (person = caller, selection?: DispatchSelection) => {
           authorize()
-          extraCheck?.(person)
+          extraCheck?.(person, selection)
           if (customAgents.record(owner).revision !== revision || identity !== snapshotKey()) throw staleDispatch()
         }
         const validate = (selection: DispatchSelection, person: DeviceCaller, revalidate = true) => {
-          current(person)
+          current(person, selection)
           checkReviewer(person)
           checkSelection(plan, selection)
           const excluded = new Set(selection.excluded)
@@ -15210,12 +15241,42 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const project = await dispatchProject(parsed.projectId)
         const linkedAgents = customAgents.list().filter(item => !item.workComputer)
         const linked = activeRoles.map(role => linkedAgents.find(a => a.id === role.customAgentId))
+        const memberPractices = linked.map(helper => helper && projectGovernance.pin(parsed.projectId, helper.id))
+        const memberInstructions = linked.map((helper, index) => {
+          const pin = memberPractices[index]
+          const lines: string[] = []
+          if (helper?.instructions && !looksSecret(helper.instructions) && redactKnownSecrets(helper.instructions) === helper.instructions)
+            lines.push(`角色绑定的工作指令（${helper.name}）：\n${helper.instructions}`)
+          if (pin) lines.push(`本项目技能规则 v${pin.version}：${pin.rule}`)
+          return lines.length ? lines.join('\n') + '\n\n' : ''
+        })
+        const memberPrompt = (index: number, goal?: string) => {
+          const basePrompt = goal ?? taskOverrides.get(activeRoles[index]!.id)?.prompt ?? parsed.goal
+          const prompt = memberInstructions[index]! + basePrompt
+          if (prompt.length > TEAM_LIMITS.promptChars)
+            throw new AppError(400, 'dispatch-selection-invalid', '成员任务和绑定的工作指令合计过长，请精简后重新派发。')
+          return { basePrompt, prompt }
+        }
+        const leadRequirements = handoffRequirements(
+          `你是本次按团队编制「${preset.name}」派出的带队会话。团队成员已在各自独立工作树中并行开始，请先简短确认已知晓以下总目标（不要自己修改项目文件），等所有成员交回结果后再按验收要求核对并输出最终汇总：\n\n${parsed.goal}`,
+        )
         const approved = await review(
           [
             {
               id: 'team',
               project: workTarget(project.name, work),
-              goal: redactKnownSecrets([withPractice(parsed.goal), acceptance].filter(Boolean).join('\n')),
+              goal: redactKnownSecrets(
+                [
+                  withPractice(parsed.goal),
+                  acceptance,
+                  ...dispatchDecisions(work),
+                  ...memberPractices.map((pin, index) =>
+                    pin ? `${activeRoles[index]!.name} · 本项目技能规则 v${pin.version}：${pin.rule}` : undefined,
+                  ),
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+              ),
               team: redactKnownSecrets(preset.name),
               worktreeSupported: project.worktreeSupported,
               worktree: project.worktreeSupported,
@@ -15239,12 +15300,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             },
           ],
           [parsed.projectId],
-          () => {
+          (_person, selection) => {
+            checkDecision(work)
             if (
               teamPresets.list().find(item => item.id === preset.id)?.revision !== preset.revision
               || linked.some(item => item && customAgents.find(item.id)?.revision !== item.revision)
+              || linked.some(
+                (item, index) => item && projectGovernance.pin(parsed.projectId, item.id)?.version !== memberPractices[index]?.version,
+              )
             )
               throw staleDispatch()
+            if (selection) activeRoles.forEach((_, index) => memberPrompt(index, selection.tasks[0]?.roles[index + 1]?.goal))
           },
           undefined,
           undefined,
@@ -15261,17 +15327,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const selected = chosen.roles[index + 1]!
           const resolved = approvedProfiles.resolve(selected.profile, role)
           const helper = linked[index]
-          const helperPractice = helper ? projectGovernance.pin(parsed.projectId, helper.id) : undefined
-          const basePrompt = selected.goal ?? taskOverrides.get(role.id)?.prompt ?? parsed.goal
-          const linkedInstructions =
-            helper?.instructions && !looksSecret(helper.instructions) && redactKnownSecrets(helper.instructions) === helper.instructions
-              ? `角色绑定的工作指令（${helper.name}）：\n${helper.instructions}${
-                  helperPractice ? `\n本项目技能规则 v${helperPractice.version}：${helperPractice.rule}` : ''
-                }\n\n`
-              : helperPractice
-                ? `本项目技能规则 v${helperPractice.version}：${helperPractice.rule}\n\n`
-                : ''
-          const promptText = `${linkedInstructions}${basePrompt}`.slice(0, TEAM_LIMITS.promptChars)
+          const { basePrompt, prompt } = memberPrompt(index, selected.goal)
           const firstLine = basePrompt.split(/\r?\n/u)[0]?.trim() || role.name
           const title = `${role.name}：${firstLine}`.slice(0, TEAM_LIMITS.titleChars)
           const after = (role.after ?? []).map(depId => activeIndexById.get(depId)).filter((idx): idx is number => idx !== undefined)
@@ -15280,7 +15336,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             roleId: role.id,
             ...(role.duty || helper?.description ? { roleDuty: (role.duty ?? helper?.description)!.slice(0, 2000) } : {}),
             title,
-            prompt: promptText,
+            prompt,
             harnessId: selected.profile.harnessId,
             ...resolved,
             ...(role.owns?.length ? { owns: role.owns } : {}),
@@ -15292,14 +15348,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const handoffRequestId = randomUUID()
         startingPresetRequests.add(handoffRequestId)
         try {
-          const leadRequirements = `你是本次按团队编制「${preset.name}」派出的带队会话。团队成员已在各自独立工作树中并行开始，请先简短确认已知晓以下总目标（不要自己修改项目文件），等所有成员交回结果后再按验收要求核对并输出最终汇总：\n\n${parsed.goal}`
-          const leadDecision =
-            parsed.workItemId
-            && (() => {
-              const row = projectCoordinators.get(parsed.projectId)
-              const active = row ? projectLedger.decision(parsed.projectId, parsed.workItemId, row) : undefined
-              return active ? `[${active.id}] ${active.choice}` : undefined
-            })()
           const { value: handoff } = await consultationTurns.prompt(undefined, () =>
             handoffs.create(
               caller,
@@ -15315,9 +15363,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(useWorktree ? { worktree: true as const } : {}),
                 },
                 materials: [],
-                requirements: withPractice(leadRequirements),
+                requirements: leadRequirements,
                 ...(acceptance ? { acceptance } : {}),
-                decisions: leadDecision ? [leadDecision] : [],
+                decisions: [],
                 returnScope: chosen.returnScope,
               },
               undefined,
@@ -15382,19 +15430,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!uniqueProjects.has(projectId)) uniqueProjects.set(projectId, await dispatchProject(projectId))
       const projects = inputs.map(input => uniqueProjects.get(input.projectId)!)
       const peers = consultations.length ? prepareConsultations(sessionId, runId, signal, consultations) : undefined
-      const resolvedDecisions = inputs.map(input => {
-        const list = [...(input.decisions ?? [])]
-        const workItemId = input.workItemId
-        if (workItemId) {
-          const row = projectCoordinators.get(input.projectId)
-          const active = row ? projectLedger.decision(input.projectId, workItemId, row) : undefined
-          if (active) {
-            const line = `[${active.id}] ${active.choice}`
-            if (!list.some(entry => entry.includes(line))) list.unshift(line)
-          }
-        }
-        return list
-      })
+      const requirements = inputs.map(input => handoffRequirements(input.requirements))
       const tasks: DispatchTask[] = inputs.map((input, index) => {
         const project = projects[index]!
         if (input.acceptance && looksSecret(input.acceptance)) throw new AppError(422, 'dispatch-secret', '验收标准不能包含密钥或凭据。')
@@ -15423,9 +15459,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           project: workTarget(project.name, work[index]),
           goal: redactKnownSecrets(
             [
-              withPractice(input.requirements),
+              requirements[index]!,
               ...(input.acceptance ? [`验收标准：${input.acceptance}`] : []),
-              ...resolvedDecisions[index]!,
+              ...dispatchDecisions(work[index], input.decisions),
             ].join('\n'),
           ),
           worktreeSupported: project.worktreeSupported,
@@ -15437,7 +15473,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const approved = await review(
         tasks,
         projects.map(p => p.id),
-        undefined,
+        () => work.forEach(checkDecision),
         peers,
         appendTo,
         namedItems.length > 0,
@@ -15465,9 +15501,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(task.worktree ? { worktree: true as const } : {}),
               },
               materials: [],
-              requirements: withPractice(input.requirements),
+              requirements: requirements[i]!,
               ...(input.acceptance ? { acceptance: input.acceptance } : {}),
-              decisions: resolvedDecisions[i]!,
+              decisions: input.decisions ?? [],
               returnScope: task.returnScope,
             },
             undefined,
@@ -17299,6 +17335,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         reason: 'orphan' | 'leftover-ttl' | 'archived-ttl' | 'session-delete' | 'room-delete' | 'room-retire' | 'batch-cleanup'
         allowMergedClean: boolean
         markSessionRemoved?: boolean
+        checkBatch?: () => Promise<void>
       },
     ): Promise<{ removed: true; discarded: number; branch: 'deleted' | 'kept' | 'none'; branchName?: string } | { removed: false }> {
       if (worktrees.busy(path)) return { removed: false }
@@ -17321,6 +17358,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (await turnIn(path)) throw new AppError(409, 'worktree-turn-running', '这个工作树里有一轮正在运行。')
               if (terminals.openIn(owners) || terminals.openInside(worktreeDirectory))
                 throw new AppError(409, 'worktree-terminal-open', '这个工作树还有打开的终端。')
+              if (meta.checkBatch) await meta.checkBatch()
               const tier = facts.tier === 'merged-clean' ? ('merged-clean' as const) : ('pristine' as const)
               await audited({
                 action: 'worktree.auto_reclaimed',
@@ -18518,6 +18556,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         runLiveness: true,
         pinnedDefaults: true,
         worktreeLifecycle: true,
+        worktreeCleanupReceipts: true,
         extensions: true,
         githubLinkSummaries: true,
         ...routes.features(caller),
@@ -27947,128 +27986,163 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (projectCleanupMatch && method === 'POST') {
         requireScope(caller, 'run')
         if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
-        const record = worktreeProject(safeDecode(projectCleanupMatch[1]!))
         const body = projectWorktreesCleanupSchema.parse(await jsonBody(req))
-        const entries =
-          record.folders.length === 1 ? await worktrees.list(record.folders[0]!.path) : await worktrees.listProject(record.folders)
-        const results: WorktreeSlotRemovalResult[] = []
-        let removedCount = 0
-        let keptCount = 0
-        let branchesDeleted = 0
-        if (body.mode === 'selected') {
-          const picks = body.items ?? []
-          for (const pick of picks) {
-            const matched = entries.find(
-              item => item.name === pick.name && (pick.folderId === undefined || item.folderId === pick.folderId),
-            )
-            if (!matched) continue
-            const owner = matched.sessionId ? await worktreeOwner(matched.sessionId) : { state: 'leftover' as const, private: false }
-            if ((owner.private || matched.private) && !fullData(caller)) {
-              keptCount += 1
-              results.push({
-                ...(matched.folderId ? { folderId: matched.folderId } : {}),
-                ...(matched.folderName ? { folderName: matched.folderName } : {}),
-                name: matched.name,
-                removed: false,
-                discarded: 0,
-                branch: 'none',
-                error: '这个工作树含有私有内容，当前设备无权移除。',
-                code: 'agent-scope-required',
-              })
-              continue
-            }
-            if (owner.state === 'session') {
-              keptCount += 1
-              results.push({
-                ...(matched.folderId ? { folderId: matched.folderId } : {}),
-                ...(matched.folderName ? { folderName: matched.folderName } : {}),
-                name: matched.name,
-                removed: false,
-                discarded: 0,
-                branch: 'none',
-                error: '这个工作树属于活跃会话，请在会话里移除。',
-                code: 'worktree-owned',
-              })
-              continue
-            }
-            try {
-              const targetSession = owner.state === 'archived' ? matched.sessionId : undefined
-              const outcome = await removeWorktree(
-                caller,
-                res,
-                record,
-                matched.path,
-                targetSession,
-                {
-                  requestId: derivedUuid(['project-wt-cleanup', body.requestId, matched.path]),
-                  ...(pick.discard !== undefined ? { discard: pick.discard } : {}),
-                  ...(pick.digest !== undefined ? { digest: pick.digest } : {}),
-                  ...(pick.deleteBranch ? { deleteBranch: true } : {}),
-                  ...(matched.folderId ? { folderId: matched.folderId } : {}),
-                },
-                { folderId: matched.folderId, bundleId: matched.bundleId },
-              )
-              removedCount += 1
-              if (outcome.branch === 'deleted') branchesDeleted += 1
-              results.push({
-                ...(matched.folderId ? { folderId: matched.folderId } : {}),
-                ...(matched.folderName ? { folderName: matched.folderName } : {}),
-                name: matched.name,
-                removed: true,
-                discarded: outcome.discarded,
-                branch: outcome.branch,
-                ...(outcome.branchName ? { branchName: outcome.branchName } : {}),
-              })
-            } catch (error) {
-              keptCount += 1
-              results.push({
-                ...(matched.folderId ? { folderId: matched.folderId } : {}),
-                ...(matched.folderName ? { folderName: matched.folderName } : {}),
-                name: matched.name,
-                removed: false,
-                discarded: 0,
-                branch: 'none',
-                error: error instanceof Error ? error.message : String(error),
-                ...(error instanceof AppError ? { code: error.code } : {}),
-              })
-            }
-          }
-        } else {
-          const allowMerged = body.mode === 'clean'
-          for (const entry of entries) {
-            const owner = entry.sessionId ? await worktreeOwner(entry.sessionId) : { state: 'leftover' as const, private: false }
-            if (owner.state === 'session') continue
-            if (owner.state === 'archived' && !body.includeArchived) continue
-            if (owner.reason) continue
-            if ((owner.private || entry.private) && !fullData(caller)) continue
-            const reclaimed = await autoReclaimCleanSlot(entry.path, {
-              workspaceId: record.id,
-              sessionId: entry.sessionId,
-              folderId: entry.folderId,
-              bundleId: entry.bundleId,
-              reason: 'batch-cleanup',
-              allowMergedClean: allowMerged,
-              markSessionRemoved: owner.state === 'archived',
-            })
-            if (reclaimed.removed) {
-              removedCount += 1
-              if (reclaimed.branch === 'deleted') branchesDeleted += 1
-              results.push({
-                ...(entry.folderId ? { folderId: entry.folderId } : {}),
-                ...(entry.folderName ? { folderName: entry.folderName } : {}),
-                name: entry.name,
-                removed: true,
-                discarded: reclaimed.discarded,
-                branch: reclaimed.branch,
-                ...(reclaimed.branchName ? { branchName: reclaimed.branchName } : {}),
-              })
-            } else {
-              keptCount += 1
-            }
-          }
+        const record = worktreeProject(safeDecode(projectCleanupMatch[1]!))
+        const full = fullData(caller)
+        const authorize = () => {
+          recheck(caller, 'run')
+          if (!projectFiles(caller) || fullData(caller) !== full)
+            throw new AppError(403, 'file-scope', '这台设备的项目文件访问范围已改变，请重新核对。')
         }
-        refresh()
-        json(res, { results, removedCount, keptCount, branchesDeleted } satisfies WorktreeBatchRemovalResult)
+        const execute = async (entries: MarkedWorktree[]): Promise<WorktreeBatchRemovalResult> => {
+          const results: WorktreeSlotRemovalResult[] = []
+          let removedCount = 0
+          let keptCount = 0
+          let branchesDeleted = 0
+          if (body.mode === 'selected') {
+            const picks = body.items ?? []
+            for (const pick of picks) {
+              authorize()
+              const matched = entries.find(
+                item => item.name === pick.name && (pick.folderId === undefined || item.folderId === pick.folderId),
+              )
+              if (!matched) continue
+              const owner = matched.sessionId ? await worktreeOwner(matched.sessionId) : { state: 'leftover' as const, private: false }
+              if ((owner.private || matched.private) && !fullData(caller)) {
+                keptCount += 1
+                results.push({
+                  ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                  ...(matched.folderName ? { folderName: matched.folderName } : {}),
+                  name: matched.name,
+                  removed: false,
+                  discarded: 0,
+                  branch: 'none',
+                  error: '这个工作树含有私有内容，当前设备无权移除。',
+                  code: 'agent-scope-required',
+                })
+                continue
+              }
+              if (owner.state === 'session') {
+                keptCount += 1
+                results.push({
+                  ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                  ...(matched.folderName ? { folderName: matched.folderName } : {}),
+                  name: matched.name,
+                  removed: false,
+                  discarded: 0,
+                  branch: 'none',
+                  error: '这个工作树属于活跃会话，请在会话里移除。',
+                  code: 'worktree-owned',
+                })
+                continue
+              }
+              try {
+                const targetSession = owner.state === 'archived' ? matched.sessionId : undefined
+                const outcome = await removeWorktree(
+                  caller,
+                  res,
+                  record,
+                  matched.path,
+                  targetSession,
+                  {
+                    requestId: derivedUuid(['project-wt-cleanup', body.requestId, matched.path]),
+                    ...(pick.discard !== undefined ? { discard: pick.discard } : {}),
+                    ...(pick.digest !== undefined ? { digest: pick.digest } : {}),
+                    ...(pick.deleteBranch ? { deleteBranch: true } : {}),
+                    ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                  },
+                  { folderId: matched.folderId, bundleId: matched.bundleId },
+                )
+                removedCount += 1
+                if (outcome.branch === 'deleted') branchesDeleted += 1
+                results.push({
+                  ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                  ...(matched.folderName ? { folderName: matched.folderName } : {}),
+                  name: matched.name,
+                  removed: true,
+                  discarded: outcome.discarded,
+                  branch: outcome.branch,
+                  ...(outcome.branchName ? { branchName: outcome.branchName } : {}),
+                })
+              } catch (error) {
+                keptCount += 1
+                results.push({
+                  ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                  ...(matched.folderName ? { folderName: matched.folderName } : {}),
+                  name: matched.name,
+                  removed: false,
+                  discarded: 0,
+                  branch: 'none',
+                  error: redactKnownSecrets(error instanceof Error ? error.message : String(error)),
+                  ...(error instanceof AppError ? { code: error.code } : {}),
+                })
+              }
+            }
+          } else {
+            const allowMerged = body.mode === 'clean'
+            for (const entry of entries) {
+              authorize()
+              const owner = entry.sessionId ? await worktreeOwner(entry.sessionId) : { state: 'leftover' as const, private: false }
+              if (owner.state === 'session') continue
+              if (owner.state === 'archived' && !body.includeArchived) continue
+              if (owner.reason) continue
+              if ((owner.private || entry.private) && !fullData(caller)) continue
+              const reclaimed = await autoReclaimCleanSlot(entry.path, {
+                workspaceId: record.id,
+                sessionId: entry.sessionId,
+                folderId: entry.folderId,
+                bundleId: entry.bundleId,
+                reason: 'batch-cleanup',
+                checkBatch: async () => {
+                  const current = await worktrees.sessionOf(entry.path)
+                  const holder = current ? await worktreeOwner(current) : undefined
+                  if (
+                    current !== entry.sessionId
+                    || (holder?.state ?? 'leftover') !== owner.state
+                    || holder?.reason
+                    || (holder?.private && !full)
+                  )
+                    throw new AppError(409, 'worktree-owned', '工作树归属已变化，请重新核对。')
+                  authorize()
+                },
+                allowMergedClean: allowMerged,
+                markSessionRemoved: owner.state === 'archived',
+              })
+              if (reclaimed.removed) {
+                removedCount += 1
+                if (reclaimed.branch === 'deleted') branchesDeleted += 1
+                results.push({
+                  ...(entry.folderId ? { folderId: entry.folderId } : {}),
+                  ...(entry.folderName ? { folderName: entry.folderName } : {}),
+                  name: entry.name,
+                  removed: true,
+                  discarded: reclaimed.discarded,
+                  branch: reclaimed.branch,
+                  ...(reclaimed.branchName ? { branchName: reclaimed.branchName } : {}),
+                })
+              } else {
+                keptCount += 1
+              }
+            }
+          }
+          refresh()
+          return { results, removedCount, keptCount, branchesDeleted }
+        }
+        const cleanup = () =>
+          cleanupReceipts.run(
+            { deviceId: caller.device.id, projectId: record.id, full, input: body, authorize },
+            () => {
+              const fresh = worktreeProject(record.id)
+              if (canonicalJson(fresh.folders) !== canonicalJson(record.folders))
+                throw new AppError(409, 'worktree-changed', '项目文件夹已改变，请重新核对工作树。')
+              return fresh.folders.length === 1 ? worktrees.list(fresh.folders[0]!.path) : worktrees.listProject(fresh.folders)
+            },
+            execute,
+          )
+        // Selected removals already enter the same exclusive lock one slot at a time.
+        const result = body.mode === 'selected' ? await cleanup() : await projectExclusive(record.id, caller, 'run', cleanup)
+        authorize()
+        json(res, result)
         return
       }
       const leftoversMatch = path.match(/^\/link\/api\/workspaces\/([^/]+)\/worktrees(?:\/(\d{8}-[0-9a-f]{4})(\/remove)?)?$/)
@@ -28633,6 +28707,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => agentRoomRoutes.close(), timeoutMs: 3_000 },
             { run: () => agentRooms.flush(), timeoutMs: 5_000, again: true },
             { run: () => sessionFollows.close(), timeoutMs: 5_000, again: true },
+            { run: () => cleanupReceipts.close(), timeoutMs: 5_000, again: true },
             { run: () => projectLedger.close(), timeoutMs: 5_000, again: true },
             { run: () => projectCoordinators.close(), timeoutMs: 5_000, again: true },
             { run: () => projectGovernance.close(), timeoutMs: 5_000, again: true },

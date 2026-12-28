@@ -263,7 +263,7 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
                   <button
                     key={v.kind + ':' + v.id}
                     type="button"
-                    autoFocus={idx === focusIdx}
+                    data-autofocus={idx === focusIdx ? '' : undefined}
                     aria-current={here && same(here, v) ? 'page' : undefined}
                     onClick={() => {
                       open(false)

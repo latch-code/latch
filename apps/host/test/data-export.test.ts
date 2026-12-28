@@ -288,6 +288,14 @@ describe('DataExports', () => {
       log: () => {},
       sources: {
         ...sources(),
+        projectLedgers: () => [
+          {
+            projectId: 'release',
+            decisions: [{ id: 'D-01', choice: 'use request IDs', milestone: 3, decidedAt: 1 }],
+            proposals: [],
+            excerpts: [],
+          },
+        ],
         projectContexts: () => [
           {
             projectId: 'release',
@@ -308,7 +316,11 @@ describe('DataExports', () => {
       hooks: { audit: async () => {}, result: async () => {}, recheck: () => {} },
     })
     await expect.poll(() => archive.get('dev_a', state.id).state).toBe('done')
-    const data = (await filesOf(join(parent, state.name))).get('memory/projects.json')!
+    const files = await filesOf(join(parent, state.name))
+    const { done, total } = archive.get('dev_a', state.id).progress
+    expect(done).toBe(total)
+    expect(files.get('memory/project-ledger.json')).toContain('use request IDs')
+    const data = files.get('memory/projects.json')!
     expect(data).not.toContain(GATEWAY_TOKEN)
     expect(data).not.toContain(MODEL_KEY)
     expect(JSON.parse(data)).toMatchObject([

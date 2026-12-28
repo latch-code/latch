@@ -14,6 +14,8 @@ export interface ProjectProofSource {
   replyHash: string
   turnMessageId: string
   maker: string
+  /** A returned batch of this item whose decision is still in the visible opening request. */
+  inheritedFrom?: number
   review?: {
     id: string
     sessionId: string

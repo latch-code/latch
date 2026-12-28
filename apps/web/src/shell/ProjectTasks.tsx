@@ -48,7 +48,7 @@ import { stopProjectRun } from './projectOperations.ts'
 import { ProjectSessions } from './ProjectSessions.tsx'
 import { ProjectReview } from './ProjectReview.tsx'
 import { WorkbenchDecision } from './WorkbenchDecision.tsx'
-import { useWorkbenchSession, useWorkbenchDelivery, deliveryChecks } from './useWorkbenchEvidence.ts'
+import { useOutputSettlement, useWorkbenchSession, useWorkbenchDelivery, deliveryChecks } from './useWorkbenchEvidence.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import {
   PROJECT_GROUPS,
@@ -99,6 +99,7 @@ const COPY = defineCopy(
     pendingAccept: (count: number) => '接受 ' + count + ' 条提议',
     pendingDismiss: (count: number) => '拒绝 ' + count + ' 条提议',
     emptyResult: '还没有回复',
+    reconnectResult: '连接恢复后可查看回复。',
     readError: '暂时读不到会话',
     retry: '重试',
     last: '最近进展',
@@ -161,6 +162,7 @@ const COPY = defineCopy(
     pendingAccept: (count: number) => 'Accept ' + count + ' proposals',
     pendingDismiss: (count: number) => 'Dismiss ' + count + ' proposals',
     emptyResult: 'No reply yet',
+    reconnectResult: 'Reconnect to read the reply.',
     readError: 'Conversation unavailable',
     retry: 'Retry',
     last: 'Latest progress',
@@ -236,11 +238,13 @@ function TaskRunningStatus({
 }
 
 function TaskExcerpt({ task, shell, canReview }: { task: TaskSummary; shell: ShellState; canReview: boolean }) {
+  const settling = useOutputSettlement(task)
   const { element, detail, error, retry, loading } = useWorkbenchSession<HTMLDivElement>(
     task,
     sessionScope(shell),
     shell.onStage && shell.connection === 'connected',
-    task.status === 'running' ? 1800 : undefined,
+    task.status === 'running' ? 1800 : settling ? 400 : undefined,
+    settling,
   )
   const [source, setSource] = useState<TaskDetail>()
   const offer = canOfferCloudHandoff(shell, task)
@@ -273,8 +277,14 @@ function TaskExcerpt({ task, shell, canReview }: { task: TaskSummary; shell: She
           </>
         ) : running ? (
           <TaskRunningStatus task={task} detail={current ? detail : undefined} shell={shell} showStep />
-        ) : loading ? (
-          <StatusWord tone="running">{COPY.loading}</StatusWord>
+        ) : !current && shell.connection !== 'connected' ? (
+          <p className="pj-excerpt-empty">{COPY.reconnectResult}</p>
+        ) : !current ? (
+          loading || detail ? (
+            <StatusWord tone="running">{COPY.loading}</StatusWord>
+          ) : (
+            <span aria-busy="true" />
+          )
         ) : (
           <>
             {ended?.kind === 'ended' && <StatusWord tone="neutral">{ended.word}</StatusWord>}

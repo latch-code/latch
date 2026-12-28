@@ -91,6 +91,8 @@ export interface HostFeatures {
   gitSync?: true
   /** Worktree start points (`POST /tasks` `worktree` objects), `…/worktree` inventories and removal. */
   worktreeLifecycle?: true
+  /** Project cleanup accepts receiptOnly to read a prior outcome without executing a new batch. */
+  worktreeCleanupReceipts?: true
   /** `GET /workspaces/:id/branches` and `…/branches/switch`: a project folder's local branches and switching. */
   branchSwitch?: true
   /** `GET /workspaces/:id/folder-branches`: the current branch labels in one project's folders. */

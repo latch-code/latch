@@ -21,6 +21,7 @@ import { nativeProjectPage, projectMessages } from '../src/project-messages.ts'
 import { ProjectCoordinators, projectRequestId } from '../src/project-coordinators.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'
 import { ProjectLedger } from '../src/project-ledger.ts'
+import { ProjectGovernance } from '../src/project-governance.ts'
 import { HarnessHub } from '../src/hub.ts'
 import { initialSelection } from '../src/agent-dispatch.ts'
 
@@ -828,6 +829,65 @@ test('a result which turned private after dispatch never reaches a shared coordi
   expect((await detail(reader, a)).messages.some(message => message.outside)).toBe(false)
 })
 
+test('a work item dispatch previews the full decision, rejects a stale approval and starts with the reviewed text', async () => {
+  const { user, a, calls, agent, bind } = await setup()
+  await bind(a)
+  const { item } = await user.json<{ item: { id: string } }>('work/items', {
+    method: 'POST',
+    body: { requestId: randomUUID(), projectId: a, title: '在断线时保留草稿' },
+  })
+  const decision = { id: 'D-01', choice: '核'.repeat(2400), milestone: 1, decidedAt: 1, goal: '可靠派发' }
+  const marker = '[D-01] ' + decision.choice
+  const ledger = vi
+    .spyOn(ProjectLedger.prototype, 'decision')
+    .mockImplementation((project, id) => (project === a && id === item.id ? { ...decision } : undefined))
+  const pin = { version: 1, rule: '验证写入回执。' }
+  const practices = vi
+    .spyOn(ProjectGovernance.prototype, 'pin')
+    .mockImplementation((project, owner) => (project === a && owner === agent.id ? { ...pin } : undefined))
+  cleanups.push(async () => {
+    ledger.mockRestore()
+    practices.mockRestore()
+  })
+  calls.set('dispatch selected', {
+    name: START_CODE_SESSION,
+    arguments: {
+      projectId: a,
+      workItemId: item.id,
+      requirements: 'Inspect a local task',
+      worktree: false,
+      returnScope: 'none',
+    },
+  })
+  const { sessionId } = await send(user, a, body(1, 1, 'dispatch selected'))
+  await expect.poll(async () => (await detail(user, a)).questions?.[0]?.dispatch?.tasks[0]?.goal, { timeout: 8000 }).toContain(marker)
+  const question = (await detail(user, a)).questions![0]!
+  expect(question.dispatch!.tasks[0]!.goal).toContain('本项目技能规则 v1：' + pin.rule)
+  const path = 'tasks/' + sessionId + '/questions/' + question.id + '/answer'
+  const answer = () => ({
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }],
+      dispatch: initialSelection(question.dispatch!.tasks),
+    },
+  })
+  decision.id = 'D-02'
+  expect((await user.request(path, answer())).status).toBe(409)
+  decision.id = 'D-01'
+  pin.version++
+  expect((await user.request(path, answer())).status).toBe(409)
+  expect((await user.json<AppSnapshot>('snapshot')).handoffs ?? []).toHaveLength(0)
+  pin.version--
+  await user.json(path, answer())
+  await settle(user, a)
+  const handoff = (await user.json<AppSnapshot>('snapshot')).handoffs![0]!
+  const target = await user.json<TaskDetail>('tasks/' + handoff.targetSessionId)
+  const prompt = target.messages.find(m => m.role === 'user')!.text
+  expect(prompt.slice(0, 4000)).toContain(marker + '\n')
+  expect(prompt).toContain('本项目技能规则 v1：' + pin.rule)
+}, 30000)
+
 test('a files device reviews a new dispatch into the selected item, without learning the private source', async () => {
   const { host, user, a, b, calls, bind } = await setup()
   const files = await host.enroll({ listener: 'unix', dataScope: 'files', scopes: ['view', 'run'] })
@@ -1103,6 +1163,13 @@ test('books only the team lead in the same project item and keeps a retry from s
     body: { requestId: randomUUID(), projectId: a, title: '双人验收' },
   })
   await bind(a)
+  const choice = { id: 'D-03', choice: '保留本轮项目决定', milestone: 1, decidedAt: 1, goal: '核对本次验收' }
+  const ledger = vi
+    .spyOn(ProjectLedger.prototype, 'decision')
+    .mockImplementation((project, id) => (project === a && id === item.item.id ? { ...choice } : undefined))
+  cleanups.push(async () => {
+    ledger.mockRestore()
+  })
   calls.set('delegate team', {
     name: START_TEAM_PRESET,
     arguments: {
@@ -1121,13 +1188,19 @@ test('books only the team lead in the same project item and keeps a retry from s
   const view = () => user.json<AppSnapshot>('snapshot')
   await expect.poll(async () => (await detail(user, a)).questions?.[0]?.dispatch?.tasks[0]?.roles.length, { timeout: 8000 }).toBe(3)
   const question = (await detail(user, a)).questions![0]
+  expect(question.dispatch!.tasks[0]!.goal).toContain('[D-03] ' + choice.choice)
   expect((await view()).handoffs ?? []).toHaveLength(0)
   const confirm = {
     requestId: randomUUID(),
     answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }],
     dispatch: initialSelection(question.dispatch!.tasks),
   }
-  await user.json('tasks/' + turn.sessionId + '/questions/' + question.id + '/answer', { method: 'POST', body: confirm })
+  const answer = 'tasks/' + turn.sessionId + '/questions/' + question.id + '/answer'
+  choice.id = 'D-04'
+  expect((await user.request(answer, { method: 'POST', body: { ...confirm, requestId: randomUUID() } })).status).toBe(409)
+  expect((await view()).handoffs ?? []).toHaveLength(0)
+  choice.id = 'D-03'
+  await user.json(answer, { method: 'POST', body: confirm })
   await expect
     .poll(
       async () => {
@@ -1140,6 +1213,8 @@ test('books only the team lead in the same project item and keeps a retry from s
   const first = await view()
   expect(first.handoffs).toHaveLength(1)
   const handoff = first.handoffs![0]
+  const lead = await user.json<TaskDetail>('tasks/' + handoff.targetSessionId)
+  expect(lead.messages.find(m => m.role === 'user')?.text).toContain('[D-03] ' + choice.choice + '\n')
   // The team's two members also own one task apiece. Only its lead joins the original item.
   expect(first.items).toHaveLength(3)
   expect(first.items!.find(row => row.id === item.item.id)).toMatchObject({
@@ -1437,6 +1512,12 @@ test('records a room decision once, links its task without starting a run and re
     'work/items/' + item.id + '/proof?projectId=' + projectId,
   )
   expect(proof.proof).toMatchObject({ version: 1, waitingFor: 'delivery', decision: { id: 'D-01', choice, milestone } })
+  // The original room request already succeeded. A change of milestone cannot invalidate that receipt.
+  await user.json(page(projectId) + '/retire', { method: 'POST', body: write((await detail(user, projectId)).revision) })
+  expect((await detail(user, projectId)).milestone).not.toBe(milestone)
+  expect((await user.request(path + '/messages', request)).status).toBe(200)
+  const again = await user.json<import('@latch-code/protocol').ProjectLedgerView>('workspaces/' + projectId + '/ledger')
+  expect(again.decisions).toEqual(ledger.decisions)
   expect((await user.json<import('@latch-code/protocol').WorkItemAnswer>('work/items/' + item.id)).item.sessionIds).toEqual([])
   expect(seen).toHaveLength(before)
 }, 30000)

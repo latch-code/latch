@@ -8,6 +8,7 @@ import { DecisionDestination } from './DecisionDestination.tsx'
 import { ArrowUp, UsersRound } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
+  PROJECT_LEDGER_TEXT_LIMIT,
   looksSecret,
   resolveMentionDispatchTargets,
   unknownRoomAddress,
@@ -303,7 +304,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
         && !stale
         && (!include || !!excerpt.trim())
         && !secret
-        && (!publish || (canPublish && text.length <= 2400 && (!taskId || choices.some(item => item.id === taskId))))
+        && (!publish || (canPublish && text.length <= PROJECT_LEDGER_TEXT_LIMIT && (!taskId || choices.some(item => item.id === taskId))))
         && length <= cap
         && !disabled
       }
@@ -378,7 +379,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
                   </option>
                 ))}
               </select>
-              {text.length > 2400 && <span role="alert">{RECORD.long}</span>}
+              {text.length > PROJECT_LEDGER_TEXT_LIMIT && <span role="alert">{RECORD.long}</span>}
             </label>
           )}
         </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarClock, Check, ChevronRight, GitBranch, Gauge, History, RotateCcw, ShieldCheck } from 'lucide-react'
 import type {
   LatchWorktree,
@@ -16,6 +16,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { storageScope } from '../core/apiHost.ts'
+import { projectRequestStorage } from '../core/projectRequestStorage.ts'
 import { useGovernance } from './projectGovernanceWrites.ts'
 import { ProjectRoutineManager, type RoutineTarget } from './ProjectRoutines.tsx'
 import type { ShellState } from './useShellLayout.tsx'
@@ -53,7 +54,10 @@ const COPY = defineCopy(
     none: '未发现 Latch 管理的工作树。',
     clean: '回收空白与已合并工作树',
     cleanHelp: '只回收未关联或已归档的干净工作树，并删除可安全删除的分支。保留会话记录、未提交的改动和未合并的提交。',
-    unknown: '回收结果还没确认。请沿用原请求重试，或核对列表后放弃重试。',
+    unknown: '回收结果还没确认。可核对原回执或重新读取工作树列表。核对不会再次回收。',
+    lookup: '核对原回执',
+    inspectOnly: '回收结果还没确认。这台电脑暂不支持核对原回执，请重新读取工作树列表。',
+    discardCleanup: '放弃后将不再核对本次回收。已经移除的工作树不会恢复，仍在处理的回收也不会停止。',
     cancel: '取消',
     confirm: '确认回收',
     script: '默认停用仓库脚本。可在单仓根目录提交 latch-worktree-setup.sh，再到这里核对指纹。',
@@ -134,7 +138,10 @@ const COPY = defineCopy(
     clean: 'Reclaim pristine and merged worktrees',
     cleanHelp:
       'Only clean unlinked or archived worktrees and branches safe to delete are removed. History, dirty trees and unmerged commits are kept.',
-    unknown: 'Cleanup outcome is unconfirmed. Retry the original request or stop retrying after checking the list.',
+    unknown: 'Cleanup is unconfirmed. Check the original receipt or refresh the list. Checking will not remove worktrees.',
+    lookup: 'Check original receipt',
+    inspectOnly: 'Cleanup is unconfirmed. This computer cannot check the receipt. Refresh the worktree list.',
+    discardCleanup: 'Stop checking this request? This will neither restore removed worktrees nor cancel cleanup in progress.',
     cancel: 'Cancel',
     confirm: 'Confirm cleanup',
     script:
@@ -279,7 +286,28 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
   const [trees, setTrees] = useState<LatchWorktree[]>()
   const [check, setCheck] = useState(false)
   const [dropClean, setDropClean] = useState(false)
-  const [cleanRequest, setCleanRequest] = useState<string>()
+  const receipts = shell.catalog?.features?.worktreeCleanupReceipts === true
+  const lookup = useMemo(
+    () => projectRequestStorage(storageScope(shell.api), shell.snapshot.device, 'worktree-cleanup:' + projectId),
+    [shell.api, shell.snapshot.device.id, shell.snapshot.device.dataScope, projectId],
+  )
+  const [cleanRequest, setCleanRequest] = useState<string | undefined>(() => {
+    try {
+      const value = lookup.read()
+      return value && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(value) ? value : undefined
+    } catch {
+      return undefined
+    }
+  })
+  const cleaning = useRef(false)
+  const forget = (requestId: string) => {
+    try {
+      if (lookup.read() === requestId) lookup.save(null)
+    } catch {
+      // This tab can still discard a reference held in memory.
+    }
+    setCleanRequest(undefined)
+  }
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
   const [note, setNote] = useState('')
@@ -302,29 +330,39 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
     return () => controller.abort()
   }, [api, path, reload])
   const clean = async () => {
-    if (busy || disabled) return
+    if (busy || disabled || cleaning.current || (cleanRequest && !receipts)) return
     const requestId = cleanRequest ?? newRequestId()
+    cleaning.current = true
     setCheck(false)
+    if (!cleanRequest) {
+      // Keep only a reference, before sending. Browser storage can never supply an executable cleanup.
+      try {
+        lookup.save(requestId)
+      } catch {
+        // A blocked store still permits manual verification while this pane remains open.
+      }
+    }
     setBusy(true)
     setNote('')
     try {
       const result = await api<WorktreeBatchRemovalResult>(path + '/cleanup', {
         method: 'POST',
-        body: { requestId, mode: 'clean', includeArchived: true },
+        body: { requestId, mode: 'clean', includeArchived: true, ...(cleanRequest ? { receiptOnly: true } : {}) },
       })
-      setCleanRequest(undefined)
+      forget(requestId)
       setNote(batchRemovalWords(result))
       setReload(n => n + 1)
       void shell.refresh()
     } catch (error) {
-      if (isUncertain(error)) {
+      if (cleanRequest || isUncertain(error)) {
         setCleanRequest(requestId)
-        setNote(COPY.unknown)
+        setNote(receipts ? COPY.unknown : COPY.inspectOnly)
       } else {
-        setCleanRequest(undefined)
+        forget(requestId)
         setNote(errorMessage(error))
       }
     } finally {
+      cleaning.current = false
       setBusy(false)
     }
   }
@@ -339,7 +377,7 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
         <Button
           size="xs"
           variant="ghost"
-          disabled={disabled || busy || !!cleanRequest}
+          disabled={busy || !shell.access.scopes.has('run')}
           loading={busy}
           onClick={() => {
             setNote('')
@@ -411,10 +449,12 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
       )}
       {cleanRequest ? (
         <div className="pj-notice" role="alert">
-          {note || COPY.unknown}
-          <Button size="xs" disabled={busy || disabled} onClick={() => void clean()}>
-            {COPY.retry}
-          </Button>
+          {note || (receipts ? COPY.unknown : COPY.inspectOnly)}
+          {receipts && (
+            <Button size="xs" disabled={busy || disabled} onClick={() => void clean()}>
+              {COPY.lookup}
+            </Button>
+          )}
           <Button size="xs" variant="ghost" disabled={busy} onClick={() => setDropClean(true)}>
             {COPY.drop}
           </Button>
@@ -434,14 +474,16 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
                 variant="danger"
                 onClick={() => {
                   setDropClean(false)
-                  setCleanRequest(undefined)
+                  if (cleanRequest) forget(cleanRequest)
+                  setTrees(undefined)
+                  setReload(n => n + 1)
                   setNote('')
                 }}>
                 {COPY.drop}
               </Button>
             </>
           }>
-          {COPY.dropDetail}
+          {COPY.discardCleanup}
         </Dialog>
       )}
       {check && (

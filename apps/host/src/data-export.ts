@@ -334,7 +334,9 @@ export class DataExports {
       const owners = sources.owners()
       const items = sources.workItems()
       const projects = sources.projectContexts?.() ?? []
-      job.state.progress.total = sessions.length * 2 + owners.length + (projects.length ? 1 : 0) + (items.length ? 1 : 0) + 2
+      const ledgers = sources.projectLedgers?.() ?? []
+      job.state.progress.total =
+        sessions.length * 2 + owners.length + (projects.length ? 1 : 0) + (ledgers.length ? 1 : 0) + (items.length ? 1 : 0) + 2
       for (const summary of sessions) {
         stop()
         let detail: TaskDetail
@@ -398,7 +400,6 @@ export class DataExports {
             })),
           ),
         )
-      const ledgers = sources.projectLedgers?.() ?? []
       if (ledgers.length)
         await write(
           'memory',

@@ -24,6 +24,7 @@ import type { ShellState } from './useShellLayout.tsx'
 import type { ProjectController } from './useProjectController.ts'
 import { postLedger, projectPath, type LedgerController } from './useProjectLedger.ts'
 import type { ProjectCards } from './projectCards.ts'
+import { ProjectError } from './ProjectSettings.tsx'
 import { ProjectProofSummary } from './ProjectProof.tsx'
 import '../styles/lazy/project-ledger.css'
 const C = defineCopy(
@@ -62,8 +63,6 @@ const C = defineCopy(
     draftOnly: '预览新段落，不会写入文件。合并前请先核对已有约定。',
     load: '正在核对项目记录…',
     refresh: '重新读取',
-    retryWrite: '原号重试',
-    dropWrite: '放弃重试',
     accept: '接受为项目待办',
     dismiss: '暂不纳入',
     pick: '指定负责人',
@@ -137,8 +136,6 @@ const C = defineCopy(
     draftOnly: 'Preview only. Check existing rules before applying. No file will change.',
     load: 'Checking project records…',
     refresh: 'Reload',
-    retryWrite: 'Retry original',
-    dropWrite: 'Stop retrying',
     accept: 'Accept as task',
     dismiss: 'Dismiss',
     pick: 'Assign owner',
@@ -579,21 +576,6 @@ function Decision({ props, d, close, initial }: { initial: boolean; props: Props
           </Button>
         )}
       </div>
-      {current && control.error && (
-        <div className="pl-line" role="alert">
-          <span>{control.error}</span>
-          {control.uncertain && (
-            <span className="pl-actions">
-              <Button size="xs" onClick={() => void control.retry()}>
-                {C.retryWrite}
-              </Button>
-              <Button size="xs" variant="ghost" onClick={control.dismiss}>
-                {C.dropWrite}
-              </Button>
-            </span>
-          )}
-        </div>
-      )}
       {patch && (
         <>
           <small>{C.draftOnly}</small>
@@ -775,7 +757,7 @@ export function ProjectLog({
   const close = () => select()
   const title = lead?.name
   const newest = waiting ?? open[0]
-  const hasContent = !!(lead || newest || decision || excerpt || room || accepted.length || ledger.error)
+  const hasContent = !!(newest || decision || excerpt || room || accepted.length || ledger.error)
   if (!ledger.visible || !ledger.online || control.locked) return null
   const props = { shell, control, ledger, cards, show, review, settings }
   const goTask = (target: string) => {
@@ -815,12 +797,14 @@ export function ProjectLog({
                       ?? (room
                         ? C.discussion
                         : decision
-                          ? decision.id + ' · ' + decision.choice
+                          ? lead && !lead.startPending && control.detail?.messages.length === 0
+                            ? C.decision + ' ' + decision.id
+                            : decision.id + ' · ' + decision.choice
                           : excerpt
                             ? excerpt.id + ' · ' + excerpt.text
                             : newest
                               ? newest.title
-                              : control.detail?.goal || C.more)
+                              : C.more)
                     }
                   />
                 </strong>
@@ -878,6 +862,7 @@ export function ProjectLog({
                   )}
                 </Button>
               </div>
+              {control.error && <ProjectError control={control} />}
               {control.detail?.goal && (
                 <strong>
                   <VisibleText text={control.detail.goal} />

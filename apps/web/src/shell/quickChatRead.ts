@@ -1,4 +1,4 @@
-import { reviewedReply, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
+import { reviewedReply, type TaskDetail, type TaskSummary, type CustomAgentSummary, type PersonalAgentChat } from '@latch-code/protocol'
 import type { SessionDrafts } from '../core/sessionDrafts.ts'
 import { topicOwner } from '../agents/chat.ts'
 import type { NotificationCenterEntry } from '../core/notificationCenter.ts'
@@ -54,6 +54,17 @@ export function quickChatCompletion(task: TaskSummary, detail: TaskDetail, entri
   )
 }
 
+// A new segment can use the same harness after a round trip or home change.
+export function quickDestination(peer: Pick<CustomAgentSummary, 'harnessId' | 'model'>, slot?: PersonalAgentChat) {
+  return JSON.stringify([
+    peer.harnessId,
+    peer.model?.providerId,
+    peer.model?.model,
+    slot?.history?.at(-1)?.sessionId,
+    slot?.state === 'ready' ? slot.sessionId : null,
+  ])
+}
+
 export interface QuickSend {
   owner: string
   session: `session:${string}` | undefined
@@ -63,6 +74,7 @@ export interface QuickSend {
 /** One instance per device and permission scope. A send owns the draft across panel remounts. */
 export class QuickDrafts {
   private readonly sending = new Map<string, QuickSend>()
+  private readonly destinations = new Map<string, string>()
   private readonly failed = new Set<string>()
   private readonly listeners = new Set<() => void>()
   private version = 0
@@ -87,16 +99,26 @@ export class QuickDrafts {
     return { text: this.drafts.peek('quick:' + owner, true), sending: this.sending.has(owner), failure: this.failed.has(owner) }
   }
 
-  edit(owner: string, text: string) {
+  changed(owner: string, destination: string) {
+    return !!this.read(owner).text.trim() && this.destinations.get(owner) !== destination
+  }
+
+  confirm(owner: string, destination: string) {
+    this.destinations.set(owner, destination)
+    this.notify()
+  }
+
+  edit(owner: string, text: string, destination = '') {
+    if (!text.trim() || !this.read(owner).text.trim()) this.destinations.set(owner, destination)
     this.drafts.save('quick:' + owner, text, true)
     this.failed.delete(owner)
     this.sending.delete(owner)
     this.notify()
   }
 
-  begin(owner: string, session: QuickSend['session']) {
+  begin(owner: string, session: QuickSend['session'], destination = '') {
     const { text, sending } = this.read(owner)
-    if (sending || !text.trim()) return
+    if (sending || !text.trim() || this.changed(owner, destination)) return
     const send = { owner, session, text }
     this.sending.set(owner, send)
     this.failed.delete(owner)
@@ -109,6 +131,7 @@ export class QuickDrafts {
     const { owner, text } = send
     if (this.sending.get(owner) !== send) return
     this.sending.delete(owner)
+    if (result !== 'refused') this.destinations.delete(owner)
     if (result === 'refused' && !this.read(owner).text) {
       this.drafts.save('quick:' + owner, text, true)
       this.failed.add(owner)

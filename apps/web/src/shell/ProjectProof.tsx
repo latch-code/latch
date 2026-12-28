@@ -28,6 +28,7 @@ const COPY = defineCopy(
   {
     heading: '交付验收',
     decisionMatched: '交回轮次包含当前决定',
+    decisionInherited: (versions: string) => '本次返工沿用退回版本 ' + versions + ' 的决定',
     settled: '执行会话已交回完整答复',
     recorded: '已记录',
     evidence: '独立证据',
@@ -75,6 +76,7 @@ const COPY = defineCopy(
   {
     heading: 'Delivery review',
     decisionMatched: 'Source turns include the current decision',
+    decisionInherited: (versions: string) => 'Rework keeps the decision from returned ' + versions,
     settled: 'Source replies are complete',
     recorded: 'Recorded',
     evidence: 'Independent evidence',
@@ -377,6 +379,9 @@ export function ProofPanel({
   returnForChanges: () => void
   refresh: () => void
 }) {
+  const inherited = [...new Set(proof.batch?.sources.flatMap(source => (source.inheritedFrom ? ['R' + source.inheritedFrom] : [])))].join(
+    ', ',
+  )
   return (
     <section className="pj-proof">
       <div className="pj-proof-line">
@@ -403,7 +408,7 @@ export function ProofPanel({
         .map(c => (
           <div key={c.id} className="pj-proof-line">
             <small>{c.id}</small>
-            <strong>{c.kind === 'decision' ? COPY.decisionMatched : COPY.settled}</strong>
+            <strong>{c.kind === 'decision' ? (inherited ? COPY.decisionInherited(inherited) : COPY.decisionMatched) : COPY.settled}</strong>
             <StatusWord tone="done">{COPY.recorded}</StatusWord>
           </div>
         ))}

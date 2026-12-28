@@ -1,3 +1,5 @@
+export const PROJECT_LEDGER_TEXT_LIMIT = 2400
+
 /** Only the reviewed text crosses the boundary. Source references are restricted to full-access devices. */
 export interface ProjectExcerptNote {
   id: string

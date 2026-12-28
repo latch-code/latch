@@ -5,6 +5,7 @@ import {
   reviewedReply,
   containsSecret,
   PROJECT_MULTILINE,
+  PROJECT_LEDGER_TEXT_LIMIT,
   refusedBeforeAccepting,
   type ProjectLedgerInput,
 } from '@latch-code/protocol'
@@ -72,7 +73,12 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
       || redactKnownSecrets(result) !== result
     )
       return { failed: true }
-    return { text: result.length <= 2400 ? result : result.slice(0, 2398).replace(/[\ud800-\udbff]$/u, '') + '…' }
+    return {
+      text:
+        result.length <= PROJECT_LEDGER_TEXT_LIMIT
+          ? result
+          : result.slice(0, PROJECT_LEDGER_TEXT_LIMIT - 2).replace(/[\ud800-\udbff]$/u, '') + '…',
+    }
   }
   // There is one launch and one eventual receipt, even across two simultaneous retries from the same device.
   const launching = new Set<string>()
@@ -274,11 +280,9 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
       const projectId = room.workspaceId
       const range = scope(caller),
         opening = caller.nativeOpening?.windowHash
-      const authorize = () => {
+      const accessible = () => {
         const project = check(caller, projectId, true, true)
-        if (range !== scope(caller) || opening !== caller.nativeOpening?.windowHash || target.milestone !== project.milestone)
-          throw coordinatorScope()
-        if (target.workItemId && !deps.target(projectId, target.workItemId)) throw ledgerChanged()
+        if (range !== scope(caller) || opening !== caller.nativeOpening?.windowHash) throw coordinatorScope()
         const latestRoom = deps.room(roomId),
           latestMsg = latestRoom?.messages.find(m => m.id === messageId)
         if (
@@ -291,10 +295,18 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
           || latestMsg.plan.workspaceId !== projectId
         )
           throw ledgerChanged()
+        return project
       }
-      authorize()
+      // A committed decision remains a valid receipt after a milestone change. Only a new write needs a live target.
+      accessible()
       const row = ledger.get(projectId)
       if (row.decisions.some(d => d.source.roomId === roomId && d.source.messageId === messageId)) return
+      const authorize = () => {
+        const project = accessible()
+        if (target.milestone !== project.milestone || (target.workItemId && !deps.target(projectId, target.workItemId)))
+          throw ledgerChanged()
+      }
+      authorize()
       const requestId = derivedUuid(['project-decision', roomId, messageId])
       await ledger.recordRoomDecision(
         projectId,

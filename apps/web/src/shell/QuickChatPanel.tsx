@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore
 import { ArrowUp, Expand, X } from 'lucide-react'
 import { Button, IconButton, Modal, ValuePicker } from '@latch-code/ui'
 import type { CustomAgentSummary, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { harnessName } from '../composerChoice.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { personalChat, topicOwner } from '../agents/chat.ts'
 import { agentIndex } from '../agents/agentIndex.ts'
@@ -10,14 +11,14 @@ import { workbenchDraftState } from '../agents/workbench.ts'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { lastSeenTime } from '../core/computers.ts'
 import { queueEntries } from '../core/notificationCenter.ts'
-import { CONVERSATION_MIN } from './panelLayout.ts'
-import { QUICK_CHAT_PREVIEW, quickChatCompletion, type QuickDrafts, type QuickSend } from './quickChatRead.ts'
+import { CONVERSATION_MIN, QUICK_CHAT_WIDTH } from './panelLayout.ts'
+import { QUICK_CHAT_PREVIEW, quickDestination, quickChatCompletion, type QuickDrafts, type QuickSend } from './quickChatRead.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { hasAttachmentTray } from '../hooks/useAttachments.ts'
 import { TransferAction, TransferDismiss, TransferSession } from './ProjectTransfer.tsx'
-import { useWorkbenchSession } from './useWorkbenchEvidence.ts'
+import { useWorkbenchSession, useOutputSettlement } from './useWorkbenchEvidence.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import '../styles/lazy/quick-chat.css'
 
@@ -45,6 +46,9 @@ const C = defineCopy(
     loading: '正在读取私聊…',
     more: '更早的消息可在完整私聊中查看。',
     opening: '等待确认聊天…',
+    changed: (label: string) => '聊天环境已更改。草稿保留在这里，确认后可发给 ' + label + '。',
+    confirm: '在当前聊天继续编辑',
+    history: (label: string) => '当前使用 ' + label + '。可在完整私聊查看之前的对话。',
   },
   {
     title: 'Quick chat with a colleague',
@@ -69,6 +73,9 @@ const C = defineCopy(
     loading: 'Loading chat…',
     more: 'Earlier messages are available in the full chat.',
     opening: 'Confirming this conversation…',
+    changed: (label: string) => 'This chat has changed. Confirm before sending this draft to ' + label + '.',
+    confirm: 'Continue editing in this chat',
+    history: (label: string) => 'Now using ' + label + '. Open full chat for earlier messages.',
   },
 )
 
@@ -88,7 +95,8 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
   const docked =
     !shell.phone
     && !shell.layer
-    && (route.projectId ? shell.windowWidth - shell.panelLeft - projectSide : shell.conversationWidth) >= CONVERSATION_MIN + 352
+    && (route.projectId ? shell.windowWidth - shell.panelLeft - projectSide : shell.conversationWidth)
+      >= CONVERSATION_MIN + QUICK_CHAT_WIDTH
     && shell.placement?.kind !== 'sheet'
   const initialFocus = useRef(true)
   useBackLayer(shell.phone, () => close())
@@ -96,9 +104,11 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
     const host = appShell.current
     setQuickChatDocked(docked)
     if (!host || !docked) return () => setQuickChatDocked(false)
+    host.style.setProperty('--quick-chat-width', QUICK_CHAT_WIDTH + 'px')
     host.setAttribute('data-quick-chat', '')
     return () => {
       host.removeAttribute('data-quick-chat')
+      host.style.removeProperty('--quick-chat-width')
       setQuickChatDocked(false)
     }
   }, [appShell, docked, setQuickChatDocked])
@@ -144,6 +154,7 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
     close(false)
     if (
       text.trim()
+      && !quick.changed(peer.id, quickDestination(peer, slot))
       && shell.connection === 'connected'
       && !shell.delegation.isBusy(peer.id)
       && (slot?.state === 'empty' || (ready && !shell.submission.isTargetBusy(`session:${ready.id}`)))
@@ -310,13 +321,7 @@ const Messages = memo(function Messages({ detail, name }: { detail: TaskDetail; 
 })
 
 function Log({ shell, task, peer }: { shell: ShellState; task: TaskSummary; peer: CustomAgentSummary }) {
-  // The text may arrive before the Host finishes projecting this turn's file observations.
-  // That final projection need not change the session's updatedAt.
-  const settling = useMemo(() => {
-    if (task.status !== 'idle' || task.runOutcome !== 'completed') return
-    let attempts = 0
-    return (view: TaskDetail) => ++attempts < 8 && view.messages.some(m => m.outputsPending || m.state === 'running')
-  }, [task.status, task.runOutcome, task.runId, task.updatedAt])
+  const settling = useOutputSettlement(task)
   const { element, detail, error, retry } = useWorkbenchSession<HTMLDivElement>(
     task,
     snapshotAuthority(shell.snapshot),
@@ -435,6 +440,10 @@ function Chat({
   const slot = personalChat(snapshot, owner)
   const session = task && (`session:${task.id}` as const)
   const empty = slot?.state === 'empty'
+  const destination = quickDestination(peer, slot)
+  const changed = quick.changed(owner, destination)
+  const engine = shell.catalog?.harnesses.find(h => h.id === peer.harnessId)
+  const label = escapeHiddenCharacters([engine ? harnessName(engine) : peer.harnessId, peer.model?.model].filter(Boolean).join(' · '))
   const harness = empty && agentHarnesses(shell.catalog ?? undefined).find(h => h.id === peer.harnessId)
   const state = workbenchDraftState(shell, owner)
   const active = sending || delegation.sendingFor(owner) || (session && submission.sendingFor(session))
@@ -466,7 +475,7 @@ function Chat({
   }, [shell.coarse, initialFocus])
   const send = async () => {
     if (reason || hasAttachmentTray(shell.api, session ?? 'topic:' + owner)) return
-    const claim = quick.begin(owner, session)
+    const claim = quick.begin(owner, session, destination)
     if (!claim) return
     const prompt = claim.text.trim()
     try {
@@ -491,8 +500,26 @@ function Chat({
   }
   return (
     <>
-      {task ? <Log key={task.id} shell={shell} task={task} peer={peer} /> : <div className="qc-notice">{empty ? C.empty : C.opening}</div>}
+      {task ? (
+        <Log key={task.id} shell={shell} task={task} peer={peer} />
+      ) : (
+        <div className="qc-notice">{empty ? (slot.history?.length ? C.history(label) : C.empty) : C.opening}</div>
+      )}
       <div className="qc-footer">
+        {changed && !readOnly && !active && !pending && slot?.state !== 'starting' && (
+          <div role="status">
+            <p>{C.changed(label)}</p>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                quick.confirm(owner, destination)
+                input.current?.focus()
+              }}>
+              {C.confirm}
+            </Button>
+          </div>
+        )}
         {reason
           ? reason !== C.sending && reason !== C.running && <p role="status">{reason}</p>
           : failure && <p role="alert">{(session && submission.errorFor(session)) || delegation.refusedFor(owner)?.message || C.failed}</p>}
@@ -516,7 +543,7 @@ function Chat({
               placeholder={C.message(escapeHiddenCharacters(peer.name))}
               maxLength={8000}
               readOnly={!!active || !!pending}
-              onChange={event => quick.edit(owner, event.currentTarget.value)}
+              onChange={event => quick.edit(owner, event.currentTarget.value, destination)}
               onKeyDown={event => {
                 if (
                   event.key !== 'Enter'
@@ -541,7 +568,7 @@ function Chat({
               size="sm"
               round
               busy={!!active}
-              disabled={!text.trim() || !!reason}
+              disabled={!text.trim() || !!reason || changed}
             />
           </form>
         )}

@@ -16,7 +16,7 @@ import {
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { hex64, opaqueId } from './audit-actions/fields.ts'
-import { hashSessionFile, type SessionReviews, type StoredSessionReview } from './session-reviews.ts'
+import { hashSessionFile, reviewRequestText, type SessionReviews, type StoredSessionReview } from './session-reviews.ts'
 import type { RouteContext } from './routes/registry.ts'
 
 const text = (limit: number) =>
@@ -40,6 +40,7 @@ const sourceSchema = z.strictObject({
   replyHash: hex64,
   turnMessageId: z.string().min(1).max(256),
   maker: z.string().min(1).max(256),
+  inheritedFrom: z.number().int().positive().optional(),
   review: z
     .strictObject({
       id: opaqueId,
@@ -99,14 +100,15 @@ export interface ProjectProofDeps {
 
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
 export const proofStale = () => new AppError(409, 'work-review-stale', '项目决定、交回版本或独立审查已有变化，请重新核对。')
-function sourceEvidence(detail: TaskDetail, projectId: string, decision: ProjectProofDecision): ProjectProofSource | undefined {
+function sourceEvidence(
+  detail: TaskDetail,
+  projectId: string,
+  decision: ProjectProofDecision,
+  previous: ProjectProofRecord | undefined,
+): ProjectProofSource | undefined {
   const { summary: task, messages } = detail
   const user = messages.findLast(m => m.role === 'user' && !m.steered)
   const reply = reviewedReply(detail)
-  const marker = '[' + decision.id + '] ' + decision.choice
-  const carriesDecision = messages.some(
-    m => m.role === 'user' && !m.steered && Date.parse(m.createdAt ?? task.updatedAt) >= decision.decidedAt && m.text.includes(marker),
-  )
   if (
     !user
     || !reply
@@ -120,16 +122,56 @@ function sourceEvidence(detail: TaskDetail, projectId: string, decision: Project
     || detail.queue?.length
     || (task.runEnd?.unknownResultCount ?? task.runEnd?.unknownResults?.length ?? 0) > 0
     || !(Date.parse(user.createdAt ?? task.updatedAt) >= decision.decidedAt)
-    || !carriesDecision
   )
     return undefined
+
+  const marker = '[' + decision.id + '] ' + decision.choice.replace(/\r\n?/gu, '\n')
+  const includesDecision = (text: string) => text.endsWith(marker) || text.includes(marker + '\n')
+  const maker = task.agent?.customAgentId ? 'agent:' + task.agent.customAgentId : 'harness:' + task.harnessId
+  let inheritedFrom: number | undefined
+  if (!includesDecision(reviewRequestText(user.text, false))) {
+    // Only an explicitly returned batch can lend its decision to its immediate successor.
+    // Older turns outside the reviewer's opening/current pair cannot supply evidence.
+    const prior = previous?.batch.sources.find(source => source.sessionId === task.id)
+    if (!previous || !prior || prior.maker !== maker) return undefined
+    if (prior.runId === task.runId) {
+      if (
+        !prior.inheritedFrom
+        || prior.turnMessageId !== user.id
+        || prior.replyId !== reply.id
+        || prior.replyHash !== sha256Hex(reply.text)
+      )
+        return undefined
+      inheritedFrom = prior.inheritedFrom
+    } else {
+      if (!previous.reason || Date.parse(user.createdAt ?? task.updatedAt) < Date.parse(previous.at)) return undefined
+      const parent = messages.findLast(m => m.role === 'user' && !m.steered && m !== user)
+      if (parent?.id !== prior.turnMessageId || parent.turnId !== prior.runId) return undefined
+      inheritedFrom = previous.batch.version
+    }
+    const old = previous.batch.decision
+    if (
+      old.id !== decision.id
+      || old.choice !== decision.choice
+      || old.milestone !== decision.milestone
+      || old.decidedAt !== decision.decidedAt
+    )
+      return undefined
+    const start = Math.max(
+      0,
+      messages.findLastIndex(m => m.role === 'user' && m.freshContext),
+    )
+    const first = messages.find((m, i) => i >= start && m.role === 'user' && !m.steered)
+    if (!first || first === user || !includesDecision(reviewRequestText(first.text, true))) return undefined
+  }
   return {
     sessionId: task.id,
     runId: task.runId,
     turnMessageId: user.id,
     replyId: reply.id,
     replyHash: sha256Hex(reply.text),
-    maker: task.agent?.customAgentId ? 'agent:' + task.agent.customAgentId : 'harness:' + task.harnessId,
+    maker,
+    ...(inheritedFrom ? { inheritedFrom } : {}),
   }
 }
 
@@ -245,12 +287,13 @@ export async function readProjectProof(
     proof.waitingFor = 'decision'
     return result
   }
+  const previous = log.at(-1)
   const sources: ProjectProofSource[] = []
   for (const sessionId of item.sessionIds) {
     const detail = await deps.read(sessionId)
     deps.check()
     if (detail && detail.summary.id === sessionId) {
-      const source = sourceEvidence(detail, projectId, decision)
+      const source = sourceEvidence(detail, projectId, decision, previous)
       if (source) sources.push(source)
     }
   }
@@ -258,7 +301,6 @@ export async function readProjectProof(
     proof.waitingFor = 'delivery'
     return result
   }
-  const previous = log.at(-1)
   if (
     previous
     && !sources.some(source => !previous.batch.sources.some(old => old.sessionId === source.sessionId && old.runId === source.runId))

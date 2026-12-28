@@ -1,5 +1,12 @@
 import { useState, useEffect } from 'react'
-import { looksSecret, TASK_HISTORY_QUERY, TASK_HISTORY_TAIL, type Message, type TaskDetail } from '@latch-code/protocol'
+import {
+  PROJECT_LEDGER_TEXT_LIMIT,
+  looksSecret,
+  TASK_HISTORY_QUERY,
+  TASK_HISTORY_TAIL,
+  type Message,
+  type TaskDetail,
+} from '@latch-code/protocol'
 import { ArrowUpRight } from 'lucide-react'
 import { Button, Dialog } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
@@ -238,7 +245,13 @@ export default function ProjectTransferDialog({
         ) : (
           <label>
             {C.note}
-            <textarea value={text} rows={5} maxLength={2400} placeholder={C.blank} onChange={e => write(e.target.value)} />
+            <textarea
+              value={text}
+              rows={5}
+              maxLength={PROJECT_LEDGER_TEXT_LIMIT}
+              placeholder={C.blank}
+              onChange={e => write(e.target.value)}
+            />
           </label>
         )}
         {view.error || error || !view.online ? (

@@ -24,11 +24,11 @@
 .v3-frame[data-lights][data-sidebar='collapsed']:not([data-view='board'], [data-remote-stage])::after {
   top: calc(var(--lights-line, 27px) * 2);
 }
-.v3-frame:not([data-view='board'], [data-remote-stage]) > .inspector-resize {
+.v3-frame[data-inspector='open']:not([data-view='board'], [data-remote-stage], [data-quick-chat]) > .inspector-resize {
   right: calc(var(--inspector-width) + var(--stage-gutter) - 3px);
 }
 .v3-frame[data-quick-chat]::after {
-  right: 352px;
+  right: var(--quick-chat-width);
 }
 .v3-frame:not([data-view='board']) > .sidebar {
   position: relative;
@@ -326,6 +326,23 @@
   line-height: var(--lh-ui);
   min-height: 26px;
   cursor: pointer;
+}
+.project-workspace > .pj-facets {
+  flex: none;
+  align-self: flex-start;
+  max-width: calc(100% - var(--sp-16));
+  margin: var(--sp-6) var(--sp-8);
+  overflow-x: auto;
+}
+.project-workspace > .pj-facets button {
+  flex: none;
+  white-space: nowrap;
+  padding-inline: var(--sp-6);
+}
+@media (pointer: coarse) {
+  .pj-facets button {
+    min-height: 44px;
+  }
 }
 .pj-facets button:hover {
   background: var(--hover);

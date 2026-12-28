@@ -14,6 +14,8 @@ export const SIDEBAR_SNAP_MS = MOTION.panel + 20
 export const RIGHT_PANEL_DEFAULT = 520
 /** Project tasks open beside the composer, independently of the last session's files or diff. */
 export const PROJECT_PANEL_DEFAULT = 400
+/** The docked chat plus its two gutters. Reserve this space without changing the viewport breakpoint. */
+export const QUICK_CHAT_WIDTH = 352
 export const PROFILE_DEFAULT = 400
 export const AGENT_PANEL_MIN = 320
 export const RIGHT_PANEL_MIN = 360
@@ -112,7 +114,7 @@ export function changesPanelWidth(windowWidth: number, left: number, tree = fals
   return room >= RIGHT_PANEL_MIN ? Math.min(tree ? CHANGES_PANEL_TREE : CHANGES_PANEL, room) : CHANGES_SHEET
 }
 
-/** Where the open right panel goes; `left` is what stands beside the conversation on its other side (the sidebar). */
+/** Keep the physical viewport for the phone breakpoint. `left` counts occupied columns outside this panel. */
 export function placeRightPanel({
   windowWidth,
   width,

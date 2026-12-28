@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { AgentMention, AppSnapshot, GeneralAgentSummary, HostCatalog, TaskSummary } from '@latch-code/protocol'
 import { SessionDrafts } from '../src/core/sessionDrafts.ts'
-import { quickChatCompletion, QuickDrafts } from '../src/shell/quickChatRead.ts'
+import { quickChatCompletion, quickDestination, QuickDrafts } from '../src/shell/quickChatRead.ts'
 import { AgentMentionHistory } from '../src/agents/AgentMentions.tsx'
 import {
   agentTopics,
@@ -360,4 +360,28 @@ describe('a new topic still on screen when the Host answers', () => {
     second()
     expect(mounted.current).toBe(false)
   })
+})
+
+it('keeps drafts local across a harness or chat segment change until the new destination is confirmed', () => {
+  const quick = new QuickDrafts(new SessionDrafts())
+  const old = quickDestination({ harnessId: 'standard' }, { state: 'ready', sessionId: 'one' })
+  const next = quickDestination(
+    { harnessId: 'codex' },
+    {
+      state: 'empty',
+      history: [
+        { sessionId: 'one', fromHarnessId: 'standard', toHarnessId: 'codex', retiredAt: '2026-12-28T12:00:00Z', reason: 'harness-changed' },
+      ],
+    },
+  )
+  quick.edit('a', 'draft', old)
+  expect(quick.begin('a', undefined, next)).toBeUndefined()
+  quick.edit('a', 'edited', next)
+  expect(quick.changed('a', next)).toBe(true)
+  quick.confirm('a', next)
+  const claim = quick.begin('a', undefined, next)!
+  expect(claim.text).toBe('edited')
+  quick.settle(claim, 'refused')
+  expect(quick.begin('a', 'session:one', old)).toBeUndefined()
+  expect(quick.read('a').text).toBe('edited')
 })

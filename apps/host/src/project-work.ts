@@ -1,12 +1,27 @@
 import { AppError } from '@latch-code/sdk'
-import { WORK_ITEM_LIMITS, type TaskSummary } from '@latch-code/protocol'
+import { PROJECT_MULTILINE, PROJECT_LEDGER_TEXT_LIMIT, WORK_ITEM_LIMITS, type TaskSummary } from '@latch-code/protocol'
+import { z } from 'zod'
 import { checkedPrompt, checkedTitle, newWorkItemId, type WorkItemRecord, type WorkItemStore } from './work-items.ts'
+
+/** This field comes from the Host ledger only and does not consume a public handoff decision slot. */
+export const projectWorkDecision = z.strictObject({
+  id: z.string().regex(/^D-\d{2,3}$/u),
+  choice: z.string().min(1).max(PROJECT_LEDGER_TEXT_LIMIT).regex(PROJECT_MULTILINE),
+})
 
 /** Kept with the handoff intent. Only the Host can reserve an ID or nominate an existing item. */
 export interface ProjectWorkIntent {
   itemId: string
   revision?: number
   title: string
+  decision?: z.infer<typeof projectWorkDecision>
+}
+
+export function dispatchDecisions(work: ProjectWorkIntent | undefined, additional: string[] = []) {
+  const decision = work?.decision
+  if (!decision) return additional
+  const marker = '[' + decision.id + '] ' + decision.choice
+  return [marker, ...additional.filter(line => line !== marker)]
 }
 
 export interface ProjectWorkResult {

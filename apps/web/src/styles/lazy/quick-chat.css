@@ -1,9 +1,9 @@
 @layer app.post-shell {
   .app-shell[data-entry='sessions'][data-quick-chat] {
-    padding-inline-end: 352px;
+    padding-inline-end: var(--quick-chat-width);
   }
   .app-shell[data-entry='sessions'][data-quick-chat] > .inspector-resize {
-    right: calc(var(--inspector-width) + 352px - 3px);
+    right: calc(var(--inspector-width) + var(--quick-chat-width) - 3px);
   }
   .quick-chat {
     display: grid;
@@ -21,7 +21,7 @@
     top: var(--sp-8);
     right: var(--sp-8);
     bottom: calc(var(--workbench-connection-height, 0px) + var(--sp-8));
-    width: 336px;
+    width: calc(var(--quick-chat-width) - 2 * var(--sp-8));
     border: 1px solid var(--line);
     border-radius: var(--r-12);
   }
