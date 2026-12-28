@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type {
   AgentBatch,
   AgentMention,
@@ -13,7 +13,7 @@ import type {
   QuestionSubmission,
   TaskDetail,
 } from '@latch-code/protocol'
-import type { ModelProvider } from '@latch-code/sdk'
+import { AppError, type ModelProvider } from '@latch-code/sdk'
 import { CONTINUE_CODE_SESSION, START_CODE_SESSION } from '../src/agent-consultations.ts'
 import { initialSelection } from '../src/agent-dispatch.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -397,6 +397,125 @@ test('a start with no review card is marked for readers of its source and in the
     expect(audited).toMatchObject({ handoffId: asked.id })
     expect(audited).not.toHaveProperty('unasked')
     expect((await summary(direct.id))?.unasked).toBe(true)
+  } finally {
+    await host.close()
+  }
+}, 30_000)
+
+test('a changed default model reaches a start nobody is asked about only once it is audited, and asks again at smart', async () => {
+  const provider: ModelProvider = {
+    id: 'default-provider',
+    name: 'Default fixture',
+    model: 'first',
+    models: ['first', 'second'],
+    async *stream({ messages }) {
+      const last = messages.at(-1)!
+      if (last.role === 'user' && last.content.startsWith('Delegate ')) {
+        yield {
+          type: 'tool-call',
+          call: {
+            id: randomUUID(),
+            name: START_CODE_SESSION,
+            arguments: { projectId: 'default', requirements: last.content, returnScope: 'none' },
+          },
+        }
+        yield { type: 'finish', reason: 'tool-calls' }
+        return
+      }
+      yield { type: 'text', text: 'Done.' }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+  // No `providerId`: a Host started with one ignores the saved default model.
+  const host = await startTestHost({
+    demo: false,
+    plugins: [{ id: 'default-fixture', name: 'Default', version: '1', description: '', activate: ctx => ctx.registerProvider(provider) }],
+  })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const remote = await host.enroll({ scopes: ['view', 'admin'] })
+    expect((await remote.json<AppSnapshot>('snapshot')).device).toMatchObject({ dataScope: 'files', scopes: ['view', 'admin'] })
+    const setDefault = (model: string) =>
+      remote.request('preferences', { method: 'PUT', body: { defaults: { model: { providerId: provider.id, model } } } })
+    expect((await setDefault('first')).status).toBe(200)
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: 'Coordinator',
+        harnessId: 'standard',
+        mode: 'agent',
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' },
+      },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'Hello' },
+    })
+    const path = `tasks/${sessionId}`
+    const detail = () => owner.json<TaskDetail>(path)
+    const settle = () => expect.poll(async () => (await detail()).summary.status, { timeout: 15_000 }).toBe('idle')
+    const say = (prompt: string) => owner.json(`${path}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt } })
+    const started = async (goal: string) => {
+      const { handoffs } = await owner.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(sessionId)}`)
+      const handoff = handoffs.find(item => item.requirements === goal)
+      if (!handoff) return undefined
+      const { summary } = await owner.json<TaskDetail>(`tasks/${handoff.targetSessionId}`)
+      return { unasked: handoff.unasked, model: summary.model }
+    }
+    await settle()
+
+    const { audit } = host.host.security
+    const append = audit.append.bind(audit)
+    const spy = vi
+      .spyOn(audit, 'append')
+      .mockImplementation(event =>
+        event.action === 'settings.changed' ? Promise.reject(new AppError(503, 'audit-unavailable', '审计不可用')) : append(event),
+      )
+    const refused = await setDefault('second')
+    spy.mockRestore()
+    await say('Delegate one')
+    await settle()
+    expect(await started('Delegate one')).toEqual({ unasked: true, model: 'first' })
+    expect(refused.status).toBe(503)
+
+    // 放手做 follows the Host's default as it is at dispatch time: recorded, the new one starts with no card.
+    expect((await setDefault('second')).status).toBe(200)
+    expect(audit.latest(['settings.changed'])?.actor).toMatchObject({ deviceId: remote.id })
+    await say('Delegate two')
+    await settle()
+    expect(await started('Delegate two')).toEqual({ unasked: true, model: 'second' })
+
+    // 熟活直接做 remembers the default it was confirmed with.
+    const { revision } = (await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).agent
+    await owner.json(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: revision, dispatchPreferences: { mode: 'smart' } },
+    })
+    const answer = async (option: 'confirm' | 'cancel') => {
+      await expect.poll(async () => (await detail()).questions?.length, { timeout: 15_000 }).toBe(1)
+      const question = (await detail()).questions![0]!
+      await owner.json(`${path}/questions/${question.id}/answer`, {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          answers: [{ questionId: 'dispatch', optionIds: [option] }],
+          ...(option === 'confirm' ? { dispatch: initialSelection(question.dispatch!.tasks) } : {}),
+        } satisfies QuestionSubmission,
+      })
+      await settle()
+    }
+    await say('Delegate three')
+    await answer('confirm')
+    expect(await started('Delegate three')).toEqual({ unasked: undefined, model: 'second' })
+    await say('Delegate four')
+    await settle()
+    expect(await started('Delegate four')).toEqual({ unasked: true, model: 'second' })
+    expect((await setDefault('first')).status).toBe(200)
+    await say('Delegate five')
+    await answer('cancel')
+    expect(await started('Delegate five')).toBeUndefined()
   } finally {
     await host.close()
   }
