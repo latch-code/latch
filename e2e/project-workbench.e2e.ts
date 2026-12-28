@@ -2640,7 +2640,7 @@ it('resumes from a complete project visit without hiding pending requests and re
     })
     await home.click()
     await list.locator('.pj-visit').waitFor()
-    await list.getByRole('button', { name: '更新与需要你' }).click()
+    await list.getByRole('button', { name: '有更新或需要你' }).click()
     const pending = panel.locator('[data-project-card="' + target + '"] .pj-card-main')
     await pending.waitFor()
     await list
@@ -2664,7 +2664,8 @@ it('resumes from a complete project visit without hiding pending requests and re
     await back.press('Enter')
     await expect.poll(() => row.evaluate(node => document.activeElement === node)).toBe(true)
     await page.setViewportSize({ width: 320, height: 812 })
-    await button(page, '任务').click()
+    // The phone's own tabs, once the page has taken the new width: the wide page has a 任务 in its head and in its panel.
+    await button(page.locator('.pj-phone-tabs'), '任务').click()
     await noHorizontalOverflow(page, panel)
     await capture(page, 'returning-phone')
     const views = button(page, '任务视图')
@@ -2905,7 +2906,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
 
     // From the whole private chat, opened from there, 后退 leads to this very task.
     await peer.click()
-    await button(docked, '打开完整私聊').click()
+    await button(docked, '打开主对话').click()
     await page.locator('.topbar .agent-frame').waitFor()
     await button(page.locator('.work-travel'), '后退').click()
     await title.filter({ hasText: reviewGoal }).waitFor()
@@ -3585,7 +3586,7 @@ it('leads back with 后退 to the exact place of a project page from every place
       await press(button(page, '同事快聊'))
       await button(chat.locator('.qc-peers'), name).click()
       if (text) await chat.getByRole('textbox').fill(text)
-      await press(button(chat, '打开完整私聊'))
+      await press(button(chat, '打开主对话'))
     }
     const listed = async (space: '项目与代码' | 'Agent 与聊天室', node: Locator) => {
       await showSidebarSpace(page, space)

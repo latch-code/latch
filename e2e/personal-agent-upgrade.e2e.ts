@@ -1295,7 +1295,7 @@ it('counts live Code requests on the Agent’s row and opens one from its chat o
         await expect.poll(() => rows.evaluate(node => node === document.activeElement)).toBe(true)
         expect(await list.getByLabel('搜索任务', { exact: true }).inputValue()).toBe('整理发版记录')
         await list.getByLabel('搜索任务', { exact: true }).fill('')
-        await list.getByRole('button', { name: /^会话状态/u }).click()
+        await list.getByRole('button', { name: /^任务状态/u }).click()
         await page.getByRole('menuitemradio', { name: '已结束', exact: true }).click()
         await expect.poll(() => rows.count()).toBe(2)
         await capture(page, 'agent-code-filtered')

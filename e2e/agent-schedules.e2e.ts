@@ -117,7 +117,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     const form = page.getByRole('form', { name: '新建定时任务' })
     await form.getByRole('button', { name: '取消', exact: true }).click()
     expect(await automations()).toHaveLength(0)
-    await page.getByText('没有定时任务').waitFor()
+    await page.getByText('没有定时任务', { exact: true }).waitFor()
     await page.screenshot({ path: `${OUT}/empty-1440.png` })
 
     // 新建: the work location is chosen by hand before it can be saved.
@@ -185,8 +185,8 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     expect(sent).toHaveLength(1)
     const ran = (await detailOf(saved!.id)).runs[0]!
     expect(ran).toMatchObject({ trigger: 'manual', state: 'completed' })
-    const runRow = card.getByRole('button', { name: /立即运行|完成，打开会话/u }).last()
-    await card.getByRole('button', { name: /完成，打开会话/u }).waitFor()
+    const runRow = card.getByRole('button', { name: /立即运行|完成，打开对话/u }).last()
+    await card.getByRole('button', { name: /完成，打开对话/u }).waitFor()
     await page.screenshot({ path: `${OUT}/ran-1440.png` })
     await runRow.click()
     await page.getByText('整理本周汇率').first().waitFor()
@@ -274,7 +274,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/form-390-dark.png`, fullPage: true })
     await narrow.getByRole('button', { name: '取消', exact: true }).click()
-    await narrow.locator('.agent-profile-sheet .ui-sheet-close').click()
+    await narrow.locator('.agent-profile-sheet .ui-sheet-close').first().click()
     await narrow.getByRole('button', { name: '打开运行' }).first().waitFor()
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/result-card-390-dark.png` })
@@ -297,7 +297,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
       await motionEnded(view)
       await noHorizontalOverflow(view)
       await view.screenshot({ path: `${OUT}/schedules-${width}-${scheme}.png`, fullPage: true })
-      if (width < 768) await view.locator('.agent-profile-sheet .ui-sheet-close').click()
+      if (width < 768) await view.locator('.agent-profile-sheet .ui-sheet-close').first().click()
       else await view.getByRole('button', { name: '关闭资料', exact: true }).click()
       await view.getByRole('button', { name: '打开运行' }).first().waitFor()
       await noHorizontalOverflow(view)
