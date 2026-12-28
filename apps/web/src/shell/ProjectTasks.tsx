@@ -65,6 +65,7 @@ import { ProjectTaskSearch, type ProjectFilter } from './ProjectTaskSearch.tsx'
 import { ProjectAssignments } from './ProjectAssignments.tsx'
 import { projectActors, projectAssignments, projectMatches, type ProjectActor, type ProjectStages } from './projectTaskFilter.ts'
 import type { NewMode } from '../board/WorkBoardNew.tsx'
+import type { TaskListView } from './projectPlace.ts'
 
 const COPY = defineCopy(
   {
@@ -238,7 +239,19 @@ function TaskRunningStatus({
   )
 }
 
-function TaskExcerpt({ task, shell, canReview }: { task: TaskSummary; shell: ShellState; canReview: boolean }) {
+function TaskExcerpt({
+  task,
+  shell,
+  canReview,
+  view,
+}: {
+  task: TaskSummary
+  shell: ShellState
+  canReview: boolean
+  view?: TaskListView | undefined
+}) {
+  // The reply is read again after a way back; its room is held so what stands under it does not move.
+  const [reserved] = useState(view?.excerpt)
   const settling = useOutputSettlement(task)
   const { element, detail, error, retry, loading } = useWorkbenchSession<HTMLDivElement>(
     task,
@@ -258,7 +271,11 @@ function TaskExcerpt({ task, shell, canReview }: { task: TaskSummary; shell: She
   const ended = !running ? rowStatus(task) : undefined
   return (
     <>
-      <div ref={element} className="pj-excerpt" data-error={error ? '' : undefined}>
+      <div
+        ref={element}
+        className="pj-excerpt"
+        data-error={error ? '' : undefined}
+        style={reserved && !current && !error ? { minHeight: reserved } : undefined}>
         {error ? (
           <div className="pj-notice" role="alert">
             <span>{error || COPY.readError}</span>
@@ -488,8 +505,10 @@ function ProjectTaskDetail({
   review,
   compose,
   actors,
+  view,
   ...leading
 }: LeadInput & {
+  view?: TaskListView | undefined
   shell: ShellState
   ledger: LedgerController
   card: BoardCard
@@ -513,7 +532,7 @@ function ProjectTaskDetail({
   const surface = focus.surface ?? 'details'
   const show = (next: TaskSurface) => select({ id: task?.id ?? card.id, surface: next })
   const { catalog } = shell
-  const open = (id: string) => shell.promoteProjectSession(id, task?.id ?? card.id)
+  const open = (id: string) => shell.choose(id)
   const details = surface === 'details' || !task
   const [visitedGit, setVisitedGit] = useState(!details)
   if (!details && !visitedGit) setVisitedGit(true)
@@ -604,7 +623,7 @@ function ProjectTaskDetail({
                 )}
               </>
             ) : (
-              <TaskExcerpt key={sessionScope(shell) + ':' + task.id} task={task} shell={shell} canReview={canReviewEvidence} />
+              <TaskExcerpt key={sessionScope(shell) + ':' + task.id} task={task} shell={shell} canReview={canReviewEvidence} view={view} />
             ))}
           {card.kind === 'item' && (
             <div className={task ? 'pj-item-section' : 'pj-item-body'}>
@@ -675,7 +694,9 @@ function TaskGroup({
   entries,
   compose,
   changes,
+  view,
 }: {
+  view?: TaskListView | undefined
   proposals: ProjectProposal[]
   openProposal: (id: string) => void
   group: BoardColumnGroup
@@ -689,9 +710,16 @@ function TaskGroup({
   compose: (mode: NewMode) => void
   changes: boolean
 }) {
-  const [closed, fold] = useState<boolean>()
+  const name = group + (filtered ? '-filtered' : '')
+  const [closed, fold] = useState(() => view?.groups.get(name)?.closed)
   const folded = closed ?? (group === 'done' && !filtered)
-  const [limit, more] = useState(16)
+  const [limit, more] = useState(() => view?.groups.get(name)?.limit ?? 16)
+  useLayoutEffect(() => {
+    view?.groups.set(name, { closed, limit })
+    return () => {
+      view?.groups.delete(name)
+    }
+  }, [view, name, closed, limit])
   const total = cards.length + proposals.length
   if (!total) return null
   return (
@@ -807,8 +835,11 @@ export function ProjectTasks({
   select,
   review,
   compose,
+  view,
   ...leading
 }: LeadInput & {
+  /** What the page keeps of this list for a way back. */
+  view?: TaskListView | undefined
   shell: ShellState
   ledger: LedgerController
   stages: ProjectStages
@@ -844,7 +875,9 @@ export function ProjectTasks({
   const selectedTasks = filter.assignedTo ? assignments?.get(filter.assignedTo)?.cards : undefined
   const filtered = !changes && (recent || !!filter.group || !!filter.query?.trim() || !!filter.assignedTo)
   const list = useRef<HTMLDivElement>(null)
-  const restore = useRef<{ id: string; top: number; trigger: HTMLElement | null } | undefined>(undefined)
+  const restore = useRef<{ id: string; top: number; trigger: HTMLElement | null } | undefined>(
+    focus && view?.under !== undefined ? { id: focus.id, top: view.under, trigger: null } : undefined,
+  )
   const start = (target: ProjectFocus) => {
     const trigger = document.activeElement
     restore.current = {
@@ -863,8 +896,10 @@ export function ProjectTasks({
     if (!list.current) return
     if (selected) {
       restore.current ??= { id: selected.id, top: list.current.scrollTop, trigger: null }
+      if (view) view.under = restore.current.top
       return
     }
+    if (view) view.under = undefined
     if (!mark) return
     restore.current = undefined
     if (document.activeElement !== document.body && !list.current.contains(document.activeElement)) return
@@ -874,7 +909,7 @@ export function ProjectTasks({
     const node = mark.trigger?.isConnected && root.contains(mark.trigger) ? mark.trigger : (main ?? root)
     node.focus({ preventScroll: true })
     if (node !== root) node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [selected])
+  }, [selected, view])
   const ids = useMemo(
     () =>
       PROJECT_GROUPS.flatMap(group => (group === 'done' ? [] : groups[group].flatMap(card => cardMembers(card).map(t => t.id)))).slice(
@@ -923,6 +958,7 @@ export function ProjectTasks({
           select={select}
           review={review}
           compose={compose}
+          view={view}
         />
       )}
       <div ref={list} className="pj-list" tabIndex={-1} hidden={!!selected} aria-label={changes ? COPY.diff : COPY.openFeed}>
@@ -1011,6 +1047,7 @@ export function ProjectTasks({
             filtered={filtered}
             select={start}
             compose={compose}
+            view={view}
           />
         ))}
         {changes && delivery.error && (

@@ -108,10 +108,16 @@ async function fixture(host: TestHost, owner: TestDevice) {
 }
 async function prepare(page: Page, host: TestHost, owner: TestDevice) {
   const name = 'Collaboration screen'
+  const settled = page.waitForEvent('requestfinished', request => /\/material-[^/]+\.svg$/u.test(request.url()))
   await enrollBrowser(page, host, { name })
+  // WebKit reports a load that starts while its page is left as a page error. So the page is left once its last load, the
+  // file icons, is done, and is away while the new scope would make it open its stream again.
+  await settled
+  const workbench = page.url()
+  await page.goto('about:blank')
   const id = host.host.security.devices.list().find(device => device.name === name)!.id
   expect((await owner.confirmed(`devices/${id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
-  await page.reload()
+  await page.goto(workbench)
   await connected(page)
   page.setDefaultTimeout(5_000)
 }

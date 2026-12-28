@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
+  AlarmClock,
   ArrowLeft,
   ArrowRight,
   Clock3,
@@ -21,6 +22,8 @@ import { currentShell } from '../core/shell.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { projectName } from '../projects.tsx'
+import { SHELL_COPY } from './copy.ts'
+import type { ShellRoute } from './routes.ts'
 import type { ShellState } from './useShellLayout.tsx'
 
 const C = defineCopy(
@@ -54,13 +57,17 @@ const C = defineCopy(
   },
 )
 type Visit = {
-  kind: 'project' | 'session' | 'room' | 'agent' | 'profile' | 'inbox' | 'home' | 'agents'
+  kind: 'project' | 'session' | 'room' | 'agent' | 'profile' | 'inbox' | 'home' | 'agents' | 'schedules' | 'topics' | 'new'
   id: string
   work?: 'code' | 'collaboration'
+  /** The visit's own route. A project page is found where it was left, a new Agent's page with what it was opened from. */
+  route?: ShellRoute
 }
 type Trail = { scope: string; stack: Visit[]; index: number; recent: Visit[]; seeking?: number }
 const same = (a: Visit | undefined, b: Visit) => a?.kind === b.kind && a.id === b.id && a.work === b.work
-function remember(items: Visit[], next: Visit) {
+function remember(items: Visit[], { route: _, ...next }: Visit): Visit[] {
+  // 新建 Agent is a form, not a place to look for.
+  if (next.kind === 'new') return items
   return [next, ...items.filter(v => v.kind !== next.kind || v.id !== next.id)].slice(0, 7)
 }
 function current(shell: ShellState): Visit | undefined {
@@ -70,14 +77,16 @@ function current(shell: ShellState): Visit | undefined {
     if (route.roomId) return { kind: 'room', id: route.roomId }
     if (route.myAgent) {
       const { id, tab, work } = route.myAgent
-      if (id === 'new') return
+      if (id === 'new') return { kind: 'new', id: '', route }
       return tab === 'home' ? { kind: 'profile', id, ...(work ? { work } : {}) } : { kind: 'agent', id }
     }
-    if (!route.topics && !route.schedules && !route.agent) return { kind: 'agents', id: '' }
+    if (route.topics) return { kind: 'topics', id: '' }
+    if (route.schedules) return { kind: 'schedules', id: '' }
+    if (!route.agent) return { kind: 'agents', id: '' }
   }
   if (route.entry !== 'sessions') return
   if (route.inbox) return { kind: 'inbox', id: '' }
-  if (route.projectId) return { kind: 'project', id: route.projectId }
+  if (route.projectId) return { kind: 'project', id: route.projectId, route }
   if (route.start) return { kind: 'home', id: '' }
   if (selectedId) {
     const task = shell.summary
@@ -87,12 +96,13 @@ function current(shell: ShellState): Visit | undefined {
 }
 type Destination = { label: string; caption: string; icon: LucideIcon; go: () => void }
 // Resolve titles and access only on the current Host. Never retain message text or stale action closures in history.
-function resolve(shell: ShellState, { kind, id, work }: Visit): Destination | undefined {
+function resolve(shell: ShellState, { kind, id, work, route }: Visit): Destination | undefined {
   const { snapshot } = shell
   if (!shell.access.scopes.has('view')) return
   if (kind === 'project') {
     const w = shell.catalog?.workspaces.find(p => p.id === id && !p.unavailable)
-    if (w) return { label: projectName(w), caption: C.project, icon: FolderGit2, go: () => shell.showProject(id) }
+    const go = () => (route ? shell.returnToProject(route) : shell.showProject(id))
+    if (w) return { label: projectName(w), caption: C.project, icon: FolderGit2, go }
   }
   if (kind === 'session') {
     const t = snapshot.tasks.find(task => task.id === id)
@@ -118,6 +128,17 @@ function resolve(shell: ShellState, { kind, id, work }: Visit): Destination | un
           }
         : { label: agent.name, caption: C.agent, icon: MessageSquare, go: () => shell.openMyAgent({ id }) }
   }
+  if (kind === 'schedules' && shell.catalog?.features?.automations)
+    return { label: SHELL_COPY.schedules, caption: '', icon: AlarmClock, go: shell.openAgentSchedules }
+  if (kind === 'topics')
+    return {
+      label: SHELL_COPY.allChats,
+      caption: '',
+      icon: MessagesSquare,
+      go: () => shell.openAgentTopics(shell.agentsFilter === 'archived'),
+    }
+  if (kind === 'new' && route && shell.access.scopes.has('run'))
+    return { label: SHELL_COPY.newAgent, caption: '', icon: UserRound, go: () => shell.openMyAgent(route.myAgent, true) }
   if (kind === 'agents') return { label: C.agents, caption: '', icon: UserRound, go: () => shell.openMyAgent() }
 }
 const History = createContext<{ back?: () => void; forward?: () => void; recent?: () => void } | null>(null)
@@ -164,8 +185,13 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
   } else if (here && !same(trail.stack[trail.index], here)) {
     // An editor may veto navigation. Advance the cursor only after reaching the destination.
     const arrived = trail.seeking !== undefined && same(trail.stack[trail.seeking], here)
-    const stack = arrived ? trail.stack : [...trail.stack.slice(0, trail.index + 1), here].slice(-36)
+    // A new Agent's page gives its place to what it leads to: back then passes over a form that is done with.
+    const end = trail.index + (trail.stack[trail.index]?.kind === 'new' ? 0 : 1)
+    const stack = arrived ? trail.stack : [...trail.stack.slice(0, end), here].slice(-36)
     save({ scope, stack, index: arrived ? trail.seeking! : stack.length - 1, recent: remember(trail.recent, here) })
+  } else if (here?.route && trail.stack[trail.index]?.route !== here.route) {
+    // The same project was opened anew in place: this entry now stands for that visit.
+    save({ ...trail, stack: trail.stack.with(trail.index, here) })
   }
   if (dialog && !enabled) open(false)
   const recent = useStableCallback(() => open(true))

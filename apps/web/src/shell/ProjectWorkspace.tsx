@@ -38,6 +38,7 @@ import { ProjectHandoff } from './ProjectHandoff.tsx'
 import { ProjectBrief } from './ProjectBrief.tsx'
 import { ProjectTasks } from './ProjectTasks.tsx'
 import { cardsInProject, type ProjectFocus, type ProjectPanelTab } from './projectCards.ts'
+import { keptPlace, type TaskListView } from './projectPlace.ts'
 import { useProjectController, type ProjectBuffers } from './useProjectController.ts'
 import { usePanelResize } from './usePanelResize.ts'
 import type { ShellState } from './useShellLayout.tsx'
@@ -181,7 +182,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const id = workspace.id
   const name = projectName(workspace)
   const state = useProjectController(shell, id, buffers)
-  const ledger = useProjectLedger(shell, id, shell.onStage && !state.locked)
+  const { projectPlaces } = shell
+  const [left] = useState(() => (projectPlaces.returning === route ? projectPlaces.left.get(route) : undefined))
+  const ledger = useProjectLedger(shell, id, shell.onStage && !state.locked, left?.ledger)
   const channel = useContext(ReferenceDrag)
   const transfer = useProjectTransfer()
   const acceptsDrop = useStableCallback((source: { id: string }) => {
@@ -212,7 +215,6 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     }
   }, [channel, transfer, id, acceptsDrop, ledger.canWrite])
   const routeRecord = route.projectItemId?.match(/^(proposal:|excerpt:)/u) ? route.projectItemId : undefined
-  const [record, selectRecord] = useState<string | undefined>(routeRecord)
   const { row, tree } = useProjectBranch(id)
   const lead = state.coordinator
   const agent = lead && findAgent(snapshot, lead.agentId)
@@ -222,6 +224,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   // Keep the same review and receipt outside the responsive panel. Resizing must not discard an in-flight request.
   const [handoff, setHandoff] = useState<string>()
   const authority = snapshotAuthority(snapshot)
+  const [kept] = useState(() => keptPlace(left, authority, cards))
+  const [record, selectRecord] = useState<string | undefined>(kept ? undefined : routeRecord)
   const [routine, manage] = useState<{ project: string; scope: string; target: RoutineTarget }>()
   const editingRoutine =
     routine
@@ -236,16 +240,16 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const [review, setReview] = useState<{ id: string; scope: string }>()
   const reviewing = review && review.scope === snapshotAuthority(snapshot) ? cards.byId.get(review.id) : undefined
   const [settings, setSettings] = useState<ProjectSettingPage | undefined>(
-    route.projectSettings === 'governance' ? 'governance' : route.projectSettings ? 'role' : undefined,
+    kept ? kept.settings : route.projectSettings === 'governance' ? 'governance' : route.projectSettings ? 'role' : undefined,
   )
-  const [history, setHistory] = useState<ProjectPage>()
-  const [tab, setTab] = useState<ProjectPanelTab>('tasks')
-  const [filter, setFilter] = useState<ProjectFilter>({})
+  const [history, setHistory] = useState<ProjectPage | undefined>(kept?.history)
+  const [tab, setTab] = useState<ProjectPanelTab>(kept?.tab ?? 'tasks')
+  const [filter, setFilter] = useState<ProjectFilter>(kept?.filter ?? {})
   const [focus, setFocus] = useState<ProjectFocus | undefined>(
-    route.projectItemId && !routeRecord ? { id: route.projectItemId } : undefined,
+    kept ? kept.focus : route.projectItemId && !routeRecord ? { id: route.projectItemId } : undefined,
   )
   // Visiting a task or file can reveal the panel without overriding a hidden column on the next project.
-  const [revealed, setRevealed] = useState(!!route.projectItemId && !routeRecord)
+  const [revealed, setRevealed] = useState(kept ? kept.revealed : !!route.projectItemId && !routeRecord)
   const [compose, setCompose] = useState<{ mode: NewMode; since: ShellState['submission']['acceptedStartMessage'] }>()
   const preference = shell.preferences.projectPanel
   const place = placeRightPanel({ windowWidth, left: panelInset, width: preference.width ?? PROJECT_PANEL_DEFAULT })
@@ -259,7 +263,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const open = (column && preference.open) || (lastPlace === place.kind && revealed)
   const takeOver = open && phone
   const phoneTasks = takeOver && tab !== 'files'
-  const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose)
+  const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose, kept)
   const width = column && open ? place.width : 0
   const maxWidth = rightPanelMax(windowWidth, panelInset)
   const facets = shell.windowRail && state.available && !state.locked
@@ -295,6 +299,43 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       setInlinePanel(undefined)
     }
   }, [appShell, title, shell.onStage, setInlinePanel, width, wide, paintWidth])
+  const panel = useRef<HTMLElement>(null)
+  const [taskList] = useState<TaskListView>(() => kept?.list ?? { groups: new Map() })
+  const shownList = () => panel.current?.querySelector<HTMLElement>(focus ? '.pj-detail > .pj-list' : ':scope > .pj-list')
+  const keepPlace = useStableCallback(() => {
+    // The review closes as it opens a session, on the task it was about.
+    const task = reviewing && !open ? { id: reviewing.id } : undefined
+    projectPlaces.left.set(route, {
+      authority,
+      tab: task ? 'tasks' : tab,
+      filter: task ? {} : filter,
+      focus: task ?? focus,
+      revealed: revealed || !!task,
+      settings,
+      history,
+      lastVisit,
+      ledger: ledger.kept,
+      top: shownList()?.scrollTop ?? 0,
+      list: {
+        ...taskList,
+        groups: new Map(taskList.groups),
+        excerpt: panel.current?.querySelector<HTMLElement>('.pj-detail .pj-excerpt')?.offsetHeight,
+      },
+    })
+  })
+  const arrived = useRef(false)
+  // Before the first paint, so the page is drawn where it was left. This cleanup runs while the page still stands.
+  useLayoutEffect(() => {
+    const list = shownList()
+    if (kept && !arrived.current && list) {
+      list.scrollTop = kept.top
+      if (document.activeElement === document.body) list.focus({ preventScroll: true })
+    }
+    arrived.current = true
+    projectPlaces.returning = undefined
+    taskList.excerpt = undefined
+    return keepPlace
+  }, [])
   const active = state.detail?.milestone
   const show = useStableCallback((next: ProjectPanelTab, where?: ProjectFocus) => {
     setRevealed(true)
@@ -644,7 +685,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     )
   }
   const panelContent = (
-    <section className="pj-panel" data-project-drop={tab === 'tasks' ? '' : undefined} aria-label={COPY.panel}>
+    <section ref={panel} className="pj-panel" data-project-drop={tab === 'tasks' ? '' : undefined} aria-label={COPY.panel}>
       {!phone && (
         <div className="pj-panel-head">
           <div className="pj-tabs" role="group" aria-label={COPY.tasksTitle}>
@@ -676,6 +717,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           select={setFocus}
           review={item => setReview({ id: item, scope: snapshotAuthority(snapshot) })}
           compose={newTask}
+          view={taskList}
         />
       ) : tab === 'routines' ? (
         <ProjectRoutines shell={shell} id={id} manage={target => manage({ target, project: id, scope: authority })} />
@@ -844,6 +886,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           shell={shell}
           control={state}
           initial={settings}
+          onPage={setSettings}
           close={() => setSettings(undefined)}
           history={value => {
             setSettings(undefined)

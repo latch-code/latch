@@ -386,7 +386,9 @@ export function Overlays({ shell }: { shell: ShellState }) {
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
   return (
     <>
-      {shell.evidence && <SessionEvidence key={JSON.stringify(shell.evidence)} shell={shell} selection={shell.evidence} />}
+      {shell.evidence && (
+        <SessionEvidence key={JSON.stringify(shell.evidence)} shell={{ ...shell, ...shell.leaving }} selection={shell.evidence} />
+      )}
       {shell.projectBrowserVisible && (
         <Dialog
           open

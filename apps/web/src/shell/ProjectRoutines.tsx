@@ -113,7 +113,7 @@ export function ProjectRoutineManager({
           onOpenSession={sessionId => {
             if (!writes.held && !writes.saving) {
               close()
-              shell.promoteProjectSession(sessionId, sessionId)
+              shell.choose(sessionId)
             }
           }}
           onReload={() => void refresh()}

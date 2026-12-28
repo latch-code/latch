@@ -281,6 +281,8 @@ export function AppShell({
     () => ({ identity: projectIdentity, buffers: new Map() }),
     [projectIdentity],
   )
+  // Whatever the project page opens keeps the way back to it.
+  const projectShell = { ...shell, ...shell.leaving }
   const draftProject =
     start && !workspace && !route.inbox && !shell.creator && !submission.fork?.moved
       ? catalog?.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
@@ -955,7 +957,7 @@ export function AppShell({
                               icon={ChevronLeftGlyph}
                               data-project-return=""
                               onClick={shell.returnToProjectWork}>
-                              {shell.projectReturnLabel}
+                              <span>{shell.projectReturnLabel}</span>
                             </Button>
                           </div>
                         )}
@@ -1083,7 +1085,7 @@ export function AppShell({
                     {dropMask}
                     <ProjectWorkspace
                       key={workspace.id + ':' + projectSession.identity}
-                      shell={shell}
+                      shell={projectShell}
                       workspace={workspace}
                       buffers={projectSession.buffers}
                       onBack={toPhoneList}>
@@ -1330,7 +1332,8 @@ export function AppShell({
                   onClose={() => setRoomProject(undefined)}
                   onCreated={id => {
                     setRoomProject(undefined)
-                    shell.openAgentRoom(id)
+                    if (route.projectId === roomProject) shell.leaving.openAgentRoom(id)
+                    else shell.openAgentRoom(id)
                   }}
                 />
               )}

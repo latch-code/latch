@@ -4,12 +4,15 @@ import { parseTime } from '../core/hostClock.ts'
 import { projectReadingKey, readProjectReadingMark, saveProjectReadingMark } from '../core/projectReadingMarks.ts'
 import type { ShellState } from './useShellLayout.tsx'
 
-/** Keep this visit's baseline while reviewing a card. The explicit reading mark in the Agent's own view stays separate. */
-export function useProjectVisit(shell: ShellState, id: string, visible: boolean) {
+/**
+ * Keep this visit's baseline while reviewing a card, also over a way out and back (`kept`). The explicit reading mark in
+ * the Agent's own view stays separate.
+ */
+export function useProjectVisit(shell: ShellState, id: string, visible: boolean, kept?: { lastVisit: number | undefined }) {
   const { device, host, tasksAsOf, tasksComplete } = shell.snapshot
   const origin = storageScope(shell.api)
   const key = projectReadingKey(origin, device.id, host.hostId, id) + '/tasks/' + device.dataScope
-  const [last] = useState(() => readProjectReadingMark(origin, device.id, key))
+  const [last] = useState(() => (kept ? kept.lastVisit : readProjectReadingMark(origin, device.id, key)))
   const eligible =
     visible
     && shell.onStage
