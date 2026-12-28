@@ -43,7 +43,7 @@ sources:
 | 互斥单选值与对等视图切换 | `ValuePicker`、分段控件（`Segmented`） | `ValuePicker` 仅显当前值（仅 1 个候选时退化为纯文本，未选时用 `--muted`）；分段控件严格限 `2` 或 `3` 项 |
 | 即时生效布尔开关 | `Switch`、`SwitchRow` | 被策略锁定时置关且 `aria-disabled`，前置锁图标并将说明替换为锁定原因 |
 | 细节提示、内联横幅与全局通知 | `Hint`、`InlineNotice`、`Toast` | `Hint` 的 `inline` ⓘ 仅限审批/错误/Host 警告/不可逆说明且至多一枚；`InlineNotice` 按「保留了什么 → 原因 → 至多一动作」排布（错误用 `role="alert"`）；`Toast` 不报本页置顶/归档/删除成功，悬停或聚焦时不消失，失败 Toast 常驻带关闭且支持 `Esc` |
-| 高度展开、输入框抽屉、品牌磁贴与列宽 | `Collapse`/`Swap`/`FoldHeader`、`DrawerStack`/`Drawer`、`Tile`/`BrandTile`、`ResizeHandle` | 高度动画仅经 CSS Grid 行展开（上方零位移，收起态挂 `hidden="until-found"`）；`Drawer` 到位后经 `useArmed` 短时防误触；`BrandTile` 只放真实品牌图形不画首字母；`ResizeHandle` 仅上报宽度 |
+| 高度展开、输入框抽屉、品牌磁贴与列宽 | `Collapse`/`Swap`/`FoldHeader`、`DrawerStack`/`Drawer`、`Tile`/`BrandTile`、`ResizeHandle` | 高度动画仅经 CSS Grid 行展开（上方零位移，收起态挂 `hidden="until-found"`）；`Drawer` 到位后经 `useArmed` 短时防误触；`BrandTile` 只放真实品牌图形不画首字母；`ResizeHandle` 仅上报宽度（可点区域 8px，线宽不变；拖动中按 `Esc` 先报回起始宽度再提交，桌面标题行下的一段不当作窗口拖动区） |
 | 模态弹窗与手机底部面板 | `Modal`、`Dialog`、`Sheet` | 原生顶层 `<dialog>`；即时生效的设置面板不摆「确定」按钮 |
 
 ## 按钮、选值与菜单

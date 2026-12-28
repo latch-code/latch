@@ -5,12 +5,13 @@ import { UI_COPY, useUiLocale } from './locale.ts'
 export type ResizePhase = 'drag' | 'commit'
 
 /**
- * The edge of a pane: an invisible 6px hit zone which shows a 1px line in line-strong after a 300ms hover (at once while dragging,
+ * The edge of a pane: an invisible 8px hit zone which shows a 1px line in line-strong after a 300ms hover (at once while dragging,
  * and with the focus ring from the keyboard). It never moves the layout and is never blue.
  *
  * It reports dimensions and leaves the rules to its owner: a drag reports the raw size under the pointer as it moves and
  * once more when it ends; arrows step 8px (32 with
- * Shift), Home and End go to `min` and `max`. Enter toggles a collapsible column or resets the other panes. A double click resets it. The
+ * Shift), Home and End go to `min` and `max`. Escape during a drag goes back to the size it started from, as one last move
+ * and then the end of the drag, which an owner takes as unchanged. Enter toggles a collapsible column or resets the other panes. A double click resets it. The
  * pointer is captured while dragging, so text is not selected and no frame takes the pointer. `edge` is the side of
  * the column the handle is on: `end` for a column on the left (the sidebar), `start` for one on the right.
  */
@@ -47,7 +48,7 @@ export function ResizeHandle({
   style?: CSSProperties
 }) {
   useUiLocale()
-  const drag = useRef<{ pointer: number; position: number; from: number; last: number; cleanup?: () => void } | null>(null)
+  const drag = useRef<{ pointer: number; position: number; from: number; last: number; cancelled?: true; cleanup: () => void } | null>(null)
   const [dragging, setDragging] = useState(false)
   const report = useRef(onResize)
   report.current = onResize
@@ -58,7 +59,7 @@ export function ResizeHandle({
       const current = drag.current
       if (!current) return
       drag.current = null
-      current.cleanup?.()
+      current.cleanup()
       delete document.documentElement.dataset.resizing
       report.current(current.last, 'commit')
     },
@@ -73,7 +74,7 @@ export function ResizeHandle({
     const current = drag.current
     if (!current) return
     drag.current = null
-    current.cleanup?.()
+    current.cleanup()
     if (target) {
       try {
         if (target.hasPointerCapture?.(current.pointer)) target.releasePointerCapture(current.pointer)
@@ -88,7 +89,7 @@ export function ResizeHandle({
 
   const end = (event: PointerEvent<HTMLDivElement>) => {
     const current = drag.current
-    if (!current || current.pointer !== event.pointerId) return
+    if (!current || current.cancelled || current.pointer !== event.pointerId) return
     // Only a release says where the pointer is; a cancelled or lost capture ends at the last size reported.
     const size = event.type === 'pointerup' ? sizeAt(position(event)) : current.last
     finish(size, event.currentTarget)
@@ -148,23 +149,45 @@ export function ResizeHandle({
         const from = collapsed ? 0 : Math.min(Math.max(value, min), max)
         const onBlur = () => {
           const active = drag.current
-          if (!active) return
+          if (!active || active.cancelled) return
           finish(active.last, target)
         }
+        // `from` is clamped; the size the owner gave is what it recognises as unchanged.
+        const before = collapsed ? 0 : value
+        // The focus is wherever it was before the press, so the key is taken before anything there can act on it.
+        const onKey = (key: globalThis.KeyboardEvent) => {
+          if (key.key !== 'Escape' || key.isComposing) return
+          key.preventDefault()
+          key.stopImmediatePropagation()
+          const active = drag.current
+          if (!active || active.cancelled) return
+          active.cancelled = true
+          active.last = before
+          // Owners paint a drag straight onto the page in a frame of their own, which this one follows. Ended at once,
+          // their render would find the size it last drew and leave the dragged one on screen.
+          report.current(before, 'drag')
+          requestAnimationFrame(() => {
+            if (drag.current === active) finish(before, target)
+          })
+        }
         window.addEventListener('blur', onBlur)
+        window.addEventListener('keydown', onKey, true)
         drag.current = {
           pointer: event.pointerId,
           position: position(event),
           from,
           last: from,
-          cleanup: () => window.removeEventListener('blur', onBlur),
+          cleanup: () => {
+            window.removeEventListener('blur', onBlur)
+            window.removeEventListener('keydown', onKey, true)
+          },
         }
         document.documentElement.dataset.resizing = horizontal ? 'horizontal' : ''
         onDragStart?.()
         setDragging(true)
       }}
       onPointerMove={event => {
-        if (drag.current?.pointer !== event.pointerId) return
+        if (drag.current?.pointer !== event.pointerId || drag.current.cancelled) return
         drag.current.last = sizeAt(position(event))
         onResize(drag.current.last, 'drag')
       }}

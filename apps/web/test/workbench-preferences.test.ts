@@ -80,6 +80,20 @@ describe('对话 or 看板 on this device', () => {
     expect(parsePreferences(JSON.stringify({ rightPanel, projectPanel }))).toMatchObject({ rightPanel, projectPanel })
   })
 
+  it('remembers the dragged widths of the quick chat and the inbox list, and drops one it could not have saved', () => {
+    const none = parsePreferences(null)
+    expect(none.quickChatWidth).toBeUndefined()
+    expect(none.inboxListWidth).toBeUndefined()
+    const widths = { quickChatWidth: 512, inboxListWidth: 420 }
+    expect(parsePreferences(JSON.stringify(widths))).toMatchObject(widths)
+    for (const bad of [
+      { quickChatWidth: 319, inboxListWidth: 247 },
+      { quickChatWidth: 400.5, inboxListWidth: '300' },
+    ]) {
+      expect(parsePreferences(JSON.stringify(bad))).toEqual(none)
+    }
+  })
+
   it('reads either saved view without changing the other preferences', () => {
     for (const workView of ['chat', 'board']) {
       expect(parsePreferences(JSON.stringify({ workView, theme: 'dark', sendKey: 'mod-enter' }))).toMatchObject({

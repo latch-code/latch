@@ -25,6 +25,12 @@
     border: 1px solid var(--line);
     border-radius: var(--r-12);
   }
+  /* The chat clips its content, so its handle stands beside it. The line runs along the straight part of the border. */
+  .qc-resize {
+    top: calc(var(--sp-8) + var(--r-12));
+    right: calc(var(--quick-chat-width) - var(--sp-8) - 3px);
+    bottom: calc(var(--workbench-connection-height, 0px) + var(--sp-8) + var(--r-12));
+  }
   @media (prefers-reduced-motion: no-preference) {
     :where(:root:not([data-motion='reduce'], [data-capture='still'])) .qc-docked,
     :where(:root:not([data-motion='reduce'], [data-capture='still'])) .qc-sheet[open] {

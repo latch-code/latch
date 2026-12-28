@@ -146,6 +146,82 @@ describe('resize handle', () => {
     expect(document.documentElement.dataset.resizing).toBeUndefined()
   })
 
+  it('goes back to where a drag began on Escape, before anything else hears the key', async () => {
+    const changes: Array<[number, ResizePhase]> = []
+    const heard = vi.fn()
+    document.addEventListener('keydown', heard)
+    const screen = await render(<Column onChange={(width, phase) => changes.push([width, phase])} />)
+    const handle = screen.getByRole('separator', { name: '调整侧栏宽度' }).element()
+    if (!(handle instanceof HTMLElement)) throw new Error('Expected the handle to be an HTML element')
+    vi.spyOn(handle, 'setPointerCapture').mockImplementation(() => {})
+    handle.dispatchEvent(pointer('pointerdown', 264))
+    handle.dispatchEvent(pointer('pointermove', 400))
+    await expect.poll(() => handle.getAttribute('aria-valuenow')).toBe('400')
+    // The press leaves the focus where it was, so the key does not go to the handle.
+    expect(document.activeElement).not.toBe(handle)
+    await userEvent.keyboard('{Escape}')
+    // One more move first, so that an owner which paints the page itself paints the old size before the drag ends.
+    await expect
+      .poll(() => changes)
+      .toEqual([
+        [400, 'drag'],
+        [264, 'drag'],
+        [264, 'commit'],
+      ])
+    expect(heard).not.toHaveBeenCalled()
+    await expect.poll(() => handle.getAttribute('aria-valuenow')).toBe('264')
+    await expect.poll(() => handle.hasAttribute('data-dragging')).toBe(false)
+    expect(document.documentElement.dataset.resizing).toBeUndefined()
+    // The button is still down: the rest of the gesture reports nothing, and Escape is the page's again.
+    handle.dispatchEvent(pointer('pointermove', 420))
+    handle.dispatchEvent(pointer('pointerup', 420))
+    expect(changes).toHaveLength(3)
+    await userEvent.keyboard('{Escape}')
+    expect(heard).toHaveBeenCalledOnce()
+    document.removeEventListener('keydown', heard)
+  })
+
+  it('ignores the pointer between Escape and the end of the drag, and ends it if the handle goes away then', async () => {
+    const changes: Array<[number, ResizePhase]> = []
+    const screen = await render(<Column onChange={(width, phase) => changes.push([width, phase])} />)
+    const handle = screen.getByRole('separator', { name: '调整侧栏宽度' }).element()
+    if (!(handle instanceof HTMLElement)) throw new Error('Expected the handle to be an HTML element')
+    vi.spyOn(handle, 'setPointerCapture').mockImplementation(() => {})
+    handle.dispatchEvent(pointer('pointerdown', 264))
+    handle.dispatchEvent(pointer('pointermove', 400))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    handle.dispatchEvent(pointer('pointermove', 420))
+    handle.dispatchEvent(pointer('pointerup', 420))
+    expect(changes).toEqual([
+      [400, 'drag'],
+      [264, 'drag'],
+    ])
+    await screen.unmount()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    expect(changes.slice(2)).toEqual([[264, 'commit']])
+    expect(document.documentElement.dataset.resizing).toBeUndefined()
+  })
+
+  it('takes the pointer over 8px, the extra 2 away from the scrollbar side, with its line where it was', async () => {
+    const onResize = vi.fn()
+    const props = { min: 100, max: 400, value: 200, onResize, onReset: vi.fn() }
+    const screen = await render(
+      <div style={{ position: 'fixed', inset: 0 }}>
+        <ResizeHandle label="竖" {...props} style={{ top: 0, bottom: 0, left: 197 }} />
+        <ResizeHandle label="横" orientation="horizontal" {...props} style={{ left: 300, right: 0, top: 197 }} />
+      </div>,
+    )
+    const upright = screen.getByRole('separator', { name: '竖' }).element()
+    const level = screen.getByRole('separator', { name: '横' }).element()
+    const taken = (handle: Element, at: (edge: number) => [number, number]) =>
+      Array.from({ length: 20 }, (_, index) => 190 + index).filter(edge => document.elementFromPoint(...at(edge)) === handle)
+    const zone = [197, 198, 199, 200, 201, 202, 203, 204]
+    expect(taken(upright, x => [x, 50])).toEqual(zone)
+    expect(taken(level, y => [350, y])).toEqual(zone)
+    expect(getComputedStyle(upright, '::after').left).toBe('3px')
+    expect(getComputedStyle(level, '::after').top).toBe('3px')
+  })
+
   it('resets on a double click', async () => {
     const screen = await render(<Column />)
     const handle = screen.getByRole('separator', { name: '调整侧栏宽度' })

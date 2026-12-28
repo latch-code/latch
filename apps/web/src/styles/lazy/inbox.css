@@ -29,11 +29,21 @@
     color: var(--muted);
   }
   .inbox-grid {
+    /* A dragged list sets its width inline. The numbers match `inboxListWidth`; the handle stands on the track's edge. */
+    --inbox-list-width: clamp(248px, 30%, 370px);
+    --inbox-list-track: max(248px, min(var(--inbox-list-width), 100% - 440px));
+    position: relative;
     display: grid;
-    grid-template-columns: clamp(248px, 30%, 370px) minmax(0, 1fr);
+    grid-template-columns: var(--inbox-list-track) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     flex: 1;
     min-height: 0;
+  }
+  /* Its line covers the list's own border. */
+  .inbox-resize {
+    top: 0;
+    bottom: 0;
+    left: calc(var(--inbox-list-track) - 4px);
   }
   .inbox-list,
   .inbox-preview {

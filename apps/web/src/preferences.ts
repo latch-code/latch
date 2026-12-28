@@ -11,6 +11,8 @@ import {
   AGENT_PANEL_MIN,
   DOCK_MAX,
   DOCK_MIN,
+  INBOX_LIST_MIN,
+  QUICK_CHAT_MIN,
   type RightPanelPreference,
   type SidebarPreference,
 } from './shell/panelLayout.ts'
@@ -195,6 +197,10 @@ export interface Preferences {
   projectPanel: RightPanelPreference
   /** Shared by the Agent's home, first chat and active conversations. */
   agentProfileWidth?: number
+  /** The docked quick chat's dragged width; absent means the default. */
+  quickChatWidth?: number
+  /** The inbox list's dragged width; absent means a share of the page. */
+  inboxListWidth?: number
   /** The panel next to the rail: its dragged width and whether it is shut (local only, never sent to the Host). */
   sidebar: SidebarPreference
   /** The terminal dock's dragged height; absent means the default. */
@@ -336,6 +342,8 @@ export function parsePreferences(raw: string | null): Preferences {
     const handoffTarget = parseHandoffTarget(item.handoffTarget)
     const computerStays = parseComputerStays(item.computerStays)
     const agentProfileWidth = panelWidthPreference(item.agentProfileWidth, AGENT_PANEL_MIN)
+    const quickChatWidth = panelWidthPreference(item.quickChatWidth, QUICK_CHAT_MIN)
+    const inboxListWidth = panelWidthPreference(item.inboxListWidth, INBOX_LIST_MIN)
     return {
       autoOpenDocuments: typeof item.autoOpenDocuments === 'boolean' ? item.autoOpenDocuments : defaults.autoOpenDocuments,
       diffLayout: item.diffLayout === 'split' ? 'split' : 'unified',
@@ -361,6 +369,8 @@ export function parsePreferences(raw: string | null): Preferences {
       rightPanel: parseRightPanelPreference(item.rightPanel),
       projectPanel: parseRightPanelPreference(item.projectPanel, defaults.projectPanel.open),
       ...(agentProfileWidth !== undefined ? { agentProfileWidth } : {}),
+      ...(quickChatWidth !== undefined ? { quickChatWidth } : {}),
+      ...(inboxListWidth !== undefined ? { inboxListWidth } : {}),
       sidebar: parseSidebarPreference(item.sidebar),
       dockOpen: item.dockOpen === true,
       ...(typeof item.dockHeight === 'number'

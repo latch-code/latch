@@ -14,8 +14,14 @@ export const SIDEBAR_SNAP_MS = MOTION.panel + 20
 export const RIGHT_PANEL_DEFAULT = 520
 /** Project tasks open beside the composer, independently of the last session's files or diff. */
 export const PROJECT_PANEL_DEFAULT = 400
-/** The docked chat plus its two gutters. Reserve this space without changing the viewport breakpoint. */
-export const QUICK_CHAT_WIDTH = 352
+/** The docked chat as drawn. The window also gives it a gutter on each side. */
+export const QUICK_CHAT_DEFAULT = 336
+export const QUICK_CHAT_MIN = 320
+const QUICK_CHAT_GUTTERS = 16
+/** The inbox's list, and what its detail keeps beside it. */
+export const INBOX_LIST_MIN = 248
+const INBOX_LIST_MAX = 370
+const INBOX_DETAIL_MIN = 440
 export const PROFILE_DEFAULT = 400
 export const AGENT_PANEL_MIN = 320
 export const RIGHT_PANEL_MIN = 360
@@ -89,6 +95,43 @@ export function rightPanelMax(windowWidth: number, left = 0, min = RIGHT_PANEL_M
 
 export function clampRightPanel(width: number, windowWidth: number, left = 0, min = RIGHT_PANEL_MIN): number {
   return Math.round(Math.min(Math.max(width, min), rightPanelMax(windowWidth, left, min)))
+}
+
+/** The space the docked chat takes from the stage. The viewport breakpoint does not change with it. */
+export function quickChatSpace(width: number): number {
+  return width + QUICK_CHAT_GUTTERS
+}
+
+/** `room` is what the conversation and the chat share: the chat docks only where both fit at its default width. */
+export function quickChatFits(room: number): boolean {
+  return room >= CONVERSATION_MIN + quickChatSpace(QUICK_CHAT_DEFAULT)
+}
+
+export function quickChatMax(room: number): number {
+  return Math.max(QUICK_CHAT_DEFAULT, room - CONVERSATION_MIN - QUICK_CHAT_GUTTERS)
+}
+
+export function clampQuickChat(width: number | undefined, room: number): number {
+  return Math.round(Math.min(Math.max(width ?? QUICK_CHAT_DEFAULT, QUICK_CHAT_MIN), quickChatMax(room)))
+}
+
+/**
+ * What a right panel leaves to the docked chat. A chat dragged wide narrows, down to its default, for a panel that can
+ * then stand as a column, so the panel is placed by this and not by the space the chat takes while alone. It depends on
+ * the stage only: placed by each other's current width, the two would never settle.
+ */
+export function quickChatInset(space: number, stage: number): number {
+  return Math.min(space, Math.max(quickChatSpace(QUICK_CHAT_DEFAULT), stage - CONVERSATION_MIN - RIGHT_PANEL_MIN))
+}
+
+export function inboxListMax(stage: number): number {
+  return Math.max(INBOX_LIST_MIN, stage - INBOX_DETAIL_MIN)
+}
+
+/** The list as inbox.css lays it out: 30% of the stage within limits until it is dragged. */
+export function inboxListWidth(width: number | undefined, stage: number): number {
+  const wanted = width ?? Math.min(stage * 0.3, INBOX_LIST_MAX)
+  return Math.round(Math.min(Math.max(wanted, INBOX_LIST_MIN), inboxListMax(stage)))
 }
 
 /** A short window lends the dock less space so the composer and a strip of dialogue remain reachable. */

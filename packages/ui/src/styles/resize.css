@@ -1,7 +1,8 @@
 /*
- * The resize handle of a side column: a 6px hit zone straddling the column's edge (the owner places it), showing a
- * 1px line-strong line down its middle after a 300ms hover so that passing over it does not flicker, at once while
- * dragging, and with the focus ring from the keyboard. Neither the line nor the zone takes any room in the layout.
+ * The resize handle of a side column: a 6px box straddling the column's edge (the owner places it) with an 8px hit
+ * zone, showing a 1px line-strong line down the middle of the box after a 300ms hover so that passing over it does not
+ * flicker, at once while dragging, and with the focus ring from the keyboard. Neither the line nor the zone takes any
+ * room in the layout.
  */
 .ui-resize-handle {
   position: absolute;
@@ -9,6 +10,17 @@
   width: 6px;
   cursor: col-resize;
   touch-action: none;
+}
+/* A scrollbar ends on the left of (or above) an edge, so the hit zone's extra 2px are on the other side. */
+.ui-resize-handle::before {
+  content: '';
+  position: absolute;
+  inset: 0 -2px 0 0;
+}
+/* A handle can reach into the desktop app's title row, which would move the window instead. */
+.ui-resize-handle,
+.ui-resize-handle::before {
+  -webkit-app-region: no-drag;
 }
 .ui-resize-handle::after {
   content: '';
@@ -25,6 +37,9 @@
   width: auto;
   height: 6px;
   cursor: row-resize;
+}
+.ui-resize-handle[aria-orientation='horizontal']::before {
+  inset: 0 0 -2px;
 }
 .ui-resize-handle[aria-orientation='horizontal']::after {
   inset: 3px 0 auto;
@@ -44,7 +59,6 @@
  * selected, and frames cannot steal the pointer. Saying so on the root would restyle the whole page as a drag starts and ends.
  */
 .ui-resize-handle[data-dragging]::before {
-  content: '';
   position: fixed;
   inset: 0;
 }

@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
   changesPanelWidth,
+  clampQuickChat,
   CONVERSATION_MIN,
-  QUICK_CHAT_WIDTH,
+  INBOX_LIST_MIN,
+  inboxListMax,
+  inboxListWidth,
+  QUICK_CHAT_DEFAULT,
+  QUICK_CHAT_MIN,
+  quickChatFits,
+  quickChatInset,
+  quickChatMax,
+  quickChatSpace,
+  RIGHT_PANEL_MIN,
   RIGHT_PANEL_DEFAULT,
   SIDEBAR_MIN,
   clampRightPanel,
@@ -83,13 +93,67 @@ describe('the right panel', () => {
   })
 
   it('reserves docked chat space without converting a narrow desktop to a phone', () => {
-    const left = 264 + QUICK_CHAT_WIDTH
+    const left = 264 + quickChatSpace(QUICK_CHAT_DEFAULT)
     expect(placeRightPanel({ windowWidth: 1080 - 8, left })).toEqual({ kind: 'sheet', width: 396 })
     expect(placeRightPanel({ windowWidth: 1440 - 8, left })).toEqual({ kind: 'column', width: 376 })
   })
 
   it('is a pushed page on phones', () => {
     expect(placeRightPanel({ windowWidth: 767, left: 0 })).toEqual({ kind: 'page' })
+  })
+})
+
+describe('the docked quick chat', () => {
+  it('takes 352 until dragged, and docks only where that leaves the conversation its minimum', () => {
+    expect(quickChatSpace(clampQuickChat(undefined, 1400))).toBe(352)
+    expect(quickChatFits(CONVERSATION_MIN + 352)).toBe(true)
+    expect(quickChatFits(CONVERSATION_MIN + 351)).toBe(false)
+  })
+
+  it('goes from its minimum to what the conversation leaves', () => {
+    expect(clampQuickChat(100, 1400)).toBe(QUICK_CHAT_MIN)
+    expect(clampQuickChat(600, 1400)).toBe(600)
+    expect(clampQuickChat(5000, 1400)).toBe(quickChatMax(1400))
+    expect(1400 - quickChatSpace(quickChatMax(1400))).toBe(CONVERSATION_MIN)
+    // The narrowest room it docks in.
+    expect(clampQuickChat(600, 792)).toBe(QUICK_CHAT_DEFAULT)
+  })
+
+  it('yields to a project panel that can stand as a column, and places it the same before and after', () => {
+    for (const stage of [800, 1100, 1151, 1152, 1168, 1400, 2400]) {
+      for (const saved of [undefined, 320, 500, 900, 5000]) {
+        const place = (space: number) => placeRightPanel({ windowWidth: stage, left: quickChatInset(space, stage), width: 400 })
+        const before = place(quickChatSpace(clampQuickChat(saved, stage)))
+        if (before.kind !== 'column') continue
+        const space = quickChatSpace(clampQuickChat(saved, stage - RIGHT_PANEL_MIN))
+        const after = place(space)
+        expect(after).toEqual(before)
+        expect(stage - space - before.width).toBeGreaterThanOrEqual(CONVERSATION_MIN)
+      }
+    }
+    const inset = quickChatInset(quickChatSpace(900), 1400)
+    expect(placeRightPanel({ windowWidth: 1400, left: inset, width: 400 })).toEqual({ kind: 'column', width: RIGHT_PANEL_MIN })
+    expect(quickChatInset(0, 1400)).toBe(0)
+  })
+
+  it('holds the sidebar back at its current width', () => {
+    expect(sidebarMax(1600, quickChatSpace(500))).toBe(1600 - 516 - CONVERSATION_MIN)
+  })
+})
+
+describe('the inbox list', () => {
+  it('is 30% of the page within 248 and 370 until dragged', () => {
+    expect(inboxListWidth(undefined, 760)).toBe(INBOX_LIST_MIN)
+    expect(inboxListWidth(undefined, 1000)).toBe(300)
+    expect(inboxListWidth(undefined, 2000)).toBe(370)
+  })
+
+  it('leaves the detail 440, and never goes under its own minimum', () => {
+    expect(inboxListWidth(600, 1300)).toBe(600)
+    expect(inboxListWidth(900, 1300)).toBe(860)
+    expect(inboxListWidth(100, 1300)).toBe(INBOX_LIST_MIN)
+    expect(inboxListMax(1300)).toBe(860)
+    expect(inboxListWidth(600, 500)).toBe(INBOX_LIST_MIN)
   })
 })
 

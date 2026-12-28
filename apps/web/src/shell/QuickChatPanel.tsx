@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { ArrowUp, Expand, X } from 'lucide-react'
-import { Button, IconButton, Modal, ValuePicker } from '@latch-code/ui'
+import { Button, IconButton, Modal, ResizeHandle, ValuePicker } from '@latch-code/ui'
 import type { CustomAgentSummary, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { harnessName } from '../composerChoice.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
@@ -11,7 +11,9 @@ import { workbenchDraftState } from '../agents/workbench.ts'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { lastSeenTime } from '../core/computers.ts'
 import { queueEntries } from '../core/notificationCenter.ts'
-import { CONVERSATION_MIN, QUICK_CHAT_WIDTH } from './panelLayout.ts'
+import { setPreference } from '../preferences.ts'
+import { clampQuickChat, QUICK_CHAT_MIN, quickChatFits, quickChatMax, quickChatSpace, RIGHT_PANEL_MIN } from './panelLayout.ts'
+import { usePanelResize } from './usePanelResize.ts'
 import { QUICK_CHAT_PREVIEW, quickDestination, quickChatCompletion, type QuickDrafts, type QuickSend } from './quickChatRead.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
@@ -29,6 +31,7 @@ const C = defineCopy(
     peers: '切换快聊同事',
     full: '打开完整私聊',
     close: '关闭快聊',
+    width: '调整快聊宽度',
     send: '发送快聊消息',
     message: (name: string) => '给' + name + '发消息',
     me: '我',
@@ -56,6 +59,7 @@ const C = defineCopy(
     peers: 'Choose a colleague',
     full: 'Open full chat',
     close: 'Close quick chat',
+    width: 'Resize quick chat',
     send: 'Send quick message',
     message: (name: string) => 'Message ' + name,
     me: 'Me',
@@ -90,28 +94,47 @@ interface Props {
 }
 
 export default function QuickChatPanel({ quick, check, shell, peer, peers, pick, close }: Props) {
-  const { appShell, route, setQuickChatDocked } = shell
+  const { appShell, route, quickChatBeside, setQuickChatDock } = shell
+  const stage = shell.windowWidth - shell.panelLeft
   const projectSide = shell.inlinePanelWidth
+  // What the chat and the conversation share.
+  const room = route.projectId ? stage - projectSide : shell.conversationWidth
   const docked =
     !shell.phone
     && !shell.layer
-    && (route.projectId ? shell.windowWidth - shell.panelLeft - projectSide : shell.conversationWidth)
-      >= CONVERSATION_MIN + QUICK_CHAT_WIDTH
+    // The project panel yields to a chat that is already docked, so its width before it does cannot undock the chat.
+    && quickChatFits(route.projectId && quickChatBeside ? stage : room)
     && shell.placement?.kind !== 'sheet'
+  // A narrower window takes from the project panel first, then from a chat dragged wide.
+  const width = clampQuickChat(shell.preferences.quickChatWidth, route.projectId && projectSide ? stage - RIGHT_PANEL_MIN : room)
+  const paint = (next: number) => {
+    const host = appShell.current
+    if (host?.hasAttribute('data-quick-chat')) host.style.setProperty('--quick-chat-width', quickChatSpace(next) + 'px')
+  }
+  const resize = usePanelResize({
+    width,
+    min: QUICK_CHAT_MIN,
+    max: quickChatMax(room),
+    paint,
+    save: next => setPreference('quickChatWidth', next),
+  })
   const initialFocus = useRef(true)
   useBackLayer(shell.phone, () => close())
   useLayoutEffect(() => {
     const host = appShell.current
-    setQuickChatDocked(docked)
-    if (!host || !docked) return () => setQuickChatDocked(false)
-    host.style.setProperty('--quick-chat-width', QUICK_CHAT_WIDTH + 'px')
+    if (!host || !docked) return
     host.setAttribute('data-quick-chat', '')
     return () => {
       host.removeAttribute('data-quick-chat')
       host.style.removeProperty('--quick-chat-width')
-      setQuickChatDocked(false)
+      setQuickChatDock(0)
     }
-  }, [appShell, docked, setQuickChatDocked])
+  }, [appShell, docked, setQuickChatDock])
+  useLayoutEffect(() => {
+    if (!docked) return
+    appShell.current?.style.setProperty('--quick-chat-width', quickChatSpace(width) + 'px')
+    setQuickChatDock(quickChatSpace(width))
+  }, [appShell, docked, width, setQuickChatDock])
   useEffect(() => {
     if (!docked) return
     const onEscape = (event: KeyboardEvent) => {
@@ -120,6 +143,8 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
         || event.defaultPrevented
         || event.isComposing
         || event.keyCode === 229
+        // This key ends the drag of a pane.
+        || document.documentElement.dataset.resizing !== undefined
         || document.querySelector('dialog[open],:popover-open:not([role=tooltip])')
       )
         return
@@ -243,19 +268,22 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
       </Modal>
     )
   return (
-    <aside
-      className="quick-chat qc-docked"
-      aria-label={C.title}
-      data-area="rightpane"
-      onKeyDown={event => {
-        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-          event.preventDefault()
-          event.stopPropagation()
-          close()
-        }
-      }}>
-      {body}
-    </aside>
+    <>
+      <ResizeHandle className="qc-resize" label={C.width} {...resize} onReset={() => setPreference('quickChatWidth', undefined)} />
+      <aside
+        className="quick-chat qc-docked"
+        aria-label={C.title}
+        data-area="rightpane"
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            event.preventDefault()
+            event.stopPropagation()
+            close()
+          }
+        }}>
+        {body}
+      </aside>
+    </>
   )
 }
 
