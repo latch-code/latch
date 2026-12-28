@@ -580,17 +580,7 @@
   .pj-facets > button {
     padding-inline: var(--sp-6);
   }
-  .pj-head .pj-assignee:has(.pj-assignee-mode) {
-    min-height: 38px;
-    flex-shrink: 0;
-    max-width: 176px;
-  }
-  .pj-head .pj-assignee .pj-compact-dispatch {
-    display: block;
-  }
-  .pj-facets small,
-  .pj-head .pj-assignee small,
-  .pj-head .pj-dispatch-label {
+  .pj-facets small {
     display: none;
   }
 }
@@ -600,8 +590,8 @@
     overflow: auto;
     scrollbar-width: none;
   }
-  .pj-head .pj-assignee:not(:has(.pj-assignee-mode)) {
-    max-width: 112px;
+  .pj-head .pj-assignee {
+    max-width: 142px;
   }
   .pj-head .pj-name {
     max-width: 126px;

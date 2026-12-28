@@ -55,26 +55,6 @@
   align-items: center;
   flex: none;
 }
-/* Reserve the name first. Only show the secondary role if it has room for a meaningful label. */
-.project-lead-hint {
-  container: project-lead / inline-size;
-  flex: 1 1 0;
-  min-width: 0;
-  color: var(--muted);
-  font-weight: 400;
-  font-size: var(--fs-caption);
-}
-.project-lead-hint > span {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-@container project-lead (width < 4em) {
-  .project-lead-hint > span {
-    display: none;
-  }
-}
 /*
  * A sidebar body the page skips (layout.css) holds no query container. With one inside, Chromium 152 (Electron 44.13.3)
  * ends the renderer at the first computed-style read in the skipped body after the whole page is styled again, as when
@@ -86,19 +66,16 @@
   )
   > .sidebar
   > .sidebar-body
-  :is(.session-item, .project-lead-hint, .agent-roster) {
+  :is(.session-item, .agent-roster) {
   container-type: normal;
 }
 @media (min-width: 1024px) {
-  .app-shell[data-sidebar='collapsed']:not([data-preview-space])
-    .sidebar
-    > .sidebar-body
-    :is(.session-item, .project-lead-hint, .agent-roster) {
+  .app-shell[data-sidebar='collapsed']:not([data-preview-space]) .sidebar > .sidebar-body :is(.session-item, .agent-roster) {
     container-type: normal;
   }
 }
 @media (max-width: 1023.98px) {
-  .app-shell:not([data-preview-space]) .sidebar:not(.is-open) > .sidebar-body :is(.session-item, .project-lead-hint, .agent-roster) {
+  .app-shell:not([data-preview-space]) .sidebar:not(.is-open) > .sidebar-body :is(.session-item, .agent-roster) {
     container-type: normal;
   }
 }
@@ -206,11 +183,6 @@
 }
 .project-facets .project-child {
   font-size: var(--fs-caption);
-}
-.project-draft > small {
-  flex: none;
-  color: var(--muted);
-  font-size: var(--fs-meta);
 }
 .project-section-caption {
   padding: var(--sp-6) var(--sp-8) var(--sp-2);

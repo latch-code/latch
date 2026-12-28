@@ -11,10 +11,13 @@ import {
   type WorkItemSummary,
 } from '@latch-code/protocol'
 import { HostScope } from '../src/core/hostScope.tsx'
+import { LEVEL_COPY } from '../src/agents/dispatchLevels.ts'
 import { DispatcherName } from '../src/shell/DispatcherName.tsx'
 import { projectStages } from '../src/shell/projectTaskFilter.ts'
 import { cardsInProject } from '../src/shell/projectCards.ts'
 import { isCurrentTaskDetail, ProjectTasks } from '../src/shell/ProjectTasks.tsx'
+import { ProjectSettings } from '../src/shell/ProjectSettings.tsx'
+import type { ProjectController } from '../src/shell/useProjectController.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import { snapshot } from './collaboration-snapshot.ts'
 import { fakeHostApi } from './host-api.ts'
@@ -402,7 +405,7 @@ describe('ProjectTasks detail polish and stability', () => {
       const rows = Array.from(itemSection.querySelectorAll('.pj-actions'))
       expect(rows).toHaveLength(2)
       expect(Array.from(rows[0]!.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['查看原发言'])
-      expect(Array.from(rows[1]!.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['查看待办与讨论', '查看结果并验收'])
+      expect(Array.from(rows[1]!.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['查看待办与讨论', '查看验收'])
     } finally {
       view.unmount()
       restoreIo()
@@ -541,5 +544,88 @@ describe('the dispatcher of a task', () => {
     act(() => container.querySelector('button')!.click())
     expect(reachLead).toHaveBeenCalledOnce()
     unmount()
+  })
+})
+
+describe('ProjectSettings dispatch level', () => {
+  const lead = {
+    id: 'agt_lead',
+    name: '研发统筹',
+    avatar: { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'coral', icon: 'orca', tone: 'tint' },
+    available: true,
+    canDispatchCode: true,
+    revision: 1,
+  }
+  const open = (dispatchMode: 'always' | 'smart' | 'defaults', canManage: boolean) => {
+    const shell = {
+      api: vi.fn(),
+      snapshot: { ...snapshot([]), customAgents: [lead] },
+      submission: { choice: {} },
+      catalog,
+      computer: '本机',
+    } as unknown as ShellState
+    const coordinator = { agentId: lead.id, name: lead.name, dispatchMode, canDispatch: true, sharePersonalMemory: false }
+    const control = {
+      id: 'web',
+      coordinator,
+      detail: {
+        projectId: 'web',
+        revision: 1,
+        milestone: 2,
+        goal: '',
+        memoryCount: 0,
+        memories: [],
+        messages: [],
+        history: [],
+        coordinator,
+      },
+      canManage,
+      canWrite: true,
+      disabled: false,
+    } as unknown as ProjectController
+    return mount(createElement(ProjectSettings, { shell, control, initial: 'role', onPage: vi.fn(), close: vi.fn(), history: vi.fn() }))
+  }
+  const text = () => document.body.textContent
+  /** The sentences on the page, without the hint its label keeps for a hover, focus or press and hold. */
+  const said = () => Array.from(document.querySelectorAll('.pj-settings p'), p => p.textContent).join('\n')
+  const { smart, defaults } = LEVEL_COPY.levels
+
+  it('names the saved level only in its picker and warns while a looser one is being given', () => {
+    const view = open('smart', true)
+    try {
+      const picker = document.querySelector<HTMLSelectElement>('.pj-select-input')!
+      expect(picker.getAttribute('aria-label')).toBe(LEVEL_COPY.group)
+      expect(picker.selectedOptions[0]!.textContent).toBe(smart.title)
+      expect(text().split(smart.title)).toHaveLength(2)
+      expect(said()).not.toContain(smart.description)
+      expect(document.querySelector('.pj-warning')).toBeNull()
+
+      const choose = (value: string) =>
+        act(() => {
+          picker.value = value
+          picker.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+      choose('defaults')
+      expect(document.querySelector('.pj-warning')!.textContent).toBe(defaults.description)
+      expect(said()).toContain(LEVEL_COPY.press)
+      choose('always')
+      expect(document.querySelector('.pj-warning')).toBeNull()
+      expect(said()).not.toContain(LEVEL_COPY.press)
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('reads the level and its rule out to a device that may not change it', () => {
+    const view = open('defaults', false)
+    try {
+      expect(document.querySelector('.pj-select-input')).toBeNull()
+      expect(text().split(defaults.title)).toHaveLength(2)
+      expect(text()).toContain(defaults.description)
+      expect(text()).toContain(LEVEL_COPY.press)
+      expect(document.querySelector('.pj-warning')).toBeNull()
+    } finally {
+      view.unmount()
+    }
   })
 })
