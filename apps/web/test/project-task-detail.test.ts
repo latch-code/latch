@@ -27,6 +27,7 @@ function projectExtras(cards: ReturnType<typeof cardsInProject>) {
   return {
     ledger: {
       value: undefined,
+      kept: undefined,
       error: undefined,
       visible: false,
       online: true,
@@ -143,7 +144,6 @@ function makeShell(state: AppSnapshot, api = fakeHostApi(), extra: Partial<Shell
     cancelUncertain: new Set(),
     stopping: new Set(),
     proposalWrites: { states: new Map(), accept: vi.fn(), dismiss: vi.fn(), retry: vi.fn(), forget: vi.fn() },
-    promoteProjectSession: vi.fn(),
     openEvidence: vi.fn(),
     openAgentRoom: vi.fn(),
     openItem: vi.fn(),

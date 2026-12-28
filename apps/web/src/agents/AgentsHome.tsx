@@ -162,14 +162,17 @@ function WorkRow({
   action,
   status,
   link,
+  session,
 }: {
   title: string
   agent: RosterRow | undefined
   at: string
   now: number
-  action?: () => void
+  action?: (control: HTMLElement) => void
   status?: ReactNode
   link?: string
+  /** The session this row opens with a way back to it. */
+  session?: string | undefined
 }) {
   const content = (
     <>
@@ -198,7 +201,11 @@ function WorkRow({
     </>
   )
   return action ? (
-    <Button variant="ghost" className="agents-home-schedule-row" onClick={action}>
+    <Button
+      variant="ghost"
+      className="agents-home-schedule-row"
+      data-delegated-session={session}
+      onClick={event => action(event.currentTarget)}>
       {content}
     </Button>
   ) : (
@@ -1088,7 +1095,12 @@ export function AgentsHome({
                     agent={row}
                     at={item.handoff.updatedAt}
                     now={now}
-                    action={() => shell.choose(item.handoff.targetSessionId ?? item.handoff.sourceSessionId)}
+                    session={item.target?.id}
+                    action={control =>
+                      item.target
+                        ? shell.openAgentSession(item.target.id, control, 'session')
+                        : shell.choose(item.handoff.targetSessionId ?? item.handoff.sourceSessionId)
+                    }
                     status={
                       <>
                         <UnaskedWord handoff={item.handoff} target={item.target} />

@@ -11,7 +11,8 @@ export async function postLedger(shell: ShellState, project: string, input: Proj
   const answer = await shell.api<ProjectLedgerReceipt>(projectPath(project) + path, { method: 'POST', body: input })
   return answer?.requestId === input.requestId && !!answer.id && Number.isSafeInteger(answer.revision) ? answer : undefined
 }
-export function useProjectLedger(shell: ShellState, project: string, open = true) {
+/** `kept` is the last answer of the same authorized page: rows it placed stand there again while it is read anew. */
+export function useProjectLedger(shell: ShellState, project: string, open = true, kept?: { key: string; value: ProjectLedgerView }) {
   const { api, snapshot, catalog } = shell
   const summary = snapshot.projectCoordinators?.find(row => row.projectId === project)
   const online = shell.connection === 'connected'
@@ -24,7 +25,7 @@ export function useProjectLedger(shell: ShellState, project: string, open = true
   const milestone = summary?.milestone ?? 0
   const full = snapshot.device.dataScope === 'all'
   const key = JSON.stringify([snapshotAuthority(snapshot), project, milestone])
-  const [result, set] = useState<{ key: string; value?: ProjectLedgerView; error?: string }>()
+  const [result, set] = useState<{ key: string; value?: ProjectLedgerView; error?: string } | undefined>(kept)
   const [tick, bump] = useState(0)
 
   const index = summary?.proposals?.map(x => x.state).join()
@@ -54,6 +55,7 @@ export function useProjectLedger(shell: ShellState, project: string, open = true
   const data = !active ? undefined : !revision && !tick ? { key, value: EMPTY } : result?.key === key ? result : undefined
   return {
     value: data?.value,
+    kept: data?.value && { key, value: data.value },
     error: data?.error,
     reload: () => bump(n => n + 1),
     visible,

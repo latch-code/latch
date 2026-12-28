@@ -426,12 +426,14 @@ export function ProjectSettings({
   shell,
   control,
   initial,
+  onPage,
   close,
   history,
 }: {
   shell: ShellState
   control: ProjectController
   initial: ProjectSettingPage
+  onPage: (page: ProjectSettingPage) => void
   close: () => void
   history: (milestone: number) => void
 }) {
@@ -545,7 +547,14 @@ export function ProjectSettings({
           {(['role', 'context', 'history', 'governance'] as const)
             .filter(id => id !== 'governance' || shell.catalog?.features?.projectGovernance)
             .map(id => (
-              <button type="button" key={id} aria-pressed={id === tab} onClick={() => setTab(id)}>
+              <button
+                type="button"
+                key={id}
+                aria-pressed={id === tab}
+                onClick={() => {
+                  setTab(id)
+                  onPage(id)
+                }}>
                 {COPY[id]}
               </button>
             ))}

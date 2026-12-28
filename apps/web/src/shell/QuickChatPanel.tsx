@@ -192,10 +192,10 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
       && !shell.delegation.isBusy(peer.id)
       && (slot?.state === 'empty' || (ready && !shell.submission.isTargetBusy(`session:${ready.id}`)))
     ) {
-      shell.fillAgentDraft(peer.id, text, () => {
+      shell.leaving.fillAgentDraft(peer.id, text, () => {
         if (quick.revision() === revision) quick.edit(peer.id, '')
       })
-    } else shell.openMyAgent({ id: peer.id })
+    } else shell.leaving.openMyAgent({ id: peer.id })
   }
   const body = (
     <>

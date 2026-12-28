@@ -440,7 +440,7 @@ export function TaskReview({
               byline={sourceByline(shell.catalog, result.task)}
               open={() => {
                 close()
-                shell.promoteProjectSession(result.task.id, frozen.item.id)
+                shell.choose(result.task.id)
               }}
               inspect={
                 shell.catalog?.features?.changes && result.task.mode !== 'chat' && readsProjectFiles(shell.snapshot.device.dataScope)

@@ -3,13 +3,21 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium, type Locator, type Page } from '@playwright/test'
 import { it, expect, vi } from 'vitest'
-import type { AppSnapshot, CustomAgent, ProjectCoordinatorDetail, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { AppSnapshot, CustomAgent, Handoff, ProjectCoordinatorDetail, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser, connected } from './helpers/browser.ts'
-import { closeSettings, noHorizontalOverflow, openSection, openSession, openSettings, reachable } from './helpers/layout.ts'
+import {
+  closeSettings,
+  noHorizontalOverflow,
+  openSection,
+  openSession,
+  openSettings,
+  reachable,
+  showSidebarSpace,
+} from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
-import { homeInput } from './helpers/workbench.ts'
+import { homeInput, switchView } from './helpers/workbench.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const output = process.env.LATCH_SHOTS_DIR ?? 'test-results/project-workbench'
@@ -22,6 +30,7 @@ const check = '回顾项目进度，告诉我下一步需要确认什么。'
 const note = '流式消息在恢复连接后沿用原消息 ID'
 const draft = '这句话留在星图工作台，尚未发出。'
 const dispatch = '派发验收'
+const sentWork = '持续核对派出的交付'
 const reviewGoal = '确认离线重试不会重复创建会话'
 
 async function registerProject(host: TestHost, owner: TestDevice, label: string) {
@@ -146,7 +155,7 @@ async function projectFixture() {
             await more
             yield { type: 'text', text: '，下一步核对交付。' }
             await running
-          } else if (prompt === active || prompt === '先核对当前轮次' || prompt === '再开始一轮核对') {
+          } else if (prompt === active || prompt?.includes(sentWork) || prompt === '先核对当前轮次' || prompt === '再开始一轮核对') {
             const first = prompt === '先核对当前轮次'
             yield { type: 'text', text: first ? '正在核对这一轮' : prompt === active ? '正在逐项检查恢复路径。' : '下一轮正在执行' }
             const interrupted = projectStep()
@@ -2888,6 +2897,14 @@ it('leads from a session to its task in the project, and from a task to the Agen
     await focused(peer)
     await capture(page, 'dispatcher-detail')
 
+    // From the whole private chat, opened from there, 后退 leads to this very task.
+    await peer.click()
+    await button(docked, '打开完整私聊').click()
+    await page.locator('.topbar .agent-frame').waitFor()
+    await button(page.locator('.work-travel'), '后退').click()
+    await title.filter({ hasText: reviewGoal }).waitFor()
+    await peer.waitFor()
+
     // The coordinator's chat is the main column already.
     await button(project, '返回任务').click()
     await openTask(led)
@@ -3491,6 +3508,594 @@ it('reviews a project patch with an inline note', async () => {
     expect((await source()).summary.runId).toBe(run)
   } catch (error) {
     if (safe) await capture(page, 'v3-patch-failure')
+    throw error
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 60_000)
+
+it('leads back with 后退 to the exact place of a project page from every place it opens', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, id, agent, path, release, complete } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 640 },
+    locale: 'zh-CN',
+    reducedMotion: 'reduce',
+    colorScheme: 'dark',
+  })
+  page.setDefaultTimeout(8_000)
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.name))
+  let safe = false
+  try {
+    const title = '交付讨论室'
+    await owner.json('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title, memberIds: [agent.id], workspaceId: id },
+    })
+    for (let n = 1; n <= 24; n++)
+      await owner.json('work/items', { method: 'POST', body: { requestId: randomUUID(), title: '多端的文案 ' + n, projectId: id } })
+    await owner.json(path, {
+      method: 'PUT',
+      body: { requestId: randomUUID(), baseRevision: 0, agentId: agent.id, dispatchMode: 'defaults' },
+    })
+    const talker = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '回归同事', mode: 'agent', harnessId: 'standard', skills: [], instructions: '' },
+    })
+    const chat = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: '先列出今天的事', mode: 'agent', customAgentId: talker.id },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + chat.sessionId)).summary.status).toBe('idle')
+    await enrollBrowser(page, host, { name: '后退验收', scopes: ['view', 'run', 'admin'], dataScope: 'all' })
+    await connected(page)
+    safe = true
+
+    const project = page.locator('.project-workspace')
+    const panel = project.locator('.pj-panel')
+    const list = panel.locator(':scope > .pj-list')
+    const search = list.getByRole('searchbox')
+    const fold = list.locator('[data-group="attention"] .pj-group-label')
+    const opened = list.locator('[data-group="deliver"] .pj-card-main').filter({ hasText: finished }).first()
+    const detail = project.locator('.pj-detail h3')
+    const strip = page.locator('[data-project-return]:visible')
+    const back = button(page.locator('.work-travel'), '后退')
+    const forward = button(page.locator('.work-travel'), '前进')
+    const nav = page.locator('.sidebar-body:visible')
+    const main = page.locator('main.workspace')
+    const agents = page.locator('.agents-page')
+    const press = async (node: Locator) => {
+      await node.focus()
+      await page.keyboard.press('Enter')
+    }
+    const frame = agents.locator('.agent-chat-main')
+    const talk = { ready: main.locator('.transcript-shell'), head: main.locator('.topbar'), body: main.locator('.transcript-shell') }
+    const quickly = async (name: string, text?: string) => {
+      const chat = page.locator('.quick-chat')
+      await press(button(page, '同事快聊'))
+      await button(chat.locator('.qc-peers'), name).click()
+      if (text) await chat.getByRole('textbox').fill(text)
+      await press(button(chat, '打开完整私聊'))
+    }
+    const listed = async (space: '项目与代码' | 'Agent 与聊天室', node: Locator) => {
+      await showSidebarSpace(page, space)
+      await press(node)
+    }
+    /** `keys`: where focus stands on arrival. The sidebar's own controls keep it. `tab`: the panel tab it is left from. */
+    type Way = {
+      ready: Locator
+      head: Locator
+      body: Locator
+      open: () => Promise<void>
+      listed: () => Promise<void>
+      keys?: string
+      tab?: string
+    }
+    const chats = 'Agent 与聊天室'
+    const schedules = {
+      ready: agents.getByRole('heading', { name: '定时任务', exact: true }),
+      head: agents.locator('.workbench-sessions-head'),
+      body: agents.locator('.workbench-sessions-head + *'),
+      listed: () => listed(chats, button(nav, '定时任务')),
+    }
+    const quickChat = {
+      ...talk,
+      listed: () => listed(chats, nav.locator('.agent-roster [data-agent-id="' + talker.id + '"]').first()),
+    }
+    const openHome = async () => {
+      await showSidebarSpace(page, chats)
+      await nav
+        .locator('.agent-roster [data-agent-id="' + agent.id + '"]')
+        .first()
+        .click({ button: 'right' })
+      await press(page.getByRole('menuitem', { name: '主页', exact: true }))
+    }
+    const openTopics = async () => {
+      await showSidebarSpace(page, chats)
+      await press(button(page.locator('.work-rail'), '更多'))
+      await press(button(page, '全部聊天').filter({ visible: true }))
+    }
+    const ways: Record<string, Way> = {
+      session: {
+        ...talk,
+        open: () => press(button(project, '打开原会话')),
+        listed: () => openSession(page, complete),
+        keys: '[data-project-return]',
+      },
+      room: {
+        ready: page.getByRole('heading', { name: title }),
+        head: page.locator('.agent-room-titlebar-inner'),
+        body: agents.locator('.agent-room-body'),
+        open: async () => {
+          await press(page.locator('.pj-facets').getByRole('button', { name: /^讨论室/u }))
+          await press(page.getByRole('menuitem', { name: title }))
+        },
+        listed: () => listed(chats, nav.getByRole('button', { name: new RegExp('^' + title, 'u') }).first()),
+        keys: '.agents-page',
+      },
+      // The coordinator's private chat holds no message yet and is a page of 我的 Agent. The other one is a conversation.
+      private: {
+        ready: page.getByRole('textbox', { name: '给' + agent.name + '发消息', exact: true }),
+        head: frame.locator(':scope > .topbar'),
+        body: frame.locator(':scope > .topbar + *'),
+        open: () => quickly(agent.name),
+        listed: () => listed(chats, nav.locator('.agent-roster [data-agent-id="' + agent.id + '"]').first()),
+        keys: '.agents-page',
+      },
+      conversation: { ...quickChat, open: () => quickly(talker.name) },
+      draft: { ...quickChat, open: () => quickly(talker.name, '先看今天的回归结果') },
+      agent: {
+        ready: agents.locator('[data-agent-workbench]'),
+        head: frame.locator(':scope > .topbar'),
+        body: frame.locator('.agent-wb-scroll'),
+        open: openHome,
+        listed: openHome,
+        keys: '.sidebar-body',
+      },
+      schedules: { ...schedules, open: schedules.listed, keys: '.sidebar-body' },
+      routines: {
+        ...schedules,
+        open: async () => {
+          await press(button(panel, '定时任务'))
+          await press(button(panel, '所有定时任务'))
+        },
+        keys: '.agents-page',
+        tab: '定时任务',
+      },
+      topics: {
+        ready: agents.getByRole('heading', { name: '全部聊天', exact: true }),
+        head: agents.locator('.workbench-sessions-head'),
+        body: agents.locator('.workbench-sessions-head + *'),
+        open: openTopics,
+        listed: openTopics,
+        keys: '.work-rail',
+      },
+      create: {
+        ready: agents.getByRole('heading', { name: '新建 Agent', exact: true }),
+        head: agents.locator('.agents-create-head'),
+        body: agents.locator('.agents-create-head + *'),
+        open: () => listed(chats, button(nav, '新建 Agent')),
+        listed: () => listed(chats, button(nav, '新建 Agent')),
+        keys: '.sidebar-body',
+      },
+    }
+    const starts = async ({ ready, head, body }: Way) => {
+      await ready.waitFor()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const at = (node: Locator) =>
+        node.first().evaluate(element => {
+          const { x, y, width } = element.getBoundingClientRect()
+          return [x, y, width].map(Math.round)
+        })
+      return { head: await at(head), body: await at(body) }
+    }
+    /** The part of the window that has the focus. */
+    const keys = () =>
+      page.evaluate(() => {
+        const node = document.activeElement
+        if (!node || node === document.body) return 'body'
+        const parts = [
+          '[data-project-return]',
+          '.work-travel',
+          '.work-rail',
+          '.sidebar-body',
+          '.agents-page',
+          'main.workspace',
+          '.project-workspace',
+        ]
+        return parts.find(part => node.closest(part)) ?? node.tagName
+      })
+
+    const usual: Record<string, Awaited<ReturnType<typeof starts>>> = {}
+    for (const [name, way] of Object.entries(ways)) {
+      await way.listed()
+      usual[name] = await starts(way)
+    }
+
+    const tasks = panel
+      .locator('.pj-tabs')
+      .first()
+      .getByRole('button', { name: /^任务/u })
+    let under = 0
+    const arrange = async () => {
+      await showSidebarSpace(page, '项目与代码')
+      await button(page, '打开项目 ' + name).click()
+      await tasks.click()
+      await search.fill('的')
+      const more = list.locator('[data-group="todo"]').getByRole('button', { name: '显示更多' })
+      if (await more.isVisible()) await more.click()
+      if ((await fold.getAttribute('aria-expanded')) === 'true') await fold.click()
+      await opened.waitFor()
+      await list.evaluate(node => {
+        node.scrollTop = 72
+      })
+      under = await list.evaluate(node => node.scrollTop)
+      await opened.click()
+      await detail.filter({ hasText: finished }).waitFor()
+    }
+    const place = async (left?: string) => {
+      if (left) return { tab: await button(panel, left).getAttribute('aria-pressed') }
+      const task = await detail.filter({ hasText: finished }).isVisible()
+      if (!task) return 'not the project page as it was left'
+      const tab = await tasks.getAttribute('aria-pressed')
+      await button(project, '返回任务').click()
+      const found = {
+        tab,
+        filter: await search.inputValue(),
+        open: await fold.getAttribute('aria-expanded'),
+        moved: Math.abs((await list.evaluate(node => node.scrollTop)) - under) > 1,
+      }
+      await opened.click()
+      await detail.filter({ hasText: finished }).waitFor()
+      return found
+    }
+    const travel = async (control: Locator, arrived: Locator) => {
+      if (!(await control.isEnabled())) return false
+      await press(control)
+      return arrived.waitFor({ timeout: 3_000 }).then(
+        () => true,
+        () => false,
+      )
+    }
+
+    const kept = { tab: 'true', filter: '的', open: 'false', moved: false }
+    const seen: object[] = []
+    const expected: object[] = []
+    let rearrange = true
+    for (const [name, way] of Object.entries(ways)) {
+      if (rearrange) await arrange()
+      rearrange = false
+      await way.open()
+      const at = await starts(way)
+      const rows = await strip.count()
+      const strayed = (part: 'head' | 'body') => at[part].map((value, axis) => value - usual[name]![part][axis]!)
+      expect(under).toBeGreaterThan(0)
+      const row = rows ? await strip.locator('..').evaluate(node => Math.round(node.getBoundingClientRect().height)) : 0
+      const wanted = way.keys ?? 'main.workspace'
+      await expect
+        .poll(keys, { timeout: 1_000 })
+        .toBe(wanted)
+        .catch(() => {})
+      const arrival = await keys()
+      await capture(page, 'back-from-' + name)
+      const returned = await travel(back, project)
+      const after = await keys()
+      const first = returned && (await place(way.tab))
+      const led = returned && (await travel(forward, way.ready))
+      const again = led && (await strip.count())
+      seen.push({
+        name,
+        rows,
+        head: strayed('head'),
+        body: strayed('body'),
+        arrival,
+        returned,
+        first,
+        after,
+        led,
+        again,
+        second: led && (await travel(back, project)) && (await place(way.tab)),
+      })
+      expected.push({
+        name,
+        rows: name === 'session' ? 1 : 0,
+        head: [0, 0, 0],
+        body: [0, name === 'session' ? row : 0, 0],
+        arrival: way.keys ?? 'main.workspace',
+        returned: true,
+        first: way.tab ? { tab: 'true' } : kept,
+        // An open task takes the focus as it does wherever it is opened from.
+        after: way.tab ? '.work-travel' : '.project-workspace',
+        led: true,
+        again: 0,
+        second: way.tab ? { tab: 'true' } : kept,
+      })
+      rearrange = !!way.tab || !(await project.isVisible())
+    }
+    await capture(page, 'back-place')
+    expect(seen).toEqual(expected)
+    // 最近访问 lists the same places. The new Agent's form is passed over once it is left.
+    await page.keyboard.press('Alt+Shift+h')
+    const recent = page.getByRole('dialog', { name: '最近访问' })
+    await recent.getByRole('button', { name: '定时任务' }).waitFor()
+    expect(await recent.getByRole('button', { name: '新建 Agent' }).count()).toBe(0)
+    await page.keyboard.press('Escape')
+    await recent.waitFor({ state: 'hidden' })
+    await ways.schedules!.listed()
+    await ways.schedules!.ready.waitFor()
+    for (const next of [ways.schedules!, ways.topics!]) {
+      await ways.create!.listed()
+      await ways.create!.ready.waitFor()
+      await next.listed()
+      await next.ready.waitFor()
+    }
+    await back.click()
+    await ways.schedules!.ready.waitFor()
+    await back.click()
+    await project.waitFor()
+    expect(errors).toEqual([])
+  } catch (error) {
+    if (safe) await capture(page, 'back-failure').catch(() => {})
+    throw error
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 120_000)
+
+it('draws a project page where it was left, at its normal place from elsewhere, and leads a phone back to it', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, id, agent, release, complete } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 640 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8_000)
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.name))
+  let safe = false
+  try {
+    const title = '交付讨论室'
+    const { room } = await owner.json<{ room: { room: { id: string } } }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title, memberIds: [agent.id], workspaceId: id },
+    })
+    const { message } = await owner.json<{ message: { id: string } }>('agent-rooms/' + room.room.id + '/messages', {
+      method: 'POST',
+      body: { requestId: randomUUID(), text: '先核对这次交付 @#' + complete },
+    })
+    const items: string[] = []
+    for (let n = 1; n <= 24; n++)
+      items.push(
+        (
+          await owner.json<{ item: { id: string } }>('work/items', {
+            method: 'POST',
+            body: { requestId: randomUUID(), title: '校对多端文案 ' + n, projectId: id },
+          })
+        ).item.id,
+      )
+    const quoted = await owner.json<{ item: { id: string; revision: number } }>('work/items', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        title: '补齐返回时的空历史回归',
+        projectId: id,
+        roomSource: { roomId: room.room.id, messageId: message.id },
+      },
+    })
+    await enrollBrowser(page, host, { name: '返回位置验收', scopes: ['view', 'run', 'admin'], dataScope: 'all' })
+    await connected(page)
+    safe = true
+    const project = page.locator('.project-workspace')
+    const list = project.locator('.pj-panel > .pj-list')
+    const facets = page.locator('.pj-facets')
+    const strip = page.locator('[data-project-return]:visible')
+    const toProject = '返回项目「' + name + '」'
+    const travel = page.locator('.work-travel')
+    const back = button(travel, '后退')
+    const enter = () => button(page, '打开项目 ' + name).click()
+    // Every frame from the press on, so a page first drawn elsewhere and moved afterwards is seen.
+    const watch = () =>
+      page.evaluate(() => {
+        const tops: number[] = []
+        const sample = () => {
+          const box = document.querySelector('.pj-panel > .pj-list:not([hidden])')
+          if (box) tops.push(box.scrollTop)
+          if (tops.length < 20) requestAnimationFrame(sample)
+        }
+        requestAnimationFrame(sample)
+        Object.assign(window, { listTops: tops })
+      })
+    const seen = async () => {
+      await expect.poll(() => page.evaluate(() => (window as unknown as { listTops: number[] }).listTops.length)).toBe(20)
+      return new Set(await page.evaluate(() => (window as unknown as { listTops: number[] }).listTops))
+    }
+    const openRoom = async () => {
+      await facets.getByRole('button', { name: /^讨论室/u }).click()
+      await page.getByRole('menuitem', { name: title }).click()
+      await page.getByRole('heading', { name: title }).waitFor()
+    }
+
+    await enter()
+    const todo = list.locator('[data-group="todo"]')
+    await todo.getByRole('button', { name: '显示更多' }).click()
+    const waitingGroup = list.locator('[data-group="attention"] .pj-group-label')
+    await waitingGroup.click()
+    await list.evaluate(node => {
+      node.scrollTop = 420
+    })
+
+    // Its room, a session of the room, and back through both.
+    await openRoom()
+    await page.locator('.agent-room-session-title-btn').first().click()
+    await page.locator('.app-shell:not([data-start]) .transcript-shell').waitFor()
+    await page.getByRole('heading', { name: title }).waitFor({ state: 'hidden' })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    expect(await strip.count()).toBe(0)
+    await capture(page, 'return-room-session')
+    await back.click()
+    await page.getByRole('heading', { name: title }).waitFor()
+    await watch()
+    await back.click()
+    expect(await seen()).toEqual(new Set([420]))
+    expect(await waitingGroup.getAttribute('aria-expanded')).toBe('false')
+    await capture(page, 'return-place')
+
+    // The open task and its page, over history, and the list under it.
+    await list.locator('[data-project-card="' + items[4] + '"]').scrollIntoViewIfNeeded()
+    const done = list.locator('[data-group="deliver"] .pj-card-main').filter({ hasText: finished }).first()
+    await done.scrollIntoViewIfNeeded()
+    const under = await list.evaluate(node => node.scrollTop)
+    await done.click()
+    const surface = project.locator('.pj-detail .pj-tabs').last()
+    await button(surface, '改动').click()
+    await button(project, '打开原会话').click()
+    await expect.poll(() => strip.allTextContents()).toEqual([toProject])
+    await strip.click()
+    await expect.poll(() => button(surface, '改动').getAttribute('aria-pressed')).toBe('true')
+    await back.click()
+    await page.locator('.app-shell:not([data-start]) .transcript-shell').waitFor()
+    expect(await strip.count()).toBe(0)
+    await button(travel, '前进').click()
+    await expect.poll(() => button(surface, '改动').getAttribute('aria-pressed')).toBe('true')
+    await watch()
+    await button(project, '返回任务').click()
+    expect(await seen()).toEqual(new Set([under]))
+
+    // A filter stays with the visit. The sidebar opens the page at its normal place.
+    await list.getByRole('searchbox').fill('文案 2')
+    await expect.poll(() => list.locator('.pj-card').count()).toBe(7)
+    await openRoom()
+    await back.click()
+    expect(await list.getByRole('searchbox').inputValue()).toBe('文案 2')
+    expect(await list.locator('.pj-card').count()).toBe(7)
+    await openRoom()
+    await showSidebarSpace(page, '项目与代码')
+    await openSession(page, complete)
+    expect(await strip.count()).toBe(0)
+    await enter()
+    await list.waitFor()
+    expect(await list.getByRole('searchbox').inputValue()).toBe('')
+    expect(await list.evaluate(node => node.scrollTop)).toBe(0)
+
+    // An original remark, and a task that is gone once the person is back.
+    await list.locator('[data-project-card="' + quoted.item.id + '"] .pj-card-main').click()
+    await button(project, '查看原发言').click()
+    await page.getByRole('heading', { name: title }).waitFor()
+    await back.click()
+    await button(project, '查看原发言').click()
+    await page.getByRole('heading', { name: title }).waitFor()
+    const told = page.waitForResponse(
+      async response => response.url().includes('/snapshot') && !(await response.text()).includes(quoted.item.id),
+    )
+    await owner.json('work/items/' + quoted.item.id, { method: 'DELETE', body: { baseRevision: quoted.item.revision } })
+    await told
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await back.click()
+    await list.waitFor()
+    expect(await project.locator('.pj-detail').count()).toBe(0)
+    expect(await page.getByText('这项工作已移出本项目', { exact: false }).count()).toBe(0)
+
+    // 看板 and 设置 cover a session without leaving it.
+    await list.locator('.pj-card-main').filter({ hasText: finished }).first().click()
+    await button(project, '打开原会话').click()
+    await expect.poll(() => strip.allTextContents()).toEqual([toProject])
+    await openSettings(page)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => strip.allTextContents()).toEqual([toProject])
+    await page
+      .getByRole('button', { name: /^全局看板/u })
+      .filter({ visible: true })
+      .first()
+      .click()
+    await page.locator('.board-surface').waitFor()
+    await switchView(page, 'chat')
+    await expect.poll(() => strip.allTextContents()).toEqual([toProject])
+    await strip.click()
+    await project.locator('.pj-detail h3').filter({ hasText: finished }).waitFor()
+    await button(project, '返回任务').click()
+
+    // The work a private chat sent out leads back to the overview it was opened from.
+    const chat = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: '先列出今天的事', mode: 'agent', customAgentId: agent.id },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + chat.sessionId)).summary.status).toBe('idle')
+    const sent = await owner.json<Handoff>('handoffs', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        sourceSessionId: chat.sessionId,
+        target: { kind: 'new-session', projectId: id, mode: 'agent' },
+        requirements: sentWork,
+        decisions: [],
+        materials: [],
+        returnScope: 'summary',
+      },
+    })
+    await showSidebarSpace(page, 'Agent 与聊天室')
+    await button(page.locator('.sidebar-body:visible'), '总览').click()
+    const running = page.locator('.agents-home [data-delegated-session="' + sent.targetSessionId + '"]')
+    await running.click()
+    await expect.poll(() => strip.allTextContents()).toEqual(['返回总览'])
+    await strip.click()
+    await focused(running)
+    await showSidebarSpace(page, '项目与代码')
+    await enter()
+    await list.waitFor()
+
+    // A sheet on a narrower window, and a phone's own back control.
+    await page.setViewportSize({ width: 820, height: 1180 })
+    await project.waitFor()
+    const task = page.locator('.pj-card-main').filter({ hasText: finished }).first()
+    const opened = page.locator('.pj-detail:visible')
+    for (const width of [820, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 1180 })
+      if (width === 820) await button(page, '显示项目面板').click()
+      else
+        await page
+          .locator('.pj-phone-tabs')
+          .getByRole('button', { name: /^任务/u })
+          .click()
+      await task.click()
+      await button(opened, '打开原会话').click()
+      await page.locator('.app-shell:not([data-start]) .transcript-shell').waitFor()
+      if (width === 820) {
+        await expect.poll(() => strip.allTextContents()).toEqual([toProject])
+        await capture(page, 'return-session-820')
+        await strip.click()
+      } else {
+        expect(await strip.count()).toBe(0)
+        await button(page, toProject).click()
+      }
+      await opened.getByText(finished, { exact: true }).first().waitFor()
+      await capture(page, 'return-place-' + width)
+      await button(opened, '返回任务').click()
+      if (width === 820) await page.keyboard.press('Escape')
+    }
+    // From a room, the phone's back control leads to the same task and not to the Agent list.
+    const again = await owner.json<{ item: { id: string; title: string } }>('work/items', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        title: '核对手机上的返回',
+        projectId: id,
+        roomSource: { roomId: room.room.id, messageId: message.id },
+      },
+    })
+    await page.locator('.pj-card-main').filter({ hasText: again.item.title }).first().click()
+    await button(opened, '查看原发言').click()
+    await page.getByRole('heading', { name: title }).filter({ visible: true }).first().waitFor()
+    expect(await strip.count()).toBe(0)
+    await capture(page, 'return-room-390')
+    await page.locator('.agents-page').getByRole('button', { name: '返回', exact: false }).filter({ visible: true }).first().click()
+    await opened.getByText(again.item.title, { exact: true }).first().waitFor()
+    expect(errors).toEqual([])
+  } catch (error) {
+    if (safe) await capture(page, 'return-failure').catch(() => {})
     throw error
   } finally {
     release()
