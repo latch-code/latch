@@ -5,7 +5,7 @@ import { Button, Dialog, IconButton, ResizeHandle } from '@latch-code/ui'
 import { isActionRequiredEntry, notificationDescription, notificationRelativeTime } from '../core/notificationCenter.ts'
 import { useHostNow } from '../core/hostClock.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
-import { errorMessage } from '../core/api.ts'
+import { ApiError, errorMessage } from '../core/api.ts'
 import { attend, checkSettle, openedSettle } from '../core/attend.ts'
 import { findNeedsYou, type NeedsYouItem } from '../core/needsYou.ts'
 import type { TaskSummary } from '@latch-code/protocol'
@@ -228,6 +228,8 @@ function Review({ item, shell }: { item: NeedsYouItem; shell: ShellState }) {
   const tasks = waiting.flatMap(id => byId(id) ?? [])
   const task = tasks.length === 1 ? tasks[0] : undefined
   const [reply, review] = useState(false)
+  const [marking, setMarking] = useState(false)
+  const [error, setError] = useState('')
   // A notice of another computer carries this window's ID for it; that computer's own page knows it by the bare one.
   const eventIdHere = (eventId: string, from: string | undefined) =>
     from && eventId.startsWith('host:' + from + ':') ? eventId.slice(from.length + 6) : eventId
@@ -235,15 +237,25 @@ function Review({ item, shell }: { item: NeedsYouItem; shell: ShellState }) {
   const readable = item.notices.filter(notice => !isActionRequiredEntry(notice))
   /** A failure the Host still holds although this device has no notice left of it (muted, or read before it was settled). */
   const failures = tasks.filter(t => openedSettle(t) !== undefined && !readable.some(notice => notice.sessionId === t.id))
-  const markRead = () => {
+  // Only the Host can let one of those go, and only for a device that may tell it so.
+  const clearable = shell.access.legacy || shell.access.scopes.has('view') ? failures : []
+  const markRead = async () => {
+    if (marking) return
     for (const notice of readable) {
       if (shell.layer && notice.hostId) shell.frame?.markInboxRead?.(notice.eventId)
       shell.markNotificationRead(eventIdHere(notice.eventId, notice.hostId))
     }
-    if (!failures.length) return
-    void Promise.allSettled(failures.map(t => attend(shell.api, t.id, { settle: openedSettle(t)!, opened: true }))).then(() =>
-      shell.refresh(),
+    if (!clearable.length) return
+    setMarking(true)
+    setError('')
+    const answers = await Promise.allSettled(clearable.map(t => attend(shell.api, t.id, { settle: openedSettle(t)!, opened: true })))
+    // A newer result in its place is no failure to mark this one: the list shows it next.
+    const refused = answers.find(
+      answer => answer.status === 'rejected' && !(answer.reason instanceof ApiError && answer.reason.code === 'attend-stale'),
     )
+    if (refused?.status === 'rejected') setError(errorMessage(refused.reason))
+    await Promise.resolve(shell.refresh()).catch(() => {})
+    setMarking(false)
   }
   const openTask = (id: string) => {
     const notice = item.notices.find(row => row.sessionId === id) ?? { ...entry, sessionId: id }
@@ -336,8 +348,8 @@ function Review({ item, shell }: { item: NeedsYouItem; shell: ShellState }) {
           )}
           {!reachable && <p>{COPY.gone}</p>}
           <div className="inbox-actions">
-            {!item.projectAction && (readable.length > 0 || failures.length > 0) && (
-              <Button size="sm" disabled={!enabled} variant="outline" onClick={markRead}>
+            {!item.projectAction && (readable.length > 0 || clearable.length > 0) && (
+              <Button size="sm" disabled={!enabled || marking} variant="outline" onClick={() => void markRead()}>
                 {COPY.read}
               </Button>
             )}
@@ -355,6 +367,11 @@ function Review({ item, shell }: { item: NeedsYouItem; shell: ShellState }) {
               </Button>
             )}
           </div>
+          {error && (
+            <p role="alert" data-alert="">
+              {error}
+            </p>
+          )}
         </>
       )}
     </div>
