@@ -2741,7 +2741,7 @@ export function AgentRoomView({
   })
 
   const handleOpenSession = useStableCallback((sessionId: string) => {
-    if (isRoomCodeReference(taskById.get(sessionId))) shell.choose(sessionId)
+    if (isRoomCodeReference(taskById.get(sessionId))) shell.leaving.choose(sessionId)
   })
 
   const handleReply = useStableCallback((message: AgentRoomMessage) => {
@@ -2997,7 +2997,7 @@ export function AgentRoomView({
         locate={handleLocateFile}
         onProfile={owner => {
           closeDrawer()
-          shell.openMyAgent({ id: owner, tab: 'home' })
+          shell.leaving.openMyAgent({ id: owner, tab: 'home' })
         }}
         {...(shell.catalog?.features?.workItems ? { onTask: setWorkSource } : {})}
       />

@@ -157,6 +157,19 @@ const plugin: HarnessPlugin = {
           yield { type: 'finish', reason: 'tool-calls' }
           return
         }
+        const start = last?.role === 'user' ? /^在 ([A-Za-z0-9_-]+) 派出：(.+)$/su.exec(lastUser) : null
+        if (start) {
+          yield {
+            type: 'tool-call',
+            call: {
+              id: randomUUID(),
+              name: 'start_code_session',
+              arguments: { projectId: start[1]!, requirements: start[2]!, returnScope: 'none' },
+            },
+          }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
         const dispatchMatch = last?.role === 'user' ? /请在项目 ([A-Za-z0-9_-]+) 内修复支付超时重试。/u.exec(lastUser) : null
         if (dispatchMatch) {
           const projectId = dispatchMatch[1]!
@@ -1346,5 +1359,204 @@ it('opens a live Code request from the selected Agent and returns to its chat or
   } finally {
     await browser.close()
     await host.close()
+  }
+})
+
+it('groups an Agent’s code sessions by project and opens the project from its heading', async () => {
+  await mkdir(OUT, { recursive: true })
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-pa-projects-')))
+  let now = VISUAL_TIME
+  const host = await startTestHost({
+    hostName: '工作 Mac',
+    now: () => now,
+    clock: () => now,
+    demo: false,
+    providerId: 'ui-check-model',
+    plugins: [plugin],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const { projectId: payments } = await paymentProject(root, owner)
+    const notesDir = join(root, 'release-notes')
+    await mkdir(notesDir)
+    expect((await owner.addFolders({ paths: [notesDir], name: 'release-notes' })).status).toBeLessThan(300)
+    const notes = (await owner.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(
+      item => item.name === 'release-notes',
+    )!.id
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        name: '发布统筹',
+        requestId: randomUUID(),
+        harnessId: 'standard',
+        mode: 'agent',
+        skills: [],
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' },
+      },
+    })
+    const snapshot = () => owner.json<AppSnapshot>('snapshot')
+    let chat: string | undefined
+    let sent = 0
+    // Each dispatch is a minute after the last one, so the order by activity is the order they were sent in.
+    const dispatch = async (project: string, task: string) => {
+      now += 60_000
+      const prompt = `在 ${project} 派出：${task}`
+      if (chat) await owner.json(`tasks/${chat}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt } })
+      else {
+        const body = { requestId: randomUUID(), customAgentId: agent.id, mode: 'agent', prompt }
+        chat = (await owner.json<{ sessionId: string }>('tasks', { method: 'POST', body })).sessionId
+      }
+      sent++
+      await expect
+        .poll(
+          async () => {
+            const { handoffs = [], tasks } = await snapshot()
+            const settled = handoffs.every(item => tasks.find(({ id }) => id === item.targetSessionId)?.status !== 'running')
+            return handoffs.length === sent && settled && tasks.find(({ id }) => id === chat)?.status === 'idle'
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(true)
+      return (await snapshot()).handoffs!.find(item => !seen.has(item.targetSessionId!))!.targetSessionId!
+    }
+    const seen = new Set<string>()
+    const add = async (project: string, task: string) => {
+      const id = await dispatch(project, task)
+      seen.add(id)
+      return id
+    }
+    const release = await add(notes, '整理发布说明\nneed-approval')
+    const retry = await add(payments, '补齐超时重试的单测')
+    const loose = await add('default', '核对临时脚本')
+
+    const pages: { page: Page; name: string; close: () => Promise<void> }[] = []
+    for (const viewport of [
+      { name: 'desktop', width: 1440, height: 900, touch: false },
+      { name: 'phone', width: 390, height: 844, touch: true },
+    ] as const) {
+      const { context, page } = await openDispatchReview(browser, viewport, host, owner, agent, `projects-${viewport.name}`)
+      const { name } = viewport
+      pages.push({ page, name, close: () => context.close() })
+      await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+      const phone = name === 'phone'
+      const workbench = page.locator('[data-agent-workbench]')
+      const views = phone ? workbench : page.getByRole('radiogroup', { name: '视图切换', exact: true })
+      const home = async () => {
+        if (phone) await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
+        else await views.getByRole('radio', { name: /^主页/u }).click()
+        await workbench.waitFor()
+      }
+      const back = async () => {
+        if (phone)
+          await page
+            .getByRole('navigation', { name: '主导航', exact: true })
+            .getByRole('button', { name: 'Agent 与聊天室', exact: true })
+            .click()
+        else await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+        await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
+        await home()
+      }
+      const opened = async (project: string) => {
+        await expect.poll(() => page.locator('.pj-name').filter({ visible: true }).first().innerText()).toContain(project)
+        expect(await workbench.isVisible()).toBe(false)
+      }
+      await home()
+
+      // The home row is one button. It names the project in its secondary line.
+      const row = workbench.locator(`[data-delegated-handoff] > [data-agent-session="${retry}"]`)
+      await reachable(row)
+      expect(await row.innerText()).toContain('payments-service')
+      const branch = (await snapshot()).tasks.find(({ id }) => id === retry)!.worktree?.branch
+      if (branch) expect(await row.innerText()).toContain(branch)
+      expect(await workbench.locator(`[data-delegated-handoff]:has([data-agent-session="${loose}"])`).innerText()).not.toContain('无项目')
+      for (const colorScheme of ['dark', 'light'] as const) {
+        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+        await capture(page, `${name}-agent-home-projects-${colorScheme}`)
+      }
+      if (!phone) {
+        await page.setViewportSize({ width: 820, height: 1024 })
+        await settleShell(page)
+        await reachable(row)
+        for (const colorScheme of ['dark', 'light'] as const) {
+          await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+          await capture(page, `tablet-agent-home-projects-${colorScheme}`)
+        }
+        await page.setViewportSize({ width: 1440, height: 900 })
+        await settleShell(page)
+      }
+      await row.click()
+      await expect.poll(() => workbench.isVisible()).toBe(false)
+      await page.locator('.transcript').getByText('补齐超时重试的单测').first().waitFor()
+      await page.locator(phone ? '.topbar .topbar-back' : '[data-project-return]').click()
+      await expect.poll(() => row.evaluate(el => el === document.activeElement)).toBe(true)
+
+      await views.getByRole('radio', { name: /^任务/u }).click()
+      const groups = workbench.locator('[data-agent-project]')
+      const heading = groups.locator('h4')
+      await expect.poll(() => heading.allInnerTexts()).toEqual(['release-notes', 'payments-service', '无项目'])
+      expect(await groups.nth(0).locator('[data-agent-session]').getAttribute('data-agent-session')).toBe(release)
+      expect(await groups.nth(2).locator('h4 button').count()).toBe(0)
+      for (const colorScheme of ['dark', 'light'] as const) {
+        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+        await capture(page, `${name}-agent-code-projects-${colorScheme}`)
+      }
+      if (!phone) {
+        await page.setViewportSize({ width: 820, height: 1024 })
+        await settleShell(page)
+        await reachable(heading.getByRole('button', { name: 'payments-service', exact: true }))
+        await capture(page, 'tablet-agent-code-projects-light')
+        await page.setViewportSize({ width: 1440, height: 900 })
+        await settleShell(page)
+      }
+      const open = heading.getByRole('button', { name: 'release-notes', exact: true })
+      await reachable(open, { touchTarget: true })
+      await open.click()
+      await opened('release-notes')
+      await back()
+      await views.getByRole('radio', { name: /^任务/u }).click()
+      await expect.poll(() => heading.count()).toBe(3)
+    }
+
+    // A session that starts to wait moves its project up. The row the person is on keeps its focus and its place.
+    const held = pages.map(({ page, name }) => ({
+      page,
+      name,
+      row: page.locator(`[data-agent-project] [data-agent-session="${release}"]`),
+      top: 0,
+    }))
+    const topOf = (row: Locator) => row.evaluate(el => el.getBoundingClientRect().top)
+    for (const item of held) {
+      // A list that fits the window has nothing to scroll, so nothing could be held.
+      if (item.name === 'desktop') await item.page.setViewportSize({ width: 1440, height: 500 })
+      await item.page.locator('.agent-wb-sessions .work-decision').getByRole('button', { name: '允许', exact: true }).waitFor()
+      await settleShell(item.page)
+      await item.row.focus()
+      item.top = await topOf(item.row)
+    }
+    const waiting = await add(payments, '发布重试修复\nneed-approval')
+    for (const { page, name, row, top } of held) {
+      await expect
+        .poll(() => page.locator('[data-agent-project] h4').allInnerTexts())
+        .toEqual(['payments-service', 'release-notes', '无项目'])
+      await page.locator('[data-agent-project]').first().locator('.work-decision').waitFor()
+      expect(await page.locator('[data-agent-project] [data-agent-session]').first().getAttribute('data-agent-session')).toBe(waiting)
+      expect(await row.evaluate(el => el === document.activeElement)).toBe(true)
+      await expect.poll(async () => Math.abs((await topOf(row)) - top), { message: name }).toBeLessThan(2)
+    }
+
+    // A project taken off the list leaves its sessions, under the same words as in the sidebar.
+    await owner.json(`workspaces/${payments}`, { method: 'DELETE' })
+    for (const { page, name, close } of pages) {
+      await expect.poll(() => page.locator('[data-agent-project] h4').allInnerTexts()).toEqual(['release-notes', '无项目'])
+      expect(await page.locator('.agent-wb-sessions').innerText()).not.toContain(payments)
+      await capture(page, `${name}-agent-code-project-removed`)
+      await close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(root, { recursive: true, force: true })
   }
 })

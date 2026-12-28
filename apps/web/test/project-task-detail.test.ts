@@ -11,6 +11,7 @@ import {
   type WorkItemSummary,
 } from '@latch-code/protocol'
 import { HostScope } from '../src/core/hostScope.tsx'
+import { DispatcherName } from '../src/shell/DispatcherName.tsx'
 import { projectStages } from '../src/shell/projectTaskFilter.ts'
 import { cardsInProject } from '../src/shell/projectCards.ts'
 import { isCurrentTaskDetail, ProjectTasks } from '../src/shell/ProjectTasks.tsx'
@@ -26,6 +27,7 @@ function projectExtras(cards: ReturnType<typeof cardsInProject>) {
   return {
     ledger: {
       value: undefined,
+      kept: undefined,
       error: undefined,
       visible: false,
       online: true,
@@ -142,7 +144,6 @@ function makeShell(state: AppSnapshot, api = fakeHostApi(), extra: Partial<Shell
     cancelUncertain: new Set(),
     stopping: new Set(),
     proposalWrites: { states: new Map(), accept: vi.fn(), dismiss: vi.fn(), retry: vi.fn(), forget: vi.fn() },
-    promoteProjectSession: vi.fn(),
     openEvidence: vi.fn(),
     openAgentRoom: vi.fn(),
     openItem: vi.fn(),
@@ -522,5 +523,23 @@ describe('ProjectTasks detail polish and stability', () => {
       restoreIo()
       vi.useRealTimers()
     }
+  })
+})
+
+describe('the dispatcher of a task', () => {
+  it('is a control only where it leads somewhere', () => {
+    const person = { id: 'lead', name: '研发统筹' }
+    const reachLead = vi.fn()
+    // No quick chat is offered around these, as on a device that is given none of the Agents.
+    for (const props of [{ person }, { person, lead: 'lead' }, { person, lead: 'other', reachLead }]) {
+      const { container, unmount } = mount(createElement(DispatcherName, props))
+      expect(container.querySelector('button')).toBeNull()
+      expect(container.textContent).toBe('研发统筹')
+      unmount()
+    }
+    const { container, unmount } = mount(createElement(DispatcherName, { person, lead: 'lead', reachLead }))
+    act(() => container.querySelector('button')!.click())
+    expect(reachLead).toHaveBeenCalledOnce()
+    unmount()
   })
 })

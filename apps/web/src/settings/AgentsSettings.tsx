@@ -107,11 +107,11 @@ const COPY = defineCopy(
     key: '此账号的 Cursor API 密钥',
     enterpriseAccount: 'Gemini Enterprise 账号',
     enterpriseDirectory: 'ADC 凭据目录',
-    enterpriseHint: '填写这台 Mac 上存有 Gemini Enterprise 应用默认凭据（application_default_credentials.json）的目录绝对路径。',
+    enterpriseHint: '存有 application_default_credentials.json 的目录的绝对路径',
     createAccountButton: '添加并登录',
     useExistingDirectory: '使用已有目录…',
     letLatchCreate: '由 Latch 创建目录',
-    directoryHint: '填写这台 Mac 上此账号专用目录的绝对路径。',
+    directoryHint: '这个账号专用目录的绝对路径',
     directoryBinding: '用这个账号开始的会话会一直绑定此目录。要用其他目录，请另加账号。',
     directoryLayout: '原生 CLI 登录和运行时使用的目录',
     chosenDirectory: '所选目录',
@@ -123,7 +123,7 @@ const COPY = defineCopy(
     separateDetail: '各自的会话，换号时带上文字记录',
     chooseFolder: '选择文件夹…',
     pickerFailed: '无法打开文件夹选择窗口。请重试，或手动填写路径。',
-    chooseHint: '选择这个账号已在使用的配置文件夹，也可以在选择窗口里新建一个空文件夹，或手动填写绝对路径。',
+    chooseDetail: '可以是这个账号已在使用的配置文件夹，也可以在选择窗口里新建一个空文件夹。',
     addAccountButton: '添加账号',
     retryAccount: '重试添加',
     accountUnknown: '添加结果未知。重试会检查此账号是否已保存。',
@@ -210,7 +210,6 @@ const COPY = defineCopy(
     confirmProgram: '确认新程序',
     confirmProgramName: (name: string) => `确认 ${name} 的新程序`,
     disabled: '已停用',
-    available: '可用',
     versionUnread: '版本未读：添加并在这台 Mac 上确认后读取',
     howToInstall: '怎么装',
     installed: '已安装',
@@ -255,7 +254,7 @@ const COPY = defineCopy(
     acpRegistry: '官方 Agent 注册表',
     browseRegistry: '官方 Agent 注册表…',
     registrySubtitle: (count: number, source: 'bundled' | 'remote') =>
-      `收录 ${formatNumber(count)} 个可接入的外部 Agent（${source === 'remote' ? '已同步官方最新清单' : '内置离线快照'}）`,
+      `${formatNumber(count)} 个 · ${source === 'remote' ? '已同步官方清单' : '内置离线清单'}`,
     syncRegistry: '同步最新清单',
     searchRegistry: '搜索名称、命令或说明…',
     searchRegistryLabel: '搜索官方 Agent 注册表',
@@ -280,12 +279,11 @@ const COPY = defineCopy(
     key: 'Cursor API key for this account',
     enterpriseAccount: 'Gemini Enterprise account',
     enterpriseDirectory: 'ADC credentials directory',
-    enterpriseHint:
-      'Enter the absolute path on this Mac to the directory containing your Gemini Enterprise Application Default Credentials (application_default_credentials.json).',
+    enterpriseHint: 'Absolute path of the directory that holds application_default_credentials.json',
     createAccountButton: 'Add and sign in',
     useExistingDirectory: 'Use an existing directory…',
     letLatchCreate: 'Let Latch create the directory',
-    directoryHint: 'Enter the absolute path to this account’s own directory on this Mac.',
+    directoryHint: 'Absolute path of this account’s own directory',
     directoryBinding: 'Sessions started with this account stay bound to this directory. To use another directory, add another account.',
     directoryLayout: 'Directories used for native CLI sign-in and sessions',
     chosenDirectory: 'Selected directory',
@@ -297,8 +295,7 @@ const COPY = defineCopy(
     separateDetail: 'Each keeps its own conversations; switching carries a text record',
     chooseFolder: 'Choose folder…',
     pickerFailed: 'Couldn’t open the folder chooser. Try again, or enter the path.',
-    chooseHint:
-      'Choose the configuration folder this account already uses, create an empty one in the chooser, or enter its absolute path.',
+    chooseDetail: 'Use the configuration folder this account already has, or create an empty one in the chooser.',
     addAccountButton: 'Add account',
     retryAccount: 'Retry adding account',
     accountUnknown: 'Outcome unknown. Retrying checks whether this account was already saved.',
@@ -387,7 +384,6 @@ const COPY = defineCopy(
     confirmProgram: 'Confirm new program',
     confirmProgramName: (name: string) => `Confirm ${name}’s new program`,
     disabled: 'Off',
-    available: 'Available',
     versionUnread: 'Version unread. Add and confirm on this Mac to read it.',
     howToInstall: 'How to install',
     installed: 'Installed',
@@ -433,7 +429,7 @@ const COPY = defineCopy(
     acpRegistry: 'Official Agent Registry',
     browseRegistry: 'Official Agent Registry…',
     registrySubtitle: (count: number, source: 'bundled' | 'remote') =>
-      `${formatNumber(count)} compatible external Agents (${source === 'remote' ? 'synced with official registry' : 'bundled offline snapshot'})`,
+      `${formatNumber(count)} · ${source === 'remote' ? 'synced with the official list' : 'bundled offline list'}`,
     syncRegistry: 'Sync latest',
     searchRegistry: 'Search name, command, or description…',
     searchRegistryLabel: 'Search official Agent registry',
@@ -1167,7 +1163,14 @@ export function AccountDialog({
               autoComplete="off"
               spellCheck={false}
               readOnly={busy || unknown}
-              hint={`${preset.id === 'antigravity' ? COPY.enterpriseHint : chooseDirectory ? COPY.chooseHint : COPY.directoryHint} ${COPY.directoryBinding}`}
+              hint={
+                <Tooltip
+                  content={
+                    preset.id !== 'antigravity' && chooseDirectory ? `${COPY.chooseDetail} ${COPY.directoryBinding}` : COPY.directoryBinding
+                  }>
+                  <span tabIndex={0}>{preset.id === 'antigravity' ? COPY.enterpriseHint : COPY.directoryHint}</span>
+                </Tooltip>
+              }
               onChange={event => setDirectory(event.target.value)}
             />
             <SettingsGroup title={COPY.directoryLayout}>
@@ -1660,7 +1663,7 @@ export function AgentPage({
   )
 }
 
-/** Whether an engine can start now, in one word: quiet when it can, amber with its reason when it cannot. */
+/** What keeps an engine from starting now, in one word: nothing when it can, amber with its reason when it cannot. */
 function EngineStatus({ agent, harness }: { agent: AgentSettings; harness?: HarnessInfo }) {
   const missing = missingText(agent)
   if (missing !== undefined || agent.problem || harness?.status === 'unavailable') {
@@ -1678,11 +1681,11 @@ function EngineStatus({ agent, harness }: { agent: AgentSettings; harness?: Harn
     )
   }
   if (!agent.enabled) return <span className="service-status">{COPY.disabled}</span>
+  const { update } = agent.detected
+  if (!update) return null
   return (
-    <span
-      className="service-status"
-      {...(agent.detected.update ? { title: COPY.newerThan(agent.detected.update.latest, agent.detected.update.current) } : {})}>
-      {agent.detected.update ? COPY.updateAvailable : COPY.available}
+    <span className="service-status" title={COPY.newerThan(update.latest, update.current)}>
+      {COPY.updateAvailable}
     </span>
   )
 }
@@ -2512,7 +2515,7 @@ export function AgentsSettings({
             record
             title={harnessName(builtin)}
             description={COPY.builtIn}
-            trailing={<span className="service-status">{builtin.status === 'ready' ? COPY.available : COPY.needsProvider}</span>}
+            trailing={builtin.status === 'ready' ? undefined : <span className="service-status">{COPY.needsProvider}</span>}
           />
         )}
         {accountPresets.length > 0 && (

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { BranchGlyph, Button, CodeGlyph, Count, Icon, PlusGlyph, SearchField, StatusWord, ValuePicker } from '@latch-code/ui'
 import { harnessName, runningHarness } from '../composerChoice.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -7,7 +7,7 @@ import { useMinuteClock } from '../core/hostClock.ts'
 import { composerGate } from '../core/permissions.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { projectName } from '../projects.tsx'
-import { rowStatus, sessionBranch } from '../sessions.ts'
+import { outsideProjects, rowStatus, sessionBranch } from '../sessions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { endWords } from '../teams/copy.ts'
@@ -16,8 +16,10 @@ import { agentIndex, codeTime } from './agentIndex.ts'
 import { directDispatch } from './directDispatch.ts'
 import { supportsDelegation } from './helpers.ts'
 import { EvidenceActions } from './collaboration/EvidenceActions.tsx'
+import { AgentProjectHeading, openableProjects } from './AgentProject.tsx'
 import { AgentSessionResult } from './AgentSessionResult.tsx'
-import { agentSessionPage, INITIAL_SESSION_VIEW, sessionActions, type AgentSessionView } from './agentSessionList.ts'
+import { agentSessionGroups, INITIAL_SESSION_VIEW, SESSION_BATCH, sessionActions, type AgentSessionView } from './agentSessionList.ts'
+import { KeepListPlace } from './KeepListPlace.tsx'
 import { agentDeliveryWords, findAgent } from './model.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -156,17 +158,7 @@ function codeState(shell: ShellState, { task, handoff, team }: AgentCodeSession,
   return <StatusWord>{COPY.idle}</StatusWord>
 }
 
-function SessionMeta({
-  shell,
-  item,
-  project,
-  frozen,
-}: {
-  shell: ShellState
-  item: AgentCodeSession
-  project: string | undefined
-  frozen: boolean
-}) {
+function SessionMeta({ shell, item, frozen }: { shell: ShellState; item: AgentCodeSession; frozen: boolean }) {
   const now = useMinuteClock()
   const { task, handoff, dispatches } = item
   const harness = runningHarness(shell.catalog ?? undefined, task)
@@ -175,11 +167,6 @@ function SessionMeta({
   return (
     <span className="agent-wb-row-meta">
       <UnaskedWord handoff={handoff} target={task} frozen={frozen} />
-      {project && (
-        <span>
-          <VisibleText text={project} />
-        </span>
-      )}
       {harness && <span>{harnessName(harness)}</span>}
       {branch && (
         <span className="is-mono">
@@ -197,17 +184,18 @@ export function AgentSessions({ shell, owner, work, frozen }: Props) {
   const view = shell.agentSessionView(owner) ?? INITIAL_SESSION_VIEW
   const [activeId, setActiveId] = useState(shell.restoringAgentSession)
   const workspaces = shell.catalog?.workspaces
-  const projects = useMemo(() => new Map(workspaces?.map(project => [project.id, projectName(project)] as const)), [workspaces])
+  const projects = useMemo(() => openableProjects(workspaces), [workspaces])
   const approvals = agentIndex(snapshot).asking
-  const { rows, count, showFilters } = useMemo(
-    () => agentSessionPage(work.code, projects, view, activeId),
-    [work.code, projects, view, activeId],
-  )
+  const { groups, count, showFilters } = useMemo(() => {
+    const names = new Map(Array.from(projects, ([id, project]) => [id, projectName(project)] as const))
+    return agentSessionGroups(work.code, names, outsideProjects(workspaces), view, activeId)
+  }, [work.code, projects, workspaces, view, activeId])
+  const headings = useId()
   const changeFilter = (query: string, filter: AgentSessionView['filter']) => {
     setActiveId(undefined)
     shell.setAgentSessionView(owner, { ...INITIAL_SESSION_VIEW, query, filter })
   }
-  const list = useRef<HTMLUListElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const anchor = useRef<HTMLButtonElement>(null)
   const authority = snapshotAuthority(snapshot)
   const connected = shell.connection === 'connected'
@@ -249,92 +237,104 @@ export function AgentSessions({ shell, owner, work, frozen }: Props) {
           {COPY.noMatches}
         </p>
       )}
-      <ul ref={list} className="work-overview-list">
-        {rows.map(item => {
-          const { task, handoff, team } = item
-          const { decision, follow } = sessionActions(item, approvals.has(task.id), shell.stopping.has(task.id))
-          const result = handoff.status === 'returned'
-          const show = result && connected && activeId === task.id && view.expanded === handoff.id
-          return (
-            <li key={task.id}>
-              <div className="agent-wb-row">
-                <button
-                  type="button"
-                  className="agent-wb-row-main"
-                  ref={show ? anchor : undefined}
-                  data-agent-session={task.id}
-                  onClick={event => shell.openAgentSession(task.id, event.currentTarget, decision ? 'request' : 'session')}>
-                  <span className="agent-wb-row-icon">
-                    <Icon icon={team && !result ? BranchGlyph : CodeGlyph} size={16} />
+      <KeepListPlace list={list} content={groups} view={view}>
+        <div ref={list} className="agent-session-groups">
+          {groups.map(group => (
+            <section key={group.id} data-agent-project={group.id} aria-labelledby={`${headings}-${group.id}`}>
+              <AgentProjectHeading id={`${headings}-${group.id}`} shell={shell} project={projects.get(group.id)} name={group.name} />
+              <ul className="work-overview-list">
+                {group.rows.map(item => {
+                  const { task, handoff, team } = item
+                  const { decision, follow } = sessionActions(item, approvals.has(task.id), shell.stopping.has(task.id))
+                  const result = handoff.status === 'returned'
+                  const show = result && connected && activeId === task.id && view.expanded === handoff.id
+                  return (
+                    <li key={task.id}>
+                      <div className="agent-wb-row">
+                        <button
+                          type="button"
+                          className="agent-wb-row-main"
+                          ref={show ? anchor : undefined}
+                          data-agent-session={task.id}
+                          onClick={event => shell.openAgentSession(task.id, event.currentTarget, decision ? 'request' : 'session')}>
+                          <span className="agent-wb-row-icon">
+                            <Icon icon={team && !result ? BranchGlyph : CodeGlyph} size={16} />
+                          </span>
+                          <span className="agent-wb-row-text">
+                            <span className="agent-wb-row-title">
+                              <VisibleText text={task.title || AGENT_SPACE_COPY.untitled} />
+                            </span>
+                            <SessionMeta shell={shell} item={item} frozen={frozen} />
+                          </span>
+                          {codeState(shell, item, frozen, decision)}
+                        </button>
+                        <UnaskedStop shell={shell} handoff={handoff} target={task} />
+                        {result && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            aria-expanded={show}
+                            disabled={!connected}
+                            onClick={() => {
+                              setActiveId(task.id)
+                              shell.setAgentSessionView(owner, { ...view, expanded: show ? undefined : handoff.id })
+                            }}>
+                            {show ? AGENT_SPACE_COPY.collapse : COPY.result}
+                          </Button>
+                        )}
+                        {enabled && follow && composerGate({ summary: task, access }).kind === 'open' && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={draft.blocked}
+                            tooltip={draft.hint}
+                            onClick={() => shell.fillAgentDraft(owner, COPY.followUp(task.id))}>
+                            {COPY.continue}
+                          </Button>
+                        )}
+                      </div>
+                      {decision && connected && (
+                        <WorkbenchDecision key={authority} task={task} shell={shell} onOpenSession={shell.openAgentSession} />
+                      )}
+                      {show && (
+                        <AgentSessionResult
+                          key={JSON.stringify([authority, owner, handoff.id, handoff.updatedAt, handoff.hasDeliveryDraft, task.id])}
+                          summary={handoff}
+                          onRefresh={() => void shell.refresh()}
+                          onOpenMessage={id => {
+                            if (anchor.current) shell.openAgentSession(task.id, anchor.current, { messageId: id })
+                          }}
+                        />
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+              {group.next !== undefined && (
+                <Button
+                  className="agent-session-more"
+                  block
+                  size="sm"
+                  variant="ghost"
+                  onClick={event => {
+                    const { next } = group
+                    shell.setAgentSessionView(owner, { ...view, limits: { ...view.limits, [group.id]: group.limit + SESSION_BATCH } })
+                    if (event.detail === 0 && next) {
+                      requestAnimationFrame(() =>
+                        list.current?.querySelector<HTMLElement>(`[data-agent-session="${CSS.escape(next)}"]`)?.focus(),
+                      )
+                    }
+                  }}>
+                  {COPY.more}
+                  <span>
+                    {formatNumber(group.rows.length)} / {formatNumber(group.count)}
                   </span>
-                  <span className="agent-wb-row-text">
-                    <span className="agent-wb-row-title">
-                      <VisibleText text={task.title || AGENT_SPACE_COPY.untitled} />
-                    </span>
-                    <SessionMeta shell={shell} item={item} project={projects.get(task.workspaceId ?? 'default')} frozen={frozen} />
-                  </span>
-                  {codeState(shell, item, frozen, decision)}
-                </button>
-                <UnaskedStop shell={shell} handoff={handoff} target={task} />
-                {result && (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    aria-expanded={show}
-                    disabled={!connected}
-                    onClick={() => {
-                      setActiveId(task.id)
-                      shell.setAgentSessionView(owner, { ...view, expanded: show ? undefined : handoff.id })
-                    }}>
-                    {show ? AGENT_SPACE_COPY.collapse : COPY.result}
-                  </Button>
-                )}
-                {enabled && follow && composerGate({ summary: task, access }).kind === 'open' && (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={draft.blocked}
-                    tooltip={draft.hint}
-                    onClick={() => shell.fillAgentDraft(owner, COPY.followUp(task.id))}>
-                    {COPY.continue}
-                  </Button>
-                )}
-              </div>
-              {decision && connected && (
-                <WorkbenchDecision key={authority} task={task} shell={shell} onOpenSession={shell.openAgentSession} />
+                </Button>
               )}
-              {show && (
-                <AgentSessionResult
-                  key={JSON.stringify([authority, owner, handoff.id, handoff.updatedAt, handoff.hasDeliveryDraft, task.id])}
-                  summary={handoff}
-                  onRefresh={() => void shell.refresh()}
-                  onOpenMessage={id => {
-                    if (anchor.current) shell.openAgentSession(task.id, anchor.current, { messageId: id })
-                  }}
-                />
-              )}
-            </li>
-          )
-        })}
-      </ul>
-      {count > rows.length && (
-        <Button
-          className="agent-session-more"
-          block
-          size="sm"
-          variant="ghost"
-          onClick={event => {
-            shell.setAgentSessionView(owner, { ...view, limit: view.limit + INITIAL_SESSION_VIEW.limit })
-            if (event.detail === 0) {
-              requestAnimationFrame(() => list.current?.children[view.limit]?.querySelector<HTMLElement>('[data-agent-session]')?.focus())
-            }
-          }}>
-          {COPY.more}
-          <span>
-            {formatNumber(rows.length)} / {formatNumber(count)}
-          </span>
-        </Button>
-      )}
+            </section>
+          ))}
+        </div>
+      </KeepListPlace>
     </section>
   )
 }

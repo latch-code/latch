@@ -17,6 +17,7 @@ import { keepAwakeLine } from '../core/shellLifecycle.ts'
 import { openLayer, useBackLayer } from '../hooks/backStack.ts'
 import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import { FoundHarnessesCard } from '../newSession/NewSession.tsx'
+import { StartColumn } from '../newSession/StartColumn.tsx'
 import { HistoryImportEntry } from '../history/HistoryImport.tsx'
 import { harnessName as harnessLabel, usesDemoModel, listsFoundHarnesses } from '../composerChoice.ts'
 import { MoveHistory, MovingThread } from '../conversation/HarnessMove.tsx'
@@ -221,6 +222,8 @@ export function AppShell({
   const projectBranches = useProjectBranches(listed, projectIdentity)
   // Only a saved project on a Host with project shelves can own a persistent draft row.
   // Otherwise keep the selected conversation as the way back from the start page.
+  // It stays while another computer is on stage over that start page, so no row below it moves. A page that gave way to
+  // that computer still counts as the one in front: the start page under it has no row then either.
   const drafting =
     route.entry === 'sessions'
     && filter === 'all'
@@ -233,20 +236,18 @@ export function AppShell({
     && !route.projectId
     && !route.inbox
     && !board
-    && !shell.remoteStageActive
     && !shell.marketplace
+    && !shell.givenWay
     && !shell.creator
     && !submission.startingMessage
       ? choice.workspaceId
       : undefined
-  const parked =
-    shell.canStart && shell.access.scopes.has('view') && !shell.remoteStageActive
-      ? shell.sessionDrafts.current.parkedProjects().join(',')
-      : ''
+  const parked = shell.canStart && shell.access.scopes.has('view') ? shell.sessionDrafts.current.parkedProjects().join(',') : ''
   const governance = !shell.remoteStageActive && route.projectSettings === 'governance' ? route.projectId : undefined
   const tree = useMemo(
     () => ({
       ...projectBranches,
+      offStage: shell.remoteStageActive,
       drafting,
       parked: parked ? new Set(parked.split(',')) : undefined,
       resume: shell.openProjectDraft,
@@ -281,6 +282,8 @@ export function AppShell({
     () => ({ identity: projectIdentity, buffers: new Map() }),
     [projectIdentity],
   )
+  // Whatever the project page opens keeps the way back to it.
+  const projectShell = { ...shell, ...shell.leaving }
   const draftProject =
     start && !workspace && !route.inbox && !shell.creator && !submission.fork?.moved
       ? catalog?.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
@@ -472,7 +475,7 @@ export function AppShell({
     ...(sidebarKeepAwake ? { keepAwake: sidebarKeepAwake } : {}),
   }
   const hasConnectionStrip =
-    !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.layer
+    !phone && (shell.frameEntry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.layer
   const agentsActive = route.entry === 'agents' && !shell.marketplace
   // Retain a visited desktop overview, room or schedule only on the way back to Code.
   const retainAgents = !phone && shell.space === 'code' && !shell.marketplace && !settings
@@ -492,7 +495,8 @@ export function AppShell({
   }, [])
   const offStage = !shell.onStage
   const sshDockRight =
-    !offStage && columnOpen && placement?.kind === 'column' && !shell.marketplace ? Math.round(shell.liveInspectorWidth) : 0
+    shell.stageGutter
+    + (!offStage && columnOpen && placement?.kind === 'column' && !shell.marketplace ? Math.round(shell.liveInspectorWidth) : 0)
   const sshAnchor = useMemo(
     () => (stageDocked && baseStageAnchor ? { ...baseStageAnchor, right: sshDockRight } : null),
     [stageDocked, baseStageAnchor, sshDockRight],
@@ -511,7 +515,7 @@ export function AppShell({
       const aside = navigation.current
       const strip = appShell.current?.querySelector<HTMLElement>(':scope > .workbench-connection')
       const left = Math.round(aside ? aside.getBoundingClientRect().right : sidebarWidth)
-      const bottom = hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0
+      const bottom = shell.stageGutter + (hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0)
       const next = left > 0 ? { left, bottom } : null
       setBaseStageAnchor(previous => (previous?.left === next?.left && previous?.bottom === next?.bottom ? previous : next))
     }
@@ -533,7 +537,7 @@ export function AppShell({
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [stageDocked, sshDocks, sidebarWidth, hasConnectionStrip, navigation, appShell])
+  }, [stageDocked, sshDocks, sidebarWidth, hasConnectionStrip, shell.stageGutter, navigation, appShell])
   // The frame's lead (window lights, 对话 | 看板, the sidebar's toggle) stays this Mac's when the sidebar is shut: the
   // workbench of another computer starts its own title row after it.
   const [frameLead, setFrameLead] = useState(0)
@@ -546,7 +550,8 @@ export function AppShell({
     const read = () => setFrameLead(Math.round(lead.getBoundingClientRect().right))
     read()
     const observer = new ResizeObserver(read)
-    observer.observe(lead)
+    // Its padding alone changes as the window's lights come and go.
+    observer.observe(lead, { box: 'border-box' })
     return () => observer.disconnect()
   }, [offStage, layer, appShell, shell.viewport])
   const openComputerSettings = useCallback(
@@ -689,26 +694,18 @@ export function AppShell({
       {fileDrag.queued ? SHELL_COPY.dropQueuedAttachments : SHELL_COPY.dropAttachments}
     </div>
   ) : null
-  // How going to another computer is going: at the sidebar's foot, or over the stage's corner while that is out of view.
+  // How going to another computer is going: over the list's foot, or the stage's corner while the list is out of view.
   const sidebarInView = drawerMode ? drawer.open : sidebarColumn && !sidebarCollapsed && !board
-  const computerFeedback =
-    shell.feedbackText || (ssh.minimized && ssh.minimized.length > 0) ? (
-      <>
-        {ssh.minimized}
-        {shell.feedbackText && (
-          <ComputerFeedback
-            text={shell.feedbackText}
-            failed={shell.feedbackFailed}
-            retry={shell.retryComputer}
-            close={shell.clearComputerError}
-            {...(shell.feedbackPending ? { cancel: shell.clearComputerError } : {})}
-            {...(shell.feedbackNeedsWindow && shell.feedbackHostId
-              ? { openWindow: () => shell.openComputerWindow(shell.feedbackHostId!) }
-              : {})}
-          />
-        )}
-      </>
-    ) : null
+  const computerFeedback = shell.feedbackText ? (
+    <ComputerFeedback
+      text={shell.feedbackText}
+      failed={shell.feedbackFailed}
+      retry={shell.retryComputer}
+      close={shell.clearComputerError}
+      {...(shell.feedbackPending ? { cancel: shell.clearComputerError } : {})}
+      {...(shell.feedbackNeedsWindow && shell.feedbackHostId ? { openWindow: () => shell.openComputerWindow(shell.feedbackHostId!) } : {})}
+    />
+  ) : null
   const workbench = (
     <FileOpenContext.Provider value={catalog?.features?.filePreview ? openFile : undefined}>
       <DetachedPlace.Provider value={catalog?.features?.terminal === true && !phone ? DETACHED : undefined}>
@@ -832,13 +829,15 @@ export function AppShell({
                   id="session-navigation"
                   className={`sidebar ${drawer.open ? 'is-open' : ''}`}
                   aria-hidden={
-                    (route.entry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace)
+                    (shell.frameEntry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace)
                     || board
                     || (drawerMode && !drawer.open)
                     || undefined
                   }
                   inert={
-                    (route.entry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace) || board || undefined
+                    (shell.frameEntry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace)
+                    || board
+                    || undefined
                   }
                   aria-label={SHELL_COPY.sessionNavigation}
                   role={drawerMode && drawer.open ? 'dialog' : undefined}
@@ -891,6 +890,7 @@ export function AppShell({
                     onRenameSession={shell.renameTask}
                     clearing={shell.selectedClearing}
                     computerChip={sidebarComputerChip}
+                    sshTools={sidebarInView ? ssh.minimized : undefined}
                     computerFeedback={sidebarInView ? computerFeedback : undefined}
                     computersView={shell.desktopComputers}
                     activeHostId={shell.activeHostId}
@@ -958,7 +958,7 @@ export function AppShell({
                               icon={ChevronLeftGlyph}
                               data-project-return=""
                               onClick={shell.returnToProjectWork}>
-                              {shell.projectReturnLabel}
+                              <span>{shell.projectReturnLabel}</span>
                             </Button>
                           </div>
                         )}
@@ -1086,7 +1086,7 @@ export function AppShell({
                     {dropMask}
                     <ProjectWorkspace
                       key={workspace.id + ':' + projectSession.identity}
-                      shell={shell}
+                      shell={projectShell}
                       workspace={workspace}
                       buffers={projectSession.buffers}
                       onBack={toPhoneList}>
@@ -1169,18 +1169,34 @@ export function AppShell({
                         />
                       </MovingThread>
                     )}
-                    {/* The whole column of words keeps the background clear: notices, counts and the history entry too. */}
-                    <div className="code-home-input" data-backdrop-clear="">
-                      {usesDemoModel(snapshot, choice.harnessId, choice.model?.providerId) && (
-                        <p className="workbench-home-demo" data-backdrop-clear="">
-                          <StatusPill tone="warn">{SHELL_COPY.demoModel}</StatusPill>
-                        </p>
-                      )}
-                      <ConnectionBanners shell={shell} />
-                      <div className="code-home-notices">
-                        <SetupNotices shell={homeShell} />
-                        {listsFoundHarnesses(catalog, snapshot.tasks.length, shell.access) && <FoundHarnessesCard onRecheck={refresh} />}
-                      </div>
+                    <StartColumn
+                      phone={phone}
+                      above={
+                        <>
+                          {usesDemoModel(snapshot, choice.harnessId, choice.model?.providerId) && (
+                            <p className="workbench-home-demo" data-backdrop-clear="">
+                              <StatusPill tone="warn">{SHELL_COPY.demoModel}</StatusPill>
+                            </p>
+                          )}
+                          <ConnectionBanners shell={shell} />
+                          <div className="code-home-notices">
+                            <SetupNotices shell={homeShell} />
+                            {listsFoundHarnesses(catalog, snapshot.tasks.length, shell.access) && (
+                              <FoundHarnessesCard onRecheck={refresh} />
+                            )}
+                          </div>
+                        </>
+                      }
+                      under={
+                        <>
+                          {!phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
+                          {!submission.fork && !shell.creator && (
+                            <div className="workbench-home-history">
+                              <HistoryImportEntry snapshot={snapshot} workspaceId={choice.workspaceId} phone={phone} onOpen={choose} />
+                            </div>
+                          )}
+                        </>
+                      }>
                       <div className="workbench-home-composer" data-backdrop-clear="">
                         {/* On a phone the input keeps to the foot, and the count line stands over it. */}
                         {phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
@@ -1189,13 +1205,7 @@ export function AppShell({
                           <SessionComposer key={shell.startRevision} shell={shell} home />
                         </AttachmentDropTarget.Provider>
                       </div>
-                      {!phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
-                      {!submission.fork && !shell.creator && (
-                        <div className="workbench-home-history">
-                          <HistoryImportEntry snapshot={snapshot} workspaceId={choice.workspaceId} phone={phone} onOpen={choose} />
-                        </div>
-                      )}
-                    </div>
+                    </StartColumn>
                   </section>
                 )}
                 {/* 看板 covers 对话 between the title row and the status bar; 对话 stays mounted, hidden and inert, under it. */}
@@ -1207,7 +1217,12 @@ export function AppShell({
                 )}
                 {(shell.keepBoard || shell.itemReturn) && <BoardSurface shell={shell} />}
               </OnStage>
-              {!layer && !phone && !sidebarInView && <div className="computer-feedback-float">{computerFeedback}</div>}
+              {!layer && !phone && !sidebarInView && (
+                <div className="computer-feedback-float">
+                  {ssh.minimized}
+                  {computerFeedback}
+                </div>
+              )}
               {hasConnectionStrip && <WorkbenchConnection shell={shell} inert={drawer.open || !!settings} />}
               <OnStage away={offStage}>
                 {(agentsActive || retainAgents) && (
@@ -1328,7 +1343,8 @@ export function AppShell({
                   onClose={() => setRoomProject(undefined)}
                   onCreated={id => {
                     setRoomProject(undefined)
-                    shell.openAgentRoom(id)
+                    if (route.projectId === roomProject) shell.leaving.openAgentRoom(id)
+                    else shell.openAgentRoom(id)
                   }}
                 />
               )}
@@ -1401,7 +1417,9 @@ export function AppShell({
             : undefined
         }>
         <ReferenceDrag.Provider value={referenceDrag.channel}>
-          <ProjectShortcutsProvider value={shortcuts} current={shell.remoteStageActive ? undefined : route.projectId}>
+          <ProjectShortcutsProvider
+            value={shortcuts}
+            current={shell.givenWay?.marketplace || shell.givenWay?.app ? undefined : route.projectId}>
             <ProjectTreeContext.Provider value={tree}>
               <ProjectTransferProvider shell={shell}>
                 <WorkHistory shell={shell}>
@@ -1418,6 +1436,8 @@ export function AppShell({
   return (
     <div
       className="shell-stack"
+      data-rail={shell.workbenchRail ? '' : undefined}
+      data-lights={lights ? '' : undefined}
       data-connection-strip={hasConnectionStrip ? '' : undefined}
       data-resizing={sidebarDrag !== null && !sidebarSnapping ? '' : undefined}
       data-folding={folding ? '' : undefined}

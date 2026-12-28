@@ -22,8 +22,7 @@ const COPY = defineCopy(
   {
     sectionTitle: '手机推送',
     sectionMeta: '本机生效',
-    sectionCaption:
-      '手机锁屏或离开 App 超过 30 秒后，中继通道会自动休眠省电；完成、异常与审批提醒通过上述推送通道即时送达，无需保持后台长连接。',
+    sectionTip: '手机锁屏或离开 App 超过 30 秒后，中继通道会自动休眠省电；完成、异常与审批提醒通过推送通道即时送达，无需保持后台长连接。',
     apnsTitle: 'Apple 锁屏推送',
     apnsViaDirect: '本机密钥',
     apnsViaBridge: '经中继',
@@ -113,8 +112,8 @@ const COPY = defineCopy(
   {
     sectionTitle: 'Phone push',
     sectionMeta: 'This Mac',
-    sectionCaption:
-      'When your phone leaves the app for over 30 s, the relay tunnel sleeps to save battery and completion, failure, and approval alerts arrive via the push channels above.',
+    sectionTip:
+      'When your phone leaves the app for over 30 s, the relay tunnel sleeps to save battery and completion, failure, and approval alerts arrive via push channels.',
     apnsTitle: 'Apple lock-screen push',
     apnsViaDirect: 'Key on this Mac',
     apnsViaBridge: 'Via relay',
@@ -455,7 +454,8 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
   }
 
   const apnsDescription = () => {
-    if (!apns || apns.state === 'not-configured') return COPY.apnsNotConfigured
+    // 未配置 stands at the row's end; what to use instead is the row's tip.
+    if (!apns || apns.state === 'not-configured') return undefined
     if (apns.state === 'unusable') return COPY.apnsUnusable
     const via = apns.mode === 'relay-bridge' ? (apns.automatic ? COPY.apnsViaAutomatic : COPY.apnsViaBridge) : COPY.apnsViaDirect
     const environment = apns.file?.mode === 'direct' ? COPY.environmentLabels[apns.file.environment] : undefined
@@ -561,18 +561,14 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
 
   return (
     <>
-      <SettingsGroup
-        title={COPY.sectionTitle}
-        anchor="mobile-push"
-        meta={COPY.sectionMeta}
-        caption={COPY.sectionCaption}
-        captionIcon="info">
+      <SettingsGroup title={COPY.sectionTitle} anchor="mobile-push" meta={COPY.sectionMeta} tip={COPY.sectionTip}>
         <div className="push-channel-row" data-testid="push-apns-row">
           <SettingsRow
             leading={<IconTile icon={Smartphone} />}
             title={COPY.apnsTitle}
             record
             description={apnsDescription()}
+            tip={!apns || apns.state === 'not-configured' ? COPY.apnsNotConfigured : undefined}
             trailing={
               <span className="push-channel-actions">
                 <StatusWord tone={apns?.state === 'unusable' ? 'warn' : 'neutral'}>
@@ -603,7 +599,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
             leading={<IconTile icon={Bell} />}
             title={COPY.noChannels}
             record
-            description={COPY.noChannelsHint}
+            tip={COPY.noChannelsHint}
             trailing={
               <Button size="sm" icon={Plus} onClick={openCreate}>
                 {COPY.addChannel}
@@ -994,7 +990,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
             <SwitchRow
               className="settings-row"
               title={COPY.includeTitle}
-              description={COPY.includeTitleDetail}
+              tooltip={COPY.includeTitleDetail}
               checked={form.includeTitle}
               disabled={saving}
               onCheckedChange={includeTitle => setForm(current => ({ ...current, includeTitle }))}
@@ -1002,7 +998,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
             <SwitchRow
               className="settings-row"
               title={COPY.allowPrivate}
-              description={COPY.allowPrivateDetail}
+              tooltip={COPY.allowPrivateDetail}
               checked={form.allowPrivate}
               disabled={saving}
               onCheckedChange={allowPrivate => setForm(current => ({ ...current, allowPrivate }))}

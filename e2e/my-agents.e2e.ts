@@ -17,9 +17,11 @@ import {
   openSession,
   reachable,
   settleShell,
+  showSidebarSpace,
 } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
+import { homeInput } from './helpers/workbench.ts'
 
 const OUT = 'test-results/my-agents'
 
@@ -93,6 +95,17 @@ const place = (page: Page, name: 'Code' | '我的 Agent') =>
 const openAgentHome = async (page: Page) => {
   await place(page, '我的 Agent').click()
   await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
+}
+/**
+ * ⇧⌘1 and ⇧⌘2 move the page to the other place, not only the list. Two frames later the focus lands on that place's
+ * first action (both places have one, so by name), and a test that moves the focus on must wait for it.
+ */
+const goByKey = async (page: Page, name: 'Code' | '我的 Agent') => {
+  await page.keyboard.press(name === 'Code' ? 'Meta+Shift+Digit1' : 'Meta+Shift+Digit2')
+  await expect.poll(() => place(page, name).getAttribute('aria-checked')).toBe('true')
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
+    .toBe(name === 'Code' ? '新建会话' : '总览')
 }
 /** 我的 Agent's list in the sidebar. */
 const agentsNav = (page: Page) => page.getByRole('navigation', { name: '我的 Agent', exact: true })
@@ -530,12 +543,44 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     expect(await place(page, 'Code').locator('.space-dot').count()).toBe(0)
     await page.screenshot({ path: `${OUT}/waiting-dot-1440.png` })
     await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
-    const shut = page.locator('.titlebar').getByRole('group', { name: 'Code 与我的 Agent' })
-    await expect.poll(() => shut.getByRole('button', { name: '我的 Agent', exact: true }).locator('.space-dot').count()).toBe(1)
-    await shut.getByRole('button', { name: '我的 Agent', exact: true }).click()
-    await expect.poll(() => shut.getByRole('button', { name: '我的 Agent', exact: true }).getAttribute('aria-pressed')).toBe('true')
+    // The rail stays when its list is shut: it keeps the way to both places, and the dot, in sight.
+    const listState = () => page.locator('.app-shell').getAttribute('data-sidebar')
+    await expect.poll(listState).toBe('collapsed')
+    await settleShell(page)
+    await reachable(place(page, 'Code'))
+    await reachable(place(page, '我的 Agent'))
+    expect(await place(page, '我的 Agent').locator('.space-dot').filter({ visible: true }).count()).toBe(1)
+    expect(await place(page, 'Code').locator('.space-dot').count()).toBe(0)
     await page.screenshot({ path: `${OUT}/shut-1440.png` })
+    // Choosing a place there opens its list, and the dot goes from the place shown.
+    await place(page, '我的 Agent').click()
+    await expect.poll(listState).not.toBe('collapsed')
+    await expect.poll(() => place(page, '我的 Agent').getAttribute('aria-checked')).toBe('true')
+    await agentRow(page, agent.id).waitFor()
+    expect(await place(page, '我的 Agent').locator('.space-dot').count()).toBe(0)
+    // The classic layout has no rail: with its sidebar shut, the title row keeps the two places and the same dot.
+    const classicLayout = async (on: boolean) => {
+      await page.evaluate(classicNavigation => {
+        const saved = JSON.parse(localStorage.getItem('latch.preferences') ?? '{}') as Record<string, unknown>
+        localStorage.setItem('latch.preferences', JSON.stringify({ ...saved, classicNavigation }))
+      }, on)
+      await page.reload()
+      await connected(page)
+      await expect.poll(() => page.locator('.work-rail').count()).toBe(on ? 0 : 1)
+    }
+    await page.keyboard.press('Meta+Shift+Digit1')
+    await expect.poll(() => place(page, 'Code').getAttribute('aria-checked')).toBe('true')
+    await classicLayout(true)
+    await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
+    const shut = page.locator('.titlebar').getByRole('group', { name: 'Code 与我的 Agent' })
+    const shutAgents = shut.getByRole('button', { name: '我的 Agent', exact: true })
+    await expect.poll(() => shutAgents.locator('.space-dot').count()).toBe(1)
+    await shutAgents.click()
+    await expect.poll(() => shutAgents.getAttribute('aria-pressed')).toBe('true')
+    await settleShell(page)
+    await page.screenshot({ path: `${OUT}/shut-classic-1440.png` })
     await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
+    await classicLayout(false)
     await page.keyboard.press('Meta+Shift+Digit1')
     await expect.poll(() => place(page, 'Code').getAttribute('aria-checked')).toBe('true')
     await page.keyboard.press('Meta+Shift+Digit2')
@@ -584,10 +629,15 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
       })
     const retryAgent = await fresh('核对助手')
     await expect.poll(() => agentRow(page, retryAgent.id).count()).toBe(1)
-    // 新会话 opens the most recently used Agent's chat. From 总览, the sidebar opens another Agent's chat.
+    // 新会话 opens the direct session's input from this place too, ready to type. From 总览, the sidebar opens another
+    // Agent's chat.
     await page.keyboard.press('Alt+KeyN')
-    await page.locator('.agent-frame').filter({ visible: true }).first().waitFor()
-    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    await homeInput(page).waitFor()
+    await expect.poll(() => homeInput(page).evaluate(input => input.contains(document.activeElement))).toBe(true)
+    expect(await page.locator('.agents-page').filter({ visible: true }).count()).toBe(0)
+    expect(await page.locator('.agent-frame').filter({ visible: true }).count()).toBe(0)
+    await expect.poll(() => place(page, 'Code').getAttribute('aria-checked')).toBe('true')
+    await openAgentHome(page)
     await expect.poll(() => page.locator('.agents-page').getAttribute('data-view')).toBe('home')
     await agentRow(page, retryAgent.id).click()
     const retryInput = page.getByRole('textbox', { name: '给核对助手发消息', exact: true })
@@ -1249,7 +1299,8 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     const childId = child.targetSessionId!
     await expect.poll(async () => (await owner.json<AppSnapshot>('snapshot')).approvals.some(item => item.sessionId === childId)).toBe(true)
     const childApproval = await approvalOf(childId)
-    const notice = page.locator(`[data-delegated-session="${childId}"]`).filter({ visible: true })
+    // The 运行中 row of the same session carries the attribute too; the approval is on the request row.
+    const notice = page.locator(`.agent-request-row[data-delegated-session="${childId}"]`).filter({ visible: true })
     await notice.waitFor()
     expect(await notice.innerText()).toContain('小满派出的任务')
     const requestTitle = notice.locator('.agent-request-title')
@@ -2043,7 +2094,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     const deviceId = await fullScopeBrowser(page, host, owner, '待办回访')
     const listPage = page.locator('.agents-page')
     expect(await listPage.count()).toBe(0)
-    await place(page, '我的 Agent').click()
+    await openAgentHome(page)
     const group = page.getByRole('group', { name: '建议跟进' })
     const open = group.getByRole('button', { name: /查看待办/u })
     await open.waitFor()
@@ -2055,8 +2106,14 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     const undo = group.getByRole('button', { name: '撤销' })
     await expect.poll(() => undo.evaluate(el => el === document.activeElement)).toBe(true)
     expect(await open.count()).toBe(0)
+    // Browsing the other list keeps 总览 on stage.
     await place(page, 'Code').click()
-    await place(page, '我的 Agent').click()
+    await expect.poll(() => place(page, 'Code').getAttribute('aria-checked')).toBe('true')
+    expect(await undo.isVisible()).toBe(true)
+    // Leaving it for Code and coming back keeps the suggestion dismissed.
+    await goByKey(page, 'Code')
+    await expect.poll(() => listPage.evaluate(el => el.matches('[hidden][inert]'))).toBe(true)
+    await goByKey(page, '我的 Agent')
     await undo.waitFor()
     expect(await open.count()).toBe(0)
     await undo.press('Enter')
@@ -2147,9 +2204,9 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
       return el.scrollTop
     })
     expect(scrollAt).toBeGreaterThan(0)
-    await place(page, 'Code').click()
+    await goByKey(page, 'Code')
     await expect.poll(() => listPage.evaluate(el => el.matches('[hidden][inert]'))).toBe(true)
-    await place(page, '我的 Agent').click()
+    await goByKey(page, '我的 Agent')
     await fullRoster.waitFor()
     await settleShell(page)
     expect(await overviewArea.evaluate(el => el.scrollTop)).toBeCloseTo(scrollAt, 0)
@@ -2286,7 +2343,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     const reader = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', hasTouch: true })
     reader.setDefaultTimeout(10_000)
     const readerId = await fullScopeBrowser(reader, host, owner, '只读操作')
-    await place(reader, '我的 Agent').click()
+    await openAgentHome(reader)
     await reader.setViewportSize({ width: 820, height: 1024 })
     await settleShell(reader)
     const tabletFollow = reader.getByRole('button', { name: '起草跟进', exact: true })
@@ -2323,7 +2380,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     await owner.json(`devices/${readerId}`, { method: 'PATCH', body: { scopes: ['view'] } })
     await reader.reload()
     await connected(reader)
-    await place(reader, '我的 Agent').click()
+    await showSidebarSpace(reader, 'Agent 与聊天室')
     await agentsNav(reader).getByRole('button', { name: '更多操作：专业 Reviewer', exact: true }).press('Enter')
     expect(await reader.getByRole('button', { name: '起草跟进' }).count()).toBe(0)
     const readOnlyMenu = reader.getByRole('menu', { name: '专业 Reviewer 的操作', exact: true })
@@ -2353,7 +2410,7 @@ it('reviews a weekday template directly from chat without scheduling or sending 
     const page = await context.newPage()
     page.setDefaultTimeout(10_000)
     await fullScopeBrowser(page, host, owner, '模板定时')
-    await place(page, '我的 Agent').click()
+    await openAgentHome(page)
     await page.locator('[data-onboard-template="standup"]:visible').click()
     await page.getByRole('button', { name: '创建并开始对话', exact: true }).click()
     const open = page.locator('[data-opening-schedule]')
@@ -2710,7 +2767,8 @@ it('collapses and expands the 我的 Agent 置顶 dock and persists across reloa
     // Reloading preserves the collapsed preference per host + device.
     await page.reload()
     await connected(page)
-    await place(page, '我的 Agent').click()
+    // The list comes back as the one being browsed; pressing its place again would shut it.
+    await showSidebarSpace(page, 'Agent 与聊天室')
     await toggleBtn.waitFor()
     expect(await toggleBtn.getAttribute('aria-expanded')).toBe('false')
     expect(await pinsSection.getAttribute('data-folded')).toBe('')
@@ -2787,22 +2845,43 @@ it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & key
     const pinsSection = agentsNav(page).locator('.unified-pins-section')
     const grid = pinsSection.locator('.unified-pins-grid')
     await grid.waitFor()
-    // At default 264px sidebar: 4 columns, showing first 4 pins + expand toggle for all 6.
-    await expect.poll(() => grid.getAttribute('data-cols')).toBe('4')
-    await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(4)
+    // The rail takes 50px of the 264px sidebar, so the dock has room for 3 columns, each tile at least 56px wide. It shows
+    // the first 3 pins and the toggle for all 6.
+    const sidebar = page.locator('#session-navigation')
+    const widthOf = async (locator: Locator) => Math.round((await locator.boundingBox())!.width)
+    const narrowestPin = () =>
+      grid.locator('.unified-pin-btn').evaluateAll(pins => Math.min(...pins.map(pin => pin.getBoundingClientRect().width)))
+    await settleShell(page)
+    expect(await widthOf(sidebar)).toBe(264)
+    expect(await widthOf(page.locator('.work-rail'))).toBe(50)
+    await expect.poll(() => grid.getAttribute('data-cols')).toBe('3')
+    await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(3)
+    expect(await narrowestPin()).toBeGreaterThanOrEqual(56)
     await pinsSection.locator('.unified-pins-toggle').waitFor({ state: 'visible' })
     await page.screenshot({ path: `${OUT}/agent-pins-sidebar-default-light.png`, animations: 'disabled' })
 
-    // Drag the sidebar handle wider to ~390px: columns grow to 6, revealing all 6 pins on one row and removing the overflow toggle.
+    // Drag the sidebar handle wider: 5 columns at 394px, then 6 at 444px, which puts all 6 pins on one row and removes the
+    // overflow toggle.
     const sidebarHandle = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
-    const sbBox = (await sidebarHandle.boundingBox())!
-    await page.mouse.move(sbBox.x + sbBox.width / 2, sbBox.y + sbBox.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(sbBox.x + sbBox.width / 2 + 130, sbBox.y + sbBox.height / 2, { steps: 6 })
-    await page.mouse.up()
+    const widen = async (by: number) => {
+      const box = (await sidebarHandle.boundingBox())!
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width / 2 + by, box.y + box.height / 2, { steps: 6 })
+      await page.mouse.up()
+    }
+    await widen(130)
+    await expect.poll(() => widthOf(sidebar)).toBe(394)
+    await expect.poll(() => grid.getAttribute('data-cols')).toBe('5')
+    await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(5)
+    expect(await narrowestPin()).toBeGreaterThanOrEqual(56)
+    await pinsSection.locator('.unified-pins-toggle').waitFor({ state: 'visible' })
 
+    await widen(50)
+    await expect.poll(() => widthOf(sidebar)).toBe(444)
     await expect.poll(() => grid.getAttribute('data-cols')).toBe('6')
     await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(6)
+    expect(await narrowestPin()).toBeGreaterThanOrEqual(56)
     await expect.poll(() => pinsSection.locator('.unified-pins-toggle').count()).toBe(0)
     await page.screenshot({ path: `${OUT}/agent-pins-sidebar-wide-light.png`, animations: 'disabled' })
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -2842,7 +2921,7 @@ it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & key
     // Reloading preserves the dragged pin order.
     await page.reload()
     await connected(page)
-    await place(page, '我的 Agent').click()
+    await showSidebarSpace(page, 'Agent 与聊天室')
     await grid.waitFor()
     await expect.poll(pinLabels).toEqual(expectedAfterRightDrag)
 

@@ -516,7 +516,8 @@ describe('the input’s one entry and the start page’s headline', () => {
             .click()
         // With no project the headline asks plainly, and the small line under it opens the list.
         if (!(await headline.innerText()).startsWith('想做什么')) {
-          await headline.getByRole('button', { name: '不选项目直接开始', exact: true }).click()
+          await headline.getByRole('button', { name: /^项目：/u }).click()
+          await pick('不选项目')
         }
         await expect.poll(() => headline.locator('.home-headline-ask').innerText()).toBe('想做什么？')
         await headline.getByRole('button', { name: /^项目：/u }).click()
@@ -532,7 +533,8 @@ describe('the input’s one entry and the start page’s headline', () => {
         await name.click()
         await pick('northwind')
         await expect.poll(() => headline.locator('.home-headline-ask').innerText()).toMatch(/northwind/u)
-        await headline.getByRole('button', { name: '不选项目直接开始', exact: true }).click()
+        await name.click()
+        await pick('不选项目')
         await expect.poll(() => headline.locator('.home-headline-ask').innerText()).toBe('想做什么？')
         await headline.getByRole('button', { name: /^项目：/u }).waitFor()
         expect(await headline.innerText()).toContain('选一个项目')
@@ -541,6 +543,33 @@ describe('the input’s one entry and the start page’s headline', () => {
         // The skipped project is the draft's: the session starts in the Host's default folder.
         const input = page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })
         expect(await input.isVisible()).toBe(true)
+        if (width < 768) continue
+        // What comes and goes beside the input (the history entry under it, a notice or a longer headline over it) never moves it.
+        const box = () => page.locator('.workbench-home form.composer').boundingBox()
+        const history = page.locator('.workbench-home .history-entry')
+        const still = await box()
+        expect(still).not.toBeNull()
+        expect(await history.count()).toBe(0)
+        await headline.getByRole('button', { name: /^项目：/u }).click()
+        await pick('studio')
+        await history.waitFor()
+        expect(await box()).toEqual(still)
+        // A project that leaves under the draft: why, and the way to choose another.
+        const leaving = join(host.root, 'leaving')
+        await mkdir(leaving)
+        expect((await owner.addFolders({ paths: [leaving] })).ok).toBe(true)
+        const list = await owner.json<{ workspaces: Array<{ id: string; path: string }> }>('workspaces')
+        const left = list.workspaces.find(item => item.path.endsWith('/leaving'))!.id
+        await name.click()
+        await pick('leaving')
+        await expect.poll(() => headline.locator('.home-headline-ask').innerText()).toMatch(/leaving/u)
+        await input.fill('项目离开后仍在原处的草稿')
+        expect(await box()).toEqual(still)
+        expect((await owner.request('workspaces/' + left, { method: 'DELETE' })).ok).toBe(true)
+        await page.locator('.workbench-home').locator('.ui-notice-text', { hasText: '原项目已移除或暂时不可用' }).waitFor()
+        await history.waitFor({ state: 'detached' })
+        expect(await box()).toEqual(still)
+        await shot(page, `headline-left-${width}-${theme}`)
       } finally {
         await page.context().close()
       }

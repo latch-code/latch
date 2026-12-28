@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { LaptopGlyph, MenuFooterLink, StatusWord, Tooltip, ValuePicker } from '@latch-code/ui'
+import { LaptopGlyph, LiveDot, MenuFooterLink, StatusWord, Tooltip, ValuePicker } from '@latch-code/ui'
 import { needsOwnWindow, type ComputerSummary } from '@latch-code/protocol'
 import { computerState, startComputers, useComputers } from '../core/computers.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
@@ -36,27 +36,27 @@ export function carriedStartDraft(draftText: string | undefined): { carried?: st
 /** Main names this Mac 「这台 Mac」 until its Host reports a name (apps/desktop/src/computers.cjs). */
 const UNNAMED_LOCAL = '这台 Mac'
 
-/** One computer as a choice with how it stands; 这台 Mac has its real name on hover. */
+/** One computer as a choice: the dot of a live connection, words only where it has none; 这台 Mac has its real name on hover. */
 export function startComputerOption(computer: ComputerSummary) {
   const state = computerState(computer).text
+  const online = computer.state === 'online'
+  const media = <LiveDot live={online} {...(online ? { label: state } : {})} />
   if (computer.local)
     return {
       value: computer.hostId,
       label: computerLabel(true),
-      description: state,
+      media,
+      ...(online ? {} : { description: state }),
       ...(computer.name && computer.name !== UNNAMED_LOCAL && computer.name !== computerLabel(true) ? { hint: computer.name } : {}),
     }
   // A computer that does not answer is disabled, and its reason line already says how it stands.
-  return {
-    value: computer.hostId,
-    label: computer.name,
-    ...(computer.state === 'online' ? { description: state } : { disabledReason: state }),
-  }
+  return { value: computer.hostId, label: computer.name, media, ...(online ? {} : { disabledReason: state }) }
 }
 
 /**
- * 电脑 on the start screen, before 项目: always present in this Mac's window (with 添加电脑… at the foot of the list), and in
- * another computer's own window while this Mac can be chosen. Choosing another goes to that computer's start screen,
+ * 电脑 on the start screen, before 项目, where there is a choice: in this Mac's window with a second computer (and
+ * 添加电脑… at the foot of the list), and in another computer's own window while this Mac can be chosen. With one computer
+ * the way to add another is the computer menu's and settings'. Choosing another goes to that computer's start screen,
  * carrying plain-text `draftText` across (attachments live on this Host and stay behind).
  */
 export function StartComputer({
@@ -83,7 +83,7 @@ export function StartComputer({
   const [switching, setSwitching] = useState(false)
   const canAdd = Boolean(api?.add && onAddComputer)
   const computers = startComputers(view, { current: hostId, canAdd, ownWindow: currentShell()?.remote === true })
-  if ((!api?.start && !onSelectInline) || !hostId || computers.length === 0) return null
+  if ((!api?.start && !onSelectInline) || !hostId || computers.length < 2) return null
   const fail = (code: string) => {
     setFailed(code || 'computer-switch-failed')
   }

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AGENT_ROOM_LIMITS,
@@ -52,7 +53,7 @@ import {
 } from '../src/agent-rooms.ts'
 import { HarnessHub } from '../src/hub.ts'
 import { SessionObservations } from '../src/session-observations.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const SLOW = { timeout: 25_000 }
 const hosts: TestHost[] = []
@@ -71,8 +72,8 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function setupStopRoom(withPeer = false) {
-  const host = await startTestHost({ demo: true })
+async function setupStopRoom(withPeer = false, options: TestHostOptions = {}) {
+  const host = await startTestHost({ demo: true, ...options })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
   const create = async (name: string) => {
@@ -99,7 +100,26 @@ async function setupStopRoom(withPeer = false) {
   const stop = () => owner.request(`${path}/control`, stopRequest())
   const stopMember = () => owner.json<AgentRoomDetail>(`${path}/control`, stopRequest())
   const untilDetached = () => expect.poll(async () => (await read()).room.activeSpeakers ?? []).toEqual([])
-  return { bridge: host.host.bridge, owner, agentId, roomId: room.room.id, read, post, stop, stopMember, untilDetached }
+  return { host, bridge: host.host.bridge, owner, agentId, roomId: room.room.id, read, post, stop, stopMember, untilDetached }
+}
+
+/** A member has answered and the Host is about to write the reply: held where it reads what the finished turn changed. */
+async function setupUnrecordedReply(options: TestHostOptions = {}) {
+  const room = await setupStopRoom(false, options)
+  const held = deferred()
+  const release = deferred()
+  const read = room.bridge.detailSummary.bind(room.bridge)
+  vi.spyOn(room.bridge, 'detailSummary').mockImplementation(async id => {
+    const summary = await read(id)
+    if (summary.status === 'idle') {
+      held.resolve()
+      await release.promise
+    }
+    return summary
+  })
+  await room.post('请检查')
+  await held.promise
+  return { ...room, release: release.resolve, folder: join(room.host.dataDir, 'agents', 'rooms') }
 }
 
 async function waitFor<T>(fn: () => Promise<T | undefined>, timeoutMs = 12_000): Promise<T> {
@@ -2957,6 +2977,65 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(toolFlip.summaryChanged).toBe(false)
     const settledFlip = observations.observe({ ...baseTask, status: 'idle', live: undefined }, [], facts, 3)
     expect(settledFlip.summaryChanged).toBe(true)
+  })
+
+  it('closes only after a finished reply is written to its room', SLOW, async () => {
+    const { host, roomId, release, folder } = await setupUnrecordedReply()
+    const closing = host.host.close().then(() => 'closed')
+    try {
+      expect(await Promise.race([closing, delay(500, 'waiting')])).toBe('waiting')
+    } finally {
+      release()
+      await closing
+    }
+    const saved = JSON.parse(await readFile(join(folder, `${roomId}.json`), 'utf8')) as AgentRoomRecord
+    expect(saved.messages.at(-1)).toMatchObject({ author: { kind: 'agent' }, status: 'completed' })
+  })
+
+  it('closes only after a member start under way has ended', SLOW, async () => {
+    const { host, bridge, post } = await setupStopRoom()
+    const held = deferred()
+    const release = deferred()
+    const create = bridge.createTask.bind(bridge)
+    let started: string | undefined
+    vi.spyOn(bridge, 'createTask').mockImplementationOnce(async input => {
+      held.resolve()
+      await release.promise
+      return create(input).finally(() => {
+        started = 'ended'
+      })
+    })
+    await post('请检查')
+    await held.promise
+    const closing = host.host.close().then(() => 'closed')
+    try {
+      expect(await Promise.race([closing, delay(500, 'waiting')])).toBe('waiting')
+    } finally {
+      release.resolve()
+      await closing
+    }
+    expect(started).toBe('ended')
+  })
+
+  it.each(['deleted room', 'failed write'] as const)('settles a reply that cannot be recorded: %s', SLOW, async cause => {
+    const lines: string[] = []
+    const { host, owner, roomId, read, release, folder } = await setupUnrecordedReply({ log: line => lines.push(line) })
+    const reports = () => lines.filter(line => line.includes('聊天室的回应没有记录'))
+    if (cause === 'deleted room') {
+      expect((await owner.request(`agent-rooms/${roomId}`, { method: 'DELETE' })).ok).toBe(true)
+      release()
+      await host.host.close()
+      expect(reports()).toEqual([])
+      expect(existsSync(join(folder, `${roomId}.json`))).toBe(false)
+      return
+    }
+    await rm(folder, { recursive: true })
+    await writeFile(folder, '')
+    release()
+    await expect.poll(reports).toHaveLength(1)
+    // The Host goes on: once the folder can be written again, the room says that this reply's outcome is unknown.
+    await rm(folder)
+    expect((await read()).messages.at(-1)?.status).toBe('unknown')
   })
 
   it.each(['before', 'after'] as const)(

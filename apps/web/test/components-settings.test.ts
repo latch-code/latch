@@ -26,6 +26,8 @@ import { licenseKind } from '../src/core/harnessPresetCopy.ts'
 import { PresetGrid, protocolChoices, ProviderAddForm } from '../src/settings/ProvidersSettings.tsx'
 import { ProviderSetupPanel } from '../src/components/SetupPanels.tsx'
 import { SERVICE_FORM } from '../src/core/providerSetup.ts'
+import { SettingsGroup } from '../src/settings/common.tsx'
+import { NotificationSwitches } from '../src/settings/NotificationSettings.tsx'
 import { ProjectRow } from '../src/settings/WorkspacesSettings.tsx'
 
 const noop = () => {}
@@ -48,6 +50,33 @@ describe('about', () => {
   it('says when this Mac cannot confirm, and is quiet when it can', () => {
     expect(render(snapshot({ status: 'unavailable', message: '确认组件已变化' }))).toContain('确认组件已变化')
     expect(render(snapshot({ status: 'available' }))).not.toContain('暂时不能确认')
+  })
+})
+
+describe('explanations', () => {
+  it('puts what a group is about on its heading, reachable by the keyboard, and never on a line', () => {
+    const group = (tip?: string) =>
+      renderToStaticMarkup(createElement(SettingsGroup, { title: '请求头', children: null, ...(tip ? { tip } : {}) }))
+    const html = group('值只存在这台 Mac 上')
+    expect(html).toMatch(/<h3[^>]* tabindex="0"[^>]*>请求头<\/h3>/iu)
+    expect(html).toContain('值只存在这台 Mac 上')
+    expect(html).not.toContain('settings-caption')
+    expect(group()).not.toMatch(/tabindex/iu)
+  })
+
+  it('says what each notification switch covers in its tooltip, with where a browser shows them', () => {
+    const switches = (tooltip?: string) =>
+      renderToStaticMarkup(
+        createElement(NotificationSwitches, {
+          value: { approval: true, completion: true, failure: true, title: false, sound: true },
+          disabled: false,
+          tooltip,
+          onChange: noop,
+        }),
+      )
+    expect(switches()).not.toContain('ui-switch-row-description')
+    expect(switches()).toContain('审批、方案确认、提问与阻塞')
+    expect(switches('标签页保持打开时有效')).toContain('审批、方案确认、提问与阻塞。标签页保持打开时有效')
   })
 })
 
@@ -83,6 +112,13 @@ describe('engine rows', () => {
     expect(altered).toContain('未验证的定义')
     expect(altered).toContain('/tmp/other --flag')
     expect(altered).not.toContain('预设的说明')
+  })
+
+  it('says nothing about a harness that works, and one word about one that does not', () => {
+    expect(row(agent({}))).not.toContain('service-status')
+    expect(words(row(agent({ enabled: false })))).toContain('已停用')
+    const update = { current: '1.0.0', latest: '1.1.0' }
+    expect(words(row(agent({ detected: { found: true, update } as AgentSettings['detected'] })))).toContain('有新版本')
   })
 
   it('names the plugin a definition was added from, by its ID once the plugin is gone', () => {

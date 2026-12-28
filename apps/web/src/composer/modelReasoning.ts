@@ -1,5 +1,4 @@
 import type { ModelRef, ProviderKind, SessionConfigOption } from '@latch-code/protocol'
-import type { Brief } from '../core/securityCopy.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { ConfigUnknownState } from './Composer.tsx'
 import { currentShell } from '../core/shell.ts'
@@ -14,7 +13,6 @@ export const REASONING_COPY = defineCopy(
     noLevels: '这个模型没有思考档位',
     harnessDefault: (harness: string) => `用 ${harness} 的默认值`,
     serviceDefault: '用模型服务的默认值',
-    builtinNote: { label: '用模型默认值', detail: '可以在 设置 › 模型服务 里为它选择。' } satisfies Brief,
     resetTo: (name: string) => `撤销切换，继续使用 ${name}`,
     reset: '撤销切换',
   },
@@ -26,7 +24,6 @@ export const REASONING_COPY = defineCopy(
     noLevels: 'This model has no thinking levels',
     harnessDefault: (harness: string) => `Use the default from ${harness}`,
     serviceDefault: 'Use the model service default',
-    builtinNote: { label: 'Model default', detail: 'Choose a level in Settings › Model services.' },
     resetTo: (name: string) => `Undo switch and keep using ${name}`,
     reset: 'Undo switch',
   },

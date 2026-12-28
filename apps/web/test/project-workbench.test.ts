@@ -38,7 +38,7 @@ import {
   readyInProject,
 } from '../src/core/notificationCenter.ts'
 import { otherComputerLists } from '../src/core/computers.ts'
-import { cardsInProject, projectReferences, projectUpdates } from '../src/shell/projectCards.ts'
+import { cardsInProject, projectItemOf, projectReferences, projectUpdates } from '../src/shell/projectCards.ts'
 import { projectActors, projectAssignments, projectMatches, projectStages } from '../src/shell/projectTaskFilter.ts'
 import { shareProjectBranches } from '../src/components/projectTree.ts'
 import { resolvePins } from '../src/components/ProjectPins.tsx'
@@ -479,6 +479,50 @@ describe('task ownership and project attention', () => {
     const next = { ...state, handoffs: [...state.handoffs!, { ...state.handoffs![1], id: 'new', targetSessionId: 'worker' }] }
     expect(projectActors(next, 'web', cards).get('worker')?.dispatcher).toBeUndefined()
     expect(projectActors({ ...state, projectCoordinators: [] }, 'web', cards).get('worker')?.dispatcher).toBeUndefined()
+  })
+  it('leads a session to its item only while the page of its own saved project lists that item', () => {
+    const now = Date.parse(time)
+    const old = '2026-12-01T12:00:00Z'
+    const catalog = {
+      harnesses: [],
+      providers: [],
+      defaults: { harnessId: 'standard', mode: 'agent', workspaceId: 'web' },
+      features: { workItems: true },
+      workspaces: [
+        { id: 'default', name: 'Default', path: '/tmp' },
+        { id: 'web', name: 'Web', path: '/web' },
+      ],
+    } as unknown as NonNullable<AppSnapshot['catalog']>
+    const rows = [
+      task('current', 'web'),
+      task('past', 'web', { updatedAt: old }),
+      task('loose', 'web'),
+      task('gone', 'removed'),
+      task('plain', 'default'),
+    ]
+    const state = snapshot(rows, {
+      catalog,
+      items: [
+        item('open', 'web', ['current'], 'done'),
+        { ...item('finished', 'web', ['past'], 'done'), updatedAt: old },
+        item('lost', 'removed', ['gone'], 'running'),
+        item('folder', 'default', ['plain'], 'running'),
+      ],
+    })
+    const find = (id: string, from = state) =>
+      projectItemOf(
+        from,
+        rows.find(row => row.id === id),
+        now,
+      )
+    expect(find('current')).toEqual({ projectId: 'web', itemId: 'open' })
+    // The same card leaves the page after a week. Work that is not finished stays, however old it is.
+    expect(find('past')).toBeUndefined()
+    expect(find('past', { ...state, items: [{ ...item('finished', 'web', ['past'], 'deliver'), updatedAt: old }] })?.itemId).toBe(
+      'finished',
+    )
+    for (const id of ['loose', 'gone', 'plain', 'unlisted']) expect(find(id)).toBeUndefined()
+    expect(find('current', { ...state, catalog: { ...catalog, features: {} } })).toBeUndefined()
   })
   it('counts only accepted room tasks and uses the last transition for the recent completion window', () => {
     const state = snapshot([])

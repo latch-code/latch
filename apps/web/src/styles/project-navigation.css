@@ -238,6 +238,12 @@
   flex: none;
   color: var(--muted);
 }
+/* Between an Agent's rows it starts where they start and is no taller than its line. */
+.agent-project-heading > .phone-project-open {
+  height: 100%;
+  min-height: 0;
+  padding-inline: var(--sp-8);
+}
 .phone-group .project-child {
   min-height: 44px;
   font-size: var(--fs-ui);
@@ -608,7 +614,7 @@
 }
 
 @media (min-width: 768px) and (max-width: 1023.98px) {
-  .app-shell[data-entry='sessions'] .workbench-tablet-rail {
+  .app-shell:is([data-entry='sessions'], [data-remote-stage]) .workbench-tablet-rail {
     overflow-y: auto;
     scrollbar-width: none;
     gap: var(--sp-4);

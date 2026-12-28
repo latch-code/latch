@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { ArrowUp, Expand, X } from 'lucide-react'
 import { Button, IconButton, Modal, ResizeHandle, ValuePicker } from '@latch-code/ui'
 import type { CustomAgentSummary, TaskDetail, TaskSummary } from '@latch-code/protocol'
@@ -91,16 +91,19 @@ interface Props {
   peers: readonly CustomAgentSummary[]
   pick: (id: string) => void
   close: (restoreFocus?: boolean) => void
+  over: boolean
+  visit: number
 }
 
-export default function QuickChatPanel({ quick, check, shell, peer, peers, pick, close }: Props) {
+export default function QuickChatPanel({ quick, check, shell, peer, peers, pick, close, over, visit }: Props) {
   const { appShell, route, quickChatBeside, setQuickChatDock } = shell
   const stage = shell.windowWidth - shell.panelLeft
   const projectSide = shell.inlinePanelWidth
   // What the chat and the conversation share.
   const room = route.projectId ? stage - projectSide : shell.conversationWidth
   const docked =
-    !shell.phone
+    !over
+    && !shell.phone
     && !shell.layer
     // The project panel yields to a chat that is already docked, so its width before it does cannot undock the chat.
     && quickChatFits(route.projectId && quickChatBeside ? stage : room)
@@ -119,6 +122,11 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
     save: next => setPreference('quickChatWidth', next),
   })
   const initialFocus = useRef(true)
+  const frame = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    // The chat may already be open, with this Agent or another one, when a name asks for it.
+    if (visit && !shell.coarse) frame.current?.querySelector('textarea')?.focus({ preventScroll: true })
+  }, [visit, shell.coarse])
   useBackLayer(shell.phone, () => close())
   useLayoutEffect(() => {
     const host = appShell.current
@@ -184,10 +192,10 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
       && !shell.delegation.isBusy(peer.id)
       && (slot?.state === 'empty' || (ready && !shell.submission.isTargetBusy(`session:${ready.id}`)))
     ) {
-      shell.fillAgentDraft(peer.id, text, () => {
+      shell.leaving.fillAgentDraft(peer.id, text, () => {
         if (quick.revision() === revision) quick.edit(peer.id, '')
       })
-    } else shell.openMyAgent({ id: peer.id })
+    } else shell.leaving.openMyAgent({ id: peer.id })
   }
   const body = (
     <>
@@ -261,7 +269,7 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
     return (
       <Modal variant="page" label={C.title} onClose={() => close()} className="qc-sheet">
         <TransferDismiss.Provider value={() => close(false)}>
-          <div className="quick-chat" data-area="rightpane">
+          <div ref={frame as RefObject<HTMLDivElement | null>} className="quick-chat" data-area="rightpane">
             {body}
           </div>
         </TransferDismiss.Provider>
@@ -271,6 +279,7 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
     <>
       <ResizeHandle className="qc-resize" label={C.width} {...resize} onReset={() => setPreference('quickChatWidth', undefined)} />
       <aside
+        ref={frame}
         className="quick-chat qc-docked"
         aria-label={C.title}
         data-area="rightpane"

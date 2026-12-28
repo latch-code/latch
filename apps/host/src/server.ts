@@ -28904,7 +28904,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => reviewNotes.close(), timeoutMs: 5_000 },
             { run: () => sessionReviews.close(), timeoutMs: 5_000 },
             { run: () => agentRoomRoutes.close(), timeoutMs: 3_000 },
-            { run: () => agentRooms.flush(), timeoutMs: 5_000, again: true },
             { run: () => sessionFollows.close(), timeoutMs: 5_000, again: true },
             { run: () => cleanupReceipts.close(), timeoutMs: 5_000, again: true },
             { run: () => projectLedger.close(), timeoutMs: 5_000, again: true },
@@ -28958,6 +28957,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             },
             // The listeners are closed, so requests have stopped arriving; this drains the device writes they queued.
             { run: () => devices.close(), timeoutMs: 5_000 },
+            { run: () => agentRooms.flush(), timeoutMs: 5_000, again: true },
             { run: () => workItems.flush(), timeoutMs: 5_000, again: true },
             { run: () => discoveryRotation?.catch(() => {}) ?? Promise.resolve(), timeoutMs: 2_000 },
             { run: () => audit.close(), timeoutMs: 5_000 },

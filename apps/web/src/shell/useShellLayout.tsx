@@ -203,6 +203,8 @@ import { overlayDismissed } from '../escapeGrace.ts'
 import { toggleUsage } from '../usage/surface.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { SHELL_COPY } from './copy.ts'
+import { extendTrail, offeredOrigin, trailAt, type ReturnTrail, type TrailOrigin, type TrailStop } from './returnTrail.ts'
+import type { ProjectPlaces } from './projectPlace.ts'
 import { describeFailure } from '../core/securityCopy.ts'
 import { canEditPluginPackages, useIsRemoteManaged } from '../settings/pluginAssets.ts'
 
@@ -499,7 +501,9 @@ export function useShellLayout({
     codePlace.current = hasStart ? { start: true, ...(pageUnderMarket.projectId ? { projectId: pageUnderMarket.projectId } : {}) } : {}
   const homeShown = codePlace.current.start === true
   const homeProject = codePlace.current.projectId
-  const [workspaceVisit, setWorkspaceVisit] = useState<{ id: string; taskId: string; itemId: string } | undefined>(undefined)
+  /** The way back to a project page that was left through one of its own controls. */
+  const [trail, setTrail] = useState<ReturnTrail>()
+  const [projectPlaces] = useState((): ProjectPlaces => ({ left: new WeakMap() }))
   const preferences = usePreferences()
   /** 看板 is this Mac's. Another computer's workbench has only the page of a 待办 of its own, in the conversation's place. */
   const [itemShown, setItemShown] = useState(false)
@@ -711,7 +715,13 @@ export function useShellLayout({
   const sidebarColumn = !layer && (viewport === 'laptop' || viewport === 'desktop')
   const workbenchRail = sidebarColumn && !preferences.classicNavigation
   const railWidth = workbenchRail ? 50 : 0
-  const windowWidth = useWindowWidth() - (workbenchRail && !remoteStageActive && !board ? 8 : 0)
+  /** The window has the rail, whichever computer's workbench this is; a layer draws none of its own. */
+  const windowRail = layer ? frame?.rail === true : workbenchRail
+  /** What the window's frame leaves beside and below the stage (`--stage-gutter`). 看板 has no frame. */
+  const stageGutter = windowRail && (layer || !board) ? 8 : 0
+  /** The page that shapes the window's own parts. What this Mac keeps under another computer's workbench does not. */
+  const frameEntry = remoteStageActive ? 'sessions' : route.entry
+  const windowWidth = useWindowWidth() - stageGutter
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
   const [sidebarDrag, setSidebarDrag] = useState<{ collapsed: boolean } | null>(null)
@@ -924,16 +934,44 @@ export function useShellLayout({
       ? projectVisit
       : undefined
   const restoringProject = projectVisit?.phase === 'returning' && projectVisitAuthorized ? projectVisit : undefined
-  const workspaceReturn =
-    workspaceVisit && conversationVisible && workspaceVisit.taskId === selectedId
-      ? catalog?.workspaces.find(item => item.id === workspaceVisit.id)
-      : undefined
+  // 看板, 设置 and the market cover a place without leaving it: a trail ends only when another place is opened.
+  const inConversation = pageUnderMarket.entry === 'sessions' && !pageUnderMarket.start
+  const standsAt = ({ kind, id }: TrailStop) => {
+    if (kind === 'session') return inConversation && selectedId === id
+    if (kind === 'room') return pageUnderMarket.entry === 'agents' && pageUnderMarket.roomId === id
+    if (kind === 'schedules') return pageUnderMarket.entry === 'agents' && pageUnderMarket.schedules === true
+    if (pageUnderMarket.entry === 'agents') return pageUnderMarket.myAgent?.id === id
+    const chat = personalChat(snapshot, id)
+    return inConversation && ((chat?.state === 'ready' && chat.sessionId === selectedId) || acceptedDelegation?.owner === id)
+  }
+  const liveTrail = trail?.scope === sessionListScope && standsAt(trail.at) ? trail : undefined
+  const trailOrigin = offeredOrigin(liveTrail, phone, ({ kind, id }) =>
+    kind === 'project'
+      ? catalog?.workspaces.some(item => item.id === id && item.id !== 'default') === true
+      : kind === 'room'
+        ? projectWorkAllowed && snapshot.agentRooms?.some(room => room.id === id && !room.archived) === true
+        : kind === 'session'
+          ? snapshot.tasks.some(task => task.id === id)
+          : projectWorkAllowed && (kind === 'schedules' || !!findAgent(snapshot, id)),
+  )
+  // A session opened from a place on the trail has its own way back to that place, so the trail waits under it.
+  const trailWaits = !!projectReturn || !!restoringProject || !!mentionVisit
   useEffect(() => {
-    if (workspaceVisit && workspaceVisit.taskId !== selectedId) setWorkspaceVisit(undefined)
-  }, [workspaceVisit, selectedId])
-  const projectReturnLabel = workspaceReturn
-    ? COPY.backToWorkspace(escapeSecurityText(workspaceReturn.name))
-    : projectReturn?.origin.kind === 'workbench' || projectReturn?.origin.kind === 'roster'
+    if (trail && !liveTrail && !trailWaits) setTrail(undefined)
+  }, [trail, liveTrail, trailWaits])
+  const trailLabel = ({ kind, id }: TrailOrigin) => {
+    if (kind === 'project') return COPY.backToWorkspace(escapeSecurityText(catalog?.workspaces.find(item => item.id === id)?.name ?? ''))
+    if (kind === 'schedules') return COPY.backToAgent(SHELL_COPY.schedules)
+    const name =
+      kind === 'room'
+        ? snapshot.agentRooms?.find(room => room.id === id)?.title
+        : kind === 'agent'
+          ? ownerName(listedAgents(snapshot), id)
+          : snapshot.tasks.find(task => task.id === id)?.title || SHELL_COPY.untitled
+    return COPY.backToAgent(escapeSecurityText(name ?? ''))
+  }
+  const projectReturnLabel =
+    projectReturn?.origin.kind === 'workbench' || projectReturn?.origin.kind === 'roster'
       ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), projectReturn.origin.owner)))
       : projectReturn?.origin.kind === 'chat'
         ? PROJECT_WORK_COPY.backToChat
@@ -941,7 +979,9 @@ export function useShellLayout({
           ? COPY.backToAgentsHome
           : projectReturn
             ? PROJECT_WORK_COPY.back
-            : undefined
+            : conversationVisible && trailOrigin
+              ? trailLabel(trailOrigin)
+              : undefined
   useEffect(() => {
     if (projectVisit && !projectReturn && !restoringProject) setProjectVisit(undefined)
     if (!canBrowseCodeProjects) setProjectBrowserOpen(false)
@@ -1373,7 +1413,7 @@ export function useShellLayout({
     inertWhenOpen: [
       { ref: main, base: route.entry !== 'sessions' || route.start === true || board },
       { ref: titlebar, base: false },
-      { ref: tabletRail, base: (route.entry !== 'sessions' && !marketplace) || board },
+      { ref: tabletRail, base: (frameEntry !== 'sessions' && !marketplace) || board },
       { ref: terminalDock, base: !terminalOpen || board || marketplace },
       { ref: marketFocus, base: !marketplace },
     ],
@@ -1610,7 +1650,7 @@ export function useShellLayout({
       returnToWorkItem()
       return
     }
-    if (projectReturn || workspaceReturn) {
+    if (projectReturn || trailOrigin) {
       returnToProjectWork()
       return
     }
@@ -1890,6 +1930,24 @@ export function useShellLayout({
   })
   // Code ⇄ 我的 Agent shares one persistent sidebar and keeps lists/pages mounted, so switching is instant with no
   // opacity-0 blink; 对话 ⇄ 看板 still cross-fades the whole window via `showView`.
+  const focusStage = () => {
+    const page = appShell.current?.querySelector<HTMLElement>(
+      preferences.workView === 'board'
+        ? '.board-surface'
+        : route.entry === 'agents'
+          ? '.agents-page'
+          : route.entry === 'apps'
+            ? '.apps-page'
+            : route.start
+              ? '.workbench-home'
+              : 'main.workspace',
+    )
+    if (!page) return
+    // The page is a region, not a control: it takes the keys without joining the tab order or drawing a ring.
+    if (!page.hasAttribute('tabindex')) page.tabIndex = -1
+    page.dataset.layoutFocus = ''
+    page.focus({ preventScroll: true })
+  }
   // 对话 ⇄ 看板 keeps the focus where it can stay. Focus that stood on what the other view hides (a sidebar row, a card)
   // has nowhere to stay: it lands on the view itself, never on the document.
   const shownView = useRef(preferences.workView)
@@ -1920,23 +1978,13 @@ export function useShellLayout({
       if (document.activeElement !== before) before.focus({ preventScroll: true })
       return
     }
-    const page = frame.querySelector<HTMLElement>(
-      preferences.workView === 'board'
-        ? '.board-surface'
-        : route.entry === 'agents'
-          ? '.agents-page'
-          : route.entry === 'apps'
-            ? '.apps-page'
-            : route.start
-              ? '.workbench-home'
-              : 'main.workspace',
-    )
-    if (!page) return
-    // The page is a region, not a control: it takes the keys without joining the tab order or drawing a ring.
-    if (!page.hasAttribute('tabindex')) page.tabIndex = -1
-    page.dataset.layoutFocus = ''
-    page.focus({ preventScroll: true })
+    focusStage()
   }, [preferences.workView, route.entry, route.start])
+  // The control of a project page that led here went with that page, so the page in front takes the keys. The way back over
+  // a session takes them itself.
+  useLayoutEffect(() => {
+    if (liveTrail && !trailOrigin && !phone && document.activeElement === document.body) focusStage()
+  }, [liveTrail, trailOrigin, phone])
   /**
    * A place chosen by its key or the menu bar: once it is drawn, focus lands on its primary (新会话 or 委托…) where that is
    * in sight, else on the place's own button, so it never drops to the page.
@@ -2263,13 +2311,80 @@ export function useShellLayout({
       else choose(sessionId, retain)
     },
   )
-  const returnToProjectWork = useStableCallback((): void => {
-    if (workspaceReturn && workspaceVisit) {
-      if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
-      showProject(workspaceVisit.id, workspaceVisit.itemId)
+  /** The nearest place on the trail comes back in front; the rest of the trail leads on from there. */
+  const returnAlongTrail = useStableCallback((): void => {
+    if (!liveTrail || !trailOrigin) return
+    if (inConversation && selectedId && requestLeave(selectedId, returnAlongTrail)) return
+    const rest = trailAt(liveTrail, trailOrigin)
+    if (trailOrigin.kind === 'session') {
+      choose(trailOrigin.id, () => setTrail(rest))
       return
     }
-    if (!projectReturn) return
+    if (trailOrigin.kind === 'project') returnToProject(trailOrigin.route)
+    else if (trailOrigin.kind === 'room') openAgentRoom(trailOrigin.id)
+    else if (trailOrigin.kind === 'schedules') openAgentSchedules()
+    else openMyAgent({ id: trailOrigin.id })
+    // An input that could not be put away keeps the person here, and the way back with them.
+    if (trailOrigin.kind !== 'project' || routeRef.current === trailOrigin.route) setTrail(rest)
+  })
+  /**
+   * The ways out of a project page, and out of a place it led to. Each opens its place as the shell's function of the same
+   * name does and keeps the way back; from anywhere else it keeps none.
+   */
+  const keepTrail = (at: TrailStop) => {
+    const page = routeRef.current
+    const next = extendTrail(liveTrail, page.entry === 'sessions' && page.start ? page : undefined, at, sessionListScope)
+    return () => {
+      if (!next) return
+      setTrail(next)
+      setItemVisit(undefined)
+    }
+  }
+  const leaveToSession: typeof choose = useStableCallback((id, afterSelect, intent) => {
+    const keep = id === null ? undefined : keepTrail({ kind: 'session', id })
+    choose(
+      id,
+      () => {
+        afterSelect?.()
+        keep?.()
+      },
+      intent,
+    )
+  })
+  const leaveToRoom: typeof openAgentRoom = useStableCallback((roomId, roomDecision, focusMessageId) => {
+    const keep = keepTrail({ kind: 'room', id: roomId })
+    openAgentRoom(roomId, roomDecision, focusMessageId)
+    keep()
+  })
+  const leaveToAgent: typeof openMyAgent = useStableCallback((target, here) => {
+    const keep = target && target.id !== 'new' ? keepTrail({ kind: 'agent', id: target.id }) : undefined
+    openMyAgent(target, here)
+    keep?.()
+  })
+  const leaveToAgentDraft: typeof fillAgentDraft = useStableCallback((owner, text, onFilled) => {
+    const keep = keepTrail({ kind: 'agent', id: owner })
+    fillAgentDraft(owner, text, () => {
+      onFilled?.()
+      keep()
+    })
+  })
+  const leaveToSchedules = useStableCallback(() => {
+    const keep = keepTrail({ kind: 'schedules', id: '' })
+    openAgentSchedules()
+    keep()
+  })
+  const [leaving] = useState(() => ({
+    choose: leaveToSession,
+    openAgentRoom: leaveToRoom,
+    openMyAgent: leaveToAgent,
+    fillAgentDraft: leaveToAgentDraft,
+    openAgentSchedules: leaveToSchedules,
+  }))
+  const returnToProjectWork = useStableCallback((): void => {
+    if (!projectReturn) {
+      returnAlongTrail()
+      return
+    }
     const restore = () => setProjectVisit({ ...projectReturn, phase: 'returning' })
     if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
     const { origin } = projectReturn
@@ -2987,7 +3102,7 @@ export function useShellLayout({
     }
     if (board) return
     if (!drawerMode) setSidebarShut(!sidebarCollapsed)
-    else if (route.entry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
+    else if (frameEntry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
   }
   // The window has one notification list, this Mac's own and what the connected computers report. This Mac's shell
   // builds it; a layer's title row shows that same list (`frameShell`).
@@ -3102,6 +3217,7 @@ export function useShellLayout({
       ...(computerFocus ? { computerFocus } : {}),
       stageLeft: panelLeft,
       sidebarResizing: frameResizing,
+      rail: workbenchRail,
       setStageColumn,
       sidebarShut: frameShut,
       toggleSidebar: frameSidebar,
@@ -3121,6 +3237,7 @@ export function useShellLayout({
     session.markNotificationRead,
     panelLeft,
     frameResizing,
+    workbenchRail,
     frameShut,
     frameSidebar,
     frameSettings,
@@ -4179,6 +4296,7 @@ export function useShellLayout({
         : undefined
     choose(target.sessionId, () => {
       setItemVisit({ itemId, target, ...(previous ? { previous } : {}) })
+      setTrail(undefined)
       showView('chat')
     })
   })
@@ -4454,15 +4572,37 @@ export function useShellLayout({
   })
   const startUnassigned = useStableCallback(() => startInProject('default'))
   const deferredProjectChoice = useRef<string | undefined>(undefined)
+  const openProjectPage = (page: ShellRoute) => {
+    const id = page.projectId
+    if (!id || !catalog?.workspaces.some(w => w.id === id && w.id !== 'default')) return
+    if (remoteStageActive) returnToLocalStage()
+    drawer.setOpen(false)
+    closeSettings()
+    setProfile(null)
+    leaveBoard()
+    setRoute(page)
+    if (routeRef.current.projectId !== id) return
+    // Viewing the lead's discussion must not reconfigure a dormant Code composer or probe its attachment support.
+    if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) {
+      deferredProjectChoice.current = undefined
+      return
+    }
+    if (!session.hasStartDraft() && !session.homeComposerState.newChoicesLocked) {
+      deferredProjectChoice.current = undefined
+      restoreOrChooseProject(id)
+    } else if (session.homeComposerState.newChoicesLocked) {
+      deferredProjectChoice.current = id
+    }
+  }
+  /** Opens a project page where the visit of this route left it. */
+  const returnToProject = useStableCallback((page: ShellRoute) => {
+    projectPlaces.returning = page
+    openProjectPage(page)
+    if (routeRef.current !== page) projectPlaces.returning = undefined
+  })
   const showProject = useStableCallback(
     (id: string, itemId?: string, withSettings?: boolean | 'governance', projectSkillAgentId?: string) => {
-      if (!catalog?.workspaces.some(w => w.id === id && w.id !== 'default')) return
-      if (remoteStageActive) returnToLocalStage()
-      drawer.setOpen(false)
-      closeSettings()
-      setProfile(null)
-      leaveBoard()
-      setRoute({
+      openProjectPage({
         entry: 'sessions',
         start: true,
         projectId: id,
@@ -4470,19 +4610,6 @@ export function useShellLayout({
         ...(withSettings ? { projectSettings: withSettings } : {}),
         ...(withSettings === 'governance' && projectSkillAgentId ? { projectSkillAgentId } : {}),
       })
-      if (routeRef.current.projectId !== id) return
-      setWorkspaceVisit(undefined)
-      // Viewing the lead's discussion must not reconfigure a dormant Code composer or probe its attachment support.
-      if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) {
-        deferredProjectChoice.current = undefined
-        return
-      }
-      if (!session.hasStartDraft() && !session.homeComposerState.newChoicesLocked) {
-        deferredProjectChoice.current = undefined
-        restoreOrChooseProject(id)
-      } else if (session.homeComposerState.newChoicesLocked) {
-        deferredProjectChoice.current = id
-      }
     },
   )
   useLayoutEffect(() => {
@@ -4508,11 +4635,6 @@ export function useShellLayout({
     snapshot.projectCoordinators,
     session.homeComposerState.newChoicesLocked,
   ])
-  const promoteProjectSession = useStableCallback((taskId: string, itemId: string) => {
-    const id = routeRef.current.projectId
-    if (!id) return
-    choose(taskId, () => setWorkspaceVisit({ id, itemId, taskId }))
-  })
   const showRemoteProject = useStableCallback((hostId: string, id: string, itemId?: string) => {
     if (hostId === ownHostId) return showProject(id, itemId)
     drawer.setOpen(false)
@@ -4976,6 +5098,9 @@ export function useShellLayout({
     returnToLocalStage,
     sidebarColumn,
     workbenchRail,
+    windowRail,
+    stageGutter,
+    frameEntry,
     railWidth,
     sidebarToggle,
     tabletRail,
@@ -5215,6 +5340,8 @@ export function useShellLayout({
         : undefined,
     restoringTeam: restoringProject?.origin.kind === 'workbench' ? restoringProject.origin.teamId : undefined,
     projectReturnLabel,
+    /** The page's own back control leads along the trail (phones) instead of to the list the page is on. */
+    onTrail: trailOrigin !== undefined,
     returnToProjectWork,
     profileOwner,
     profileReadable,
@@ -5257,6 +5384,7 @@ export function useShellLayout({
     marketplaceBackInPage: !sidebarColumn || marketOrigin !== null,
     canAddPlugins,
     marketplace,
+    givenWay,
     marketFocus,
     marketplacePath: marketplace && canBrowseMarketplace ? marketplaceUrl(location.href, true) : undefined,
     marketplaceOverHome: marketplace && underMarket.entry === 'sessions' && underMarket.start === true && !keepBoard,
@@ -5333,7 +5461,9 @@ export function useShellLayout({
     openProjectDraft,
     showProject,
     showRemoteProject,
-    promoteProjectSession,
+    returnToProject,
+    projectPlaces,
+    leaving,
     panelLeft,
     panelInset,
     quickChatBeside,

@@ -59,9 +59,22 @@ finally { Module._load = originalLoad; computers.createComputers = create }
   return path
 }
 
+/** A stand-in for `ssh` that prints what `latch pair` prints on `other`: its own link, and the one through a tunnel. */
+async function fixtureSsh(directory: string, other: TestHost, scopes: readonly DeviceScope[]): Promise<string> {
+  const links = join(directory, 'ssh-links')
+  const direct = await other.invite([...scopes])
+  const tunnel = await other.invite([...scopes], 'loopback-tcp')
+  const loopback = `http://h-${other.host.hostId}.localhost:${new URL(other.host.loopbackOrigin).port}/link/#pair=${tunnel.code}`
+  await writeFile(links, `${direct.url}\n${loopback}\n`, { mode: 0o600 })
+  const path = join(directory, 'fixture-ssh')
+  await writeFile(path, `#!/bin/sh\n[ "$1" = -G ] && exit 1\ncat "${links}"\n`, { mode: 0o700 })
+  return path
+}
+
 /**
  * The desktop app on this Mac's Host, 1440 wide, with `other` added the way a person does: its link on the clipboard,
- * 添加电脑 in 设置 › 电脑, which stays open.
+ * 添加电脑 in 设置 › 电脑, which stays open. With `overSsh` its SSH address is typed there instead, and a stand-in answers:
+ * this Mac's own ssh and its configuration are never used.
  */
 export async function openPairedDesktop(input: {
   directory: string
@@ -69,8 +82,10 @@ export async function openPairedDesktop(input: {
   mac: TestHost
   other: TestHost
   scopes: readonly DeviceScope[]
+  overSsh?: boolean
 }): Promise<{ app: ElectronApplication; page: Page }> {
-  const { directory, ca, mac, other, scopes } = input
+  const { directory, ca, mac, other, scopes, overSsh = false } = input
+  const sshPath = overSsh ? await fixtureSsh(directory, other, scopes) : undefined
   await writeHostState(mac.dataDir, {
     version: 2,
     pid: process.pid,
@@ -84,7 +99,7 @@ export async function openPairedDesktop(input: {
   })
   const app = await _electron.launch({
     args: [
-      await trustBootstrap(directory, ca),
+      await trustBootstrap(directory, ca, sshPath),
       '--latch-host-state=' + join(mac.dataDir, 'host.json'),
       '--latch-user-data=' + join(directory, 'electron'),
       '--latch-onboarding=done',
@@ -107,15 +122,20 @@ export async function openPairedDesktop(input: {
     })
     await page.getByRole('button', { name: '继续', exact: true }).click()
     await page.locator('.app-shell[data-connection="connected"]').waitFor()
-    const invitation = await other.invite([...scopes])
-    await app.evaluate((_, value) => {
-      ;(Reflect.get(globalThis, 'multiHostFixture') as { clipboardText: string }).clipboardText = value
-    }, invitation.url)
     const settings = page.locator('.settings-overlay .settings-page')
     await openEntry(page, '设置')
     await openSection(settings, '电脑')
     await settings.getByRole('button', { name: '添加电脑', exact: true }).click()
-    await settings.getByRole('button', { name: '粘贴链接', exact: true }).click()
+    if (overSsh) {
+      await settings.getByRole('textbox', { name: 'SSH 地址' }).fill('developer@build-bravo')
+      await settings.locator('[data-ssh-custom-connect]').click()
+    } else {
+      const invitation = await other.invite([...scopes])
+      await app.evaluate((_, value) => {
+        ;(Reflect.get(globalThis, 'multiHostFixture') as { clipboardText: string }).clipboardText = value
+      }, invitation.url)
+      await settings.getByRole('button', { name: '粘贴链接', exact: true }).click()
+    }
     await settings.locator(`[data-computer="${other.host.hostId}"]`).getByText('在线', { exact: true }).waitFor({ timeout: 30_000 })
     return { app, page }
   } catch (error) {

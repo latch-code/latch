@@ -53,7 +53,6 @@ export function SaveTeamPresetDialog({
       dismissible={!saving && !unknown}
       size="md"
       title={TEAM_COPY.presetSaveTitle}
-      subtitle={TEAM_COPY.presetSaveDesc}
       footer={
         <div className="team-preset-dialog-foot">
           <Button

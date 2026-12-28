@@ -410,10 +410,10 @@ function WorktreeCleanupSettings() {
     archivedOptions.find(opt => opt.value === policy.archivedCleanDays)?.label
     ?? (policy.archivedCleanDays === 0 ? WORKTREE_GC_COPY.off : WORKTREE_GC_COPY.days(policy.archivedCleanDays))
   return (
-    <SettingsGroup title={WORKTREE_GC_COPY.title} note={WORKTREE_GC_COPY.note}>
+    <SettingsGroup title={WORKTREE_GC_COPY.title} tip={WORKTREE_GC_COPY.note}>
       <SettingsRow
         title={WORKTREE_GC_COPY.deleteDefault}
-        description={WORKTREE_GC_COPY.deleteDefaultDesc}
+        tip={WORKTREE_GC_COPY.deleteDefaultDesc}
         trailing={
           <Switch
             checked={policy.autoCleanPristineOnDelete}
@@ -425,7 +425,7 @@ function WorktreeCleanupSettings() {
       />
       <SettingsRow
         title={WORKTREE_GC_COPY.leftoverLabel}
-        description={WORKTREE_GC_COPY.leftoverDesc}
+        tip={WORKTREE_GC_COPY.leftoverDesc}
         trailing={
           <ActionMenu
             label={WORKTREE_GC_COPY.leftoverLabel}
@@ -451,7 +451,7 @@ function WorktreeCleanupSettings() {
       />
       <SettingsRow
         title={WORKTREE_GC_COPY.archivedLabel}
-        description={WORKTREE_GC_COPY.archivedDesc}
+        tip={WORKTREE_GC_COPY.archivedDesc}
         trailing={
           <ActionMenu
             label={WORKTREE_GC_COPY.archivedLabel}

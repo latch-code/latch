@@ -825,8 +825,7 @@ function AddServer({
                 {COPY.addHeader}
               </Button>
             }
-            captionIcon="lock"
-            caption={COPY.headerPrivacy}>
+            tip={COPY.headerPrivacy}>
             {headers.length === 0 && <SettingsRow title={COPY.noHeaders} />}
             {headers.map((row, index) => (
               <div key={index} className="settings-card-body settings-fields mcp-env-row">
@@ -919,8 +918,7 @@ function AddServer({
                 {COPY.addVariable}
               </Button>
             }
-            captionIcon="lock"
-            caption={COPY.secretPrivacy}>
+            tip={COPY.secretPrivacy}>
             {env.length === 0 && <SettingsRow title={COPY.noEnvironment} />}
             {env.map((row, index) => (
               <div key={index} className="settings-card-body settings-fields mcp-env-row">
@@ -1601,8 +1599,7 @@ function RemoteGroups({
             </Button>
           )
         }
-        captionIcon="lock"
-        caption={COPY.headerPrivacy}>
+        tip={COPY.headerPrivacy}>
         {server.headers.length === 0 && <SettingsRow title={COPY.noHeaders} />}
         {server.headers.map(entry => (
           <SettingsRow
@@ -1695,8 +1692,7 @@ function StdioGroups({
             </Button>
           )
         }
-        captionIcon="lock"
-        caption={COPY.secretPrivacy}>
+        tip={COPY.secretPrivacy}>
         {server.env.length === 0 && <SettingsRow title={COPY.noEnvironment} />}
         {server.env.map(entry => (
           <SettingsRow

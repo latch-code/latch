@@ -38,7 +38,7 @@ import {
 } from '@latch-code/protocol'
 import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { mentionsConversationReference } from '../conversation-references.ts'
-import { json, jsonBody, KIB, optionalJsonBody } from '../http-util.ts'
+import { errorText, json, jsonBody, KIB, optionalJsonBody } from '../http-util.ts'
 import {
   buildRoomTurnPrompt,
   classifyRoomLetter,
@@ -246,7 +246,8 @@ export interface AgentRoomRoutes extends RouteModule {
   forgetAgent(agentId: string, options?: { notify?: boolean }): Promise<boolean>
   /** Startup reconciliation: prunes members/open turns belonging to Agents no longer present on this Host. */
   reconcileAgents(liveAgentIds: ReadonlySet<string>): Promise<boolean>
-  close(): void
+  /** Stops following runs, then waits for the starts, replies and hand-offs under way, so none writes afterwards. */
+  close(): Promise<void>
 }
 
 const ROOMS_ROOT = '/link/api/agent-rooms'
@@ -692,7 +693,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   const roomLiveLastSentAt = new Map<string, number>()
   const roomNativeLiveTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const roomNativeLiveLastSentAt = new Map<string, number>()
-  const backgroundDispatches = new Set<Promise<void>>()
+  /** Member starts, replies being recorded and hand-offs that no request waits on. `close` does. */
+  const background = new Set<Promise<void>>()
   const settling = new Set<string>()
   let closed = false
 
@@ -967,7 +969,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     } finally {
       releaseDetachedRuns(detached)
       // A turn cancelled here settles without `settleRun`, so whoever waited for its member is looked at now.
-      for (const agentId of deferredPosts.get(options.roomId)?.keys() ?? []) trackBackground(answerDeferredPosts(options.roomId, agentId))
+      for (const agentId of deferredPosts.get(options.roomId)?.keys() ?? []) runInBackground(answerDeferredPosts(options.roomId, agentId))
       // Include any additional starters detached by the serialized update.
       if (detached.startups.size) await settleStartups()
     }
@@ -1151,11 +1153,15 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     }
   }
 
-  const trackBackground = (task: Promise<void>): void => {
-    backgroundDispatches.add(task)
-    void task.finally(() => {
-      backgroundDispatches.delete(task)
-    })
+  /** Follows room work nobody awaits: a failure is logged here, except for a room deleted in the meantime. */
+  const runInBackground = (task: Promise<void>): void => {
+    const settled = task
+      .catch(error => {
+        if (error instanceof AppError && error.code === 'room-not-found') return
+        context.log(`聊天室的回应没有记录：${errorText(error)}`)
+      })
+      .finally(() => background.delete(settled))
+    background.add(settled)
   }
 
   const isRunCurrent = (run: ActiveRun): boolean => !closed && !run.cancelled && activeRuns.get(run.roomId)?.get(run.agentId) === run
@@ -1193,13 +1199,13 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         clearTimeout(run.throttleTimer)
         delete run.throttleTimer
       }
-      void syncRun(run)
+      runInBackground(syncRun(run))
       return
     }
     if (!run.throttleTimer) {
       run.throttleTimer = setTimeout(() => {
         delete run.throttleTimer
-        if (isRunCurrent(run)) void syncRun(run)
+        if (isRunCurrent(run)) runInBackground(syncRun(run))
       }, STREAM_THROTTLE_MS - elapsed)
     }
   }
@@ -1224,7 +1230,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         while (look.changed && !closed && deferredPosts.get(owner.roomId)?.has(owner.agentId)) {
           look.changed = false
           const answering = answerDeferredPosts(owner.roomId, owner.agentId)
-          trackBackground(answering)
+          runInBackground(answering)
           await answering
           await new Promise<void>(resolve => {
             setTimeout(resolve, STREAM_THROTTLE_MS).unref()
@@ -1738,7 +1744,6 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (shouldUpgradeWorktree) {
         const upgradePromise = upgradeRunToWorktree(run)
         run.startup = upgradePromise
-        trackBackground(upgradePromise)
         await upgradePromise
         return
       }
@@ -2056,7 +2061,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   /** What a member turns to once its own turn is over: the messages it owes an answer, then a peer's hand-off. */
   function takeUpWaiting(run: ActiveRun): void {
-    if (deferredPosts.get(run.roomId)?.has(run.agentId)) trackBackground(answerDeferredPosts(run.roomId, run.agentId))
+    if (deferredPosts.get(run.roomId)?.has(run.agentId)) runInBackground(answerDeferredPosts(run.roomId, run.agentId))
     else deliverDeferredRelay(run)
   }
 
@@ -2164,7 +2169,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     if (triggerIdx < 0) return
     if (room.messages.slice(triggerIdx + 1).some(m => m.author.kind === 'person')) return
     const say = (change: (current: AgentRoomRecord) => AgentRoomRecord): void => {
-      trackBackground(
+      runInBackground(
         deps
           .store()
           .update(run.roomId, change)
@@ -2197,7 +2202,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       say(current => relayFailed(current, new Error(RELAY_NO_ACCESS)))
       return
     }
-    trackBackground(
+    runInBackground(
       dispatchAgentTurns({
         roomId: run.roomId,
         triggerMessageId: next.triggerMessageId,
@@ -2707,7 +2712,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         await Promise.allSettled(input.plans.map(start))
       }
     }
-    trackBackground(executeAll())
+    runInBackground(executeAll())
   }
 
   /**
@@ -3132,7 +3137,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       return pruneRemovedAgents(id => !liveAgentIds.has(id), false)
     },
 
-    close() {
+    async close() {
       closed = true
       unsubscribeHub()
       for (const byAgent of activeRuns.values()) {
@@ -3155,6 +3160,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       deferredPosts.clear()
       roomLiveRevisions.clear()
       remoteLiveOverlays.clear()
+      // A reply being recorded left `activeRuns` already and may not be in the store's queue yet; a start still saves its session.
+      while (background.size) await Promise.all(background)
     },
 
     async route({ req, res, path: pathname, method, caller }): Promise<boolean> {

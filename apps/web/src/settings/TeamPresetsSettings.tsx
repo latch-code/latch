@@ -75,10 +75,9 @@ const TIER_ICONS: Record<PermissionTier, keyof typeof MODE_ICONS> = {
 const COPY = defineCopy(
   {
     title: '团队编制',
-    subtitle: '配置好团队角色职责，为每个角色绑定 Agent 与思考强度、速率和权限边界，日常直接按角色循环派活。',
     newPreset: '新建编制',
     savedHeading: '已保存的团队编制',
-    emptySaved: '还没有保存团队编制。可以直接从下方模板一键创建，或在任意团队分工面板点击「存为团队编制」。',
+    emptySaved: '还没有团队编制',
     templatesHeading: '常用团队模板',
     useTemplate: '以此创建',
     edit: '编辑',
@@ -101,7 +100,7 @@ const COPY = defineCopy(
     roleHandleLabel: '角色呼号（发任务时用 @呼号 直接点名）',
     roleHandlePlaceholder: '例如：前端',
     dutyLabel: '角色职责与工作约定',
-    dutyPlaceholder: '说明这个角色专注什么、遵循哪些规范、输出什么结论（每次运行自动注入执行侧，不占任务正文）',
+    dutyPlaceholder: '专注什么、遵循哪些规范、交出什么结论',
     bindAgent: '绑定 Agent',
     personalAgentsSection: '我的 Agent（复用模型与算力配置，隔离主对话记忆）',
     harnessesSection: '直接绑定 Harness',
@@ -113,7 +112,7 @@ const COPY = defineCopy(
     notesSharedLabel: '默认开启成员互通说明',
     notesSharedHint: '成员改了对外接口或遇到阻塞时，可用 team_note 直接通知相关角色。',
     acceptanceLabel: '默认验收标准（选填）',
-    acceptancePlaceholder: '结果交回时由带队逐条核对的要求，如：通过类型检查与单测，不留未提交文件',
+    acceptancePlaceholder: '例如：通过类型检查与单测，不留未提交文件',
     save: '保存编制',
     create: '创建编制',
     cancel: '取消',
@@ -123,11 +122,9 @@ const COPY = defineCopy(
   },
   {
     title: 'Team presets',
-    subtitle:
-      'Configure role responsibilities once—bind each role to an Agent, thinking effort, speed, and scope—then dispatch tasks by role.',
     newPreset: 'New preset',
     savedHeading: 'Saved team presets',
-    emptySaved: 'No saved team presets yet. Start from a template below or save any team from the composer.',
+    emptySaved: 'No team presets yet',
     templatesHeading: 'Starter templates',
     useTemplate: 'Create from template',
     edit: 'Edit',
@@ -150,7 +147,7 @@ const COPY = defineCopy(
     roleHandleLabel: 'Role handle (address via @handle)',
     roleHandlePlaceholder: 'e.g. Frontend',
     dutyLabel: 'Standing role duty & conventions',
-    dutyPlaceholder: 'What this role owns and how it works (injected on the execution side on every run)',
+    dutyPlaceholder: 'What this role owns, follows and hands back',
     bindAgent: 'Bind Agent',
     personalAgentsSection: 'My Agents (inherits model & compute, isolates private memories)',
     harnessesSection: 'Bind Harness directly',
@@ -162,7 +159,7 @@ const COPY = defineCopy(
     notesSharedLabel: 'Share member notes by default',
     notesSharedHint: 'Let roles pass interface changes, decisions, and blockers via team_note.',
     acceptanceLabel: 'Default acceptance criteria (optional)',
-    acceptancePlaceholder: 'Criteria the lead checks when results return',
+    acceptancePlaceholder: 'For example: type check and unit tests pass, no uncommitted files',
     save: 'Save preset',
     create: 'Create preset',
     cancel: 'Cancel',
@@ -689,7 +686,7 @@ function PresetEditor({
         </div>
       </SettingsGroup>
 
-      <SettingsGroup title={COPY.rolesHeading(draft.roles.length)} caption={COPY.computeNote} bare>
+      <SettingsGroup title={COPY.rolesHeading(draft.roles.length)} tip={COPY.computeNote} bare>
         <div className="team-preset-roles-stack">
           {draft.roles.map((role, index) => {
             const base = memberChoice(catalog, remembered, role.harnessId, place)
@@ -919,14 +916,12 @@ function PresetEditor({
             />
           </div>
           <div className="team-preset-switch-row">
-            <div>
-              <div className="team-preset-field-label">{COPY.notesSharedLabel}</div>
-              <p className="team-preset-field-hint">{COPY.notesSharedHint}</p>
-            </div>
+            <div className="team-preset-field-label">{COPY.notesSharedLabel}</div>
             <Switch
               checked={draft.notesShared}
               disabled={locked}
-              aria-label={COPY.notesSharedLabel}
+              label={COPY.notesSharedLabel}
+              title={COPY.notesSharedHint}
               onCheckedChange={notesShared => onChange({ ...draft, notesShared })}
             />
           </div>
@@ -1038,27 +1033,27 @@ export function TeamPresetsSettings({
 
   const main = (
     <div className="team-presets-page">
-      <div className="team-presets-intro">
-        <p className="team-presets-lead">{COPY.subtitle}</p>
-        {canEdit && (
-          <Button
-            size="sm"
-            variant="outline"
-            icon={PlusGlyph}
-            disabled={presets.length >= TEAM_PRESET_LIMITS.presets}
-            onClick={() => {
-              writes.clearError()
-              setDraft(emptyDraft(catalog))
-            }}>
-            {COPY.newPreset}
-          </Button>
-        )}
-      </div>
-
       {!canEdit && <InlineNotice tone="neutral">{COPY.readOnly}</InlineNotice>}
       {writes.status.state === 'error' && !draft && <InlineNotice tone="error">{writes.status.reason}</InlineNotice>}
 
-      <SettingsGroup title={COPY.savedHeading} bare>
+      <SettingsGroup
+        title={COPY.savedHeading}
+        meta={
+          canEdit && (
+            <Button
+              size="sm"
+              variant="outline"
+              icon={PlusGlyph}
+              disabled={presets.length >= TEAM_PRESET_LIMITS.presets}
+              onClick={() => {
+                writes.clearError()
+                setDraft(emptyDraft(catalog))
+              }}>
+              {COPY.newPreset}
+            </Button>
+          )
+        }
+        bare>
         {presets.length === 0 ? (
           <div className="team-preset-empty">{COPY.emptySaved}</div>
         ) : (

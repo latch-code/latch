@@ -129,8 +129,9 @@ it('starts a session in a new worktree from the draft, keeps showing it, and say
     await expect.poll(() => worktree.innerText()).toContain(`${UNCOMMITTED}从 main 的 ${head}`)
     await worktree.click()
     const row = page.locator('.home-place, .composer-status').filter({ visible: true })
-    await expect.poll(() => row.locator('[data-seg="branch"]').count()).toBe(1)
-    await expect.poll(() => row.innerText()).toContain(`从 main 的 ${head}`)
+    // The list said the start; the line under the input names only a start other than the folder's HEAD.
+    await expect.poll(() => row.innerText()).toContain('新工作树')
+    expect(await row.locator('[data-seg="branch"]').count()).toBe(0)
     await page.screenshot({ path: `${OUT}/draft-1280.png` })
 
     const input = page.getByRole('textbox', { name: '新会话消息', exact: true })
@@ -165,7 +166,6 @@ it('starts a session in a new worktree from the draft, keeps showing it, and say
     await page.locator('.topbar-crumb-worktree').waitFor()
     await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
     await expect.poll(() => folder.getAttribute('aria-label')).toBe('文件夹：新工作树')
-    await expect.poll(() => row.innerText()).toContain(`从 main 的 ${head}`)
 
     // A project the Host cannot make one in: picked while it could, refused when sent, nothing started.
     await folder.click()

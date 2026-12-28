@@ -289,6 +289,14 @@
   .item-conversation-back {
     padding: 0 var(--sp-12) var(--sp-4);
   }
+  /* The name of the place is as long as its owner made it. */
+  .item-conversation-back .ui-button {
+    max-width: 100%;
+  }
+  .item-conversation-back .ui-button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .item-accepted-links {
     display: grid;
     gap: var(--sp-6);

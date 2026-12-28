@@ -33,7 +33,6 @@ import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
 
 const COPY = defineCopy(
   {
-    filesOnly: 'Latch 内置只读写文件，不运行命令',
     addService: '添加模型服务',
     openSettings: '打开设置',
     copyCommand: (name: string, upgrade: boolean) => `复制 ${name} 的${upgrade ? '升级' : '安装'}命令`,
@@ -63,10 +62,8 @@ const COPY = defineCopy(
     remoteEnabling: '启用中…',
     remoteAddService: '添加模型服务',
     remoteInstallHint: (computer: string) => `在 ${computer} 上安装并登录 CLI，或添加模型服务使用 Latch 内置。`,
-    remoteReady: '启用后可在新会话里选择它。',
   },
   {
-    filesOnly: 'Latch built-in reads and writes files. It cannot run commands.',
     addService: 'Add model service',
     openSettings: 'Open Settings',
     copyCommand: (name: string, upgrade: boolean) => `Copy ${name} ${upgrade ? 'upgrade' : 'install'} command`,
@@ -95,7 +92,6 @@ const COPY = defineCopy(
     remoteEnabling: 'Enabling…',
     remoteAddService: 'Add model service',
     remoteInstallHint: (computer: string) => `Install and sign in to a CLI on ${computer}, or add a model service for Latch built-in.`,
-    remoteReady: 'Enable it to use it in a new session.',
   },
 )
 
@@ -175,11 +171,11 @@ export function SetupCard({
         <div className="setup-card-text">
           <strong>{block.message}</strong>
           {/* The title and the button say what is missing; this line says only what the button cannot. */}
-          {(model || !owner) && (
+          {(model ? !owner || held?.hint !== undefined : !owner) && (
             <p>
               {model
                 ? owner
-                  ? (held?.hint ?? COPY.filesOnly)
+                  ? held?.hint
                   : headless
                     ? SETUP_COPY.modelNeedsHeadless(computer)
                     : SETUP_COPY.modelNeedsAdmin(computer)
@@ -299,7 +295,7 @@ export function RemoteSetupCard({
         </span>
         <div className="setup-card-text">
           <strong>{readyToEnable.length > 0 ? COPY.remoteDetectedTitle(computer) : block.message}</strong>
-          <p>{readyToEnable.length ? COPY.remoteReady : COPY.remoteInstallHint(computer)}</p>
+          {readyToEnable.length === 0 && <p>{COPY.remoteInstallHint(computer)}</p>}
         </div>
         {!addingProvider && (
           <Button size="sm" variant={readyToEnable.length > 0 ? 'secondary' : 'primary'} onClick={() => setAddingProvider(true)}>

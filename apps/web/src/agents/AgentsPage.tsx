@@ -127,7 +127,8 @@ export const AgentsPage = memo(
     const back = () => {
       if (writes.saving || writes.held) return
       writes.clear()
-      if (role && !role.workComputer) shell.openMyAgent({ id: role.id, tab: 'settings' })
+      if (shell.onTrail) shell.returnToProjectWork()
+      else if (role && !role.workComputer) shell.openMyAgent({ id: role.id, tab: 'settings' })
       else shell.setRoute({ entry: 'agents' })
     }
     const pushed = phone && !home

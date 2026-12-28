@@ -1432,7 +1432,7 @@ describe('visual capture of the real product', () => {
         await facts.locator('time').blur()
       }
 
-      // The model for the next message: a switch reads 「下一条：…」, and its undo leads the menu's footer.
+      // The model for the next message: a switch shows the new model, and its undo leads the menu's footer.
       if (viewport.name !== 'phone') {
         // The input's own picker; the session information has one too.
         const input = target.locator('.composer')
@@ -1442,7 +1442,7 @@ describe('visual capture of the real product', () => {
           .getByRole('menuitemradio', { name: 'fixture-small' })
           .click()
         // The entry's name runs on with the thinking level after the model.
-        const switched = input.getByRole('button', { name: /^模型：下一条：fixture-small/u })
+        const switched = input.getByRole('button', { name: /^模型：fixture-small/u })
         expect(await target.getByText(/^下一轮起用/u).count()).toBe(0)
         // The model panel stays open on a pick (a board, not a menu), so its footer's undo is right there as a button.
         await switched.waitFor()

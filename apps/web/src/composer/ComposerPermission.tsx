@@ -37,7 +37,9 @@ export function permissionControlTip(view: PermissionView): string {
 
 /**
  * 权限 on the input's line, right after the Harness: the mode's glyph alone, at the line's glyph size, where something
- * asks, or with the mode's short name too on a new session's input (`named`), where nobody has seen it yet; the amber glyph with the mode's short name where nothing asks or Latch cannot confirm the mode, under the
+ * asks: its name is the control's hover and its accessible name, and the panel's. Words stand beside the glyph only for
+ * what the person did not choose or has to know: on a draft, that the modes are not read yet (`unread`), and, with the amber glyph,
+ * the short name of a mode in which nothing asks or that Latch cannot confirm, under the
  * product's own tokens whatever the customisation (`data-lock`). It always opens, to the modes as segments
  * (`PermissionPanel`): a row this device may not choose stays, with its reason; a Harness that reports no modes shows the
  * one that is true now. Choosing keeps the popover open, so a write under way and what it came to show where it was made.
@@ -46,13 +48,13 @@ export function ComposerPermission({
   permission,
   submitted,
   lazy = false,
-  named = false,
+  draft = false,
   awaited = false,
 }: {
   permission: ComposerPermissionState | undefined
   submitted?: { view: PermissionView; hint: string } | undefined
-  /** A session not started yet: the mode is named beside its glyph whatever it is. */
-  named?: boolean
+  /** A session not started yet, whose modes may not be read: words beside the glyph say when they will be. */
+  draft?: boolean
   lazy?: boolean
   /** The session's detail, which tells its mode, is still being read: the control keeps its place, empty. */
   awaited?: boolean
@@ -70,7 +72,7 @@ export function ComposerPermission({
   const label = escapeHiddenCharacters(view.label)
   return (
     <Popover
-      lazy={lazy || (named && !submitted)}
+      lazy={lazy || (draft && !submitted)}
       label={COPY.permissions}
       size="sm"
       side="auto"
@@ -85,11 +87,11 @@ export function ComposerPermission({
             className="chip composer-permission"
             data-amber={view.amber ? '' : undefined}
             data-lock={view.amber ? '' : undefined}
-            data-named={named && !view.amber ? '' : undefined}
+            data-unread={draft && view.unread ? '' : undefined}
             aria-label={COPY.current(label)}
             aria-busy={pending || undefined}>
             {pending ? <Spinner size={16} /> : <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />}
-            {(view.amber || named) && <span className="chip-text composer-permission-name">{label}</span>}
+            {(view.amber || (draft && view.unread)) && <span className="chip-text composer-permission-name">{label}</span>}
           </button>
         </Tooltip>
       )}>

@@ -6,6 +6,7 @@ import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   HOST_API_VERSION,
+  PLUGIN_MARKETPLACE_PAGE,
   type AppSnapshot,
   type ComputerDestination,
   type ComputerSummary,
@@ -15,7 +16,7 @@ import {
 import { pageApi } from '../src/core/api.ts'
 import type { EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
-import { setPreference } from '../src/preferences.ts'
+import { setPreference, setSidebarNav } from '../src/preferences.ts'
 import { AuthenticatedShell } from '../src/shell/AuthenticatedShell.tsx'
 
 /** The change stream each computer's page last opened, by its address. */
@@ -177,6 +178,10 @@ const settle = async () => {
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setPreference('sidebarLens', 'projects')
+  setPreference('workView', 'chat')
+  setPreference('classicNavigation', false)
+  // The pages these cases put over the list are opened from the sidebar itself, so the link is pinned there.
+  setSidebarNav('code', ['marketplace'])
   sent = []
   read = []
   silent = new Set()
@@ -469,20 +474,20 @@ it('reserves space in the shared sidebar only for the computer with a visible ri
   vi.stubGlobal('innerWidth', 2560)
   await act(async () => void window.dispatchEvent(new Event('resize')))
   const limit = () => Number(mac().querySelector('.sidebar-resize')!.getAttribute('aria-valuemax'))
+  // The window frames the stage with 8px whichever computer stands on it, so its widths are counted the same for both.
+  expect(mac().classList.contains('v3-frame')).toBe(true)
   await goToB()
-  expect(limit()).toBe(2120)
+  expect(limit()).toBe(2112)
   await press(button(layer()!, '侧边面板'))
   const right = layer()!.querySelector('.inspector-resize')!
   expect(right).toBeTruthy()
   const width = Number(right.getAttribute('aria-valuenow'))
   expect(width).toBeGreaterThan(0)
-  expect(limit()).toBe(2120 - width)
+  expect(limit()).toBe(2112 - width)
   await goToMac()
-  // Only the local stage has the 8px inset. The embedded stage occupies the full remaining width.
-  expect(mac().classList.contains('v3-frame')).toBe(true)
-  expect(limit()).toBe(2120 - 8)
+  expect(limit()).toBe(2112)
   await goToB()
-  expect(limit()).toBe(2120 - width)
+  expect(limit()).toBe(2112 - width)
 })
 
 it('offers a profile divider on another computer only while the profile occupies a column', async () => {
@@ -531,7 +536,12 @@ it('works with a computer of another version only in its own window, and tries o
   expect(feedback()).toBeNull()
 
   await press(container.querySelector(`[data-other-computer="${SILENT}"] .device-select`))
+  // Its row is marked at once; that it is being opened is said when that takes longer than a moment.
+  expect(container.querySelector(`[data-other-computer="${SILENT}"]`)!.hasAttribute('data-active')).toBe(true)
+  expect(feedback()).toBeNull()
+  await vi.waitFor(() => expect(feedback()).not.toBeNull())
   expect(feedback()!.dataset.failed).toBeUndefined()
+  expect(feedback()!.getAttribute('role')).toBe('status')
   expect(feedback()!.textContent).toContain('silent')
   expect(read.some(url => url.startsWith(`/link/hosts/${SILENT}/api/`))).toBe(true)
   expect(openWindow).toHaveBeenCalledOnce()
@@ -640,13 +650,23 @@ it('opens a 待办 of the computer on stage there, with its session behind it, a
     board: { group: 'attention' },
   }
   const { features } = known.catalog!
-  hosts[B]!.snapshot = {
+  const saved = {
     ...known,
     items: [item],
     catalog: { ...known.catalog!, features: { ...features, workItems: true } },
   } as AppSnapshot
+  hosts[B]!.snapshot = saved
   const view = () => layer()!.dataset.view
   try {
+    // A session of a saved project leads to its 待办 there, still on that computer.
+    await goToB()
+    await press(layer()!.querySelector('.topbar-item'))
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+    expect([onStage(), view(), layer()!.dataset.project]).toEqual(['bravo', 'chat', 'work'])
+    // One without a project has only the board's page.
+    hosts[B]!.snapshot = { ...saved, tasks: saved.tasks.map(task => ({ ...task, workspaceId: 'default' })) }
+    await goToMac()
     await goToB()
     await press(layer()!.querySelector('.topbar-item'))
     await act(async () => vi.dynamicImportSettled())
@@ -670,5 +690,113 @@ it('opens a 待办 of the computer on stage there, with its session behind it, a
     expect(mac().querySelector('.work-board-computers [aria-pressed="true"]')?.textContent).toBe('bravo')
   } finally {
     hosts[B]!.snapshot = known
+  }
+})
+
+it('keeps the rows of this Mac’s drafts while another computer is in front, and leads back to the one pressed', async () => {
+  const known = hosts[MAC]!.snapshot
+  hosts[MAC]!.snapshot = {
+    ...known,
+    catalog: {
+      ...known.catalog!,
+      projectFolders: { max: 8 },
+      workspacePages: [PLUGIN_MARKETPLACE_PAGE],
+      workspaces: [...known.catalog!.workspaces, { id: 'side', name: '另一个项目', path: '/srv/side' }],
+    },
+  } as AppSnapshot
+  await act(async () => root.unmount())
+  root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(Page)))
+    await settle()
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+    const drafts = () =>
+      [...mac().querySelectorAll('.sidebar .project-draft')].map(row => [
+        row.closest<HTMLElement>('[data-shelf]')!.dataset.shelf,
+        row.getAttribute('aria-current'),
+      ])
+    const write = (text: string) => act(async () => start(mac()).dispatch({ changes: { from: 0, insert: text } }))
+    const row = (id: string) => mac().querySelector(`.sidebar [data-shelf="project:${id}"] .project-draft`)
+    await press(button(mac(), '在 mac的项目 中新建会话'))
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+    await write('主项目的草稿')
+    // Going to another project's page and starting there puts the first draft aside, with a row of its own.
+    await press(button(mac(), '打开项目 另一个项目'))
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+    await press(mac().querySelector('.pj-direct .pj-empty button'))
+    await write('另一份草稿')
+    const here = [
+      ['project:work', null],
+      ['project:side', 'page'],
+    ]
+    expect(drafts()).toEqual(here)
+    await goToB()
+    expect(onStage()).toBe('bravo')
+    expect(drafts()).toEqual([
+      ['project:work', null],
+      ['project:side', null],
+    ])
+    expect(mac().querySelector('.sidebar [aria-current="page"]')?.getAttribute('data-other-task')).toBe('b1')
+    await press(row('side'))
+    expect([onStage(), start(mac()).state.doc.toString()]).toEqual(['mac', '另一份草稿'])
+    expect(drafts()).toEqual(here)
+    await goToB()
+    await press(row('work'))
+    expect([onStage(), start(mac()).state.doc.toString()]).toEqual(['mac', '主项目的草稿'])
+    // A page over the start page takes that one's row from the list; going elsewhere and back does not bring it.
+    const aside = [['project:side', null]]
+    for (const over of ['插件市场', '全局看板']) {
+      await press(button(mac().querySelector('.sidebar')!, over))
+      expect([over, drafts()]).toEqual([over, aside])
+      await act(async () => navigate(B))
+      await settle()
+      expect([over, onStage(), drafts()]).toEqual([over, 'bravo', aside])
+      await act(async () => navigate(MAC))
+      await settle()
+      expect([over, onStage(), drafts()]).toEqual([over, 'mac', aside])
+    }
+  } finally {
+    hosts[MAC]!.snapshot = known
+  }
+})
+
+it('keeps the links under this Mac’s open project in the classic list while another computer is in front', async () => {
+  const known = hosts[MAC]!.snapshot
+  hosts[MAC]!.snapshot = {
+    ...known,
+    catalog: { ...known.catalog!, projectFolders: { max: 8 }, workspacePages: [PLUGIN_MARKETPLACE_PAGE] },
+  } as AppSnapshot
+  setPreference('classicNavigation', true)
+  await act(async () => root.unmount())
+  root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(Page)))
+    await settle()
+    const shelf = () => mac().querySelector('.sidebar [data-shelf="project:work"]')!
+    const rows = () => [...shelf().querySelectorAll('button')].map(row => row.getAttribute('aria-label') ?? row.textContent)
+    const current = () => [...shelf().querySelectorAll('[aria-current="page"]')].map(row => row.className)
+    await press(button(mac(), '打开项目 mac的项目'))
+    const open = rows()
+    expect(open).toContain('项目总览')
+    expect(current()).toHaveLength(1)
+    await goToB()
+    expect([onStage(), rows(), current()]).toEqual(['bravo', open, []])
+    expect(container.querySelectorAll('.sidebar [data-other-computer] [aria-current="page"]').length).toBeGreaterThan(0)
+    await act(async () => navigate(MAC))
+    await settle()
+    expect([onStage(), rows()]).toEqual(['mac', open])
+    expect(current()).toHaveLength(1)
+    // 插件市场 over that page takes its links from the list; they stay away while it gives way.
+    await press(button(mac().querySelector('.sidebar')!, '插件市场'))
+    const covered = rows()
+    expect(covered).not.toContain('项目总览')
+    await act(async () => navigate(B))
+    await settle()
+    expect([onStage(), rows()]).toEqual(['bravo', covered])
+  } finally {
+    hosts[MAC]!.snapshot = known
   }
 })

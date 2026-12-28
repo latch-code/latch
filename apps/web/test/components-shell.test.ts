@@ -19,6 +19,9 @@ import { pageApi } from '../src/core/api.ts'
 import { deviceAccess } from '../src/core/permissions.ts'
 import { settingsSections } from '../src/settings/SettingsPage.tsx'
 import type { ComputersView } from '../src/core/shell.ts'
+import type { InboxEntry } from '../src/core/inbox.ts'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
+import WorkInbox from '../src/shell/WorkInbox.tsx'
 
 const noop = () => {}
 afterEach(() => {
@@ -31,6 +34,54 @@ const session = (extra: Partial<TaskSummary> = {}): TaskSummary => ({
   status: 'idle',
   updatedAt: '',
   ...extra,
+})
+
+describe('inbox', () => {
+  const entry = (hostId: string, computerName?: string): InboxEntry => ({
+    key: hostId,
+    hostId,
+    notification: {
+      eventId: hostId,
+      category: 'decision',
+      kind: 'approval',
+      active: true,
+      unread: true,
+      at: '',
+      sessionTitle: '修复超时',
+      projectName: '工作台',
+      ...(computerName ? { computerName } : {}),
+    },
+  })
+  const render = (inbox: InboxEntry[], computers: number) =>
+    renderToStaticMarkup(
+      createElement(WorkInbox, {
+        shell: {
+          inbox,
+          inboxCount: inbox.length,
+          route: { entry: 'sessions', inbox: true },
+          phone: true,
+          onStage: true,
+          ownHostId: 'here',
+          preferences: {},
+          windowWidth: 390,
+          panelLeft: 0,
+          quickChatBeside: 0,
+          desktopComputers: computers ? { computers: Array.from({ length: computers }, () => ({})) } : undefined,
+          snapshot: { hostName: '工作室', tasks: [] },
+        } as unknown as ShellState,
+      }),
+    )
+
+  it('names the computer only where there are several, and always on an entry of another one', () => {
+    expect(render([entry('here')], 0)).not.toContain('本机')
+    expect(render([entry('here')], 1)).not.toContain('本机')
+    expect(render([entry('here')], 2)).toContain('本机')
+    expect(render([entry('there', 'build-mini')], 0)).toContain('build-mini')
+  })
+
+  it('says an empty inbox in one phrase', () => {
+    expect(render([], 1)).toMatch(/<h2>暂时没有需要你的事项<\/h2><\/div>/u)
+  })
 })
 
 describe('top bar', () => {

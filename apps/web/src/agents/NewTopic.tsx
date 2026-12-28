@@ -590,7 +590,7 @@ export function NewTopic({
                 {showDraftControls && modelChoice && (
                   <>
                     <ComposerControl name="permission">
-                      <ComposerPermission permission={draftPermState} named />
+                      <ComposerPermission permission={draftPermState} draft />
                     </ComposerControl>
                     <ComposerControl name="model">
                       <DraftModelControl

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 
 import type { GitReviewHead, WorktreeBase, WorktreeStart } from '@latch-code/protocol'
-import { Button, Hint, Icon, IconButton, SearchField, SegmentedControl, Spinner, CheckGlyph, ChevronLeftGlyph } from '@latch-code/ui'
+import { Button, Icon, IconButton, SearchField, SegmentedControl, Spinner, CheckGlyph, ChevronLeftGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { errorMessage, newRequestId } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -29,7 +29,6 @@ const COPY = defineCopy(
     checkoutBranch: '检出分支',
     reuse: '沿用',
     noReusable: '没有可沿用的工作树',
-    reuseProject: '沿用这个项目的工作树',
     searchWorktrees: '搜索工作树',
     branchName: '分支名',
     branchOrCommit: '分支名或提交',
@@ -37,9 +36,6 @@ const COPY = defineCopy(
     noMatching: '没有匹配的',
     worktree: '工作树',
     branch: '分支',
-    keepFiles: '保留它的文件与改动',
-    commitsHere: '提交落在这个分支上',
-    newLatchBranch: '新建 latch/ 分支',
     reuseDetail: '沿用这个项目里已归档会话或残留的工作树：文件、分支与未提交的改动保持原样。',
     commitsDetail: 'Agent 的提交直接落在这个分支上。同一个分支不能同时在两个工作树里检出；移除工作树时不删除它。',
     newBranchDetail: '从选中的分支或提交新建一个 latch/ 分支，原分支不变。未提交的改动不会带过去。',
@@ -63,7 +59,6 @@ const COPY = defineCopy(
     checkoutBranch: 'Check out branch',
     reuse: 'Reuse',
     noReusable: 'No reusable worktrees',
-    reuseProject: 'Reuse a worktree in this project',
     searchWorktrees: 'Search worktrees',
     branchName: 'Branch name',
     branchOrCommit: 'Branch or commit',
@@ -71,9 +66,6 @@ const COPY = defineCopy(
     noMatching: 'No matching ',
     worktree: 'worktree',
     branch: 'branch',
-    keepFiles: 'Keep its files and changes',
-    commitsHere: 'Commits land on this branch',
-    newLatchBranch: 'Create a latch/ branch',
     reuseDetail:
       'Reuse a worktree from an archived session or one left behind in this project. Its files, branch and uncommitted changes carry over.',
     commitsDetail:
@@ -186,14 +178,14 @@ export function WorktreeStartPanel({
           setQuery('')
         }}
         options={[
-          { value: 'new', label: COPY.newBranch },
+          { value: 'new', label: COPY.newBranch, title: COPY.newBranchDetail },
           { value: 'pr', label: 'PR' },
-          { value: 'checkout', label: COPY.checkoutBranch },
+          { value: 'checkout', label: COPY.checkoutBranch, title: COPY.commitsDetail },
           {
             value: 'reuse',
             label: COPY.reuse,
             disabled: reusable === 0,
-            title: reusable === 0 ? COPY.noReusable : COPY.reuseProject,
+            title: reusable === 0 ? COPY.noReusable : COPY.reuseDetail,
           },
         ]}
       />
@@ -243,9 +235,6 @@ export function WorktreeStartPanel({
               })}
             </div>
           )}
-          <Hint label={mode === 'reuse' ? COPY.keepFiles : mode === 'checkout' ? COPY.commitsHere : COPY.newLatchBranch}>
-            {mode === 'reuse' ? COPY.reuseDetail : mode === 'checkout' ? COPY.commitsDetail : COPY.newBranchDetail}
-          </Hint>
         </>
       )}
     </div>

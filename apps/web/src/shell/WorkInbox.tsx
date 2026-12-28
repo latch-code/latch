@@ -28,7 +28,6 @@ const COPY = defineCopy(
     title: '需要你',
     all: '全部电脑',
     empty: '暂时没有需要你的事项',
-    hint: '已连接电脑的审批、提问、异常和待确认回复会出现在这里。',
     read: '标记已读',
     open: '打开原会话',
     view: '查看详情',
@@ -49,7 +48,6 @@ const COPY = defineCopy(
     here: '本机',
     gone: '该请求已结束或当前不可见。',
     offline: '电脑已断开，重新连接后可以继续。',
-    replyHint: '发送前请核对接收方、对话和实际回复内容。',
     project: '在项目中处理',
     proposal: '项目提议待确认',
     governance: '检查项目环境与预算',
@@ -63,7 +61,6 @@ const COPY = defineCopy(
     title: 'Needs you',
     all: 'All computers',
     empty: 'Nothing needs your attention',
-    hint: 'Approvals, questions, problems and pending replies from connected computers appear here.',
     read: 'Mark read',
     open: 'Open session',
     view: 'View details',
@@ -85,7 +82,6 @@ const COPY = defineCopy(
     here: 'Here',
     gone: 'This request is resolved or unavailable.',
     offline: 'Computer disconnected. Reconnect to continue.',
-    replyHint: 'Check the recipient, conversation and exact reply before sending.',
     project: 'Review in project',
     proposal: 'Review project proposal',
     governance: 'Check project environment and budget',
@@ -102,6 +98,12 @@ function label(item: InboxEntry) {
     return count > 1 ? COPY.roomQuestion + ' · ' + formatNumber(count) : COPY.roomQuestion
   }
   return item.replyId ? COPY.reply : notificationDescription(item.notification)
+}
+/** The computer is named only where there are several to tell apart, and always on an entry of another one. */
+function computerOf(item: InboxEntry, shell: ShellState) {
+  const remote = !!item.hostId && item.hostId !== shell.ownHostId
+  const several = shell.layer || (shell.desktopComputers?.computers.length ?? 0) > 1
+  return remote || several ? (item.notification.computerName ?? COPY.here) : undefined
 }
 function LeadReview({
   id,
@@ -171,7 +173,7 @@ function Review({ item, shell }: { item: InboxEntry; shell: ShellState }) {
       ? shell.snapshot.agentRooms?.find(r => r.id === entry.roomId && r.decision?.id === item.roomDecisionId)?.decision
       : undefined
   const title = entry.sessionTitle || entry.agentName || label(item)
-  const scope = [entry.computerName ?? shell.snapshot.hostName ?? COPY.here, entry.projectName, entry.agentName].filter(Boolean).join(' · ')
+  const scope = [computerOf(item, shell), entry.projectName, entry.agentName].filter(Boolean).join(' · ')
   return (
     <div className="inbox-detail">
       <div className="inbox-kicker">
@@ -200,7 +202,6 @@ function Review({ item, shell }: { item: InboxEntry; shell: ShellState }) {
         </Button>
       ) : item.replyId && task ? (
         <>
-          <p>{COPY.replyHint}</p>
           <Button variant="primary" size="sm" onClick={() => review(true)}>
             {COPY.review}
           </Button>
@@ -329,7 +330,6 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
         <div className="inbox-empty">
           <Inbox size={28} />
           <h2>{COPY.empty}</h2>
-          <p>{COPY.hint}</p>
         </div>
       ) : (
         <div ref={grid} className="inbox-grid" style={saved === undefined ? undefined : { '--inbox-list-width': saved + 'px' }}>
@@ -360,7 +360,7 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
                       <small>{label(item)}</small>
                       <small>
                         <VisibleText
-                          text={[entry.computerName ?? COPY.here, entry.projectName, entry.at && notificationRelativeTime(entry.at, now)]
+                          text={[computerOf(item, shell), entry.projectName, entry.at && notificationRelativeTime(entry.at, now)]
                             .filter(Boolean)
                             .join(' · ')}
                         />

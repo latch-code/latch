@@ -641,8 +641,12 @@ describe('the session overview', () => {
     expect(html).toContain('aria-label="项目"')
     expect(html).toContain('设置项目')
     expect(html).toContain('aria-label="会话"')
-    expect(html).toContain('Standard · fake-coder-32k')
-    expect(html).toContain('16k / 32k tokens（50%）')
+    // The input says the Harness, the model and the context; a session that takes no input says them here.
+    for (const said of ['Standard · fake-coder-32k', '16k / 32k tokens（50%）']) expect(html).not.toContain(said)
+    const locked = render(
+      createElement(SessionOverview, { shell: baseShell(current, { gate: { kind: 'read-only', text: '这台设备不能发送' } }), summary }),
+    )
+    for (const said of ['Standard · fake-coder-32k', '16k / 32k tokens（50%）']) expect(locked).toContain(said)
     expect(html).not.toContain('aria-label="检查"')
     expect(html).not.toContain('rg -n foo apps/')
   })

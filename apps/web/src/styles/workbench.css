@@ -363,7 +363,7 @@
     display: flex;
   }
   /* Over 我的 Agent / 应用, the rail keeps only its mark at 0..60px; the lead holds the view switch beside it. */
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board']) > .titlebar .titlebar-lead {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board'], [data-remote-stage]) > .titlebar .titlebar-lead {
     display: flex;
     width: calc(var(--entry-nav-width) - 60px);
     min-width: 0;
@@ -372,18 +372,17 @@
     box-shadow: none;
     pointer-events: auto;
   }
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board']) > .titlebar .titlebar-wordmark {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board'], [data-remote-stage])
+    > .titlebar
+    .titlebar-wordmark {
     display: none;
   }
 }
 
 /*
- * 对话's start screen: the input in the middle of the page, and one line of counts under it. The line keeps its height
- * when it is empty, so the input never moves when work starts or ends.
+ * 对话's start screen: the input in the middle of the page (its rows are in workbench-v8.css), and one line of counts
+ * under it, which keeps its height when it is empty, but in a short window.
  */
-.workbench-home.code-home {
-  justify-content: center;
-}
 .workbench-home.code-home > .code-home-input {
   width: min(100%, 760px);
   margin-inline: auto;
@@ -450,9 +449,6 @@
     z-index: 2;
   }
   /* A phone's start screen: its heading at the top, the input at the foot. */
-  .workbench-home.code-home {
-    justify-content: flex-start;
-  }
   .code-home > .workbench-phone-heading {
     margin-bottom: auto;
   }

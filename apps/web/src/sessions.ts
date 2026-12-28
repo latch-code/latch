@@ -484,6 +484,10 @@ export function foldMembers<T extends TaskSummary>(
 const trimPath = (path: string) => path.replace(/[\\/]+$/u, '') || path
 export const projectOf = projectForSession<WorkspaceInfo>
 
+/** What the sessions outside every project are listed under. Before the projects are read it says nothing about them. */
+export const outsideProjects = (workspaces: readonly WorkspaceInfo[] | undefined): string =>
+  workspaces === undefined ? COPY.sessions : COPY.noProject
+
 /** The caller's snapshot is the only source; a session an assistant ran never becomes project navigation. */
 export function recentProjectSessions(
   projectId: string,
@@ -547,7 +551,7 @@ export function groupSessions(
     }
     return [waiting, single].filter(group => group.tasks.length > 0).map(arranged)
   }
-  const other: SessionGroup = { id: 'other', label: workspaces === undefined ? COPY.sessions : COPY.noProject, tasks: [] }
+  const other: SessionGroup = { id: 'other', label: outsideProjects(workspaces), tasks: [] }
   const projects = new Map<string, SessionGroup>()
   const makeProject = (project: WorkspaceInfo): SessionGroup => ({
     id: `project:${project.id}`,

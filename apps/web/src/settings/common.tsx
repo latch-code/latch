@@ -61,7 +61,7 @@ export function NoteLine({ brief, icon, action }: { brief: Brief; icon?: IconCom
 
 /**
  * A group: its heading (with meta text or an action on the right), its rows, at most one caption under them and a
- * `NoteLine` after it. A secure group is a security surface (data-secure, security.css). A group kept only on this
+ * `NoteLine` after it. What the group is for is its heading's tooltip (`tip`). A secure group is a security surface (data-secure, security.css). A group kept only on this
  * device says so once, as its meta (`SETTINGS_COPY.onlyHere`). The section's first group goes without a title when the
  * section's name already says it.
  */
@@ -69,6 +69,7 @@ export function SettingsGroup({
   title,
   anchor,
   meta,
+  tip,
   caption,
   captionIcon = null,
   note,
@@ -81,6 +82,9 @@ export function SettingsGroup({
   /** Where 搜索设置 lands for this group's words (search.ts). */
   anchor?: SettingsAnchor
   meta?: ReactNode
+  /** What the group is about or where its values go, as its title's tooltip: never a line on the page. */
+  tip?: string | undefined
+  /** What stops the group or what to do about it. */
   caption?: ReactNode
   /** A glyph before the caption only where it says what kind of fact it is: a lock for 「only there」. */
   captionIcon?: 'info' | 'lock' | null
@@ -104,7 +108,13 @@ export function SettingsGroup({
       aria-labelledby={title ? id : undefined}>
       {(title || meta) && (
         <div className="settings-group-head" data-words-only={!title && typeof meta === 'string' ? '' : undefined}>
-          {title && <h3 id={id}>{title}</h3>}
+          {title && (
+            <Tooltip content={tip}>
+              <h3 id={id} tabIndex={tip ? 0 : undefined}>
+                {title}
+              </h3>
+            </Tooltip>
+          )}
           {meta && <span className="settings-group-meta">{meta}</span>}
         </div>
       )}
@@ -135,7 +145,7 @@ interface RowContent {
   /** State only (linked, last online, a count, a path); what a preference does goes in `tip`. */
   description?: ReactNode
   /** What the row's setting does, as its title's tooltip: never a line on the page. */
-  tip?: string
+  tip?: string | undefined
   /** Record names are 500; preferences 400. */
   record?: boolean
   /** Offline or unavailable: the tile dims and the name turns ink-2; the state is in the description. */

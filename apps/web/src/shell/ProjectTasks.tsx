@@ -46,6 +46,7 @@ import { useStagingWrites } from '../panel/changes/useStaging.ts'
 import type { ChangesTarget } from '../panel/changes/ChangesPanel.tsx'
 import { stopProjectRun } from './projectOperations.ts'
 import { ProjectSessions } from './ProjectSessions.tsx'
+import { DispatcherName, type LeadInput } from './DispatcherName.tsx'
 import { ProjectReview } from './ProjectReview.tsx'
 import { WorkbenchDecision } from './WorkbenchDecision.tsx'
 import { useOutputSettlement, useWorkbenchSession, useWorkbenchDelivery, deliveryChecks } from './useWorkbenchEvidence.ts'
@@ -64,6 +65,7 @@ import { ProjectTaskSearch, type ProjectFilter } from './ProjectTaskSearch.tsx'
 import { ProjectAssignments } from './ProjectAssignments.tsx'
 import { projectActors, projectAssignments, projectMatches, type ProjectActor, type ProjectStages } from './projectTaskFilter.ts'
 import type { NewMode } from '../board/WorkBoardNew.tsx'
+import type { TaskListView } from './projectPlace.ts'
 
 const COPY = defineCopy(
   {
@@ -237,7 +239,19 @@ function TaskRunningStatus({
   )
 }
 
-function TaskExcerpt({ task, shell, canReview }: { task: TaskSummary; shell: ShellState; canReview: boolean }) {
+function TaskExcerpt({
+  task,
+  shell,
+  canReview,
+  view,
+}: {
+  task: TaskSummary
+  shell: ShellState
+  canReview: boolean
+  view?: TaskListView | undefined
+}) {
+  // The reply is read again after a way back; its room is held so what stands under it does not move.
+  const [reserved] = useState(view?.excerpt)
   const settling = useOutputSettlement(task)
   const { element, detail, error, retry, loading } = useWorkbenchSession<HTMLDivElement>(
     task,
@@ -257,7 +271,11 @@ function TaskExcerpt({ task, shell, canReview }: { task: TaskSummary; shell: She
   const ended = !running ? rowStatus(task) : undefined
   return (
     <>
-      <div ref={element} className="pj-excerpt" data-error={error ? '' : undefined}>
+      <div
+        ref={element}
+        className="pj-excerpt"
+        data-error={error ? '' : undefined}
+        style={reserved && !current && !error ? { minHeight: reserved } : undefined}>
         {error ? (
           <div className="pj-notice" role="alert">
             <span>{error || COPY.readError}</span>
@@ -486,10 +504,15 @@ function ProjectTaskDetail({
   select,
   review,
   compose,
-}: {
+  actors,
+  view,
+  ...leading
+}: LeadInput & {
+  view?: TaskListView | undefined
   shell: ShellState
   ledger: LedgerController
   card: BoardCard
+  actors: ReadonlyMap<string, ProjectActor>
   focus: ProjectFocus
   select: (focus?: ProjectFocus) => void
   review: (id: string) => void
@@ -509,12 +532,14 @@ function ProjectTaskDetail({
   const surface = focus.surface ?? 'details'
   const show = (next: TaskSurface) => select({ id: task?.id ?? card.id, surface: next })
   const { catalog } = shell
-  const open = (id: string) => shell.promoteProjectSession(id, task?.id ?? card.id)
+  const open = (id: string) => shell.choose(id)
   const details = surface === 'details' || !task
   const [visitedGit, setVisitedGit] = useState(!details)
   if (!details && !visitedGit) setVisitedGit(true)
   const singleHarness = members.length === 1 && task ? runningHarness(catalog, task) : undefined
   const singleBranch = members.length === 1 && task ? (task.worktree?.branch ?? task.branch) : undefined
+  // Every member's, so that choosing another session leaves the head as it is.
+  const dispatchers = new Map(members.flatMap(member => actors.get(member.id)?.dispatch ?? []).map(person => [person.id, person]))
   const needsDecision = !!task && (task.board?.group === 'attention' || task.status === 'waiting-approval' || !!task.pendingQuestions)
   const canReviewEvidence = !!task && canReviewSessions(shell.snapshot) && projectSessionEligible(task, task.workspaceId ?? 'default')
   return (
@@ -537,7 +562,7 @@ function ProjectTaskDetail({
           <h3>
             <VisibleText text={cardName(card) || COPY.untitled} />
           </h3>
-          {(singleHarness || singleBranch) && (
+          {(singleHarness || singleBranch || dispatchers.size > 0) && (
             <div className="pj-detail-meta">
               {singleHarness && (
                 <span className="pj-detail-fact">
@@ -545,6 +570,11 @@ function ProjectTaskDetail({
                   <span>{harnessName(singleHarness)}</span>
                 </span>
               )}
+              {[...dispatchers.values()].map(person => (
+                <span key={person.id} className="pj-dispatcher">
+                  <DispatcherName person={person} {...leading} /> {COPY.dispatch}
+                </span>
+              ))}
               {singleBranch && (
                 <span className="pj-detail-fact">
                   <GitBranch size={12} />
@@ -593,7 +623,7 @@ function ProjectTaskDetail({
                 )}
               </>
             ) : (
-              <TaskExcerpt key={sessionScope(shell) + ':' + task.id} task={task} shell={shell} canReview={canReviewEvidence} />
+              <TaskExcerpt key={sessionScope(shell) + ':' + task.id} task={task} shell={shell} canReview={canReviewEvidence} view={view} />
             ))}
           {card.kind === 'item' && (
             <div className={task ? 'pj-item-section' : 'pj-item-body'}>
@@ -664,7 +694,9 @@ function TaskGroup({
   entries,
   compose,
   changes,
+  view,
 }: {
+  view?: TaskListView | undefined
   proposals: ProjectProposal[]
   openProposal: (id: string) => void
   group: BoardColumnGroup
@@ -678,9 +710,16 @@ function TaskGroup({
   compose: (mode: NewMode) => void
   changes: boolean
 }) {
-  const [closed, fold] = useState<boolean>()
+  const name = group + (filtered ? '-filtered' : '')
+  const [closed, fold] = useState(() => view?.groups.get(name)?.closed)
   const folded = closed ?? (group === 'done' && !filtered)
-  const [limit, more] = useState(16)
+  const [limit, more] = useState(() => view?.groups.get(name)?.limit ?? 16)
+  useLayoutEffect(() => {
+    view?.groups.set(name, { closed, limit })
+    return () => {
+      view?.groups.delete(name)
+    }
+  }, [view, name, closed, limit])
   const total = cards.length + proposals.length
   if (!total) return null
   return (
@@ -796,7 +835,11 @@ export function ProjectTasks({
   select,
   review,
   compose,
-}: {
+  view,
+  ...leading
+}: LeadInput & {
+  /** What the page keeps of this list for a way back. */
+  view?: TaskListView | undefined
   shell: ShellState
   ledger: LedgerController
   stages: ProjectStages
@@ -832,7 +875,9 @@ export function ProjectTasks({
   const selectedTasks = filter.assignedTo ? assignments?.get(filter.assignedTo)?.cards : undefined
   const filtered = !changes && (recent || !!filter.group || !!filter.query?.trim() || !!filter.assignedTo)
   const list = useRef<HTMLDivElement>(null)
-  const restore = useRef<{ id: string; top: number; trigger: HTMLElement | null } | undefined>(undefined)
+  const restore = useRef<{ id: string; top: number; trigger: HTMLElement | null } | undefined>(
+    focus && view?.under !== undefined ? { id: focus.id, top: view.under, trigger: null } : undefined,
+  )
   const start = (target: ProjectFocus) => {
     const trigger = document.activeElement
     restore.current = {
@@ -851,8 +896,10 @@ export function ProjectTasks({
     if (!list.current) return
     if (selected) {
       restore.current ??= { id: selected.id, top: list.current.scrollTop, trigger: null }
+      if (view) view.under = restore.current.top
       return
     }
+    if (view) view.under = undefined
     if (!mark) return
     restore.current = undefined
     if (document.activeElement !== document.body && !list.current.contains(document.activeElement)) return
@@ -862,7 +909,7 @@ export function ProjectTasks({
     const node = mark.trigger?.isConnected && root.contains(mark.trigger) ? mark.trigger : (main ?? root)
     node.focus({ preventScroll: true })
     if (node !== root) node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [selected])
+  }, [selected, view])
   const ids = useMemo(
     () =>
       PROJECT_GROUPS.flatMap(group => (group === 'done' ? [] : groups[group].flatMap(card => cardMembers(card).map(t => t.id)))).slice(
@@ -901,7 +948,18 @@ export function ProjectTasks({
   return (
     <>
       {selected && focus && (
-        <ProjectTaskDetail ledger={ledger} shell={shell} card={selected} focus={focus} select={select} review={review} compose={compose} />
+        <ProjectTaskDetail
+          {...leading}
+          actors={actors}
+          ledger={ledger}
+          shell={shell}
+          card={selected}
+          focus={focus}
+          select={select}
+          review={review}
+          compose={compose}
+          view={view}
+        />
       )}
       <div ref={list} className="pj-list" tabIndex={-1} hidden={!!selected} aria-label={changes ? COPY.diff : COPY.openFeed}>
         {!changes && (filtered || total > 0) && (
@@ -989,6 +1047,7 @@ export function ProjectTasks({
             filtered={filtered}
             select={start}
             compose={compose}
+            view={view}
           />
         ))}
         {changes && delivery.error && (

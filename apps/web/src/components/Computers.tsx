@@ -93,7 +93,8 @@ const COPY = defineCopy(
     retrying: '正在重试…',
     offlineLabel: '，不是实时',
     noSessions: '没有会话',
-    recent: (count: number, value2: string) => `最近 ${formatNumber(count)} 个 · 在 ${value2} 上查看全部`,
+    seeAll: '查看全部',
+    seeAllOn: (name: string) => `在 ${name} 上查看全部`,
     switchToComputer: '切换到此电脑',
     switchToSession: '切换到此会话',
     newSessionOn: (name: string) => `在 ${name} 上新建会话`,
@@ -101,7 +102,6 @@ const COPY = defineCopy(
     waitingCount: (count: number) => `${formatNumber(count)} 项需要你`,
     failedCount: (count: number) => `${formatNumber(count)} 个失败`,
     runningCount: (count: number) => `${formatNumber(count)} 个运行中`,
-    onlineReady: '在线',
     toggleComputer: (name: string) => `展开或收起 ${name}`,
     addProject: '添加项目',
     browseProjects: '浏览项目',
@@ -151,7 +151,8 @@ const COPY = defineCopy(
     retrying: 'Retrying…',
     offlineLabel: ', not live',
     noSessions: 'No sessions',
-    recent: (count: number, value2: string) => `${formatNumber(count)} recent · See all on ${value2}`,
+    seeAll: 'See all',
+    seeAllOn: (name: string) => `See all on ${name}`,
     switchToComputer: 'Switch to this computer',
     switchToSession: 'Switch to this session',
     newSessionOn: (name: string) => `New session on ${name}`,
@@ -159,7 +160,6 @@ const COPY = defineCopy(
     waitingCount: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
     failedCount: (count: number) => `${formatNumber(count)} failed`,
     runningCount: (count: number) => `${formatNumber(count)} running`,
-    onlineReady: 'Online',
     toggleComputer: (name: string) => `Toggle ${name}`,
     addProject: 'Add project',
     browseProjects: 'Browse projects',
@@ -1351,7 +1351,7 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
 }) {
   const id = `computer:${list.hostId}`
   const activity = useMemo(() => computerActivitySummary(list), [list])
-  const stateText = !list.live ? list.stateWord : list.count === 0 ? COPY.onlineReady : undefined
+  const stateText = list.live ? undefined : list.stateWord
   const hint = [list.name, list.detail || list.stateText, activity?.words].filter(Boolean).join(' · ')
   const projectIds = useMemo(
     () => (layout === 'project' ? list.projects.flatMap(project => (project.id !== null ? [project.id] : [])) : []),
@@ -1606,8 +1606,9 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
                 type="button"
                 className="other-computer-more"
                 data-other-more=""
+                aria-label={COPY.seeAllOn(list.name)}
                 onClick={event => onSwitchComputer(list.hostId, event.metaKey)}>
-                {COPY.recent(list.count, list.name)}
+                {COPY.seeAll}
               </button>
             )
           )}

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openSection, openSettings, tooltipText } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/push-channels-ui'
 
@@ -121,7 +121,12 @@ describe('low-power push channels settings and dialog UI', () => {
         await section.waitFor({ state: 'visible' })
         await section.scrollIntoViewIfNeeded()
         await section.getByText('Bark · ntfy · Webhook', { exact: true }).waitFor()
-        await expect.poll(() => section.textContent()).toContain('通过上述推送通道即时送达')
+        // What the section is for is its heading's tooltip, read on keyboard focus; no line stands under the card.
+        expect(await section.locator('.settings-caption').count()).toBe(0)
+        expect(await page.getByText('通过推送通道即时送达').isVisible()).toBe(false)
+        const heading = section.getByRole('heading', { name: '手机推送', exact: true })
+        expect(await heading.getAttribute('tabindex')).toBe('0')
+        expect(await tooltipText(page, heading)).toContain('通过推送通道即时送达')
 
         // Both rows inside the low-power push card share an icon tile column so titles align cleanly.
         const rowAlignment = await section.evaluate(element => {

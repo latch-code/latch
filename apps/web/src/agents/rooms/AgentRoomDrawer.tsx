@@ -736,7 +736,7 @@ export function AgentRoomDrawer({
                       size="xs"
                       icon={ExternalLink}
                       className="agent-room-side-open"
-                      onClick={() => shell.choose(activeTask.id)}>
+                      onClick={() => shell.leaving.choose(activeTask.id)}>
                       {ROOM_COPY.openSession}
                     </Button>
                   )}

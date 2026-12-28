@@ -29,12 +29,12 @@ export function workbenchPanes(shell: ShellState) {
   const right =
     (code && !shell.phone && (shell.route.start ? shell.homeInspector : Boolean(shell.summary || shell.canBrowseFiles))) || agentProfile
   const terminal = shell.canTerminal
-  // A page without a terminal or a panel of its own keeps the toggles' places: going to a session or back moves nothing
-  // beside them.
+  // A page or a computer without a terminal or a panel of its own keeps the toggles' places: going to a session, or to
+  // another computer, moves nothing beside them.
   const paged = !shell.phone && !shell.board
   return {
     terminal,
-    terminalPlace: !terminal && paged && (shell.hasTerminal ?? shell.terminalTarget !== undefined),
+    terminalPlace: !terminal && paged,
     right,
     rightPlace: !right && paged,
   }

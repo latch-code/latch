@@ -1218,7 +1218,8 @@ export function Composer({
           )}
           {input}
           {queueNote && (
-            <p className="composer-queue-note" role="note" id={queueNote.id}>
+            // Seen in the send control's menu or hover; here it is what the send button is described by.
+            <p className="sr-only" role="note" id={queueNote.id}>
               {queueNote.text}
             </p>
           )}
@@ -1306,7 +1307,7 @@ function FollowUpButton({
       type="submit"
       className="send-button queue-button"
       aria-label={defaultQueue ? COPY.queueSend : COPY.sendNow}
-      aria-describedby={queueNote?.id}
+      aria-describedby={menu ? queueNote?.id : undefined}
       aria-keyshortcuts={menu ? 'ArrowDown' : undefined}
       aria-disabled={!sendable || undefined}
       onClick={event => {
@@ -1334,15 +1335,14 @@ function FollowUpButton({
       )}
     </button>
   )
-  if (!choices || !sendable)
+  if (!choices || !sendable) {
+    const words = tip ?? (defaultQueue ? COPY.sendAfterTurn : COPY.steerHint)
     return (
-      <Tooltip
-        side="bottom"
-        content={tip ?? (defaultQueue ? COPY.sendAfterTurn : COPY.steerHint)}
-        shortcut={sendable ? shortcut : undefined}>
+      <Tooltip side="bottom" content={queueNote ? `${words} · ${queueNote.text}` : words} shortcut={sendable ? shortcut : undefined}>
         {button()}
       </Tooltip>
     )
+  }
   const keys = (action: FollowUpDefault) => {
     const primary = action === (defaultQueue ? 'queue' : 'steer') ? shortcut : null
     const labels = followUpKeyLabels(primary, chords[action], desktop)
@@ -1365,7 +1365,9 @@ function FollowUpButton({
             {
               id: 'steer',
               label: COPY.sendNow,
-              description: COPY.steerHint,
+              // Drawn by the row itself, so its hover is the page's tooltip, for focus and a long press too.
+              labelContent: <>{COPY.sendNow}</>,
+              hint: COPY.steerHint,
               icon: SendGlyph,
               meta: keys('steer'),
               onSelect: choices.steer,
@@ -1373,7 +1375,8 @@ function FollowUpButton({
             {
               id: 'queue',
               label: COPY.queueSend,
-              description: COPY.sendAfterTurn,
+              labelContent: <>{COPY.queueSend}</>,
+              hint: COPY.sendAfterTurn,
               icon: ListPlus,
               meta: keys('queue'),
               onSelect: choices.queue,
