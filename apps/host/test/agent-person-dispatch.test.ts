@@ -24,6 +24,7 @@ import type {
 import { resultRequestId } from '../src/agent-code-returns.ts'
 import { START_CODE_SESSION } from '../src/agent-consultations.ts'
 import { initialSelection, personDispatchInput } from '../src/agent-dispatch.ts'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const exec = promisify(execFile)
@@ -73,10 +74,13 @@ async function setup() {
       yield { type: 'finish', reason: 'stop' }
     },
   } satisfies ModelProvider as ModelProvider & { name: string }
-  const host = await startTestHost({
+  const options = {
+    dataDir: join(root, 'data'),
+    workspaceRoot: join(root, 'workspace'),
     providerId: provider.id,
     plugins: [{ id: 'press-fixture', name: 'Press', version: '1', description: '', activate: ctx => ctx.registerProvider(provider) }],
-  })
+  } satisfies Parameters<typeof startTestHost>[0]
+  const host = await startTestHost(options)
   cleanups.push(() => host.close())
   cleanups.push(async () => release())
   const user = await host.enroll({ listener: 'unix' })
@@ -87,7 +91,7 @@ async function setup() {
   await exec('git', ['-C', repo, '-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '-m', 'Initial commit'])
   expect((await user.addFolders({ paths: [repo], name: 'example' })).status).toBeLessThan(300)
   project.id = (await user.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(item => item.name === 'example')!.id
-  return { host, user, projectId: project.id, provider, asked, release: () => release() }
+  return { host, user, projectId: project.id, provider, asked, options, release: () => release() }
 }
 
 const agentOf = (user: User, extra: Record<string, unknown> = {}) =>
@@ -255,6 +259,167 @@ test('a retry is answered by its receipt, whatever changed since, and one press 
   expect(await handoffsOf(user, chat)).toHaveLength(1)
 }, 60_000)
 
+/** The Agent's chat as every device reads it, and the sessions that are its own. */
+const chatOf = async (user: User, agent: CustomAgent) => {
+  const { agentChats, tasks } = await user.json<AppSnapshot>('snapshot')
+  return { chat: agentChats?.[agent.id], own: tasks.filter(task => task.agent?.customAgentId === agent.id).map(task => task.id) }
+}
+
+test('an Agent nobody has talked with takes a task: the press opens its chat with no turn, and the result comes back there', async () => {
+  const { host, user, projectId, asked } = await setup()
+  const agent = await agentOf(user)
+  // Drawing the card makes no chat.
+  const card = await cardOf(user, agent, projectId)
+  expect(await chatOf(user, agent)).toEqual({ chat: { state: 'empty' }, own: [] })
+  // Neither does a press the Host refuses for anything else.
+  for (const [status, change] of [
+    [409, { basis: 'b'.repeat(64) }],
+    [400, { selection: { ...initialSelection(card.review.tasks), excluded: ['code-0'] } }],
+    [422, { acceptance: `Verify sk-proj-${'x'.repeat(40)}` }],
+  ] as Array<[number, Partial<PersonDispatch>]>)
+    expect((await send(user, agent, pressOf(card, projectId, change))).status).toBe(status)
+  expect(await chatOf(user, agent)).toEqual({ chat: { state: 'empty' }, own: [] })
+
+  const append = host.host.security.audit.append.bind(host.host.security.audit)
+  let whenAudited: Awaited<ReturnType<typeof chatOf>> | undefined
+  const spy = vi.spyOn(host.host.security.audit, 'append').mockImplementation(async event => {
+    if (event.action === 'handoff.created') whenAudited = await chatOf(user, agent)
+    return append(event)
+  })
+  const response = await send(user, agent, pressOf(card, projectId))
+  spy.mockRestore()
+  expect(response.status).toBe(201)
+  const made = (await response.json()) as Handoff
+  const { chat, own } = await chatOf(user, agent)
+  expect(made).toMatchObject({ direct: true, autoReturn: true, status: 'started', sourceSessionId: own[0] })
+  expect(chat).toMatchObject({ state: 'ready', sessionId: made.sourceSessionId })
+  expect(own).toHaveLength(1)
+  // The chat stands before the task is on record, and the task after it.
+  expect(whenAudited).toMatchObject({ chat: { state: 'ready', sessionId: made.sourceSessionId }, own })
+  expect((await audits(host)).filter(record => record.action === 'handoff.created')).toHaveLength(1)
+
+  // It opens on the person's own words, and the Agent says nothing until the result is there.
+  await expect.poll(async () => (await handoffsOf(user, own[0]!))[0]?.status, { timeout: 20_000 }).toBe('returned')
+  await expect
+    .poll(async () => (await user.json<TaskDetail>(`tasks/${own[0]}`)).messages.at(-1)?.text, { timeout: 20_000 })
+    .toBe('Noted the result.')
+  const { messages } = await user.json<TaskDetail>(`tasks/${own[0]}`)
+  expect(messages.map(item => item.role)).toEqual(['user', 'user', 'assistant'])
+  expect(messages[0]!.text).toBe(GOAL)
+  expect(messages[1]!.requestId).toBe(resultRequestId(made.id))
+  // Two turns in all: the task's own, and the Agent's first, which is told that the task was not its to start.
+  expect(asked).toHaveLength(2)
+  const first = asked.find(text => text.includes(RETURNED))!
+  expect(first.startsWith(`用户已把下面的任务直接派给代码会话，结果会交回这段对话，你不用开始它：\n${GOAL}\n\n`)).toBe(true)
+  // From now on it is an ordinary chat.
+  expect((await send(user, agent, pressOf(await cardOf(user, agent, projectId), projectId))).status).toBe(201)
+  expect((await chatOf(user, agent)).own).toEqual(own)
+}, 60_000)
+
+test('however often its first press is sent, an Agent gets one chat and one task', async () => {
+  const { host, user, projectId } = await setup()
+  const agent = await agentOf(user)
+  const press = pressOf(await cardOf(user, agent, projectId), projectId)
+  // The chat was made, and the task then refused: the same press goes on in that chat.
+  const append = host.host.security.audit.append.bind(host.host.security.audit)
+  const spy = vi
+    .spyOn(host.host.security.audit, 'append')
+    .mockImplementation(event =>
+      event.action === 'handoff.created' ? Promise.reject(new AppError(503, 'audit-unavailable', '审计不可用')) : append(event),
+    )
+  expect((await send(user, agent, press)).status).toBe(503)
+  spy.mockRestore()
+  const before = await chatOf(user, agent)
+  expect(before.chat).toMatchObject({ state: 'ready', sessionId: before.own[0] })
+  expect(await handoffsOf(user, before.own[0]!)).toEqual([])
+  const both = await Promise.all([send(user, agent, press), send(user, agent, press)])
+  expect(both.map(item => item.status).toSorted()).toEqual([200, 201])
+  const [first, second] = (await Promise.all(both.map(item => item.json()))) as [Handoff, Handoff]
+  expect(second.id).toBe(first.id)
+  expect(first.sourceSessionId).toBe(before.own[0])
+
+  // Two devices' first presses at once: one chat, whichever made it, and never a second one.
+  const other = await agentOf(user, { name: 'Another' })
+  const desk = await host.enroll({ listener: 'unix', dataScope: 'all', scopes: ['view', 'run'] })
+  const presses = await Promise.all(
+    [user, desk].map(async device => ({ device, body: pressOf(await cardOf(device, other, projectId), projectId) })),
+  )
+  const answers = await Promise.all(presses.map(({ device, body }) => send(device, other, body)))
+  expect(answers.map(item => item.status)).toContain(201)
+  for (const answer of answers.filter(item => item.status !== 201)) expect(answer.status).toBe(409)
+  expect((await chatOf(user, other)).own).toHaveLength(1)
+}, 60_000)
+
+test('a first press whose chat was still unconfirmed when the Host stopped finds that chat again, and only that press does', async () => {
+  const { host, user, projectId, options } = await setup()
+  const agent = await agentOf(user)
+  const press = pressOf(await cardOf(user, agent, projectId), projectId)
+  const append = host.host.security.audit.append.bind(host.host.security.audit)
+  vi.spyOn(host.host.security.audit, 'append').mockImplementation(event =>
+    event.action === 'handoff.created' ? Promise.reject(new AppError(503, 'audit-unavailable', '审计不可用')) : append(event),
+  )
+  expect((await send(user, agent, press)).status).toBe(503)
+  const made = (await chatOf(user, agent)).own
+  expect(made).toHaveLength(1)
+  await host.close()
+  const journal = join(options.dataDir, 'agents', 'custom.json')
+  const stored = JSON.parse(await readFile(journal, 'utf8')) as { chats: Record<string, { state: string; sessionId?: string }> }
+  stored.chats[agent.id]!.state = 'starting'
+  delete stored.chats[agent.id]!.sessionId
+  await writeFile(journal, JSON.stringify(stored))
+
+  const again = await startTestHost(options)
+  cleanups.push(() => again.close())
+  const request = (path: string, body?: unknown) =>
+    again.raw('unix', `api/${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { authorization: `Latch-Device ${user.credential}` },
+      ...(body ? { body } : {}),
+    })
+  const chat = async () => ((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.[agent.id]
+  expect(await chat()).toEqual({ state: 'starting' })
+  const other = await request(dispatchPath(agent), { ...press, requestId: randomUUID() })
+  expect(other.status).toBe(409)
+  expect(await other.json()).toMatchObject({ error: 'agent-chat-starting' })
+  const found = await request(dispatchPath(agent), press)
+  expect(found.status).toBe(201)
+  expect(await found.json()).toMatchObject({ requestId: press.requestId, sourceSessionId: made[0], status: 'started' })
+  expect(await chat()).toMatchObject({ state: 'ready', sessionId: made[0] })
+}, 60_000)
+
+test('an external Harness holds the first press in its chat too, and a chat to carry over waits for a message', async () => {
+  const { user, projectId, options } = await setup()
+  const harnessId = 'press-acp'
+  const log = join(options.dataDir, '..', 'acp.log')
+  await user.confirmedJson('agents', {
+    body: { id: harnessId, name: 'Press', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_LOG: log } },
+  })
+  const agent = await agentOf(user, { harnessId })
+  const response = await send(user, agent, pressOf(await cardOf(user, agent, projectId), projectId))
+  expect(response.status).toBe(201)
+  const { sourceSessionId } = (await response.json()) as Handoff
+  expect((await chatOf(user, agent)).own).toEqual([sourceSessionId])
+  expect((await user.json<TaskDetail>(`tasks/${sourceSessionId}`)).messages[0]).toMatchObject({ role: 'user', text: GOAL })
+  await expect
+    .poll(async () => (await user.json<TaskDetail>(`tasks/${sourceSessionId}`)).messages.filter(item => item.role === 'user').length, {
+      timeout: 20_000,
+    })
+    .toBe(2)
+  // The Agent's own first turn is told so too; the task's prompt went to the built-in Harness.
+  await expect
+    .poll(async () => readFile(log, 'utf8').catch(() => ''), { timeout: 20_000 })
+    .toContain(`用户已把下面的任务直接派给代码会话，结果会交回这段对话，你不用开始它：\\n${GOAL}`)
+
+  // After a change of Harness the next message brings the recent words along, which a press has no turn to give.
+  const moved = await agentOf(user, { name: 'Moved' })
+  await settled(user, await chatWith(user, moved))
+  await patch(user, moved.id, { harnessId, switchHarness: true })
+  expect((await chatOf(user, moved)).chat).toMatchObject({ state: 'empty', carryContextFrom: expect.any(String) })
+  const waits = await user.request(`${dispatchPath(moved)}?projectId=${projectId}`)
+  expect(waits.status).toBe(403)
+  expect(await waits.json()).toMatchObject({ error: 'agent-dispatch-chat' })
+}, 60_000)
+
 test('every level starts on the press, which is no answer to what the Agent proposes later', async () => {
   const { user, projectId } = await setup()
   const agent = await agentOf(user)
@@ -350,7 +515,7 @@ test('a press needs what a message in this chat needs, and an edit permission ne
   expect(await refused(user)).toMatchObject({ status: 403, error: 'agent-dispatch-mode' })
 }, 90_000)
 
-test('nothing starts for an Agent that may not dispatch, has no chat yet, works elsewhere or lost its project', async () => {
+test('nothing starts for an Agent that may not dispatch, is not free for a first chat, works elsewhere or lost its project', async () => {
   const { host, user, projectId } = await setup()
   const refused = async (agent: CustomAgent, project = projectId, body?: unknown) => {
     const read = await user.request(`${dispatchPath(agent)}?projectId=${project}`)
@@ -376,8 +541,18 @@ test('nothing starts for an Agent that may not dispatch, has no chat yet, works 
   await settled(user, await chatWith(user, quiet))
   expect(await refused(quiet)).toEqual({ status: 403, error: 'agent-dispatch-off' })
 
+  // Its first chat would only read, or runs at a level this device could not send a message at: none is made.
+  const reader = await agentOf(user, { name: 'Reader', engineOptions: { mode: 'plan' } })
+  expect(await refused(reader)).toEqual({ status: 403, error: 'agent-dispatch-mode' })
+  const editor = await agentOf(user, { name: 'Editor', engineOptions: { mode: 'rule' } })
+  const runner = await host.enroll({ listener: 'unix', dataScope: 'all', scopes: ['view', 'run'] })
+  const denied = await runner.request(`${dispatchPath(editor)}?projectId=${projectId}`)
+  expect(denied.status).toBe(403)
+  expect(await denied.json()).toMatchObject({ error: 'scope-required', required: 'approve:standard' })
+  const chats = async () => (await user.json<AppSnapshot>('snapshot')).agentChats
+  expect(await chats()).toMatchObject({ [reader.id]: { state: 'empty' }, [editor.id]: { state: 'empty' } })
+
   const fresh = await agentOf(user)
-  expect(await refused(fresh)).toEqual({ status: 403, error: 'agent-dispatch-chat' })
   const chat = await chatWith(user, fresh)
   await settled(user, chat)
   expect(await refused(fresh, 'no-such-project')).toEqual({ status: 400, error: 'workspace-unavailable' })

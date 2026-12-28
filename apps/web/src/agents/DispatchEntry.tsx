@@ -21,6 +21,7 @@ export function DispatchEntry({
   draft,
   attached,
   reason,
+  onOpen,
   onStarted,
 }: {
   shell: ShellState
@@ -30,10 +31,16 @@ export function DispatchEntry({
   attached: boolean
   /** Why it cannot start one now. */
   reason?: string | undefined
-  /** The task started from exactly these words. */
-  onStarted: (draft: string) => void
+  /** The form is up, or gone. While it is up its place has to stay: a first task makes the Agent's chat meanwhile. */
+  onOpen?: (open: boolean) => void
+  /** The task started from exactly these words, for the chat it comes back to. */
+  onStarted: (draft: string, sessionId: string) => void
 }) {
   const [opened, setOpened] = useState<{ draft: string; attached: boolean }>()
+  const show = (next: typeof opened) => {
+    setOpened(next)
+    onOpen?.(next !== undefined)
+  }
   return (
     <>
       <Button
@@ -45,7 +52,7 @@ export function DispatchEntry({
         aria-haspopup="dialog"
         disabled={reason !== undefined}
         tooltip={reason ?? COPY.hint}
-        onClick={() => setOpened({ draft, attached })}>
+        onClick={() => show({ draft, attached })}>
         <span className="composer-dispatch-words">{COPY.start}</span>
       </Button>
       {opened
@@ -55,8 +62,8 @@ export function DispatchEntry({
             owner={owner}
             blocked={false}
             task={{ ...draftTask(opened.draft), attached: opened.attached }}
-            onStarted={() => onStarted(opened.draft)}
-            onClose={() => setOpened(undefined)}
+            onStarted={made => onStarted(opened.draft, made.sourceSessionId)}
+            onClose={() => show(undefined)}
           />,
           document.body,
         )}

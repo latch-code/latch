@@ -95,6 +95,8 @@ export interface PersonDispatchCard {
 /**
  * `POST /custom-agents/:id/dispatch`: the person's own press on that card. It stands in for the model's proposal and the
  * card's confirmation, never for a check. Answers with the `Handoff`; a retry of the same request answers with the same one.
+ * An Agent nobody has talked with gets its chat by it (`PersonalAgentChat` goes from `empty` to `ready`), with no turn run:
+ * that is where the result comes back to.
  */
 export interface PersonDispatch {
   requestId: string

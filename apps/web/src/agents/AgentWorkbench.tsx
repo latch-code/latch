@@ -376,9 +376,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const chat = personalChat(snapshot, owner)
   const draftState = workbenchDraftState(shell, owner)
   const canDraft = canRun && !agent?.workComputer && draftState.available && !draftState.busy
-  const dispatchScope = JSON.stringify([scope, chat?.state === 'ready' ? chat.sessionId : chat?.state])
-  const [dispatch, setDispatch] = useState<{ scope: string; preset?: TeamPreset }>()
-  if (dispatch && dispatch.scope !== dispatchScope) setDispatch(undefined)
+  const chatId = chat?.state === 'ready' ? chat.sessionId : undefined
+  const [dispatch, setDispatch] = useState<{ scope: string; chat: string | undefined; preset?: TeamPreset }>()
+  // A first task makes the chat while its form is still up: only another chat in that place closes it.
+  if (dispatch && (dispatch.scope !== scope || (dispatch.chat !== undefined && dispatch.chat !== chatId))) setDispatch(undefined)
+  else if (dispatch && dispatch.chat !== chatId) setDispatch({ ...dispatch, chat: chatId })
   const canDispatch = !!(
     agent?.canDispatchCode
     && agent.available
@@ -445,7 +447,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const activeDecision = data.attentionSessions.some(task => task.id === opened) ? opened : data.attentionSessions[0]?.id
 
   const presets = presetsOn ? (
-    <PresetsCard shell={shell} canDispatch={canDispatch} onDispatch={preset => setDispatch({ scope: dispatchScope, preset })} />
+    <PresetsCard shell={shell} canDispatch={canDispatch} onDispatch={preset => setDispatch({ scope, chat: chatId, preset })} />
   ) : undefined
 
   return (
@@ -466,7 +468,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
               <EmptyState title={AGENT_SPACE_COPY.confirming} />
             ) : (
               <>
-                {dispatch?.scope === dispatchScope && (
+                {dispatch?.scope === scope && (
                   <AgentDispatch
                     shell={shell}
                     owner={owner}
@@ -510,7 +512,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                       onValueChange={next => shell.openMyAgent({ id: owner, tab: 'home', work: next })}
                     />
                     {view === 'code' && (
-                      <DispatchEntry shell={shell} owner={owner} onDispatch={() => setDispatch({ scope: dispatchScope })} />
+                      <DispatchEntry shell={shell} owner={owner} onDispatch={() => setDispatch({ scope, chat: chatId })} />
                     )}
                   </header>
                 )}

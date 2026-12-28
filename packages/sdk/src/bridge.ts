@@ -261,7 +261,8 @@ export interface CreateTaskInput {
   teamFileEdits?: TeamFileEdits
   /**
    * Host-only, for drivers declaring `teamLeadWait`: record the session idle with the first user message in `messages`,
-   * running no turn until member results (or the person's next message) arrive.
+   * running no turn until member results (or the person's next message) arrive. An Agent's chat that a person's own 派活
+   * opens waits for that task's result in the same way.
    */
   teamLeadWait?: true
   /** Authoritative Host-only agent context, transient for this run. */

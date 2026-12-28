@@ -553,3 +553,104 @@ it("starts what is typed to an Agent as its task from beside send, and records t
   await refresh()
   expect(container!.querySelector('[data-direct-dispatch="hf_1"]')?.textContent).toContain('You started a task修复重试计时')
 })
+
+it('gives an Agent nobody has talked with its first task from the first-chat input, then opens the chat it made', async () => {
+  wideViewport()
+  const agentId = 'agt_88366f51-6e6d-45a1-ac21-12a86b5d9b11'
+  const chat = summary('chat', { title: '修复重试计时', agent: { customAgentId: agentId }, agentPrivate: true } as Partial<TaskSummary>)
+  const { host, refresh } = await mountApp([summary('s1')], 's1', {
+    agents: true,
+    prepare(snapshot) {
+      Object.assign(snapshot.catalog!.features!, { singleAgentChat: true, agentDirectDispatch: true, handoffs: true })
+      Object.assign(snapshot.device, { id: 'dev_' + 'a'.repeat(22) })
+      Object.assign(snapshot, {
+        customAgents: [
+          {
+            id: agentId,
+            name: 'Coordinator',
+            description: '',
+            avatar: { kind: 'text', text: 'C' },
+            harnessId: 'standard',
+            mode: 'agent',
+            available: true,
+            canDispatchCode: true,
+            defaultProjectId: 'shop',
+            revision: 1,
+            updatedAt: time,
+          },
+        ],
+        agentChats: { [agentId]: { state: 'empty' } },
+      })
+      snapshot.catalog!.workspaces.push({ id: 'shop', name: 'Shop', path: '/shop' } as never)
+    },
+  })
+  const answer = api.getMockImplementation()!
+  let settlePress!: (made: unknown) => void
+  api.mockImplementation(async (path, init) => {
+    if (path === `custom-agents/${agentId}/dispatch`) return new Promise(resolve => (settlePress = resolve)) as never
+    if (path.startsWith(`custom-agents/${agentId}/dispatch?`))
+      return {
+        basis: 'a'.repeat(64),
+        review: {
+          catalog: {
+            defaultHarnessId: 'standard',
+            harnesses: [{ id: 'standard', label: 'Standard', models: [], permissions: [], efforts: [] }],
+          },
+          tasks: [
+            {
+              id: 'code-0',
+              project: 'Shop',
+              goal: '',
+              worktree: false,
+              worktreeSupported: true,
+              returnScope: 'summary',
+              roles: [{ id: 'worker', name: 'worker', profile: { harnessId: 'standard' } }],
+            },
+          ],
+          canRemember: true,
+        },
+      } as never
+    return answer(path, init)
+  })
+  await act(async () => spaceButton(1).click())
+  await settle()
+  await act(async () => container!.querySelector<HTMLElement>(`[data-agent-id="${agentId}"]`)!.click())
+  await settle()
+  // Written in the form itself, so the input behind it is empty and must not go away under the form.
+  await act(async () => container!.querySelector<HTMLButtonElement>('.agent-chat-composer .composer-dispatch')!.click())
+  await settle()
+  const dialog = () => document.querySelector<HTMLElement>('.agent-dispatch-dialog')
+  const goal = dialog()!.querySelector('textarea')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(goal, '修复重试计时')
+    goal.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => dialog()!.querySelector<HTMLButtonElement>('button[data-variant="primary"]')!.click())
+  await settle()
+  // The chat is there before the answer is.
+  host.snapshot = {
+    ...host.snapshot,
+    revision: 2,
+    tasks: [chat, ...host.snapshot.tasks],
+    agentChats: { [agentId]: { state: 'ready', sessionId: 'chat' } },
+  }
+  await refresh()
+  expect(dialog()).not.toBeNull()
+  await act(async () =>
+    settlePress({
+      id: 'hf_1',
+      requestId: 'request-1',
+      sourceSessionId: 'chat',
+      status: 'started',
+      returnScope: 'summary',
+      direct: true,
+      requirements: '修复重试计时',
+      createdAt: time,
+      updatedAt: time,
+    }),
+  )
+  await settle()
+  expect(dialog()).toBeNull()
+  expect(container!.querySelector('.agent-chat-composer')).toBeNull()
+  expect(sessionStorage.getItem(`latch.selected.${location.origin}.${host.snapshot.device.id}`)).toBe('chat')
+})

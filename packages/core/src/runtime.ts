@@ -41,6 +41,7 @@ import {
   TEAM_NOTE_GUIDE,
   TEAM_NOTE_TOOL,
   TEAM_SPECIALIST_IDS,
+  waitingTaskContext,
   WORK_PROPOSAL_LIMITS,
 } from '@latch-code/protocol'
 import type {
@@ -1958,6 +1959,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
         }
         if (options.keepMode) run.keepMode = true
         const waitingLead = fresh || options.teamPlanning ? undefined : task.leadContext
+        const ownChat = !!(agentContext?.agent || agentContext?.generalChat)
         if (!options.teamPlanning) delete task.leadContext
         const turnAttachments = waitingLead?.attachmentRefs?.length ? [...waitingLead.attachmentRefs, ...attachments] : attachments
         if (options.teamPlanning) run.teamPlanningFrom = task.history.length
@@ -1966,7 +1968,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
           dropTurnSignatures(task.history)
         }
         const at = isoTime(run.clock.startedAt)
-        const historyContent = waitingLead ? `用户开始团队时的总任务：\n${waitingLead.content}\n\n${context}` : context
+        const historyContent = waitingLead ? waitingTaskContext(waitingLead.content, ownChat) + context : context
         task.history.push({ role: 'user', content: historyContent, ...(turnAttachments.length ? { attachmentRefs: turnAttachments } : {}) })
         task.messages.push({
           id: run.userMessageId,

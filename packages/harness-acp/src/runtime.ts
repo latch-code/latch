@@ -17,6 +17,7 @@ import {
   modelIdKey,
   parseModelChoice,
   promptTitle,
+  waitingTaskContext,
   type FileMention,
 } from '@latch-code/protocol'
 import { checkedAttachments } from './attachments.ts'
@@ -2040,7 +2041,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const seedFrom = seed ? task.acp.seedFrom : undefined
     const waitingLead = fresh ? undefined : task.acp.leadContext
     const leadAttachments = fresh ? undefined : task.acp.leadAttachments
-    context = seed + (waitingLead ? `用户开始团队时的总任务：\n${waitingLead}\n\n` : '') + context
+    const ownChat = !!(options.agentContext?.agent || options.agentContext?.generalChat)
+    context = seed + (waitingLead ? waitingTaskContext(waitingLead, ownChat) : '') + context
     options.authorizeConsultation?.()
     const run = this.reserve(sessionId, task.acp.turnSeq + 1, context, options.questionReply ? undefined : userText)
     if (options.turnGuide) run.turnGuide = options.turnGuide

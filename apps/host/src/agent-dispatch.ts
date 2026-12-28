@@ -30,7 +30,7 @@ export function pressDenied(reason: 'direct' | 'unattended' | 'expired' | 'mode'
     case 'disabled':
       return new AppError(403, 'agent-dispatch-off', '这位 Agent 没有开启「允许派活」。请在它的「设置 › 权限」中开启后重试。')
     case 'direct':
-      return new AppError(403, 'agent-dispatch-chat', '请先和这位 Agent 说一句话。有了主对话，任务结果才有地方交回。')
+      return new AppError(403, 'agent-dispatch-chat', '这位 Agent 的主对话现在接不了任务。请先在对话里和它说一句话，再派活。')
     case 'mode':
       return new AppError(403, 'agent-dispatch-mode', '这位 Agent 现在不能派活。请确认它的运行方式支持派活，且对话权限不是「只看不改」。')
     case 'unattended':

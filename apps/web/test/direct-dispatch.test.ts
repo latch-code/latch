@@ -206,7 +206,13 @@ describe('who is offered 派活', () => {
       { snapshot: { device: { ...agentSnapshot().device, dataScope: 'files' } } },
     ] as Setup[])
       expect(access(never), JSON.stringify(never)).toBeUndefined()
-    expect(access({ chat: null })?.reason).toContain('先和它说一句话')
+    // Nobody has talked with it yet: its chat begins with the task.
+    expect(access({ chat: null })).toEqual({})
+    const slot = (value: unknown) => access({ chat: null, snapshot: { agentChats: { [owner]: value } } as Partial<AppSnapshot> })
+    for (const unconfirmed of [undefined, { state: 'starting' }]) expect(slot(unconfirmed)?.reason).toContain('正在确认它的主对话')
+    expect(slot({ state: 'empty', carryContextFrom: 'before', history: [] })?.reason).toContain('先和它说一句话接上之前的对话')
+    expect(access({ chat: null, agent: { available: false, unavailableReason: 'Harness 未安装' } })?.reason).toBe('Harness 未安装')
+    expect(access({ chat: null, connection: 'offline' })?.reason).toBeTruthy()
     expect(access({ chat: { archived: true } })?.reason).toContain('主对话不能接收新任务')
     expect(access({ chat: { permissionDrift: true } as Partial<TaskSummary> })?.reason).toContain('主对话不能接收新任务')
     expect(access({ agent: { available: false, unavailableReason: 'Harness 未安装' } })?.reason).toBe('Harness 未安装')
@@ -293,7 +299,7 @@ describe('派活 beside send', () => {
         },
       },
     ])
-    expect(onStarted).toHaveBeenCalledExactlyOnceWith(GOAL)
+    expect(onStarted).toHaveBeenCalledExactlyOnceWith(GOAL, 'chat')
     expect(setToast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tone: 'ok' }))
     expect(fillAgentDraft).not.toHaveBeenCalled()
     expect(dialog()).toBeNull()
@@ -390,16 +396,17 @@ describe('the form on 任务', () => {
     expect(fields()[0]).toBe(GOAL)
   })
 
-  it('has no project to preselect, no chat to return to or an unreadable card: the press waits, with why', async () => {
+  it('has no project to preselect, a chat it cannot return to yet or an unreadable card: the press waits, with why', async () => {
     await form({ agent: { defaultProjectId: undefined } })
     await type('任务目标', GOAL)
     expect(api).not.toHaveBeenCalled()
     expect(button('派活')?.getAttribute('aria-disabled')).toBe('true')
 
     await act(async () => root.render(null))
-    const { fillAgentDraft } = await form({ chat: null })
+    const carrying = { agentChats: { [owner]: { state: 'empty', carryContextFrom: 'before' } } } as Partial<AppSnapshot>
+    const { fillAgentDraft } = await form({ chat: null, snapshot: carrying })
     await type('任务目标', GOAL)
-    expect(dialog()!.textContent).toContain('先和它说一句话')
+    expect(dialog()!.textContent).toContain('先和它说一句话接上之前的对话')
     expect(button('派活')?.getAttribute('aria-disabled')).toBe('true')
     // The Agent can still be asked, which is also how its chat begins.
     await click('让它先规划')
@@ -413,6 +420,63 @@ describe('the form on 任务', () => {
     expect(button('派活')?.getAttribute('aria-disabled')).toBe('true')
     await click('重新读取')
     expect(button('派活')?.getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('starts the first task of an Agent nobody has talked with, and stays up while the Host makes its chat', async () => {
+    let answer!: (made: Handoff) => void
+    api.mockImplementation(async (_path, init) =>
+      (init as { method?: string } | undefined)?.method === 'POST'
+        ? (new Promise<Handoff>(resolve => (answer = resolve)) as never)
+        : (card() as never),
+    )
+    const { onClose } = await form({ chat: null })
+    expect(dialog()!.textContent).toContain('同时建立它的主对话')
+    await type('任务目标', GOAL)
+    await click('派活')
+    const reads = api.mock.calls.length
+    // The chat turns up in the snapshot before the answer does. Neither step may read as a reason to wait, or as another press.
+    for (const chat of [{ state: 'starting' }, { state: 'ready', sessionId: 'chat' }]) {
+      const { shell } = shellOf({ snapshot: { agentChats: { [owner]: chat } } as Partial<AppSnapshot> })
+      await show(AgentDispatch as never, { shell, owner, blocked: false, onClose })
+      expect(dialog()!.textContent).not.toContain('正在确认它的主对话')
+      await click('正在派活…', dialog()!)
+      expect(fields()[0]).toBe(GOAL)
+    }
+    expect(api).toHaveBeenCalledTimes(reads)
+    expect(posts()).toHaveLength(1)
+    await act(async () => answer(started()))
+    expect(posts()).toHaveLength(1)
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('sends a first press again as the same request, so its chat and its task are made once', async () => {
+    api.mockImplementation(async (_path, init) => {
+      if ((init as { method?: string } | undefined)?.method === 'POST') throw new ApiTimeoutError()
+      return card() as never
+    })
+    const { onClose } = await form({ chat: null })
+    await type('任务目标', GOAL)
+    await click('派活')
+    expect(dialog()!.textContent).toContain('结果未知')
+    api.mockImplementation(async () => started() as never)
+    await click('重试同一请求')
+    expect(posts()).toHaveLength(2)
+    expect(posts()[1]).toEqual(posts()[0])
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('opens on the project of the page that asked, unless the words name their own', async () => {
+    const chosen = () => document.querySelector<HTMLSelectElement>('.agent-dispatch-dialog select')!.value
+    await form({}, { initialProjectId: 'docs' })
+    expect(chosen()).toBe('docs')
+    // Still the whole form of 任务: planning first stays on offer.
+    expect(button('让它先规划')).toBeDefined()
+    await act(async () => root.render(null))
+    await form({}, { initialProjectId: 'docs', task: { goal: GOAL, projectId: 'shop' } })
+    expect(chosen()).toBe('shop')
+    await act(async () => root.render(null))
+    await form({}, { initialProjectId: 'gone' })
+    expect(chosen()).toBe('shop')
   })
 
   it('leaves a team, and a Host that takes no press, to the Agent and its own confirmation', async () => {
