@@ -13,6 +13,7 @@ const {
   activeReadyIds,
   createAttentionReader,
   createNotifications,
+  createNeedsYou,
   createUnreadReady,
   watchNotificationEvents,
   validPreferences,
@@ -352,6 +353,56 @@ describe('Host-authorized notifications', () => {
     expect(onUnread).not.toHaveBeenCalled()
   })
 
+  it('shows the page’s own number of 需要你 while a page is open, and falls back to main’s without one', () => {
+    const listeners = new Map<string, (event: { sender: string }, value?: unknown) => void>()
+    const onNeedsYou = vi.fn()
+    handleNotificationRequests({
+      ipcMain: {
+        handle: vi.fn(),
+        on: (channel: string, listener: (event: { sender: string }, value?: unknown) => void) => listeners.set(channel, listener),
+      },
+      trusted: (event: { sender: string }) => event.sender === 'local',
+      controller: {},
+      onNeedsYou,
+    })
+    const report = listeners.get('latch:notifications:needs-you')!
+    report({ sender: 'h-other' }, { here: 1, elsewhere: 0 })
+    for (const forged of [
+      undefined,
+      null,
+      3,
+      '3',
+      [1, 2],
+      { here: 1 },
+      { here: -1, elsewhere: 0 },
+      { here: 1.5, elsewhere: 0 },
+      { here: '1', elsewhere: 0 },
+      { here: Number.NaN, elsewhere: 0 },
+    ])
+      report({ sender: 'local' }, forged)
+    expect(onNeedsYou).not.toHaveBeenCalled()
+    report({ sender: 'local' }, { here: 2, elsewhere: 1, title: 'never read' })
+    expect(onNeedsYou).toHaveBeenLastCalledWith('local', 2, 1)
+    report({ sender: 'local' }, { here: 1e9, elsewhere: 0 })
+    expect(onNeedsYou).toHaveBeenLastCalledWith('local', 9999, 0)
+
+    const needs = createNeedsYou()
+    // No window yet: main's own count is all there is.
+    expect([needs.reported(), needs.count(4)]).toEqual([undefined, 4])
+    needs.report(2, 1)
+    expect([needs.reported(), needs.count(4)]).toEqual([3, 3])
+    needs.report(0, 0)
+    expect([needs.reported(), needs.count(4)]).toEqual([0, 0])
+    // A stopped Host answers nobody: its part goes, the other computers' stays.
+    needs.report(2, 1)
+    needs.setOffline(true)
+    expect(needs.count(4)).toBe(1)
+    needs.setOffline(false)
+    expect(needs.count(4)).toBe(3)
+    needs.leave()
+    expect([needs.reported(), needs.count(4)]).toEqual([undefined, 4])
+  })
+
   it('counts finished sessions nobody read, with a page and without one', () => {
     const feed = (...activeIds: string[]) => ({ notifications: { sequence: 1, activeIds, items: [] } })
     expect(activeReadyIds(feed('rdy:a', 'apr:b', 'prf:c', 'fal:d', 'x'.repeat(400)))).toEqual(['rdy:a', 'prf:c'])
@@ -432,13 +483,15 @@ describe('Host-authorized notifications', () => {
   })
   it('exposes only finite state/choice values through the real preload and retains the old session-click subscription', async () => {
     const state = { completion: false, approval: false, title: false, supported: true, consent: 'unasked' },
-      invoke = vi.fn(async () => state)
+      invoke = vi.fn(async () => state),
+      send = vi.fn()
     const listeners = new Map<string, (event: unknown, value: unknown) => void>()
     let shell:
       | {
           notifications: {
             get: () => Promise<unknown>
             set: (input: unknown) => Promise<unknown>
+            needsYou: (here: unknown, elsewhere: unknown) => void
             subscribeState: (listener: (value: unknown) => void) => () => void
             subscribe: (listener: (value: unknown) => void) => () => void
             subscribeWorkItem: (listener: (itemId: string, eventId?: string) => void) => () => void
@@ -458,6 +511,7 @@ describe('Host-authorized notifications', () => {
           },
           ipcRenderer: {
             invoke,
+            send,
             on: (name: string, listener: (event: unknown, value: unknown) => void) => listeners.set(name, listener),
             removeListener: (name: string) => listeners.delete(name),
           },
@@ -466,6 +520,12 @@ describe('Host-authorized notifications', () => {
       },
     })
     expect(await shell!.notifications.get()).toEqual(state)
+    // Two whole numbers go to main and nothing else does.
+    shell!.notifications.needsYou('2', 0)
+    shell!.notifications.needsYou(-1, 0)
+    expect(send).not.toHaveBeenCalled()
+    shell!.notifications.needsYou(2, 1)
+    expect(send).toHaveBeenCalledExactlyOnceWith('latch:notifications:needs-you', { here: 2, elsewhere: 1 })
     expect(await shell!.notifications.set({ completion: true, approval: true, title: false, text: 'never forwarded' })).toBeUndefined()
     expect(invoke).toHaveBeenCalledTimes(1)
     // A click that reopens the window arrives before the page subscribes: it waits for the first subscriber, once.

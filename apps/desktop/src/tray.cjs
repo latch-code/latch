@@ -321,6 +321,8 @@ function createTrayController(options) {
   let closed = false
   /** Finished sessions nobody read on this Mac, which main counts (see `createUnreadReady`). */
   let unread = 0
+  /** What this Mac's page lists under 「需要你」, failures included; undefined while no page says (`createNeedsYou`). */
+  let needsYou = /** @type {number | undefined} */ (undefined)
 
   function ensureTray() {
     if (closed) return null
@@ -359,6 +361,11 @@ function createTrayController(options) {
       topRows = allRows.slice(0, MAX_MENU_ITEMS)
     }
 
+    // The page's number already holds the failures, so they are not named a second time beside it.
+    if (needsYou !== undefined) {
+      waitingTotal = needsYou
+      problemTotal = 0
+    }
     const urgent = waitingTotal + problemTotal
     const shown = urgent + unread
     const title = shown > 0 ? String(Math.min(shown, 999)) : ''
@@ -463,6 +470,11 @@ function createTrayController(options) {
     setUnread(value) {
       if (closed || unread === value) return
       unread = value
+      if (tray) sync()
+    },
+    setNeedsYou(value) {
+      if (closed || needsYou === value) return
+      needsYou = value
       if (tray) sync()
     },
     close() {

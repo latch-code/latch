@@ -501,11 +501,12 @@ function agentSilenced(snapshot) {
 function sameName(value) {
   return String(value).normalize('NFKC').replace(INVISIBLE, '').toLowerCase()
 }
-/** How many sessions 需要你 lists (attentionOf); the Dock also adds unhandled failed/unknown board attention items. */
+/** How many sessions `attentionOf` lists; the Dock also adds unhandled failed/unknown board attention items. */
 function waitingCount(snapshot) {
   return attentionOf(snapshot, { limit: 0 }).count
 }
 
+/** What the Dock shows while no page is open to say how many things 「需要你」 lists (`createNeedsYou`). */
 function dockBadgeCount(snapshot) {
   const live = attentionOf(snapshot, { limit: Number.POSITIVE_INFINITY })
   const seen = new Set(live.items.map(item => item.taskId))
@@ -1554,6 +1555,43 @@ function createUnreadReady() {
   }
 }
 
+const NEEDS_LIMIT = 9999
+/** @param {unknown} value */
+const needsAmount = value =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? Math.min(value, NEEDS_LIMIT) : undefined
+
+/**
+ * How many things 「需要你」 lists, for the Dock and the menu bar. An open page has the whole list and says how many of it
+ * are this Mac's and how many other computers'; the Dock then shows the number the page does. With no page main falls
+ * back to what it counts itself from the snapshots it reads (`own`), and a Host that does not answer leaves no number.
+ */
+function createNeedsYou() {
+  /** @type {{ here: number, elsewhere: number } | undefined} */
+  let reported
+  let offline = false
+  return {
+    /** @param {number} here @param {number} elsewhere */
+    report(here, elsewhere) {
+      reported = { here, elsewhere }
+    },
+    leave() {
+      reported = undefined
+    },
+    /** @param {boolean} value Whether this Mac's own Host is out of reach. */
+    setOffline(value) {
+      offline = value
+    },
+    /** The page's number; undefined while no page says one. */
+    reported() {
+      return reported && (offline ? 0 : reported.here) + reported.elsewhere
+    },
+    /** @param {number} own What main counts by itself. */
+    count(own) {
+      return this.reported() ?? own
+    },
+  }
+}
+
 /**
  * No notification IPC accepts text, paths, arbitrary IDs or a secondary-frame sender. The test notification and the
  * system settings page also need a real press on the page a moment before (`gesture` takes it), and take no input.
@@ -1565,6 +1603,7 @@ function handleNotificationRequests({
   gesture = /** @type {(event: Electron.IpcMainInvokeEvent) => boolean} */ (() => false),
   openSettings = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
   onUnread = /** @type {((sender: Electron.WebContents, ids: string[]) => void) | undefined} */ (undefined),
+  onNeedsYou = /** @type {((sender: Electron.WebContents, here: number, elsewhere: number) => void) | undefined} */ (undefined),
 }) {
   // Which finished items are unread on this Mac's page, for the Dock and the menu bar: only the page knows what was
   // read here. Event IDs and nothing else.
@@ -1572,6 +1611,13 @@ function handleNotificationRequests({
     ipcMain.on('latch:notifications:unread', (event, value) => {
       const ids = unreadIds(value)
       if (ids && trusted(event)) onUnread(event.sender, ids)
+    })
+  // How many things 「需要你」 lists on this Mac's page: two numbers and nothing else.
+  if (onNeedsYou)
+    ipcMain.on('latch:notifications:needs-you', (event, value) => {
+      const here = needsAmount(value?.here)
+      const elsewhere = needsAmount(value?.elsewhere)
+      if (here !== undefined && elsewhere !== undefined && trusted(event)) onNeedsYou(event.sender, here, elsewhere)
     })
   ipcMain.handle('latch:notifications:get', event => (trusted(event) ? controller.view() : undefined))
   ipcMain.handle('latch:notifications:set', (event, input) => (trusted(event) ? controller.set(input) : undefined))
@@ -1599,5 +1645,6 @@ module.exports = {
   dockBadgeCount,
   activeReadyIds,
   createUnreadReady,
+  createNeedsYou,
   ATTENTION_LIMIT,
 }

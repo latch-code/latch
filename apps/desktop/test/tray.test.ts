@@ -190,6 +190,12 @@ describe('macOS menu bar tray controller', () => {
     expect(setContextMenu.mock.lastCall![0][0]).toMatchObject({ label: '1 项需要你 · 2 个已完成未读' })
     tray.setUnread(0)
     expect(setTitle).toHaveBeenLastCalledWith('1')
+    // With a page open the number is the one its 「需要你」 list has, failures in it and not named a second time.
+    tray.setNeedsYou(4)
+    expect(setTitle).toHaveBeenLastCalledWith('4')
+    expect(setContextMenu.mock.lastCall![0][0]).toMatchObject({ label: '4 项需要你' })
+    tray.setNeedsYou(undefined)
+    expect(setTitle).toHaveBeenLastCalledWith('1')
     tray.close()
   })
 

@@ -2041,6 +2041,11 @@ if (!REMOTE)
         unread: ids => {
           if (Array.isArray(ids)) ipcRenderer.send('latch:notifications:unread', ids.filter(id => typeof id === 'string').slice(0, 500))
         },
+        /** How many things 「需要你」 lists on this page, this Mac's and other computers', for the Dock and the menu bar. */
+        needsYou: (here, elsewhere) => {
+          if (Number.isSafeInteger(here) && Number.isSafeInteger(elsewhere) && here >= 0 && elsewhere >= 0)
+            ipcRenderer.send('latch:notifications:needs-you', { here, elsewhere })
+        },
         /** 「发送测试通知」: main shows one with its own fixed words after a real press; true only means it was handed over. */
         test: () => ipcRenderer.invoke('latch:notifications:test').then(value => value === true),
         // 「打开系统设置」: macOS's Notifications settings, opened by main after a real press; nothing goes in.
