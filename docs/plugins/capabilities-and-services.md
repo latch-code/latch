@@ -153,7 +153,7 @@ OpenAI Chat Completions、Responses 与 Anthropic Messages 服务可直接在设
 | --- | --- |
 | `start` / `close` | `close` 必须等待在途执行、取消与子进程/资源彻底清理完成 |
 | `listTasks` / `detail` / `taskSummary?` / `taskHead?` / `taskMessage?` / `taskRows?` / `conversationText?` | 返回稳定消息 ID 的产品 DTO 独立副本（`detail` 为完整快照非增量；定址读取供分页与局部挑选，同次读取保证总数与摘要一致；`conversationText` 按 ID 核对提示位置并保留 Host 投影所需的工具元数据） |
-| `createTask` / `prompt` | 按 `requestId`（含 `firstStartGuard.hash`、`freshContext`、`teamRequest`）持久化去重；新首条引用须先等 `firstStartGuard.prepare(sessionId)` 绑定授权（ACP 发提示前再核网关租约），`seed` 会话先等 `beforeSeededStart`；L3 核对 `expectedLaunchHash`；保留 `title`（不计去重）、`personalChatInput`、`queuedAt`，`turnGuide` 仅执行侧注入不落用户消息，支持 `teamLeadWait`、`keepMode`、`teamReview` |
+| `createTask` / `prompt` | 按 `requestId`（含 `firstStartGuard.hash`、`freshContext`、`teamRequest`）持久化去重；新首条引用须先等 `firstStartGuard.prepare(sessionId)` 绑定授权（ACP 发提示前再核网关租约），`seed` 会话先等 `beforeSeededStart`；L3 核对 `expectedLaunchHash`；保留 `title`（不计去重）、`personalChatInput`、`queuedAt`，`turnGuide` 仅执行侧注入不落用户消息，支持 `teamLeadWait`（起首轮时经 `waitingTask` 取任务去向）、`keepMode`、`teamReview` |
 | `steer?` / `steerWithAttachments?` / `steerQueued?` | 投递前调 `options.authorize()` 并经 `beforeSteer(runId)` 以布尔值结算可能送达与否（重放回执不再触发回调）；`steerQueued` 核对目标 `runId` 仍活跃（已结束回 `prompt-required`，确认收下回 `injected`，结果未知重试严禁二次投递） |
 | `cancel` / `cancelSubagent?` | `cancel` 必须等执行端真实结算才返回；带 `runId` 时在发起取消的**同一同步步**核对当前 `runId`（不符回 `false` 防误杀后续新轮）。`cancelSubagent` 配合 `Subagent.stoppable` 发出单停回 `true` 并标 `stopping` |
 | `approvals` / `decide` | 并发决定仅首个生效，核对 `optionId` 归属；人的决定在 `ToolDetail.decision` 记 `via`，超时/取消记 `expired`/`cancelled` 且不带 `via` |

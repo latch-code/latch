@@ -316,11 +316,8 @@ test('an Agent nobody has talked with takes a task: the press opens its chat wit
   expect((await chatOf(user, agent)).own).toEqual(own)
 }, 60_000)
 
-test('however often its first press is sent, an Agent gets one chat and one task', async () => {
-  const { host, user, projectId } = await setup()
-  const agent = await agentOf(user)
-  const press = pressOf(await cardOf(user, agent, projectId), projectId)
-  // The chat was made, and the task then refused: the same press goes on in that chat.
+/** The press is refused at the last step, once the Agent's chat is already there. */
+async function refusedAfterChat(host: TestHost, user: User, agent: CustomAgent, press: PersonDispatch) {
   const append = host.host.security.audit.append.bind(host.host.security.audit)
   const spy = vi
     .spyOn(host.host.security.audit, 'append')
@@ -329,14 +326,40 @@ test('however often its first press is sent, an Agent gets one chat and one task
     )
   expect((await send(user, agent, press)).status).toBe(503)
   spy.mockRestore()
-  const before = await chatOf(user, agent)
-  expect(before.chat).toMatchObject({ state: 'ready', sessionId: before.own[0] })
-  expect(await handoffsOf(user, before.own[0]!)).toEqual([])
+  const { chat, own } = await chatOf(user, agent)
+  expect(chat).toMatchObject({ state: 'ready', sessionId: own[0] })
+  expect(own).toHaveLength(1)
+  expect(await handoffsOf(user, own[0]!)).toEqual([])
+  return own[0]!
+}
+const say = async (user: User, chat: string, prompt: string) => {
+  expect((await user.request(`tasks/${chat}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt } })).status).toBeLessThan(
+    300,
+  )
+  await settled(user, chat)
+}
+const NOT_STARTED = `用户先前想把下面的任务直接派给代码会话，但没有派成，还没有人开始做：\n${GOAL}\n\n`
+
+test('however often its first press is sent, an Agent gets one chat and one task', async () => {
+  const { host, user, projectId, asked } = await setup()
+  const agent = await agentOf(user)
+  const press = pressOf(await cardOf(user, agent, projectId), projectId)
+  // The chat was made, and the task then refused: the same press goes on in that chat, with the words it opened on.
+  const chat = await refusedAfterChat(host, user, agent, press)
+  const reworded = await send(user, agent, { ...press, requirements: 'Something else' })
+  expect(reworded.status).toBe(409)
+  expect(await reworded.json()).toMatchObject({ error: 'request-conflict' })
+  expect(await handoffsOf(user, chat)).toEqual([])
   const both = await Promise.all([send(user, agent, press), send(user, agent, press)])
   expect(both.map(item => item.status).toSorted()).toEqual([200, 201])
   const [first, second] = (await Promise.all(both.map(item => item.json()))) as [Handoff, Handoff]
   expect(second.id).toBe(first.id)
-  expect(first.sourceSessionId).toBe(before.own[0])
+  expect(first).toMatchObject({ sourceSessionId: chat, requirements: GOAL })
+  expect((await chatOf(user, agent)).own).toEqual([chat])
+  expect(await handoffsOf(user, chat)).toHaveLength(1)
+  // By its first turn the task is on record, so the Agent is told that it went out.
+  await expect.poll(() => asked.find(text => text.includes(RETURNED)), { timeout: 20_000 }).toBeTruthy()
+  expect(asked.find(text => text.includes(RETURNED))).toMatch(/^用户已把下面的任务直接派给代码会话，结果会交回这段对话/u)
 
   // Two devices' first presses at once: one chat, whichever made it, and never a second one.
   const other = await agentOf(user, { name: 'Another' })
@@ -348,6 +371,64 @@ test('however often its first press is sent, an Agent gets one chat and one task
   expect(answers.map(item => item.status)).toContain(201)
   for (const answer of answers.filter(item => item.status !== 201)) expect(answer.status).toBe(409)
   expect((await chatOf(user, other)).own).toHaveLength(1)
+}, 60_000)
+
+test('a first press that was refused is a task nobody started, until its words are pressed again', async () => {
+  const { host, user, projectId, asked } = await setup()
+  const agent = await agentOf(user)
+  const chat = await refusedAfterChat(host, user, agent, pressOf(await cardOf(user, agent, projectId), projectId))
+  expect((await user.json<TaskDetail>(`tasks/${chat}`)).messages.map(item => item.text)).toEqual([GOAL])
+  await say(user, chat, 'Where is it?')
+  expect(asked).toEqual([`${NOT_STARTED}Where is it?`])
+  // Said once: from then on it is in the conversation.
+  await say(user, chat, 'And now?')
+  expect(asked.at(-1)).toBe('And now?')
+
+  // The page sends a refused press again as a new request: the same words went out after all.
+  const other = await agentOf(user, { name: 'Another' })
+  const next = await refusedAfterChat(host, user, other, pressOf(await cardOf(user, other, projectId), projectId))
+  expect((await send(user, other, pressOf(await cardOf(user, other, projectId), projectId))).status).toBe(201)
+  expect((await chatOf(user, other)).own).toEqual([next])
+  await expect.poll(() => asked.find(text => text.includes(RETURNED)), { timeout: 20_000 }).toBeTruthy()
+  expect(asked.find(text => text.includes(RETURNED))).toMatch(/^用户已把下面的任务直接派给代码会话，结果会交回这段对话/u)
+}, 60_000)
+
+test('the first turn is told no more of the task than is on record: kept there, or not known to have begun', async () => {
+  const { host, user, projectId, asked } = await setup()
+  const agent = await agentOf(user)
+  const card = await cardOf(user, agent, projectId)
+  const selection = choose(card.review, task => (task.returnScope = 'none'))
+  const kept = await send(user, agent, pressOf(card, projectId, { selection }))
+  expect(kept.status).toBe(201)
+  await say(user, ((await kept.json()) as Handoff).sourceSessionId, 'Hello')
+  expect(asked.find(text => text.endsWith('Hello'))).toBe(
+    `用户已把下面的任务直接派给代码会话，你不用开始它，结果也不会自动交回这段对话：\n${GOAL}\n\nHello`,
+  )
+
+  // The person writes in the new chat while the press is still being recorded.
+  const other = await agentOf(user, { name: 'Another' })
+  const press = pressOf(await cardOf(user, other, projectId), projectId)
+  const append = host.host.security.audit.append.bind(host.host.security.audit)
+  let go = () => {}
+  const held = new Promise<void>(resolve => (go = resolve))
+  let arrived = () => {}
+  const reached = new Promise<void>(resolve => (arrived = resolve))
+  const spy = vi.spyOn(host.host.security.audit, 'append').mockImplementation(async event => {
+    if (event.action === 'handoff.created') {
+      arrived()
+      await held
+    }
+    return append(event)
+  })
+  const answer = send(user, other, press)
+  await reached
+  await say(user, (await chatOf(user, other)).own[0]!, 'Hi')
+  expect(asked.find(text => text.endsWith('Hi'))).toBe(
+    `用户想把下面的任务直接派给代码会话，是否已经开始还没有确认，先不要自己开始它：\n${GOAL}\n\nHi`,
+  )
+  go()
+  expect((await answer).status).toBe(201)
+  spy.mockRestore()
 }, 60_000)
 
 test('a first press whose chat was still unconfirmed when the Host stopped finds that chat again, and only that press does', async () => {

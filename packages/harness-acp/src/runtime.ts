@@ -2041,8 +2041,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const seedFrom = seed ? task.acp.seedFrom : undefined
     const waitingLead = fresh ? undefined : task.acp.leadContext
     const leadAttachments = fresh ? undefined : task.acp.leadAttachments
-    const ownChat = !!(options.agentContext?.agent || options.agentContext?.generalChat)
-    context = seed + (waitingLead ? waitingTaskContext(waitingLead, ownChat) : '') + context
+    context = seed + (waitingLead ? waitingTaskContext(waitingLead, options.waitingTask?.(waitingLead)) : '') + context
     options.authorizeConsultation?.()
     const run = this.reserve(sessionId, task.acp.turnSeq + 1, context, options.questionReply ? undefined : userText)
     if (options.turnGuide) run.turnGuide = options.turnGuide

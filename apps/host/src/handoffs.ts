@@ -20,6 +20,7 @@ import {
   type ProjectCoordinatorMembership,
   type TaskDetail,
   type TaskSummary,
+  type WaitingTask,
   type DataScope,
   readsProjectFiles,
 } from '@latch-code/protocol'
@@ -1165,6 +1166,40 @@ export class Handoffs {
         item.sourceSessionId === sourceSessionId && item.targetSessionId && isAgentDispatch(item) ? [item.targetSessionId] : [],
       ),
     )
+  }
+
+  /**
+   * What became of one task the person pressed in this chat. `is` picks its presses out: the same words can be pressed
+   * again under another request, and one that started counts before one that did not. Undefined: none is on record.
+   */
+  pressedTask(
+    sourceSessionId: string,
+    is: (item: Pick<HandoffRecord, 'deviceId' | 'requestId' | 'requirements'>) => boolean,
+  ): WaitingTask | undefined {
+    if (this.journal.hasPending()) return 'unconfirmed'
+    return this.journal.read(state => {
+      const found = new Set(
+        state.handoffs.flatMap((item): WaitingTask[] => {
+          if (item.sourceSessionId !== sourceSessionId || !item.direct || !is(item)) return []
+          switch (item.status) {
+            case 'started':
+            case 'returned':
+              return [returnsItself(item) && !item.contentRemoved ? 'dispatched' : 'kept']
+            case 'closed':
+              return ['kept']
+            case 'starting':
+            case 'start-unknown':
+              return ['unconfirmed']
+            case 'withdrawn':
+              // Given up on without an answer: it may have begun, and nothing will say.
+              return [state.voidStarts.includes(sha256Hex(item.startRequestId)) ? 'unconfirmed' : 'not-started']
+            case 'start-failed':
+              return ['not-started']
+          }
+        }),
+      )
+      return (['dispatched', 'kept', 'unconfirmed', 'not-started'] as const).find(item => found.has(item))
+    })
   }
 
   /** Agent handoffs whose target started and has no result yet: the Host returns each once its target settles. */

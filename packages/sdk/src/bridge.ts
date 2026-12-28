@@ -22,6 +22,7 @@ import type {
   ModelCapabilities,
   PermissionTier,
   ServiceModelOptions,
+  WaitingTask,
 } from '@latch-code/protocol/types'
 
 /** Minimal transcript projection for an explicit conversation reference. Positions are hints; IDs are authoritative. */
@@ -392,6 +393,11 @@ export interface PromptOptions {
   recordConsultationGuard?: (evidence: ConsultationGuardEvidence) => Promise<void>
   /** The agent's context as it stands for this turn; never accepted from an HTTP body. */
   agentContext?: AgentExecutionContext
+  /**
+   * Host-only, in an Agent's own chat: what became of the task that opened it with `teamLeadWait`. A driver asks as it
+   * writes that task into the first turn (`waitingTaskContext`), and never keeps the answer.
+   */
+  waitingTask?: (task: string) => WaitingTask
   /** Host queue time, for the accepted user message. */
   queuedAt?: string
   fileRefs?: FileMention[]

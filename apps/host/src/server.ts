@@ -306,6 +306,7 @@ import {
   type DispatchConsultation,
   type Handoff,
   type PersonDispatchCard,
+  type WaitingTask,
   type AgentMention,
   type ModelRef,
   type PermissionLevel,
@@ -1099,6 +1100,8 @@ const createTaskSchema = promptSchema.extend({
    */
   startMode: z.string().min(1).max(256).optional(),
 })
+/** An Agent's first message as its chat keeps it (`FirstChatStart.hash`): a retry must ask for the same. */
+const firstChatHash = (input: z.infer<typeof createTaskSchema>) => sha256Hex(canonicalJson(input))
 /**
  * A start as the Host takes it: the request's choices and the Host's own marks. `pageStart`: a plugin page started it
  * (no board proposals). `outsideStart`: its first message came from outside content (a 待办 an agent proposed from it).
@@ -4489,6 +4492,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       dataDir,
       assertAgentWorksHere: id => customAgents.assertWorksHere(id),
+      waitingTask: (id, task) => pressedTaskOf(id, task),
       outsideContent: (id, via) => (via === 'mark' ? githubRuns.outside(id) : githubRuns.prompted(id)),
       defaultId: defaultHarnessId,
       log,
@@ -15694,7 +15698,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (chat.state === 'ready') return chat.sessionId
       if (
         chat.state === 'starting'
-        && !(requestId && customAgents.knowsChatStart(owner, caller.device.id, pressedChatRequest(caller, requestId)))
+        && !(requestId && customAgents.knowsChatStart(owner, caller.device.id, pressedChatRequest(caller.device.id, requestId)))
       )
         throw new AppError(409, 'agent-chat-starting', '这个 Agent 正在确认第一条消息。')
       // The recent words of the chat before it go to the next chat's first turn, and a chat opened by a press runs none.
@@ -15703,8 +15707,25 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return undefined
     }
 
-    const pressedChatRequest = (caller: DeviceCaller, requestId: string) =>
-      derivedUuid(['agent-dispatch-chat', caller.device.id, requestId])
+    const pressedChatRequest = (deviceId: string, requestId: string) => derivedUuid(['agent-dispatch-chat', deviceId, requestId])
+    const pressedChatStart = (caller: DeviceCaller, owner: string, requestId: string, task: string) =>
+      createTaskSchema.parse({ customAgentId: owner, requestId: pressedChatRequest(caller.device.id, requestId), prompt: task })
+
+    /**
+     * What an Agent's first turn is told of the task its chat was opened with (`openPressedChat`), read from the hand-off
+     * record as that turn is written. The chat is made before the record, and the task can still be refused in between.
+     */
+    function pressedTaskOf(sessionId: string, task: string): WaitingTask {
+      const owner = sessionOwner(sessionId)!
+      const known = handoffs.pressedTask(
+        sessionId,
+        item =>
+          item.requirements === task
+          || customAgents.knowsChatStart(owner, item.deviceId, pressedChatRequest(item.deviceId, item.requestId)),
+      )
+      if (known && known !== 'not-started') return known
+      return [...pressing.values()].some(press => press.owner === owner && press.task === task) ? 'unconfirmed' : 'not-started'
+    }
 
     /** `checkPressedChat` before there is a chat: what would refuse its start, and what its first turn would run at. */
     async function checkFirstPress(caller: DeviceCaller, owner: string): Promise<string> {
@@ -15722,7 +15743,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * The chat of an Agent nobody has talked with yet, opened by a press so that the task's result has somewhere to come
      * back to. The Agent's one slot decides, as for a first message, and the press's own request ID finds a chat whose
      * answer was lost. It holds the person's words as the task has them and runs no turn: the Agent speaks first when
-     * the result, or the person's next message, arrives.
+     * the result, or the person's next message, arrives, and reads then what became of the task (`pressedTaskOf`).
      */
     async function openPressedChat(
       caller: DeviceCaller,
@@ -15731,7 +15752,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       task: string,
       res: ServerResponse,
     ): Promise<string> {
-      const input = createTaskSchema.parse({ customAgentId: owner, requestId: pressedChatRequest(caller, requestId), prompt: task })
+      const input = pressedChatStart(caller, owner, requestId, task)
       const { sessionId } = await startAgentChat(caller, input, dispatched =>
         startSession(caller, { ...input, teamLeadWait: true, withoutDeviceGrant: true }, res, dispatched),
       )
@@ -15779,7 +15800,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return card
     }
 
-    const pressing = new Map<string, { receipt: string; result: Promise<{ value: Handoff; created: boolean }> }>()
+    const pressing = new Map<
+      string,
+      { receipt: string; owner: string; task: string; result: Promise<{ value: Handoff; created: boolean }> }
+    >()
     /** `POST /custom-agents/:id/dispatch`. A retry is answered by its receipt before anything about it is checked again. */
     async function startPersonDispatch(caller: DeviceCaller, owner: string, body: unknown, res: ServerResponse) {
       agentAccess(caller, true)
@@ -15798,6 +15822,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const known = await handoffs.replay(caller, requestId, receipt, res, () => void pressChat(caller, owner))
         if (known) return { value: known, created: false }
         await migrateAgentChats(caller)
+        // A press refused after it opened the chat left its words there: the same request takes no others.
+        const opened = customAgents.chatStartHash(owner, caller.device.id, pressedChatRequest(caller.device.id, requestId))
+        if (opened !== undefined && opened !== firstChatHash(pressedChatStart(caller, owner, requestId, input.requirements)))
+          throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的任务。')
         let made: Handoff | undefined
         const chat = pressChat(caller, owner, requestId) ?? ''
         await callCodeDispatch(chat, '', START_CODE_SESSION, args, new AbortController().signal, undefined, {
@@ -15815,7 +15843,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return { value: made, created: true }
       }
       const result = run().finally(() => pressing.delete(key))
-      pressing.set(key, { receipt, result })
+      pressing.set(key, { receipt, owner, task: input.requirements, result })
       return result
     }
 
@@ -21601,7 +21629,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       caller: DeviceCaller,
       input: z.infer<typeof createTaskSchema>,
     ): Promise<{ sessionId: string; memoryRefused?: string }> {
-      const hash = sha256Hex(canonicalJson(input))
+      const hash = firstChatHash(input)
       const replay = await replayAutomaticTeamRequest(caller, input.requestId, hash)
       if (replay) {
         const owner = input.customAgentId
@@ -21833,7 +21861,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const first: FirstChatStart = {
         deviceId: caller.device.id,
         requestId: input.requestId,
-        hash: sha256Hex(canonicalJson(input)),
+        hash: firstChatHash(input),
       }
       if (
         customAgents.recordedStart(owner, first.deviceId, first.requestId)
