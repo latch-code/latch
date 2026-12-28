@@ -60,6 +60,7 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
         mode: 'agent',
         instructions: '',
         skills: [],
+        canUseGitHub: false,
       },
     })
     await owner.json<CustomAgent>('custom-agents', {

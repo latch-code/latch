@@ -25,6 +25,8 @@ function createPeer(owner: TestDevice, name: string, description: string) {
       harnessId: 'standard',
       mode: 'agent',
       model: { providerId: 'helper-fixture', model: 'fixture-one' },
+      // Named, so the Host adds none of a new Agent's defaults: these tests turn on what they need.
+      canDispatchCode: false,
     },
   })
 }
