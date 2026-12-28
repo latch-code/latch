@@ -296,6 +296,8 @@ it('lists the Agents of the project, talks to each where this device can and han
 
   await press(named(roster()!, '派活给 研发统筹'))
   const panel = document.querySelector<HTMLElement>('.agent-dispatch-dialog')!
+  // Away from the Agent's own page, the panel says whose task it is.
+  expect(panel.querySelector('.ui-dialog-title')!.textContent).toBe('派活给 研发统筹')
   expect(panel.querySelector<HTMLSelectElement>('select[aria-label="项目"]')!.value).toBe('work')
   expect(read).toContain(`custom-agents/${LEAD}/dispatch?projectId=work`)
 })

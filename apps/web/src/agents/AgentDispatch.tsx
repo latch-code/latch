@@ -12,11 +12,13 @@ import { projectName } from '../projects.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { personalChat } from './chat.ts'
+import { findAgent } from './model.ts'
 import { defaultDispatchProject, directDispatch, dispatchPath, taskProblem, useDirectDispatch, usableProjects } from './directDispatch.ts'
 
 const COPY = defineCopy(
   {
     title: '派活',
+    titleTo: (name: string) => `派活给 ${name}`,
     project: '项目',
     choose: '选择项目',
     mode: '派活方式',
@@ -47,6 +49,7 @@ const COPY = defineCopy(
   },
   {
     title: 'New task',
+    titleTo: (name: string) => `New task for ${name}`,
     project: 'Project',
     choose: 'Select a project',
     mode: 'Dispatch as',
@@ -120,6 +123,7 @@ export function AgentDispatch({
   initialProjectId,
   blocked,
   task,
+  away,
   onStarted,
   onClose,
 }: {
@@ -132,6 +136,8 @@ export function AgentDispatch({
   blocked: boolean
   /** The words in the input, and whether it holds something beside them that no task takes along. */
   task?: { goal: string; acceptance?: string; projectId?: string; attached?: boolean }
+  /** Opened outside the Agent's own page, where nothing else on screen says whose task this is: the title does. */
+  away?: boolean
   onStarted?: (made: Handoff) => void
   onClose: () => void
 }) {
@@ -147,6 +153,8 @@ export function AgentDispatch({
   const [acceptance, setAcceptance] = useState(task?.acceptance ?? '')
   const [picked, setPicked] = useState<DispatchSelection>()
   const [note, setNote] = useState<'stale' | { failed: string }>()
+  // Read once: the Host holds its list of Agents back while it writes one.
+  const [name] = useState(() => (away ? findAgent(shell.snapshot, owner)?.name : undefined))
   const project = projects.find(item => item.id === projectId)
   const preset = choice && presets.find(item => item.id === choice.id && item.revision === choice.revision)
 
@@ -246,7 +254,7 @@ export function AgentDispatch({
       open
       size="lg"
       className="agent-dispatch-dialog"
-      title={COPY.title}
+      title={name ? COPY.titleTo(escapeHiddenCharacters(name)) : COPY.title}
       dismissible={!writes.saving}
       onClose={onClose}
       footer={

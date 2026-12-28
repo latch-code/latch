@@ -905,6 +905,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           key={dispatching.owner}
           shell={shell}
           owner={dispatching.owner}
+          away
           blocked={false}
           task={{ goal: '', projectId: id }}
           onClose={() => setDispatching(undefined)}
