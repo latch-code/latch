@@ -49,4 +49,5 @@
 @import './security-approval.css' layer(security);
 @import './security-devices.css' layer(security);
 @import './security-settings.css' layer(security);
+@import './security-browser.css' layer(security);
 @import './security.css' layer(security);

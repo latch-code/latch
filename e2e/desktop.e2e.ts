@@ -783,6 +783,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           'inspector',
           'find',
           'composing',
+          'reducedMotion',
           'open',
           'list',
           'close',

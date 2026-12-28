@@ -190,7 +190,7 @@ import {
   usePanelTabs,
   type PanelKey,
 } from '../panel/panelTabs.ts'
-import { EASING, MOTION, motionAllowed, usePresence, type ResizePhase, EnterGlyph } from '@latch-code/ui'
+import { EASING, MOTION, motionAllowed, watchMotion, usePresence, type ResizePhase, EnterGlyph } from '@latch-code/ui'
 import { popWait } from './popWait.ts'
 import { settingsSections, type SettingsSection } from '../settings/sections.ts'
 import { useSessionController, type SessionSelectionIntent } from './useSessionController.ts'
@@ -3265,6 +3265,12 @@ export function useShellLayout({
     }
     showSurface({ kind: panel }, { automatic: true })
   })
+  useEffect(() => {
+    if (!browserShell?.reducedMotion) return undefined
+    const sync = () => void browserShell.reducedMotion?.(!motionAllowed())
+    sync()
+    return watchMotion(sync)
+  }, [browserShell])
   useEffect(() => {
     if (!browserShell?.composing) return
     let composing = false

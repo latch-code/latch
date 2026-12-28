@@ -2,7 +2,7 @@ import type { BrowserRect } from '../../core/shell.ts'
 
 export const MINI_EDGES = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const
 export type MiniHandle = (typeof MINI_EDGES)[number] | 'move'
-export const MINI_BAR = 32
+export const MINI_BAR = 44
 export const MINI_GAP = 4
 type Frame = Pick<BrowserRect, 'width' | 'height'>
 
@@ -15,7 +15,7 @@ export function miniLayout(area: Frame, aspect: number, wanted?: BrowserRect): B
   const initial = Math.min(320, (240 - MINI_BAR - MINI_GAP) * aspect + 2 * MINI_GAP)
   // Keep the three controls and a drag handle reachable, including in portrait emulation.
   const width = clamp(wanted?.width ?? initial, Math.min(maxWidth, Math.max(96, Math.min(204, initial))), maxWidth)
-  const height = (width - 2 * MINI_GAP) / aspect + MINI_BAR + MINI_GAP
+  const height = Math.min(wanted ? area.height : Math.min(area.height, 240), (width - 2 * MINI_GAP) / aspect + MINI_BAR + MINI_GAP)
   return {
     width,
     height,

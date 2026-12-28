@@ -49,6 +49,7 @@ export function useInspector({
       working = false,
       force = true
     let failures = 0
+    let quiet = 0
     let scroll: BrowserScroll | null = null
     let timer: ReturnType<typeof setTimeout>
     const tick = async () => {
@@ -74,6 +75,7 @@ export function useInspector({
           return
         }
         failures = 0
+        quiet = result.image || result.dx || result.dy ? 0 : Math.min(quiet + 1, 4)
         if (result.image) setFrame(result.image)
         if (result.image || result.dx || result.dy) {
           const rects = new Map(current.map((id, i) => [id, result.rects[i] ?? null]))
@@ -86,10 +88,11 @@ export function useInspector({
         stopped = true
       } finally {
         working = false
-        if (!stopped) timer = setTimeout(() => void tick(), failures ? 80 : scroll || force ? 0 : 160)
+        if (!stopped) timer = setTimeout(() => void tick(), failures ? 80 : scroll || force ? 0 : quiet >= 4 ? 640 : 160)
       }
     }
     request.current = input => {
+      quiet = 0
       if (input) {
         const clamp = (n: number) => Math.max(-4096, Math.min(4096, n))
         scroll = { ...input, dx: clamp(input.dx + (scroll?.dx ?? 0)), dy: clamp(input.dy + (scroll?.dy ?? 0)) }

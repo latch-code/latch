@@ -6,14 +6,10 @@ import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
   {
-    takeOverFailed: '没有接手，请重试',
-    handBackFailed: '没有交还，请重试',
     viewportFailed: '没有改变视口',
     appearanceFailed: '外观设置未生效，请重新载入页面后重试',
   },
   {
-    takeOverFailed: 'Couldn’t take over. Try again.',
-    handBackFailed: 'Couldn’t return control. Try again.',
     viewportFailed: 'Couldn’t change the viewport',
     appearanceFailed: 'Appearance could not be applied. Reload the page and try again.',
   },
@@ -201,9 +197,6 @@ export function useBrowserTabs({
     open,
     navigate,
     close,
-    /** 接手 and 交还给 Agent; absent from a shell without the Agent's browser. */
-    takeOver: shell.takeOver ? (tabId: string) => settle(shell.takeOver!(tabId), () => COPY.takeOverFailed) : undefined,
-    handBack: shell.handBack ? (tabId: string) => settle(shell.handBack!(tabId), () => COPY.handBackFailed) : undefined,
     viewport: (tabId: string, preset: BrowserPreset, rotated: boolean) =>
       settle(shell.setViewport(tabId, preset, rotated), () => COPY.viewportFailed),
     colorScheme: (tabId: string, scheme: BrowserColorScheme) => settle(shell.setColorScheme(tabId, scheme), () => COPY.appearanceFailed),

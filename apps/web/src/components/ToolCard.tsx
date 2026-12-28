@@ -884,14 +884,15 @@ export const ToolCard = memo(
               </span>
             </button>
             {linked && pageId && browserLinks && (
-              <button
-                type="button"
+              <Button
+                size="xs"
+                variant="outline"
                 className="browser-page-link"
                 onClick={() => browserLinks.open(pageId)}
-                title={linked.host || undefined}>
-                {linked.host && <span>{linked.host}</span>}
+                tooltip={linked.host || undefined}>
+                {linked.host && <bdi dir="ltr">{linked.host}</bdi>}
                 {COPY.viewPage}
-              </button>
+              </Button>
             )}
             {/* The folded tail repeats the output the opened body holds whole, so find and readers take it from there. */}
             {tail && (

@@ -46,8 +46,9 @@ export function useOverlay(canvas: React.RefObject<HTMLElement | null>, active: 
     }
     let frame = 0
     const check = () => {
-      cancelAnimationFrame(frame)
+      if (frame) return
       frame = requestAnimationFrame(() => {
+        frame = 0
         if (canvas.current) setCovered(overlayCovers(canvas.current))
       })
     }

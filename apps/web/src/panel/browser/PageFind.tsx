@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Search } from 'lucide-react'
-import { CloseGlyph, IconButton } from '@latch-code/ui'
+import { ChevronDown, ChevronUp } from 'lucide-react'
+import { CloseGlyph, IconButton, SearchField } from '@latch-code/ui'
 import { defineCopy, formatNumber } from '../../core/i18n.ts'
 import type { ShellBrowser } from '../../core/shell.ts'
 
@@ -73,7 +73,7 @@ export function PageFind({
       className="browser-find"
       role="search"
       aria-label={COPY.find}
-      onKeyDown={event => {
+      onKeyDownCapture={event => {
         if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return
         if (event.key === 'Escape' || (event.key === 'Enter' && event.target === input.current)) {
           event.stopPropagation()
@@ -82,12 +82,10 @@ export function PageFind({
           else if (query) search(query, event.shiftKey ? 'previous' : 'next')
         }
       }}>
-      <Search size={14} aria-hidden="true" />
-      <input
+      <SearchField
         ref={input}
-        aria-label={COPY.find}
+        label={COPY.find}
         value={query}
-        placeholder={COPY.find}
         maxLength={256}
         spellCheck={false}
         autoComplete="off"
@@ -98,9 +96,9 @@ export function PageFind({
           composing.current = false
           search(event.currentTarget.value)
         }}
-        onChange={event => {
-          setQuery(event.target.value)
-          if (!composing.current) search(event.target.value)
+        onValueChange={value => {
+          setQuery(value)
+          if (!composing.current) search(value)
         }}
       />
       <span role="status">

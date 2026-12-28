@@ -874,6 +874,7 @@ export interface ShellBrowser {
   ): Promise<BrowserResult<{ rects: (BrowserRect | null)[]; image: BrowserImage | null; dx: number; dy: number }>>
   find?(tabId: string, text: string, direction?: 'start' | 'next' | 'previous'): Promise<BrowserResult>
   composing?(active: boolean): Promise<BrowserResult>
+  reducedMotion?(active: boolean): Promise<BrowserResult>
 }
 
 /** What the Electron preload exposes; nothing else crosses into the renderer. */

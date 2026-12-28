@@ -11,8 +11,9 @@ import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
+import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import { startTestHost } from './helpers/host.ts'
-import { openPanelTab, openSession } from './helpers/layout.ts'
+import { motionEnded, openPanelTab, openSession } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 
 const electronE2E = latchEnv(process.env, 'ELECTRON_E2E') === '1'
@@ -134,6 +135,11 @@ function scriptedModel(port: () => number, hooks: { beforeRead?: () => Promise<v
     自动展开: [
       async () => ({ name: 'browser_open', arguments: { url: String(port()) } }),
       async messages => ({ name: 'browser_read', arguments: { tabId: tabOf(messages), interactive: true } }),
+    ],
+    等待提示: [async messages => ({ name: 'browser_wait', arguments: { tabId: tabOf(messages), text: '就绪回执', timeoutMs: 20000 } })],
+    后台手机截图: [
+      async messages => ({ name: 'browser_viewport', arguments: { tabId: tabOf(messages), preset: 'phone' } }),
+      async messages => ({ name: 'browser_screenshot', arguments: { tabId: tabOf(messages), annotate: true } }),
     ],
     保护检查: [
       async messages => ({ name: 'browser_read', arguments: { tabId: tabOf(messages) } }),
@@ -600,6 +606,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         if (scheme === 'light') await list.getByText('代理夹具', { exact: true }).waitFor()
         else expect(await list.getByText('代理夹具', { exact: true }).count()).toBe(0)
         expect(await list.innerText()).toContain(`http://localhost:${sitePort}/`)
+        await motionEnded(phone)
         await phone.screenshot({ path: join(CAPTURES, `phone-tab-list--390--${scheme}.png`) })
         // Empty test field while capturing. Only this field in this document can unwrap the one-off message.
         await inGuest('document.getElementById("pw").value="";document.getElementById("pw").focus();true')
@@ -612,7 +619,16 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         await consent.getByRole('button', { name: '允许一次' }).click()
         const remote = list.getByLabel('密码', { exact: true })
         await remote.waitFor()
+        await motionEnded(phone)
         await phone.screenshot({ path: join(CAPTURES, `phone-input--390--${scheme}.png`) })
+        await expectUnmovedByInjectedStyles(phone, [
+          '.browser-input-card',
+          '.browser-input-card strong',
+          '.browser-input-card bdi',
+          '.browser-input-card p',
+          '.browser-input-card input',
+          '.browser-input-card .ui-button',
+        ])
         await page.emulateMedia({ colorScheme: scheme })
         await capture(app, page, `input-waiting--1440--${scheme}`)
         if (scheme === 'light') {
@@ -814,8 +830,32 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(bounds.y + bounds.height).toBeLessThan((await composer.boundingBox())!.y)
       await captureThemes(app, page, 'floating--1440')
       const bar = mini.getByRole('button', { name: '移动网页小窗' })
+      // A read-only wait must be stoppable. Show the site and action together without changing native bounds.
+      const inside = (source: string) =>
+        app.evaluate(({ webContents }, [id, code]) => webContents.fromId(id)?.executeJavaScript(code), [guestId, source] as const)
+      await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: '等待提示' } })
+      const take = mini.getByRole('button', { name: '接手', exact: true })
+      await take.waitFor()
+      await mini.getByText('正在等待页面', { exact: true }).waitFor()
+      expect(await mini.innerText()).toContain(`localhost:${sitePort}`)
+      // New messages may move an unpinned preview vertically. Once moved by hand it must stay put through takeover.
+      await captureThemes(app, page, 'waiting-action--1440')
+      const ready = (await guest())[0]!
+      expect(ready).toMatchObject({ id: guestId, bounds: { width: bounds.width, height: bounds.height, x: bounds.x } })
       await bar.press('ArrowDown')
-      await expect.poll(async () => (await guest())[0]?.bounds.y).toBe(bounds.y + 12)
+      const placed = { ...bounds, y: ready.bounds.y + 12 }
+      await expect.poll(async () => (await guest())[0]?.bounds).toEqual(placed)
+      await take.click()
+      const give = mini.getByRole('button', { name: '交还给 Agent', exact: true })
+      await give.waitFor()
+      await mini.getByText('你在操作', { exact: true }).waitFor()
+      expect(await guest()).toEqual([{ id: guestId, bounds: placed }])
+      await captureThemes(app, page, 'takeover--1440')
+      await inside('document.querySelector("header").textContent="就绪回执";true')
+      await give.click()
+      const waiting = (await settled()).messages.findLast(message => message.toolName === 'browser_wait')
+      expect(waiting?.state, waiting?.text).toBe('completed')
+      await inside('document.querySelector("header").textContent="本地开发页";true')
       await bar.press('Shift+ArrowLeft')
       await expect.poll(async () => (await guest())[0]!.bounds.width).toBeLessThan(bounds.width)
       const resize = async (width: number, height: number) => {
@@ -827,6 +867,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         await page.evaluate(() => document.fonts.ready.then(() => true))
         await new Promise(done => setTimeout(done, 430))
       }
+      await composer.locator('.cm-content').first().click()
       await resize(768, 1024)
       await expect.poll(async () => (await guest())[0]?.id).toBe(guestId)
       const tablet = (await guest())[0]!.bounds
@@ -880,9 +921,10 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const steps = second.messages
         .slice(second.messages.findLastIndex(message => message.role === 'user'))
         .filter(message => message.role === 'tool')
-      expect(steps.map(step => [step.toolName, step.state])).toEqual(
-        ['browser_read', 'browser_click', 'browser_type', 'browser_screenshot'].map(name => [name, 'completed']),
-      )
+      expect(
+        steps.map(step => [step.toolName, step.state]),
+        steps.find(step => step.state === 'failed')?.text,
+      ).toEqual(['browser_read', 'browser_click', 'browser_type', 'browser_screenshot'].map(name => [name, 'completed']))
       expect(steps.at(-1)?.attachments).toEqual([expect.objectContaining({ kind: 'image', mime: 'image/png' })])
       const fields = await app.evaluate(
         async ({ webContents }, id) =>
@@ -905,8 +947,6 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         ),
       ).toEqual(['已保存 2', '批量完成'])
       // Even when a frame can hit its own button, the outer page may have an overlay covering the frame.
-      const inside = (source: string) =>
-        app.evaluate(({ webContents }, [id, code]) => webContents.fromId(id)?.executeJavaScript(code), [guestId, source] as const)
       await inside(`new Promise(done=>{
         const frame=document.createElement("iframe")
         frame.style.cssText='position:fixed;left:16px;top:25px;width:300px;height:160px;border:none;transform:scale(.65);transform-origin:0 0;z-index:10'
@@ -934,6 +974,64 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const clicked = await clickFrame()
       expect(clicked?.state, clicked?.text).toBe('completed')
       expect(await inside('document.body.dataset.clicked')).toBe('inside')
+
+      // Change aspect ratio after hiding the mini. Verify the encoded attachment against the guest's actual layout.
+      // A stale frame can have the expected size and still contain pixels from a different layout.
+      await inside(`document.querySelector("iframe").remove()
+        document.getElementById("pw").style.background="rgb(238, 0, 153)"
+        const mark = document.createElement("div")
+        mark.style.cssText="position:fixed;bottom:16px;right:16px;width:18px;height:18px;background:rgb(25, 209, 198)"
+        document.body.append(mark);true`)
+      for (const scale of [1, 0.5]) {
+        if (scale !== 1) await inside(`document.querySelector('meta[name=viewport]').content='width=780,initial-scale=0.5';true`)
+        await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: '后台手机截图' } })
+        const hiddenShot = (await settled()).messages.findLast(item => item.toolName === 'browser_screenshot')!
+        expect(hiddenShot.state, hiddenShot.text).toBe('completed')
+        const metadata = await owner.json<{ file: { handle: string } }>(`attachments/${hiddenShot.attachments![0]!.id}/resolve`, {
+          method: 'POST',
+        })
+        const response = await owner.request(`attachments/${metadata.file.handle}/content`)
+        const png = Buffer.from(await response.arrayBuffer())
+        const geometry = await inside(
+          '({width:visualViewport.width,height:visualViewport.height,scale:visualViewport.scale,field:document.getElementById("pw").getBoundingClientRect().toJSON()})',
+        )
+        expect(geometry.scale).toBeCloseTo(scale, 2)
+        expect(geometry.width * scale).toBeCloseTo(390, 1)
+        expect(geometry.height * scale).toBeCloseTo(844, 1)
+        const mask = await app.evaluate(
+          ({ nativeImage }, { png, geometry }) => {
+            const shot = nativeImage.createFromBuffer(Buffer.from(png, 'base64'))
+            const { width, height } = shot.getSize()
+            const bitmap = shot.toBitmap()
+            const field = geometry.field
+            const sx = width / geometry.width,
+              sy = height / geometry.height
+            let pixels = 0,
+              exposed = 0
+            for (let y = Math.floor(field.top * sy); y < Math.ceil(field.bottom * sy); y++) {
+              for (let x = Math.floor(field.left * sx); x < Math.ceil(field.right * sx); x++) {
+                pixels++
+                if (bitmap.readUInt32LE(4 * (width * y + x)) !== 0xff323438) exposed++
+              }
+            }
+            let unmasked = 0
+            // Chromium color management may round individual RGB channels by a level. Scan the entire image for magenta.
+            for (let i = 0; i < bitmap.length; i += 4) {
+              if (bitmap[i + 2]! > 200 && bitmap[i + 1]! < 35 && bitmap[i]! > 120) unmasked++
+            }
+            const index = 4 * ((height - Math.round(24 * sy)) * width + width - Math.round(24 * sx))
+            const fresh = bitmap[index]! > 170 && bitmap[index + 1]! > 185 && bitmap[index + 2]! < 50 && bitmap[index + 3] === 255
+            return { pixels, exposed, unmasked, fresh, aspect: width / height }
+          },
+          { png: png.toString('base64'), geometry },
+        )
+        expect(mask.fresh).toBe(true)
+        expect(mask.unmasked).toBe(0)
+        expect(mask.aspect).toBeCloseTo(390 / 844, 2)
+        expect(mask.pixels).toBeGreaterThan(1000)
+        expect(mask.exposed).toBe(0)
+        await writeFile(join(CAPTURES, scale === 1 ? 'hidden-phone-masked.png' : 'hidden-scaled-masked.png'), png)
+      }
       expect(await promptValue(editor)).toBe('still writing')
       expect(await editor.evaluate(element => element === document.activeElement)).toBe(true)
       expect(await guest()).toHaveLength(0)

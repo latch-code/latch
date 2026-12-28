@@ -97,29 +97,53 @@ export function watchBrowserDirectory(
   }
 }
 
+interface SessionPages {
+  active: boolean
+  links: Map<string, PageLink>
+}
+
+/** Keep the context consumed by every tool card stable across control changes and activity in other sessions. */
+export function browserSessions(tabs: Directory, previous?: ReadonlyMap<string, SessionPages>) {
+  const sessions = new Map<string, SessionPages>()
+  for (const [id, page] of tabs) {
+    let session = sessions.get(page.sessionId)
+    if (!session) {
+      session = { active: false, links: new Map() }
+      sessions.set(page.sessionId, session)
+    }
+    session.links.set(id, page)
+    session.active ||= page.active
+  }
+  for (const [id, { active, links }] of sessions) {
+    const prior = previous?.get(id)
+    if (!prior || prior.links.size !== links.size) continue
+    const same = Array.from(links).every(([tabId, { host, icon }]) => {
+      const before = prior.links.get(tabId)
+      return before?.host === host && before.icon === icon
+    })
+    if (same) sessions.set(id, { active, links: prior.links })
+  }
+  return sessions
+}
+
 export function useBrowserDirectory(
   shell: ShellBrowser | null,
   sessionId: string | undefined,
   open: (tabId: string) => void,
   events: BrowserEvents,
 ) {
-  const [directory, setDirectory] = useState<{ shell: ShellBrowser; tabs: Directory }>()
+  const [directory, setDirectory] = useState<{ shell: ShellBrowser; sessions: ReadonlyMap<string, SessionPages> }>()
   const command = useEffectEvent(events.command)
   const reveal = useEffectEvent(events.reveal)
   const close = useEffectEvent(events.close)
   useEffect(() => {
     if (!shell) return undefined
-    return watchBrowserDirectory(shell, { command, reveal, close }, tabs => setDirectory({ shell, tabs }))
+    return watchBrowserDirectory(shell, { command, reveal, close }, tabs =>
+      setDirectory(prev => ({ shell, sessions: browserSessions(tabs, prev?.shell === shell ? prev.sessions : undefined) })),
+    )
   }, [shell])
-  return useMemo(() => {
-    if (!sessionId || !shell || directory?.shell !== shell) return { active: false, links: null }
-    const tabs = new Map<string, PageLink>()
-    let active = false
-    for (const [id, page] of directory.tabs) {
-      if (page.sessionId !== sessionId) continue
-      tabs.set(id, page)
-      active ||= page.active
-    }
-    return { active, links: { sessionId, tabs, open } }
-  }, [sessionId, shell, directory, open])
+  const session = sessionId && directory?.shell === shell ? directory.sessions.get(sessionId) : undefined
+  const tabs = session?.links
+  const links = useMemo(() => (sessionId && tabs ? { sessionId, tabs, open } : null), [sessionId, tabs, open])
+  return { active: session?.active ?? false, links }
 }

@@ -70,16 +70,10 @@
     font-size: var(--fs-caption);
     font-variant-numeric: tabular-nums;
   }
-  .browser-find input {
-    flex: 1;
+  .browser-find .ui-search {
     min-width: 0;
-    height: 26px;
-    padding-inline: var(--sp-6);
-    border-radius: var(--r-6);
-    border: 1px solid var(--line);
-    color: var(--ink);
-    background: var(--canvas);
-    font: inherit;
+    flex: 1;
+    background: var(--sunken);
   }
   /* The viewport and appearance when either is not the default, at the end of the address; set in ⋯. */
   .browser-address-tag {
@@ -558,12 +552,10 @@
   .browser-blank-empty {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-6);
+    align-items: flex-start;
+    gap: var(--sp-8);
     padding: var(--sp-16);
-    text-align: center;
-    height: 100%;
+    text-align: left;
     margin: 0;
     color: var(--muted);
     font-size: var(--fs-caption);
@@ -818,114 +810,44 @@
     transform: none;
   }
   /* The Agent acts in the tab, or the person took it over: what is going on and the one way to change it. */
-  .browser-foot-agent {
-    display: inline-flex;
+  .browser-control,
+  .browser-control-state {
+    display: flex;
     align-items: center;
     gap: var(--sp-8);
     min-width: 0;
+  }
+  .browser-foot .browser-control {
+    flex: 1;
+  }
+  .browser-foot:has(.browser-control) .browser-space {
+    display: none;
+  }
+  .browser-control-state {
+    flex: 1;
     color: var(--ink-2);
   }
-  .browser-foot-activity {
+  .browser-control-state[role='alert'] {
+    color: var(--red);
+  }
+  .browser-control-state > span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .browser-control-state .ui-spinner {
+    flex: none;
+  }
+  .browser-control > .ui-button {
+    flex: none;
+  }
   /* The native view covers the canvas, so the frame that says the Agent acts is drawn just outside it, in ink. */
   .browser-canvas[data-agent] {
-    outline: 2px solid var(--ink);
+    outline: 1px solid var(--accent);
     outline-offset: 0;
   }
   .browser-space {
     flex: 1;
-  }
-
-  .browser-cert {
-    display: grid;
-    gap: var(--sp-8);
-    overflow-wrap: anywhere;
-  }
-  .browser-cert code {
-    font-family: var(--mono);
-    font-size: var(--fs-caption);
-    color: var(--ink);
-    user-select: text;
-  }
-  .browser-page-dialog {
-    flex: none;
-    display: grid;
-    gap: var(--sp-8);
-    padding: var(--sp-12);
-    background: var(--raised);
-    border-top: 1px solid var(--line);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption-para);
-    overflow-wrap: anywhere;
-    max-height: 60%;
-    overflow-y: auto;
-  }
-  .browser-page-dialog strong {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-6);
-    font-family: var(--mono);
-  }
-  .browser-page-dialog p {
-    margin: 0;
-    white-space: pre-wrap;
-    max-height: 90px;
-    overflow: auto;
-  }
-  .browser-page-dialog > div {
-    display: flex;
-    gap: var(--sp-6);
-    justify-content: flex-end;
-    align-items: center;
-  }
-  .browser-page-dialog input {
-    width: 100%;
-    min-width: 0;
-  }
-  .browser-input-status {
-    display: flex;
-    align-items: center;
-    flex: none;
-    gap: var(--sp-8);
-    padding: var(--sp-6) var(--sp-12);
-    color: var(--ink-2);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption-para);
-  }
-  .browser-input-status span {
-    flex: 1;
-  }
-  .browser-input-card {
-    display: grid;
-    gap: var(--sp-8);
-    padding: var(--sp-12);
-    border-radius: var(--r-12);
-    border: 1px solid var(--line);
-    background: var(--raised);
-  }
-  .browser-input-card strong {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-6);
-    font-weight: 600;
-  }
-  .browser-input-card bdi {
-    font-size: var(--fs-caption);
-    font-family: var(--mono);
-    overflow-wrap: anywhere;
-  }
-  .browser-input-card p {
-    margin: 0;
-    color: var(--muted);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption-para);
-  }
-  .browser-input-card input {
-    min-width: 0;
-    width: 100%;
   }
 
   /* A paired device sees only tab summaries and explicitly offered fields. */
@@ -1016,18 +938,45 @@
     line-height: var(--lh-caption);
     user-select: none;
   }
-  .browser-mini-bar,
+  .browser-mini[data-control='agent'] {
+    box-shadow:
+      0 0 0 1px var(--accent),
+      var(--sh-pop);
+  }
+  .browser-mini-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-rows: 1fr 1fr;
+    align-items: center;
+    height: 44px;
+    padding-inline: var(--sp-8) var(--sp-4);
+    column-gap: var(--sp-2);
+  }
+  .browser-mini-bar > button,
+  .browser-mini-bar .browser-control > button {
+    grid-row: 1 / -1;
+  }
+  .browser-mini-bar .browser-control {
+    display: contents;
+  }
+  .browser-mini-bar .browser-control-state {
+    grid-column: 1;
+    grid-row: 2;
+    gap: var(--sp-6);
+    align-self: start;
+    pointer-events: none;
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-caption);
+  }
+  .browser-mini-bar:has(.browser-control) .browser-mini-handle {
+    padding-bottom: var(--sp-16);
+  }
   .browser-mini-handle {
     display: flex;
     align-items: center;
+    grid-column: 1;
     min-width: 0;
-    gap: var(--sp-2);
-  }
-  .browser-mini-bar {
-    height: 32px;
-    padding-inline: var(--sp-8) var(--sp-4);
-  }
-  .browser-mini-handle {
     align-self: stretch;
     flex: 1;
     gap: var(--sp-6);
@@ -1048,14 +997,33 @@
     flex: none;
     color: var(--muted);
   }
-  .browser-mini-handle > span {
+  .browser-mini-handle > bdi {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A portrait preview can be only 96px wide. Keep the entire top row draggable and all actions reachable. */
+  .browser-mini[data-compact] .browser-mini-bar {
+    padding-inline: var(--sp-4);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: 20px 24px;
+    justify-items: center;
+    column-gap: 0;
+  }
+  .browser-mini[data-compact] .browser-mini-bar button {
+    grid-row: 2;
+  }
+  .browser-mini[data-compact] .browser-mini-bar .browser-mini-handle,
+  .browser-mini[data-compact] .browser-control-state {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-self: stretch;
+    padding: 0;
+    align-self: stretch;
+  }
   .browser-mini-viewport {
     position: absolute;
-    inset: 32px var(--sp-4) var(--sp-4);
+    inset: 44px var(--sp-4) var(--sp-4);
     border-radius: var(--r-8);
     display: grid;
     place-items: center;

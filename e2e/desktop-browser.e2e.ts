@@ -7,6 +7,7 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { queryHostInfo, writeHostState } from '@latch-code/host/host-state'
@@ -97,7 +98,7 @@ const facts = () => { document.getElementById('facts').textContent = innerWidth 
 facts(); addEventListener('resize', facts); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', facts)
 </script></body></html>`
 
-function fixtureSite() {
+function fixtureSite(onLogin?: (release: () => void) => void) {
   return createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://x').pathname
     if (path === '/') {
@@ -109,10 +110,14 @@ function fixtureSite() {
         '<style>body{margin:0;background:cyan}</style><input type="password"><script>parent.postMessage("fixture-frame-ready","*")</script>',
       )
     } else if (path === '/login') {
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      response.end(
-        '<title>不可信的页面标题</title><p>仅测试登录</p><script>window.opener?.postMessage("fixture-signed-in",location.origin)</script>',
-      )
+      const send = () => {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        response.end(
+          '<title>不可信的页面标题</title><p>仅测试登录</p><script>window.opener?.postMessage("fixture-signed-in",location.origin)</script>',
+        )
+      }
+      if (onLogin) onLogin(send)
+      else send()
     } else if (path === '/slow') {
       setTimeout(() => {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -205,7 +210,12 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       terminal: { launch: serviceShell(() => sitePort), shell: { file: '/bin/sh', argv: ['sh'] } },
     })
     const { host } = testHost
-    const site = await listen(fixtureSite())
+    let releaseLogin: (() => void) | undefined
+    const site = await listen(
+      fixtureSite(release => {
+        releaseLogin = release
+      }),
+    )
     sitePort = site.port
     const tls = await makeTestTls(join(root, 'tls'))
     let secureHits = 0
@@ -339,7 +349,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       // In-page search belongs to this guest. The transcript and the composer do not receive search text.
       await panel.getByRole('button', { name: '更多', exact: true }).click()
       await page.getByRole('menuitem', { name: /在网页中查找/u }).click()
-      const find = panel.getByRole('textbox', { name: '在网页中查找' })
+      const find = panel.getByRole('searchbox', { name: '在网页中查找' })
       await inGuest(guestId, 'document.getElementById("save").textContent="保存设置 设置";true')
       await find.fill('设置')
       await panel.getByRole('search').getByText('1 / 2').waitFor()
@@ -567,44 +577,63 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         return {width:innerWidth,height:innerHeight}
       })()`,
       )
-      const maskSample = () =>
-        page.evaluate(async ({ width, height }) => {
-          type Shell = {
-            browser: {
-              list(): Promise<{ tabs: Array<{ tabId: string }> }>
-              capture(tabId: string): Promise<{ ok: boolean; image?: { data: Uint8Array } }>
+      const maskSample = (transformed = false) =>
+        page.evaluate(
+          async ({ width, height, transformed }) => {
+            type Shell = {
+              browser: {
+                list(): Promise<{ tabs: Array<{ tabId: string }> }>
+                capture(tabId: string): Promise<{ ok: boolean; image?: { data: Uint8Array } }>
+              }
             }
-          }
-          const api = (window as unknown as { latchShell: Shell }).latchShell.browser
-          const shot = await api.capture((await api.list()).tabs[0]!.tabId)
-          if (!shot.ok || !shot.image) return []
-          const bitmap = await createImageBitmap(new Blob([new Uint8Array(shot.image.data)], { type: 'image/png' }))
-          const canvas = document.createElement('canvas')
-          canvas.width = bitmap.width
-          canvas.height = bitmap.height
-          const context = canvas.getContext('2d')!
-          context.drawImage(bitmap, 0, 0)
-          bitmap.close()
-          return [
-            [18, 40],
-            [145, 89],
-            [210, 35],
-            [367, 95],
-            [190, 55],
-          ].map(([x, y]) =>
-            Array.from(
-              context.getImageData(Math.floor((x! * canvas.width) / width), Math.floor((y! * canvas.height) / height), 1, 1).data,
-            ).join(','),
-          )
-        }, layout)
-      const checkMasks = async () => {
-        const sampled = await maskSample()
+            const api = (window as unknown as { latchShell: Shell }).latchShell.browser
+            const shot = await api.capture((await api.list()).tabs[0]!.tabId)
+            if (!shot.ok || !shot.image) return []
+            const bitmap = await createImageBitmap(new Blob([new Uint8Array(shot.image.data)], { type: 'image/png' }))
+            const canvas = document.createElement('canvas')
+            canvas.width = bitmap.width
+            canvas.height = bitmap.height
+            const context = canvas.getContext('2d')!
+            context.drawImage(bitmap, 0, 0)
+            bitmap.close()
+            return [[18, 40], [145, 89], transformed ? [224, 39] : [210, 35], transformed ? [356, 91] : [367, 95], [190, 55]].map(
+              ([x, y]) =>
+                Array.from(
+                  context.getImageData(Math.floor((x! * canvas.width) / width), Math.floor((y! * canvas.height) / height), 1, 1).data,
+                ).join(','),
+            )
+          },
+          { ...layout, transformed },
+        )
+      const checkMasks = async (transformed = false) => {
+        const sampled = await maskSample(transformed)
         expect(sampled.slice(0, 4)).toEqual(Array(4).fill('50,52,56,255'))
         expect(sampled[4]).not.toBe('50,52,56,255')
       }
       await checkMasks()
       await inGuest(guestId, `document.querySelectorAll('.mask-test')[1].contentDocument.querySelector('input').type='text';true`)
       await checkMasks()
+      // A half turn or reflection preserves the frame's bounding box. Both distant corners must be masked.
+      for (const css of ['rotate:180deg', 'scale:-1 1']) {
+        await inGuest(
+          guestId,
+          `(()=>{const f=document.querySelectorAll('.mask-test')[1]; f.style.cssText='position:fixed;top:35px;left:220px;width:140px;height:60px;border:0;z-index:100;${css}';return true})()`,
+        )
+        await checkMasks(true)
+      }
+      await inGuest(
+        guestId,
+        `new Promise(resolve=>{
+        const f=document.querySelectorAll('.mask-test')[1]
+        const wrap=document.createElement('section')
+        wrap.style.cssText='position:fixed;left:220px;top:35px;width:140px;height:60px;transform:rotate(180deg);z-index:100'
+        document.body.append(wrap)
+        f.style.cssText='position:absolute;inset:0;width:140px;height:60px;border:0'
+        f.onload=()=>resolve(true)
+        wrap.append(f)
+      })`,
+      )
+      await checkMasks(true)
       await inGuest(guestId, `document.querySelectorAll('.mask-test').forEach(frame=>frame.remove());true`)
 
       // An overlay of the page over the canvas: the view hides and its last frame stands in.
@@ -698,6 +727,20 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const question = panel.getByRole('group', { name: '来自网页的提示' })
       await question.getByText('为这份设置取个名字').waitFor()
       expect(await question.innerText()).toContain(new URL(local).origin)
+      for (const name of ['选取元素', '截图']) expect(await panel.getByRole('button', { name, exact: true }).isDisabled()).toBe(true)
+      await page.keyboard.press('Meta+Shift+s')
+      expect(await panel.locator('[data-picking]').count()).toBe(0)
+      await more.click()
+      await expect.poll(async () => (await viewOf(guestId))?.visible, { timeout: 1400 }).toBe(false)
+      await page.keyboard.press('Escape')
+      await waitFor(async () => (await viewOf(guestId))?.visible === true)
+      await expectUnmovedByInjectedStyles(page, [
+        '.browser-page-dialog',
+        '.browser-page-dialog strong',
+        '.browser-page-dialog bdi',
+        '.browser-page-dialog p',
+        '.browser-page-dialog input',
+      ])
       // The DOM prompt suspends the guest's renderer until answered. Capture the actual shell controls independently.
       for (const scheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme: scheme })
@@ -714,7 +757,9 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await page.reload()
       await page.locator('.app-shell[data-connection="connected"]').waitFor()
       expect((await guests()).map(guest => guest.id)).toContain(guestId)
-      await panel.getByRole('tab', { name: '浏览器夹具', exact: true }).waitFor()
+      // A prompt reply protects the document. Reloading the shell must retain that protection as well as the tab.
+      await panel.getByRole('tab', { name: new URL(local).host, exact: true }).waitFor()
+      expect(await panel.getByRole('tab', { name: '浏览器夹具', exact: true }).count()).toBe(0)
       await waitFor(async () => (await viewOf(guestId))?.visible === true)
 
       await panel.getByRole('button', { name: '新标签', exact: true }).click()
@@ -749,6 +794,27 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
         guest.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 80, y: 262 })
         guest.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 80, y: 262 })
       }, saved)
+      // Hold the HTTP response until Chromium has created the initial blank document and the origin strip has loaded.
+      await waitFor(() => !!releaseLogin)
+      const pendingPopup = () =>
+        app.evaluate(({ BaseWindow, WebContentsView }) => {
+          const child = BaseWindow.getAllWindows().find(window =>
+            window.contentView.children.some(
+              view =>
+                view instanceof WebContentsView
+                && view.webContents.getURL().endsWith('/browser-origin.html')
+                && !view.webContents.isLoading(),
+            ),
+          )
+          if (!child) return undefined
+          return {
+            shown: child.isVisible(),
+            title: child.getTitle(),
+            visibleViews: child.contentView.children.filter(view => view.getVisible()).length,
+          }
+        })
+      await expect.poll(pendingPopup).toEqual({ shown: false, title: '', visibleViews: 0 })
+      releaseLogin!()
       const popup = () =>
         app.evaluate(({ BaseWindow }, origin) => {
           const child = BaseWindow.getAllWindows().find(window => window.getTitle() === origin)

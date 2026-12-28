@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
-import { PanelRightOpen, Hand, Play } from 'lucide-react'
-import { CloseGlyph, GlobeGlyph, IconButton, Spinner } from '@latch-code/ui'
+import { MessageSquare, PanelRightOpen } from 'lucide-react'
+import { BrowserControl } from './BrowserControl.tsx'
+import { Button, CloseGlyph, GlobeGlyph, Icon, IconButton, Spinner } from '@latch-code/ui'
 import type { BrowserRect, BrowserTabState, ShellBrowser } from '../../core/shell.ts'
 import { defineCopy } from '../../core/i18n.ts'
 import { useCanvasRect, useOverlay } from './surface.ts'
@@ -16,9 +17,7 @@ const COPY = defineCopy(
     background: '收起小窗，Agent 继续操作',
     waiting: '正在打开网页',
     failed: '无法显示网页，展开后重试',
-    take: '接手',
-    give: '交还给 Agent',
-    person: '你在操作',
+    action: '处理提示',
     move: '移动网页小窗',
     keys: '方向键移动，按住 Shift 调整大小',
   },
@@ -30,9 +29,7 @@ const COPY = defineCopy(
     background: 'Hide preview and let the agent continue',
     waiting: 'Opening page',
     failed: 'Expand to retry loading this page',
-    take: 'Take over',
-    give: 'Return control to agent',
-    person: 'You’re in control',
+    action: 'Review',
     move: 'Move floating preview',
     keys: 'Use arrow keys to move. Hold Shift to resize.',
   },
@@ -141,17 +138,15 @@ export function BrowserMiniPlayer({
     drag.current = { pointer: event.pointerId, start: frame, edge, x: event.clientX, y: event.clientY }
   }
   const expand = () => onExpand(tabId)
-  const title = tab?.dialog
-    ? COPY.pending
-    : tab?.control === 'person'
-      ? COPY.person
-      : tab?.activity || hostLabel(tab?.url ?? '') || COPY.waiting
+  const title = hostLabel(tab?.url ?? '') || COPY.waiting
   return (
     <div className="browser-float-area" ref={host}>
       {frame && area && (
         <section
           className="browser-mini"
           aria-label={COPY.preview}
+          data-control={tab?.control ?? undefined}
+          data-compact={frame.width < 180 ? '' : undefined}
           style={{ left: frame.x, top: frame.y, width: frame.width, height: frame.height }}
           onPointerMove={event => {
             const d = drag.current
@@ -172,7 +167,7 @@ export function BrowserMiniPlayer({
               type="button"
               className="browser-mini-handle"
               aria-label={COPY.move}
-              aria-description={COPY.keys}
+              aria-description={`${title} · ${COPY.keys}`}
               onPointerDown={event => begin(event, 'move')}
               onDoubleClick={expand}
               onKeyDown={event => {
@@ -187,24 +182,31 @@ export function BrowserMiniPlayer({
                   expand()
                 }
               }}>
-              {tab?.loading || tab?.control === 'agent' ? <Spinner size={12} /> : <GlobeGlyph size={13} aria-hidden="true" />}
-              <span dir="auto">{title}</span>
+              {(frame.width >= 180 || !tab?.control || tab.dialog) && (
+                <>
+                  {tab?.loading ? <Spinner size={12} /> : <Icon icon={GlobeGlyph} size={14} />}
+                  <bdi dir="ltr">{title}</bdi>
+                </>
+              )}
             </button>
-            {tab?.control === 'person' && shell.handBack && (
-              <IconButton size="xs" label={COPY.give} icon={Play} onClick={() => void shell.handBack?.(tabId)} />
-            )}
-            {tab?.control === 'agent' && shell.takeOver && (
-              <IconButton size="xs" label={COPY.take} icon={Hand} onClick={() => void shell.takeOver?.(tabId)} />
-            )}
+            {tab?.dialog && frame.width < 180 ? (
+              <IconButton size="xs" label={COPY.pending} icon={MessageSquare} onClick={expand} />
+            ) : tab?.dialog ? (
+              <Button size="xs" variant="secondary" aria-label={COPY.pending} onClick={expand}>
+                {COPY.action}
+              </Button>
+            ) : tab?.control ? (
+              <BrowserControl key={tab.control} shell={shell} tabId={tabId} state={tab} compact={frame.width < 248} />
+            ) : null}
             <IconButton size="xs" label={COPY.expand} icon={PanelRightOpen} onClick={expand} />
             <IconButton size="xs" label={COPY.dismiss} tooltip={COPY.background} icon={CloseGlyph} onClick={onDismiss} />
           </div>
           <div ref={surface} className="browser-mini-viewport">
             {!ready
               && (tab?.crashed || tab?.error ? (
-                <button type="button" onClick={expand}>
+                <Button size="xs" variant="ghost" onClick={expand}>
                   {COPY.failed}
-                </button>
+                </Button>
               ) : (
                 <Spinner size={14} />
               ))}

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { SlidersHorizontal, RotateCcw } from 'lucide-react'
-import { IconButton } from '@latch-code/ui'
+import { Icon, IconButton } from '@latch-code/ui'
 import type { BrowserStylePatch, BrowserStyleProperty, BrowserTarget, BrowserStyleChange } from '../../core/shell.ts'
 import { defineCopy } from '../../core/i18n.ts'
 import { formatCssColor } from './model.ts'
@@ -52,7 +52,7 @@ export function LiveStyles({
   return (
     <details className="browser-live-styles">
       <summary className="browser-live-summary">
-        <SlidersHorizontal size={12} />
+        <Icon icon={SlidersHorizontal} size={12} />
         {COPY.preview}
         {changes?.length ? <span>{changes.length}</span> : null}
       </summary>
