@@ -87,12 +87,16 @@ export function AgentRoomCreateDialog({
     updateRoomCreateDraft(api, { selected: next })
   }
 
-  const autoTitle = useMemo(() => {
-    const names = effectiveSelected
-      .map(id => agents.find(a => a.id === id)?.name ?? directRemoteByKey.get(id)?.agent.name)
-      .filter((name): name is string => Boolean(name))
-    return names.length ? names.slice(0, 3).join('、') : '新聊天室'
-  }, [effectiveSelected, agents, directRemoteByKey])
+  const selectedNames = useMemo(
+    () =>
+      effectiveSelected
+        .map(id => agents.find(a => a.id === id)?.name ?? directRemoteByKey.get(id)?.agent.name)
+        .filter((name): name is string => Boolean(name)),
+    [effectiveSelected, agents, directRemoteByKey],
+  )
+  const autoTitle = selectedNames.length ? selectedNames.slice(0, 3).join('、') : '新聊天室'
+  // With one member there is no one else who could answer, so nothing to explain.
+  const firstName = selectedNames.length > 1 ? selectedNames[0] : undefined
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -139,6 +143,11 @@ export function AgentRoomCreateDialog({
                 ? ROOM_COPY.roomFull(AGENT_ROOM_LIMITS.members)
                 : ROOM_COPY.membersHint}
             </p>
+            {firstName && (
+              <p className="ui-field-hint">
+                <VisibleText text={ROOM_COPY.firstReplies(firstName)} />
+              </p>
+            )}
             <div className="agent-room-member-grid">
               {agents.map(agent => {
                 const picked = effectiveSelected.includes(agent.id)

@@ -65,12 +65,13 @@ export function roomInspectKey(target: { sessionId: string; hostId?: string }): 
 /** Extracts the latest triggering speaker and message from a local or remote Host room turn prompt. */
 export function parseRoomPromptTrigger(rawText: string): { speaker: string; body: string } | undefined {
   if (rawText.startsWith('[来自本机聊天室「')) {
-    const handoffMatch = /^\[来自本机聊天室「[^」]*」@([^\s\]]+) 的协作交接\]\n([\s\S]*)$/u.exec(rawText)
+    const handoffMatch = /^\[来自本机聊天室「[^」]*」@([^\s\]]+) 的(?:协作交接|接力)\]\n([\s\S]*)$/u.exec(rawText)
     if (handoffMatch) {
       return { speaker: handoffMatch[1]!, body: handoffMatch[2]!.trim() || ROOM_COPY.turnContext }
     }
   }
-  if (rawText.startsWith('[协作房间「')) {
+  // Sessions keep prompts in the wording of the version that sent them.
+  if (/^\[(?:协作房间|聊天室)「/u.test(rawText)) {
     const latestMarker = '\n\n最新消息：\n'
     const latestIdx = rawText.indexOf(latestMarker)
     const sepIdx = rawText.indexOf('\n\n')
@@ -78,7 +79,7 @@ export function parseRoomPromptTrigger(rawText: string): { speaker: string; body
     const stripped = tail.replace(/^\[引用 [^\]]+\]: [^\n]*\n\n/u, '').trim()
     return { speaker: ROOM_COPY.user, body: stripped || tail.trim() || ROOM_COPY.turnContext }
   }
-  if (!rawText.startsWith('你正在协作房间') && !rawText.startsWith('房间「')) return undefined
+  if (!/^(?:你正在(?:协作房间|聊天室)「|(?:房间|聊天室)「)/u.test(rawText)) return undefined
   const fenceStart = rawText.indexOf('```text')
   const fenceEnd = fenceStart >= 0 ? rawText.indexOf('```', fenceStart + 7) : -1
   const slice = fenceStart >= 0 && fenceEnd > fenceStart ? rawText.slice(fenceStart + 7, fenceEnd) : rawText

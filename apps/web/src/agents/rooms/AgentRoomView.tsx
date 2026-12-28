@@ -34,6 +34,7 @@ import {
   type AgentRoomDetail,
   type AgentRoomMessage,
   type AgentRoomNotificationMode,
+  type AgentRoomReplies,
   type ComputerSummary,
   type ContextFileOpenTarget,
   type CustomAgentSummary,
@@ -137,11 +138,16 @@ import {
   renameAgentRoom,
   ROOM_COPY,
   ROOM_NOTIFICATION_OPTIONS,
+  ROOM_REPLY_OPTIONS,
   roomAgentsOf,
   roomAgentSurfaceKind,
+  roomDefaultReply,
   roomHarnessLabel,
+  roomMemberLabel,
   roomMemberPermissionOptions,
   roomMessageKey,
+  roomSummaryDraft,
+  roomWaitingLines,
   shouldShowRoomTimeDivider,
   useAgentRoomDetail,
   useRemoteRoomRefresh,
@@ -171,6 +177,7 @@ function MembersPopoverBody({
   onHandoff,
   onSetMode,
   onInspectSide,
+  onOpenChat,
   onOpenRemote,
   directRemotes,
   onAddDirectRemote,
@@ -188,6 +195,7 @@ function MembersPopoverBody({
   onHandoff: (agentId: string, harnessId: string) => void
   onSetMode: (agentId: string, harnessId: string, mode: string) => void
   onInspectSide: (target: string | RoomInspectTarget) => void
+  onOpenChat: (agentId: string) => void
   onOpenRemote?: (hostId: string, remoteAgentId: string, ownerId: string) => void
   directRemotes?: readonly DirectRemoteRoomAgent[]
   onAddDirectRemote?: (target: DirectRemoteRoomAgent) => void
@@ -225,6 +233,7 @@ function MembersPopoverBody({
 
   return (
     <div className="agent-room-pop-list">
+      <p className="agent-room-pop-note">{ROOM_COPY.membersWork}</p>
       {detail.members.length >= AGENT_ROOM_LIMITS.members && (
         <p className="agent-room-pop-note">{ROOM_COPY.roomFull(AGENT_ROOM_LIMITS.members)}</p>
       )}
@@ -292,8 +301,17 @@ function MembersPopoverBody({
               </div>
             )}
 
-            {inRoom && !remote && (member?.sessionId || (canWrite && (readyHarnesses.length > 1 || modeOptions.length > 1))) && (
+            {inRoom && !remote && (
               <div className="agent-room-member-pop-tools">
+                <button
+                  type="button"
+                  className="agent-room-subtle-link"
+                  onClick={() => {
+                    close()
+                    onOpenChat(agent.id)
+                  }}>
+                  {ROOM_COPY.openChat}
+                </button>
                 {member?.sessionId && (
                   <button
                     type="button"
@@ -406,6 +424,7 @@ function MembersPopoverBody({
 /** Popover content for quiet room settings (`···`): project, worktree isolation, auto-reply limit, pause/resume, delete. */
 function RoomSettingsPopoverBody({
   detail,
+  agents,
   workspaces,
   canWrite,
   onStartRename,
@@ -413,11 +432,13 @@ function RoomSettingsPopoverBody({
   onToggleWorktree,
   onToggleSyncRemoteReplies,
   onChangeNotifications,
+  onChangeReplies,
   onChangeLimit,
   onTogglePause,
   onRequestDelete,
 }: {
   detail: AgentRoomDetail
+  agents: readonly CustomAgentSummary[]
   workspaces: readonly WorkspaceInfo[]
   canWrite: boolean
   onStartRename: () => void
@@ -425,6 +446,7 @@ function RoomSettingsPopoverBody({
   onToggleWorktree: (next: boolean) => void
   onToggleSyncRemoteReplies: (next: boolean) => void
   onChangeNotifications: (mode: AgentRoomNotificationMode) => void
+  onChangeReplies: (replies: AgentRoomReplies) => void
   onChangeLimit: (limit: number) => void
   onTogglePause: () => void
   onRequestDelete: () => void
@@ -432,10 +454,57 @@ function RoomSettingsPopoverBody({
   const close = useLayerClose()
   const room = detail.room
   const notifyMode: AgentRoomNotificationMode = room.notifications ?? 'all'
+  const people = detail.members.flatMap(member => agents.find(agent => agent.id === member.agentId) ?? [])
+  const responder = people.find(agent => agent.id === room.replies?.agentId)
   const selectedWorkspace = room.workspaceId ? workspaces.find(w => w.id === room.workspaceId) : undefined
   const gitRepoCount = projectGitFolderCount(selectedWorkspace)
   return (
     <div className="agent-room-settings-pop">
+      {room.replies && (
+        <div className="agent-room-settings-section">
+          <span className="agent-room-settings-label">{ROOM_COPY.repliesLabel}</span>
+          <div className="agent-room-limit-pills" role="radiogroup" aria-label={ROOM_COPY.repliesLabel}>
+            {ROOM_REPLY_OPTIONS.map(({ mode, label }) => (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={room.replies?.mode === mode}
+                disabled={!canWrite}
+                className="agent-room-limit-pill"
+                onClick={() => onChangeReplies({ mode })}>
+                {label()}
+              </button>
+            ))}
+          </div>
+          {room.replies.mode === 'one' && people.length > 1 && (
+            <div className="agent-room-limit-pills" role="radiogroup" aria-label={ROOM_COPY.repliesPick}>
+              {people.map(agent => (
+                <button
+                  key={agent.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={agent.id === responder?.id}
+                  disabled={!canWrite}
+                  className="agent-room-limit-pill"
+                  onClick={() => onChangeReplies({ mode: 'one', agentId: agent.id })}>
+                  <VisibleText text={roomMemberLabel(agent, agents)} />
+                </button>
+              ))}
+            </div>
+          )}
+          <p className="agent-room-pop-note">
+            {room.replies.mode === 'all' ? (
+              ROOM_COPY.repliesAllHint
+            ) : room.replies.mode === 'one' && responder ? (
+              <VisibleText text={ROOM_COPY.repliesOneHint(roomMemberLabel(responder, agents))} />
+            ) : (
+              ROOM_COPY.repliesMentionsHint
+            )}
+          </p>
+        </div>
+      )}
+
       <div className="agent-room-settings-section">
         <span className="agent-room-settings-label">{ROOM_COPY.project}</span>
         <div className="agent-room-pop-list">
@@ -1757,6 +1826,20 @@ export function AgentRoomView({
   )
 
   const defaultResponder = useMemo(() => defaultRoomResponder(detail, allRoomAgents), [detail, allRoomAgents])
+  // Keyed by the rule's own values, so streaming updates never hand the composer a new object.
+  const roomRules = room?.replies !== undefined
+  const replyMode = room?.replies?.mode
+  const replyAgentId = room?.replies?.agentId
+  const roomMembers = detail?.members
+  const defaultReply = useMemo(
+    () =>
+      roomDefaultReply(
+        replyMode && { mode: replyMode, ...(replyAgentId ? { agentId: replyAgentId } : {}) },
+        roomMembers ?? [],
+        allRoomAgents,
+      ),
+    [replyMode, replyAgentId, roomMembers, allRoomAgents],
+  )
   const fileSearchHarnessId = useMemo(
     () =>
       (defaultResponder && !defaultResponder.workComputer ? defaultResponder.harnessId : undefined) ?? readyHarnesses[0]?.id ?? 'standard',
@@ -2433,6 +2516,19 @@ export function AgentRoomView({
     }
   }
 
+  const updateReplies = async (replies: AgentRoomReplies) => {
+    const current = detail?.room.replies
+    if (!detail || !canWrite || (replies.mode === current?.mode && (replies.agentId === undefined || replies.agentId === current.agentId)))
+      return
+    try {
+      const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, replies })
+      setDetail(updated)
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
   const updateRelayLimit = async (limit: number) => {
     if (!detail || !canWrite || limit === detail.room.relayLimit) return
     try {
@@ -2627,9 +2723,10 @@ export function AgentRoomView({
     setDrawerTarget(typeof target === 'string' ? { sessionId: target } : target)
   })
 
-  const handleSynthesize = useStableCallback((names: string[]) => {
+  const handleSynthesize = useStableCallback((participants: { id: string; name: string }[]) => {
+    if (!detail) return
     // Appended, so text the person was already writing is never replaced.
-    composerRef.current?.setDraftText(ROOM_COPY.dispatchSynthesizeDraft(names.join('、')), true)
+    composerRef.current?.setDraftText(roomSummaryDraft(detail.room.replies, detail.members, allRoomAgents, participants), true)
   })
 
   const handleOpenRemoteAgent = useStableCallback((hostId: string, remoteAgentId: string, ownerId: string) => {
@@ -3108,6 +3205,7 @@ export function AgentRoomView({
             onHandoff={(agentId, harnessId) => void handleHandoff(agentId, harnessId)}
             onSetMode={(agentId, harnessId, mode) => void handleSetMode(agentId, harnessId, mode)}
             onInspectSide={handleInspectSide}
+            onOpenChat={agentId => shell.openMyAgent({ id: agentId })}
             onOpenRemote={canProxyRemote ? handleOpenRemoteAgent : undefined}
             directRemotes={directRemotes}
             onAddDirectRemote={target => void handleAddDirectRemote(target)}
@@ -3122,6 +3220,7 @@ export function AgentRoomView({
           trigger={props => <IconButton {...props} size="sm" icon={MoreGlyph} label={ROOM_COPY.moreActions} />}>
           <RoomSettingsPopoverBody
             detail={detail}
+            agents={allRoomAgents}
             workspaces={workspaces}
             canWrite={canWrite}
             onStartRename={() => {
@@ -3133,6 +3232,7 @@ export function AgentRoomView({
             onToggleWorktree={requestToggleWorktree}
             onToggleSyncRemoteReplies={next => void toggleSyncRemoteReplies(next)}
             onChangeNotifications={mode => void updateRoomNotifications(mode)}
+            onChangeReplies={replies => void updateReplies(replies)}
             onChangeLimit={limit => void updateRelayLimit(limit)}
             onTogglePause={() => void runControl(currentRoom.autoRelay ? 'pause' : 'resume')}
             onRequestDelete={() => setConfirmDelete(true)}
@@ -3228,7 +3328,13 @@ export function AgentRoomView({
                                   return <AgentAvatar key={member.agentId} avatar={info?.avatar ?? 'unknown'} size={36} />
                                 })}
                               </div>
-                              <p>{ROOM_COPY.emptyPrompt}</p>
+                              <p>
+                                <VisibleText text={ROOM_COPY.emptyPrompt(defaultReply.line)} />
+                              </p>
+                              <p>
+                                {defaultReply.ids.length > 0 && ROOM_COPY.emptyPick}
+                                {ROOM_COPY.emptySeveral}
+                              </p>
                               <div className="agent-room-empty-chips">
                                 {detail.members.map(member => {
                                   const info = findAgent(snapshot, member.agentId)
@@ -3411,6 +3517,12 @@ export function AgentRoomView({
                         })
                       )}
 
+                      {roomWaitingLines(currentRoom.waiting, id => nameOf(id)).map(line => (
+                        <p key={line} className="agent-room-waiting-note" role="status">
+                          <VisibleText text={line} />
+                        </p>
+                      ))}
+
                       {currentRoom.pausedReason === 'relay-limit' && (
                         <InlineNotice
                           tone="warn"
@@ -3504,7 +3616,8 @@ export function AgentRoomView({
                 computers={computersView?.computers}
                 fileSearchHarnessId={fileSearchHarnessId}
                 defaultResponder={defaultResponder}
-                defaultResponderName={defaultResponder?.name}
+                defaultReply={defaultReply}
+                roomRules={roomRules}
                 canWrite={canWrite}
                 backdropClear={showBackdrop}
                 optimisticStatus={optimisticMsg?.status}

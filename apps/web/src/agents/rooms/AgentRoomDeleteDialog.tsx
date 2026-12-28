@@ -11,7 +11,7 @@ import { deleteAgentRoom, fetchAgentRoomWorktrees, ROOM_COPY } from './roomsMode
 
 const COPY = defineCopy(
   {
-    loadingWorktrees: '正在检查房间成员的工作树…',
+    loadingWorktrees: '正在检查聊天室成员的工作树…',
     sectionTitle: (count: number) => `成员工作树处置（共 ${formatNumber(count)} 个）`,
     modeClean: '清理空白与已合并工作树（推荐）',
     modeCleanDesc: (clean: number, kept: number) =>

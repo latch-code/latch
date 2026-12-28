@@ -118,7 +118,7 @@ interface RoomDispatchCardProps {
   onStopAll: () => void
   onStopMember: (agentId: string) => void
   onCancelRemoteTurn?: (message: AgentRoomMessage) => void
-  onSynthesize: (names: string[]) => void
+  onSynthesize: (participants: { id: string; name: string }[]) => void
   onRefreshRoom: () => void
 }
 
@@ -197,7 +197,7 @@ export const RoomDispatchCard = memo(
     let runningCount = 0
     let approvalCount = 0
     let doneCount = 0
-    const completedNames: string[] = []
+    const completed: { id: string; name: string }[] = []
 
     for (const { message } of messages) {
       if (message.remote) {
@@ -208,7 +208,8 @@ export const RoomDispatchCard = memo(
         else if (message.remote.status === 'completed') {
           doneCount += 1
           if (message.author.kind === 'agent') {
-            completedNames.push(agentById.get(message.author.agentId)?.name ?? message.author.agentName ?? 'Agent')
+            const { agentId, agentName } = message.author
+            completed.push({ id: agentId, name: agentById.get(agentId)?.name ?? agentName ?? 'Agent' })
           }
         }
       } else {
@@ -219,7 +220,8 @@ export const RoomDispatchCard = memo(
         else if (message.status === 'completed') {
           doneCount += 1
           if (message.author.kind === 'agent') {
-            completedNames.push(agentById.get(message.author.agentId)?.name ?? message.author.agentName ?? 'Agent')
+            const { agentId, agentName } = message.author
+            completed.push({ id: agentId, name: agentById.get(agentId)?.name ?? agentName ?? 'Agent' })
           }
         }
       }
@@ -298,7 +300,7 @@ export const RoomDispatchCard = memo(
               </Button>
             )}
             {doneCount >= 2 && runningCount === 0 && canWrite && (
-              <Button size="xs" variant="outline" icon={Sparkles} onClick={() => onSynthesize(completedNames)}>
+              <Button size="xs" variant="outline" icon={Sparkles} onClick={() => onSynthesize(completed)}>
                 {ROOM_COPY.dispatchSynthesize}
               </Button>
             )}

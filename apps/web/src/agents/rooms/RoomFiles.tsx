@@ -13,16 +13,16 @@ import { formatRoomTimeDivider, mergeRoomFiles, ROOM_COPY, sameRoomFileRead, typ
 const COPY = defineCopy(
   {
     category: '文件来源',
-    attachments: '群附件',
+    attachments: '聊天室附件',
     generated: 'Agent 生成文件',
-    refresh: '刷新群文件',
+    refresh: '刷新聊天室文件',
     older: '更早的附件',
     more: '查看更多文件',
-    noAttachments: '群里还没有人发送附件。',
+    noAttachments: '聊天室里还没有人发送附件。',
     noFiles: '本机成员还没有生成文件。',
     unavailable: '文件已移除或不可用',
     changed: '文件已更改',
-    offline: '重新连接后即可查看群文件。',
+    offline: '重新连接后即可查看聊天室文件。',
     jump: (name: string) => `定位「${name}」的原消息`,
   },
   {

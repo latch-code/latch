@@ -214,7 +214,7 @@ it(
       const dispatchCard = page.locator('.agent-room-dispatch-card').first()
       await dispatchCard.waitFor({ state: 'visible', timeout: 5_000 })
       await expect.poll(() => dispatchCard.locator('.agent-room-dispatch-row').count(), { timeout: 5_000 }).toBe(2)
-      await dispatchCard.getByRole('button', { name: '汇总交接' }).waitFor({ state: 'visible', timeout: 5_000 })
+      await dispatchCard.getByRole('button', { name: '汇总结果' }).waitFor({ state: 'visible', timeout: 5_000 })
 
       // Open contextual activity timeline via quiet `查看过程` link on 老周's parallel turn, toggle Steps/Logs, and send private follow-up!
       await page
@@ -239,11 +239,11 @@ it(
 
       // Mid-task Harness switch from the member popover.
       await page.getByRole('button', { name: '2 位成员' }).click({ timeout: 5_000 })
-      await page.getByRole('button', { name: '换 Harness' }).first().click({ timeout: 5_000 })
+      await page.getByRole('button', { name: '更换运行方式' }).first().click({ timeout: 5_000 })
       await page.getByRole('button', { name: 'Room Reviewer', exact: true }).click({ timeout: 5_000 })
       await expect
         .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 5_000 })
-        .toContain('Harness 切换为 Room Reviewer')
+        .toContain('运行方式更换为 Room Reviewer')
 
       // Wait for popover close animation before taking settled screenshots.
       await motionEnded(page)
@@ -918,7 +918,7 @@ it('browses attachments and generated files without opening the member session o
     const panel = page.locator('.agent-room-drawer')
     // Even an empty room with no backing session has a file drawer.
     await open.click()
-    await panel.getByText('群里还没有人发送附件。').waitFor()
+    await panel.getByText('聊天室里还没有人发送附件。').waitFor()
     await panel.getByRole('button', { name: '关闭', exact: true }).click()
 
     // Make the read receipt arrive after the file index instead of racing the drawer.
@@ -1053,10 +1053,10 @@ it('browses attachments and generated files without opening the member session o
     await report.waitFor()
     await page.keyboard.press('Escape')
     await report.waitFor({ state: 'hidden' })
-    await panel.getByRole('radio', { name: '群附件' }).click()
+    await panel.getByRole('radio', { name: '聊天室附件' }).click()
     expect(reads.filter(path => path === filePath)).toHaveLength(1)
     const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === filePath)
-    await panel.getByRole('button', { name: '刷新群文件', exact: true }).click()
+    await panel.getByRole('button', { name: '刷新聊天室文件', exact: true }).click()
     expect((await refreshed).status()).toBe(200)
     expect(reads.filter(path => path === filePath)).toHaveLength(2)
     expect(await page.getByRole('heading', { name: '文件联调', exact: true }).isVisible()).toBe(true)

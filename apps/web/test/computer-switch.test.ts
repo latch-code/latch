@@ -1621,7 +1621,7 @@ it('keeps systemd persistence warning visible on the computer card after initial
     },
   ])
   expect(items.find(i => i.agent.id === validAgentId)?.deliverable).toBe(true)
-  expect(items.find(i => i.agent.id === unavailableAgentId)).toMatchObject({ deliverable: false, reason: '远端 Agent 未就绪' })
+  expect(items.find(i => i.agent.id === unavailableAgentId)).toMatchObject({ deliverable: false, reason: '其他电脑上的 Agent 未就绪' })
   expect(items.find(i => i.agent.id === 'general')?.deliverable).toBe(false)
 })
 
@@ -1827,7 +1827,10 @@ it('preserves migrated proxy member and exact requestId across lost-response ret
     })
     // Pick the direct remote agent so both localAgent and remoteAgent are selected.
     const remotePick = container.querySelector<HTMLButtonElement>(`[data-remote-pick="${remoteId}:${remoteAgentId}"]`)!
+    expect(container.textContent).not.toContain('不 @ 时由')
     act(() => remotePick.click())
+    // Several members: the dialog says who answers by default, and asks nothing.
+    expect(container.textContent).toContain('不 @ 时由最先选中的 本地成员 回应')
 
     // Attempt 1: creates proxy agent, then POST /agent-rooms loses its HTTP response!
     const form = container.querySelector('form')!
@@ -2308,7 +2311,8 @@ it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on
           computers,
           fileSearchHarnessId: 'standard',
           defaultResponder: localAgent,
-          defaultResponderName: localAgent.name,
+          defaultReply: { ids: [localAgentId], names: [localAgent.name], line: '' },
+          roomRules: true,
           canWrite: true,
           optimisticStatus: undefined,
           replyTarget: null,
@@ -2332,7 +2336,7 @@ it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on
     expect(remoteOption).not.toBeNull()
     expect(remoteOption?.textContent).toContain('devbox 小助手')
     expect(remoteOption?.textContent).toContain('SSH · devbox')
-    expect(container.querySelector('.agent-room-suggest-group')?.textContent).toBe('工作电脑')
+    expect(container.querySelector('.agent-room-suggest-group')?.textContent).toBe('其他电脑')
 
     // Picking the devbox agent inserts its mention, and submitting binds it (firing onAgentBound for Frame-0 avatar), posts, and dispatches directly!
     blurEditor()
@@ -2417,6 +2421,16 @@ it('hides roomOf waiting items from Code otherWaiting, parses remote room prompt
     ),
   ).toEqual({ speaker: '用户', body: '帮我检查 Linux 构建失败原因' })
   expect(parseRoomPromptTrigger('[来自本机聊天室「研发群」@本地架构师 的协作交接]\n请核对 Cargo.toml 变更')).toEqual({
+    speaker: '本地架构师',
+    body: '请核对 Cargo.toml 变更',
+  })
+  // The same prompts as a current Host writes them; the ones above stay in the history of older sessions.
+  expect(
+    parseRoomPromptTrigger(
+      '[聊天室「研发群」· 你是 @devbox 小助手 · 成员：@本地架构师、@devbox 小助手]\n最近的聊天室发言（仅供参考，以最新消息为准）：\n[用户] 先看架构\n\n最新消息：\n帮我检查 Linux 构建失败原因',
+    ),
+  ).toEqual({ speaker: '用户', body: '帮我检查 Linux 构建失败原因' })
+  expect(parseRoomPromptTrigger('[来自本机聊天室「研发群」@本地架构师 的接力]\n请核对 Cargo.toml 变更')).toEqual({
     speaker: '本地架构师',
     body: '请核对 Cargo.toml 变更',
   })

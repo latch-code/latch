@@ -2360,6 +2360,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'room-address-ambiguous': '有多位同名 Agent。请选择具体的回应人，或移除点名。',
     'room-address-unknown': '未找到被点名的成员。请从列表重新选择，或移除点名。',
     'work-review-stale': '待办、讨论或执行结果已有变化，请重新核对。',
+    'room-default-changed': '不 @ 时由谁回应已变化，消息没有发出。请核对后再发。',
     'room-members-full': '聊天室已满，这条消息 @ 的 Agent 进不来，消息没有发出。先移出成员，再 @ 它。',
     'room-secret-refused': '内容或引用的路径可能含有密钥或凭据，没有保存或发送。请移除后再试。',
     'side-question-secret': '问题或选中的来源可能含有凭据，尚未发送。请移除凭据，或重新选择不含凭据的内容。',
@@ -2482,6 +2483,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'room-address-ambiguous': 'Several Agents share that name. Choose a responder or remove the mention.',
     'room-address-unknown': 'Unknown member. Choose from the list or remove the mention.',
     'work-review-stale': 'The task, discussion or results changed. Review the latest version.',
+    'room-default-changed': 'Who answers without an @mention has changed, so nothing was sent. Check it, then send again.',
     'room-members-full':
       'This chat room is full, so the Agent this message is addressed to cannot join and nothing was sent. Remove a member, then @ it.',
     'room-secret-refused':

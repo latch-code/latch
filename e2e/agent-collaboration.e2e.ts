@@ -1774,7 +1774,7 @@ it('dismisses a question without posting, recovers its receipt and keeps older q
       await button(page, '本轮协作').first().click()
       await panel.waitFor({ state: 'hidden' })
       await ignore.click()
-      const compact = button(page, '还有 1 个问题待决定')
+      const compact = button(page, '还有 1 个问题需要你决定')
       await compact.waitFor()
       await badge.waitFor()
       expect(await ignore.count()).toBe(0)
