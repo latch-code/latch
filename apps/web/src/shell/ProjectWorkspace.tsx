@@ -25,6 +25,7 @@ import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { AgentDispatch } from '../agents/AgentDispatch.tsx'
 import { LEVEL_COPY } from '../agents/dispatchLevels.ts'
 import { findAgent, readsAgents } from '../agents/model.ts'
+import { workbenchDraftState } from '../agents/workbench.ts'
 import { WorkBoardNew, type NewMode } from '../board/WorkBoardNew.tsx'
 import { CONVERSATION_MIN, placeRightPanel, PROJECT_PANEL_DEFAULT, RIGHT_PANEL_MIN, rightPanelMax } from './panelLayout.ts'
 import { SHELL_COPY } from './copy.ts'
@@ -237,6 +238,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   // Outside the roster too: its rows change while a task is being written.
   const [dispatching, setDispatching] = useState<{ owner: string; scope: string }>()
   if (dispatching && dispatching.scope !== authority) setDispatching(undefined)
+  const dispatchDraft = dispatching && workbenchDraftState(shell, dispatching.owner)
   const [review, setReview] = useState<{ id: string; scope: string }>()
   const reviewing = review && review.scope === snapshotAuthority(snapshot) ? cards.byId.get(review.id) : undefined
   const [settings, setSettings] = useState<ProjectSettingPage | undefined>(
@@ -906,8 +908,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           shell={shell}
           owner={dispatching.owner}
           away
-          blocked={false}
-          task={{ goal: '', projectId: id }}
+          blocked={!dispatchDraft?.available || dispatchDraft.busy}
+          initialProjectId={id}
           onClose={() => setDispatching(undefined)}
         />
       )}

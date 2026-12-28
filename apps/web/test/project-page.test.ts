@@ -302,6 +302,43 @@ it('lists the Agents of the project, talks to each where this device can and han
   expect(read).toContain(`custom-agents/${LEAD}/dispatch?projectId=work`)
 })
 
+it('offers what the Agent’s own page offers for a task here, and takes a plan to its chat', async () => {
+  const role = (id: string, name: string) => ({ id, name })
+  const teamPresets = [
+    { id: 'tpr_' + 'a'.repeat(22), revision: 1, name: '修复组', splitWay: 'agent', roles: [role('rol_1', '实现'), role('rol_2', '验证')] },
+  ]
+  const base = snapshotOf()
+  const catalog = { ...base.catalog, features: { ...base.catalog!.features, teamPresets: true } }
+  // One has a chat to put the plan in, the other has yet to be talked with.
+  await open({ ...base, catalog, teamPresets, agentChats: { ...base.agentChats, [PEER]: { state: 'empty' } } } as unknown as AppSnapshot)
+  const panel = () => document.querySelector<HTMLElement>('.agent-dispatch-dialog')
+  const plan = async (name: string, goal: string) => {
+    if (roster()!.querySelector('.ui-fold-header')!.getAttribute('aria-expanded') === 'false')
+      await press(roster()!.querySelector('.ui-fold-header'))
+    await press(named(roster()!, '派活给 ' + name))
+    expect(panel()!.querySelector('.ui-dialog-title')!.textContent).toBe('派活给 ' + name)
+    expect([...panel()!.querySelector<HTMLSelectElement>('select[aria-label="派活方式"]')!.options].map(item => item.textContent)).toEqual([
+      '单个任务',
+      '修复组',
+    ])
+    const field = panel()!.querySelector('textarea')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, goal)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await press(named(panel()!, '让它先规划'))
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+    // It leaves the project for that Agent's chat, where the plan waits to be sent.
+    expect([panel(), roster()]).toEqual([null, null])
+    const input = [...container.querySelectorAll('.cm-content')].find(item => !item.closest('[hidden], [inert]'))
+    expect(input!.textContent).toMatch(new RegExp(`^项目 重连单个任务.*${goal}$`, 'u'))
+  }
+  await plan('研发统筹', '修复重连')
+  await press(named(container, '打开项目 重连'))
+  await plan('评审', '核对改动')
+})
+
 it('opens the page of an Agent that works on another computer, and offers no 派活 to a device that cannot run', async () => {
   const away = { workComputer: { hostId: 'b'.repeat(52), agentId: PEER }, defaultProjectId: 'work' }
   const agentChats = { [LEAD]: { state: 'ready', sessionId: 'lead-chat' } }
