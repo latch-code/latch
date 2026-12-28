@@ -650,9 +650,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   /**
    * A message that `@`s nobody never interrupts: a responder that is still answering takes it up when its turn
    * settles. Kept apart from hand-offs because it goes first, starts while relays are held and outlives later
-   * messages. Memory only; a stop, a removal or a project switch drops it, and any other start of the member covers it.
+   * messages. Memory only; a stop, a removal or a project switch drops it, and a turn started for the person's newest
+   * message covers it.
    */
   const deferredPosts = new Map<string, Map<string, DeferredPosts>>()
+  /** Sessions at work outside the room that a waiting message is watching, and whether each changed since its last look. */
+  const waitingLooks = new Map<string, { changed: boolean }>()
   const dropWaiting = (kept: Map<string, Map<string, unknown>>, roomId: string, agentId?: string): void => {
     const waiting = kept.get(roomId)
     if (!waiting || (agentId && !waiting.delete(agentId))) return
@@ -1201,14 +1204,46 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     }
   }
 
+  /**
+   * Has the messages waiting for a member answered once its session is done with work from outside the room. Each look
+   * reads the session's summary, and a streaming turn reports every chunk, so events that come close together share one
+   * look; whatever came after a look started gets another.
+   */
+  const lookForWaiting = (sessionId: string): void => {
+    const owner = deferredPosts.size ? deps.store().membershipOf(sessionId) : undefined
+    if (!owner || !deferredPosts.get(owner.roomId)?.has(owner.agentId)) return
+    const running = waitingLooks.get(sessionId)
+    if (running) {
+      running.changed = true
+      return
+    }
+    const look = { changed: true }
+    waitingLooks.set(sessionId, look)
+    const run = async (): Promise<void> => {
+      try {
+        while (look.changed && !closed && deferredPosts.get(owner.roomId)?.has(owner.agentId)) {
+          look.changed = false
+          const answering = answerDeferredPosts(owner.roomId, owner.agentId)
+          trackBackground(answering)
+          await answering
+          await new Promise<void>(resolve => {
+            setTimeout(resolve, STREAM_THROTTLE_MS).unref()
+          })
+        }
+      } finally {
+        waitingLooks.delete(sessionId)
+      }
+    }
+    void run()
+  }
+
   // Event-driven subscription directly onto SessionHub: zero 450ms polling!
   const unsubscribeHub = hub.subscribe(sessionId => {
     if (closed) return
     if (sessionId) {
       const run = sessionRuns.get(sessionId)
       if (!run) {
-        const owner = deferredPosts.size ? deps.store().membershipOf(sessionId) : undefined
-        if (owner && deferredPosts.get(owner.roomId)?.has(owner.agentId)) trackBackground(answerDeferredPosts(owner.roomId, owner.agentId))
+        lookForWaiting(sessionId)
         return
       }
       // Keep streaming chunks throttled, but settle terminal / approval transitions immediately without waiting out STREAM_THROTTLE_MS.
@@ -2699,6 +2734,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     preCancelledSessions?: ReadonlySet<string>
     /** The waiting messages this turn answers. It starts only while they still wait and the member is free. */
     deferred?: DeferredPosts
+    /** This turn answers what waits for its members, whether or not they are free. */
+    coversWaiting?: boolean
   }): Promise<void> {
     const store = deps.store()
     const room = store.get(input.roomId)
@@ -2830,7 +2867,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (overflowTargets.length > 0) deps.notifyChanged()
       return
     }
-    if (input.deferred) for (const { agentId } of reservedPlans) dropDeferredPosts(room.id, agentId)
+    if (input.deferred || input.coversWaiting) for (const { agentId } of reservedPlans) dropDeferredPosts(room.id, agentId)
 
     await launchPreparedLocalTurns({
       roomId: room.id,
@@ -4289,7 +4326,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
         // The sender was shown who would answer. A rule or a member changed meanwhile is theirs to look at first.
         if (body.expectedResponders) {
-          if (!byRule) throw new AppError(409, 'room-default-changed', '不 @ 时由谁回应已变化，请核对后再发。')
+          // The message does `@` someone, whom the sender's page did not know, so its line about the room's rule was wrong.
+          if (!byRule) throw new AppError(409, 'room-address-unknown', '你的页面没有认出消息里点名的成员，请重新选择或移除点名。')
           checkRule(current, body.expectedResponders)
         }
         // A full room cannot take the Agent this message is addressed to. Refused before anything is stopped or
@@ -5284,6 +5322,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             },
             async cancelScope => {
               dropDeferredRelays(roomId, targetAgentId)
+              // A retry that names no earlier message asks for the newest one, which is what waits for this member: one
+              // turn answers it. A retried earlier message leaves the waiting ones their own turn, or they would get none.
+              const owed = triggerMsg ? undefined : deferredPosts.get(roomId)?.get(targetAgentId)?.messageIds
+              const posts = owed ? (store.get(roomId)?.messages.filter(m => owed.includes(m.id)) ?? []) : []
+              const trigger = triggerMsg ?? posts.at(-1)
               await dispatchAgentTurns({
                 req,
                 res,
@@ -5292,8 +5335,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 caller,
                 isRelay: false,
                 relayDepth: 0,
-                ...(triggerMsg ? { triggerMessageId: triggerMsg.id } : {}),
+                ...(trigger ? { triggerMessageId: trigger.id } : {}),
                 ...(triggerMsg?.attachments?.length ? { attachments: triggerMsg.attachments } : {}),
+                ...(posts.length ? { ...(await gatherPosts(caller, posts)), coversWaiting: true } : {}),
                 forceFullPrompt: true,
                 ...(body.messageId ? { retryId: body.messageId } : {}),
                 priorDetached: cancelScope.detached,

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   roomDefaultResponders,
   roomRepliesOf,
@@ -16,6 +16,7 @@ import {
 } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { AgentRoomStore, newRoomId, projectRoomSummary } from '../src/agent-rooms.ts'
+import { HarnessHub } from '../src/hub.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const SLOW = { timeout: 40_000 }
@@ -23,6 +24,7 @@ const hosts: TestHost[] = []
 const dirs: string[] = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const host of hosts.splice(0)) await host.close()
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
@@ -280,19 +282,21 @@ describe('who answers a room message that @s nobody', () => {
   })
 
   it('refuses a post that would not do what its sender was shown, and stores nothing', SLOW, async () => {
-    const { ids, createRoom } = await setup({ 阿甲: [], 阿乙: [] })
+    const { ids, createRoom } = await setup({ 阿甲: [], 阿乙: [], 阿丙: [] })
     const room = await createRoom([ids.阿甲!, ids.阿乙!])
     const conflict = { text: '看一下', expectedResponders: [ids.阿甲], targetAgentId: ids.阿甲 }
     expect((await room.send(conflict)).status).toBe(400)
-    for (const [text, expectedResponders] of [
-      ['看一下', []],
-      ['看一下', [ids.阿乙]],
-      ['看一下', [ids.阿甲, ids.阿乙]],
-      ['@阿甲 看一下', [ids.阿甲]],
+    for (const [text, expectedResponders, error] of [
+      ['看一下', [], 'room-default-changed'],
+      ['看一下', [ids.阿乙], 'room-default-changed'],
+      ['看一下', [ids.阿甲, ids.阿乙], 'room-default-changed'],
+      // The page did not know whom the message `@`s, so the room's rule is not what differs.
+      ['@阿甲 看一下', [ids.阿甲], 'room-address-unknown'],
+      ['@阿丙 看一下', [ids.阿甲], 'room-address-unknown'],
+      ['@没有这位 看一下', [ids.阿甲], 'room-address-unknown'],
     ] as const) {
       const refused = await room.send({ text, expectedResponders })
-      expect(refused.status).toBe(409)
-      expect(await refused.json()).toMatchObject({ error: 'room-default-changed' })
+      expect([text, refused.status, ((await refused.json()) as { error: string }).error]).toEqual([text, 409, error])
     }
     expect((await room.read()).messages).toEqual([])
 
@@ -389,6 +393,61 @@ describe('a default responder that is still answering', () => {
     const done = await room.until(d => d.messages.some(m => m.triggerMessageId === message.id && m.status === 'completed'))
     expect(done.messages.at(-1)?.text).toBe('轮到这条了。')
     expect((await room.prompts('阿甲')).map(m => m.text)).toContain('单独处理一下')
+  })
+
+  it('looks at a busy session once for events that come close together, and answers as soon as it is free', SLOW, async () => {
+    const subscribed = vi.spyOn(HarnessHub.prototype, 'subscribe')
+    const { owner, ids, createRoom, open } = await setup({ 阿甲: ['在。', { text: '补充处理完了。', until: 'note' }, '轮到这条了。'] })
+    const hub = subscribed.mock.contexts[0] as HarnessHub
+    const room = await createRoom([ids.阿甲!])
+    await room.post({ text: '在吗' })
+    const sessionId = (await room.idle()).members[0]!.sessionId!
+    await owner.json(`${room.path}/steer`, { method: 'POST', body: { requestId: randomUUID(), sessionId, text: '单独处理一下' } })
+    await waitFor(async () => ((await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status === 'running' ? true : undefined))
+    const { message } = await room.post({ text: '看这条' })
+    const looks = [vi.spyOn(hub, 'fastListedTask'), vi.spyOn(hub, 'detailSummary')]
+    const looked = () => looks.flatMap(spy => spy.mock.calls).filter(([id]) => id === sessionId).length
+    // What a streaming turn does: one event a chunk.
+    const emit = Reflect.get(hub, 'emit') as (id: string) => void
+    for (let chunk = 0; chunk < 200; chunk++) {
+      emit.call(hub, sessionId)
+      if (chunk % 20 === 0) await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    expect(looked()).toBeGreaterThan(0)
+    expect(looked()).toBeLessThan(10)
+    expect((await room.read()).room.waiting).toHaveLength(1)
+    await open('note')
+    const done = await room.until(d => d.messages.some(m => m.triggerMessageId === message.id && m.status === 'completed'))
+    expect(done.messages.at(-1)?.text).toBe('轮到这条了。')
+    expect(done.messages.filter(m => m.triggerMessageId === message.id)).toHaveLength(1)
+  })
+
+  it('is answered by one turn when its member is asked to try again', SLOW, async () => {
+    for (const named of [false, true]) {
+      const { ids, createRoom, upload, open } = await setup({ 阿甲: [{ error: '服务出错。' }, { text: '说到一半。', until: 'stopped' }] })
+      const room = await createRoom([ids.阿甲!])
+      const first = await room.post({ text: '先看第一件' })
+      const failed = (await room.until(d => d.messages.some(m => m.status === 'failed'))).messages.find(m => m.status === 'failed')!
+      await room.post({ text: '再做一件久的' })
+      await room.running('阿甲')
+      const file = await room.post({ text: '', attachmentIds: [(await upload('截图.txt')).id] })
+      const question = await room.post({ text: '这张图哪里不对？' })
+      const waiting = [{ agentId: ids.阿甲, messageId: question.message.id }]
+      expect(question.room.room.waiting).toEqual(waiting)
+      const retried = await room.control({ action: 'retry', agentId: ids.阿甲, ...(named ? { messageId: failed.id } : {}) })
+      // Naming no message asks for the newest one: the turn that starts now answers what waited. Naming an earlier one
+      // repeats that alone, so what waits keeps its own turn; dropping it would leave it unanswered.
+      expect(retried.room.waiting).toEqual(named ? waiting : undefined)
+      // The fake engine turns to the next prompt only once the turn it was told to stop has run out.
+      await open('stopped')
+      const done = await room.idle()
+      expect(room.startedBy(done, first.message.id)).toHaveLength(named ? 2 : 1)
+      expect(room.startedBy(done, file.message.id)).toEqual([])
+      expect(room.startedBy(done, question.message.id)).toEqual(['阿甲'])
+      const withFile = (await room.prompts('阿甲')).filter(m => m.attachments?.length)
+      expect(withFile.map(m => m.attachments!.map(a => a.name))).toEqual([['截图.txt']])
+      expect(withFile[0]!.text).toContain('这张图哪里不对？')
+    }
   })
 
   it('says so when a stop leaves the waiting message unanswered', SLOW, async () => {
