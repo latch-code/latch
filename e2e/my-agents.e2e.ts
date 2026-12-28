@@ -297,11 +297,11 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     // Create one on the fake ACP Harness, working in the project, from the sidebar's own 新建 Agent: first who, then
     // its name and duty, with the project on step 2.
     await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
-    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
+    await page.getByRole('heading', { name: '运行方式', exact: true }).waitFor()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Fake Agent', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字').fill('资料助手')
-    await form.getByLabel('职责').fill('查资料，写成一页摘要')
+    await form.getByLabel('它是谁、做什么').fill('查资料，写成一页摘要')
     await form.getByLabel('指令').fill('只用中文回答。')
     await form.getByRole('button', { name: '下一步', exact: true }).click()
     await form.getByRole('button', { name: /^项目：/u }).click()
@@ -839,9 +839,12 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await expect.poll(() => page.locator('.agents-home [data-agent-overview-draft]').count()).toBe(1)
     const actions = page.getByRole('button', { name: '总览操作', exact: true })
     await actions.press('Enter')
-    for (const name of ['新建 Agent', '新建聊天室', '团队编制']) {
+    for (const name of ['新建聊天室', '团队编制']) {
       await page.getByRole('menuitem', { name, exact: true }).waitFor()
     }
+    // 新建 Agent is in the sidebar beside this page, so the menu does not repeat it.
+    expect(await page.getByRole('menuitem', { name: '新建 Agent', exact: true }).count()).toBe(0)
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().waitFor()
     await page.keyboard.press('Escape')
     await expect.poll(() => actions.evaluate(node => document.activeElement === node)).toBe(true)
     await actions.click()
@@ -1533,7 +1536,7 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     const tabletForm = page.getByRole('form', { name: '新建 Agent' })
     await tabletForm.waitFor()
     await tabletForm.getByRole('button', { name: '选择模板', exact: true }).click()
-    const galleryDialog = page.getByRole('dialog', { name: '从场景模板开始', exact: true })
+    const galleryDialog = page.getByRole('dialog', { name: '从角色模板开始', exact: true })
     await galleryDialog.waitFor()
     await galleryDialog.locator('[data-template-id="deps-upgrade"]').click()
     const tabletMetrics = await galleryDialog.evaluate(el => {
@@ -1598,11 +1601,11 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     const phoneForm = narrow.getByRole('form', { name: '新建 Agent' })
     await phoneForm.waitFor()
     await phoneForm.getByRole('button', { name: '选择模板', exact: true }).click()
-    await narrow.getByRole('dialog', { name: '从场景模板开始', exact: true }).waitFor()
+    await narrow.getByRole('dialog', { name: '从角色模板开始', exact: true }).waitFor()
     await narrow.screenshot({ path: `${OUT}/template-gallery-sheet-390-light.png`, animations: 'disabled' })
     await narrow.emulateMedia({ colorScheme: 'dark' })
     await narrow.screenshot({ path: `${OUT}/template-gallery-sheet-390-dark.png`, animations: 'disabled' })
-    const sheet = narrow.getByRole('dialog', { name: '从场景模板开始', exact: true })
+    const sheet = narrow.getByRole('dialog', { name: '从角色模板开始', exact: true })
     await sheet.getByRole('button', { name: '信息', exact: true }).click()
     const template = sheet.locator('[data-template-id="standup"]')
     await template.click()
@@ -1683,7 +1686,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await page.emulateMedia({ colorScheme: 'light' })
     // Open the progressive template gallery popover to inspect master-detail preview without pushing the form down.
     await form.getByRole('button', { name: '换模板', exact: true }).click()
-    const gallery = page.getByRole('dialog', { name: '从场景模板开始', exact: true })
+    const gallery = page.getByRole('dialog', { name: '从角色模板开始', exact: true })
     await gallery.waitFor()
     await gallery.locator('[data-template-id="pr-review"]').hover()
     await gallery.getByText('指令预览', { exact: true }).waitFor()
@@ -1695,8 +1698,8 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await gallery.waitFor({ state: 'hidden' })
     await form.getByRole('button', { name: '创建并开始对话', exact: true }).waitFor()
     await form.getByRole('button', { name: '调整模型与权限', exact: true }).click()
-    await form.getByRole('switch', { name: '允许派出代码会话' }).waitFor()
-    expect(await form.getByRole('switch', { name: '允许派出代码会话' }).getAttribute('aria-checked')).toBe('true')
+    await form.getByRole('switch', { name: '允许派活' }).waitFor()
+    expect(await form.getByRole('switch', { name: '允许派活' }).getAttribute('aria-checked')).toBe('true')
     await form.getByRole('button', { name: '上一步', exact: true }).click()
     await form.getByRole('button', { name: '创建并开始对话', exact: true }).click()
 
@@ -1717,7 +1720,10 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
       const input = page.getByRole('textbox', { name: '给研发统筹发消息', exact: true })
       const offers = (await openingActions.boundingBox())!
       const composer = (await input.boundingBox())!
-      expect(composer.y - offers.y - offers.height).toBeLessThan(220)
+      // Nobody has talked with it yet: the 上手 steps stand in the open, between the suggestions and the input.
+      const steps = (await page.locator('.agent-opening-turn > [data-opening-steps]').boundingBox())!
+      expect(steps.y).toBeGreaterThanOrEqual(offers.y + offers.height)
+      expect(composer.y - steps.y - steps.height).toBeLessThan(220)
       expect(composer.y).toBeGreaterThan(offers.y + offers.height)
       for (const colorScheme of ['dark', 'light'] as const) {
         await page.emulateMedia({ colorScheme })
@@ -1931,7 +1937,7 @@ it('reuses only the visible role and requires an explicit new Harness without mu
     await expect.poll(() => reuse.isDisabled()).toBe(false)
     await reuse.press('Enter')
     const form = page.getByRole('form', { name: '新建 Agent', exact: true })
-    await expect.poll(() => form.getByLabel('职责').inputValue()).toBe(source.description)
+    await expect.poll(() => form.getByLabel('它是谁、做什么').inputValue()).toBe(source.description)
     expect(await form.getByLabel('名字').inputValue()).toBe('')
     expect(await form.getByLabel('指令', { exact: true }).inputValue()).toBe('')
     expect(await form.locator('.helper-card[aria-pressed=true]').count()).toBe(0)

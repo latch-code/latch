@@ -813,7 +813,8 @@ export function AgentsHome({
               <h2>{frozen ?? HOME_COPY.today}</h2>
               {!compact && !frozen && <time>{agentCalendar(now)}</time>}
             </div>
-            {showAgentCards && online && (
+            {/* 新建 Agent is not here: the sidebar, the title row or the rail shows it wherever this header does. */}
+            {showAgentCards && online && (canCreateRoom || shell.catalog?.features?.teamPresets) && (
               <Menu
                 label={HOME_COPY.actions}
                 placement="bottom-end"
@@ -821,7 +822,6 @@ export function AgentsHome({
                   {
                     id: 'overview',
                     items: [
-                      { id: 'agent', label: COPY.newAgent, onSelect: () => shell.openMyAgent({ id: 'new' }) },
                       ...(canCreateRoom ? [{ id: 'room', label: ROOM_COPY.newRoom, onSelect: () => setCreatingRoom(true) }] : []),
                       ...(shell.catalog?.features?.teamPresets
                         ? [{ id: 'teams', label: SHELL_COPY.teamPresets, onSelect: () => shell.openSettings('teams') }]

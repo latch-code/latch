@@ -68,7 +68,8 @@ function Contacts({ shell, owner }: Props) {
           <Button size="xs" variant="ghost" onClick={open}>
             {COPY.resume}
           </Button>
-        ) : !targets.length && mentions.online ? (
+        ) : !targets.length && mentions.online && shell.phone ? (
+          // Wider windows keep 新建 Agent in view beside this page; on a phone the page covers the header that has it.
           <Button size="xs" variant="ghost" onClick={() => shell.openMyAgent({ id: 'new' })}>
             {AGENT_SPACE_COPY.newAgent}
           </Button>

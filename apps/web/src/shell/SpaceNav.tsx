@@ -24,6 +24,7 @@ import {
   CloseGlyph,
 } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
+import { listOffersNewAgent } from '../agents/createEntry.ts'
 import { readsAgents } from '../agents/model.ts'
 import { useComputers } from '../core/computers.ts'
 import { deviceAccess } from '../core/permissions.ts'
@@ -616,12 +617,16 @@ export function ShellNewAgent({
   compact = false,
   size = 'md',
   className,
+  aboveList = false,
 }: {
   shell: ShellState
   compact?: boolean
   size?: 'sm' | 'md'
   className?: string | undefined
+  /** The Agent list stands right under it: where that list's 「+」 menu offers 新建 Agent, this button is not drawn. */
+  aboveList?: boolean
 }) {
+  if (aboveList && listOffersNewAgent(shell)) return null
   const target = shell.computerFocus ?? (shell.remoteStageActive ? shell.settledHostId : undefined)
   const stagedRemote = target ? shell.desktopComputers?.computers.find(item => !item.local && item.hostId === target) : undefined
   const canRun = stagedRemote

@@ -47,7 +47,7 @@ function AgentsNav({ shell }: { shell: ShellState }) {
         snapshot={shell.snapshot}
         spaces={shellSpaces(shell)}
         links={shellSidebarLinks(shell)}
-        primary={<ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />}
+        primary={<ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" aboveList />}
         onSearch={shell.openSearch}
         drawer={false}
         computerAtFoot
