@@ -73,6 +73,10 @@ describe('the 「第一位 Agent」 step', () => {
     HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
       this.open = true
     }
+    // A focused starter shows its tooltip.
+    const layer = HTMLElement.prototype as unknown as { showPopover?: () => void; hidePopover?: () => void }
+    layer.showPopover ??= () => {}
+    layer.hidePopover ??= () => {}
     host = document.body.appendChild(document.createElement('div'))
     root = createRoot(host)
     const order: string[] = []
@@ -131,8 +135,9 @@ describe('the 「第一位 Agent」 step', () => {
     ])
     expect(button('从空白开始')?.getAttribute('aria-disabled')).toBeNull()
     expect(button('稍后')).toBeDefined()
-    // One primary action, and it is today's: creating an Agent stays optional.
-    expect(all('[data-variant="primary"]').map(item => item.textContent)).toEqual([expect.stringMatching(/^选择第一个项目/u)])
+    // One primary action, and it is what the step is about; the project and 稍后 stay beside it.
+    expect(all('[data-variant="primary"]').map(item => item.textContent)).toEqual([expect.stringMatching(/^创建第一位 Agent/u)])
+    expect(button('选择第一个项目')).toBeDefined()
   })
 
   it('opens the ordinary creation page filled in, after the flow is recorded, and creates nothing itself', async () => {
@@ -152,7 +157,36 @@ describe('the 「第一位 Agent」 step', () => {
     expect(openMyAgent.mock.calls).toEqual([[{ id: 'new' }, true]])
   })
 
-  it('skips with today’s ending', async () => {
+  const shortcut = (init: KeyboardEventInit = {}) =>
+    act(async () => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+      ;(document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true, ...init }),
+      )
+    })
+
+  it('creates the first Agent with its primary button and ⌘↵, from the starter that has the keyboard, else blank', async () => {
+    const { openMyAgent, createProject, order } = mount()
+    await last()
+    await press(button('创建第一位 Agent'))
+    expect(order).toEqual(['finish', 'create'])
+    await shortcut()
+    const starter = all('[data-onboard-template="pr-review"]')[0]!
+    act(() => starter.focus())
+    await shortcut()
+    // The starter counts only while it has the keyboard.
+    act(() => button('从空白开始')!.focus())
+    await shortcut()
+    expect(openMyAgent.mock.calls).toEqual([
+      [{ id: 'new' }, true],
+      [{ id: 'new' }, true],
+      [{ id: 'new', template: 'pr-review' }, true],
+      [{ id: 'new' }, true],
+    ])
+    expect(createProject).not.toHaveBeenCalled()
+  })
+
+  it('leaves without an Agent, to a first project or not', async () => {
     const { openMyAgent, order } = mount()
     await last()
     await press(button('选择第一个项目'))
@@ -169,6 +203,11 @@ describe('the 「第一位 Agent」 step', () => {
     expect(words()).toContain('还没有能运行 Agent 的 Harness')
     expect(all<HTMLButtonElement>('[data-onboard-template]').every(item => item.disabled)).toBe(true)
     expect(button('从空白开始')?.getAttribute('aria-disabled')).toBe('true')
+    // The primary button waits with the starters, and so does its shortcut. The first project does not.
+    expect(button('创建第一位 Agent')?.getAttribute('aria-disabled')).toBe('true')
+    await press(button('创建第一位 Agent'))
+    await shortcut()
+    expect(button('选择第一个项目')?.getAttribute('aria-disabled')).toBeNull()
     await press(button('回到第 1 步'))
     expect(count()).toBe('1 / 5')
     expect(openMyAgent).not.toHaveBeenCalled()
@@ -178,6 +217,7 @@ describe('the 「第一位 Agent」 step', () => {
     mount({ connection: 'reconnecting' })
     await last()
     expect(all<HTMLButtonElement>('[data-onboard-template]').every(item => item.disabled)).toBe(true)
+    expect(button('创建第一位 Agent')?.getAttribute('aria-disabled')).toBe('true')
     expect(words()).toContain('Studio Mac')
   })
 
@@ -194,7 +234,7 @@ describe('the 「第一位 Agent」 step', () => {
     render(state({ customAgents: [{ id: 'agt_1' }] }).shell, onFinish)
     expect(count()).toBe('4 / 4')
     expect(words()).toBe('phone-step')
-    expect(button('选择第一个项目')).toBeDefined()
+    expect(button('选择第一个项目')?.dataset.variant).toBe('primary')
   })
 
   it('reads in English', async () => {

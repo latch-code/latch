@@ -25,23 +25,34 @@ const COPY = defineCopy(
   },
 )
 
+type StepShell = Pick<ShellState, 'catalog' | 'connection' | 'snapshot'>
+
+/** Why no Agent can be created from the flow now: the Host is out of reach, or no Harness on it can run one. */
+export function agentStepBlock(shell: StepShell): string | undefined {
+  const unreachable = unreachableWords(shell.connection, shell.snapshot.hostName)
+  return unreachable ?? (helperCandidates(shell.catalog).ready.length === 0 ? COPY.noHarness : undefined)
+}
+
 /**
  * The last step, only while this device may create an Agent and there is none (`offersFirstAgent`): the empty state's
- * starters. A pick closes the flow and opens the creation page filled in; nothing is created or sent from here.
+ * starters. A pick closes the flow and opens the creation page filled in; nothing is created or sent from here. The
+ * flow's own primary button does the same, with the starter that has the keyboard (`onHighlight`), else blank.
  */
 export function AgentStep({
   shell,
   onPick,
+  onHighlight,
   onHarness,
 }: {
-  shell: Pick<ShellState, 'catalog' | 'connection' | 'snapshot'>
+  shell: StepShell
   onPick: (template?: AgentTemplate['id']) => void
+  onHighlight: (template: AgentTemplate['id'] | undefined) => void
   onHarness: () => void
 }) {
   useLocale()
   const unreachable = unreachableWords(shell.connection, shell.snapshot.hostName)
-  const noHarness = helperCandidates(shell.catalog).ready.length === 0
-  const disabled = unreachable !== undefined || noHarness
+  const disabled = agentStepBlock(shell) !== undefined
+  const starters = agentTemplates().slice(0, STARTER_TEMPLATES)
   return (
     <>
       <h1 className="onboarding-title">{COPY.title}</h1>
@@ -49,7 +60,7 @@ export function AgentStep({
       {unreachable ? (
         <InlineNotice tone="warn">{unreachable}</InlineNotice>
       ) : (
-        noHarness && (
+        disabled && (
           <InlineNotice
             tone="warn"
             action={
@@ -61,13 +72,19 @@ export function AgentStep({
           </InlineNotice>
         )
       )}
-      <div className="agents-onboard-templates onboarding-agents" role="group" aria-label={COPY.templates}>
+      <div
+        className="agents-onboard-templates onboarding-agents"
+        role="group"
+        aria-label={COPY.templates}
+        onFocus={({ target }) => {
+          const id = target.closest<HTMLElement>('[data-onboard-template]')?.dataset.onboardTemplate
+          onHighlight(starters.find(template => template.id === id)?.id)
+        }}
+        onBlur={() => onHighlight(undefined)}>
         <ul className="agents-onboard-pills">
-          {agentTemplates()
-            .slice(0, STARTER_TEMPLATES)
-            .map(template => (
-              <TemplatePill key={template.id} template={template} disabled={disabled} onPick={onPick} />
-            ))}
+          {starters.map(template => (
+            <TemplatePill key={template.id} template={template} disabled={disabled} onPick={onPick} />
+          ))}
         </ul>
         <Button variant="ghost" className="onboarding-blank" icon={PlusGlyph} disabled={disabled} onClick={() => onPick()}>
           {COPY.blank}

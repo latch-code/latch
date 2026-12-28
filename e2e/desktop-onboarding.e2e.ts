@@ -203,13 +203,14 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await shoot(application, page, '4-phone')
       await flow.getByRole('button', { name: /^继续/ }).click()
 
-      // Step 5, only while there is no Agent: the empty state's starters. The primary opens the folder panel after the
-      // record is written.
+      // Step 5, only while there is no Agent: the empty state's starters. The primary creates one; the first project
+      // beside it opens the folder panel after the record is written.
       await flow.getByText('5 / 5', { exact: true }).waitFor()
       await flow.getByRole('heading', { name: '第一位 Agent' }).waitFor()
       expect(await flow.locator('[data-onboard-template]').count()).toBe(5)
       await flow.getByRole('button', { name: '从空白开始', exact: true }).waitFor()
       await flow.getByRole('button', { name: '稍后', exact: true }).waitFor()
+      await flow.getByRole('button', { name: /^创建第一位 Agent/ }).waitFor()
       await shoot(application, page, '5-agent')
       await flow.getByRole('button', { name: /^选择第一个项目/ }).click()
       await flow.waitFor({ state: 'detached' })

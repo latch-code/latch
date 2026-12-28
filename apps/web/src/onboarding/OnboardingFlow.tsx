@@ -10,7 +10,7 @@ import { HarnessStep } from './HarnessStep.tsx'
 import { AppearanceStep } from './AppearanceStep.tsx'
 import { NotificationStep, type StepCommit } from './NotificationStep.tsx'
 import { PhoneStep } from './PhoneStep.tsx'
-import { AgentStep } from './AgentStep.tsx'
+import { AgentStep, agentStepBlock } from './AgentStep.tsx'
 
 const COPY = defineCopy(
   {
@@ -22,6 +22,7 @@ const COPY = defineCopy(
     notNow: '稍后',
     back: '返回',
     next: '继续',
+    firstAgent: '创建第一位 Agent',
     firstProject: '选择第一个项目',
     start: '直接开始',
     language: '界面语言',
@@ -36,6 +37,7 @@ const COPY = defineCopy(
     notNow: 'Not now',
     back: 'Back',
     next: 'Continue',
+    firstAgent: 'Create your first Agent',
     firstProject: 'Choose a first project',
     start: 'Start now',
     language: 'Display language',
@@ -69,12 +71,36 @@ export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
   const end = names.length - 1
   // The Agent step goes when another device creates one meanwhile; the flow then stands on the step before it.
   const step = Math.min(at, end)
+  const last = step === end
+  const creates = last && firstAgent
+  const agentBlock = creates ? agentStepBlock(shell) : undefined
+  /** The starter that has the keyboard: what the primary button would create from. */
+  const starter = useRef<AgentTemplate['id'] | undefined>(undefined)
 
   const go = (next: number) => {
+    starter.current = undefined
     setStep(Math.max(0, Math.min(end, next)))
     body.current?.scrollTo?.({ top: 0 })
   }
+  /** Ends the flow, then goes on. The record comes first, so cancelling what follows leaves the workbench, not this flow. */
+  const leave = async (then: () => void) => {
+    if (busy.current) return
+    busy.current = true
+    setWorking(true)
+    try {
+      await onFinish()
+      then()
+    } finally {
+      busy.current = false
+      setWorking(false)
+    }
+  }
+  /** A starter, 「从空白开始」 or the primary button: the creation page opens for this Host as the empty state opens it. */
+  const createAgent = (template?: AgentTemplate['id']) => leave(() => shell.openMyAgent({ id: 'new', ...(template && { template }) }, true))
+  const chooseProject = () => leave(() => createProject?.())
   const primary = async () => {
+    if (creates) return agentBlock === undefined ? createAgent(starter.current) : undefined
+    if (last) return chooseProject()
     if (busy.current) return
     busy.current = true
     setWorking(true)
@@ -83,27 +109,10 @@ export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
         const saved = await commit.current()
         if (!saved) return
       }
-      if (step < end) {
-        go(step + 1)
-        return
-      }
-      // The record comes first, so cancelling the folder panel leaves the workbench, not this flow.
-      await onFinish()
-      createProject?.()
+      go(step + 1)
     } finally {
       busy.current = false
       setWorking(false)
-    }
-  }
-  /** A starter or 「从空白开始」: the flow is over, and the creation page opens for this Host as the empty state opens it. */
-  const createAgent = async (template?: AgentTemplate['id']) => {
-    if (busy.current) return
-    busy.current = true
-    try {
-      await onFinish()
-      shell.openMyAgent({ id: 'new', ...(template && { template }) }, true)
-    } finally {
-      busy.current = false
     }
   }
   const primaryRef = useRef(primary)
@@ -124,15 +133,22 @@ export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
-  const last = step === end
-  const primaryLabel = last ? (createProject ? COPY.firstProject : COPY.start) : COPY.next
+  const primaryLabel = creates ? COPY.firstAgent : last ? COPY.firstProject : COPY.next
   const language = LANGUAGES.find(item => item.value === preferences.locale) ?? LANGUAGES[0]!
   let content: ReactNode
   if (step === 0) content = <HarnessStep shell={shell} />
   else if (step === 1) content = <AppearanceStep />
   else if (step === 2) content = <NotificationStep deviceId={shell.snapshot.device.id} commit={commit} />
   else if (step === 3) content = <PhoneStep shell={shell} onLeave={onFinish} />
-  else content = <AgentStep shell={shell} onPick={template => void createAgent(template)} onHarness={() => go(0)} />
+  else
+    content = (
+      <AgentStep
+        shell={shell}
+        onPick={template => void createAgent(template)}
+        onHighlight={template => (starter.current = template)}
+        onHarness={() => go(0)}
+      />
+    )
   return (
     <Modal label={COPY.label} variant="page" className="onboarding" dismissible={false} onClose={() => {}}>
       <div ref={body} className="onboarding-frame" data-step={step}>
@@ -190,10 +206,13 @@ export function OnboardingFlow({ shell, onFinish }: OnboardingFlowProps) {
                 {COPY.back}
               </Button>
             )}
-            {!(last && !createProject) && (
+            {creates && createProject && <Button onClick={() => void chooseProject()}>{COPY.firstProject}</Button>}
+            {(!last || creates || createProject) && (
               <Button
                 variant="primary"
                 loading={working}
+                disabled={agentBlock !== undefined}
+                tooltip={agentBlock}
                 aria-keyshortcuts={MAC ? 'Meta+Enter' : 'Control+Enter'}
                 onClick={() => void primary()}>
                 {primaryLabel}
