@@ -206,7 +206,7 @@ extension PhoneModel {
     }
 }
 
-/** The Host's chat is authoritative. A historical session opens only through an explicit link. */
+/** Only the Host-selected session receives new messages. Older segments are folded into its read-only history. */
 struct AgentChat: View {
     @EnvironmentObject private var model: PhoneModel
     let id: String
@@ -629,7 +629,7 @@ struct AgentConversationPage: View {
 
 /**
  * A new topic: the Agent's face, name and duty, and an input whose first message starts its session with `customAgentId`
- * (通用's `general`) on the Agent's fixed Harness, with a model and project chosen for this topic. A start whose result is
+ * (通用's `general`) on the Agent's current Harness, with a model and project chosen for this topic. A start whose result is
  * unknown keeps its request: 重试同一请求, or 放弃这次提交 to have the text back.
  */
 private struct NewTopicView: View {
@@ -723,8 +723,13 @@ private struct NewTopicView: View {
     }
     /** Cards of runs that settled while the Agent had no topic: here until the next topic keeps them. */
     private var waiting: [PhoneScheduleResult] { model.agentResults[frame.owner] ?? [] }
+    private var history: [PhoneAgentChat.RetiredChat] { PhoneAgentChat.history(model.snapshot, owner: frame.owner) }
     var body: some View {
         ScrollView {
+            if !history.isEmpty {
+                AgentChatHistory(owner: frame.owner, segments: history, open: frame.openTopic)
+                    .frame(maxWidth: 760).padding(.horizontal, 16).padding(.vertical, 20).frame(maxWidth: .infinity)
+            }
             if sendingAttachments > 0 {
                 SendingAttachmentMessage(key: attachKey, text: sendingPrompt, status: "正在开始聊天…", count: sendingAttachments)
                     .frame(maxWidth: 760).padding(.horizontal, 16).padding(.vertical, 20).frame(maxWidth: .infinity)
@@ -750,7 +755,7 @@ private struct NewTopicView: View {
                model.agentResults[frame.owner] == nil, model.verifiedUntil != nil {
                 PhoneStateView.loading("正在加载…", fill: false)
                     .frame(maxWidth: 760).padding(.horizontal, 20).padding(.vertical, 28).frame(maxWidth: .infinity)
-            } else if !sending, !delivered, waiting.isEmpty, frame.mentions.rows.isEmpty, frame.entry.destination == .local, frame.entry.available, model.canRun, mine.isEmpty,
+            } else if history.isEmpty, !sending, !delivered, waiting.isEmpty, frame.mentions.rows.isEmpty, frame.entry.destination == .local, frame.entry.available, model.canRun, mine.isEmpty,
                PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" {
                 let starters = PhoneAgentOpening.starters(snapshot: model.snapshot, owner: frame.owner)
                 let caps = model.agentsDashboard().workbenches[frame.owner]?.capabilities ?? []
@@ -819,6 +824,7 @@ private struct NewTopicView: View {
             }
             AgentConsultations(consultation: frame.mentions).padding(.horizontal, 16).frame(maxWidth: 760)
         }
+        .defaultScrollAnchor(history.isEmpty ? nil : .bottom)
         .sessionFilePreview(files)
         .task(id: [frame.owner, PhoneResults.signature(model.snapshot, owner: frame.owner), model.verifiedUntil == nil ? "closed" : "open"]) {
             await model.loadResults(frame.owner)
@@ -884,6 +890,9 @@ private struct NewTopicView: View {
     private var dock: some View {
         let suppressPending = sending || delivered || sendingAttachments > 0
         return VStack(spacing: 8) {
+            if !suppressPending, mine.isEmpty, model.canRun, !history.isEmpty {
+                AgentCarryControl(owner: frame.owner).padding(.horizontal, 16)
+            }
             ForEach(suppressPending ? [] : mine, id: \.requestId) { pending in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {

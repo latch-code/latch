@@ -206,12 +206,10 @@ public enum PhoneHelperCreate {
     }
     /** True when a pending write modifies this Agent's defaults (model, engineOptions, or defaultProjectId), not avatar/pin/notifications. */
     public static func isDefaultsWrite(_ write: NativePendingWrite, agentId: String, general: Bool) -> Bool {
-        if general {
-            return write.method == "PATCH" && write.path == "/link/api/general-agent"
-        }
+        if general && write.method == "PATCH" && write.path == "/link/api/general-agent" { return true }
         guard write.method == "PATCH", write.path == "\(base)/\(agentId)",
               let fields = (try? NativeJSON.decode(write.body))?.object else { return false }
-        return fields["model"] != nil || fields["engineOptions"] != nil || fields["defaultProjectId"] != nil
+        return fields["harnessId"] != nil || fields["model"] != nil || fields["engineOptions"] != nil || fields["defaultProjectId"] != nil
     }
 
     /** Validates an avatar payload before creating or patching an Agent (strict keys, known icon/tone/hue). */
@@ -284,10 +282,66 @@ public enum PhoneHelperCreate {
         next.engineOptions[key] = value
         return next
     }
-    /** A narrow defaults patch cannot change the helper's identity, instructions, tools or fixed Harness. */
-    public static func changeDefaults(_ catalog: NativeJSON, agent: NativeJSON, draft: PhoneHelperDraft,
+    /** Account changes can reuse a session only when both stores are known to be the same. */
+    public static func sharesStore(_ catalog: NativeJSON, from: String, to: String) -> Bool {
+        let source = PhoneStart.harness(catalog, from), target = PhoneStart.harness(catalog, to)
+        return target["capabilities"]["models"]["accountSwitch"].bool
+            && same(source["presetId"].string, target["presetId"].string)
+            && same(source["sessionStore"].string, target["sessionStore"].string)
+    }
+
+    /** Starting over on a different runner must never carry a prior CLI's model or permission flags. */
+    public static func runnerDraft(_ catalog: NativeJSON, agent: NativeJSON, target: String) throws -> PhoneHelperDraft {
+        guard catalog["features"]["agentHarnessSwitch"].bool, agent["workComputer"] == .null,
+              let selected = harness(catalog, id: target) else { throw NativeFailure.invalidRecord }
+        var draft = PhoneHelperDraft(harnessId: target)
+        draft.defaultProjectId = agent["defaultProjectId"].string
+        let modes = permissionModes(selected)
+        if target == "standard", agent["mode"].string == "chat" { return draft }
+        let preferred = switchPermission(selected)
+        if let preferred, modes.contains(preferred) {
+            selectPermission(preferred, harnessId: target, options: &draft.engineOptions)
+        }
+        return draft
+    }
+
+    public static func switchPermission(_ harness: NativeJSON) -> String? {
+        if harness["id"].string == "standard" { return "ask" }
+        let permission = harness["permission"], modes = permissionModes(harness)
+        return modes.first { permission["modeTiers"][$0]["tier"].string == "ask" } ?? modes.first ?? permission["startMode"].string
+    }
+
+    /** One revision-checked write for an explicit switch. All other Agent settings and the project stay in place. */
+    public static func changeRunner(_ catalog: NativeJSON, agent: NativeJSON, draft: PhoneHelperDraft, keepConsultations: Bool,
+                                    requestId: String = UUID().uuidString) throws -> NativePendingWrite {
+        guard catalog["features"]["agentHarnessSwitch"].bool,
+              let id = agent["id"].string, PhoneAgents.validId(id), agent["workComputer"] == .null,
+              let revision = agent["revision"].integer, revision > 0,
+              let original = agent["harnessId"].string, !same(original, draft.harnessId),
+              let selected = harness(catalog, id: draft.harnessId) else { throw NativeFailure.invalidRecord }
+        if let model = draft.model { try validateModel(model, catalog: catalog, harnessId: draft.harnessId) }
+        try validateOptions(draft.engineOptions, harness: selected, service: draft.model != nil)
+        var fields: [String: NativeJSON] = [
+            "baseRevision": .number(Double(revision)), "harnessId": .string(draft.harnessId),
+            "model": draft.model ?? .null, "engineOptions": draft.engineOptions.isEmpty ? .null : .object(draft.engineOptions.mapValues(NativeJSON.string)),
+        ]
+        if !sharesStore(catalog, from: original, to: draft.harnessId) {
+            fields["switchHarness"] = .bool(true)
+            let mode = PhoneAgents.mode(catalog, harnessId: draft.harnessId, agentMode: agent["mode"].string)
+            if mode != agent["mode"].string { fields["mode"] = .string(mode) }
+            if keepConsultations, agent["useOwnPermissionsForConsultations"].bool, draft.harnessId != "standard",
+               !selected["textOnlyConsultations"].bool {
+                fields["useOwnPermissionsForConsultations"] = .bool(true)
+            }
+        }
+        return try NativePendingWrite(method: .patch, path: base + "/" + id, fields: fields, requestId: requestId)
+    }
+
+    /** A narrow defaults patch never changes the helper's identity, instructions, tools or Harness. */
+    public static func changeDefaults(_ catalog: NativeJSON, agent: NativeJSON, draft: PhoneHelperDraft, general: Bool = false,
         requestId: String = UUID().uuidString) throws -> NativePendingWrite {
-        guard let id = agent["id"].string, id != PhoneAgents.generalId, PhoneAgents.validId(id),
+        guard let id = agent["id"].string, (id == PhoneAgents.generalId) == general, PhoneAgents.validId(id),
+              !general || (catalog["features"]["agentHarnessSwitch"].bool && draft.defaultProjectId == nil),
               let revision = agent["revision"].integer, revision > 0, same(agent["harnessId"].string, draft.harnessId),
               let selected = harness(catalog, id: draft.harnessId) else { throw NativeFailure.invalidRecord }
         if let model = draft.model { try validateModel(model, catalog: catalog, harnessId: draft.harnessId) }
@@ -298,8 +352,8 @@ public enum PhoneHelperCreate {
         if let project {
             guard projects(catalog, harnessId: draft.harnessId).contains(where: { $0.id == project && $0.unavailable == nil }) else { throw NativeFailure.invalidRecord }
         }
-        var fields: [String: NativeJSON] = ["baseRevision": .number(Double(revision)), "model": draft.model ?? .null,
-            "defaultProjectId": project.map(NativeJSON.string) ?? .null]
+        var fields: [String: NativeJSON] = ["baseRevision": .number(Double(revision)), "model": draft.model ?? .null]
+        if !general { fields["defaultProjectId"] = project.map(NativeJSON.string) ?? .null }
         if !preserveBuiltin { fields["engineOptions"] = draft.engineOptions.isEmpty ? .null : .object(draft.engineOptions.mapValues(NativeJSON.string)) }
         return try NativePendingWrite(method: .patch, path: base + "/" + id, fields: fields, requestId: requestId)
     }

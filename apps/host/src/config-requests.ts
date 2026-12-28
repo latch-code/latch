@@ -67,6 +67,15 @@ export class ConfigRequests {
   }
 
   /** Writes the Agent may or may not have taken: in flight now, or left unknown when their receipt could not be written. */
+  pendingIn(sessionId: string): boolean {
+    const prefix = JSON.stringify([sessionId]).slice(0, -1) + ','
+    return (
+      [...this.flights.keys()].some(key => key.startsWith(prefix))
+      || [...this.checks.keys()].some(key => key.startsWith(prefix))
+      || [...this.preparations].some(([key, row]) => row.unknown && key.startsWith(prefix))
+    )
+  }
+
   pending(): number {
     return this.flights.size + [...this.preparations].filter(([key, row]) => row.unknown && !this.flights.has(key)).length
   }

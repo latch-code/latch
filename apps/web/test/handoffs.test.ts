@@ -255,6 +255,23 @@ describe('handoff states', () => {
     expect(isCodeReturn(input, codeReturnRequests([row], 'other'))).toBe(false)
     expect(isCodeReturn(input, codeReturnRequests([{ ...row, agentDelivery: { state: 'carried', since: 'now' } }], 'source'))).toBe(false)
     expect(isCodeReturn(input, undefined)).toBe(false)
+    const history = ['source', 'next'].map(sessionId => ({
+      sessionId,
+      fromHarnessId: 'standard',
+      toHarnessId: 'other',
+      retiredAt: '2026-11-12T10:00:00.000Z',
+      reason: 'harness-changed' as const,
+    }))
+    const slot = { state: 'ready' as const, sessionId: 'latest', history }
+    for (const id of ['next', 'latest']) {
+      const redirected = codeReturnRequests([row], id, slot)
+      expect(isCodeReturn(input, redirected)).toBe(true)
+      expect(isCodeReturn({ ...input, personalChatInput: 'direct' }, redirected)).toBe(false)
+      expect(isCodeReturn(input, codeReturnRequests([{ ...row, agentDelivery: { state: 'carried', since: 'now' } }], id, slot))).toBe(false)
+    }
+    expect(isCodeReturn(input, codeReturnRequests([row], 'unrelated', slot))).toBe(false)
+    expect(isCodeReturn(input, codeReturnRequests([{ ...row, sourceSessionId: 'next' }], 'source', slot))).toBe(false)
+    expect(isCodeReturn(input, codeReturnRequests([{ ...row, sourceSessionId: 'different-agent' }], 'latest', slot))).toBe(false)
   })
 
   it('cancels obsolete reads and resumes once the conversation returns', async () => {

@@ -35,6 +35,8 @@ test('coalesces an in-flight identity, conflicts before side effects, and only r
   })
   const first = f.requests.apply('task-a', f.caller, request, execute)
   await expect.poll(() => f.meta.config('task-a', f.caller.deviceId, request.requestId)?.state).toBe('pending')
+  expect(f.requests.pendingIn('task-a')).toBe(true)
+  expect(f.requests.pendingIn('task-ab')).toBe(false)
   const duplicate = f.requests.apply('task-a', f.caller, request, execute)
   await expect(f.requests.apply('task-a', f.caller, { ...request, value: 'changed' }, execute)).rejects.toMatchObject({
     code: 'request-conflict',
@@ -42,6 +44,7 @@ test('coalesces an in-flight identity, conflicts before side effects, and only r
   expect(f.requests.state('task-a', 'device-b', request.requestId)).toBe('unknown')
   release()
   await Promise.all([first, duplicate])
+  expect(f.requests.pendingIn('task-a')).toBe(false)
   expect(execute).toHaveBeenCalledTimes(1)
   expect(f.requests.state('task-a', f.caller.deviceId, request.requestId)).toBe('applied')
   await f.requests.apply('task-a', f.caller, request, execute)

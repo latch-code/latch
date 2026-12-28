@@ -2202,6 +2202,15 @@ export class HarnessHub implements Bridge {
       .catch(error => this.log(`团队名单没有交给会话 ${sessionId}：${error instanceof Error ? error.message : String(error)}`))
   }
 
+  async releaseIdle(sessionId: string): Promise<void> {
+    try {
+      await this.owner(sessionId)?.bridge?.releaseIdle?.(sessionId)
+    } catch {
+      // Retirement is already durable. Normal process cleanup remains active.
+      this.log('未能立即释放旧聊天的空闲进程。')
+    }
+  }
+
   /** Starts a settled session's process ahead of its next turn (`Bridge.warm`); false when its driver has none or declined. */
   async warm(sessionId: string): Promise<boolean> {
     const { bridge } = await this.route(sessionId)

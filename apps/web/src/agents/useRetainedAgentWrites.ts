@@ -1,5 +1,6 @@
 import { CUSTOM_AGENT_ID, GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { withConfirmation } from '../core/confirmations.ts'
 import { newRequestId } from '../core/api.ts'
 import { storageScope } from '../core/apiHost.ts'
 import { storageDeviceCurrent, storageDeviceKey } from '../core/deviceStorageScope.ts'
@@ -13,7 +14,7 @@ export const isWriteId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(value)
 
 export interface RetainedWritePolicy {
-  bucket: 'learning' | 'schedule' | `result-run.${string}`
+  bucket: 'learning' | 'schedule' | 'execution' | `result-run.${string}`
   emptyKey: string
   copy: { pending: string; lost?: string; unread: string; storage: string; invalid: string }
   /** Only these fixed operations can be sent. Never read a path or method from storage. */
@@ -112,6 +113,7 @@ export function useRetainedAgentWrites(
   deviceId: string,
   allowed: boolean,
   onSettled: () => void,
+  localConfirmation = false,
 ): RetainedWrites {
   const api = useApi()
   const slot = useMemo(() => writeSlot(policy, storageScope(api), deviceId, owner, allowed), [api, policy, deviceId, owner, allowed])
@@ -161,7 +163,12 @@ export function useRetainedAgentWrites(
           setLocal({ slot, state: { write, phase: 'saving' } })
           let result: T
           try {
-            result = await api<T>(write.path, { method: write.method, body: write.body })
+            if (localConfirmation && write.key === 'switchHarness') {
+              result = await withConfirmation(confirmation => {
+                if (!current() || slot.read() !== encoded) throw new DOMException('Aborted', 'AbortError')
+                return api<T>(write.path, { method: write.method, body: write.body, confirmation })
+              })
+            } else result = await api<T>(write.path, { method: write.method, body: write.body })
           } catch (error) {
             const outcome = writeOutcome(error)
             if (retrying || outcome.kind === 'unknown') {
@@ -223,5 +230,5 @@ export function useRetainedAgentWrites(
         }
       },
     }
-  }, [allowed, api, mounted, onSettled, owner, policy, raw, slot, status])
+  }, [allowed, api, localConfirmation, mounted, onSettled, owner, policy, raw, slot, status])
 }

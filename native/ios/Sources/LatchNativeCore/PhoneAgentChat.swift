@@ -12,6 +12,99 @@ public enum PhoneAgentChat {
         return chat["state"].string == "ready" ? chat["sessionId"].string : nil
     }
 
+    public struct RetiredChat: Sendable, Identifiable, Equatable {
+        public let id: String
+        public let fromHarnessId: String
+        public let toHarnessId: String
+        public let toModelLabel: String?
+        public let reason: String
+        public let retiredAt: String
+    }
+
+    /** Only Host-linked, still readable personal sessions may be inserted above the live conversation. */
+    public static func history(_ snapshot: NativeJSON, owner: String) -> [RetiredChat] {
+        let chat = slot(snapshot, owner: owner)
+        guard snapshot["catalog"]["features"]["agentHarnessSwitch"].bool, !chat["history"].array.isEmpty,
+              snapshot["device"]["dataScope"].string == "all", PhoneAgents.record(snapshot, id: owner) != .null else { return [] }
+        var seen = Set<String>()
+        return chat["history"].array.suffix(6).compactMap { value in
+            guard let id = value["sessionId"].string, id != chat["sessionId"].string,
+                  LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}"), PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id),
+                  let task = snapshot["tasks"].array.first(where: { $0["id"].string == id }),
+                  self.owner(task) == owner, task["automationId"] == .null,
+                  let from = value["fromHarnessId"].string, let to = value["toHarnessId"].string,
+                  let reason = value["reason"].string, ["harness-changed", "home-moved"].contains(reason),
+                  let at = value["retiredAt"].string, seen.insert(id).inserted else { return nil }
+            return RetiredChat(id: id, fromHarnessId: from, toHarnessId: to, toModelLabel: value["toModelLabel"].string,
+                               reason: reason, retiredAt: at)
+        }
+    }
+
+    /** Index once for the visible history. A result may arrive in a successor, never in an earlier chat. */
+    public static func historyReturns(_ snapshot: NativeJSON, segments: [RetiredChat]) -> [String: Set<String>] {
+        let records = snapshot["handoffs"].array
+        guard !records.isEmpty, !segments.isEmpty else { return [:] }
+        var result: [String: Set<String>] = [:]
+        for record in records {
+            guard record["agentDispatched"].bool, record["status"].string == "returned",
+                  record["agentDelivery"]["state"].string == "sent",
+                  let target = record["targetSessionId"].string, !target.isEmpty,
+                  let request = record["resultTurnRequestId"].string, !request.isEmpty,
+                  let source = record["sourceSessionId"].string,
+                  let index = segments.firstIndex(where: { $0.id == source }) else { continue }
+            result[source, default: []].insert(request)
+            if segments[index].reason == "harness-changed" {
+                for later in segments.dropFirst(index + 1) { result[later.id, default: []].insert(request) }
+            }
+        }
+        return result
+    }
+
+    public enum HistorySource: String, Sendable {
+        case codeReturn = "代码会话已交回"
+        case reference = "引用了其他会话"
+        case queued = "排队消息"
+        case steered = "追加消息"
+        case other = "其他来源的消息"
+    }
+
+    /** Never infer the author from the text. Preserve the legacy display for unmarked messages. */
+    public static func historySource(_ message: NativeJSON, returns: Set<String>?) -> HistorySource? {
+        guard message["role"].string == "user", message["personalChatInput"].string == "other" else { return nil }
+        if !message["steered"].bool, message["imported"] == .null, message["queuedAt"] == .null,
+           let request = message["requestId"].string, returns?.contains(request) == true { return .codeReturn }
+        if message["origin"].string == "conversation-reference" { return .reference }
+        if message["queuedAt"] != .null { return .queued }
+        if message["steered"].bool { return .steered }
+        return .other
+    }
+
+    public static func clearCarry(_ snapshot: NativeJSON, owner: String) throws -> NativePendingWrite {
+        let chat = slot(snapshot, owner: owner)
+        guard PhoneAgents.validId(owner), chat["state"].string == "empty",
+              let source = chat["carryContextFrom"].string, source == history(snapshot, owner: owner).last?.id,
+              let revision = PhoneAgents.record(snapshot, id: owner)["revision"].integer, revision > 0 else {
+            throw NativeFailure.invalidRecord
+        }
+        return try NativePendingWrite(method: .patch, path: "/link/api/custom-agents/" + owner,
+                                      fields: ["baseRevision": .number(Double(revision)), "clearCarryContext": .bool(true)])
+    }
+
+    public static func switchBlocker(_ snapshot: NativeJSON, owner: String) -> String? {
+        let chat = slot(snapshot, owner: owner)
+        if chat["state"].string == "starting" { return "请等第一条消息确认后再切换。" }
+        guard let session = session(snapshot, owner: owner),
+              let task = snapshot["tasks"].array.first(where: { $0["id"].string == session }) else { return nil }
+        if ["running", "waiting-approval"].contains(task["status"].string ?? "") {
+            return "请等当前对话结束并处理排队消息后再切换。"
+        }
+        let end = task["runEnd"]
+        if (end["unknownResultCount"].integer ?? UInt64(end["unknownResults"].array.count)) > 0 && !PhoneSessions.unknownResultsChecked(task) {
+            return "请先核对当前聊天中结果未知的操作。"
+        }
+        return nil
+    }
+
     public static func isCurrent(_ snapshot: NativeJSON, task: NativeJSON) -> Bool {
         guard let owner = owner(task), let id = task["id"].string else { return false }
         return session(snapshot, owner: owner) == id

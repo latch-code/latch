@@ -3,6 +3,61 @@ import { CHAT_HISTORY_RESULT_SOURCE, type AgentRoomMessage, type Message } from 
 import { compileQueryMatcher, redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 
+/**
+ * Only settled, first-party text after the latest reset. Never serialize a whole message (briefs, tool calls,
+ * reasoning and files stay on the source driver). Redact before clipping so a cut cannot split a credential.
+ */
+export function recentChatContext(messages: readonly Message[]): string | undefined {
+  const turns: Message[][] = []
+  let current: Message[] | undefined
+  for (const message of messages) {
+    if (message.role === 'user' && !message.steered) {
+      if (message.freshContext) turns.length = 0
+      current = undefined
+      if (
+        !message.turn?.endedAt
+        || message.personalChatInput !== 'direct'
+        || message.teamRequest
+        || message.imported
+        || message.importContext
+        || message.forkContext
+        || message.origin === 'conversation-reference'
+      )
+        continue
+      current = []
+      turns.push(current)
+      if (turns.length > 12) turns.shift()
+    }
+    if (!current || message.interrupted || message.imported || message.steered || (message.state && message.state !== 'completed')) continue
+    if (message.role !== 'user' && message.role !== 'assistant') continue
+    if (message.codexPhase && message.codexPhase !== 'final_answer') continue
+    if (message.turnId && current[0]?.turnId && message.turnId !== current[0].turnId) continue
+    current.push(message)
+  }
+  const lines: string[] = []
+  let remaining = 24 * 1024
+  for (const message of turns.flat().toReversed()) {
+    const body = redactKnownSecrets(message.text.slice(message.accountSeed?.prefixLength ?? 0)).trim()
+    if (!body) continue
+    const role = message.role === 'user' ? '用户' : '助手'
+    const prefix = role + '：'
+    const limit = remaining - Buffer.byteLength(prefix) - (lines.length ? 1 : 0)
+    if (limit < 4) break
+    const bytes = Buffer.from(body)
+    const clipped = bytes.length > limit
+    const text = clipped
+      ? bytes
+          .subarray(0, limit - 3)
+          .toString()
+          .replace(/�$/u, '') + '…'
+      : body
+    lines.push(prefix + text)
+    remaining = limit - Buffer.byteLength(text)
+    if (clipped || remaining <= 0) break
+  }
+  return lines.toReversed().join('\n') || undefined
+}
+
 export const CHAT_HISTORY_TOOL = {
   name: 'search_own_chat',
   title: '搜索自己的聊天记录',

@@ -27,6 +27,7 @@ async function setup(options: { maxLevel?: 'L1' | 'L3'; resultTurn?: 'note' | 'w
   const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-code-returns-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const resultTurnTools: string[][] = []
+  const guides: string[] = []
   const state = { projectId: '' }
   const clock = { offset: 0 }
   const provider: ModelProvider = {
@@ -34,6 +35,7 @@ async function setup(options: { maxLevel?: 'L1' | 'L3'; resultTurn?: 'note' | 'w
     name: 'Returns fixture',
     model: 'test',
     async *stream({ messages, tools }) {
+      guides.push(...messages.filter(m => m.role === 'system' && m.content.includes(INTRO)).map(m => m.content))
       const last = messages.at(-1)!
       if (last.role === 'tool') {
         yield { type: 'text', text: 'Dispatched.' }
@@ -93,7 +95,7 @@ async function setup(options: { maxLevel?: 'L1' | 'L3'; resultTurn?: 'note' | 'w
   await exec('git', ['-C', repo, '-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '-m', 'Initial commit'])
   expect((await user.addFolders({ paths: [repo], name: 'example' })).status).toBeLessThan(300)
   state.projectId = (await user.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(item => item.name === 'example')!.id
-  return { host, user, state, clock, resultTurnTools }
+  return { host, user, state, clock, resultTurnTools, guides }
 }
 
 type User = Awaited<ReturnType<TestHost['enroll']>>
@@ -297,6 +299,35 @@ test("without a harnessId the Code session runs on the Host default, and a ceili
   await user.confirmedJson(`tasks/${chat.sessionId}/prompt`, { body: { requestId: randomUUID(), prompt: 'echo second' } })
   await settled(user, chat.sessionId)
   expect((await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).messages.at(-1)!.text).not.toContain(INTRO)
+}, 60_000)
+
+test('a pending Code result follows the Agent through a Harness switch and rides the first personal message once', async () => {
+  const { host, user, state, guides } = await setup({ maxLevel: 'L1' })
+  await fakeAcpHarness(user, 'returns-acp')
+  const agent = await agentWithDispatch(user, 'returns-acp')
+  const steps = [{ tool: START_CODE_SESSION, args: { projectId: state.projectId, requirements: 'Fix the retry timer.' } }]
+  const chat = await user.confirmedJson<{ sessionId: string }>('tasks', {
+    body: { requestId: randomUUID(), customAgentId: agent.id, prompt: `browser ${JSON.stringify(steps)}` },
+  })
+  await settled(user, chat.sessionId)
+  const handoff = await returnedHandoff(user, chat.sessionId)
+  await expect.poll(() => deliveryState(host, handoff.id), { timeout: 20_000 }).toBe('carry')
+  await user.json(`custom-agents/${agent.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: agent.revision, harnessId: 'standard', switchHarness: true },
+  })
+  const body = { requestId: randomUUID(), customAgentId: agent.id, prompt: 'Check in' }
+  const start = () => user.json<{ sessionId: string }>('tasks', { method: 'POST', body })
+  const next = await start()
+  await settled(user, next.sessionId)
+  expect(next.sessionId).not.toBe(chat.sessionId)
+  expect(await readOutside(host, next.sessionId)).toBe(true)
+  expect(await deliveryState(host, handoff.id)).toBe('carried')
+  expect(await start()).toMatchObject(next)
+  await user.json(`tasks/${next.sessionId}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: 'Check again' } })
+  await settled(user, next.sessionId)
+  expect(guides).toEqual([expect.stringContaining('Retry timer fixed; tests pass.')])
+  expect((await audit(host)).filter(record => record.action === 'handoff.delivered').map(record => record.detail.via)).toEqual(['person'])
 }, 60_000)
 
 test('the result turn cannot dispatch code: start_code_session is refused in it', async () => {

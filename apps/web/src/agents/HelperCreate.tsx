@@ -109,6 +109,7 @@ const COPY = defineCopy(
     abandon: '放弃等待',
     choose: '用哪个 Harness 运行',
     fixedHint: '建好后不可更换',
+    switchHint: '创建后可在设置中更换',
     reused: (name: string) => `沿用「${name}」的职责。原对话、指令、记忆、技能和权限不会复制。`,
     original: '原 Agent 使用',
     suggested: '建议名字',
@@ -201,6 +202,7 @@ const COPY = defineCopy(
     abandon: 'Stop waiting',
     choose: 'Which Harness should run your Agent?',
     fixedHint: 'Fixed after creation',
+    switchHint: 'Change later in settings',
     reused: (name: string) =>
       `Reuse the role of “${name}”. Chats, instructions, memory, skills and permissions stay with the original Agent.`,
     original: 'Original',
@@ -437,7 +439,7 @@ const DEFAULT_OPEN_POWERS = {
   canUseGitHub: true,
 } as const
 
-/** The request 创建 sends: the Harness, fixed from now on, and what the person wrote; nothing the Harness cannot use. */
+/** The request 创建 sends: the initial Harness and what the person wrote; nothing the Harness cannot use. */
 export function helperRequest(
   harness: Pick<HarnessInfo, 'id' | 'modes' | 'capabilities' | 'skills' | 'agentContext'>,
   draft: HelperDraft,
@@ -918,7 +920,7 @@ export function HelperCreate({
     else applyTemplate(next)
   }
   const locked = disabled || writes.saving || writes.held
-  // A local Harness is fixed at creation. Never transfer a draft's choices to a different one after a refresh.
+  // Never transfer a draft's choices to a different one after a refresh.
   const selected = draft && ready.find(item => item.harness.id === draft.harnessId)
   const chosen = selected ?? (!draft || workComputer ? ready[0] : undefined)
   const selecting = reusing && !draft?.harnessId
@@ -1312,7 +1314,7 @@ export function HelperCreate({
                     />
                   </label>
                 )}
-                <span className="agent-profile-quiet">{COPY.fixedHint}</span>
+                <span className="agent-profile-quiet">{catalog.features?.agentHarnessSwitch ? COPY.switchHint : COPY.fixedHint}</span>
               </div>
             </header>
             {reselect && <InlineNotice>{COPY.reselect}</InlineNotice>}

@@ -4,7 +4,17 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { AutomationConfig, AutomationRun, CustomAgentPatch, TaskDetail } from '@latch-code/protocol'
+import type {
+  Automation,
+  AutomationConfig,
+  AutomationDetail,
+  AutomationRun,
+  CustomAgent,
+  CustomAgentPatch,
+  TaskDetail,
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { startTestHost } from './helpers/host.ts'
 import { AppError } from '@latch-code/sdk'
 import { Automations, automationSummary, type AutomationPlan } from '../src/automations.ts'
 import { CustomAgents, type AgentActor } from '../src/custom-agents.ts'
@@ -43,6 +53,8 @@ async function fixture(atomicFs?: Parameters<typeof Automations.open>[0]['atomic
     zone: 'UTC',
     basis: '1'.repeat(64),
     planFailure: undefined as Error | undefined,
+    harnessId: 'standard',
+    resetModel: false,
     ownerFailure: undefined as Error | undefined,
     onAuthorize: undefined as ((trigger: AutomationRun['trigger']) => void) | undefined,
     triggers: [] as AutomationRun['trigger'][],
@@ -61,6 +73,8 @@ async function fixture(atomicFs?: Parameters<typeof Automations.open>[0]['atomic
         audit: f.audit,
         now: () => f.clock,
         timeZone: () => f.zone,
+        agentHarness: () => f.harnessId,
+        resetScheduleModel: () => f.resetModel,
         plan: (_config, trigger): AutomationPlan => {
           f.triggers.push(trigger)
           f.onPlan?.()
@@ -447,6 +461,78 @@ test('an authorized edit of its agent keeps it on the new definition; a deleted 
   f.planFailure = new AppError(404, 'agent-not-found', 'gone')
   await service.edit(customAgentId, actor, async () => {})
   expect(service.get(value.id)).toMatchObject({ enabled: false, pause: { reason: 'agent-unavailable' } })
+})
+
+test.each(['L1', 'L3'] as const)(
+  'a confirmed Harness switch reconciles the model override under a %s ceiling',
+  async level => {
+    let now = Date.parse('2026-11-02T08:00:00Z')
+    const host = await startTestHost({ demo: true, now: () => now })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      if (level === 'L1') await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: level } } })
+      const harnessId = 'schedule-acp'
+      await owner.confirmedJson('agents', {
+        body: { id: harnessId, name: 'Fake ACP', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+      })
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name: '巡检', harnessId: 'standard', mode: 'agent', skills: [] },
+      })
+      const schedule = await owner.json<Automation>('automations', {
+        method: 'POST',
+        body: definition({ customAgentId: agent.id, model: { providerId: 'demo', model: 'demo' } }),
+      })
+      const off = await owner.json<Automation>('automations', {
+        method: 'POST',
+        body: { ...definition({ customAgentId: agent.id, model: { providerId: 'demo', model: 'demo' } }), enabled: false },
+      })
+      const read = async (id = schedule.id) => (await owner.json<AutomationDetail>(`automations/${id}`)).automation
+      const patch = { requestId: randomUUID(), baseRevision: agent.revision, harnessId, switchHarness: true }
+      const switchAgent = () => owner.json(`custom-agents/${agent.id}`, { method: 'PATCH', body: patch })
+      await switchAgent()
+      await switchAgent()
+      const rebound = await read()
+      expect(rebound.revision).toBe(schedule.revision + 1)
+      expect(rebound.model).toBeUndefined()
+      const disabled = await read(off.id)
+      expect(disabled).toMatchObject({ enabled: false, state: 'off', revision: off.revision + 1 })
+      expect(disabled).not.toHaveProperty('model')
+      expect(disabled).not.toHaveProperty('nextRunAt')
+      if (level === 'L1') {
+        expect(rebound).toMatchObject({ enabled: false, state: 'paused', pause: { reason: 'level-over' } })
+        expect(rebound.nextRunAt).toBeUndefined()
+      } else {
+        expect(rebound).toMatchObject({ enabled: true, state: 'ready', nextRunAt: schedule.nextRunAt })
+        now = Date.parse(schedule.nextRunAt!)
+        await expect.poll(async () => (await read()).lastRun?.state, { timeout: 12_000 }).toBe('completed')
+        const detail = await owner.json<TaskDetail>(`tasks/${(await read()).lastRun!.sessionId}`)
+        expect(detail.summary).toMatchObject({ automationId: schedule.id, harnessId })
+      }
+    } finally {
+      await host.close()
+    }
+  },
+  30_000,
+)
+
+test('an unaudited schedule rebind neither grants execution nor removes a model override', async () => {
+  const { f, service } = await fixture()
+  const model = { providerId: 'p', model: 'm' }
+  const on = (await service.create(definition({ model }), actor)).value
+  const off = (await service.create({ ...definition({ model }), enabled: false }, actor)).value
+  f.audit.append.mockRejectedValue(new Error('audit unavailable'))
+  await service.edit(
+    OWNER,
+    actor,
+    async () => {
+      f.harnessId = 'next'
+      f.resetModel = true
+    },
+    () => f.harnessId,
+  )
+  expect(service.get(on.id)).toMatchObject({ enabled: false, pause: { reason: 'audit-unavailable' }, model })
+  expect(service.get(off.id)).toMatchObject({ enabled: false, state: 'off', model, revision: off.revision })
 })
 
 test('publishes a work-computer change only after pausing schedules durably; old receipts never pause a new grant', async () => {

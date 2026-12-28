@@ -4389,6 +4389,37 @@ describe('Host Agent Chat Rooms integration', () => {
     },
   )
 
+  it('switches a room member to its Agent’s new Harness with the unread messages and room instructions', SLOW, async () => {
+    const { owner, agentId, post, read } = await setupStopRoom()
+    const harnessId = 'room-acp'
+    await owner.confirmedJson('agents', {
+      body: { id: harnessId, name: 'Fake ACP', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+    })
+    const send = async (text: string) => {
+      await post(text)
+      return waitFor(async () => {
+        const room = await read()
+        const reply = room.messages.findLast(m => m.author.kind === 'agent')
+        if (reply?.status === 'failed') throw new Error(reply.error ?? 'Room response failed')
+        return reply?.status === 'completed' && !room.room.activeSpeakers?.length ? room : undefined
+      })
+    }
+    const first = await send('请检查编号QZ001')
+    await owner.json(`custom-agents/${agentId}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: 1, harnessId, switchHarness: true },
+    })
+    const second = await send('请看第二份报告')
+    expect(second.members[0]!.sessionId).not.toBe(first.members[0]!.sessionId)
+    expect(second.messages.some(m => m.text.includes('QZ001'))).toBe(true)
+    const session = await owner.json<TaskDetail>(`tasks/${second.members[0]!.sessionId}`)
+    expect(session.summary.harnessId).toBe(harnessId)
+    const prompt = session.messages.find(m => m.role === 'user')!.text
+    expect(prompt).toContain('房间成员')
+    expect(prompt).toContain('第二份报告')
+    expect(prompt).not.toContain('QZ001')
+  })
+
   it('shows a member what its peers said beside it, and keeps a chosen pause when a turn fails', SLOW, async () => {
     const host = await startTestHost({ demo: false })
     hosts.push(host)

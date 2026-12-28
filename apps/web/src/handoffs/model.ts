@@ -13,6 +13,7 @@ import {
   type HandoffReturnScope,
   type HandoffSummary,
   type Message,
+  type PersonalAgentChat,
   type TaskSummary,
   type DataScope,
   readsProjectFiles,
@@ -441,13 +442,20 @@ export function sourceCrumb(
   return { sourceId: incoming.sourceSessionId, ...(source ? { title: source.title || COPY.untitled } : {}) }
 }
 
-/** Delivery receipts identify source turns, not the Agent's instructions or the text of someone's chat. */
-export function codeReturnRequests(rows: readonly HandoffSummary[] | undefined, source: string | undefined) {
+/** A dispatch stays on its original chat. Only a Host-linked successor of that same Agent can receive the return. */
+export function codeReturnRequests(rows: readonly HandoffSummary[] | undefined, source: string | undefined, slot?: PersonalAgentChat) {
   if (!source || !rows?.length) return undefined
+  const history = slot?.history ?? []
+  const end = slot?.state === 'ready' && slot.sessionId === source ? history.length : history.findIndex(chat => chat.sessionId === source)
+  const origins = new Set([source])
+  for (let index = 0; index < end; index++) {
+    const chat = history[index]!
+    if (chat.reason === 'harness-changed') origins.add(chat.sessionId)
+  }
   const requests = new Set<string>()
   for (const row of rows)
     if (
-      row.sourceSessionId === source
+      origins.has(row.sourceSessionId)
       && row.agentDispatched
       && row.targetSessionId
       && row.status === 'returned'

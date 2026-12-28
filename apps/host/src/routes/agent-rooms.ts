@@ -1107,8 +1107,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   const isRunCurrent = (run: ActiveRun): boolean => !closed && !run.cancelled && activeRuns.get(run.roomId)?.get(run.agentId) === run
 
   // Checked again at the driver boundary, after asynchronous launch and permission checks.
-  const authorizeRun = (run: ActiveRun) => () => {
+  const authorizeRun = (run: ActiveRun, harnessId: string) => () => {
     if (!isRunCurrent(run)) throw new AppError(409, 'cancelled-before-send', '该回应已停止。')
+    const member = deps
+      .store()
+      .get(run.roomId)
+      ?.members.find(item => item.agentId === run.agentId)
+    if (!member || (member.harnessOverride ?? deps.findAgent(run.agentId)?.harnessId) !== harnessId)
+      throw new AppError(409, 'agent-chat-changed', '该成员的运行方式已改变，请重试。')
   }
 
   const armWatchdog = (run: ActiveRun): void => {
@@ -1467,7 +1473,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       }
 
       const started = await deps.startMemberSession(undefined, undefined, run.caller, {
-        authorizeMention: authorizeRun(run),
+        authorizeMention: authorizeRun(run, resolved.harnessId),
         roomId: room.id,
         roomTitle: room.title,
         agentId: run.agentId,
@@ -2168,7 +2174,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         let sessionId = member.sessionId
         let staleSessionId: string | undefined
         const priorMessageIds = new Set<string>()
-        let sessionInWorktree = Boolean(sessionId && deps.sessionHasWorktree?.(sessionId))
+        const existing = sessionId ? await hub.detail(sessionId).catch(() => undefined) : undefined
+        const switched = !member.harnessOverride && !!existing && existing.summary.harnessId !== resolved.harnessId
+        let sessionInWorktree = Boolean(sessionId && !switched && deps.sessionHasWorktree?.(sessionId))
         const worktreeCapable =
           room.worktree === true && hasProject && !sessionInWorktree
             ? deps.canCreateWorktree
@@ -2177,7 +2185,6 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             : false
         let hasPriorAssistantTurn = false
         if (sessionId) {
-          const existing = await hub.detail(sessionId).catch(() => undefined)
           const legacyOwnFolder = !room.workspaceId && existing?.summary.sessionFolder === true
           const worktreeRemoved = existing?.summary.worktrees?.length
             ? existing.summary.worktrees.every(slot => slot.removed)
@@ -2230,7 +2237,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const historyWithoutPlaceholders = room.messages.filter(m => !placeholderIds.has(m.id))
         let promptMode: 'full' | 'delta' = 'full'
         let promptMessages: readonly AgentRoomMessage[] = historyWithoutPlaceholders
-        if (sessionId && hasPriorAssistantTurn && member.lastSeenMessageId && !input.forceFullPrompt) {
+        if (((sessionId && hasPriorAssistantTurn) || switched) && member.lastSeenMessageId && !input.forceFullPrompt) {
           const seenIdx = historyWithoutPlaceholders.findIndex(m => m.id === member.lastSeenMessageId)
           if (seenIdx >= 0) {
             // Everything after what this member was last sent, without its own replies, which its session wrote.
@@ -2238,8 +2245,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               .slice(seenIdx + 1)
               .filter(m => !(m.author.kind === 'agent' && m.author.agentId === plan.agentId))
               .filter(m => m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0)
-            if (delta.length > 0) {
-              promptMode = 'delta'
+            // A replacement session still needs the roster and worktree rules, but not the transcript already sent.
+            if (switched || delta.length > 0) {
+              if (!switched) promptMode = 'delta'
               promptMessages = delta
             }
           }
@@ -2302,7 +2310,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           // Normal chat and read-only turns start immediately without creating a Git worktree; isolated worktrees are
           // provisioned on demand only when the Agent emits `[[LATCH_ENTER_WORKTREE]]` or calls `enter_worktree`.
           const started = await deps.startMemberSession(undefined, undefined, input.caller, {
-            authorizeMention: authorizeRun(run),
+            authorizeMention: authorizeRun(run, resolved.harnessId),
             roomId: room.id,
             roomTitle: room.title,
             agentId: plan.agentId,
@@ -2323,7 +2331,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           if (isRunCurrent(run)) run.sessionId = newlyCreatedSessionId
         } else {
           await deps.sendMemberPrompt(input.caller, sessionId, {
-            authorizeMention: authorizeRun(run),
+            authorizeMention: authorizeRun(run, resolved.harnessId),
             requestId: turnReqId,
             prompt,
             ...(resolved.model ? { model: resolved.model } : {}),
@@ -4076,7 +4084,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             localTargetSelections.push({
               harnessId: resolvedTarget.harnessId,
               ...(resolvedTarget.model ? { model: resolvedTarget.model } : {}),
-              ...(targetMember?.sessionId ? { sessionId: targetMember.sessionId } : {}),
+              ...(targetMember?.sessionId && hub.ownerOf(targetMember.sessionId) === resolvedTarget.harnessId
+                ? { sessionId: targetMember.sessionId }
+                : {}),
             })
           }
         }

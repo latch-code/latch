@@ -1312,6 +1312,9 @@ describe('ACP agent environment', () => {
       },
     )
     expect((await fixture.log()).some(entry => entry.event === 'stdin-end' && entry.pid === agentPid)).toBe(false)
+    await bridge.releaseIdle!(agent.sessionId)
+    expect((await fixture.log()).some(entry => entry.event === 'stdin-end' && entry.pid === agentPid)).toBe(true)
+    expect((await bridge.detail(agent.sessionId)).messages[0]?.text).toBe('echo helper')
   })
 })
 
@@ -10729,6 +10732,13 @@ describe('a new context in a session', () => {
       ['ONLY REVIEW', 'echo fresh'],
     ])
     expect(detail.messages.filter(message => message.agentBrief).map(message => message.text)).toEqual(['echo hello', 'echo fresh'])
+    // Later resets and reseeds may only restore the post-reset brief, never the original carried excerpt.
+    const replacement = { segments: [{ source: 'user' as const, text: 'UPDATED BRIEF' }] }
+    await bridge.prompt(sessionId, 'echo new brief', rid(), { agentContext: { ...agentContext, brief: replacement }, freshContext: true })
+    await settled(bridge, sessionId)
+    await bridge.prompt(sessionId, 'echo again fresh', rid(), { freshContext: true })
+    const latest = await settled(bridge, sessionId)
+    expect(latest.messages.findLast(row => row.role === 'user')?.agentBrief).toEqual(replacement)
   })
 
   it('keeps the boundary when the new session refuses the turn, so the next message shows where the context began', async () => {
