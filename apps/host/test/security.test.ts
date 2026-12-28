@@ -69,6 +69,16 @@ async function prepare() {
   return { root, dataDir, workspace: join(root, 'workspace') }
 }
 
+async function bundleHostStart(root: string) {
+  // Keep the installed manifest for Host version lookup, but no native sources. Use the real path so
+  // bundled entry checks behave as they do in a checkout.
+  const bundle = join(await realpath(root), 'bundle')
+  await build({ ...(await hostBundleOptions()), entryPoints: { start: START }, outdir: bundle, logLevel: 'silent' })
+  await copyFile(MANIFEST, join(bundle, 'package.json'))
+  await symlink(resolve('node_modules'), join(bundle, 'node_modules'), 'dir')
+  return bundle
+}
+
 function collect(child: ChildProcess) {
   const output = { stdout: '', stderr: '' }
   child.stdout!.on('data', chunk => {
@@ -272,12 +282,7 @@ describe('Host process', () => {
 
   it('runs only the Host when started from its bundle, never the presence helper build bundled with it', async () => {
     const { root, dataDir, workspace } = await prepare()
-    // Keep the installed manifest for Host version lookup, but no native sources. Use the real path so
-    // bundled entry checks behave as they do in a checkout.
-    const bundle = join(await realpath(root), 'bundle')
-    await build({ ...(await hostBundleOptions()), entryPoints: { start: START }, outdir: bundle, logLevel: 'silent' })
-    await copyFile(MANIFEST, join(bundle, 'package.json'))
-    await symlink(resolve('node_modules'), join(bundle, 'node_modules'), 'dir')
+    const bundle = await bundleHostStart(root)
     // An invalid port ends startup right after the arguments are read: any other output comes from code run on load.
     const failure = await run(
       process.execPath,
@@ -417,6 +422,8 @@ export default { id: 'gate', name: 'Gate', version: '0.0.1', description: 'Holds
 
   it('refuses every spelling of an all-interfaces or named HTTPS bind address', async () => {
     const { root, dataDir, workspace } = await prepare()
+    // Exercise the same start entry in independent processes, compiling its TypeScript graph only once.
+    const bundle = await bundleHostStart(root)
     const material = [
       '--tls-cert',
       join(root, 'cert.pem'),
@@ -436,8 +443,19 @@ export default { id: 'gate', name: 'Gate', version: '0.0.1', description: 'Holds
     ]
     for (const attempt of attempts) {
       const failure = await run(
-        TSX,
-        [START, '--data-dir', dataDir, '--workspace', workspace, '--port', '0', ...material, ...attempt.flags],
+        process.execPath,
+        [
+          '--disable-sigusr1',
+          join(bundle, 'start.js'),
+          '--data-dir',
+          dataDir,
+          '--workspace',
+          workspace,
+          '--port',
+          '0',
+          ...material,
+          ...attempt.flags,
+        ],
         { cwd: root, env: childEnv(attempt.env) },
       ).then(
         () => ({ code: 0, stderr: '' }),
