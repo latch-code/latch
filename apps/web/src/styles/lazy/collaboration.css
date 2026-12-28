@@ -239,17 +239,47 @@
     color: var(--amber);
     font-weight: 500;
   }
+  .collab-ignored-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+    padding-block: var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+  .collab-ignored-row .collab-select {
+    flex: 1;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-2);
+  }
+  .collab-ignored-row strong {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .collab-ignored-row strong svg {
+    margin-inline-start: var(--sp-4);
+    color: var(--muted);
+    vertical-align: middle;
+  }
+  .collab-ignored-row .collab-snippet {
+    -webkit-line-clamp: 2;
+    font-size: var(--fs-caption);
+  }
   .collab-decision-strip .collab-decision {
     border: 1px solid var(--amber-line);
     background: var(--amber-soft);
     border-radius: var(--r-12);
     padding: var(--sp-6) var(--sp-8);
   }
-  .collab-decision-strip .collab-select {
+  .collab-decision-strip .collab-decision .collab-select {
     color: var(--amber);
     font-size: var(--fs-ui);
-    flex: 1;
+    flex: 1 1 10em;
     white-space: nowrap;
+  }
+  .collab-decision-strip .collab-remaining {
+    color: var(--ink-2);
+    padding-inline: var(--sp-8);
   }
   .collab-decision-strip .collab-select strong {
     min-width: 0;
@@ -435,6 +465,15 @@
   .collab-decision .collab-select {
     align-self: center;
   }
+  .collab-decision .collab-actions {
+    flex-wrap: nowrap;
+    margin-inline-start: auto;
+  }
+  .collab-decision .collab-actions .ui-button {
+    flex-shrink: 1;
+    white-space: normal;
+    text-wrap: balance;
+  }
   .collab-choice-list {
     display: flex;
     flex-direction: column;
@@ -548,7 +587,8 @@
     }
   }
   @media (pointer: coarse), (max-width: 767px) {
-    .collab-choice .ui-icon-button {
+    .collab-choice .ui-icon-button,
+    .collab-decision .ui-icon-button {
       min-width: 44px;
       min-height: 44px;
     }
@@ -561,6 +601,8 @@
     .collab-choice,
     .collab-choice .ui-check-label,
     .collab-actions .ui-button,
+    .collab-ignored .ui-fold-header,
+    .collab-ignored .ui-button,
     .collab-footer .ui-button {
       min-height: 44px;
     }
@@ -577,7 +619,7 @@
     .collab-decision-strip .collab-decision {
       padding-block: 0;
     }
-    .collab-decision-strip .collab-select {
+    .collab-decision-strip .collab-decision .collab-select {
       font-size: var(--fs-caption);
     }
   }

@@ -60,7 +60,7 @@ const COPY = defineCopy(
 
 /** On tablets the project tree is a drawer beside a persistent 60px navigation rail. */
 export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWaiting: number }) {
-  const { tabletRail, sidebarToggle, route, marketplace, board, drawer, inbox, sidebarLens } = shell
+  const { tabletRail, sidebarToggle, route, marketplace, board, drawer, inboxCount, sidebarLens } = shell
   const openList = (lens: 'code' | 'agents') => {
     shell.setLens(lens)
     drawer.show()
@@ -79,7 +79,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         icon={Flag}
         label={WORK_NAV.inbox}
         pressed={!!route.inbox}
-        badge={inbox.length ? <Count tone="warn" value={inbox.length} /> : undefined}
+        badge={inboxCount ? <Count tone="warn" value={inboxCount} /> : undefined}
         onClick={() => shell.visitInbox()}
       />
       <IconButton

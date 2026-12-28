@@ -8,6 +8,7 @@ export const AGENT_ROOM_LIMITS = {
   titleChars: 80,
   members: 8,
   messages: 400,
+  initialMessages: 40,
   messageChars: 8_000,
   replyChars: 12_000,
   sessionRefs: 8,
@@ -287,11 +288,13 @@ export interface AgentRoomSummary {
   lastMessage?: AgentRoomLastMessage
   /** Latest completed Agent `@用户` mention in the active round (after the newest person message). */
   lastMention?: AgentRoomLastMention
-  /** Latest unresolved question, independent of notification reads. */
+  /** New and restored questions take precedence over previously compacted ones. */
   decision?: AgentRoomLastMention & {
     count: number
+    /** Only questions already pending when the person dismissed another one remain. */
+    compact?: true
     preview?: string
-    /** A bounded choice of other open questions, newest first. No answer or transcript is included. */
+    /** A bounded choice of other open questions in the same priority order. */
     earlier?: Array<AgentRoomLastMention & { preview: string }>
   }
   /** ISO timestamp when the user pinned this room into the unified top grid; absent when unpinned. */
@@ -308,6 +311,8 @@ export interface AgentRoomDetail {
   room: AgentRoomSummary
   members: AgentRoomMember[]
   messages: AgentRoomMessage[]
+  /** Complete list in newest-message order, also on delta responses. Absence clears prior IDs. */
+  ignoredQuestionIds?: string[]
   hasOlder?: true
   /** True when the server returned only messages changed/added after `?after=<id>` for incremental sync. */
   delta?: true
@@ -356,14 +361,16 @@ export interface AgentRoomPatch {
   archived?: boolean
 }
 
-/** Only an explicit decision to that exact question marks it handled. No unread state is involved. */
-export function roomQuestions(messages: readonly AgentRoomMessage[]) {
-  const resolved = new Set<string>()
-  const pending: AgentRoomMessage[] = []
+/** Omit ignored IDs to include all unanswered questions. A decision always resolves its exact question. */
+export function roomQuestions<T extends AgentRoomMessage>(messages: readonly T[], ignoredQuestionIds?: readonly string[]) {
+  let excluded = ignoredQuestionIds?.length ? new Set(ignoredQuestionIds) : undefined
+  const pending: T[] = []
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
-    if (msg.author.kind === 'person' && msg.plan?.mode === 'decision' && msg.replyToId) resolved.add(msg.replyToId)
-    if (msg.author.kind === 'agent' && msg.status === 'completed' && msg.asksPerson && !resolved.has(msg.id)) pending.push(msg)
+    if (msg.author.kind === 'person' && msg.plan?.mode === 'decision' && msg.replyToId) {
+      excluded ??= new Set<string>()
+      excluded.add(msg.replyToId)
+    } else if (msg.asksPerson && msg.author.kind === 'agent' && msg.status === 'completed' && !excluded?.has(msg.id)) pending.push(msg)
   }
   return pending
 }
@@ -403,6 +410,21 @@ export interface AgentRoomControl {
   action: 'pause' | 'resume' | 'stop' | 'continue-limit' | 'retry'
   agentId?: string
   messageId?: string
+}
+
+/** POST /agent-rooms/:id/control. Changes only the question's reminder. */
+export interface AgentRoomQuestionControl {
+  requestId: string
+  action: 'ignore-question' | 'restore-question'
+  messageId: string
+  /** The room revision the person saw. Only a change to this question invalidates the action. */
+  baseRevision: number
+  /** Last settled message, only used to trim the response. */
+  after?: string
+}
+
+export interface AgentRoomQuestionResult extends AgentRoomDetail {
+  requestId: string
 }
 
 /** One member repository worktree inside an Agent Room (`GET /agent-rooms/:id/worktrees`). */

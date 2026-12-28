@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { readsProjectFiles, type CollaborationCheck, type CollaborationReceipt, type HostFeatures } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { MSG_ID_RE, ROOM_ID_RE, type AgentRoomStore } from '../agent-rooms.ts'
+import { roomQuestionPayloadHash } from '../room-collaboration.ts'
 import { itemIsPrivate, type WorkItemStore } from '../work-items.ts'
 import type { SessionFollows } from '../session-follows.ts'
 import { json, jsonBody } from '../http-util.ts'
@@ -13,6 +14,7 @@ const messageId = z.string().regex(MSG_ID_RE)
 const check = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('follow'), requestId }),
   z.strictObject({ kind: z.literal('task'), requestId, roomId, messageId }),
+  z.strictObject({ kind: z.enum(['ignore-question', 'restore-question']), requestId, roomId, messageId }),
   z.strictObject({ kind: z.literal('review'), requestId, itemId: z.string().regex(/^itm_[A-Za-z0-9_-]{22}$/u) }),
   z.strictObject({
     kind: z.literal('post'),
@@ -33,9 +35,11 @@ interface Deps {
 export function collaborationReceipts(context: RouteContext, deps: Deps): RouteModule {
   function recorded(deviceId: string, query: CollaborationCheck, full: boolean) {
     if (query.kind === 'follow') return deps.follows.recorded(deviceId, query.requestId)
-    if (query.kind === 'post') {
+    if (query.kind !== 'task' && query.kind !== 'review') {
       const room = deps.rooms().get(query.roomId)
       const result = room?.receipts.find(r => r.deviceId === deviceId && r.requestId === query.requestId)
+      if (query.kind !== 'post')
+        return result?.resultId === query.messageId && result.payloadHash === roomQuestionPayloadHash(query.kind, query.messageId)
       const message = result?.resultId ? room?.messages.find(m => m.id === result.resultId) : undefined
       return (
         message?.author.kind === 'person'

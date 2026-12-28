@@ -8,7 +8,7 @@ import { useBackLayer } from '../hooks/backStack.ts'
 import { errorMessage } from '../core/api.ts'
 import { attend, checkSettle } from '../core/attend.ts'
 import type { InboxEntry } from '../core/inbox.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { EVIDENCE_COPY } from '../agents/collaboration/evidence.ts'
 import { SourceReplyDialog } from '../agents/SourceReplies.tsx'
@@ -81,7 +81,11 @@ const COPY = defineCopy(
 )
 function label(item: InboxEntry) {
   if (item.followNotice) return EVIDENCE_COPY.notice + ' · ' + EVIDENCE_COPY[item.followNotice.kind]
-  return item.roomDecisionId ? COPY.roomQuestion : item.replyId ? COPY.reply : notificationDescription(item.notification)
+  if (item.roomDecisionId) {
+    const count = item.roomQuestionCount ?? 1
+    return count > 1 ? COPY.roomQuestion + ' · ' + formatNumber(count) : COPY.roomQuestion
+  }
+  return item.replyId ? COPY.reply : notificationDescription(item.notification)
 }
 function LeadReview({
   id,
@@ -277,7 +281,7 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
     <div className="inbox-head">
       <IconButton label={focus ? COPY.list : COPY.back} icon={phone ? ChevronLeft : ArrowLeft} onClick={back} />
       <h1>{COPY.title}</h1>
-      <span>{items.length}</span>
+      <span>{formatNumber(shell.inboxCount)}</span>
       <IconButton size="sm" icon={RefreshCw} label={COPY.refresh} onClick={() => void shell.refresh()} />
     </div>
   )

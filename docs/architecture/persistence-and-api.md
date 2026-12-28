@@ -147,6 +147,7 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `/workspaces/:id/memories` | GET、POST、DELETE 读写项目记忆，个人和共享模式分开。 |
 | `/agent-context/inspect`、`/agent-context/follows` | POST 核对一次只读预览，或按 `requestId` 开始、停止、确认跟进。先审计读取和新增，再返回内容或开放持续观察。 |
 | `/work/items/:id/review` | POST 核对所有来源并记录人的验收。 |
+| `/agent-rooms/:id/control` | `roomQuestionDismissal` 可用时，POST 携带 `action`（`ignore-question` 或 `restore-question`）、`messageId`、`baseRevision` 和 UUID `requestId`，要求 `view`、`run` 和全部数据范围。成功返回房间详情和原请求号。可传 `after` 只取增量，游标无效或缺失时返回最近 40 条。房间的 `compactThroughRevision`、消息的 `questionState` 与控制审计字段从 Host 数据格式 9 起支持。 |
 | `/agent-context/receipt` | POST 只读核对本设备原请求是否已有持久回执。仅返回请求号、操作种类和能否确认。聊天室、私有待办和跟进要求全部数据权限，项目验收还核对该待办对本设备是否可见。查不到回执保持未知。 |
 
 ### 领域模块与系统配置路由（`routes/*`、`server.ts`）

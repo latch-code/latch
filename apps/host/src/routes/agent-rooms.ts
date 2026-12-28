@@ -17,6 +17,7 @@ import {
   type AgentRoomLiveMessageOverlay,
   type AgentRoomMessage,
   type AgentRoomNotificationMode,
+  type AgentRoomQuestionResult,
   type AgentRoomRemoteDispatchRef,
   type AgentRoomRemoteStatus,
   type AgentRoomSummary,
@@ -51,6 +52,7 @@ import {
   newRoomId,
   newRoomMessageId,
   parseRoomMentions,
+  prepareQuestionReminder,
   projectRoomDetail,
   projectRoomMessage,
   projectRoomSummary,
@@ -443,12 +445,21 @@ const steerSchema = z.strictObject({
   text: z.string().min(1).max(AGENT_ROOM_LIMITS.messageChars),
 })
 
-const controlSchema = z.strictObject({
-  requestId: reqIdSchema,
-  action: z.enum(['pause', 'resume', 'stop', 'continue-limit', 'retry']),
-  agentId: agentIdSchema.optional(),
-  messageId: msgIdSchema.optional(),
-})
+const controlSchema = z.discriminatedUnion('action', [
+  z.strictObject({
+    requestId: reqIdSchema,
+    action: z.enum(['pause', 'resume', 'stop', 'continue-limit', 'retry']),
+    agentId: agentIdSchema.optional(),
+    messageId: msgIdSchema.optional(),
+  }),
+  z.strictObject({
+    requestId: z.string().uuid(),
+    action: z.enum(['ignore-question', 'restore-question']),
+    messageId: msgIdSchema,
+    baseRevision: patchRoomSchema.shape.baseRevision,
+    after: msgIdSchema.optional(),
+  }),
+])
 
 const deleteRoomSchema = z.strictObject({
   requestId: reqIdSchema.optional(),
@@ -1727,7 +1738,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                       || (msgStatus === 'completed' ? '（本轮已完成，无文字输出）' : `（本轮未完成：${msgStatus}）`),
                     ...(telemetry.toolCount > 0 ? { toolCount: telemetry.toolCount } : {}),
                     ...(named.length ? { mentions: named } : {}),
-                    ...(question ? { asksPerson: true as const } : {}),
+                    ...(question ? { asksPerson: true as const, questionState: { revision: current.revision + 1 } } : {}),
                     ...(msgStatus === 'completed' ? { mentionsUser } : {}),
                     ...(delivery && delivery.files > 0 ? { delivery } : {}),
                     ...(durationMs !== undefined ? { durationMs } : {}),
@@ -2730,7 +2741,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   return {
     features(caller): Partial<HostFeatures> {
-      return caller.device?.dataScope === 'all' ? { agentRooms: true, agentRoomsRemote: true, roomCollaboration: true } : {}
+      return caller.device?.dataScope === 'all'
+        ? { agentRooms: true, agentRoomsRemote: true, roomCollaboration: true, roomQuestionDismissal: true }
+        : {}
     },
 
     summaries(tasks, approvals) {
@@ -3212,6 +3225,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   mentions: _oldMentions,
                   mentionsUser: _oldMentionsUser,
                   asksPerson: _oldQuestion,
+                  questionState: oldState,
                   letter: _oldLetter,
                   ...entryBase
                 } = withoutPending
@@ -3226,7 +3240,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   ...(nextLetter ? { letter: nextLetter } : {}),
                   ...(nextMentions.length ? { mentions: nextMentions } : {}),
                   ...(nextRemote.status === 'completed' ? { mentionsUser: nextMentionsUser } : {}),
-                  ...(needsPerson ? { asksPerson: true as const } : {}),
+                  ...(needsPerson
+                    ? {
+                        asksPerson: true as const,
+                        questionState: !replyChanged && oldState ? oldState : { revision: record.revision + 1 },
+                      }
+                    : {}),
                 }
               })
 
@@ -4720,15 +4739,49 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         return true
       }
 
-      // POST /link/api/agent-rooms/:id/control (pause / resume / stop / continue-limit / retry)
+      // POST /link/api/agent-rooms/:id/control
       const ctrlMatch = ROOM_CONTROL.exec(pathname)
       if (ctrlMatch && method === 'POST') {
         const roomId = ctrlMatch[1]!
         context.requireScope(caller, 'run')
         deps.agentAccess(caller, true)
         const body = controlSchema.parse(await jsonBody(req, BODY_LIMIT))
+        deps.agentAccess(caller, true)
         const current = store.get(roomId)
         if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+
+        if (body.action === 'ignore-question' || body.action === 'restore-question') {
+          const { action, messageId, requestId } = body
+          const deviceId = caller.device.id
+          limits.classC.take(deviceId)
+          const checkAccess = () => {
+            deps.agentAccess(caller)
+            deps.agentAccess(caller, true)
+          }
+          checkAccess()
+          const prepared = prepareQuestionReminder(current, deviceId, body)
+          let latest = current
+          if (prepared) {
+            await audited({ action: 'agent.room.control', actor: actorOf(caller), detail: { roomId, operation: action, messageId } })
+            // Recheck against concurrent decisions and duplicate writes while holding the room's write queue.
+            latest = await store.update(
+              roomId,
+              (room, at) => {
+                checkAccess()
+                return room === current ? prepared(at) : prepareQuestionReminder(room, deviceId, body)?.(at)
+              },
+              { touchUpdatedAt: false },
+            )
+            deps.notifyChanged()
+          }
+          checkAccess()
+          const detail = projectRoomDetail(latest, liveOf(latest, undefined, hub.approvals()), {
+            limit: AGENT_ROOM_LIMITS.initialMessages,
+            ...(body.after ? { after: body.after } : {}),
+          })
+          json(res, { ...(caller.nativeOpening ? shapeNativeRoomDetail(detail) : detail), requestId } satisfies AgentRoomQuestionResult)
+          return true
+        }
 
         const tightening = body.action === 'pause' || body.action === 'stop'
         const seq = await audited(

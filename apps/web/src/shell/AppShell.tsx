@@ -342,7 +342,7 @@ export function AppShell({
   const atStart = start && !route.projectId && !route.inbox && !shell.remoteStageActive && !shell.marketplace
   const workLinks = useMemo(
     () => ({
-      count: shell.inbox.length,
+      count: shell.inboxCount,
       inbox: atInbox,
       openInbox,
       openBoard: openGlobalBoard,
@@ -351,7 +351,7 @@ export function AppShell({
       focus: shell.computerFocus,
       primaryActive: atStart,
     }),
-    [shell.inbox.length, atInbox, openInbox, openGlobalBoard, shell.startOnStage, shell.focusComputer, shell.computerFocus, atStart],
+    [shell.inboxCount, atInbox, openInbox, openGlobalBoard, shell.startOnStage, shell.focusComputer, shell.computerFocus, atStart],
   )
   const sidebarLinks = useMemo(
     () => shellSidebarLinks(shell, shell.sidebarLens),
@@ -706,7 +706,7 @@ export function AppShell({
                     <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} onView={shell.showView} />
                   </div>
                   <PhoneSessionList
-                    inbox={{ count: shell.inbox.length, label: WORK_NAV.inbox, open: openInbox }}
+                    inbox={{ count: shell.inboxCount, label: WORK_NAV.inbox, open: openInbox }}
                     host={<PhoneComputer shell={shell} />}
                     notifications={<NotificationCenter shell={shell} size="lg" />}
                     space={entries.includes('agents') ? 'code' : undefined}

@@ -1065,21 +1065,21 @@ export interface RoomFileRead {
   messageCount: number
   lastId: string | undefined
   opened: boolean
+  ignoredCount: number
   refresh: number
 }
 
 export function sameRoomFileRead(previous: RoomFileRead, next: RoomFileRead) {
   if (previous.roomId !== next.roomId || previous.refresh !== next.refresh) return false
   if (previous.revision === next.revision) return true
-  // Only /attend marks the same reply opened without touching updatedAt. A gap can also contain a file change.
+  // One acknowledgement or reminder change leaves the file index intact. A gap can also contain a file change.
   return (
     next.revision === previous.revision + 1
     && next.updatedAt === previous.updatedAt
     && next.messageCount === previous.messageCount
     && previous.lastId !== undefined
     && next.lastId === previous.lastId
-    && !previous.opened
-    && next.opened
+    && ((!previous.opened && next.opened) || Math.abs(next.ignoredCount - previous.ignoredCount) === 1)
   )
 }
 
@@ -1155,6 +1155,11 @@ function hasLiveResetToIdle(
   )
 }
 
+// Do not reintroduce expired questions when the Host retires their reminder IDs with the oldest messages.
+function retainedMessages(messages: AgentRoomMessage[]) {
+  return messages.length > AGENT_ROOM_LIMITS.messages ? messages.slice(-AGENT_ROOM_LIMITS.messages) : messages
+}
+
 export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: AgentRoomDetail): AgentRoomDetail {
   if (!previous || previous.room.id !== incoming.room.id) {
     return incoming
@@ -1192,13 +1197,13 @@ export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: 
     return {
       ...incoming,
       members: sharedMembers,
-      messages: combinedMessages,
+      messages: retainedMessages(combinedMessages),
       ...(hasOlder ? { hasOlder: true as const } : { hasOlder: undefined }),
     }
   }
-  if (!incoming.messages.length) {
-    return { ...previous, room: incoming.room, members: sharedMembers }
-  }
+  // A reminder can change on another device without adding or rewriting any message.
+  const next = { ...previous, room: incoming.room, members: sharedMembers, ignoredQuestionIds: incoming.ignoredQuestionIds }
+  if (!incoming.messages.length) return next
   const byId = new Map(incoming.messages.map(m => [m.id, m]))
   let anyChanged = false
   const merged: AgentRoomMessage[] = previous.messages.map(existing => {
@@ -1214,10 +1219,8 @@ export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: 
     merged.push(extra)
   }
   return {
-    ...previous,
-    room: incoming.room,
-    members: sharedMembers,
-    messages: anyChanged ? merged : previous.messages,
+    ...next,
+    messages: anyChanged ? retainedMessages(merged) : previous.messages,
   }
 }
 
@@ -2145,7 +2148,7 @@ export function lastSettledMessageId(messages: readonly AgentRoomMessage[]): str
  * driven strictly by SSE snapshot `revision` / `liveRevision` changes — zero background polling.
  */
 const ROOM_CACHE_LIMIT = 24
-const ROOM_INITIAL_LIMIT = 40
+const ROOM_INITIAL_LIMIT = AGENT_ROOM_LIMITS.initialMessages
 
 interface CachedRoomEntry {
   detail: AgentRoomDetail
@@ -2379,11 +2382,11 @@ export function useAgentRoomDetail(
           if (authority !== resolveRoomCacheScope(deviceId) || !prev || prev.room.id !== roomId) return prev
           const existingIds = new Set(prev.messages.map(m => m.id))
           const prepended = older.messages.filter(m => !existingIds.has(m.id))
+          // A page before the anchor cannot certify that we have the newest decisions at its revision.
+          // Keep the current sync key until the tail (including its full ignored ID set) arrives.
           const next: AgentRoomDetail = {
             ...prev,
-            room: older.room.revision >= prev.room.revision ? older.room : prev.room,
-            members: older.room.revision >= prev.room.revision ? older.members : prev.members,
-            messages: [...prepended, ...prev.messages],
+            messages: retainedMessages([...prepended, ...prev.messages]),
             ...(older.hasOlder ? { hasOlder: true as const } : { hasOlder: undefined }),
           }
           writeCachedRoom(api, deviceId, next, roomSyncKeyOf(next.room.id, next.room))
@@ -2545,17 +2548,7 @@ export function useAgentRoomDetail(
         setDetailState(prev => {
           const base = prev?.room.id === roomId ? prev : cached?.detail
           const merged = mergeRoomDelta(base, data)
-          const sum = summaryRef.current
-          writeCachedRoom(
-            api,
-            deviceId,
-            merged,
-            roomSyncKeyOf(merged.room.id, sum && sum.revision > merged.room.revision ? sum : merged.room),
-            {
-              etag: res.etag,
-              etagQuery: queryTag,
-            },
-          )
+          writeCachedRoom(api, deviceId, merged, roomSyncKeyOf(merged.room.id, merged.room), { etag: res.etag, etagQuery: queryTag })
           return merged
         })
         setNotFound(false)

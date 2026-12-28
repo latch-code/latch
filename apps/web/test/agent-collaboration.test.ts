@@ -152,6 +152,10 @@ describe('Agent collaboration in the workbench', () => {
       expect(drafts.current!.get('q1', 'clarify')).toBeUndefined()
     }
     keep()
+    draw({ ...detail, room: { ...detail.room, decision: undefined }, ignoredQuestionIds: ['q1', 'q2'] })
+    expect(drafts.current!.save('q1', 'decision', 'replace')).toBe(false)
+    draw(detail)
+    expect(drafts.current!.get('q1', 'decision')).toBe('hold')
     draw({ ...detail, room: { ...detail.room, memberIds: ['a', 'b', 'observer'] } })
     draw(detail)
     expect(drafts.current!.get('q1', 'decision')).toBeUndefined()

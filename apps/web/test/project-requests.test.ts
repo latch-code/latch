@@ -39,6 +39,20 @@ describe('project file quotes on devices limited to files', () => {
 })
 
 describe('recovery of unconfirmed project writes', () => {
+  it.each(['ignore-question', 'restore-question'] as const)('keeps only the exact %s receipt target across reloads', kind => {
+    markStorageDevice(origin, device.id)
+    bindProjectRequests(origin, device)
+    const storage = projectRequestStorage(origin, device, ':collaboration:host')
+    const target = { kind, roomId: 'rm_' + 'a'.repeat(22), messageId: 'rmsg_' + 'b'.repeat(16), requestId: newRequestId() }
+    const active = new CollaborationPending(storage)
+    expect(active.begin({ ...target, messageId: '' })).toBe(false)
+    const wider = { ...target, text: 'not persisted' }
+    expect(active.begin(wider)).toBe(true)
+    expect(new CollaborationPending(storage).read()).toEqual(target)
+    active.release(target.requestId)
+    expect(active.read()).toEqual(target)
+  })
+
   it('retains an identity-only collaboration receipt without replayable private text, ignores late answers and purges it on scope loss', () => {
     markStorageDevice(origin, device.id)
     bindProjectRequests(origin, device)

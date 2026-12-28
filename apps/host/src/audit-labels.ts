@@ -144,7 +144,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'agent.room.changed': ['agents', '管理 Agent 协作房间'],
   'agent.room.posted': ['agents', '在协作房间发言或接力'],
   'agent.room.handoff': ['agents', '在协作房间切换执行 Harness'],
-  'agent.room.control': ['agents', '控制协作房间接力或支线纠偏'],
+  'agent.room.control': ['agents', '调整协作房间接力、支线或问题提醒'],
   'agent.side-question.asked': ['agents', '向 Agent 提出旁支问题'],
   'agent.chat.retired': ['agents', 'Agent 的聊天换到新的家'],
   'agent.chat.restored': ['agents', 'Agent 的聊天换家未成，原聊天保留'],

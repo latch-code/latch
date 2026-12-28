@@ -27,7 +27,12 @@ function decode(raw: string | null): CollaborationCheck | undefined {
     return { requestId, kind, itemId: value.itemId }
   if (!('roomId' in value) || typeof value.roomId !== 'string' || !room.test(value.roomId)) return undefined
   const { roomId } = value
-  if (kind === 'task' && 'messageId' in value && typeof value.messageId === 'string' && message.test(value.messageId))
+  if (
+    (kind === 'task' || kind === 'ignore-question' || kind === 'restore-question')
+    && 'messageId' in value
+    && typeof value.messageId === 'string'
+    && message.test(value.messageId)
+  )
     return { requestId, kind, roomId, messageId: value.messageId }
   if (kind !== 'post' || !('mode' in value)) return undefined
   const { mode } = value
@@ -40,7 +45,7 @@ function decode(raw: string | null): CollaborationCheck | undefined {
   return { requestId, kind, roomId, mode }
 }
 
-/** One reviewed modal can own a write at a time. On leaving it, recovery only looks for the original durable receipt. */
+/** One collaboration action owns the write until it finishes or releases it for receipt-only recovery. */
 export class CollaborationPending {
   private record: CollaborationCheck | undefined
   private heldByForm = false

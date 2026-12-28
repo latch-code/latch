@@ -374,6 +374,30 @@
     gap: var(--sp-6);
     flex-wrap: wrap;
   }
+  .agent-room-question-feedback {
+    align-self: center;
+    padding-block: var(--sp-4);
+    padding-inline-end: var(--sp-4);
+  }
+  .agent-room-question-feedback > span {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+  }
+  .agent-room-timeline-shell > .agent-room-question-feedback {
+    position: absolute;
+    bottom: var(--sp-12);
+    z-index: 3;
+  }
+  .agent-room-question-feedback:has(~ .jump-latest) {
+    bottom: calc(36px + var(--sp-12));
+  }
+  @media (pointer: coarse), (max-width: 767px) {
+    .agent-room-question-feedback .ui-button {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
   .agent-room-timeline-shell {
     position: relative;
     display: flex;
