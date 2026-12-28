@@ -19,23 +19,51 @@ const SCHEME = /^([a-z][a-z\d+.-]*):/iu
 /** Schemes that stay schemes even when digits follow them (`tel:123`, `javascript:1`). */
 const KNOWN_SCHEMES = new Set(['javascript', 'vbscript', 'data', 'blob', 'about', 'tel', 'sms', 'file', 'http', 'https', 'mailto'])
 
+const LINE_FRAGMENT = /^#L[1-9]\d*(?:C\d+)?(?:-L?[1-9]\d*(?:C\d+)?)?$/iu
+const POSITION_SUFFIX = /(?<=.)(?:#L([1-9]\d*)(?:C\d+)?(?:-L?([1-9]\d*)(?:C\d+)?)?|:([1-9]\d*)(?::\d+|-([1-9]\d*))?)$/iu
+const STRIP_POSITION_SUFFIX = /(?<=.)(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?::\d+|-\d+)?)$/iu
+
+export interface ReferencePosition {
+  line: number
+  endLine?: number
+  label: string
+}
+
+/** Extracts a 1-based line or line range (`:12`, `:12-20`, `#L12`, `#L12-L20`) from a file reference. */
+export function parseReferencePosition(path: string): ReferencePosition | undefined {
+  const match = POSITION_SUFFIX.exec(path.trim())
+  if (!match) return undefined
+  const rawStart = match[1] ?? match[3]
+  const rawEnd = match[2] ?? match[4]
+  if (!rawStart) return undefined
+  const line = Math.min(10_000_000, Number(rawStart))
+  if (!Number.isSafeInteger(line) || line < 1) return undefined
+  const parsedEnd = rawEnd ? Math.min(10_000_000, Number(rawEnd)) : undefined
+  const endLine = parsedEnd && Number.isSafeInteger(parsedEnd) && parsedEnd > line ? parsedEnd : undefined
+  return {
+    line,
+    ...(endLine ? { endLine } : {}),
+    label: endLine ? `L${line}–${endLine}` : `L${line}`,
+  }
+}
+
 /**
  * The URL scheme a link target starts with, lowercased; undefined when it has none. A file name with a line number
  * looks like one but is a path: a "scheme" with a dot (`report.md:12`), or one followed only by a line and column
- * (`Makefile:12`, `main:42:5`), is not a scheme.
+ * (`Makefile:12`, `main:42:5`, `Makefile:12-20`), is not a scheme.
  */
 export function urlScheme(target: string): string | undefined {
   const match = SCHEME.exec(target)
   if (!match) return undefined
   const name = match[1]!.toLowerCase()
   if (KNOWN_SCHEMES.has(name)) return name
-  if (name.includes('.') || /^\d+(?::\d+)?(?:$|[?#])/u.test(target.slice(match[0].length))) return undefined
+  if (name.includes('.') || /^\d+(?::\d+|-\d+)?(?:$|[?#])/u.test(target.slice(match[0].length))) return undefined
   return name
 }
 
 /**
  * The path a link target names, as the reader should see it: a file:// URI becomes its absolute path, percent escapes
- * are decoded, and a query or a fragment is dropped (a `#L12` line fragment stays). Undefined when it is no path.
+ * are decoded, and a query or a fragment is dropped (a `#L12` or `#L12-L24` line fragment stays). Undefined when it is no path.
  */
 export function referenceText(target: string): string | undefined {
   let text = target.trim()
@@ -49,12 +77,12 @@ export function referenceText(target: string): string | undefined {
       return undefined
     }
     if (url.hostname !== '' && url.hostname !== 'localhost') return undefined
-    text = url.pathname + (/^#L\d+(?:C\d+)?$/u.test(url.hash) ? url.hash : '')
+    text = url.pathname + (LINE_FRAGMENT.test(url.hash) ? url.hash : '')
   } else if (scheme !== undefined) {
     return undefined
   } else {
     const fragment = text.indexOf('#')
-    if (fragment >= 0 && !/^#L\d+(?:C\d+)?$/u.test(text.slice(fragment))) text = text.slice(0, fragment)
+    if (fragment >= 0 && !LINE_FRAGMENT.test(text.slice(fragment))) text = text.slice(0, fragment)
     const query = text.indexOf('?')
     if (query >= 0) text = text.slice(0, query)
   }
@@ -107,9 +135,9 @@ export function namesPath(text: string, path: string): boolean {
   return text === path || bare(text) === bare(path) || path.endsWith(`/${bare(text)}`) || text === referenceName(path)
 }
 
-/** The path without a trailing `:12`, `:12:4` or `#L12` position. */
+/** The path without a trailing `:12`, `:12:4`, `:12-24`, `#L12` or `#L12-L24` position. */
 export function withoutPosition(path: string): string {
-  return path.replace(/(?:#L\d+(?:C\d+)?|:\d+(?::\d+)?)$/u, '')
+  return path.replace(STRIP_POSITION_SUFFIX, '')
 }
 
 /** The path's last segment, without a `:12` or `#L12` position (what a file is called). */

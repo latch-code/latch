@@ -1086,6 +1086,7 @@ const RoomPersonMessage = memo(
                 ))}
               {message.text && (
                 <RoomPersonText
+                  roomId={roomId}
                   text={message.text}
                   agents={agents}
                   fileRefs={message.fileRefs}

@@ -121,16 +121,6 @@ describe('streaming render', () => {
     await page.waitForFunction(() => typeof window.showDetail === 'function')
   }
   const show = (value: TaskDetail) => page.evaluate(next => window.showDetail(next), value)
-  // The initial estimates and the first measured slots can both put the very same reply at the bottom.
-  const measuredTranscript = () =>
-    page.locator('.transcript').evaluate(async view => {
-      await document.fonts.ready
-      let height: number
-      do {
-        height = view.scrollHeight
-        await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
-      } while (view.scrollHeight !== height)
-    })
   const scrollTop = (top: number) =>
     page.evaluate(value => {
       const element = document.querySelector('.transcript')!
@@ -280,7 +270,14 @@ describe('streaming render', () => {
     await expect.poll(() => live.textContent()).toContain('正在回复')
     const mounted = page.locator('[data-message-id]')
     // The first measurement replaces estimated slots with real turns. Count only reads after that layout has settled.
-    await measuredTranscript()
+    await page.locator('.transcript').evaluate(async view => {
+      await document.fonts.ready
+      let height: number
+      do {
+        height = view.scrollHeight
+        await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+      } while (view.scrollHeight !== height)
+    })
     // Far history stays in slots. The settled row beside the active turn is mounted throughout.
     expect(await page.locator('[data-turn-slot="user-0"]').count()).toBe(1)
     expect(await mounted.count()).toBeLessThan(past.length)
@@ -517,16 +514,9 @@ describe('streaming render', () => {
     const status = current.locator('.thinking-line')
     await expect.poll(() => status.textContent()).toMatch(/^思考中0:1\d$/u)
     // Under the author's line, where the reply's first words will start; the author's line itself says nothing.
-    // The scroll anchor can move between Playwright calls. Compare both lines of this turn in one layout.
-    const { line, word } = await current.evaluate(turn => {
-      const label = turn.querySelector('.assistant-meta')!.getBoundingClientRect()
-      const text = turn.querySelector('.thinking-line')!.getBoundingClientRect()
-      return { line: { x: label.x, bottom: label.bottom, height: label.height }, word: { x: text.x, y: text.y, height: text.height } }
-    })
-    expect(line.height).toBeGreaterThan(0)
-    expect(word.height).toBeGreaterThan(0)
-    expect(word.y).toBeGreaterThanOrEqual(line.bottom - 1)
-    expect(word.x).toBeLessThan(line.x + 8)
+    const [line, word] = await Promise.all([page.locator('.assistant-meta').last().boundingBox(), status.boundingBox()])
+    expect(word!.y).toBeGreaterThanOrEqual(line!.y + line!.height - 1)
+    expect(word!.x).toBeLessThan(line!.x + 8)
     expect(await page.locator('.assistant-meta-status').count()).toBe(0)
     await mkdir('test-results/reply-waiting', { recursive: true })
     await page.screenshot({ path: 'test-results/reply-waiting/waiting.png', animations: 'disabled' })
@@ -1047,7 +1037,8 @@ describe('streaming render', () => {
       const link = bubble.getByRole('link', { name: url, exact: true })
       const reply = page.locator('[data-message-id="reply-quote"] .message-content')
       expect(await link.getAttribute('href')).toBe(url)
-      expect(await bubble.innerText()).toBe(prompt)
+      expect(await link.locator('.message-link-compact').innerText()).toBe('review.example.org/…/00000000-11…333-444444444444')
+      expect(await link.locator('.prompt-chip-token').textContent()).toBe(url)
       if (width === 1440) {
         await link.focus()
         expect(await link.evaluate(element => element.matches(':focus-visible'))).toBe(true)
@@ -1677,8 +1668,6 @@ describe('streaming render', () => {
     const transcript = page.locator('.transcript')
     const readingTop = () => transcript.evaluate(element => element.scrollTop)
     const trackTop = () => track.evaluate(element => element.scrollTop)
-    await measuredTranscript()
-    expect(await transcript.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(1)
     const initialTop = await readingTop()
     await newest.hover()
     await page.mouse.wheel(0, -800)

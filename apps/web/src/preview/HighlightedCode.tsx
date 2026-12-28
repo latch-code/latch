@@ -139,17 +139,33 @@ function useStreamingTokens(code: string, language: string | undefined, enabled:
 
 const sameTokens = (a: SyntaxToken[] | undefined, b: SyntaxToken[] | undefined) =>
   a === b || (!!a && !!b && a.length === b.length && a.every((token, i) => token.text === b[i]!.text && token.role === b[i]!.role))
+
+type DiffRowKind = 'add' | 'del' | 'hunk'
+function diffRowKind(text: string): DiffRowKind | undefined {
+  if (text.startsWith('@@')) return 'hunk'
+  if (text.startsWith('+') && !text.startsWith('+++')) return 'add'
+  if (text.startsWith('-') && !text.startsWith('---')) return 'del'
+  return undefined
+}
+
 /** One line. A finished line keeps its DOM nodes as more arrive, and when the closed block's tokens repeat the stream's. */
 const CodeLine = memo(
-  function CodeLine({ text, tokens, last }: { text: string; tokens?: SyntaxToken[]; last: boolean }) {
+  function CodeLine({ text, tokens, last, diff }: { text: string; tokens?: SyntaxToken[]; last: boolean; diff?: boolean }) {
+    const rowKind = diff ? diffRowKind(text) : undefined
     return (
       <>
-        <SyntaxLine text={text} tokens={tokens} />
+        {rowKind ? (
+          <span className="message-diff-line" data-diff={rowKind}>
+            <SyntaxLine text={text} tokens={tokens} />
+          </span>
+        ) : (
+          <SyntaxLine text={text} tokens={tokens} />
+        )}
         {!last && '\n'}
       </>
     )
   },
-  (a, b) => a.text === b.text && a.last === b.last && sameTokens(a.tokens, b.tokens),
+  (a, b) => a.text === b.text && a.last === b.last && a.diff === b.diff && sameTokens(a.tokens, b.tokens),
 )
 /**
  * A block's text as role tokens where they are known. `streaming` asks line by line instead of for the whole block, and
@@ -172,19 +188,26 @@ export function HighlightedCode({
   colourLines?: number
 }) {
   const code = source.replaceAll('\r\n', '\n')
+  const isDiff = (language === 'diff' || language === 'patch') && canHighlight(code)
   const whole = useHighlightedTokens(code, language, enabled && !streaming)
   const partial = useStreamingTokens(code, language, enabled && streaming)
   const tokens = whole ?? partial
   // The newline Markdown adds to the text would put the caret of a block still arriving on a line of its own.
   const shown = streaming && code.endsWith('\n') ? code.slice(0, -1) : code
-  const lines = tail === undefined && !tokens ? [] : shown.split('\n')
+  const lines = tail === undefined && !tokens && !isDiff ? [] : shown.split('\n')
   const first = tail === undefined ? 0 : Math.max(0, lines.length - tail)
-  if (!tokens) return <VisibleText text={first ? lines.slice(first).join('\n') : shown} />
+  if (!tokens && !isDiff) return <VisibleText text={first ? lines.slice(first).join('\n') : shown} />
   const end = colourLines === undefined ? lines.length : Math.min(lines.length, first + colourLines)
   return (
     <>
       {lines.slice(first, end).map((text, index) => (
-        <CodeLine key={first + index} text={text} tokens={tokens[first + index]} last={first + index === lines.length - 1} />
+        <CodeLine
+          key={first + index}
+          text={text}
+          tokens={tokens?.[first + index]}
+          last={first + index === lines.length - 1}
+          diff={isDiff}
+        />
       ))}
       {end < lines.length && <VisibleText text={lines.slice(end).join('\n')} />}
     </>

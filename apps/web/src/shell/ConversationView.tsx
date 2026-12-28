@@ -28,7 +28,8 @@ import { PlanDraftActions } from '../components/MessageRow.tsx'
 import { MoveHistory } from '../conversation/HarnessMove.tsx'
 import { FillPlace } from '../panel/terminal/fills.ts'
 import { isLive, liveMessageId } from '../conversation.ts'
-import { ChangesLinkContext, OutputsOpenContext, ToolDiffOpenContext } from '../conversation/changesLink.ts'
+import { ChangesLinkContext, DeliveryLinkContext, OutputsOpenContext, ToolDiffOpenContext } from '../conversation/changesLink.ts'
+import { GitHubLinkScopeContext } from '../core/githubLinkSummaries.ts'
 import { useTranscriptProjection } from '../conversation/useTranscriptProjection.ts'
 import {
   Backdrop,
@@ -963,6 +964,11 @@ export function ConversationView({
     ],
   )
   const stableOwnTeams = useMemo(() => (ownTeams.length ? ownTeams : undefined), [ownTeams])
+  const githubLinkSummariesEnabled = catalog?.features?.githubLinkSummaries === true && snapshot.device.dataScope === 'all'
+  const githubLinkScope = useMemo(
+    () => (current ? { sessionId: current.summary.id, enabled: githubLinkSummariesEnabled } : undefined),
+    [current?.summary.id, githubLinkSummariesEnabled],
+  )
   // Same engine, same project, in a fork when the Host can make one; what was being written goes along.
   const continueInNew = () => {
     if (!current || !catalog?.features?.fork || !access.scopes.has('run')) {
@@ -1096,127 +1102,139 @@ export function ConversationView({
                             shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined
                           }>
                           <ChangesLinkContext.Provider value={changesLink}>
-                            <ToolDiffOpenContext.Provider value={openToolDiff}>
-                              <OutputsOpenContext.Provider value={shell.openOutputs}>
-                                <TeamPageContext.Provider value={teamPage}>
-                                  <RoundPageContext.Provider value={roundPage}>
-                                    <TurnReviewContext.Provider value={turnReviewControl}>
-                                      {olderHeld && (
-                                        <OlderHistoryRow
-                                          detail={{ summary: current.summary, ...(displayedHistory ? { history: displayedHistory } : {}) }}
-                                        />
-                                      )}
-                                      {mentions && <EarlierMentions mentions={mentions} />}
-                                      {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
-                                        <div className="session-start-note" role="note">
-                                          <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
-                                        </div>
-                                      )}
-                                      {!olderHeld && current.summary.teamOf && (
-                                        <MemberLine
-                                          summary={current.summary}
-                                          teams={snapshot.teams}
-                                          tasks={snapshot.tasks}
-                                          harnesses={catalog?.harnesses}
-                                          untitled={SHELL_COPY.untitled}
-                                          onOpen={choose}
-                                        />
-                                      )}
-                                      {!olderHeld && current.summary.forkOf?.moved && (
-                                        <MoveHistory
-                                          snapshot={snapshot}
-                                          currentId={current.summary.id}
-                                          fork={current.summary.forkOf}
-                                          harnesses={catalog?.harnesses}
-                                          to={{ name: harnessName, harness: harnessInfo }}
-                                          resumed={firstUserForked(current)}
-                                        />
-                                      )}
-                                      <ReplyQuoteSource.Provider value={replyQuoteSource!}>
-                                        <PlanDraftActions.Provider value={planDraftActions}>
-                                          <SentCatalogue.Provider value={sentCatalogue}>
-                                            <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
-                                              <FilePeek
-                                                sessionId={current.summary.id}
-                                                scope={
-                                                  showTranscript
-                                                  && !shell.retainedDetail
-                                                  && access.scopes.has('view')
-                                                  && readsProjectFiles(snapshot.device.dataScope)
-                                                  && catalog?.features?.filePreview
-                                                    ? snapshotAuthority(snapshot)
-                                                    : undefined
-                                                }>
-                                                <Transcript
-                                                  detail={current}
-                                                  codeReturns={returnRequests}
-                                                  deliveryScope={
-                                                    showTranscript && !shell.retainedDetail && shell.canDeliver && !current.summary.archived
-                                                      ? workbenchDeliveryScope(snapshot)
-                                                      : undefined
-                                                  }
-                                                  refreshingHistory={historyRefresh !== undefined}
-                                                  retained={shell.retainedDetail}
-                                                  projectSessionContext={projectContext}
-                                                  live={shell.liveDetail}
-                                                  observeStream={showTranscript && frozenAt === undefined}
-                                                  projection={projection}
-                                                  wrapSourceTurn={sourceReplies.wrapTurn}
-                                                  replyViewport={reading.containerRef}
-                                                  getReadingMessageId={reading.getReadingMessageId}
-                                                  onSource={choose}
-                                                  failureSteps={failureSteps}
-                                                  checkUnknown={access.scopes.has('run')}
-                                                  onFailureStep={handleFailureStep}
-                                                  onCopyError={handleCopyError}
-                                                  {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
-                                                  onFork={canFork ? handleFork : undefined}
-                                                  approvals={approvals}
-                                                  harnessName={harnessName}
-                                                  startingModel={startingModel}
-                                                  {...(speaker ? { speaker } : {})}
-                                                  login={transcriptLogin}
-                                                  harness={topHarness}
-                                                  demo={demo}
-                                                  active={active}
-                                                  changes={transcriptChanges}
-                                                  {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
-                                                  onReveal={reading.reveal}
-                                                  onInspectSubagent={shell.inspectSubagent}
-                                                  contextToolMessageId={shell.contextToolMessageId}
-                                                  findOpen={findOpen}
-                                                  revealMessageId={shell.revealMessageId}
-                                                  newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
-                                                  {...(handing ? { onHandoff: handOff } : {})}
-                                                  {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
-                                                  {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
-                                                  {...(frozenAt !== undefined ? { frozenAt } : {})}
-                                                  cancelling={cancelState === 'cancelling'}
-                                                  coarse={coarse}
-                                                  providerName={providerName}
-                                                  {...(fallbackStart !== undefined ? { fallbackStart } : {})}
-                                                  {...(retry ? { retry } : {})}
-                                                />
-                                              </FilePeek>
-                                            </BatchProvider>
-                                          </SentCatalogue.Provider>
-                                        </PlanDraftActions.Provider>
-                                      </ReplyQuoteSource.Provider>
-                                      {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
-                                      {mentions?.readError && (
-                                        <AgentMentionHistory
-                                          mentions={mentions}
-                                          items={[]}
-                                          snapshot={snapshot}
-                                          open={shell.openMentionTarget}
-                                        />
-                                      )}
-                                      <SendingBubble shell={shell} />
-                                    </TurnReviewContext.Provider>
-                                  </RoundPageContext.Provider>
-                                </TeamPageContext.Provider>
-                              </OutputsOpenContext.Provider>
-                            </ToolDiffOpenContext.Provider>
+                            <DeliveryLinkContext.Provider value={shell.deliveryLink}>
+                              <GitHubLinkScopeContext.Provider value={githubLinkScope}>
+                                <ToolDiffOpenContext.Provider value={openToolDiff}>
+                                  <OutputsOpenContext.Provider value={shell.openOutputs}>
+                                    <TeamPageContext.Provider value={teamPage}>
+                                      <RoundPageContext.Provider value={roundPage}>
+                                        <TurnReviewContext.Provider value={turnReviewControl}>
+                                          {olderHeld && (
+                                            <OlderHistoryRow
+                                              detail={{
+                                                summary: current.summary,
+                                                ...(displayedHistory ? { history: displayedHistory } : {}),
+                                              }}
+                                            />
+                                          )}
+                                          {mentions && <EarlierMentions mentions={mentions} />}
+                                          {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
+                                            <div className="session-start-note" role="note">
+                                              <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>
+                                                {COPY.unfilteredHint}
+                                              </Hint>
+                                            </div>
+                                          )}
+                                          {!olderHeld && current.summary.teamOf && (
+                                            <MemberLine
+                                              summary={current.summary}
+                                              teams={snapshot.teams}
+                                              tasks={snapshot.tasks}
+                                              harnesses={catalog?.harnesses}
+                                              untitled={SHELL_COPY.untitled}
+                                              onOpen={choose}
+                                            />
+                                          )}
+                                          {!olderHeld && current.summary.forkOf?.moved && (
+                                            <MoveHistory
+                                              snapshot={snapshot}
+                                              currentId={current.summary.id}
+                                              fork={current.summary.forkOf}
+                                              harnesses={catalog?.harnesses}
+                                              to={{ name: harnessName, harness: harnessInfo }}
+                                              resumed={firstUserForked(current)}
+                                            />
+                                          )}
+                                          <ReplyQuoteSource.Provider value={replyQuoteSource!}>
+                                            <PlanDraftActions.Provider value={planDraftActions}>
+                                              <SentCatalogue.Provider value={sentCatalogue}>
+                                                <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
+                                                  <FilePeek
+                                                    sessionId={current.summary.id}
+                                                    scope={
+                                                      showTranscript
+                                                      && !shell.retainedDetail
+                                                      && access.scopes.has('view')
+                                                      && readsProjectFiles(snapshot.device.dataScope)
+                                                      && catalog?.features?.filePreview
+                                                        ? snapshotAuthority(snapshot)
+                                                        : undefined
+                                                    }>
+                                                    <Transcript
+                                                      detail={current}
+                                                      codeReturns={returnRequests}
+                                                      deliveryScope={
+                                                        showTranscript
+                                                        && !shell.retainedDetail
+                                                        && shell.canDeliver
+                                                        && !current.summary.archived
+                                                          ? workbenchDeliveryScope(snapshot)
+                                                          : undefined
+                                                      }
+                                                      refreshingHistory={historyRefresh !== undefined}
+                                                      retained={shell.retainedDetail}
+                                                      projectSessionContext={projectContext}
+                                                      live={shell.liveDetail}
+                                                      observeStream={showTranscript && frozenAt === undefined}
+                                                      projection={projection}
+                                                      wrapSourceTurn={sourceReplies.wrapTurn}
+                                                      replyViewport={reading.containerRef}
+                                                      getReadingMessageId={reading.getReadingMessageId}
+                                                      onSource={choose}
+                                                      failureSteps={failureSteps}
+                                                      checkUnknown={access.scopes.has('run')}
+                                                      onFailureStep={handleFailureStep}
+                                                      onCopyError={handleCopyError}
+                                                      {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
+                                                      onFork={canFork ? handleFork : undefined}
+                                                      approvals={approvals}
+                                                      harnessName={harnessName}
+                                                      startingModel={startingModel}
+                                                      {...(speaker ? { speaker } : {})}
+                                                      login={transcriptLogin}
+                                                      harness={topHarness}
+                                                      demo={demo}
+                                                      active={active}
+                                                      changes={transcriptChanges}
+                                                      {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
+                                                      onReveal={reading.reveal}
+                                                      onInspectSubagent={shell.inspectSubagent}
+                                                      contextToolMessageId={shell.contextToolMessageId}
+                                                      findOpen={findOpen}
+                                                      revealMessageId={shell.revealMessageId}
+                                                      newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
+                                                      {...(handing ? { onHandoff: handOff } : {})}
+                                                      {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
+                                                      {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
+                                                      {...(frozenAt !== undefined ? { frozenAt } : {})}
+                                                      cancelling={cancelState === 'cancelling'}
+                                                      coarse={coarse}
+                                                      providerName={providerName}
+                                                      {...(fallbackStart !== undefined ? { fallbackStart } : {})}
+                                                      {...(retry ? { retry } : {})}
+                                                    />
+                                                  </FilePeek>
+                                                </BatchProvider>
+                                              </SentCatalogue.Provider>
+                                            </PlanDraftActions.Provider>
+                                          </ReplyQuoteSource.Provider>
+                                          {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
+                                          {mentions?.readError && (
+                                            <AgentMentionHistory
+                                              mentions={mentions}
+                                              items={[]}
+                                              snapshot={snapshot}
+                                              open={shell.openMentionTarget}
+                                            />
+                                          )}
+                                          <SendingBubble shell={shell} />
+                                        </TurnReviewContext.Provider>
+                                      </RoundPageContext.Provider>
+                                    </TeamPageContext.Provider>
+                                  </OutputsOpenContext.Provider>
+                                </ToolDiffOpenContext.Provider>
+                              </GitHubLinkScopeContext.Provider>
+                            </DeliveryLinkContext.Provider>
                           </ChangesLinkContext.Provider>
                         </FillPlace.Provider>
                       )}

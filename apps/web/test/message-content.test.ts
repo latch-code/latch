@@ -442,4 +442,97 @@ describe('message markdown', () => {
     expect(html).toContain('settings.css')
     expect(html.match(/test-mention/g)).toHaveLength(1)
   })
+
+  it('renders GitHub-style semantic alerts while keeping regular blockquotes untouched', () => {
+    const html = render(
+      [
+        '> [!NOTE]',
+        '> 这里有 **加粗** 与 `inline` 说明。',
+        '',
+        '> [!TIP] 性能建议',
+        '> 合并查询减少往返。',
+        '',
+        '> [!IMPORTANT] 单行重点提醒',
+        '',
+        '> [!WARNING]',
+        '> 注意配置变更。',
+        '',
+        '> [!CAUTION]',
+        '> 不可逆操作。',
+        '',
+        '> 普通引用保持原样。',
+      ].join('\n'),
+    )
+    expect(html.match(/class="message-alert"/gu)).toHaveLength(5)
+    expect(html).toContain('data-alert="note"')
+    expect(html).toContain('data-alert="tip"')
+    expect(html).toContain('<span>性能建议</span>')
+    expect(html).toContain('data-alert="important"')
+    expect(html).toContain('单行重点提醒')
+    expect(html).toContain('data-alert="warning"')
+    expect(html).toContain('data-alert="caution"')
+    expect(html).toContain('<strong>加粗</strong>')
+    expect(html).toMatch(/<blockquote>\s*<p>普通引用保持原样。<\/p>\s*<\/blockquote>/u)
+  })
+
+  it('renders safe inline CSS colour swatches and diff code row markers without accepting arbitrary declarations', () => {
+    const html = render(
+      [
+        '主色 `#6b9bfa`、`rgb(36, 97, 224)`、`oklch(65% 0.15 250)`；拒绝 `var(--ink)`、`#fff;color:red`、`url(https://a.test)`。',
+        '',
+        '```diff',
+        '--- a/src/app.ts',
+        '+++ b/src/app.ts',
+        '@@ -1,2 +1,2 @@',
+        '-const oldVal = 1',
+        '+const newVal = 2',
+        '```',
+      ].join('\n'),
+    )
+    expect(html.match(/class="message-color-swatch"/gu)).toHaveLength(3)
+    expect(html).toContain('style="background-color:#6b9bfa"')
+    expect(html).toContain('<code>var(--ink)</code>')
+    expect(html).toContain('<code>#fff;color:red</code>')
+    expect(html).toContain('data-diff=""')
+    expect(html).toContain('<span class="message-diff-line" data-diff="hunk">')
+    expect(html).toContain('<span class="message-diff-line" data-diff="del">')
+    expect(html).toContain('<span class="message-diff-line" data-diff="add">')
+    expect(html).not.toContain('<span class="message-diff-line">--- a/src/app.ts</span>')
+    expect(html).toContain('--- a/src/app.ts\n+++ b/src/app.ts')
+  })
+
+  it('classifies GitHub commits, code blobs, comparisons, Actions and localhost dev links with compact bare labels', () => {
+    const html = render(
+      [
+        'https://github.com/latch-code/latch/pull/89',
+        'https://github.com/latch-code/latch/commit/a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+        'https://github.com/latch-code/latch/blob/main/apps/web/src/App.tsx#L12-L28',
+        'https://github.com/latch-code/latch/compare/main...feat/rich-links',
+        'https://github.com/latch-code/latch/actions/runs/987654321',
+        'http://localhost:5173/link/',
+      ].join('\n\n'),
+    )
+    expect(html).toContain('data-kind="pull"')
+    expect(html).toContain('>latch-code/latch#89</span>')
+    expect(html).toContain('data-kind="commit"')
+    expect(html).toContain('>latch-code/latch@a1b2c3d</span>')
+    expect(html).toContain('data-kind="code"')
+    expect(html).toContain('>latch-code/latch · App.tsx#L12–28</span>')
+    expect(html).toContain('data-kind="compare"')
+    expect(html).toContain('data-kind="actions"')
+    expect(html).toContain('data-kind="local"')
+    expect(html).toContain('>localhost:5173/link</span>')
+  })
+
+  it('links bare URLs adjacent to Chinese prose and punctuation without swallowing trailing Chinese text or splitting ASCII words', () => {
+    const html = render(
+      '推送：https://github.com/latch-code/latch/pull/89。新会话见https://github.com/latch-code/latch/issues/92，保留 foohttps://github.com/acme/pkg 原文。',
+    )
+    expect(html).toContain('href="https://github.com/latch-code/latch/pull/89"')
+    expect(html).toContain('>latch-code/latch#89</span>')
+    expect(html).toContain('</a>。新会话见<a ')
+    expect(html).toContain('href="https://github.com/latch-code/latch/issues/92"')
+    expect(html).toContain('>latch-code/latch#92</span>')
+    expect(html).toContain('</a>，保留 foohttps://github.com/acme/pkg 原文。')
+  })
 })

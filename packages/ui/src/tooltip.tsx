@@ -13,7 +13,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { motionAllowed } from './changes.ts'
-import { HOLD_MS, HOLD_SLOP, mergeRefs, pinLayer, setPopover } from './internal.ts'
+import { HOLD_MS, HOLD_SLOP, LayerClose, mergeRefs, pinLayer, setPopover } from './internal.ts'
 import { EASING, MOTION } from './motion.tsx'
 import { onPointerMoved, pointerStill, watchPointer } from './pointer.ts'
 
@@ -82,6 +82,7 @@ export function Tooltip({
   const childRef = child?.props.ref
   const attach = useCallback((node: HTMLElement | null) => mergeRefs(trigger, childRef)(node), [childRef])
   const dismissPreview = useRef<() => void>(undefined)
+  const closePreview = useCallback(() => dismissPreview.current?.(), [])
   // Shown because a neighbour's tooltip had just gone: it glides from where that one stood.
   const glide = useRef(false)
 
@@ -239,7 +240,12 @@ export function Tooltip({
       if (!preview || !anchor.matches(':hover')) disengage()
     }
     const outside = (event: Event) => {
-      if (event.type === 'pointerdown' && event.target instanceof Node && anchor.contains(event.target)) return
+      if (
+        event.type === 'pointerdown'
+        && event.target instanceof Node
+        && (anchor.contains(event.target) || layer.current?.contains(event.target))
+      )
+        return
       dismiss()
     }
     const stopDismissing = () => {
@@ -319,7 +325,13 @@ export function Tooltip({
 
   const surface = active && (!preview || open) && (
     <span ref={layer} id={id} popover="manual" role="tooltip" className="ui-tooltip" data-variant={variant}>
-      <TooltipText content={content} shortcut={shortcut} />
+      {preview ? (
+        <LayerClose.Provider value={closePreview}>
+          <TooltipText content={content} shortcut={shortcut} />
+        </LayerClose.Provider>
+      ) : (
+        <TooltipText content={content} shortcut={shortcut} />
+      )}
     </span>
   )
   return (

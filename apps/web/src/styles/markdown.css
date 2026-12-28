@@ -80,32 +80,108 @@
 .message-content blockquote > :last-child {
   margin-bottom: 0;
 }
+/* GitHub-style semantic callouts (`> [!NOTE]` … `> [!CAUTION]`). */
+.message-content .message-alert {
+  display: grid;
+  gap: var(--sp-6);
+  margin: var(--sp-12) 0;
+  padding: var(--sp-10) var(--sp-12);
+  border-left: 3px solid var(--content-note-line);
+  border-radius: var(--r-2) var(--r-8) var(--r-8) var(--r-2);
+  background: var(--content-note-wash);
+  color: var(--ink);
+}
+.message-alert-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  color: var(--content-link-ink);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  line-height: var(--lh-ui);
+}
+.message-alert-body > :first-child {
+  margin-top: 0;
+}
+.message-alert-body > :last-child {
+  margin-bottom: 0;
+}
+.message-alert[data-alert='tip'] {
+  border-left-color: var(--content-open-line);
+  background: var(--content-open-wash);
+}
+.message-alert[data-alert='tip'] > .message-alert-title {
+  color: var(--green);
+}
+.message-alert[data-alert='important'] {
+  border-left-color: var(--content-merged-line);
+  background: var(--content-merged-wash);
+}
+.message-alert[data-alert='important'] > .message-alert-title {
+  color: var(--content-merged-ink);
+}
+.message-alert[data-alert='warning'] {
+  border-left-color: var(--amber-line);
+  background: var(--amber-soft);
+}
+.message-alert[data-alert='warning'] > .message-alert-title {
+  color: var(--amber);
+}
+.message-alert[data-alert='caution'] {
+  border-left-color: var(--red-line);
+  background: var(--red-soft);
+}
+.message-alert[data-alert='caution'] > .message-alert-title {
+  color: var(--red);
+}
 .message-content hr {
   margin: var(--sp-24) 0;
   border: 0;
   border-top: 1px solid var(--line);
 }
-/* Web and email links keep a fine underline even on devices without hover. */
-:is(.message-content, .user-bubble-text) a {
-  color: var(--accent-ink);
+/* Web and email links read from the content palette so they keep their colour even under a monochrome workbench accent. */
+:is(.message-content, .user-bubble-text, .agent-room-person-text) a {
+  color: var(--content-link-ink);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
   text-underline-offset: 0.16em;
+  -webkit-tap-highlight-color: transparent;
 }
-:is(.message-content, .user-bubble-text) a:is(:hover, :focus-visible, :active) {
+:is(.message-content, .user-bubble-text, .agent-room-person-text) a:is(:hover, :focus-visible, :active) {
   text-decoration-color: currentColor;
 }
-:is(.message-content, .user-bubble-text) a:focus-visible {
+:is(.message-content, .user-bubble-text, .agent-room-person-text) a:focus-visible {
   outline-offset: 2px;
+}
+:is(.message-content, .user-bubble-text, .agent-room-person-text) a[target='_blank']::after {
+  display: inline-block;
+  content: '\2060\2009↗' / '';
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-decoration: none;
+}
+:is(.message-content, .user-bubble-text, .agent-room-person-text) a:is([data-icon-link], .message-image)::after {
+  content: none;
 }
 .message-content a strong {
   color: inherit;
 }
+.message-link-compact {
+  user-select: none;
+}
 /* Reserve space on the first line so the icon never wraps separately from the link's first word. */
-a:has(> .message-link-icon) {
+a[data-icon-link] {
   position: relative;
   padding-inline-start: var(--sp-20);
+}
+a[data-local-link] {
+  padding-inline-end: var(--sp-6);
+  border-radius: var(--r-6);
+  background: var(--content-open-wash);
+  color: var(--kind-run);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 .message-link-icon {
   position: absolute;
@@ -113,6 +189,24 @@ a:has(> .message-link-icon) {
   align-items: center;
   height: 1lh;
   margin-inline-start: calc(-1 * var(--sp-20));
+}
+.message-link-icon[data-tone='open'] {
+  color: var(--green);
+}
+.message-link-icon[data-tone='merged'] {
+  color: var(--content-merged-ink);
+}
+.message-link-icon[data-tone='closed'] {
+  color: var(--red);
+}
+.message-link-icon[data-tone='draft'] {
+  color: var(--muted);
+}
+.message-link-icon:is([data-tone='commit'], [data-tone='local']) {
+  color: var(--kind-run);
+}
+.message-link-icon[data-tone='code'] {
+  color: var(--kind-read);
 }
 .message-link-icon .ui-tile-mark {
   background-color: currentColor;
@@ -126,7 +220,8 @@ a:has(> .message-link-icon) {
   overflow-wrap: anywhere;
 }
 .message-link-source,
-.message-link-facts {
+.message-link-facts,
+.message-link-stats {
   display: flex;
   align-items: center;
   gap: var(--sp-6);
@@ -137,19 +232,125 @@ a:has(> .message-link-icon) {
 .message-link-source > bdi {
   min-width: 0;
 }
-.message-link-state {
+.message-link-copy {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   margin-inline-start: auto;
-  padding: 0 var(--sp-6);
-  border-radius: var(--r-6);
+  padding: var(--sp-2) var(--sp-4);
+  border: 0;
+  border-radius: var(--r-4);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.message-link-copy:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.message-link-stats {
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.message-link-author {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.message-link-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--sp-16);
+  height: var(--sp-16);
+  border-radius: var(--r-full);
+  background: var(--content-member-wash-strong);
+  color: var(--ink);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  line-height: var(--lh-meta);
+}
+.message-link-diff-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+.message-link-add {
+  color: var(--green);
+}
+.message-link-del {
+  color: var(--red);
+}
+.message-link-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.message-link-state,
+.message-link-review {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-2) var(--sp-8);
+  border-radius: var(--r-full);
   background: var(--sunken);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: var(--lh-caption);
+}
+:is(.message-link-state, .message-link-review)[data-tone='open'] {
+  background: var(--content-open-wash);
+  box-shadow: inset 0 0 0 1px var(--content-open-line);
+  color: var(--green);
+}
+:is(.message-link-state, .message-link-review)[data-tone='merged'] {
+  background: var(--content-merged-wash);
+  box-shadow: inset 0 0 0 1px var(--content-merged-line);
+  color: var(--content-merged-ink);
+}
+:is(.message-link-state, .message-link-review)[data-tone='closed'] {
+  background: var(--red-soft);
+  box-shadow: inset 0 0 0 1px var(--red-line);
+  color: var(--red);
+}
+:is(.message-link-state, .message-link-review)[data-tone='draft'] {
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--muted);
+}
+.message-link-panel-btn {
+  margin-inline-start: auto;
+  padding: var(--sp-2) var(--sp-8);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-6);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: var(--lh-caption);
+  cursor: pointer;
+}
+.message-link-panel-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 .message-link-title {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  font-weight: 500;
+  -webkit-line-clamp: 3;
+  color: var(--ink);
+  font-weight: 600;
 }
 .message-link-path,
 .message-link-facts {
@@ -172,7 +373,7 @@ a:has(> .message-link-icon) {
 .message-link-checks[data-result='fail'] {
   color: var(--red);
 }
-.message-link-facts:has(.message-link-checks) .message-link-branches {
+.message-link-branches[data-full-row] {
   flex-basis: 100%;
 }
 .message-link-branches {
@@ -196,7 +397,8 @@ a:has(> .message-link-icon) {
   overflow-wrap: anywhere;
 }
 /* The code surface follows a wrapped identifier onto its next line. */
-.message-content :not(pre) > code {
+.message-content :not(pre) > code,
+.user-inline-code {
   padding: 1px var(--sp-4);
   border-radius: var(--r-6);
   background: var(--content-code-tint);
@@ -207,9 +409,22 @@ a:has(> .message-link-icon) {
   color: inherit;
   white-space: break-spaces;
 }
+.message-color-head {
+  white-space: nowrap;
+}
+.message-color-swatch {
+  display: inline-block;
+  width: var(--sp-10);
+  height: var(--sp-10);
+  margin-inline-end: var(--sp-4);
+  vertical-align: -0.08em;
+  border-radius: var(--r-2);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
 .message-content :is(a, button) code {
   padding: 0;
   background: transparent;
+  color: inherit;
 }
 
 .message-content .message-code {
@@ -305,6 +520,28 @@ a:has(> .message-link-icon) {
 .message-code pre code {
   font: inherit;
   white-space: inherit;
+}
+.message-code[data-diff] pre > code {
+  display: inline-block;
+  min-width: 100%;
+}
+.message-diff-line {
+  display: inline-block;
+  box-sizing: content-box;
+  width: 100%;
+  margin-inline: calc(-1 * var(--sp-12));
+  padding-inline: var(--sp-12);
+}
+.message-diff-line[data-diff='add'] {
+  background: var(--diff-add);
+  box-shadow: inset 2px 0 0 var(--diff-add-edge);
+}
+.message-diff-line[data-diff='del'] {
+  background: var(--diff-del);
+  box-shadow: inset 2px 0 0 var(--diff-del-edge);
+}
+.message-diff-line[data-diff='hunk'] {
+  color: var(--muted);
 }
 /* Matches the 18-line threshold so an arriving line never shrinks the block; overflow-y stays hidden so vertical wheel
  * events scroll the conversation instead of getting trapped inside a collapsed preview. */
@@ -413,6 +650,14 @@ a:has(> .message-link-icon) {
   }
   .message-code-expand {
     min-height: 44px;
+  }
+  .message-link-copy {
+    min-width: 32px;
+    min-height: 32px;
+  }
+  .message-link-panel-btn {
+    min-height: 32px;
+    padding-inline: var(--sp-10);
   }
 }
 

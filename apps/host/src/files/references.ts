@@ -83,7 +83,7 @@ export function sessionReferences(
     budget -= window.length
     // Quoted references preserve spaces. Bare references require a slash or an extension.
     for (const match of window.matchAll(
-      /`([^`\n]{1,4096})`|\]\((<[^<>\n]{1,4096}>[^\n)]{0,4096}|[^\n)]{1,4096})\)|(?:^|[\s"'=:(])((?:file:\/\/|\.{0,2}\/|~\/)[^\s"'<>`{}\[\]]+|[^\s"'<>`{}\[\]():=,;]+\.[a-zA-Z][\w-]*(?::\d+(?::\d+)?)?)/gu,
+      /`([^`\n]{1,4096})`|\]\((<[^<>\n]{1,4096}>[^\n)]{0,4096}|[^\n)]{1,4096})\)|(?:^|[\s"'=:(])((?:file:\/\/|\.{0,2}\/|~\/)[^\s"'<>`{}\[\]]+|[^\s"'<>`{}\[\]():=,;]+\.[a-zA-Z][\w-]*(?::\d+(?::\d+|-\d+)?)?)/gu,
     )) {
       add(match[2] === undefined ? (match[1] ?? match[3] ?? '') : linkDestination(match[2]), rootId)
       if (full()) break

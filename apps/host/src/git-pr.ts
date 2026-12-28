@@ -195,6 +195,12 @@ const prView = z.object({
   headRefOid: z.string().max(64).nullish(),
   headRefName: z.string().max(1000),
   baseRefName: z.string().max(1000),
+  author: login,
+  additions: z.number().int().min(0).max(100_000_000).nullish(),
+  deletions: z.number().int().min(0).max(100_000_000).nullish(),
+  changedFiles: z.number().int().min(0).max(1_000_000).nullish(),
+  updatedAt: time,
+  mergedAt: time,
   statusCheckRollup: z.array(rollupItem).max(10_000).nullish(),
   reviews: z.array(review).max(10_000).nullish(),
   comments: z.array(comment).max(10_000).nullish(),
@@ -250,7 +256,8 @@ export function readReviewHead(output: string, target: GhRepo, number: number) {
   }
 }
 
-export const PR_FIELDS = 'number,url,title,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefName,statusCheckRollup'
+export const PR_FIELDS =
+  'number,url,title,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefName,author,additions,deletions,changedFiles,updatedAt,mergedAt,statusCheckRollup'
 export const PR_LIST_FIELDS = 'number,url,headRefName,baseRefName,isCrossRepository'
 
 function parsed<T>(schema: z.ZodType<T>, stdout: string): T {
@@ -329,6 +336,10 @@ export function readPrView(stdout: string, where?: GhRepo): PrView {
   const checks = (view.statusCheckRollup ?? []).flatMap(item => checkOf(item, where) ?? []).slice(0, CHECKS_LIMIT)
   const head = view.headRefOid && /^[0-9a-f]{40,64}$/u.test(view.headRefOid) ? view.headRefOid : undefined
   const decision = view.reviewDecision ? DECISION[view.reviewDecision] : undefined
+  const author =
+    view.author?.login && /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,98}[A-Za-z0-9])?$/u.test(view.author.login) ? view.author.login : undefined
+  const updatedAt = view.updatedAt && !Number.isNaN(Date.parse(view.updatedAt)) ? view.updatedAt : undefined
+  const mergedAt = view.mergedAt && !Number.isNaN(Date.parse(view.mergedAt)) ? view.mergedAt : undefined
   return {
     pr: {
       number: view.number,
@@ -340,6 +351,12 @@ export function readPrView(stdout: string, where?: GhRepo): PrView {
       draft: !!view.isDraft,
       ...(decision ? { reviewDecision: decision } : {}),
       ...(head ? { headSha: head } : {}),
+      ...(author ? { author } : {}),
+      ...(typeof view.additions === 'number' ? { additions: view.additions } : {}),
+      ...(typeof view.deletions === 'number' ? { deletions: view.deletions } : {}),
+      ...(typeof view.changedFiles === 'number' ? { changedFiles: view.changedFiles } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+      ...(mergedAt ? { mergedAt } : {}),
     },
     checks,
   }

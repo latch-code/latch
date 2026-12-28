@@ -36,6 +36,11 @@ export interface FakeGhPr {
   comments: Array<{ author: { login: string }; body: string; createdAt: string }>
   lineComments: Array<{ user: { login: string }; path: string; line: number; body: string; created_at: string }>
   author?: { login: string }
+  additions?: number
+  deletions?: number
+  changedFiles?: number
+  updatedAt?: string
+  mergedAt?: string
   body?: string
   labels?: Array<{ name: string }>
   /** A review is asked of the account `gh` is logged in as (the `review-requested:@me` search finds it). */
@@ -47,6 +52,9 @@ export interface FakeGhIssue {
   number: number
   title: string
   state: 'OPEN' | 'CLOSED'
+  stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | 'DUPLICATE'
+  updatedAt?: string
+  closedAt?: string
   author?: { login: string }
   body?: string
   labels?: Array<{ name: string }>

@@ -191,7 +191,7 @@ import { EASING, MOTION, motionAllowed, usePresence, type ResizePhase, EnterGlyp
 import { popWait } from './popWait.ts'
 import { settingsSections, type SettingsSection } from '../settings/sections.ts'
 import { useSessionController, type SessionSelectionIntent } from './useSessionController.ts'
-import type { ChangesLink, ChangesTarget, OutputsOpenTarget, ToolDiffTarget } from '../conversation/changesLink.ts'
+import type { ChangesLink, ChangesTarget, DeliveryLink, OutputsOpenTarget, ToolDiffTarget } from '../conversation/changesLink.ts'
 import { recordedFileHistory } from '../preview/fileHistory.ts'
 import { useFrozenAt } from '../conversation/useFrozenAt.ts'
 import { overlayDismissed } from '../escapeGrace.ts'
@@ -4241,6 +4241,21 @@ export function useShellLayout({
     () => (catalog?.features?.filePreview || changesTabReads ? { open: openChanges, turns: changesTabReads } : null),
     [catalog?.features?.filePreview, changesTabReads, openChanges],
   )
+  const openDeliveryPanel = useStableCallback(() => {
+    if (catalog?.features?.gitDelivery === true) showSurface({ kind: 'delivery' })
+  })
+  const openCommitPanel = useStableCallback((commitSha: string) => {
+    if (canViewChanges && catalog?.features?.gitHunks === true) openChangesTab({ commitSha })
+  })
+  const deliveryLink = useMemo<DeliveryLink | null>(() => {
+    const canPr = catalog?.features?.gitDelivery === true
+    const canCommit = canViewChanges && catalog?.features?.gitHunks === true
+    if (!canPr && !canCommit) return null
+    return {
+      ...(canPr ? { openPullRequest: openDeliveryPanel } : {}),
+      ...(canCommit ? { openCommit: openCommitPanel } : {}),
+    }
+  }, [catalog?.features?.gitDelivery, catalog?.features?.gitHunks, canViewChanges, openDeliveryPanel, openCommitPanel])
   // The title, its ⋯ and the sidebar row draw the one session menu; 同步最新状态 lives in the connection's notice.
   // Its 待办 entry follows the snapshot where the rest follows the summary, and the menu's maker answers from the last
   // render drawn: once the open session has joined or left a 待办, the menu is made again after that render.
@@ -5149,6 +5164,7 @@ export function useShellLayout({
     sessionError: harness.sessionError,
     frozenAt,
     changesLink,
+    deliveryLink,
     openToolDiff,
     openOutputs: canViewOutputs ? openOutputs : null,
     shellHost,

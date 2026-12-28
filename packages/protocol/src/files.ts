@@ -28,6 +28,7 @@ export interface FileOpenTarget {
   reference: string
   rootId?: string
   line?: number
+  endLine?: number
 }
 
 /** A workspace preview has no invented session; the selected harness determines its frozen roots. */
@@ -37,6 +38,7 @@ export interface WorkspaceFileOpenTarget {
   reference: string
   rootId?: string
   line?: number
+  endLine?: number
 }
 export type ContextFileOpenTarget = FileOpenTarget | WorkspaceFileOpenTarget
 export type FileContext = { kind: 'session'; sessionId: string } | { kind: 'workspace'; workspaceId: string; harnessId: string }

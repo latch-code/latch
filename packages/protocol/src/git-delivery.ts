@@ -162,6 +162,12 @@ export interface GitPullRequest extends GitPrBinding {
   reviewDecision?: GitReviewDecision
   /** The commit the pull request's head is at on GitHub; its checks are for this commit. */
   headSha?: string
+  author?: string
+  additions?: number
+  deletions?: number
+  changedFiles?: number
+  updatedAt?: string
+  mergedAt?: string
 }
 
 export type GitCheckState = 'pass' | 'fail' | 'pending' | 'skipped'
