@@ -41,6 +41,20 @@ describe('glossary', () => {
     expect(words("const COPY = { ask: '问助手' }", 'b.ts', allowance)).toEqual(['助手'])
   })
 
+  it('keeps one name for a room, a conversation, a computer, what waits and how an Agent runs', () => {
+    const replaced = [
+      ...['协作房间', '讨论室', '群文件', '全部聊天', '主聊天', '未命名聊天'],
+      ...['工作电脑', '云电脑', '远端电脑', '远程电脑', '目标电脑', '执行电脑'],
+      ...['等你处理', '待你处理', '等你点头', '等你决定'],
+      ...['放手程度', '由谁运行', '场景模板', '常用角色', '人格设定', '叫醒'],
+    ]
+    for (const word of replaced) expect(words(`const a = '查看${word}'`), word).toEqual([word])
+    // The words in their place, the names other products give their own things, and 聊天 as a verb pass.
+    const kept = ['聊天室文件', '全部对话', '主对话', '绑定的其他电脑', '接手的电脑', '3 项需要你', '派活权限', '运行方式', '角色模板']
+    for (const word of [...kept, '飞书私聊', '飞书群', '切换话题', '在飞书的原对话中继续聊天', '代码会话', '保持唤醒'])
+      expect(words(`const a = '${word}'`), word).toEqual([])
+  })
+
   it('finds none in the scanned files and directories', async () => {
     expect(await scanRepository(root)).toEqual([])
   })

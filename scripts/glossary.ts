@@ -35,6 +35,33 @@ export const BANNED_WORDS = [
   '权限上限',
   '数据范围',
   '运行 Latch 的电脑',
+  // 聊天室 is the one name of a room with several Agents.
+  '协作房间',
+  '讨论室',
+  '群文件',
+  // 对话 is the one name of a session kept under an Agent; its main one is 主对话.
+  '全部聊天',
+  '主聊天',
+  '未命名聊天',
+  // 这台电脑 or 其他电脑; a handoff names 原来的电脑 and 接手的电脑.
+  '工作电脑',
+  '云电脑',
+  '远端电脑',
+  '远程电脑',
+  '目标电脑',
+  '执行电脑',
+  // 需要你, or what for: 需要你审批, 需要你回答, 需要你确认.
+  '等你处理',
+  '待你处理',
+  '等你点头',
+  '等你决定',
+  // 派活权限, 运行方式, 角色模板, 沟通风格 and 自动开始.
+  '放手程度',
+  '由谁运行',
+  '场景模板',
+  '常用角色',
+  '人格设定',
+  '叫醒',
 ] as const
 
 /** A finding's `key` is the path of names around the text: `FIXED.enrollment-denied`, or `<file>` at no name. */
