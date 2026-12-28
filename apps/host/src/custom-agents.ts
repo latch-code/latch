@@ -56,6 +56,7 @@ import {
   type CustomAgentCreate,
   type CustomAgentSummary,
   type CustomAgentPatch,
+  type DispatchPreferences,
   type GeneralAgent,
   type GeneralAgentPatch,
   type MemoryOrigin,
@@ -420,25 +421,40 @@ function wakeBasis(state: Readonly<State>): string {
     : ''
 }
 
-function removesConsultationOnly(patch: ConsultationPatch): boolean {
-  const changes = Object.entries(patch).filter(([key]) => key !== 'requestId' && key !== 'baseRevision')
-  return changes.length > 0 && changes.every(([key, value]) => Object.hasOwn(consultationSettings, key) && value === false)
+/** Strictest first, as `DispatchConfirmations.review` applies them. */
+const DISPATCH_LEVELS = ['always', 'smart', 'defaults']
+const RETURN_SCOPES = ['none', 'summary', 'summary-and-evidence']
+/**
+ * Asks at least as often and returns no more than before, for the same work. An Agent without preferences dispatches as
+ * `smart`. A return scope left open returns everything and also lets a dispatch choose any scope unasked, so naming one
+ * narrows it and dropping it does not. Any other profile or worktree setting is a different start, never a narrower one:
+ * a profile that allows routine edits is reviewed every time, and separate worktrees let several tasks start at once.
+ */
+function narrowsDispatch(before: DispatchPreferences = { mode: 'smart' }, after: DispatchPreferences = { mode: 'smart' }): boolean {
+  const level = (value: DispatchPreferences) => DISPATCH_LEVELS.indexOf(value.mode)
+  const start = (value: DispatchPreferences) => canonicalJson([value.profile ?? null, value.worktree ?? null])
+  const returnsNoMore =
+    before.returnScope === undefined
+    || (after.returnScope !== undefined && RETURN_SCOPES.indexOf(after.returnScope) <= RETURN_SCOPES.indexOf(before.returnScope))
+  return level(after) <= level(before) && returnsNoMore && start(after) === start(before)
 }
 /**
- * A patch that only takes grants away: switches turned off and, when `reposOnlyRemoved` says so of the list it sends,
- * watched repositories removed. Its audit may fail without stopping it.
+ * Whether an edit only takes grants away, so its audit may fail without stopping it. It compares the stored records, not
+ * the fields sent: a client sends whole settings and merges several edits. Any other changed field needs its audit.
  */
-function lowersOnly(
-  patch: ConsultationPatch & { githubRepos?: unknown; wakeOn?: unknown },
-  reposOnlyRemoved: boolean | undefined,
-): boolean {
-  const { githubRepos: _repos, wakeOn: wake, ...rest } = patch
-  // Turning every wake event off takes something away, like a switch turned off; any other wake setting is a grant.
-  if (wake !== undefined && wake !== null) return false
-  if (reposOnlyRemoved === undefined) return removesConsultationOnly(rest)
-  if (!reposOnlyRemoved) return false
-  const others = Object.keys(rest).filter(key => key !== 'requestId' && key !== 'baseRevision')
-  return others.length === 0 || removesConsultationOnly(rest)
+function lowersOnly(before: StoredAgent, after: StoredAgent, reposAdded: boolean): boolean {
+  return ([...new Set([...Object.keys(before), ...Object.keys(after)])] as (keyof StoredAgent)[]).every(key => {
+    if (key === 'revision' || key === 'updatedAt') return true
+    if (canonicalJson(before[key] ?? null) === canonicalJson(after[key] ?? null)) return true
+    if (key === 'dispatchPreferences') return narrowsDispatch(before[key], after[key])
+    if (key === 'githubRepos') return !reposAdded
+    // Stored only once the shared profile is withheld from this Agent.
+    if (key === 'generalFactsOff') return after[key] === true
+    // An edit can only take people off the list, and a list where there was none shuts everyone else out.
+    if (key === 'reach') return after[key] !== undefined
+    // Switches are stored only while on. Of the wake events only turning every one off is a withdrawal.
+    return (key === 'wakeOn' || key === 'keepAwakeForSchedules' || Object.hasOwn(consultationSettings, key)) && after[key] === undefined
+  })
 }
 
 function applyConsultationPatch(target: StoredConsultation, patch: ConsultationPatch): ConsultationChange {
@@ -833,6 +849,7 @@ const stateSchema = z
     if (state.general && state.pendingGeneral) ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
   })
 type State = z.infer<typeof stateSchema>
+type StoredAgent = State['agents'][number]
 
 /** Keep the first request and pending replacement private, including on snapshot reads. */
 function publicChat(slot: State['chats'][string]): PersonalAgentChat {
@@ -986,7 +1003,7 @@ function v3GeneralHash(state: Readonly<OwnerRecords>, general: V3General): strin
   })
 }
 /** The Agent with this ID: 通用 only while it exists. */
-function recordOf(state: Readonly<State>, id: string): State['agents'][number] | undefined {
+function recordOf(state: Readonly<State>, id: string): StoredAgent | undefined {
   return id === GENERAL_AGENT_ID ? state.general : state.agents.find(agent => agent.id === id)
 }
 function ownerExists(state: Readonly<State>, owner: string): boolean {
@@ -1708,6 +1725,7 @@ export class CustomAgents {
       const found = recordOf(state, id)
       if (!found) throw missing()
       if (found.revision !== parsed.baseRevision) throw changed()
+      const before = structuredClone(found)
       const from = found.harnessId
       const switching =
         parsed.harnessId !== undefined && parsed.harnessId !== from && !this.options.canSwitchAccount?.(from, parsed.harnessId)
@@ -1877,7 +1895,8 @@ export class CustomAgents {
           : consultation,
         ...(moves && pauseSchedules ? { beforeCommit: pauseSchedules } : {}),
         ...(nextReach !== undefined ? { reach: reachAudit(found.reach) } : {}),
-        lowering: lowersOnly(parsed, nextRepos === undefined ? undefined : !reposAdded),
+        // The context a new chat carries is kept outside the record.
+        lowering: !parsed.clearCarryContext && lowersOnly(before, found, reposAdded),
       }
     })
       .then(result => ({ ...result, value: this.record(id) }))

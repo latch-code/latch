@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
 import { canonicalJson, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
-import { AGENT_HUES, DEFAULT_MATRIX_ICONS, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
+import { AGENT_HUES, DEFAULT_MATRIX_ICONS, GENERAL_AGENT_ID, type CustomAgentCreate, type CustomAgentPatch } from '@latch-code/protocol'
 import { testHarness, writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
 import type { AuditLog } from '../src/audit.ts'
 import {
@@ -1143,6 +1143,99 @@ test('dispatch defaults survive restarts and unrelated edits without granting di
   expect(renamed.value.dispatchPreferences).toEqual(changed)
   const clear = { requestId: randomUUID(), baseRevision: renamed.value.revision, dispatchPreferences: null }
   expect((await again.patch(created.id, clear, actor)).value.dispatchPreferences).toBeUndefined()
+})
+
+test('withholding the shared profile, letting the Mac sleep and closing the reach list proceed without their audit; the reverse does not', async () => {
+  const { store, audit } = await fixture()
+  let agent = (await store.create(definition(), actor)).value
+  type Change = Omit<CustomAgentPatch, 'requestId' | 'baseRevision'>
+  const patch = async (change: Change, down: boolean) => {
+    if (down) audit.append.mockRejectedValueOnce(new Error('audit down'))
+    const result = await store.patch(agent.id, { requestId: randomUUID(), baseRevision: agent.revision, ...change }, actor).then(
+      ({ audited }) => audited,
+      (error: Error) => error.message,
+    )
+    audit.append.mockReset()
+    // A refused edit leaves the record as it was.
+    if (typeof result === 'string') expect(store.get(agent.id)).toEqual(agent)
+    agent = store.get(agent.id)
+    return result
+  }
+  expect(await patch({ keepAwakeForSchedules: true }, false)).toBe(true)
+  const narrower: Change[] = [{ generalFacts: false }, { keepAwakeForSchedules: false }, { reach: { mode: 'listed', people: [] } }]
+  for (const change of narrower) expect(await patch(change, true), JSON.stringify(change)).toBe(false)
+  expect(agent).toMatchObject({ generalFactsOff: true, reach: { mode: 'listed', people: [] } })
+  expect(agent.keepAwakeForSchedules).toBeUndefined()
+  const wider: Change[] = [{ generalFacts: true }, { keepAwakeForSchedules: true }, { reach: null }]
+  for (const change of wider) expect(await patch(change, true), JSON.stringify(change)).toBe('audit down')
+})
+
+test('a patch that only tightens dispatch proceeds without its audit, judged by what is stored; anything wider does not', async () => {
+  const { store, audit } = await fixture()
+  const profile = { harnessId: 'standard', modelId: 'm', permission: 'ask' } as const
+  const free = { mode: 'defaults', profile, worktree: true, returnScope: 'summary' } as const
+  const grants = { canDispatchCode: true, canSearchWeb: true, canUseGitHub: true, githubRepos: ['octo-org/example'] }
+  /** Saves `stored` with a working audit, then patches it with a failing one. */
+  const attempt = async (stored: CustomAgentPatch['dispatchPreferences'], change: Omit<CustomAgentPatch, 'requestId' | 'baseRevision'>) => {
+    const agent = (
+      await store.create(
+        { ...definition(), ...grants, wakeOn: { ciFailed: true }, ...(stored ? { dispatchPreferences: stored } : {}) },
+        actor,
+      )
+    ).value
+    audit.append.mockRejectedValueOnce(new Error('audit down'))
+    const result = await store.patch(agent.id, { requestId: randomUUID(), baseRevision: agent.revision, ...change }, actor).then(
+      ({ audited, value }) => ({ audited, value }),
+      (error: Error) => error.message,
+    )
+    audit.append.mockReset()
+    const after = store.get(agent.id)
+    if (typeof result === 'string') expect(after).toEqual(agent)
+    else expect(after).toEqual(result.value)
+    return result
+  }
+  const tightened: Array<[CustomAgentPatch['dispatchPreferences'], Omit<CustomAgentPatch, 'requestId' | 'baseRevision'>]> = [
+    [free, { dispatchPreferences: { ...free, mode: 'smart' } }],
+    [free, { dispatchPreferences: { ...free, mode: 'always' } }],
+    [{ ...free, mode: 'smart' }, { dispatchPreferences: { ...free, mode: 'always' } }],
+    [free, { dispatchPreferences: { ...free, returnScope: 'none' } }],
+    // Nothing stored reads as `smart` with Code's defaults and everything returned.
+    [undefined, { dispatchPreferences: { mode: 'always' } }],
+    [{ mode: 'defaults' }, { dispatchPreferences: null }],
+    [{ mode: 'defaults' }, { dispatchPreferences: { mode: 'defaults', returnScope: 'summary-and-evidence' } }],
+    // Merged edits: other grants taken away, or sent again as they are stored.
+    [free, { dispatchPreferences: { ...free, mode: 'always' }, canSearchWeb: false, githubRepos: [], wakeOn: null }],
+    [free, { dispatchPreferences: { ...free, mode: 'always' }, canSearchWeb: true, name: '代码审阅' }],
+    [free, { dispatchPreferences: free, canSearchWeb: false }],
+    [free, { wakeOn: null }],
+  ]
+  for (const [stored, change] of tightened) expect(await attempt(stored, change), JSON.stringify(change)).toMatchObject({ audited: false })
+
+  const always = { ...free, mode: 'always' } as const
+  const wider: typeof tightened = [
+    [always, { dispatchPreferences: { ...always, mode: 'smart' } }],
+    [{ ...free, mode: 'smart' }, { dispatchPreferences: free }],
+    [undefined, { dispatchPreferences: { mode: 'defaults' } }],
+    [{ mode: 'always' }, { dispatchPreferences: null }],
+    // A named scope makes a dispatch with another one ask; dropping it does not.
+    [{ mode: 'defaults', returnScope: 'summary-and-evidence' }, { dispatchPreferences: null }],
+    // Dropping a profile moves work to Code's own default, which is another configuration.
+    [free, { dispatchPreferences: null }],
+    [free, { dispatchPreferences: { ...always, profile: { ...profile, permission: 'rule' } } }],
+    [free, { dispatchPreferences: { ...always, profile: { ...profile, modelId: 'other' } } }],
+    [free, { dispatchPreferences: { ...always, worktree: false } }],
+    [free, { dispatchPreferences: { ...always, returnScope: 'summary-and-evidence' } }],
+    [free, { dispatchPreferences: { mode: 'always', profile, worktree: true } }],
+    // A profile that allows routine edits is reviewed on every start, so leaving it can start work unasked.
+    [{ ...free, profile: { ...profile, permission: 'rule' } }, { dispatchPreferences: free }],
+    // A stricter level never carries another edit with it.
+    [free, { dispatchPreferences: always, name: '另一个名字' }],
+    [free, { dispatchPreferences: always, canConsultAgents: true }],
+    [free, { dispatchPreferences: always, githubRepos: ['octo-org/other'] }],
+    [free, { dispatchPreferences: always, wakeOn: { reviewRequested: true } }],
+    [free, { dispatchPreferences: always, pinned: true }],
+  ]
+  for (const [stored, change] of wider) expect(await attempt(stored, change), JSON.stringify(change)).toBe('audit down')
 })
 
 test('dispatch profiles accept opaque model IDs but reject invalid modes, wider permissions and arbitrary start config', () => {

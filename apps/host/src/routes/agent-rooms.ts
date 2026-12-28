@@ -424,6 +424,22 @@ const patchRoomSchema = z.strictObject({
   archived: z.boolean().optional(),
 })
 
+/**
+ * Whether an edit only takes something away: a member out, the room archived, replies no longer passed on by themselves
+ * or synced from other computers. Each holds whatever the room is by the time it is written, so its audit may fail
+ * without stopping it. Any other field needs its audit.
+ */
+function reducesRoomOnly({ requestId: _request, baseRevision: _revision, ...change }: z.infer<typeof patchRoomSchema>): boolean {
+  const { removeMemberId, archived, syncRemoteReplies, autoRelay, ...other } = change
+  return (
+    Object.values(other).every(value => value === undefined)
+    && archived !== false
+    && syncRemoteReplies !== true
+    && autoRelay !== true
+    && (removeMemberId !== undefined || archived === true || syncRemoteReplies === false || autoRelay === false)
+  )
+}
+
 const attendRoomSchema = z.strictObject({
   opened: z.boolean().optional(),
   messageIds: z.array(msgIdSchema).max(32).optional(),
@@ -3692,11 +3708,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             throw new AppError(400, 'room-members-invalid', `房间需要保留 1–${AGENT_ROOM_LIMITS.members} 位 Agent 成员。`)
           }
 
-          await audited({
-            action: 'agent.room.changed',
-            actor: actorOf(caller),
-            detail: { roomId, operation: op, memberCount: nextCount },
-          })
+          await audited(
+            {
+              action: 'agent.room.changed',
+              actor: actorOf(caller),
+              detail: { roomId, operation: op, memberCount: nextCount },
+            },
+            reducesRoomOnly(body) ? res : undefined,
+          )
 
           // Cancel active runs and collect detached backing sessions that will be retired after the room update commits.
           const nextWorkspaceCheck =
