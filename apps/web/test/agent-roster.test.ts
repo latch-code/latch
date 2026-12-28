@@ -18,6 +18,7 @@ import {
 import { externalTopics, groupExternalTopics } from '../src/agents/ExternalMessages.tsx'
 import { conversationRows, indexConversations } from '../src/agents/externalNavigation.ts'
 import { AgentsSpaceList, currentAgent, faceState, hasChatDraft, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
+import { buildRemoteFeedItems, RemoteUnifiedRow } from '../src/agents/ComputerAgents.tsx'
 import { delegatedAttention, delegatedPrompt } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData, todayBrief } from '../src/agents/AgentsHome.tsx'
 import { agentSnapshot } from './agentSnapshot.ts'
@@ -831,6 +832,29 @@ describe('what the rows draw', () => {
       expect(menu).not.toContain('协作')
     },
   )
+
+  it('has the same one 任务 for an Agent on another computer, by the name every version of its page knows', async () => {
+    const hostId = 'b'.repeat(52)
+    const agents = [{ id: 'agt_far', name: 'Builder', available: true, status: 'idle' as const }]
+    const [item] = buildRemoteFeedItems([{ hostId, name: 'Mini', local: false, state: 'online', agents }], [], [], {}, '', undefined)
+    const onNavigate = vi.fn()
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const mount = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(mount)
+    try {
+      const actions = { onNavigate, onManage: () => {}, onTogglePin: () => {} }
+      await act(async () => root.render(createElement(RemoteUnifiedRow, { item: item!, active: false, now: 0, ...actions })))
+      const items = [...mount.querySelectorAll<HTMLElement>('[role="menu"] [data-label]')]
+      expect(items.map(entry => entry.dataset.label)).toEqual(['置顶', '主页', '任务', '记忆', '设置', '管理电脑连接…'])
+      await act(async () => items[2]!.click())
+      // 任务 there holds both halves; an earlier version opens its tasks, with the tab for the other list beside them.
+      expect(onNavigate).toHaveBeenCalledExactlyOnceWith(hostId, { kind: 'agent', agentId: 'agt_far', tab: 'code' })
+    } finally {
+      await act(async () => root.unmount())
+      mount.remove()
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('offers row settings and deletion for every visible Agent, a kept 通用 too, and none on view-only menus', async () => {
     // 通用 is not built in: the roster draws it only where the Host still has that Agent, as one of them.

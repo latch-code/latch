@@ -22,6 +22,7 @@ import { defineCopy } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
+import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { countsUnread, formatImTime, UNIFIED_COPY, type UnifiedChatItem } from './unifiedFeed.ts'
 
 const COPY = defineCopy(
@@ -256,7 +257,8 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
     ? (
         [
           ['home', COPY.home, OverviewGlyph],
-          ['code', COPY.code, CodeGlyph],
+          // One item for both halves of 「任务」, as in this computer's own rows; an earlier version's page has a tab for each.
+          ['code', AGENT_SPACE_COPY.codeSessions, CodeGlyph],
           ['memory', COPY.memory, BookOpen],
           ['settings', COPY.settings, SettingsGlyph],
         ] as const
