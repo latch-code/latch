@@ -1045,6 +1045,67 @@ describe('the topic header', () => {
     expect(html).not.toMatch(/standard|Harness|模型/u)
   })
 
+  it('keeps the quiet facts in the profile, and says on the way in that they are there', () => {
+    const wake = { source: 'github', kind: 'ci', repo: 'example/docs', url: 'https://github.com/example/docs/actions' } as const
+    const chat = topic('m1', 'man', 9, { wake })
+    const smart = [agent('man', '小满', { canDispatchCode: true })]
+    const daily = { id: 'daily', customAgentId: 'man', enabled: true, schedule: { kind: 'daily', time: '09:30' } }
+    const quiet = {
+      snapshot: { ...snapshot([chat], smart), device, automations: [daily] },
+      catalog: {
+        features: { automations: true, agentMentions: true },
+        harnesses: [{ id: 'standard', skills: true, status: 'ready', modes: ['agent'] }],
+      },
+      current: { summary: chat, messages: [] },
+    }
+    const html = frame(quiet as never)
+    const hint = html.match(/<span class="agent-frame-about">([^<]*)<\/span>/u)?.[1]
+    expect(hint).toContain('熟活直接做')
+    expect(hint).toContain('09:30')
+    expect(hint).toContain('由 GitHub 事件开始 · example/docs CI')
+    // At rest the one word says nobody pressed for this. The link, the schedule and the level are not in the row.
+    expect(html).toMatch(/class="agent-frame-actions"><span class="ui-status-word"[^>]*>由 GitHub 事件开始/u)
+    for (const gone of ['agent-dispatch-note', 'agent-wake-chip', 'agent-schedule-chip', '查看本次依据']) expect(html).not.toContain(gone)
+    // A phone's second line says it in full.
+    expect(frame({ ...quiet, phone: true } as never)).toContain('class="agent-frame-topic">由 GitHub 事件开始 · example/docs CI')
+    // Work under way is the word instead: there is only ever one.
+    const busy = { ...chat, status: 'running', live: live('command') } as TaskSummary
+    const running = frame({
+      ...quiet,
+      snapshot: { ...quiet.snapshot, ...snapshot([busy], smart) },
+      current: { summary: busy, messages: [] },
+    } as never)
+    expect(said(running)).toHaveLength(1)
+    expect(running.match(/class="agent-frame-actions">.*?由 GitHub 事件开始/u)).toBeNull()
+  })
+
+  it('keeps the amber mark of work it dispatches unasked in the header on every width', () => {
+    const free = [agent('man', '小满', { canDispatchCode: true, dispatchPreferences: { mode: 'defaults' } })]
+    const extra = {
+      snapshot: { ...snapshot([topic('m1', 'man', 9)], free), device, automations: [] },
+      catalog: {
+        features: { agentMentions: true },
+        harnesses: [{ id: 'standard', skills: true, status: 'ready', modes: ['agent'] }],
+      },
+    }
+    for (const phone of [false, true]) {
+      const html = frame({ ...extra, phone } as never)
+      expect(html).toContain('agent-dispatch-note agent-boundary-trigger is-warn')
+      expect(html).toContain('<span class="agent-dispatch-note-words">派活不先问你</span>')
+      expect(html).not.toContain('agent-frame-about')
+    }
+  })
+
+  it('leaves a deleted Agent’s topic its way out, since there is no profile to hold it', () => {
+    const wake = { source: 'github', kind: 'ci', repo: 'example/docs', url: 'https://github.com/example/docs/actions' } as const
+    const chat = topic('m1', 'man', 9, { wake })
+    for (const phone of [false, true]) {
+      const html = frame({ snapshot: { ...snapshot([chat], []), device, automations: [] }, current: { summary: chat }, phone } as never, [])
+      expect(html).toContain('agent-wake-chip')
+      expect(html).toContain('href="https://github.com/example/docs/actions')
+    }
+  })
+
   it('says 不可用 with the reason and a way to repair for an Agent whose Harness is missing or too old', () => {
     const old = [agent('man', '小满', { available: false, unavailableReason: 'OpenCode 需要 1.2 或更高版本' })]
     const idle = { snapshot: { ...snapshot([topic('m1', 'man', 9)], old), device, automations: [] } }

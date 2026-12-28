@@ -6,7 +6,9 @@ import {
   escapeSecurityText,
   fallbackMatrixIcon,
   looksSecret,
+  supportsDelegation,
   type AgentAvatar,
+  type CustomAgentSummary,
   type HarnessInfo,
   type HelperAbility,
   type HelperCard,
@@ -16,9 +18,20 @@ import {
 import { builtinHarness, harnessName } from '../composerChoice.ts'
 import { currentLocale, defineCopy } from '../core/i18n.ts'
 import { MODE_COPY, type Brief } from '../core/securityCopy.ts'
+import { dispatchMark, type DispatchMark } from './dispatchLevels.ts'
 import { agentHarnesses } from './model.ts'
 
-export { supportsDelegation } from '@latch-code/protocol'
+export { supportsDelegation }
+
+/** The mark of an Agent that can start code work now with no card first: the switch is on, its Harness has the tools. */
+export function agentDispatchMark(
+  agent: CustomAgentSummary | undefined,
+  catalog: HostCatalog | null | undefined,
+): DispatchMark | undefined {
+  if (!agent?.canDispatchCode || agent.workComputer || !catalog?.features?.agentMentions) return undefined
+  const harness = catalog.harnesses.find(item => item.id === agent.harnessId)
+  return supportsDelegation(agent.mode, agent.harnessId, harness?.skills) ? dispatchMark(agent.dispatchPreferences) : undefined
+}
 
 /**
  * 「用哪个 Harness 运行」: each ready Harness that can take an Agent is a candidate, Latch 内置 first. A card says only

@@ -2535,7 +2535,6 @@ export function useShellLayout({
   })
   /** Restore focus to the matching control when available, including after a change of viewport. */
   const closeProfile = useStableCallback(() => {
-    const evidenceWasOpen = profileShown?.section === 'evidence'
     fileFromProfile.current = null
     setProfile(null)
     if (!phone && route.entry === 'sessions') {
@@ -2548,12 +2547,7 @@ export function useShellLayout({
     }
     const back = panelReturn.current
     panelReturn.current = null
-    returnFocus(
-      () =>
-        (back?.isConnected ? back : undefined)
-        ?? (evidenceWasOpen ? visibleProfileButton('button[data-agent-evidence]') : undefined)
-        ?? visibleProfileButton('button.agent-frame-who'),
-    )
+    returnFocus(() => (back?.isConnected ? back : undefined) ?? visibleProfileButton('button.agent-frame-who'))
   })
   const toggleProfile = useStableCallback((owner: string) => {
     if (profileShown) {

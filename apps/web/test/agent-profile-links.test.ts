@@ -128,6 +128,31 @@ describe('the profile drawer’s ways out', () => {
   const press = async (text: string) =>
     act(async () => [...host.querySelectorAll('button')].find(item => item.textContent === text)!.click())
 
+  it('holds what the header no longer does: how far it dispatches, and what started the open topic', async () => {
+    const wake = { source: 'github', kind: 'ci', repo: 'example/docs', url: 'https://github.com/example/docs/actions' }
+    const facts = () => host.querySelector('[aria-label="关于这段对话"]')
+    const shell = shellOf(
+      {
+        route: { entry: 'sessions' },
+        selectedId: 'm1',
+        current: { summary: { id: 'm1', status: 'idle', agent: { customAgentId: 'agt_1' }, wake }, messages: [] },
+      },
+      { canDispatchCode: true },
+    )
+    await show(shell)
+    expect(facts()?.querySelector('a')?.getAttribute('href')).toContain('https://github.com/example/docs/actions')
+    expect(facts()?.querySelector('a')?.getAttribute('aria-label')).toBe('由 GitHub 事件开始：在 GitHub 打开 example/docs CI')
+    expect(facts()?.querySelector('.agent-dispatch-note')?.textContent).toContain('熟活直接做')
+    // A topic of somebody else, or an Agent that asks first every time, has nothing to add.
+    await show(
+      shellOf(
+        { route: { entry: 'sessions' }, current: { summary: { id: 'm2', status: 'idle', agent: { customAgentId: 'agt_2' }, wake } } },
+        { canDispatchCode: true, dispatchPreferences: { mode: 'always' } },
+      ),
+    )
+    expect(facts()).toBeNull()
+  })
+
   it('names the four places an Agent has, once each, and marks the one shown', async () => {
     const shell = shellOf()
     await show(shell)

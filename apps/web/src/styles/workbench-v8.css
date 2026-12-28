@@ -1491,63 +1491,18 @@ button.overview-agent-line:hover {
   background: var(--amber-soft);
   color: var(--amber);
 }
-.agent-frame:not([data-phone]) .agent-boundary-trigger.is-neutral:not([data-icon-only]).ui-button {
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-}
-@media (hover: hover) {
-  .agent-frame:not([data-phone]) .agent-boundary-trigger.is-neutral:not([data-icon-only]).ui-button:hover {
-    border-color: var(--line-strong);
-    background: var(--hover);
-    color: var(--ink);
-  }
-}
 .agent-frame:not([data-phone]) .agent-boundary-trigger[data-icon-only].ui-button {
   width: 24px;
   padding-inline: 0;
   border-radius: var(--r-full);
 }
 /* Graceful degradation based on actual topbar width: keeps a single crisp 52px row across desktop sizes. */
-@container agent-topbar (max-width: 840px) {
-  .agent-frame:not([data-phone]) .agent-dispatch-note.is-neutral > .agent-dispatch-note-words {
-    display: none;
-  }
-  .agent-frame:not([data-phone]) .agent-dispatch-note.is-neutral.ui-button {
-    width: 24px;
-    padding-inline: 0;
-  }
-}
 @container agent-topbar (max-width: 790px) {
   .agent-frame:not([data-phone]) .agent-frame-duty {
     display: none;
   }
   .agent-frame:not([data-phone]) .agent-frame-who {
     max-width: min(220px, 40cqi);
-  }
-}
-@container agent-topbar (max-width: 720px) {
-  .agent-frame:not([data-phone]):has(.agent-schedule-chip, .agent-wake-chip) {
-    flex-wrap: wrap;
-    row-gap: var(--sp-6);
-    padding-block: var(--sp-6);
-  }
-  .agent-frame:not([data-phone]):has(.agent-schedule-chip, .agent-wake-chip) .agent-frame-who {
-    max-width: 100%;
-  }
-  .agent-frame:not([data-phone]):has(.agent-schedule-chip, .agent-wake-chip) .agent-schedule-chip.ui-button {
-    flex: none;
-    max-width: none;
-  }
-  .agent-frame:not([data-phone]):has(.agent-schedule-chip, .agent-wake-chip) .agent-frame-actions {
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-    max-width: 100%;
-    margin-inline-start: 0;
-  }
-  .workspace .topbar.topbar-frame:not([data-phone]) .topbar-title:has(.agent-schedule-chip, .agent-wake-chip) + .topbar-actions {
-    align-self: flex-start;
-    margin-top: var(--sp-12);
   }
 }
 @container agent-topbar (max-width: 580px) {
@@ -1558,10 +1513,6 @@ button.overview-agent-line:hover {
   }
   .agent-frame:not([data-phone]) .agent-frame-who {
     max-width: 100%;
-  }
-  .agent-frame:not([data-phone]) .agent-schedule-chip.ui-button {
-    flex: none;
-    max-width: none;
   }
   .agent-frame:not([data-phone]) .agent-frame-actions {
     flex: 0 1 auto;

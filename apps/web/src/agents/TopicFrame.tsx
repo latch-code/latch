@@ -1,18 +1,5 @@
 import { useEffect, useMemo, type ReactNode } from 'react'
-import {
-  Button,
-  ButtonLink,
-  Count,
-  ExternalGlyph,
-  Icon,
-  IconButton,
-  MessageGlyph,
-  OverviewGlyph,
-  ScheduleGlyph,
-  SegmentedControl,
-  StatusWord,
-} from '@latch-code/ui'
-import { BookOpen } from 'lucide-react'
+import { Button, Count, IconButton, MessageGlyph, OverviewGlyph, SegmentedControl, StatusWord } from '@latch-code/ui'
 import { canReviewSessions } from './collaboration/evidence.ts'
 import { needsYouCount } from '../core/needsYou.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -26,13 +13,12 @@ import { AgentFrame } from './AgentFrame.tsx'
 import { personalChat } from './chat.ts'
 import { draftPermission, permissionView } from '../composer/permission.ts'
 import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, readsAgents, scheduleWords, sessionAgent } from './model.ts'
-import { ActivityWord, DispatchNote, IsolationNote, PermissionNote, Unavailable } from './parts.tsx'
+import { ActivityWord, DispatchNote, IsolationNote, PermissionNote, Unavailable, WakeSource } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { dispatchMark } from './dispatchLevels.ts'
-import { supportsDelegation } from './helpers.ts'
+import { agentDispatchMark } from './helpers.ts'
 import { agentWork } from './workbench.ts'
 import { reachesHost, unreachableWords } from './connection.ts'
 import { wakeChip } from './wakes.ts'
@@ -44,7 +30,8 @@ const COPY = defineCopy(
     viewOnly: '这台设备只能查看',
     afterTurn: '这一轮结束后可用',
     confirmingOptions: '正在确认对话选项',
-    evidence: '查看本次依据',
+    inProfile: (facts: string) => `资料里还有：${facts}`,
+    evidence: '本次依据',
     viewSwitch: '视图切换',
     chatTab: '对话',
     homeTab: '主页',
@@ -55,7 +42,8 @@ const COPY = defineCopy(
     viewOnly: 'This device is read only',
     afterTurn: 'Available after this turn',
     confirmingOptions: 'Confirming chat options',
-    evidence: 'Show sources for this turn',
+    inProfile: (facts: string) => `Also in the profile: ${facts}`,
+    evidence: 'Sources',
     viewSwitch: 'Switch view',
     chatTab: 'Chat',
     homeTab: 'Home',
@@ -187,13 +175,7 @@ export function TopicFrame({
   ) : null
   const unavailable = !word && found && !found.available ? <Unavailable reason={found.unavailableReason} onRepair={repair} /> : undefined
   const canReadProfile = readsAgents(snapshot) && access.scopes.has('view') && !gone
-  // Only for an Agent that can start code work now: the switch is on and its Harness takes the dispatch tools.
-  const dispatchesCode =
-    found?.canDispatchCode
-    && !found.workComputer
-    && shell.catalog?.features?.agentMentions
-    && supportsDelegation(found.mode, found.harnessId, freshHarness?.skills)
-  const dispatches = dispatchesCode ? dispatchMark(found?.dispatchPreferences) : undefined
+  const dispatches = agentDispatchMark(found, shell.catalog)
   const permission = note ? (
     <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} panel={topicPanel} />
   ) : boundary ? (
@@ -211,54 +193,49 @@ export function TopicFrame({
       : !found?.workComputer && shell.route.entry === 'agents' && agentPageTab(shell.route.myAgent) === 'tasks'
         ? 'tasks'
         : 'home'
-  const evidenceOpen = shell.profileShown?.section === 'evidence'
-  // A topic GitHub started says so beside its title, with the way out to what woke it.
+  // Nobody pressed for a topic an event started, so at rest that is the header's word. Its link is in the profile, or
+  // here for an Agent that has none any more.
   const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
-  const wakeSource = woken?.href ? (
-    <ButtonLink
-      variant="ghost"
-      size="sm"
-      className="agent-wake-chip"
-      href={woken.href}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={woken.open}
-      aria-label={woken.open}>
-      <span className="agent-wake-words">{woken.words}</span>
-      <span className="agent-wake-thing">{woken.thing}</span>
-      <Icon icon={ExternalGlyph} size={phone ? 16 : 12} />
-    </ButtonLink>
-  ) : woken ? (
-    <span className="agent-wake-chip" title={woken.line}>
-      <span className="agent-wake-words">{woken.words}</span>
-      <span className="agent-wake-thing">{woken.thing}</span>
-    </span>
-  ) : null
+  const orphanSource = woken && !canReadProfile ? <WakeSource chip={woken} phone={phone} /> : null
+  const started = woken && !orphanSource && !phone && !unavailable ? <StatusWord tone="neutral">{woken.words}</StatusWord> : undefined
+  // Quiet facts of the conversation are one press away in the profile, and the way in says which there are.
+  const inProfile = canReadProfile
+    ? [
+        dispatches?.tone === 'neutral' && dispatches.words,
+        shell.catalog?.features?.automations
+          && schedules.length > 0
+          && (schedules.length === 1 && schedules[0]!.enabled ? scheduleWords(schedules[0]!.schedule) : COPY.schedules(schedules.length)),
+        woken?.line,
+        viewMode === 'chat' && current !== null && !external && !found?.workComputer && canReviewSessions(snapshot) && COPY.evidence,
+      ].filter(Boolean)
+    : []
   return (
     <AgentFrame
       name={name}
       duty={found ? dutyLine(found) : undefined}
       avatar={found?.avatar ?? 'unknown'}
       state={frozen !== null && (state === 'running' || state === 'waiting') ? 'idle' : state}
-      word={word}
+      word={word ?? started}
       unavailable={unavailable}
       note={
-        dispatches || (phone && wakeSource) ? (
+        // Work it dispatches without asking stays said here on every width. A quieter level is in the profile.
+        dispatches?.tone === 'warn' || (phone && orphanSource) ? (
           <>
             {permission}
-            {dispatches && (
+            {dispatches?.tone === 'warn' && (
               <DispatchNote mark={dispatches} onSettings={canReadProfile ? () => shell.openProfile(owner, 'dispatch') : undefined} />
             )}
-            {phone && wakeSource}
+            {phone && orphanSource}
           </>
         ) : (
           permission
         )
       }
-      topic={external ? undefined : title}
+      about={inProfile.length ? COPY.inProfile(inProfile.join(' · ')) : undefined}
+      topic={external ? undefined : (woken?.line ?? title)}
       phone={phone}
-      profileOpen={shell.profileShown !== null && !evidenceOpen}
-      onProfile={canReadProfile ? () => (evidenceOpen ? shell.openProfile(owner) : shell.toggleProfile(owner)) : undefined}
+      profileOpen={shell.profileShown !== null}
+      onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
       actions={
         <>
           {external && canReadProfile && !phone && (
@@ -295,16 +272,6 @@ export function TopicFrame({
               }}
             />
           )}
-          {canReadProfile && !phone && !external && viewMode === 'chat' && !found?.workComputer && canReviewSessions(snapshot) && (
-            <IconButton
-              icon={BookOpen}
-              size="sm"
-              label={COPY.evidence}
-              data-agent-evidence=""
-              pressed={evidenceOpen}
-              onClick={() => (evidenceOpen ? shell.closeProfile() : shell.openProfile(owner, 'evidence'))}
-            />
-          )}
           {canReadProfile && phone && (
             <span className="agent-view-toggle-phone" data-attention={needsYou > 0 && viewMode === 'chat' ? '' : undefined}>
               <IconButton
@@ -315,19 +282,7 @@ export function TopicFrame({
               />
             </span>
           )}
-          {canReadProfile && !phone && shell.catalog?.features?.automations && schedules.length > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="agent-schedule-chip"
-              icon={ScheduleGlyph}
-              onClick={() => shell.openMyAgent({ id: owner, tab: 'schedules' })}>
-              <span className="agent-schedule-words">
-                {schedules.length === 1 && schedules[0].enabled ? scheduleWords(schedules[0].schedule) : COPY.schedules(schedules.length)}
-              </span>
-            </Button>
-          )}
-          {!phone && wakeSource}
+          {!phone && orphanSource}
           {actions}
         </>
       }

@@ -1,8 +1,11 @@
 import { useState } from 'react'
 import {
   Button,
+  ButtonLink,
   CodeGlyph,
+  ExternalGlyph,
   Hint,
+  Icon,
   ICON_STROKE,
   Popover,
   StatusWord,
@@ -24,6 +27,7 @@ import type { AvatarState } from './avatarFace.ts'
 import type { DispatchMark } from './dispatchLevels.ts'
 import { isolationBrief } from './helpers.ts'
 import { ACTIVITY_WORDS } from './model.ts'
+import type { WakeChip } from './wakes.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 
 const COPY = defineCopy(
@@ -213,9 +217,9 @@ function DispatchNoteDetail({ mark, onSettings }: { mark: DispatchMark; onSettin
 }
 
 /**
- * How far the Agent goes on code work without a task card first (agents/dispatchLevels.ts), beside its permission
- * note: 「派活不先问你」 amber with its words on every width, 「熟活直接派」 neutral, whose words give way to its glyph on a
- * phone's frame (agents.css). What the level does, and what always stays a person's press, is behind it.
+ * How far the Agent goes on code work without a task card first (agents/dispatchLevels.ts): 「派活不先问你」 amber, beside
+ * its permission note in the header on every width; 「熟活直接做」 neutral, in the profile only. What the level does, and
+ * what always stays a person's press, is behind it.
  */
 export function DispatchNote({ mark, onSettings }: { mark: DispatchMark; onSettings?: (() => void) | undefined }) {
   const warn = mark.tone === 'warn'
@@ -239,6 +243,34 @@ export function DispatchNote({ mark, onSettings }: { mark: DispatchMark; onSetti
       )}>
       <DispatchNoteDetail mark={mark} onSettings={onSettings} />
     </Popover>
+  )
+}
+
+/** What GitHub event started a topic, with the way out to it where the Host's own fields still make up the address. */
+export function WakeSource({ chip, phone = false }: { chip: WakeChip; phone?: boolean }) {
+  const words = (
+    <>
+      <span className="agent-wake-words">{chip.words}</span>
+      <span className="agent-wake-thing">{chip.thing}</span>
+    </>
+  )
+  return chip.href ? (
+    <ButtonLink
+      variant="ghost"
+      size="sm"
+      className="agent-wake-chip"
+      href={chip.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={chip.open}
+      aria-label={chip.open}>
+      {words}
+      <Icon icon={ExternalGlyph} size={phone ? 16 : 12} />
+    </ButtonLink>
+  ) : (
+    <span className="agent-wake-chip" title={chip.line}>
+      {words}
+    </span>
   )
 }
 

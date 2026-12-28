@@ -21,8 +21,11 @@ export function AgentFrame({
   actions,
   phone = false,
   duty,
+  about,
 }: {
   duty?: string
+  /** What the profile says of this conversation and the header does not. Its tooltip is the button's description too. */
+  about?: string | undefined
   name: string
   avatar: AgentAvatarValue | 'unknown'
   state: AvatarState
@@ -57,7 +60,19 @@ export function AgentFrame({
   return (
     <div className="agent-frame" data-phone={phone ? '' : undefined}>
       {onProfile ? (
-        <Tooltip content={profileOpen ? AGENT_SPACE_COPY.closeProfile : AGENT_SPACE_COPY.profileHint} side="bottom">
+        <Tooltip
+          content={
+            profileOpen ? (
+              AGENT_SPACE_COPY.closeProfile
+            ) : about ? (
+              <>
+                {AGENT_SPACE_COPY.profileHint} <span className="agent-frame-about">{about}</span>
+              </>
+            ) : (
+              AGENT_SPACE_COPY.profileHint
+            )
+          }
+          side="bottom">
           <button
             type="button"
             className="agent-frame-who"

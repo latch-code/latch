@@ -2895,18 +2895,6 @@
   .agent-dispatch-note-detail > p {
     margin: 0;
   }
-  /*
- * A phone's frame has no room for the neutral words: the glyph stays, the words are its title and its popover. The
- * amber mark keeps its words on every width.
- */
-  @media (max-width: 767px) {
-    .agent-dispatch-note.is-neutral > .agent-dispatch-note-words {
-      display: none;
-    }
-    .agent-dispatch-note.is-neutral.ui-button {
-      padding-inline: var(--sp-4);
-    }
-  }
   @media (max-width: 767px) {
     .agent-frame[data-phone]:has(.agent-frame-notices[data-unavailable], .agent-boundary-trigger.is-warn, .agent-wake-chip) {
       display: grid;
@@ -3306,19 +3294,27 @@
     }
   }
 
-  /* On larger screens the chip shares a single header row. */
-  .agent-schedule-chip.ui-button {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 168px;
+  .agent-frame-about {
+    display: block;
   }
-  .agent-schedule-words {
+  .agent-profile-facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-4) var(--sp-8);
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
-  /* On phones keep the repository beside the permission notice, leaving the owner's row intact. */
+  .agent-profile-facts > li {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .agent-profile[data-phone] .agent-profile-facts .ui-button {
+    min-height: max(44px, var(--touch));
+  }
+  /* An Agent without a profile keeps the repository beside the permission notice, leaving the owner's row intact. */
   .agent-wake-chip {
     display: inline-flex;
     flex: 0 1 auto;
