@@ -780,7 +780,7 @@ it('keeps the links under this Mac’s open project in the classic list while an
     const current = () => [...shelf().querySelectorAll('[aria-current="page"]')].map(row => row.className)
     await press(button(mac(), '打开项目 mac的项目'))
     const open = rows()
-    expect(open).toContain('项目总览')
+    expect(open).toContain('打开项目')
     expect(current()).toHaveLength(1)
     await goToB()
     expect([onStage(), rows(), current()]).toEqual(['bravo', open, []])
@@ -792,7 +792,7 @@ it('keeps the links under this Mac’s open project in the classic list while an
     // 插件市场 over that page takes its links from the list; they stay away while it gives way.
     await press(button(mac().querySelector('.sidebar')!, '插件市场'))
     const covered = rows()
-    expect(covered).not.toContain('项目总览')
+    expect(covered).not.toContain('打开项目')
     await act(async () => navigate(B))
     await settle()
     expect([onStage(), rows()]).toEqual(['bravo', covered])

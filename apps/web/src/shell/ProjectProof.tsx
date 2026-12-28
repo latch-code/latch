@@ -26,7 +26,7 @@ import '../styles/lazy/project-proof.css'
 
 const COPY = defineCopy(
   {
-    heading: '交付验收',
+    heading: '验收',
     decisionMatched: '交回轮次包含当前决定',
     decisionInherited: (versions: string) => '本次返工沿用退回版本 ' + versions + ' 的决定',
     settled: '执行会话已交回完整答复',
@@ -55,7 +55,7 @@ const COPY = defineCopy(
     checking: '已发起核查，结果交回后还需你确认。',
     reviewer: '选择与执行者不同的核查人',
     scope: '会把当前轮次的要求、回复和变更交给所选核查人，只请求核实证据。不会自动验收。',
-    none: '没有可用的独立核查人。请先添加另一位同事或启用其他执行器。',
+    none: '没有可用的独立核查人。请先添加另一位同事或启用其他 Harness。',
     verify: '请核对原会话与核查意见。核查人须明确说明验证依据，缺少依据或文件已变化时需重新补证。',
     rework: '退回修改',
     reason: '退回意见',
@@ -74,7 +74,7 @@ const COPY = defineCopy(
     confirmReturn: '确认退回',
   },
   {
-    heading: 'Delivery review',
+    heading: 'Review',
     decisionMatched: 'Source turns include the current decision',
     decisionInherited: (versions: string) => 'Rework keeps the decision from returned ' + versions,
     settled: 'Source replies are complete',

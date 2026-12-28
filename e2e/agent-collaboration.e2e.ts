@@ -1164,7 +1164,7 @@ it('pins the inspected session when another member needs approval and opens the 
 
 async function openReview(page: Page, itemId: string) {
   await openProjectItem(page, itemId)
-  const review = button(page, '查看结果并验收')
+  const review = button(page, '查看验收')
   await review.click()
   const dialog = page.locator('.collab-dialog')
   const confirm = button(dialog, '确认完成')
@@ -1470,7 +1470,7 @@ it('rechecks each project result when it changes, then reconciles a lost complet
       const result = await owner.json<{ item: { reviewed: { count: number }; closedAt: string } }>(target)
       expect(result.item.reviewed.count).toBe(2)
       expect(result.item.closedAt).toBeTruthy()
-      await page.getByText('已验收', { exact: true }).waitFor()
+      await page.locator('.collab-line').getByText('已验收', { exact: true }).waitFor()
       await themes(page, 'closed')
     } catch (error) {
       await capture(page, 'last-review').catch(() => {})

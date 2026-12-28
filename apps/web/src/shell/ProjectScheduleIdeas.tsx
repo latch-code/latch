@@ -18,7 +18,6 @@ const COPY = defineCopy(
     handoffText:
       '只读查看本项目近七天的本地提交和未提交改动。为下一位接手者列出已完成的内容、未解决的问题、相关文件和建议的第一步。没有依据的状态标为待确认。不要改文件、执行项目脚本或对外发送。',
     scope: '每次在项目里开独立会话，不会自动读取其他会话。示例里的只读要求不会改变 Agent 的实际权限。',
-    clock: '电脑时间',
     manual: '保存为关闭，需手动运行',
   },
   {
@@ -36,7 +35,6 @@ const COPY = defineCopy(
       'Review the last seven days of local commits and uncommitted project changes. List completed work, open questions, relevant files and the next step for a teammate. Flag anything unverified. Do not edit files, run project scripts or send anything externally.',
     scope:
       'Each run starts a separate project session without automatically reading other sessions. Read-only instructions in examples do not change agent permissions.',
-    clock: 'Computer time',
     manual: 'Saved off. Run manually.',
   },
 )
@@ -112,19 +110,11 @@ export function ProjectScheduleIdeas({
   )
 }
 
-export function ProjectScheduleSummary({
-  draft,
-  manual,
-  timezone,
-}: {
-  draft: ScheduleDraft
-  manual: boolean
-  timezone: string | undefined
-}) {
-  if (!draft.prompt.trim() || !draft.name.trim()) return null
+export function ProjectScheduleSummary({ draft, manual }: { draft: ScheduleDraft; manual: boolean }) {
+  if (!manual || !draft.prompt.trim() || !draft.name.trim()) return null
   return (
     <p className="pj-routine-summary" role="status">
-      {manual ? COPY.manual : [scheduleWords(scheduleOf(draft)), timezone ?? COPY.clock].join(' · ')}
+      {COPY.manual}
     </p>
   )
 }

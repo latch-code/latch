@@ -143,11 +143,20 @@
     gap: var(--sp-4);
     font-size: var(--fs-caption);
     color: var(--muted);
+    /* It takes only room nothing else needs: at zero width its margin gives back the row's gap as well. */
+    flex: 0 9999 auto;
+    min-width: 0;
     max-width: 160px;
-    padding-inline: var(--sp-4);
+    overflow: hidden;
+    margin-inline: auto calc(-1 * var(--sp-6));
+  }
+  .pj-host > span {
+    padding-inline-end: var(--sp-10);
+  }
+  .pj-host + .pj-head-tools {
+    margin-left: 0;
   }
   .pj-assignee,
-  .pj-dispatch-label,
   .pj-context button,
   .pj-tabs button,
   .pj-person,
@@ -177,18 +186,6 @@
     font-weight: 500;
     flex: 0 1 auto;
     max-width: 210px;
-  }
-  .pj-assignee .pj-compact-dispatch {
-    display: none;
-    color: var(--amber);
-    font-size: var(--fs-meta);
-    line-height: var(--lh-caption);
-    font-weight: 500;
-  }
-  .pj-assignee small {
-    font-family: var(--mono);
-    font-size: var(--fs-caption);
-    color: var(--muted);
   }
   .pj-assignee:hover,
   .pj-person:hover,
@@ -231,11 +228,6 @@
   .pj-direct [data-project-direct] .home-headline-project {
     display: inline;
     margin-inline: 0;
-    overflow-wrap: anywhere;
-  }
-  .pj-direct .home-headline-sub {
-    white-space: normal;
-    text-wrap: balance;
     overflow-wrap: anywhere;
   }
   /* Both heads start under the title row. One height keeps their rules on one line at every width. */
@@ -476,7 +468,6 @@
   .pj-tabs [aria-pressed='true'] {
     background: var(--sunken);
     color: var(--ink);
-    font-weight: 600;
   }
   .pj-panel-head > .pj-tabs [aria-pressed='true'] {
     background: var(--press);
@@ -1495,6 +1486,9 @@
   .pj-person strong {
     font-weight: 500;
   }
+  .pj-person[data-off] strong {
+    color: var(--muted);
+  }
   .pj-create {
     border: 1px dashed var(--line-strong);
   }
@@ -1553,10 +1547,16 @@
     flex-wrap: wrap;
   }
   .pj-option label,
-  .pj-option span {
+  .pj-option > span {
     display: flex;
     align-items: center;
     gap: var(--sp-6);
+  }
+  /* The name of a setting, which also explains it: it reads as the other rows do. */
+  .pj-option > .ui-hint {
+    color: inherit;
+    font-size: inherit;
+    line-height: inherit;
   }
   .pj-option input {
     accent-color: var(--accent);
@@ -1647,22 +1647,11 @@
     resize: vertical;
   }
   @container pj-title (max-width:690px) {
-    .pj-assignee:has(.pj-assignee-mode) {
-      min-height: 42px;
-      flex-shrink: 0;
-      max-width: 164px;
-    }
-    .pj-assignee .pj-compact-dispatch {
-      display: block;
-    }
-    .pj-assignee-mode + small,
-    .pj-dispatch-label,
     .pj-head .project-summary-trigger {
       display: none;
     }
     .pj-host {
       max-width: 120px;
-      flex: 0 1 auto;
     }
   }
   @container pj-title (max-width:480px) {
@@ -1675,12 +1664,6 @@
       font-size: var(--fs-caption);
       padding-inline: var(--sp-6);
       max-width: 136px;
-    }
-    .pj-head .pj-assignee small {
-      display: none;
-    }
-    .pj-assignee:has(.pj-assignee-mode) {
-      max-width: 142px;
     }
   }
   @container pj-panel (max-width:424px) {
@@ -1745,17 +1728,12 @@
     .pj-name {
       gap: var(--sp-4);
     }
-    .pj-assignee:has(.pj-assignee-mode) {
-      flex-shrink: 0;
-    }
-    .pj-assignee .pj-compact-dispatch {
-      display: block;
-    }
     .pj-host,
-    .pj-head .pj-assignee small,
-    .pj-dispatch-label,
     .pj-name > svg {
       display: none;
+    }
+    .pj-host + .pj-head-tools {
+      margin-left: auto;
     }
     .pj-head .pj-assign,
     .pj-assignee {

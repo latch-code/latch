@@ -14,12 +14,10 @@ import { ReviewedAction } from '../agents/collaboration/ReviewedAction.tsx'
 import { sourceVersion, sourceCurrent } from '../agents/collaboration/evidence.ts'
 import { projectTimeStamp } from '../agents/projectWork.ts'
 import { findAgent } from '../agents/model.ts'
-import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { errorMessage } from '../core/api.ts'
-import { projectName } from '../projects.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import type { ProjectController } from './useProjectController.ts'
 import { postLedger, projectPath, type LedgerController } from './useProjectLedger.ts'
@@ -29,18 +27,16 @@ import { ProjectProofSummary } from './ProjectProof.tsx'
 import '../styles/lazy/project-ledger.css'
 const C = defineCopy(
   {
-    overview: '项目总览',
-    search: '搜索决议、待办或摘录',
+    overview: '项目记录',
+    search: '搜索决定、待办或摘录',
     moreResults: '显示更多记录',
     noResults: '没有匹配的记录。可以按编号或关键词查找。',
     discussion: '聊天室需要你确认',
     gov: '环境与治理',
     author: '我',
-    lead: '统筹',
-    noLead: '指定统筹',
     unknown: '原同事',
     materials: '项目摘录',
-    decision: '项目决议',
+    decision: '项目决定',
     pending: '待接纳提议',
     assigned: '待启动',
     unassigned: '待指派',
@@ -51,7 +47,7 @@ const C = defineCopy(
     open: '待接纳',
     proposal: '待办提议',
     tasks: '项目待办',
-    noActivity: '还没有决议或摘录。可以从会话分享一条摘要，或在项目聊天室记录决定。',
+    noActivity: '还没有决定或摘录。可以从会话摘录到项目，或在项目聊天室记录决定。',
     attach: '关联任务',
     continue: '核对执行范围',
     prepare: '加入原会话草稿',
@@ -102,15 +98,13 @@ const C = defineCopy(
     privateSource: '仅显示经确认的文字，原会话保持独立。',
   },
   {
-    overview: 'Project overview',
+    overview: 'Project records',
     search: 'Search decisions, tasks and excerpts',
     moreResults: 'Show more records',
     noResults: 'No matches. Try a record number or keyword.',
     discussion: 'A room needs your decision',
     gov: 'Governance',
     author: 'Me',
-    lead: 'Coordinator',
-    noLead: 'Assign lead',
     unknown: 'Former colleague',
     materials: 'Project excerpts',
     decision: 'Decisions',
@@ -124,7 +118,7 @@ const C = defineCopy(
     open: 'Proposed',
     proposal: 'Proposal',
     tasks: 'Project tasks',
-    noActivity: 'No decisions or excerpts yet. Share a summary from a session or record a decision in the project room.',
+    noActivity: 'No decisions or excerpts yet. Take an excerpt from a session or record a decision in the project room.',
     attach: 'Linked task',
     continue: 'Review execution scope',
     prepare: 'Add to the session draft',
@@ -204,7 +198,6 @@ export function matchesProposal(shell: ShellState, p: ProjectProposal, query: st
     .every(part => text.includes(part))
 }
 export function ProposalRow({ shell, p, show }: { shell: ShellState; p: ProjectProposal; show: (key: string) => void }) {
-  const owner = p.owner && findAgent(shell.snapshot, p.owner)
   return (
     <button type="button" className="pl-entry" data-proposal={p.id} onClick={() => show('proposal:' + p.id)}>
       {p.no ? <span className="pl-code">LT-{p.no}</span> : <Lightbulb size={16} aria-hidden />}
@@ -214,7 +207,6 @@ export function ProposalRow({ shell, p, show }: { shell: ShellState; p: ProjectP
         </strong>
         <small>{p.owner ? author(shell, p.owner) : p.external ? C.external : C.room}</small>
       </span>
-      {owner && <AgentAvatar avatar={owner.avatar} size={22} still />}
       <span
         className="pl-status"
         data-needs={p.unavailable || p.failed || p.state === 'open' || p.state === 'pending_verify' ? '' : undefined}>
@@ -755,7 +747,6 @@ export function ProjectLog({
   const focus = view?.excerpts.find(e => 'excerpt:' + e.id === selected)
   const card = decision?.workItemId ? cards.byId.get(decision.workItemId) : undefined
   const close = () => select()
-  const title = lead?.name
   const newest = waiting ?? open[0]
   const hasContent = !!(newest || decision || excerpt || room || accepted.length || ledger.error)
   if (!ledger.visible || !ledger.online || control.locked) return null
@@ -768,27 +759,14 @@ export function ProjectLog({
     close()
     show(target)
   }
-  const where = shell.catalog?.workspaces.find(w => w.id === control.id)
   return (
     <>
       <div data-project-drop="" className="pl-overview" data-compact={!hasContent ? '' : undefined}>
         <div className="pl-strip">
           <button type="button" className="pl-primary" onClick={() => select('all')}>
-            {lead ? (
-              <AgentAvatar avatar={findAgent(shell.snapshot, lead.agentId)?.avatar ?? 'unknown'} size={28} still />
-            ) : (
-              <NotebookText size={16} aria-hidden />
-            )}
+            <NotebookText size={16} aria-hidden />
             <span className="pl-grow">
-              <span>
-                {C.overview}
-                {title && (
-                  <>
-                    {' '}
-                    · {C.lead} <VisibleText text={title} />
-                  </>
-                )}
-              </span>
+              <span>{C.overview}</span>
               {hasContent && (
                 <strong>
                   <VisibleText
@@ -842,32 +820,7 @@ export function ProjectLog({
         selected && (
           <Dialog open size="lg" title={C.overview} onClose={close}>
             <div className="pl-form" data-lock="">
-              <div className="pl-line">
-                <strong>
-                  <VisibleText text={where ? projectName(where) : control.id} />
-                </strong>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    close()
-                    settings('role')
-                  }}>
-                  {lead ? (
-                    <>
-                      {C.lead} · <VisibleText text={lead.name} />
-                    </>
-                  ) : (
-                    C.noLead
-                  )}
-                </Button>
-              </div>
               {control.error && <ProjectError control={control} />}
-              {control.detail?.goal && (
-                <strong>
-                  <VisibleText text={control.detail.goal} />
-                </strong>
-              )}
               {ledger.error ? (
                 <div role="alert">
                   {ledger.error}{' '}

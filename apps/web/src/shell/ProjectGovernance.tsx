@@ -7,7 +7,7 @@ import type {
   ProjectPractice,
   WorktreeBatchRemovalResult,
 } from '@latch-code/protocol'
-import { Button, Dialog, Meter } from '@latch-code/ui'
+import { Button, Dialog, Meter, Tooltip } from '@latch-code/ui'
 import { listedAgents } from '../agents/model.ts'
 import { projectTimeStamp } from '../agents/projectWork.ts'
 import { batchRemovalWords, worktreeTierBadge } from '../components/RemoveWorktreeDialog.tsx'
@@ -29,7 +29,6 @@ const COPY = defineCopy(
     offline: '电脑已断开连接，重新连接后可核对设置。',
     reading: '正在核对项目治理设置…',
     reload: '重新读取',
-    review: '请先核对上一次操作的结果。',
     reviewOp: (label: string) => '上次「' + label + '」结果未知，请先用原请求核对。',
     retry: '原号重试',
     drop: '放弃重试',
@@ -65,7 +64,6 @@ const COPY = defineCopy(
       '启用后，仅此本机设备在团队新建的干净工作树中自动执行已核对脚本。脚本由 /bin/sh 以你的系统身份运行，可读写本机文件、使用网络。请先审阅脚本和依赖。',
     approve: '在本机确认并启用',
     disable: '停用自动执行',
-    enabled: '已核准当前版本',
     expired: '授权与当前设备、脚本或提交不匹配，已停止自动执行。',
     base: '基线提交',
     local: '需使用本机管理员设备确认。',
@@ -73,9 +71,7 @@ const COPY = defineCopy(
     blocked: '无法安全核对初始化脚本，已禁用执行。',
     fingerprint: '初始化脚本指纹',
     patrol: '项目值守',
-    quiet: '无异常时不打扰',
     paused: '已暂停',
-    on: '已启用',
     off: '已停用',
     empty: '尚未开启静默巡检。可在项目定时任务中设置。',
     manage: '查看定时任务',
@@ -87,7 +83,6 @@ const COPY = defineCopy(
     skill: '项目技能',
     who: '执行同事',
     candidate: '候选规则',
-    original: '沿用原技能',
     activeRule: '当前生效',
     rehearse: '回放五组样例',
     adopt: '仅本项目采用',
@@ -96,9 +91,9 @@ const COPY = defineCopy(
     verification: '交付复核',
     recovery: '重试安全',
     recoveryRule: '写入结果未知时先查原回执。确认未送达才沿用原请求号重试，回执过期时保留草稿。',
-    verificationRule: '交回前记录补丁、决议和测试输出。版本不同、自己复核或缺证据时，保持待复核。',
+    verificationRule: '交回前记录补丁、决定和测试输出。版本不同、自己复核或缺证据时，保持待复核。',
     recoveryCases: '已送达、状态未知、未送达、回执过期、请求号已变化',
-    verificationCases: '完整证据、旧补丁、旧决议、本人复核、缺少证据',
+    verificationCases: '完整证据、旧补丁、旧决定、本人复核、缺少证据',
     samples: '本地规则样例，不调用模型，不读取主对话。',
     passed: '样例通过',
     noAgent: '添加本地同事后可评估项目技能。',
@@ -112,7 +107,6 @@ const COPY = defineCopy(
     offline: 'Reconnect to review these settings.',
     reading: 'Checking project safeguards…',
     reload: 'Refresh',
-    review: 'Check the previous operation before continuing.',
     reviewOp: (label: string) => 'Outcome unknown for “' + label + '”. Check with the original request.',
     retry: 'Retry original',
     drop: 'Stop retrying',
@@ -150,7 +144,6 @@ const COPY = defineCopy(
       'Only this local device will run the approved script in fresh, clean team worktrees. It runs via /bin/sh with your user account and can access files and the network. Review the script and its dependencies first.',
     approve: 'Confirm locally and enable',
     disable: 'Disable automatic execution',
-    enabled: 'Current version approved',
     expired: 'Setup is suspended. The device, script or commit no longer matches.',
     base: 'Base commit',
     local: 'Approval requires a local admin device.',
@@ -158,9 +151,7 @@ const COPY = defineCopy(
     blocked: 'Setup script could not be verified safely. Execution is disabled.',
     fingerprint: 'Setup script fingerprint',
     patrol: 'Project watches',
-    quiet: 'Quiet when idle',
     paused: 'Paused',
-    on: 'Enabled',
     off: 'Off',
     empty: 'No quiet patrols yet. Configure one in project schedules.',
     manage: 'View schedules',
@@ -173,7 +164,6 @@ const COPY = defineCopy(
     skill: 'Project skills',
     who: 'Agent',
     candidate: 'Candidate rule',
-    original: 'Original skills',
     activeRule: 'Active',
     rehearse: 'Replay five examples',
     adopt: 'Use for this project',
@@ -392,7 +382,6 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
           {COPY.expired}
         </p>
       )}
-      {info.setupState === 'enabled' && <p role="status">{COPY.enabled}</p>}
       {info.setup
         && ('sha256' in info.setup ? (
           <div className="pj-gov-hash">
@@ -509,6 +498,7 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
 function Patrols({ info, shell, projectId, disabled, save }: Controls) {
   const [target, setTarget] = useState<RoutineTarget>()
   const patrols = shell.snapshot.automations?.filter(t => t.projectId === projectId && t.quietWhenIdle) ?? []
+  const paused = (patrol: (typeof patrols)[number]) => info.exhausted || patrol.state === 'paused'
   return (
     <section>
       <div className="pj-gov-row">
@@ -523,21 +513,22 @@ function Patrols({ info, shell, projectId, disabled, save }: Controls) {
       {!patrols.length && <p>{COPY.empty}</p>}
       {patrols.map(patrol => (
         <div key={patrol.id}>
-          <button
-            type="button"
-            className="pj-person"
-            disabled={disabled}
-            onClick={() => setTarget({ automation: patrol.id, owner: patrol.customAgentId ?? 'general' })}>
-            <span>
-              <strong>
-                <VisibleText text={patrol.name} />
-              </strong>
-              <small>
-                {COPY.quiet} · {info.exhausted || patrol.state === 'paused' ? COPY.paused : patrol.enabled ? COPY.on : COPY.off}
-              </small>
-            </span>
-            <ChevronRight size={15} aria-hidden="true" />
-          </button>
+          <Tooltip content={patrol.enabled || paused(patrol) ? undefined : COPY.off}>
+            <button
+              type="button"
+              className="pj-person"
+              data-off={patrol.enabled || paused(patrol) ? undefined : ''}
+              disabled={disabled}
+              onClick={() => setTarget({ automation: patrol.id, owner: patrol.customAgentId ?? 'general' })}>
+              <span>
+                <strong>
+                  <VisibleText text={patrol.name} />
+                </strong>
+                {paused(patrol) && <small>{COPY.paused}</small>}
+              </span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          </Tooltip>
           {info.patrols
             .filter(r => r.automationId === patrol.id)
             .map(run => (
@@ -592,7 +583,7 @@ function Practices({ info, shell, disabled, save }: Controls) {
           <ShieldCheck size={16} aria-hidden="true" />
           {COPY.skill}
         </h3>
-        {agentId && <small>{current ? COPY.activeRule + ' · v' + entry!.version : COPY.original}</small>}
+        {current && <small>{COPY.activeRule + ' · v' + entry!.version}</small>}
       </div>
       {info.rework && (
         <div>

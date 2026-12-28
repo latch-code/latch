@@ -44,7 +44,7 @@ const COPY = defineCopy(
     changed: '角色已更新，暂用项目约定。请在统筹设置中重新核对指令与技能。',
     readOnly: '这台设备没有发送消息的权限。',
     offline: '连接中断，草稿已保留',
-    missing: '统筹 Agent 不可用，请更换角色。',
+    missing: '统筹 Agent 不可用，请更换统筹。',
     failed: '这一轮执行失败。请检查模型或运行状态后重试。',
     cancelled: '这一轮已停止。',
     interrupted: '这一轮意外中断。请核对已有结果，再决定是否继续。',
@@ -53,10 +53,7 @@ const COPY = defineCopy(
     old: '只读 · 第',
     period: ' 期',
     back: '回到当前对话',
-    history: '更早的消息',
     track: '回顾进展',
-    arrange: '安排待办',
-    open: '处理',
     review: (n: number) => '汇总 ' + n + ' 项交回结果',
     todo: (n: number) => '评估 ' + n + ' 项待办',
     reviewText: '请核对刚交回的任务，分别列出实际结果、缺少的证据和下一步建议。',
@@ -64,23 +61,17 @@ const COPY = defineCopy(
     recap: '请基于本项目的当前账本和实际记录，梳理进展、阻塞项与下一步。',
     plan: '请把当前目标拆成能独立验收的任务，说明依赖和执行顺序，先让我确认。',
     split: '拆解项目目标',
-    instructions: '本期对话从这里开始',
-    opening: '先对齐项目目标，再安排下一步。',
     pendingStart: '首条消息还没确认',
     checkOriginal: '请在原设备重试。无法使用原设备时，可在有全部数据和运行权限的设备上核对。',
     intro: '我会结合项目约定和当前任务，帮你梳理进度、拆分工作、核对交回。',
-    latestDecision: '最新决议',
-    checkDecision: '查看决议',
+    latestDecision: '最新决定',
+    checkDecision: '查看决定',
     introTalk: '可以一起分析项目、梳理目标和进展。当前 Agent 尚未开启派活。',
-    start: '新一期对话',
-    goal: '当前目标',
     needHistory: '该期已结束，无法再发送消息。',
     more: '查看更早的消息',
     newer: '查看较新的消息',
-    question: '需要回答',
     fetch: '正在读取对话…',
     retry: '重试',
-    unconfirmed: '等待发送确认，原文已保留',
     inspect: '查看记忆范围',
   },
   {
@@ -95,7 +86,7 @@ const COPY = defineCopy(
     returned: 'Task returned · External material',
     details: 'Open task',
     you: 'You',
-    reply: 'Lead',
+    reply: 'Coordinator',
     private: 'Personal memory · Full access only',
     shared: 'Project memory · Devices with file access',
     published: 'Project memory and role · Devices with file access',
@@ -111,10 +102,7 @@ const COPY = defineCopy(
     old: 'Read only · Milestone ',
     period: '',
     back: 'Back to current chat',
-    history: 'Earlier messages',
     track: 'Review progress',
-    arrange: 'Plan to-dos',
-    open: 'Review',
     review: (n: number) => 'Summarize ' + n + ' results',
     todo: (n: number) => 'Review ' + n + ' tasks',
     reviewText: 'Review the returned tasks. List observed outcomes, missing evidence and suggested next steps.',
@@ -122,28 +110,24 @@ const COPY = defineCopy(
     recap: 'Review the current project ledger and actual records. Summarize progress, blockers and next steps.',
     plan: 'Break down the current goal into independently verifiable steps. Show dependencies and order, then wait for my confirmation.',
     split: 'Break down the goal',
-    instructions: 'This milestone starts here',
-    opening: 'Set a goal, then plan the next step.',
     pendingStart: 'First message unconfirmed',
     checkOriginal: 'Retry from the original device. If you cannot, review this on a device with full data and run access.',
     intro: 'I can review progress, split the work and check results against this project’s guidance and tasks.',
     latestDecision: 'Latest decision',
     checkDecision: 'Review decision',
     introTalk: 'Discuss your project and review progress. Dispatching work is off for this agent.',
-    start: 'New milestone',
-    goal: 'Current goal',
     needHistory: 'This milestone is closed.',
     more: 'View earlier messages',
     newer: 'View newer messages',
-    question: 'Answer needed',
     fetch: 'Loading conversation…',
     retry: 'Retry',
-    unconfirmed: 'Waiting for confirmation. Your text is saved.',
     inspect: 'Review memory access',
   },
 )
 
 type Select = (focus: ProjectFocus) => void
+/** Said by the coordinator, neither by a person nor by a returned task. */
+const spoken = (message: ProjectCoordinatorMessage | undefined) => !!message && message.role !== 'user' && !message.outside
 const Spoken = memo(function Spoken({
   message,
   name,
@@ -152,7 +136,8 @@ const Spoken = memo(function Spoken({
   open,
 }: {
   message: ProjectCoordinatorMessage
-  name?: string
+  /** Absent on a reply that goes on from the one above it. */
+  name?: string | undefined
   avatar?: Avatar | 'unknown'
   labels: ReadonlyMap<string, string>
   open: Select
@@ -498,11 +483,11 @@ export function ProjectConversation({
                   {COPY.more}
                 </Button>
               )}
-              {messages.map(message => (
+              {messages.map((message, index) => (
                 <Spoken
                   key={message.id}
                   message={message}
-                  name={lead.name}
+                  name={spoken(messages[index - 1]) ? undefined : lead.name}
                   avatar={agent?.avatar ?? 'unknown'}
                   labels={cards.labels}
                   open={open}
@@ -523,7 +508,7 @@ export function ProjectConversation({
                 </>
               ) : (
                 <>
-                  <h2>{lead.startPending ? COPY.pendingStart : detail.goal || COPY.opening}</h2>
+                  {lead.startPending && <h2>{COPY.pendingStart}</h2>}
                   <p>{lead.startPending ? COPY.checkOriginal : lead.canDispatch ? COPY.intro : COPY.introTalk}</p>
                 </>
               )}

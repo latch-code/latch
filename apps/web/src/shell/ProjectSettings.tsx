@@ -1,12 +1,12 @@
 import { ProjectGovernance } from './ProjectGovernance.tsx'
 import { useEffect, useState } from 'react'
 import { Bot, Check, ChevronRight, FolderLock, History, Laptop, Plus, Trash2, TriangleAlert } from 'lucide-react'
-import { Button, Dialog, IconButton } from '@latch-code/ui'
+import { Button, Dialog, Hint, IconButton } from '@latch-code/ui'
 import { PROJECT_CONTEXT_LIMITS, type DispatchPreferences, type ProjectRolePreview } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { projectName } from '../projects.tsx'
 import { findAgentTemplate } from '../agents/templates.ts'
-import { LEVEL_COPY } from '../agents/dispatchLevels.ts'
+import { DISPATCH_LEVELS, LEVEL_COPY } from '../agents/dispatchLevels.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { ShellState } from './useShellLayout.tsx'
@@ -14,7 +14,7 @@ import type { ProjectController } from './useProjectController.ts'
 
 const COPY = defineCopy(
   {
-    role: '统筹角色',
+    role: '统筹',
     context: '目标与记忆',
     governance: '环境与治理',
     history: '往期',
@@ -23,7 +23,6 @@ const COPY = defineCopy(
     choose: '指定统筹',
     cancel: '取消',
     close: '关闭',
-    lead: '负责统筹的 Agent',
     template: '核对模板指令',
     draft: '未发送的统筹草稿会被清除。',
     destination: '电脑和项目',
@@ -35,23 +34,17 @@ const COPY = defineCopy(
     disabled: '仅讨论，未开启派活',
     scope: '读取 Agent 个人记忆',
     sensitive: '此后统筹对话及派出的任务仅全部数据设备可见。个人指令和跨项目记忆会进入本期上下文。',
-    shared: '有文件权限的设备可以参与统筹，个人记忆不会带入。普通代码任务和待办在工作范围内可见。',
     reviewRole: '角色指令与技能',
-    published: '已共享本版',
     pendingPublish: '保存后共享本版',
     pendingRemove: '保存后停用',
     changedRole: '角色已更新，需重新核对',
-    notPublished: '未共享',
     readRole: '正在读取角色…',
     readRoleError: '暂时无法核对角色，请关闭后重试。',
     noRole: '这个角色没有附加指令或技能。',
     roleHelp: '共享后，统筹可以在回复和派活时引用这些内容。之后修改角色需要重新核对。',
     releaseRole: '允许本项目使用以上内容',
     replace: '本次更改会开启新一期。原对话将只读，已派出的任务继续执行，结果保留在原交接记录。',
-    handoff: '派活前确认',
-    always: '每次都问我',
-    smart: '熟悉的任务直接派出',
-    defaults: '按默认设置直接派出',
+
     private: '仅全部数据设备可修改统筹和权限。',
     unlink: '解除统筹',
     retire: '开启新一期',
@@ -88,20 +81,16 @@ const COPY = defineCopy(
     older: '第',
     period: '期',
     personal: '含个人记忆',
-    public: '项目记忆',
     retry: '原号重试',
     drop: '放弃重试',
-    memoryInfo: '保存后从下一条消息开始使用。外部资料只作参考。',
-    privateNotes: '本期添加的目标和记忆只在该 Agent 读取个人记忆时可用。',
     readOnly: '此设备只可查看。',
-    otherHost: '其他电脑',
     confirmDrop: '放弃重试不会撤回已经接收的操作。',
     notSaved: '更改尚未保存',
     discard: '放弃更改',
     stay: '继续编辑',
   },
   {
-    role: 'Role',
+    role: 'Coordinator',
     context: 'Goal & memory',
     governance: 'Governance',
     history: 'History',
@@ -110,7 +99,6 @@ const COPY = defineCopy(
     choose: 'Assign coordinator',
     cancel: 'Cancel',
     close: 'Close',
-    lead: 'Coordinator on this computer',
     template: 'Review template instructions',
     draft: 'The unsent coordinator draft will be cleared.',
     destination: 'Computer and project',
@@ -124,24 +112,17 @@ const COPY = defineCopy(
     sensitive:
       'Only devices with full data access will see this chat and its tasks. Personal instructions and memory across projects will be included.',
     reviewRole: 'Role instructions and skills',
-    published: 'Version shared',
     pendingPublish: 'Share on save',
     pendingRemove: 'Stop using on save',
     changedRole: 'Role changed · review again',
-    notPublished: 'Not shared',
     readRole: 'Loading role…',
     readRoleError: 'Could not verify the role. Close and try again.',
     noRole: 'This role has no instructions or skills.',
     roleHelp: 'The coordinator may use these in responses and dispatched tasks. Changes to the role need a new review.',
     releaseRole: 'Use this version in this project',
-    shared:
-      'The shared chat uses project notes and repository guidance. Devices with file access can participate. Regular Code tasks are visible to work devices.',
     replace:
       'This starts a new milestone. The previous conversation becomes read-only. Its tasks keep running and results stay with the original handoffs.',
-    handoff: 'Before dispatch',
-    always: 'Ask every time',
-    smart: 'Skip review for familiar work',
-    defaults: 'Dispatch using defaults',
+
     private: 'Only devices with full data access can manage the coordinator.',
     unlink: 'Unlink coordinator',
     retire: 'New milestone',
@@ -179,13 +160,9 @@ const COPY = defineCopy(
     older: 'Milestone ',
     period: '',
     personal: 'Includes personal memory',
-    public: 'Project memory',
     retry: 'Retry same request',
     drop: 'Stop retrying',
-    memoryInfo: 'Changes apply on the next message. External material is for reference.',
-    privateNotes: 'Goals and notes added here are available only with this agent’s personal memory.',
     readOnly: 'This device has read-only access.',
-    otherHost: 'Another computer',
     confirmDrop: 'Stopping retries does not undo a request that was already accepted.',
     notSaved: 'You have unsaved changes',
     discard: 'Discard',
@@ -298,17 +275,9 @@ function RoleReview({
       <button type="button" className="pj-role-brief" aria-expanded={review} disabled={!enabled && !review} onClick={toggle}>
         <ChevronRight size={14} aria-hidden="true" />
         <span>{COPY.reviewRole}</span>
-        <small>
-          {pending
-            ? released
-              ? COPY.pendingPublish
-              : COPY.pendingRemove
-            : released
-              ? COPY.published
-              : changed
-                ? COPY.changedRole
-                : COPY.notPublished}
-        </small>
+        {(pending || (changed && !released)) && (
+          <small>{!pending ? COPY.changedRole : released ? COPY.pendingPublish : COPY.pendingRemove}</small>
+        )}
       </button>
       {review && (
         <>
@@ -447,7 +416,10 @@ export function ProjectSettings({
   const changeMode = (value: string) => {
     if (value === 'always' || value === 'defaults' || value === 'smart') setMode(value)
   }
-  const mode = modeEdit ?? (coordinator?.agentId === selected ? coordinator?.dispatchMode : undefined) ?? 'always'
+  const savedMode = (coordinator?.agentId === selected ? coordinator?.dispatchMode : undefined) ?? 'always'
+  const mode = modeEdit ?? savedMode
+  // A level's rule is said while it is being given, not once it is the saved one.
+  const loosening = DISPATCH_LEVELS.indexOf(mode) > DISPATCH_LEVELS.indexOf(savedMode)
   const [goalEdit, editGoal] = useState<{ base: string; value: string }>()
   const currentGoal = detail?.goal ?? ''
   const goal = goalEdit?.value ?? currentGoal
@@ -542,7 +514,6 @@ export function ProjectSettings({
         </>
       }>
       <div className="pj-settings">
-        <ProjectDestination shell={shell} id={control.id} />
         <div className="pj-tabs" role="group" aria-label={COPY.title}>
           {(['role', 'context', 'history', 'governance'] as const)
             .filter(id => id !== 'governance' || shell.catalog?.features?.projectGovernance)
@@ -571,7 +542,6 @@ export function ProjectSettings({
         {!detail && !control.readFailure && <p role="status">{COPY.loading}</p>}
         {tab === 'role' && detail && (
           <>
-            <h3>{COPY.lead}</h3>
             {!canManage && (
               <>
                 {coordinator && (
@@ -583,7 +553,7 @@ export function ProjectSettings({
               </>
             )}
             {canManage && (
-              <div className="pj-roster">
+              <div className="pj-roster" role="group" aria-label={COPY.role}>
                 {!list.length && <p>{COPY.empty}</p>}
                 {list.map(agent => (
                   <button
@@ -637,33 +607,42 @@ export function ProjectSettings({
               </details>
             )}
             {canDispatch && !canManage && (
-              <div className="pj-option">
-                {COPY.handoff}
-                <strong>{COPY[mode]}</strong>
-              </div>
+              <>
+                <div className="pj-option">
+                  {LEVEL_COPY.group}
+                  <strong>{LEVEL_COPY.levels[mode].title}</strong>
+                </div>
+                <p>{LEVEL_COPY.levels[mode].description}</p>
+                {mode !== 'always' && <p>{LEVEL_COPY.press}</p>}
+              </>
             )}
             {canDispatch && canManage && (
-              <label className="pj-option">
-                {COPY.handoff}
+              <div className="pj-option">
+                <Hint label={LEVEL_COPY.group}>
+                  {LEVEL_COPY.levels[mode].description}
+                  <br />
+                  {LEVEL_COPY.press}
+                </Hint>
                 <span className="pj-select">
                   <select
                     className="pj-select-input"
-                    disabled={disabled || !canManage}
+                    aria-label={LEVEL_COPY.group}
+                    disabled={disabled}
                     value={mode}
                     onChange={e => changeMode(e.target.value)}>
-                    {(['always', 'smart', 'defaults'] as const).map(value => (
+                    {DISPATCH_LEVELS.map(value => (
                       <option key={value} value={value}>
-                        {COPY[value]}
+                        {LEVEL_COPY.levels[value].title}
                       </option>
                     ))}
                   </select>
                 </span>
-              </label>
+              </div>
             )}
-            {canDispatch && mode !== 'always' && (
+            {canDispatch && canManage && loosening && (
               <>
-                <p className="pj-warning">
-                  <TriangleAlert size={15} aria-hidden="true" />
+                <p className={mode === 'defaults' ? 'pj-warning' : undefined}>
+                  {mode === 'defaults' && <TriangleAlert size={15} aria-hidden="true" />}
                   {LEVEL_COPY.levels[mode].description}
                 </p>
                 <p>{LEVEL_COPY.press}</p>
@@ -678,7 +657,7 @@ export function ProjectSettings({
                 <input type="checkbox" disabled={disabled} checked={personal} onChange={e => setPersonal(e.target.checked)} />
               </label>
             )}
-            <p className={personal ? 'pj-warning' : ''}>{personal ? COPY.sensitive : COPY.shared}</p>
+            {personal && <p className="pj-warning">{COPY.sensitive}</p>}
             {canManage && choice && !personal && (
               <RoleReview
                 key={choice.id + ':' + choice.revision}
@@ -716,7 +695,6 @@ export function ProjectSettings({
         )}
         {tab === 'context' && (
           <>
-            <p>{coordinator?.sharePersonalMemory ? COPY.privateNotes : COPY.memoryInfo}</p>
             <label className="pj-field">
               {COPY.goal}
               <input
@@ -838,7 +816,8 @@ export function ProjectSettings({
                     {COPY.period} · {list.find(a => a.id === item.agentId)?.name ?? COPY.unavailable}
                   </strong>
                   <small>
-                    {item.retiredAt.slice(0, 10)} · {item.sharePersonalMemory ? COPY.personal : COPY.public}
+                    {item.retiredAt.slice(0, 10)}
+                    {item.sharePersonalMemory && ' · ' + COPY.personal}
                   </small>
                 </span>
                 <ChevronRight size={16} />

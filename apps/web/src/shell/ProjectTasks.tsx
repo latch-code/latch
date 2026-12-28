@@ -87,13 +87,10 @@ const COPY = defineCopy(
     accept: '审阅提议',
     suggest: '待办提议',
     loading: '正在读取…',
-    working: '正在执行',
     stop: '停止',
     stopping: '正在停止…',
     retryStop: '核对停止结果',
-    closed: '已结束',
     changed: (n: number) => n + ' 个文件有改动',
-    waiting: '等待确认',
     waitingForReview: '需要你验收',
     viewItem: '查看待办与讨论',
     mixed: '这条待办还有其他项目或暂时不可见的会话。此处仅展示本项目的成员。',
@@ -106,20 +103,12 @@ const COPY = defineCopy(
     retry: '重试',
     last: '最近进展',
     scope: '工作树',
-    scheduled: '定时任务',
-    manage: '管理定时任务',
-    notChecked: '暂无改动信息',
     noChanges: '暂无待交付的改动',
     changesHint: '列出可交付、运行中和需要你处理的代码会话。打开会话查看实际文件和分支。',
     original: '查看原发言',
-    private: '仅全部数据设备可见',
     tabs: '任务详情',
-    other: '依赖其他会话',
-    done: '已结束',
-    unknown: '结果待核对',
     final: '最后回复',
     decision: '处理',
-    changes: '查看改动',
     openFeed: '查看任务',
     updates: (n: number) => '上次查看后，' + n + ' 项有更新',
     updated: '已更新',
@@ -150,13 +139,10 @@ const COPY = defineCopy(
     accept: 'Review proposal',
     suggest: 'Proposed task',
     loading: 'Loading…',
-    working: 'Running',
     stop: 'Stop',
     stopping: 'Stopping…',
     retryStop: 'Check stop',
-    closed: 'Ended',
     changed: (n: number) => n + ' changed files',
-    waiting: 'Waiting for confirmation',
     waitingForReview: 'Ready for your review',
     viewItem: 'Open task and discussion',
     mixed: 'Other sessions belong to another project or are unavailable. Only this project’s sessions are shown here.',
@@ -169,20 +155,12 @@ const COPY = defineCopy(
     retry: 'Retry',
     last: 'Latest progress',
     scope: 'Worktree',
-    scheduled: 'Scheduled tasks',
-    manage: 'Manage schedules',
-    notChecked: 'No change details yet',
     noChanges: 'No changes ready for delivery',
     changesHint: 'Code sessions needing attention, running, or ready for delivery. Open a session for its files and branch.',
     original: 'Original message',
-    private: 'Full data access only',
     tabs: 'Task details',
-    other: 'Waiting on another session',
-    done: 'Ended',
-    unknown: 'Check outcome',
     final: 'Last reply',
     decision: 'Review',
-    changes: 'View changes',
     openFeed: 'View tasks',
     updates: (n: number) => (n === 1 ? 'One update since your last visit' : n + ' tasks updated since your last visit'),
     updated: 'Updated',
@@ -695,8 +673,11 @@ function TaskGroup({
   compose,
   changes,
   view,
+  lead,
 }: {
   view?: TaskListView | undefined
+  /** The coordinator, whose dispatches are the rule and go unsaid. */
+  lead?: string | undefined
   proposals: ProjectProposal[]
   openProposal: (id: string) => void
   group: BoardColumnGroup
@@ -772,7 +753,7 @@ function TaskGroup({
                         <VisibleText text={actor.executor} />
                       </span>
                     )}
-                    {actor?.dispatcher && (
+                    {actor?.dispatcher && actor.dispatch?.id !== lead && (
                       <span>
                         <VisibleText text={actor.dispatcher} /> {COPY.dispatch}
                       </span>
@@ -1048,6 +1029,7 @@ export function ProjectTasks({
             select={start}
             compose={compose}
             view={view}
+            lead={leading.lead}
           />
         ))}
         {changes && delivery.error && (
