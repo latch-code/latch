@@ -1194,7 +1194,7 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Agent 接手'))!.click())
     expect(container.textContent).not.toContain('所选项目已从接手的电脑移除')
     expect(submitWhenRemoved.getAttribute('aria-disabled')).not.toBe('true')
-    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Code 会话'))!.click())
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('代码会话'))!.click())
 
     // Restore proj-1 and submit -> returns unknown, storing pending request outside dialog state.
     await act(async () => {

@@ -2,23 +2,23 @@ import type { ReactNode } from 'react'
 import { Tooltip } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 
-type TermId = 'codeSession' | 'worktree' | 'handback'
+type TermId = 'task' | 'worktree' | 'handback'
 
-const TERM_IDS: readonly TermId[] = ['codeSession', 'worktree', 'handback']
+const TERM_IDS: readonly TermId[] = ['task', 'worktree', 'handback']
 
 const COPY = defineCopy(
   {
-    words: { codeSession: '任务', worktree: '工作树', handback: '交回' } satisfies Record<TermId, string>,
+    words: { task: '任务', worktree: '工作树', handback: '交回' } satisfies Record<TermId, string>,
     meanings: {
-      codeSession: 'Agent 派出去的活：每个任务是一个代码会话，在项目里干活，有自己的文件、终端和改动。',
+      task: '一件活：一条待办，或做它的代码会话；Agent 派出去的活也是任务，在项目里干，有自己的文件、终端和改动。',
       worktree: '同一个仓库的另一份工作副本，在里面改不会动到你手上的文件。',
       handback: '活干完，结果回到派它的那条对话给你看；默认带摘要和证据。',
     } satisfies Record<TermId, string>,
   },
   {
-    words: { codeSession: 'task', worktree: 'worktree', handback: 'return' },
+    words: { task: 'task', worktree: 'worktree', handback: 'return' },
     meanings: {
-      codeSession: 'Work an Agent dispatches: each task is a code session in a project, with its own files, terminal and edits.',
+      task: 'One piece of work: a to-do, or the code session doing it; work an Agent dispatches is a task too, with its own files, terminal and edits.',
       worktree: 'Another working copy of the same repository. Edits there do not touch the files you have open.',
       handback: 'When the work is done, the result returns to the chat that dispatched it, with a summary and evidence by default.',
     },

@@ -58,6 +58,14 @@ describe('glossary', () => {
       expect(words(`const a = '${word}'`), word).toEqual([])
   })
 
+  it('calls a session that works on code 代码会话, and leaves the place Code and other tools’ names alone', () => {
+    for (const text of ['新建 Code 会话', 'Code 会话', '直接开始Code会话'])
+      expect(words(`const a = '${text}'`), text).toEqual(['Code 会话'])
+    expect(words('const a = `已在 ${name} 创建 Code 会话`')).toEqual(['Code 会话'])
+    for (const text of ['新建代码会话', '切换到 Code', 'Code 里的会话', 'Claude Code 会话'])
+      expect(words(`const a = '${text}'`), text).toEqual([])
+  })
+
   it('finds none in the scanned files and directories', async () => {
     expect(await scanRepository(root)).toEqual([])
   })

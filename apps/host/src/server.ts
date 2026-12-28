@@ -14889,7 +14889,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const workTarget = (name: string, work?: ProjectWorkIntent) =>
         name
         + (work?.revision ? ' · 关联待办「' + work.title + '」' : '')
-        + (sharedProject ? ' · 普通 Code 会话，工作设备可见' : work?.revision ? ' · 关联后仅全部数据设备可见' : '')
+        + (sharedProject ? ' · 普通代码会话，工作设备可见' : work?.revision ? ' · 关联后仅全部数据设备可见' : '')
       const availablePresets = () =>
         teamPresets.list().filter(preset => !lead || lead.personalMemoryTainted || !preset.roles.some(role => role.customAgentId))
       const requireBoundProject = (id: string) => {

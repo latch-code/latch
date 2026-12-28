@@ -803,7 +803,7 @@ describe('CloudHandoffDialog', () => {
       await act(async () => {})
       expect(verifyCloudHandoff).toHaveBeenCalledTimes(3)
       const arrived = second.container.querySelector('[data-cloud-handoff-trail]')!
-      expect(arrived.textContent).toContain('交给 linux-b（Code 会话）')
+      expect(arrived.textContent).toContain('交给 linux-b（代码会话）')
       expect(second.container.querySelector('[data-cloud-handoff-verify]')).toBeNull()
       await act(async () => {
         button(second.container, '打开')!.click()
@@ -1026,7 +1026,7 @@ describe('CloudHandoffDialog', () => {
       const again = await mount(shell, hostApi(undefined))
       await act(async () => {})
       const trail = again.container.querySelector('[data-cloud-handoff-trail]')!
-      expect(trail.textContent).toContain('交给 linux-b（Code 会话）')
+      expect(trail.textContent).toContain('交给 linux-b（代码会话）')
       await act(async () => {
         button(again.container, '打开')!.click()
       })

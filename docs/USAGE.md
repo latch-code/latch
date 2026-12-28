@@ -233,7 +233,7 @@ pnpm stop -- --reason restart           # 向客户端广播原因：restart、u
 - **Linux 与 Windows**：Linux 默认无界面运行，插件由登录账户通过 `latch plugin` 或 Mac 桌面端 SSH 管理。其他需要本机确认的操作用 `latch confirm` 终端确认（尚无 polkit 图形确认窗），Mac 桌面端可经 SSH 免证书连接。Windows 因每用户 `host.sock` 运行目录尚未实现，暂不能启动 Host。
 - **安装包、中继与插件**：官方安装包仅提供 macOS 15+ Apple 芯片版（支持应用内自动更新）；无官方中继，远程接入使用[自建 Linux 或 Cloudflare Workers 中继](RELAY.md)；官方插件目录首次从 `latch-code/plugin-market` 拉取并缓存本机，支持离线浏览与 npm / Git / 本地目录第三方安装。
 - **iPhone / iPad 与推送**：从源码签名安装；配置本机 APNs `.p8` 密钥或启用中继推送桥后支持待处理/完成提醒与灵动岛实时活动（签名真机锁屏与灵动岛交互待实机验收，见 [IOS-NOTIFICATIONS.md](IOS-NOTIFICATIONS.md)）。
-- **桌面专属能力与协议转换**：模拟器设备预览（需自行安装 `idb_companion`，仅限人发起的 L3 Code 会话操作本机启动的 iOS/iPadOS 模拟器，不支持 Android、真机、非 ASCII 键入与双指手势）及内置终端仅在 Mac 桌面端提供；内置模型网关从 Chat Completions 入口向其他上游协议的转换尚未实现（见 [经 Latch 使用模型服务](harnesses/accounts-and-gateway.md#经-latch-使用模型服务)）。
+- **桌面专属能力与协议转换**：模拟器设备预览（需自行安装 `idb_companion`，仅限人发起的 L3 代码会话操作本机启动的 iOS/iPadOS 模拟器，不支持 Android、真机、非 ASCII 键入与双指手势）及内置终端仅在 Mac 桌面端提供；内置模型网关从 Chat Completions 入口向其他上游协议的转换尚未实现（见 [经 Latch 使用模型服务](harnesses/accounts-and-gateway.md#经-latch-使用模型服务)）。
 
 ## 安全边界
 

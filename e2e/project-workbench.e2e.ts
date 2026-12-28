@@ -3252,7 +3252,7 @@ it('preserves the original target of a direct draft through template setup, lens
     })
     expect(project.coordinator?.sessionId).toBeUndefined()
     await lead.fill(draft)
-    await button(page, '新建直连 Code 会话').click()
+    await button(page, '新建代码会话').click()
     await expect.poll(() => editor.textContent()).toBe(direct)
     await button(page, '打开项目 ' + other).click()
     await button(page, '返回原草稿').waitFor()

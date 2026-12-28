@@ -24,9 +24,9 @@ describe('a product word explained in place', () => {
     expect(html).toMatch(
       /^<span class="agent-term" tabindex="0" data-term="worktree">工作树<\/span><span[^>]*role="tooltip"[^>]*><span>同一个仓库的另一份工作副本，在里面改不会动到你手上的文件。<\/span>/u,
     )
-    expect(explained(renderToStaticMarkup(createElement(Term, { id: 'codeSession' })))).toEqual([['codeSession', '任务']])
+    expect(explained(renderToStaticMarkup(createElement(Term, { id: 'task' })))).toEqual([['task', '任务']])
     expect(explained(renderToStaticMarkup(createElement(Term, { id: 'handback' }, '交回这里')))).toEqual([['handback', '交回这里']])
-    for (const id of ['codeSession', 'worktree', 'handback'] as const) {
+    for (const id of ['task', 'worktree', 'handback'] as const) {
       const tips = renderToStaticMarkup(createElement(Term, { id })).match(TIP) ?? []
       expect(tips).toHaveLength(1)
       // One sentence: a single full stop, at the end.
@@ -54,7 +54,7 @@ describe('a product word explained in place', () => {
     const text = '它派出的任务做完会交回这里；项目支持时默认在工作树里做，交回后工作树还在。'
     const html = renderToStaticMarkup(createElement(TermText, { text }))
     expect(explained(html)).toEqual([
-      ['codeSession', '任务'],
+      ['task', '任务'],
       ['handback', '交回'],
       ['worktree', '工作树'],
     ])
@@ -74,7 +74,7 @@ describe('a product word explained in place', () => {
     const html = renderToStaticMarkup(createElement(TermText, { text }))
     expect(explained(html)).toEqual([
       ['worktree', 'Worktree'],
-      ['codeSession', 'task'],
+      ['task', 'task'],
       ['handback', 'return'],
     ])
     expect(plain(html)).toBe(text)
