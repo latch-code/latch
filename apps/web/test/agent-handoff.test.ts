@@ -556,4 +556,40 @@ describe('from the open session', () => {
     expect(document.querySelector('[role="menuitem"]')).not.toBeNull()
     expect(item('交给 Agent…')).toBeUndefined()
   })
+
+  it('offers 派活 in the quick chat beside it, on the project of the session', async () => {
+    await open(snapshotOf())
+    await press(byLabel(container, '同事快聊') ?? [...container.querySelectorAll('button')].find(row => row.textContent === '同事快聊'))
+    const pane = () => document.querySelector<HTMLElement>('.quick-chat')
+    const peer = () => pane()!.querySelector('.qc-identity strong')!.textContent
+    await press([...pane()!.querySelectorAll<HTMLElement>('.qc-peers button')].find(row => row.textContent === '资料'))
+    expect(peer()).toBe('资料')
+    const input = pane()!.querySelector('textarea')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '查一下退避算法')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await press(byLabel(pane()!, '派活'))
+    expect(form()!.querySelector<HTMLSelectElement>('select[aria-label="项目"]')!.value).toBe('work')
+    expect(form()!.querySelector('textarea')!.value).toBe('查一下退避算法')
+    // Its keys are its own: Esc there leaves the chat behind it alone.
+    await act(async () =>
+      form()!
+        .querySelector('textarea')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    )
+    expect(pane()).not.toBeNull()
+    // The Host may hold its Agents back while one is written. The chat, and the form in it, stay.
+    const { customAgents } = snapshot
+    await refresh({ customAgents: undefined })
+    expect(form()).not.toBeNull()
+    await refresh({ customAgents })
+    await press(form()!.querySelector('button[data-variant="primary"]'))
+    expect(sent.map(({ path, body }) => [path, body.projectId, body.requirements])).toEqual([
+      [`custom-agents/${QUIET}/dispatch`, 'work', '查一下退避算法'],
+    ])
+    expect(form()).toBeNull()
+    expect(peer()).toBe('资料')
+    expect(pane()!.querySelector('textarea')!.value).toBe('')
+  })
 })

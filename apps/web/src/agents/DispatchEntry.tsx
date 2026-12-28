@@ -20,6 +20,7 @@ export function DispatchEntry({
   owner,
   draft,
   attached,
+  projectId,
   reason,
   onOpen,
   onStarted,
@@ -29,6 +30,8 @@ export function DispatchEntry({
   draft: string
   /** The input also holds files or references, which no task takes along. */
   attached: boolean
+  /** The project in sight beside the chat. The words' own project goes first. */
+  projectId?: string | undefined
   /** Why it cannot start one now. */
   reason?: string | undefined
   /** The form is up, or gone. While it is up its place has to stay: a first task makes the Agent's chat meanwhile. */
@@ -62,6 +65,7 @@ export function DispatchEntry({
             owner={owner}
             blocked={false}
             task={{ ...draftTask(opened.draft), attached: opened.attached }}
+            initialProjectId={projectId}
             onStarted={made => onStarted(opened.draft, made.sourceSessionId)}
             onClose={() => show(undefined)}
           />,
