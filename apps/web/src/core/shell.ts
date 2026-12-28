@@ -666,6 +666,8 @@ export type BrowserColorScheme = 'system' | 'light' | 'dark'
 
 /** A preview tab as main reports it (apps/desktop/src/browser.cjs). */
 export interface BrowserTabState {
+  icon?: string
+  persistent?: true
   url: string
   title: string
   loading: boolean
@@ -677,6 +679,13 @@ export interface BrowserTabState {
   error: number | null
   viewport: { preset: BrowserPreset; rotated: boolean }
   colorScheme: BrowserColorScheme
+  localException?: boolean
+  certificate?: { id: string; origin: string; fingerprint: string }
+  dialog?: { id: string; kind: 'alert' | 'confirm' | 'prompt'; origin: string; message: string }
+  inputState?: 'waiting' | 'filled' | 'stale' | 'expired' | 'unknown'
+  schemePaused?: boolean
+  parked?: boolean
+  protectedUntil?: number
   /** Console errors and warnings and failed requests since the page's document started. */
   logs: { errors: number; warnings: number; failed: number }
   /** Who opened it: the person, or the Agent through its browser tools (version 3). */
@@ -729,7 +738,22 @@ export interface BrowserHitTarget {
 }
 
 /** The element 标注 found: what the page presents there, never form values or sensitive fields. */
+export type BrowserStyleProperty = 'color' | 'font-size' | 'border-radius' | 'padding' | 'gap'
+export type BrowserStylePatch = Partial<Record<BrowserStyleProperty, string>>
+export interface BrowserStyleChange {
+  property: BrowserStyleProperty
+  previousValue: string
+  value: string
+}
+export interface BrowserScroll {
+  x: number
+  y: number
+  dx: number
+  dy: number
+}
 export interface BrowserTarget {
+  handle?: string
+  canStyle?: boolean
   url: string
   tag: string
   label?: string
@@ -775,15 +799,18 @@ export interface BrowserNetworkEntry {
 export type BrowserFailure = { ok: false; error: string; reason?: string }
 export type BrowserResult<T extends object = object> = ({ ok: true } & T) | BrowserFailure
 
+export type BrowserPageCommand = 'address' | 'find' | 'pick'
 export type BrowserEvent =
+  | { type: 'command'; tabId: string; command: BrowserPageCommand }
+  | { type: 'matches'; tabId: string; count: number; active: number }
   | { type: 'state'; tabId: string; state: BrowserTabState }
   | { type: 'notice'; tabId: string; notice: 'permission' | 'download' | 'popup' | 'navigation' | 'certificate'; detail?: string }
   | { type: 'closed'; tabId: string }
   /** A tab opened in the window, from any page or by the Agent (version 3): every page's list stays whole. */
   | { type: 'opened'; tabId: string; projectId: string; sessionId: string; state: BrowserTabState }
-  /** The Agent needs this tab in sight (version 3): the panel showing its session selects it. */
+  /** The panel showing this session selects the requested tab. */
   | { type: 'reveal'; tabId: string }
-  /** The Agent needs the session's 浏览器 panel open: the shell opens it when this session is in view. */
+  /** An Agent is using a tab. Show a preview only in the session currently in view. */
   | { type: 'reveal-panel'; sessionId: string; tabId?: string }
   /** Main hid the tab (the page that placed it went away): it waits to be placed again. */
   | { type: 'hidden'; tabId: string }
@@ -794,7 +821,12 @@ export type BrowserEvent =
  */
 export interface ShellBrowser {
   protocolVersion: number
-  open(projectId: string, sessionId: string, url?: string | null): Promise<BrowserResult<{ tabId: string; state: BrowserTabState }>>
+  open(
+    projectId: string,
+    sessionId: string,
+    url?: string | null,
+    persistent?: boolean,
+  ): Promise<BrowserResult<{ tabId: string; state: BrowserTabState }>>
   list(): Promise<BrowserResult<{ tabs: Array<{ tabId: string; projectId: string; sessionId: string; state: BrowserTabState }> }>>
   close(tabId: string): Promise<BrowserResult>
   navigate(tabId: string, url: string): Promise<BrowserResult<{ url: string }>>
@@ -802,14 +834,14 @@ export interface ShellBrowser {
   forward(tabId: string): Promise<BrowserResult>
   reload(tabId: string): Promise<BrowserResult>
   stop(tabId: string): Promise<BrowserResult>
-  setBounds(tabId: string, bounds: BrowserRect | null): Promise<BrowserResult>
+  setBounds(tabId: string, bounds: BrowserRect | null, mini?: boolean): Promise<BrowserResult>
   occlude(tabId: string, occluded: boolean): Promise<BrowserResult<{ image: BrowserImage | null }>>
   focus(tabId: string): Promise<BrowserResult>
   capture(tabId: string): Promise<BrowserResult<{ image: BrowserImage }>>
   annotate(
     tabId: string,
     point: { x: number; y: number },
-    options?: { ancestorStep?: number },
+    options?: { ancestorStep?: number } | { handle: string; sibling: 1 | -1 },
   ): Promise<BrowserResult<{ target: BrowserTarget }>>
   hitTest(tabId: string, point: { x: number; y: number }): Promise<BrowserResult<{ target: BrowserHitTarget }>>
   setViewport(tabId: string, preset: BrowserPreset, rotated: boolean): Promise<BrowserResult>
@@ -824,8 +856,25 @@ export interface ShellBrowser {
   takeOver?(tabId: string): Promise<BrowserResult>
   /** 交还给 Agent (version 3). */
   handBack?(tabId: string): Promise<BrowserResult>
-  /** Which session's 浏览器 panel this page shows now, null for none (version 3): the Agent works only in a tab in sight. */
+  trustLocal?(tabId: string, id: string): Promise<BrowserResult<{ tabId: string; state: BrowserTabState }>>
+  dialog?(tabId: string, id: string, accept: boolean, text?: string): Promise<BrowserResult>
+  input?(
+    tabId: string,
+    action: 'bind' | 'cancel' | 'open',
+    challenge?: string,
+  ): Promise<BrowserResult<{ field?: 'code' | 'password' | 'username'; origin?: string; challenge?: string }>>
+  /** Which session's 浏览器 panel this page shows now, null for none (version 3). */
   showing?(sessionId: string | null): Promise<BrowserResult>
+  previewStyle?(tabId: string, handle: string, patch: BrowserStylePatch): Promise<BrowserResult<{ changes: BrowserStyleChange[] }>>
+  inspector?(
+    tabId: string,
+    handles: string[],
+    scroll: BrowserScroll | null,
+    force?: boolean,
+  ): Promise<BrowserResult<{ rects: (BrowserRect | null)[]; image: BrowserImage | null; dx: number; dy: number }>>
+  find?(tabId: string, text: string, direction?: 'start' | 'next' | 'previous'): Promise<BrowserResult>
+  composing?(active: boolean): Promise<BrowserResult>
+  reducedMotion?(active: boolean): Promise<BrowserResult>
 }
 
 /** What the Electron preload exposes; nothing else crosses into the renderer. */

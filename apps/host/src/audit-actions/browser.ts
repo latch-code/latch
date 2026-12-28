@@ -31,6 +31,18 @@ export const BROWSER_ACTIONS = {
     allowed: z.boolean(),
     via: z.enum(['panel', 'prompt']),
   }),
+  'browser.access': z.strictObject({
+    sessionId: opaqueId,
+    operation: z.enum(['keep-sign-in', 'local-certificate']),
+    projectHash: hex64,
+    certificateHash: hex64.optional(),
+  }),
+  'browser.input': z.strictObject({
+    sessionId: opaqueId,
+    tabId: z.string().regex(/^brw_[A-Za-z0-9_-]{22}$/u),
+    originHash: hex64,
+    phase: z.enum(['open', 'fill']),
+  }),
   'browser.provider.registered': z.strictObject({}),
   'browser.provider.ended': z.strictObject({}),
 } as const satisfies Record<string, ZodType>

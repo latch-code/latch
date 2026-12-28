@@ -12,6 +12,7 @@ if (typeof electron === 'string' || !electron.app) {
 
 const {
   app,
+  BaseWindow,
   BrowserWindow,
   clipboard,
   ClipboardItem,
@@ -743,7 +744,11 @@ const openExternal = createExternalOpener({
 
 /** The 浏览器 tab: untrusted pages in their own partitions and with their own rules, driven by `latchShell.browser`. */
 const previewBrowser = createPreviewBrowser({
+  exchange: (offer, receive, signal) => browserProvider?.exchange(offer, receive, signal) ?? Promise.resolve('expired'),
+  BaseWindow,
   WebContentsView,
+  Menu,
+  nativeImage,
   fromPartition: partition => session.fromPartition(partition),
   window: () => mainWindow,
   // browser.cjs hands over only an internet address the person clicked in the tab a moment ago.
@@ -2652,11 +2657,17 @@ async function start() {
   ipcMain.on(GUIDE_CLOSE_CHANNEL, event => {
     if (localNetworkGuide?.owns(event.sender)) localNetworkGuide.close()
   })
-  handleBrowserRequests({ ipcMain, trusted, controller: previewBrowser })
+  handleBrowserRequests({
+    ipcMain,
+    trusted,
+    controller: previewBrowser,
+    authorize: details => browserProvider?.authorize(details) ?? Promise.resolve(false),
+    gesture: event => gestures.get(event.sender)?.take() === true,
+  })
   // The Agent's browser calls: main registers with this Mac's Host over host.sock, signed with the device key.
   const browserAccess = previewBrowser.agentAccess()
   browserProvider = createBrowserProvider({
-    request: (method, path, body) => proxy.shellRequest(method, path, body),
+    request: (method, path, body, options) => proxy.shellRequest(method, path, body, options),
     stream: (path, body, signal) =>
       proxy.handle(
         new Request(`latch://app${path}`, {

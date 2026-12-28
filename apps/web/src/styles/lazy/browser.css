@@ -23,7 +23,7 @@
     flex: none;
     align-items: center;
     gap: var(--sp-2);
-    height: 32px;
+    height: 38px;
     padding: 0 var(--sp-8);
   }
   .browser-toolbar .ui-icon-button[aria-pressed='true'] {
@@ -37,6 +37,43 @@
     flex: 1;
     min-width: 0;
     margin: 0 var(--sp-4);
+    padding-inline: var(--sp-8) var(--sp-4);
+    border-radius: var(--r-8);
+    height: 28px;
+    background: var(--sunken);
+    box-shadow: var(--sh-well);
+  }
+  .browser-address:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background: var(--raised);
+  }
+  .browser-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-4);
+    flex: none;
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    white-space: nowrap;
+  }
+  .browser-panel[data-narrow] .browser-mode-label {
+    display: none;
+  }
+  .browser-find {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: var(--sp-4);
+    padding: var(--sp-4) var(--sp-8) var(--sp-6) var(--sp-12);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .browser-find .ui-search {
+    min-width: 0;
+    flex: 1;
+    background: var(--sunken);
   }
   /* The viewport and appearance when either is not the default, at the end of the address; set in ⋯. */
   .browser-address-tag {
@@ -47,10 +84,9 @@
     width: 100%;
     min-width: 0;
     height: 24px;
-    padding: 0 var(--sp-8);
+    padding: 0 var(--sp-4);
     border: 0;
-    border-radius: var(--r-6);
-    background: var(--sunken);
+    background: transparent;
     color: var(--ink);
     font-family: var(--mono);
     font-size: var(--fs-caption);
@@ -62,9 +98,7 @@
     font-family: var(--font);
   }
   .browser-address input:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-    background: var(--raised);
+    outline: none;
   }
   .browser-notice {
     flex: none;
@@ -446,6 +480,10 @@
     line-height: var(--lh-caption);
   }
   .browser-blank {
+    width: 100%;
+    margin-inline: auto;
+    overflow-y: auto;
+    max-height: 100%;
     display: flex;
     flex-direction: column;
     gap: var(--sp-16);
@@ -464,6 +502,29 @@
     font-size: var(--fs-caption);
     font-weight: 500;
     line-height: var(--lh-caption);
+  }
+  .browser-blank-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    color: var(--muted);
+  }
+  .browser-blank-row > span {
+    min-width: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .browser-blank-row > svg {
+    flex: none;
+    color: var(--muted);
+  }
+  .browser-blank-open {
+    margin-left: auto;
+    opacity: 0;
+  }
+  .browser-blank-row:is(:hover, :focus-visible) .browser-blank-open {
+    opacity: 1;
   }
   .browser-blank-row {
     display: flex;
@@ -489,11 +550,14 @@
     outline-offset: -2px;
   }
   .browser-blank-empty {
-    display: grid;
-    place-items: center;
-    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-8);
+    padding: var(--sp-16);
+    text-align: left;
     margin: 0;
-    color: var(--faint);
+    color: var(--muted);
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
   }
@@ -746,28 +810,47 @@
     transform: none;
   }
   /* The Agent acts in the tab, or the person took it over: what is going on and the one way to change it. */
-  .browser-foot-agent {
-    display: inline-flex;
+  .browser-control,
+  .browser-control-state {
+    display: flex;
     align-items: center;
     gap: var(--sp-8);
     min-width: 0;
+  }
+  .browser-foot .browser-control {
+    flex: 1;
+  }
+  .browser-foot:has(.browser-control) .browser-space {
+    display: none;
+  }
+  .browser-control-state {
+    flex: 1;
     color: var(--ink-2);
   }
-  .browser-foot-activity {
+  .browser-control-state[role='alert'] {
+    color: var(--red);
+  }
+  .browser-control-state > span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .browser-control-state .ui-spinner {
+    flex: none;
+  }
+  .browser-control > .ui-button {
+    flex: none;
+  }
   /* The native view covers the canvas, so the frame that says the Agent acts is drawn just outside it, in ink. */
   .browser-canvas[data-agent] {
-    outline: 2px solid var(--ink);
+    outline: 1px solid var(--accent);
     outline-offset: 0;
   }
   .browser-space {
     flex: 1;
   }
 
-  /* The 浏览器 page away from the Mac: the session's tabs there, read-only. */
+  /* A paired device sees only tab summaries and explicitly offered fields. */
   .browser-list {
     display: flex;
     flex-direction: column;
@@ -833,5 +916,227 @@
     color: var(--muted);
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
+  }
+}
+
+@layer app.feature {
+  /* The transcript owns this area, so growing the composer or a notice moves the player out of the way. */
+  .browser-float-area {
+    position: absolute;
+    inset: var(--sp-12) var(--sp-24) var(--sp-12) var(--sp-12);
+    z-index: var(--z-float);
+    pointer-events: none;
+  }
+  .browser-mini {
+    position: absolute;
+    border-radius: var(--r-12);
+    background: var(--raised);
+    box-shadow: var(--sh-pop);
+    pointer-events: auto;
+    color: var(--ink);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    user-select: none;
+  }
+  .browser-mini[data-control='agent'] {
+    box-shadow:
+      0 0 0 1px var(--accent),
+      var(--sh-pop);
+  }
+  .browser-mini-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-rows: 1fr 1fr;
+    align-items: center;
+    height: 44px;
+    padding-inline: var(--sp-8) var(--sp-4);
+    column-gap: var(--sp-2);
+  }
+  .browser-mini-bar > button,
+  .browser-mini-bar .browser-control > button {
+    grid-row: 1 / -1;
+  }
+  .browser-mini-bar .browser-control {
+    display: contents;
+  }
+  .browser-mini-bar .browser-control-state {
+    grid-column: 1;
+    grid-row: 2;
+    gap: var(--sp-6);
+    align-self: start;
+    pointer-events: none;
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-caption);
+  }
+  .browser-mini-bar:has(.browser-control) .browser-mini-handle {
+    padding-bottom: var(--sp-16);
+  }
+  .browser-mini-handle {
+    display: flex;
+    align-items: center;
+    grid-column: 1;
+    min-width: 0;
+    align-self: stretch;
+    flex: 1;
+    gap: var(--sp-6);
+    background: transparent;
+    color: inherit;
+    cursor: grab;
+    touch-action: none;
+    border: 0;
+    padding: 0;
+    border-radius: var(--r-6);
+    font: inherit;
+    font-weight: 500;
+  }
+  .browser-mini-handle:active {
+    cursor: grabbing;
+  }
+  .browser-mini-handle > svg {
+    flex: none;
+    color: var(--muted);
+  }
+  .browser-mini-handle > bdi {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* A portrait preview can be only 96px wide. Keep the entire top row draggable and all actions reachable. */
+  .browser-mini[data-compact] .browser-mini-bar {
+    padding-inline: var(--sp-4);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: 20px 24px;
+    justify-items: center;
+    column-gap: 0;
+  }
+  .browser-mini[data-compact] .browser-mini-bar button {
+    grid-row: 2;
+  }
+  .browser-mini[data-compact] .browser-mini-bar .browser-mini-handle,
+  .browser-mini[data-compact] .browser-control-state {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-self: stretch;
+    padding: 0;
+    align-self: stretch;
+  }
+  .browser-mini-viewport {
+    position: absolute;
+    inset: 44px var(--sp-4) var(--sp-4);
+    border-radius: var(--r-8);
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    background: var(--sunken);
+    overflow: hidden;
+  }
+  .browser-mini-edge {
+    position: absolute;
+    touch-action: none;
+  }
+  .browser-mini-edge:is([data-edge='e'], [data-edge='w']) {
+    top: var(--sp-8);
+    bottom: var(--sp-8);
+    width: 8px;
+    cursor: ew-resize;
+  }
+  .browser-mini-edge:is([data-edge='n'], [data-edge='s']) {
+    left: var(--sp-8);
+    right: var(--sp-8);
+    height: 8px;
+    cursor: ns-resize;
+  }
+  .browser-mini-edge[data-edge^='n'] {
+    top: -4px;
+  }
+  .browser-mini-edge[data-edge^='s'] {
+    bottom: -4px;
+  }
+  .browser-mini-edge[data-edge$='w'] {
+    left: -4px;
+  }
+  .browser-mini-edge[data-edge$='e'] {
+    right: -4px;
+  }
+  .browser-mini-edge:is([data-edge='nw'], [data-edge='se']) {
+    width: 14px;
+    height: 14px;
+    cursor: nwse-resize;
+  }
+  .browser-mini-edge:is([data-edge='sw'], [data-edge='ne']) {
+    width: 14px;
+    height: 14px;
+    cursor: nesw-resize;
+  }
+}
+
+@layer app.feature {
+  .browser-popover {
+    max-height: calc(100% - var(--sp-16));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .browser-popover > * {
+    flex: none;
+  }
+  .browser-live-styles {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .browser-live-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-6);
+    padding: var(--sp-4);
+    border-radius: var(--r-6);
+    list-style: none;
+    cursor: pointer;
+  }
+  .browser-live-summary:hover,
+  .browser-live-styles[open] .browser-live-summary {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .browser-live-summary::after {
+    content: '+';
+    margin-left: auto;
+  }
+  .browser-live-styles[open] .browser-live-summary::after {
+    content: '−';
+  }
+  .browser-style-fields {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-6);
+    align-items: end;
+    padding: var(--sp-6) var(--sp-4);
+  }
+  .browser-style-fields label {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    font-size: var(--fs-meta);
+  }
+  .browser-style-fields input {
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+    background: var(--sunken);
+    padding: var(--sp-2) var(--sp-6);
+    width: 100%;
+    min-width: 0;
+    height: 26px;
+    font-family: var(--mono);
+    color: var(--ink);
+  }
+  .browser-style-fields input:invalid {
+    border-color: var(--red);
+  }
+  .browser-style-change {
+    padding: var(--sp-2) var(--sp-4);
+    color: var(--ink);
+    font-size: var(--fs-meta);
+    overflow-wrap: anywhere;
   }
 }

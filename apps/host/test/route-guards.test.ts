@@ -246,6 +246,25 @@ describe('route guards', () => {
     }
     const raise = { scopes: ['view', 'run'] }
     const rows: Array<Row<Caller>> = [
+      [
+        'POST',
+        'browser-provider/access',
+        {},
+        { browser: [403, 'local-only'], phone: [403, 'local-only'], desktop: [400, 'invalid-input'] },
+      ],
+      ['POST', 'browser-provider/input', {}, { browser: [403, 'local-only'], phone: [403, 'local-only'], desktop: [400, 'invalid-input'] }],
+      [
+        'POST',
+        'browser-provider/input-result',
+        {},
+        { browser: [403, 'local-only'], phone: [403, 'local-only'], desktop: [400, 'invalid-input'] },
+      ],
+      [
+        'POST',
+        'tasks/session/browser-input',
+        {},
+        { browser: [403, 'browser-input-scope'], desktop: [403, 'browser-input-scope'], viewer: [403, 'browser-input-scope'] },
+      ],
       ['POST', 'login', {}, { loopback: [410, 'login-removed'], browser: [410, 'login-removed'] }],
       ['POST', 'pair', {}, { tls: [410, 'login-removed'] }],
       ['GET', 'enrollment-info', undefined, { anonymous: [200], loopback: [200], tls: [200] }],

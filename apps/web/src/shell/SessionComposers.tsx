@@ -1451,6 +1451,7 @@ export function SessionComposer({
     <>
       {references.picker}
       <Composer
+        browserAnchors={selectedId && !home ? shell.designDraft.anchors : undefined}
         dictationScope={JSON.stringify([
           shell.snapshot.host.hostId,
           shell.snapshot.device.id,

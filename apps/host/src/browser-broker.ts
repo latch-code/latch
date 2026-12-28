@@ -6,10 +6,12 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import type { ServerResponse } from 'node:http'
+import { browserBatch } from './plugins/tools/browser/batch.ts'
 import { AppError } from '@latch-code/sdk'
 import { sha256Hex } from '@latch-code/core/node-kit'
 
 export const BROWSER_TOOLS = [
+  'browser_batch',
   'browser_tabs',
   'browser_open',
   'browser_navigate',
@@ -28,6 +30,7 @@ export const BROWSER_TOOLS = [
   'browser_close',
 ] as const
 export type BrowserTool = (typeof BROWSER_TOOLS)[number]
+
 /** What only looks: no approval on this Mac's own addresses. */
 export const BROWSER_READS: ReadonlySet<BrowserTool> = new Set([
   'browser_tabs',
@@ -79,21 +82,36 @@ export function isLoopbackName(hostname: string): boolean {
   return groups.slice(0, 5).every(group => group === 0) && groups[5] === 0xffff && (groups[6] ?? 0) >> 8 === 127
 }
 
+function privateV4(a: number, b: number): boolean {
+  return (
+    a === 0
+    || a === 10
+    || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 198 && (b === 18 || b === 19))
+    || a >= 224
+  )
+}
+
+/** Match the desktop's address classes, including IPv4-compatible, mapped and NAT64 literals. */
 function isPrivateName(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/u, '')
   const bytes = v4(host)
-  if (bytes) {
-    const [a = 0, b = 0] = bytes
-    return (
-      a === 0
-      || a === 10
-      || (a === 100 && b >= 64 && b <= 127)
-      || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-    )
+  if (bytes) return privateV4(bytes[0] ?? 0, bytes[1] ?? 0)
+  if (host.startsWith('[')) {
+    const groups = v6(host.slice(1, -1))
+    if (!groups) return true
+    const first = groups[0] ?? 0
+    if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00) return true
+    const embedded =
+      (groups.slice(0, 5).every(value => value === 0) && (groups[5] === 0 || groups[5] === 0xffff))
+      || (first === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every(value => value === 0))
+    const high = groups[6] ?? 0
+    return embedded && privateV4(high >> 8, high & 0xff)
   }
-  if (host.startsWith('[')) return /^\[f[cd]|^\[fe[89ab]/u.test(host)
   return /\.(?:local|lan|internal|home\.arpa)$/u.test(host) || !host.includes('.')
 }
 
@@ -186,7 +204,7 @@ export interface ProviderResult {
 
 export type BrokerOutcome =
   | { ok: true; text: string; image?: Buffer; dispatched: boolean }
-  | { ok: false; error: string; dispatched: boolean; detail?: string }
+  | { ok: false; error: string; dispatched: boolean; detail?: string; failedStep?: number }
 
 export interface BrowserCallInput {
   sessionId: string
@@ -194,6 +212,10 @@ export interface BrowserCallInput {
   tool: BrowserTool
   args: Record<string, unknown>
   risk: 'R0' | 'R1' | 'R2'
+  /** The Host checked unattended policy and marked outsideContent for this particular call. */
+  readsInternet?: boolean
+  /** A one-time capture must still be on the origin recorded for the approval, including after a takeover. */
+  approvedOrigin?: string
   /** The runtime's ID of the tool call, as the session and `approval.decided` record it. */
   toolCallId?: string
   /** The approval the person gave this call, when it asked. */
@@ -319,6 +341,10 @@ export class BrowserBroker {
     return provider && provider.id === providerId && provider.deviceId === deviceId ? provider : undefined
   }
 
+  provides(deviceId: string, providerId: string): boolean {
+    return !!this.current(deviceId, providerId)?.stream
+  }
+
   /** Opens the provider's stream; false when `providerId` is not the current provider of this device. */
   openStream(deviceId: string, providerId: unknown, res: ServerResponse): boolean {
     const provider = this.current(deviceId, providerId)
@@ -435,6 +461,11 @@ export class BrowserBroker {
     return [...this.tabs.values()].filter(tab => tab.sessionId === sessionId)
   }
 
+  tabOrigin(sessionId: string, tabId: unknown): string | undefined {
+    const tab = typeof tabId === 'string' ? this.tabs.get(tabId) : undefined
+    return tab?.sessionId === sessionId ? originOf(tab.url) : undefined
+  }
+
   /** Where a tab of the session is, and who opened it; undefined when the session has no such tab. */
   tabFacts(sessionId: string, tabId: unknown): { origin: OriginClass; opener: 'agent' | 'person' } | undefined {
     const tab = typeof tabId === 'string' ? this.tabs.get(tabId) : undefined
@@ -504,10 +535,24 @@ export class BrowserBroker {
     sessionId: string,
     tool: BrowserTool,
     args: Record<string, unknown>,
+    followGranted = false,
   ): { kind: 'ok'; origins: string[]; readsInternet: boolean } | { kind: 'private' } {
-    if (ANYWHERE.has(tool)) return { kind: 'ok', origins: [], readsInternet: false }
+    if (ANYWHERE.has(tool)) {
+      const readsInternet = tool === 'browser_tabs' && this.tabsOf(sessionId).some(tab => this.isOriginAllowed(sessionId, tab.url))
+      return { kind: 'ok', origins: [], readsInternet }
+    }
     const needed = new Set<string>()
-    let readsInternet = false
+    // The destination of a link or form may only become known after dispatch. An attended call can follow
+    // an existing grant only if the Host has marked this turn as outside before delivering the action.
+    const mayNavigate =
+      tool === 'browser_click'
+      || tool === 'browser_select'
+      || tool === 'browser_key'
+      || (tool === 'browser_type' && args.submit === true)
+      || tool === 'browser_navigate'
+      || (tool === 'browser_open' && args.url !== undefined)
+    const history = tool === 'browser_navigate' && (args.action === 'back' || args.action === 'forward')
+    let readsInternet = (history || (followGranted && mayNavigate)) && !!this.allowedOrigins.get(sessionId)?.size
     const tabId = typeof args.tabId === 'string' ? args.tabId : undefined
     const tab = tabId ? this.tabs.get(tabId) : undefined
     if (tab && tab.sessionId === sessionId) {
@@ -628,6 +673,7 @@ export class BrowserBroker {
     }
     this.busy.add(sessionId)
     try {
+      if (tool === 'browser_batch') return await this.runBatch(input)
       const takeoverDeadline = this.now() + this.takeoverMs
       for (;;) {
         if (!(await this.takenOver(input, tabId, takeoverDeadline))) return refused('taken-over')
@@ -646,12 +692,55 @@ export class BrowserBroker {
     }
   }
 
+  /** One session lock, one origin and an audited dispatch for every concrete action. Never replay a partial batch. */
+  private async runBatch(input: BrowserCallInput): Promise<BrokerOutcome> {
+    const parsed = browserBatch.safeParse(input.args)
+    if (!parsed.success || input.risk !== 'R1') return refused('invalid')
+    const { tabId, steps } = parsed.data
+    const initial = this.tabs.get(tabId)
+    const origin = originOf(initial?.url)
+    const provider = this.provider
+    if (!origin || !initial || initial.sessionId !== input.sessionId) return refused('not-found')
+    // Refuse the entire plan before executing a prefix if it contains an unverified input field.
+    const sensitive = steps.findIndex(step => step.action === 'type' && this.refSensitive(input.sessionId, tabId, step.ref) !== false)
+    if (sensitive >= 0) return { ok: false, error: 'sensitive-field', dispatched: false, failedStep: sensitive + 1 }
+    const lines: string[] = []
+    const deadline = this.now() + this.longDeadlineMs
+    for (const [index, { action, ...args }] of steps.entries()) {
+      const failed = (error: string, dispatched = false): BrokerOutcome => ({
+        ok: false,
+        error,
+        dispatched: dispatched || index > 0,
+        failedStep: index + 1,
+      })
+      if (input.signal.aborted) return failed('cancelled')
+      if (this.now() >= deadline) return failed('timeout')
+      const current = this.tabs.get(tabId)
+      if (!current || current.sessionId !== input.sessionId || provider !== this.provider) return failed('not-found')
+      if (current.control === 'person') return failed('batch-interrupted')
+      if (
+        originOf(current.url) !== origin
+        || (originClass(current.url) !== 'loopback' && !this.isOriginAllowed(input.sessionId, current.url))
+      )
+        return failed('origin-changed')
+      const result = await this.dispatch(
+        { ...input, tool: `browser_${action}`, args: { tabId, ...args }, risk: action === 'scroll' ? 'R0' : 'R1' },
+        tabId,
+      )
+      if (!result.ok) return failed(result.error === 'taken-over' ? 'batch-interrupted' : result.error, result.dispatched)
+      lines.push(`${index + 1}. ${result.text.slice(0, 1800)}`)
+    }
+    return { ok: true, dispatched: true, text: lines.join('\n') }
+  }
+
   private async dispatch(input: BrowserCallInput, tabId: string | undefined): Promise<BrokerOutcome> {
     const { sessionId, tool, signal } = input
     if (!this.available()) return refused('browser-unavailable')
     const tab = tabId ? this.tabs.get(tabId) : undefined
+    const provider = this.provider
     const targetUrl = typeof input.args.url === 'string' ? normalizeBrowserTargetUrl(input.args.url) : undefined
     const origin = originOf(tab?.url)
+    if (input.approvedOrigin !== undefined && input.approvedOrigin !== origin) return refused('origin-changed')
     const auditOriginUrl = tab?.url || targetUrl
     const auditOrigin = originOf(auditOriginUrl)
     const callId = randomUUID()
@@ -672,6 +761,16 @@ export class BrowserBroker {
       return refused('audit-failed')
     }
     signal.throwIfAborted()
+    // A provider or grant may have disappeared while the audit write was pending.
+    if (provider !== this.provider || !this.available()) return refused('browser-unavailable')
+    if (tabId) {
+      const current = this.tabs.get(tabId)
+      if (!current || current.sessionId !== sessionId) return refused('not-found')
+      if (!ANYWHERE.has(tool) && originOf(current.url) !== origin) return refused('origin-changed')
+      if (current.control === 'person') return refused('taken-over')
+    }
+    const gate = this.ungrantedInternetOrigins(sessionId, tool, input.args, input.readsInternet === true)
+    if (gate.kind === 'private' || gate.origins.length || (gate.readsInternet && input.readsInternet === false)) return refused('not-local')
     let settle!: (result: ProviderResult | 'gone') => void
     const answered = new Promise<ProviderResult | 'gone'>(resolve => {
       settle = resolve
@@ -687,6 +786,7 @@ export class BrowserBroker {
       args: input.args,
       // Where the tab was when the call was classified: main refuses it if the tab has gone elsewhere since.
       origin: origin ?? null,
+      readsInternet: gate.readsInternet && input.readsInternet === true,
       risk: input.risk,
       deadline: ms,
     })

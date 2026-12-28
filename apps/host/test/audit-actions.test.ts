@@ -45,6 +45,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     toolCallId: 'call_1',
     approvalId: 'approval-1',
   },
+  'browser.access': { sessionId, operation: 'local-certificate', projectHash: hex, certificateHash: hex },
+  'browser.input': { sessionId, tabId: `brw_${'E'.repeat(22)}`, phase: 'open', originHash: hex },
   'browser.provider.registered': {},
   'browser.origin.changed': { sessionId, originHash: hex, allowed: true, via: 'panel' },
   'web.search.configured': { preset: 'tavily', enabled: true, keyChanged: true, cleared: false },

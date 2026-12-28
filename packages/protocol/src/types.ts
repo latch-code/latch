@@ -20,6 +20,7 @@ export type * from './generative-ui-types.ts'
 export type * from './plugin-panels.ts'
 export type { BundledWorkspacePage, HostFeatures, SearchHit, SearchResults, SessionBatchResult } from './features.ts'
 export type * from './agent-dispatch.ts'
+export type * from './browser-input.ts'
 export type { AgentQuestion, QuestionAnswer, QuestionSubmission, QuestionReceipt, QuestionResult } from './questions.ts'
 
 export type * from './sessions.ts'

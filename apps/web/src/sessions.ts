@@ -1,6 +1,7 @@
 import {
   escapeSecurityText,
   isBackingSession,
+  projectForSession,
   projectTreeOf,
   waitKindOf,
   type AppSnapshot,
@@ -481,24 +482,7 @@ export function foldMembers<T extends TaskSummary>(
 }
 
 const trimPath = (path: string) => path.replace(/[\\/]+$/u, '') || path
-const within = (path: string, root: string) => {
-  const [inner, outer] = [trimPath(path), trimPath(root)]
-  return inner === outer || inner.startsWith(`${outer}/`) || inner.startsWith(`${outer}\\`)
-}
-
-/** Recorded project identity wins over overlapping paths; legacy sessions use the deepest primary. */
-export function projectOf(task: TaskSummary, workspaces: readonly WorkspaceInfo[]): WorkspaceInfo | undefined {
-  if (task.mode === 'chat') return undefined
-  if (task.workspaceId !== undefined && task.workspaceId !== 'default') return workspaces.find(project => project.id === task.workspaceId)
-  const saved = workspaces.filter(project => project.id !== 'default')
-  if (task.workspaceId === 'default') {
-    return task.cwd === undefined
-      ? undefined
-      : saved.find(project => (project.folders ?? [{ path: project.path }]).some(folder => trimPath(folder.path) === trimPath(task.cwd!)))
-  }
-  if (task.cwd === undefined) return undefined
-  return saved.filter(project => within(task.cwd!, project.path)).toSorted((a, b) => trimPath(b.path).length - trimPath(a.path).length)[0]
-}
+export const projectOf = projectForSession<WorkspaceInfo>
 
 /** The caller's snapshot is the only source; a session an assistant ran never becomes project navigation. */
 export function recentProjectSessions(

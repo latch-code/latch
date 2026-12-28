@@ -1,4 +1,4 @@
-import { StateField, type Text, type Range } from '@codemirror/state'
+import { Facet, StateField, type Text, type Range } from '@codemirror/state'
 import { isolateHistory } from '@codemirror/commands'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
@@ -19,7 +19,7 @@ import { Icon } from '@latch-code/ui'
 import { escapeSecurityText } from '@latch-code/protocol'
 import { currentLocale } from '../core/i18n.ts'
 import { referenceIcon } from '../fileReference.ts'
-import { readReferenceExcerpts, type Heading } from './referenceExcerpts.ts'
+import { matchedBrowserAnchors, readReferenceExcerpts, type Heading } from './referenceExcerpts.ts'
 import { dispatchDraft, type DispatchDraft } from './dispatchDraft.ts'
 import { DispatchDraftCard } from './DispatchDraftCard.tsx'
 
@@ -115,15 +115,38 @@ class DispatchWidget extends WidgetType {
 }
 
 const conceal = Decoration.replace({})
-function excerptDecorations(doc: Text) {
+/** The editor only compresses complete browser excerpts inserted into this draft. Pasted content stays inspectable. */
+export const browserExcerpts = Facet.define<
+  readonly { text: string; hasNote?: boolean }[] | undefined,
+  readonly { text: string; hasNote?: boolean }[] | undefined
+>({
+  combine: inputs => inputs[0],
+})
+function excerptDecorations(doc: Text, anchors: readonly { text: string; hasNote?: boolean }[] | undefined) {
   const ranges: Range<Decoration>[] = [],
     atoms: Range<Decoration>[] = []
   const { excerpts, literal, dispatches } = readReferenceExcerpts(doc)
+  const collapsed = new Map(matchedBrowserAnchors(doc, anchors, excerpts).map(match => [match.from, match.anchor]))
   for (const { from, to, draft } of dispatches) {
     atoms.push(Decoration.replace({ widget: new DispatchWidget(draft) }).range(from, to))
   }
   for (const { firstLine: index, lastLine: end, format, title } of excerpts) {
     const line = doc.line(index)
+    const element = collapsed.get(line.from)
+    if (element) {
+      // Keep the fenced block intact when sent. In the editor the note sits beside its chip.
+      const fence = doc.line(end)
+      if (
+        element.hasNote
+        && end + 2 <= doc.lines
+        && !doc.line(end + 1).length
+        && doc.line(end + 2).length
+        && !excerpts.some(block => block.firstLine === end + 2)
+      ) {
+        atoms.push(conceal.range(fence.to, doc.line(end + 2).from))
+      }
+      continue
+    }
     if (format === 'quoted') {
       for (let n = index + 1; n <= end; n++) {
         const body = doc.line(n)
@@ -149,6 +172,7 @@ function excerptDecorations(doc: Text) {
   }
   return {
     excerpts,
+    anchors,
     literal,
     dispatches,
     ranges: Decoration.set(ranges, true),
@@ -158,9 +182,13 @@ function excerptDecorations(doc: Text) {
 }
 
 export const referenceExcerptField = StateField.define({
-  create: state => excerptDecorations(state.doc),
-  update: (value, transaction) =>
-    transaction.docChanged || value.locale !== currentLocale() ? excerptDecorations(transaction.newDoc) : value,
+  create: state => excerptDecorations(state.doc, state.facet(browserExcerpts)),
+  update: (value, transaction) => {
+    const anchors = transaction.state.facet(browserExcerpts)
+    return transaction.docChanged || value.anchors !== anchors || value.locale !== currentLocale()
+      ? excerptDecorations(transaction.newDoc, anchors)
+      : value
+  },
   provide: field => [
     EditorView.decorations.from(field, value => value.ranges),
     EditorView.decorations.from(field, value => value.atoms),

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
@@ -154,6 +154,92 @@ describe('browser provider routes', () => {
     await expect.poll(actions).toEqual(['browser.provider.registered', 'browser.provider.ended', 'browser.provider.registered'])
   })
 
+  it('relays one sealed input only to the waiting desktop, rechecks TLS, grants and origin, and never broadcasts the envelope', async () => {
+    const t = await testHost({ tls: true })
+    const owner = await t.enroll({ listener: 'unix' })
+    const remote = await t.enroll({ listener: 'tls', scopes: ['view', 'run'], dataScope: 'all' })
+    const member = await t.enroll({ listener: 'tls', scopes: ['view', 'run'], dataScope: 'files' })
+    const local = await t.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'all' })
+    const { providerId, events } = await openProvider(owner)
+    const project = join(t.root, 'saved')
+    await mkdir(project)
+    const added = await owner.addFolders({ name: 'Saved', paths: [project] })
+    const {
+      workspace: { id: projectId },
+    } = (await added.json()) as { workspace: { id: string } }
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: '看看', mode: 'agent', workspaceId: projectId },
+    })
+    await settled(owner, sessionId)
+    const access = { providerId, sessionId, projectId }
+    expect((await owner.request('browser-provider/access', { method: 'POST', body: { ...access, projectId: 'default' } })).status).toBe(403)
+    expect((await remote.request('browser-provider/access', { method: 'POST', body: access })).status).toBe(403)
+    expect((await owner.request('browser-provider/access', { method: 'POST', body: access })).status).toBe(200)
+    expect(
+      (await owner.request('browser-provider/access', { method: 'POST', body: { ...access, certificateHash: 'a'.repeat(64) } })).status,
+    ).toBe(200)
+    expect((await audit(t)).filter(record => record.action === 'browser.access').map(record => record.detail.operation)).toEqual([
+      'keep-sign-in',
+      'local-certificate',
+    ])
+    const origin = 'http://localhost:5999'
+    const report = (url: string) =>
+      owner.json('browser-provider/tabs', {
+        method: 'POST',
+        body: { providerId, tabs: [{ tabId: TAB, sessionId, title: 'fixture', url, loading: false, control: 'person', opener: 'person' }] },
+      })
+    await report(origin + '/login')
+    const offer = {
+      tabId: TAB,
+      sessionId,
+      providerId,
+      handoffId: randomUUID(),
+      publicKey: 'Q'.repeat(563) + '=',
+      origin,
+      field: 'code',
+      expiresAt: Date.now() + 45_000,
+    }
+    const open = (parts: object = {}) => owner.request('browser-provider/input', { method: 'POST', body: { ...offer, ...parts } })
+    expect((await open({ expiresAt: Date.now() - 1 })).status).toBe(409)
+    expect((await open({ origin: 'https://example.com' })).status).toBe(409)
+    const wait = open()
+    const read = async (device: TestDevice) =>
+      (await device.json<{ tabs: Array<{ input?: unknown }> }>(`tasks/${sessionId}/browser-tabs`)).tabs[0]?.input
+    await expect.poll(() => read(remote)).toMatchObject({ handoffId: offer.handoffId, origin, field: 'code', publicKey: offer.publicKey })
+    const envelope = { tabId: TAB, handoffId: offer.handoffId, requestId: randomUUID(), ciphertext: 'B'.repeat(512) }
+    const send = (device: TestDevice, parts: object = {}) =>
+      device.request(`tasks/${sessionId}/browser-input`, { method: 'POST', body: { ...envelope, ...parts } })
+    for (const denied of [member, owner, local]) {
+      expect(await read(denied)).toBeUndefined()
+      expect((await send(denied)).status).toBe(403)
+    }
+    expect((await send(remote, { extra: 'denied' })).status).toBe(400)
+    await report('https://example.org')
+    expect((await send(remote)).status).toBe(409)
+    await report(origin + '/login')
+    const answered = send(remote)
+    expect(await (await wait).json()).toEqual({ ciphertext: envelope.ciphertext })
+    expect(await read(remote)).toBeUndefined()
+    expect((await send(remote, { requestId: randomUUID() })).status).toBe(409)
+    const ack = { providerId, handoffId: offer.handoffId, result: 'filled' }
+    expect((await remote.request('browser-provider/input-result', { method: 'POST', body: ack })).status).toBe(403)
+    expect((await owner.request('browser-provider/input-result', { method: 'POST', body: ack })).status).toBe(200)
+    expect(await (await answered).json()).toEqual({ result: 'filled' })
+    expect(await (await send(remote)).json()).toEqual({ result: 'filled' })
+    const actions = (await audit(t)).filter(item => item.action === 'browser.input')
+    expect(actions.map(item => item.detail.phase)).toEqual(['open', 'fill'])
+    const elsewhere = JSON.stringify([actions, events, await settled(owner, sessionId)])
+    for (const absent of [offer.handoffId, offer.publicKey, envelope.ciphertext, origin]) expect(elsewhere).not.toContain(absent)
+    const next = { ...offer, handoffId: randomUUID() }
+    const second = open(next)
+    await expect.poll(() => read(remote)).toMatchObject({ handoffId: next.handoffId })
+    expect((await owner.request(`devices/${remote.id}`, { method: 'PATCH', body: { dataScope: 'files' } })).status).toBe(200)
+    expect((await send(remote, { handoffId: next.handoffId })).status).toBe(403)
+    expect(await read(remote)).toBeUndefined()
+    await (await second).body?.cancel()
+  })
+
   it('runs a screenshot of the built-in harness through the provider into the tool row, and shows the tab list to the phone', async () => {
     const tabsReady = tabRegistration()
     const { plugin, seen } = scripted(
@@ -228,6 +314,80 @@ describe('browser provider routes', () => {
     ])
     // The turn's end goes down the stream, so main ends any takeover.
     await provider.next('turn-ended')
+  })
+
+  it('requires a fresh R2 decision for every protected screenshot, even after an earlier approval', async () => {
+    const ready = tabRegistration()
+    const { plugin } = scripted(
+      [1, 2, 3, 4].map(() => ({ name: 'browser_screenshot', arguments: { tabId: TAB, confirmSensitive: true } })),
+      true,
+      ready.promise,
+    )
+    const t = await testHost({ demo: false, providerId: 'scripted', plugins: [plugin] })
+    cleanups.push(ready.resolve)
+    const desktop = await t.enroll({ listener: 'unix' })
+    const provider = await openProvider(desktop)
+    const { sessionId } = await desktop.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: '需要截图', mode: 'agent', model: { providerId: 'scripted', model: 'scripted' } },
+    })
+    await desktop.json('browser-provider/tabs', {
+      method: 'POST',
+      body: {
+        providerId: provider.providerId,
+        tabs: [{ tabId: TAB, sessionId, title: 'Test', url: 'http://localhost:5173/', loading: false, control: null, opener: 'agent' }],
+      },
+    })
+    ready.resolve()
+    const decision = async (answer: 'allow' | 'reject', origin: string, next?: string) => {
+      const read = async () => (await desktop.json<TaskDetail>(`tasks/${sessionId}`)).approvals[0]
+      await expect.poll(read).toMatchObject({ toolName: 'browser_screenshot', risk: 'R2' })
+      const approval = (await read())!
+      expect(approval.reason).toContain('每次执行前')
+      if (origin.length > 200) {
+        expect(approval.tool?.title).toContain('无法完整显示网站来源')
+        expect(approval.tool?.title).not.toContain('http://')
+      } else {
+        expect(approval.tool?.title).toContain('发送给模型服务')
+        expect(approval.tool?.title).toContain(origin)
+      }
+      if (next)
+        await desktop.json('browser-provider/tabs', {
+          method: 'POST',
+          body: {
+            providerId: provider.providerId,
+            tabs: [{ tabId: TAB, sessionId, title: 'Changed', url: `${next}/`, loading: false, control: null, opener: 'agent' }],
+          },
+        })
+      expect(approval.options?.map(item => item.kind)).not.toContain('allow_always')
+      await desktop.json(`approvals/${approval.id}`, { method: 'POST', body: { decision: answer } })
+      return approval.id
+    }
+    const first = 'http://localhost:5173'
+    const second = 'http://localhost:5174'
+    const long = `http://${('a'.repeat(52) + '.').repeat(4)}localhost`
+    const id = await decision('allow', first)
+    const call = await provider.next('call')
+    expect(call).toMatchObject({ tool: 'browser_screenshot', risk: 'R2', args: { tabId: TAB, confirmSensitive: true } })
+    await desktop.json('browser-provider/results', {
+      method: 'POST',
+      body: { callId: call.callId, ok: false, dispatched: false, error: 'capture-failed' },
+    })
+    const stale = await decision('allow', first, second)
+    expect(stale).not.toBe(id)
+    expect(await decision('reject', second, long)).not.toBe(stale)
+    // Even an older client that allows a request with no displayable origin cannot cause a capture.
+    await decision('allow', long)
+    const result = (await settled(desktop, sessionId)).messages
+      .filter(message => message.toolName === 'browser_screenshot')
+      .map(message => message.text)
+      .join('\n')
+    expect(result).toContain('标签已经去了别的地址')
+    expect(result).toContain('无法完整显示网站来源')
+    expect(provider.events.filter(event => event.event === 'call')).toHaveLength(1)
+    expect((await audit(t)).filter(entry => entry.action === 'browser.call').map(entry => entry.detail)).toEqual([
+      expect.objectContaining({ risk: 'R2', approvalId: id }),
+    ])
   })
 
   it('says the window is not open when no desktop app is the provider, and offers no screenshot to a model without vision', async () => {

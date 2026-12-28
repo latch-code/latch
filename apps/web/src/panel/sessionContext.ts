@@ -25,6 +25,7 @@ const standardTools = new Set([
   'recall_memory',
   'propose_memory',
   'propose_schedule',
+  'browser_batch',
   'browser_tabs',
   'browser_open',
   'browser_navigate',

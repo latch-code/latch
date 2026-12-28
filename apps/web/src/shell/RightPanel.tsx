@@ -350,7 +350,14 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
         : {})}
       {...(summary && browserList
         ? {
-            browser: <BrowserTabList key={summary.id} sessionId={summary.id} shown={showing('browser')} />,
+            browser: (
+              <BrowserTabList
+                key={summary.id}
+                sessionId={summary.id}
+                shown={showing('browser')}
+                canFill={catalog?.features?.browserInput === true}
+              />
+            ),
           }
         : summary && canBrowser && browserShell && browserProject
           ? {
@@ -364,6 +371,8 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
                   shown={showing('browser')}
                   terminals={sessionTerminal}
                   request={browserRequest}
+                  onShowing={shell.trackBrowserPage}
+                  onAnchors={shell.designDraft.register}
                   onCompose={canCompose ? compose : undefined}
                   onAttach={
                     canCompose && catalog?.features?.attachments === true

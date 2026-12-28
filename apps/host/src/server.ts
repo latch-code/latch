@@ -317,6 +317,7 @@ import {
   type ModelServiceOffersResponse,
   type Message,
   sideQuestionToolOutput,
+  projectForSession,
   type WorkspaceInfo,
   type ListenerClass,
   type TokenUsage,
@@ -494,7 +495,6 @@ import {
   type CallFolder,
 } from './risk.ts'
 import {
-  BROWSER_READS,
   BrowserBroker,
   canonicalInternetOrigin,
   isBrowserTool,
@@ -535,7 +535,13 @@ import {
   draftSessionRefused,
   parseDeliveryDraft,
 } from './delivery-draft.ts'
-import { BROWSER_TOOL_DEFINITIONS, browserFailure, browserResultText, createBrowserToolsPlugin } from './plugins/tools/browser/index.ts'
+import {
+  BROWSER_TOOL_DEFINITIONS,
+  browserFailure,
+  browserResultText,
+  createBrowserToolsPlugin,
+  screenshotApproval,
+} from './plugins/tools/browser/index.ts'
 import type { SimulatorAgentAction, SimulatorGestureHint } from '@latch-code/protocol'
 import {
   DEVICE_INPUTS,
@@ -3634,11 +3640,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ?? createPublicWebFetch({
         ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
       })
-    const browserRisks = new Map<string, { key: string; risk: RiskLevel }>()
-    registry.register(createBrowserToolsPlugin({ call: (tool, args, context) => browserCall(tool, args, context) }), {
-      managed: 'core',
-      revision: executionBuildRevision(BROWSER_PLUGIN),
-    })
+    const browserRisks = new Map<string, { key: string; risk: RiskLevel; screenshot?: ReturnType<typeof screenshotApproval> }>()
+    registry.register(
+      createBrowserToolsPlugin({
+        call: (tool, args, context) => browserCall(tool, args, context),
+        confirmationTitle: sessionId => browserRisks.get(sessionId)?.screenshot?.title,
+      }),
+      {
+        managed: 'core',
+        revision: executionBuildRevision(BROWSER_PLUGIN),
+      },
+    )
     await registry.enable(BROWSER_PLUGIN)
     let roomWorktreeBridge:
       | {
@@ -4320,6 +4332,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
       consultationTurns.end(sessionId, runId)
+      browserRisks.delete(sessionId)
       if (roomTurnCallers.get(sessionId)?.runId === runId) roomTurnCallers.delete(sessionId)
       agentBatches?.end(sessionId, runId)
       githubRuns.end(sessionId, runId)
@@ -7505,6 +7518,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       browser: {
         broker: browserBroker,
+        projectOf: summary =>
+          summary.personal || summary.archived ? undefined : projectForSession(summary, config.settings().workspaces)?.id,
         async readSession(caller, id) {
           requireScope(caller, 'view')
           checkPrivateSession(caller, id)
@@ -12706,7 +12721,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       waitForUser?: () => () => void,
     ): Promise<{ ok: true; readsInternet: boolean } | { ok: false; error: string }> {
       if (!browserBroker.available()) return { ok: false, error: 'browser-unavailable' }
-      const check = browserBroker.ungrantedInternetOrigins(sessionId, tool, args)
+      const check = browserBroker.ungrantedInternetOrigins(sessionId, tool, args, !hub!.unattended(sessionId))
       if (check.kind === 'private') return { ok: false, error: 'not-local' }
       if (check.readsInternet && hub!.unattended(sessionId)) return { ok: false, error: 'not-local' }
       if (check.origins.length === 0) return { ok: true, readsInternet: check.readsInternet }
@@ -12815,13 +12830,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       } catch {
         return { ok: false, error: 'no-project', dispatched: false }
       }
-      const originGate = await ensureBrowserOriginAllowed(context.sessionId, tool, args, context.signal, context.waitForUser)
-      if (!originGate.ok) return { ok: false, error: originGate.error, dispatched: false }
-      if (originGate.readsInternet && (BROWSER_READS.has(tool) || tool === 'browser_open' || tool === 'browser_navigate')) {
-        await hub!.markOutsideContent(context.sessionId)
-      }
       const approved = browserRisks.get(context.sessionId)
       browserRisks.delete(context.sessionId)
+      const matching = approved?.key === browserKey(tool, args) ? approved : undefined
+      const protectedShot = tool === 'browser_screenshot' && args.confirmSensitive === true
+      if (protectedShot) {
+        if (!context.approvalId || matching?.risk !== 'R2') return { ok: false, error: 'private-page', dispatched: false }
+        if (!matching.screenshot) return { ok: false, error: 'screenshot-origin', dispatched: false }
+        if (matching.screenshot.origin !== browserBroker.tabOrigin(context.sessionId, args.tabId))
+          return { ok: false, error: 'origin-changed', dispatched: false }
+      }
+      const originGate = await ensureBrowserOriginAllowed(context.sessionId, tool, args, context.signal, context.waitForUser)
+      if (!originGate.ok) return { ok: false, error: originGate.error, dispatched: false }
+      if (originGate.readsInternet) {
+        await hub!.markOutsideContent(context.sessionId)
+      }
       const now = classifyStandardCall({
         pluginId: BROWSER_PLUGIN,
         toolName: tool,
@@ -12830,8 +12853,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         folders: [],
         browser: browserFacts({ toolName: tool, arguments: args, sessionId: context.sessionId }),
       }).risk
-      const risk = approved && approved.key === browserKey(tool, args) ? approved.risk : now === 'R2' ? 'R1' : now
+      const risk = matching?.risk ?? (now === 'R2' ? 'R1' : now)
       const outcome = await browserBroker.call({
+        readsInternet: originGate.readsInternet,
+        ...(protectedShot && matching?.screenshot ? { approvedOrigin: matching.screenshot.origin } : {}),
         sessionId: context.sessionId,
         projectId: projectIdOf(summary),
         tool,
@@ -12852,7 +12877,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * full access (L3): what only looks (R0) and what acts on this Mac's own
      * addresses (R1) run without Latch asking, since full access is the oversight the person chose, and are audited,
      * taken over and stopped as the built-in harness's are; typing into a password, one-time-code, card or hidden field,
-     * or one never read (R2), is refused (`elevated-refused`), whatever the agent's own ask said. The agent's own ask
+     * one never read, and requesting a sensitive screenshot (R2) are refused, whatever the agent's own ask said. The agent's own ask
      * stays its own: an approval given there is named in the audit.
      */
     async function gatewayBrowserCall({ sessionId, tool, args, signal, context }: GatewayCall): Promise<GatewayResult> {
@@ -12871,7 +12896,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const originGate = await ensureBrowserOriginAllowed(sessionId, tool, args, signal, context.waitForUser)
       if (!originGate.ok) return failed({ ok: false, error: originGate.error, dispatched: false })
-      if (originGate.readsInternet && (BROWSER_READS.has(tool) || tool === 'browser_open' || tool === 'browser_navigate')) {
+      if (originGate.readsInternet) {
         await hub!.markOutsideContent(sessionId)
       }
       const { risk } = classifyStandardCall({
@@ -12882,8 +12907,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         folders: [],
         browser: browserFacts({ toolName: tool, arguments: args, sessionId }),
       })
-      if (risk === 'R2') return failed({ ok: false, error: 'elevated-refused', dispatched: false })
+      if (risk === 'R2')
+        return failed({ ok: false, error: tool === 'browser_screenshot' ? 'sensitive-screenshot' : 'elevated-refused', dispatched: false })
       const outcome = await browserBroker.call({
+        readsInternet: originGate.readsInternet,
         sessionId,
         projectId: projectIdOf(summary),
         tool,
@@ -13261,7 +13288,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function classifyToolCall(input: ToolRiskInput): Promise<ToolRisk> {
       const { risk, reason, external } = await classifyCall(input)
       // Right before the call: the class it is approved at goes with it to main.
-      if (isBrowserTool(input.toolName)) browserRisks.set(input.sessionId, { key: browserKey(input.toolName, input.arguments), risk })
+      if (isBrowserTool(input.toolName))
+        browserRisks.set(input.sessionId, {
+          key: browserKey(input.toolName, input.arguments),
+          risk,
+          ...(input.toolName === 'browser_screenshot' && risk === 'R2'
+            ? { screenshot: screenshotApproval(browserBroker.tabOrigin(input.sessionId, input.arguments.tabId)) }
+            : {}),
+        })
       // The reason lets the session's level keep Latch's own code and sensitive fields asking.
       return { risk, ...(reason ? { reason } : {}), ...(external ? { external } : {}) }
     }

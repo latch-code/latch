@@ -11,7 +11,7 @@ export const RISK_REASON_TEXT: Readonly<Record<ApprovalRiskReason, string>> = {
   'unresolved-path': '不是项目里的相对路径',
   'unlisted-tool': 'Latch 不认识的工具',
   'unparsable-arguments': '参数无法解析',
-  'sensitive-field': '密码等敏感输入框',
+  'sensitive-field': '敏感字段或受保护页面的截图',
   'mcp-tool': '远程 MCP 服务器的工具',
   'web-fetch': '读取外部网页',
   'github-read': '读取 GitHub 上的内容',

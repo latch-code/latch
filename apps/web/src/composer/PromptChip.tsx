@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ArrowUpDown, BookOpen, Image, ImageOff, MessageSquare, Quote, TriangleAlert, Users } from 'lucide-react'
+import { SquareDashedMousePointer, ArrowUpDown, BookOpen, Image, ImageOff, MessageSquare, Quote, TriangleAlert, Users } from 'lucide-react'
 import { CodeGlyph, Icon } from '@latch-code/ui'
 import { escapeSecurityText } from '@latch-code/protocol'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
@@ -18,6 +18,7 @@ export const chipLabel = (chip: PromptChip): string =>
 
 /** The chip's hover: a file's root and whole path; a member's task; a skill's or command's name and description. */
 export function chipTip(chip: PromptChip): string {
+  if (chip.kind === 'element') return escapeHiddenCharacters(chip.description ?? chip.name)
   if (chip.kind === 'image') return chip.description ?? chip.name
   if (chip.kind === 'file') return escapeSecurityText(`${chip.root}:${chip.path}${chip.directory ? '/' : ''}`)
   if (chip.kind === 'quote') return COPY.quote + '\n' + escapeHiddenCharacters(chip.name)
@@ -30,7 +31,7 @@ export function chipTip(chip: PromptChip): string {
 /** Read references by their meaning; their serialized source IDs are for the Host. */
 export function chipSpokenText(chip: PromptChip, token: string): string {
   if (chip.kind === 'quote') return chipTip(chip)
-  if (chip.kind === 'conversation' || chip.kind === 'inspection') return chipLabel(chip)
+  if (chip.kind === 'conversation' || chip.kind === 'inspection' || chip.kind === 'element') return chipLabel(chip)
   return escapeSecurityText(token)
 }
 
@@ -40,6 +41,7 @@ export function chipIcon(chip: PromptChip): ReactNode {
     const glyph = { shifted: ArrowUpDown, missing: ImageOff, unsupported: TriangleAlert }
     return <Icon icon={chip.figureIssue ? glyph[chip.figureIssue] : Image} size={14} />
   }
+  if (chip.kind === 'element') return <Icon icon={SquareDashedMousePointer} size={14} />
   if (chip.kind === 'file') return <FileTypeIcon path={chip.path} directory={chip.directory} mention />
   if (chip.kind === 'quote') return <Icon icon={Quote} size={14} />
   if (chip.kind === 'inspection') return <Icon icon={CodeGlyph} size={14} />

@@ -188,6 +188,7 @@ export interface ConfigUnknownState {
  * input; the drawers and the stop button stay.
  */
 export function Composer({
+  browserAnchors,
   textareaRef,
   commands,
   skills,
@@ -267,6 +268,7 @@ export function Composer({
   dictationScope,
   covered = false,
 }: {
+  browserAnchors?: readonly { text: string; label: string; hasNote?: boolean }[] | undefined
   queueable?: boolean
   /** What queuing would change for this conversation, while it is an available action. */
   queueNotice?: string | undefined
@@ -876,7 +878,7 @@ export function Composer({
       )
   })
 
-  const catalogue = { commands, skills, actions, members: members?.marks, figureIssues: figureIssue?.warnings }
+  const catalogue = { commands, skills, actions, browserAnchors, members: members?.marks, figureIssues: figureIssue?.warnings }
   const editor = (
     <PromptEditor
       inputRef={textareaRef}

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code2, Trash2 } from 'lucide-react'
+import { LiveStyles } from './LiveStyles.tsx'
+import { ArrowLeft, ArrowRight, ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code2, Trash2 } from 'lucide-react'
 import { Button, CloseGlyph, Icon, IconButton, Spinner } from '@latch-code/ui'
-import type { BrowserBoxModel, BrowserHitTarget, BrowserRect, ShellBrowser } from '../../core/shell.ts'
+import type { BrowserScroll, BrowserStylePatch, BrowserBoxModel, BrowserHitTarget, BrowserRect, ShellBrowser } from '../../core/shell.ts'
 import { defineCopy, formatNumber } from '../../core/i18n.ts'
 import { PICK_LIMIT, cssSizeOf, formatStyles, measureDistance, placePopover, sourceBadge, styleSummary, type DesignPin } from './model.ts'
 
@@ -9,6 +10,8 @@ const COPY = defineCopy(
   {
     selectAria: '选取元素或拖框选区：点按元素，拖动画框选区，按住 ⌥ 量间距，Esc 结束',
     region: '区域',
+    previous: '上一个同级元素 (←)',
+    next: '下一个同级元素 (→)',
     stepUp: '选父元素 (↑)',
     stepDown: '选子元素 (↓)',
     close: '取消',
@@ -28,6 +31,8 @@ const COPY = defineCopy(
   {
     selectAria: 'Inspect elements or drag a region. Hold Option to measure distances. Press Esc to finish.',
     region: 'Region',
+    previous: 'Previous sibling (←)',
+    next: 'Next sibling (→)',
     stepUp: 'Select parent (↑)',
     stepDown: 'Select child (↓)',
     close: 'Cancel',
@@ -61,7 +66,9 @@ export interface DesignOverlayProps {
   editingExisting: boolean
   onPickPoint: (point: { x: number; y: number }) => void
   onPickRegion: (rect: BrowserRect) => void
-  onStepAncestor: (delta: 1 | -1) => void
+  onStepAncestor: (delta: 1 | -1, sibling?: boolean) => void
+  onScroll: (scroll: BrowserScroll) => void
+  onStyle: (patch: BrowserStylePatch) => void
   onOpenPin: (pinId: number) => void
   onChangeNote: (note: string) => void
   onStageActive: () => void
@@ -137,7 +144,7 @@ function BoxModelOverlay({ rect, box }: { rect: BrowserRect; box: BrowserBoxMode
 }
 
 /**
- * Interactive inspection & annotation layer rendered over the frozen browser frame: live HUD + box model,
+ * Interactive inspection & annotation layer rendered over the browser's live inspection frames: live HUD + box model,
  * Option-held spacing rulers, drag marquee region capture, numbered pin badges, and in-place floating inspector card.
  */
 export function DesignOverlay({
@@ -152,6 +159,8 @@ export function DesignOverlay({
   onPickPoint,
   onPickRegion,
   onStepAncestor,
+  onStyle,
+  onScroll,
   onOpenPin,
   onChangeNote,
   onStageActive,
@@ -272,6 +281,17 @@ export function DesignOverlay({
   }
 
   const handleNoteKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (
+      active?.kind === 'element'
+      && active.target.handle
+      && (event.altKey || !active.note)
+      && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+    ) {
+      event.preventDefault()
+      onStepAncestor(event.key === 'ArrowLeft' ? -1 : 1, true)
+      return
+    }
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -342,6 +362,14 @@ export function DesignOverlay({
       role="application"
       aria-label={COPY.selectAria}
       style={{ left: viewRect.x, top: viewRect.y, width: viewRect.width, height: viewRect.height }}
+      onWheel={event => {
+        if (drag || (event.target as HTMLElement).closest('.browser-popover')) return
+        hitSeq.current++
+        lastHitPt.current = null
+        setHover(undefined)
+        const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewRect.height : 1
+        onScroll({ ...pointOf(event), dx: event.deltaX * factor, dy: event.deltaY * factor })
+      }}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
@@ -488,6 +516,12 @@ export function DesignOverlay({
             <span className="browser-space" />
             {active.kind === 'element' && (
               <span className="browser-popover-steps">
+                {active.target.handle && (
+                  <>
+                    <IconButton size="xs" icon={ArrowLeft} label={COPY.previous} disabled={busy} onClick={() => onStepAncestor(-1, true)} />
+                    <IconButton size="xs" icon={ArrowRight} label={COPY.next} disabled={busy} onClick={() => onStepAncestor(1, true)} />
+                  </>
+                )}
                 <IconButton size="xs" icon={ArrowUp} label={COPY.stepUp} disabled={!canStepUp || busy} onClick={() => onStepAncestor(1)} />
                 <IconButton
                   size="xs"
@@ -542,6 +576,9 @@ export function DesignOverlay({
             </div>
           ) : null}
 
+          {active?.kind === 'element' && active.target.canStyle && shell.previewStyle && !active.target.sensitive && (
+            <LiveStyles key={active.target.handle} target={active.target} changes={active.changes} onChange={onStyle} />
+          )}
           <textarea
             ref={noteInput}
             className="browser-popover-note"

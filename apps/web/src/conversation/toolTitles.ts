@@ -33,6 +33,7 @@ const TITLES: Readonly<Record<string, readonly [recorded: string, en: string]>> 
   [CODE_SESSION_INSPECT_TOOL_NAME]: ['查看代码会话详情', 'Inspect code session'],
   web_search: ['联网搜索', 'Search the web'],
   web_fetch: ['读取外部网页', 'Read web page'],
+  browser_batch: ['连续操作网页', 'Run browser actions'],
   browser_tabs: ['列出浏览器标签', 'List browser tabs'],
   browser_open: ['打开浏览器标签', 'Open browser tab'],
   browser_navigate: ['浏览器导航', 'Navigate browser'],

@@ -1,6 +1,28 @@
+import { useOverlay, useCanvasRect } from './surface.ts'
+import { BrowserControl } from './BrowserControl.tsx'
+import { BrowserDrawer } from './BrowserDrawer.tsx'
+import { PageDialog } from './PageDialog.tsx'
+import { useDesktopInput } from './InputHandoff.tsx'
+import { useStableCallback } from '../../hooks/useStableCallback.ts'
+import { setPreference, usePreferences } from '../../preferences.ts'
 import { shortcutMatches } from '../../workbenchShortcuts.ts'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { Camera, Hand, RotateCw, SquareDashedMousePointer } from 'lucide-react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  Camera,
+  CircleAlert,
+  ShieldCheck,
+  CornerDownLeft,
+  Terminal,
+  Dot,
+  RotateCw,
+  SquareDashedMousePointer,
+  History,
+  Moon,
+  LockKeyhole,
+  Search,
+  Timer,
+  Check,
+} from 'lucide-react'
 import type { TerminalSummary } from '@latch-code/protocol'
 import {
   Button,
@@ -12,7 +34,6 @@ import {
   Loading,
   Menu,
   PanelTabs,
-  SegmentedControl,
   Spinner,
   type IconComponent,
   type MenuSection,
@@ -21,7 +42,6 @@ import {
   ChevronRightGlyph,
   CloseGlyph,
   GlobeGlyph,
-  MessageGlyph,
   MoreGlyph,
   PlusGlyph,
   RefreshGlyph,
@@ -30,15 +50,7 @@ import {
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
 import { errorMessage, MessageError } from '../../core/api.ts'
 import { useApi } from '../../core/hostScope.tsx'
-import type {
-  BrowserColorScheme,
-  BrowserConsoleEntry,
-  BrowserImage,
-  BrowserNetworkEntry,
-  BrowserPreset,
-  BrowserRect,
-  ShellBrowser,
-} from '../../core/shell.ts'
+import type { BrowserStylePatch, BrowserPageCommand, BrowserImage, BrowserPreset, BrowserRect, ShellBrowser } from '../../core/shell.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import {
   BROWSER_TAB_LIMIT,
@@ -47,18 +59,14 @@ import {
   RETRY_EVERY_MS,
   RETRY_FOR_MS,
   SCHEMES,
-  consoleLine,
   cropBox,
   designBatchDraft,
   drawDesignOverview,
   pointInside,
-  failedRequest,
   footerParts,
   hostLabel,
   imageName,
   isBlank,
-  logsDraft,
-  networkStatus,
   pageLabel,
   placeView,
   presetCaption,
@@ -66,19 +74,41 @@ import {
   safeAreaHint,
   readRecent,
   saveRecent,
-  sizeLabel,
   tabTitle,
   troubleOf,
   withRecent,
   type DesignPin,
 } from './model.ts'
+import type { DesignAnchor } from './useDesignDraft.ts'
+import { useInspector } from './useInspector.ts'
+import { PageFind } from './PageFind.tsx'
 import { DesignOverlay } from './DesignOverlay.tsx'
 import { useBrowserTabs } from './useBrowserTabs.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
   {
-    partition: '这个项目的网页登录只在内存里，退出 Latch 即清除；它不是沙箱。',
+    styleFailed: '无法预览样式，请重新选取此元素',
+    float: '自动显示网页小窗',
+    find: '在网页中查找',
+    saved: '保留登录',
+    temporary: '临时浏览',
+    openSaved: '新建保留登录的标签…',
+    openTemporary: '新建临时标签',
+    saveTitle: '在新标签里保留项目登录？',
+    saveMessage:
+      '这个项目的保留登录标签会共用 Cookie 和网站数据，退出 Latch 后仍会保留。获准操作此页的 Agent 也能看到登录后的内容。可在「更多」中清除。临时标签不受影响。',
+    savedHint: '这个项目的保留登录标签共用网站数据，退出后仍保留。',
+    openSavedConfirm: '新建并保留登录',
+    openFailed: '无法新建标签，请重试。',
+    partition: '此标签与项目内的临时标签共用网站数据，退出 Latch 后清除。最近打开的地址会保留在这台设备。',
+    protected: '敏感输入保护中',
+    protectionHint:
+      '接下来 15 分钟内，Agent 只能读取控件类型和引用，无法查看日志。截图需要单次批准，敏感字段会被遮挡。离开当前路径后结束保护。',
+    start: '打开网页',
+    startHint: '在地址栏输入网址或端口号',
+    forget: '清空最近记录',
+    currentCertificate: '仅本次接受的本机证书',
     safeArea: '安全区示意',
     noElement: '那里没有可以选取的元素',
     pageChanged: '页面在选取时变了，只加入了截图',
@@ -95,8 +125,16 @@ const COPY = defineCopy(
     zoomOut: '缩小',
     actualSize: '实际大小',
     devTools: '开发者工具',
+    schemePaused: '外观已暂停',
+    trustLocal: '查看本机证书…',
+    trustTitle: '仅为这次访问接受自签证书？',
+    trustOnly: '仅打开一次',
+    trustInfo: '请与本机开发服务核对证书指纹。仅在新的临时标签中打开一次，不共用项目登录，不允许 Agent 操作。请勿输入真实账号或密码。',
+    trustFail: '证书可能已变化或确认已过期，请重新载入原页面后核对。',
+    localOnce: '本次使用自签证书，仅供本机预览。关闭标签后清除数据。',
     systemBrowser: '在系统浏览器中打开',
     noPage: '这个标签还没有打开网页',
+    dialogPending: '请先处理网页提示',
     clearData: '清除这个项目的浏览数据…',
     close: (value1: string | number) => `关闭 ${value1}`,
     browser: '浏览器',
@@ -124,43 +162,47 @@ const COPY = defineCopy(
     crashed: '页面崩溃了',
     connectFailed: (value1: string | number, value2: string | number) => `连不上 ${value1}（${value2}）`,
     selectAria: '选取元素：点按一个元素，⇧ 点按可多选，esc 结束',
-    agentControl: 'Agent 正在操作',
-    takeOver: '接手',
-    personControl: '你在操作',
-    handBack: '交还给 Agent',
-    selectHelp: '点按元素或拖框选区 · ⌥ 量间距 · ↑↓ 调层级 · Esc 结束',
+    selectHelp: '点按或拖框 · 滚动浏览 · ⌥ 量间距 · 方向键选元素 · Esc 结束',
     clearPins: '清空',
     addPins: (count: number) => `加入对话 (${formatNumber(count)})`,
     pinLimit: (limit: number) => `最多暂存 ${formatNumber(limit)} 个锚点`,
     regionPin: '区域',
     removePin: (label: string) => `移除 ${label}`,
     clearTitle: '清除这个项目的浏览数据？',
-    clearMessage: '这个项目在浏览器里的登录、Cookie、存储与缓存都会清除。',
+    clearMessage: '会关闭这个项目在所有会话中的网页标签，清除临时和保留的登录、Cookie、缓存及最近打开的地址。未保存的网页输入会丢失。',
     clear: '清除',
     clearFailed: '没有清除，请重试',
     cleared: '已清除这个项目的浏览数据',
     noServices: '终端里的本地服务会列在这里',
     services: '本地服务',
     recent: '最近打开',
-    noErrors: '没有可以加入的错误',
-    noFailed: '没有失败的请求',
-    logTypes: '控制台或网络',
-    console: '控制台',
-    network: '网络',
-    addSelected: '把选中的条目加入草稿',
-    lastErrors: '把最近 20 条错误加入草稿',
-    lastFailed: '把最近 20 个失败的请求加入草稿',
-    add: '加入对话',
-    reading: '正在读取…',
-    emptyConsole: '没有控制台消息',
-    emptyRequests: '没有请求',
     allowAgentOrigin: (host: string) => `允许 Agent 操作 ${host}`,
     agentAllowedOrigin: (host: string) => `Agent 可操作 ${host}`,
     revokeAgentOrigin: '收回',
     originGrantFailed: '未能更新站点操作许可，请重试',
   },
   {
-    partition: 'This project’s website logins live in memory and clear when Latch quits. The partition doesn’t provide sandboxing.',
+    styleFailed: 'Couldn’t preview styles. Select the element again.',
+    float: 'Auto-show floating preview',
+    find: 'Find on page',
+    saved: 'Saved sign-in',
+    temporary: 'Temporary browsing',
+    openSaved: 'New tab with saved sign-in…',
+    openTemporary: 'New temporary tab',
+    saveTitle: 'Keep this project signed in in a new tab?',
+    saveMessage:
+      'Tabs with saved sign-in in this project share cookies and site data across restarts. Agents with access to the page can see signed-in content. You can clear the data in More. Temporary tabs stay separate.',
+    savedHint: 'Tabs with saved sign-in in this project share site data across restarts.',
+    openSavedConfirm: 'Open with saved sign-in',
+    openFailed: 'Couldn’t open a tab. Try again.',
+    partition: 'Temporary tabs in this project share site data until you quit Latch. Recent addresses stay on this device.',
+    protected: 'Sensitive input protected',
+    protectionHint:
+      'For 15 minutes or until you leave this path, the agent sees only control types and references. Logs are hidden. Each screenshot needs approval and masks sensitive fields.',
+    start: 'Open a page',
+    startHint: 'Enter a URL or port in the address bar',
+    forget: 'Clear recent addresses',
+    currentCertificate: 'Local certificate accepted for this visit',
     safeArea: 'Safe area guide',
     noElement: 'There’s no selectable element there',
     pageChanged: 'The page changed during selection. Only the screenshot was added.',
@@ -177,8 +219,17 @@ const COPY = defineCopy(
     zoomOut: 'Zoom out',
     actualSize: 'Actual size',
     devTools: 'Developer tools',
+    schemePaused: 'Appearance paused',
+    trustLocal: 'Review local certificate…',
+    trustTitle: 'Accept this self-signed certificate for one visit?',
+    trustOnly: 'Open once',
+    trustInfo:
+      'Check the fingerprint against your local development server. The page will open once in a separate temporary tab without project sign-in or agent access. Don’t enter real credentials.',
+    trustFail: 'The certificate may have changed or expired. Reload the original page to check again.',
+    localOnce: 'Self-signed certificate for local preview. Data is cleared when this tab closes.',
     systemBrowser: 'Open in system browser',
     noPage: 'This tab hasn’t opened a page yet',
+    dialogPending: 'Respond to the website prompt first',
     clearData: 'Clear browsing data for this project…',
     close: (value1: string | number) => `Close ${value1}`,
     browser: 'Browser',
@@ -206,36 +257,21 @@ const COPY = defineCopy(
     crashed: 'The page crashed',
     connectFailed: (value1: string | number, value2: string | number) => `Couldn’t connect to ${value1} (${value2})`,
     selectAria: 'Select an element. Shift-click to select several. Press Esc to finish.',
-    agentControl: 'Agent is in control',
-    takeOver: 'Take over',
-    personControl: 'You’re in control',
-    handBack: 'Return control to agent',
-    selectHelp: 'Click element or drag region · ⌥ measure · ↑↓ step · Esc to finish',
+    selectHelp: 'Click or drag · Scroll · ⌥ measure · Arrows to select · Esc to finish',
     clearPins: 'Clear',
     addPins: (count: number) => `Add to chat (${formatNumber(count)})`,
     pinLimit: (limit: number) => `Up to ${plural(limit, { one: '{n} pin', other: '{n} pins' })}`,
     regionPin: 'Region',
     removePin: (label: string) => `Remove ${label}`,
     clearTitle: 'Clear this project’s browsing data?',
-    clearMessage: 'This clears website logins, cookies, storage and cache for this project.',
+    clearMessage:
+      'This closes the project’s tabs across all sessions and clears temporary and saved logins, cookies, cache and recent addresses. Unsaved input will be lost.',
     clear: 'Clear',
     clearFailed: 'Couldn’t clear the data. Try again.',
     cleared: 'Browsing data cleared for this project',
     noServices: 'Local services started in a terminal will appear here',
     services: 'Local services',
     recent: 'Recently opened',
-    noErrors: 'No errors to add',
-    noFailed: 'No failed requests',
-    logTypes: 'Console or network',
-    console: 'Console',
-    network: 'Network',
-    addSelected: 'Add selected entries to the draft',
-    lastErrors: 'Add the last 20 errors to the draft',
-    lastFailed: 'Add the last 20 failed requests to the draft',
-    add: 'Add to chat',
-    reading: 'Reading…',
-    emptyConsole: 'No console messages',
-    emptyRequests: 'No requests',
     allowAgentOrigin: (host: string) => `Allow agent on ${host}`,
     agentAllowedOrigin: (host: string) => `Agent allowed on ${host}`,
     revokeAgentOrigin: 'Revoke',
@@ -245,7 +281,6 @@ const COPY = defineCopy(
 
 /** Below this the network log keeps to its essentials. */
 const NARROW = 480
-const LOGS_EVERY_MS = 1_000
 
 const LoadingGlyph = (({ className }: { className?: string }) => <Spinner size={12} className={className} />) as unknown as IconComponent
 
@@ -262,159 +297,13 @@ export interface BrowserPanelProps {
    * A new tab to open: at an address (a local service the terminal announced), or blank (the right panel's 「+」);
    * `nonce` makes each request new.
    */
-  request?: { url?: string; nonce: number } | undefined
+  request?: { url?: string; tabId?: string; command?: BrowserPageCommand; nonce: number } | undefined
+  onShowing?: ((tabId: string | undefined) => void) | undefined
+  onAnchors?: ((anchors: DesignAnchor[]) => void) | undefined
   /** Puts text into the composer draft without sending; absent while the composer takes none. */
   onCompose?: ((text: string) => void) | undefined
   /** Puts images into the draft's attachments. */
   onAttach?: ((files: File[]) => void) | undefined
-}
-
-/**
- * Whether something of the page's lies over the canvas, where the tab's view would hide it: a menu, a dialog or a
- * popover over any part of it, or anything else (a page, a scrim) found above it at its middle or corners.
- */
-/**
- * A tooltip is a hover's few words beside a control, not a layer the person works in: the view stays live under it (the
- * part over the canvas is drawn under the view), so a pointer resting on 加入对话 never freezes the tab, nor keeps the
- * Agent out of it.
- */
-const TOOLTIP = '[role="tooltip"]'
-
-export function overlayCovers(canvas: HTMLElement, doc: Pick<Document, 'elementFromPoint' | 'querySelectorAll'> = document): boolean {
-  const area = canvas.getBoundingClientRect()
-  if (area.width === 0 || area.height === 0) return false
-  const inset = 12
-  const points = [
-    [area.left + area.width / 2, area.top + area.height / 2],
-    [area.left + inset, area.top + inset],
-    [area.right - inset, area.top + inset],
-    [area.left + inset, area.bottom - inset],
-    [area.right - inset, area.bottom - inset],
-  ] as const
-  for (const [x, y] of points) {
-    const top = doc.elementFromPoint(x, y)
-    if (top && !canvas.contains(top) && !top.closest(TOOLTIP)) return true
-  }
-  for (const element of doc.querySelectorAll<HTMLElement>(':popover-open, dialog[open]')) {
-    if (canvas.contains(element) || element.matches(TOOLTIP)) continue
-    const box = element.getBoundingClientRect()
-    if (box.width === 0 || box.height === 0) continue
-    if (box.right > area.left && box.left < area.right && box.bottom > area.top && box.top < area.bottom) return true
-  }
-  return false
-}
-
-/** Follows the page's overlays: true while one covers the canvas. */
-function useOverlay(canvas: React.RefObject<HTMLElement | null>, active: boolean): boolean {
-  const [covered, setCovered] = useState(false)
-  useEffect(() => {
-    if (!active) {
-      setCovered(false)
-      return
-    }
-    let frame = 0
-    const check = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        if (canvas.current) setCovered(overlayCovers(canvas.current))
-      })
-    }
-    const observer = new MutationObserver(check)
-    observer.observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['open', 'popover', 'class', 'style'],
-    })
-    document.addEventListener('toggle', check, true)
-    window.addEventListener('resize', check)
-    check()
-    return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-      document.removeEventListener('toggle', check, true)
-      window.removeEventListener('resize', check)
-    }
-  }, [active, canvas])
-  return covered
-}
-
-/** The canvas's rectangle in CSS pixels of the page, followed through resizes and the panel's slide. */
-function useCanvasRect(canvas: React.RefObject<HTMLElement | null>, active: boolean): BrowserRect | null {
-  const [rect, setRect] = useState<BrowserRect | null>(null)
-  useLayoutEffect(() => {
-    if (!active) {
-      setRect(null)
-      return
-    }
-    let frame = 0
-    let until = 0
-    const read = () => {
-      const element = canvas.current
-      if (!element) return
-      const box = element.getBoundingClientRect()
-      const next = { x: box.left, y: box.top, width: box.width, height: box.height }
-      setRect(previous =>
-        previous && previous.x === next.x && previous.y === next.y && previous.width === next.width && previous.height === next.height
-          ? previous
-          : next,
-      )
-    }
-    // A slide or resize moves the canvas without changing its size: follow it frame by frame for a moment.
-    const follow = () => {
-      until = performance.now() + 450
-      cancelAnimationFrame(frame)
-      const step = () => {
-        read()
-        if (performance.now() < until) frame = requestAnimationFrame(step)
-      }
-      step()
-    }
-    const LAYOUT_PROPS = new Set([
-      'grid-template-columns',
-      'grid-template-rows',
-      'width',
-      'height',
-      'max-width',
-      'max-height',
-      'left',
-      'right',
-      'top',
-      'bottom',
-      'transform',
-      'margin-left',
-      'margin-right',
-      'padding-left',
-      'padding-right',
-    ])
-    const onTransition = (event: TransitionEvent) => {
-      if (!LAYOUT_PROPS.has(event.propertyName)) return
-      const target = event.target
-      const element = canvas.current
-      if (
-        !(target instanceof Element)
-        || !element
-        || (!target.contains(element) && !target.matches('.app-shell, .workspace, .inspector-column, .terminal-dock'))
-      )
-        return
-      follow()
-    }
-    const observer = new ResizeObserver(follow)
-    if (canvas.current) observer.observe(canvas.current)
-    observer.observe(document.documentElement)
-    window.addEventListener('resize', follow)
-    document.addEventListener('transitionrun', onTransition, true)
-    document.addEventListener('transitionend', onTransition, true)
-    follow()
-    return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-      window.removeEventListener('resize', follow)
-      document.removeEventListener('transitionrun', onTransition, true)
-      document.removeEventListener('transitionend', onTransition, true)
-    }
-  }, [active, canvas])
-  return rect
 }
 
 /**
@@ -454,7 +343,8 @@ function PresetFrame({
   return (
     <span
       className="browser-phone-frame"
-      title={COPY.safeArea}
+      role="img"
+      aria-label={COPY.safeArea}
       style={{
         left: rect.x - PHONE_BEZEL,
         top: rect.y - PHONE_BEZEL,
@@ -524,7 +414,7 @@ async function cropFile(frame: BrowserImage, box: BrowserRect, name: string): Pr
 
 function useObjectUrl(image: BrowserImage | null): string | undefined {
   const [url, setUrl] = useState<string>()
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!image) {
       setUrl(undefined)
       return
@@ -541,8 +431,21 @@ function useObjectUrl(image: BrowserImage | null): string | undefined {
  * desktop app's own window on this Mac gets here (`latchShell.browser` version 2); the page never sees inside a tab,
  * only what main reports, and its own overlays stand in with the tab's last frame.
  */
-export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, terminals, request, onCompose, onAttach }: BrowserPanelProps) {
+export function BrowserPanel({
+  shell,
+  sessionId,
+  projectId,
+  deviceId,
+  shown,
+  terminals,
+  request,
+  onShowing,
+  onAnchors,
+  onCompose,
+  onAttach,
+}: BrowserPanelProps) {
   const api = useApi()
+  const { browserFloat = true } = usePreferences()
   const id = useId()
   const sent = useRef(new Map<string, string>())
   // Main hid a tab: it is placed again from scratch.
@@ -554,7 +457,10 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const [width, setWidth] = useState(0)
   const [now, setNow] = useState(() => Date.now())
   const [address, setAddress] = useState<string>()
-  const [frame, setFrame] = useState<BrowserImage | null>(null)
+  const [standIn, setStandIn] = useState<{ tabId: string; image: BrowserImage }>()
+  const tabId = current?.tabId
+  const frame = standIn && standIn.tabId === tabId ? standIn.image : null
+  const setFrame = useCallback((image: BrowserImage | null) => setStandIn(tabId && image ? { tabId, image } : undefined), [tabId])
   const [picking, setPicking] = useState(false)
   const [pins, setPins] = useState<DesignPin[]>([])
   const [activePin, setActivePin] = useState<DesignPin | null>(null)
@@ -563,6 +469,10 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const regionProbeSeq = useRef(0)
   const [drawer, setDrawer] = useState(false)
   const [busy, setBusy] = useState<'capture' | 'pick'>()
+  const [grant, setGrant] = useState<{ id: string; tabId: string; origin: string; fingerprint: string }>()
+  const [saveLogin, setSaveLogin] = useState(false)
+  const addressRef = useRef<HTMLInputElement>(null)
+  const [finding, setFinding] = useState(0)
   const [clearing, setClearing] = useState(false)
   const [originBusy, setOriginBusy] = useState(false)
   const toggleOriginGrant = async (origin: string, allowed: boolean) => {
@@ -588,7 +498,10 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const placed = canvasRect && state ? placeView(canvasRect, state.viewport.preset, state.viewport.rotated) : null
   /** The page shows in the view only while nothing of the page's own stands in for it. */
   const showsView = shown && !!current && !blank && trouble === null
-  const freeze = showsView && (covered || picking)
+  const dialogPending = !!state?.dialog
+  const interactive = showsView && !dialogPending
+  const freeze = showsView && (covered || (picking && !dialogPending))
+  const input = useDesktopInput(shell, current?.tabId, state?.inputState, browser.say)
 
   useEffect(() => {
     const element = section.current
@@ -609,7 +522,11 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
       void shell.setBounds(tab.tabId, bounds)
     }
   })
-  // Main hears which session's panel is in sight: the Agent works only in a tab the person can see.
+  useLayoutEffect(() => {
+    if (shown) onShowing?.(showsView ? current?.tabId : undefined)
+  }, [shown, showsView, current?.tabId, onShowing])
+
+  // Main can target an already visible panel without changing the conversation layout.
   useLayoutEffect(() => {
     if (!shell.showing) return
     void shell.showing(shown ? sessionId : null)
@@ -624,32 +541,31 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     return () => {
       for (const tabId of placedTabs.keys()) {
         void shell.setBounds(tabId, null)
-        void shell.occlude(tabId, false)
       }
       placedTabs.clear()
     }
   }, [shell, sessionId])
 
   // An overlay of the page over the canvas, or 选取元素: the view hides and its last frame stands in.
-  const frozenTab = useRef<string | undefined>(undefined)
-  useEffect(() => {
-    const tabId = current?.tabId
-    if (freeze && tabId) {
-      frozenTab.current = tabId
-      let live = true
-      void shell.occlude(tabId, true).then(answer => {
+  useLayoutEffect(() => {
+    if (!freeze || !tabId) {
+      setFrame(null)
+      return
+    }
+    let live = true
+    void shell
+      .occlude(tabId, true)
+      .then(answer => {
         if (live && answer.ok) setFrame(answer.image)
       })
-      return () => {
-        live = false
-      }
+      .catch(() => {
+        if (live) setFrame(null)
+      })
+    return () => {
+      live = false
+      void shell.occlude(tabId, false).catch(() => {})
     }
-    const was = frozenTab.current
-    frozenTab.current = undefined
-    setFrame(null)
-    if (was) void shell.occlude(was, false)
-    return undefined
-  }, [freeze, current?.tabId])
+  }, [shell, freeze, tabId, setFrame])
 
   // A local address that refuses the connection is a dev server starting: try again every two seconds for a minute.
   useEffect(() => {
@@ -671,7 +587,16 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
 
   // The project's recent addresses on this device, as tabs load them.
   useEffect(() => {
-    if (!state || state.loading || state.error !== null || isBlank(state)) return
+    if (
+      !state
+      || state.loading
+      || state.error !== null
+      || state.localException
+      || state.inputState
+      || state.protectedUntil
+      || isBlank(state)
+    )
+      return
     setRecent(previous => {
       const next = withRecent(previous, state.url)
       if (next.join('\n') !== previous.join('\n')) saveRecent(deviceId, projectId, next)
@@ -696,9 +621,9 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     return () => controller.abort()
   }, [api, shown, blank, terminals, sessionId])
 
-  /** The address field, a service or a recent address: in the tab shown, else (or from the terminal) in a new tab. */
-  const openAddress = async (text: string, fresh = false) => {
-    if (current && !fresh) return browser.navigate(current.tabId, text)
+  /** Reuse the current tab for a typed address or recent service. Terminal requests always open separately. */
+  const openAddress = async (text: string) => {
+    if (current) return browser.navigate(current.tabId, text)
     return browser.open(text)
   }
 
@@ -708,11 +633,75 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   useEffect(() => {
     if (!request || handled.current === request.nonce || browser.listed !== 'ready') return
     handled.current = request.nonce
-    if (request.url === undefined) {
+    if (request.tabId !== undefined) {
+      if (tabs.some(tab => tab.tabId === request.tabId)) {
+        browser.select(request.tabId)
+        if (request.command === 'address') addressRef.current?.focus()
+        if (request.command === 'find' && !dialogPending) setFinding(n => n + 1)
+        if (request.command === 'pick' && onCompose && !dialogPending) setPicking(true)
+      }
+    } else if (request.url === undefined) {
       if (browser.total < BROWSER_TAB_LIMIT) void browser.open()
-    } else void openAddress(request.url, true)
-  }, [request, browser.listed])
+    } else void browser.open(request.url)
+  }, [request, browser, tabs, onCompose, dialogPending])
 
+  const refreshInspector = useInspector({
+    shell,
+    tabId: current?.tabId,
+    enabled: picking && !covered && interactive,
+    active: activePin,
+    pins,
+    setActive: setActivePin,
+    setPins,
+    setFrame,
+    onError: () => {
+      stopPicking()
+      browser.say(() => COPY.noScreenshot)
+    },
+  })
+  const pendingStyles = useRef(new Map<string, string>())
+  const styleSeq = useRef(0)
+  const [styling, setStyling] = useState(false)
+  const restore = (pin: DesignPin | null) => {
+    const handle = pin?.target?.handle
+    const owner = handle && pendingStyles.current.get(handle)
+    if (handle && owner) {
+      pendingStyles.current.delete(handle)
+      void shell.previewStyle?.(owner, handle, {}).catch(() => {})
+    }
+  }
+  useLayoutEffect(() => {
+    const pending = pendingStyles.current
+    return () => {
+      for (const [handle, owner] of pending) void shell.previewStyle?.(owner, handle, {}).catch(() => {})
+      pending.clear()
+    }
+  }, [shell, current?.tabId, picking])
+  const changeStyle = async (patch: BrowserStylePatch) => {
+    if (!shell.previewStyle || !current || activePin?.kind !== 'element' || !activePin.target.handle) return
+    const { handle } = activePin.target
+    const seq = ++styleSeq.current
+    pendingStyles.current.set(handle, current.tabId)
+    setStyling(true)
+    const reply = await shell.previewStyle(current.tabId, handle, patch).catch(() => undefined)
+    if (seq !== styleSeq.current) return
+    setStyling(false)
+    if (!pendingStyles.current.has(handle)) return
+    if (!reply?.ok) {
+      browser.say(() => COPY.styleFailed)
+      return
+    }
+    const update = (pin: DesignPin): DesignPin =>
+      pin.kind === 'element' && pin.target.handle === handle ? { ...pin, changes: reply.changes } : pin
+    setActivePin(previous => (previous ? update(previous) : null))
+    setPins(previous => previous.map(update))
+    refreshInspector()
+  }
+  const dismissActive = useStableCallback(() => {
+    if (editingPinId === null) restore(activePin)
+    setActivePin(null)
+    setEditingPinId(null)
+  })
   const stopPicking = () => {
     setPicking(false)
     setPins([])
@@ -721,24 +710,30 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     regionProbeSeq.current += 1
   }
   useEffect(() => {
-    if (!showsView) stopPicking()
-  }, [showsView, current?.tabId])
+    stopPicking()
+    return () => {
+      regionProbeSeq.current += 1
+    }
+  }, [interactive, current?.tabId, state?.url])
 
+  useEffect(() => {
+    if (!interactive) setFinding(0)
+  }, [interactive])
   // ⇧⌘S toggles inspection mode; Esc dismisses an open popover first, then exits inspection mode.
   useEffect(() => {
     if (!shown) return
     const keys = (event: KeyboardEvent) => {
+      if (event.isComposing) return
       if (event.key === 'Escape' && picking) {
         event.preventDefault()
         if (activePin) {
-          setActivePin(null)
-          setEditingPinId(null)
+          dismissActive()
         } else {
           stopPicking()
         }
         return
       }
-      if (shortcutMatches(event, 'pick', true) && showsView && onCompose) {
+      if (shortcutMatches(event, 'pick', true) && interactive && onCompose) {
         event.preventDefault()
         if (picking) stopPicking()
         else setPicking(true)
@@ -746,13 +741,15 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [shown, picking, activePin, showsView, onCompose])
+  }, [shown, picking, activePin, interactive, onCompose, dismissActive])
 
   const pickPoint = async (point: { x: number; y: number }) => {
     if (!current || !onCompose || busy) return
+    const generation = regionProbeSeq.current
     setBusy('pick')
     try {
       const answer = await shell.annotate(current.tabId, point, { ancestorStep: 0 })
+      if (generation !== regionProbeSeq.current) return
       if (!answer.ok) {
         browser.say(() => COPY.noElement)
         return
@@ -764,6 +761,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
         const area = { x: point.x - 60, y: point.y - 30, width: 120, height: 60 }
         const box = frame && placed ? cropBox(area, frame, placed.rect.width) : null
         const crop = frame && box ? await cropFile(frame, box, name) : undefined
+        if (generation !== regionProbeSeq.current) return
         if (crop) onAttach?.([crop])
         browser.say(() => COPY.pageChanged)
         stopPicking()
@@ -771,6 +769,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
       }
       const id = nextPinId.current++
       setEditingPinId(null)
+      if (editingPinId === null) restore(activePin)
       setActivePin({ id, kind: 'element', point, target, note: '' })
     } finally {
       setBusy(undefined)
@@ -782,6 +781,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     const id = nextPinId.current++
     const url = state?.url ?? ''
     setEditingPinId(null)
+    if (editingPinId === null) restore(activePin)
     setActivePin({ id, kind: 'region', url, rect, note: '' })
     // Best-effort non-blocking probe at region center to enrich region draft with source/selector context.
     const seq = ++regionProbeSeq.current
@@ -793,17 +793,25 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     })
   }
 
-  const stepAncestor = async (delta: 1 | -1) => {
+  const stepAncestor = async (delta: 1 | -1, sibling = false) => {
     if (!current || !activePin || activePin.kind !== 'element' || busy) return
+    const generation = regionProbeSeq.current
     const currentStep = activePin.target.step ?? 0
     const maxStep = activePin.target.depth ?? 0
     const nextStep = Math.max(0, Math.min(maxStep, currentStep + delta))
-    if (nextStep === currentStep) return
+    if (sibling ? !activePin.target.handle : nextStep === currentStep) return
     setBusy('pick')
     try {
-      const answer = await shell.annotate(current.tabId, activePin.point, { ancestorStep: nextStep })
-      if (!answer.ok) return
-      const updated: DesignPin = { ...activePin, target: answer.target }
+      const answer = await shell.annotate(
+        current.tabId,
+        activePin.point,
+        sibling ? { handle: activePin.target.handle!, sibling: delta } : { ancestorStep: nextStep },
+      )
+      if (!answer.ok || generation !== regionProbeSeq.current) return
+      restore(activePin)
+      const rect = answer.target.rect
+      const point = sibling ? { x: Math.max(0, rect.x + rect.width / 2), y: Math.max(0, rect.y + rect.height / 2) } : activePin.point
+      const updated: DesignPin = { ...activePin, point, changes: undefined, target: answer.target }
       setActivePin(updated)
       if (editingPinId === activePin.id) {
         setPins(prev => prev.map(item => (item.id === activePin.id ? updated : item)))
@@ -814,7 +822,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   }
 
   const stageActivePin = () => {
-    if (!activePin) return
+    if (!activePin || styling) return
     if (editingPinId !== null) {
       setPins(prev => prev.map(item => (item.id === editingPinId ? activePin : item)))
       setActivePin(null)
@@ -832,11 +840,13 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const openStagedPin = (pinId: number) => {
     const found = pins.find(item => item.id === pinId)
     if (!found) return
+    if (editingPinId === null) restore(activePin)
     setEditingPinId(pinId)
     setActivePin(found)
   }
 
   const removePin = (pinId: number) => {
+    restore(pins.find(pin => pin.id === pinId) ?? (activePin?.id === pinId ? activePin : null))
     setPins(prev => prev.filter(item => item.id !== pinId))
     if (activePin?.id === pinId) {
       setActivePin(null)
@@ -845,7 +855,8 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   }
 
   const commitPins = async (includeActive: boolean) => {
-    if (!onCompose || busy) return
+    if (!onCompose || busy || styling) return
+    const generation = regionProbeSeq.current
     let batch: DesignPin[] = pins
     if (includeActive && activePin) {
       if (editingPinId !== null) batch = pins.map(item => (item.id === editingPinId ? activePin : item))
@@ -886,10 +897,27 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
       } finally {
         bitmap?.close()
       }
+      if (generation !== regionProbeSeq.current) return
       if (files.length > 0) onAttach?.(files)
       const draft = designBatchDraft(batch, scale)
       if (draft) {
         onCompose(draft.text)
+        if (current && onAnchors) {
+          const anchors = batch.map((pin, i) => {
+            const handle = pin.kind === 'element' ? pin.target.handle : undefined
+            const label =
+              pin.kind === 'element' ? pin.target.source?.components?.at(-1) || pin.target.label || pin.target.tag : COPY.regionPin
+            if (handle && pin.kind === 'element' && pin.changes?.length) pendingStyles.current.delete(handle)
+            return {
+              text: draft.excerpts[i]!,
+              hasNote: !!pin.note.trim(),
+              label,
+              tabId: current.tabId,
+              ...(handle && pin.kind === 'element' && pin.changes?.length ? { handle } : {}),
+            }
+          })
+          onAnchors(anchors)
+        }
         if (draft.redacted) browser.say(() => COPY.redacted)
       }
       stopPicking()
@@ -900,6 +928,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
 
   const screenshot = async () => {
     if (!current || !onAttach) return
+    const generation = regionProbeSeq.current
     setBusy('capture')
     try {
       const answer = await shell.capture(current.tabId)
@@ -907,7 +936,8 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
         browser.say(() => COPY.noScreenshot)
         return
       }
-      onAttach([await imageFile(answer.image, imageName('截图', state?.url ?? ''))])
+      const shot = await imageFile(answer.image, imageName('截图', state?.url ?? ''))
+      if (generation === regionProbeSeq.current) onAttach([shot])
     } finally {
       setBusy(undefined)
     }
@@ -971,12 +1001,54 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     ],
   }
   // Set apart from the defaults, the page is not what a plain window shows: the address bar says how.
-  const viewTag = [preset !== 'fit' ? presetLabel : undefined, scheme !== 'system' ? schemeLabel : undefined].filter(Boolean).join(' · ')
+  const viewTag = [
+    preset !== 'fit' ? presetLabel : undefined,
+    state?.schemePaused ? COPY.schemePaused : scheme !== 'system' ? schemeLabel : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   const setViewport = async (next: BrowserPreset, turn: boolean) => {
     if (current) await browser.viewport(current.tabId, next, next === 'fit' ? false : turn)
   }
   const pageUrl = state && !isBlank(state) ? state.url : undefined
+  const protection = state?.protectedUntil
+  useEffect(() => {
+    if (!protection || protection <= Date.now()) return
+    const timer = setTimeout(() => setNow(Date.now()), protection - Date.now() + 1)
+    return () => clearTimeout(timer)
+  }, [protection])
+  const protectedPage = protection !== undefined && protection > now
+  const modeHint = state?.localException ? COPY.localOnce : state?.persistent ? COPY.savedHint : COPY.partition
   const moreSections: MenuSection[] = [
+    ...(shell.protocolVersion >= 5
+      ? [
+          {
+            id: 'session',
+            items: [
+              {
+                id: 'temporary',
+                label: COPY.openTemporary,
+                icon: Timer,
+                ...(full ? { disabledReason: COPY.tabLimit(BROWSER_TAB_LIMIT) } : {}),
+                onSelect: () => void browser.open(),
+              },
+              {
+                id: 'saved',
+                label: COPY.openSaved,
+                icon: History,
+                ...(full ? { disabledReason: COPY.tabLimit(BROWSER_TAB_LIMIT) } : {}),
+                onSelect: () => setSaveLogin(true),
+              },
+              {
+                id: 'float',
+                label: COPY.float,
+                ...(browserFloat ? { icon: Check } : {}),
+                onSelect: () => setPreference('browserFloat', !browserFloat),
+              },
+            ],
+          },
+        ]
+      : []),
     viewSection,
     {
       id: 'zoom',
@@ -990,6 +1062,19 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     {
       id: 'tools',
       items: [
+        ...(shell.find
+          ? [
+              {
+                id: 'find',
+                label: COPY.find,
+                icon: Search,
+                meta: '⌘F',
+                ...(interactive ? {} : { disabledReason: dialogPending ? COPY.dialogPending : COPY.noPage }),
+                onSelect: () => setFinding(n => n + 1),
+              },
+            ]
+          : []),
+        ...(shell.input && !state?.localException && interactive && !picking && state?.inputState !== 'waiting' ? [input.item] : []),
         { id: 'devtools', label: COPY.devTools, onSelect: () => current && void shell.devTools(current.tabId) },
         {
           id: 'external',
@@ -999,8 +1084,11 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
             if (pageUrl) window.open(pageUrl, '_blank', 'noopener,noreferrer')
           },
         },
-        { id: 'clear', label: COPY.clearData, onSelect: () => setClearing(true) },
       ],
+    },
+    {
+      id: 'data',
+      items: [{ id: 'clear', label: COPY.clearData, danger: true, onSelect: () => setClearing(true) }],
     },
   ]
 
@@ -1008,7 +1096,17 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const panelTabs: Array<PanelTab<string>> = tabs.map(tab => ({
     value: tab.tabId,
     label: tabTitle(tab.state),
-    icon: tab.state.loading ? LoadingGlyph : tab.state.opener === 'agent' || tab.state.control === 'agent' ? AgentsGlyph : GlobeGlyph,
+    icon: tab.state.dialog
+      ? Dot
+      : tab.state.loading
+        ? LoadingGlyph
+        : tab.state.parked
+          ? Moon
+          : tab.state.persistent
+            ? History
+            : tab.state.opener === 'agent' || tab.state.control === 'agent'
+              ? AgentsGlyph
+              : GlobeGlyph,
     controls: id,
     closeLabel: COPY.close(tabTitle(tab.state)),
   }))
@@ -1104,7 +1202,25 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
           />
         )}
         <form className="browser-address" onSubmit={submitAddress}>
+          <Tooltip content={modeHint}>
+            <span
+              className="browser-mode"
+              role="img"
+              aria-label={state?.localException ? COPY.currentCertificate : state?.persistent ? COPY.saved : COPY.temporary}>
+              {state?.localException || state?.certificate ? (
+                <Icon icon={CircleAlert} size={14} />
+              ) : state?.persistent ? (
+                <Icon icon={History} size={14} />
+              ) : pageUrl?.startsWith('https:') ? (
+                <Icon icon={LockKeyhole} size={12} />
+              ) : (
+                <Icon icon={GlobeGlyph} size={14} />
+              )}
+              {state?.persistent && <span className="browser-mode-label">{COPY.saved}</span>}
+            </span>
+          </Tooltip>
           <input
+            ref={addressRef}
             type="text"
             aria-label={COPY.address}
             placeholder={COPY.addressHint}
@@ -1128,32 +1244,52 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
               }
             }}
           />
+          {protectedPage && (
+            <Tooltip content={COPY.protectionHint}>
+              <span className="browser-mode" role="img" aria-label={COPY.protected}>
+                <Icon icon={ShieldCheck} size={14} />
+              </span>
+            </Tooltip>
+          )}
           {viewTag && <Badge className="browser-address-tag">{viewTag}</Badge>}
         </form>
         <IconButton
           size="xs"
           icon={Camera}
           label={COPY.screenshot}
-          tooltip={onAttach ? COPY.screenshotInfo : COPY.noAttachment}
-          disabled={!showsView || !onAttach || busy === 'capture'}
+          tooltip={dialogPending ? COPY.dialogPending : onAttach ? COPY.screenshotInfo : COPY.noAttachment}
+          disabled={!interactive || !onAttach || busy === 'capture'}
           onClick={() => void screenshot()}
         />
         <IconButton
           size="xs"
           icon={SquareDashedMousePointer}
           label={COPY.selectElement}
+          tooltip={dialogPending ? COPY.dialogPending : COPY.selectElement}
           shortcut="⇧⌘S"
           pressed={picking}
-          disabled={!showsView || !onCompose}
+          disabled={!interactive || !onCompose}
           onClick={() => (picking ? stopPicking() : setPicking(true))}
         />
         <Menu
           label={COPY.more}
           align="end"
           sections={moreSections}
-          trigger={props => <IconButton {...props} size="xs" icon={MoreGlyph} label={COPY.more} disabled={!current} />}
+          trigger={props => (
+            <IconButton {...props} size="xs" icon={MoreGlyph} label={COPY.more} disabled={!current && shell.protocolVersion < 5} />
+          )}
         />
       </div>
+      {finding > 0 && shell.find && current && interactive && (
+        <PageFind key={current.tabId} shell={shell} tabId={current.tabId} focusRequest={finding} onClose={() => setFinding(0)} />
+      )}
+      {current && state?.dialog && <PageDialog key={state.dialog.id} tabId={current.tabId} shell={shell} dialog={state.dialog} />}
+      {state?.localException && (
+        <p className="browser-notice" role="status">
+          {COPY.localOnce}
+        </p>
+      )}
+      {input.notice}
       {(browser.failure || browser.notice) && (
         <p className="browser-notice" role="status">
           {browser.failure ?? browser.notice}
@@ -1172,6 +1308,11 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
           <Loading label={COPY.readingTabs} />
         ) : blank ? (
           <BlankPage
+            focusAddress={() => addressRef.current?.focus()}
+            forget={() => {
+              saveRecent(deviceId, projectId, [])
+              setRecent([])
+            }}
             services={services}
             recent={recent}
             onOpen={url => {
@@ -1189,9 +1330,16 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
               <InlineNotice
                 tone="error"
                 action={
-                  <Button size="xs" icon={RefreshGlyph} onClick={() => current && void shell.reload(current.tabId)}>
-                    {COPY.reload}
-                  </Button>
+                  <>
+                    {current && shell.trustLocal && state?.certificate && (
+                      <Button variant="outline" size="xs" onClick={() => setGrant({ tabId: current.tabId, ...state.certificate! })}>
+                        {COPY.trustLocal}
+                      </Button>
+                    )}
+                    <Button size="xs" icon={RefreshGlyph} onClick={() => current && void shell.reload(current.tabId)}>
+                      {COPY.reload}
+                    </Button>
+                  </>
                 }>
                 {trouble.kind === 'crashed' ? COPY.crashed : COPY.connectFailed(trouble.host, trouble.reason)}
               </InlineNotice>
@@ -1215,29 +1363,28 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
                 style={{ left: viewRect.x, top: viewRect.y, width: viewRect.width, height: viewRect.height }}
               />
             )}
-            {viewRect && picking && current && (
+            {viewRect && picking && interactive && current && (
               <DesignOverlay
                 shell={shell}
                 tabId={current.tabId}
                 viewRect={viewRect}
                 scale={placed?.scale ?? 1}
-                busy={busy === 'pick'}
+                busy={busy === 'pick' || styling}
                 pins={pins}
                 active={activePin}
                 editingExisting={editingPinId !== null}
                 onPickPoint={point => void pickPoint(point)}
                 onPickRegion={pickRegion}
-                onStepAncestor={delta => void stepAncestor(delta)}
+                onStepAncestor={(delta, sibling) => void stepAncestor(delta, sibling)}
+                onScroll={refreshInspector}
+                onStyle={patch => void changeStyle(patch)}
                 onOpenPin={openStagedPin}
                 onChangeNote={note => setActivePin(prev => (prev ? { ...prev, note } : prev))}
                 onStageActive={stageActivePin}
                 onDeleteActive={() => {
                   if (activePin) removePin(activePin.id)
                 }}
-                onDismissActive={() => {
-                  setActivePin(null)
-                  setEditingPinId(null)
-                }}
+                onDismissActive={dismissActive}
                 onCommit={() => void commitPins(true)}
               />
             )}
@@ -1247,6 +1394,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
       {drawer && current && !blank && (
         <BrowserDrawer
           shell={shell}
+          shown={shown}
           tabId={current.tabId}
           page={pageLabel(state?.url ?? '') || hostLabel(state?.url ?? '')}
           onCompose={onCompose}
@@ -1254,25 +1402,8 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
         />
       )}
       <footer className="browser-foot" data-control={control ?? undefined}>
-        {control === 'agent' ? (
-          <span className="browser-foot-agent" role="status">
-            <Spinner size={12} />
-            <span className="browser-foot-activity">{state?.activity || COPY.agentControl}</span>
-            {browser.takeOver && current && (
-              <Button size="xs" variant="secondary" icon={Hand} onClick={() => void browser.takeOver?.(current.tabId)}>
-                {COPY.takeOver}
-              </Button>
-            )}
-          </span>
-        ) : control === 'person' ? (
-          <span className="browser-foot-agent" role="status">
-            <span className="browser-foot-activity">{COPY.personControl}</span>
-            {browser.handBack && current && (
-              <Button size="xs" variant="primary" icon={AgentsGlyph} onClick={() => void browser.handBack?.(current.tabId)}>
-                {COPY.handBack}
-              </Button>
-            )}
-          </span>
+        {control && state && tabId && !dialogPending && !picking ? (
+          <BrowserControl key={tabId + control} shell={shell} tabId={tabId} state={state} />
         ) : picking ? (
           pins.length > 0 ? (
             <div className="browser-foot-pins">
@@ -1297,10 +1428,18 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
                   )
                 })}
               </div>
-              <Button size="xs" variant="ghost" disabled={busy === 'pick'} onClick={() => setPins([])}>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy === 'pick'}
+                onClick={() => {
+                  pins.forEach(restore)
+                  setPins([])
+                  dismissActive()
+                }}>
                 {COPY.clearPins}
               </Button>
-              <Button size="xs" variant="primary" disabled={busy === 'pick'} onClick={() => void commitPins(false)}>
+              <Button size="xs" variant="primary" disabled={busy === 'pick' || styling} onClick={() => void commitPins(false)}>
                 {COPY.addPins(pins.length)}
               </Button>
             </div>
@@ -1309,7 +1448,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
           )
         ) : (
           // Where the project's logins live is the foot's tooltip: it takes no room beside the page's state.
-          <Tooltip content={COPY.partition}>
+          <Tooltip content={modeHint}>
             <button
               type="button"
               className="browser-foot-logs"
@@ -1352,14 +1491,49 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
           </span>
         )}
       </footer>
+      {grant && (
+        <ConfirmDialog
+          title={COPY.trustTitle}
+          message={
+            <span className="browser-cert" data-secure="">
+              <bdi dir="ltr">{grant.origin}</bdi>
+              <code dir="ltr">SHA-256 {grant.fingerprint}</code>
+              {COPY.trustInfo}
+            </span>
+          }
+          confirmLabel={COPY.trustOnly}
+          onClose={() => setGrant(undefined)}
+          onConfirm={async () => {
+            if (grant.tabId !== current?.tabId || grant.id !== state?.certificate?.id) throw new MessageError(COPY.trustFail)
+            const result = await shell.trustLocal?.(grant.tabId, grant.id)
+            if (!result?.ok) throw new MessageError(COPY.trustFail)
+            browser.select(result.tabId)
+          }}
+        />
+      )}
+      {input.confirm}
+      {saveLogin && (
+        <ConfirmDialog
+          title={COPY.saveTitle}
+          message={COPY.saveMessage}
+          confirmLabel={COPY.openSavedConfirm}
+          onConfirm={async () => {
+            if (!(await browser.open(undefined, true))) throw new MessageError(COPY.openFailed)
+          }}
+          onClose={() => setSaveLogin(false)}
+        />
+      )}
       {clearing && (
         <ConfirmDialog
+          danger
           title={COPY.clearTitle}
           message={COPY.clearMessage}
           confirmLabel={COPY.clear}
           onConfirm={async () => {
             const answer = await shell.clearData(projectId)
             if (!answer.ok) throw new MessageError(COPY.clearFailed)
+            saveRecent(deviceId, projectId, [])
+            setRecent([])
             browser.say(() => COPY.cleared)
           }}
           onClose={() => setClearing(false)}
@@ -1370,9 +1544,39 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
 }
 
 /** The blank tab: the local services this session's terminals announced, then the project's recent addresses. */
-function BlankPage({ services, recent, onOpen }: { services: string[]; recent: string[]; onOpen(url: string): void }) {
-  const others = recent.filter(url => !services.some(service => url.startsWith(service)))
-  if (services.length === 0 && others.length === 0) return <p className="browser-blank-empty">{COPY.noServices}</p>
+function BlankPage({
+  services,
+  recent,
+  onOpen,
+  focusAddress,
+  forget,
+}: {
+  services: string[]
+  recent: string[]
+  onOpen(url: string): void
+  focusAddress(): void
+  forget(): void
+}) {
+  const origins = new Set(services.map(service => new URL(service).origin))
+  const others = recent.filter(url => {
+    try {
+      const address = new URL(url)
+      return address.pathname !== '/' || !origins.has(address.origin)
+    } catch {
+      return false
+    }
+  })
+  if (!services.length && !others.length)
+    return (
+      <div className="browser-blank-empty">
+        <strong>{COPY.newTab}</strong>
+        <span>{COPY.startHint}</span>
+        <Button variant="secondary" size="sm" onClick={focusAddress}>
+          {COPY.start}
+        </Button>
+        <span>{COPY.noServices}</span>
+      </div>
+    )
   return (
     <div className="browser-blank">
       {services.length > 0 && (
@@ -1380,139 +1584,34 @@ function BlankPage({ services, recent, onOpen }: { services: string[]; recent: s
           <h3>{COPY.services}</h3>
           {services.map(url => (
             <button key={url} type="button" className="browser-blank-row" onClick={() => onOpen(url)}>
-              <Icon icon={GlobeGlyph} size={14} />
-              <VisibleText text={hostLabel(url)} />
+              <Icon icon={Terminal} size={14} />
+              <span>
+                <VisibleText text={hostLabel(url)} />
+              </span>
+              <Icon icon={CornerDownLeft} className="browser-blank-open" size={12} />
             </button>
           ))}
         </div>
       )}
       {others.length > 0 && (
         <div className="browser-blank-group">
-          <h3>{COPY.recent}</h3>
+          <div className="browser-blank-heading">
+            <h3>{COPY.recent}</h3>
+            <Button variant="ghost" size="xs" onClick={forget}>
+              {COPY.forget}
+            </Button>
+          </div>
           {others.map(url => (
             <button key={url} type="button" className="browser-blank-row" onClick={() => onOpen(url)}>
-              <Icon icon={GlobeGlyph} size={14} />
-              <VisibleText text={pageLabel(url)} />
+              <Icon icon={History} size={14} />
+              <span>
+                <VisibleText text={pageLabel(url)} />
+              </span>
+              <Icon icon={CornerDownLeft} className="browser-blank-open" size={12} />
             </button>
           ))}
         </div>
       )}
-    </div>
-  )
-}
-
-/** The 控制台 and 网络 drawer: main's lists, read again each second while it is open. */
-function BrowserDrawer({
-  shell,
-  tabId,
-  page,
-  onCompose,
-  onNotice,
-}: {
-  shell: ShellBrowser
-  tabId: string
-  page: string
-  onCompose?: ((text: string) => void) | undefined
-  onNotice(text: () => string): void
-}) {
-  const [kind, setKind] = useState<'console' | 'network'>('console')
-  const [lists, setLists] = useState<{ console: BrowserConsoleEntry[]; network: BrowserNetworkEntry[] }>()
-  const [selected, setSelected] = useState<number[]>([])
-  useEffect(() => {
-    let live = true
-    const read = () =>
-      void shell.logs(tabId).then(answer => {
-        if (live && answer.ok) setLists({ console: answer.console, network: answer.network })
-      })
-    read()
-    const timer = setInterval(read, LOGS_EVERY_MS)
-    return () => {
-      live = false
-      clearInterval(timer)
-    }
-  }, [shell, tabId])
-  useEffect(() => setSelected([]), [kind, tabId])
-  const rows = kind === 'console' ? (lists?.console.length ?? 0) : (lists?.network.length ?? 0)
-  /** By main's sequence ID, so entries arriving meanwhile never shift what was chosen. */
-  const toggle = (id: number) => setSelected(previous => (previous.includes(id) ? previous.filter(item => item !== id) : [...previous, id]))
-  const add = () => {
-    if (!lists || !onCompose) return
-    const draft = logsDraft({ kind, page, console: lists.console, network: lists.network, selected })
-    if (!draft) {
-      onNotice(() => (kind === 'console' ? COPY.noErrors : COPY.noFailed))
-      return
-    }
-    onCompose(draft.text)
-    if (draft.redacted) onNotice(() => COPY.redacted)
-    setSelected([])
-  }
-  return (
-    <div className="browser-drawer">
-      <div className="browser-drawer-head">
-        <SegmentedControl
-          label={COPY.logTypes}
-          size="xs"
-          value={kind}
-          options={[
-            { value: 'console', label: COPY.console },
-            { value: 'network', label: COPY.network },
-          ]}
-          onValueChange={setKind}
-        />
-        <span className="browser-space" />
-        {onCompose && (
-          <Button
-            size="xs"
-            variant="ghost"
-            icon={MessageGlyph}
-            tooltip={selected.length ? COPY.addSelected : kind === 'console' ? COPY.lastErrors : COPY.lastFailed}
-            onClick={add}>
-            {COPY.add}
-          </Button>
-        )}
-      </div>
-      <div
-        className="browser-drawer-list"
-        role="listbox"
-        aria-multiselectable="true"
-        aria-label={kind === 'console' ? COPY.console : COPY.network}
-        tabIndex={0}>
-        {!lists ? (
-          <Loading label={COPY.reading} />
-        ) : rows === 0 ? (
-          <p className="browser-drawer-empty">{kind === 'console' ? COPY.emptyConsole : COPY.emptyRequests}</p>
-        ) : kind === 'console' ? (
-          lists.console.map(entry => (
-            <div
-              key={entry.id}
-              role="option"
-              aria-selected={selected.includes(entry.id)}
-              className="browser-log"
-              data-level={entry.level}
-              onClick={() => toggle(entry.id)}>
-              <VisibleText text={consoleLine(entry)} />
-            </div>
-          ))
-        ) : (
-          lists.network.map(entry => (
-            <div
-              key={entry.id}
-              role="option"
-              aria-selected={selected.includes(entry.id)}
-              className="browser-request"
-              data-failed={failedRequest(entry) ? '' : undefined}
-              onClick={() => toggle(entry.id)}>
-              <span className="browser-request-method">{entry.method}</span>
-              <span className="browser-request-url">
-                <VisibleText text={entry.url} />
-              </span>
-              <span className="browser-request-status">{networkStatus(entry)}</span>
-              <span className="browser-request-time">{entry.duration === null ? '—' : `${entry.duration} ms`}</span>
-              <span className="browser-request-size">{sizeLabel(entry.size)}</span>
-            </div>
-          ))
-        )}
-      </div>
     </div>
   )
 }

@@ -52,6 +52,29 @@ interface SourceExcerpt {
   title: Heading
 }
 
+/** An exact, complete element excerpt consumes one registration. Never collapse text inside a pasted code block. */
+export function matchedBrowserAnchors<T extends { text: string }>(
+  source: Text | string,
+  anchors: readonly T[] | undefined,
+  parsed?: readonly SourceExcerpt[],
+) {
+  const matches: Array<{ from: number; to: number; anchor: T }> = []
+  if (!anchors?.length) return matches
+  const doc = typeof source === 'string' ? Text.of(source.split('\n')) : source
+  const waiting = new Map<string, T[]>()
+  for (const anchor of anchors) {
+    const queue = waiting.get(anchor.text)
+    if (queue) queue.push(anchor)
+    else waiting.set(anchor.text, [anchor])
+  }
+  for (const { from, to, format, title } of parsed ?? readReferenceExcerpts(doc).excerpts) {
+    if (title.kind !== 'element' || format !== 'fenced') continue
+    const anchor = waiting.get(doc.sliceString(from, to))?.shift()
+    if (anchor) matches.push({ from, to, anchor })
+  }
+  return matches
+}
+
 /** Remove only complete file quotes inserted in this editor. The normal private draft checks still apply to the rest. */
 export function withoutFileQuotes(text: string, markers: ReadonlySet<string>): string {
   if (!markers.size || !hasFileQuoteStamp(text)) return text

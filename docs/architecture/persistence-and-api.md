@@ -158,6 +158,9 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `/tasks/:id/changes…`、`…/outputs…`、`…/turns/:tid/(undo\|redo)`、`…/review-notes…` | `routes/changes.ts`、`review-notes.ts`：读 `view` + `files`，写 `run` + `files`（丢弃全部未提交改动限 `host.sock`） | [改动与文件编辑](security-rules.md#改动与文件编辑) |
 | `/tasks/:id/git…`、`/workbench/delivery` | `routes/git.ts`：读 `view`，写 `run`（状态/暂存/日志/历史需 `files`，私有需 `all`） | [Git 与工作树](security-rules.md#git-与工作树) |
 | `/tasks/:id/terminals…`、`/workspaces/:id/terminals…`、`POST /harnesses/update-terminal` | `routes/terminal.ts`、`agent-update.ts`：仅 `host.sock`、`run` + `all`（更新终端另需 `admin`） | [终端](security-rules.md#终端) |
+| `POST /browser-provider/access` | 本机 `host.sock` 的当前桌面提供者和 `admin`，复核会话归属和项目 | 新建保留登录的标签或单次打开本机自签证书前，先写 `browser.access`。只记录会话标识、操作、项目摘要和可选的来源与证书指纹组合摘要，审计失败时拒绝。 |
+| `POST /browser-provider/input`、`POST /browser-provider/input-result` | 当前桌面提供者，限 `host.sock` 登记的 `admin` 在该入口使用，复核会话可见与提供者身份 | 前者以独立响应等待一次性密文，后者回报填写结果。最长 90 秒，不进入工具事件流。 |
+| `POST /tasks/:id/browser-input` | 已配对 TLS 或已验证原生连接，`view`、`run`、`all` 及会话可见性 | 仅在桌面开启一次授权后，标签列表为合格设备附带来源、字段类别、有效期、一次性公钥和请求标识。先写 `browser.input` 审计再发放或转交。每次授权只投递一次，重复的同设备同号同密文在有效期内只取结果，失联或超时提示先核对网页。无输入内容落盘。 |
 | `/browser-provider/…`、`/tasks/:id/browser-tabs`、`/simulators…` | `routes/browser.ts`、`simulators.ts`：提供者限本机 `admin`，模拟器限本机 `run` + `all`，标签列表 `view` | [设备与浏览器](security-rules.md#设备与浏览器) |
 | `/work/items…`、`/work/proposals…`、`/work/items/:id/posts…`、`GET /work/remote-posts` | `routes/work-*.ts`：读 `view`，写 `run`（私有或 `@` Agent 需 `all`；`remote-posts` 限本机桌面 `view` + `run` + `all`） | [待办](routing-and-sessions.md#待办)、[委托跟进](desktop-and-computers.md#单页多机切换聚合视图云端交接与跨机委托) |
 | `/teams…`、`/tasks/:id/team`、`/team-presets…`、`/handoffs…`、`/tasks/:id/reviews…`、`/conversation-references…` | `routes/teams*.ts`、`handoffs.ts`、`session-reviews.ts`：读 `view`，写 `run`（私有对象或借用个人 Agent 需 `all`） | [团队与交接](agents-and-teams.md#团队与交接) |

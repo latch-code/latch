@@ -166,6 +166,8 @@ export interface Preferences {
   diffMode: 'auto' | 'stacked' | 'split'
   /** 自动换行 in the 改动 tab; off by default. */
   diffWrap: boolean
+  /** Show an Agent's current page in the conversation when the browser panel is closed. */
+  browserFloat?: boolean
   /** 文件树 in the 改动 tab; absent until the person chooses, so it opens by itself where it fits. */
   diffTree?: boolean
   theme: ThemePreference
@@ -339,6 +341,7 @@ export function parsePreferences(raw: string | null): Preferences {
       diffScope: item.diffScope === 'run' ? 'run' : 'history',
       diffMode: item.diffMode === 'stacked' || item.diffMode === 'split' ? item.diffMode : 'auto',
       diffWrap: item.diffWrap === true,
+      ...(typeof item.browserFloat === 'boolean' ? { browserFloat: item.browserFloat } : {}),
       ...(typeof item.diffTree === 'boolean' ? { diffTree: item.diffTree } : {}),
       theme: item.theme === 'light' || item.theme === 'dark' ? item.theme : 'system',
       palette: item.palette === 'graphite' || item.palette === 'cool' || item.palette === 'warm' ? item.palette : defaults.palette,

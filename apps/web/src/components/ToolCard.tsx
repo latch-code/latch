@@ -1,3 +1,4 @@
+import { BrowserLinksContext, browserTarget } from '../panel/browser/BrowserLinks.tsx'
 import { Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Camera, CircleDashed, FolderOpen, Images, RotateCcw, TimerOff } from 'lucide-react'
 import {
@@ -108,7 +109,8 @@ const COPY = defineCopy(
     interruptedUnknown: '已中断 · 结果未知',
     interrupted: '已中断',
     screenshotTitle: '截图会发给模型服务',
-    screenshotInfo: 'Agent 的截图作为工具结果交给模型服务；页面上的个人信息不会自动打码。',
+    screenshotInfo: 'Agent 的截图会作为工具结果发送给模型服务。截图中仍可能包含个人信息。',
+    viewPage: '查看页面',
     browserShots: (count: number) => `浏览器截图 · ${formatNumber(count)} 张`,
     deviceShots: (count: number) => `模拟器截图 · ${formatNumber(count)} 张`,
     showSteps: '查看步骤',
@@ -143,8 +145,8 @@ const COPY = defineCopy(
     interruptedUnknown: 'Interrupted · Outcome unknown',
     interrupted: 'Interrupted',
     screenshotTitle: 'Screenshots go to the model service',
-    screenshotInfo:
-      'Agent screenshots go to the model service as tool results. Personal information on the screen isn’t redacted automatically.',
+    screenshotInfo: 'Agent screenshots go to the model service as tool results. They may still contain personal information.',
+    viewPage: 'View page',
     browserShots: (count: number) => plural(count, { one: '{n} browser screenshot', other: '{n} browser screenshots' }),
     deviceShots: (count: number) => plural(count, { one: '{n} simulator screenshot', other: '{n} simulator screenshots' }),
     showSteps: 'Show steps',
@@ -651,6 +653,13 @@ export const ToolCard = memo(
     const showOutput = message !== null && state !== 'awaiting-approval' && state !== 'queued'
     // In the desktop app, the files a finished tool read or wrote become path chips once the Host says they are files.
     const input = argumentView(tool?.input)
+    const browserLinks = useContext(BrowserLinksContext)
+    const pageId =
+      message
+      && !approval
+      && !inline
+      && browserTarget(toolName, input.kind === 'entries' ? input.entries.find(([key]) => key === 'tabId')?.[1] : undefined, message.text)
+    const linked = pageId ? browserLinks?.tabs.get(pageId) : undefined
     const folder = input.kind === 'entries' ? input.entries.find(([key]) => key === 'folder')?.[1] : undefined
     const rootId = folder && /^[A-Za-z0-9_-]{1,32}$/u.test(folder) ? folder : undefined
     const failed = shown === 'failed'
@@ -761,7 +770,13 @@ export const ToolCard = memo(
     const glyphKind: RowKind = review ? 'other' : newFile ? 'new' : applied ? 'edit' : kind
     const heading = (
       <>
-        <KindGlyph kind={glyphKind} />
+        {linked?.icon ? (
+          <span className="kind-glyph" aria-hidden="true">
+            <img alt="" src={linked.icon} width={14} height={14} />
+          </span>
+        ) : (
+          <KindGlyph kind={linked ? 'fetch' : glyphKind} />
+        )}
         <StatusWords state={label.verb ? 'row' : 'title'} className="process-label">
           {label.verb ? <span className={command ? 'process-verb sr-only' : 'process-verb'}>{label.verb}</span> : null}
           {path ? (
@@ -845,7 +860,7 @@ export const ToolCard = memo(
           data-kind={newFile ? 'new' : kind}
           data-open={open ? '' : undefined}
           {...(message ? { 'data-message-id': message.id } : {})}>
-          <div ref={trayRef} className="tool-tray">
+          <div ref={trayRef} className="tool-tray" data-browser-link={linked ? '' : undefined}>
             <button
               type="button"
               className="tool-card-header"
@@ -868,6 +883,17 @@ export const ToolCard = memo(
                 {stateSlot}
               </span>
             </button>
+            {linked && pageId && browserLinks && (
+              <Button
+                size="xs"
+                variant="outline"
+                className="browser-page-link"
+                onClick={() => browserLinks.open(pageId)}
+                tooltip={linked.host || undefined}>
+                {linked.host && <bdi dir="ltr">{linked.host}</bdi>}
+                {COPY.viewPage}
+              </Button>
+            )}
             {/* The folded tail repeats the output the opened body holds whole, so find and readers take it from there. */}
             {tail && (
               <pre ref={tailRef} className="command-tail" aria-hidden="true">

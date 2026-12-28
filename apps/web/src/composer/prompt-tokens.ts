@@ -1,5 +1,5 @@
 import { Text } from '@codemirror/state'
-import { readReferenceExcerpts } from './referenceExcerpts.ts'
+import { matchedBrowserAnchors, readReferenceExcerpts } from './referenceExcerpts.ts'
 import { imageReferences, type FigureWarning } from './imageReferences.ts'
 import type { ReactNode } from 'react'
 import type { FileMention, SessionCommand, SessionSkill } from '@latch-code/protocol'
@@ -18,7 +18,7 @@ const SOURCE_LABELS = defineCopy(
 export interface PromptMark {
   start: number
   end: number
-  kind: 'skill' | 'command' | 'member' | 'conversation' | 'inspection' | 'quote' | 'image'
+  kind: 'skill' | 'command' | 'member' | 'conversation' | 'inspection' | 'quote' | 'image' | 'element'
   name: string
   description?: string
   figureIssue?: FigureWarning['kind']
@@ -27,6 +27,7 @@ export interface PromptMark {
 }
 
 export interface PromptCatalogue {
+  browserAnchors?: readonly { text: string; label: string; hasNote?: boolean }[] | undefined
   figureIssues?: Readonly<Record<string, FigureWarning>> | undefined
   commands?: readonly Pick<SessionCommand, 'name' | 'description'>[] | undefined
   skills?: readonly SessionSkill[] | undefined
@@ -125,6 +126,9 @@ export function promptChips(
     }))
   })
   const references: PromptMark[] = []
+  for (const { from: start, to: end, anchor } of matchedBrowserAnchors(text, catalogue.browserAnchors)) {
+    references.push({ start, end, kind: 'element', name: anchor.label, description: anchor.text })
+  }
   for (const { start, token } of imageReferences(text, literalRanges)) {
     const warning = catalogue.figureIssues?.[token]
     const name = token.slice(1, -1).split(' · ')[0]!
@@ -160,8 +164,8 @@ export function promptChips(
   for (const chip of all) {
     if (chip.end <= chip.start || chip.start < (chips.at(-1)?.end ?? 0)) continue
     // Quote chips own their `>` lines and `replyQuotes` already skips fenced code; every other chip is suppressed inside
-    // literal ranges (fenced code blocks, blockquotes, and reference excerpts) uniformly.
-    if (chip.kind !== 'quote') {
+    // literal ranges. Browser chips cover precisely one recognized element excerpt.
+    if (chip.kind !== 'quote' && chip.kind !== 'element') {
       literalRanges ??= readReferenceExcerpts(Text.of(text.split('\n'))).literal
       if (literalRanges.some(range => chip.start < range.to && chip.end > range.from)) continue
     }

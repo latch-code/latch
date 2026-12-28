@@ -49,8 +49,8 @@ sources:
 
 | 等级 | 覆盖的调用 | 审批方式 |
 | --- | --- | --- |
-| `R0` | 内置 `render_ui`、`list_folders`、会话文件夹内 `list_files`/`read_file`、`ask_user`；Host 自有 `read_conversation_reference`、`draft_delivery`、显式开启的个人 Agent 协作工具；人亲手发起本轮且无外部内容时的 `web_fetch` 与允许仓库列表内的 `github_read`；内置浏览器只读操作（`BROWSER_READS`）与关自开标签；`--demo` 的 `long_task`；本机确认写入 `policy.json` `pluginToolTrust` 为 `auto` 的第三方插件工具 | 直接执行（放宽的第三方工具仍带 `external: true`，记录预览并标记会话 `outsideRead`） |
-| `R1` | 内置 `write_file` 写会话文件夹内普通路径；内置浏览器其余操作及关闭人开的标签；`--demo` 的 `write_report`；`pluginToolTrust` 设为 `session` 的第三方插件工具 | 询问（可选「本会话始终允许」；可由[权限档位](#权限档位)放行，但无人值守运行仍逐次询问） |
+| `R0` | 内置 `render_ui`、`list_folders`、会话文件夹内 `list_files`/`read_file`、`ask_user`；Host 自有 `read_conversation_reference`、`draft_delivery`、显式开启的个人 Agent 协作工具；人亲手发起本轮且无外部内容时的 `web_fetch` 与允许仓库列表内的 `github_read`；内置浏览器常规只读操作（`BROWSER_READS`，不含申请敏感截图）与关自开标签；`--demo` 的 `long_task`；本机确认写入 `policy.json` `pluginToolTrust` 为 `auto` 的第三方插件工具 | 直接执行（放宽的第三方工具仍带 `external: true`，记录预览并标记会话 `outsideRead`） |
+| `R1` | 内置 `write_file` 写会话文件夹内普通路径；内置浏览器普通交互、批量操作及关闭人开的标签；`--demo` 的 `write_report`；`pluginToolTrust` 设为 `session` 的第三方插件工具 | 询问（可选「本会话始终允许」；可由[权限档位](#权限档位)放行，但无人值守运行仍逐次询问） |
 | `R2` | 下列全部 `riskReason` 情形 | 每次询问，无「始终允许」（即使此前在会话内允许过同一工具） |
 
 `R2` 的 `riskReason` 判定表：
@@ -62,7 +62,7 @@ sources:
 | `outside-workspace` / `unresolved-path` | `folder` 不属当前会话或写入路径越界；写入路径为空、绝对路径或无法解析 |
 | `protected-path` / `code-root` | `write_file` 命中 `.git/`、`.env*`、锁文件、CI、Agent 配置等受保护路径（[paths.ts](../../apps/host/src/paths.ts)）；或文件夹与 Latch 程序目录重叠 |
 | `unparsable-arguments` | 工具调用 JSON 参数无法解析 |
-| `sensitive-field` | 浏览器工具向密码、验证码、卡号、隐藏字段或从未读到过的元素输入（标签离开本机地址时 broker 还在执行层一律拦截非列/关标签操作；外部 Harness 经网关调浏览器工具时 R0/R1 放行审计、R2 直接以 `elevated-refused` 拒绝） |
+| `sensitive-field` | 浏览器工具向密码、验证码、卡号、隐藏字段或从未读到过的元素输入，或用 `confirmSensitive` 单次申请受保护页面的截图。批量操作不得向敏感或未知引用输入。外部站点要求当前会话授权。外部 Harness 经网关调用时，R2 输入以 `elevated-refused` 拒绝，受保护页面的截图申请以 `sensitive-screenshot` 拒绝 |
 | `web-fetch` / `github-read` | 非人亲手本轮触发的 `web_fetch`；读取不在 Agent 仓库清单内或本轮已含外部内容时的 `github_read` |
 
 **按工具信任（`pluginToolTrust`）**：Host 为已注册第三方插件工具在审批卡附上真实归属 `Approval.plugin: { id, name }`。人可在「设置 › 插件 › `<插件>` › 工具权限」（`GET`/`PUT /link/api/plugins/:id/tool-trust`）或本机审批卡上将单个第三方工具放宽为 `session`（R1）或 `auto`（R0）：**放宽限本机经 `PresenceService` 确认并先写 `policy.changed` 审计**，收紧或重置免确认且任意 `admin` 设备可操作；内置/受管插件、Host 工具与远程 MCP 永久忽略此表；卸载插件自动清理对应条目。

@@ -1,0 +1,96 @@
+/* The page controls its own words, never their origin label or the user's choices. */
+:is(.browser-page-dialog, .browser-cert, .browser-input-card, .browser-input-status)[data-secure] {
+  display: grid !important;
+  min-width: 0;
+  gap: var(--sp-8);
+  opacity: 1 !important;
+  color: var(--ink) !important;
+  font-size: var(--fs-ui) !important;
+  line-height: var(--lh-ui-para) !important;
+  overflow-wrap: anywhere !important;
+  white-space: normal !important;
+}
+.browser-cert[data-secure] code,
+.browser-input-card[data-secure] bdi,
+.browser-page-dialog[data-secure] bdi {
+  display: block !important;
+  direction: ltr !important;
+  unicode-bidi: isolate !important;
+  min-width: 0;
+  color: var(--ink) !important;
+  font-family: var(--mono) !important;
+  font-size: var(--fs-caption) !important;
+  line-height: var(--lh-caption-para) !important;
+  overflow-wrap: anywhere !important;
+  user-select: text;
+}
+.browser-input-card[data-secure],
+.browser-page-dialog[data-secure] {
+  padding: var(--sp-12);
+  background-color: var(--raised) !important;
+}
+.browser-input-card[data-secure] {
+  border-radius: var(--r-12);
+  border: 1px solid var(--line);
+}
+.browser-page-dialog[data-secure] {
+  flex: none;
+  max-height: 60%;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+:is(.browser-input-card, .browser-page-dialog)[data-secure] strong {
+  display: flex !important;
+  align-items: center;
+  gap: var(--sp-6);
+  font-size: var(--fs-ui) !important;
+  color: var(--ink) !important;
+  font-weight: 600 !important;
+  line-height: var(--lh-ui-para) !important;
+}
+:is(.browser-input-card, .browser-page-dialog)[data-secure] p {
+  display: block !important;
+  margin: 0;
+  color: var(--ink-2) !important;
+  font-size: var(--fs-caption) !important;
+  line-height: var(--lh-caption-para) !important;
+}
+.browser-page-dialog[data-secure] p {
+  white-space: pre-wrap !important;
+  max-height: 90px;
+  overflow: auto;
+}
+.browser-page-dialog[data-secure] > div {
+  display: flex !important;
+  gap: var(--sp-6);
+  justify-content: flex-end;
+  align-items: center;
+}
+:is(.browser-input-card, .browser-page-dialog)[data-secure] input {
+  width: 100%;
+  min-width: 0;
+}
+.browser-input-status[data-secure] {
+  display: flex !important;
+  align-items: center;
+  flex: none;
+  padding: var(--sp-6) var(--sp-12);
+  background-color: var(--canvas) !important;
+}
+.browser-input-status[data-secure] > span,
+.browser-page-dialog[data-secure] [role='alert'] {
+  display: block !important;
+  flex: 1;
+  color: var(--ink-2) !important;
+  font-size: var(--fs-caption) !important;
+  line-height: var(--lh-caption-para) !important;
+}
+.browser-page-dialog[data-secure] [role='alert'] {
+  color: var(--red) !important;
+}
+@media (pointer: coarse) {
+  :is(.browser-page-dialog, .browser-input-status, .browser-input-card)[data-secure] :is(.ui-button, .ui-icon-button) {
+    min-height: 44px !important;
+    min-width: 44px !important;
+  }
+}

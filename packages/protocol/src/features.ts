@@ -101,6 +101,8 @@ export interface HostFeatures {
   previewBrowser?: true
   /** `GET /tasks/:id/browser-tabs`: the session's tabs in this Mac's desktop app, read-only. */
   browserTabs?: true
+  /** A one-time prompt appears only while desktop explicitly offers a field to an authorized encrypted peer. */
+  browserInput?: true
   /** `/simulators`: this Mac's iOS simulators in the 设备 panel; only on host.sock, for `run` with all data. */
   simulators?: true
   customAgents?: true

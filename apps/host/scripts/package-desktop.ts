@@ -231,7 +231,8 @@ async function packageDesktop(): Promise<void> {
     const desktop = join(root, 'apps/desktop/src')
     await mkdir(desktop, { recursive: true })
     for (const file of await readdir(join(REPOSITORY_ROOT, 'apps/desktop/src'))) {
-      if (file.endsWith('.cjs')) await copyFile(join(REPOSITORY_ROOT, 'apps/desktop/src', file), join(desktop, file))
+      if (file.endsWith('.cjs') || file === 'browser-origin.html')
+        await copyFile(join(REPOSITORY_ROOT, 'apps/desktop/src', file), join(desktop, file))
     }
     // Before signing, so the feed address and key are under the app's seal like the rest of its code.
     if (updates) await writeFile(join(desktop, 'update-source.cjs'), updateSourceModule(updates))

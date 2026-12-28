@@ -317,11 +317,14 @@ const browserPoint = point =>
     ? { x: point.x, y: point.y }
     : undefined
 /** Optional ancestor step for `annotate` (0..16), validated strictly on both preload and main sides. */
+const browserHandle = value => typeof value === 'string' && /^an_[A-Za-z0-9_-]{22}$/.test(value)
 const browserAnnotateOptions = options => {
   if (options === undefined) return {}
   if (!options || typeof options !== 'object' || Array.isArray(options)) return undefined
   const keys = Object.keys(options)
   if (keys.length === 0) return {}
+  if (keys.length === 2 && browserHandle(options.handle) && [1, -1].includes(options.sibling))
+    return { handle: options.handle, sibling: options.sibling }
   if (keys.length !== 1 || keys[0] !== 'ancestorStep') return undefined
   const step = options.ancestorStep
   return Number.isInteger(step) && step >= 0 && step <= 16 ? { ancestorStep: step } : undefined
@@ -358,6 +361,12 @@ function browserState(value) {
   if (activity !== null && (typeof activity !== 'string' || activity.length > 200)) return undefined
   if (externalOrigin !== undefined && externalOrigin !== null && (typeof externalOrigin !== 'string' || externalOrigin.length > 512))
     return undefined
+  if (
+    value.icon !== undefined
+    && (typeof value.icon !== 'string' || value.icon.length > 5600 || !/^data:image\/png;base64,[a-z0-9+/]+=*$/i.test(value.icon))
+  )
+    return undefined
+  if (value.persistent !== undefined && value.persistent !== true) return undefined
   if (agentAllowed !== undefined && typeof agentAllowed !== 'boolean') return undefined
   return {
     url,
@@ -370,11 +379,34 @@ function browserState(value) {
     error,
     viewport: { preset: viewport.preset, rotated: viewport.rotated },
     colorScheme,
+    ...(value.certificate
+    && typeof value.certificate.origin === 'string'
+    && value.certificate.origin.length <= 512
+    && /^[a-f0-9-]{36}$/.test(value.certificate.id)
+    && /^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(value.certificate.fingerprint)
+      ? { certificate: { id: value.certificate.id, origin: value.certificate.origin, fingerprint: value.certificate.fingerprint } }
+      : {}),
+    ...(value.localException === true ? { localException: true } : {}),
+    ...(value.dialog
+    && ['alert', 'prompt', 'confirm'].includes(value.dialog.kind)
+    && /^[a-f0-9-]{36}$/.test(value.dialog.id)
+    && typeof value.dialog.origin === 'string'
+    && value.dialog.origin.length <= 512
+    && typeof value.dialog.message === 'string'
+    && value.dialog.message.length <= 1024
+      ? { dialog: { id: value.dialog.id, kind: value.dialog.kind, origin: value.dialog.origin, message: value.dialog.message } }
+      : {}),
+    ...(['waiting', 'filled', 'unknown', 'stale', 'expired'].includes(value.inputState) ? { inputState: value.inputState } : {}),
+    ...(Number.isSafeInteger(value.protectedUntil) && value.protectedUntil > 0 ? { protectedUntil: value.protectedUntil } : {}),
+    ...(value.parked === true ? { parked: true } : {}),
+    ...(value.schemePaused === true ? { schemePaused: true } : {}),
     logs: { errors: logs.errors, warnings: logs.warnings, failed: logs.failed },
     opener,
     control,
     activity,
     ...(externalOrigin !== undefined ? { externalOrigin } : {}),
+    ...(value.icon ? { icon: value.icon } : {}),
+    ...(value.persistent ? { persistent: true } : {}),
     ...(agentAllowed !== undefined ? { agentAllowed } : {}),
   }
 }
@@ -390,6 +422,10 @@ function browserEvent(value) {
   }
   if (typeof value.tabId !== 'string' || !BROWSER_TAB.test(value.tabId)) return undefined
   const tabId = value.tabId
+  if (value.type === 'command' && ['find', 'address', 'pick'].includes(value.command))
+    return { type: 'command', tabId, command: value.command }
+  if (value.type === 'matches' && browserCount(value.count) && browserCount(value.active) && value.active <= value.count)
+    return { type: 'matches', tabId, count: value.count, active: value.active }
   if (value.type === 'closed' || value.type === 'hidden' || value.type === 'reveal') return { type: value.type, tabId }
   if (value.type === 'state') {
     const state = browserState(value.state)
@@ -2139,17 +2175,64 @@ if (!REMOTE)
       // The 浏览器 tab. Main lays each tab's page over the panel rectangle the page sends and keeps every way a guest page
       // could reach the shell or the Host shut.
       browser: Object.freeze({
-        protocolVersion: 4,
+        protocolVersion: 5,
+        previewStyle: (tabId, handle, patch) => {
+          const valid =
+            browserTab(tabId)
+            && browserHandle(handle)
+            && patch
+            && typeof patch === 'object'
+            && !Array.isArray(patch)
+            && Object.entries(patch).every(
+              ([key, value]) =>
+                typeof value === 'string'
+                && (key === 'color'
+                  ? /^#[a-f0-9]{6}$/i.test(value)
+                  : ['font-size', 'border-radius', 'gap', 'padding'].includes(key)
+                    && /^(?:0|[1-9]\d?|1[01]\d|12[0-8])px$/.test(value)
+                    && (key !== 'font-size' || Number.parseInt(value, 10) >= 6)),
+            )
+          return browserCall('latch:browser:preview-style', valid ? { tabId, handle, patch } : undefined)
+        },
+        inspector: (tabId, handles, scroll, force = false) => {
+          const valid =
+            browserTab(tabId)
+            && Array.isArray(handles)
+            && handles.length <= 6
+            && handles.every(browserHandle)
+            && typeof force === 'boolean'
+            && (scroll === null
+              || (scroll
+                && Object.keys(scroll).length === 4
+                && browserNumber(scroll.x, 0, 100_000)
+                && browserNumber(scroll.y, 0, 100_000)
+                && browserNumber(scroll.dx, -4096, 4096)
+                && browserNumber(scroll.dy, -4096, 4096)))
+          return browserCall('latch:browser:inspector', valid ? { tabId, handles, scroll, force } : undefined)
+        },
+        find: (tabId, text, direction = 'start') => {
+          const tab = browserTab(tabId)
+          return browserCall(
+            'latch:browser:find',
+            tab && typeof text === 'string' && text.length <= 256 && ['start', 'next', 'previous'].includes(direction)
+              ? { tabId: tab.tabId, text, direction }
+              : undefined,
+          )
+        },
+        composing: active => browserCall('latch:browser:composing', typeof active === 'boolean' ? { active } : undefined),
+        reducedMotion: active => browserCall('latch:browser:reduced-motion', typeof active === 'boolean' ? { active } : undefined),
         /**
          * A new tab of a session, in its project's own partition, empty or at an address as typed in the address field.
          */
-        open: (projectId, sessionId, url) => {
+        open: (projectId, sessionId, url, persistent = false) => {
           const project = browserProject(projectId)
           const session = browserSession(sessionId)
           const address = url === undefined || url === null ? null : browserAddress(url)
           return browserCall(
             'latch:browser:open',
-            project && session && address !== undefined ? { projectId: project, sessionId: session, url: address } : undefined,
+            project && session && address !== undefined && typeof persistent === 'boolean'
+              ? { projectId: project, sessionId: session, url: address, ...(persistent ? { persistent: true } : {}) }
+              : undefined,
           )
         },
         /** Every tab of the window with its session and project: what a page that reloaded shows again. */
@@ -2165,10 +2248,15 @@ if (!REMOTE)
         reload: browserGo('reload'),
         stop: browserGo('stop'),
         /** The panel's rectangle in CSS pixels of the page; null hides the tab. */
-        setBounds: (tabId, bounds) => {
+        setBounds: (tabId, bounds, mini = false) => {
           const tab = browserTab(tabId)
           const rect = bounds === null ? null : browserRect(bounds)
-          return browserCall('latch:browser:bounds', tab && rect !== undefined ? { tabId: tab.tabId, bounds: rect } : undefined)
+          return browserCall(
+            'latch:browser:bounds',
+            tab && rect !== undefined && typeof mini === 'boolean'
+              ? { tabId: tab.tabId, bounds: rect, ...(mini ? { mini } : {}) }
+              : undefined,
+          )
         },
         /** While an overlay of the page covers the panel: the tab hides, and the frame it showed comes back to stand in. */
         occlude: (tabId, occluded) => {
@@ -2218,6 +2306,32 @@ if (!REMOTE)
         /** 接手 and 交还给 Agent: the person takes a tab the Agent works in, and gives it back. */
         takeOver: tabId => browserCall('latch:browser:take-over', browserTab(tabId)),
         handBack: tabId => browserCall('latch:browser:hand-back', browserTab(tabId)),
+        trustLocal: (tabId, id) =>
+          browserCall(
+            'latch:browser:trust-local',
+            browserTab(tabId) && typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id) ? { tabId, id } : undefined,
+          ),
+        dialog: (tabId, id, accept, text) =>
+          browserCall(
+            'latch:browser:dialog',
+            browserTab(tabId)
+              && typeof id === 'string'
+              && /^[a-f0-9-]{36}$/.test(id)
+              && typeof accept === 'boolean'
+              && (text == null || (accept && typeof text === 'string' && text.length <= 512))
+              ? { tabId, id, accept, text: text ?? null }
+              : undefined,
+          ),
+        input: (tabId, action, challenge = null) =>
+          browserCall(
+            'latch:browser:input',
+            browserTab(tabId)
+              && (action === 'open'
+                ? typeof challenge === 'string' && /^[a-f0-9-]{36}$/.test(challenge)
+                : ['bind', 'cancel'].includes(action) && challenge === null)
+              ? { tabId, action, challenge }
+              : undefined,
+          ),
         /** Which session's 浏览器 panel this page shows now (null: none): the Agent works only in a tab in sight. */
         showing: sessionId => {
           const session = sessionId === null ? null : browserSession(sessionId)

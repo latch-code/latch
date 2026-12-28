@@ -10,6 +10,7 @@ import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { localOnly } from '../access.ts'
 import type { BrowserBroker } from '../browser-broker.ts'
 import { KIB, json, jsonBody, safeDecode } from '../http-util.ts'
+import { browserInput } from './browser-input.ts'
 import type { Caller, DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 
 const RESULT_LIMIT = 1024 * KIB
@@ -25,6 +26,15 @@ const registerSchema = z.strictObject({
   nonce: z.string().min(1).max(128),
   purpose: z.literal('browser-provider'),
   signature: z.string().max(512),
+})
+const browserAccess = z.strictObject({
+  providerId: PROVIDER_ID,
+  sessionId: SESSION_ID,
+  projectId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
+  certificateHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
 })
 const providerSchema = z.strictObject({ providerId: PROVIDER_ID })
 const tabSchema = z.strictObject({
@@ -59,6 +69,8 @@ const resultSchema = z.strictObject({
 
 export interface BrowserRouteDeps {
   broker: BrowserBroker
+  /** Resolve saved and legacy projects from Host records, never from the page's proposed partition. */
+  projectOf: (summary: TaskDetail['summary']) => string | undefined
   /** A session the caller may read, with the Host's checks: scope, private sessions. */
   readSession: (caller: DeviceCaller, sessionId: string) => Promise<TaskDetail>
 }
@@ -80,6 +92,7 @@ const notProvider = () => new AppError(409, 'browser-provider-replaced', '浏览
 export function createBrowserRoutes(context: RouteContext, deps: BrowserRouteDeps): RouteModule {
   const { devices, lifecycle } = context
   const { broker } = deps
+  const input = browserInput(context, deps)
   lifecycle.on('sessionArchived', ({ sessionId }) => broker.sessionEnded(sessionId))
   lifecycle.on('sessionDeleted', ({ sessionId }) => broker.sessionEnded(sessionId))
   lifecycle.on('runSettled', ({ sessionId }) => broker.turnEnded(sessionId))
@@ -92,7 +105,9 @@ export function createBrowserRoutes(context: RouteContext, deps: BrowserRouteDep
   }
 
   return {
-    async route({ req, res, caller, path, method }) {
+    async route(request) {
+      const { req, res, caller, path, method } = request
+      if (await input.remote(request)) return true
       const tabs = TABS_PATH.exec(path)
       if (tabs && method === 'GET') {
         context.requireScope(caller, 'view')
@@ -101,13 +116,47 @@ export function createBrowserRoutes(context: RouteContext, deps: BrowserRouteDep
         context.recheck(caller, 'view')
         json(res, {
           available: broker.available(),
-          tabs: broker.tabsOf(sessionId).map(({ tabId, title, url, loading, control }) => ({ tabId, title, url, loading, control })),
+          tabs: broker.tabsOf(sessionId).map(({ tabId, title, url, loading, control }) => ({
+            tabId,
+            title,
+            url,
+            loading,
+            control,
+            input: input.offerFor(caller, sessionId, tabId),
+          })),
         })
         return true
       }
       if (!path.startsWith('/link/api/browser-provider/')) return false
       requireDesktop(caller)
+      if (await input.desktop(caller, request)) return true
       const deviceId = caller.device.id
+      if (path === '/link/api/browser-provider/access' && method === 'POST') {
+        const { providerId, sessionId, projectId, certificateHash } = browserAccess.parse(await jsonBody(req, 2048))
+        const verifyProject = async () => {
+          if (!broker.provides(deviceId, providerId)) throw notProvider()
+          const { summary } = await deps.readSession(caller, sessionId)
+          context.recheck(caller, 'admin')
+          if (!broker.provides(deviceId, providerId)) throw notProvider()
+          if (deps.projectOf(summary) !== projectId)
+            throw new AppError(403, 'browser-access-denied', '当前会话不能变更这个项目的浏览器访问范围')
+        }
+        await verifyProject()
+        await context.audited({
+          action: 'browser.access',
+          actor: context.actorOf(caller),
+          target: sessionId,
+          detail: {
+            sessionId,
+            projectHash: sha256Hex(projectId),
+            operation: certificateHash ? 'local-certificate' : 'keep-sign-in',
+            ...(certificateHash ? { certificateHash } : {}),
+          },
+        })
+        await verifyProject()
+        json(res, { ok: true })
+        return true
+      }
       if (path === '/link/api/browser-provider/nonce' && method === 'POST') {
         // The folder-add nonce: single use, 60 s, bound to this device; the signed body names its purpose.
         const grant = devices.folderGrant(deviceId, caller.credentialHash)
@@ -161,6 +210,7 @@ export function createBrowserRoutes(context: RouteContext, deps: BrowserRouteDep
       }
       return false
     },
-    features: caller => (caller.device?.scopes.includes('view') ? { browserTabs: true } : {}),
+    features: caller =>
+      caller.device?.scopes.includes('view') ? { browserTabs: true, ...(input.allowed(caller) ? { browserInput: true } : {}) } : {},
   }
 }
