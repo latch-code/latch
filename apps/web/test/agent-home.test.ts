@@ -302,7 +302,7 @@ describe('更多 under the three lists', () => {
       shellOf({ agent: agent({ canAutomate: false }), automations: state ? [schedule('晨报', state)] : [] })
     await show(limited())
     expect(more().getAttribute('aria-expanded')).toBe('false')
-    expect(more().querySelector('.agent-fold-warn')?.textContent).toBe('后台仅限内置')
+    expect(more().querySelector('.agent-fold-warn[data-lock]')?.textContent).toBe('后台仅限内置')
     // Open, it stands beside the powers it limits, once.
     await pressed(more())
     expect(more().textContent).not.toContain('后台仅限内置')

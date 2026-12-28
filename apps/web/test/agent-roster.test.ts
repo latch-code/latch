@@ -838,6 +838,10 @@ describe('what the rows draw', () => {
     const agents = [{ id: 'agt_far', name: 'Builder', available: true, status: 'idle' as const }]
     const [item] = buildRemoteFeedItems([{ hostId, name: 'Mini', local: false, state: 'online', agents }], [], [], {}, '', undefined)
     const onNavigate = vi.fn()
+    // Choosing an item gives the focus back to the button, whose tooltip then opens.
+    const layer = HTMLElement.prototype
+    const missing = (['showPopover', 'hidePopover'] as const).filter(key => !(key in layer))
+    for (const key of missing) Object.defineProperty(layer, key, { configurable: true, value: () => {} })
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const mount = document.body.appendChild(document.createElement('div'))
     const root = createRoot(mount)
@@ -852,6 +856,7 @@ describe('what the rows draw', () => {
     } finally {
       await act(async () => root.unmount())
       mount.remove()
+      for (const key of missing) Reflect.deleteProperty(layer, key)
       vi.unstubAllGlobals()
     }
   })

@@ -461,10 +461,8 @@ export function HomeMore({
   const unanswered = writes.held && writes.state?.write.key.startsWith('automation:') === true
   const [open, setOpen] = useAutoFold(missed > 0 || unverified > 0 || unanswered)
   const schedulesOn = shell.catalog?.features?.automations === true && (!agent?.workComputer || data.schedules.length > 0)
-  const warning = [
-    missed > 0 ? COPY.missed(missed) : unverified > 0 && COPY.unverified(unverified),
-    builtinOnly(agent, harness) && COPY.bgBuiltinOnly,
-  ]
+  const limited = builtinOnly(agent, harness)
+  const warning = [missed > 0 ? COPY.missed(missed) : unverified > 0 && COPY.unverified(unverified), limited && COPY.bgBuiltinOnly]
     .filter(Boolean)
     .join(' · ')
   const summary = [
@@ -478,7 +476,15 @@ export function HomeMore({
       <FoldHeader
         open={open}
         onOpenChange={setOpen}
-        meta={open ? undefined : warning ? <span className="agent-fold-warn">{warning}</span> : summary || undefined}>
+        meta={
+          open ? undefined : warning ? (
+            <span className="agent-fold-warn" data-lock={limited ? '' : undefined}>
+              {warning}
+            </span>
+          ) : (
+            summary || undefined
+          )
+        }>
         {COPY.more}
       </FoldHeader>
       <Collapse open={open} onReveal={() => setOpen(true)}>
