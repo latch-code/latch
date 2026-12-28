@@ -284,6 +284,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     returnScope: 'show',
     promptHash: 'short',
     unasked: 'show',
+    direct: 'show',
   },
   'handoff.returned': {
     handoffId: 'short',

@@ -134,6 +134,8 @@ export interface HostFeatures {
   /** A device can read its own manual mention by request ID without resending it. */
   agentMentionLookup?: true
   agentBatches?: true
+  /** `/custom-agents/:id/dispatch`: a person starts a task for an Agent with their own press, no model turn in between. */
+  agentDirectDispatch?: true
   /** `/agent-deliveries`: a person's message to one Agent from a device, sent from no Agent's chat, read back by request ID. */
   agentDelivery?: true
   /** `GET /agent-deliveries/by-request/:id?includeReply=1`: returns the bounded, redacted reply text alongside delivery evidence. */

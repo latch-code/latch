@@ -60,7 +60,8 @@ const formSchema = inputSchema.extend({
     .max(10),
 })
 type Form = z.infer<typeof formSchema>
-const selection = z.strictObject({
+/** What a task card hands back, from an answer to the Agent's card or from the person's own press on it. */
+export const dispatchSelectionSchema = z.strictObject({
   tasks: z.array(
     z.strictObject({
       id: key,
@@ -85,7 +86,7 @@ const selection = z.strictObject({
 })
 export const questionSubmissionSchema = z
   .strictObject({
-    dispatch: selection.optional(),
+    dispatch: dispatchSelectionSchema.optional(),
     decline: z.literal(true).optional(),
     requestId: z.string().uuid(),
     answers: z

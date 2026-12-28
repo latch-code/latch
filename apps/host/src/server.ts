@@ -153,6 +153,7 @@ import {
   type BuiltinMode,
   GENERAL_AGENT_ID,
   consultationScope,
+  supportsDelegation,
   type AgentConsultationMode,
   outsideMemory,
   BOARD_SETTLE_CHARS,
@@ -202,7 +203,16 @@ import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor, ty
 import { Questions } from './questions.ts'
 import { ASYNC_QUESTION, targetChanged } from './async-questions.ts'
 import { buildDispatchProfiles } from './dispatch-profiles.ts'
-import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch } from './agent-dispatch.ts'
+import {
+  checkSelection,
+  DispatchConfirmations,
+  initialSelection,
+  personDispatchInput,
+  personDispatchProject,
+  personDispatchReceipt,
+  pressDenied,
+  staleDispatch,
+} from './agent-dispatch.ts'
 import { createGenerativeUiPlugin } from './plugins/tools/generative-ui/index.ts'
 import { createPlanPlugin } from './plugins/tools/plan/index.ts'
 import { createQuestionsPlugin } from './plugins/tools/questions/index.ts'
@@ -290,9 +300,12 @@ import {
   type ModelCapabilities,
   type DispatchPreferences,
   type DispatchProfile,
+  type DispatchReview,
   type DispatchTask,
   type DispatchSelection,
   type DispatchConsultation,
+  type Handoff,
+  type PersonDispatchCard,
   type AgentMention,
   type ModelRef,
   type PermissionLevel,
@@ -6216,6 +6229,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         mentions: () => agentMentions,
         batches: () => agentBatches,
+        dispatchCard: personDispatchCard,
+        dispatch: startPersonDispatch,
         async cancelBatchTask(caller, sessionId, runId, requestId, res) {
           agentAccess(caller)
           agentAccess(caller, true)
@@ -10890,7 +10905,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const live = prNewsLive(item)
           if (live === 'gone') await handoffs.movePrNews(item.id, item.news.noticeAt, ['carry'], 'dropped')
           if (live !== 'ready') continue
-          const text = carriedNewsText(item.locale, item.targetSessionId, newsFacts(item.news))
+          const text = carriedNewsText(item.locale, item.targetSessionId, newsFacts(item.news), item.asked !== undefined)
           await audited(prNewsAudit({ ...item, sourceSessionId: sessionId }, 'person', actorOf(caller), text))
           if (!(await handoffs.carryPrNews(item.id, item.news.noticeAt, requestId, 'claim'))) continue
           taken.push(entry)
@@ -14551,7 +14566,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         project,
         deviceScopeEpoch,
       }: { caller: DeviceCaller; owner: string; requestId: string; project?: ProjectCoordinatorMembership; deviceScopeEpoch?: string },
-      denied: typeof consultDenied | typeof codeDispatchDenied,
+      denied: typeof consultDenied | typeof codeDispatchDenied | typeof pressDenied,
+      /** A press is not the chat's turn: a turn nobody pressed that runs there now neither lends nor takes away anything. */
+      turn = true,
     ) {
       if (project) {
         if (
@@ -14576,7 +14593,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || agentMentions.wasDispatched(owner, requestId)
       )
         throw denied('direct')
-      if (hub!.automationOf(sessionId) || hub!.unattended(sessionId)) throw denied('unattended')
+      if (hub!.automationOf(sessionId) || (turn && hub!.unattended(sessionId))) throw denied('unattended')
+    }
+
+    /** A chat that only talks or only reads hands nobody work, whoever asks. */
+    function checkDelegationMode(
+      { summary, permission }: Pick<TaskDetail, 'summary' | 'permission'>,
+      denied: typeof consultDenied | typeof codeDispatchDenied | typeof pressDenied,
+    ) {
+      if (summary.mode !== 'agent' || permission?.modeTiers?.[permission.expectedMode ?? '']?.tier === 'plan') throw denied('mode')
     }
 
     async function checkDelegationTurn(
@@ -14595,8 +14620,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || detail.permission?.drift
       )
         throw denied('expired')
-      if (detail.summary.mode !== 'agent' || detail.permission?.modeTiers?.[detail.permission.expectedMode ?? '']?.tier === 'plan')
-        throw denied('mode')
+      checkDelegationMode(detail, denied)
       return prompt.id
     }
 
@@ -14793,20 +14817,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return { id, name: redactKnownSecrets(record.name), worktreeSupported: await projectWorktreeSupported(id) }
     }
 
+    /**
+     * The person's own press on the task card, in place of the model's call and of the card's answer. `callCodeDispatch`
+     * makes every other check it makes for a tool call. Without `selection` the card is only drawn: nothing starts.
+     */
+    type CardPress = { caller: DeviceCaller; owner: string; requestId: string } & (
+      | { selection?: undefined; show(review: DispatchReview, basis: string): void }
+      | { selection: DispatchSelection; basis: string; receipt: string; res: ServerResponse; started(handoff: Handoff): void }
+    )
+
     async function callCodeDispatch(
       sessionId: string,
+      /** Empty for a press, which belongs to no run. */
       runId: string,
       tool: string,
       args: unknown,
       signal: AbortSignal,
       waitForUser?: (() => () => void) | undefined,
+      press?: CardPress,
     ): Promise<string> {
-      const authorize = () => {
+      type Source = Pick<CardPress, 'caller' | 'owner' | 'requestId'> & {
+        project?: ProjectCoordinatorMembership
+        deviceScopeEpoch?: string
+      }
+      const authorize = (): Source => {
         signal.throwIfAborted()
-        const active = consultationTurns.forCodeRun(sessionId, runId, tool)
-        if (autoTeamTurns.get(sessionId)?.runId === runId) throw autoTeamDenied()
-        authorizeDelegationSource(sessionId, active, codeDispatchDenied)
-        if (!codeDispatchGrant(active.owner)) throw codeDispatchDenied('expired')
+        const active: Source = press ?? consultationTurns.forCodeRun(sessionId, runId, tool)
+        if (!press && autoTeamTurns.get(sessionId)?.runId === runId) throw autoTeamDenied()
+        authorizeDelegationSource(sessionId, active, press ? pressDenied : codeDispatchDenied, !press)
+        if (!codeDispatchGrant(active.owner)) throw press ? pressDenied('disabled') : codeDispatchDenied('expired')
         return active
       }
       const { caller, owner, requestId, project: lead } = authorize()
@@ -14856,7 +14895,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const requireBoundProject = (id: string) => {
         if (lead && id !== lead.projectId) throw codeDispatchDenied('direct')
       }
-      const sourceMessageId = await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+      const checkTurn = () =>
+        press ? checkPressedChat(sessionId, caller) : checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+      const sourceMessageId = await checkTurn()
       const origin = { sourceAgentId: owner, sourceSessionId: sessionId, runId, sourceMessageId }
       authorize()
       // A new Code session's default, as the composer starts one; the chat's own Harness may be one that cannot run commands.
@@ -14968,7 +15009,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           tasks,
           catalog,
           ...(peers ? { consultations: peers.consultations } : {}),
-          ...(homogeneous && preferences.mode !== 'always' && !appendTo ? { allowAdditions: true as const } : {}),
+          // Adding to a group belongs to the turn that made it, and a press is none.
+          ...(homogeneous && preferences.mode !== 'always' && !appendTo && !press ? { allowAdditions: true as const } : {}),
           canRemember: !lead && !peers && !appendTo && tasks.length === 1 && !base.team && !continuation,
         }
 
@@ -15058,6 +15100,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (!key || peers) break
           }
         }
+        if (press) {
+          const basis = sha256Hex(canonicalJson([identity, revision]))
+          if (press.selection === undefined) {
+            press.show(plan, basis)
+            return undefined
+          }
+          if (press.basis !== basis) throw staleDispatch()
+        }
         const decision = dispatchConfirmations.review(
           JSON.stringify(lead ? [caller.device.id, owner, sessionId] : [caller.device.id, owner]),
           preferences,
@@ -15067,13 +15117,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           preferredHarness,
         )
         // The one start no card stands behind: a grant from 允许追加 above was given on a card.
-        if (!clamped && !decision.ask && !peers && !appendTo && !joinsExisting)
+        if (!press && !clamped && !decision.ask && !peers && !appendTo && !joinsExisting)
           return { selection: initial, offers, check: current, unasked: true as const }
         const resume = waitForUser?.()
-        const answer = await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.())
+        const answer = press ?? (await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.()))
         const selection = answer.selection
         if (!selection) return undefined
-        await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+        await checkTurn()
         validate(selection, answer.caller)
         const first = selection.tasks[0]!
         if (selection.remember) {
@@ -15106,7 +15156,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         check()
-        if (!peers && !appendTo && tasks.length === 1) decision.remember(first)
+        // 熟活直接做 rests on the person's yes to the Agent's own proposal. A press says nothing about the next one.
+        if (!press && !peers && !appendTo && tasks.length === 1) decision.remember(first)
         if (selection.allowAdditions && !grantKey) throw staleDispatch()
         return { selection, offers, check, ...(selection.allowAdditions && grantKey ? { grantKey } : {}) }
       }
@@ -15506,10 +15557,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               decisions: input.decisions ?? [],
               returnScope: task.returnScope,
             },
-            undefined,
+            press?.selection && press.res,
             {
               withoutDeviceGrant: true,
               agentId: owner,
+              ...(press?.selection ? { pressed: press.receipt } : {}),
               ...(sharedProject ? { sharedProject } : {}),
               ...(work[i] ? { projectWork: work[i] } : {}),
               authorize: () => {
@@ -15522,6 +15574,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             },
           ),
         )
+        if (press?.selection) press.started(handoff)
         return {
           handoffId: handoff.id,
           status: handoff.status,
@@ -15537,7 +15590,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
       }
       if (tasks.length === 1 && !peers && !appendTo && !approved.selection.allowAdditions)
-        return JSON.stringify(await launch(0, randomUUID(), approved.check))
+        return JSON.stringify(await launch(0, press?.requestId ?? randomUUID(), approved.check))
       const proposed: BatchInput[] = [
         ...(peers?.consultations ?? []).map(peer => ({
           id: peer.id,
@@ -15583,6 +15636,95 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ? { note: 'Some tasks did not start or their state is unknown. Check the receipts in the chat. Do not retry the batch.' }
           : {}),
       })
+    }
+
+    /** The Agent's own chat, where a task started for it hands its result back; every reason it may not take one comes first. */
+    function pressChat(caller: DeviceCaller, owner: string): string {
+      agentAccess(caller, true)
+      agentAccess(caller)
+      customAgents.assertWorksHere(owner)
+      const agent = customAgents.record(owner)
+      if (!codeDispatchGrant(owner)) throw pressDenied('disabled')
+      if (!supportsDelegation(agent.mode, agent.harnessId, hub!.info(agent.harnessId)?.skills)) throw pressDenied('mode')
+      const chat = customAgents.chat(owner)
+      if (chat?.state !== 'ready') throw pressDenied('direct')
+      return chat.sessionId
+    }
+
+    /** What a message of this device to that chat would have to pass, and what a turn there would need to hand out work. */
+    async function checkPressedChat(sessionId: string, caller: DeviceCaller): Promise<string> {
+      await routeContext.assertSessionInput(caller, sessionId)
+      const detail = await harnessHub.detailHead(sessionId)
+      const { summary, permission } = detail
+      if (summary.archived) throw pressDenied('expired')
+      if (permission?.drift || summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
+      checkDelegationMode(detail, pressDenied)
+      const mode = isStandardAgentChat(sessionId) ? builtinMode(permission?.expectedMode) : undefined
+      if (mode) agentAccess(caller, true).authorize(mode)
+      return ''
+    }
+
+    /** `GET /custom-agents/:id/dispatch`: the card as the Agent would show it for one task in this project. */
+    async function personDispatchCard(caller: DeviceCaller, owner: string, project: unknown): Promise<PersonDispatchCard> {
+      const projectId = personDispatchProject.parse(project)
+      let card: PersonDispatchCard | undefined
+      await callCodeDispatch(
+        pressChat(caller, owner),
+        '',
+        START_CODE_SESSION,
+        // The tool takes no task without words. These are never shown: the page holds what the person writes.
+        { projectId, requirements: '-' },
+        new AbortController().signal,
+        undefined,
+        {
+          caller,
+          owner,
+          requestId: '',
+          show(review, basis) {
+            card = { review: { ...review, tasks: review.tasks.map(task => ({ ...task, goal: '' })) }, basis }
+          },
+        },
+      )
+      agentAccess(caller)
+      if (!card) throw staleDispatch()
+      return card
+    }
+
+    const pressing = new Map<string, { receipt: string; result: Promise<{ value: Handoff; created: boolean }> }>()
+    /** `POST /custom-agents/:id/dispatch`. A retry is answered by its receipt before anything about it is checked again. */
+    async function startPersonDispatch(caller: DeviceCaller, owner: string, body: unknown, res: ServerResponse) {
+      agentAccess(caller, true)
+      const input = personDispatchInput.parse(body)
+      const { requestId, basis, selection, ...args } = input
+      const receipt = personDispatchReceipt(owner, input)
+      const key = canonicalJson([caller.device.id, requestId])
+      const flight = pressing.get(key)
+      if (flight) {
+        if (flight.receipt !== receipt) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的任务。')
+        const { value } = await flight.result
+        agentAccess(caller, true)
+        return { value, created: false }
+      }
+      const run = async () => {
+        const known = await handoffs.replay(caller, requestId, receipt, res, () => void pressChat(caller, owner))
+        if (known) return { value: known, created: false }
+        let made: Handoff | undefined
+        await callCodeDispatch(pressChat(caller, owner), '', START_CODE_SESSION, args, new AbortController().signal, undefined, {
+          caller,
+          owner,
+          requestId,
+          basis,
+          selection,
+          receipt,
+          res,
+          started: handoff => void (made = handoff),
+        })
+        if (!made) throw staleDispatch()
+        return { value: made, created: true }
+      }
+      const result = run().finally(() => pressing.delete(key))
+      pressing.set(key, { receipt, result })
+      return result
     }
 
     async function builtinMcpTools({

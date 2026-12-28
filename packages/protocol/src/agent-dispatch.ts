@@ -82,6 +82,29 @@ export interface DispatchSelection {
   remember?: boolean
 }
 
+/**
+ * `GET /custom-agents/:id/dispatch?projectId=…`: the task card the Agent would show for one task in this project, for the
+ * person to press themselves. The task's `goal` is empty: the page holds what they write.
+ */
+export interface PersonDispatchCard {
+  review: DispatchReview
+  /** What the card was drawn from. A press that names another one is refused, as a confirmation of a stale card is. */
+  basis: string
+}
+
+/**
+ * `POST /custom-agents/:id/dispatch`: the person's own press on that card. It stands in for the model's proposal and the
+ * card's confirmation, never for a check. Answers with the `Handoff`; a retry of the same request answers with the same one.
+ */
+export interface PersonDispatch {
+  requestId: string
+  projectId: string
+  requirements: string
+  acceptance?: string
+  basis: string
+  selection: DispatchSelection
+}
+
 export interface DispatchConsultation {
   id: string
   agentId: string

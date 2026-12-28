@@ -15,8 +15,10 @@ import type {
   CustomAgentDetail,
   CustomAgentList,
   GeneralAgentDetail,
+  Handoff,
   HostFeatures,
   MemoryProposalList,
+  PersonDispatchCard,
   ScheduleResultList,
   TaskDetail,
   TaskSummary,
@@ -44,6 +46,9 @@ export interface AgentRouteDeps {
   migrateChats(caller: DeviceCaller): Promise<void>
   mentions: () => AgentMentions
   batches: () => AgentBatches
+  /** 派活 by the person: the task card for one project, and the press on it. */
+  dispatchCard: (caller: DeviceCaller, owner: string, projectId: unknown) => Promise<PersonDispatchCard>
+  dispatch: (caller: DeviceCaller, owner: string, body: unknown, res: ServerResponse) => Promise<{ value: Handoff; created: boolean }>
   cancelBatchTask: (caller: DeviceCaller, sessionId: string, runId: string, requestId: string, res: ServerResponse) => Promise<void>
   /** After an Agent is deleted: what other stores kept for it goes too. Never rejects. */
   removed?: (agentId: string) => Promise<void>
@@ -197,6 +202,7 @@ function mentionReference(mention: AgentMention, includeReply = false, includeLi
   }
 }
 const BATCHES = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/batches(?:\/([a-f0-9-]{36}))?$/u
+const DISPATCH = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/dispatch$/u
 const MENTION_ITEM = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions\/([a-f0-9-]{36})$/u
 const MENTIONS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions$/u
 /** A person's message to one Agent from a device, sent from no Agent's chat: a 待办 handed to another computer. */
@@ -262,6 +268,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agentWorkComputer: true,
         agentMentions: true,
         agentBatches: true,
+        agentDirectDispatch: true,
         agentMentionLookup: true,
         agentDelivery: true,
         agentDeliveryReply: true,
@@ -340,6 +347,21 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
                 res,
               ),
           )
+        } else throw new AppError(404, 'not-found', '接口不存在。')
+        return true
+      }
+      const dispatch = DISPATCH.exec(path)
+      if (dispatch) {
+        context.requireDevice(caller)
+        res.setHeader('cache-control', 'no-store')
+        if (method === 'GET') {
+          const project = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('projectId')
+          json(res, await deps.dispatchCard(caller, dispatch[1]!, project))
+        } else if (method === 'POST') {
+          const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+          actor.authorize()
+          const { value, created } = await deps.dispatch(caller, dispatch[1]!, body, res)
+          json(res, value, created ? 201 : 200)
         } else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }

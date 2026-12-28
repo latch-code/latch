@@ -867,6 +867,64 @@ describe("the Host's own return of an Agent's code task", () => {
     await reopened.sessionDeleted(unasked.value.targetSessionId!)
     expect(reopened.summaries(new Set(['source']))?.find(item => item.id === unasked.value.id)).not.toHaveProperty('unasked')
   })
+
+  it("says the person's own press only of an Agent, to a reader of the source, in the audit, and to the Agent with its result", async () => {
+    const state = await fake()
+    const service = await state.open()
+    const owner = callerOf('dev_owner')
+    const pressed = await service.create(owner, agentBody(), res, { agentId: 'agt_1', pressed: 'a'.repeat(64) })
+    const proposed = await service.create(owner, agentBody({ requestId: 'handoff-request-0076' }), res, { agentId: 'agt_1' })
+    const person = await service.create(owner, agentBody({ requestId: 'handoff-request-0077' }), res, { pressed: 'b'.repeat(64) })
+    expect(pressed.value).toMatchObject({ direct: true, autoReturn: true })
+    expect(proposed.value).not.toHaveProperty('direct')
+    expect(person.value).not.toHaveProperty('direct')
+    const summary = (visible: string, id: string) => service.summaries(new Set([visible]))?.find(item => item.id === id)
+    expect(summary('source', pressed.value.id)).toMatchObject({ direct: true, agentDispatched: true })
+    expect(summary('source', proposed.value.id)).not.toHaveProperty('direct')
+    expect(summary(pressed.value.targetSessionId!, pressed.value.id)).not.toHaveProperty('direct')
+    const audited = state.events.filter(event => event.action === 'handoff.created')
+    expect(audited.map(event => (event.detail as { direct?: true }).direct)).toEqual([true, undefined, undefined])
+    // On record before the session is asked for, and before the record itself is on disk.
+    expect(audited.map(event => event.started)).toEqual([0, 1, 2])
+    expect(audited[0]!.onDisk).not.toContain(pressed.value.id)
+
+    // The Agent never saw this task, so its result says what was asked. One it dispatched itself says nothing new.
+    for (const { value } of [pressed, proposed])
+      expect(await service.returnByHost(value.id, { summary: 'Done', evidence: [], outcome: 'completed' })).toBe(true)
+    const reopened = await state.open()
+    const deliveries = new Map(reopened.deliveries().map(item => [item.id, item]))
+    expect(deliveries.get(pressed.value.id)?.asked).toBe(pressed.value.requirements)
+    expect(deliveries.get(proposed.value.id)).not.toHaveProperty('asked')
+  })
+
+  it('answers a press sent again from its receipt, and starts a lost one again only while it is still allowed', async () => {
+    const state = await fake()
+    const service = await state.open()
+    const owner = callerOf('dev_owner')
+    const receipt = 'a'.repeat(64)
+    const refuse = () => {
+      throw new AppError(403, 'agent-dispatch-off', 'Off')
+    }
+    const { requestId } = agentBody()
+    expect(await service.replay(owner, requestId, receipt)).toBeUndefined()
+    state.startMode = 'dropped'
+    const made = await service.create(owner, agentBody(), res, { agentId: 'agt_1', pressed: receipt })
+    expect(made.value.status).toBe('start-unknown')
+    // The same request for anything else is no retry, and another device's is another request.
+    await expect(service.replay(owner, requestId, 'b'.repeat(64))).rejects.toMatchObject({ code: 'request-conflict' })
+    expect(await service.replay(callerOf('dev_other'), requestId, receipt)).toBeUndefined()
+    // No session was found for it: it is started again, unless the Agent may no longer dispatch.
+    await expect(service.replay(owner, requestId, receipt, res, refuse)).rejects.toMatchObject({ code: 'agent-dispatch-off' })
+    expect(state.starts).toHaveLength(1)
+    state.startMode = 'ok'
+    expect(await service.replay(owner, requestId, receipt, res)).toMatchObject({ id: made.value.id, status: 'started', direct: true })
+    expect(state.starts).toHaveLength(2)
+    expect(state.starts[1]).toEqual(state.starts[0])
+    // Once it is known to have started, nothing is asked again.
+    expect(await service.replay(owner, requestId, receipt, res, refuse)).toMatchObject({ status: 'started' })
+    expect(state.starts).toHaveLength(2)
+    expect(state.events.filter(event => event.action === 'handoff.created')).toHaveLength(1)
+  })
 })
 
 describe("an Agent's code result on its way back to the Agent", () => {

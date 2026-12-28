@@ -108,7 +108,9 @@ export function agentDigest(input: DigestInput): AgentNote | undefined {
     const parts = [
       minute(handoff.updatedAt),
       gave
-        ? `交接给「${oneLine(input.party(handoff.targetSessionId))}」`
+        ? handoff.direct
+          ? '用户亲手派给你的任务'
+          : `交接给「${oneLine(input.party(handoff.targetSessionId))}」`
         : `收到「${oneLine(input.party(handoff.sourceSessionId))}」的交接`,
       HANDOFF[handoff.status],
     ]

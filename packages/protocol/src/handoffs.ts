@@ -104,6 +104,11 @@ export interface Handoff {
    * of the source session.
    */
   unasked?: true
+  /**
+   * The person pressed 派活 for the Agent themselves: no model proposed it and no turn of the chat holds it. The task and
+   * its result are the Agent's all the same. Only for a reader of the source session.
+   */
+  direct?: true
   locale: HandoffLocale
   status: HandoffStatus
   /** One of the two sessions was deleted: only IDs and state are kept. */
@@ -195,6 +200,8 @@ export interface HandoffSummary {
   autoReturn?: true
   /** As `Handoff.unasked`: the visible source's Agent started it without a review card. */
   unasked?: true
+  /** As `Handoff.direct`: the person started it for the visible source's Agent. */
+  direct?: true
   /** Present only when the reader may see the target session and the dispatching Agent drafted a delivery for it. */
   hasDeliveryDraft?: true
   /** For a Code session an Agent dispatched, once its result is back: whether the Agent has it yet. */
