@@ -82,7 +82,9 @@ export default function ProjectTransferDialog({
     ? shell.snapshot.agentRooms?.find(r => r.id === source.roomId)?.workspaceId
     : (source.projectId ?? task?.workspaceId)
   const projects = shell.catalog?.workspaces.filter(w => w.id !== 'default' && !w.unavailable) ?? []
-  const [project, setProject] = useState(() => projects.find(w => w.id === sourceProject)?.id ?? projects[0]?.id ?? '')
+  const [project, setProject] = useState(
+    () => projects.find(w => w.id === ((!room && source.targetProjectId) || sourceProject))?.id ?? projects[0]?.id ?? '',
+  )
   const workspace = projects.find(w => w.id === project)
   const [item, link] = useState('')
   const [fresh, setFresh] = useState<Pick<Message, 'id' | 'text'>>()

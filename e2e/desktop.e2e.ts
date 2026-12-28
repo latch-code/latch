@@ -1049,9 +1049,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await waitFor(async () => (await harnessTrigger.getAttribute('aria-expanded')) === 'true')
       await page.keyboard.press('Escape')
       await waitFor(async () => (await harnessTrigger.getAttribute('aria-expanded')) !== 'true')
-      expect(await page.locator('.sidebar-top [aria-keyshortcuts="Meta+N"] .ui-kbd').allTextContents()).toEqual(['⌘N'])
-      expect(await page.locator('.sidebar-top [aria-keyshortcuts="Meta+K"] .ui-kbd').allTextContents()).toEqual(['⌘K'])
-      await page.locator('.sidebar-top').screenshot({ path: 'test-results/native-desktop-sidebar-keys.png', animations: 'disabled' })
+      await page.locator('.work-rail [aria-keyshortcuts="Meta+N"]').hover()
+      await page.getByRole('tooltip').getByText('⌘N', { exact: true }).waitFor()
+      await page.locator('.work-rail [aria-keyshortcuts="Meta+K"]').hover()
+      await page.getByRole('tooltip').getByText('⌘K', { exact: true }).waitFor()
+      await page.locator('.work-rail').screenshot({ path: 'test-results/native-desktop-sidebar-keys.png', animations: 'disabled' })
 
       // Settings › 通用: main keeps the Mac awake while the session runs (it reads host-info over host.sock every few
       // seconds). The login item needs a packaged app, so a development run, which main reports as unavailable, has no row.

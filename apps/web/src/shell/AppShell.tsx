@@ -1,3 +1,6 @@
+import { WorkRail, useRailPreview } from './WorkRail.tsx'
+import { WorkHistory } from './WorkHistory.tsx'
+import { QuickChatProvider, QuickChatPane } from './QuickChat.tsx'
 import { ProjectTransferProvider } from './ProjectTransfer.tsx'
 import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
@@ -366,23 +369,26 @@ export function AppShell({
     ],
   )
   const sidebarApps = useMemo(() => (hasApps ? { current: false, onOpen: sidebarOpenApp } : undefined), [hasApps, sidebarOpenApp])
+  const preview = useRailPreview(shell)
+  const lens = preview.peek ?? shell.sidebarLens
   const sidebarSpaces = useMemo(
     () =>
       hasAgents
         ? {
-            space: shell.sidebarLens,
+            space: lens,
             onSpace: shell.setLens,
             lens: true as const,
             waits: { code: shell.waits.code, agents: shell.waits.agents },
           }
         : undefined,
-    [hasAgents, shell.sidebarLens, shell.setLens, shell.waits.code, shell.waits.agents],
+    [hasAgents, lens, shell.setLens, shell.waits.code, shell.waits.agents],
   )
   const openInbox = useStableCallback(() => shell.visitInbox())
   const openGlobalBoard = useStableCallback(() => shell.openBoard())
   const atInbox = !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
   const workLinks = useMemo(
     () => ({
+      rail: shell.workbenchRail,
       count: shell.inbox.length,
       inbox: atInbox,
       openInbox,
@@ -391,14 +397,23 @@ export function AppShell({
       choose: shell.focusComputer,
       focus: shell.computerFocus,
     }),
-    [shell.inbox.length, atInbox, openInbox, openGlobalBoard, shell.startOnStage, shell.focusComputer, shell.computerFocus],
+    [
+      shell.workbenchRail,
+      shell.inbox.length,
+      atInbox,
+      openInbox,
+      openGlobalBoard,
+      shell.startOnStage,
+      shell.focusComputer,
+      shell.computerFocus,
+    ],
   )
   const sidebarLinks = useMemo(
-    () => shellSidebarLinks(shell, shell.sidebarLens),
+    () => shellSidebarLinks(shell, lens),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSidebarLinks.
     [
       hasAgents,
-      shell.sidebarLens,
+      lens,
       shell.remoteStageActive,
       route.entry,
       route.start,
@@ -427,7 +442,7 @@ export function AppShell({
           }
         : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-create agent sidebar slots while Agents space is active, or when what computers share changes.
-    [hasAgents, shell.sidebarLens === 'agents' ? shell : null, shared, projectIdentity],
+    [hasAgents, lens === 'agents' ? shell : null, shared, projectIdentity],
   )
   const sidebarKeepAwake = lifecycle.view?.keepAwake.active ? keepAwakeLine(lifecycle.view.keepAwake) : undefined
   const hasConnectionStrip =
@@ -639,8 +654,8 @@ export function AppShell({
   const dropMask = referenceDrag.over ? (
     <div className="attachment-drop-mask reference-drop-mask" role="status">
       <div>
-        <strong>{DROP_COPY.title}</strong>
-        <span>{DROP_COPY.scope}</span>
+        <strong>{referenceDrag.over === 'project' ? DROP_COPY.project : DROP_COPY.title}</strong>
+        <span>{referenceDrag.over === 'project' ? DROP_COPY.review : DROP_COPY.scope}</span>
       </div>
     </div>
   ) : fileDrag ? (
@@ -675,7 +690,8 @@ export function AppShell({
           <LiveScope epoch={harness.resyncs}>
             <div
               ref={appShell}
-              className={`app-shell viewport-${viewport}`}
+              className={`app-shell viewport-${viewport}${shell.workbenchRail ? ' v3-frame' : ''}`}
+              data-preview-space={preview.peek}
               data-viewport={viewport}
               data-connection={connection}
               data-entry={route.entry}
@@ -696,7 +712,7 @@ export function AppShell({
               data-terminal-dock={(shell.terminalOpen && !shell.marketplace) || (!offStage && sshDockBottom > 0) ? '' : undefined}
               data-resizing={(sidebarDrag !== null && !sidebarSnapping) || inspectorDrag || shell.dockDrag ? '' : undefined}
               style={{
-                '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : '0px',
+                '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : `${shell.railWidth}px`,
                 '--sidebar-open-width': `${shell.liveSidebarWidth}px`,
                 '--inspector-width':
                   columnOpen && placement?.kind === 'column' && !shell.marketplace ? `${shell.liveInspectorWidth}px` : '0px',
@@ -781,6 +797,11 @@ export function AppShell({
               ) : !shell.layer ? (
                 <aside
                   ref={navigation}
+                  onPointerEnter={preview.cancel}
+                  onPointerLeave={preview.leave}
+                  onBlur={e => {
+                    if (preview.peek && !e.currentTarget.contains(e.relatedTarget)) preview.leave()
+                  }}
                   id="session-navigation"
                   className={`sidebar ${drawer.open ? 'is-open' : ''}`}
                   aria-hidden={
@@ -796,7 +817,9 @@ export function AppShell({
                   role={drawerMode && drawer.open ? 'dialog' : undefined}
                   aria-modal={drawerMode && drawer.open ? true : undefined}
                   tabIndex={-1}>
+                  {shell.workbenchRail && <WorkRail shell={shell} agents={hasAgents} preview={preview} />}
                   <Sidebar
+                    workbenchRail={shell.workbenchRail}
                     projectTree
                     projectOrder={shell.projectOrder}
                     onReorderProjects={shell.reorderProjects}
@@ -1283,6 +1306,7 @@ export function AppShell({
                   }}
                 />
               )}
+              <QuickChatPane />
               <Overlays shell={shell} />
               {cloudHandoffOpen && canOfferCloudHandoff(shell) && (
                 <CloudHandoffDialog key={cloudHandoffSourceKey(shell)} shell={shell} onClose={closeCloudHandoff} />
@@ -1353,7 +1377,11 @@ export function AppShell({
         <ReferenceDrag.Provider value={referenceDrag.channel}>
           <ProjectShortcutsProvider value={shortcuts} current={shell.remoteStageActive ? undefined : route.projectId}>
             <ProjectTreeContext.Provider value={tree}>
-              <ProjectTransferProvider shell={shell}>{workbench}</ProjectTransferProvider>
+              <ProjectTransferProvider shell={shell}>
+                <WorkHistory shell={shell}>
+                  <QuickChatProvider shell={shell}>{workbench}</QuickChatProvider>
+                </WorkHistory>
+              </ProjectTransferProvider>
             </ProjectTreeContext.Provider>
           </ProjectShortcutsProvider>
         </ReferenceDrag.Provider>
@@ -1368,7 +1396,7 @@ export function AppShell({
       data-resizing={sidebarDrag !== null && !sidebarSnapping ? '' : undefined}
       data-folding={folding ? '' : undefined}
       style={{
-        '--stage-left': `${sidebarColumn && !sidebarCollapsed ? shell.liveSidebarWidth : viewport === 'tablet' ? TABLET_RAIL : 0}px`,
+        '--stage-left': `${sidebarColumn && !sidebarCollapsed ? shell.liveSidebarWidth : viewport === 'tablet' ? TABLET_RAIL : shell.railWidth}px`,
         '--stage-dock': `${sshDockBottom}px`,
         '--frame-lead': `${frameLead}px`,
       }}>

@@ -1378,9 +1378,9 @@ describe('visual capture of the real product', () => {
             .evaluateAll(items => items.map(item => getComputedStyle(item).backgroundColor))
           expect(headers.length).toBeGreaterThan(0)
           for (const color of headers) expect(color).toBe(shelfHeld ? ground : 'rgba(0, 0, 0, 0)')
-          expect(
-            await sidebar.locator('.sidebar-nav-row[aria-label="搜索"]').evaluate(node => getComputedStyle(node).backgroundColor),
-          ).toBe('rgba(0, 0, 0, 0)')
+          expect(await sidebar.locator('.work-rail [aria-label="搜索"]').evaluate(node => getComputedStyle(node).backgroundColor)).toBe(
+            'rgba(0, 0, 0, 0)',
+          )
         }
         await checkFills()
         if (top > 0) {
@@ -1876,13 +1876,17 @@ describe('visual capture of the real product', () => {
         await pinnedRow.waitFor({ state: 'detached' })
         await expect.poll(() => sidebar.locator('[data-leaving]').count()).toBe(0)
 
-        // Shut: the column slides away and the top bar offers to open it again.
+        // Shut: the list disappears, the rail stays interactive and the top bar can restore the list.
         await target.getByRole('button', { name: '收起侧栏', exact: true }).click()
         await target.locator('.app-shell[data-sidebar="collapsed"]').waitFor()
         const expand = target.getByRole('button', { name: '展开侧栏', exact: true })
         await expect.poll(() => target.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('展开侧栏')
         await reachable(expand)
-        await reachable(target.locator('.titlebar').getByRole('button', { name: '新建会话', exact: true }))
+        const rail = sidebar.locator('.work-rail')
+        await reachable(rail.getByRole('button', { name: '新建会话', exact: true }))
+        await reachable(rail.getByRole('button', { name: '全局看板', exact: true }))
+        await expect.poll(() => sidebar.locator('.sidebar-body').isVisible()).toBe(false)
+        expect((await rail.boundingBox())!.width).toBe(50)
         await shellSettled(target)
         await recorder.capture(target, viewport, 'sidebar-collapsed', 'the sidebar shut, opened again from the top bar')
         await expand.click()

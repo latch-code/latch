@@ -79,6 +79,7 @@ export const WORK_NAV = defineCopy(
 )
 
 export interface WorkbenchLinks {
+  rail?: boolean
   count: number
   inbox: boolean
   openInbox: () => void
@@ -304,32 +305,36 @@ export function NavTop({
       {!computerAtFoot && (several || remote) && (computer ? computer(computers) : <HostName name={computerName(snapshot.hostName)} />)}
       {work && (
         <>
-          <div className="sidebar-nav-line">
-            <NewSessionRow onNew={work.start} drawer={drawer} />
-          </div>
-          {search}
-          <div className="sidebar-nav-line">
-            <Button
-              variant="ghost"
-              className="sidebar-nav-row"
-              aria-label={WORK_NAV.inbox}
-              aria-current={work.inbox ? 'page' : undefined}
-              onClick={work.openInbox}>
-              <Flag size={16} aria-hidden="true" />
-              <span>{WORK_NAV.inbox}</span>
-              {work.count > 0 && <span className="work-inbox-count">{work.count}</span>}
-            </Button>
-            {drawer && !spaces && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
-          </div>
-          <Button
-            variant="ghost"
-            className="sidebar-nav-row"
-            aria-label={WORK_NAV.board}
-            {...capsOf('view', drawer)}
-            onClick={work.openBoard}>
-            <Columns3 size={16} aria-hidden="true" />
-            <span>{WORK_NAV.board}</span>
-          </Button>
+          {!work.rail && (
+            <>
+              <div className="sidebar-nav-line">
+                <NewSessionRow onNew={work.start} drawer={drawer} />
+              </div>
+              {search}
+              <div className="sidebar-nav-line">
+                <Button
+                  variant="ghost"
+                  className="sidebar-nav-row"
+                  aria-label={WORK_NAV.inbox}
+                  aria-current={work.inbox ? 'page' : undefined}
+                  onClick={work.openInbox}>
+                  <Flag size={16} aria-hidden="true" />
+                  <span>{WORK_NAV.inbox}</span>
+                  {work.count > 0 && <span className="work-inbox-count">{work.count}</span>}
+                </Button>
+                {drawer && !spaces && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
+              </div>
+              <Button
+                variant="ghost"
+                className="sidebar-nav-row"
+                aria-label={WORK_NAV.board}
+                {...capsOf('view', drawer)}
+                onClick={work.openBoard}>
+                <Columns3 size={16} aria-hidden="true" />
+                <span>{WORK_NAV.board}</span>
+              </Button>
+            </>
+          )}
           {several && computers && (
             <div className="sidebar-computer-choices" role="group" aria-label={WORK_NAV.computers}>
               <button type="button" aria-pressed={!work.focus} onClick={() => work.choose(undefined)}>
@@ -350,7 +355,7 @@ export function NavTop({
           )}
         </>
       )}
-      {spaces && (
+      {spaces && !work?.rail && (
         <div className="sidebar-nav-line">
           <SpaceSwitch {...spaces} />
           {drawer && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}

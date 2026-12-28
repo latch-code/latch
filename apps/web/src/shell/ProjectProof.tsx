@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { returnLimit, validReason } from './patchNotes.ts'
 import { ClipboardCheck, RotateCcw, ShieldCheck } from 'lucide-react'
 import { Button, InlineNotice, StatusWord } from '@latch-code/ui'
 import {
@@ -58,6 +59,10 @@ const COPY = defineCopy(
     rework: '退回修改',
     reason: '退回意见',
     hint: '说明需要修正的内容和应补的证据。退回只归档当前版本，不会自动发送消息。',
+    notesPending: '请处理当前批注，再退回修改或验收。',
+    back: '放弃编辑并返回核对',
+    reasonLimit: '退回意见超过 600 字，请精简后再确认。',
+    hidden: '请移除不可见控制字符。',
     secret: '意见中可能含有凭据，请先删除。',
     returned: '已退回，旧证据不再计入验收。请回原会话继续修改。',
     saved: '验收只结束任务，保留当前决定与证据快照。不会提交、推送或合并。',
@@ -102,6 +107,10 @@ const COPY = defineCopy(
     reason: 'Reason for return',
     hint: 'Describe the change and evidence you need. Returning archives this version without sending a message.',
     secret: 'Remove possible credentials from the reason before continuing.',
+    notesPending: 'Finish reviewing the notes before returning or accepting this work.',
+    back: 'Discard edits and return to review',
+    reasonLimit: 'Shorten the reason to 600 characters or fewer.',
+    hidden: 'Remove hidden control characters.',
     returned: 'Returned. Prior evidence no longer counts. Continue in the source session.',
     saved: 'Acceptance closes the task and records a snapshot of its decision and evidence. No commit, push or merge.',
     origin: 'Source',
@@ -346,12 +355,16 @@ export function RequestProof({
 }
 
 export function ProofPanel({
+  annotations,
+  editing,
   proof,
   tasks,
   ask,
   returnForChanges,
   refresh,
 }: {
+  annotations: ReactNode
+  editing: boolean
   proof: ProjectProof
   tasks: TaskSummary[]
   ask: (check: ProjectProofCheck) => void
@@ -365,7 +378,7 @@ export function ProofPanel({
         <strong>
           {COPY.version(proof.version)} · {COPY.evidence}
         </strong>
-        <Button size="xs" variant="ghost" onClick={refresh}>
+        <Button size="xs" variant="ghost" onClick={refresh} disabled={editing}>
           {COPY.refresh}
         </Button>
       </div>
@@ -412,16 +425,17 @@ export function ProofPanel({
               </blockquote>
             )}
             {task && check.status !== 'verified' && check.status !== 'running' && (
-              <Button size="sm" onClick={() => ask(check)}>
+              <Button size="sm" onClick={() => ask(check)} disabled={editing}>
                 {COPY.collect}
               </Button>
             )}
           </div>
         )
       })}
+      {annotations}
       {proof.batch && (
         <div>
-          <Button size="sm" variant="ghost" icon={RotateCcw} onClick={returnForChanges}>
+          <Button size="sm" variant="ghost" icon={RotateCcw} disabled={editing} onClick={returnForChanges}>
             {COPY.rework}
           </Button>
         </div>
@@ -430,13 +444,25 @@ export function ProofPanel({
     </section>
   )
 }
-export function ProofReturn({ reason, edit }: { reason: string; edit: (text: string) => void }) {
+export function ProofReturn({ reason, edit, back }: { reason: string; edit: (text: string) => void; back: () => void }) {
   return (
     <section className="pj-proof">
       <strong>{COPY.reason}</strong>
       <p className="collab-detail">{COPY.hint}</p>
-      <textarea rows={3} aria-label={COPY.reason} value={reason} onChange={e => edit(e.target.value)} maxLength={600} />
-      {looksSecret(reason) && <InlineNotice tone="warn">{COPY.secret}</InlineNotice>}
+      <textarea autoFocus rows={5} aria-label={COPY.reason} value={reason} onChange={e => edit(e.target.value)} />
+      <div className="pj-proof-line">
+        <Button size="sm" onClick={back}>
+          {COPY.back}
+        </Button>
+        <small>
+          {reason.length} / {returnLimit}
+        </small>
+      </div>
+      {reason.trim() && !validReason(reason) && (
+        <InlineNotice tone="warn">
+          {reason.length > returnLimit ? COPY.reasonLimit : looksSecret(reason) ? COPY.secret : COPY.hidden}
+        </InlineNotice>
+      )}
     </section>
   )
 }

@@ -2,6 +2,16 @@ import type { Locator, Page } from '@playwright/test'
 import { expect } from 'vitest'
 import { settleShell } from './layout.ts'
 
+// Opt in only for tests of the original edge-to-edge geometry or the horizontal command strip.
+// Set this before enrollment, then let real device preferences (including changes during a test) persist.
+export async function useClassicNavigation(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    if (window.top !== window || !location.pathname.startsWith('/link/')) return
+    if (localStorage.getItem('latch.preferences') === null)
+      localStorage.setItem('latch.preferences', JSON.stringify({ classicNavigation: true }))
+  })
+}
+
 /** The names the interface gives the two views. */
 export const VIEW_NAMES = { chat: '对话', board: '看板' } as const
 export type WorkView = keyof typeof VIEW_NAMES

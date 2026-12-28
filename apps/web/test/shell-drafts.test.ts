@@ -193,6 +193,11 @@ async function mountApp(tasks: TaskSummary[], selected: string, options?: { agen
   await settle()
   return {
     host,
+    refresh: async () => {
+      const { instanceId, revision } = host.snapshot
+      await act(async () => handlers?.onEvent({ event: 'refresh', data: JSON.stringify({ type: 'refresh', instanceId, revision }) }))
+      await settle()
+    },
     resync: async () => {
       await act(async () => handlers?.onOpen())
       await settle()
@@ -245,6 +250,33 @@ it("keeps each session's draft through a switch, and stores each under its own s
   expect(drafts.s1?.text).toBe('给会话一')
   expect(drafts.s2?.text).toBe('给会话二')
   expect(Object.values(drafts).filter(draft => draft.text.includes('给会话'))).toHaveLength(2)
+})
+
+it('skips a removed visit and the duplicate page behind it when going back and forward', async () => {
+  wideViewport()
+  const { host, refresh } = await mountApp([summary('s1'), summary('s2'), summary('s3')], 's1')
+  await type('first')
+  await open('s2')
+  await type('second')
+  await open('s3')
+  await open('s2')
+  host.snapshot = { ...snapshotOf([summary('s1'), summary('s2'), summary('s3', { archived: true })]), revision: 2 }
+  await refresh()
+  expect(container!.querySelector('.session-item-main[data-task-id="s3"]')).toBeNull()
+  expect(editor().state.doc.toString()).toBe('second')
+  const controls = () => container!.querySelectorAll<HTMLButtonElement>('.work-travel button')
+  const travel = async (index: number) => {
+    const action = controls()[index]
+    expect(action?.getAttribute('aria-disabled')).toBeNull()
+    await act(async () => action!.click())
+    await settle()
+  }
+  await travel(0)
+  expect(container!.querySelector('.session-item-main[aria-current="page"]')?.getAttribute('data-task-id')).toBe('s1')
+  expect(editor().state.doc.toString()).toBe('first')
+  await travel(1)
+  expect(editor().state.doc.toString()).toBe('second')
+  expect(controls()[1]?.getAttribute('aria-disabled')).toBe('true')
 })
 
 it('keeps the open session and each project’s direct draft separate when explicitly switching starts', async () => {
@@ -330,6 +362,8 @@ it('switches the sidebar list without opening the Agent overview or replacing th
 
 it('renders the title, sidebar and conversation only once per local Code and Agent switch', async () => {
   wideViewport()
+  // Keyboard navigation focuses the rail's primary action, whose tooltip uses the native Popover API.
+  if (!('showPopover' in HTMLElement.prototype)) Object.assign(HTMLElement.prototype, { showPopover: vi.fn(), hidePopover: vi.fn() })
   await mountApp([summary('s1')], 's1', { agents: true })
   expect(overview()).toBeNull()
   for (const index of [1, 0, 1]) {

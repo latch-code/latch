@@ -6,8 +6,18 @@ import { useStableCallback } from '../hooks/useStableCallback.ts'
 
 const TYPE = 'application/x-latch-conversation'
 export const DROP_COPY = defineCopy(
-  { title: '松开以引用会话', scope: '本轮可按需读取已结束的问答，不含工具输出' },
-  { title: 'Drop to reference this conversation', scope: 'This turn can read settled messages on demand, without tool outputs.' },
+  {
+    project: '松开以摘录到当前项目',
+    review: '先核对分享内容，确认后才会写入项目',
+    title: '松开以引用会话',
+    scope: '本轮可按需读取已结束的问答，不含工具输出',
+  },
+  {
+    project: 'Drop to share a project excerpt',
+    review: 'Review the excerpt before sharing it with the project.',
+    title: 'Drop to reference this conversation',
+    scope: 'This turn can read settled messages on demand, without tool outputs.',
+  },
 )
 interface Receiver {
   accepts(source: TaskSummary): boolean
@@ -15,6 +25,7 @@ interface Receiver {
 }
 interface Channel {
   receiver: RefObject<Receiver | null>
+  project: RefObject<Receiver | null>
   start(event: DragEvent, source: TaskSummary): void
   end(): void
 }
@@ -29,22 +40,25 @@ export const ReferenceDrag = createContext<Channel | undefined>(undefined)
  */
 export function useReferenceDrag(draggable: boolean, enabled: boolean) {
   const receiver = useRef<Receiver | null>(null)
-  const drag = useRef<{ source: TaskSummary; destination: Receiver; nonce: string } | null>(null)
-  const [over, setOver] = useState(false)
+  const project = useRef<Receiver | null>(null)
+  const drag = useRef<{ source: TaskSummary; destination: Receiver | null; project: Receiver | null; nonce: string } | null>(null)
+  const [over, setOver] = useState<false | 'project' | 'reference'>(false)
   const start = useStableCallback((event: DragEvent, source: TaskSummary) => {
-    const destination = enabled ? receiver.current : null
-    if (!destination?.accepts(source)) {
+    const destination = enabled && receiver.current?.accepts(source) ? receiver.current : null
+    const excerpt = project.current?.accepts(source) ? project.current : null
+    if (!destination && !excerpt) {
       event.preventDefault()
       return
     }
     const nonce = newRequestId()
-    drag.current = { source, destination, nonce }
+    drag.current = { source, destination, project: excerpt, nonce }
     event.dataTransfer.effectAllowed = 'copy'
     event.dataTransfer.setData(TYPE, nonce)
   })
   const channel = useMemo<Channel>(
     () => ({
       receiver,
+      project,
       start,
       end() {
         drag.current = null
@@ -55,16 +69,26 @@ export function useReferenceDrag(draggable: boolean, enabled: boolean) {
   )
   const active = (event: DragEvent) => {
     const item = drag.current
-    return enabled && item && item.destination === receiver.current && event.dataTransfer.types.includes(TYPE) ? item : undefined
+    if (!item || !event.dataTransfer.types.includes(TYPE)) return
+    if (event.target instanceof Element && event.target.closest('[data-project-drop]')) {
+      if (item.project && item.project === project.current) return { kind: 'project' as const, receiver: item.project, item }
+      return
+    }
+    if (enabled && item.destination && item.destination === receiver.current)
+      return { kind: 'reference' as const, receiver: item.destination, item }
   }
   return {
     channel: draggable ? channel : undefined,
-    over: enabled && over,
+    over,
     enter(event: DragEvent) {
-      if (!active(event)) return false
+      const target = active(event)
+      if (!target) {
+        if (over) setOver(false)
+        return false
+      }
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
-      setOver(true)
+      if (over !== target.kind) setOver(target.kind)
       return true
     },
     leave() {
@@ -74,10 +98,10 @@ export function useReferenceDrag(draggable: boolean, enabled: boolean) {
       if (!event.dataTransfer.types.includes(TYPE)) return false
       event.preventDefault()
       event.stopPropagation()
-      const item = active(event)
+      const target = active(event)
       channel.end()
-      if (item && event.dataTransfer.getData(TYPE) === item.nonce && item.destination.accepts(item.source))
-        item.destination.add(item.source)
+      if (target && event.dataTransfer.getData(TYPE) === target.item.nonce && target.receiver.accepts(target.item.source))
+        target.receiver.add(target.item.source)
       return true
     },
   }

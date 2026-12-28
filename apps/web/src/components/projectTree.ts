@@ -46,6 +46,7 @@ export interface ProjectTree {
   grouped: ReadonlySet<string>
 }
 
+export const SidebarRail = createContext(false)
 export const ProjectTreeContext = createContext<ProjectTree | null>(null)
 export function useProjectBranch(id?: string) {
   const tree = useContext(ProjectTreeContext)

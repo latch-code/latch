@@ -2,7 +2,7 @@ import { LocalProject, ProjectShortcuts } from './ProjectPins.tsx'
 import { memo, useState, useContext, type ReactNode } from 'react'
 import { MessagesSquare, ListChecks, UserRoundCog, FolderGit2, LayoutDashboard, SquarePen } from 'lucide-react'
 import { projectAttention } from '../core/projectNavigation.ts'
-import { useProjectBranch, type ProjectTree } from './projectTree.ts'
+import { SidebarRail, useProjectBranch, type ProjectTree } from './projectTree.ts'
 import type { WorkspaceInfo } from '@latch-code/protocol'
 import {
   ICON_STROKE,
@@ -39,6 +39,7 @@ const COPY = defineCopy(
     lead: '项目统筹与记忆…',
     workers: '后台任务',
     overview: '项目总览',
+    direct: '我的直连会话',
     personal: '我的会话',
     draft: '新会话草稿',
     resume: '继续编辑',
@@ -67,6 +68,7 @@ const COPY = defineCopy(
     lead: 'Coordinator and memory…',
     workers: 'Background tasks',
     overview: 'Project overview',
+    direct: 'My direct sessions',
     personal: 'My sessions',
     draft: 'New session draft',
     resume: 'Resume',
@@ -289,12 +291,18 @@ const ProjectHeading = memo(function ProjectHeading({
   allFailed,
   running,
 }: ProjectHeadingProps) {
+  const rail = useContext(SidebarRail)
   const rawName = projectName(project)
   const name = escapeHiddenCharacters(rawName)
   const lead = coordinator && escapeHiddenCharacters(coordinator)
   const pending = folded && hidden && (hidden.mark === 'waiting' || hidden.mark === 'failed') ? jump : undefined
   const open = openProject && project.id !== 'default' ? () => openProject(project.id) : undefined
-  const checkpoint = !!(folded && open && attention && (!pending || pendingRoom || pendingItem || governance || attention > pending.count))
+  const checkpoint = !!(
+    (rail || folded)
+    && open
+    && attention
+    && (!pending || pendingRoom || pendingItem || governance || attention > pending.count)
+  )
   const visitPending = () => {
     if (governance) openProject?.(project.id, undefined, 'governance')
     else if (pendingRoom) openRoom?.(pendingRoom)
@@ -380,7 +388,7 @@ const ProjectHeading = memo(function ProjectHeading({
                 aria-label={COPY.projectJump(name, attention)}
                 onClick={visitPending}>
                 <span>{attention}</span>
-                <span>{COPY.pending}</span>
+                {(!rail || folded) && <span>{COPY.pending}</span>}
               </button>
             ) : pending && hidden ? (
               <PendingJump target={pending} shown={hidden} />
@@ -504,6 +512,7 @@ export function ProjectFacets({
 }) {
   const { tree, row } = useProjectBranch(id)
   const active = useContext(LocalProject)
+  const rail = useContext(SidebarRail)
   if (!tree || id === 'default') return null
   const drafting = tree.drafting === id
   const resume = tree.parked?.has(id) ? tree.resume : undefined
@@ -515,8 +524,9 @@ export function ProjectFacets({
     || row?.work.length
     || row?.rooms.length
   )
-  const showWorkspace = hasTeam || active === id
-  if (!showWorkspace && !drafting && !resume) return null
+  const showWorkspace = !rail && (hasTeam || active === id)
+  if (rail && !hasSessions && !drafting && !resume) return null
+  if (!showWorkspace && !drafting && !resume && !rail) return null
   return (
     <div className="project-facets">
       {showWorkspace && (
@@ -547,7 +557,7 @@ export function ProjectFacets({
           )}
         </>
       )}
-      {(hasSessions || drafting || resume) && <div className="project-section-caption">{COPY.personal}</div>}
+      {(hasSessions || drafting || resume) && <div className="project-section-caption">{rail ? COPY.direct : COPY.personal}</div>}
       {resume && <ParkedProjectDraft id={id} />}
       {drafting && onNewIn && (
         <button className="project-child project-draft" type="button" aria-current="page" onClick={() => onNewIn(id)}>

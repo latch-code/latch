@@ -1,7 +1,10 @@
+import { useProjectTransfer } from './ProjectTransfer.tsx'
+import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { projectStages } from './projectTaskFilter.ts'
+import { QuickChatButton } from './QuickChat.tsx'
 import { ProjectLog } from './ProjectLedger.tsx'
 import { useProjectLedger } from './useProjectLedger.ts'
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, PanelRight, Plus, Terminal, MessagesSquare, X, FolderGit2, FilePenLine } from 'lucide-react'
 import { Button, IconButton, Menu, Modal, ResizeHandle, StatusPill, type MenuTriggerProps } from '@latch-code/ui'
@@ -42,6 +45,12 @@ import '../styles/lazy/project.css'
 
 const COPY = defineCopy(
   {
+    facets: '项目导航',
+    homeFacet: '总览',
+    roomFacet: '讨论室',
+    proofFacet: '交付验收',
+    rulesFacet: '约定',
+    govFacet: '环境与治理',
     project: '项目工作台',
     lead: '统筹',
     start: '开始',
@@ -94,6 +103,12 @@ const COPY = defineCopy(
     other: '更多项目操作',
   },
   {
+    facets: 'Project navigation',
+    homeFacet: 'Overview',
+    roomFacet: 'Rooms',
+    proofFacet: 'Delivery',
+    rulesFacet: 'Memory',
+    govFacet: 'Governance',
     project: 'Project workspace',
     lead: 'Lead',
     start: 'Start',
@@ -163,6 +178,35 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const name = projectName(workspace)
   const state = useProjectController(shell, id, buffers)
   const ledger = useProjectLedger(shell, id, shell.onStage && !state.locked)
+  const channel = useContext(ReferenceDrag)
+  const transfer = useProjectTransfer()
+  const acceptsDrop = useStableCallback((source: { id: string }) => {
+    const t = shell.snapshot.tasks.find(task => task.id === source.id)
+    return (
+      !!t
+      && !t.archived
+      && !t.generalChat
+      && !t.agent
+      && !t.agentPrivate
+      && !t.roomOf
+      && !t.reviewOf
+      && !t.projectCoordinatorOf
+      && !!transfer
+      && shell.onStage
+      && !shell.board
+      && !shell.underSettings
+      && !state.locked
+      && ledger.canWrite
+    )
+  })
+  useLayoutEffect(() => {
+    if (!channel || !transfer || !ledger.canWrite) return
+    const target = { accepts: acceptsDrop, add: (source: { id: string }) => transfer({ sessionId: source.id, targetProjectId: id }) }
+    channel.project.current = target
+    return () => {
+      if (channel.project.current === target) channel.project.current = null
+    }
+  }, [channel, transfer, id, acceptsDrop, ledger.canWrite])
   const routeRecord = route.projectItemId?.match(/^(proposal:|excerpt:)/u) ? route.projectItemId : undefined
   const [record, selectRecord] = useState<string | undefined>(routeRecord)
   const { row, tree } = useProjectBranch(id)
@@ -214,7 +258,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose)
   const width = column && open ? place.width : 0
   const maxWidth = rightPanelMax(windowWidth, panelLeft)
-  const wide = windowWidth >= 1280 && !shell.sidebarCollapsed && shell.onStage
+  const facets = shell.workbenchRail && state.available && !state.locked
+  const wide = !facets && windowWidth >= 1280 && !shell.sidebarCollapsed && shell.onStage
   const { draftFilesOpen, setDraftFilesOpen, setInlinePanel } = shell
   const body = useRef<HTMLDivElement>(null)
   const title = shell.titleSlot?.closest<HTMLElement>('.titlebar')
@@ -360,9 +405,15 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     setCompose({ mode, since: shell.submission.acceptedStartMessage })
   }
   const roomCount = row?.rooms.length ?? 0
-  const roomTrigger = (props: MenuTriggerProps) => (
-    <IconButton {...props} size="sm" label={COPY.room + (roomCount ? ' · ' + roomCount : '')} icon={MessagesSquare} />
-  )
+  const roomTrigger = (props: MenuTriggerProps) =>
+    facets ? (
+      <button type="button" {...props} aria-label={COPY.room + (roomCount ? ' · ' + roomCount : '')}>
+        {COPY.roomFacet}
+        {row?.rooms.some(room => room.decision) && <i className="space-dot" />}
+      </button>
+    ) : (
+      <IconButton {...props} size="sm" label={COPY.room + (roomCount ? ' · ' + roomCount : '')} icon={MessagesSquare} />
+    )
   const viewTrigger = (props: MenuTriggerProps) => (
     <button {...props} type="button" className="pj-task-view" aria-label={COPY.views}>
       {tab === 'tasks' ? COPY.view : COPY[tab]}
@@ -415,29 +466,83 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           <StatusPill tone={lead?.dispatchMode === 'defaults' ? 'warn' : 'neutral'}>{dispatchLabel}</StatusPill>
         </button>
       )}
-      {!phoneTasks && Boolean(roomCount || tree?.createRoom) && (
-        <Menu
-          label={COPY.room}
-          align="end"
-          trigger={roomTrigger}
-          sections={[
-            {
-              id: 'project-rooms',
-              items: [
-                ...(row?.rooms ?? []).map(room => ({
-                  id: room.id,
-                  label: room.title,
-                  icon: MessagesSquare,
-                  onSelect: () => shell.openAgentRoom(room.id),
-                })),
-                ...(tree?.createRoom ? [{ id: 'new', label: COPY.createRoom, icon: Plus, onSelect: () => tree.createRoom?.(id) }] : []),
-              ],
-            },
-          ]}
-        />
-      )}
+      <nav aria-label={COPY.facets} className={facets ? 'pj-facets' : 'pj-room-entry'}>
+        {facets && (
+          <button
+            type="button"
+            aria-pressed={!settings && !review && !focus && !filter.group}
+            onClick={() => {
+              setHistory(undefined)
+              if (ledger.visible && ledger.online) selectRecord('all')
+              else focusInput()
+            }}>
+            {COPY.homeFacet}
+          </button>
+        )}
+        {!phoneTasks && Boolean(roomCount || tree?.createRoom) && (
+          <Menu
+            label={COPY.room}
+            align="end"
+            trigger={roomTrigger}
+            sections={[
+              {
+                id: 'project-rooms',
+                items: [
+                  ...(row?.rooms ?? []).map(room => ({
+                    id: room.id,
+                    label: room.title,
+                    icon: MessagesSquare,
+                    onSelect: () => shell.openAgentRoom(room.id),
+                  })),
+                  ...(tree?.createRoom ? [{ id: 'new', label: COPY.createRoom, icon: Plus, onSelect: () => tree.createRoom?.(id) }] : []),
+                ],
+              },
+            ]}
+          />
+        )}
 
+        {facets && (
+          <>
+            <button
+              type="button"
+              aria-pressed={open && tab === 'tasks' && !!focus}
+              onClick={() => {
+                go()
+                focusAfterPanel.current = 'tab'
+              }}>
+              {COPY.compactTasks}
+              {taskTotal > 0 && <small>{taskTotal}</small>}
+            </button>
+            <button
+              type="button"
+              aria-pressed={!!review || filter.group === 'deliver'}
+              onClick={() => {
+                const ready = cards.groups.deliver
+                const only = ready.length === 1 ? ready[0] : undefined
+                if (only?.kind === 'item' && shell.access.scopes.has('run')) setReview({ id: only.id, scope: authority })
+                else if (only) go({ id: only.id })
+                else {
+                  go()
+                  setFilter({ group: 'deliver' })
+                }
+              }}>
+              {COPY.proofFacet}
+              {stages.counts.deliver > 0 && <small>{stages.counts.deliver}</small>}
+            </button>
+            {shell.catalog?.features?.projectGovernance && (
+              <button type="button" aria-pressed={settings === 'governance'} onClick={() => setSettings('governance')}>
+                {COPY.govFacet}
+                {row?.coordinator?.governancePending && <i className="space-dot" />}
+              </button>
+            )}
+            <button type="button" aria-pressed={settings === 'context'} onClick={() => setSettings('context')}>
+              {COPY.rulesFacet}
+            </button>
+          </>
+        )}
+      </nav>
       <div className="pj-head-tools">
+        {!phone && <QuickChatButton compact={windowWidth < 1400} />}
         {phoneTasks && !focus && (
           <>
             {tab === 'tasks' && shell.canStart && <IconButton label={COPY.new} icon={Plus} onClick={() => newTask({ kind: 'new' })} />}
@@ -500,7 +605,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     )
   }
   const panelContent = (
-    <section className="pj-panel" aria-label={COPY.panel}>
+    <section className="pj-panel" data-project-drop={tab === 'tasks' ? '' : undefined} aria-label={COPY.panel}>
       {!phone && (
         <div className="pj-panel-head">
           <div className="pj-tabs" role="group" aria-label={COPY.tasksTitle}>
@@ -555,10 +660,13 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     <>
       {phone ? header : shell.titleSlot ? createPortal(header, shell.titleSlot) : null}
       {phone && (
-        <div className="pj-tabs pj-phone-tabs" role="group" aria-label={COPY.project}>
-          {toggle('primary', lead ? COPY.lead : COPY.start)}
-          {toggle('tasks', COPY.compactTasks, taskTotal)}
-          {toggle('files', COPY.files)}
+        <div className="pj-phone-tools">
+          <div className="pj-tabs pj-phone-tabs" role="group" aria-label={COPY.project}>
+            {toggle('primary', lead ? COPY.lead : COPY.start)}
+            {toggle('tasks', COPY.compactTasks, taskTotal)}
+            {toggle('files', COPY.files)}
+          </div>
+          <QuickChatButton compact />
         </div>
       )}
       <div ref={body} className="pj-body" data-dual={open && column ? '' : undefined}>

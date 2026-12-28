@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
 import { Button, InlineNotice, StatusWord } from '@latch-code/ui'
 import {
   readsProjectFiles,
-  looksSecret,
   type ProjectProofCheck,
   reviewedReply,
   TASK_HISTORY_QUERY,
@@ -24,6 +23,8 @@ import { ReviewedAction } from '../agents/collaboration/ReviewedAction.tsx'
 import { ShareToRoom } from '../agents/collaboration/ShareToRoom.tsx'
 import { sourceByline } from '../agents/collaboration/sourcePresentation.ts'
 import { PROOF_COPY, ProofPanel, ProofReturn, RequestProof, useProjectProof } from './ProjectProof.tsx'
+import { ProjectAnnotations } from './ProjectAnnotations.tsx'
+import { noteSummary, updateNote, validReason, type PatchNote } from './patchNotes.ts'
 import { ReviewChecklist, reviewChecklist } from './ReviewChecklist.tsx'
 import { reviewResult, ReviewResultRow, type ReviewResult } from './ReviewResult.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -76,6 +77,7 @@ const COPY = defineCopy(
   },
 )
 
+const EMPTY_NOTES: readonly PatchNote[] = []
 interface Props {
   shell: ShellState
   item: WorkItemSummary
@@ -230,7 +232,21 @@ export function TaskReview({
   const projectId = frozen.tasks[0]?.workspaceId
   const evidence = useProjectProof({ shell, item, projectId, tasks })
   const { proof } = evidence
-  const [returnReason, setReason] = useState<string>()
+  const batch = proof?.batch
+  // The patch hash binds project, task, source turns, decision and revision. Never reuse notes on a replacement delivery.
+  const scope = batch && JSON.stringify([snapshotAuthority(shell.snapshot), batch.patchHash])
+  const [comments, setComments] = useState<{ scope: string; notes: PatchNote[] }>()
+  const [editing, writing] = useState(false)
+  const [returnDraft, setReason] = useState<{ scope: string; reason: string }>()
+  const notes = scope && comments?.scope === scope ? comments.notes : EMPTY_NOTES
+  const change = useCallback(
+    (note: PatchNote) => {
+      if (!scope) return
+      setComments(prev => ({ scope, notes: updateNote(prev?.scope === scope ? prev.notes : [], note) }))
+    },
+    [scope],
+  )
+  const returnReason = scope && returnDraft?.scope === scope ? returnDraft.reason : undefined
   const [supplement, ask] = useState<{ check: ProjectProofCheck; task: TaskSummary }>()
   const returning = returnReason !== undefined
   if (supplement)
@@ -260,7 +276,8 @@ export function TaskReview({
       />
     )
   const ready = !changed && online && !!rows?.length && !rows.some(row => row.blocked) && !!projectId && !error
-  const checklist = ready && accepted && evidence.ready && !returning ? reviewChecklist(shell.snapshot, frozen.item, rows) : undefined
+  const canAccept = accepted && evidence.ready && !editing && !notes.length
+  const checklist = ready && canAccept && !returning ? reviewChecklist(shell.snapshot, frozen.item, rows) : undefined
   const pending = rows?.findIndex(row => (ready ? !checked?.has(row.task.id) : row.blocked)) ?? -1
   const jump = () => {
     const section = list.current?.children.item(pending)
@@ -269,15 +286,18 @@ export function TaskReview({
       section.scrollIntoView({ block: 'start', inline: 'nearest' })
     }
   }
-  const progress = returning
-    ? PROOF_COPY.hint
-    : ready
-      ? accepted
-        ? proof
-          ? PROOF_COPY.saved
-          : COPY.onlyTask
-        : COPY.readAll(checked?.size ?? 0, rows.length)
-      : undefined
+  const progress =
+    !returning && (editing || notes.length)
+      ? PROOF_COPY.notesPending
+      : returning
+        ? PROOF_COPY.hint
+        : ready
+          ? accepted
+            ? proof
+              ? PROOF_COPY.saved
+              : COPY.onlyTask
+            : COPY.readAll(checked?.size ?? 0, rows.length)
+          : undefined
   const save = async (requestId: string) => {
     if (!projectId) return undefined
     const body: WorkItemReviewInput = {
@@ -308,7 +328,7 @@ export function TaskReview({
       title={returning ? PROOF_COPY.rework : COPY.summary}
       size="xl"
       receipt={{ kind: returning ? 'rework' : 'review', itemId: frozen.item.id }}
-      valid={ready && (returning ? !!proof?.token && !!returnReason.trim() && !looksSecret(returnReason) : accepted && evidence.ready)}
+      valid={ready && (returning ? !!proof?.token && validReason(returnReason) : canAccept)}
       note={
         !returning && pending >= 0 && rows && (rows.length > 2 || !ready) ? (
           <span className="collab-review-progress">
@@ -358,7 +378,13 @@ export function TaskReview({
         ) : (
           proof
           && (returning ? (
-            <ProofReturn reason={returnReason} edit={setReason} />
+            <ProofReturn
+              reason={returnReason}
+              edit={reason => {
+                if (scope) setReason({ scope, reason })
+              }}
+              back={() => setReason(undefined)}
+            />
           ) : (
             <ProofPanel
               proof={proof}
@@ -368,7 +394,26 @@ export function TaskReview({
                 const task = tasks.find(t => t.id === check.sessionId)
                 if (task) ask({ task, check })
               }}
-              returnForChanges={() => setReason('')}
+              annotations={
+                scope
+                && ready
+                && shell.access.scopes.has('run')
+                && readsProjectFiles(shell.snapshot.device.dataScope)
+                && shell.catalog?.features?.changes && (
+                  <ProjectAnnotations key={scope} tasks={frozen.tasks} notes={notes} change={change} writing={writing} />
+                )
+              }
+              editing={editing}
+              returnForChanges={() => {
+                if (scope)
+                  setReason({
+                    scope,
+                    reason: noteSummary(
+                      notes,
+                      frozen.tasks.map(t => t.id),
+                    ),
+                  })
+              }}
             />
           ))
         ))}

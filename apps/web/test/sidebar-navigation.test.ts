@@ -2,6 +2,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { dispatchRows } from '../src/components/DispatchShelf.tsx'
 import { foldSummary } from '../src/components/ProjectNavigation.tsx'
 import { arrowMove, listStops, neighbourRow, renameInPlace, revealScroll } from '../src/components/Sidebar.tsx'
 import { shortcutBindings } from '../src/core/shortcutBindings.ts'
@@ -83,6 +84,25 @@ describe('project navigation', () => {
     expect(projectAttention(branch).roomId).toBe('r')
     branch.rooms = []
     expect(projectAttention(branch).itemId).toBe('item')
+  })
+  it('shows dispatched branches for the owning project only and keeps streaming work in place', () => {
+    const state = source()
+    const first = { ...state.tasks[0]!, branch: 'feature/safe' }
+    const second = { ...first, id: 'new', branch: 'feature/new' }
+    const other = { ...first, id: 'other', workspaceId: 'elsewhere', branch: 'private' }
+    const pinned = { ...first, id: 'pin', pinned: true }
+    const running = { ...work, board: { group: 'running' as const }, sessionIds: [other.id, pinned.id, first.id] }
+    const later = { ...running, id: 'later', sessionIds: [second.id], createdAt: '2026-12-28T02:00:00Z' }
+    const tasks = new Map([other, pinned, second, first].map(task => [task.id, task]))
+    const cards = dispatchRows('p', [later, running], tasks)
+    expect(cards.active.map(row => row.task.branch)).toEqual(['feature/safe', 'feature/new'])
+    expect(cards.active[0]?.count).toBe(1)
+    expect(dispatchRows('p', [running, { ...later, updatedAt: '2026-12-28T03:00:00Z' }], tasks).active.map(row => row.task.id)).toEqual([
+      first.id,
+      second.id,
+    ])
+    expect(dispatchRows('p', [work], tasks).returned.map(row => row.item.id)).toEqual(['item'])
+    expect(dispatchRows('p', [running], new Map())).toEqual({ active: [], returned: [] })
   })
   it('drops hidden rooms, private work and personal-memory projects before searching or counting', () => {
     const state = source()

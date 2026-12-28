@@ -705,7 +705,9 @@ export function useShellLayout({
   const drawerMode = !layer && usesDrawer(viewport)
   // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
   const sidebarColumn = !layer && (viewport === 'laptop' || viewport === 'desktop')
-  const windowWidth = useWindowWidth()
+  const workbenchRail = sidebarColumn && !preferences.classicNavigation
+  const railWidth = workbenchRail ? 50 : 0
+  const windowWidth = useWindowWidth() - (workbenchRail && !remoteStageActive && !board ? 8 : 0)
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
   const [sidebarDrag, setSidebarDrag] = useState<{ collapsed: boolean } | null>(null)
@@ -1275,7 +1277,7 @@ export function useShellLayout({
       ? sidebarWidth
       : viewport === 'tablet'
         ? TABLET_RAIL
-        : 0
+        : railWidth
   const homeInspector = hasStart && !phone && canBrowseDraftFiles && !pageUnderMarket.projectId && !pageUnderMarket.inbox
   const homeInspectorOpen = homeInspector && draftFilesOpen
   const showingChanges = panelSelected === 'changes'
@@ -1367,7 +1369,7 @@ export function useShellLayout({
       { ref: terminalDock, base: !terminalOpen || board || marketplace },
       { ref: marketFocus, base: !marketplace },
     ],
-    shut: sidebarCollapsed || board,
+    shut: (sidebarCollapsed && !workbenchRail) || board,
   })
   useLayoutEffect(() => {
     const id = route.projectId
@@ -4880,6 +4882,8 @@ export function useShellLayout({
     ...computers,
     returnToLocalStage,
     sidebarColumn,
+    workbenchRail,
+    railWidth,
     sidebarToggle,
     tabletRail,
     resetInspector,
@@ -5191,6 +5195,7 @@ export function useShellLayout({
     canAddComputer,
     inspectorBeside,
     setInlinePanel,
+    inlinePanelWidth: inlinePanel?.width ?? 0,
     sidebarLimit,
     sidebarWidth,
     liveSidebarWidth: sidebarDragWidthRef.current ?? sidebarWidth,

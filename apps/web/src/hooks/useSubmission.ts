@@ -146,6 +146,7 @@ export interface StartDisplay {
 }
 
 export interface SubmitOriginTarget {
+  stay?: true
   selectedId: string | null
   prompt: string
   conversationRefIds?: string[]
@@ -815,7 +816,7 @@ export function useSubmission({
       epoch: destination.current.epoch,
       // After a reload only the stored submission says where it came from.
       consumedDraft: earlier?.consumedDraft ?? (resend === undefined && fromInput(submission)),
-      stay: earlier?.stay ?? submission.stay === true,
+      stay: earlier?.stay ?? (originTarget?.stay === true || submission.stay === true),
     }
     if (earlier && !storedOwnsInput(submission, destination.current.selectedId, destination.current.creating)) origin.epoch = earlier.epoch
     requestOrigins.current.set(submission.requestId, origin)
@@ -1196,6 +1197,12 @@ export function useSubmission({
     setItem,
     /** A prompt for the open session that never sat in the input, through the same path; `queue` while it runs. */
     send: (prompt: Pick<PendingSubmission, 'prompt' | 'teamRequest'>, followUp?: 'queue') => submit(undefined, prompt, followUp),
+    // Do not take the main composer's draft, one-shot model or context choices from a side conversation.
+    hasNextChoice: (id: string) => !!overrides[id] || clearing.has(id),
+    sendFromAside: (id: string, prompt: string) =>
+      isTargetBusy(`session:${id}`) || overrides[id] || clearing.has(id)
+        ? Promise.resolve(false)
+        : submit(undefined, { prompt }, undefined, undefined, undefined, false, undefined, { selectedId: id, prompt, stay: true }),
     /** The open session's next prompt starts a new context. */
     clearing: selectedId !== null && clearing.has(selectedId),
     setClearing: (sessionId: string, on: boolean) =>

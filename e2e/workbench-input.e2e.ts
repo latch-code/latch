@@ -90,7 +90,7 @@ it.each([{ name: 'chromium', engine: chromium }, ...(MAC_BROWSER ? [{ name: 'web
       expect(await promptValue(input)).toBe('只属于原会话的草稿')
       await page.unroute(`**/link/api/tasks/${sessionId}`)
       await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
-      await page.locator('.titlebar').getByRole('button', { name: '新建会话', exact: true }).click({ trial: true })
+      await page.locator('.work-rail').getByRole('button', { name: '新建会话', exact: true }).click({ trial: true })
       await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
       expect(await promptValue(input)).toBe('只属于原会话的草稿')
       await page

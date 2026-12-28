@@ -27,7 +27,7 @@ const C = defineCopy(
   },
 )
 export type TransferSource =
-  | { sessionId: string; messageId?: string; text?: string; projectId?: string | undefined }
+  | { sessionId: string; messageId?: string; text?: string; projectId?: string | undefined; targetProjectId?: string }
   | { roomId: string; messageId: string; text: string }
 type Transfer = (source: TransferSource) => void
 const TransferContext = createContext<Transfer | undefined>(undefined)

@@ -776,7 +776,7 @@ export function ProjectLog({
   const where = shell.catalog?.workspaces.find(w => w.id === control.id)
   return (
     <>
-      <div className="pl-overview" data-compact={!hasContent ? '' : undefined}>
+      <div data-project-drop="" className="pl-overview" data-compact={!hasContent ? '' : undefined}>
         <div className="pl-strip">
           <button type="button" className="pl-primary" onClick={() => select('all')}>
             {lead ? (

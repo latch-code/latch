@@ -1682,10 +1682,21 @@
       background: var(--hover);
       color: var(--ink);
     }
-    .pj-phone-tabs {
+    .pj-phone-tools {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-4);
       padding: 0 var(--sp-12) var(--sp-8);
       border-bottom: 1px solid var(--line);
       flex: none;
+    }
+    .pj-phone-tools > .ui-icon-button {
+      flex: 0 0 44px;
+      height: 44px;
+    }
+    .pj-phone-tabs {
+      flex: 1;
+      min-width: 0;
     }
     .pj-phone-tabs button {
       flex: 1;

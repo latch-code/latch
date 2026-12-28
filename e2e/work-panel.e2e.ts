@@ -9,6 +9,7 @@ import type { HarnessPlugin, ModelDelta } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openEntry, openSessions, settleShell } from './helpers/layout.ts'
+import { useClassicNavigation } from './helpers/workbench.ts'
 
 const OUT = 'test-results/work-panel'
 
@@ -172,6 +173,8 @@ describe('the v8 work canvas', () => {
     contexts.push(context)
     context.setDefaultTimeout(15_000)
     const page = await context.newPage()
+    // This suite locks the original v8 canvas to the window edge and the connection strip.
+    if (width >= 1024) await useClassicNavigation(page)
     const name = `面板 ${width} ${colorScheme} ${randomUUID().slice(0, 4)}`
     await enrollBrowser(page, host, { name, scopes: ['admin'] })
     const owner = await host.enroll({ listener: 'unix' })

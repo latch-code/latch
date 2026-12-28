@@ -9,7 +9,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
-import { closeSettings, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { closeSettings, noHorizontalOverflow, openSession, reachable, settleShell } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -2840,3 +2840,117 @@ it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & key
     await host.close()
   }
 })
+
+it('keeps Code on stage while quick chat uses the fixed private chat and separate peer drafts', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ demo: false, hostName: '工作 Mac', plugins: [fixture], providerId: 'agents-fixture' })
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1560, height: 920 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8500)
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const folder = join(host.root, '交付工作台')
+    await mkdir(folder)
+    const added = await owner.addFolders({ paths: [folder], name: '交付工作台' })
+    const { workspace } = (await added.json()) as { workspace: WorkspaceInfo }
+    const create = (name: string) =>
+      owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name, mode: 'agent', harnessId: 'standard', skills: [], instructions: '核对重试逻辑。' },
+      })
+    const first = await create('阿澈')
+    const second = await create('小满')
+    const { sessionId: code } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: '检查断线后的重试策略', workspaceId: workspace.id, mode: 'agent' },
+    })
+    const detail = (id: string) => owner.json<TaskDetail>('tasks/' + id)
+    await expect.poll(async () => (await detail(code)).summary.status).toBe('idle')
+    const device = await fullScopeBrowser(page, host, owner, '同屏私聊验收')
+    await openSession(page, code)
+    const editor = page.locator('main.workspace .cm-content:visible').first()
+    const draft = '待补充离线回执测试'
+    await editor.fill(draft)
+    await expect.poll(() => promptValue(editor)).toBe(draft)
+    const launch = page.getByRole('button', { name: '同事快聊', exact: true })
+    await launch.click()
+    const pane = page.locator('.quick-chat')
+    const select = async (name: string) => {
+      await pane.getByRole('button', { name, exact: true }).click()
+      return pane.getByRole('textbox', { name: '给' + name + '发消息' })
+    }
+    const held = '这一句只留给小满'
+    await (await select(second.name)).fill(held)
+    const input = await select(first.name)
+    expect(await input.inputValue()).toBe('')
+    const prompt = '回执不明确时，应该保留原请求号吗？'
+    await input.fill(prompt)
+    const chats = async () => (await owner.json<AppSnapshot>('snapshot')).agentChats
+    await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true })
+    expect((await chats())?.[first.id]?.state).toBe('empty')
+    await input.press('Enter')
+    await pane.getByText('已收到。', { exact: true }).first().waitFor()
+    const current = (await chats())?.[first.id]
+    if (current?.state !== 'ready') throw new Error('Expected the fixed private chat')
+    expect((await detail(current.sessionId)).messages.some(m => m.role === 'user' && m.text === prompt)).toBe(true)
+    const acknowledged = async () => {
+      const turn = (await detail(current.sessionId)).summary.runId
+      return page.evaluate(
+        ({ device, eventId }) => {
+          const ledger = localStorage.getItem('latch.notif-ledger.' + location.origin + '.' + device)
+          return !!ledger && JSON.parse(ledger).readIds.includes(eventId)
+        },
+        { device, eventId: 'rdy:' + current.sessionId + ':' + turn },
+      )
+    }
+    await expect.poll(acknowledged).toBe(true)
+    expect((await chats())?.[second.id]?.state).toBe('empty')
+    expect(await (await select(second.name)).inputValue()).toBe(held)
+    const follow = await select(first.name)
+    const more = '请再核对长期离线的边界。'
+    await follow.fill(more)
+    await pane.getByRole('button', { name: '发送快聊消息', exact: true }).click()
+    await expect.poll(async () => (await detail(current.sessionId)).messages.some(m => m.role === 'user' && m.text === more)).toBe(true)
+    await expect.poll(() => pane.getByText('已收到。', { exact: true }).count()).toBe(2)
+    await expect.poll(acknowledged).toBe(true)
+    await expect
+      .poll(() => page.locator('.attention-toast-content[data-attention-kind="completed"]:visible').filter({ hasText: first.name }).count())
+      .toBe(0)
+    expect(await pane.locator('.qc-author time').count()).toBeGreaterThan(0)
+    expect(await promptValue(editor)).toBe(draft)
+    await pane.getByRole('button', { name: '摘录到项目', exact: true }).last().click()
+    const dialog = page.getByRole('dialog').last()
+    await expect.poll(() => dialog.getByRole('textbox', { name: '核对摘录' }).inputValue()).toBe('已收到。')
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    await pane.getByRole('textbox').focus()
+    await page.mouse.move(0, 0)
+    for (const width of [1560, 820, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 920 })
+      await settleShell(page)
+      await pane.getByText(more, { exact: true }).waitFor()
+      await noHorizontalOverflow(page, pane)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await page.screenshot({
+          path: join(OUT, 'quick-chat-' + width + '-' + colorScheme + '.png'),
+          animations: 'disabled',
+          caret: 'hide',
+        })
+      }
+    }
+    await page.setViewportSize({ width: 1560, height: 920 })
+    await settleShell(page)
+    await pane.getByRole('textbox').press('Escape')
+    await pane.waitFor({ state: 'hidden' })
+    expect(await promptValue(editor)).toBe(draft)
+    await launch.click()
+    expect(await (await select(second.name)).inputValue()).toBe(held)
+    await pane.getByRole('button', { name: '打开完整私聊', exact: true }).first().click()
+    await pane.waitFor({ state: 'hidden' })
+    await expect.poll(() => promptValue(page.getByRole('textbox', { name: '给' + second.name + '发消息', exact: true }))).toBe(held)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 45000)

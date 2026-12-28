@@ -22,8 +22,17 @@ export function ArchiveUndo({ onUndo, onExpire }: { onUndo: () => void; onExpire
   }, [onExpire])
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (event.code !== 'KeyZ' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
-      if (editing(event.target) || document.querySelector('dialog[open]')) return
+      if (
+        event.defaultPrevented
+        || event.repeat
+        || event.isComposing
+        || event.code !== 'KeyZ'
+        || !(event.metaKey || event.ctrlKey)
+        || event.shiftKey
+        || event.altKey
+      )
+        return
+      if (editing(event.target) || editing(document.activeElement) || document.querySelector('dialog[open]')) return
       event.preventDefault()
       onUndo()
     }

@@ -360,3 +360,47 @@ it('seeds detail synchronously on select(id, initialDetail), keeps connection co
     container.remove()
   }
 })
+
+it('sends to a quick chat without opening it or consuming the code draft or a pending model choice', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  const snap = makeSnapshot([makeSummary('code'), makeSummary('peer')])
+  const select = vi.fn()
+  const onSent = vi.fn()
+  api.mockResolvedValue({ sessionId: 'peer' })
+  let sub!: ReturnType<typeof useSubmission>
+  function Probe() {
+    sub = useSubmission({
+      snapshot: snap,
+      access: { legacy: false, local: true },
+      selectedId: 'code',
+      atStart: () => false,
+      creating: false,
+      creatorAllowed: false,
+      select,
+      refresh: async () => {},
+      onSent,
+    })
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(Probe)))
+    await act(async () => {
+      sub.setDraft('unfinished code message')
+      sub.setClearing('peer', true)
+    })
+    expect(await sub.sendFromAside('peer', 'question')).toBe(false)
+    expect(api).not.toHaveBeenCalled()
+    await act(async () => sub.setClearing('peer', false))
+    await act(async () => {
+      expect(await sub.sendFromAside('peer', 'question')).toBe(true)
+    })
+    expect(api.mock.calls[0]?.[0]).toBe('tasks/peer/prompt')
+    expect(api.mock.calls[0]?.[1]?.body).toEqual({ prompt: 'question', requestId: expect.any(String) })
+    expect(onSent).toHaveBeenCalledWith('peer', expect.anything(), expect.objectContaining({ consumedDraft: false, foreground: false }))
+    expect(select).not.toHaveBeenCalled()
+    expect(sub.readDraft()).toBe('unfinished code message')
+  } finally {
+    await act(async () => root.unmount())
+  }
+})

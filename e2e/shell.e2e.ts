@@ -9,7 +9,7 @@ import type { AgentSettings, DeviceScope, TaskDetail, WorkspaceInfo } from '@lat
 import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { homeInput, switchView } from './helpers/workbench.ts'
+import { homeInput, switchView, useClassicNavigation } from './helpers/workbench.ts'
 import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import {
   backToPhoneSessions,
@@ -40,12 +40,26 @@ describe('the shell', () => {
     await host?.close()
   })
 
-  async function open(width: number, height: number, name: string, admin = false): Promise<Page> {
+  async function open(
+    width: number,
+    height: number,
+    name: string,
+    admin = false,
+    layout: 'default' | 'classic' = 'default',
+  ): Promise<Page> {
     const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-CN', reducedMotion: 'reduce' })
     context.setDefaultTimeout(15_000)
     const page = await context.newPage()
+    if (layout === 'classic') await useClassicNavigation(page)
     await enrollBrowser(page, host, { name, ...(admin ? { scopes: ['admin'] as const satisfies DeviceScope[] } : {}) })
     await connected(page)
+    if (width >= 1024)
+      expect(
+        await page
+          .locator('.app-shell')
+          .first()
+          .evaluate(el => el.classList.contains('v3-frame')),
+      ).toBe(layout !== 'classic')
     return page
   }
   /** A device whose data scope is everything, which only this computer grants. */
@@ -63,7 +77,7 @@ describe('the shell', () => {
     })
 
   it('lays out the 52px title row and the sidebar from the window edge, and lands a cold start on the start screen with its input', async () => {
-    const page = await open(1440, 900, '壳层桌面')
+    const page = await open(1440, 900, '壳层桌面', false, 'classic')
     expect(await box(page, '.titlebar')).toMatchObject({ left: 0, top: 0, width: 1440, height: 52 })
     expect(await box(page, '#session-navigation')).toMatchObject({ left: 0, top: 52, width: 264 })
     expect((await box(page, 'main.workspace')).left).toBe(264)
@@ -136,7 +150,7 @@ describe('the shell', () => {
   })
 
   it('keeps the board action in reach across a narrow sidebar, window controls, keyboard navigation and a collapsed sidebar', async () => {
-    const page = await open(1440, 900, '左栏视图切换')
+    const page = await open(1440, 900, '左栏视图切换', false, 'classic')
     const board = page.getByRole('button', { name: '全局看板', exact: true })
     const toggle = page.getByRole('button', { name: '收起侧栏', exact: true })
     const sidebar = page.locator('#session-navigation')
@@ -284,7 +298,7 @@ describe('the shell', () => {
   })
 
   it('shuts the sidebar with its toggle, and a page still has its way back', async () => {
-    const page = await open(1280, 800, '壳层收起')
+    const page = await open(1280, 800, '壳层收起', false, 'classic')
     await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
     await page.locator('.app-shell[data-sidebar="collapsed"]').waitFor()
     await page.getByRole('button', { name: '展开侧栏', exact: true }).waitFor()
@@ -658,7 +672,7 @@ describe('the shell', () => {
   })
 
   it('keeps global commands fixed while browsing either list and remembers each list’s customization', async () => {
-    const page = await open(1440, 900, '侧栏自定义')
+    const page = await open(1440, 900, '侧栏自定义', false, 'classic')
     await allData(page)
     const top = page.locator('#session-navigation')
     const rowLabels = () =>
@@ -1099,84 +1113,87 @@ describe('the shell', () => {
 
   // docs/DESIGN.md (区域划分): the panel narrows itself to leave the conversation 440px, and floats over it only where
   // even 360px will not fit beside it.
-  it.skipIf(!MAC_HOST)('narrows a panel dragged wider to keep the conversation, and floats it only where it cannot fit', async () => {
-    const page = await open(1200, 850, '壳层面板拖动')
-    await allData(page)
-    await writeFile(resolve(host.workspaceRoot, '验收文档.txt'), '面板验收文件\n')
-    const { sessionId } = await host.host.bridge.createTask({ prompt: '面板拖动的会话', requestId: randomUUID(), mode: 'agent' })
-    await page.locator(`[data-task-id="${sessionId}"]`).first().click()
-    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
-    await page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true }).click()
-    await page.locator('.app-shell[data-inspector="open"]').waitFor()
-    await settleShell(page)
-    // An opened empty panel is a 400px column; drag it wider through its real handle than the conversation can give.
-    const initialHandle = page.getByRole('separator', { name: '调整侧边面板宽度', exact: true })
-    const divider = () => page.locator('.inspector-column-inner').evaluate(element => getComputedStyle(element).borderInlineStartWidth)
-    const highlight = () => initialHandle.evaluate(element => getComputedStyle(element, '::after').opacity)
-    expect(await divider()).toBe('1px')
-    await expect.poll(highlight).toBe('0')
-    await initialHandle.hover()
-    await expect.poll(highlight).toBe('1')
-    await page.mouse.move(0, 0)
-    await expect.poll(highlight).toBe('0')
-    expect(await initialHandle.getAttribute('aria-valuenow')).toBe('400')
-    const initialEdge = (await initialHandle.boundingBox())!
-    expect(Math.round(initialEdge.x + initialEdge.width / 2)).toBe(800)
-    const initialY = initialEdge.y + initialEdge.height / 2
-    await initialHandle.focus()
-    await page.keyboard.press('ArrowRight')
-    await expect.poll(() => initialHandle.getAttribute('aria-valuenow')).toBe('392')
-    await expect.poll(highlight).toBe('1')
-    await page.keyboard.press('ArrowLeft')
-    await expect.poll(() => initialHandle.getAttribute('aria-valuenow')).toBe('400')
-    await settleShell(page)
-    await page.mouse.move(initialEdge.x + initialEdge.width / 2, initialY)
-    await page.mouse.down()
-    expect(await initialHandle.getAttribute('data-dragging')).not.toBeNull()
-    await expect.poll(highlight).toBe('1')
-    await page.mouse.move(1200 - 520, initialY, { steps: 4 })
-    await page.mouse.up()
-    await settleShell(page)
-    // 1200 less the 264 sidebar and the conversation's 440 leaves 496.
-    expect({
-      width: await initialHandle.getAttribute('aria-valuenow'),
-      placement: await page.locator('.app-shell').getAttribute('data-inspector'),
-      sidebar: await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).getAttribute('aria-valuenow'),
-    }).toEqual({ width: '496', placement: 'open', sidebar: '264' })
-    expect((await box(page, 'main.workspace')).width).toBe(440)
-    expect(await divider()).toBe('1px')
-    // Narrower than the rail, 360 and 440 together: the open panel floats over the conversation, with no divider.
-    await page.setViewportSize({ width: 800, height: 850 })
-    await page.locator('.app-shell[data-inspector="sheet"]').waitFor()
-    await settleShell(page)
-    expect(await divider()).toBe('0px')
-    // Wide again, it stands beside the conversation once more.
-    await page.setViewportSize({ width: 1200, height: 850 })
-    await page.locator('.app-shell[data-inspector="open"]').waitFor()
-    await settleShell(page)
-    expect((await box(page, '.inspector-column')).width).toBeGreaterThanOrEqual(399)
-    const output = 'test-results/session-title-icon'
-    await mkdir(output, { recursive: true })
-    await page.mouse.move(0, 0)
-    for (const colorScheme of ['light', 'dark'] as const) {
-      await page.emulateMedia({ colorScheme })
+  it.skipIf(!MAC_HOST)(
+    'classic navigation narrows a panel dragged wider to keep the conversation, and floats it only where it cannot fit',
+    async () => {
+      const page = await open(1200, 850, '壳层面板拖动', false, 'classic')
+      await allData(page)
+      await writeFile(resolve(host.workspaceRoot, '验收文档.txt'), '面板验收文件\n')
+      const { sessionId } = await host.host.bridge.createTask({ prompt: '面板拖动的会话', requestId: randomUUID(), mode: 'agent' })
+      await page.locator(`[data-task-id="${sessionId}"]`).first().click()
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+      await page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true }).click()
+      await page.locator('.app-shell[data-inspector="open"]').waitFor()
+      await settleShell(page)
+      // An opened empty panel is a 400px column; drag it wider through its real handle than the conversation can give.
+      const initialHandle = page.getByRole('separator', { name: '调整侧边面板宽度', exact: true })
+      const divider = () => page.locator('.inspector-column-inner').evaluate(element => getComputedStyle(element).borderInlineStartWidth)
+      const highlight = () => initialHandle.evaluate(element => getComputedStyle(element, '::after').opacity)
       expect(await divider()).toBe('1px')
-      await page.screenshot({ path: `${output}/pane-${colorScheme}.png`, animations: 'disabled' })
-    }
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await openPanelTab(page, '文件')
-    await page.getByRole('treeitem', { name: '验收文档.txt', exact: true }).waitFor()
-    await page.locator('.app-shell[data-inspector="open"]').waitFor()
-    const computer = page.locator('.workspace .topbar-computer .topbar-crumb-text')
-    await computer.getByText('验收电脑', { exact: true }).waitFor()
-    expect(await computer.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
-    for (const colorScheme of ['light', 'dark'] as const) {
-      await page.emulateMedia({ colorScheme })
+      await expect.poll(highlight).toBe('0')
+      await initialHandle.hover()
+      await expect.poll(highlight).toBe('1')
+      await page.mouse.move(0, 0)
+      await expect.poll(highlight).toBe('0')
+      expect(await initialHandle.getAttribute('aria-valuenow')).toBe('400')
+      const initialEdge = (await initialHandle.boundingBox())!
+      expect(Math.round(initialEdge.x + initialEdge.width / 2)).toBe(800)
+      const initialY = initialEdge.y + initialEdge.height / 2
+      await initialHandle.focus()
+      await page.keyboard.press('ArrowRight')
+      await expect.poll(() => initialHandle.getAttribute('aria-valuenow')).toBe('392')
+      await expect.poll(highlight).toBe('1')
+      await page.keyboard.press('ArrowLeft')
+      await expect.poll(() => initialHandle.getAttribute('aria-valuenow')).toBe('400')
+      await settleShell(page)
+      await page.mouse.move(initialEdge.x + initialEdge.width / 2, initialY)
+      await page.mouse.down()
+      expect(await initialHandle.getAttribute('data-dragging')).not.toBeNull()
+      await expect.poll(highlight).toBe('1')
+      await page.mouse.move(1200 - 520, initialY, { steps: 4 })
+      await page.mouse.up()
+      await settleShell(page)
+      // 1200 less the 264 sidebar and the conversation's 440 leaves 496.
+      expect({
+        width: await initialHandle.getAttribute('aria-valuenow'),
+        placement: await page.locator('.app-shell').getAttribute('data-inspector'),
+        sidebar: await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).getAttribute('aria-valuenow'),
+      }).toEqual({ width: '496', placement: 'open', sidebar: '264' })
+      expect((await box(page, 'main.workspace')).width).toBe(440)
       expect(await divider()).toBe('1px')
-      await page.screenshot({ path: `${output}/pane-files-1440-${colorScheme}.png`, animations: 'disabled' })
-    }
-    await page.context().close()
-  })
+      // Narrower than the rail, 360 and 440 together: the open panel floats over the conversation, with no divider.
+      await page.setViewportSize({ width: 800, height: 850 })
+      await page.locator('.app-shell[data-inspector="sheet"]').waitFor()
+      await settleShell(page)
+      expect(await divider()).toBe('0px')
+      // Wide again, it stands beside the conversation once more.
+      await page.setViewportSize({ width: 1200, height: 850 })
+      await page.locator('.app-shell[data-inspector="open"]').waitFor()
+      await settleShell(page)
+      expect((await box(page, '.inspector-column')).width).toBeGreaterThanOrEqual(399)
+      const output = 'test-results/session-title-icon'
+      await mkdir(output, { recursive: true })
+      await page.mouse.move(0, 0)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        expect(await divider()).toBe('1px')
+        await page.screenshot({ path: `${output}/pane-${colorScheme}.png`, animations: 'disabled' })
+      }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await openPanelTab(page, '文件')
+      await page.getByRole('treeitem', { name: '验收文档.txt', exact: true }).waitFor()
+      await page.locator('.app-shell[data-inspector="open"]').waitFor()
+      const computer = page.locator('.workspace .topbar-computer .topbar-crumb-text')
+      await computer.getByText('验收电脑', { exact: true }).waitFor()
+      expect(await computer.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        expect(await divider()).toBe('1px')
+        await page.screenshot({ path: `${output}/pane-files-1440-${colorScheme}.png`, animations: 'disabled' })
+      }
+      await page.context().close()
+    },
+  )
 
   it('keeps the rename pencil beside the Code title', async () => {
     const output = 'test-results/session-title-icon'

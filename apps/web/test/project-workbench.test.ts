@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { ProjectBrief } from '../src/shell/ProjectBrief.tsx'
+import { noteAt, noteSummary, updateNote, validReason } from '../src/shell/patchNotes.ts'
 import { snapshot } from './collaboration-snapshot.ts'
 import { sharedLabel, SHARE_TEXT } from '../src/agents/collaboration/shareText.ts'
 import {
@@ -44,6 +45,26 @@ import { resolvePins } from '../src/components/ProjectPins.tsx'
 import { projectPinsOf } from '../src/preferences.ts'
 
 const time = '2026-12-24T12:00:00Z'
+it('keeps return notes on the correct session, root and diff side without quoting private source lines', () => {
+  const file = { root: 'app', path: 'internal/reconnect.ts' }
+  const before = noteAt('one', file, { kind: 'remove', text: 'private original', oldLine: 43 })!
+  const after = noteAt('one', file, { kind: 'add', text: 'private replacement', newLine: 43 })!
+  expect(noteAt('one', file, { kind: 'add', text: 'missing offset' })).toBeUndefined()
+  let notes = updateNote([], { ...before, text: 'Old behavior' })
+  notes = updateNote(notes, { ...after, text: 'New behavior' })
+  notes = updateNote(notes, { ...after, root: 'shared', text: 'Other root' })
+  notes = updateNote(notes, { ...after, sessionId: 'two', text: 'Other session' })
+  notes = updateNote(notes, { ...after, text: 'Keep the request id' })
+  expect(notes).toHaveLength(4)
+  notes = updateNote(notes, { ...after, root: 'shared' })
+  expect(noteSummary(notes, ['one', 'two'])).toBe(
+    '[#1 reconnect.ts:-L43] Old behavior\n[#1 reconnect.ts:L43] Keep the request id\n[#2 reconnect.ts:L43] Other session',
+  )
+  expect(validReason(noteSummary(notes, ['one', 'two']))).toBe(true)
+  expect(validReason('  ')).toBe(false)
+  expect(validReason('x'.repeat(601))).toBe(false)
+  expect(validReason('row\u0000')).toBe(false)
+})
 const task = (id: string, workspaceId: string, extra: Partial<TaskSummary> = {}) =>
   ({
     id,

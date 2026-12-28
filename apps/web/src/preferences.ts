@@ -211,6 +211,7 @@ export interface Preferences {
   /** Remote projects ordered per hostId on this device (local only, never sent to the Host). */
   remoteProjectOrder: Record<string, string[]>
   projectPinsByComputer: ProjectPin[]
+  classicNavigation?: boolean
   sidebarLens?: 'projects' | 'collab'
   /** Secondary destinations pinned in the sidebar top per space on this device; absent uses defaults. */
   sidebarNav?: SidebarNavPreference
@@ -378,6 +379,7 @@ export function parsePreferences(raw: string | null): Preferences {
         : [],
       remoteProjectOrder: parseRemoteProjectOrder(item.remoteProjectOrder),
       projectPinsByComputer: projectPinsOf(item.projectPinsByComputer ?? item.crossHostProjectPins),
+      ...(item.classicNavigation === true ? { classicNavigation: true } : {}),
       ...(item.sidebarLens === 'projects' || item.sidebarLens === 'collab' ? { sidebarLens: item.sidebarLens } : {}),
       ...(sidebarNav ? { sidebarNav } : {}),
       ...(item.botWordsDismissed === true ? { botWordsDismissed: true } : {}),
