@@ -20,8 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  // Revision 10 adds room question reminders and their audit operations after personal chat history (v9).
-  revision: 10,
+  // Project decisions, delivery evidence and governance follow room reminders (10) and chat history (9).
+  revision: 11,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

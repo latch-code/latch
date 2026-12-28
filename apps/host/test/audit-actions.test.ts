@@ -253,6 +253,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'task.unknown.checked': { sessionId, count: 2 },
   'work.item.changed': { itemId: `itm_${'A'.repeat(22)}`, revision: 3, op: 'joined', sessionId, titleHash: hex },
   'work.item.started': { itemId: `itm_${'A'.repeat(22)}`, requestHash: hex },
+  'project.proof.reworked': { itemId: `itm_${'A'.repeat(22)}`, revision: 1, patchHash: 'a'.repeat(64) },
+  'project.proof.accepted': { itemId: `itm_${'A'.repeat(22)}`, revision: 1, patchHash: 'a'.repeat(64) },
   'work.item.closed': { itemId: `itm_${'A'.repeat(22)}`, closed: true },
   'work.item.posted': { itemId: `itm_${'A'.repeat(22)}`, postId: `pst_${'B'.repeat(22)}`, target: 'agent', sessionId },
   'work.proposal.made': {
@@ -458,6 +460,12 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'task.conversation-reference.prepared': { source: sessionId, history: 'all-settled' },
   'task.conversation-reference.created': { source: sessionId, target: 'target' },
   'agent.skill.history-read': { sessionId },
+  'project.governance.changed': { projectId: 'project-1', operation: 'limits', revision: 2, requestHash: hex },
+  'project.governance.clamped': { projectId: 'project-1' },
+  'project.patrol.proposed': { projectId: 'project-1', requestHash: hex },
+  'project.setup.approved': { projectId: 'project-1', requestHash: hex },
+  'project.setup.revoked': { projectId: 'project-1' },
+  'project.setup.started': { projectId: 'project-1', requestHash: hex },
   'project.coordinator.changed': {
     projectId: 'project-1',
     operation: 'bind',
@@ -467,6 +475,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     roleRevision: 4,
     dispatchMode: 'always',
   },
+  'project.ledger.changed': { projectId: 'project-1', operation: 'excerpt', requestHash: hex },
   'project.coordinator.sent': { projectId: 'project-1', customAgentId: 'agent-1', milestone: 1, requestHash: hex },
   'agent.session.inspected': { customAgentId: 'agent', projectId: 'default', targetSessionId: sessionId, part: 'summary' },
   'agent.session.follow': {

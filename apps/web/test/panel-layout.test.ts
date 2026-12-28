@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   changesPanelWidth,
   CONVERSATION_MIN,
+  QUICK_CHAT_WIDTH,
   RIGHT_PANEL_DEFAULT,
   SIDEBAR_MIN,
   clampRightPanel,
@@ -79,6 +80,12 @@ describe('the right panel', () => {
     expect(placeRightPanel({ windowWidth: 1099, left: 300 })).toEqual({ kind: 'sheet', width: RIGHT_PANEL_DEFAULT })
     expect(placeRightPanel({ windowWidth: 1100, left: 0 })).toEqual({ kind: 'column', width: RIGHT_PANEL_DEFAULT })
     expect(placeRightPanel({ windowWidth: 768, left: 60 })).toEqual({ kind: 'sheet', width: RIGHT_PANEL_DEFAULT })
+  })
+
+  it('reserves docked chat space without converting a narrow desktop to a phone', () => {
+    const left = 264 + QUICK_CHAT_WIDTH
+    expect(placeRightPanel({ windowWidth: 1080 - 8, left })).toEqual({ kind: 'sheet', width: 396 })
+    expect(placeRightPanel({ windowWidth: 1440 - 8, left })).toEqual({ kind: 'column', width: 376 })
   })
 
   it('is a pushed page on phones', () => {

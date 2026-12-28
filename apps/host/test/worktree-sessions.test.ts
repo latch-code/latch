@@ -893,3 +893,34 @@ describe.skipIf(!git)('sessions in a new worktree', () => {
     },
   )
 })
+
+it.skipIf(!git)(
+  'replays a cleanup result without reclaiming another worktree archived after the first batch',
+  async () => {
+    const f = await fixture()
+    const archive = async () => {
+      const response = await f.start(f.owner)
+      expect(response.status).toBe(201)
+      const { sessionId } = (await response.json()) as { sessionId: string }
+      await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+      await f.owner.json('tasks/' + sessionId, { method: 'PATCH', body: { archived: true } })
+      return sessionId
+    }
+    const path = 'workspaces/' + f.workspaceId + '/worktrees/cleanup'
+    const body = { requestId: randomUUID(), mode: 'clean', includeArchived: true }
+    const post = (overrides: Record<string, unknown> = {}) => f.owner.request(path, { method: 'POST', body: { ...body, ...overrides } })
+    await archive()
+    const first = await post()
+    expect(first.status).toBe(200)
+    const receipt = await first.json()
+    expect(receipt).toMatchObject({ removedCount: 1 })
+    const later = await archive()
+    expect((await summaryOf(f.owner, later)).worktree?.removed).not.toBe(true)
+    expect(await (await post()).json()).toEqual(receipt)
+    expect(await (await post({ receiptOnly: true })).json()).toEqual(receipt)
+    expect((await post({ includeArchived: false })).status).toBe(409)
+    expect((await post({ requestId: randomUUID(), receiptOnly: true })).status).toBe(503)
+    expect((await summaryOf(f.owner, later)).worktree?.removed).not.toBe(true)
+  },
+  45000,
+)

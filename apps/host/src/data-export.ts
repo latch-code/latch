@@ -51,6 +51,12 @@ export interface ExportSources {
     history: Array<{ milestone: number; sessionId: string; retiredAt: string; agentId: string; sharePersonalMemory: boolean }>
     memories: Array<{ text: string; createdAt: string; outsideMemory?: true; privateFor?: string }>
   }>
+  projectLedgers?: () => Array<{
+    projectId: string
+    decisions: Array<{ id: string; milestone: number; workItemId?: string; choice: string; decidedAt: number }>
+    excerpts: Array<{ id: string; author: string; createdAt: string; workItemId?: string; text: string }>
+    proposals: Array<{ id: string; title: string; text: string; state: string; author: string; createdAt: string; result?: string }>
+  }>
   workItems: () => Array<{
     id: string
     title: string
@@ -61,6 +67,7 @@ export interface ExportSources {
     createdAt: string
     updatedAt: string
     sessionIds: string[]
+    proofHistory?: Array<{ outcome: 'accepted' | 'reworked'; at: string; version: number; patchHash: string; reason?: string }>
     posts: Array<{ at: string; text: string; sessionId?: string; customAgentId?: string }>
   }>
   settings: () => {
@@ -327,7 +334,9 @@ export class DataExports {
       const owners = sources.owners()
       const items = sources.workItems()
       const projects = sources.projectContexts?.() ?? []
-      job.state.progress.total = sessions.length * 2 + owners.length + (projects.length ? 1 : 0) + (items.length ? 1 : 0) + 2
+      const ledgers = sources.projectLedgers?.() ?? []
+      job.state.progress.total =
+        sessions.length * 2 + owners.length + (projects.length ? 1 : 0) + (ledgers.length ? 1 : 0) + (items.length ? 1 : 0) + 2
       for (const summary of sessions) {
         stop()
         let detail: TaskDetail
@@ -391,6 +400,25 @@ export class DataExports {
             })),
           ),
         )
+      if (ledgers.length)
+        await write(
+          'memory',
+          'project-ledger.json',
+          json(
+            ledgers.map(entry => ({
+              projectId: entry.projectId,
+              decisions: entry.decisions.map(d => ({ ...d, choice: clean(d.choice) })),
+              excerpts: entry.excerpts.map(e => ({ ...e, author: clean(e.author), text: clean(e.text) })),
+              proposals: entry.proposals.map(p => ({
+                ...p,
+                title: clean(p.title),
+                text: clean(p.text),
+                author: clean(p.author),
+                ...(p.result ? { result: clean(p.result) } : {}),
+              })),
+            })),
+          ),
+        )
       if (items.length)
         await write(
           undefined,
@@ -406,6 +434,17 @@ export class DataExports {
               createdAt: item.createdAt,
               updatedAt: item.updatedAt,
               sessions: [...item.sessionIds],
+              ...(item.proofHistory?.length
+                ? {
+                    proofHistory: item.proofHistory.map(p => ({
+                      outcome: p.outcome,
+                      at: p.at,
+                      version: p.version,
+                      patchHash: p.patchHash,
+                      ...(p.reason ? { reason: clean(p.reason) } : {}),
+                    })),
+                  }
+                : {}),
               thread: item.posts.map(post => ({
                 at: post.at,
                 text: clean(post.text),

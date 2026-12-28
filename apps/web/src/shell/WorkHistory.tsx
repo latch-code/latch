@@ -1,0 +1,304 @@
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Clock3,
+  FolderGit2,
+  MessageSquare,
+  MessagesSquare,
+  Inbox,
+  SquareTerminal,
+  UserRound,
+  type LucideIcon,
+} from 'lucide-react'
+import { Dialog, IconButton } from '@latch-code/ui'
+import { isBackingSession } from '@latch-code/protocol'
+import { isPersonalChat, topicOwner } from '../agents/chat.ts'
+import { findAgent, readsAgents } from '../agents/model.ts'
+import { VisibleText } from '../components/VisibleText.tsx'
+import { defineCopy } from '../core/i18n.ts'
+import { currentShell } from '../core/shell.ts'
+import { snapshotAuthority } from '../core/useHarness.ts'
+import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { projectName } from '../projects.tsx'
+import type { ShellState } from './useShellLayout.tsx'
+
+const C = defineCopy(
+  {
+    recent: '最近访问',
+    back: '后退',
+    forward: '前进',
+    project: '项目总览',
+    session: '代码会话',
+    room: '聊天室',
+    agent: '私聊',
+    profile: '同事主页',
+    inbox: '待你处理',
+    home: '新会话',
+    agents: '我的 Agent',
+    empty: '打开项目、会话或同事后，可从这里返回。',
+  },
+  {
+    recent: 'Recent visits',
+    back: 'Back',
+    forward: 'Forward',
+    project: 'Project overview',
+    session: 'Code session',
+    room: 'Chat room',
+    agent: 'Private chat',
+    profile: 'Agent home',
+    inbox: 'Needs you',
+    home: 'New session',
+    agents: 'My agents',
+    empty: 'Open a project, session or agent to revisit it here.',
+  },
+)
+type Visit = {
+  kind: 'project' | 'session' | 'room' | 'agent' | 'profile' | 'inbox' | 'home' | 'agents'
+  id: string
+  work?: 'code' | 'collaboration'
+}
+type Trail = { scope: string; stack: Visit[]; index: number; recent: Visit[]; seeking?: number }
+const same = (a: Visit | undefined, b: Visit) => a?.kind === b.kind && a.id === b.id && a.work === b.work
+function remember(items: Visit[], next: Visit) {
+  return [next, ...items.filter(v => v.kind !== next.kind || v.id !== next.id)].slice(0, 7)
+}
+function current(shell: ShellState): Visit | undefined {
+  const { route, selectedId } = shell
+  if (!shell.onStage || shell.underSettings || shell.board || shell.marketplace || shell.remoteStageActive) return
+  if (route.entry === 'agents') {
+    if (route.roomId) return { kind: 'room', id: route.roomId }
+    if (route.myAgent) {
+      const { id, tab, work } = route.myAgent
+      if (id === 'new') return
+      return tab === 'home' ? { kind: 'profile', id, ...(work ? { work } : {}) } : { kind: 'agent', id }
+    }
+    if (!route.topics && !route.schedules && !route.agent) return { kind: 'agents', id: '' }
+  }
+  if (route.entry !== 'sessions') return
+  if (route.inbox) return { kind: 'inbox', id: '' }
+  if (route.projectId) return { kind: 'project', id: route.projectId }
+  if (route.start) return { kind: 'home', id: '' }
+  if (selectedId) {
+    const task = shell.summary
+    const owner = task?.id === selectedId && isPersonalChat(shell.snapshot, task) ? topicOwner(task) : undefined
+    return owner ? { kind: 'agent', id: owner } : { kind: 'session', id: selectedId }
+  }
+}
+type Destination = { label: string; caption: string; icon: LucideIcon; go: () => void }
+// Resolve titles and access only on the current Host. Never retain message text or stale action closures in history.
+function resolve(shell: ShellState, { kind, id, work }: Visit): Destination | undefined {
+  const { snapshot } = shell
+  if (!shell.access.scopes.has('view')) return
+  if (kind === 'project') {
+    const w = shell.catalog?.workspaces.find(p => p.id === id && !p.unavailable)
+    if (w) return { label: projectName(w), caption: C.project, icon: FolderGit2, go: () => shell.showProject(id) }
+  }
+  if (kind === 'session') {
+    const t = snapshot.tasks.find(task => task.id === id)
+    if (t && !t.archived && !isBackingSession(t))
+      return { label: t.title, caption: t.worktree?.branch ?? t.branch ?? C.session, icon: SquareTerminal, go: () => shell.choose(id) }
+  }
+  if (kind === 'inbox') return { label: C.inbox, caption: '', icon: Inbox, go: () => shell.visitInbox() }
+  if (kind === 'home' && shell.canStart) return { label: C.home, caption: '', icon: MessageSquare, go: shell.showHome }
+  if (!readsAgents(snapshot)) return
+  if (kind === 'room') {
+    const r = snapshot.agentRooms?.find(room => room.id === id && !room.archived)
+    if (r) return { label: r.title, caption: C.room, icon: MessagesSquare, go: () => shell.openAgentRoom(id) }
+  }
+  if (kind === 'agent' || kind === 'profile') {
+    const agent = findAgent(snapshot, id)
+    if (agent)
+      return kind === 'profile'
+        ? {
+            label: agent.name,
+            caption: C.profile,
+            icon: UserRound,
+            go: () => shell.openMyAgent({ id, tab: 'home', ...(work ? { work } : {}) }),
+          }
+        : { label: agent.name, caption: C.agent, icon: MessageSquare, go: () => shell.openMyAgent({ id }) }
+  }
+  if (kind === 'agents') return { label: C.agents, caption: '', icon: UserRound, go: () => shell.openMyAgent() }
+}
+const History = createContext<{ back?: () => void; forward?: () => void; recent?: () => void } | null>(null)
+const focusSelector =
+  'button:not([disabled]):not([aria-disabled="true"]),a[href]:not([aria-disabled="true"]),input:not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"],[tabindex="0"]:not([aria-disabled="true"])'
+const preferredSelector =
+  '[aria-current="page"]:not([disabled]):not([aria-disabled="true"]),[aria-checked="true"]:not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"]'
+function cycle(frame: HTMLElement, reverse: boolean) {
+  const areas = [
+    '.work-rail',
+    '.sidebar-body',
+    '.project-workspace:not([inert]),.work-inbox:not([inert]),.workspace:not([inert]),.code-home:not([inert]),.agents-page:not([hidden]):not([inert]),.marketplace-workspace:not([hidden]):not([inert]),.apps-page:not([hidden]):not([inert])',
+    '.pj-panel,.inspector-column,.quick-chat',
+    '.terminal-dock',
+  ]
+  const active = document.activeElement
+  const visible = (node: HTMLElement) =>
+    !node.closest('[hidden],[inert],[aria-hidden=true]') && node.checkVisibility({ checkVisibilityCSS: true })
+  const zones = areas.flatMap(sel => Array.from(frame.querySelectorAll<HTMLElement>(sel)).filter(visible))
+  const targets = zones.flatMap(zone => {
+    const inside = (t: HTMLElement) => visible(t) && !zones.some(z => z !== zone && zone.contains(z) && z.contains(t))
+    const target =
+      Array.from(zone.querySelectorAll<HTMLElement>(preferredSelector)).find(inside)
+      ?? Array.from(zone.querySelectorAll<HTMLElement>(focusSelector)).find(inside)
+    return target ? [{ zone, target }] : []
+  })
+  if (!targets.length) return false
+  const i = targets.findLastIndex(z => z.zone.contains(active))
+  targets[i < 0 ? (reverse ? targets.length - 1 : 0) : (i + (reverse ? -1 : 1) + targets.length) % targets.length].target.focus({
+    preventScroll: true,
+  })
+  return true
+}
+
+export function WorkHistory({ shell, children }: { shell: ShellState; children: ReactNode }) {
+  const enabled = shell.workbenchRail && !shell.remoteStageActive && !shell.board && shell.onStage && !shell.underSettings
+  const scope = snapshotAuthority(shell.snapshot)
+  const here = enabled ? current(shell) : undefined
+  const [trail, save] = useState<Trail>({ scope, stack: [], index: -1, recent: [] })
+  const [dialog, open] = useState(false)
+  if (trail.scope !== scope) {
+    save({ scope, stack: [], index: -1, recent: [] })
+    if (dialog) open(false)
+  } else if (here && !same(trail.stack[trail.index], here)) {
+    // An editor may veto navigation. Advance the cursor only after reaching the destination.
+    const arrived = trail.seeking !== undefined && same(trail.stack[trail.seeking], here)
+    const stack = arrived ? trail.stack : [...trail.stack.slice(0, trail.index + 1), here].slice(-36)
+    save({ scope, stack, index: arrived ? trail.seeking! : stack.length - 1, recent: remember(trail.recent, here) })
+  }
+  if (dialog && !enabled) open(false)
+  const recent = useStableCallback(() => open(true))
+  const visit = useStableCallback((index: number) => {
+    const next = trail.stack[index]
+    if (!next || !enabled || trail.scope !== scope) return
+    const target = resolve(shell, next)
+    if (!target) return
+    save({ ...trail, seeking: index })
+    target.go()
+  })
+  const action = useMemo(() => {
+    if (!shell.workbenchRail || shell.board) return null
+    if (!enabled || trail.scope !== scope) return {}
+    const step = (delta: number) => {
+      for (let i = trail.index + delta; i >= 0 && i < trail.stack.length; i += delta) {
+        const v = trail.stack[i]
+        // A removed destination between two visits to the same page must not trap the history cursor.
+        if (!same(trail.stack[trail.index], v) && resolve(shell, v)) return () => visit(i)
+      }
+    }
+    const back = step(-1),
+      forward = step(1)
+    return { recent, ...(back ? { back } : {}), ...(forward ? { forward } : {}) }
+  }, [
+    shell.workbenchRail,
+    shell.board,
+    enabled,
+    trail,
+    shell.snapshot.tasks,
+    shell.snapshot.agentRooms,
+    shell.snapshot.customAgents,
+    shell.snapshot.generalAgent,
+    shell.catalog,
+    shell.canStart,
+    scope,
+    recent,
+    visit,
+  ])
+  const key = useStableCallback((e: KeyboardEvent) => {
+    if (!enabled || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || e.ctrlKey || e.metaKey) return
+    if (e.key !== 'F6' && !(e.altKey && e.shiftKey && e.code === 'KeyH')) return
+    const frame = shell.appShell.current
+    if (
+      !frame
+      || dialog
+      || shell.commandOpen
+      || shell.shortcutsOpen
+      || document.querySelector('dialog[open],:popover-open:not([role=tooltip])')
+    )
+      return
+    if (e.key === 'F6' && !e.altKey && cycle(frame, e.shiftKey)) e.preventDefault()
+    if (e.altKey && e.shiftKey && e.code === 'KeyH') {
+      e.preventDefault()
+      recent()
+    }
+  })
+  useEffect(() => {
+    if (!enabled) return
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [enabled, key])
+  return (
+    <History.Provider value={action}>
+      {children}
+      {enabled && dialog && trail.scope === scope && (
+        <Dialog title={C.recent} open onClose={() => open(false)} size="md">
+          <div
+            className="work-recent"
+            onKeyDown={e => {
+              if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+              const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'))
+              if (!items.length) return
+              e.preventDefault()
+              const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+              const next =
+                e.key === 'Home'
+                  ? 0
+                  : e.key === 'End'
+                    ? items.length - 1
+                    : e.key === 'ArrowDown'
+                      ? (idx + 1) % items.length
+                      : (idx - 1 + items.length) % items.length
+              items[next]?.focus()
+            }}>
+            {(() => {
+              const entries = trail.recent.flatMap(v => {
+                const dest = resolve(shell, v)
+                return dest ? [{ v, dest }] : []
+              })
+              const focusIdx = Math.max(
+                0,
+                entries.findIndex(({ v }) => !here || !same(here, v)),
+              )
+              return entries.map(({ v, dest }, idx) => {
+                const Icon = dest.icon
+                return (
+                  <button
+                    key={v.kind + ':' + v.id}
+                    type="button"
+                    data-autofocus={idx === focusIdx ? '' : undefined}
+                    aria-current={here && same(here, v) ? 'page' : undefined}
+                    onClick={() => {
+                      open(false)
+                      if (!same(here, v)) dest.go()
+                    }}>
+                    <Icon size={16} aria-hidden />
+                    <span>
+                      <VisibleText text={dest.label} />
+                    </span>
+                    <small>
+                      <VisibleText text={dest.caption} />
+                    </small>
+                  </button>
+                )
+              })
+            })()}
+            {!trail.recent.length && <p>{C.empty}</p>}
+          </div>
+        </Dialog>
+      )}
+    </History.Provider>
+  )
+}
+export function HistoryButtons() {
+  const h = useContext(History)
+  return h ? (
+    <div className="work-travel">
+      <IconButton size="sm" icon={ArrowLeft} label={C.back} disabled={!h.back} onClick={h.back} />
+      <IconButton size="sm" icon={ArrowRight} label={C.forward} disabled={!h.forward} onClick={h.forward} />
+    </div>
+  ) : null
+}
+export function useWorkHistory() {
+  return useContext(History)
+}

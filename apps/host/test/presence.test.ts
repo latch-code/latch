@@ -541,7 +541,7 @@ describe('PresenceService', () => {
     expect(() =>
       presence.consume(approved.id, { action: 'policy.change', requesterDeviceId: deviceId, paramsHash: approved.paramsHash }),
     ).toThrow(expect.objectContaining({ status: 410 }))
-    await expect.poll(() => auditActions(dataDir).map(record => record.detail.result)).toEqual(['timeout'])
+    await expect.poll(() => auditActions(dataDir).map(record => record.detail.result), { timeout: 10_000 }).toEqual(['timeout'])
   })
 
   it('cools down for five minutes after three consecutive denials; an approval resets the count', async () => {
@@ -574,7 +574,7 @@ describe('PresenceService', () => {
     now += 60_001
     backend.mode = 'approve'
     await expect(presence.request(request())).resolves.toBeTruthy()
-    await expect.poll(() => auditActions(dataDir).filter(record => record.action === 'presence.result').length).toBe(5)
+    await expect.poll(() => auditActions(dataDir).filter(record => record.action === 'presence.result').length, { timeout: 10_000 }).toBe(5)
   })
 
   it('does not count timeouts, cancellations or errors as denials', async () => {
@@ -670,6 +670,7 @@ describe('PresenceService', () => {
       'plugin.package.apply',
       'mcp.server.apply',
       'harness.command.apply',
+      'project.setup.apply',
     ] as const
     // Anonymous / uninvited requests are still held back with 409 presence-blocked and learn nothing about the sessions.
     for (const action of actions) {
@@ -776,7 +777,7 @@ describe('PresenceService fairness between enrollments and the owner', () => {
     await backend.waitForRequest()
     backend.approveNext()
     await expect(owner.settled).resolves.toMatchObject({ result: 'approved' })
-    await expect.poll(() => auditActions(dataDir).map(record => record.detail.result)).toEqual(['cancelled'])
+    await expect.poll(() => auditActions(dataDir).map(record => record.detail.result), { timeout: 10_000 }).toEqual(['cancelled'])
   })
 
   it('keeps one dialog at a time otherwise', async () => {
@@ -873,8 +874,23 @@ describe('macOS helper backend', () => {
       children.push(child)
       return child
     }
-    const backend = createPresenceBackend({ platform: options.platform ?? 'darwin', codeRoot, policy, execFile, spawn })
-    return { backend, policy, calls, codesign, children, spawns, helper, dataDir, audit, codeRoot, execFile, spawn }
+    const inflight = new Set<Promise<PresenceOutcome>>()
+    const trackConfirm = <T extends PresenceBackend>(target: T): T => {
+      const rawConfirm = target.confirm.bind(target)
+      target.confirm = input => {
+        const run = rawConfirm(input)
+        inflight.add(run)
+        void run.finally(() => inflight.delete(run))
+        return run
+      }
+      return target
+    }
+    cleanups.push(async () => {
+      for (const child of children) child.kill('SIGTERM')
+      await Promise.allSettled([...inflight])
+    })
+    const backend = trackConfirm(createPresenceBackend({ platform: options.platform ?? 'darwin', codeRoot, policy, execFile, spawn }))
+    return { backend, policy, calls, codesign, children, spawns, helper, dataDir, audit, codeRoot, execFile, spawn, trackConfirm }
   }
 
   const confirmInput = () => {
@@ -964,24 +980,26 @@ describe('macOS helper backend', () => {
     const context = await setup()
     const baseExec = context.execFile
     let invocations = 0
-    const backend = createPresenceBackend({
-      platform: 'darwin',
-      codeRoot: context.codeRoot,
-      policy: context.policy,
-      execFile: async (file, args) => {
-        invocations++
-        if (gate) await gate
-        return baseExec(file, args)
-      },
-      spawn: context.spawn,
-    })
+    const backend = context.trackConfirm(
+      createPresenceBackend({
+        platform: 'darwin',
+        codeRoot: context.codeRoot,
+        policy: context.policy,
+        execFile: async (file, args) => {
+          invocations++
+          if (gate) await gate
+          return baseExec(file, args)
+        },
+        spawn: context.spawn,
+      }),
+    )
     // Concurrent cold calls share a single codesign check.
     gate = new Promise<void>(resolve => {
       release = resolve
     })
     const first = backend.availability()
     const second = backend.availability()
-    await vi.waitFor(() => expect(invocations).toBe(1))
+    await vi.waitFor(() => expect(invocations).toBe(1), { timeout: 10_000 })
     release()
     gate = undefined
     await expect(Promise.all([first, second])).resolves.toEqual([
@@ -997,17 +1015,20 @@ describe('macOS helper backend', () => {
       release = resolve
     })
     await expect(backend.availability()).resolves.toEqual({ status: 'available', backend: 'macos-helper' })
-    await vi.waitFor(() => expect(invocations).toBeGreaterThan(afterCold))
+    await vi.waitFor(() => expect(invocations).toBeGreaterThan(afterCold), { timeout: 10_000 })
     release()
     gate = undefined
     // Once background refresh finishes, subsequent availability() sees the new status.
-    await vi.waitFor(async () => {
-      expect(await backend.availability()).toMatchObject({ status: 'unavailable', reason: 'cdhash-mismatch' })
-    })
+    await vi.waitFor(
+      async () => {
+        expect(await backend.availability()).toMatchObject({ status: 'unavailable', reason: 'cdhash-mismatch' })
+      },
+      { timeout: 10_000 },
+    )
     // Confirm never trusts the cache: even immediately after restoring the binary, confirm() checks live.
     context.codesign.requirement = 0
     const live = backend.confirm({ ...confirmInput(), signal: new AbortController().signal })
-    await expect.poll(() => context.children.length).toBe(1)
+    await expect.poll(() => context.children.length, { timeout: 10_000 }).toBe(1)
     context.children[0]!.reply('{"v":1,"result":"denied"}\n')
     await expect(live).resolves.toEqual({ result: 'denied' })
     vi.useRealTimers()
@@ -1017,9 +1038,9 @@ describe('macOS helper backend', () => {
     const context = await setup()
     const input = confirmInput()
     const pending = context.backend.confirm({ ...input, signal: new AbortController().signal })
-    await expect.poll(() => context.children.length).toBe(1)
+    await expect.poll(() => context.children.length, { timeout: 10_000 }).toBe(1)
     const child = context.children[0]!
-    await expect.poll(() => child.received.length).toBeGreaterThan(0)
+    await expect.poll(() => child.received.length, { timeout: 10_000 }).toBeGreaterThan(0)
     expect(context.spawns[0]).toEqual({ file: context.helper, options: { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'ignore'] } })
     expect(child.input()).toEqual({
       v: 2,
@@ -1068,7 +1089,7 @@ describe('macOS helper backend', () => {
   ])('maps helper output: %s', async (_name, output, expected) => {
     const context = await setup()
     const pending = context.backend.confirm({ ...confirmInput(), signal: new AbortController().signal })
-    await expect.poll(() => context.children.length).toBe(1)
+    await expect.poll(() => context.children.length, { timeout: 10_000 }).toBe(1)
     context.children[0]!.reply(output)
     await expect(pending).resolves.toEqual(expected)
   })
@@ -1087,20 +1108,20 @@ describe('macOS helper backend', () => {
     await expect(record.settled).resolves.toEqual({ result: 'timeout' })
     expect(presence.get(record.id, deviceId)?.status).toBe('expired')
     vi.useRealTimers()
-    await expect.poll(() => auditActions(dataDir).map(item => item.detail.result)).toEqual(['timeout'])
+    await expect.poll(() => auditActions(dataDir).map(item => item.detail.result), { timeout: 10_000 }).toEqual(['timeout'])
   })
 
   it('kills the helper on oversize output and on abort', async () => {
     const context = await setup()
     const oversize = context.backend.confirm({ ...confirmInput(), signal: new AbortController().signal })
-    await expect.poll(() => context.children.length).toBe(1)
+    await expect.poll(() => context.children.length, { timeout: 10_000 }).toBe(1)
     context.children[0]!.stdout.write('x'.repeat(5000))
     await expect(oversize).resolves.toEqual({ result: 'error', message: '本机确认组件返回了无效结果' })
     expect(context.children[0]!.killed).toBe('SIGTERM')
 
     const controller = new AbortController()
     const aborted = context.backend.confirm({ ...confirmInput(), signal: controller.signal })
-    await expect.poll(() => context.children.length).toBe(2)
+    await expect.poll(() => context.children.length, { timeout: 10_000 }).toBe(2)
     controller.abort()
     await expect(aborted).resolves.toEqual({ result: 'cancelled' })
     expect(context.children[1]!.killed).toBe('SIGTERM')

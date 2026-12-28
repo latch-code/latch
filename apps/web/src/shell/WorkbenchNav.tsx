@@ -1,11 +1,12 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { Store, Flag, Columns3 } from 'lucide-react'
+import { Store } from 'lucide-react'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import type { ComponentProps } from 'react'
 import {
   Button,
   Count,
   IconButton,
+  InboxGlyph,
   NewSessionGlyph,
   SearchGlyph,
   SettingsGlyph,
@@ -19,6 +20,7 @@ import {
   Tooltip,
   type StripFact,
 } from '@latch-code/ui'
+import { BoardGlyph } from './railGlyphs.tsx'
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
 import type { ConnectionStatus } from '../core/useHarness.ts'
@@ -76,7 +78,8 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         <BrandMark size={24} />
       </span>
       <IconButton
-        icon={Flag}
+        icon={InboxGlyph}
+        tipSide="right"
         label={WORK_NAV.inbox}
         pressed={!!route.inbox}
         badge={inboxCount ? <Count tone="warn" value={inboxCount} /> : undefined}
@@ -84,6 +87,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
       />
       <IconButton
         ref={sidebarToggle}
+        tipSide="right"
         label={COPY.sessions}
         tooltip={WORK_NAV.code}
         icon={PanelLeftGlyph}
@@ -93,6 +97,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
       />
       {shell.entries.includes('agents') && (
         <IconButton
+          tipSide="right"
           label={WORK_NAV.agents}
           icon={AgentsGlyph}
           aria-controls="session-navigation"
@@ -101,15 +106,17 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         />
       )}
       <IconButton
-        icon={Columns3}
+        icon={BoardGlyph}
+        tipSide="right"
         label={WORK_NAV.board}
         badge={boardWaiting ? <Count tone="warn" value={boardWaiting} /> : undefined}
         onClick={() => shell.openBoard()}
       />
-      <IconButton label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startOnStage} />
-      <IconButton label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
+      <IconButton tipSide="right" label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startOnStage} />
+      <IconButton tipSide="right" label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
       {shell.canBrowseMarketplace && (
         <IconButton
+          tipSide="right"
           label={SHELL_COPY.marketplace}
           icon={Store}
           aria-current={marketplace ? 'page' : undefined}
@@ -118,11 +125,17 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         />
       )}
       <span className="workbench-rail-spacer" />
-      {shell.access.scopes.has('view') && <UsageEntry />}
+      {shell.access.scopes.has('view') && <UsageEntry tipSide="right" />}
       {shell.entries.includes('settings') && (
-        <IconButton label={COPY.settings} data-testid="open-settings" icon={SettingsGlyph} onClick={() => shell.goEntry('settings')} />
+        <IconButton
+          tipSide="right"
+          label={COPY.settings}
+          data-testid="open-settings"
+          icon={SettingsGlyph}
+          onClick={() => shell.goEntry('settings')}
+        />
       )}
-      <ShellUpdateCheck shell={shell} />
+      <ShellUpdateCheck shell={shell} tipSide="right" />
     </nav>
   )
 }
@@ -137,7 +150,7 @@ const chipTrigger =
     </Button>
   )
 const headTrigger = chipTrigger(true)
-const stripTrigger = chipTrigger(false)
+const stripTrigger = chipTrigger(true)
 
 /**
  * The computer a page's head says it is on. With several computers it is also the way to another: the same menu as the

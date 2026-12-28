@@ -749,6 +749,8 @@ export function useSessionController({
   // Before anything else writes: below the data scope `all`, private text and excerpts never reach storage.
   sessionDrafts.current.allowPrivate(privateVisible)
   const { draftStore } = submission
+  const swappingStart = useRef(false)
+  const [startRevision, setStartRevision] = useState(0)
   useLayoutEffect(() => {
     const drafts = sessionDrafts.current
     drafts.setMounted(true)
@@ -774,7 +776,7 @@ export function useSessionController({
   const keepDraft = () => {
     const draft = draftStore.get()
     // The text belongs to `draftSessionId`; until a render shows that input, nothing here describes it.
-    if (draftSessionId.current !== inputKey) return
+    if (swappingStart.current || draftSessionId.current !== inputKey) return
     if (restoringDraft.current !== undefined && draft !== restoringDraft.current) return
     restoringDraft.current = undefined
     if (isInFlightDraftForKey(inputKey, draft)) {
@@ -3037,6 +3039,51 @@ export function useSessionController({
       void harness.aheadDetail(ahead).then(detail => detail && prewarmFileReferences(api, detail))
   })
 
+  const startText = () => (inputId === null ? draftStore.get() : sessionDrafts.current.peek(NEW_SESSION_DRAFT, privateVisible))
+  const canSwitchDraft = () => {
+    const text = startText()
+    return (
+      !board
+      && (access.legacy || (access.scopes.has('view') && access.scopes.has('run')))
+      && draftDevice.current === snapshot.device.id
+      && !creator
+      && !teamMode
+      && submission.canSwitchStart()
+      && !preparingTargetsRef.current.has('new')
+      && !newAttachments.preparing
+      && !newAttachments.items.length
+      && !newMentions.some(ref => hasFileMention(text, ref))
+      && !holdsExcerpt(text)
+      && !refersToConversation(text)
+      && (!text || (choice.workspaceId !== 'default' && !!catalog?.workspaces.some(item => item.id === choice.workspaceId)))
+    )
+  }
+  const switchProjectDraft = (workspaceId: string) => {
+    if (
+      !canSwitchDraft()
+      || !catalog?.workspaces.some(item => item.id === workspaceId && !item.unavailable)
+      || readPendingMap(`latch.pending.${origin}.${snapshot.device.id}`).has('new')
+    )
+      return false
+    const current = choice.workspaceId ?? 'default'
+    const restored = sessionDrafts.current.switchProject(current, workspaceId, startText())
+    if (restored === false) return false
+    newQuotes.current.clear()
+    submission.switchStart(current, workspaceId, sessionDrafts.current.parkedProjects())
+    // The active composer still reports the previous choice until React commits. The swap already stored the new one.
+    if (inputId === null) {
+      swappingStart.current = true
+      try {
+        restoringDraft.current = undefined
+        submission.setDraft(restored)
+      } finally {
+        swappingStart.current = false
+      }
+    }
+    // A fresh editor also clears Undo when the two projects happen to have identical text.
+    setStartRevision(previous => previous + 1)
+    return true
+  }
   const sessionPending = sessionTarget ? submission.pendingFor(sessionTarget) : null
   const sessionSending = sessionTarget ? submission.sendingFor(sessionTarget) : false
   const sessionPreparing = sessionTarget ? preparingTargets.has(sessionTarget) : false
@@ -3087,6 +3134,9 @@ export function useSessionController({
       sendingView: sendingMessageFor(snapshot, sessionOutgoing, selectedId, current),
     },
     startingChoice,
+    startRevision,
+    canSwitchDraft,
+    switchProjectDraft,
     hasStartDraft: () =>
       Boolean(
         (inputId === null ? draftStore.get() : sessionDrafts.current.peek(newDraftKey, privateVisible))

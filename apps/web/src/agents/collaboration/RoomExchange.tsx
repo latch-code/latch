@@ -8,6 +8,7 @@ import { DecisionDestination } from './DecisionDestination.tsx'
 import { ArrowUp, UsersRound } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
+  PROJECT_LEDGER_TEXT_LIMIT,
   looksSecret,
   resolveMentionDispatchTargets,
   unknownRoomAddress,
@@ -170,6 +171,24 @@ type Props = {
   onPosted?: (msg: AgentRoomMessage, openingDraft: boolean) => void
 }
 
+const RECORD = defineCopy(
+  {
+    publish: '同时记入项目决议',
+    next: '本次只记录，不添加到会话草稿。记录后打开「项目总览」中的「项目决议」，核对编号和执行范围，再选「加入原会话草稿」。',
+    scope: '项目成员和统筹可见决定原文。关联任务将按这项决定核对交付。不会自动派发。',
+    target: '适用任务',
+    general: '仅记入项目',
+    long: '项目决议限 2,400 字。',
+  },
+  {
+    publish: 'Also record in project decisions',
+    next: 'Recording leaves your draft unchanged. Open Decisions in Project overview, check the decision number and review the scope. Then choose “Add to the session draft”.',
+    scope: 'Project members and the coordinator can read this decision. A linked task will require matching evidence. No work starts.',
+    target: 'Applies to',
+    general: 'Project only',
+    long: 'Use up to 2,400 characters.',
+  },
+)
 function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true }: Props) {
   const api = useApi()
   const [initial] = useState(room)
@@ -177,9 +196,16 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
   const destination = shell.catalog?.workspaces.find(project => project.id === initial.workspaceId)
   const crossProject = share && (origin.mixedProjects || (origin.projectId && origin.projectId !== initial.workspaceId))
   const deciding = origin.kind === 'decision'
+  const canPublish = !!(deciding && initial.workspaceId && destination && shell.catalog?.features?.projectLedger)
+  const [publish, setPublish] = useState(false)
+  const [taskId, setTaskId] = useState('')
+  const choices = (shell.snapshot.items ?? []).filter(item => !item.closedAt && !item.private && item.projectId === initial.workspaceId)
+  const milestone = shell.snapshot.projectCoordinators?.find(p => p.projectId === initial.workspaceId)?.milestone ?? 0
   const clarifying = origin.kind === 'clarify'
-  const destinations = useRoomDestinations(shell, deciding ? initial.workspaceId : undefined)
-  const [target, choose] = useState<SessionSourceVersion>()
+  // Only the project ledger knows the assigned decision number and which sessions may apply it.
+  const destinations = useRoomDestinations(shell, deciding && !publish ? initial.workspaceId : undefined)
+  const [selectedTarget, choose] = useState<SessionSourceVersion>()
+  const target = publish ? undefined : selectedTarget
   const draft = destinations.candidates.find(task => task.id === target?.sessionId)
   const current = !!target && sourceCurrent(draft, target)
   const busy = !!draft && shell.submission.isTargetBusy(`session:${draft.id}`)
@@ -262,6 +288,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
           <span className="collab-detail">
             <VisibleText text={[shell.snapshot.hostName, C[mode], ...(deciding ? [] : selected.map(nameOf))].filter(Boolean).join(' · ')} />
           </span>
+          {publish && <p className="collab-detail">{RECORD.next}</p>}
           {target && <p className="collab-detail">{C.afterRetry}</p>}
         </div>
       }
@@ -277,6 +304,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
         && !stale
         && (!include || !!excerpt.trim())
         && !secret
+        && (!publish || (canPublish && text.length <= PROJECT_LEDGER_TEXT_LIMIT && (!taskId || choices.some(item => item.id === taskId))))
         && length <= cap
         && !disabled
       }
@@ -289,6 +317,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
           plan: {
             mode,
             responders: selected,
+            ...(canPublish && publish ? { decisionFor: { milestone, ...(taskId ? { workItemId: taskId } : {}) } } : {}),
             audience: initial.memberIds,
             workspaceId: initial.workspaceId ?? null,
             ...(share ? { excerptOnly: true as const } : {}),
@@ -296,7 +325,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
         }
         const response = await postAgentRoomMessage(api, initial.id, sent)
         return response.room?.room?.id === initial.id && matchesRoomPost(response.message, sent)
-          ? { msg: response.message, target }
+          ? { msg: response.message, target: sent.plan.decisionFor ? undefined : target }
           : undefined
       }}
       done={({ msg, target: approved }) => {
@@ -335,6 +364,25 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
         <p className="collab-warn" role="status">
           {origin.mixedProjects ? C.multipleProjects : C.differentProject}
         </p>
+      )}
+      {canPublish && (
+        <div className="collab-block" data-lock="">
+          <Checkbox checked={publish} onChange={e => setPublish(e.target.checked)} label={RECORD.publish} description={RECORD.scope} />
+          {publish && (
+            <label className="collab-detail">
+              {RECORD.target}
+              <select className="pl-choice" value={taskId} onChange={e => setTaskId(e.target.value)}>
+                <option value="">{RECORD.general}</option>
+                {choices.map(i => (
+                  <option key={i.id} value={i.id}>
+                    {i.title}
+                  </option>
+                ))}
+              </select>
+              {text.length > PROJECT_LEDGER_TEXT_LIMIT && <span role="alert">{RECORD.long}</span>}
+            </label>
+          )}
+        </div>
       )}
       {clarifying && <p className="collab-detail">{C.keep}</p>}
       {quoted && (
@@ -415,7 +463,14 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
           </Button>
         </div>
       )}
-      {deciding && <DecisionDestination options={destinations} target={target} current={current} busy={busy} choose={choose} />}
+      {deciding
+        && (publish ? (
+          <p role="status" className="collab-detail">
+            {RECORD.next}
+          </p>
+        ) : (
+          <DecisionDestination options={destinations} target={target} current={current} busy={busy} choose={choose} />
+        ))}
       {length > cap && (
         <p className="collab-warn" role="alert">
           {formatNumber(length)} / {formatNumber(cap)}

@@ -217,6 +217,7 @@ function UpdateCheck({
   openAbout,
   openHarnesses,
   openAgent,
+  tipSide,
 }: {
   hostId?: string | undefined
   /** `AppSnapshot.build`: the page that was beside the Host when it started. */
@@ -242,6 +243,7 @@ function UpdateCheck({
   openHarnesses?: (() => void) | undefined
   /** Settings › Harness › `<id>`, for confirming a moved binary or inspecting a Harness. */
   openAgent?: ((id: string) => void) | undefined
+  tipSide?: 'top' | 'bottom' | 'right' | undefined
 }) {
   const api = useApi()
   const { served, checking, harnessChecking } = useSyncExternalStore(
@@ -292,6 +294,7 @@ function UpdateCheck({
           className="update-check"
           label={COPY.check}
           icon={RefreshGlyph}
+          tipSide={tipSide}
           tooltip={words.tooltip}
           busy={slowCheck}
           {...(words.dot ? { badge: <span className="icon-dot" /> } : {})}
@@ -694,7 +697,7 @@ export function UpdateCheckBody({
 }
 
 /** 检查更新 as the shell draws it, wherever its foot, rail or top bar is. */
-export function ShellUpdateCheck({ shell }: { shell: ShellState }) {
+export function ShellUpdateCheck({ shell, tipSide }: { shell: ShellState; tipSide?: 'top' | 'bottom' | 'right' | undefined }) {
   const canManageHarnesses = shell.entries.includes('settings') && shell.access.admin && shell.snapshot.catalog !== undefined
   const catalogHarnesses = shell.snapshot.catalog?.harnesses
   const harnesses = harnessUpdateItems(catalogHarnesses, canManageHarnesses)
@@ -729,6 +732,7 @@ export function ShellUpdateCheck({ shell }: { shell: ShellState }) {
       openAbout={() => shell.openSettings('about')}
       openHarnesses={canManageHarnesses ? () => shell.openSettings('engines') : undefined}
       openAgent={canManageHarnesses ? id => shell.openAgentPage({ kind: 'agent', id }) : undefined}
+      tipSide={tipSide}
     />
   )
 }

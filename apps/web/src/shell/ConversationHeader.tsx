@@ -1,3 +1,4 @@
+import { QuickChatButton } from './QuickChat.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
@@ -487,6 +488,7 @@ function PhoneTopBar({
       </div>
       {summary && (
         <span className="topbar-phone-actions">
+          <QuickChatButton compact />
           {projectSummary}
           {changes && (
             <IconButton size="lg" label={changes.label} icon={changes.icon} pressed={changes.pressed} onClick={changes.onToggle} />

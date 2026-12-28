@@ -691,8 +691,27 @@ describe('route guards', () => {
     const unknown = `work/items/itm_${'0'.repeat(22)}`
     const rows: Array<Row<Caller>> = [
       ['POST', 'work/items', {}, { anonymous: [401, 'unauthorized'], viewer: [403, 'scope-required'], member: [400, 'invalid-input'] }],
+      ['GET', 'workspaces/sample/ledger', undefined, { anonymous: [401, 'unauthorized'] }],
+      ['POST', 'workspaces/sample/excerpts', {}, { anonymous: [401, 'unauthorized'], viewer: [403, 'scope-required'] }],
+      ['POST', 'workspaces/sample/decisions', {}, { anonymous: [401, 'unauthorized'], viewer: [403, 'scope-required'] }],
+      ['POST', 'workspaces/sample/proposals', {}, { anonymous: [401, 'unauthorized'], viewer: [403, 'scope-required'] }],
+      [
+        'POST',
+        'workspaces/sample/proposals/00000000-0000-4000-b000-000000000000/transition',
+        {},
+        { anonymous: [401, 'unauthorized'], viewer: [403, 'scope-required'] },
+      ],
+      ['GET', 'workspaces/sample/governance', undefined, { anonymous: [401, 'unauthorized'] }],
+      ['POST', 'workspaces/sample/governance', {}, { anonymous: [401, 'unauthorized'], viewer: [403, 'scope-required'] }],
       ['GET', 'work/items', undefined, { member: [404, 'not-found'] }],
       ['GET', unknown, undefined, { anonymous: [401, 'unauthorized'], viewer: [404, 'item-not-found'] }],
+      ['GET', unknown + '/proof?projectId=sample', undefined, { anonymous: [401, 'unauthorized'], viewer: [404, 'item-not-found'] }],
+      [
+        'POST',
+        unknown + '/rework',
+        {},
+        { anonymous: [401, 'unauthorized'], viewer: [403, 'scope-required'], member: [400, 'invalid-input'] },
+      ],
       ['GET', 'work/items/itm_bad', undefined, { viewer: [404, 'item-not-found'] }],
       [
         'PATCH',

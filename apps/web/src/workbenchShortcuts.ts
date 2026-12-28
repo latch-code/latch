@@ -49,7 +49,6 @@ const COPY = defineCopy(
     undoArchive: '撤销归档',
     usage: '额度与用量',
     shortcuts: '快捷键',
-    sessionOrChat: '新会话 · 新对话',
     or: '或',
   },
   {
@@ -89,7 +88,6 @@ const COPY = defineCopy(
     undoArchive: 'Undo archive',
     usage: 'Limits and usage',
     shortcuts: 'Shortcuts',
-    sessionOrChat: 'New session · New chat',
     or: 'or',
   },
 )
@@ -510,17 +508,14 @@ export function shortcutRows(
   mac: boolean = onMac(),
   {
     spaces = true,
-    delegate = true,
     followUpDefault = 'steer',
     sendKey = 'enter',
     coarse = false,
-  }: { spaces?: boolean; delegate?: boolean; followUpDefault?: FollowUpDefault; sendKey?: SendKey; coarse?: boolean } = {},
+  }: { spaces?: boolean; followUpDefault?: FollowUpDefault; sendKey?: SendKey; coarse?: boolean } = {},
 ): Array<{ id: ShortcutId; label: string; keys: string }> {
   const followUps = followUpShortcuts(followUpDefault, desktop, { sendKey, coarse })
-  return SHORTCUTS.flatMap(({ id, label: named }) => {
+  return SHORTCUTS.flatMap(({ id, label }) => {
     if (!spaces && SPACE_SHORTCUTS.has(id)) return []
-    // In 我的 Agent the same key is 新对话…, said only where this device can start one.
-    const label = id === 'new' && spaces && delegate ? COPY.sessionOrChat : named
     let keys: string | null
     if (id === 'send-now' || id === 'queue-message') {
       const action = id === 'send-now' ? 'steer' : 'queue'

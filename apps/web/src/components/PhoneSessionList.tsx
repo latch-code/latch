@@ -3,7 +3,7 @@ import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { originTitle } from '../plugin-pages/model.ts'
 import { ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } from './ProjectPins.tsx'
 import { useDirectSessions } from './projectTree.ts'
-import { ProjectChildren, ProjectGroupHeading, type ProjectNavigationActions } from './ProjectNavigation.tsx'
+import { ParkedProjectDraft, ProjectChildren, ProjectGroupHeading, type ProjectNavigationActions } from './ProjectNavigation.tsx'
 import { memo, useContext, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { FolderGit2, Store, Flag, ChevronRight } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
@@ -328,7 +328,10 @@ function PhoneGroup({
   return (
     <section className="phone-group" aria-label={group.label} data-shelf={group.id} data-flip-id={`group:${group.id}`} data-flip-scope="">
       {group.project ? (
-        <ProjectGroupHeading project={group.project} onNewIn={workspaceId ? onNewIn : undefined} onEditProject={onEditProject} />
+        <>
+          <ProjectGroupHeading project={group.project} onNewIn={workspaceId ? onNewIn : undefined} onEditProject={onEditProject} />
+          <ParkedProjectDraft id={group.project.id} />
+        </>
       ) : (
         <div className="phone-group-head">
           <h2 className="phone-group-label">{group.label}</h2>

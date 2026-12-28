@@ -1,6 +1,13 @@
 import type { Locator, Page } from '@playwright/test'
 import { expect } from 'vitest'
 
+/** Show the list without toggling an already selected, open desktop rail entry closed. */
+export async function showSidebarSpace(page: Page, name: '项目与代码' | 'Agent 与聊天室'): Promise<void> {
+  const space = page.getByRole('radio', { name, exact: true }).filter({ visible: true }).first()
+  const closed = await space.evaluate(button => button.closest('.app-shell')?.getAttribute('data-sidebar') === 'collapsed')
+  if (closed || (await space.getAttribute('aria-checked')) !== 'true') await space.click()
+}
+
 /** Child-frame coordinates do not reflect the parent shell's changing grid tracks during a transition. */
 export async function settleShell(page: Page): Promise<void> {
   const shells = page.locator('.app-shell')

@@ -141,6 +141,7 @@ export interface AgentRoomPlan {
   workspaceId: string | null
   responders: string[]
   /** Review only the shared text. Host Code lookup is disabled for these turns. */
+  decisionFor?: { milestone: number; workItemId?: string }
   excerptOnly?: true
 }
 
@@ -376,6 +377,8 @@ export function roomQuestions<T extends AgentRoomMessage>(messages: readonly T[]
 }
 
 export interface AgentRoomPost {
+  /** Share text with the current room only. Older clients omit this and keep their usual default speaker. */
+  postOnly?: Pick<AgentRoomPlan, 'audience' | 'workspaceId'>
   /** Only the currently visible replies the person explicitly agreed to interrupt. Empty means none. */
   interruptMessageIds?: string[]
   plan?: AgentRoomPlan
@@ -626,6 +629,13 @@ export function roomMessageMentionsUser(text: string, candidates: readonly RoomM
 // `strengthen` or `lengthen` never count as `then`.
 const SEQUENTIAL_CUE_RE =
   /(?:然后|之后(?!的)|接着|完成后|改完后|写完后|做好后|并?交给|再给|再让|再由|转给|传给|\bthen\b|\bafter\s+that\b|\bhand\s*off\s+to\b)/iu
+
+// Keep explicit requests for independent answers separate from ordinary ordered mentions.
+export function requestsParallelRoomReplies(text: string) {
+  return /(?:各自|分别|并行|同时|并发|各给|\bin parallel\b|\bindependently\b|\bsimultaneously\b|\beach\b)/iu.test(
+    text.replace(ROOM_MENTION_CODE_RE, ' '),
+  )
+}
 
 /**
  * Decides whether multiple `@mentions` in a human message should run in parallel (`@A @B 各自给方案`)

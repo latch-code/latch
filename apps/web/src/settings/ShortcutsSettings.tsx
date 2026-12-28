@@ -63,11 +63,9 @@ export function rebound(bindings: Bindings, action: ShortcutAction, chord: strin
  */
 export function ShortcutsSettings({
   spaces = true,
-  delegate = true,
   editable = false,
 }: {
   spaces?: boolean
-  delegate?: boolean
   /** The Host keeps this device's bindings (`catalog.features.shortcuts`). */
   editable?: boolean
 }) {
@@ -80,7 +78,7 @@ export function ShortcutsSettings({
   const { followUpDefault, sendKey } = usePreferences()
   const coarse = useCoarsePointer()
   const needle = query.trim().toLocaleLowerCase()
-  const rows = shortcutRows(desktop, undefined, { spaces, delegate, followUpDefault, sendKey, coarse }).filter(row =>
+  const rows = shortcutRows(desktop, undefined, { spaces, followUpDefault, sendKey, coarse }).filter(row =>
     `${row.label} ${row.keys}`.toLocaleLowerCase().includes(needle),
   )
   const busy = view.pending !== undefined

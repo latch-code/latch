@@ -222,11 +222,11 @@ export function pinLayer(
     const width = layer.offsetWidth
     if (side === 'right') {
       const room = Math.min(maxHeight, Math.max(0, view.height - 2 * WINDOW_MARGIN))
+      const drawn = Math.min(height, room)
       const inset = Number.parseFloat(getComputedStyle(layer).paddingTop) || 0
-      const top = Math.max(
-        view.top + WINDOW_MARGIN,
-        Math.min(target.top - inset, view.top + view.height - WINDOW_MARGIN - Math.min(height, room)),
-      )
+      const preferredTop =
+        align === 'center' ? target.top + (target.height - drawn) / 2 : align === 'end' ? target.bottom - drawn : target.top - inset
+      const top = Math.max(view.top + WINDOW_MARGIN, Math.min(preferredTop, view.top + view.height - WINDOW_MARGIN - drawn))
       const edge = view.left + view.width - WINDOW_MARGIN
       const toLeft = target.right + gap + width > edge && target.left - gap - width >= view.left + WINDOW_MARGIN
       const left = toLeft ? target.left - gap - width : Math.max(view.left + WINDOW_MARGIN, Math.min(target.right + gap, edge - width))

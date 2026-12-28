@@ -299,6 +299,12 @@ function resetTray(tray: SharedAttachmentTray, published = false, deleteParts = 
   notifyTray(tray, true)
 }
 
+/** A compact text-only composer cannot consume files from the full chat's tray. */
+export function hasAttachmentTray(api: HostApi, trayKey: string): boolean {
+  const tray = sharedTrays.get(api.scope + trayKey)
+  return !!(tray?.items.length || tray?.jobs.size)
+}
+
 /** Clears one tray whose uploads were handed to a submission (the Host owns them now; no DELETE). */
 export function clearAttachmentTray(api: HostApi, trayKey: string): void {
   const tray = sharedTrays.get(api.scope + trayKey)

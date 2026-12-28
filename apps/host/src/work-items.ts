@@ -23,6 +23,7 @@ import {
   type WorkItemSummary,
 } from '@latch-code/protocol'
 import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { proofHistory } from './project-proofs.ts'
 import { workItemPlace, type WorkItemMember, type WorkItemPostAttention } from './board.ts'
 
 export const WORK_ITEMS_FILE = join('work', 'items.json')
@@ -113,6 +114,7 @@ const itemSchema = z
      */
     titleScope: z.enum(['work', 'files', 'all']).optional(),
     private: z.literal(true).optional(),
+    proofHistory: proofHistory.optional(),
     closedAt: isoTime.optional(),
     reviewed: z.strictObject({ at: isoTime, count: z.number().int().positive().max(WORK_ITEM_LIMITS.sessions) }).optional(),
     createdAt: isoTime,
@@ -125,7 +127,7 @@ const itemSchema = z
  * A start is `pending` from before the session is asked for until its membership is written with it.
  */
 const receiptSchema = z.strictObject({
-  kind: z.enum(['create', 'start', 'accept', 'dismiss', 'review']),
+  kind: z.enum(['create', 'start', 'accept', 'dismiss', 'review', 'rework']),
   deviceId: z.string().min(1).max(64),
   requestId: requestIdText,
   /** Absent only on a proposal's receipt that made no 待办 (a dismiss, or an accepted change to a session's card). */
@@ -363,7 +365,15 @@ export function keepItemMembers(item: WorkItemRecord, members: string[]) {
 }
 
 export function itemSummary(record: WorkItemRecord, facts: MemberFacts, isPrivate: boolean): WorkItemSummary {
-  const { prompt, private: _private, startScope: _scope, titleScope: _titleScope, dispatchedFrom, ...rest } = record
+  const {
+    prompt,
+    proofHistory: _proofHistory,
+    private: _private,
+    startScope: _scope,
+    titleScope: _titleScope,
+    dispatchedFrom,
+    ...rest
+  } = record
   const members: WorkItemMember[] = record.sessionIds.flatMap(id => {
     const place = facts.summary(id)?.board
     return place ? [{ place, prMerged: facts.prState(id) === 'merged' }] : []

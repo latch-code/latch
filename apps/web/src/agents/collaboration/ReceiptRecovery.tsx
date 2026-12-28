@@ -17,6 +17,8 @@ const COPY = defineCopy(
     'restore-question': '恢复聊天室问题提醒',
     task: '从发言创建待办',
     review: '验收项目任务',
+    rework: '退回修改',
+    proofReview: '请求补证',
     note: '结果未知。核对只查询上次的回执，不会重新发送消息、启动执行或重复修改。',
     pending: '还没有查到回执。操作可能仍在处理中，也可能已超出回执保留时间。请稍后再核对。',
     offline: '连接恢复后可以继续核对。',
@@ -35,6 +37,8 @@ const COPY = defineCopy(
     'restore-question': 'Restore a room reminder',
     task: 'Create a task from a message',
     review: 'Review a project task',
+    rework: 'Return for changes',
+    proofReview: 'Request independent evidence',
     note: 'The outcome is unknown. Checking only looks for the original receipt. It cannot send a message, start a run or repeat a change.',
     pending: 'No receipt yet. The action may still be in progress or the receipt may have expired. Check again later.',
     offline: 'Reconnect to check this receipt.',
@@ -77,7 +81,7 @@ function Check({ shell, request }: { shell: ShellState; request: CollaborationCh
     }
   }
   const destination =
-    request.kind === 'review'
+    'itemId' in request
       ? snapshot.items?.find(i => i.id === request.itemId)?.title
       : request.kind === 'follow'
         ? undefined

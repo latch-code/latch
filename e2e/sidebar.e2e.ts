@@ -10,6 +10,7 @@ import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { backToPhoneSessions, reachable, showShelvesWhole, tooltipText } from './helpers/layout.ts'
+import { useClassicNavigation } from './helpers/workbench.ts'
 
 const OUT = 'test-results/sidebar'
 
@@ -45,7 +46,10 @@ describe('resizable sidebar', () => {
     })
     context.setDefaultTimeout(15_000)
     page = await context.newPage()
+    // This shared fixture follows the classic sliding track to zero. Independent browser pages below use the default rail.
+    await useClassicNavigation(page)
     await enrollBrowser(page, testHost, { name: '侧栏验收' })
+    expect(await page.locator('.app-shell.v3-frame').count()).toBe(0)
   })
 
   afterAll(async () => {
@@ -830,7 +834,8 @@ describe('session panel', () => {
     const rowTip = page.getByRole('tooltip').filter({ hasText: /已读会话.*main/u })
     await rowTip.waitFor()
     for (const id of ['read', 'stopped', 'running', 'failed', 'waiting', 'silent', 'stopping', 'forced']) {
-      expect(await height(id)).toBe(34)
+      // In rail mode, a non-default branch (`failed` on `deps`) shows its second branch line (46px vs 34px).
+      expect(await height(id)).toBe(id === 'failed' ? 46 : 34)
       expect(await row(id).locator('.session-row-glyph').isVisible()).toBe(true)
       expect(await row(id).locator('.session-meta').isVisible()).toBe(false)
       expect(await row(id).locator('.session-status').isVisible()).toBe(false)
@@ -1166,7 +1171,7 @@ describe('session panel', () => {
   })
 
   it('opens the palette from 搜索', async () => {
-    await page.locator('.sidebar-top').getByRole('button', { name: '搜索', exact: true }).click()
+    await page.locator('.work-rail').getByRole('button', { name: '搜索', exact: true }).click()
     const palette = page.getByRole('dialog', { name: '命令面板', exact: true })
     await palette.waitFor()
     await page.keyboard.press('Escape')

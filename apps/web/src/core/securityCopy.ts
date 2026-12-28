@@ -457,6 +457,7 @@ export const CONFIRMATION_VERBS = defineCopy<Record<PresenceAction, string>>(
     'provider.confirm-origin': '保存',
     'mcp.server.apply': '保存',
     'harness.command.apply': '保存',
+    'project.setup.apply': '保存授权',
   },
   {
     'plugin.package.apply': 'Applying plugin',
@@ -467,6 +468,7 @@ export const CONFIRMATION_VERBS = defineCopy<Record<PresenceAction, string>>(
     'provider.confirm-origin': 'Saving',
     'mcp.server.apply': 'saving',
     'harness.command.apply': 'saving',
+    'project.setup.apply': 'saving approval',
   },
 )
 
@@ -481,6 +483,7 @@ export const BLOCKED_ACTION_TEXT = defineCopy<Record<PresenceAction, string>>(
     'provider.confirm-origin': '确认模型服务地址',
     'mcp.server.apply': '添加 MCP 服务器',
     'harness.command.apply': '确认 Harness 命令',
+    'project.setup.apply': '确认团队工作树脚本',
   },
   {
     'plugin.package.apply': 'apply plugins',
@@ -491,6 +494,7 @@ export const BLOCKED_ACTION_TEXT = defineCopy<Record<PresenceAction, string>>(
     'provider.confirm-origin': 'confirm the model service address',
     'mcp.server.apply': 'add an MCP server',
     'harness.command.apply': 'confirm the Harness command',
+    'project.setup.apply': 'approve the worktree setup script',
   },
 )
 
@@ -2092,6 +2096,7 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'workspace-code-root': '该目录与 Latch 程序目录重叠，不能作为项目',
     'terminal-open-failed': '没有打开终端。请自己在终端里运行这条命令。',
     'workspace-unprintable': '目录路径包含无法显示的字符，不能添加到项目。',
+    'project-setup-failed': '工作树初始化未完成。请检查脚本、授权和已有文件，再发起新任务。',
     'worktree-include-if': '仓库配置（.git/config）里有 includeIf，未新建工作树。请把 includeIf 移到全局配置或删除后再试。',
     'branches-unreadable': '读不到这个仓库的分支。',
     'branch-switch-unknown': '这个仓库里没有这个本地分支，没有切换。',
@@ -2244,6 +2249,7 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'workspace-code-root': 'This folder overlaps the Latch installation and cannot be added to a project.',
     'terminal-open-failed': 'Couldn’t open the terminal. Run this command in your terminal.',
     'workspace-unprintable': 'The folder path contains characters that cannot be displayed. It cannot be added to a project.',
+    'project-setup-failed': 'Worktree setup did not complete. Review the script, approval and files before starting another task.',
     'worktree-include-if':
       'The repository configuration (.git/config) uses includeIf, so no worktree was created. Move includeIf to your global Git configuration or remove it, then try again.',
     'branches-unreadable': 'Couldn’t read this repository’s branches.',

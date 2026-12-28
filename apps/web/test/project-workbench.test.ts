@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { ProjectBrief } from '../src/shell/ProjectBrief.tsx'
+import { noteAt, noteSummary, updateNote, validReason } from '../src/shell/patchNotes.ts'
 import { snapshot } from './collaboration-snapshot.ts'
 import { sharedLabel, SHARE_TEXT } from '../src/agents/collaboration/shareText.ts'
 import {
@@ -38,12 +39,32 @@ import {
 } from '../src/core/notificationCenter.ts'
 import { otherComputerLists } from '../src/core/computers.ts'
 import { cardsInProject, projectReferences, projectUpdates } from '../src/shell/projectCards.ts'
-import { projectActors, projectAssignments, projectMatches } from '../src/shell/projectTaskFilter.ts'
+import { projectActors, projectAssignments, projectMatches, projectStages } from '../src/shell/projectTaskFilter.ts'
 import { shareProjectBranches } from '../src/components/projectTree.ts'
 import { resolvePins } from '../src/components/ProjectPins.tsx'
 import { projectPinsOf } from '../src/preferences.ts'
 
 const time = '2026-12-24T12:00:00Z'
+it('keeps return notes on the correct session, root and diff side without quoting private source lines', () => {
+  const file = { root: 'app', path: 'internal/reconnect.ts' }
+  const before = noteAt('one', file, { kind: 'remove', text: 'private original', oldLine: 43 })!
+  const after = noteAt('one', file, { kind: 'add', text: 'private replacement', newLine: 43 })!
+  expect(noteAt('one', file, { kind: 'add', text: 'missing offset' })).toBeUndefined()
+  let notes = updateNote([], { ...before, text: 'Old behavior' })
+  notes = updateNote(notes, { ...after, text: 'New behavior' })
+  notes = updateNote(notes, { ...after, root: 'shared', text: 'Other root' })
+  notes = updateNote(notes, { ...after, sessionId: 'two', text: 'Other session' })
+  notes = updateNote(notes, { ...after, text: 'Keep the request id' })
+  expect(notes).toHaveLength(4)
+  notes = updateNote(notes, { ...after, root: 'shared' })
+  expect(noteSummary(notes, ['one', 'two'])).toBe(
+    '[#1 reconnect.ts:-L43] Old behavior\n[#1 reconnect.ts:L43] Keep the request id\n[#2 reconnect.ts:L43] Other session',
+  )
+  expect(validReason(noteSummary(notes, ['one', 'two']))).toBe(true)
+  expect(validReason('  ')).toBe(false)
+  expect(validReason('x'.repeat(601))).toBe(false)
+  expect(validReason('row\u0000')).toBe(false)
+})
 const task = (id: string, workspaceId: string, extra: Partial<TaskSummary> = {}) =>
   ({
     id,
@@ -372,6 +393,30 @@ describe('task ownership and project attention', () => {
     expect(project('app').groups.running.map(card => card.id)).toEqual(['four'])
     expect(project('suggestion').byId.size).toBe(0)
   })
+  it('keeps running cards in priority and creation order across activity, even for grouped and legacy sessions', () => {
+    const later = '2026-12-24T12:01:00Z'
+    const latest = '2026-12-24T12:02:00Z'
+    const run = (id: string, extra: Partial<TaskSummary> = {}) =>
+      task(id, 'web', { status: 'running', board: { group: 'running', card: true }, ...extra })
+    const work = item('work', 'web', ['member'], 'running')
+    const rows = [
+      run('second', { createdAt: later }),
+      run('first', { createdAt: time }),
+      run('member', { updatedAt: later }),
+      run('urgent', { createdAt: latest, priority: 'high' }),
+      run('legacy-b'),
+      run('legacy-a'),
+    ]
+    const list = (tasks: TaskSummary[]) => cardsInProject(snapshot(tasks, { items: [work] }), 'web', Date.parse(latest)).groups.running
+    const ids = (tasks: TaskSummary[]) => list(tasks).map(card => card.id)
+    const before = ids(rows)
+    expect(before[0]).toBe('urgent')
+    expect(before.filter(id => !id.startsWith('legacy'))).toEqual(['urgent', 'first', 'work', 'second'])
+    const changed = rows.toReversed().map(row => ({ ...row, updatedAt: row.id === 'second' || row.id === 'legacy-b' ? latest : time }))
+    expect(ids(changed)).toEqual(before)
+    expect(list(changed).find(card => card.id === 'second')).toMatchObject({ task: { updatedAt: latest } })
+    expect(ids(changed.filter(row => row.id !== 'second'))).toEqual(before.filter(id => id !== 'second'))
+  })
   it('searches visible members and the actual dispatcher, without indexing other projects or reassigning old work', () => {
     const state = snapshot(
       [task('worker', 'web'), task('other', 'app', { title: 'outside' }), task('second', 'web', { title: 'QA notes' })],
@@ -434,6 +479,26 @@ describe('task ownership and project attention', () => {
     const next = { ...state, handoffs: [...state.handoffs!, { ...state.handoffs![1], id: 'new', targetSessionId: 'worker' }] }
     expect(projectActors(next, 'web', cards).get('worker')?.dispatcher).toBeUndefined()
     expect(projectActors({ ...state, projectCoordinators: [] }, 'web', cards).get('worker')?.dispatcher).toBeUndefined()
+  })
+  it('counts only accepted room tasks and uses the last transition for the recent completion window', () => {
+    const state = snapshot([])
+    const { groups } = cardsInProject(state, 'web', Date.parse(time))
+    const common = { author: 'user', external: false, text: 'Review', title: 'Check', createdAt: '2020-01-01T00:00:00.000Z' }
+    const stages = projectStages(
+      groups,
+      [
+        { ...common, id: 'open', state: 'open' },
+        { ...common, id: 'new', no: 1, state: 'unassigned' },
+        { ...common, id: 'review', no: 2, state: 'pending_verify', owner: 'one' },
+        { ...common, id: 'old', no: 3, state: 'completed' },
+        { ...common, id: 'finished', no: 4, state: 'completed', updatedAt: time },
+      ],
+      Date.parse(time),
+    )
+    expect(stages.counts).toEqual({ attention: 1, running: 0, todo: 1, deliver: 0, done: 1 })
+    expect(stages.accepted.done.map(p => p.id)).toEqual(['finished'])
+    const assignments = projectAssignments(groups, new Map(), { snapshot: state, stages })
+    expect([...assignments.values()][0]?.cards.has('new')).toBe(true)
   })
   it('deduplicates tasks per identity while keeping namesakes, roles and unstarted items apart', () => {
     const tasks = [task('a', 'web'), task('b', 'web'), task('c', 'web'), task('outside', 'app')]
@@ -818,7 +883,7 @@ it('renders ProjectBrief compactly without a goal and switches to stacked grid w
   const compactHtml = renderToStaticMarkup(
     createElement(ProjectBrief, {
       detail: baseDetail,
-      groups: compactGroups,
+      counts: projectStages(compactGroups, [], Date.parse(time)).counts,
       settings: () => {},
       handoff: () => {},
       show: () => {},
@@ -840,7 +905,7 @@ it('renders ProjectBrief compactly without a goal and switches to stacked grid w
   const denseHtml = renderToStaticMarkup(
     createElement(ProjectBrief, {
       detail: { ...baseDetail, memoryCount: 2 },
-      groups: cardsInProject(denseState, 'web', Date.parse(time)).groups,
+      counts: projectStages(cardsInProject(denseState, 'web', Date.parse(time)).groups, [], Date.parse(time)).counts,
       settings: () => {},
       handoff: () => {},
       show: () => {},
@@ -851,7 +916,7 @@ it('renders ProjectBrief compactly without a goal and switches to stacked grid w
   const goalHtml = renderToStaticMarkup(
     createElement(ProjectBrief, {
       detail: { ...baseDetail, goal: '保持多设备切换零闪烁' },
-      groups: emptyGroups,
+      counts: projectStages(emptyGroups, [], Date.parse(time)).counts,
       settings: () => {},
       handoff: undefined,
       show: () => {},

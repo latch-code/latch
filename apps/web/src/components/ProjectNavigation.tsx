@@ -1,7 +1,8 @@
 import { LocalProject, ProjectShortcuts } from './ProjectPins.tsx'
 import { memo, useState, useContext, type ReactNode } from 'react'
-import { MessagesSquare, ListChecks, UserRoundCog } from 'lucide-react'
-import { useProjectBranch, type ProjectTree } from './projectTree.ts'
+import { MessagesSquare, ListChecks, UserRoundCog, FolderGit2, LayoutDashboard, SquarePen } from 'lucide-react'
+import { projectAttention } from '../core/projectNavigation.ts'
+import { SidebarRail, useProjectBranch, type ProjectTree } from './projectTree.ts'
 import type { WorkspaceInfo } from '@latch-code/protocol'
 import {
   ICON_STROKE,
@@ -37,6 +38,16 @@ const COPY = defineCopy(
     fold: (name: string) => '折叠或展开 ' + name,
     lead: '项目统筹与记忆…',
     workers: '后台任务',
+    overview: '项目总览',
+    direct: '我的直连会话',
+    personal: '我的会话',
+    draft: '新会话草稿',
+    resume: '继续编辑',
+    governance: '环境与治理',
+    governanceAlert: '环境与治理待处理',
+    projectJump: (name: string, count: number) => name + ' · ' + count + ' 项待处理',
+    pending: '待处理',
+    roomQuestion: '等你决定',
     room: '讨论室',
     newRoom: '新建项目讨论室…',
     reorder: '拖动调整项目顺序，或按 Alt + ↑ / ↓',
@@ -56,6 +67,16 @@ const COPY = defineCopy(
     fold: (name: string) => 'Collapse or expand ' + name,
     lead: 'Coordinator and memory…',
     workers: 'Background tasks',
+    overview: 'Project overview',
+    direct: 'My direct sessions',
+    personal: 'My sessions',
+    draft: 'New session draft',
+    resume: 'Resume',
+    governance: 'Environment and policies',
+    governanceAlert: 'Check environment and policies',
+    projectJump: (name: string, count: number) => name + ' · ' + count + ' pending',
+    pending: 'pending',
+    roomQuestion: 'Your decision',
     room: 'Discussion',
     newRoom: 'New project discussion…',
     reorder: 'Drag to reorder projects or press Alt + ↑ / ↓',
@@ -197,6 +218,7 @@ export function ShelfHead({
 
 interface HeadingProps extends ProjectNavigationActions {
   project: WorkspaceInfo
+  pinnedProject?: boolean
   folded?: boolean
   /** Absent on a phone, where shelves do not fold. */
   onFold?: () => void
@@ -210,17 +232,22 @@ interface HeadingProps extends ProjectNavigationActions {
 export function ProjectGroupHeading(props: HeadingProps) {
   const active = useContext(LocalProject)
   const { tree, row } = useProjectBranch(props.project.id)
+  const attention = projectAttention(row)
   // A single project can change the whole tree. Only its own heading needs to redraw its menu and badge.
   return (
     <ProjectHeading
       {...props}
-      selected={active === props.project.id}
+      selected={active === props.project.id && !props.pinnedProject && (!!props.folded || tree?.governance !== active)}
       openProject={tree?.open}
       createRoom={tree?.createRoom}
       settings={tree?.settings ?? false}
       coordinator={row?.coordinator?.coordinator?.name}
-      attention={row?.attention ?? 0}
-      allFailed={!!row?.attention && row.failed === row.attention}
+      attention={attention.total}
+      pendingRoom={attention.roomId}
+      pendingItem={attention.itemId}
+      governance={attention.governance}
+      openRoom={tree?.room}
+      allFailed={!!attention.total && row?.failed === attention.total}
       running={!!row?.running}
     />
   )
@@ -233,6 +260,10 @@ interface ProjectHeadingProps extends HeadingProps {
   settings: ProjectTree['settings']
   coordinator: string | undefined
   attention: number
+  pendingRoom: string | undefined
+  pendingItem: string | undefined
+  governance: boolean
+  openRoom: ProjectTree['room'] | undefined
   allFailed: boolean
   running: boolean
 }
@@ -253,14 +284,31 @@ const ProjectHeading = memo(function ProjectHeading({
   settings,
   coordinator,
   attention,
+  pendingRoom,
+  pendingItem,
+  governance,
+  openRoom,
   allFailed,
   running,
 }: ProjectHeadingProps) {
+  const rail = useContext(SidebarRail)
   const rawName = projectName(project)
   const name = escapeHiddenCharacters(rawName)
   const lead = coordinator && escapeHiddenCharacters(coordinator)
   const pending = folded && hidden && (hidden.mark === 'waiting' || hidden.mark === 'failed') ? jump : undefined
   const open = openProject && project.id !== 'default' ? () => openProject(project.id) : undefined
+  const checkpoint = !!(
+    (rail || folded)
+    && open
+    && attention
+    && (!pending || pendingRoom || pendingItem || governance || attention > pending.count)
+  )
+  const visitPending = () => {
+    if (governance) openProject?.(project.id, undefined, 'governance')
+    else if (pendingRoom) openRoom?.(pendingRoom)
+    else if (pendingItem) openProject?.(project.id, pendingItem)
+    else open?.()
+  }
   const [labelRef, cut] = useCutText<HTMLSpanElement>(onFold && open ? name : undefined)
   const hint = cut || lead || hidden?.words ? [name, lead, hidden?.words].filter(Boolean).join(COPY.separator) : undefined
   const links = useContext(ProjectShortcuts)
@@ -306,7 +354,7 @@ const ProjectHeading = memo(function ProjectHeading({
           data-folded={folded ? '' : undefined}
           data-active={selected ? '' : undefined}>
           <button type="button" className="project-fold" aria-expanded={!folded} aria-label={COPY.fold(name)} onClick={onFold}>
-            <ChevronRightGlyph size={12} aria-hidden="true" />
+            <ChevronRightGlyph className="project-fold-icon" size={12} aria-hidden="true" />
           </button>
           <Tooltip content={hint}>
             <button
@@ -317,9 +365,7 @@ const ProjectHeading = memo(function ProjectHeading({
               aria-description={lead}
               onClick={open}
               {...reorder}>
-              <span className="project-grip" title={COPY.reorder}>
-                {icon}
-              </span>
+              <span className="project-grip">{icon}</span>
               <span ref={labelRef} className="shelf-label">
                 <VisibleText text={rawName} />
               </span>
@@ -332,10 +378,19 @@ const ProjectHeading = memo(function ProjectHeading({
               )}
             </button>
           </Tooltip>
-          <span className="shelf-tail" data-pending={pending ? '' : undefined}>
-            {pending && hidden ? (
+          <span className="shelf-tail" data-pending={pending || checkpoint ? '' : undefined}>
+            {checkpoint ? (
+              <button
+                type="button"
+                className="shelf-jump project-jump"
+                aria-label={COPY.projectJump(name, attention)}
+                onClick={visitPending}>
+                <span>{attention}</span>
+                {(!rail || folded) && <span>{COPY.pending}</span>}
+              </button>
+            ) : pending && hidden ? (
               <PendingJump target={pending} shown={hidden} />
-            ) : attention ? (
+            ) : attention && (folded || !(coordinator || governance || pendingRoom || pendingItem)) ? (
               <span className="project-attention" aria-label={COPY.waiting(attention)}>
                 <FoldMark mark={allFailed ? 'failed' : 'waiting'} />
                 {attention}
@@ -353,15 +408,7 @@ const ProjectHeading = memo(function ProjectHeading({
         <ShelfHead
           className="project-group-heading"
           reorder={reorder}
-          lead={
-            reorder ? (
-              <span className="project-grip" title={COPY.reorder}>
-                {icon}
-              </span>
-            ) : (
-              icon
-            )
-          }
+          lead={reorder ? <span className="project-grip">{icon}</span> : icon}
           folded={folded}
           onFold={onFold}
           count={folded ? count : undefined}
@@ -402,29 +449,125 @@ const ProjectHeading = memo(function ProjectHeading({
   )
 })
 
-export function ProjectChildren({ id }: { id: string }) {
+function ProjectRooms({ id }: { id: string }) {
   const { tree, row } = useProjectBranch(id)
-  const [expanded, setExpanded] = useState(false)
-  if (!tree || !row || (!row.rooms.length && !row.work.length)) return null
-  const pending = row.work.find(item => item.board.group === 'attention')
-  const running = row.work.some(item => item.board.group === 'running')
+  if (!tree || !row?.rooms.length) return null
   return (
-    <div className="project-children">
+    <>
       {row.rooms.map(room => (
         <button
           type="button"
           key={room.id}
           className="project-child"
           aria-current={tree.roomId === room.id ? 'page' : undefined}
-          aria-label={COPY.room + ' ' + room.title}
+          aria-label={COPY.room + ' ' + escapeHiddenCharacters(room.title)}
+          aria-description={room.decision ? COPY.roomQuestion : undefined}
           onClick={() => tree.room(room.id)}>
           <MessagesSquare size={14} aria-hidden="true" />
           <span>
             <VisibleText text={room.title} />
           </span>
-          {room.attention && <FoldMark mark={room.attention.kind === 'failed' ? 'failed' : 'waiting'} />}
+          {room.decision ? (
+            <small className="project-waiting">{COPY.roomQuestion}</small>
+          ) : (
+            room.attention && <FoldMark mark={room.attention.kind === 'failed' ? 'failed' : 'waiting'} />
+          )}
         </button>
       ))}
+    </>
+  )
+}
+
+export function ParkedProjectDraft({ id }: { id: string }) {
+  const { tree } = useProjectBranch(id)
+  const resume = tree?.parked?.has(id) ? tree.resume : undefined
+  return resume ? (
+    <button className="project-child project-draft" type="button" onClick={() => resume(id)}>
+      <SquarePen size={14} aria-hidden="true" />
+      <span>{COPY.draft}</span>
+      <small>{COPY.resume}</small>
+    </button>
+  ) : null
+}
+
+/** Keep a quiet project compact. Surface project actions above personal sessions while it is active or shared. */
+export function ProjectFacets({
+  id,
+  hasSessions,
+  onNewIn,
+}: {
+  id: string
+  hasSessions: boolean
+  onNewIn: ((id: string) => void) | undefined
+}) {
+  const { tree, row } = useProjectBranch(id)
+  const active = useContext(LocalProject)
+  const rail = useContext(SidebarRail)
+  if (!tree || id === 'default') return null
+  const drafting = tree.drafting === id
+  const resume = tree.parked?.has(id) ? tree.resume : undefined
+  const { home, governance } = projectAttention(row)
+  const hasTeam = !!(
+    row?.coordinator?.coordinator
+    || row?.coordinator?.proposals?.length
+    || governance
+    || row?.work.length
+    || row?.rooms.length
+  )
+  const showWorkspace = !rail && (hasTeam || active === id)
+  if (rail && !hasSessions && !drafting && !resume) return null
+  if (!showWorkspace && !drafting && !resume && !rail) return null
+  return (
+    <div className="project-facets">
+      {showWorkspace && (
+        <>
+          <button type="button" className="project-child project-home" onClick={() => tree.open(id)}>
+            <LayoutDashboard size={14} aria-hidden="true" />
+            <span>{COPY.overview}</span>
+            {home > 0 && <small className="project-waiting">{home}</small>}
+          </button>
+          <ProjectRooms id={id} />
+          {tree.createRoom && !row?.rooms.length && (
+            <button type="button" className="project-child" onClick={() => tree.createRoom?.(id)}>
+              <MessagesSquare size={14} aria-hidden="true" />
+              <span>{COPY.newRoom}</span>
+            </button>
+          )}
+          {tree.settings && (
+            <button
+              type="button"
+              className="project-child"
+              aria-current={tree.governance === id ? 'page' : undefined}
+              aria-description={governance ? COPY.governanceAlert : undefined}
+              onClick={() => tree.open(id, undefined, 'governance')}>
+              <FolderGit2 size={14} aria-hidden="true" />
+              <span>{COPY.governance}</span>
+              {governance && <small className="project-waiting">!</small>}
+            </button>
+          )}
+        </>
+      )}
+      {(hasSessions || drafting || resume) && <div className="project-section-caption">{rail ? COPY.direct : COPY.personal}</div>}
+      {resume && <ParkedProjectDraft id={id} />}
+      {drafting && onNewIn && (
+        <button className="project-child project-draft" type="button" aria-current="page" onClick={() => onNewIn(id)}>
+          <SquarePen size={14} aria-hidden="true" />
+          <span>{COPY.draft}</span>
+        </button>
+      )}
+    </div>
+  )
+}
+
+export function ProjectChildren({ id, withRooms = true }: { id: string; withRooms?: boolean }) {
+  const { tree, row } = useProjectBranch(id)
+  const [expanded, setExpanded] = useState(false)
+  if (!tree || !row || (!(withRooms && row.rooms.length) && !row.work.length)) return null
+  const pending = row.work.find(item => item.board.group === 'attention')
+  const running = row.work.some(item => item.board.group === 'running')
+  return (
+    <div className="project-children">
+      {withRooms && <ProjectRooms id={id} />}
       {!!row.work.length && (
         <>
           <button
@@ -441,7 +584,7 @@ export function ProjectChildren({ id }: { id: string }) {
             ) : running ? (
               <FoldMark mark="running" />
             ) : null}
-            <ChevronRightGlyph size={12} aria-hidden="true" />
+            <ChevronRightGlyph className="project-fold-icon" size={12} aria-hidden="true" />
           </button>
           {expanded
             && row.work.map(item => (

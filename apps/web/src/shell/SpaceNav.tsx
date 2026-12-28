@@ -2,9 +2,10 @@ import { useApi } from '../core/hostScope.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { HistoryGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
-import { Store, Columns3, Flag } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { HistoryGlyph, InboxGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
+import { Store, UserRoundPlus, UsersRound, Settings } from 'lucide-react'
+import { BoardGlyph } from './railGlyphs.tsx'
+import { useRef, type ReactNode, type RefObject } from 'react'
 import type { AppSnapshot } from '@latch-code/protocol'
 import {
   Button,
@@ -79,6 +80,7 @@ export const WORK_NAV = defineCopy(
 )
 
 export interface WorkbenchLinks {
+  rail?: boolean
   count: number
   inbox: boolean
   openInbox: () => void
@@ -86,7 +88,6 @@ export interface WorkbenchLinks {
   start: () => void
   focus?: string | undefined
   choose: (id: string | undefined) => void
-  primaryActive: boolean
 }
 
 /** The places' names and glyphs, wherever a way to them is drawn. */
@@ -98,7 +99,7 @@ function SpaceGlyph({ space, size = 16, solid = false }: { space: Space; size?: 
 }
 
 /** The amber dot on the other place while something waits for you there. */
-const WAITS_TITLE = defineCopy<Record<Space, string>>(
+export const WAITS_TITLE = defineCopy<Record<Space, string>>(
   { code: 'Code 里有等你处理的会话', agents: '我的 Agent 里有等你处理的会话' },
   { code: 'A Code session needs you', agents: 'A session in My Agents needs you' },
 )
@@ -190,8 +191,8 @@ function capsOf(id: 'new' | 'palette' | 'view', drawer: boolean) {
   return keys ? { keys } : {}
 }
 
-/** Code's primary: 新会话, on (pressed) while the new-session page is open. */
-export function NewSessionRow({ onNew, active, drawer }: { onNew: () => void; active: boolean; drawer: boolean }) {
+/** This command always starts a direct session. The active draft is shown in its project. */
+export function NewSessionRow({ onNew, drawer }: { onNew: () => void; drawer: boolean }) {
   useShortcutBindings()
   return (
     <Button
@@ -199,7 +200,6 @@ export function NewSessionRow({ onNew, active, drawer }: { onNew: () => void; ac
       className="sidebar-nav-row"
       aria-label={SHELL_COPY.startSession}
       data-space-primary=""
-      aria-pressed={drawer ? undefined : active}
       {...capsOf('new', drawer)}
       onClick={onNew}>
       <NewSessionGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
@@ -210,13 +210,14 @@ export function NewSessionRow({ onNew, active, drawer }: { onNew: () => void; ac
 
 /**
  * 我的 Agent's primary: 新建 Agent, on (pressed) while the creation page is open. A new topic starts from the space's 总览
- * (its input addresses an Agent) or from 话题 ▾, so the same key as 新会话 opens the 总览 with the input ready.
+ * (its input addresses an Agent) or from 话题 ▾. The global new-session key stays in Code.
  */
 function NewAgentRow({
   active,
   canRun,
   offline,
   onNew,
+  rail = false,
   compact = false,
   size = 'md',
   className,
@@ -225,6 +226,7 @@ function NewAgentRow({
   canRun: boolean
   offline: boolean
   onNew: () => void
+  rail?: boolean
   /** The shut sidebar's title row, top bar, or compact sidebar action slot: an icon button. */
   compact?: boolean
   size?: 'sm' | 'md'
@@ -237,7 +239,7 @@ function NewAgentRow({
       className={className}
       data-space-primary=""
       label={SHELL_COPY.newAgent}
-      icon={PlusGlyph}
+      icon={rail ? UserRoundPlus : PlusGlyph}
       pressed={active}
       disabled={offline}
       tooltip={offline ? CONNECTION_COPY.offline : undefined}
@@ -306,53 +308,61 @@ export function NavTop({
       {!computerAtFoot && (several || remote) && (computer ? computer(computers) : <HostName name={computerName(snapshot.hostName)} />)}
       {work && (
         <>
-          <div className="sidebar-nav-line">
-            <NewSessionRow onNew={work.start} active={work.primaryActive} drawer={drawer} />
-          </div>
-          {search}
-          <div className="sidebar-nav-line">
-            <Button
-              variant="ghost"
-              className="sidebar-nav-row"
-              aria-label={WORK_NAV.inbox}
-              aria-current={work.inbox ? 'page' : undefined}
-              onClick={work.openInbox}>
-              <Flag size={16} aria-hidden="true" />
-              <span>{WORK_NAV.inbox}</span>
-              {work.count > 0 && <span className="work-inbox-count">{work.count}</span>}
-            </Button>
-            {drawer && !spaces && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
-          </div>
-          <Button
-            variant="ghost"
-            className="sidebar-nav-row"
-            aria-label={WORK_NAV.board}
-            {...capsOf('view', drawer)}
-            onClick={work.openBoard}>
-            <Columns3 size={16} aria-hidden="true" />
-            <span>{WORK_NAV.board}</span>
-          </Button>
+          {!work.rail && (
+            <>
+              <div className="sidebar-nav-line">
+                <NewSessionRow onNew={work.start} drawer={drawer} />
+              </div>
+              {search}
+              <div className="sidebar-nav-line">
+                <Button
+                  variant="ghost"
+                  className="sidebar-nav-row"
+                  aria-label={WORK_NAV.inbox}
+                  aria-current={work.inbox ? 'page' : undefined}
+                  onClick={work.openInbox}>
+                  <Icon icon={InboxGlyph} size={16} solid={work.inbox} />
+                  <span>{WORK_NAV.inbox}</span>
+                  {work.count > 0 && <span className="work-inbox-count">{work.count}</span>}
+                </Button>
+                {drawer && !spaces && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
+              </div>
+              <Button
+                variant="ghost"
+                className="sidebar-nav-row"
+                aria-label={WORK_NAV.board}
+                {...capsOf('view', drawer)}
+                onClick={work.openBoard}>
+                <Icon icon={BoardGlyph} size={16} />
+                <span>{WORK_NAV.board}</span>
+              </Button>
+            </>
+          )}
           {several && computers && (
             <div className="sidebar-computer-choices" role="group" aria-label={WORK_NAV.computers}>
               <button type="button" aria-pressed={!work.focus} onClick={() => work.choose(undefined)}>
                 {WORK_NAV.all}
               </button>
-              {computers.computers.map(c => (
-                <button
-                  type="button"
-                  key={c.hostId}
-                  aria-pressed={work.focus === c.hostId}
-                  onClick={() => work.choose(c.hostId)}
-                  title={c.name + ' · ' + (c.state === 'online' ? WORK_NAV.online : WORK_NAV.offline)}>
-                  <span className="sidebar-host-dot" data-live={c.state === 'online' ? '' : undefined} />
-                  <span>{c.local ? WORK_NAV.here : c.name}</span>
-                </button>
-              ))}
+              {computers.computers.map(c => {
+                const statusLabel = c.name + ' · ' + (c.state === 'online' ? WORK_NAV.online : WORK_NAV.offline)
+                return (
+                  <Tooltip key={c.hostId} content={statusLabel}>
+                    <button
+                      type="button"
+                      aria-pressed={work.focus === c.hostId}
+                      aria-description={statusLabel}
+                      onClick={() => work.choose(c.hostId)}>
+                      <span className="sidebar-host-dot" data-live={c.state === 'online' ? '' : undefined} />
+                      <span>{c.local ? WORK_NAV.here : c.name}</span>
+                    </button>
+                  </Tooltip>
+                )
+              })}
             </div>
           )}
         </>
       )}
-      {spaces && (
+      {spaces && !work?.rail && (
         <div className="sidebar-nav-line">
           <SpaceSwitch {...spaces} />
           {drawer && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
@@ -363,14 +373,16 @@ export function NavTop({
   )
 }
 
-/** Keep list-specific destinations together, outside the shared switch and its scrollable results. */
+/** Keep list-specific destinations together with readable labels, outside the scrollable results. */
 export function SidebarTools({
+  railList = false,
   links,
   hasSpaces,
   primary,
   drawer,
   onClose,
   search,
+  externalMoreRef,
 }: {
   links: SidebarLinks | undefined
   hasSpaces: boolean
@@ -378,23 +390,58 @@ export function SidebarTools({
   drawer?: boolean
   onClose?: (() => void) | undefined
   search?: ReactNode
+  /** Drawn at the head of `.sidebar-body` beside the desktop rail (`More` lives on the rail itself). */
+  railList?: boolean
+  externalMoreRef?: RefObject<SidebarMoreHandle | null> | undefined
 }) {
   useLocale()
   const { overview, nav } = links ?? {}
-  const moreRef = useRef<SidebarMoreHandle>(null)
+  const ownMoreRef = useRef<SidebarMoreHandle>(null)
+  const moreRef = externalMoreRef ?? ownMoreRef
   const compact = !search
-  if (compact && !overview && !nav?.available.length) return null
+  const pinned = nav?.pinned ?? []
+  if (railList && !overview && pinned.length === 0) return null
+  if (compact && !railList && !overview && !nav?.available.length) return null
+  const renderPins = () =>
+    pinned.map(item => (
+      <Button
+        key={item.id}
+        variant="ghost"
+        className="sidebar-nav-row"
+        aria-current={item.active ? 'page' : undefined}
+        aria-label={item.label}
+        data-marketplace-nav={item.marketplace ? '' : undefined}
+        onClick={item.onSelect}
+        onContextMenu={event => {
+          event.preventDefault()
+          moreRef.current?.openCustomize(item.id)
+        }}
+        onKeyDown={event => {
+          if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+          event.preventDefault()
+          moreRef.current?.openCustomize(item.id)
+        }}>
+        <Icon icon={item.icon} size={16} />
+        <span>{item.label}</span>
+      </Button>
+    ))
   return (
     <div
-      className={compact ? 'sidebar-quick' : 'sidebar-normal'}
-      data-custom={nav?.pinned.length && nav.pinned.length > 1 ? '' : undefined}>
+      className={compact ? (railList ? 'sidebar-quick sidebar-space-tools' : 'sidebar-quick') : 'sidebar-normal'}
+      data-custom={compact && pinned.length > 1 ? '' : undefined}>
       {overview ? (
         <div className="sidebar-nav-line sidebar-agent-actions">
-          <Button variant="ghost" className="sidebar-nav-row" data-space-primary="" aria-pressed={overview.active} onClick={overview.open}>
+          <Button
+            variant="ghost"
+            className="sidebar-nav-row"
+            data-space-primary=""
+            aria-label={SHELL_COPY.overview}
+            aria-pressed={overview.active}
+            onClick={overview.open}>
             <Icon icon={OverviewGlyph} size={16} />
             <span>{SHELL_COPY.overview}</span>
           </Button>
-          {!compact && primary}
+          {(!compact || railList || pinned.length > 1) && primary}
         </div>
       ) : compact ? null : (
         <div className="sidebar-nav-line">
@@ -403,30 +450,19 @@ export function SidebarTools({
         </div>
       )}
       {search}
-      {nav?.pinned.map(item => (
-        <Button
-          key={item.id}
-          variant="ghost"
-          className="sidebar-nav-row"
-          aria-current={item.active ? 'page' : undefined}
-          title={item.label}
-          data-marketplace-nav={item.marketplace ? '' : undefined}
-          onClick={item.onSelect}
-          onContextMenu={event => {
-            event.preventDefault()
-            moreRef.current?.openCustomize(item.id)
-          }}
-          onKeyDown={event => {
-            if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
-            event.preventDefault()
-            moreRef.current?.openCustomize(item.id)
-          }}>
-          <Icon icon={item.icon} size={16} />
-          <span>{item.label}</span>
-        </Button>
-      ))}
-      {compact && overview && primary}
-      {nav && nav.available.length > 0 && <SidebarMore ref={moreRef} nav={nav} showSpaceName={hasSpaces} />}
+      {railList ? (
+        pinned.length > 0 && (
+          <div className="sidebar-space-pins" data-grid={pinned.length > 1 ? '' : undefined}>
+            {renderPins()}
+          </div>
+        )
+      ) : (
+        <>
+          {renderPins()}
+          {compact && pinned.length <= 1 && overview && primary}
+          {nav && nav.available.length > 0 && <SidebarMore ref={ownMoreRef} nav={nav} showSpaceName={hasSpaces} />}
+        </>
+      )}
     </div>
   )
 }
@@ -443,11 +479,11 @@ export function connectionTrouble(
 }
 
 /**
- * The foot, shared by both places and always in reach: one row of icons. At the left 设置 (an amber or red dot while
- * the Mac cannot be reached as it should, the sentence on hover), 额度与用量 and 应用 where plugin pages are applied;
- * the keep-awake mark after them; 检查更新 at the right end.
+ * Global tools stay at the bottom of the rail on desktop, or in a row on classic and tablet layouts.
+ * The settings button carries connection trouble and comes last on the rail, including in keyboard order.
  */
 export function NavFoot({
+  rail = false,
   apps,
   quota,
   settings,
@@ -459,40 +495,51 @@ export function NavFoot({
   quota?: ReactNode
   settings?: (() => void) | undefined
   trouble: { tone: 'warn' | 'error'; text: string } | null
+  rail?: boolean
   awake?: ReactNode
   update?: ReactNode
 }) {
   useShortcutBindings()
   const keys = shortcutKeys('settings', currentShell() !== null) ?? undefined
+  const tipSide = rail ? ('right' as const) : undefined
+  const preferences = settings ? (
+    <IconButton
+      label={SHELL_COPY.settings}
+      data-testid="open-settings"
+      icon={rail ? Settings : SettingsGlyph}
+      tipSide={tipSide}
+      shortcut={keys}
+      onClick={settings}
+      {...(trouble
+        ? { tooltip: `${SHELL_COPY.settings} · ${trouble.text}`, badge: <span className="icon-dot" data-tone={trouble.tone} /> }
+        : {})}
+    />
+  ) : (
+    trouble && (
+      <Tooltip side={tipSide} content={trouble.text} describe={false}>
+        <span className="icon-dot" data-tone={trouble.tone} role="status" tabIndex={0}>
+          <span className="sr-only">{trouble.text}</span>
+        </span>
+      </Tooltip>
+    )
+  )
   return (
     <nav className="sidebar-foot" aria-label={SHELL_COPY.navigation}>
-      {settings ? (
-        <IconButton
-          label={SHELL_COPY.settings}
-          data-testid="open-settings"
-          icon={SettingsGlyph}
-          shortcut={keys}
-          onClick={settings}
-          {...(trouble
-            ? { tooltip: `${SHELL_COPY.settings} · ${trouble.text}`, badge: <span className="icon-dot" data-tone={trouble.tone} /> }
-            : {})}
-        />
-      ) : (
-        trouble && (
-          <Tooltip content={trouble.text} describe={false}>
-            <span className="icon-dot" data-tone={trouble.tone} role="status" tabIndex={0}>
-              <span className="sr-only">{trouble.text}</span>
-            </span>
-          </Tooltip>
-        )
-      )}
+      {!rail && preferences}
       {quota}
       {apps && (
-        <IconButton label={SHELL_COPY.apps} icon={PluginsGlyph} aria-current={apps.current ? 'page' : undefined} onClick={apps.onOpen} />
+        <IconButton
+          label={SHELL_COPY.apps}
+          icon={PluginsGlyph}
+          tipSide={tipSide}
+          aria-current={apps.current ? 'page' : undefined}
+          onClick={apps.onOpen}
+        />
       )}
       {awake}
-      <span className="sidebar-foot-spacer" />
+      {!rail && <span className="sidebar-foot-spacer" />}
       {update}
+      {rail && preferences}
     </nav>
   )
 }
@@ -532,6 +579,7 @@ export function ShellNewAgent({
   const active = stagedRemote ? false : shell.route.entry === 'agents' && shell.route.myAgent?.id === 'new'
   return (
     <NewAgentRow
+      rail={shell.workbenchRail}
       active={active}
       canRun={canRun}
       offline={offline}
@@ -612,7 +660,7 @@ export function shellSidebarLinks(shell: ShellState, lens?: Space) {
       ? {
           id: 'teams',
           label: SHELL_COPY.teamPresets,
-          icon: AgentsGlyph,
+          icon: shell.workbenchRail ? UsersRound : AgentsGlyph,
           active: !shell.marketplace && shell.settings?.section === 'teams',
           onSelect: () => {
             shell.openSettings('teams')

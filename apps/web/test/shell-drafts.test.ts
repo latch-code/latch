@@ -193,6 +193,11 @@ async function mountApp(tasks: TaskSummary[], selected: string, options?: { agen
   await settle()
   return {
     host,
+    refresh: async () => {
+      const { instanceId, revision } = host.snapshot
+      await act(async () => handlers?.onEvent({ event: 'refresh', data: JSON.stringify({ type: 'refresh', instanceId, revision }) }))
+      await settle()
+    },
     resync: async () => {
       await act(async () => handlers?.onOpen())
       await settle()
@@ -247,6 +252,79 @@ it("keeps each session's draft through a switch, and stores each under its own s
   expect(Object.values(drafts).filter(draft => draft.text.includes('给会话'))).toHaveLength(2)
 })
 
+it('skips a removed visit and the duplicate page behind it when going back and forward', async () => {
+  wideViewport()
+  const { host, refresh } = await mountApp([summary('s1'), summary('s2'), summary('s3')], 's1')
+  await type('first')
+  await open('s2')
+  await type('second')
+  await open('s3')
+  await open('s2')
+  host.snapshot = { ...snapshotOf([summary('s1'), summary('s2'), summary('s3', { archived: true })]), revision: 2 }
+  await refresh()
+  expect(container!.querySelector('.session-item-main[data-task-id="s3"]')).toBeNull()
+  expect(editor().state.doc.toString()).toBe('second')
+  const controls = () => container!.querySelectorAll<HTMLButtonElement>('.work-travel button')
+  const travel = async (index: number) => {
+    const action = controls()[index]
+    expect(action?.getAttribute('aria-disabled')).toBeNull()
+    await act(async () => action!.click())
+    await settle()
+  }
+  await travel(0)
+  expect(container!.querySelector('.session-item-main[aria-current="page"]')?.getAttribute('data-task-id')).toBe('s1')
+  expect(editor().state.doc.toString()).toBe('first')
+  await travel(1)
+  expect(editor().state.doc.toString()).toBe('second')
+  expect(controls()[1]?.getAttribute('aria-disabled')).toBe('true')
+})
+
+it('keeps the open session and each project’s direct draft separate when explicitly switching starts', async () => {
+  wideViewport()
+  const { host, resync } = await mountApp([summary('s1')], 's1')
+  const catalog = host.snapshot.catalog!
+  host.snapshot = {
+    ...host.snapshot,
+    revision: 2,
+    catalog: {
+      ...catalog,
+      projectFolders: { max: 8 },
+      workspaces: [...catalog.workspaces, { id: 'alpha', name: 'Alpha', path: '/alpha' }, { id: 'beta', name: 'Beta', path: '/beta' }],
+    },
+  }
+  await resync()
+  await type('Open conversation')
+  const click = async (selector: string) => {
+    const button = container!.querySelector<HTMLButtonElement>(selector)
+    expect(button, selector).not.toBeNull()
+    await act(async () => button!.click())
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+  }
+  const home = () => EditorView.findFromDOM(container!.querySelector<HTMLElement>('.workbench-home .cm-content')!)!
+  const write = async (text: string) => {
+    expect(home().state.doc.toString()).toBe('')
+    await act(async () => home().dispatch({ changes: { from: 0, insert: text } }))
+  }
+  await click('.project-open[aria-label$="Alpha"]')
+  await write('First draft')
+  await click('.project-open[aria-label$="Beta"]')
+  expect(container!.querySelectorAll('.pj-direct .pj-empty button')).toHaveLength(2)
+  await click('.pj-direct .pj-empty button')
+  await write('Second draft')
+  expect(container!.querySelectorAll('.sidebar [aria-current="page"]')).toHaveLength(1)
+  expect(container!.querySelector('.sidebar .project-draft[aria-current="page"]')).not.toBeNull()
+  const parked = '.project-draft:not([aria-current])'
+  await click(parked)
+  expect(home().state.doc.toString()).toBe('First draft')
+  expect(storedDrafts()['']).toMatchObject({ text: 'First draft', workspaceId: 'alpha' })
+  await click(parked)
+  expect(home().state.doc.toString()).toBe('Second draft')
+  expect(storedDrafts()['']).toMatchObject({ text: 'Second draft', workspaceId: 'beta' })
+  await open('s1')
+  expect(editor().state.doc.toString()).toBe('Open conversation')
+})
+
 it("drops a private session's draft from storage once the device may no longer see private data", async () => {
   const { host, resync } = await mountApp([summary('s1'), summary('p1', { agentPrivate: true })], 'p1')
   await type('私密的草稿')
@@ -284,6 +362,8 @@ it('switches the sidebar list without opening the Agent overview or replacing th
 
 it('renders the title, sidebar and conversation only once per local Code and Agent switch', async () => {
   wideViewport()
+  // Keyboard navigation focuses the rail's primary action, whose tooltip uses the native Popover API.
+  if (!('showPopover' in HTMLElement.prototype)) Object.assign(HTMLElement.prototype, { showPopover: vi.fn(), hidePopover: vi.fn() })
   await mountApp([summary('s1')], 's1', { agents: true })
   expect(overview()).toBeNull()
   for (const index of [1, 0, 1]) {

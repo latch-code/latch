@@ -5,12 +5,22 @@ import { defineCopy } from '../core/i18n.ts'
 import { currentShell } from '../core/shell.ts'
 import { ShortcutCaps } from '../settings/shortcutCaps.tsx'
 import { shortcutRows } from '../workbenchShortcuts.ts'
-import { useCoarsePointer } from '../breakpoints.ts'
+import { useCoarsePointer, useViewport } from '../breakpoints.ts'
 import { usePreferences } from '../preferences.ts'
 
 const OVERLAY_COPY = defineCopy(
-  { title: '快捷键', close: '关闭', settingsLink: '设置 › 快捷键', search: '搜索快捷键', none: '没有匹配的快捷键' },
   {
+    recent: '最近访问',
+    focus: '在各区域间切换焦点',
+    title: '快捷键',
+    close: '关闭',
+    settingsLink: '设置 › 快捷键',
+    search: '搜索快捷键',
+    none: '没有匹配的快捷键',
+  },
+  {
+    recent: 'Recent visits',
+    focus: 'Cycle workspace focus',
     title: 'Keyboard shortcuts',
     close: 'Close',
     settingsLink: 'Settings › Shortcuts',
@@ -28,23 +38,27 @@ export function ShortcutsOverlay({
   onClose,
   onSettings,
   spaces = true,
-  delegate = true,
 }: {
   onClose: () => void
   onSettings?: (() => void) | undefined
   /** The Host has 我的 Agent: the keys between the two places do something. */
   spaces?: boolean
-  /** This device can delegate (it runs sessions and reads Agents): ⌘N is also 委托 in 我的 Agent. */
-  delegate?: boolean
 }) {
   useShortcutBindings()
-  const { followUpDefault, sendKey } = usePreferences()
+  const { followUpDefault, sendKey, classicNavigation } = usePreferences()
   const coarse = useCoarsePointer()
+  const viewport = useViewport()
   const [query, setQuery] = useState('')
   const needle = query.trim().toLocaleLowerCase()
-  const rows = shortcutRows(currentShell() !== null, undefined, { spaces, delegate, followUpDefault, sendKey, coarse }).filter(row =>
-    `${row.label} ${row.keys}`.toLocaleLowerCase().includes(needle),
-  )
+  const rows = [
+    ...shortcutRows(currentShell() !== null, undefined, { spaces, followUpDefault, sendKey, coarse }),
+    ...(!classicNavigation && viewport === 'desktop'
+      ? [
+          { id: 'recent-visits', label: OVERLAY_COPY.recent, keys: currentShell() ? '⌥⇧H' : 'Alt Shift H' },
+          { id: 'cycle-areas', label: OVERLAY_COPY.focus, keys: 'F6' },
+        ]
+      : []),
+  ].filter(row => `${row.label} ${row.keys}`.toLocaleLowerCase().includes(needle))
   const half = Math.ceil(rows.length / 2)
   const columns = [rows.slice(0, half), rows.slice(half)].filter(column => column.length)
   return (

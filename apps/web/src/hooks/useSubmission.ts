@@ -146,6 +146,7 @@ export interface StartDisplay {
 }
 
 export interface SubmitOriginTarget {
+  stay?: true
   selectedId: string | null
   prompt: string
   conversationRefIds?: string[]
@@ -428,6 +429,32 @@ export function useSubmission({
   const setWorktree = (start: WorktreeStart | undefined) => {
     setWorktreePicked({ projectId: choice.workspaceId, start: start ?? null })
   }
+  // A parked direct start keeps its own transient picks. Only the usual device preferences survive a reload.
+  const parkedPicks = useRef(new Map<string, { stored: typeof stored; draft: typeof draftPick; tree: typeof worktreePicked }>())
+  useLayoutEffect(() => {
+    parkedPicks.current.clear()
+  }, [pendingKey, snapshot.device.dataScope, snapshot.device.scopes.includes('view'), snapshot.device.scopes.includes('run')])
+  const canSwitchStart = () =>
+    !itemRef.current
+    && !stayRef.current
+    && !fork
+    && !creating
+    && !sendingTargetsRef.current.has('new')
+    && !heldByTargetRef.current.has('new')
+  const switchStart = (current: string, next: string, parked: string[]) => {
+    const picks = parkedPicks.current
+    const restored = picks.get(next)
+    for (const id of picks.keys()) if (!parked.includes(id)) picks.delete(id)
+    if (parked.includes(current)) picks.set(current, { stored, draft: draftPick, tree: worktreePicked })
+    const prior = restored ? restored.stored : stored
+    const updated = { ...prior, workspaceId: next, projectSkipped: next === 'default' }
+    setStored(updated)
+    writeChoice(api, deviceId, { ...updated, mode: updated.mode ?? remembered.mode })
+    setDraftPick(restored?.draft ?? null)
+    setWorktreePicked(restored?.tree ?? null)
+    setError('', 'new')
+  }
+
   /** Sessions whose next prompt starts a new context, as chosen on this device; nothing is sent until that prompt. */
   const [clearing, setClearing] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -789,7 +816,7 @@ export function useSubmission({
       epoch: destination.current.epoch,
       // After a reload only the stored submission says where it came from.
       consumedDraft: earlier?.consumedDraft ?? (resend === undefined && fromInput(submission)),
-      stay: earlier?.stay ?? submission.stay === true,
+      stay: earlier?.stay ?? (originTarget?.stay === true || submission.stay === true),
     }
     if (earlier && !storedOwnsInput(submission, destination.current.selectedId, destination.current.creating)) origin.epoch = earlier.epoch
     requestOrigins.current.set(submission.requestId, origin)
@@ -1156,8 +1183,11 @@ export function useSubmission({
     /** What a fork's draft could not take from its source as it was. */
     forkMissed: forked?.missed ?? [],
     updateChoice,
+    canSwitchStart,
+    switchStart,
     /** The pin just moved, so a pick made before that says nothing about the new one. */
     forgetDraftPick: () => {
+      for (const value of parkedPicks.current.values()) value.draft = null
       setDraftPick(null)
     },
     submit,
@@ -1167,6 +1197,12 @@ export function useSubmission({
     setItem,
     /** A prompt for the open session that never sat in the input, through the same path; `queue` while it runs. */
     send: (prompt: Pick<PendingSubmission, 'prompt' | 'teamRequest'>, followUp?: 'queue') => submit(undefined, prompt, followUp),
+    // Do not take the main composer's draft, one-shot model or context choices from a side conversation.
+    hasNextChoice: (id: string) => !!overrides[id] || clearing.has(id),
+    sendFromAside: (id: string, prompt: string) =>
+      isTargetBusy(`session:${id}`) || overrides[id] || clearing.has(id)
+        ? Promise.resolve(false)
+        : submit(undefined, { prompt }, undefined, undefined, undefined, false, undefined, { selectedId: id, prompt, stay: true }),
     /** The open session's next prompt starts a new context. */
     clearing: selectedId !== null && clearing.has(selectedId),
     setClearing: (sessionId: string, on: boolean) =>

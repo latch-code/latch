@@ -71,6 +71,7 @@ import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl, type Marketpla
 import { conversationShown } from '../composer/useArmed.ts'
 import {
   RIGHT_PANEL_DEFAULT,
+  QUICK_CHAT_WIDTH,
   RIGHT_PANEL_MIN,
   AGENT_PANEL_MIN,
   CONVERSATION_MIN,
@@ -209,6 +210,9 @@ const COPY = defineCopy(
     backToWorkspace: (name: string) => '返回项目「' + name + '」',
     roomUnavailable: '聊天室已不可用，请刷新列表。',
     originalDraft: '已打开原草稿，项目保持不变。需要换项目时，请在输入框上方选择。',
+    blockedSwitch: '已保留原草稿。请先处理附件、引用或待确认的提交，再切换草稿。',
+    unassignedSwitch: '请先为当前草稿选择项目、发送或清空后，再切换项目草稿。',
+    draftConflict: '此项目已有草稿。请从项目下的「新会话草稿」继续编辑。',
     projectRemoved: '原项目已移除，请重新选择项目。',
     noRunHere: '这台电脑未授予运行权限。请切换电脑或在设备设置中调整权限。',
     agentsWithheld: (computer: string) => `${computer} 的 Agent 已不可见`,
@@ -233,6 +237,9 @@ const COPY = defineCopy(
   {
     backToWorkspace: (name: string) => 'Back to ' + name,
     originalDraft: 'Opened the existing draft in its original project. Use the picker above the input to change the project.',
+    blockedSwitch: 'Your draft is unchanged. Resolve attachments, references or pending submissions before switching drafts.',
+    unassignedSwitch: 'Choose a project for the current draft, send it or clear it before switching drafts.',
+    draftConflict: 'This project already has a draft. Choose “New session draft” under the project to resume it.',
     projectRemoved: 'The project was removed. Choose a project to continue.',
     missingFolder: 'Can’t find the selected project’s folder',
     sshToolsFailed: 'Could not open SSH terminal and ports. Check the connection and project access in Computers.',
@@ -701,7 +708,9 @@ export function useShellLayout({
   const drawerMode = !layer && usesDrawer(viewport)
   // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
   const sidebarColumn = !layer && (viewport === 'laptop' || viewport === 'desktop')
-  const windowWidth = useWindowWidth()
+  const workbenchRail = sidebarColumn && !preferences.classicNavigation
+  const railWidth = workbenchRail ? 50 : 0
+  const windowWidth = useWindowWidth() - (workbenchRail && !remoteStageActive && !board ? 8 : 0)
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
   const [sidebarDrag, setSidebarDrag] = useState<{ collapsed: boolean } | null>(null)
@@ -1271,7 +1280,7 @@ export function useShellLayout({
       ? sidebarWidth
       : viewport === 'tablet'
         ? TABLET_RAIL
-        : 0
+        : railWidth
   const homeInspector = hasStart && !phone && canBrowseDraftFiles && !pageUnderMarket.projectId && !pageUnderMarket.inbox
   const homeInspectorOpen = homeInspector && draftFilesOpen
   const showingChanges = panelSelected === 'changes'
@@ -1351,8 +1360,10 @@ export function useShellLayout({
       : placement !== null && placement.kind !== 'page'
         ? placement.width
         : RIGHT_PANEL_DEFAULT
+  const [quickChatDocked, setQuickChatDocked] = useState(false)
+  const panelInset = panelLeft + (quickChatDocked && route.entry === 'sessions' ? QUICK_CHAT_WIDTH : 0)
   // Beside the conversation the panel widens only as far as the conversation keeps its minimum.
-  const inspectorMax = rightPanelMax(windowWidth, panelLeft, inspectorMin)
+  const inspectorMax = rightPanelMax(windowWidth, panelInset, inspectorMin)
   const drawer = useDrawer({
     enabled: drawerMode && !board,
     navigation,
@@ -1363,7 +1374,7 @@ export function useShellLayout({
       { ref: terminalDock, base: !terminalOpen || board || marketplace },
       { ref: marketFocus, base: !marketplace },
     ],
-    shut: sidebarCollapsed || board,
+    shut: (sidebarCollapsed && !workbenchRail) || board,
   })
   useLayoutEffect(() => {
     const id = route.projectId
@@ -1501,25 +1512,36 @@ export function useShellLayout({
     onOpen: openFile,
     onOffer: offerFile,
   })
+  const restoreOrChooseProject = (workspaceId: string, explicit = true) => {
+    if (!session.sessionDrafts.current.parkedProjects().includes(workspaceId)) {
+      submission.updateChoice({ workspaceId, ...(explicit ? { projectSkipped: workspaceId === 'default' } : {}) })
+      return
+    }
+    if (session.hasStartDraft()) setToast({ text: COPY.draftConflict, tone: 'error' })
+    else if (!session.switchProjectDraft(workspaceId)) setToast({ text: COPY.blockedSwitch, tone: 'error' })
+  }
+
   /**
    * 新会话 is the home with its input focused. It starts where the person is: in the open session's project, else as last
    * chosen. Without an intent the open session stays open under the home, with its draft, attachments and reading
    * position; an explicit action (a fork, a continuation) lets go of it and may replace the home's draft atomically.
    */
-  const startNewDraft = (intent?: SessionSelectionIntent, afterSelect?: () => void) => {
+  const startNewDraft = (intent?: SessionSelectionIntent, afterSelect?: () => void, targetProject?: string) => {
     if (remoteStageActive) returnToLocalStage()
     // A creator's private folder is only for authoring; the ordinary draft keeps the project the person picked.
     const project =
-      !intent && routeRef.current.projectId && !session.homeComposerState.newChoicesLocked
+      targetProject
+      ?? (!intent && routeRef.current.projectId && !session.homeComposerState.newChoicesLocked
         ? routeRef.current.projectId
         : session.inputId === null || summary?.pluginCreation
           ? undefined
-          : projectFor(catalog, summary)
+          : projectFor(catalog, summary))
     const keepDraft = !intent && session.hasStartDraft()
     const arrived = () => {
       if (!keepDraft) {
         submission.setFork(null)
-        if (project) submission.updateChoice({ workspaceId: project })
+        if (project && intent) submission.updateChoice({ workspaceId: project })
+        else if (project && !session.homeComposerState.newChoicesLocked) restoreOrChooseProject(project, !!targetProject)
       }
       afterSelect?.()
       focusNextFrame(homeComposerRef)
@@ -1545,7 +1567,11 @@ export function useShellLayout({
     arrived()
   }
   /** 新会话: the start screen's input. Under 看板 it moves 对话 there without showing it (看板's 新建 hosts that input). */
-  const startNew = useStableCallback(() => startNewDraft())
+  const startNew = useStableCallback(() => {
+    const project = routeRef.current.projectId
+    if (project && project !== choice.workspaceId && session.hasStartDraft() && session.canSwitchDraft()) openProjectDraft(project)
+    else startNewDraft()
+  })
   /**
    * 新会话 as the window's sidebar and rail offer it: on the computer in front, as its key does. A computer that lets
    * this Mac only look starts none; the session is then this Mac's.
@@ -1962,7 +1988,7 @@ export function useShellLayout({
     })
   }
   /**
-   * The key of 新会话 in 我的 Agent: the chat of the Agent last spoken with, its input ready. Its chat opens as any opening
+   * The explicit chat command opens the Agent last spoken with, its input ready. Its chat opens as any opening
    * of it does, a new one or the one the Host keeps. With no Agent yet it opens the creation page.
    */
   const delegate = () => {
@@ -2456,6 +2482,7 @@ export function useShellLayout({
   const openApp = useStableCallback((target?: AppTarget) => {
     returnToLocalStage()
     drawer.setOpen(false)
+    if (workbenchRail && preferences.sidebar.collapsed) setPreference('sidebar', { ...preferences.sidebar, collapsed: false })
     setRoute({ entry: 'apps', ...(target ? { app: target } : {}) })
   })
   const openCreator = (seed = '') => {
@@ -2753,7 +2780,7 @@ export function useShellLayout({
   const closeProjectBrowser = useCallback(() => setProjectBrowserOpen(false), [])
   /** A project or 不选项目 from the list: the person was on their way to sending, so the input takes the keys again. */
   const chooseProject = (workspaceId: string) => {
-    submission.updateChoice({ workspaceId, projectSkipped: workspaceId === 'default' })
+    restoreOrChooseProject(workspaceId)
     requestAnimationFrame(() => (route.start ? homeComposerRef : composerRef).current?.focus())
   }
   const folders = shellFolders(api)
@@ -3700,9 +3727,8 @@ export function useShellLayout({
       // 看板 starts a session from its own 新建, which holds the one new-session input while it is open.
       if (board) askBoardNew()
       else if (computerFocus) startOnStage()
-      else if (routeRef.current.projectId) startInProject(routeRef.current.projectId)
+      else if (routeRef.current.projectId) startNew()
       else if (routeRef.current.inbox) startNew()
-      else if (space === 'agents') delegate()
       else if (routeRef.current.entry === 'sessions' && routeRef.current.start) {
         returnToLocalStage()
         drawer.setOpen(false)
@@ -4378,35 +4404,93 @@ export function useShellLayout({
   const startProjectId = choice.workspaceId ?? catalog?.defaults.workspaceId ?? 'default'
   const startInProject = useStableCallback((workspaceId: string) => {
     const held = session.hasStartDraft()
-    startNew()
+    startNewDraft(undefined, undefined, workspaceId)
     if (!routeRef.current.start || routeRef.current.projectId || routeRef.current.inbox) return
     if (held || session.homeComposerState.newChoicesLocked) {
       if (workspaceId !== startProjectId || session.creator || submission.fork) setToast({ text: COPY.originalDraft, tone: 'ok' })
       return
     }
-    submission.updateChoice({ workspaceId, projectSkipped: workspaceId === 'default' })
+  })
+  // Invoked by an explicit "keep & switch" action or a parked draft row. The quick-start '+' still protects the active target.
+  const openProjectDraft = useStableCallback((workspaceId: string) => {
+    const unassignedOnly =
+      canStart
+      && !session.canSwitchDraft()
+      && (!choice.workspaceId || choice.workspaceId === 'default')
+      && session.hasStartDraft()
+      && !session.creator
+      && !submission.fork
+    if (!canStart || !session.canSwitchDraft()) {
+      setToast({ text: unassignedOnly ? COPY.unassignedSwitch : COPY.blockedSwitch, tone: 'error' })
+      return
+    }
+    if (remoteStageActive) returnToLocalStage()
+    if (!routeRef.current.start) {
+      setRoute({ entry: 'sessions', start: true })
+      if (!routeRef.current.start) return
+    }
+    if (!session.switchProjectDraft(workspaceId)) {
+      setToast({ text: COPY.blockedSwitch, tone: 'error' })
+      return
+    }
+    showHome()
   })
   const startUnassigned = useStableCallback(() => startInProject('default'))
-  const showProject = useStableCallback((id: string, itemId?: string, withSettings?: boolean) => {
-    if (!catalog?.workspaces.some(w => w.id === id && w.id !== 'default')) return
-    if (remoteStageActive) returnToLocalStage()
-    drawer.setOpen(false)
-    closeSettings()
-    setProfile(null)
-    leaveBoard()
-    setRoute({
-      entry: 'sessions',
-      start: true,
-      projectId: id,
-      ...(itemId ? { projectItemId: itemId } : {}),
-      ...(withSettings ? { projectSettings: true } : {}),
-    })
-    if (routeRef.current.projectId !== id) return
-    setWorkspaceVisit(undefined)
-    // Viewing the lead's discussion must not reconfigure a dormant Code composer or probe its attachment support.
-    if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) return
-    if (!session.hasStartDraft() && !session.homeComposerState.newChoicesLocked) submission.updateChoice({ workspaceId: id })
-  })
+  const deferredProjectChoice = useRef<string | undefined>(undefined)
+  const showProject = useStableCallback(
+    (id: string, itemId?: string, withSettings?: boolean | 'governance', projectSkillAgentId?: string) => {
+      if (!catalog?.workspaces.some(w => w.id === id && w.id !== 'default')) return
+      if (remoteStageActive) returnToLocalStage()
+      drawer.setOpen(false)
+      closeSettings()
+      setProfile(null)
+      leaveBoard()
+      setRoute({
+        entry: 'sessions',
+        start: true,
+        projectId: id,
+        ...(itemId ? { projectItemId: itemId } : {}),
+        ...(withSettings ? { projectSettings: withSettings } : {}),
+        ...(withSettings === 'governance' && projectSkillAgentId ? { projectSkillAgentId } : {}),
+      })
+      if (routeRef.current.projectId !== id) return
+      setWorkspaceVisit(undefined)
+      // Viewing the lead's discussion must not reconfigure a dormant Code composer or probe its attachment support.
+      if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) {
+        deferredProjectChoice.current = undefined
+        return
+      }
+      if (!session.hasStartDraft() && !session.homeComposerState.newChoicesLocked) {
+        deferredProjectChoice.current = undefined
+        restoreOrChooseProject(id)
+      } else if (session.homeComposerState.newChoicesLocked) {
+        deferredProjectChoice.current = id
+      }
+    },
+  )
+  useLayoutEffect(() => {
+    const id = deferredProjectChoice.current
+    if (!id) return
+    if (route.entry !== 'sessions' || !route.start || route.projectId !== id) {
+      deferredProjectChoice.current = undefined
+      return
+    }
+    if (snapshot.projectCoordinators?.some(p => p.projectId === id && p.coordinator)) {
+      deferredProjectChoice.current = undefined
+      return
+    }
+    if (!session.homeComposerState.newChoicesLocked) {
+      deferredProjectChoice.current = undefined
+      if (!session.hasStartDraft() && choice.workspaceId !== id) restoreOrChooseProject(id)
+    }
+  }, [
+    route.entry,
+    route.start,
+    route.projectId,
+    choice.workspaceId,
+    snapshot.projectCoordinators,
+    session.homeComposerState.newChoicesLocked,
+  ])
   const promoteProjectSession = useStableCallback((taskId: string, itemId: string) => {
     const id = routeRef.current.projectId
     if (!id) return
@@ -4873,6 +4957,8 @@ export function useShellLayout({
     ...computers,
     returnToLocalStage,
     sidebarColumn,
+    workbenchRail,
+    railWidth,
     sidebarToggle,
     tabletRail,
     resetInspector,
@@ -5184,6 +5270,7 @@ export function useShellLayout({
     canAddComputer,
     inspectorBeside,
     setInlinePanel,
+    inlinePanelWidth: inlinePanel?.width ?? 0,
     sidebarLimit,
     sidebarWidth,
     liveSidebarWidth: sidebarDragWidthRef.current ?? sidebarWidth,
@@ -5225,10 +5312,13 @@ export function useShellLayout({
     handoffs,
     canStart,
     startIn,
+    openProjectDraft,
     showProject,
     showRemoteProject,
     promoteProjectSession,
     panelLeft,
+    panelInset,
+    setQuickChatDocked,
     setReadingProject,
     connectionProblem,
     /** The connection as the page's indicators draw it (`useGrace`); writes and waits go by `connection`. */

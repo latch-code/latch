@@ -1,0 +1,524 @@
+/* The rail lives inside the existing sidebar track. Its width never animates with the list. */
+.v3-frame {
+  --rail-size: 50px;
+  --stage-gutter: var(--sp-8);
+}
+.v3-frame:not([data-view='board'], [data-remote-stage]) {
+  padding-block-start: var(--stage-gutter);
+  padding-block-end: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter));
+  padding-inline-end: var(--stage-gutter);
+}
+.v3-frame[data-lights]:not([data-view='board'], [data-remote-stage]) {
+  padding-block-start: 0;
+}
+.v3-frame:not([data-view='board'], [data-remote-stage])::after {
+  content: '';
+  position: absolute;
+  inset: var(--stage-gutter) var(--stage-gutter) calc(var(--workbench-connection-height, 0px) + var(--stage-gutter)) var(--sidebar-width);
+  z-index: 5;
+  pointer-events: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  box-shadow: 0 0 0 var(--stage-gutter) var(--sidebar);
+}
+.v3-frame[data-lights][data-sidebar='collapsed']:not([data-view='board'], [data-remote-stage])::after {
+  top: calc(var(--lights-line, 27px) * 2);
+}
+.v3-frame[data-inspector='open']:not([data-view='board'], [data-remote-stage], [data-quick-chat]) > .inspector-resize {
+  right: calc(var(--inspector-width) + var(--stage-gutter) - 3px);
+}
+.v3-frame[data-quick-chat]::after {
+  right: var(--quick-chat-width);
+}
+.v3-frame:not([data-view='board']) > .sidebar {
+  position: relative;
+  flex-direction: row;
+  box-shadow: none;
+  visibility: visible;
+}
+.v3-frame[data-remote-stage]:not([data-view='board'], [data-sidebar='collapsed']) > .sidebar {
+  box-shadow: inset -1px 0 var(--line);
+}
+.v3-frame > .sidebar > .sidebar-body {
+  flex: none;
+  width: calc(var(--sidebar-open-width) - var(--rail-size));
+  padding: var(--sp-6) var(--sp-8) var(--sp-8);
+}
+.v3-frame > .sidebar .sidebar-top:empty {
+  display: none;
+}
+.v3-frame > .sidebar .sidebar-top:not(:empty) {
+  margin-inline: calc(-1 * var(--sp-8));
+  padding: 0 var(--sp-8) var(--sp-6);
+  margin-bottom: var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+.v3-frame:not([data-view='board']) > .titlebar:not([data-embedded])::before {
+  background: var(--sidebar);
+  box-shadow: none;
+  visibility: visible;
+}
+.v3-frame .titlebar:not([data-shut], [data-board]) .titlebar-lead {
+  --lead-inset: 0px;
+  padding-right: var(--sp-10);
+  gap: var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+.v3-frame .titlebar:not([data-board]) .titlebar-wordmark {
+  margin-inline-start: 0;
+  min-width: 0;
+  flex: 1;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  gap: var(--sp-10);
+}
+.v3-frame .titlebar:not([data-board], [data-lights]) .titlebar-wordmark > .brand-mark {
+  margin-inline: var(--sp-12);
+  flex: none;
+}
+.v3-frame .titlebar-wordmark-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v3-frame .titlebar[data-lights]:not([data-shut], [data-board]) .titlebar-lead {
+  --lead-inset: var(--lights-lead);
+}
+.v3-frame .titlebar[data-shut]:not([data-lights]) .titlebar-lead {
+  padding-inline-start: calc(var(--rail-size) + var(--sp-10));
+}
+.v3-frame .titlebar[data-shut] .titlebar-lead > .brand-mark {
+  position: absolute;
+  inset-inline-start: var(--sp-12);
+}
+/* Leave the three row actions reachable after deducting the 50px rail without covering the middle of the title. */
+@media (hover: hover) and (pointer: fine) {
+  .v3-frame .session-actions {
+    gap: 2px;
+    margin-inline-end: var(--sp-4);
+  }
+  .v3-frame .session-actions > .ui-icon-button {
+    --icon-button-size: 20px;
+  }
+  @container session-row (min-width: 164px) {
+    .v3-frame .session-item:not(:has(.team-fold)) .session-item-more {
+      display: inline-flex;
+    }
+  }
+}
+.v3-frame:not([data-view='board']) .titlebar-view-slot {
+  display: none;
+}
+.work-travel {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.work-travel .ui-icon-button[aria-disabled='true'] {
+  opacity: 0.45;
+}
+.work-rail,
+.rail-commands,
+.rail-spaces,
+.work-rail .sidebar-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--rail-gap);
+}
+.work-rail {
+  --rail-hit: 36px;
+  --rail-gap: var(--sp-4);
+  position: relative;
+  width: var(--rail-size);
+  flex: none;
+  height: 100%;
+  padding-block: var(--sp-8);
+  border-right: 1px solid var(--line);
+  background: var(--sidebar);
+  z-index: 1;
+}
+/* Only the command group scrolls on short displays. The global tools stay in reach. */
+.rail-commands {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+.rail-commands > * {
+  flex-shrink: 0;
+}
+.work-rail .sidebar-foot {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.rail-spacer {
+  flex: 1 0 var(--sp-4);
+}
+.rail-rule,
+.work-rail .sidebar-foot::before {
+  content: '';
+  width: 20px;
+  min-height: 1px;
+  margin-block: var(--sp-2);
+  background: var(--line);
+}
+.work-rail :is(.rail-commands, .sidebar-foot) > .ui-icon-button {
+  --icon-button-size: var(--rail-hit);
+  --icon-button-radius: var(--r-8);
+  flex: none;
+  position: relative;
+  width: var(--rail-hit);
+  height: var(--rail-hit);
+  color: var(--ink-2);
+}
+/* Distinct surface for the primary New Session action so Compose never blends into navigation tabs. */
+.work-rail .rail-compose.ui-icon-button {
+  color: var(--ink);
+}
+.work-rail .rail-compose.ui-icon-button::before {
+  background-color: var(--raised);
+  box-shadow: var(--selected-ring);
+}
+.work-rail .rail-compose.ui-icon-button:hover:not([aria-disabled='true'])::before {
+  background-color: var(--selected);
+  box-shadow:
+    inset 0 0 0 1px var(--line-strong),
+    var(--sh-1);
+}
+.rail-more {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--rail-hit);
+  height: var(--rail-hit);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-8);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
+}
+.rail-more:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.rail-more:is([aria-current='page'], [aria-expanded='true']) {
+  color: var(--ink);
+  background: var(--selected);
+  box-shadow: var(--selected-ring);
+}
+.rail-space,
+.rail-place {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--rail-hit);
+  height: var(--rail-hit);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-8);
+  cursor: pointer;
+  background: transparent;
+  color: var(--ink-2);
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
+}
+.rail-space:hover,
+.rail-place:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.rail-space:focus-visible,
+.rail-place:focus-visible,
+.rail-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.rail-space[aria-checked='true'],
+.rail-place[aria-pressed='true'] {
+  background: var(--raised);
+  box-shadow: var(--selected-ring), var(--sh-1);
+  color: var(--ink);
+}
+.rail-space[aria-checked='true']::before,
+.rail-place[aria-pressed='true']::before {
+  content: '';
+  position: absolute;
+  top: calc(50% - var(--sp-8));
+  left: calc((var(--rail-hit) - var(--rail-size)) / 2);
+  width: 3px;
+  height: 16px;
+  background: var(--ink);
+  border-radius: 0 var(--r-full) var(--r-full) 0;
+}
+.rail-space .space-dot {
+  position: absolute;
+  inset: var(--sp-6) var(--sp-6) auto auto;
+}
+.rail-place > .rail-count {
+  position: absolute;
+  inset: calc(-1 * var(--sp-2)) calc(-1 * var(--sp-4)) auto auto;
+}
+.rail-count {
+  display: grid;
+  place-items: center;
+  padding: 0 var(--sp-4);
+  min-width: 16px;
+  height: 16px;
+  border-radius: var(--r-full);
+  color: var(--amber);
+  border: 1px solid var(--amber-line);
+  background: var(--raised);
+  box-shadow: 0 0 0 2px var(--sidebar);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+}
+.v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true'] {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-2);
+}
+.v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true']::before {
+  display: none;
+}
+.v3-frame[data-sidebar='collapsed']:not([data-preview-space]) > .sidebar > .sidebar-body {
+  visibility: hidden;
+  pointer-events: none;
+}
+.v3-frame[data-preview-space] > .sidebar {
+  overflow: visible;
+  z-index: 8;
+}
+.v3-frame[data-preview-space] > .sidebar > .sidebar-body {
+  position: absolute;
+  inset: 0 auto 0 calc(var(--rail-size) + var(--sp-4));
+  width: max(254px, calc(var(--sidebar-open-width) - var(--rail-size)));
+  visibility: visible;
+  content-visibility: visible;
+  opacity: 1;
+  transform: none;
+  padding-top: var(--sp-48);
+  border: 1px solid var(--line);
+  background: var(--sidebar);
+  border-radius: var(--r-12);
+  box-shadow: var(--sh-pop);
+}
+.work-peek-title {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  z-index: 1;
+  inset: 0 auto auto calc(var(--rail-size) + var(--sp-4));
+  width: max(254px, calc(var(--sidebar-open-width) - var(--rail-size)));
+  padding: var(--sp-6) var(--sp-10) var(--sp-6) var(--sp-12);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+.work-recent {
+  display: grid;
+  gap: var(--sp-4);
+}
+.work-recent button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--sp-12);
+  border: 0;
+  padding: var(--sp-12);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  border-radius: var(--r-8);
+  cursor: pointer;
+  text-align: start;
+}
+.work-recent button:hover {
+  background: var(--hover);
+}
+.work-recent button[aria-current] {
+  background: var(--selected);
+  box-shadow: var(--selected-ring);
+  font-weight: 500;
+}
+.work-recent span,
+.work-recent small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.work-recent small {
+  margin-left: auto;
+  max-width: 36%;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='reduce'], [data-capture='still']) .v3-frame[data-preview-space] > .sidebar > .sidebar-body,
+  :root:not([data-motion='reduce'], [data-capture='still']) .work-peek-title {
+    animation: rail-peek var(--m-enter) var(--e-enter);
+  }
+}
+@keyframes rail-peek {
+  from {
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--sp-6)));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@media (max-height: 760px) {
+  .work-rail {
+    --rail-gap: var(--sp-2);
+    --rail-hit: 32px;
+    padding-block: var(--sp-4);
+  }
+  .work-rail .sidebar-foot::before {
+    margin-block-start: 0;
+  }
+}
+@media (pointer: coarse) {
+  .work-rail {
+    --rail-hit: 44px;
+  }
+}
+/* Only transform the list. Interpolating the grid would reflow the full conversation on each animation frame. */
+.v3-frame[data-sidebar-toggled],
+.v3-frame[data-sidebar-toggled] :is(.titlebar-lead, .sidebar-resize),
+.v3-frame[data-sidebar-toggled] > .titlebar:not([data-embedded])::before {
+  transition: none;
+}
+
+.pj-room-entry {
+  display: contents;
+}
+.v3-frame .pj-head {
+  container: pj-title pj-heading / inline-size;
+}
+.pj-facets {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  padding: var(--sp-2);
+  background: var(--sunken);
+}
+.pj-facets button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-8);
+  color: var(--ink-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-6);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: var(--lh-ui);
+  min-height: 26px;
+  cursor: pointer;
+}
+.project-workspace > .pj-facets {
+  flex: none;
+  align-self: flex-start;
+  max-width: calc(100% - var(--sp-16));
+  margin: var(--sp-6) var(--sp-8);
+  overflow-x: auto;
+}
+.project-workspace > .pj-facets button {
+  flex: none;
+  white-space: nowrap;
+  padding-inline: var(--sp-6);
+}
+@media (pointer: coarse) {
+  .pj-facets button {
+    min-height: 44px;
+  }
+}
+.pj-facets button:hover {
+  background: var(--hover);
+}
+.pj-facets button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: var(--sh-1);
+}
+.pj-facets small {
+  font: inherit;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+@container pj-heading (max-width: 950px) {
+  .pj-facets button {
+    padding-inline: var(--sp-6);
+  }
+  .pj-head .pj-assignee:has(.pj-assignee-mode) {
+    min-height: 38px;
+    flex-shrink: 0;
+    max-width: 176px;
+  }
+  .pj-head .pj-assignee .pj-compact-dispatch {
+    display: block;
+  }
+  .pj-facets small,
+  .pj-head .pj-assignee small,
+  .pj-head .pj-dispatch-label {
+    display: none;
+  }
+}
+@container pj-heading (max-width: 800px) {
+  .pj-facets {
+    flex: 1;
+    overflow: auto;
+    scrollbar-width: none;
+  }
+  .pj-head .pj-assignee:not(:has(.pj-assignee-mode)) {
+    max-width: 112px;
+  }
+  .pj-head .pj-name {
+    max-width: 126px;
+  }
+  .pj-head .project-summary-trigger {
+    display: none;
+  }
+}
+
+.work-rail .ui-icon-button-badge:has(.rail-count) {
+  top: 0;
+  right: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+.v3-frame .pl-strip > .ui-button {
+  display: none;
+}
+.v3-frame .pl-overview[data-compact] {
+  display: none;
+}
+.v3-frame .titlebar:not([data-board]) .titlebar-lead {
+  padding-inline-end: var(--sp-6);
+}
+.v3-frame[data-sidebar='collapsed'] .sidebar-resize {
+  pointer-events: none;
+}

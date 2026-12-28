@@ -75,7 +75,9 @@ import {
 import {
   checkReviewedRetry,
   roomTurnScope,
+  roomAudienceSchema,
   roomPlanSchema,
+  validateRoomAudience,
   validateRoomPlan,
   reviewedRoomTargets,
   asksPerson,
@@ -97,6 +99,15 @@ export interface RoomAgentInfo {
 }
 
 export interface AgentRoomRouteDeps {
+  projectDecisions?: {
+    checkDecision: (
+      caller: DeviceCaller,
+      projectId: string,
+      choice: string,
+      target: { milestone: number; workItemId?: string | undefined },
+    ) => void
+    decision: (caller: DeviceCaller, roomId: string, messageId: string) => Promise<void>
+  }
   store: () => AgentRoomStore
   agentAccess: (caller: DeviceCaller, write?: boolean) => void
   requireDesktop?: (caller: DeviceCaller) => void
@@ -419,6 +430,7 @@ const attendRoomSchema = z.strictObject({
 })
 
 const postMessageSchema = z.strictObject({
+  postOnly: roomAudienceSchema.optional(),
   interruptMessageIds: z.array(msgIdSchema).max(AGENT_ROOM_LIMITS.members).optional(),
   plan: roomPlanSchema.optional(),
   requestId: reqIdSchema,
@@ -2750,7 +2762,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   return {
     features(caller): Partial<HostFeatures> {
       return caller.device?.dataScope === 'all'
-        ? { agentRooms: true, agentRoomsRemote: true, roomCollaboration: true, roomQuestionDismissal: true }
+        ? { agentRooms: true, agentRoomsRemote: true, roomCollaboration: true, roomTextRouting: true, roomQuestionDismissal: true }
         : {}
     },
 
@@ -3930,13 +3942,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const current = store.get(roomId)
         if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
         if (
-          body.plan
-          && (body.interruptMessageIds
-            || body.targetAgentId
-            || body.targetAgentIds
-            || body.sessionRefs?.length
-            || body.fileRefs?.length
-            || attachmentIds.length)
+          (body.postOnly && body.plan)
+          || ((body.plan || body.postOnly)
+            && (body.interruptMessageIds
+              || body.targetAgentId
+              || body.targetAgentIds
+              || body.sessionRefs?.length
+              || body.fileRefs?.length
+              || attachmentIds.length))
         )
           throw new AppError(400, 'room-plan-conflict', '请单独确认回应人和文字，不要同时附带其他引用。')
         const checkProject = (room: AgentRoomRecord | undefined, addressed?: string[]) => {
@@ -3956,6 +3969,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             text,
             ...(body.expectedWorkspaceId ? { expectedWorkspaceId: body.expectedWorkspaceId } : {}),
             ...(body.plan ? { plan: body.plan } : {}),
+            ...(body.postOnly ? { postOnly: body.postOnly } : {}),
             ...(body.interruptMessageIds ? { interruptMessageIds: body.interruptMessageIds } : {}),
             targetAgentId: body.targetAgentId ?? null,
             ...(body.targetAgentIds?.length ? { targetAgentIds: [...new Set(body.targetAgentIds)] } : {}),
@@ -3968,7 +3982,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const prior = current.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
         if (prior) {
           if (prior.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的消息内容。')
-          const existingMsg = current.messages.find(m => m.id === prior.resultId) ?? current.messages[current.messages.length - 1]!
+          const original = current.messages.find(m => m.id === prior.resultId)
+          if (!original && (body.plan || body.postOnly))
+            throw new AppError(409, 'room-question-changed', '原发言已不可用，请查看最新讨论。')
+          const existingMsg = original ?? current.messages[current.messages.length - 1]!
+          if (prior.resultId && body.plan?.decisionFor) {
+            if (!deps.projectDecisions) throw new AppError(409, 'room-question-changed', '请核对原问题和目标项目。')
+            await deps.projectDecisions.decision(caller, roomId, prior.resultId)
+            recheck(caller, 'view')
+            deps.agentAccess(caller)
+          }
           const existingRemotes: AgentRoomRemoteDispatchRef[] = current.messages
             .filter(
               m => m.triggerMessageId === existingMsg.id && m.remote && (m.remote.status === 'prepared' || m.remote.status === 'offline'),
@@ -3988,11 +4011,18 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
 
         const checkPlan = (room: AgentRoomRecord | undefined) => {
-          if (!body.plan) return
+          if (!body.plan && !body.postOnly) return
           recheck(caller, 'view')
           recheck(caller, 'run')
           deps.agentAccess(caller, true)
+          if (body.postOnly) validateRoomAudience(body.postOnly, room)
+          if (!body.plan) return
           validateRoomPlan(body.plan, room, body.replyToId, localResponder)
+          // Do not consume a pending question when its intended project, milestone or task has changed.
+          if (body.plan.decisionFor) {
+            if (!room?.workspaceId || !deps.projectDecisions) throw new AppError(409, 'room-question-changed', '请核对原问题和目标项目。')
+            deps.projectDecisions.checkDecision(caller, room.workspaceId, text, body.plan.decisionFor)
+          }
           // A reviewed post cannot silently interrupt a turn that began after the preview opened.
           if (
             room?.messages.some(
@@ -4014,13 +4044,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           text,
           allAgents.map(a => ({ id: a.id, name: a.name })),
         )
-        if (!body.plan && !body.targetAgentId && !body.targetAgentIds?.length && ambiguous)
+        if (!body.postOnly && !body.plan && !body.targetAgentId && !body.targetAgentIds?.length && ambiguous)
           throw new AppError(409, 'room-address-ambiguous', '有多位同名 Agent。请选择具体的回应人，或移除点名。')
-        if (!body.plan && !body.targetAgentId && !body.targetAgentIds?.length && unknownRoomAddress(text, allAgents))
+        if (!body.postOnly && !body.plan && !body.targetAgentId && !body.targetAgentIds?.length && unknownRoomAddress(text, allAgents))
           throw new AppError(409, 'room-address-unknown', '没有找到被点名的成员，请重新选择或移除点名。')
         let targetAgentIds: string[]
         let mentions = parsedMentions
-        if (body.plan) {
+        if (body.postOnly) {
+          mentions = []
+          targetAgentIds = []
+        } else if (body.plan) {
           // Explicit speaker plans make quoted names inert and never grow the audience.
           mentions = body.plan.responders
           targetAgentIds = body.plan.mode === 'relay' ? mentions.slice(0, 1) : mentions
@@ -4147,9 +4180,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           },
         })
 
-        if (body.plan?.mode === 'decision') {
+        if (body.plan?.mode === 'decision' || body.postOnly) {
           const plan = body.plan
-          // Record a human decision only. Do not cancel, dispatch, resume relays, or affect any execution request.
+          // Publishing text or a decision never cancels active runs, starts a speaker, or grants a new relay.
           let savedId = msgId
           const updated = await store.update(roomId, (record, at) => {
             const accepted = record.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
@@ -4168,10 +4201,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   at,
                   author: { kind: 'person' as const, deviceId: caller.device.id },
                   text,
-                  letter: 'status' as const,
-                  plan,
+                  ...(plan ? { letter: 'status' as const, plan } : { letter: 'chat' as const }),
                   requestId: body.requestId,
-                  replyToId: body.replyToId!,
+                  ...(body.replyToId ? { replyToId: body.replyToId } : {}),
                 },
               ],
               receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at, resultId: msgId }],
@@ -4180,6 +4212,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           deps.notifyChanged()
           recheck(caller, 'view')
           deps.agentAccess(caller)
+          if (plan?.decisionFor) {
+            if (!deps.projectDecisions) throw new AppError(409, 'room-question-changed', '请核对原问题和目标项目。')
+            await deps.projectDecisions.decision(caller, roomId, savedId)
+            recheck(caller, 'view')
+            deps.agentAccess(caller)
+          }
           const result = updated.messages.find(m => m.id === savedId)
           if (!result) throw new AppError(409, 'room-question-changed', '原问题已处理或不可用，请查看最新讨论。')
           json(

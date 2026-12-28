@@ -99,6 +99,9 @@ export interface GitHubWakesOptions {
   agents(): readonly WakeAgent[]
   /** Whether a turn nobody pressed may start for this Agent now: the very check a plugin trigger passes. */
   authorize: PluginTriggersOptions['authorize']
+  /** Keep pending events while a project is at its monthly limit. */
+  projectPaused?: (projectId: string) => boolean
+  projectOf?: (sessionId: string) => string | undefined
   threadState: PluginTriggersOptions['threadState']
   /** Starts a fresh unattended topic session for `agentId`, marked as started from outside content and with `wake`. */
   startSession(input: {
@@ -332,6 +335,7 @@ export class GitHubWakes {
   private readonly attempts = new Map<string, number>()
 
   private opening: Promise<AgentJournal<State>> | undefined
+  private opened: AgentJournal<State> | undefined
   private lastLogged = ''
 
   private constructor(private readonly options: GitHubWakesOptions) {}
@@ -356,10 +360,15 @@ export class GitHubWakes {
       stateSchema,
       { version: 1, serial: 0, watches: {}, threads: {}, starts: {} },
       { directory: 'agents', retryMs: 1000, ...(this.options.atomicFs ? { atomicFs: this.options.atomicFs } : {}) },
-    ).catch(error => {
-      this.opening = undefined
-      throw error
-    })
+    )
+      .then(journal => {
+        this.opened = journal
+        return journal
+      })
+      .catch(error => {
+        this.opening = undefined
+        throw error
+      })
     return this.opening
   }
 
@@ -446,6 +455,22 @@ export class GitHubWakes {
         if (watchKey && removedKeys.has(watchKey)) this.attempts.delete(attemptKey)
       }
     }
+  }
+
+  /** Latest wake per matching project topic. No topic names, repository, prompt, or device identity leave this ledger. */
+  projectEvents(matches: (sessionId: string, agentId: string) => boolean) {
+    if (!this.opened || this.opened.hasPending()) return []
+    return this.opened.read(state =>
+      Object.values(state.threads)
+        .reverse()
+        .filter(t => matches(t.sessionId, t.agentId))
+        .slice(0, 30)
+        .map(t => ({
+          id: 'res_' + digest(['project-wake', t.sessionId, t.updatedAt]).slice(0, 40),
+          at: t.updatedAt,
+          github: true as const,
+        })),
+    )
   }
 
   /** How looking is going, for the settings page: repositories that cannot be read and events that started nothing. */
@@ -696,20 +721,31 @@ export class GitHubWakes {
     }))
     if (starts.filter(stamp => at - stamp < HOUR_MS).length >= GITHUB_WAKES_PER_HOUR) return this.settle(watch, event, 'hour-limit')
     if (starts.length >= GITHUB_WAKES_PER_DAY) return this.settle(watch, event, 'day-limit')
+    let paused = false
+    let grantedProject: string | undefined
     // The switch, its repository and GitHub itself must still be on, and the Agent still allowed, when the turn starts.
     const check = () => {
       if (this.closed) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
       if (!this.watches().some(item => item.key === watch.key)) throw new AppError(409, 'agent-wake-off', '这个叫醒事件已经关闭。')
-      return this.options.authorize(agentId, undefined)
+      const current = this.options.authorize(agentId, undefined)
+      const active = current.projectId ?? 'default'
+      grantedProject ??= active
+      if (grantedProject !== active) throw new AppError(409, 'agent-wake-off', '项目已变更，请重新核对叫醒设置。')
+      if (current.projectId && this.options.projectPaused?.(current.projectId)) {
+        paused = true
+        throw new AppError(409, 'automation-changed', '项目预算已达上限，GitHub 事件稍后再处理。')
+      }
+      return current
     }
     let grant: ReturnType<typeof check>
     try {
       grant = check()
     } catch {
+      if (paused) return
       return this.settle(watch, event, 'not-allowed')
     }
     let continueId: string | undefined
-    if (thread?.agentId === agentId) {
+    if (thread?.agentId === agentId && (!this.options.projectOf || this.options.projectOf(thread.sessionId) === grantedProject)) {
       const state = await this.options.threadState(thread.sessionId, agentId).catch(() => 'gone' as const)
       // The turn under way ends by itself. Nothing is queued behind it: the next look finds what is there then.
       if (state === 'busy') return
@@ -779,7 +815,7 @@ export class GitHubWakes {
         return { value: undefined }
       })
     } catch (error) {
-      if (this.closed) return
+      if (this.closed || paused) return
       const tries = (this.attempts.get(attempt) ?? 0) + 1
       this.options.log?.(`GitHub 叫醒没有开始（第 ${tries} 次）：${error instanceof AppError ? error.code : 'error'}`)
       if (tries >= START_ATTEMPTS) {

@@ -14,6 +14,15 @@ export interface ProjectCoordinatorMembership {
 }
 
 export interface ProjectCoordinatorSummary {
+  governancePending?: true
+  ledgerRevision?: number
+  proposals?: {
+    id: string
+    title: string
+    no?: number
+    state: 'open' | 'assigned' | 'unassigned' | 'running' | 'pending_verify' | 'completed'
+  }[]
+
   projectId: string
   revision: number
   milestone: number

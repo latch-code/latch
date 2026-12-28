@@ -11,6 +11,7 @@ import {
   type WorkItemSummary,
 } from '@latch-code/protocol'
 import { HostScope } from '../src/core/hostScope.tsx'
+import { projectStages } from '../src/shell/projectTaskFilter.ts'
 import { cardsInProject } from '../src/shell/projectCards.ts'
 import { isCurrentTaskDetail, ProjectTasks } from '../src/shell/ProjectTasks.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
@@ -20,6 +21,23 @@ import { fakeHostApi } from './host-api.ts'
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 const time = '2026-12-28T12:00:00.000Z'
+
+function projectExtras(cards: ReturnType<typeof cardsInProject>) {
+  return {
+    ledger: {
+      value: undefined,
+      error: undefined,
+      visible: false,
+      online: true,
+      summary: undefined,
+      milestone: 0,
+      canWrite: false,
+      reload: vi.fn(),
+    },
+    stages: projectStages(cards.groups, [], Date.parse(time)),
+    openProposal: vi.fn(),
+  }
+}
 
 const catalog: HostCatalog = {
   harnesses: [
@@ -214,6 +232,7 @@ describe('ProjectTasks detail polish and stability', () => {
       createElement(HostScope, {
         api,
         children: createElement(ProjectTasks, {
+          ...projectExtras(cards),
           shell,
           cards,
           filter: {},
@@ -248,6 +267,64 @@ describe('ProjectTasks detail polish and stability', () => {
       expect(buttons.map(b => b.getAttribute('data-size'))).toEqual(['sm', 'sm'])
       expect(buttons[0]!.getAttribute('aria-disabled')).toBeNull()
     } finally {
+      view.unmount()
+      restoreIo()
+    }
+  })
+
+  it.each(['offline', 'connected'] as const)('does not announce an empty reply before the first detail read (%s)', async connection => {
+    const restoreIo = stubImmediateIntersection()
+    const task = makeTask('ses-first-read', { status: 'idle', runOutcome: 'completed', board: { card: true, group: 'deliver' } })
+    const state = snapshot([task], { catalog })
+    const api = fakeHostApi()
+    let answer!: () => void
+    const waiting = new Promise<void>(resolve => {
+      answer = resolve
+    })
+    api.mockImplementation(async (path: string) => {
+      if (!path.startsWith('tasks/ses-first-read')) return { entries: [] }
+      await waiting
+      return {
+        summary: task,
+        approvals: [],
+        messages: [
+          { id: 'u', role: 'user', text: '检查' },
+          { id: 'a', role: 'assistant', text: '已通过' },
+        ],
+      }
+    })
+    const cards = cardsInProject(state, 'web', Date.parse(time))
+    const view = mount(
+      createElement(HostScope, {
+        api,
+        children: createElement(ProjectTasks, {
+          ...projectExtras(cards),
+          shell: makeShell(state, api, { connection }),
+          cards,
+          filter: {},
+          setFilter: vi.fn(),
+          lastVisit: undefined,
+          changes: false,
+          focus: { id: task.id },
+          select: vi.fn(),
+          review: vi.fn(),
+          compose: vi.fn(),
+        }),
+      }),
+    )
+    try {
+      const excerpt = view.container.querySelector('.pj-excerpt')!
+      expect(excerpt.textContent).not.toContain('还没有回复')
+      if (connection === 'offline') expect(excerpt.textContent).toContain('连接恢复')
+      else {
+        await act(async () => {
+          answer()
+          await waiting
+        })
+        expect(excerpt.textContent).toContain('已通过')
+      }
+    } finally {
+      answer()
       view.unmount()
       restoreIo()
     }
@@ -301,6 +378,7 @@ describe('ProjectTasks detail polish and stability', () => {
       createElement(HostScope, {
         api,
         children: createElement(ProjectTasks, {
+          ...projectExtras(cards),
           shell,
           cards,
           filter: {},
@@ -346,6 +424,7 @@ describe('ProjectTasks detail polish and stability', () => {
       createElement(HostScope, {
         api,
         children: createElement(ProjectTasks, {
+          ...projectExtras(cards),
           shell,
           cards,
           filter: {},
@@ -408,6 +487,7 @@ describe('ProjectTasks detail polish and stability', () => {
       createElement(HostScope, {
         api,
         children: createElement(ProjectTasks, {
+          ...projectExtras(cards),
           shell,
           cards,
           filter: {},

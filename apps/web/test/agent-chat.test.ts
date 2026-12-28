@@ -2,6 +2,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { AgentMention, AppSnapshot, GeneralAgentSummary, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import { SessionDrafts } from '../src/core/sessionDrafts.ts'
+import { quickChatCompletion, quickDestination, QuickDrafts } from '../src/shell/quickChatRead.ts'
 import { AgentMentionHistory } from '../src/agents/AgentMentions.tsx'
 import {
   agentTopics,
@@ -32,6 +34,64 @@ const task = (id: string, minute: number, extra: Partial<TaskSummary> = {}): Tas
 const mine = (id: string, minute: number, extra: Partial<TaskSummary> = {}) =>
   task(id, minute, { agent: { customAgentId: 'agt_a' }, ...extra })
 const general = (id: string, minute: number, extra: Partial<TaskSummary> = {}) => task(id, minute, { generalChat: true, ...extra })
+
+it('owns each quick draft through remount, rejection and uncertain delivery', () => {
+  const store = new SessionDrafts()
+  const quick = new QuickDrafts(store)
+  quick.edit('a', ' first ')
+  quick.edit('b', 'other')
+  const first = quick.begin('a', undefined)!
+  expect(store.peek('quick:a', true)).toBe('')
+  expect(quick.read('a')).toEqual({ text: '', sending: true, failure: false })
+  expect(quick.begin('a', undefined)).toBeUndefined()
+  quick.settle(first, 'accepted')
+  expect(quick.read('a').text).toBe('')
+  quick.edit('a', ' second ')
+  quick.settle(quick.begin('a', 'session:chat')!, 'refused')
+  expect(quick.read('a')).toEqual({ text: ' second ', sending: false, failure: true })
+  quick.settle(quick.begin('a', 'session:chat')!, 'unknown')
+  expect(quick.read('a')).toEqual({ text: '', sending: false, failure: false })
+  quick.edit('a', 'same')
+  const stale = quick.begin('a', 'session:chat')!
+  quick.edit('a', 'same')
+  quick.settle(stale, 'accepted')
+  expect(quick.read('a').text).toBe('same')
+  expect(quick.read('b').text).toBe('other')
+})
+
+it('only acknowledges the fully displayed completion for this fixed chat and this run', () => {
+  const summary = mine('chat', 1, { runId: 'turn', runOutcome: 'completed' })
+  const user = { id: 'q', role: 'user' as const, text: 'Check', turnId: 'turn' }
+  const reply = { id: 'a', role: 'assistant' as const, text: 'Ready' }
+  const detail = { summary, messages: [user, reply], liveText: '', approvals: [], cursor: 2 }
+  const entry = {
+    eventId: 'rdy:chat:turn',
+    kind: 'completed' as const,
+    category: 'ready' as const,
+    sessionId: 'chat',
+    active: true,
+    unread: true,
+    at: summary.updatedAt,
+  }
+  expect(quickChatCompletion(summary, detail, [entry])).toBe(entry)
+  expect(
+    quickChatCompletion(summary, detail, [
+      { ...entry, sessionId: 'other' },
+      { ...entry, eventId: 'rdy:chat:earlier' },
+      { ...entry, hostId: 'remote' },
+      { ...entry, roomId: 'room' },
+      { ...entry, category: 'decision', kind: 'approval' },
+      { ...entry, category: 'problem', kind: 'failed' },
+      { ...entry, teamId: 'team' },
+      { ...entry, automationId: 'schedule' },
+      { ...entry, itemId: 'task' },
+    ]),
+  ).toBeUndefined()
+  expect(quickChatCompletion({ ...summary, runId: 'next' }, detail, [entry])).toBeUndefined()
+  expect(quickChatCompletion(summary, { ...detail, messages: [user, { ...reply, text: 'x'.repeat(2500) }] }, [entry])).toBeUndefined()
+  expect(quickChatCompletion(summary, { ...detail, messages: [user, { ...reply, interrupted: true }] }, [entry])).toBeUndefined()
+  expect(quickChatCompletion(summary, { ...detail, liveText: 'still running' }, [entry])).toBeUndefined()
+})
 
 describe('Agent exchanges in the chat', () => {
   const createdAt = new Date(2026, 10, 12, 9, 0).toISOString()
@@ -300,4 +360,28 @@ describe('a new topic still on screen when the Host answers', () => {
     second()
     expect(mounted.current).toBe(false)
   })
+})
+
+it('keeps drafts local across a harness or chat segment change until the new destination is confirmed', () => {
+  const quick = new QuickDrafts(new SessionDrafts())
+  const old = quickDestination({ harnessId: 'standard' }, { state: 'ready', sessionId: 'one' })
+  const next = quickDestination(
+    { harnessId: 'codex' },
+    {
+      state: 'empty',
+      history: [
+        { sessionId: 'one', fromHarnessId: 'standard', toHarnessId: 'codex', retiredAt: '2026-12-28T12:00:00Z', reason: 'harness-changed' },
+      ],
+    },
+  )
+  quick.edit('a', 'draft', old)
+  expect(quick.begin('a', undefined, next)).toBeUndefined()
+  quick.edit('a', 'edited', next)
+  expect(quick.changed('a', next)).toBe(true)
+  quick.confirm('a', next)
+  const claim = quick.begin('a', undefined, next)!
+  expect(claim.text).toBe('edited')
+  quick.settle(claim, 'refused')
+  expect(quick.begin('a', 'session:one', old)).toBeUndefined()
+  expect(quick.read('a').text).toBe('edited')
 })

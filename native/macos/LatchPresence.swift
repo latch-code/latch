@@ -443,6 +443,9 @@ let reasonForms: [String: ReasonForm] = [
   "relay.add": ReasonForm(actions: ["policy.change"], segments: [
     .text("添加中继 "), slot("target", 32, keepEnd: true), .text("（"), countSlot, .text(" 个地址，密钥 "), slot("hash", 8), .text("）"),
   ]),
+  "project.setup.apply": ReasonForm(actions: ["project.setup.apply"], segments: [
+    .text("允许项目「"), slot("project", 18), .text("」新团队工作树自动执行本机脚本（"), slot("hash", 12), .text("）"),
+  ]),
   "harness.command.apply": ReasonForm(actions: ["harness.command.apply"], segments: [
     .text("让 Harness 运行 "), slot("command", 40, keepEnd: true), .text("（「"), slot("harness", 16), .text("」）"),
   ]),

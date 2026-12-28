@@ -1,3 +1,4 @@
+import { ProjectGovernance } from './ProjectGovernance.tsx'
 import { useEffect, useState } from 'react'
 import { Bot, Check, ChevronRight, FolderLock, History, Laptop, Plus, Trash2, TriangleAlert } from 'lucide-react'
 import { Button, Dialog, IconButton } from '@latch-code/ui'
@@ -15,6 +16,7 @@ const COPY = defineCopy(
   {
     role: '统筹角色',
     context: '目标与记忆',
+    governance: '环境与治理',
     history: '往期',
     title: '项目统筹与记忆',
     save: '保存设置',
@@ -101,6 +103,7 @@ const COPY = defineCopy(
   {
     role: 'Role',
     context: 'Goal & memory',
+    governance: 'Governance',
     history: 'History',
     title: 'Project coordinator and memory',
     save: 'Save changes',
@@ -417,7 +420,7 @@ export function ProjectStartCheck({
 
 type LeaveAction = 'close' | 'save' | 'create' | number
 type Confirmation = 'retire' | 'unbind' | { discard: LeaveAction } | { remove: string }
-export type ProjectSettingPage = 'role' | 'context' | 'history'
+export type ProjectSettingPage = 'role' | 'context' | 'history' | 'governance'
 
 export function ProjectSettings({
   shell,
@@ -539,11 +542,13 @@ export function ProjectSettings({
       <div className="pj-settings">
         <ProjectDestination shell={shell} id={control.id} />
         <div className="pj-tabs" role="group" aria-label={COPY.title}>
-          {(['role', 'context', 'history'] as const).map(id => (
-            <button type="button" key={id} aria-pressed={id === tab} onClick={() => setTab(id)}>
-              {COPY[id]}
-            </button>
-          ))}
+          {(['role', 'context', 'history', 'governance'] as const)
+            .filter(id => id !== 'governance' || shell.catalog?.features?.projectGovernance)
+            .map(id => (
+              <button type="button" key={id} aria-pressed={id === tab} onClick={() => setTab(id)}>
+                {COPY[id]}
+              </button>
+            ))}
         </div>
         <ProjectError control={control} />
         {coordinator?.startPending && (
@@ -804,6 +809,7 @@ export function ProjectSettings({
             )}
           </>
         )}
+        {tab === 'governance' && shell.catalog?.features?.projectGovernance && <ProjectGovernance shell={shell} projectId={control.id} />}
         {tab === 'history' && (
           <>
             <p>{COPY.privateHistory}</p>

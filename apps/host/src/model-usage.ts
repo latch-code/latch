@@ -57,7 +57,7 @@ export const usageLineSchema = z.strictObject({
 export type UsageLine = z.infer<typeof usageLineSchema>
 
 /**
- * What a month used so far under one key: a service or an Agent. Cost by currency, in millionths. `sent` counts the
+ * What a month used so far under one key: a service, project or Agent. Cost by currency, in millionths. `sent` counts the
  * requests that reached a service, `costed` those of them whose cost is known in each currency, so a cost budget can say
  * how many it could not count.
  */
@@ -70,6 +70,7 @@ export interface MonthUse {
 const noUse = (): MonthUse => ({ tokens: 0, cost: {}, sent: 0, costed: {} })
 
 export const serviceKey = (providerId: string): string => `service:${providerId}`
+export const projectUsageKey = (projectId: string): string => `project:${projectId}`
 export const agentKey = (agentId: string): string => `agent:${agentId}`
 
 /** Whole tokens a service reported, or undefined when either count is not one. */
@@ -128,7 +129,8 @@ interface UsageLedgerDeps {
 }
 
 const perCurrency = z.strictObject({ USD: tokens.optional(), CNY: tokens.optional() })
-const TOTALS_VERSION = 2
+// Include per-project usage. Rebuild older summaries from their underlying, bounded monthly ledger.
+const TOTALS_VERSION = 3
 /** A month's sums beside its ledger file, so a start does not read the whole month again. Strict, like the ledger. */
 const totalsSchema = z.strictObject({
   version: z.literal(TOTALS_VERSION),
@@ -142,7 +144,11 @@ const totalsSchema = z.strictObject({
 function countLine(use: Map<string, MonthUse>, line: UsageLine): void {
   const total = line.inputTokens !== undefined && line.outputTokens !== undefined ? line.inputTokens + line.outputTokens : 0
   const sent = line.attempts > 0 && line.outcome !== 'budget'
-  for (const key of [serviceKey(line.providerId), ...(line.agentId ? [agentKey(line.agentId)] : [])]) {
+  for (const key of [
+    serviceKey(line.providerId),
+    ...(line.agentId ? [agentKey(line.agentId)] : []),
+    ...(line.projectId ? [projectUsageKey(line.projectId)] : []),
+  ]) {
     let entry = use.get(key)
     if (!entry) use.set(key, (entry = noUse()))
     entry.tokens += total

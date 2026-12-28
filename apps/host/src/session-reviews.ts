@@ -151,6 +151,11 @@ function cleanPlain(text: string, limit: number): string {
   return clipText(sanitized, limit)
 }
 
+// Proof checks must only rely on request text visible to the independent reviewer.
+export function reviewRequestText(text: string, opening: boolean) {
+  return cleanPlain(text, opening ? PROMPT_BUDGET.opening : PROMPT_BUDGET.turnRequest)
+}
+
 function cleanOneLine(text: string, limit: number): string {
   return clipText(
     cleanPlain(text, limit * 2)
@@ -514,8 +519,8 @@ export function resolveReviewedTurn(
     turnMessageId: turnUser.id,
     upToMessageId: upToMessage.id,
     ...(turnUser.turnId ? { turnId: turnUser.turnId } : {}),
-    firstUserText: cleanPlain(firstUser.text, PROMPT_BUDGET.opening),
-    turnUserText: turnUser.id !== firstUser.id ? cleanPlain(turnUser.text, PROMPT_BUDGET.turnRequest) : '',
+    firstUserText: reviewRequestText(firstUser.text, true),
+    turnUserText: turnUser.id !== firstUser.id ? reviewRequestText(turnUser.text, false) : '',
     conclusionText,
     ...(lastAssistant ? { conclusionMessageId: lastAssistant.id } : {}),
     ...(planText ? { planText } : {}),
@@ -762,6 +767,7 @@ const receiptKey = (deviceId: string, requestId: string) => sha256Hex(`${deviceI
 export class SessionReviews {
   private readonly cache = new Map<string, SessionReviewFile>()
   private readonly queues = new Map<string, Promise<unknown>>()
+  private readonly unpublished = new WeakSet<SessionReviewFile>()
   private readonly childIndex = new Map<string, SessionReviewMembership>()
 
   private constructor(
@@ -824,6 +830,7 @@ export class SessionReviews {
   }
 
   private async save(file: SessionReviewFile): Promise<void> {
+    this.unpublished.add(file)
     file.revision++
     const keys = Object.keys(file.receipts)
     while (keys.length > MAX_RECEIPTS) {
@@ -831,6 +838,7 @@ export class SessionReviews {
       if (oldest) delete file.receipts[oldest]
     }
     await writeFileAtomic(this.pathOf(file.sessionId), JSON.stringify(file))
+    this.unpublished.delete(file)
   }
 
   /** O(1) lookup for `HarnessHub`'s `reviewOf(sessionId)`. */
@@ -873,6 +881,28 @@ export class SessionReviews {
     const file = this.cache.get(sourceSessionId)
     if (!file) return []
     return [...new Set(file.reviews.flatMap(item => (item.reviewSessionId ? [item.reviewSessionId] : [])))]
+  }
+
+  /** Proof refreshes compare a cheap generation stamp rather than copying every finding twice. */
+  revisionOf(sessionId: string): number {
+    const file = this.cache.get(sessionId)
+    return file && this.unpublished.has(file) ? -1 : (file?.revision ?? 0)
+  }
+
+  /** The ordinary streaming projection may see a review while its file is being written. Proofs must wait for its receipt. */
+  async proofSource(sessionId: string) {
+    await this.queues.get(sessionId)?.catch(() => {})
+    if (this.revisionOf(sessionId) < 0) throw new AppError(409, 'work-review-stale', '独立核查尚未确认保存，请重新核对。')
+    return this.listStored(sessionId)
+  }
+
+  /** A receipt lookup never starts or resumes a review. Wait for an actual child to be attached. */
+  recordedStart(sourceSessionId: string, deviceId: string, requestId: string, full: boolean): boolean {
+    const file = this.cache.get(sourceSessionId)
+    const receipt = file?.receipts[receiptKey(deviceId, requestId)]
+    if (receipt?.action !== 'start' || this.revisionOf(sourceSessionId) < 0) return false
+    const review = file?.reviews.find(row => row.id === receipt.reviewId)
+    return !!review?.reviewSessionId && (full || review.reviewer.kind !== 'agent')
   }
 
   async lookupStartReceipt(

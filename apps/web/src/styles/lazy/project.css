@@ -1177,6 +1177,14 @@
     gap: var(--sp-8);
     flex-wrap: wrap;
   }
+  .pj-decision-title,
+  .pj-decision-choice {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    max-width: min(100%, 460px);
+    overflow: hidden;
+  }
   .pj-welcome .pj-actions {
     justify-content: center;
     margin-top: var(--sp-8);
@@ -1348,7 +1356,7 @@
     height: 32px;
     border-radius: var(--r-full);
     background: var(--accent);
-    color: var(--canvas);
+    color: var(--on-accent);
   }
   .pj-send:disabled {
     background: var(--line-strong);
@@ -1779,10 +1787,21 @@
       background: var(--hover);
       color: var(--ink);
     }
-    .pj-phone-tabs {
+    .pj-phone-tools {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-4);
       padding: 0 var(--sp-12) var(--sp-8);
       border-bottom: 1px solid var(--line);
       flex: none;
+    }
+    .pj-phone-tools > .ui-icon-button {
+      flex: 0 0 44px;
+      height: 44px;
+    }
+    .pj-phone-tabs {
+      flex: 1;
+      min-width: 0;
     }
     .pj-phone-tabs button {
       flex: 1;

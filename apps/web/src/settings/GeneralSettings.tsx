@@ -37,6 +37,7 @@ const COPY = defineCopy(
     backdrop: '背景效果',
     density: '密度',
     motion: '动效',
+    rail: '桌面保留左侧快捷导航',
     look: '材质、背景与动效',
     language: '界面语言',
     system: '跟随系统',
@@ -63,6 +64,7 @@ const COPY = defineCopy(
     backdrop: 'Background effects',
     density: 'Density',
     motion: 'Motion',
+    rail: 'Keep the navigation rail on desktop',
     look: 'Material, background and motion',
     language: 'Display language',
     system: 'System',
@@ -290,6 +292,14 @@ export function AppearanceSettings({ snapshot, admin, onChanged }: { snapshot: A
             setPreference('theme', value)
           }}
         />
+        {!phone && (
+          <SwitchRow
+            className="settings-row"
+            title={COPY.rail}
+            checked={!preferences.classicNavigation}
+            onCheckedChange={enabled => setPreference('classicNavigation', !enabled)}
+          />
+        )}
         <PaletteTiles value={preferences.palette} onValueChange={value => setPreference('palette', value)} />
         <AccentTiles value={preferences.accent} onValueChange={value => setPreference('accent', value)} />
         <div className="layout-choice-head">{COPY.density}</div>

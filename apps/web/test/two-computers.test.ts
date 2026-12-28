@@ -478,7 +478,9 @@ it('reserves space in the shared sidebar only for the computer with a visible ri
   expect(width).toBeGreaterThan(0)
   expect(limit()).toBe(2120 - width)
   await goToMac()
-  expect(limit()).toBe(2120)
+  // Only the local stage has the 8px inset. The embedded stage occupies the full remaining width.
+  expect(mac().classList.contains('v3-frame')).toBe(true)
+  expect(limit()).toBe(2120 - 8)
   await goToB()
   expect(limit()).toBe(2120 - width)
 })

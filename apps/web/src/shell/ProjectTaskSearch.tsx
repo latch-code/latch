@@ -3,7 +3,7 @@ import { IconButton, Menu, type MenuTriggerProps } from '@latch-code/ui'
 import { useRef } from 'react'
 import { GROUP_LABELS, type BoardColumnGroup } from '../board/model.ts'
 import { defineCopy } from '../core/i18n.ts'
-import { PROJECT_GROUPS, type ProjectCards } from './projectCards.ts'
+import { PROJECT_GROUPS } from './projectCards.ts'
 import { AssignmentToggle } from './ProjectAssignments.tsx'
 
 const COPY = defineCopy(
@@ -40,13 +40,13 @@ export interface ProjectFilter {
 export function ProjectTaskSearch({
   filter,
   setFilter,
-  groups,
+  counts,
   breakdown,
   total,
 }: {
   filter: ProjectFilter
   setFilter: (next: ProjectFilter) => void
-  groups: ProjectCards['groups']
+  counts: Record<BoardColumnGroup, number>
   total: number
   breakdown: boolean
 }) {
@@ -104,9 +104,9 @@ export function ProjectTaskSearch({
             id: 'project-status',
             items: [
               { id: 'all', label: COPY.all, checked: !group, onSelect: () => status() },
-              ...PROJECT_GROUPS.filter(stage => groups[stage].length || group === stage).map(stage => ({
+              ...PROJECT_GROUPS.filter(stage => counts[stage] || group === stage).map(stage => ({
                 id: stage,
-                label: (stage === 'done' ? COPY.recent : GROUP_LABELS[stage]) + ' · ' + groups[stage].length,
+                label: (stage === 'done' ? COPY.recent : GROUP_LABELS[stage]) + ' · ' + counts[stage],
                 checked: group === stage,
                 onSelect: () => status(stage),
               })),

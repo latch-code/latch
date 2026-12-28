@@ -336,6 +336,16 @@ function shareSessionPage(
   return joined.promise
 }
 
+export function useOutputSettlement(task: TaskSummary) {
+  // The text may arrive before the Host finishes projecting this turn's file observations.
+  // That final projection need not change the session's updatedAt.
+  return useMemo(() => {
+    if (task.status !== 'idle' || task.runOutcome !== 'completed') return
+    let attempts = 0
+    return (view: TaskDetail) => ++attempts < 8 && view.messages.some(m => m.outputsPending || m.state === 'running')
+  }, [task.status, task.runOutcome, task.runId, task.updatedAt])
+}
+
 /** Detail stays behind the same endpoint as a conversation, and is read only once its card is visible. */
 export function useWorkbenchSession<Element extends HTMLElement = HTMLElement>(
   task: TaskSummary,

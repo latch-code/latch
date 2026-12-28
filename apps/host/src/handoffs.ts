@@ -29,7 +29,7 @@ import { AgentJournal } from './agent-journal.ts'
 import { batchResultRequestId, resultRequestId } from './agent-return-id.ts'
 import { looksSecret } from './custom-agents.ts'
 import { projectIdOf } from './session-lifecycle.ts'
-import type { ProjectWorkIntent, ProjectWorkResult } from './project-work.ts'
+import { dispatchDecisions, projectWorkDecision, type ProjectWorkIntent, type ProjectWorkResult } from './project-work.ts'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { checkedFileMentions } from './file-mentions.ts'
 import { ProtectedPaths, realRoots, resolveRecorded, type FileRoot } from './files/resolve.ts'
@@ -261,6 +261,7 @@ const record = z.strictObject({
     .strictObject({
       itemId: z.string().regex(/^itm_[A-Za-z0-9_-]{22}$/u),
       title: z.string().min(1).max(240),
+      decision: projectWorkDecision.optional(),
       revision: z.number().int().positive().optional(),
       state: z.enum(['pending', 'linked', 'separate']),
     })
@@ -477,11 +478,16 @@ export function fenced(text: string): string {
 export function handoffPrompt(
   language: HandoffLocale,
   input: { requirements: string; acceptance?: string; decisions: readonly string[]; materials: readonly ComposedMaterial[] },
+  projectDecisionFirst = false,
 ): string {
   const words = TEMPLATE[language]
-  const parts = [words.intro, '', words.requirements, input.requirements.trim() || words.none]
+  const parts = [words.intro]
+  const decisions = input.decisions.map((item, index) => `${index + 1}. ${item.trim()}`)
+  // A turn review receives a bounded excerpt of the first prompt. Keep the ledger marker intact at its start.
+  if (projectDecisionFirst && decisions.length) parts.push('', words.decisions, decisions.shift()!)
+  parts.push('', words.requirements, input.requirements.trim() || words.none)
   if (input.acceptance?.trim()) parts.push('', words.acceptance, input.acceptance.trim(), words.verify)
-  if (input.decisions.length) parts.push('', words.decisions, ...input.decisions.map((item, index) => `${index + 1}. ${item.trim()}`))
+  if (decisions.length) parts.push('', words.decisions, ...decisions)
   if (input.materials.length) {
     parts.push('', words.materials)
     input.materials.forEach((item, index) => {
@@ -766,6 +772,9 @@ export class Handoffs {
     const input = (options?.teamPreset ? teamCreateSchema : createSchema).parse(body)
     const execution = options?.execution && executionSchema.parse(options.execution)
     const work = options?.agentId && input.target.kind === 'new-session' ? options.projectWork : undefined
+    const decisions = dispatchDecisions(work, input.decisions)
+    // Preserve the receipt identity of materialized decisions from earlier versions.
+    const submitted = work?.decision ? { ...input, decisions } : input
     const unasked = options?.unasked === true && !!options.agentId
     const authorize = () => {
       this.options.recheck(caller, 'run')
@@ -773,7 +782,7 @@ export class Handoffs {
     }
     const deviceId = caller.device.id,
       receiptKey = digest(['handoff', deviceId, input.requestId]),
-      payload = digest(execution ? ['create', input, execution] : ['create', input])
+      payload = digest(execution ? ['create', submitted, execution] : ['create', submitted])
     await this.journal.recover()
     await this.sweepDeletions()
     const prior = this.journal.read().receipts[receiptKey]
@@ -841,12 +850,16 @@ export class Handoffs {
     }
     const composed = source ? await this.materials(input.materials, source, input.sourceSessionId, input.target) : []
     const language = input.locale ?? 'zh-CN'
-    const prompt = handoffPrompt(language, {
-      requirements: input.requirements,
-      ...(input.acceptance ? { acceptance: input.acceptance } : {}),
-      decisions: input.decisions,
-      materials: composed,
-    })
+    const prompt = handoffPrompt(
+      language,
+      {
+        requirements: input.requirements,
+        ...(input.acceptance ? { acceptance: input.acceptance } : {}),
+        decisions,
+        materials: composed,
+      },
+      !!work?.decision,
+    )
     // Under the names the target's Harness uses for its folders.
     const fileRefs = composed.flatMap(item => (item.kind === 'file' ? [item.file] : []))
     const title = input.target.kind === 'new-session' ? handoffTitle(input.requirements, composed) : undefined
@@ -876,7 +889,7 @@ export class Handoffs {
             ...(input.target.kind === 'session' ? { targetSessionId: input.target.sessionId } : {}),
             materials: input.materials.length,
             files: files.length,
-            decisions: input.decisions.length,
+            decisions: decisions.length,
             returnScope: input.returnScope,
             promptHash: sha256Hex(prompt),
             ...(unasked ? { unasked: true as const } : {}),
@@ -1909,7 +1922,11 @@ export class Handoffs {
       ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
       ...((source || targetReadable) && !item.contentRemoved && item.acceptance ? { acceptance: item.acceptance } : {}),
       ...(source && !item.contentRemoved
-        ? { materials: item.materials as HandoffMaterial[], requirements: item.requirements, decisions: item.decisions }
+        ? {
+            materials: item.materials as HandoffMaterial[],
+            requirements: item.requirements,
+            decisions: dispatchDecisions(item.projectWork, item.decisions),
+          }
         : {}),
       returnScope: item.returnScope,
       ...(returnsItself(item) ? { autoReturn: true as const } : {}),

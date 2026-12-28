@@ -6,6 +6,7 @@ import { errorText } from '../http-util.ts'
 import {
   authorizeTeamFileEdits,
   membersAtWork,
+  projectMemberRoom,
   nameOf,
   predecessorHandoff,
   startedMemberSession,
@@ -74,6 +75,15 @@ export function createTeamQueue(env: TeamQueueEnv) {
 
   const settled = (teamId: string): Promise<void> => inFlight.get(teamId) ?? Promise.resolve()
 
+  const memberProject = (itemId: string, sessionId?: string, leadSessionId?: string) => {
+    const own = sessionId ? hub.projectOf(sessionId) : undefined
+    if (own && own !== 'default') return own
+    const item = items.get(itemId)?.projectId
+    if (item && item !== 'default') return item
+    const lead = leadSessionId ? hub.projectOf(leadSessionId) : undefined
+    return lead ?? own ?? item
+  }
+
   /**
    * Under the team's turn (`exclusive`), after its members' states are read: holds every queued member that cannot
    * start now, and claims (`starting`) the ones that can, up to `maxRunning`; their starts then run outside the turn.
@@ -82,7 +92,18 @@ export function createTeamQueue(env: TeamQueueEnv) {
     if (team.state !== 'running') return team
     const queued = team.members.filter(member => member.state === 'queued' && !member.held && !waking.has(member.itemId))
     if (!queued.length) return team
-    let room = team.maxRunning ? team.maxRunning - membersAtWork(team) : Infinity
+    const available = (teams: readonly TeamRecord[], projectId: string) =>
+      projectMemberRoom(teams, projectId, deps.projectLimit?.(projectId), memberProject)
+    let teamRoom = (team.maxRunning ?? Infinity) - membersAtWork(team)
+    const projectRooms = new Map<string, number>()
+    const roomFor = (teams: readonly TeamRecord[], cache: Map<string, number>, projectId: string) => {
+      let left = cache.get(projectId)
+      if (left === undefined) {
+        left = available(teams, projectId)
+        cache.set(projectId, left)
+      }
+      return left
+    }
     const holds = new Map<string, string | undefined>()
     /** Ready, but the device that queued it cannot act now (a phone past its verification window): said, and kept queued. */
     const later = new Set<string>()
@@ -95,7 +116,10 @@ export function createTeamQueue(env: TeamQueueEnv) {
         holds.set(member.itemId, undefined)
         continue
       }
-      if (room <= 0) continue
+      if (teamRoom <= 0) continue
+      const projectId = memberProject(member.itemId, member.sessionId, team.leadSessionId) ?? 'default'
+      const projectLeft = roomFor(store.list(), projectRooms, projectId)
+      if (projectLeft <= 0) continue
       const caller = member.queuedBy ? deps.callerOf(member.queuedBy) : 'gone'
       if (caller === 'gone') {
         holds.set(member.itemId, WAKE_GONE)
@@ -107,12 +131,17 @@ export function createTeamQueue(env: TeamQueueEnv) {
         continue
       }
       wakes.push({ itemId: member.itemId, caller })
-      room -= 1
+      teamRoom -= 1
+      projectRooms.set(projectId, projectLeft - 1)
     }
     if (!holds.size && !wakes.length && !later.size) return team
     const claimed = new Set<string>()
     const updated = await store.update(team.id, row => {
       if (row.state !== 'running') return false
+      // Another team's reservation may have won the journal turn after the optimistic read above.
+      let capacity = (row.maxRunning ?? Infinity) - membersAtWork(row)
+      const currentRooms = new Map<string, number>()
+      const allTeams = store.list()
       for (const member of row.members) {
         if (member.state !== 'queued' || member.held) continue
         if (holds.has(member.itemId)) {
@@ -123,7 +152,12 @@ export function createTeamQueue(env: TeamQueueEnv) {
         } else if (later.has(member.itemId)) member.refusal = WAKE_WAIT
         else {
           const wake = wakes.find(wake => wake.itemId === member.itemId)
-          if (!wake) continue
+          if (!wake || capacity <= 0) continue
+          const projectId = memberProject(member.itemId, member.sessionId, row.leadSessionId) ?? 'default'
+          const projectLeft = roomFor(allTeams, currentRooms, projectId)
+          if (projectLeft <= 0) continue
+          capacity--
+          currentRooms.set(projectId, projectLeft - 1)
           member.state = 'starting'
           const previous = member.startRequest
           if (row.automaticMembers?.includes(member.itemId) && !(previous?.automatic && previous.deviceId === wake.caller.device.id))

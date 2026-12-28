@@ -1,4 +1,10 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useProjectTransfer } from './ProjectTransfer.tsx'
+import { ReferenceDrag } from '../conversation/referenceDrag.ts'
+import { projectStages } from './projectTaskFilter.ts'
+import { QuickChatButton } from './QuickChat.tsx'
+import { ProjectLog } from './ProjectLedger.tsx'
+import { useProjectLedger } from './useProjectLedger.ts'
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, PanelRight, Plus, Terminal, MessagesSquare, X, FolderGit2, FilePenLine } from 'lucide-react'
 import { Button, IconButton, Menu, Modal, ResizeHandle, StatusPill, type MenuTriggerProps } from '@latch-code/ui'
@@ -6,7 +12,7 @@ import type { WorkspaceInfo } from '@latch-code/protocol'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useVisualViewportFit } from '../hooks/useVisualViewportFit.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { currentShell } from '../core/shell.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
@@ -39,6 +45,14 @@ import '../styles/lazy/project.css'
 
 const COPY = defineCopy(
   {
+    facets: '项目导航',
+    homeFacet: '总览',
+    roomFacet: '讨论室',
+    proofFacet: '交付验收',
+    rulesFacet: '约定',
+    govFacet: '环境与治理',
+    roomDecisionWait: '讨论室有待拍板的问题',
+    govWait: '治理设置有待处理提醒',
     project: '项目工作台',
     lead: '统筹',
     start: '开始',
@@ -75,6 +89,9 @@ const COPY = defineCopy(
     held: '新会话草稿已保留',
     heldAt: '原草稿所在项目',
     heldHelp: '先回到原草稿发送或清空内容，再在这里新建会话。',
+    keepHelp: '文字会留在原项目。可以随时从「我的会话」继续编辑。',
+    keep: '保留原草稿，在此新建',
+    resume: '继续此项目草稿',
     continue: '在此项目新建会话',
     readonly: '你可以查看项目状态。这台设备没有发起会话的权限。',
     local: '本机',
@@ -88,6 +105,14 @@ const COPY = defineCopy(
     other: '更多项目操作',
   },
   {
+    facets: 'Project navigation',
+    homeFacet: 'Overview',
+    roomFacet: 'Rooms',
+    proofFacet: 'Delivery',
+    rulesFacet: 'Memory',
+    govFacet: 'Governance',
+    roomDecisionWait: 'A room discussion needs your decision',
+    govWait: 'Project safeguards need attention',
     project: 'Project workspace',
     lead: 'Lead',
     start: 'Start',
@@ -124,6 +149,9 @@ const COPY = defineCopy(
     held: 'New session draft saved',
     heldAt: 'Original project',
     heldHelp: 'Send or clear the draft before starting a session here.',
+    keepHelp: 'Your text stays in its original project. Resume it anytime under My sessions.',
+    keep: 'Keep draft and start here',
+    resume: 'Resume this project’s draft',
     continue: 'Start in this project',
     readonly: 'You can review this project. This device cannot start a session.',
     local: 'Here',
@@ -147,12 +175,44 @@ interface Props {
 }
 
 export default function ProjectWorkspace({ shell, workspace, buffers, children, onBack }: Props) {
-  const { route, phone, snapshot, access, appShell, panelLeft, windowWidth } = shell
+  const { route, phone, snapshot, access, appShell, panelInset, windowWidth } = shell
   useShortcutBindings()
   useVisualViewportFit(appShell, shell.coarse && shell.onStage && !shell.layer && !shell.settings && !shell.board, true)
   const id = workspace.id
   const name = projectName(workspace)
   const state = useProjectController(shell, id, buffers)
+  const ledger = useProjectLedger(shell, id, shell.onStage && !state.locked)
+  const channel = useContext(ReferenceDrag)
+  const transfer = useProjectTransfer()
+  const acceptsDrop = useStableCallback((source: { id: string }) => {
+    const t = shell.snapshot.tasks.find(task => task.id === source.id)
+    return (
+      !!t
+      && !t.archived
+      && !t.generalChat
+      && !t.agent
+      && !t.agentPrivate
+      && !t.roomOf
+      && !t.reviewOf
+      && !t.projectCoordinatorOf
+      && !!transfer
+      && shell.onStage
+      && !shell.board
+      && !shell.underSettings
+      && !state.locked
+      && ledger.canWrite
+    )
+  })
+  useLayoutEffect(() => {
+    if (!channel || !transfer || !ledger.canWrite) return
+    const target = { accepts: acceptsDrop, add: (source: { id: string }) => transfer({ sessionId: source.id, targetProjectId: id }) }
+    channel.project.current = target
+    return () => {
+      if (channel.project.current === target) channel.project.current = null
+    }
+  }, [channel, transfer, id, acceptsDrop, ledger.canWrite])
+  const routeRecord = route.projectItemId?.match(/^(proposal:|excerpt:)/u) ? route.projectItemId : undefined
+  const [record, selectRecord] = useState<string | undefined>(routeRecord)
   const { row, tree } = useProjectBranch(id)
   const lead = state.coordinator
   const agent = lead && findAgent(snapshot, lead.agentId)
@@ -175,16 +235,20 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   if (handoff && !handing) setHandoff(undefined)
   const [review, setReview] = useState<{ id: string; scope: string }>()
   const reviewing = review && review.scope === snapshotAuthority(snapshot) ? cards.byId.get(review.id) : undefined
-  const [settings, setSettings] = useState<ProjectSettingPage | undefined>(route.projectSettings ? 'role' : undefined)
+  const [settings, setSettings] = useState<ProjectSettingPage | undefined>(
+    route.projectSettings === 'governance' ? 'governance' : route.projectSettings ? 'role' : undefined,
+  )
   const [history, setHistory] = useState<ProjectPage>()
   const [tab, setTab] = useState<ProjectPanelTab>('tasks')
   const [filter, setFilter] = useState<ProjectFilter>({})
-  const [focus, setFocus] = useState<ProjectFocus | undefined>(route.projectItemId ? { id: route.projectItemId } : undefined)
+  const [focus, setFocus] = useState<ProjectFocus | undefined>(
+    route.projectItemId && !routeRecord ? { id: route.projectItemId } : undefined,
+  )
   // Visiting a task or file can reveal the panel without overriding a hidden column on the next project.
-  const [revealed, setRevealed] = useState(!!route.projectItemId)
+  const [revealed, setRevealed] = useState(!!route.projectItemId && !routeRecord)
   const [compose, setCompose] = useState<{ mode: NewMode; since: ShellState['submission']['acceptedStartMessage'] }>()
   const preference = shell.preferences.projectPanel
-  const place = placeRightPanel({ windowWidth, left: panelLeft, width: preference.width ?? PROJECT_PANEL_DEFAULT })
+  const place = placeRightPanel({ windowWidth, left: panelInset, width: preference.width ?? PROJECT_PANEL_DEFAULT })
   const column = place.kind === 'column'
   const [lastPlace, setLastPlace] = useState(place.kind)
   if (lastPlace !== place.kind) {
@@ -197,8 +261,11 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const phoneTasks = takeOver && tab !== 'files'
   const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose)
   const width = column && open ? place.width : 0
-  const maxWidth = rightPanelMax(windowWidth, panelLeft)
-  const wide = windowWidth >= 1280 && !shell.sidebarCollapsed && shell.onStage
+  const maxWidth = rightPanelMax(windowWidth, panelInset)
+  const facets = shell.workbenchRail && state.available && !state.locked
+  // Above a narrow work area, give navigation its own row rather than clipping controls next to the title.
+  const separateNavigation = facets && windowWidth - panelInset < 960
+  const wide = !facets && windowWidth >= 1280 && !shell.sidebarCollapsed && shell.onStage
   const { draftFilesOpen, setDraftFilesOpen, setInlinePanel } = shell
   const body = useRef<HTMLDivElement>(null)
   const title = shell.titleSlot?.closest<HTMLElement>('.titlebar')
@@ -238,18 +305,20 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const go = useStableCallback((where?: ProjectFocus) => show('tasks', where))
   const close = useStableCallback(() => {
     setRevealed(false)
+    setFilter({})
     setFocus(undefined)
   })
   const [lastRoute, setLastRoute] = useState(route)
   if (lastRoute !== route) {
     setLastRoute(route)
-    if (route.projectItemId) {
+    selectRecord(routeRecord)
+    if (route.projectItemId && !routeRecord) {
       setRevealed(true)
       setTab('tasks')
       setFilter({})
       setFocus({ id: route.projectItemId })
     }
-    if (route.projectSettings) setSettings('role')
+    if (route.projectSettings) setSettings(route.projectSettings === 'governance' ? 'governance' : 'role')
   }
   useEffect(() => {
     if (draftFilesOpen) {
@@ -261,11 +330,17 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   useBackLayer(phoneTasks && tab !== 'tasks' && shell.onStage, () => go())
   useBackLayer(phone && open && !!focus && shell.onStage, () => setFocus(undefined))
   useBackLayer(phone && !!history && shell.onStage, () => setHistory(undefined))
-  const count = cards.groups.attention.length
-  const taskTotal = Object.values(cards.groups).reduce((sum, group) => sum + group.length, 0)
+  const stages = useMemo(
+    () => projectStages(cards.groups, ledger.value?.proposals, hostNow(shell.api)),
+    [cards.groups, ledger.value, shell.api],
+  )
+  const count = stages.counts.attention
+  const taskTotal = Object.values(stages.counts).reduce((total, n) => total + n, 0)
   const routines = snapshot.automations?.filter(a => a.projectId === id).length ?? 0
   const choiceMatches = shell.choice.workspaceId === id && !shell.creator && !shell.submission.fork
   const blockedDraft = !choiceMatches && shell.hasStartDraft()
+  const canPark = blockedDraft && shell.canSwitchDraft() && !workspace.unavailable
+  const switchLabel = shell.sessionDrafts.current.parkedProjects().includes(id) ? COPY.resume : COPY.keep
   const draftOrigin =
     blockedDraft && !shell.creator && !shell.submission.fork
       ? shell.catalog?.workspaces.find(p => p.id === shell.choice.workspaceId && p.id !== 'default')
@@ -337,14 +412,114 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     setCompose({ mode, since: shell.submission.acceptedStartMessage })
   }
   const roomCount = row?.rooms.length ?? 0
-  const roomTrigger = (props: MenuTriggerProps) => (
-    <IconButton {...props} size="sm" label={COPY.room + (roomCount ? ' · ' + roomCount : '')} icon={MessagesSquare} />
-  )
+  const roomNeedsDecision = Boolean(row?.rooms.some(room => room.decision))
+  const roomTrigger = (props: MenuTriggerProps) =>
+    facets ? (
+      <button
+        type="button"
+        {...props}
+        aria-label={COPY.room + (roomCount ? ' · ' + formatNumber(roomCount) : '')}
+        aria-description={roomNeedsDecision ? COPY.roomDecisionWait : undefined}>
+        {COPY.roomFacet}
+        {roomNeedsDecision && <i className="space-dot" aria-hidden="true" />}
+      </button>
+    ) : (
+      <IconButton
+        {...props}
+        size="sm"
+        label={COPY.room + (roomCount ? ' · ' + formatNumber(roomCount) : '')}
+        aria-description={roomNeedsDecision ? COPY.roomDecisionWait : undefined}
+        icon={MessagesSquare}
+      />
+    )
   const viewTrigger = (props: MenuTriggerProps) => (
     <button {...props} type="button" className="pj-task-view" aria-label={COPY.views}>
       {tab === 'tasks' ? COPY.view : COPY[tab]}
       <ChevronDown size={14} />
     </button>
+  )
+  const taskPage = open && tab === 'tasks' && (!column || revealed || focus || filter.group)
+  const activeFacet =
+    settings ?? (reviewing ? 'delivery' : !record && taskPage ? (filter.group === 'deliver' ? 'delivery' : 'tasks') : 'overview')
+  const navigation = (
+    <nav aria-label={COPY.facets} className={facets ? 'pj-facets' : 'pj-room-entry'}>
+      {facets && (
+        <button
+          type="button"
+          aria-pressed={activeFacet === 'overview'}
+          onClick={() => {
+            setHistory(undefined)
+            if (ledger.visible && ledger.online) selectRecord('all')
+            else focusInput()
+          }}>
+          {COPY.homeFacet}
+        </button>
+      )}
+      {!phoneTasks && Boolean(roomCount || tree?.createRoom) && (
+        <Menu
+          label={COPY.room}
+          align="end"
+          trigger={roomTrigger}
+          sections={[
+            {
+              id: 'project-rooms',
+              items: [
+                ...(row?.rooms ?? []).map(room => ({
+                  id: room.id,
+                  label: room.title,
+                  icon: MessagesSquare,
+                  onSelect: () => shell.openAgentRoom(room.id),
+                })),
+                ...(tree?.createRoom ? [{ id: 'new', label: COPY.createRoom, icon: Plus, onSelect: () => tree.createRoom?.(id) }] : []),
+              ],
+            },
+          ]}
+        />
+      )}
+
+      {facets && (
+        <>
+          <button
+            type="button"
+            aria-pressed={activeFacet === 'tasks'}
+            onClick={() => {
+              go()
+              focusAfterPanel.current = 'tab'
+            }}>
+            {COPY.compactTasks}
+            {taskTotal > 0 && <small>{formatNumber(taskTotal)}</small>}
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeFacet === 'delivery'}
+            onClick={() => {
+              const ready = cards.groups.deliver
+              const only = ready.length === 1 ? ready[0] : undefined
+              if (only?.kind === 'item' && shell.access.scopes.has('run')) setReview({ id: only.id, scope: authority })
+              else {
+                go(only ? { id: only.id } : undefined)
+                setFilter({ group: 'deliver' })
+              }
+            }}>
+            {COPY.proofFacet}
+            {stages.counts.deliver > 0 && <small>{formatNumber(stages.counts.deliver)}</small>}
+          </button>
+          {shell.catalog?.features?.projectGovernance && (
+            <button
+              type="button"
+              aria-pressed={activeFacet === 'governance'}
+              aria-description={row?.coordinator?.governancePending ? COPY.govWait : undefined}
+              onClick={() => setSettings('governance')}>
+              {COPY.govFacet}
+              {row?.coordinator?.governancePending && <i className="space-dot" aria-hidden="true" />}
+            </button>
+          )}
+          <button type="button" aria-pressed={activeFacet === 'context'} onClick={() => setSettings('context')}>
+            {COPY.rulesFacet}
+          </button>
+        </>
+      )}
+    </nav>
   )
   const header = (
     <div className="pj-head">
@@ -392,29 +567,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           <StatusPill tone={lead?.dispatchMode === 'defaults' ? 'warn' : 'neutral'}>{dispatchLabel}</StatusPill>
         </button>
       )}
-      {!phoneTasks && Boolean(roomCount || tree?.createRoom) && (
-        <Menu
-          label={COPY.room}
-          align="end"
-          trigger={roomTrigger}
-          sections={[
-            {
-              id: 'project-rooms',
-              items: [
-                ...(row?.rooms ?? []).map(room => ({
-                  id: room.id,
-                  label: room.title,
-                  icon: MessagesSquare,
-                  onSelect: () => shell.openAgentRoom(room.id),
-                })),
-                ...(tree?.createRoom ? [{ id: 'new', label: COPY.createRoom, icon: Plus, onSelect: () => tree.createRoom?.(id) }] : []),
-              ],
-            },
-          ]}
-        />
-      )}
-
+      {!separateNavigation && navigation}
       <div className="pj-head-tools">
+        {!phone && <QuickChatButton compact={windowWidth < 1400} />}
         {phoneTasks && !focus && (
           <>
             {tab === 'tasks' && shell.canStart && <IconButton label={COPY.new} icon={Plus} onClick={() => newTask({ kind: 'new' })} />}
@@ -438,9 +593,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
         )}
         {!phoneTasks && lead && shell.canStart && (
           <IconButton
-            label={blockedDraft ? COPY.returnDraft : COPY.newCode}
+            label={canPark ? switchLabel : blockedDraft ? COPY.returnDraft : COPY.newCode}
             icon={blockedDraft ? FilePenLine : Plus}
-            onClick={() => (blockedDraft ? shell.showHome() : shell.startIn?.(id))}
+            onClick={() => (canPark ? shell.openProjectDraft(id) : blockedDraft ? shell.showHome() : shell.startIn?.(id))}
           />
         )}
         {!phone && shell.canTerminal && !shell.openSshTools && (
@@ -468,7 +623,6 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
         ref={!phone && selected ? selectedTab : undefined}
         aria-label={label}
         aria-description={to === 'tasks' ? COPY.taskCounts(taskTotal, count) : undefined}
-        title={to === 'tasks' ? COPY.taskCounts(taskTotal, count) : undefined}
         aria-pressed={selected}
         onClick={() => (to === 'primary' ? close() : show(to))}>
         {label}
@@ -477,7 +631,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     )
   }
   const panelContent = (
-    <section className="pj-panel" aria-label={COPY.panel}>
+    <section className="pj-panel" data-project-drop={tab === 'tasks' ? '' : undefined} aria-label={COPY.panel}>
       {!phone && (
         <div className="pj-panel-head">
           <div className="pj-tabs" role="group" aria-label={COPY.tasksTitle}>
@@ -494,6 +648,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       )}
       {tab === 'tasks' || tab === 'changes' ? (
         <ProjectTasks
+          stages={stages}
+          ledger={ledger}
+          openProposal={selectRecord}
           shell={shell}
           cards={cards}
           filter={filter}
@@ -528,24 +685,33 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   return (
     <>
       {phone ? header : shell.titleSlot ? createPortal(header, shell.titleSlot) : null}
+      {separateNavigation && navigation}
       {phone && (
-        <div className="pj-tabs pj-phone-tabs" role="group" aria-label={COPY.project}>
-          {toggle('primary', lead ? COPY.lead : COPY.start)}
-          {toggle('tasks', COPY.compactTasks, taskTotal)}
-          {toggle('files', COPY.files)}
+        <div className="pj-phone-tools">
+          <div className="pj-tabs pj-phone-tabs" role="group" aria-label={COPY.project}>
+            {toggle('primary', lead ? COPY.lead : COPY.start)}
+            {toggle('tasks', COPY.compactTasks, taskTotal)}
+            {toggle('files', COPY.files)}
+          </div>
+          <QuickChatButton compact />
         </div>
       )}
       <div ref={body} className="pj-body" data-dual={open && column ? '' : undefined}>
-        <section className="pj-main" hidden={takeOver} aria-label={COPY.overview}>
+        <section
+          className="pj-main"
+          data-project-drop={lead && (!open || !column) ? '' : undefined}
+          hidden={takeOver}
+          aria-label={COPY.overview}>
           {state.available && !state.locked && state.detail && (
             <ProjectBrief
               detail={state.detail}
-              groups={cards.groups}
+              counts={stages.counts}
               settings={setSettings}
               handoff={snapshot.device.dataScope === 'all' && taskTotal > 0 && !history ? () => setHandoff(authority) : undefined}
               show={stage => {
                 const items = cards.groups[stage]
-                if (items.length === 1) go({ id: items[0].id, ...(items[0].kind === 'proposal' ? { proposal: true } : {}) })
+                if (stages.counts[stage] === 1 && !items.length) selectRecord('proposal:' + stages.accepted[stage][0].id)
+                else if (stages.counts[stage] === 1) go({ id: items[0].id, ...(items[0].kind === 'proposal' ? { proposal: true } : {}) })
                 else {
                   go()
                   setFilter({ group: stage })
@@ -553,15 +719,37 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
               }}
             />
           )}
+          {state.detail && !history && (
+            <ProjectLog
+              shell={shell}
+              control={state}
+              cards={cards}
+              ledger={ledger}
+              settings={setSettings}
+              show={id => go({ id })}
+              review={id => setReview({ id, scope: authority })}
+              selected={record}
+              select={selectRecord}
+            />
+          )}
           {workspace.unavailable && <p className="pj-notice">{workspace.unavailable}</p>}
           {lead || history ? (
             <ProjectConversation
               key={roleKey}
+              decision={!history ? ledger.value?.decisions.findLast(d => d.milestone === state.milestone) : undefined}
+              showDecision={selectRecord}
               input={input}
               shell={shell}
               control={state}
               visible={
-                !shell.drawer.open && !takeOver && !settings && !handing && !editingRoutine && !compose && !(open && place.kind === 'sheet')
+                !shell.drawer.open
+                && !takeOver
+                && !settings
+                && !record
+                && !handing
+                && !editingRoutine
+                && !compose
+                && !(open && place.kind === 'sheet')
               }
               cards={cards}
               focus={go}
@@ -581,7 +769,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
                       <VisibleText text={shell.computer || COPY.local} /> · <VisibleText text={projectName(draftOrigin)} />
                     </p>
                   )}
-                  <p>{COPY.heldHelp}</p>
+                  <p>{canPark ? COPY.keepHelp : COPY.heldHelp}</p>
+                  {canPark && <Button onClick={() => shell.openProjectDraft(id)}>{switchLabel}</Button>}
                   <Button variant="outline" onClick={shell.showHome}>
                     {COPY.returnDraft}
                   </Button>

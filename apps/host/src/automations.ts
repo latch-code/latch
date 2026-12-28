@@ -325,6 +325,8 @@ interface Options {
   atomicFs?: AtomicWriteFs
   /** The Mac's IANA zone, read again on every check, since it can change. */
   timeZone?: () => string
+  /** A due schedule can be temporarily held by its project budget. Manual runs stay available. */
+  projectPaused?: (projectId: string) => boolean
   plan(config: AutomationConfig, trigger: AutomationRun['trigger']): AutomationPlan
   /** Reconcile an explicit schedule model only when its owner's execution Harness actually changed. */
   agentHarness?(owner: string): string | undefined
@@ -1009,6 +1011,7 @@ export class Automations {
     }
     const due = item.automation.nextRunAt
     if (!due || Date.parse(due) > this.now()) return
+    if (definition.projectId && this.options.projectPaused?.(definition.projectId)) return
     const queued = item.queued === due
     if (!queued && this.now() - Date.parse(due) > MISSED_AFTER_MS) {
       await this.journal.change(`missed:${item.automation.id}`, due, state => {
@@ -1038,6 +1041,8 @@ export class Automations {
       authorize = () => {
         const current = this.find(this.journal.read(), key)
         this.options.authorize(deviceId, configOf(current.automation), 'schedule')
+        if (current.automation.projectId && this.options.projectPaused?.(current.automation.projectId))
+          throw new AppError(409, 'automation-changed', '项目预算已达上限，本轮巡检没有开始。')
         if (!current.automation.enabled || current.grant?.basis !== expected || current.grant.deviceId !== deviceId)
           throw new AppError(409, 'automation-changed', '定时任务已关闭或已修改。')
         if (this.basis(configOf(current.automation), this.options.plan(configOf(current.automation), 'schedule')) !== expected)

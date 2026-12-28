@@ -1,3 +1,7 @@
+import { WorkRail, useRailPreview } from './WorkRail.tsx'
+import { WorkHistory } from './WorkHistory.tsx'
+import { QuickChatProvider, QuickChatPane } from './QuickChat.tsx'
+import { ProjectTransferProvider } from './ProjectTransfer.tsx'
 import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
@@ -17,7 +21,7 @@ import { HistoryImportEntry } from '../history/HistoryImport.tsx'
 import { harnessName as harnessLabel, usesDemoModel, listsFoundHarnesses } from '../composerChoice.ts'
 import { MoveHistory, MovingThread } from '../conversation/HarnessMove.tsx'
 import { PhoneSessionList } from '../components/PhoneSessionList.tsx'
-import { Sidebar } from '../components/Sidebar.tsx'
+import { Sidebar, SidebarFoot } from '../components/Sidebar.tsx'
 import type { ProjectBuffers } from './useProjectController.ts'
 import { ProjectShortcutsProvider, useProjectShortcuts } from '../components/ProjectPins.tsx'
 import { readsProjectFiles } from '@latch-code/protocol'
@@ -57,6 +61,7 @@ import {
 } from './lazyRoutes.tsx'
 import { listedAgents } from '../agents/model.ts'
 import { ShellNewAgent, shellSidebarLinks, WORK_NAV } from './SpaceNav.tsx'
+import type { SidebarMoreHandle } from './SidebarMore.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
@@ -90,7 +95,7 @@ import { backdropLevel } from '../preferences.ts'
 import type { AppSnapshot, ComputerDestination } from '@latch-code/protocol'
 import { snapshotScope, type useHarness } from '../core/useHarness.ts'
 import { canEditPluginPackages } from '../settings/pluginAssets.ts'
-import { shellComputers, type ComputersView } from '../core/shell.ts'
+import { shellComputers, useTrafficLights, type ComputersView } from '../core/shell.ts'
 
 type Harness = ReturnType<typeof useHarness>
 
@@ -214,16 +219,57 @@ export function AppShell({
   const openRoomFromProject = useStableCallback((id: string) => shell.openAgentRoom(id))
   const projectIdentity = snapshotScope(snapshot)
   const projectBranches = useProjectBranches(listed, projectIdentity)
+  // Only a saved project on a Host with project shelves can own a persistent draft row.
+  // Otherwise keep the selected conversation as the way back from the start page.
+  const drafting =
+    route.entry === 'sessions'
+    && filter === 'all'
+    && shell.preferences.sessionLayout === 'project'
+    && shell.canStart
+    && catalog?.projectFolders !== undefined
+    && choice.workspaceId !== 'default'
+    && catalog.workspaces.some(project => project.id === choice.workspaceId)
+    && route.start
+    && !route.projectId
+    && !route.inbox
+    && !board
+    && !shell.remoteStageActive
+    && !shell.marketplace
+    && !shell.creator
+    && !submission.startingMessage
+      ? choice.workspaceId
+      : undefined
+  const parked =
+    shell.canStart && shell.access.scopes.has('view') && !shell.remoteStageActive
+      ? shell.sessionDrafts.current.parkedProjects().join(',')
+      : ''
+  const governance = !shell.remoteStageActive && route.projectSettings === 'governance' ? route.projectId : undefined
   const tree = useMemo(
     () => ({
       ...projectBranches,
+      drafting,
+      parked: parked ? new Set(parked.split(',')) : undefined,
+      resume: shell.openProjectDraft,
+      governance,
       open: shell.showProject,
       room: openRoomFromProject,
       settings: projectSettings,
       createRoom: canDiscuss ? setRoomProject : undefined,
       roomId: !shell.remoteStageActive ? route.roomId : undefined,
     }),
-    [projectBranches, shell.showProject, openRoomFromProject, route.roomId, shell.remoteStageActive, projectSettings, canDiscuss],
+    [
+      projectBranches,
+      drafting,
+      parked,
+      shell.openProjectDraft,
+      governance,
+      shell.showProject,
+      openRoomFromProject,
+      route.roomId,
+      shell.remoteStageActive,
+      projectSettings,
+      canDiscuss,
+    ],
   )
   // 对话's start screen: the new session's input over the session kept under it. Under 看板 it is not drawn at all, so
   // only one new-session input is ever mounted (看板's 新建 holds it then).
@@ -257,6 +303,7 @@ export function AppShell({
   const pendingStartId = pendingStart ? pendingStart.submission.requestId : undefined
   const homeShell = { ...shell, ...shell.homeComposerState }
   const panes = workbenchPanes(shell)
+  const lights = useTrafficLights()
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
   // Warm heavy optional preview, terminal, and file-icon sprite assets once idle and connected.
   useEffect(() => {
@@ -307,11 +354,16 @@ export function AppShell({
     <SidebarComputer shell={shell} computers={computers} />
   ))
   const sidebarComputerAtFoot = viewport !== 'tablet' && access.scopes.has('view')
-  const sidebarQuota = useMemo(() => (sidebarComputerAtFoot ? <UsageEntry /> : undefined), [sidebarComputerAtFoot])
+  const railTipSide = shell.workbenchRail ? ('right' as const) : undefined
+  const sidebarQuota = useMemo(
+    () => (sidebarComputerAtFoot ? <UsageEntry tipSide={railTipSide} /> : undefined),
+    [sidebarComputerAtFoot, railTipSide],
+  )
   const sidebarUpdate = useMemo(
-    () => <ShellUpdateCheck shell={shell} />,
+    () => <ShellUpdateCheck shell={shell} tipSide={railTipSide} />,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ShellUpdateCheck reads stable callbacks plus these displayed fields.
     [
+      railTipSide,
       snapshot.instanceId,
       snapshot.build,
       snapshot.catalog,
@@ -324,24 +376,27 @@ export function AppShell({
     ],
   )
   const sidebarApps = useMemo(() => (hasApps ? { current: false, onOpen: sidebarOpenApp } : undefined), [hasApps, sidebarOpenApp])
+  const preview = useRailPreview(shell)
+  const railMoreRef = useRef<SidebarMoreHandle>(null)
+  const lens = preview.peek ?? shell.sidebarLens
   const sidebarSpaces = useMemo(
     () =>
       hasAgents
         ? {
-            space: shell.sidebarLens,
+            space: lens,
             onSpace: shell.setLens,
             lens: true as const,
             waits: { code: shell.waits.code, agents: shell.waits.agents },
           }
         : undefined,
-    [hasAgents, shell.sidebarLens, shell.setLens, shell.waits.code, shell.waits.agents],
+    [hasAgents, lens, shell.setLens, shell.waits.code, shell.waits.agents],
   )
   const openInbox = useStableCallback(() => shell.visitInbox())
   const openGlobalBoard = useStableCallback(() => shell.openBoard())
   const atInbox = !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
-  const atStart = start && !route.projectId && !route.inbox && !shell.remoteStageActive && !shell.marketplace
   const workLinks = useMemo(
     () => ({
+      rail: shell.workbenchRail,
       count: shell.inboxCount,
       inbox: atInbox,
       openInbox,
@@ -349,16 +404,27 @@ export function AppShell({
       start: shell.startOnStage,
       choose: shell.focusComputer,
       focus: shell.computerFocus,
-      primaryActive: atStart,
     }),
-    [shell.inboxCount, atInbox, openInbox, openGlobalBoard, shell.startOnStage, shell.focusComputer, shell.computerFocus, atStart],
+    [
+      shell.workbenchRail,
+      shell.inboxCount,
+      atInbox,
+      openInbox,
+      openGlobalBoard,
+      shell.startOnStage,
+      shell.focusComputer,
+      shell.computerFocus,
+    ],
   )
-  const sidebarLinks = useMemo(
-    () => shellSidebarLinks(shell, shell.sidebarLens),
+  // Keep More on the rail anchored to the committed space while hover-previewing the other space's list header.
+  const toolSpace = shell.sidebarLens
+  const railLinks = useMemo(
+    () => shellSidebarLinks(shell, toolSpace),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSidebarLinks.
     [
       hasAgents,
-      shell.sidebarLens,
+      toolSpace,
+      shell.workbenchRail,
       shell.remoteStageActive,
       route.entry,
       route.start,
@@ -377,6 +443,11 @@ export function AppShell({
       shell.preferences?.sidebarNav,
     ],
   )
+  const sidebarLinks = useMemo(
+    () => (lens === toolSpace ? railLinks : shellSidebarLinks(shell, lens)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Recompute only when hovering the opposite space.
+    [lens, toolSpace, railLinks],
+  )
   const shared = sharedKey(shell.desktopComputers?.computers)
   const sidebarAgents = useMemo(
     () =>
@@ -387,9 +458,18 @@ export function AppShell({
           }
         : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-create agent sidebar slots while Agents space is active, or when what computers share changes.
-    [hasAgents, shell.sidebarLens === 'agents' ? shell : null, shared],
+    [hasAgents, lens === 'agents' ? shell : null, shared, projectIdentity],
   )
   const sidebarKeepAwake = lifecycle.view?.keepAwake.active ? keepAwakeLine(lifecycle.view.keepAwake) : undefined
+  const sidebarFoot = {
+    apps: sidebarApps,
+    quota: sidebarQuota,
+    update: sidebarUpdate,
+    onSettings: hasSettings ? sidebarSettings : undefined,
+    hostProblem,
+    connection: shell.connectionShown,
+    ...(sidebarKeepAwake ? { keepAwake: sidebarKeepAwake } : {}),
+  }
   const hasConnectionStrip =
     !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.layer
   const agentsActive = route.entry === 'agents' && !shell.marketplace
@@ -599,8 +679,8 @@ export function AppShell({
   const dropMask = referenceDrag.over ? (
     <div className="attachment-drop-mask reference-drop-mask" role="status">
       <div>
-        <strong>{DROP_COPY.title}</strong>
-        <span>{DROP_COPY.scope}</span>
+        <strong>{referenceDrag.over === 'project' ? DROP_COPY.project : DROP_COPY.title}</strong>
+        <span>{referenceDrag.over === 'project' ? DROP_COPY.review : DROP_COPY.scope}</span>
       </div>
     </div>
   ) : fileDrag ? (
@@ -635,7 +715,9 @@ export function AppShell({
           <LiveScope epoch={harness.resyncs}>
             <div
               ref={appShell}
-              className={`app-shell viewport-${viewport}`}
+              className={`app-shell viewport-${viewport}${shell.workbenchRail ? ' v3-frame' : ''}`}
+              data-lights={lights && !shell.layer ? '' : undefined}
+              data-preview-space={preview.peek}
               data-viewport={viewport}
               data-connection={connection}
               data-entry={route.entry}
@@ -656,7 +738,7 @@ export function AppShell({
               data-terminal-dock={(shell.terminalOpen && !shell.marketplace) || (!offStage && sshDockBottom > 0) ? '' : undefined}
               data-resizing={(sidebarDrag !== null && !sidebarSnapping) || inspectorDrag || shell.dockDrag ? '' : undefined}
               style={{
-                '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : '0px',
+                '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : `${shell.railWidth}px`,
                 '--sidebar-open-width': `${shell.liveSidebarWidth}px`,
                 '--inspector-width':
                   columnOpen && placement?.kind === 'column' && !shell.marketplace ? `${shell.liveInspectorWidth}px` : '0px',
@@ -741,6 +823,11 @@ export function AppShell({
               ) : !shell.layer ? (
                 <aside
                   ref={navigation}
+                  onPointerEnter={preview.cancel}
+                  onPointerLeave={preview.leave}
+                  onBlur={e => {
+                    if (preview.peek && !e.currentTarget.contains(e.relatedTarget)) preview.leave()
+                  }}
                   id="session-navigation"
                   className={`sidebar ${drawer.open ? 'is-open' : ''}`}
                   aria-hidden={
@@ -756,19 +843,29 @@ export function AppShell({
                   role={drawerMode && drawer.open ? 'dialog' : undefined}
                   aria-modal={drawerMode && drawer.open ? true : undefined}
                   tabIndex={-1}>
+                  {shell.workbenchRail && (
+                    <WorkRail shell={shell} agents={hasAgents} preview={preview} links={railLinks} moreRef={railMoreRef}>
+                      <SidebarFoot {...sidebarFoot} rail />
+                    </WorkRail>
+                  )}
                   <Sidebar
+                    {...sidebarFoot}
+                    workbenchRail={shell.workbenchRail}
+                    railMoreRef={railMoreRef}
                     projectTree
                     projectOrder={shell.projectOrder}
                     onReorderProjects={shell.reorderProjects}
                     links={sidebarLinks}
                     work={workLinks}
                     computerAtFoot={sidebarComputerAtFoot}
-                    {...(sidebarQuota ? { quota: sidebarQuota } : {})}
-                    update={sidebarUpdate}
                     snapshot={listed}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
-                    selectedId={shell.marketplace || offStage || route.projectId || route.inbox ? null : selectedId}
+                    selectedId={
+                      shell.marketplace || offStage || route.projectId || route.inbox || drafting || route.entry !== 'sessions'
+                        ? null
+                        : selectedId
+                    }
                     isUnread={unread}
                     cancelling={stopping}
                     onSearch={openSearch}
@@ -780,23 +877,18 @@ export function AppShell({
                     onNewHere={startNew}
                     onNewIn={startIn}
                     onCreateProject={createProjectAndStart}
-                    onSettings={hasSettings ? sidebarSettings : undefined}
                     spaces={sidebarSpaces}
                     agents={sidebarAgents}
-                    hostProblem={hostProblem}
                     onEditProject={openProjectEditor}
                     onBrowseProjects={shell.browseCodeProjects}
-                    newActive={false}
                     drawer={drawerMode}
                     onClose={sidebarClose}
-                    connection={shell.connectionShown}
                     onRefresh={sidebarRefresh}
                     sessionMenu={shell.rowMenu}
                     onPinSession={shell.pinTask}
                     onArchiveSession={shell.archiveTask}
                     onRenameSession={shell.renameTask}
                     clearing={shell.selectedClearing}
-                    apps={sidebarApps}
                     computerChip={sidebarComputerChip}
                     computerFeedback={sidebarInView ? computerFeedback : undefined}
                     computersView={shell.desktopComputers}
@@ -809,7 +901,6 @@ export function AppShell({
                     onAddComputer={
                       hasSettings && shellComputers()?.add ? () => openSettings('computers', { addComputer: true }) : undefined
                     }
-                    {...(sidebarKeepAwake ? { keepAwake: sidebarKeepAwake } : {})}
                   />
                 </aside>
               ) : null}
@@ -1009,7 +1100,7 @@ export function AppShell({
                         <div className="workbench-home-composer">
                           <SendingBubble shell={homeShell} />
                           <AttachmentDropTarget.Provider value={homeDrop}>
-                            <SessionComposer shell={shell} home />
+                            <SessionComposer key={shell.startRevision} shell={shell} home />
                           </AttachmentDropTarget.Provider>
                         </div>
                       </div>
@@ -1094,7 +1185,7 @@ export function AppShell({
                         {phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
                         <SendingBubble shell={homeShell} />
                         <AttachmentDropTarget.Provider value={homeDrop}>
-                          <SessionComposer shell={shell} home />
+                          <SessionComposer key={shell.startRevision} shell={shell} home />
                         </AttachmentDropTarget.Provider>
                       </div>
                       {!phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
@@ -1240,6 +1331,7 @@ export function AppShell({
                   }}
                 />
               )}
+              <QuickChatPane />
               <Overlays shell={shell} />
               {cloudHandoffOpen && canOfferCloudHandoff(shell) && (
                 <CloudHandoffDialog key={cloudHandoffSourceKey(shell)} shell={shell} onClose={closeCloudHandoff} />
@@ -1309,7 +1401,13 @@ export function AppShell({
         }>
         <ReferenceDrag.Provider value={referenceDrag.channel}>
           <ProjectShortcutsProvider value={shortcuts} current={shell.remoteStageActive ? undefined : route.projectId}>
-            <ProjectTreeContext.Provider value={tree}>{workbench}</ProjectTreeContext.Provider>
+            <ProjectTreeContext.Provider value={tree}>
+              <ProjectTransferProvider shell={shell}>
+                <WorkHistory shell={shell}>
+                  <QuickChatProvider shell={shell}>{workbench}</QuickChatProvider>
+                </WorkHistory>
+              </ProjectTransferProvider>
+            </ProjectTreeContext.Provider>
           </ProjectShortcutsProvider>
         </ReferenceDrag.Provider>
       </CodeSideQuestions>
@@ -1323,7 +1421,7 @@ export function AppShell({
       data-resizing={sidebarDrag !== null && !sidebarSnapping ? '' : undefined}
       data-folding={folding ? '' : undefined}
       style={{
-        '--stage-left': `${sidebarColumn && !sidebarCollapsed ? shell.liveSidebarWidth : viewport === 'tablet' ? TABLET_RAIL : 0}px`,
+        '--stage-left': `${sidebarColumn && !sidebarCollapsed ? shell.liveSidebarWidth : viewport === 'tablet' ? TABLET_RAIL : shell.railWidth}px`,
         '--stage-dock': `${sshDockBottom}px`,
         '--frame-lead': `${frameLead}px`,
       }}>

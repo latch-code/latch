@@ -91,6 +91,8 @@ export interface HostFeatures {
   gitSync?: true
   /** Worktree start points (`POST /tasks` `worktree` objects), `…/worktree` inventories and removal. */
   worktreeLifecycle?: true
+  /** Project cleanup accepts receiptOnly to read a prior outcome without executing a new batch. */
+  worktreeCleanupReceipts?: true
   /** `GET /workspaces/:id/branches` and `…/branches/switch`: a project folder's local branches and switching. */
   branchSwitch?: true
   /** `GET /workspaces/:id/folder-branches`: the current branch labels in one project's folders. */
@@ -144,6 +146,8 @@ export interface HostFeatures {
   agentRooms?: true
   /** Reviewed room plans, ordered handoffs and explicit human decisions. */
   roomCollaboration?: true
+  /** Opt-in room text posts can freeze the visible audience without requesting a reply. */
+  roomTextRouting?: true
   /** Room questions can be ignored or restored across devices without posting a reply. */
   roomQuestionDismissal?: true
   /** A pending operation can check the original device's receipt without replaying its input. */
@@ -154,6 +158,9 @@ export interface HostFeatures {
   agentPersona?: true
   /** Project-scoped coordinator slots, goals, project notes and scoped conversations. */
   projectCoordinators?: true
+  /** Audited project limits, patrol handovers and scoped practice revisions. */
+  projectGovernance?: true
+  projectLedger?: true
   /** `/agent-rooms/.../remote`: cross-computer (HTTPS & SSH) member receipts and multi-host dispatch orchestration. */
   agentRoomsRemote?: true
   /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
@@ -161,6 +168,7 @@ export interface HostFeatures {
   /** `/work/items`: 待办 with 0–16 sessions, started through the same path as `POST /tasks` (docs/ARCHITECTURE.md#待办). */
   workItems?: true
   workItemReview?: true
+  projectProofs?: true
   /** A pending create can look up its original receipt without creating another item. */
   workItemCreateReceipt?: true
   /** Exact work-discussion turns and bounded reply reads. */

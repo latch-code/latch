@@ -239,7 +239,7 @@ describe('the month’s sums', () => {
     expect((await stat(totals)).mode & 0o777).toBe(0o600)
     const saved = JSON.parse(await readFile(totals, 'utf8')) as { bytes: number; use: Record<string, unknown> }
     expect(saved).toEqual({
-      version: 2,
+      version: 3,
       month: '2026-11',
       bytes: (await stat(ledgerFile)).size,
       use: { 'service:deepseek': { tokens: 120, cost: { CNY: 700 }, sent: 1, costed: { CNY: 1 } } },

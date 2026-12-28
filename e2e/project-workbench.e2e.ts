@@ -56,6 +56,9 @@ function projectStep() {
   return { promise, resolve }
 }
 
+const offlineChoice = '离线超过 24 小时先核对回执，状态未知时保留草稿。'
+const patchPrompt = '[D-01] ' + offlineChoice + '\n请更新 reconnect.ts 的重连分支。'
+
 async function projectFixture() {
   const { promise: running, resolve: release } = projectStep()
   const { promise: more, resolve: advance } = projectStep()
@@ -75,6 +78,27 @@ async function projectFixture() {
         async *stream({ messages, signal }) {
           const prompt = messages.findLast(item => item.role === 'user')?.content
           const last = messages.at(-1)
+          if (last?.role === 'user' && last.content === patchPrompt) {
+            yield {
+              type: 'tool-call',
+              call: {
+                id: randomUUID(),
+                name: 'write_file',
+                arguments: {
+                  path: 'reconnect.ts',
+                  content:
+                    "export function reconnect(receipt: string) {\n  if (receipt === 'unknown') return 'retry'\n  return 'sent'\n}\n",
+                },
+              },
+            }
+            yield { type: 'finish', reason: 'tool-calls' }
+            return
+          }
+          if (last?.role === 'user' && last.content.includes('请为长期离线提出两个可选方案')) {
+            yield { type: 'text', text: '@你 离线超时后是先核对回执，还是保留草稿？' }
+            yield { type: 'finish', reason: 'stop' }
+            return
+          }
           if (last?.role === 'user' && (last.content === '分项目提议' || last.content === '多条混合提议')) {
             yield {
               type: 'tool-call',
@@ -202,6 +226,126 @@ async function projectFixture() {
   }
 }
 
+it('previews the rail without moving the stage and keeps navigation, focus and project drops scoped', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, release, id, complete } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 920 }, locale: 'zh-CN', reducedMotion: 'no-preference' })
+  page.setDefaultTimeout(7500)
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.name))
+  let safe = false
+  try {
+    await enrollBrowser(page, host, { name: '快捷导航验收', scopes: ['view', 'run', 'admin'] })
+    const device = host.host.security.devices.list().find(s => s.name === '快捷导航验收')!.id
+    await owner.confirmedJson('devices/' + device, { method: 'PATCH', body: { dataScope: 'all' } })
+    await page.reload()
+    await connected(page)
+    safe = true
+    const rail = page.locator('.work-rail')
+    await openSession(page, complete)
+    const editor = page.locator('main.workspace .cm-content:visible').first()
+    await editor.fill(draft)
+    await expect.poll(() => promptValue(editor)).toBe(draft)
+    await button(page, '打开项目 ' + name).click()
+    const project = page.locator('.project-workspace')
+    const facets = page.locator('.pj-facets')
+    await facets.waitFor()
+    await noHorizontalOverflow(page, facets)
+    await capture(page, 'v3-project')
+    const source = page.locator('.sidebar .session-item-main[data-task-id="' + complete + '"]').first()
+    await source.dragTo(project.locator('.pj-panel-head'))
+    const dialog = page.getByRole('dialog').last()
+    await dialog.getByRole('textbox', { name: '核对摘录' }).waitFor()
+    await expect.poll(async () => (await dialog.getByRole('textbox', { name: '核对摘录' }).inputValue()).length).toBeGreaterThan(0)
+    expect(await dialog.getByRole('combobox', { name: '目标项目' }).inputValue()).toBe(id)
+    await capture(page, 'v3-drop')
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    expect((await owner.json<import('@latch-code/protocol').ProjectLedgerView>('workspaces/' + id + '/ledger')).excerpts).toEqual([])
+    await button(page.locator('.work-travel'), '后退').click()
+    await expect.poll(() => promptValue(editor)).toBe(draft)
+    await button(page.locator('.work-travel'), '前进').click()
+    await facets.waitFor()
+    await button(page, '收起侧栏').click()
+    const agent = rail.getByRole('radio', { name: 'Agent 与聊天室' })
+    await agent.waitFor()
+    const body = page.locator('.sidebar-body')
+    await body.waitFor({ state: 'hidden' })
+    const origin = await project.boundingBox()
+    expect(origin?.x).toBe(50)
+    await agent.hover()
+    await body.waitFor()
+    await page.locator('.work-peek-title').waitFor()
+    expect(await project.boundingBox()).toEqual(origin)
+    await capture(page, 'v3-peek')
+    await agent.hover()
+    await button(page, '固定展开侧栏').focus()
+    await page.keyboard.press('Escape')
+    await body.waitFor({ state: 'hidden' })
+    await focused(agent)
+    await page.keyboard.press('Alt+Shift+h')
+    await dialog.getByText(finished, { exact: true }).waitFor()
+    await capture(page, 'v3-recent')
+    await focused(dialog.getByRole('button').filter({ hasText: finished }))
+    await page.keyboard.press('Enter')
+    await expect.poll(() => promptValue(editor)).toBe(draft)
+    await button(page, '展开侧栏').click()
+    await body.waitFor()
+    await button(rail, '搜索').focus()
+    await page.keyboard.press('F6')
+    await expect.poll(() => body.evaluate(n => n.contains(document.activeElement))).toBe(true)
+    await page.keyboard.press('Shift+F6')
+    await expect.poll(() => rail.evaluate(n => n.contains(document.activeElement))).toBe(true)
+    await editor.focus()
+    await capture(page, 'v3-session')
+    // Exercise real, motion-enabled changes. Record timings for inspection, assert layout and editor continuity.
+    const samples = await page.evaluate(async () => {
+      const frame = () => new Promise<number>(done => requestAnimationFrame(done))
+      const controls = Array.from(document.querySelectorAll<HTMLButtonElement>('.work-rail [role=radio]'))
+      const editor = document.querySelector('main.workspace .cm-content')
+      const before = editor?.getBoundingClientRect().left
+      const timings: number[] = []
+      for (let i = 0; i < 10; i++) {
+        await frame()
+        const start = performance.now()
+        controls[1 - (i % 2)]!.click()
+        await frame()
+        timings.push(Math.round(performance.now() - start))
+        if (editor !== document.querySelector('main.workspace .cm-content') || before !== editor?.getBoundingClientRect().left)
+          throw new Error('Editor moved during a space switch')
+      }
+      return timings
+    })
+    await writeFile(join(output, 'rail-frames.json'), JSON.stringify(samples))
+    expect(await promptValue(editor)).toBe(draft)
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+    await agent.click()
+    await source.waitFor({ state: 'hidden' })
+    expect(await body.getByRole('button', { name: '打开项目 ' + name, exact: true }).count()).toBe(0)
+    await agent.press('Enter')
+    await body.waitFor({ state: 'hidden' })
+    await agent.press('Enter')
+    await body.waitFor()
+    await rail.getByRole('radio', { name: '项目与代码' }).click()
+    await source.waitFor()
+    expect(await promptValue(editor)).toBe(draft)
+    await button(page, '收起侧栏').click()
+    await agent.hover()
+    await body.waitFor()
+    expect(await body.evaluate(n => n.getAnimations().length)).toBe(0)
+    await capture(page, 'v3-peek-dark')
+    expect(errors).toEqual([])
+  } catch (error) {
+    if (safe) await capture(page, 'v3-rail-failure')
+    throw error
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 45000)
+
 it('uses the project, keeps drafts and selection, and decides an actual Code request in place', async () => {
   await mkdir(output, { recursive: true })
   const { host, owner, id, agent, target, release, complete, path } = await projectFixture()
@@ -282,7 +426,7 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     await field.fill(draft)
     const lens = (label: string) => page.getByRole('radio', { name: label, exact: true })
     await lens('Agent 与聊天室').click()
-    await button(page, '总览').waitFor()
+    await button(page.locator('.sidebar-quick'), '总览').waitFor()
     await expect.poll(() => field.inputValue()).toBe(draft)
     await capture(page, '04-browse-agents')
     await lens('项目与代码').click()
@@ -303,6 +447,8 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
       await reachable(button(page, '发送给统筹'))
       const compact = width < 768
       if (compact) {
+        await reachable(button(current, '同事快聊'))
+        await noHorizontalOverflow(page, current.locator('.pj-phone-tabs'))
         for (const selector of ['.pj-name h1', '.pj-assignee span', '.pj-scope span']) {
           const full = await current
             .locator(selector)
@@ -588,7 +734,9 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
     await reachable(crumb)
     await crumb.click()
     await workspace.waitFor()
-    await button(page, '讨论室 项目联调').waitFor()
+    await page.getByRole('button', { name: /^讨论室 · 1$/u }).click()
+    await page.getByRole('menuitem', { name: '项目联调', exact: true }).waitFor()
+    await page.keyboard.press('Escape')
     await capture(page, '08-back')
     expect(errors).toEqual([])
   } finally {
@@ -1588,6 +1736,57 @@ it('keeps past milestones readable after unlink, and removes an open page on sco
   }
 }, 40_000)
 
+it('keeps running cards and the focused stop button in place as other sessions update', async () => {
+  const { host, owner, id, advance, release } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8000)
+  try {
+    await mkdir(output, { recursive: true })
+    const ids = [(await owner.json<AppSnapshot>('snapshot')).tasks.find(t => t.workspaceId === id && t.status === 'running')!.id]
+    for (const prompt of ['分段检查', '长回复检查', '再开始一轮核对']) {
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), workspaceId: id, prompt, mode: 'agent' },
+      })
+      ids.push(sessionId)
+    }
+    await enrollBrowser(page, host, { name: '项目任务顺序', scopes: ['view', 'run'], dataScope: 'files' })
+    await button(page, '打开项目 ' + name).click()
+    const panel = page.locator('.pj-panel:visible')
+    const cards = panel.locator('.pj-group[data-group=running] [data-project-card]')
+    const order = () => cards.evaluateAll(rows => rows.map(row => row.getAttribute('data-project-card')))
+    await expect.poll(order).toEqual(ids)
+    const stop = button(cards.first(), '停止 ' + active)
+    await stop.focus()
+    const before = await stop.boundingBox()
+    advance()
+    const title = '核对本轮的交付记录'
+    await owner.json('tasks/' + ids[2], { method: 'PATCH', body: { title } })
+    await cards.getByText(title, { exact: true }).waitFor()
+    expect(await order()).toEqual(ids)
+    await focused(stop)
+    expect(await stop.boundingBox()).toEqual(before)
+    for (const width of [1440, 820, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      if (width === 820) await button(page, '显示项目面板').click()
+      if (width === 390) await button(page.locator('.project-workspace'), '任务').click()
+      await expect.poll(order).toEqual(ids)
+      await noHorizontalOverflow(page, panel)
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await capture(page, 'running-order-' + width + '-' + theme)
+      }
+      if (width === 820) await button(page, '关闭项目面板').click()
+    }
+  } finally {
+    advance()
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 40_000)
+
 it.each(['sender', 'observer', 'task'])(
   'binds a stop from the project %s to its visible run and retries after a missing or unrelated receipt',
   async mode => {
@@ -2067,6 +2266,90 @@ it('keeps the dispatch warning and memory scope readable on a narrow English pro
   }
 }, 35_000)
 
+it('keeps the composer and quick chat in place when project tasks need a sheet', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, complete, release } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1080, height: 800 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(7000)
+  try {
+    const empty = '新项目'
+    await register(host, owner, empty)
+    await enrollBrowser(page, host, { name: '同屏协作布局', scopes: ['view', 'run', 'admin'] })
+    const device = host.host.security.devices.list().find(row => row.name === '同屏协作布局')!.id
+    await owner.confirmedJson('devices/' + device, { method: 'PATCH', body: { dataScope: 'all' } })
+    await page.reload()
+    await connected(page)
+    await openSession(page, complete)
+    const inspector = button(page, '侧边面板').filter({ visible: true }).first()
+    await inspector.click()
+    const checkEdge = async (mode: 'sheet' | 'open') => {
+      const shell = page.locator(`.app-shell[data-inspector="${mode}"]`)
+      await expect
+        .poll(() =>
+          shell.evaluate(node => {
+            const handle = node.querySelector('.inspector-resize')!.getBoundingClientRect()
+            const panel = node.querySelector('.inspector-column')!.getBoundingClientRect()
+            return panel.width > 0 && Math.abs(panel.left - handle.left - handle.width / 2) <= 1
+          }),
+        )
+        .toBe(true)
+    }
+    await checkEdge('open')
+    await page.setViewportSize({ width: 1024, height: 800 })
+    await checkEdge('sheet')
+    await capture(page, 'inspector-sheet-1024')
+    await page.setViewportSize({ width: 1080, height: 800 })
+    await checkEdge('open')
+    await inspector.click()
+
+    await button(page, '打开项目 ' + name).click()
+    const nav = page.locator('.pj-facets')
+    const tasks = nav.getByRole('button', { name: /^任务/u })
+    const selected = () => nav.locator('[aria-pressed="true"]').allTextContents()
+    await tasks.click()
+    await expect.poll(selected).toEqual([expect.stringMatching(/^任务/u)])
+    await button(page, '隐藏项目面板').click()
+    await page.locator('.pj-panel').waitFor({ state: 'hidden' })
+    const main = page.locator('.pj-main')
+    const editor = main.locator('.composer .cm-content:visible').first()
+    await editor.fill(draft)
+    await button(page, '同事快聊').click()
+    const chat = page.locator('.qc-docked')
+    await chat.waitFor()
+    await chat.getByRole('textbox').fill('只给同事看的草稿')
+    await noHorizontalOverflow(page, nav)
+    await capture(page, 'project-quick-chat-1080')
+    const before = await main.boundingBox()
+    expect(before!.height).toBeGreaterThan(500)
+    await tasks.click()
+    const sheet = page.getByRole('dialog', { name: '项目面板' })
+    await sheet.waitFor()
+    await expect.poll(selected).toEqual([expect.stringMatching(/^任务/u)])
+    expect(await main.boundingBox()).toEqual(before)
+    await capture(page, 'project-quick-tasks-1080')
+    await page.keyboard.press('Escape')
+    await sheet.waitFor({ state: 'hidden' })
+    await reachable(editor)
+    expect(await promptValue(editor)).toBe(draft)
+    expect(await chat.getByRole('textbox').inputValue()).toBe('只给同事看的草稿')
+    await expect.poll(selected).toEqual(['总览'])
+    await button(page, '打开项目 ' + empty).click()
+    await page.locator('.pj-name h1').filter({ hasText: empty }).waitFor()
+    await chat.waitFor()
+    await nav.getByRole('button', { name: /^交付验收/u }).click()
+    await sheet.waitFor()
+    await expect.poll(selected).toEqual(['交付验收'])
+    await button(sheet, '关闭项目面板').click()
+    await sheet.waitFor({ state: 'hidden' })
+    await expect.poll(selected).toEqual(['总览'])
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 45000)
+
 it('resizes and hides the project panel independently of the session inspector', async () => {
   const { host, release } = await projectFixture()
   const browser = await chromium.launch(browserLaunchOptions())
@@ -2097,26 +2380,26 @@ it('resizes and hides the project panel independently of the session inspector',
     await page.mouse.down()
     await page.mouse.move(edge.x - 80, y, { steps: 4 })
     await expect.poll(width).toBe(480)
-    expect(await page.locator('.titlebar-views').evaluate(el => el.getBoundingClientRect().right)).toBe(edge.x - 80)
+    expect(await page.locator('.titlebar-views').evaluate(el => el.getBoundingClientRect().right)).toBe(1504)
     await page.mouse.up()
     await handle.press('Home')
     await expect.poll(width).toBe(360)
     await handle.press('End')
-    await expect.poll(width).toBe(734)
+    await expect.poll(width).toBe(726)
     await page.setViewportSize({ width: 1280, height: 900 })
-    await expect.poll(width).toBe(502)
+    await expect.poll(width).toBe(494)
     await handle.click()
     // Opening space under a stationary pointer must not turn a press into a resize.
     await handle.hover()
     await page.mouse.down()
     await page.keyboard.press('Alt+b')
-    await expect.poll(width).toBe(734)
+    await expect.poll(width).toBe(726)
     await page.mouse.up()
-    await expect.poll(width).toBe(734)
+    await expect.poll(width).toBe(726)
     await page.keyboard.press('Alt+b')
-    await expect.poll(width).toBe(502)
+    await expect.poll(width).toBe(494)
     await page.setViewportSize({ width: 1512, height: 950 })
-    await expect.poll(width).toBe(734)
+    await expect.poll(width).toBe(726)
     await handle.dblclick()
     await expect.poll(width).toBe(400)
     await handle.press('Shift+ArrowLeft')
@@ -2764,3 +3047,243 @@ it('preserves the original target of a direct draft through template setup, lens
     await host.close()
   }
 }, 50_000)
+
+async function recordOfflineDecision(owner: TestDevice, id: string, agent: CustomAgent, complete: string) {
+  const audience = [agent.id]
+  const projectRoom = await owner.json<{ room: { room: { id: string } } }>('agent-rooms', {
+    method: 'POST',
+    body: { requestId: randomUUID(), title: '交付讨论室', memberIds: audience, workspaceId: id },
+  })
+  const discussion = 'agent-rooms/' + projectRoom.room.room.id
+  const post = (text: string, details: object, replyToId?: string) =>
+    owner.json(discussion + '/messages', {
+      method: 'POST',
+      body: { requestId: randomUUID(), text, replyToId, plan: { audience, workspaceId: id, ...details } },
+    })
+  await post('请为长期离线提出两个可选方案', { mode: 'single', responders: audience })
+  const readRoom = () => owner.json<import('@latch-code/protocol').AgentRoomDetail>(discussion)
+  await expect.poll(async () => (await readRoom()).room.decision?.id).toBeTruthy()
+  const item = (await owner.json<AppSnapshot>('snapshot')).items!.find(entry => entry.sessionIds.includes(complete))!
+  await post(
+    offlineChoice,
+    { mode: 'decision', responders: [], decisionFor: { milestone: 1, workItemId: item.id } },
+    (await readRoom()).room.decision!.id,
+  )
+  return item.id
+}
+
+it('moves an edited excerpt into a project and reviews a room proposal without dispatching code', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, id, agent, release, complete } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8500)
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.name))
+  let safe = false
+  try {
+    const path = 'workspaces/' + id + '/'
+    const room = await owner.json<{ room: { room: { id: string } } }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '跨端体验茶水间', memberIds: [agent.id] },
+    })
+    const roomId = room.room.room.id
+    const { message } = await owner.json<{ message: { id: string } }>('agent-rooms/' + roomId + '/messages', {
+      method: 'POST',
+      body: { requestId: randomUUID(), text: '先讨论回执，不改代码。' },
+    })
+    const proposal = await owner.json<{ id: string }>(path + 'proposals', {
+      method: 'POST',
+      body: {
+        kind: 'proposal',
+        roomId,
+        messageId: message.id,
+        requestId: randomUUID(),
+        baseRevision: 0,
+        milestone: 0,
+        title: '核对切换网络时的送达状态',
+        text: '检查双设备交替重连会不会重复写入。',
+      },
+    })
+    await enrollBrowser(page, host, { name: '协作验收', scopes: ['view', 'run', 'admin'] })
+    const device = host.host.security.devices.list().find(row => row.name === '协作验收')!.id
+    expect((await owner.confirmed('devices/' + device, { method: 'PATCH', body: { dataScope: 'all' } })).ok).toBe(true)
+    await page.reload()
+    await connected(page)
+    safe = true
+    await openSession(page, complete)
+    const share = page.locator('.turn-footer [data-project-transfer]').last()
+    await page.locator('.turn-footer').last().hover()
+    await share.click()
+    const dialog = page.getByRole('dialog').last()
+    const edited = '仅同步结论，保留原请求号并核对回执。'
+    await dialog.getByRole('textbox', { name: '核对摘录' }).fill(edited)
+    await capture(page, 'v2-share')
+    await button(dialog, '确认转入项目').click()
+    await button(dialog, '在项目中查看').click()
+    await dialog.getByText(edited, { exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await openSession(page, complete)
+    await page.locator('.turn-footer').last().hover()
+    await page.locator('.turn-footer [data-project-transfer=done]').last().click()
+    await dialog.getByText(edited, { exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.pl-strip .pl-highlight').click()
+    await button(dialog, '接受为项目待办').click()
+    await button(dialog, '接受为项目待办').click()
+    await button(dialog, '指定负责人').click()
+    await dialog.getByRole('combobox').selectOption(agent.id)
+    await button(dialog, '保存分工').click()
+    await button(dialog, '发起只读核查').click()
+    await button(dialog, '确认只读执行').waitFor()
+    await capture(page, 'v2-check')
+    await button(dialog, '确认只读执行').click()
+    await button(dialog, '核对并完成').click()
+    await button(dialog, '核对并完成').click()
+    const record = () => owner.json<import('@latch-code/protocol').ProjectLedgerView>(path + 'ledger')
+    await expect.poll(async () => (await record()).proposals[0]?.state).toBe('completed')
+    expect((await record()).excerpts.map(n => n.text)).toEqual([edited])
+    await dialog.waitFor({ state: 'hidden' })
+    await owner.json(path + 'coordinator', { method: 'PUT', body: { requestId: randomUUID(), baseRevision: 0, agentId: agent.id } })
+    await owner.json(path + 'coordinator', {
+      method: 'PUT',
+      body: { requestId: randomUUID(), baseRevision: 1, goal: '弱网重连后，每条消息只发送一次' },
+    })
+    await recordOfflineDecision(owner, id, agent, complete)
+    await page.locator('.pl-primary').filter({ hasText: 'D-01' }).waitFor()
+    await page.locator('.pl-overview .pj-proof').waitFor()
+    const done = page.locator('.pj-stage[data-group=done]')
+    await done.getByText('1', { exact: true }).waitFor()
+    await page.locator('.pj-welcome').getByText('查看决议').waitFor()
+    await capture(page, 'v2-overview')
+    await done.click()
+    await dialog.getByText('LT-1', { exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.pj-welcome').getByText('查看决议').click()
+    await dialog.locator('select').first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.pl-primary').click()
+    await dialog
+      .locator('[data-proposal="' + proposal.id + '"]')
+      .getByText('已完成')
+      .waitFor()
+    const records = dialog.getByRole('searchbox', { name: '搜索决议、待办或摘录' })
+    await records.fill('d-01')
+    await dialog.getByText(offlineChoice, { exact: true }).waitFor()
+    expect(await dialog.locator('[data-proposal]').count()).toBe(0)
+    await records.fill('LT-1')
+    await dialog.locator('[data-proposal]').waitFor()
+    await records.fill('')
+    for (const width of [1440, 820, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 920 })
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await noHorizontalOverflow(page, dialog)
+        await capture(page, 'v2-ledger-' + width + '-' + theme)
+      }
+    }
+    await page.keyboard.press('Escape')
+    await page.locator('.pl-primary').waitFor()
+    await capture(page, 'v2-overview-390')
+    await page.setViewportSize({ width: 1440, height: 920 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await button(page.locator('.pj-facets'), '环境与治理').click()
+    await dialog.getByText('预算', { exact: false }).first().waitFor()
+    await capture(page, 'v2-governance')
+    expect(errors).toEqual([])
+  } catch (e) {
+    if (safe) await capture(page, 'v2-error')
+    throw e
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 90000)
+
+it('reviews a project patch with an inline note', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, id, agent, release, complete, path } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8500)
+  let safe = false
+  try {
+    await owner.json(path, { method: 'PUT', body: { requestId: randomUUID(), baseRevision: 0, agentId: agent.id } })
+    const itemId = await recordOfflineDecision(owner, id, agent, complete)
+    const proof = async () =>
+      (await owner.json<import('@latch-code/protocol').ProjectProofAnswer>('work/items/' + itemId + '/proof?projectId=' + id)).proof
+    await owner.json('tasks/' + complete + '/prompt', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: patchPrompt },
+    })
+    const source = () => owner.json<TaskDetail>('tasks/' + complete)
+    await expect.poll(async () => (await source()).approvals[0]?.toolName, { timeout: 10000 }).toBe('write_file')
+    const approval = (await source()).approvals[0]!
+    await owner.json('approvals/' + approval.id, { method: 'POST', body: { decision: 'allow', requestId: randomUUID() } })
+    await expect.poll(async () => (await source()).summary.status, { timeout: 10000 }).toBe('idle')
+    await expect.poll(async () => (await proof())?.batch?.version, { timeout: 10000 }).toBe(1)
+    const run = (await source()).summary.runId
+    await enrollBrowser(page, host, { name: '批注验收', scopes: ['view', 'run'], dataScope: 'files' })
+    safe = true
+    await button(page, '打开项目 ' + name).click()
+    await button(page.locator('.pl-overview'), '查看验收').click()
+    const dialog = page.locator('.collab-dialog')
+    await button(dialog, '查看改动并批注').click()
+    const diff = dialog.locator('.pj-annotated-diff')
+    const line = button(diff, '批注第 2 行')
+    await line.click()
+    const editor = diff.getByRole('textbox', { name: '批注第 2 行' })
+    await editor.fill('核对回执')
+    await button(diff, '保留批注').click()
+    await button(diff, '编辑批注').click()
+    expect(await editor.inputValue()).toBe('核对回执')
+    const feedback = '回执状态未知时请保留草稿，等核对后再发送。'
+    await editor.fill(feedback)
+    await editor.press('Control+Enter')
+    await diff.getByText(feedback, { exact: true }).waitFor()
+    // A throwaway note on a different line must not survive removal or enter the receipt.
+    await button(diff, '批注第 3 行').click()
+    await diff.getByRole('textbox', { name: '批注第 3 行' }).fill('仅供核对')
+    await button(diff, '保留批注').click()
+    await button(diff.locator('.pj-annotation').filter({ hasText: '仅供核对' }), '移除批注').click()
+    await expect.poll(() => diff.locator('.pj-annotation').count()).toBe(1)
+    for (const width of [1440, 820, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 })
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await diff.scrollIntoViewIfNeeded()
+        await noHorizontalOverflow(page, dialog)
+        // A missing old/new number track silently wraps the code below its gutter into a few characters.
+        const geometry = await diff
+          .locator('.diff-line')
+          .first()
+          .evaluate(row => {
+            const code = row.querySelector('.diff-text')!.getBoundingClientRect()
+            const gutter = row.querySelector('.diff-gutter')!.getBoundingClientRect()
+            return { width: code.width, beside: code.left >= gutter.right && code.top < gutter.bottom }
+          })
+        expect(geometry.beside).toBe(true)
+        expect(geometry.width).toBeGreaterThan(width >= 768 ? 420 : 175)
+        await capture(page, 'v3-patch-' + width + '-' + theme)
+      }
+    }
+    await button(dialog, '退回修改').click()
+    const reason = dialog.getByRole('textbox', { name: '退回意见' })
+    const reviewed = '[reconnect.ts:L2] ' + feedback
+    expect(await reason.inputValue()).toBe(reviewed)
+    await capture(page, 'v3-patch-return')
+    await button(dialog, '确认退回').click()
+    await dialog.waitFor({ state: 'hidden' })
+    await expect.poll(async () => (await proof())?.history.at(-1)?.reason).toBe(reviewed)
+    expect(await proof()).toMatchObject({ version: 2, waitingFor: 'revision' })
+    expect((await source()).summary.runId).toBe(run)
+  } catch (error) {
+    if (safe) await capture(page, 'v3-patch-failure')
+    throw error
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 60_000)

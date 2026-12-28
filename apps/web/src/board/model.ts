@@ -13,6 +13,7 @@ import {
 import { findAgent } from '../agents/model.ts'
 import { storageScope, type HostRef } from '../core/apiHost.ts'
 import { harnessName } from '../core/harnessName.ts'
+import { parseTime } from '../core/hostClock.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { projectOf } from '../sessions.ts'
 import { todoProposals, type TodoProposal } from './proposals.ts'
@@ -216,6 +217,9 @@ export const cardUpdated = (card: BoardCard): number =>
 /** When the card last changed, as the Host wrote it. */
 export const cardUpdatedAt = (card: BoardCard): string => new Date(cardUpdated(card)).toISOString()
 const cardPriority = (card: BoardCard) => (card.kind === 'proposal' ? 'mid' : priorityOf(card.kind === 'item' ? card.item : card.task))
+// A legacy session without a creation time must never fall back to its changing activity time.
+const cardCreated = (card: BoardCard) =>
+  parseTime((card.kind === 'session' ? card.task : card.kind === 'item' ? card.item : card.proposal).createdAt) ?? 0
 const cardReason = (card: BoardCard): BoardReason | undefined => {
   if (card.kind === 'proposal') return undefined
   const reason = card.kind === 'item' ? card.item.board.reason : card.task.board?.reason
@@ -224,16 +228,16 @@ const cardReason = (card: BoardCard): BoardReason | undefined => {
 
 /**
  * Proposals first in 未开始 (they wait for the person, and have no priority: only a person sets one), then priority (高,
- * 中, 低), then within 等你处理 the Host's reason in rule order, then the newest change first.
+ * 中, 低), then within 等你处理 the Host's reason in rule order, then activity unless the project requests creation order.
  */
-function compareCards(a: BoardCard, b: BoardCard): number {
+function compareCards(a: BoardCard, b: BoardCard, order: 'activity' | 'creation' = 'activity'): number {
   return (
     Number(b.kind === 'proposal') - Number(a.kind === 'proposal')
     || PRIORITY_RANK[cardPriority(a)] - PRIORITY_RANK[cardPriority(b)]
     || (groupOf(a) === 'attention' && groupOf(b) === 'attention'
       ? REASON_RANK[cardReason(a) ?? 'silent'] - REASON_RANK[cardReason(b) ?? 'silent']
       : 0)
-    || cardUpdated(b) - cardUpdated(a)
+    || (order === 'creation' ? cardCreated(a) - cardCreated(b) : cardUpdated(b) - cardUpdated(a))
     || a.id.localeCompare(b.id)
   )
 }
@@ -289,14 +293,16 @@ export function boardColumns(
   now: number,
   items: readonly WorkItemSummary[] = [],
   proposals: readonly WorkProposalSummary[] = [],
+  runningOrder: 'activity' | 'creation' = 'activity',
 ): BoardColumn[] {
   const cards = boardCards(tasks, items, proposals).filter(card => onBoard(card, now))
   const waiting = suggested(proposals)
   return BOARD_GROUPS.map(group => {
     const own = cards.filter(card => groupOf(card) === group)
+    const order = group === 'running' ? runningOrder : 'activity'
     return {
       group,
-      cards: own.filter(card => matchesFilters(card, filters, workspaces, waiting)).toSorted(compareCards),
+      cards: own.filter(card => matchesFilters(card, filters, workspaces, waiting)).toSorted((a, b) => compareCards(a, b, order)),
       total: own.length,
     }
   })

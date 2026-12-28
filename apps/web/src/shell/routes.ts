@@ -31,7 +31,9 @@ export interface ShellRoute {
   /** A saved project overlays the same parked session as the normal start screen. */
   projectId?: string
   projectItemId?: string
-  projectSettings?: true
+  projectSettings?: true | 'governance'
+  /** Ephemeral target of a visit from the Agent's profile. No skill content or permissions. */
+  projectSkillAgentId?: string
   inbox?: true
   inboxKey?: string
   /** The chosen section of 设置; absent, a wide window shows the first one and a phone shows the list. */

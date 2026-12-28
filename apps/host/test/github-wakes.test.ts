@@ -85,6 +85,8 @@ async function setup(initial: Partial<FakeGhState> = {}, agents: WakeAgent[] = [
     agents,
     /** Whether the Host would start an unattended turn for this Agent now (available, within the unattended ceiling). */
     allow: (_agentId: string): boolean => true,
+    projectId: undefined as string | undefined,
+    paused: false,
     threads: new Map<string, 'idle' | 'busy' | 'gone'>(),
     /** The next continued turn finds that a person has spoken in the topic. */
     spokenIn: false,
@@ -96,7 +98,7 @@ async function setup(initial: Partial<FakeGhState> = {}, agents: WakeAgent[] = [
   }
   const authorize: GitHubWakesOptions['authorize'] = agentId => {
     if (!world.allow(agentId)) throw new Error('unattended level is below this Agent')
-    return { deviceId: 'owner-device' }
+    return { deviceId: 'owner-device', ...(world.projectId ? { projectId: world.projectId } : {}) }
   }
   const wakes = await GitHubWakes.open({
     dataDir,
@@ -119,6 +121,7 @@ async function setup(initial: Partial<FakeGhState> = {}, agents: WakeAgent[] = [
     },
     agents: () => world.agents,
     authorize,
+    projectPaused: id => world.projectId === id && world.paused,
     threadState: async sessionId => world.threads.get(sessionId) ?? 'gone',
     startSession: async input => {
       input.authorize()
@@ -166,6 +169,26 @@ describe('GitHub wake-ups: looking', () => {
     expect(wakes.status()).toEqual({ failing: [], skipped: [] })
     // No record is made either.
     expect(existsSync(join(dataDir, 'agents/github-wakes.json'))).toBe(false)
+  })
+
+  it('leaves project wakes pending at the monthly limit and shares only event time and a scoped reference', async () => {
+    const { gh, world, wakes, next } = await setup({ prs: [] })
+    world.projectId = 'alpha'
+    world.paused = true
+    await next()
+    await gh.update(state => {
+      state.prs.push(pr(7, { title: 'private summary' }))
+    })
+    await next()
+    expect(world.starts).toHaveLength(0)
+    expect(wakes.projectEvents(() => true)).toEqual([])
+    world.paused = false
+    await next()
+    expect(world.starts).toHaveLength(1)
+    expect(wakes.projectEvents(() => false)).toEqual([])
+    expect(wakes.projectEvents((id, owner) => id === 'wake-1' && owner === AGENT)).toEqual([
+      { github: true, at: expect.any(String), id: expect.stringMatching(/^res_[a-f0-9]{40}$/u) },
+    ])
   })
 
   it('takes a baseline first, then starts one turn for a new review request and none for the same data again', async () => {

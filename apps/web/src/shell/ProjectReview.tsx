@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check } from 'lucide-react'
 import { Button, InlineNotice, StatusWord } from '@latch-code/ui'
 import {
   readsProjectFiles,
+  type ProjectProofCheck,
   reviewedReply,
   TASK_HISTORY_QUERY,
   TASK_HISTORY_TAIL,
@@ -21,6 +22,9 @@ import { projectTimeStamp } from '../agents/projectWork.ts'
 import { ReviewedAction } from '../agents/collaboration/ReviewedAction.tsx'
 import { ShareToRoom } from '../agents/collaboration/ShareToRoom.tsx'
 import { sourceByline } from '../agents/collaboration/sourcePresentation.ts'
+import { PROOF_COPY, ProofPanel, ProofReturn, RequestProof, useProjectProof } from './ProjectProof.tsx'
+import { ProjectAnnotations } from './ProjectAnnotations.tsx'
+import { noteSummary, updateNote, validReason, type PatchNote } from './patchNotes.ts'
 import { ReviewChecklist, reviewChecklist } from './ReviewChecklist.tsx'
 import { reviewResult, ReviewResultRow, type ReviewResult } from './ReviewResult.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -73,6 +77,7 @@ const COPY = defineCopy(
   },
 )
 
+const EMPTY_NOTES: readonly PatchNote[] = []
 interface Props {
   shell: ShellState
   item: WorkItemSummary
@@ -225,6 +230,39 @@ export function TaskReview({
   const accepted = !!rows?.length && rows.every(row => checked?.has(row.task.id))
   const [excerpt, share] = useState<{ id: string; text: string }>()
   const projectId = frozen.tasks[0]?.workspaceId
+  const evidence = useProjectProof({ shell, item, projectId, tasks })
+  const { proof } = evidence
+  const batch = proof?.batch
+  // The patch hash binds project, task, source turns, decision and revision. Never reuse notes on a replacement delivery.
+  const scope = batch && JSON.stringify([snapshotAuthority(shell.snapshot), batch.patchHash])
+  const [comments, setComments] = useState<{ scope: string; notes: PatchNote[] }>()
+  const [editing, writing] = useState(false)
+  const [returnDraft, setReason] = useState<{ scope: string; reason: string }>()
+  const notes = scope && comments?.scope === scope ? comments.notes : EMPTY_NOTES
+  const change = useCallback(
+    (note: PatchNote) => {
+      if (!scope) return
+      setComments(prev => ({ scope, notes: updateNote(prev?.scope === scope ? prev.notes : [], note) }))
+    },
+    [scope],
+  )
+  const returnReason = scope && returnDraft?.scope === scope ? returnDraft.reason : undefined
+  const [supplement, ask] = useState<{ check: ProjectProofCheck; task: TaskSummary }>()
+  const returning = returnReason !== undefined
+  if (supplement)
+    return (
+      <RequestProof
+        shell={shell}
+        itemId={frozen.item.id}
+        current={!changed && !!proof?.checks.some(c => c.sessionId === supplement.task.id && c.focus === supplement.check.focus)}
+        task={supplement.task}
+        check={supplement.check}
+        close={() => {
+          ask(undefined)
+          evidence.refresh()
+        }}
+      />
+    )
   if (excerpt && projectId)
     return (
       <ShareToRoom
@@ -238,7 +276,8 @@ export function TaskReview({
       />
     )
   const ready = !changed && online && !!rows?.length && !rows.some(row => row.blocked) && !!projectId && !error
-  const checklist = ready && accepted ? reviewChecklist(shell.snapshot, frozen.item, rows) : undefined
+  const canAccept = accepted && evidence.ready && !editing && !notes.length
+  const checklist = ready && canAccept && !returning ? reviewChecklist(shell.snapshot, frozen.item, rows) : undefined
   const pending = rows?.findIndex(row => (ready ? !checked?.has(row.task.id) : row.blocked)) ?? -1
   const jump = () => {
     const section = list.current?.children.item(pending)
@@ -247,12 +286,24 @@ export function TaskReview({
       section.scrollIntoView({ block: 'start', inline: 'nearest' })
     }
   }
-  const progress = ready ? (accepted ? COPY.onlyTask : COPY.readAll(checked?.size ?? 0, rows.length)) : undefined
+  const progress =
+    !returning && (editing || notes.length)
+      ? PROOF_COPY.notesPending
+      : returning
+        ? PROOF_COPY.hint
+        : ready
+          ? accepted
+            ? proof
+              ? PROOF_COPY.saved
+              : COPY.onlyTask
+            : COPY.readAll(checked?.size ?? 0, rows.length)
+          : undefined
   const save = async (requestId: string) => {
     if (!projectId) return undefined
     const body: WorkItemReviewInput = {
       requestId,
       baseRevision: frozen.item.revision,
+      ...(proof?.token ? { proof: { token: proof.token, version: proof.version } } : {}),
       threadRevision: frozen.item.threadRevision ?? 0,
       projectId,
       sources: frozen.tasks.map(task => {
@@ -260,10 +311,13 @@ export function TaskReview({
         return { sessionId: task.id, runId: task.runId!, updatedAt: task.updatedAt, ...(notesRevision ? { notesRevision } : {}) }
       }),
     }
-    const answer = await api<WorkItemReviewReceipt>('work/items/' + encodeURIComponent(frozen.item.id) + '/review', {
-      method: 'POST',
-      body,
-    })
+    const answer = await api<WorkItemReviewReceipt>(
+      'work/items/' + encodeURIComponent(frozen.item.id) + (returning ? '/rework' : '/review'),
+      {
+        method: 'POST',
+        body: returning ? { ...body, reason: returnReason.trim() } : body,
+      },
+    )
     return answer?.itemId === frozen.item.id && answer.requestId === requestId && Number.isFinite(Date.parse(answer.at))
       ? answer
       : undefined
@@ -271,12 +325,12 @@ export function TaskReview({
   return (
     <ReviewedAction
       shell={shell}
-      title={COPY.summary}
+      title={returning ? PROOF_COPY.rework : COPY.summary}
       size="xl"
-      receipt={{ kind: 'review', itemId: frozen.item.id }}
-      valid={ready && accepted}
+      receipt={{ kind: returning ? 'rework' : 'review', itemId: frozen.item.id }}
+      valid={ready && (returning ? !!proof?.token && validReason(returnReason) : canAccept)}
       note={
-        pending >= 0 && rows && (rows.length > 2 || !ready) ? (
+        !returning && pending >= 0 && rows && (rows.length > 2 || !ready) ? (
           <span className="collab-review-progress">
             {progress}
             <button type="button" className="collab-select" onClick={jump}>
@@ -293,11 +347,11 @@ export function TaskReview({
         </strong>
       }
       close={close}
-      action={COPY.mark}
+      action={returning ? PROOF_COPY.confirmReturn : COPY.mark}
       submit={save}
       done={() => {
         close()
-        shell.setToast({ text: COPY.accepted, tone: 'ok' })
+        shell.setToast({ text: returning ? PROOF_COPY.returned : COPY.accepted, tone: 'ok' })
       }}>
       <div className="collab-block">
         <strong>
@@ -310,6 +364,59 @@ export function TaskReview({
         )}
         <p className="collab-detail">{COPY.scope}</p>
       </div>
+      {online
+        && !changed
+        && (evidence.error ? (
+          <InlineNotice tone="warn">
+            {evidence.error}
+            <Button variant="ghost" size="sm" onClick={evidence.refresh}>
+              {PROOF_COPY.retry}
+            </Button>
+          </InlineNotice>
+        ) : evidence.loading ? (
+          <p role="status">{PROOF_COPY.loading}</p>
+        ) : (
+          proof
+          && (returning ? (
+            <ProofReturn
+              reason={returnReason}
+              edit={reason => {
+                if (scope) setReason({ scope, reason })
+              }}
+              back={() => setReason(undefined)}
+            />
+          ) : (
+            <ProofPanel
+              proof={proof}
+              tasks={tasks}
+              refresh={evidence.refresh}
+              ask={check => {
+                const task = tasks.find(t => t.id === check.sessionId)
+                if (task) ask({ task, check })
+              }}
+              annotations={
+                scope
+                && ready
+                && shell.access.scopes.has('run')
+                && readsProjectFiles(shell.snapshot.device.dataScope)
+                && shell.catalog?.features?.changes && (
+                  <ProjectAnnotations key={scope} tasks={frozen.tasks} notes={notes} change={change} writing={writing} />
+                )
+              }
+              editing={editing}
+              returnForChanges={() => {
+                if (scope)
+                  setReason({
+                    scope,
+                    reason: noteSummary(
+                      notes,
+                      frozen.tasks.map(t => t.id),
+                    ),
+                  })
+              }}
+            />
+          ))
+        ))}
       {!online ? null : changed ? (
         <InlineNotice tone="warn">{COPY.stale}</InlineNotice>
       ) : error ? (
@@ -321,7 +428,7 @@ export function TaskReview({
         </InlineNotice>
       ) : !rows ? (
         <p role="status">{working ? COPY.settling : COPY.opening}</p>
-      ) : (
+      ) : returning ? null : (
         <div className="collab-review-results" ref={list}>
           {rows.map((result, index) => (
             <ReviewResultRow

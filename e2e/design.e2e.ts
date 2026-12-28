@@ -92,6 +92,14 @@ describe('responsive workspace controls', () => {
       // Each viewport is a separate browser device; every one asks for 管理此 Host so settings stay reachable.
       await enrollBrowser(page, testHost, { name: `布局 ${label}`, scopes: ['view', 'run', 'approve:standard', 'admin'] })
       const phone = width < 768
+      if (width >= 1024) {
+        const rail = page.locator('.app-shell.v3-frame .work-rail')
+        for (const name of ['新建会话', '搜索', '待你处理', '全局看板']) {
+          await reachable(rail.getByRole('button', { name, exact: true }))
+        }
+        await reachable(rail.getByRole('radio', { name: '项目与代码', exact: true }))
+        await noHorizontalOverflow(page, rail)
+      }
       if (phone) {
         // A phone's Code opens on its list, with the view switch over it; every session is on 看板, one switch away.
         await page.locator('.phone-list:not([inert])').waitFor()

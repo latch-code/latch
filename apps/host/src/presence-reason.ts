@@ -100,6 +100,10 @@ export const REASON_FORMS: Readonly<Record<PresenceReasonForm, ReasonForm>> = {
     segments: ['添加中继 ', { slot: 'target', max: 32, keep: 'end' }, '（', COUNT, ' 个地址，密钥 ', { slot: 'hash', max: 8 }, '）'],
   },
   /** The same for a Harness definition: the command as the Host resolved it, then the definition's name. */
+  'project.setup.apply': {
+    actions: ['project.setup.apply'],
+    segments: ['允许项目「', { slot: 'project', max: 18 }, '」新团队工作树自动执行本机脚本（', { slot: 'hash', max: 12 }, '）'],
+  },
   'harness.command.apply': {
     actions: ['harness.command.apply'],
     segments: ['让 Harness 运行 ', { slot: 'command', max: 40, keep: 'end' }, '（「', { slot: 'harness', max: 16 }, '」）'],

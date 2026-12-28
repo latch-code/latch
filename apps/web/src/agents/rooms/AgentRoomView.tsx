@@ -1,3 +1,4 @@
+import { TransferAction } from '../../shell/ProjectTransfer.tsx'
 import {
   Fragment,
   memo,
@@ -1128,6 +1129,7 @@ const RoomPersonMessage = memo(
         )}
         <div className="message-meta agent-room-person-meta">
           <time dateTime={message.at}>{shortClock(message.at)}</time>
+          {message.text && canWrite && <TransferAction message={message} roomId={roomId} />}
           {message.text && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
           {canWrite && message.status !== 'sending' && (
             <IconButton
@@ -1565,6 +1567,9 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             )}
 
             <span className="agent-room-trace-extras">
+              {message.text && !running && canWrite && (!message.status || message.status === 'completed') && (
+                <TransferAction message={message} roomId={roomId} />
+              )}
               {message.text && !running && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
               {canWrite && !running && (
                 <button type="button" className="agent-room-subtle-link" onClick={() => onReply(message)}>
@@ -3481,6 +3486,7 @@ export function AgentRoomView({
                 connectionReported={connection === 'offline' || connection === 'reconnecting'}
                 roomId={roomId}
                 roomWorkspaceId={currentRoom.workspaceId}
+                textRouting={shell.catalog?.features?.roomTextRouting === true}
                 members={detail.members}
                 activeSpeakerCount={activeSpeakers.length}
                 speakingLocalIds={speakingLocalIds}
@@ -3489,7 +3495,7 @@ export function AgentRoomView({
                   .map(s => s.agentId + ':' + s.messageId)
                   .toSorted()
                   .join(',')}
-                relayPaused={!currentRoom.autoRelay && !currentRoom.pausedReason}
+                relayPaused={!currentRoom.autoRelay && (!currentRoom.pausedReason || shell.catalog?.features?.roomTextRouting === true)}
                 allRoomAgents={allRoomAgents}
                 directRemotes={directRemotes}
                 agentSnapshot={agentSnapshot}

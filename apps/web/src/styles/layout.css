@@ -44,6 +44,7 @@ body {
   --sidebar-open-width: initial;
   --entry-nav-width: initial;
   --inspector-width: initial;
+  --quick-chat-width: 0px;
   --inspector-open-width: initial;
   --dock-height: initial;
   --workbench-pane-count: initial;

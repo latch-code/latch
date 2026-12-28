@@ -19,6 +19,7 @@ import {
   keptChoices,
   memberEnded,
   membersAtWork,
+  projectMemberRoom,
   modePickOf,
   distinctNames,
   nameOf,
@@ -273,6 +274,17 @@ export function createTeamOps(env: TeamOpsEnv) {
         const target = row.members.find(one => one.itemId === itemId)
         if (!target) throw unknownMember()
         if (!stillQueued(target)) throw notQueued(target)
+        const memberProject = (key: string, sessionId?: string, leadSessionId?: string) => {
+          const own = sessionId ? hub.projectOf(sessionId) : undefined
+          if (own && own !== 'default') return own
+          const item = items.get(key)?.projectId
+          if (item && item !== 'default') return item
+          const lead = leadSessionId ? hub.projectOf(leadSessionId) : undefined
+          return lead ?? own ?? item
+        }
+        const projectId = memberProject(target.itemId, target.sessionId, row.leadSessionId) ?? 'default'
+        if (projectMemberRoom(store.list(), projectId, deps.projectLimit?.(projectId), memberProject) <= 0)
+          throw new AppError(409, 'team-changed', '当前项目的并行名额已用完，成员仍在排队。')
         target.state = 'starting'
         target.queuedBy = actorOf(caller)
         if (row.automaticMembers?.includes(itemId)) target.startRequest = { deviceId: caller.device.id, requestId: startRequestId }
@@ -976,9 +988,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         }),
       ),
     ]).slice(base)
-    const queued = queuedPlan(waits, current.maxRunning, membersAtWork(current))
-    // A queued member starts later, unattended: what it is to start on is kept, and checked now.
-    const kept = plan.map((member, index) => (queued[index] ? keptChoices(member) : undefined))
+    const kept = plan.map(member => keptChoices(member))
     const deviceId = caller.device.id
     const projectId = lead.workspaceId ?? 'default'
     const leadPrivate = () => current.private === true || hub.agentPrivate(leadId)
@@ -1043,6 +1053,16 @@ export function createTeamOps(env: TeamOpsEnv) {
             itemIds.map((itemId, index) => plan[index]!.name ?? nameOf(items.get(itemId)?.title ?? plan[index]!.title)),
             row.members.map(member => member.name ?? nameOf(member.title)),
           )
+          const memberProject = (key: string, sessionId?: string, leadSessionId?: string) => {
+            const own = sessionId ? hub.projectOf(sessionId) : undefined
+            if (own && own !== 'default') return own
+            const item = items.get(key)?.projectId
+            if (item && item !== 'default') return item
+            const lead = leadSessionId ? hub.projectOf(leadSessionId) : undefined
+            return lead ?? own ?? item
+          }
+          const capacity = worktree ? projectMemberRoom(draft, projectId, deps.projectLimit?.(projectId), memberProject) : Infinity
+          const queued = queuedPlan(waits, Math.min((row.maxRunning ?? Infinity) - membersAtWork(row), capacity))
           const records: TeamMemberRecord[] = itemIds.map((itemId, index) => {
             const chosenMode = modePickOf(plan[index]!.config, hub.info(plan[index]!.harnessId))
             const after = waits[index]?.map(position => everyone[position]!)
@@ -1095,7 +1115,7 @@ export function createTeamOps(env: TeamOpsEnv) {
       await Promise.all(
         itemIds.map(async (itemId, index) => {
           // Queued: the Host starts it once those it waits for are done, or room is made (`queue.step`).
-          if (queued[index]) return
+          if (added.members[baseIndex + index]?.state !== 'starting') return
           let sessionId: string | undefined
           let refusal: string | undefined
           const choices = plan[index]!

@@ -1,0 +1,122 @@
+@layer app.post-shell {
+  .pj-annotations,
+  .pj-annotation,
+  .pj-note-list {
+    display: grid;
+    min-width: 0;
+    gap: var(--sp-8);
+    overflow-wrap: anywhere;
+  }
+  .pj-annotations select {
+    width: 100%;
+    min-width: 0;
+    padding: var(--sp-6) var(--sp-8);
+    font: inherit;
+    color: var(--ink);
+    background: var(--canvas);
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+  }
+  .pj-annotated-diff {
+    min-width: 0;
+    max-height: min(46dvh, 480px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--r-8);
+    border: 1px solid var(--line);
+    background: var(--canvas);
+    font-family: var(--mono);
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+  }
+  .pj-annotated-diff .diff-table {
+    min-width: 0;
+  }
+  .pj-annotated-diff .diff-line {
+    /* Show both line numbers on wide screens. The note button sizes its own track. */
+    grid-template-columns: 4ch 4ch auto 2ch minmax(0, 1fr);
+    align-items: baseline;
+    padding-inline: var(--sp-4);
+    line-height: var(--lh-code);
+    white-space: pre-wrap;
+  }
+  .pj-annotated-diff .diff-ln-one {
+    display: none;
+  }
+  .pj-annotated-diff .diff-ln {
+    white-space: nowrap;
+  }
+  .pj-annotated-diff .diff-text {
+    overflow-wrap: anywhere;
+  }
+  .pj-annotated-diff .diff-gutter {
+    position: static;
+    align-self: start;
+  }
+  .pj-annotated-diff .diff-line[data-mark] .diff-gutter {
+    opacity: 1;
+  }
+  .pj-add-note {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: var(--r-4);
+    color: var(--ink-2);
+    background: transparent;
+    cursor: pointer;
+  }
+  .pj-add-note:hover,
+  .pj-add-note:focus-visible {
+    color: var(--ink);
+    background: var(--hover);
+  }
+  .pj-annotation {
+    padding: var(--sp-10) var(--sp-12);
+    border-block: 1px solid var(--line);
+    background: var(--sunken);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui-para);
+  }
+  .pj-annotation textarea {
+    width: 100%;
+    resize: vertical;
+    font: inherit;
+    padding: var(--sp-8) var(--sp-10);
+    color: var(--ink);
+    border-radius: var(--r-6);
+    border: 1px solid var(--line-strong);
+    background: var(--canvas);
+  }
+  .pj-annotation p {
+    white-space: pre-wrap;
+  }
+  .pj-note-list {
+    gap: var(--sp-4);
+    font-size: var(--fs-caption);
+  }
+  @media (max-width: 767.98px) {
+    .pj-annotated-diff .diff-line {
+      grid-template-columns: 4ch auto 2ch minmax(0, 1fr);
+    }
+    .pj-annotated-diff .diff-ln-old,
+    .pj-annotated-diff .diff-ln-new {
+      display: none;
+    }
+    .pj-annotated-diff .diff-ln-one {
+      display: block;
+    }
+  }
+  @media (pointer: coarse) {
+    .pj-add-note {
+      width: 44px;
+      height: 44px;
+    }
+    .pj-annotations select,
+    .pj-annotation textarea {
+      min-height: 44px;
+      font-size: var(--fs-input);
+    }
+  }
+}

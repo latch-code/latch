@@ -1,3 +1,4 @@
+import { TransferAction } from '../shell/ProjectTransfer.tsx'
 import { QuestionRecord } from '../composer/QuestionDrawer.tsx'
 import { UserText } from './MentionedText.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
@@ -499,6 +500,7 @@ function UserMessage({
             <TimeLabel at={at} tip={queuedAt !== undefined ? () => COPY.queued(absoluteTime(at), absoluteTime(queuedAt)) : undefined} />
           )}
           {text && <CopyButton text={text} label={COPY.copy} size="xs" />}
+          {text && sourceText === undefined && <TransferAction message={{ id: message.id, text }} />}
           {onEdit && <EditTurnButton message={message} onEdit={onEdit} />}
           {onHandoff && text && (
             <IconButton

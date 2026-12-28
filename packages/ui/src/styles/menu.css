@@ -91,12 +91,18 @@
 .ui-popover[data-side='top'][data-align='center'] {
   transform-origin: bottom center;
 }
-/* A submenu grows out of the row that opened it. */
+/* A submenu grows out of the row that opened it; an end-aligned rail popover grows out of its bottom trigger. */
 .ui-popover[data-side='right'] {
   transform-origin: top left;
 }
+.ui-popover[data-side='right'][data-align='end'] {
+  transform-origin: bottom left;
+}
 .ui-popover[data-side='left'] {
   transform-origin: top right;
+}
+.ui-popover[data-side='left'][data-align='end'] {
+  transform-origin: bottom right;
 }
 .ui-popover:popover-open {
   opacity: 1;

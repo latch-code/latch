@@ -1,3 +1,4 @@
+import { TransferAction } from '../shell/ProjectTransfer.tsx'
 import { useContext, useMemo, type ReactNode } from 'react'
 import { GitFork, RotateCcw, ScanSearch } from 'lucide-react'
 import { modelIdKey, type RoutedModel } from '@latch-code/protocol'
@@ -249,6 +250,10 @@ export function TurnFooter({
 }) {
   const committedText = useMemo(() => turnText(turn), [turn])
   const text = copyText ?? (liveReply?.trim() ? (committedText ? `${committedText}\n\n${liveReply}` : liveReply) : committedText)
+  const reviewed =
+    !live && outcome === 'completed' && copyText === undefined
+      ? turn.replies.findLast(m => m.role === 'assistant' && m.text.trim() && !m.interrupted)
+      : undefined
   if (live && !text) return null
   return (
     <div className="turn-footer" data-pinned={pinned ? '' : undefined}>
@@ -259,6 +264,7 @@ export function TurnFooter({
           </span>
         )}
         {text && <CopyButton text={text} label={COPY.copy} size="xs" tipSide="bottom" />}
+        {reviewed && <TransferAction message={reviewed} />}
         {!live && onRetry && <IconButton icon={RotateCcw} size="xs" label={COPY.retry} className="turn-retry" onClick={onRetry} />}
         {!live && actions?.onFork && <IconButton icon={GitFork} size="xs" label={COPY.fork} onClick={actions.onFork} />}
         {!live && <ReviewActions turnKey={turn.key} actions={actions} />}

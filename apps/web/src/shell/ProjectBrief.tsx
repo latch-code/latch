@@ -14,7 +14,7 @@ import { escapeSecurityText, type ProjectCoordinatorDetail } from '@latch-code/p
 import { GROUP_LABELS, type BoardColumnGroup } from '../board/model.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
-import { PROJECT_GROUPS, type ProjectCards } from './projectCards.ts'
+import { PROJECT_GROUPS } from './projectCards.ts'
 import { HANDOFF } from './ProjectHandoff.tsx'
 import type { ProjectSettingPage } from './ProjectSettings.tsx'
 
@@ -47,19 +47,19 @@ const ICONS: Record<BoardColumnGroup, LucideIcon> = {
 
 export function ProjectBrief({
   detail,
-  groups,
+  counts,
   settings,
   handoff,
   show,
 }: {
   detail: ProjectCoordinatorDetail
-  groups: ProjectCards['groups']
+  counts: Record<BoardColumnGroup, number>
   settings: (page: ProjectSettingPage) => void
   handoff: (() => void) | undefined
   show: (group: BoardColumnGroup) => void
 }) {
   const { goal, coordinator, memoryCount, history } = detail
-  const active = PROJECT_GROUPS.filter(group => groups[group].length > 0)
+  const active = PROJECT_GROUPS.filter(group => counts[group] > 0)
   const title = goal || (coordinator ? COPY.goal : COPY.goals)
   const recordsCount = Number(Boolean(handoff)) + Number(memoryCount > 0) + Number(history.length > 0)
   const hasRecords = recordsCount > 0
@@ -92,7 +92,7 @@ export function ProjectBrief({
                   <button key={group} type="button" className="pj-stage" data-group={group} onClick={() => show(group)}>
                     <Icon size={14} aria-hidden="true" />
                     <span>{group === 'done' ? COPY.done : GROUP_LABELS[group]}</span>
-                    <strong>{groups[group].length}</strong>
+                    <strong>{counts[group]}</strong>
                   </button>
                 )
               })}

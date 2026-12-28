@@ -87,7 +87,11 @@
   min-height: 0;
 }
 .sidebar-body {
-  padding: var(--sp-4) var(--sp-12) var(--sp-12);
+  padding: var(--sp-4) var(--sp-12) 0;
+}
+.sidebar-foot {
+  margin-inline: calc(-1 * var(--sp-12));
+  padding-inline: var(--sp-12);
 }
 @media (max-width: 1023.98px) {
   /* Shut or open alike: it slides away as it stood. */

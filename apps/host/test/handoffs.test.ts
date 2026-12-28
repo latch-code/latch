@@ -199,6 +199,38 @@ const body = (overrides: Record<string, unknown> = {}) => ({
 })
 
 describe('handoff store', () => {
+  it('keeps a full ledger decision ahead of long instructions without changing public limits or replaying a launch', async () => {
+    const state = await fake()
+    const service = await state.open()
+    const caller = callerOf('dev_owner')
+    const decision = { id: 'D-01', choice: '审'.repeat(2400) }
+    const marker = '[D-01] ' + decision.choice
+    const decisions = Array.from({ length: 16 }, (_, i) => (i < 2 ? String(i).repeat(1000) : 'additional-' + i))
+    const request = body({ requirements: 'x'.repeat(5000), decisions })
+    const options = {
+      agentId: 'project-owner',
+      projectWork: { itemId: 'itm_' + 'a'.repeat(22), revision: 1, title: 'Review', decision },
+    }
+    await expect(service.create(caller, body({ decisions: [marker] }), res)).rejects.toMatchObject({ name: 'ZodError' })
+    await expect(service.create(caller, body({ decisions: [...decisions, 'overflow'] }), res)).rejects.toMatchObject({ name: 'ZodError' })
+    const created = await service.create(caller, request, res, options)
+    expect(created.value.decisions).toEqual([marker, ...decisions])
+    expect(state.starts[0]!.prompt.slice(0, 4000)).toContain(marker + '\n')
+    expect(state.starts[0]!.prompt.slice(0, 4000)).toContain('x'.repeat(500))
+    expect(state.starts[0]!.prompt).toContain(decisions[1])
+    await service.close()
+    const reopened = await state.open()
+    expect((await reopened.create(caller, request, res, options)).created).toBe(false)
+    expect((await reopened.get(caller, created.value.id)).decisions).toEqual([marker, ...decisions])
+    expect(state.starts).toHaveLength(1)
+    await expect(
+      reopened.create(caller, request, res, {
+        ...options,
+        projectWork: { ...options.projectWork, decision: { ...decision, id: 'D-02' } },
+      }),
+    ).rejects.toMatchObject({ status: 409 })
+  })
+
   it('keeps records in a private file under handoffs/ that the schema reads back, also after a restart', async () => {
     const state = await fake()
     const service = await state.open()

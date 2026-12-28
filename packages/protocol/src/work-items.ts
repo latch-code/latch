@@ -1,3 +1,4 @@
+import type { ProjectProofConfirmation } from './project-proofs.ts'
 import type { TaskDetail } from './sessions.ts'
 import type { ReviewNoteCounts } from './review-notes.ts'
 import type { BoardGroup, BoardPriority, BoardReason } from './board.ts'
@@ -120,6 +121,7 @@ export interface WorkItemPatchInput {
 
 /** `POST /link/api/work/items/:id/review` binds the human decision to the results visible in the preview. */
 export interface WorkItemReviewInput {
+  proof?: ProjectProofConfirmation
   requestId: string
   baseRevision: number
   threadRevision: number

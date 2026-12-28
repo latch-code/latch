@@ -1,6 +1,8 @@
+import { QuickChatButton } from './QuickChat.tsx'
+import { HistoryButtons } from './WorkHistory.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { ArrowLeft, CloudAlert, CloudCheck, CloudOff, CloudUpload, Store } from 'lucide-react'
+import { LayoutDashboard, ArrowLeft, CloudAlert, CloudCheck, CloudOff, CloudUpload, Store } from 'lucide-react'
 import { useCallback, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -22,7 +24,7 @@ import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
 import { waitingCount } from '../sessions.ts'
 import { BrandMark } from '../components/ui.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { ShellNewAgent, SpaceButtons, shellSpaces } from './SpaceNav.tsx'
+import { ShellNewAgent, SpaceButtons, shellSpaces, WORK_NAV } from './SpaceNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { NotificationCenter } from './NotificationCenter.tsx'
@@ -38,6 +40,7 @@ import { defineCopy, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
+    overview: '项目总览',
     waiting: (count: number) => `${count} 项等你处理`,
     devProfile: 'Latch 独立开发环境',
     remoteSettings: (name: string) => `设置 ${name}`,
@@ -48,6 +51,7 @@ const COPY = defineCopy(
     cloudHandoffUnconfirmed: (name: string) => `上次交给 ${name} 没有收到确认，可能已经开始。点按查看`,
   },
   {
+    overview: 'Project overview',
     waiting: (count: number) => plural(count, { one: '{n} item needs your attention', other: '{n} items need your attention' }),
     devProfile: 'Latch development environment',
     remoteSettings: (name: string) => `Settings for ${name}`,
@@ -108,6 +112,7 @@ export function TitleBar({
   const approvalsBefore = useLivePrevious(approvals)
   const sessions = route.entry === 'sessions'
   const embedded = shell.layer
+  const frameHasRail = embedded && !shell.preferences.classicNavigation && (shell.viewport === 'laptop' || shell.viewport === 'desktop')
   const board = shell.board && !embedded
   /** A 待办 of the computer on stage, in its conversation's place: the row keeps what stands for that computer. */
   const itemPage = shell.board && embedded
@@ -123,6 +128,15 @@ export function TitleBar({
     sessions && route.start && !board && Boolean(shell.catalog?.features?.messageIdentity && shell.submission.startingMessage)
   const startContext = sessions && route.start && !route.projectId && !route.inbox && !shell.board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
+  const codeProject =
+    shell.workbenchRail
+    && sessions
+    && !route.start
+    && shell.summary?.workspaceId
+    && shell.summary.workspaceId !== 'default'
+    && !shell.summary.agent
+    && !shell.summary.generalChat
+    && shell.catalog?.workspaces.find(w => w.id === shell.summary?.workspaceId && !w.unavailable)
   const showCloudHandoff = !embedded && Boolean(onOpenCloudHandoff) && canOfferCloudHandoff(shell)
   // The conversation that was already handed off says so on its own button, also after the app restarted.
   const handedOff = useCloudHandoffTrail(showCloudHandoff ? cloudHandoffSourceKey(shell) : undefined, pairedComputerIds(shell))
@@ -160,15 +174,18 @@ export function TitleBar({
       data-spaces={offers && placed ? '' : undefined}>
       {(!embedded || shut) && (
         <div className="titlebar-lead">
+          {shell.workbenchRail && shut && !lights && !embedded && <BrandMark size={20} />}
           {!embedded && (board || (!shut && (sidebarColumn || !sessions))) && (
             <span className="titlebar-wordmark">
-              <BrandMark size={20} />
+              {!(lights && shell.workbenchRail && !board) && <BrandMark size={20} />}
               <span className="titlebar-wordmark-text" title={DEVELOPMENT_PROFILE ? COPY.devProfile : undefined}>
                 {DEVELOPMENT_PROFILE ? (
                   <>
                     <span aria-hidden="true">Dev</span>
                     <span className="sr-only">{COPY.devProfile}</span>
                   </>
+                ) : shell.workbenchRail && !board ? (
+                  WORK_NAV[shell.sidebarLens]
                 ) : (
                   'Latch'
                 )}
@@ -187,6 +204,7 @@ export function TitleBar({
               />
             </div>
           )}
+          {shell.workbenchRail && !board && <HistoryButtons />}
           {!board
             && !embedded
             && (sidebarColumn ? (
@@ -214,7 +232,7 @@ export function TitleBar({
                 />
               )
             ))}
-          {offers && (
+          {offers && !shell.workbenchRail && (
             <div className="titlebar-shut-actions">
               {placed && <SpaceButtons {...spaces} />}
               {placed && shell.space === 'agents' ? (
@@ -303,8 +321,8 @@ export function TitleBar({
               <HeadComputer shell={shell} size={12} />
             </div>
           )}
-          {/* Shut, the sidebar's foot stands here: 设置, 额度与用量 and 检查更新, left of an open right panel. */}
-          {(embedded || sidebarColumn) && sidebarCollapsed && (
+          {/* Classic and embedded views have no permanent rail when their list closes. */}
+          {(embedded || (sidebarColumn && !shell.workbenchRail)) && sidebarCollapsed && (
             <div className="titlebar-foot">
               {shell.canBrowseMarketplace && (
                 <IconButton
@@ -324,13 +342,15 @@ export function TitleBar({
                   onClick={() => shell.goEntry('settings')}
                 />
               )}
-              {shell.access.scopes.has('view') && <UsageEntry />}
+              {!frameHasRail && shell.access.scopes.has('view') && <UsageEntry />}
               {/* Latch's own update is the window's: it stays at the sidebar's foot. */}
               {!embedded && <ShellUpdateCheck shell={shell} />}
             </div>
           )}
           <div className="titlebar-views">
             {draftSummary}
+            {!route.projectId && !route.inbox && <QuickChatButton compact={shell.conversationWidth < 850} />}
+            {codeProject && <IconButton label={COPY.overview} icon={LayoutDashboard} onClick={() => shell.showProject(codeProject.id)} />}
             {embedded ? <span ref={bellSlot} className="titlebar-frame-slot" /> : <NotificationCenter shell={shell} />}
             {showCloudHandoff && (
               <IconButton

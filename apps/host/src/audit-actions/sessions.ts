@@ -224,6 +224,8 @@ export const SESSION_ACTIONS = {
   'team.preset.saved': z.strictObject({ presetId: prefixed('tpr'), roles: count, created: z.boolean() }),
   'team.preset.deleted': z.strictObject({ presetId: prefixed('tpr') }),
   /** A person marked the 待办 done (`closed`) or reopened it. */
+  'project.proof.reworked': z.strictObject({ itemId: prefixed('itm'), revision: count, patchHash: hex64 }),
+  'project.proof.accepted': z.strictObject({ itemId: prefixed('itm'), revision: count, patchHash: hex64 }),
   'work.item.closed': z.strictObject({ itemId: prefixed('itm'), closed: z.boolean() }),
   'task.question.answered': z.strictObject({ sessionId: opaqueId, questionId: opaqueId }),
   /** A person marked the results of a run nobody could vouch for as checked: the board stops listing it as waiting. */
