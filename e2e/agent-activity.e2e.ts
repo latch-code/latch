@@ -166,7 +166,7 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
     expect(await form.getByLabel('几点').inputValue()).toBe('20:00')
     expect(await form.getByLabel('每次的输入').inputValue()).toBe('整理今天的新闻')
     // New schedules start at home; this run's shared project is an explicit choice by the person.
-    await form.getByRole('button', { name: /^项目.*家/u }).waitFor()
+    await form.getByRole('button', { name: /^项目.*默认文件夹/u }).waitFor()
     await form.getByRole('button', { name: /^项目/u }).click()
     await page.getByRole('menuitemradio', { name: 'news', exact: true }).click()
     await motionEnded(page)
@@ -200,7 +200,7 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
     await profile.getByRole('button', { name: '最近记录', exact: true }).click()
     await profile.getByText(/定时结果 · 早间精选/u).waitFor()
     await profile.getByText('提议定时').waitFor()
-    await profile.getByText(/开始聊天 ·/u).waitFor()
+    await profile.getByText(/开始对话 ·/u).waitFor()
     await motionEnded(page)
     await page.screenshot({ path: `${OUT}/activity-1440-light.png` })
     // The topic changed nothing itself: what the run wrote into the shared folder is the run's, not the topic's.

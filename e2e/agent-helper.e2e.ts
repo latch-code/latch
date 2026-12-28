@@ -97,7 +97,8 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     const people = page.getByRole('navigation', { name: '我的 Agent', exact: true }).filter({ visible: true })
     await people.getByRole('button', { name: /^小林/u }).waitFor()
     expect(await page.locator('.work-overview-group-heading').filter({ hasText: '在工作' }).count()).toBe(0)
-    expect(await page.getByText('等你处理', { exact: true }).filter({ visible: true }).count()).toBe(0)
+    // The sidebar's own 需要你 entry carries the same words, so only the overview's group is looked for.
+    expect(await page.getByRole('region', { name: '需要你', exact: true }).filter({ visible: true }).count()).toBe(0)
     await shoot(page, 'agents-page', SIZES)
 
     // The empty chat: the Agent's opening, with three things to ask.
@@ -181,7 +182,7 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
         await owner.json(proposalsPath + '/' + proposal.id + '/dismiss', { method: 'POST', body: { requestId: randomUUID() } })
       }
     }
-    const resume = home.getByRole('region', { name: '上次聊到', exact: true }).getByRole('button', { name: /小林.*继续聊天/u })
+    const resume = home.getByRole('region', { name: '上次聊到', exact: true }).getByRole('button', { name: /小林.*继续对话/u })
     await resume.waitFor()
     const personal = await owner.json<TaskDetail>('tasks/' + sessionId)
     const recap = home.getByRole('button', { name: '梳理上次对话', exact: true })
@@ -229,9 +230,9 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     expect(await row.locator('time').getAttribute('datetime')).toBe(slot.lastMessage!.at)
     expect(await row.locator('.agent-resume-topic').textContent()).toBe(personal.summary.title)
     expect(await row.locator('.unified-im-preview').textContent()).toBe(slot.lastMessage!.preview)
-    expect(await row.getByText('继续聊天', { exact: true }).isVisible()).toBe(true)
+    expect(await row.getByText('继续对话', { exact: true }).isVisible()).toBe(true)
     expect(await page.locator('.agents-root').getByText(slot.lastMessage!.preview, { exact: true }).count()).toBe(1)
-    expect(await row.locator('xpath=..').getByRole('button', { name: '聊天', exact: true }).count()).toBe(0)
+    expect(await row.locator('xpath=..').getByRole('button', { name: '对话', exact: true }).count()).toBe(0)
     await shoot(page, 'agents-page-after', [
       [1440, 'light'],
       [1440, 'dark'],

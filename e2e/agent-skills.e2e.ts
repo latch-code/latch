@@ -77,9 +77,9 @@ it('saves a Markdown procedure for one Agent without putting its contents in the
     expect(JSON.stringify(snapshot)).not.toContain(body)
 
     await page.setViewportSize({ width: 1440, height: 900 })
-    const fromChat = skills.getByRole('button', { name: '从聊天选取', exact: true })
+    const fromChat = skills.getByRole('button', { name: '从对话选取', exact: true })
     await fromChat.click()
-    const picker = skills.getByRole('combobox', { name: '从当前聊天选答复' })
+    const picker = skills.getByRole('combobox', { name: '从当前对话选答复' })
     await picker.selectOption(original.id)
     const editing = skills.locator('details[open]')
     expect(await editing.getByRole('textbox', { name: '工作步骤', exact: true }).inputValue()).toBe(original.text)

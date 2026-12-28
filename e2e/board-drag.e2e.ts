@@ -105,20 +105,20 @@ it('drags a card between columns: the drop does the card’s own action, the Hos
     await board(page).locator('.item-page').getByRole('button', { name: '看板', exact: true }).click()
     await itemCard(page, todo.id).waitFor()
 
-    // Held over 等你处理: forbidden there and on 可交付 and 已结束, 进行中 the one target, its own column as it was.
+    // Held over 需要你: forbidden there and on 可交付 and 已结束, 进行中 the one target, its own column as it was.
     const writes: string[] = []
     page.on('request', request => {
       if (request.method() !== 'GET' && /\/link\/api\/(work|tasks)\//u.test(request.url())) writes.push(request.url())
     })
-    await hold(page, itemCard(page, todo.id), column(page, '等你处理'))
+    await hold(page, itemCard(page, todo.id), column(page, '需要你'))
     const drop = (name: string) => column(page, name).getAttribute('data-drop')
     expect(await drop('未开始')).toBe('source')
     expect(await drop('进行中')).toBe('target')
-    for (const name of ['等你处理', '可交付', '已结束']) {
+    for (const name of ['需要你', '可交付', '已结束']) {
       expect(await drop(name)).toBe('forbidden')
       await column(page, name).getByRole('img', { name: '不能放到这里' }).waitFor()
     }
-    expect(await column(page, '等你处理').evaluate(element => getComputedStyle(element).cursor)).toBe('not-allowed')
+    expect(await column(page, '需要你').evaluate(element => getComputedStyle(element).cursor)).toBe('not-allowed')
     await capture(page, 'drag-todo', 1440)
     // Dropped there, nothing happens: the card is back in 未开始 and nothing was sent.
     await page.mouse.up()
@@ -149,7 +149,7 @@ it('drags a card between columns: the drop does the card’s own action, the Hos
     // A started 待办 dropped on 已结束 is 已完成; dropped back on 进行中 it is reopened, and its running session keeps it there.
     await hold(page, itemCard(page, live.id), column(page, '已结束'))
     expect(await drop('已结束')).toBe('target')
-    expect(await drop('等你处理')).toBe('forbidden')
+    expect(await drop('需要你')).toBe('forbidden')
     await page.mouse.up()
     await column(page, '已结束').locator(`[data-work-item="${live.id}"]`).getByText('已完成', { exact: true }).waitFor()
     expect((await itemOf(live.id))?.closedAt).toBeDefined()
@@ -193,7 +193,7 @@ it('drags a card between columns: the drop does the card’s own action, the Hos
     await page.emulateMedia({ reducedMotion: 'reduce' })
 
     // A failed run dropped on 已结束 is marked opened and checked: an answer that never came says 结果未知 with 重试,
-    // which sends the same request; then it leaves 等你处理 and keeps 失败.
+    // which sends the same request; then it leaves 需要你 and keeps 失败.
     await page.route(`**/link/api/tasks/${failed}/attend`, route => route.abort('connectionreset'))
     await hold(page, sessionCard(page, failed), column(page, '已结束'))
     await page.mouse.up()

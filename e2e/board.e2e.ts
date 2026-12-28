@@ -17,7 +17,7 @@ import { switchView } from './helpers/workbench.ts'
 const OUT = 'test-results/board'
 type Column = 'todo' | BoardGroup
 const GROUPS: readonly Column[] = ['todo', 'attention', 'running', 'deliver', 'done']
-const LABELS: Record<Column, string> = { todo: '未开始', attention: '等你处理', running: '进行中', deliver: '可交付', done: '已结束' }
+const LABELS: Record<Column, string> = { todo: '未开始', attention: '需要你', running: '进行中', deliver: '可交付', done: '已结束' }
 
 /** The 「对话 | 看板」 switch in the title row (or the phone's heading): the one way onto the board. */
 async function openBoard(page: Page): Promise<void> {
@@ -444,7 +444,7 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
       .click()
     expect(await work.getByRole('checkbox', { name: '巡检' }).count()).toBe(0)
     await work.keyboard.press('Escape')
-    // A failed run opened (and its unknown results checked) on another device leaves 等你处理 here; 失败 stays red on the card.
+    // A failed run opened (and its unknown results checked) on another device leaves 需要你 here; 失败 stays red on the card.
     const failedPlace = (await summaryOf(failed))!.board!
     expect(failedPlace.group).toBe('attention')
     await owner.json(`tasks/${failed}/attend`, { method: 'POST', body: { settle: failedPlace.settle, opened: true, checked: true } })
@@ -477,11 +477,11 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     await shot(page, 'board-silent', 1440, 'dark')
     await page.unroute('**/link/api/snapshot')
 
-    // Phone: one list under a state filter, 等你处理 first.
+    // Phone: one list under a state filter, 需要你 first.
     await openBoard(phone)
     const states = board(phone).getByRole('group', { name: '状态' })
-    await expect.poll(async () => states.getByRole('button', { pressed: true }).textContent()).toMatch(/^等你处理/u)
-    await board(phone).getByRole('list', { name: '等你处理' }).locator(`[data-work-session="${asking}"]`).waitFor()
+    await expect.poll(async () => states.getByRole('button', { pressed: true }).textContent()).toMatch(/^需要你/u)
+    await board(phone).getByRole('list', { name: '需要你' }).locator(`[data-work-session="${asking}"]`).waitFor()
     await shot(phone, 'phone', 390, 'light')
     await shot(phone, 'phone', 390, 'dark')
     await states.getByRole('button', { name: /^进行中/u }).click()

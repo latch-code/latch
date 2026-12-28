@@ -196,7 +196,7 @@ test('answers a multi-question wizard, keeps per-device drafts across sessions, 
       const row = page.locator(`[data-task-id="${sessionId}"]`)
       if (width === 390) {
         await backToPhoneSessions(page)
-        await row.getByText('等你处理', { exact: true }).waitFor()
+        await row.getByText('需要你', { exact: true }).waitFor()
       }
       if (width === 1440) await row.locator('.session-row-glyph[data-tone="waiting"]').waitFor()
       const open = async () => {

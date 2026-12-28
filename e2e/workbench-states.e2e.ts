@@ -88,11 +88,11 @@ it('draws the board empty, crowded, limited, read-only and offline from the real
     await connected(page)
     await switchView(page, 'board')
     const board = page.locator('.work-board')
-    const attention = board.getByRole('region', { name: '等你处理', exact: true })
+    const attention = board.getByRole('region', { name: '需要你', exact: true })
     const card = (id: string) => board.locator(`.work-board-card[data-work-session="${id}"]`)
 
     // Empty: four heads and a quiet line each, no sentence.
-    for (const name of ['等你处理', '进行中', '可交付', '已结束'])
+    for (const name of ['需要你', '进行中', '可交付', '已结束'])
       await board.getByRole('region', { name, exact: true }).locator('[data-empty]').waitFor({ state: 'attached' })
     expect(await board.locator('.work-board-card').count()).toBe(0)
     for (const theme of ['light', 'dark'] as const) await shot(page, 'board-empty', 1440, theme)
@@ -145,7 +145,7 @@ it('draws the board empty, crowded, limited, read-only and offline from the real
 
     // On a phone the requests are rows that open their session, where the request is decided.
     await page.setViewportSize({ width: 390, height: 844 })
-    await board.getByRole('list', { name: '等你处理' }).locator(`[data-work-session="${ids[0]}"] .work-board-card-main`).click()
+    await board.getByRole('list', { name: '需要你' }).locator(`[data-work-session="${ids[0]}"] .work-board-card-main`).click()
     const original = (await owner.json<TaskDetail>(`tasks/${ids[0]}`)).approvals[0]!
     await page.locator(`main.workspace [data-approval-id="${original.id}"]`).waitFor()
     await page.setViewportSize({ width: 1440, height: 1000 })

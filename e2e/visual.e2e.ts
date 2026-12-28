@@ -691,7 +691,7 @@ describe('visual capture of the real product', () => {
   }
 
   /**
-   * A phone's explicit history page: 等你处理 and a section per group, its search, the menu of a row pressed and
+   * A phone's explicit history page: 需要你 and a section per group, its search, the menu of a row pressed and
    * held, a pinned session and the archived filter. Every change made here is undone before it returns.
    */
   async function capturePhoneSessions(target: Page, viewport: VisualViewport): Promise<void> {
@@ -710,7 +710,7 @@ describe('visual capture of the real product', () => {
       }, to === 'end')
     await row(sessions.running).locator('.ui-status-word[data-tone="running"] .ui-spinner').waitFor()
     await row(sessions.cancelled).locator('.ui-status-word', { hasText: '已停止' }).waitFor()
-    await row(sessions.r1).locator('.ui-status-word', { hasText: '等你处理' }).waitFor()
+    await row(sessions.r1).locator('.ui-status-word', { hasText: '需要你' }).waitFor()
     await noHorizontalOverflow(target)
     await settleMotion(target)
     await recorder.capture(target, viewport, 'navigation', 'the complete session history reached from Home')
@@ -1356,7 +1356,7 @@ describe('visual capture of the real product', () => {
         await row(sessions.running).locator('.session-row-glyph[data-tone="running"] .ui-spinner').waitFor()
         for (const id of [sessions.r1, sessions.r2, sessions.hidden, sessions.advisory]) {
           await row(id).locator('.session-row-glyph[data-tone="waiting"]').waitFor()
-          expect(await row(id).locator('.sr-only').textContent()).toContain('等你处理')
+          expect(await row(id).locator('.sr-only').textContent()).toContain('需要你')
         }
         await row(sessions.failed).locator('.session-row-glyph[data-tone="failed"]').waitFor()
         expect(await row(sessions.failed).locator('.sr-only').textContent()).toContain('失败')
@@ -1520,7 +1520,7 @@ describe('visual capture of the real product', () => {
       await reachable(r1.getByRole('button', { name: '拒绝', exact: true }))
       // The title is what it asks to do; no word of waiting stands in for it.
       await r1.locator('.approval-title .approval-object').waitFor()
-      expect(await r1.locator('.approval-title').textContent()).not.toMatch(/等你处理|需要你允许/u)
+      expect(await r1.locator('.approval-title').textContent()).not.toMatch(/需要你/u)
       await recorder.capture(target, viewport, 'approval-r1', 'R1 waiting for approval')
       if (sidebar) await recorder.capture(target, viewport, 'sidebar-waiting', 'session waiting for approval selected', sidebar)
       // The rest of the Host's choices sit behind 更多, one name at every width (a bottom sheet on phones).

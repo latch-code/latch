@@ -77,10 +77,10 @@ it.each([
       }))
       await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).questions?.length).toBe(1)
       await enrollBrowser(page, host, { name: '问题恢复验收', scopes: ['admin'] })
-      // The session is in 等你处理 on the start screen's count line and in the sidebar; its question is answered in the
+      // The session is in 需要你 on the start screen's count line and in the sidebar; its question is answered in the
       // conversation, which keeps the steps chosen and an uncertain answer across leaving it.
       const waiting = page.locator('.start-count[data-group="attention"]')
-      await expect.poll(() => waiting.innerText()).toMatch(/^1\s*等你处理$/u)
+      await expect.poll(() => waiting.innerText()).toMatch(/^1\s*需要你$/u)
       // A count opens 看板 on its group; 对话 comes back to the same start screen.
       await waiting.click()
       await expect.poll(() => page.locator('.app-shell').getAttribute('data-view')).toBe('board')

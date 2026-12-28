@@ -372,10 +372,10 @@ describe('a team of sessions, in the page', () => {
     expect(await card(team.id).locator('.team-lead').innerText()).toContain('Alpha')
     // A member waits for the person: the end says so, in the waiting tone.
     const end = card(team.id).locator('.team-end')
-    expect(await end.innerText()).toContain('等你处理')
+    expect(await end.innerText()).toContain('需要你')
     expect(await end.locator('.ui-status-word').getAttribute('data-tone')).toBe('waiting')
     const rows = card(team.id).locator('.team-member')
-    expect(await rows.nth(0).innerText()).toMatch(/查回调的签名校验[\s\S]*等你处理/u)
+    expect(await rows.nth(0).innerText()).toMatch(/查回调的签名校验[\s\S]*需要你/u)
     expect(await rows.nth(1).innerText()).toMatch(/查重复通知的幂等[\s\S]*运行中/u)
     expect(await rows.nth(2).innerText()).toMatch(/读对账脚本[\s\S]*对账脚本每天[\s\S]*已完成/u)
     // Waiting member's approval expands directly inside the lead conversation's team card.
@@ -390,7 +390,7 @@ describe('a team of sessions, in the page', () => {
     await membersIn(team.id, ['done', 'running', 'done'])
     await poll(() => end.innerText()).toContain('等成员')
     // Decided elsewhere: the toast that pointed at it leaves at once, whichever session is open.
-    await poll(() => page.getByText('另一个会话等你处理', { exact: true }).count()).toBe(0)
+    await poll(() => page.getByText('另一个会话需要你', { exact: true }).count()).toBe(0)
     // With motion allowed, light runs only along the wire and across the pill of the member at work.
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     const moving = (selector: string) =>
@@ -534,7 +534,7 @@ describe('a team of sessions, in the page', () => {
         await openPanelTab(page, '概要')
       }
       const waiting = members.getByRole('listitem').filter({ hasText: '检查窄屏布局' })
-      await waiting.getByText('等你处理', { exact: true }).waitFor()
+      await waiting.getByText('需要你', { exact: true }).waitFor()
       await members.getByRole('listitem').filter({ hasText: '核对交互状态' }).getByText('运行中', { exact: true }).waitFor()
       await agents.getByText('Test runner', { exact: true }).waitFor()
       await agents.getByText('Linter', { exact: true }).waitFor()
@@ -1152,7 +1152,7 @@ describe('a team of sessions, in the page', () => {
     await open('成员说明')
     await card(team.id).waitFor()
     const mark = card(team.id).locator('.team-member').nth(0).locator('.team-blocker')
-    await poll(() => mark.innerText()).toBe('需要决定')
+    await poll(() => mark.innerText()).toBe('需要你确认')
     expect(await mark.getAttribute('title')).toBe('等带队定下接口的返回类型')
     expect(await card(team.id).locator('.team-member').nth(1).locator('.team-blocker').count()).toBe(0)
     // The switch is in the card's menu, off until the person turns it on.

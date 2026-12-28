@@ -230,7 +230,7 @@ describe('permission states in a browser', () => {
     const card = page.locator('[data-approval-id]')
     await expect.poll(() => card.getAttribute('data-arming')).toBeNull()
     // The title is what it asks to do; 更多 · 拒绝 · 允许, one name for the other choices.
-    expect(await card.locator('.approval-title').textContent()).not.toMatch(/等你处理|需要你允许/u)
+    expect(await card.locator('.approval-title').textContent()).not.toMatch(/需要你/u)
     expect(
       await card
         .locator('.approval-buttons .ui-button')

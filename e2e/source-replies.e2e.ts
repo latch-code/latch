@@ -190,7 +190,7 @@ it('reviews the full reply to one bound message and checks an unknown delivery w
     await dialog.getByText(approved, { exact: true }).waitFor()
     const settings = dialog.locator('details.source-reply-policy')
     await dialog.getByText('后续消息 · 先审后发').click()
-    await dialog.getByText('可在执行电脑上开启直接回复。').waitFor()
+    await dialog.getByText('可在运行这个 Agent 的电脑上开启直接回复。').waitFor()
     expect(await dialog.getByRole('button', { name: '开启直接回复' }).count()).toBe(0)
     const desktop = await context.newPage()
     await desktop.addInitScript(() => {

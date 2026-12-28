@@ -285,7 +285,7 @@ describe('plugin pages in their opaque frame', () => {
     const frame = await pageFrame(page)
     expect(await frame.locator('#fake-approval').isVisible()).toBe(true)
     await frame.getByRole('button', { name: '开始需要审批的会话', exact: true }).click()
-    const toast = page.locator('.toast').filter({ hasText: '另一个会话等你处理' })
+    const toast = page.locator('.toast').filter({ hasText: '另一个会话需要你' })
     await toast.waitFor({ timeout: 15_000 })
     const iframe = page.locator('iframe.app-frame')
     await expect.poll(() => iframe.getAttribute('inert')).toBe('')

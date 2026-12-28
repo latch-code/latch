@@ -570,7 +570,7 @@ describe('tool rows and command blocks', () => {
         await group.getByText('3 个子 Agent', { exact: true }).waitFor()
         // Open while any of them works; the head counts each state once.
         expect(await group.locator('.subagent-group-head').getAttribute('aria-expanded')).toBe('true')
-        expect(await group.locator('.subagent-group-states').innerText()).toMatch(/1 运行中[\s\S]*1 等你处理[\s\S]*1 已完成/u)
+        expect(await group.locator('.subagent-group-states').innerText()).toMatch(/1 运行中[\s\S]*1 需要你[\s\S]*1 已完成/u)
         const rows = group.locator('.subagent-group-rows > .subagent-row')
         expect(await rows.count()).toBe(3)
         // A closed row says what it last said, in one line, and does not repeat that it is a subagent.

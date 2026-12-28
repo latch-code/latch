@@ -244,8 +244,8 @@ describe('sidebar rows', () => {
       // The hover shows the full title, the state and time the row leaves out, the Harness, the current model and its
       // route or branch.
       expect(await hover('routed')).toMatch(/^经服务的会话 · [^·]+ · [^·]+ · codex · kimi-k2\.5 · 经 Latch 网关$/u)
-      expect(await hover('approval')).toMatch(/^等你处理 · 审批等批准的会话[^·]+ · claude-agent · claude-sonnet-5-5$/u)
-      expect(await hover('asking')).toMatch(/^等你处理 · 2 个问题有问题的会话[^·]+ · opencode$/u)
+      expect(await hover('approval')).toMatch(/^需要你 · 审批等批准的会话[^·]+ · claude-agent · claude-sonnet-5-5$/u)
+      expect(await hover('asking')).toMatch(/^需要你 · 2 个问题有问题的会话[^·]+ · opencode$/u)
       expect(await row(page, 'asking').locator('.session-item-main').ariaSnapshot()).toContain('2 个问题')
       expect(await row(page, 'asking').locator('.session-item-main').getAttribute('aria-current')).toBeNull()
       expect(await hover('read')).toMatch(/^已读的会话 · [^·]+ · Latch 内置 · deepseek-chat · main$/u)
@@ -295,12 +295,12 @@ describe('sidebar rows', () => {
     const page = await open(1440, 900, 'light', true)
     try {
       expect(await page.locator('body').innerText()).not.toContain('secret-place')
-      expect(await row(page, 'approval').locator('.session-item-main').ariaSnapshot()).toContain('等你处理')
-      expect(await row(page, 'asking').locator('.session-item-main').ariaSnapshot()).toContain('等你处理')
+      expect(await row(page, 'approval').locator('.session-item-main').ariaSnapshot()).toContain('需要你')
+      expect(await row(page, 'asking').locator('.session-item-main').ariaSnapshot()).toContain('需要你')
       expect(await row(page, 'approval').locator('.session-row-glyph').getAttribute('data-tone')).toBe('waiting')
       expect(await row(page, 'approval').evaluate(item => item.classList.contains('is-strong'))).toBe(true)
       const tooltip = await showTooltip(page, row(page, 'approval').locator('.session-item-main'))
-      expect(await tooltip.tip.innerText()).toContain('高风险审批等你确认')
+      expect(await tooltip.tip.innerText()).toContain('高风险审批需要你确认')
       expect(await tooltip.tip.innerText()).not.toContain('sensitive fixture body')
       await tooltip.close()
       const group = page

@@ -271,11 +271,11 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await page.getByRole('list', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').waitFor()
     await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
     const overview = page.locator('.agents-home')
-    await overview.getByRole('button', { name: '开始聊天' }).waitFor()
+    await overview.getByRole('button', { name: '开始对话' }).waitFor()
     expect(await overview.getByRole('textbox').count()).toBe(0)
     expect(await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).count()).toBe(1)
     await page.screenshot({ path: `${OUT}/list-empty-1440.png` })
-    await overview.getByRole('button', { name: '开始聊天' }).click()
+    await overview.getByRole('button', { name: '开始对话' }).click()
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('给通用发消息')
     expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(item => item.generalChat)).toBe(false)
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
@@ -417,7 +417,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
       .poll(async () => (await detail()).messages.filter(message => message.role === 'user').map(message => message.text))
       .toEqual(['比较三家汇率接口', '再查一下手续费'])
     expect(await delegated()).toHaveLength(1)
-    expect(await page.locator('.topbar').getByRole('button', { name: '话题', exact: true }).count()).toBe(0)
+    expect(await page.locator('.topbar').getByRole('button', { name: '对话', exact: true }).count()).toBe(0)
     expect(await agentsNav(page).locator('.agent-tree').count()).toBe(0)
 
     // The row ends with a state icon, never a word, and chrome outside live message previews names no Harness or model.
@@ -794,10 +794,10 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     const chatTop = await rosterTop()
 
     // Clicking an Agent row in the sidebar must NEVER expand jarring sub-links underneath it; instead, the Agent's own
-    // top bar offers a single calm segmented switcher (`对话 | 主页 | 代码会话 | 协作`), keeping the roster rock-steady.
+    // top bar offers a single calm segmented switcher (`对话 | 主页 | 任务 | 协作`), keeping the roster rock-steady.
     expect(await agentsNav(page).locator('.agent-work-links').count()).toBe(0)
     const switcher = () => page.getByRole('radiogroup', { name: '视图切换' }).filter({ visible: true }).first()
-    for (const name of ['代码会话', '协作']) {
+    for (const name of ['任务', '协作']) {
       const tab = switcher().getByRole('radio', { name, exact: true })
       await reachable(tab)
       await tab.click()
@@ -1081,10 +1081,10 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await expect.poll(() => promptValue(phoneDraft)).toBe('手机未发草稿')
     await narrow.getByRole('button', { name: '返回', exact: true }).first().click()
     await row.waitFor()
-    // 全部聊天 is pushed the same way, and comes back to the roster.
-    await narrow.getByRole('button', { name: '全部聊天', exact: true }).click()
-    await narrow.getByRole('region', { name: '全部聊天', exact: true }).locator(`[data-task-id="${topic!.id}"]`).waitFor()
-    await narrow.getByRole('region', { name: '全部聊天', exact: true }).getByRole('button', { name: '返回', exact: true }).click()
+    // 全部对话 is pushed the same way, and comes back to the roster.
+    await narrow.getByRole('button', { name: '全部对话', exact: true }).click()
+    await narrow.getByRole('region', { name: '全部对话', exact: true }).locator(`[data-task-id="${topic!.id}"]`).waitFor()
+    await narrow.getByRole('region', { name: '全部对话', exact: true }).getByRole('button', { name: '返回', exact: true }).click()
     await row.waitFor()
     await phone.close()
   } finally {
@@ -1182,9 +1182,9 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     const home = page.locator('.agents-home')
     const card = home.locator(`[data-approval-id="${approval}"]`)
     await card.waitFor()
-    expect(await home.getByRole('region', { name: '等你处理', exact: true }).innerText()).toContain('小满')
+    expect(await home.getByRole('region', { name: '需要你', exact: true }).innerText()).toContain('小满')
     await page.waitForTimeout(1_000)
-    const toast = page.locator('.toast').filter({ hasText: '另一个聊天等你处理' })
+    const toast = page.locator('.toast').filter({ hasText: '另一条对话需要你' })
     expect(await toast.count()).toBe(0)
     expect(await hidden()).toEqual({ inert: true, opacity: 0 })
     await page.screenshot({ path: `${OUT}/home-approval-1440.png` })
@@ -1239,7 +1239,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     const childApproval = await approvalOf(childId)
     const notice = page.locator(`[data-delegated-session="${childId}"]`).filter({ visible: true })
     await notice.waitFor()
-    expect(await notice.innerText()).toContain('小满派出的代码会话')
+    expect(await notice.innerText()).toContain('小满派出的任务')
     const requestTitle = notice.locator('.agent-request-title')
     expect(await requestTitle.innerText()).toMatch(/写入文件 notes\/[a-f0-9]{6}\.md/u)
     const captureNotice = async (place: 'overview' | 'chat') => {
@@ -1256,7 +1256,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
             const fold = await page.locator('.handoff-delegated .agent-request-summary').boundingBox()
             expect(Math.min(fold!.width, fold!.height)).toBeGreaterThanOrEqual(44)
           }
-          if (place === 'overview') expect(await page.locator('.toast').filter({ hasText: '另一个会话等你处理' }).count()).toBe(0)
+          if (place === 'overview') expect(await page.locator('.toast').filter({ hasText: '另一个会话需要你' }).count()).toBe(0)
           await noHorizontalOverflow(page)
           await page.screenshot({ path: `${OUT}/delegated-approval-${place}-${width}-${colorScheme}.png`, animations: 'disabled' })
         }
@@ -1371,7 +1371,7 @@ it.skipIf(!MAC_HOST)(
       await page.screenshot({ path: `${OUT}/agent-menu-1440.png`, animations: 'disabled' })
       await menu.getByRole('menuitem', { name: '删除 Agent' }).click()
       const confirm = page.getByRole('dialog', { name: `删除「${agent.name}」？` })
-      await confirm.getByText('它的记忆和空文件夹会删除，聊天记录保留。').waitFor()
+      await confirm.getByText('它的记忆和空文件夹会删除，对话记录保留。').waitFor()
       await page.screenshot({ path: `${OUT}/agent-delete-1440.png` })
       await confirm.getByRole('button', { name: '取消', exact: true }).click()
       await confirm.waitFor({ state: 'hidden' })
@@ -1464,7 +1464,7 @@ it('keeps the second device’s first-message draft and explicitly opens the sha
     const confirmed = await state()
     if (confirmed?.state !== 'ready') throw new Error('No confirmed chat')
     proceed()
-    const continueChat = second.getByRole('button', { name: '带上草稿打开聊天', exact: true })
+    const continueChat = second.getByRole('button', { name: '带上草稿打开对话', exact: true })
     await continueChat.waitFor()
     expect(await promptValue(input(second))).toBe('手机的未送出草稿')
     await noHorizontalOverflow(second)
@@ -1759,7 +1759,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     const workbench = page.locator('[data-agent-workbench]')
     await workbench.waitFor()
     await workbench.locator('.agent-wb-tools summary').click()
-    await workbench.getByText('代码派发', { exact: true }).waitFor()
+    await workbench.locator('.agent-wb-tools').getByText('派活', { exact: true }).waitFor()
     await workbench.locator('.agent-wb-tools summary').click()
     await noHorizontalOverflow(page)
     for (const [width, height, colorScheme] of [
@@ -1923,7 +1923,7 @@ it('reuses only the visible role and requires an explicit new Harness without mu
     await title.click()
     const panel = page.getByRole('region', { name: '发布审阅 的资料', exact: true })
     await panel.getByRole('button', { name: '设置', exact: true }).click()
-    const reuse = panel.getByRole('button', { name: '按此职责新建', exact: true })
+    const reuse = panel.getByRole('button', { name: '照此新建', exact: true })
     await reuse.waitFor()
     await panel.getByLabel('指令', { exact: true }).fill('未保存的指令')
     await expect.poll(() => reuse.isDisabled()).toBe(true)
@@ -2100,7 +2100,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     const actions = sidebar.getByRole('button', { name: '更多操作：专业 Reviewer', exact: true })
     await actions.press('ArrowDown')
     const actionMenu = page.getByRole('menu', { name: '专业 Reviewer 的操作', exact: true })
-    for (const name of ['主页', '代码会话', '协作', '设置', '删除 Agent'])
+    for (const name of ['主页', '任务', '协作', '设置', '删除 Agent'])
       await actionMenu.getByRole('menuitem', { name, exact: true }).waitFor()
     await expect.poll(() => actionMenu.evaluate(menu => menu.contains(document.activeElement))).toBe(true)
     await page.keyboard.press('Escape')
@@ -2142,7 +2142,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     await settleShell(page)
     const roster = page.getByRole('list', { name: '我的 Agent', exact: true })
     const people = roster.locator('[data-agent-id]')
-    const expandChats = page.getByRole('button', { name: '再看 7 个聊天', exact: true })
+    const expandChats = page.getByRole('button', { name: '再看 7 个对话', exact: true })
     await expandChats.waitFor()
     expect(await people.count()).toBe(1)
     await reachable(expandChats)
@@ -2175,7 +2175,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     }
     await expandChats.press('Enter')
     await expect.poll(() => people.count()).toBe(8)
-    const collapse = page.getByRole('button', { name: '收起聊天列表', exact: true })
+    const collapse = page.getByRole('button', { name: '收起对话列表', exact: true })
     await collapse.press('Enter')
     await expect.poll(() => people.count()).toBe(1)
     const find = page.getByRole('searchbox', { name: '查找 Agent 或聊天室', exact: true })
@@ -2197,7 +2197,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     await expect.poll(() => people.count()).toBe(2)
     await roster.getByRole('button', { name: /排期助理.*继续草稿/u }).waitFor()
     expect(await roster.innerText()).not.toContain('保留我的排期草稿')
-    await page.getByRole('button', { name: '再看 6 个聊天', exact: true }).waitFor()
+    await page.getByRole('button', { name: '再看 6 个对话', exact: true }).waitFor()
     // A background roster refresh must not move a draft under the user's fingers or undo a dismissed suggestion.
     await hide.click()
     const editor = draft.getByRole('textbox', { name: '任务草稿', exact: true })
@@ -2209,7 +2209,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
       method: 'POST',
       body: { requestId: randomUUID(), name: '联调助手', description: '协作', harnessId: 'standard', mode: 'agent' },
     })
-    await page.getByRole('button', { name: '再看 7 个聊天', exact: true }).waitFor()
+    await page.getByRole('button', { name: '再看 7 个对话', exact: true }).waitFor()
     await settleShell(page)
     expect((await editor.boundingBox())!.y).toBeCloseTo(before!.y, 0)
     expect(
@@ -2946,7 +2946,7 @@ it('keeps Code on stage while quick chat uses the fixed private chat and separat
     expect(await promptValue(editor)).toBe(draft)
     await launch.click()
     expect(await (await select(second.name)).inputValue()).toBe(held)
-    await pane.getByRole('button', { name: '打开完整私聊', exact: true }).first().click()
+    await pane.getByRole('button', { name: '打开主对话', exact: true }).first().click()
     await pane.waitFor({ state: 'hidden' })
     await expect.poll(() => promptValue(page.getByRole('textbox', { name: '给' + second.name + '发消息', exact: true }))).toBe(held)
   } finally {

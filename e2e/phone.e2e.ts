@@ -512,9 +512,9 @@ describe('the phone stack', () => {
       await page.locator('#session-navigation').waitFor()
       for (const width of [320, 375, 390, 414]) {
         await page.setViewportSize({ width, height: 740 })
-        // A new approval in another session raises 另一个会话等你处理 over the list.
+        // A new approval in another session raises 另一个会话需要你 over the list.
         await local.json('tasks', { method: 'POST', body: { prompt: '批准生成验收报告', requestId: randomUUID(), mode: 'agent' } })
-        const toast = page.locator('.toast', { hasText: '另一个会话等你处理' })
+        const toast = page.locator('.toast', { hasText: '另一个会话需要你' })
         await toast.waitFor()
         const bar = (await page.locator('.phone-tabs').boundingBox())!
         await expect

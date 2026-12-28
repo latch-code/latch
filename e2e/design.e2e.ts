@@ -94,7 +94,7 @@ describe('responsive workspace controls', () => {
       const phone = width < 768
       if (width >= 1024) {
         const rail = page.locator('.app-shell.v3-frame .work-rail')
-        for (const name of ['新建会话', '搜索', '待你处理', '全局看板']) {
+        for (const name of ['新建会话', '搜索', '需要你', '全局看板']) {
           await reachable(rail.getByRole('button', { name, exact: true }))
         }
         await reachable(rail.getByRole('radio', { name: '项目与代码', exact: true }))

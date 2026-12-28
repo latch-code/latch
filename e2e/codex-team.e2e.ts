@@ -93,7 +93,7 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     await openOverview()
     const cedar = row(autonomous, 'Cedar').last()
     const maple = row(autonomous, 'Maple').last()
-    await maple.getByText('等你处理', { exact: true }).waitFor()
+    await maple.getByText('需要你', { exact: true }).waitFor()
     expect(await autonomous.getByRole('listitem').count()).toBe(2)
     expect(await team.count()).toBe(0)
     await page.setViewportSize({ width: 390, height: 844 })
@@ -157,7 +157,7 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     const ordered = (await read()).approvals
     expect(ordered.map(item => item.subagent)).toEqual(['Cedar', 'Maple', 'Pine'])
     // The approvals reach the page one by one and the rows reorder as they do: the newest Maple is the one waiting.
-    const waitingMaple = row(autonomous, 'Maple').filter({ hasText: '等你处理' })
+    const waitingMaple = row(autonomous, 'Maple').filter({ hasText: '需要你' })
     await waitingMaple.getByRole('button', { name: /Maple/u }).click()
     await memberApproval.click()
     await expect.poll(() => card.getAttribute('data-approval-id')).toBe(ordered[1]!.id)

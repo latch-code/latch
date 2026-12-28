@@ -773,7 +773,7 @@ describe('the shell', () => {
       await expect.poll(() => tool('设置').evaluate(n => n === document.activeElement)).toBe(true)
       await agents.click()
       await save('agents-light')
-      expect(await labels()).toEqual(['总览', '新建 Agent', '定时任务', '插件市场', '团队编制', '全部聊天'])
+      expect(await labels()).toEqual(['总览', '新建 Agent', '定时任务', '插件市场', '团队编制', '全部对话'])
       expect((await tool('设置').boundingBox())!.y).toBe(settingsY)
       await page.emulateMedia({ colorScheme: 'dark' })
       await save('agents-dark')
@@ -781,7 +781,7 @@ describe('the shell', () => {
       await settleShell(page)
       await checkTools()
       const top = (await tool('设置').boundingBox())!.y
-      for (const target of ['更多', '新建会话', '待你处理', '全局看板']) await reachable(tool(target))
+      for (const target of ['更多', '新建会话', '需要你', '全局看板']) await reachable(tool(target))
       for (const target of ['总览', '新建 Agent', '定时任务']) await reachable(pin(target))
       expect(await nav.locator('.rail-commands').evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true)
       await tool('更多').click()
@@ -792,7 +792,7 @@ describe('the shell', () => {
       expect((await tool('设置').boundingBox())!.y).toBe(top)
       await save('short-dark')
       await page.setViewportSize({ width: 1440, height: 900 })
-      await pin('全部聊天').waitFor()
+      await pin('全部对话').waitFor()
       await nav.getByRole('radio', { name: '项目与代码' }).click()
       await save('code-dark')
       await page.evaluate(() => {
@@ -837,7 +837,7 @@ describe('the shell', () => {
         ),
       )
 
-    const commands = ['新会话', '搜索', '待你处理', '全局看板']
+    const commands = ['新会话', '搜索', '需要你', '全局看板']
     const positions = async () => {
       const tools = await box(page, '#session-navigation .sidebar-quick')
       const list = await box(page, '#session-navigation .sidebar-space-pane:not([hidden])')
@@ -911,12 +911,12 @@ describe('the shell', () => {
 
     // Pinning every item makes 更多 open straight into Customize, and unpinning one stays inside Customize.
     await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).click()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).click()
     await page.keyboard.press('Escape')
     await popover.waitFor({ state: 'hidden' })
     await more.click()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).waitFor()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).click()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).waitFor()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).click()
     await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
     expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
 

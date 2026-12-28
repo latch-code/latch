@@ -171,7 +171,7 @@ it('shows real evidence on the board, decides there, and continues the original 
     const approval = card(sessions[1]!)
     const question = card(sessions[2]!)
     // The first plain request is decided on its card; the question is a card that leads to its session.
-    await column('等你处理').locator(`[data-work-session="${sessions[1]}"] .approval-panel`).waitFor()
+    await column('需要你').locator(`[data-work-session="${sessions[1]}"] .approval-panel`).waitFor()
     await question.getByText('1 个问题', { exact: true }).waitFor()
     expect(await question.locator('.question-card').count()).toBe(0)
     expect(await approval.textContent()).toContain('settings.ts')
