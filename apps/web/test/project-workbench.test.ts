@@ -372,6 +372,30 @@ describe('task ownership and project attention', () => {
     expect(project('app').groups.running.map(card => card.id)).toEqual(['four'])
     expect(project('suggestion').byId.size).toBe(0)
   })
+  it('keeps running cards in priority and creation order across activity, even for grouped and legacy sessions', () => {
+    const later = '2026-12-24T12:01:00Z'
+    const latest = '2026-12-24T12:02:00Z'
+    const run = (id: string, extra: Partial<TaskSummary> = {}) =>
+      task(id, 'web', { status: 'running', board: { group: 'running', card: true }, ...extra })
+    const work = item('work', 'web', ['member'], 'running')
+    const rows = [
+      run('second', { createdAt: later }),
+      run('first', { createdAt: time }),
+      run('member', { updatedAt: later }),
+      run('urgent', { createdAt: latest, priority: 'high' }),
+      run('legacy-b'),
+      run('legacy-a'),
+    ]
+    const list = (tasks: TaskSummary[]) => cardsInProject(snapshot(tasks, { items: [work] }), 'web', Date.parse(latest)).groups.running
+    const ids = (tasks: TaskSummary[]) => list(tasks).map(card => card.id)
+    const before = ids(rows)
+    expect(before[0]).toBe('urgent')
+    expect(before.filter(id => !id.startsWith('legacy'))).toEqual(['urgent', 'first', 'work', 'second'])
+    const changed = rows.toReversed().map(row => ({ ...row, updatedAt: row.id === 'second' || row.id === 'legacy-b' ? latest : time }))
+    expect(ids(changed)).toEqual(before)
+    expect(list(changed).find(card => card.id === 'second')).toMatchObject({ task: { updatedAt: latest } })
+    expect(ids(changed.filter(row => row.id !== 'second'))).toEqual(before.filter(id => id !== 'second'))
+  })
   it('searches visible members and the actual dispatcher, without indexing other projects or reassigning old work', () => {
     const state = snapshot(
       [task('worker', 'web'), task('other', 'app', { title: 'outside' }), task('second', 'web', { title: 'QA notes' })],

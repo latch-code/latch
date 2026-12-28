@@ -1593,6 +1593,57 @@ it('keeps past milestones readable after unlink, and removes an open page on sco
   }
 }, 40_000)
 
+it('keeps running cards and the focused stop button in place as other sessions update', async () => {
+  const { host, owner, id, advance, release } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8000)
+  try {
+    await mkdir(output, { recursive: true })
+    const ids = [(await owner.json<AppSnapshot>('snapshot')).tasks.find(t => t.workspaceId === id && t.status === 'running')!.id]
+    for (const prompt of ['分段检查', '长回复检查', '再开始一轮核对']) {
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), workspaceId: id, prompt, mode: 'agent' },
+      })
+      ids.push(sessionId)
+    }
+    await enrollBrowser(page, host, { name: '项目任务顺序', scopes: ['view', 'run'], dataScope: 'files' })
+    await button(page, '打开项目 ' + name).click()
+    const panel = page.locator('.pj-panel:visible')
+    const cards = panel.locator('.pj-group[data-group=running] [data-project-card]')
+    const order = () => cards.evaluateAll(rows => rows.map(row => row.getAttribute('data-project-card')))
+    await expect.poll(order).toEqual(ids)
+    const stop = button(cards.first(), '停止 ' + active)
+    await stop.focus()
+    const before = await stop.boundingBox()
+    advance()
+    const title = '核对本轮的交付记录'
+    await owner.json('tasks/' + ids[2], { method: 'PATCH', body: { title } })
+    await cards.getByText(title, { exact: true }).waitFor()
+    expect(await order()).toEqual(ids)
+    await focused(stop)
+    expect(await stop.boundingBox()).toEqual(before)
+    for (const width of [1440, 820, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      if (width === 820) await button(page, '显示项目面板').click()
+      if (width === 390) await button(page.locator('.project-workspace'), '任务').click()
+      await expect.poll(order).toEqual(ids)
+      await noHorizontalOverflow(page, panel)
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await capture(page, 'running-order-' + width + '-' + theme)
+      }
+      if (width === 820) await button(page, '关闭项目面板').click()
+    }
+  } finally {
+    advance()
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 40_000)
+
 it.each(['sender', 'observer', 'task'])(
   'binds a stop from the project %s to its visible run and retries after a missing or unrelated receipt',
   async mode => {

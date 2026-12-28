@@ -3,10 +3,18 @@ import { boardColumns, groupOf, NO_FILTERS, type BoardCard, type BoardColumnGrou
 
 export const PROJECT_GROUPS = ['attention', 'running', 'deliver', 'todo', 'done'] as const
 
-/** Use the board's actual groups, order and seven-day window. A suggested launch directory never
- * turns a multi-project item into work of a project that has none of its sessions. */
+/** Keep running cards still while they stream. The board owns grouping and the seven-day window.
+ * A suggested launch directory alone does not make a started item part of this project. */
 export function cardsInProject(snapshot: AppSnapshot, id: string, now: number) {
-  const columns = boardColumns(snapshot.tasks, NO_FILTERS, snapshot.catalog?.workspaces ?? [], now, snapshot.items, snapshot.workProposals)
+  const columns = boardColumns(
+    snapshot.tasks,
+    NO_FILTERS,
+    snapshot.catalog?.workspaces ?? [],
+    now,
+    snapshot.items,
+    snapshot.workProposals,
+    'creation',
+  )
   const groups: Record<BoardColumnGroup, BoardCard[]> = { attention: [], running: [], deliver: [], todo: [], done: [] }
   const tasks: TaskSummary[] = []
   const byId = new Map<string, BoardCard>()
