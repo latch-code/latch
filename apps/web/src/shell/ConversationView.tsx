@@ -61,6 +61,7 @@ import { isPersonalChat, personalChat, topicOwner } from '../agents/chat.ts'
 import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
 import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
+import { DirectDispatchLine } from '../handoffs/DirectDispatchLine.tsx'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
 import { codeReturnRequests, placeByTime, quotedSummary } from '../handoffs/model.ts'
 import { useTopicSourceReplies } from '../agents/SourceReplies.tsx'
@@ -818,6 +819,29 @@ export function ConversationView({
       />
     )
   }
+  // What the person started for this Agent themselves, at the moment they pressed.
+  const pressed = useMemo(
+    () => (handing ? handoffs.handoffs.filter(item => item.direct && item.sourceSessionId === current.summary.id) : []),
+    [handing, handoffs.handoffs, current?.summary.id],
+  )
+  const placePressed = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+    const placed = placeByTime(
+      turns,
+      pressed.map(item => ({ at: item.createdAt, item })),
+    )
+    return new Map(
+      [...placed].map(([key, items]) => [
+        key,
+        items.map(({ item }) => (
+          <DirectDispatchLine
+            key={item.id}
+            handoff={item}
+            onOpen={item.targetSessionId ? () => choose(item.targetSessionId!) : undefined}
+          />
+        )),
+      ]),
+    )
+  }
   const placeReturned = (turns: ReadonlyArray<{ key: string; at: number | undefined }>, groupedIds?: ReadonlySet<string>) => {
     const placed = placeByTime(
       turns,
@@ -830,6 +854,7 @@ export function ConversationView({
   const transcriptPlaced = useMemo(() => {
     if (
       !returned.length
+      && !pressed.length
       && !placeLearning
       && !placeProposals
       && !placeResults
@@ -851,7 +876,10 @@ export function ConversationView({
           joinPlaced(
             joinPlaced(
               joinPlaced(
-                returned.length ? placeReturned(turns, grouped?.handoffs) : undefined,
+                joinPlaced(
+                  pressed.length ? placePressed(turns) : undefined,
+                  returned.length ? placeReturned(turns, grouped?.handoffs) : undefined,
+                ),
                 joinPlaced(placeLearning?.(turns), placeProposals?.(turns)),
               ),
               placeBoard?.(turns),
@@ -868,6 +896,7 @@ export function ConversationView({
     batches,
     current?.summary.id,
     projectOwner,
+    pressed,
     returned,
     placeLearning,
     placeProposals,

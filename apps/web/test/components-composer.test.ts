@@ -994,6 +994,16 @@ describe('composer', () => {
     expect(empty).not.toMatch(/<button[^>]*aria-label="发送"[^>]*disabled=""/u)
   })
 
+  it('puts what else the text can become right before send, and Enter stays with send', () => {
+    const html = renderToStaticMarkup(createElement(Composer, { ...base, secondary: createElement('button', { type: 'button' }, '派活') }))
+    const send = html.indexOf('aria-label="发送"')
+    expect(html.indexOf('派活')).toBeGreaterThan(0)
+    expect(html.slice(html.indexOf('派活'), send).match(/<button/gu)).toHaveLength(1)
+    expect(html.match(/type="submit"/gu)?.length ?? 0).toBe(
+      renderToStaticMarkup(createElement(Composer, base)).match(/type="submit"/gu)?.length ?? 0,
+    )
+  })
+
   it('keeps an oversized prompt editable and counts the source of a folded reference before sending', () => {
     const boundary = '😀'.repeat(8000)
     const render = (draft: string) => renderToStaticMarkup(createElement(Composer, { ...base, draft }))

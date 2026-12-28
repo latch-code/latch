@@ -114,11 +114,13 @@ const COPY = defineCopy(
     removeDecision: (value1: string | number) => `去掉决定 ${value1}`,
     decisions: '已定的决定',
     handoff: '交接',
+    task: '任务',
     codeSession: '代码会话',
     withdraw: '撤回',
     retry: '重试',
     collapse: '收起',
     unknownCompact: (computer: string) => `已发出，${computer} 没有回答；重试不会多建一个会话`,
+    unknownDirect: '不确定任务是否已经开始。先查询，仍没有结果再撤回重派',
   },
   {
     unreadable: "Couldn't read",
@@ -170,11 +172,13 @@ const COPY = defineCopy(
     removeDecision: (value1: string | number) => `Remove decision ${value1}`,
     decisions: 'Decisions made',
     handoff: 'Handoff',
+    task: 'Task',
     codeSession: 'Code session',
     withdraw: 'Withdraw',
     retry: 'Retry',
     collapse: 'Show less',
     unknownCompact: (computer: string) => `No answer from ${computer}. Retrying won't create a duplicate session`,
+    unknownDirect: 'Unknown whether the task started. Check first; if nothing shows, withdraw it and start again',
   },
 )
 
@@ -881,7 +885,7 @@ function HandoffStatus({
     <section className="handoff-status" role="group" aria-label={COPY.handoff} data-status={handoff.status}>
       <div className="handoff-status-line">
         <EnterGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-        <span className="handoff-status-title">{COPY.handoff}</span>
+        <span className="handoff-status-title">{handoff.direct ? COPY.task : COPY.handoff}</span>
         <StatusWord tone={words.tone}>{words.words}</StatusWord>
         {handoff.status === 'started' && handoff.targetSessionId && (
           <Button size="xs" variant="ghost" onClick={() => shell.choose(handoff.targetSessionId!)}>
@@ -894,6 +898,11 @@ function HandoffStatus({
             {again && (
               <Button size="xs" disabled={locked} onClick={() => void onSend(again)}>
                 {COPY.retrySame}
+              </Button>
+            )}
+            {handoff.direct && (
+              <Button size="xs" disabled={locked} onClick={() => void withdraw()}>
+                {COPY.withdraw}
               </Button>
             )}
             <Button size="xs" variant="primary" disabled={busy || offline} onClick={() => void query()}>
@@ -917,7 +926,7 @@ function HandoffStatus({
       </div>
       {handoff.status === 'start-unknown' && (
         <p className="handoff-status-note">
-          {COPY.unknownCompact(computerName(shell.snapshot.hostName))}
+          {again ? COPY.unknownCompact(computerName(shell.snapshot.hostName)) : COPY.unknownDirect}
           {handoff.failure ? ` · ${handoff.failure.message}` : ''}
         </p>
       )}

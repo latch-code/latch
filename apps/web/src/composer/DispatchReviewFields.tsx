@@ -296,17 +296,19 @@ function TaskSettings({
   index,
   value,
   disabled,
+  folded,
   patch,
 }: {
   review: DispatchReview
   index: number
   value: TaskSelection
   disabled: boolean
+  folded: boolean
   patch: (changes: Partial<TaskSelection>) => void
 }) {
   const task = review.tasks[index]!
   const [open, setOpen] = useState(false)
-  const compact = isDispatchPlan(review) && !task.team && !task.continuation
+  const compact = folded && !task.team && !task.continuation
   const profile = value.roles[0]?.profile
   const harness = compact && profile ? review.catalog.harnesses.find(item => item.id === profile.harnessId) : undefined
   const model = harness?.models.find(item => item.id === profile?.modelId)
@@ -491,11 +493,14 @@ export function DispatchReviewFields({
   review,
   selection,
   disabled,
+  embedded = false,
   onChange,
 }: {
   review: DispatchReview
   selection: DispatchSelection
   disabled: boolean
+  /** Under a form that holds the project and the task itself: only the settings, on one line until opened. */
+  embedded?: boolean
   onChange: (next: DispatchSelection) => void
 }) {
   const plan = isDispatchPlan(review)
@@ -595,32 +600,36 @@ export function DispatchReviewFields({
               className="dispatch-task"
               role="group"
               aria-label={plan ? `${taskName(task.id)} · ${escapeHiddenCharacters(task.project)}` : escapeHiddenCharacters(task.project)}>
-              <div className="dispatch-task-intro">
-                {plan ? (
-                  <Checkbox
-                    label={target}
-                    checked={checked}
-                    disabled={disabled || !!blocked}
-                    onChange={event => toggle(event.target.checked, task.id)}
-                    description={
-                      <>
-                        {!!parents?.length && (blocked ? COPY.blocked(listText(parents)) : COPY.waitsFor(listText(parents)))}
-                        <span className="dispatch-prompt">
-                          <VisibleText text={task.goal} />
-                        </span>
-                      </>
-                    }
-                  />
-                ) : (
-                  <>
-                    <span className="dispatch-task-target">{target}</span>
-                    <p>
-                      <VisibleText text={task.goal} />
-                    </p>
-                  </>
-                )}
-              </div>
-              {checked && <TaskSettings review={review} index={index} value={value} disabled={disabled} patch={patch} />}
+              {!embedded && (
+                <div className="dispatch-task-intro">
+                  {plan ? (
+                    <Checkbox
+                      label={target}
+                      checked={checked}
+                      disabled={disabled || !!blocked}
+                      onChange={event => toggle(event.target.checked, task.id)}
+                      description={
+                        <>
+                          {!!parents?.length && (blocked ? COPY.blocked(listText(parents)) : COPY.waitsFor(listText(parents)))}
+                          <span className="dispatch-prompt">
+                            <VisibleText text={task.goal} />
+                          </span>
+                        </>
+                      }
+                    />
+                  ) : (
+                    <>
+                      <span className="dispatch-task-target">{target}</span>
+                      <p>
+                        <VisibleText text={task.goal} />
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+              {checked && (
+                <TaskSettings review={review} index={index} value={value} disabled={disabled} folded={plan || embedded} patch={patch} />
+              )}
             </div>
           )
         })}

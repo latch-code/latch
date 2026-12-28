@@ -73,6 +73,8 @@ import { TeamEntry } from '../teams/TeamEntry.tsx'
 import { TeamStartComposer } from '../teams/TeamStartComposer.tsx'
 import { canHostAutoTeam, canStartTeam, supportsAutoTeam, supportsAutoTeamEdits, teamOpen, teamSpecialists } from '../teams/model.ts'
 import { isPersonalChat, topicOwner } from '../agents/chat.ts'
+import { DispatchEntry } from '../agents/DispatchEntry.tsx'
+import { directDispatch } from '../agents/directDispatch.ts'
 import { agentDefaultChoice, chatOwnerForRun, delegationMode, findAgent, speakerOf } from '../agents/model.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
 import { MemberTile } from '../teams/teamPrimitives.tsx'
@@ -162,6 +164,7 @@ const COMPOSER_COPY = defineCopy(
     creatorPrompt: '描述想要的功能、界面或工作方法',
     busy: '正在切换，请稍后。',
     messagePending: '请先确认上一条消息的发送结果。',
+    dispatchReadOnly: '对话权限是「只看不改」，不能派活。',
     startingSettings: '显示发送时的选择，正在等待 Harness 确认设置。',
     pendingSettings: '下一条消息发出前会先设置这些选择。',
     accountIdle: '会话空闲后才能换账号',
@@ -205,6 +208,7 @@ const COMPOSER_COPY = defineCopy(
     creatorPrompt: 'Describe the feature, interface or workflow you want',
     busy: 'Switching. Try again in a moment.',
     messagePending: 'Check the delivery of your previous message first.',
+    dispatchReadOnly: 'This chat is set to “Read only”, so it can’t hand out tasks.',
     startingSettings: 'Showing the submitted choices while the Harness confirms the settings.',
     pendingSettings: 'These choices are set before the next message is sent.',
     accountIdle: 'Change accounts once the session is idle',
@@ -1447,6 +1451,20 @@ export function SessionComposer({
       ? chatOwnerForRun(base.snapshot, selectedId)
       : undefined
   const chatOwner = selectedId && historyHint ? shell.external?.bySession.get(selectedId)?.agentId : runOwner
+  // The words of an answer or of a message to somebody else are not this Agent's task.
+  const dispatchOwner =
+    !home
+    && !answer
+    && gate.kind === 'open'
+    && summary
+    && selectedId === summary.id
+    && isPersonalChat(shell.snapshot, summary)
+    && !shell.agentMentions.targetId
+    && !shell.agentMentions.attempt
+      ? personalAgentRecord?.id
+      : undefined
+  const directEntry = dispatchOwner === undefined ? undefined : directDispatch(shell, dispatchOwner)
+  const readOnlyChat = current?.permission?.modeTiers?.[current.permission.expectedMode ?? '']?.tier === 'plan'
   const composer = (
     <>
       {references.picker}
@@ -1824,6 +1842,20 @@ export function SessionComposer({
         }
         inline={phone}
         meta={!showControls || phone ? undefined : <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />}
+        secondary={
+          directEntry
+          && dispatchOwner !== undefined && (
+            <DispatchEntry
+              key={selectedId}
+              shell={shell}
+              owner={dispatchOwner}
+              draft={draftText}
+              attached={hasAttachments || mentionChoice.refs.length > 0 || draftText.includes('[conversation-ref:')}
+              reason={directEntry.reason ?? (readOnlyChat ? COMPOSER_COPY.dispatchReadOnly : undefined)}
+              onStarted={used => submission.setDraft(previous => (previous === used ? '' : previous))}
+            />
+          )
+        }
         // The limit arrives seconds after a turn starts and leaves with the Host's memory: last before send at every width,
         // so the controls before it stay where they are.
         // On the start page the limit ends the line that says where the session starts.

@@ -5346,6 +5346,16 @@
     min-width: 0;
     text-overflow: ellipsis;
   }
+  /* The dialog scrolls as one: the settings keep no window of their own. */
+  .agent-dispatch .dispatch-review {
+    max-height: none;
+    overflow: visible;
+  }
+  .agent-dispatch-plan-first.ui-button {
+    margin-inline-end: auto;
+    color: var(--muted);
+    font-weight: 400;
+  }
   .agent-dispatch-plan {
     padding: var(--sp-12);
     border: 1px solid var(--line);

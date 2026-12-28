@@ -305,6 +305,25 @@
 .code-return-line > button[aria-expanded='true'] > svg:last-child {
   transform: rotate(90deg);
 }
+/* A task the person started for the Agent: the same quiet record line, its task cut to the one line. */
+.direct-dispatch-line > :is(button, .direct-dispatch-still) {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+  max-width: 100%;
+}
+.direct-dispatch-line :is(svg, .ui-status-word) {
+  flex-shrink: 0;
+}
+.direct-dispatch-line .direct-dispatch-task {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .code-return-raw {
   margin-block: var(--sp-8);
   background: var(--sunken);

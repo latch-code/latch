@@ -47,6 +47,8 @@ import {
 } from './model.ts'
 import { useExecutionWrites } from './useExecutionWrites.ts'
 import { WriteNotice } from './AgentForm.tsx'
+import { DispatchEntry } from './DispatchEntry.tsx'
+import { directDispatch } from './directDispatch.ts'
 import { CarryResults } from './CarryResults.tsx'
 import { carriedText } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -461,6 +463,7 @@ export function NewTopic({
         ? { view: draftPermView, onChoose: () => {} }
         : undefined
   // Keep permission and model chips steady while the first message is starting/sending so the input bar never jumps.
+  const directEntry = directDispatch(shell, owner)
   const showDraftControls = Boolean(
     agent
     && !agent.workComputer
@@ -564,6 +567,20 @@ export function NewTopic({
           }}
           sendKey={preferences.sendKey}
           coarse={coarse}
+          secondary={
+            // The first message makes the chat a task's result comes back to. Until then it says so.
+            !lead
+            && directEntry && (
+              <DispatchEntry
+                shell={shell}
+                owner={owner}
+                draft={draft}
+                attached={attachments.items.length > 0}
+                reason={directEntry.reason}
+                onStarted={used => setDraft(previous => (previous === used ? '' : previous))}
+              />
+            )
+          }
           attachments={attachable ? attachments : undefined}
           attachmentMenu={menu}
           controls={

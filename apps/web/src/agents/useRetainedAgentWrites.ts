@@ -14,13 +14,15 @@ export const isWriteId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(value)
 
 export interface RetainedWritePolicy {
-  bucket: 'learning' | 'schedule' | 'execution' | `result-run.${string}`
+  bucket: 'learning' | 'schedule' | 'execution' | 'dispatch' | `result-run.${string}`
   emptyKey: string
   copy: { pending: string; lost?: string; unread: string; storage: string; invalid: string }
   /** Only these fixed operations can be sent. Never read a path or method from storage. */
   build(owner: string, key: unknown, body: unknown): AgentWrite | null
   /** A schedule is always private. Only public rating, restore and run-request fields can survive a reload. */
   memoryOnly: boolean
+  /** How long the Host may take before the answer counts as lost; the page's usual time otherwise. */
+  timeoutMs?: number
 }
 
 // At most one private request per Host, device, owner and operation. A different marker never reuses its body.
@@ -168,7 +170,12 @@ export function useRetainedAgentWrites(
                 if (!current() || slot.read() !== encoded) throw new DOMException('Aborted', 'AbortError')
                 return api<T>(write.path, { method: write.method, body: write.body, confirmation })
               })
-            } else result = await api<T>(write.path, { method: write.method, body: write.body })
+            } else
+              result = await api<T>(write.path, {
+                method: write.method,
+                body: write.body,
+                ...(policy.timeoutMs ? { timeoutMs: policy.timeoutMs } : {}),
+              })
           } catch (error) {
             const outcome = writeOutcome(error)
             if (retrying || outcome.kind === 'unknown') {

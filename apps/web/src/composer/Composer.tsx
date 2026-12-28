@@ -235,6 +235,7 @@ export function Composer({
   answer,
   approvalWaits = false,
   meta,
+  secondary,
   usage,
   drawers,
   stepBack = false,
@@ -387,6 +388,8 @@ export function Composer({
   approvalWaits?: boolean
   /** The footer's right side, before send: 「⋯」. */
   meta?: ReactNode
+  /** What else the written text can become, right beside send: an Agent's 派活. Never what Enter does. */
+  secondary?: ReactNode
   /**
    * The limit of what runs it (a Harness's window, a service's budget), last before the entry and send. On a phone it
    * stands at the end of the line under the input, so it is always in sight and never moves a control of the input.
@@ -1237,6 +1240,7 @@ export function Composer({
               {meta && !dictating && <div className="composer-meta">{meta}</div>}
               {dictating && <CancelDictationButton dictation={dictation} />}
               {showDictation && <ComposerMicrophone key={dictationScope} dictation={dictation} disabled={locked} />}
+              {!dictating && secondary}
               {!dictating && action}
             </div>
           </div>

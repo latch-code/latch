@@ -156,7 +156,7 @@ const settle = async () => {
 }
 
 /** The whole app against a Host that answers with `host.snapshot` and each listed session's detail. */
-async function mountApp(tasks: TaskSummary[], selected: string, options?: { agents: boolean }) {
+async function mountApp(tasks: TaskSummary[], selected: string, options?: { agents: boolean; prepare?: (snapshot: AppSnapshot) => void }) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   // Nothing in these tests may reach the network.
   vi.stubGlobal(
@@ -168,6 +168,7 @@ async function mountApp(tasks: TaskSummary[], selected: string, options?: { agen
     host.snapshot.catalog.features.customAgents = true
     host.snapshot.customAgents = []
   }
+  options?.prepare?.(host.snapshot)
   api.mockImplementation(async (path: string) => {
     if (path === 'snapshot') return host.snapshot
     const id = /^tasks\/([^/?]+)(?:\?.*)?$/u.exec(path)?.[1]
@@ -439,4 +440,116 @@ it("keeps the right panel shut on untouched sessions and remembers each session'
   await open('s1')
   expect(shell().getAttribute('data-inspector')).toBe('open')
   expect(container!.querySelector('.session-overview')).not.toBeNull()
+})
+
+it("starts what is typed to an Agent as its task from beside send, and records the person's press in the chat", async () => {
+  wideViewport()
+  const agentId = 'agt_88366f51-6e6d-45a1-ac21-12a86b5d9b11'
+  const chat = summary('chat', { agent: { customAgentId: agentId }, agentPrivate: true } as Partial<TaskSummary>)
+  const code = summary('code', { title: '修复重试计时', status: 'running' })
+  const { host, refresh } = await mountApp([chat, code], 'chat', {
+    agents: true,
+    prepare(snapshot) {
+      Object.assign(snapshot.catalog!.features!, { singleAgentChat: true, agentDirectDispatch: true, handoffs: true })
+      Object.assign(snapshot.device, { id: 'dev_' + 'a'.repeat(22) })
+      Object.assign(snapshot, {
+        customAgents: [
+          {
+            id: agentId,
+            name: 'Coordinator',
+            description: '',
+            avatar: { kind: 'text', text: 'C' },
+            harnessId: 'standard',
+            mode: 'agent',
+            available: true,
+            canDispatchCode: true,
+            defaultProjectId: 'shop',
+            revision: 1,
+            updatedAt: time,
+          },
+        ],
+        agentChats: { [agentId]: { state: 'ready', sessionId: 'chat' } },
+      })
+      snapshot.catalog!.workspaces.push({ id: 'shop', name: 'Shop', path: '/shop' } as never)
+      sessionStorage.setItem(`latch.selected.${location.origin}.${snapshot.device.id}`, 'chat')
+    },
+  })
+  const answer = api.getMockImplementation()!
+  const made = {
+    id: 'hf_1',
+    requestId: 'request-1',
+    sourceSessionId: 'chat',
+    targetSessionId: 'code',
+    target: { kind: 'new', projectId: 'shop' },
+    status: 'started',
+    returnScope: 'summary',
+    direct: true,
+    requirements: '修复重试计时',
+    locale: 'zh-CN',
+    createdAt: time,
+    updatedAt: time,
+  }
+  const pressed: unknown[] = []
+  api.mockImplementation(async (path, init) => {
+    if (path === `custom-agents/${agentId}/dispatch`) {
+      pressed.push((init as { body: unknown }).body)
+      return made as never
+    }
+    if (path.startsWith(`custom-agents/${agentId}/dispatch?`))
+      return {
+        basis: 'a'.repeat(64),
+        review: {
+          catalog: {
+            defaultHarnessId: 'standard',
+            harnesses: [{ id: 'standard', label: 'Standard', models: [], permissions: [], efforts: [] }],
+          },
+          tasks: [
+            {
+              id: 'code-0',
+              project: 'Shop',
+              goal: '',
+              worktree: false,
+              worktreeSupported: true,
+              returnScope: 'summary',
+              roles: [{ id: 'worker', name: 'worker', profile: { harnessId: 'standard' } }],
+            },
+          ],
+          canRemember: true,
+        },
+      } as never
+    if (path.startsWith('handoffs?')) return { handoffs: pressed.length ? [made] : [] } as never
+    return answer(path, init)
+  })
+  await type('修复重试计时')
+  const entry = container!.querySelector<HTMLButtonElement>('.composer-dispatch')!
+  expect(entry.getAttribute('aria-disabled')).toBeNull()
+  await act(async () => entry.click())
+  await settle()
+  const dialog = document.querySelector<HTMLElement>('.agent-dispatch-dialog')!
+  expect(dialog.querySelector('textarea')!.value).toBe('修复重试计时')
+  await act(async () => dialog.querySelector<HTMLButtonElement>('button[data-variant="primary"]')!.click())
+  await settle()
+  expect(pressed).toEqual([expect.objectContaining({ projectId: 'shop', requirements: '修复重试计时', basis: 'a'.repeat(64) })])
+  // The words became the task, not a message, so the input is empty and nothing was sent.
+  expect(document.querySelector('.agent-dispatch-dialog')).toBeNull()
+  expect(editor().state.doc.toString()).toBe('')
+  expect(api.mock.calls.some(([path]) => path === 'tasks/chat/prompt')).toBe(false)
+  host.snapshot = {
+    ...host.snapshot,
+    revision: 2,
+    handoffs: [
+      {
+        id: made.id,
+        sourceSessionId: 'chat',
+        targetSessionId: 'code',
+        status: 'started',
+        returnScope: 'summary',
+        agentDispatched: true,
+        direct: true,
+        updatedAt: time,
+      },
+    ],
+  }
+  await refresh()
+  expect(container!.querySelector('[data-direct-dispatch="hf_1"]')?.textContent).toContain('You started a task修复重试计时')
 })

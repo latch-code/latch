@@ -47,9 +47,11 @@ interface Fields {
   acceptance: string
   setGoal: (value: string) => void
   setAcceptance: (value: string) => void
+  problem?: { goal?: string; acceptance?: string }
+  disabled?: boolean
 }
 
-export function DispatchTaskFields({ goal, acceptance, setGoal, setAcceptance }: Fields) {
+export function DispatchTaskFields({ goal, acceptance, setGoal, setAcceptance, problem, disabled }: Fields) {
   return (
     <>
       <TextAreaField
@@ -59,6 +61,8 @@ export function DispatchTaskFields({ goal, acceptance, setGoal, setAcceptance }:
         value={goal}
         maxLength={TEAM_LIMITS.promptChars}
         placeholder={COPY.goalHint}
+        error={problem?.goal}
+        disabled={disabled}
         onChange={event => setGoal(event.target.value)}
       />
       <TextAreaField
@@ -67,6 +71,8 @@ export function DispatchTaskFields({ goal, acceptance, setGoal, setAcceptance }:
         value={acceptance}
         maxLength={TEAM_LIMITS.acceptanceChars}
         placeholder={COPY.acceptanceHint}
+        error={problem?.acceptance}
+        disabled={disabled}
         onChange={event => setAcceptance(event.target.value)}
       />
     </>

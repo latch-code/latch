@@ -13,6 +13,7 @@ import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { endWords } from '../teams/copy.ts'
 import { endMark } from '../teams/model.ts'
 import { agentIndex, codeTime } from './agentIndex.ts'
+import { directDispatch } from './directDispatch.ts'
 import { supportsDelegation } from './helpers.ts'
 import { EvidenceActions } from './collaboration/EvidenceActions.tsx'
 import { AgentSessionResult } from './AgentSessionResult.tsx'
@@ -101,9 +102,12 @@ function dispatchState(shell: ShellState, owner: string) {
   const canWrite = !!agent && !agent.workComputer && shell.access.scopes.has('run')
   const enabled = canWrite && supported && !!agent.canDispatchCode
   const { held, available, busy } = workbenchDraftState(shell, owner)
-  const blocked = !available || busy || shell.connection !== 'connected' || !agent?.available
-  const hint = held ? COPY.contactPending : busy ? COPY.busy : blocked ? AGENT_SPACE_COPY.cannotStart : COPY.draft
-  return { supported, canWrite, enabled, blocked, hint }
+  const waiting = !available || busy || shell.connection !== 'connected' || !agent?.available
+  // Its own press needs no free chat. The form says what else is missing, and can still leave the task to the Agent.
+  const direct = directDispatch(shell, owner)
+  const blocked = direct ? shell.connection !== 'connected' : waiting
+  const draftHint = held ? COPY.contactPending : busy ? COPY.busy : waiting ? AGENT_SPACE_COPY.cannotStart : COPY.draft
+  return { supported, canWrite, enabled, blocked, hint: direct ? direct.reason : draftHint }
 }
 
 /** 「派活」 beside the name of the list its tasks land in, or the way to the switch that allows it. */

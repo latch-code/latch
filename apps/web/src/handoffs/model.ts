@@ -331,6 +331,8 @@ export function createBody(requestId: string, sourceSessionId: string, form: Han
  * retry with the record's own fields is the same request. Undefined when this reader cannot see the source's fields.
  */
 export function retryBody(handoff: Handoff, requestId = handoff.requestId): HandoffCreate | undefined {
+  // A task the person started for an Agent has settings no plain handoff takes: sent again from here it would be another.
+  if (handoff.direct) return undefined
   if (handoff.materials === undefined || handoff.requirements === undefined || handoff.decisions === undefined) return undefined
   return {
     requestId,

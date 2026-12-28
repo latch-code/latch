@@ -548,7 +548,9 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         await newTask.click()
         const plan = page.getByRole('dialog', { name: '派活', exact: true })
         const review = plan.getByRole('button', { name: '去对话确认' })
-        expect(await review.isDisabled()).toBe(true)
+        // One task starts from here; a team is still proposed by the Agent.
+        expect(await plan.getByRole('button', { name: '派活', exact: true }).isDisabled()).toBe(true)
+        expect(await review.count()).toBe(0)
         await plan.getByLabel('项目', { exact: true }).selectOption(projectId)
         await plan.getByLabel('派活方式').selectOption(preset.id)
         await plan.getByLabel('任务目标').fill(goal)
