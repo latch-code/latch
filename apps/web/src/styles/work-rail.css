@@ -102,40 +102,92 @@
   opacity: 0.45;
 }
 .work-rail,
-.rail-spaces {
+.rail-commands,
+.rail-spaces,
+.work-rail .sidebar-quick,
+.work-rail .sidebar-foot {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--sp-6);
+  gap: var(--rail-gap);
 }
 .work-rail {
+  --rail-hit: 36px;
+  --rail-gap: var(--sp-4);
   position: relative;
   width: var(--rail-size);
   flex: none;
   height: 100%;
-  overflow: auto;
-  scrollbar-width: none;
   padding-block: var(--sp-8);
   border-right: 1px solid var(--line);
   background: var(--sidebar);
   z-index: 1;
 }
-.rail-end {
+/* Only the command group scrolls on short displays. The global tools stay in reach. */
+.rail-commands {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+.rail-commands > * {
+  flex-shrink: 0;
+}
+.work-rail .sidebar-quick,
+.work-rail .sidebar-foot {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* Reserve the space above the global tools for the current list. Maintain a usable minimum even when zoomed. */
+.work-rail .sidebar-quick {
+  flex: 1 0 0;
+  min-height: calc(var(--rail-hit) + 3 * var(--rail-gap) + 1px);
+}
+.work-rail .sidebar-quick:has(.sidebar-agent-actions) {
+  min-height: calc(3 * var(--rail-hit) + 5 * var(--rail-gap) + 1px);
+}
+.work-rail .sidebar-agent-actions {
+  flex: none;
+  flex-direction: column;
+  gap: var(--rail-gap);
+}
+.rail-commands > .rail-theme {
   margin-block-start: auto;
 }
-.rail-rule {
+.rail-rule,
+.work-rail .sidebar-foot::before {
+  content: '';
   width: 22px;
   min-height: 1px;
-  margin-block: var(--sp-4);
+  margin-block: var(--rail-gap);
   background: var(--line);
 }
-.work-rail .ui-icon-button,
+.work-rail :is(.rail-commands, .sidebar-agent-actions, .sidebar-foot) > .ui-icon-button {
+  --icon-button-size: min(32px, var(--rail-hit));
+}
+.work-rail :is(.rail-commands, .sidebar-agent-actions, .sidebar-foot) > .ui-icon-button,
+.work-rail .sidebar-nav-row,
 .rail-space {
   flex: none;
   position: relative;
-  width: 36px;
-  height: 36px;
+  width: var(--rail-hit);
+  height: var(--rail-hit);
   color: var(--ink-2);
+}
+.work-rail .sidebar-nav-row {
+  justify-content: center;
+  padding: 0;
+  border-radius: var(--r-8);
+}
+.work-rail .sidebar-nav-row > svg {
+  color: inherit;
+}
+.work-rail .sidebar-nav-row:is([aria-current='page'], [aria-pressed='true'], [aria-expanded='true']) {
+  color: var(--ink);
+  background: var(--selected);
 }
 .rail-space {
   display: grid;
@@ -156,7 +208,7 @@
 .rail-space[aria-checked='true']::before {
   content: '';
   position: absolute;
-  inset: var(--sp-8) auto var(--sp-8) calc(-1 * var(--sp-6));
+  inset: var(--sp-8) auto var(--sp-8) calc((var(--rail-hit) - var(--rail-size)) / 2 + 1px);
   width: 3px;
   background: var(--ink);
   border-radius: var(--r-full);
@@ -276,14 +328,28 @@
     transform: translateX(0);
   }
 }
-@media (pointer: coarse) {
-  .work-rail .ui-icon-button,
-  .rail-space {
-    width: 44px;
-    height: 44px;
+@media (max-height: 940px) {
+  .work-rail {
+    --rail-gap: var(--sp-2);
   }
-  .rail-space[aria-checked='true']::before {
-    inset-inline-start: calc(-1 * var(--sp-2));
+}
+@media (max-height: 840px) {
+  .work-rail {
+    --rail-hit: 32px;
+  }
+}
+@media (max-height: 720px) {
+  .work-rail {
+    --rail-hit: 28px;
+    padding-block: var(--sp-4);
+  }
+  .work-rail .sidebar-foot::before {
+    margin-block-start: 0;
+  }
+}
+@media (pointer: coarse) {
+  .work-rail {
+    --rail-hit: 44px;
   }
 }
 /* Only transform the list. Interpolating the grid would reflow the full conversation on each animation frame. */
@@ -392,7 +458,7 @@
   }
 }
 
-.work-rail .ui-icon-button-badge {
+.work-rail .ui-icon-button-badge:has(.rail-count) {
   top: 0;
   right: 0;
   background: transparent;

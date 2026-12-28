@@ -21,7 +21,7 @@ import { HistoryImportEntry } from '../history/HistoryImport.tsx'
 import { harnessName as harnessLabel, usesDemoModel, listsFoundHarnesses } from '../composerChoice.ts'
 import { MoveHistory, MovingThread } from '../conversation/HarnessMove.tsx'
 import { PhoneSessionList } from '../components/PhoneSessionList.tsx'
-import { Sidebar } from '../components/Sidebar.tsx'
+import { Sidebar, SidebarFoot } from '../components/Sidebar.tsx'
 import type { ProjectBuffers } from './useProjectController.ts'
 import { ProjectShortcutsProvider, useProjectShortcuts } from '../components/ProjectPins.tsx'
 import { readsProjectFiles } from '@latch-code/protocol'
@@ -409,12 +409,15 @@ export function AppShell({
       shell.computerFocus,
     ],
   )
+  // Hover previews must not swap a shortcut underneath the pointer.
+  const toolSpace = shell.sidebarLens
   const sidebarLinks = useMemo(
-    () => shellSidebarLinks(shell, lens),
+    () => shellSidebarLinks(shell, toolSpace),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSidebarLinks.
     [
       hasAgents,
-      lens,
+      toolSpace,
+      shell.workbenchRail,
       shell.remoteStageActive,
       route.entry,
       route.start,
@@ -446,6 +449,15 @@ export function AppShell({
     [hasAgents, lens === 'agents' ? shell : null, shared, projectIdentity],
   )
   const sidebarKeepAwake = lifecycle.view?.keepAwake.active ? keepAwakeLine(lifecycle.view.keepAwake) : undefined
+  const sidebarFoot = {
+    apps: sidebarApps,
+    quota: sidebarQuota,
+    update: sidebarUpdate,
+    onSettings: hasSettings ? sidebarSettings : undefined,
+    hostProblem,
+    connection: shell.connectionShown,
+    ...(sidebarKeepAwake ? { keepAwake: sidebarKeepAwake } : {}),
+  }
   const hasConnectionStrip =
     !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.layer
   const agentsActive = route.entry === 'agents' && !shell.marketplace
@@ -819,8 +831,13 @@ export function AppShell({
                   role={drawerMode && drawer.open ? 'dialog' : undefined}
                   aria-modal={drawerMode && drawer.open ? true : undefined}
                   tabIndex={-1}>
-                  {shell.workbenchRail && <WorkRail shell={shell} agents={hasAgents} preview={preview} />}
+                  {shell.workbenchRail && (
+                    <WorkRail shell={shell} agents={hasAgents} preview={preview} links={sidebarLinks}>
+                      <SidebarFoot {...sidebarFoot} rail />
+                    </WorkRail>
+                  )}
                   <Sidebar
+                    {...sidebarFoot}
                     workbenchRail={shell.workbenchRail}
                     projectTree
                     projectOrder={shell.projectOrder}
@@ -828,8 +845,6 @@ export function AppShell({
                     links={sidebarLinks}
                     work={workLinks}
                     computerAtFoot={sidebarComputerAtFoot}
-                    {...(sidebarQuota ? { quota: sidebarQuota } : {})}
-                    update={sidebarUpdate}
                     snapshot={listed}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
@@ -849,22 +864,18 @@ export function AppShell({
                     onNewHere={startNew}
                     onNewIn={startIn}
                     onCreateProject={createProjectAndStart}
-                    onSettings={hasSettings ? sidebarSettings : undefined}
                     spaces={sidebarSpaces}
                     agents={sidebarAgents}
-                    hostProblem={hostProblem}
                     onEditProject={openProjectEditor}
                     onBrowseProjects={shell.browseCodeProjects}
                     drawer={drawerMode}
                     onClose={sidebarClose}
-                    connection={shell.connectionShown}
                     onRefresh={sidebarRefresh}
                     sessionMenu={shell.rowMenu}
                     onPinSession={shell.pinTask}
                     onArchiveSession={shell.archiveTask}
                     onRenameSession={shell.renameTask}
                     clearing={shell.selectedClearing}
-                    apps={sidebarApps}
                     computerChip={sidebarComputerChip}
                     computerFeedback={sidebarInView ? computerFeedback : undefined}
                     computersView={shell.desktopComputers}
@@ -877,7 +888,6 @@ export function AppShell({
                     onAddComputer={
                       hasSettings && shellComputers()?.add ? () => openSettings('computers', { addComputer: true }) : undefined
                     }
-                    {...(sidebarKeepAwake ? { keepAwake: sidebarKeepAwake } : {})}
                   />
                 </aside>
               ) : null}

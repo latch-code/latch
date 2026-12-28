@@ -19,6 +19,7 @@ import {
   openSession,
   openSessions,
   phoneStartScreen,
+  reachable,
   settleShell,
 } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -669,6 +670,130 @@ describe('the shell', () => {
     const guest = await open(1440, 900, '壳层分区只读')
     expect(await tabsOf(guest)).toEqual(['通用', '外观', '快捷键', '团队编制', '设备', '关于'])
     await guest.context().close()
+  })
+
+  it('keeps global tools on the rail and pinned shortcuts scoped to the list', async () => {
+    const page = await open(1440, 900, '侧栏工具')
+    try {
+      await allData(page)
+      const nav = page.locator('#session-navigation')
+      const rail = nav.locator('.work-rail')
+      const strip = rail.locator('.sidebar-quick')
+      const tool = (name: string) => rail.getByRole('button', { name, exact: true })
+      const checkTools = async () => {
+        for (const name of ['设置', '检查更新', '额度与用量']) {
+          expect(await page.getByRole('button', { name, exact: true }).count()).toBe(1)
+          await reachable(tool(name))
+        }
+        await noHorizontalOverflow(page, rail)
+      }
+      const save = async (name: string) => {
+        await mkdir(CONNECTION_SHOTS, { recursive: true })
+        await settleShell(page)
+        await page.mouse.move(700, 350)
+        await nav.screenshot({ path: `${CONNECTION_SHOTS}/rail-${name}.png`, animations: 'disabled' })
+      }
+      await strip.waitFor()
+      await save('default')
+      await checkTools()
+      expect(await nav.locator('.sidebar-body .sidebar-quick, .sidebar-body .sidebar-foot').count()).toBe(0)
+      await tool('更多').click()
+      const more = page.getByRole('dialog', { name: '更多', exact: true })
+      await more.getByRole('button', { name: '定时任务', exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await more.waitFor({ state: 'hidden' })
+      await page.evaluate(() => {
+        const current = JSON.parse(localStorage.getItem('latch.preferences') ?? '{}')
+        localStorage.setItem(
+          'latch.preferences',
+          JSON.stringify({
+            ...current,
+            sidebarNav: {
+              code: ['marketplace', 'schedules', 'teams'],
+              agents: ['schedules', 'marketplace', 'teams', 'topics'],
+            },
+          }),
+        )
+      })
+      await page.reload()
+      await connected(page)
+      await strip.getByRole('button', { name: '团队编制', exact: true }).waitFor()
+      await save('code-light')
+      const labels = () => strip.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label')))
+      const pinned = ['插件市场', '定时任务', '团队编制', '更多']
+      expect(await labels()).toEqual(pinned)
+      const settingsY = (await tool('设置').boundingBox())!.y
+      const schedules = tool('定时任务')
+      await schedules.press('Shift+F10')
+      const toggle = more.getByRole('switch', { name: '在侧栏显示 定时任务' })
+      await expect.poll(() => toggle.evaluate(n => n === document.activeElement)).toBe(true)
+      await page.screenshot({ path: `${CONNECTION_SHOTS}/rail-customize.png`, animations: 'disabled' })
+      await toggle.press('Alt+ArrowUp')
+      await page.keyboard.press('Escape')
+      await more.waitFor({ state: 'hidden' })
+      await expect.poll(labels).toEqual(['定时任务', '插件市场', '团队编制', '更多'])
+      await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
+      await settleShell(page)
+      await checkTools()
+      expect((await tool('设置').boundingBox())!.y).toBe(settingsY)
+      expect(await page.getByRole('button', { name: '插件市场', exact: true }).count()).toBe(1)
+      const agents = nav.getByRole('radio', { name: 'Agent 与聊天室' })
+      await agents.hover()
+      await page.locator('.work-peek-title').waitFor()
+      expect(await labels()).toEqual(['定时任务', '插件市场', '团队编制', '更多'])
+      await schedules.hover()
+      await page.locator('.work-peek-title').waitFor({ state: 'hidden' })
+      await schedules.click({ button: 'right' })
+      await toggle.waitFor()
+      await page.keyboard.press('Escape')
+      await more.waitFor({ state: 'hidden' })
+      await tool('设置').click()
+      const settings = page.getByRole('dialog', { name: '设置', exact: true })
+      await settings.waitFor()
+      await page.keyboard.press('Escape')
+      await settings.waitFor({ state: 'hidden' })
+      await expect.poll(() => tool('设置').evaluate(n => n === document.activeElement)).toBe(true)
+      await agents.click()
+      await save('agents-light')
+      expect(await labels()).toEqual(['总览', '新建 Agent', '定时任务', '插件市场', '团队编制', '全部聊天', '更多'])
+      expect((await tool('设置').boundingBox())!.y).toBe(settingsY)
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await save('agents-dark')
+      await tool('全部聊天').focus()
+      await page.setViewportSize({ width: 1024, height: 600 })
+      await settleShell(page)
+      await expect.poll(() => tool('更多').evaluate(n => n === document.activeElement)).toBe(true)
+      await checkTools()
+      const top = (await tool('设置').boundingBox())!.y
+      for (const target of ['更多', '新建 Agent', '定时任务', '总览', '新建会话']) await reachable(tool(target))
+      expect(await nav.locator('.rail-commands').evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true)
+      await tool('更多').click()
+      await reachable(more.getByRole('button', { name: '全部聊天', exact: true }))
+      await page.screenshot({ path: `${CONNECTION_SHOTS}/rail-short-menu.png`, animations: 'disabled' })
+      await page.keyboard.press('Escape')
+      await more.waitFor({ state: 'hidden' })
+      expect((await tool('设置').boundingBox())!.y).toBe(top)
+      await save('short-dark')
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await tool('全部聊天').waitFor()
+      await nav.getByRole('radio', { name: '项目与代码' }).click()
+      await save('code-dark')
+      await page.evaluate(() => {
+        const current = JSON.parse(localStorage.getItem('latch.preferences') ?? '{}')
+        localStorage.setItem('latch.preferences', JSON.stringify({ ...current, locale: 'en', sidebar: { width: 220, collapsed: false } }))
+      })
+      await page.reload()
+      await connected(page)
+      await tool('Scheduled tasks').waitFor()
+      expect(await labels()).toEqual(['Scheduled tasks', 'Plugin marketplace', 'Team presets', 'More'])
+      expect((await nav.boundingBox())!.width).toBe(220)
+      await save('narrow-en')
+      await tool('Scheduled tasks').click()
+      await page.locator('.agent-all-schedules').waitFor()
+      await expect.poll(() => tool('Scheduled tasks').getAttribute('aria-current')).toBe('page')
+    } finally {
+      await page.context().close()
+    }
   })
 
   it('keeps global commands fixed while browsing either list and remembers each list’s customization', async () => {

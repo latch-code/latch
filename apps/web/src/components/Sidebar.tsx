@@ -899,7 +899,7 @@ const SessionGroupView = memo(function SessionGroupView({
  * computer, the switch between Code and 我的 Agent (where the Host has it), the place's primary and 搜索 (the palette
  * searches). Code lists its shelves: 等你处理, each project, 无项目 and a quiet 已归档 row, without the sessions delegated to
  * an Agent; 我的 Agent lists your Agents and their recent delegations. 「项目」 heads the projects with a + that adds one (on
- * this Mac). At the foot, shared: one row of icons (`NavFoot`). A shelf folds with its chevron; what ended up there stays one click away.
+ * this Mac). Global controls stay on the rail or in the classic footer. A shelf folds with its chevron; what ended up there stays one click away.
  */
 /**
  * Freezes an inactive keep-alive sidebar space pane so Code and 我的 Agent never re-render each other while hidden, but
@@ -911,6 +911,54 @@ const FrozenSidebarPane = memo(
   },
   (prev, next) => !next.active && prev.shared === next.shared,
 )
+
+interface SidebarFootProps {
+  /** 设置, where this device can open it. */
+  onSettings?: (() => void) | undefined
+  hostProblem: { text: string } | null
+  /** The desktop app is keeping this Mac awake: why, for the hover of the glyph beside the computer's name. */
+  keepAwake?: string
+  /** 应用 at the foot, where plugin pages are applied. */
+  apps?: { current: boolean; onOpen: () => void } | undefined
+  /** 额度与用量 in the foot's row, where this window shows it there. */
+  quota?: import('react').ReactNode
+  /** 检查更新 at the right end of the foot's row. */
+  update?: import('react').ReactNode
+  connection: ConnectionStatus
+}
+/** Keep a single set of global controls reachable even when the list collapses. */
+export function SidebarFoot({
+  apps,
+  quota,
+  onSettings,
+  connection,
+  hostProblem,
+  keepAwake,
+  update,
+  rail = false,
+}: SidebarFootProps & { rail?: boolean }) {
+  const awake = keepAwake !== undefined && keepAwake !== '' && connection === 'connected'
+  return (
+    <NavFoot
+      rail={rail}
+      apps={apps}
+      quota={quota}
+      settings={onSettings}
+      trouble={connectionTrouble(connection, hostProblem)}
+      update={update}
+      // While the desktop app keeps this Mac awake, a small glyph in the row says so on hover.
+      awake={
+        awake && (
+          <Tooltip content={keepAwake}>
+            <span className="sidebar-awake" tabIndex={0} role="img" aria-label={SIDEBAR_COPY.keepingAwake}>
+              <Icon icon={Coffee} size={14} />
+            </span>
+          </Tooltip>
+        )
+      }
+    />
+  )
+}
 
 export const Sidebar = memo(function Sidebar({
   workbenchRail = false,
@@ -931,8 +979,6 @@ export const Sidebar = memo(function Sidebar({
   onCreateProject,
   onBrowseProjects,
   onEditProject,
-  onSettings,
-  hostProblem,
   drawer,
   onClose,
   connection,
@@ -942,16 +988,12 @@ export const Sidebar = memo(function Sidebar({
   onRenameSession,
   clearing,
   now,
-  keepAwake,
-  apps,
   computerChip,
   computerFeedback,
   spaces,
   work,
   agents,
   links,
-  quota,
-  update,
   computerAtFoot = false,
   projectTree = false,
   projectOrder,
@@ -964,73 +1006,63 @@ export const Sidebar = memo(function Sidebar({
   onStartOnComputer,
   onManageComputers,
   onAddComputer,
-}: ProjectNavigationActions & {
-  workbenchRail?: boolean
-  /** The computer popover in the sidebar's head (`NavTop`'s `computer`). */
-  computerChip?: ((computers: ComputersView | undefined) => ReactNode) | undefined
-  computerFeedback?: ReactNode
-  computersView?: ComputersView | undefined
-  activeHostId?: string | undefined
-  activeRemoteSession?: { hostId: string; taskId: string } | null | undefined
-  onSwitchComputer?: ((hostId: string) => void) | undefined
-  onOpenRemoteSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
-  onStartOnComputer?: StartOnComputer | undefined
-  onManageComputers?: ((hostId?: string) => void) | undefined
-  onAddComputer?: (() => void) | undefined
-  /** 应用 at the foot, where plugin pages are applied. */
-  apps?: { current: boolean; onOpen: () => void } | undefined
-  /** The two places, where the Host has 我的 Agent; without it there is only Code and no switch. */
-  spaces?: SpacesProps | undefined
-  work?: WorkbenchLinks | undefined
-  /** 我的 Agent's primary (委托…) and list, drawn in its place. */
-  agents?: { primary: import('react').ReactNode; list: import('react').ReactNode } | undefined
-  links?: SidebarLinks
-  /** 额度与用量 in the foot's row, where this window shows it there. */
-  quota?: import('react').ReactNode
-  /** 检查更新 at the right end of the foot's row. */
-  update?: import('react').ReactNode
-  /** The status bar names the computer, so the head does not. */
-  computerAtFoot?: boolean
-  projectTree?: boolean
-  projectOrder?: readonly string[]
-  onReorderProjects?: (ids: string[]) => void
-  snapshot: AppSnapshot
-  archiveBatch?: import('react').ReactNode
-  /** The line that offers to take back an archive, while it can. */
-  archiveUndo?: import('react').ReactNode
-  /** The desktop app is keeping this Mac awake: why, for the hover of the glyph beside the computer's name. */
-  keepAwake?: string
-  selectedId: string | null
-  isUnread: (task: TaskSummary) => boolean
-  cancelling: ReadonlySet<string>
-  filter: SessionFilter
-  onFilter: (filter: SessionFilter) => void
-  onSelect: (id: string) => void
-  /** 新会话 at the top: on the computer in front. */
-  onNew: () => void
-  /** 新会话 on this Mac's own row; the same as `onNew` where the page is one computer's. */
-  onNewHere?: (() => void) | undefined
-  /** Starts a new session in a saved project; absent where this device cannot start one. */
-  onNewIn?: (workspaceId: string) => void
-  onNewWithoutProject?: () => void
-  onSearch: () => void
-  drawer: boolean
-  onClose: () => void
-  connection: ConnectionStatus
-  onRefresh: () => void
-  sessionMenu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
-  onPinSession?: ((task: TaskSummary) => void) | undefined
-  onArchiveSession?: ((task: TaskSummary) => void) | undefined
-  /** Renames a session from its row, in place; without it 重命名 opens the menu's own dialog. */
-  onRenameSession?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
-  clearing?: boolean | undefined
-  now?: number | undefined
-  onBrowseProjects?: () => void
-  onCreateProject?: () => void
-  /** 设置, where this device can open it. */
-  onSettings?: (() => void) | undefined
-  hostProblem: { text: string } | null
-}) {
+  ...foot
+}: ProjectNavigationActions
+  & SidebarFootProps & {
+    workbenchRail?: boolean
+    /** The computer popover in the sidebar's head (`NavTop`'s `computer`). */
+    computerChip?: ((computers: ComputersView | undefined) => ReactNode) | undefined
+    computerFeedback?: ReactNode
+    computersView?: ComputersView | undefined
+    activeHostId?: string | undefined
+    activeRemoteSession?: { hostId: string; taskId: string } | null | undefined
+    onSwitchComputer?: ((hostId: string) => void) | undefined
+    onOpenRemoteSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
+    onStartOnComputer?: StartOnComputer | undefined
+    onManageComputers?: ((hostId?: string) => void) | undefined
+    onAddComputer?: (() => void) | undefined
+    /** The two places, where the Host has 我的 Agent; without it there is only Code and no switch. */
+    spaces?: SpacesProps | undefined
+    work?: WorkbenchLinks | undefined
+    /** 我的 Agent's primary (委托…) and list, drawn in its place. */
+    agents?: { primary: import('react').ReactNode; list: import('react').ReactNode } | undefined
+    links?: SidebarLinks
+    /** The status bar names the computer, so the head does not. */
+    computerAtFoot?: boolean
+    projectTree?: boolean
+    projectOrder?: readonly string[]
+    onReorderProjects?: (ids: string[]) => void
+    snapshot: AppSnapshot
+    archiveBatch?: import('react').ReactNode
+    /** The line that offers to take back an archive, while it can. */
+    archiveUndo?: import('react').ReactNode
+    selectedId: string | null
+    isUnread: (task: TaskSummary) => boolean
+    cancelling: ReadonlySet<string>
+    filter: SessionFilter
+    onFilter: (filter: SessionFilter) => void
+    onSelect: (id: string) => void
+    /** 新会话 at the top: on the computer in front. */
+    onNew: () => void
+    /** 新会话 on this Mac's own row; the same as `onNew` where the page is one computer's. */
+    onNewHere?: (() => void) | undefined
+    /** Starts a new session in a saved project; absent where this device cannot start one. */
+    onNewIn?: (workspaceId: string) => void
+    onNewWithoutProject?: () => void
+    onSearch: () => void
+    drawer: boolean
+    onClose: () => void
+    onRefresh: () => void
+    sessionMenu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
+    onPinSession?: ((task: TaskSummary) => void) | undefined
+    onArchiveSession?: ((task: TaskSummary) => void) | undefined
+    /** Renames a session from its row, in place; without it 重命名 opens the menu's own dialog. */
+    onRenameSession?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
+    clearing?: boolean | undefined
+    now?: number | undefined
+    onBrowseProjects?: () => void
+    onCreateProject?: () => void
+  }) {
   const inAgents = spaces?.space === 'agents' && agents !== undefined
   const shared = JSON.stringify([
     snapshot.instanceId,
@@ -1039,7 +1071,6 @@ export const Sidebar = memo(function Sidebar({
     snapshot.device.scopes,
     sharedKey(computersView?.computers),
   ])
-  const awake = keepAwake !== undefined && keepAwake !== '' && connection === 'connected'
   return (
     <div className="sidebar-body" data-space={spaces?.space ?? 'code'}>
       <NavTop
@@ -1117,24 +1148,8 @@ export const Sidebar = memo(function Sidebar({
           </FrozenSidebarPane>
         </div>
       </div>
-      {work && <SidebarTools links={links} hasSpaces={!!spaces} primary={inAgents ? agents.primary : null} />}
-      <NavFoot
-        apps={apps}
-        quota={quota}
-        settings={onSettings}
-        trouble={connectionTrouble(connection, hostProblem)}
-        update={update}
-        // While the desktop app keeps this Mac awake, a small glyph in the row says so on hover.
-        awake={
-          awake && (
-            <Tooltip content={keepAwake}>
-              <span className="sidebar-awake" tabIndex={0} role="img" aria-label={SIDEBAR_COPY.keepingAwake}>
-                <Icon icon={Coffee} size={14} />
-              </span>
-            </Tooltip>
-          )
-        }
-      />
+      {work && !workbenchRail && <SidebarTools links={links} hasSpaces={!!spaces} primary={inAgents ? agents.primary : null} />}
+      {!workbenchRail && <SidebarFoot {...foot} connection={connection} />}
     </div>
   )
 })

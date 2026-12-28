@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, type PointerEvent } from 'react'
+import { useRef, useState, useEffect, type PointerEvent, type ReactNode } from 'react'
 import { FolderGit2, MessagesSquare, Search, Inbox, Columns3, SquarePen, Sun, Moon, Keyboard, PanelLeftOpen } from 'lucide-react'
 import { currentShell } from '../core/shell.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
@@ -9,7 +9,7 @@ import { defineCopy } from '../core/i18n.ts'
 import { setPreference } from '../preferences.ts'
 import type { Space } from '../sessions.ts'
 import { SHELL_COPY } from './copy.ts'
-import { WAITS_TITLE, WORK_NAV } from './SpaceNav.tsx'
+import { ShellNewAgent, SidebarTools, type SidebarLinks, WAITS_TITLE, WORK_NAV } from './SpaceNav.tsx'
 import { RecentButton } from './WorkHistory.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -87,7 +87,19 @@ export function useRailPreview(shell: ShellState) {
   return { peek: enabled ? peek : undefined, hover, close, leave, cancel }
 }
 
-export function WorkRail({ shell, agents, preview }: { shell: ShellState; agents: boolean; preview: ReturnType<typeof useRailPreview> }) {
+export function WorkRail({
+  shell,
+  agents,
+  links,
+  preview,
+  children,
+}: {
+  children: ReactNode
+  shell: ShellState
+  links: SidebarLinks
+  agents: boolean
+  preview: ReturnType<typeof useRailPreview>
+}) {
   useShortcutBindings()
   const { sidebarCollapsed, sidebarLens, route, waits } = shell
   const keys = (id: 'new' | 'palette' | 'view' | 'shortcuts') => {
@@ -138,41 +150,58 @@ export function WorkRail({ shell, agents, preview }: { shell: ShellState; agents
   const inboxCount = shell.inboxCount
   return (
     <>
-      <nav className="work-rail" aria-label={C.nav}>
-        <IconButton
-          size="md"
-          {...keys('new')}
-          icon={SquarePen}
-          label={SHELL_COPY.startSession}
-          data-space-primary=""
-          onClick={shell.startOnStage}
-        />
-        <IconButton size="md" {...keys('palette')} icon={Search} label={SHELL_COPY.search} onClick={shell.openSearch} />
-        <span className="rail-rule" />
-        <div role="radiogroup" className="space-switch rail-spaces" aria-label={WORK_NAV.filter} aria-orientation="vertical">
-          {spaceButton('code')}
-          {agents && spaceButton('agents')}
-        </div>
-        <IconButton
-          size="md"
-          aria-description={inboxCount > 0 ? String(inboxCount) : undefined}
-          icon={Inbox}
-          label={WORK_NAV.inbox}
-          pressed={!!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)}
-          onClick={() => shell.visitInbox()}
-          badge={inboxCount ? <span className="rail-count">{inboxCount > 99 ? '99+' : inboxCount}</span> : undefined}
-        />
-        <IconButton size="md" {...keys('view')} icon={Columns3} label={WORK_NAV.board} onClick={() => shell.openBoard()} />
-        <span className="rail-end" />
-        <RecentButton />
-        <IconButton
-          size="md"
-          icon={dark ? Sun : Moon}
-          label={dark ? C.light : C.dark}
-          onClick={() => setPreference('theme', dark ? 'light' : 'dark')}
-        />
-        <IconButton size="md" {...keys('shortcuts')} icon={Keyboard} label={C.help} onClick={() => shell.setShortcutsOpen(true)} />
-      </nav>
+      <div
+        className="work-rail"
+        onPointerOver={
+          preview.peek
+            ? event => {
+                if (event.target instanceof Element && event.target.closest('button:not(.rail-space)')) preview.close()
+              }
+            : undefined
+        }>
+        <nav className="rail-commands" aria-label={C.nav}>
+          <IconButton
+            size="md"
+            {...keys('new')}
+            icon={SquarePen}
+            label={SHELL_COPY.startSession}
+            data-space-primary=""
+            onClick={shell.startOnStage}
+          />
+          <IconButton size="md" {...keys('palette')} icon={Search} label={SHELL_COPY.search} onClick={shell.openSearch} />
+          <RecentButton />
+          <span className="rail-rule" />
+          <div role="radiogroup" className="space-switch rail-spaces" aria-label={WORK_NAV.filter} aria-orientation="vertical">
+            {spaceButton('code')}
+            {agents && spaceButton('agents')}
+          </div>
+          <IconButton
+            size="md"
+            aria-description={inboxCount > 0 ? String(inboxCount) : undefined}
+            icon={Inbox}
+            label={WORK_NAV.inbox}
+            pressed={!!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)}
+            onClick={() => shell.visitInbox()}
+            badge={inboxCount ? <span className="rail-count">{inboxCount > 99 ? '99+' : inboxCount}</span> : undefined}
+          />
+          <IconButton size="md" {...keys('view')} icon={Columns3} label={WORK_NAV.board} onClick={() => shell.openBoard()} />
+          <SidebarTools
+            rail
+            links={links}
+            hasSpaces={agents}
+            primary={<ShellNewAgent shell={shell} compact size="md" className="sidebar-compact-action is-primary" />}
+          />
+          <IconButton
+            className="rail-theme"
+            size="md"
+            icon={dark ? Sun : Moon}
+            label={dark ? C.light : C.dark}
+            onClick={() => setPreference('theme', dark ? 'light' : 'dark')}
+          />
+          <IconButton size="md" {...keys('shortcuts')} icon={Keyboard} label={C.help} onClick={() => shell.setShortcutsOpen(true)} />
+        </nav>
+        {children}
+      </div>
       {preview.peek && (
         <div className="work-peek-title">
           {WORK_NAV[preview.peek]} · {C.preview}

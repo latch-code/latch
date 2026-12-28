@@ -320,8 +320,8 @@ export function TitleBar({
               <HeadComputer shell={shell} size={12} />
             </div>
           )}
-          {/* Shut, the sidebar's foot stands here: 设置, 额度与用量 and 检查更新, left of an open right panel. */}
-          {(embedded || sidebarColumn) && sidebarCollapsed && (
+          {/* Classic and embedded views have no permanent rail when their list closes. */}
+          {(embedded || (sidebarColumn && !shell.workbenchRail)) && sidebarCollapsed && (
             <div className="titlebar-foot">
               {shell.canBrowseMarketplace && (
                 <IconButton

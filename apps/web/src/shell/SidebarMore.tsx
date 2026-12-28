@@ -70,10 +70,12 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
 function SidebarMoreBody({
   nav,
   showSpaceName,
+  overflow,
   request,
 }: {
   nav: ResolvedSidebarNav
   showSpaceName: boolean
+  overflow: ResolvedSidebarNav['overflow']
   request: CustomizeRequest | null
 }) {
   useLocale()
@@ -81,7 +83,7 @@ function SidebarMoreBody({
   const close = useLayerClose()
   const baseId = useId()
   const bodyRef = useRef<HTMLDivElement>(null)
-  const [customizing, setCustomizing] = useState(() => nav.overflow.length === 0)
+  const [customizing, setCustomizing] = useState(() => overflow.length === 0)
   const wasOpen = useRef(open)
   const previousMode = useRef<boolean | null>(null)
   const handledToken = useRef(0)
@@ -98,7 +100,7 @@ function SidebarMoreBody({
         setCustomizing(true)
         if (request.focusId) pendingFocus.current = { kind: 'switch', id: request.focusId }
       } else {
-        setCustomizing(nav.overflow.length === 0)
+        setCustomizing(overflow.length === 0)
       }
     } else {
       previousMode.current = null
@@ -173,7 +175,7 @@ function SidebarMoreBody({
     return (
       <div ref={bodyRef} className="sidebar-more-panel" onKeyDown={onMenuKeyDown}>
         <div className="sidebar-more-list" role="group" aria-label={COPY.more}>
-          {nav.overflow.map(item => (
+          {overflow.map(item => (
             <button
               key={item.id}
               type="button"
@@ -279,7 +281,7 @@ function SidebarMoreBody({
   return (
     <div ref={bodyRef} className="sidebar-customize-panel">
       <div className="sidebar-customize-head">
-        {nav.overflow.length > 0 && (
+        {overflow.length > 0 && (
           <IconButton
             size="xs"
             label={COPY.back}
@@ -311,66 +313,68 @@ function SidebarMoreBody({
 }
 
 /**
- * Overflow navigation and per-device sidebar customization at the foot of `.sidebar-top`.
+ * Overflow navigation and per-device customization for the rail or classic sidebar.
  * Opens to the right of the sidebar so live edits never shift the popover under the pointer.
  */
-export const SidebarMore = forwardRef<SidebarMoreHandle, { nav: ResolvedSidebarNav; showSpaceName: boolean }>(function SidebarMore(
-  { nav, showSpaceName },
-  ref,
-) {
-  useLocale()
-  const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const nextToken = useRef(0)
-  const [request, setRequest] = useState<CustomizeRequest | null>(null)
+export const SidebarMore = forwardRef<SidebarMoreHandle, { nav: ResolvedSidebarNav; showSpaceName: boolean; visible?: number }>(
+  function SidebarMore({ nav, showSpaceName, visible = nav.pinned.length }, ref) {
+    useLocale()
+    const triggerRef = useRef<HTMLButtonElement | null>(null)
+    const nextToken = useRef(0)
+    const [request, setRequest] = useState<CustomizeRequest | null>(null)
 
-  const openCustomize = (focusId?: SidebarNavItemId) => {
-    setRequest({ token: ++nextToken.current, focusId })
-    requestAnimationFrame(() => {
-      if (triggerRef.current?.getAttribute('aria-expanded') !== 'true') {
-        triggerRef.current?.click()
-      }
-    })
-  }
+    const openCustomize = (focusId?: SidebarNavItemId) => {
+      setRequest({ token: ++nextToken.current, focusId })
+      requestAnimationFrame(() => {
+        if (triggerRef.current?.getAttribute('aria-expanded') !== 'true') {
+          triggerRef.current?.click()
+        }
+      })
+    }
 
-  useImperativeHandle(ref, () => ({ openCustomize }))
+    useImperativeHandle(ref, () => ({ openCustomize }))
 
-  const activeOverflow = nav.overflow.find(item => item.active)
-  const overflowHasMarketplace = nav.overflow.some(item => item.marketplace)
-  return (
-    <Popover
-      label={COPY.more}
-      side="right"
-      align="start"
-      size="xs"
-      frosted
-      trigger={props => (
-        <Tooltip content={nav.overflow.length === 0 ? COPY.customize : undefined} describe={false}>
-          <button
-            {...props}
-            ref={element => {
-              triggerRef.current = element
-              assignRef(props.ref, element)
-            }}
-            type="button"
-            className="sidebar-nav-row sidebar-more-trigger"
-            aria-label={COPY.more}
-            aria-current={activeOverflow ? 'page' : undefined}
-            data-marketplace-nav={overflowHasMarketplace ? '' : undefined}
-            onContextMenu={event => {
-              event.preventDefault()
-              openCustomize()
-            }}>
-            <MoreGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-            <span>{COPY.more}</span>
-            {activeOverflow && (
-              <span className="sidebar-more-active-name" aria-hidden="true">
-                {activeOverflow.label}
-              </span>
-            )}
-          </button>
-        </Tooltip>
-      )}>
-      <SidebarMoreBody nav={nav} showSpaceName={showSpaceName} request={request} />
-    </Popover>
-  )
-})
+    // Short windows tuck the tail of the pins into More without changing the saved order or switches.
+    const overflow = visible < nav.pinned.length ? [...nav.pinned.slice(visible), ...nav.overflow] : nav.overflow
+    const activeOverflow = overflow.find(item => item.active)
+    const overflowHasMarketplace = overflow.some(item => item.marketplace)
+    return (
+      <Popover
+        label={COPY.more}
+        side="right"
+        align="start"
+        size="xs"
+        frosted
+        trigger={props => (
+          <Tooltip content={activeOverflow?.label ?? (overflow.length === 0 ? COPY.customize : COPY.more)} describe={false}>
+            <button
+              {...props}
+              ref={element => {
+                triggerRef.current = element
+                assignRef(props.ref, element)
+              }}
+              type="button"
+              className="sidebar-nav-row sidebar-more-trigger"
+              aria-label={COPY.more}
+              aria-description={activeOverflow?.label}
+              aria-current={activeOverflow ? 'page' : undefined}
+              data-marketplace-nav={overflowHasMarketplace ? '' : undefined}
+              onContextMenu={event => {
+                event.preventDefault()
+                openCustomize()
+              }}>
+              <MoreGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+              <span>{COPY.more}</span>
+              {activeOverflow && (
+                <span className="sidebar-more-active-name" aria-hidden="true">
+                  {activeOverflow.label}
+                </span>
+              )}
+            </button>
+          </Tooltip>
+        )}>
+        <SidebarMoreBody nav={nav} overflow={overflow} showSpaceName={showSpaceName} request={request} />
+      </Popover>
+    )
+  },
+)
