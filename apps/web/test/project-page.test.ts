@@ -272,6 +272,19 @@ it('carries what waits in a folded facet on 更多 and on its row', async () => 
   expect(pressed()).toEqual(['更多 · 环境与治理'])
 })
 
+it('keeps the number of deliveries to check in sight while their facet is folded', async () => {
+  const base = snapshotOf()
+  const ready = (id: string) =>
+    ({ ...base.tasks[2]!, id, title: id, status: 'idle', board: { card: true, group: 'deliver' } }) as TaskSummary
+  const tasks = [...base.tasks, ready('ready-1'), ready('ready-2')]
+  await open({ ...base, tasks, projectCoordinators: [summary({ coordinator, governancePending: true })] })
+  expect(facets().map(item => item.textContent)).toEqual(['总览', '聊天室', '任务3', '更多2'])
+  expect(more().getAttribute('aria-description')).toBe('交付验收 2 项 · 治理设置有提醒需要你处理')
+  expect(folded('交付验收')!.textContent).toContain('2')
+  await press(folded('交付验收'))
+  expect(pressed()).toEqual(['更多 · 交付验收2'])
+})
+
 it('lists the Agents of the project, talks to each where this device can and hands one a task here', async () => {
   await open(snapshotOf())
   const fold = () => roster()!.querySelector<HTMLElement>('.ui-fold-header')!

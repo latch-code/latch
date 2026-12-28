@@ -3,13 +3,22 @@ import { Menu } from '@latch-code/ui'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 
 const COPY = defineCopy(
-  { more: '更多', named: (facet: string) => `更多 · ${facet}` },
-  { more: 'More', named: (facet: string) => `More · ${facet}` },
+  {
+    more: '更多',
+    named: (facet: string) => `更多 · ${facet}`,
+    counted: (facet: string, count: number) => `${facet} ${formatNumber(count)} 项`,
+  },
+  {
+    more: 'More',
+    named: (facet: string) => `More · ${facet}`,
+    counted: (facet: string, count: number) => `${facet}: ${formatNumber(count)}`,
+  },
 )
 
 interface FoldedFacet {
   id: string
   label: string
+  /** What is ready there: a plain number, as it stood on the facet itself. */
   count?: number
   /** What waits for the person there, in words. */
   wait?: string | undefined
@@ -18,21 +27,26 @@ interface FoldedFacet {
 
 /**
  * 「更多」 at the end of the project's facets: the ones that are not asked for every day. While one of them is open the
- * control is the pressed one and names it, and whatever waits in any of them also shows here.
+ * control is the pressed one and names it, and what is ready or waits in any of them also shows here.
  */
 export function MoreFacets({ facets, active }: { facets: readonly FoldedFacet[]; active: string }) {
   const open = facets.find(facet => facet.id === active)
-  const waits = facets.flatMap(facet => facet.wait ?? [])
+  const count = facets.reduce((sum, facet) => sum + (facet.count ?? 0), 0)
+  const waits = facets.some(facet => facet.wait)
+  const words = facets.flatMap(facet => [
+    ...(facet.count ? [COPY.counted(facet.label, facet.count)] : []),
+    ...(facet.wait ? [facet.wait] : []),
+  ])
   return (
     <Menu
       label={COPY.more}
       align="end"
       selection
       trigger={props => (
-        <button type="button" {...props} aria-pressed={!!open} aria-description={waits.join(' · ') || undefined}>
+        <button type="button" {...props} aria-pressed={!!open} aria-description={words.join(' · ') || undefined}>
           {open ? COPY.named(open.label) : COPY.more}
-          {!!open?.count && <small>{formatNumber(open.count)}</small>}
-          {waits.length > 0 && <i className="space-dot" aria-hidden="true" />}
+          {count > 0 && <small>{formatNumber(count)}</small>}
+          {waits && <i className="space-dot" aria-hidden="true" />}
           <ChevronDown size={14} aria-hidden="true" />
         </button>
       )}
