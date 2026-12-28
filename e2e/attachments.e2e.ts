@@ -7,7 +7,7 @@ import { ATTACHMENT_FILE_BYTES, type AttachmentCapabilities, type TaskDetail, ty
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { MAC_BROWSER, browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import {
   closeActiveFile,
   closeSettings,
@@ -719,8 +719,14 @@ describe('private attachments through the composer', () => {
         text: '@default:tests/unit',
         fileRefs: [{ root: 'default', path: 'tests/unit', directory: true }],
       })
-      await page.locator('.message-user').getByRole('button', { name: '打开文件夹：tests/unit', exact: true }).click()
-      await page.getByRole('treeitem', { name: /sample\.test\.ts/u }).waitFor()
+      // The sent folder opens in the file tree, which is the macOS Host's; elsewhere the message names it and opens nothing.
+      const sent = page.locator('.message-user').last()
+      await expect.poll(() => sent.innerText()).toContain('unit')
+      const folder = sent.getByRole('button', { name: '打开文件夹：tests/unit', exact: true })
+      if (MAC_HOST) {
+        await folder.click()
+        await page.getByRole('treeitem', { name: /sample\.test\.ts/u }).waitFor()
+      } else expect(await folder.count()).toBe(0)
       await page.emulateMedia({ colorScheme: 'dark' })
       await page.screenshot({ path: 'test-results/attachments/1440-dark-directory-reference.png', animations: 'disabled' })
       await page.emulateMedia({ colorScheme: 'light' })
