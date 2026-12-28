@@ -44,7 +44,7 @@ export function placeSkillUses(uses: readonly SessionSkillUse[], sessionId: stri
   return target
 }
 
-export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
+export function useTopicLearning(shell: ShellState, detail: TaskDetail | null, latestSegment = true) {
   const { snapshot, access, connection, refresh } = shell
   const candidate = topicOwner(detail?.summary)
   const previous = candidate && personalChat(snapshot, candidate)?.history?.some(chat => chat.sessionId === detail?.summary.id)
@@ -56,7 +56,7 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
   const writes = useLearningWrites(
     owner,
     snapshot.device.id,
-    canRate && !!uses?.length,
+    canRate && !!uses && (latestSegment || !!uses.length),
     useCallback(() => {
       reload()
       void refresh()
@@ -120,7 +120,7 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
                     use={use}
                     writes={writes}
                     disabled={disabled}
-                    quick={turn.key === turns.at(-1)?.key}
+                    quick={latestSegment && turn.key === turns.at(-1)?.key}
                   />
                 )}
                 {improve && use.hasCorrection && turn.key === turns.at(-1)?.key && (
@@ -138,9 +138,10 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
           </div>,
         )
       }
-      // A pending restore or lost private note may have no matching message. Keep its controls outside the turn’s rating.
+      // One device-wide request is shared by the visible segments. Only the latest can host an unplaced notice,
+      // and a known rating must never appear beside a different session's skill.
       const end = turns.at(-1)
-      if (notice && !placedNotice && end) {
+      if (notice && !placedNotice && latestSegment && end && (!noticeId || uses?.some(use => use.id === noticeId))) {
         placed.set(
           end.key,
           <Fragment key={'learning:' + owner}>
@@ -151,5 +152,5 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
       }
       return placed
     }
-  }, [owner, rows, writes, disabled, canRate, reload, improve])
+  }, [owner, rows, uses, writes, disabled, canRate, reload, improve, latestSegment])
 }

@@ -120,9 +120,10 @@ export type DriverTaskHead = Omit<DriverTaskDetail, 'messages'>
  * - `first-user`: the first user message.
  * - `inputs`: every user message, and every other row that carries a request ID or attachments.
  * - `spoken`: every user and assistant message.
+ * - `recentDirectTurns`: user and assistant rows since the last reset, starting at the Nth newest settled direct input.
  * - `requestId`: every user message sent by that request, steered ones included.
  */
-export type RowSelection = 'last-turn' | 'first-user' | 'inputs' | 'spoken' | { requestId: string }
+export type RowSelection = 'last-turn' | 'first-user' | 'inputs' | 'spoken' | { recentDirectTurns: number } | { requestId: string }
 
 /** Rows with their zero-based chronological positions, in order. */
 export interface SelectedRows {
@@ -154,7 +155,21 @@ export function selectRows(messages: readonly Message[], selection: RowSelection
   else if (selection === 'inputs')
     take(0, ({ role, requestId, attachments }) => role === 'user' || requestId !== undefined || !!attachments?.length)
   else if (selection === 'spoken') take(0, ({ role }) => role === 'user' || role === 'assistant')
-  else take(0, message => message.role === 'user' && message.requestId === selection.requestId)
+  else if ('recentDirectTurns' in selection) {
+    // Work backwards before materializing driver rows. A long tool trace is never copied into a chat excerpt.
+    let count = 0
+    let first = messages.length
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index]!
+      if (message.role !== 'user' || message.steered) continue
+      if (message.personalChatInput === 'direct' && message.turn?.endedAt) {
+        first = index
+        if (++count >= selection.recentDirectTurns) break
+      }
+      if (message.freshContext) break
+    }
+    take(first, ({ role }) => role === 'user' || role === 'assistant')
+  } else take(0, message => message.role === 'user' && message.requestId === selection.requestId)
   return { firstUser, rows }
 }
 

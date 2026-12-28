@@ -3,6 +3,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot } from '@latch-code/protocol'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
+import { AgentChatHistory } from '../src/agents/AgentChatHistory.tsx'
+import { agentSnapshot } from './agentSnapshot.ts'
+import { fakeHostApi } from './host-api.ts'
 import { pageApi } from '../src/core/api.ts'
 import { useDelayedFlag } from '../src/hooks/useSteady.ts'
 import { useDelegation, type Delegation } from '../src/agents/useAgentWrites.ts'
@@ -26,6 +30,44 @@ describe('agent message sending loading stability', () => {
     host = undefined
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('reads an empty slot immediately and preserves the retry across fresh snapshots until view is revoked', async () => {
+    const client = fakeHostApi()
+    client.mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(new Promise(() => {}))
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    const reading = { containerRef: { current: host }, holdAnchor: () => null }
+    const owner = 'agt_1'
+    const show = async (toModelLabel: string, view = true) => {
+      const snapshot = agentSnapshot(view ? ['view', 'run'] : [])
+      const shell = {
+        api: client,
+        access: { scopes: new Set(snapshot.device.scopes) },
+        snapshot: {
+          ...snapshot,
+          tasks: [{ id: 'old', agent: { customAgentId: owner } }],
+          catalog: { features: { singleAgentChat: true } },
+          agentChats: { [owner]: { state: 'empty', history: [{ sessionId: 'old', toModelLabel }] } },
+        },
+      } as unknown as ShellState
+      await act(async () => root!.render(createElement(AgentChatHistory, { shell, owner, reading })))
+    }
+    await show('one')
+    expect(client.mock.calls[0]?.[0]).toBe('tasks/old?history=tail')
+    const retry = host.querySelector('button')!
+    expect(retry.textContent).toContain('重新读取')
+    await show('two')
+    expect(host.querySelector('button')).toBe(retry)
+    await act(async () => retry.click())
+    const signal = client.mock.calls[1]?.[1]?.signal
+    await show('two')
+    await show('three')
+    expect(client).toHaveBeenCalledTimes(2)
+    expect(signal?.aborted).toBe(false)
+    await show('three', false)
+    expect(signal?.aborted).toBe(true)
+    expect(host.textContent).toBe('')
   })
 
   it('useDelayedFlag suppresses fast-roundtrip spinner strobes (< 180ms) and drops synchronously on settle', () => {

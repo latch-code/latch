@@ -274,6 +274,27 @@ test('records only a matching Host-allocated home, audits before publication and
   expect(again.get(id).home).toBe(`helpers/${id}`)
 })
 
+test('a failed switch cannot release the next queued switch on the same chat', async () => {
+  const { store } = await fixture()
+  const { id } = (await store.create(definition(), actor)).value
+  const start = { deviceId: actor.actor.deviceId, requestId: randomUUID(), hash: '1'.repeat(64) }
+  await store.reserveChat(id, start, actor.authorize)
+  await store.settleChat(id, start, 'first')
+  const patch = (prepare: () => Promise<never>) =>
+    store.patch(id, { requestId: randomUUID(), baseRevision: 1, harnessId: 'codex', switchHarness: true }, actor, undefined, prepare)
+  const failed = patch(async () => {
+    throw new Error('invalid target')
+  })
+  const refused = expect(failed).rejects.toThrow('invalid target')
+  const queued = patch(async () => {
+    await refused
+    expect(store.isSwitching('first')).toBe(true)
+    throw new Error('cancelled')
+  })
+  await expect(queued).rejects.toThrow('cancelled')
+  expect(store.isSwitching('first')).toBe(false)
+})
+
 test('switching a personal Agent is atomic, retains skill evidence, and restores pending context after a refused start', async () => {
   const retired = vi.fn()
   const { store, audit, open } = await fixture({ chatRetired: retired })
@@ -377,6 +398,15 @@ test('the Host bounds the switch timeline and keeps a discarded context discarde
   expect(slot.history?.at(-1)?.toHarnessId).toBe('last')
   expect(store.isRetired(id, 'segment0')).toBe(true)
   expect(slot).not.toHaveProperty('carryContextFrom')
+  await store.patch(
+    id,
+    { requestId: randomUUID(), baseRevision: store.record(id).revision, model: { providerId: 'service', model: 'updated' } },
+    actor,
+  )
+  expect(store.chat(id)?.history?.at(-1)).toMatchObject({ toHarnessId: 'last', toModelLabel: 'updated' })
+  expect(store.chat(id)).not.toHaveProperty('carryContextFrom')
+  await store.reserveChat(id, { deviceId: actor.actor.deviceId, requestId: randomUUID(), hash: '4'.repeat(64) }, actor.authorize)
+  expect(store.isRetired(id, 'segment0')).toBe(true)
 })
 
 test('a patch without switch confirmation refuses another engine, accepts its own and replays from the receipt', async () => {

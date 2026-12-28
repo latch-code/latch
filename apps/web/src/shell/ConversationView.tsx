@@ -713,7 +713,12 @@ export function ConversationView({
     setHandoffRequest({ nonce: handoffNonce.current, sessionId: current!.summary.id, messageIds, ...(text ? { text } : {}) })
   }
   const handOff = useStableCallback(takeHandoff)
-  const returnRequests = useMemo(() => codeReturnRequests(snapshot.handoffs, current?.summary.id), [snapshot.handoffs, current?.summary.id])
+  const chatOwner = topicOwner(current?.summary)
+  const returnChat = chatOwner ? personalChat(snapshot, chatOwner) : undefined
+  const returnRequests = useMemo(
+    () => codeReturnRequests(snapshot.handoffs, current?.summary.id, returnChat),
+    [snapshot.handoffs, current?.summary.id, returnChat],
+  )
   const returned = useMemo(
     () =>
       handing
@@ -1109,6 +1114,10 @@ export function ConversationView({
                       inert={preparing || undefined}
                       data-align-latest={alignLatest && !starting ? '' : undefined}
                       data-retained={shell.retainedDetail ? '' : undefined}>
+                      {/* Keep history outside the active session’s terminal, diffs, links and review controls. */}
+                      {!starting && current && !olderHeld && projectOwner && showTranscript && !shell.retainedDetail && (
+                        <AgentChatHistory shell={shell} owner={projectOwner} reading={reading} />
+                      )}
                       {starting ? (
                         <SendingMessage view={starting} showUnknown={false} />
                       ) : current === null ? (
@@ -1135,9 +1144,6 @@ export function ConversationView({
                                       <TeamPageContext.Provider value={teamPage}>
                                         <RoundPageContext.Provider value={roundPage}>
                                           <TurnReviewContext.Provider value={turnReviewControl}>
-                                            {!olderHeld && projectOwner && showTranscript && !shell.retainedDetail && (
-                                              <AgentChatHistory shell={shell} owner={projectOwner} reading={reading} />
-                                            )}
                                             {olderHeld && (
                                               <OlderHistoryRow
                                                 detail={{

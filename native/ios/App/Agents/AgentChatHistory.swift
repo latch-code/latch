@@ -37,6 +37,7 @@ private struct AgentHistoryPages: View {
     @State private var retry = 0
 
     var body: some View {
+        let returns = PhoneAgentChat.historyReturns(model.snapshot, segments: segments)
         LazyVStack(alignment: .leading, spacing: 18) {
             if loaded < segments.count || (pages.first?.before ?? 0) > 0 {
                 Group {
@@ -54,7 +55,7 @@ private struct AgentHistoryPages: View {
             }
             ForEach(pages) { page in
                 ForEach(Array(page.messages.enumerated()), id: \.offset) { _, message in
-                    row(message, session: page.session)
+                    row(message, session: page.session, returns: returns[page.session])
                 }
                 if let boundary = page.boundary { separator(boundary) }
             }
@@ -62,13 +63,28 @@ private struct AgentHistoryPages: View {
         .sessionFilePreview(files)
     }
 
-    @ViewBuilder private func row(_ message: NativeJSON, session: String) -> some View {
-        if message["role"].string == "user" {
+    @ViewBuilder private func row(_ message: NativeJSON, session: String, returns: Set<String>?) -> some View {
+        let source = PhoneAgentChat.historySource(message, returns: returns)
+        if message["role"].string == "user", source == nil {
             UserBubble(message: message, delivery: nil, personal: true) { path, root in
                 files.open(model, reference: path, root: root, session: session)
             }
         } else {
-            if let text = message["text"].string, !text.isEmpty {
+            if let source {
+                let text = PhoneConversation.visible(message["text"].string ?? "")
+                if source == .codeReturn {
+                    DisclosureGroup(source.rawValue) {
+                        PagedConversationText(text: text, initial: .first)
+                    }
+                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                    .accessibilityHint("查看自动交回的原文")
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(source.rawValue).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                        if !text.isEmpty { ConversationText(text: text) }
+                    }
+                }
+            } else if let text = message["text"].string, !text.isEmpty {
                 MarkdownView(text: PhoneConversation.visible(text), size: 15, inert: true)
             }
             ForEach(PhoneAttachments.chips(message)) { chip in

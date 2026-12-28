@@ -1837,6 +1837,12 @@ it('switches a personal Agent across Harnesses with a confirmed, retryable chang
     await capture('chat')
     const second = (await snapshot()).tasks.find(task => task.agent?.customAgentId === agent.id && task.harnessId === 'fake-agent')!
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${second.id}`)).summary.status).toBe('idle')
+    // A historical turn cannot launch a review against the new session. Keep the active turn actionable.
+    const latest = transcript.locator('.turn').filter({ hasText: '按这个日期写一页摘要。' })
+    const retired = transcript.locator('.turn').filter({ hasText: '这个版本定在周四发布。' })
+    await latest.locator('.turn-review').waitFor({ state: 'attached' })
+    expect(await retired.locator('.turn-footer').count()).toBe(1)
+    expect(await retired.locator('.turn-review').count()).toBe(0)
     await settings('Latch 内置')
     await confirm.click()
     await input.waitFor()

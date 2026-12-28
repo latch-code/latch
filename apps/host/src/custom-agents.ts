@@ -834,6 +834,14 @@ const stateSchema = z
   })
 type State = z.infer<typeof stateSchema>
 
+/** Keep the first request and pending replacement private, including on snapshot reads. */
+function publicChat(slot: State['chats'][string]): PersonalAgentChat {
+  const prior = slot.history?.length ? { history: slot.history } : {}
+  if (slot.state === 'ready') return { ...prior, state: 'ready', sessionId: slot.sessionId }
+  if (slot.state === 'starting') return { ...prior, state: 'starting' }
+  return { ...prior, state: 'empty', ...(slot.carryContextFrom ? { carryContextFrom: slot.carryContextFrom } : {}) }
+}
+
 export interface AgentActor {
   actor: AuditActor & { deviceId: string }
   authorize(mode?: BuiltinMode): void
@@ -898,6 +906,7 @@ interface Options {
   /** Some Agent's wake events, or what they depend on (GitHub, its repositories, its computer), changed. */
   wakesChanged?: () => void
   chatRetired?: (sessionId: string) => void
+  harnessInfo?: (id: string) => HarnessInfo | undefined
   /** Whether a saved Agent may switch to another ready shared-session-store account of the same preset. */
   canSwitchAccount?: (fromHarnessId: string, toHarnessId: string) => boolean
   atomicFs?: AtomicWriteFs
@@ -1030,8 +1039,8 @@ function resetAgentOptions(agent: CustomAgent, target: HarnessInfo): void {
   }
 }
 
-function switchedModelLabel(agent: CustomAgent, target: HarnessInfo): string | undefined {
-  const modelOption = target.catalogue?.options.find(option => option.category === 'model')
+function switchedModelLabel(agent: CustomAgent, target?: HarnessInfo): string | undefined {
+  const modelOption = target?.catalogue?.options.find(option => option.category === 'model')
   const selected = agent.model?.model ?? (modelOption ? agent.engineOptions?.[modelOption.id] : undefined)
   return selected && selected.length <= 256 && printable(selected) && !looksSecret(selected) ? selected : undefined
 }
@@ -1082,15 +1091,14 @@ export class CustomAgents {
   }
 
   /** Pending only while a change holds the journal. The slot itself remains authoritative after publication. */
-  private readonly switching = new Set<string>()
+  private readonly switching = new Map<string, symbol>()
 
   /** A switch never makes an older chat writable when it falls outside the displayed six segments. */
   isRetired(owner: string, sessionId: string): boolean {
     return this.journal.read(state => {
       const slot = state.chats[owner]
       if (!slot?.history?.length) return false
-      if (slot.state === 'starting') return slot.history.some(entry => entry.sessionId === sessionId)
-      return slot.state === 'empty' || slot.sessionId !== sessionId
+      return slot.state !== 'ready' || slot.sessionId !== sessionId
     })
   }
 
@@ -1693,6 +1701,7 @@ export class CustomAgents {
       && ((parsed.workComputer ?? null) !== null || (parsed.defaultProjectId ?? null) !== null || parsed.mode === 'chat')
     )
       throw new AppError(400, 'general-chat-project', '通用的聊天不带项目，也不换到别的电脑。')
+    const switchOwner = Symbol()
     let retiring: string | undefined
     let retirementAudited = false
     return this.mutate('update', 'agent', id, parsed, actor, async state => {
@@ -1715,7 +1724,7 @@ export class CustomAgents {
           throw new AppError(409, 'agent-work-computer', '请到 Agent 工作的电脑上切换运行方式。')
         if (slot.state === 'ready') {
           retiring = slot.sessionId
-          this.switching.add(retiring)
+          this.switching.set(retiring, switchOwner)
         }
       }
       const {
@@ -1776,18 +1785,27 @@ export class CustomAgents {
       assign(found, 'tools', nextTools)
       assign(found, 'defaultProjectId', project)
       const target = switching ? await prepareSwitch!(found, retiring) : undefined
-      if (target && slot && slot.state !== 'starting') {
-        resetAgentOptions(found, target)
-        const records = slot.history ?? []
-        const last = records.at(-1)
+      if (target) resetAgentOptions(found, target)
+      if (target && slot?.state === 'ready') {
         const label = switchedModelLabel(found, target)
-        const destination = { toHarnessId: target.id, ...(label ? { toModelLabel: label } : {}) }
-        if (slot.state === 'ready') {
-          records.push({ sessionId: slot.sessionId, fromHarnessId: from, ...destination, reason: 'harness-changed', retiredAt: this.at() })
-          state.chats[id] = { state: 'empty', history: records.slice(-6), carryContextFrom: slot.sessionId }
-        } else if (last?.reason === 'harness-changed') {
-          delete last.toModelLabel
-          Object.assign(last, destination)
+        const records = slot.history ?? []
+        records.push({
+          sessionId: slot.sessionId,
+          fromHarnessId: from,
+          toHarnessId: target.id,
+          ...(label ? { toModelLabel: label } : {}),
+          reason: 'harness-changed',
+          retiredAt: this.at(),
+        })
+        state.chats[id] = { state: 'empty', history: records.slice(-6), carryContextFrom: slot.sessionId }
+      } else if (slot?.state === 'empty' && (parsed.harnessId || nextModel !== undefined || nextOptions !== undefined)) {
+        // Edits to the pending segment still describe the same boundary, even after context was discarded.
+        const last = slot.history?.at(-1)
+        if (last?.reason === 'harness-changed') {
+          last.toHarnessId = found.harnessId
+          const label = switchedModelLabel(found, target ?? this.options.harnessInfo?.(found.harnessId))
+          if (label) last.toModelLabel = label
+          else delete last.toModelLabel
         }
       }
       // A grant for text-only consultations never silently becomes permission to run tools on another engine.
@@ -1881,7 +1899,8 @@ export class CustomAgents {
         throw error
       })
       .finally(() => {
-        if (retiring) this.switching.delete(retiring)
+        // The journal can start the next queued switch before the previous rejection reaches this finalizer.
+        if (retiring && this.switching.get(retiring) === switchOwner) this.switching.delete(retiring)
       })
   }
 
@@ -2676,27 +2695,23 @@ export class CustomAgents {
 
   /** The original choice of this device's start, before a retry can confirm or bind any program. */
   recordedStart(id: string, deviceId: string, rid: string): AgentSessionSelection | undefined {
-    const held = this.journal.read().starts[digest(['start', deviceId, rid])]
+    const key = digest(['start', deviceId, rid])
+    const held = this.journal.read(state => state.starts[key])
     if (held?.customAgentId !== id) return undefined
     const { customAgentId: _, ...selection } = held
     return selection
   }
 
-  /** Only the public part of a private chat slot. Its first request is never sent to a client. */
+  /** Per-turn authorization should not clone every Agent’s history. */
+  chat(owner: string): PersonalAgentChat | undefined {
+    return this.journal.read(({ chats }) => {
+      const slot = chats[owner]
+      return slot && publicChat(slot)
+    })
+  }
+
   chats(): Record<string, PersonalAgentChat> {
-    return Object.fromEntries(
-      Object.entries(this.journal.read(state => state.chats)).map(([owner, slot]) => [
-        owner,
-        {
-          ...(slot.history?.length ? { history: slot.history } : {}),
-          ...(slot.state === 'ready'
-            ? { state: 'ready' as const, sessionId: slot.sessionId }
-            : slot.state === 'empty'
-              ? { state: 'empty' as const, ...(slot.carryContextFrom ? { carryContextFrom: slot.carryContextFrom } : {}) }
-              : { state: 'starting' as const }),
-        },
-      ]),
-    )
+    return this.journal.read(({ chats }) => Object.fromEntries(Object.entries(chats).map(([id, slot]) => [id, publicChat(slot)])))
   }
 
   needsChatMigration(): boolean {
@@ -2704,7 +2719,7 @@ export class CustomAgents {
   }
 
   knowsChatStart(owner: string, deviceId: string, id: string): boolean {
-    const slot = this.journal.read().chats[owner]
+    const slot = this.journal.read(state => state.chats[owner])
     if (!slot || slot.state === 'empty') return false
     return slot.first?.deviceId === deviceId && slot.first.requestId === id
   }
@@ -2791,7 +2806,7 @@ export class CustomAgents {
       // never left the slot, and the record says so.
       // A write whose outcome is unknown may still land: then nothing is said until it is known.
       if (retired && retire && !this.journal.hasPending()) {
-        const slot = this.journal.read().chats[owner]
+        const slot = this.journal.read(state => state.chats[owner])
         if (!(slot?.state === 'starting' && slot.first.requestId === first.requestId && slot.first.deviceId === first.deviceId))
           await this.options.audit
             .append({
@@ -2829,6 +2844,11 @@ export class CustomAgents {
           && slot.first.hash === first.hash
         ) {
           const replaced = slot.replaces
+          // Only a proven non-start can release the choice. Otherwise a retry must keep the original execution target.
+          if (!sessionId) {
+            const key = digest(['start', first.deviceId, first.requestId])
+            if (state.starts[key]?.customAgentId === owner) delete state.starts[key]
+          }
           if (!sessionId && replaced)
             await this.options.audit
               .append({

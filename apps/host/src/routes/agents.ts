@@ -39,7 +39,8 @@ import { CONFIG_BODY_LIMIT, type Caller, type DeviceCaller, type RouteContext, t
 
 export interface AgentRouteDeps {
   agents: CustomAgents
-  prepareSwitch(req: Parameters<NonNullable<RouteModule['route']>>[0]['req'], caller: DeviceCaller): PrepareAgentSwitch
+  prepareSwitch(caller: DeviceCaller): PrepareAgentSwitch
+  bindHarness(req: Parameters<NonNullable<RouteModule['route']>>[0]['req'], caller: DeviceCaller, id: string): Promise<void>
   migrateChats(caller: DeviceCaller): Promise<void>
   mentions: () => AgentMentions
   batches: () => AgentBatches
@@ -949,7 +950,16 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         context.requireDevice(caller)
         const patch = (general ? generalPatch(body, agents.record(GENERAL_AGENT_ID)) : body) as Parameters<CustomAgents['patch']>[1]
         if (patch?.switchHarness && agents.needsChatMigration()) await deps.migrateChats(caller)
-        await edit(id, pauseForMove => agents.patch(id, patch, actor, pauseForMove, deps.prepareSwitch(req, caller)))
+        const save = () => edit(id, pauseForMove => agents.patch(id, patch, actor, pauseForMove, deps.prepareSwitch(caller)))
+        try {
+          await save()
+        } catch (error) {
+          // Presence can wait on a human. Release the Agent journal first, then recheck the receipt, revision and chat.
+          if (!(error instanceof AppError) || error.code !== 'harness-unconfirmed' || !patch.switchHarness || !patch.harnessId) throw error
+          actor.authorize()
+          await deps.bindHarness(req, caller, patch.harnessId)
+          await save()
+        }
         // A face chosen in a picture's place leaves that picture unused.
         sweepAvatars()
       } else if (method === 'DELETE') {

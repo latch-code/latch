@@ -358,6 +358,34 @@ describe('a team started by an authorized turn', () => {
     await returnedTo(owner, lead, 2)
   })
 
+  it('keeps automatic team planning isolated on the first direct turn after a Harness switch', SLOW, async () => {
+    const { owner } = await automaticFixture()
+    await owner.confirmedJson('agents', {
+      body: { id: 'old-planner', name: 'Old', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+    })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: 'Planner', harnessId: 'old-planner', mode: 'agent', canDispatchCode: true },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'echo private prior' },
+    })
+    await settled(owner, sessionId)
+    await owner.json(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, harnessId: 'standard', switchHarness: true },
+    })
+    expect((await snapshotOf(owner)).agentChats?.[agent.id]).toMatchObject({ state: 'empty', carryContextFrom: sessionId })
+    const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, autoTeam: true, prompt },
+    })
+    await teamIn(owner, (await automaticTeam(owner, lead)).id, 'returned')
+    await returnedTo(owner, lead, 1)
+    expect(JSON.stringify((await detailOf(owner, lead)).messages)).not.toContain('private prior')
+  })
+
   it('allows only the first actual return to send one round to the original workers', SLOW, async () => {
     const { owner, responseTools } = await automaticFixture({ beforeVerification: async () => {} })
     const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {

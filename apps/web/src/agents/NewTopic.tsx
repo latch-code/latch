@@ -55,6 +55,7 @@ const COPY = defineCopy(
   {
     clear: '清空上下文',
     clearHint: '下一条消息将带上近期对话',
+    clearTeamHint: '普通消息会带上近期对话，自行组队时仅使用本次请求。',
     clearing: '正在确认运行设置…',
     carry: '带入上次成果…',
     noPrevious: '还没有之前的聊天',
@@ -81,6 +82,7 @@ const COPY = defineCopy(
   {
     clear: 'Clear context',
     clearHint: 'Your next message will include recent conversation',
+    clearTeamHint: 'Your next message includes recent chat. Automatic team planning uses only your new request.',
     clearing: 'Checking execution settings…',
     carry: 'Bring in previous results…',
     noPrevious: 'No earlier chats yet',
@@ -497,7 +499,7 @@ export function NewTopic({
       {lead}
       {chat?.state === 'empty' && chat.carryContextFrom && agent && access.scopes.has('run') && (
         <div className="agent-carry-context">
-          <span>{COPY.clearHint}</span>
+          <span>{canAutoTeam && autoTeamProject ? COPY.clearTeamHint : COPY.clearHint}</span>
           <Button
             size="xs"
             variant="ghost"

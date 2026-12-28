@@ -40,6 +40,45 @@ public enum PhoneAgentChat {
         }
     }
 
+    /** Index once for the visible history. A result may arrive in a successor, never in an earlier chat. */
+    public static func historyReturns(_ snapshot: NativeJSON, segments: [RetiredChat]) -> [String: Set<String>] {
+        let records = snapshot["handoffs"].array
+        guard !records.isEmpty, !segments.isEmpty else { return [:] }
+        var result: [String: Set<String>] = [:]
+        for record in records {
+            guard record["agentDispatched"].bool, record["status"].string == "returned",
+                  record["agentDelivery"]["state"].string == "sent",
+                  let target = record["targetSessionId"].string, !target.isEmpty,
+                  let request = record["resultTurnRequestId"].string, !request.isEmpty,
+                  let source = record["sourceSessionId"].string,
+                  let index = segments.firstIndex(where: { $0.id == source }) else { continue }
+            result[source, default: []].insert(request)
+            if segments[index].reason == "harness-changed" {
+                for later in segments.dropFirst(index + 1) { result[later.id, default: []].insert(request) }
+            }
+        }
+        return result
+    }
+
+    public enum HistorySource: String, Sendable {
+        case codeReturn = "代码会话已交回"
+        case reference = "引用了其他会话"
+        case queued = "排队消息"
+        case steered = "追加消息"
+        case other = "其他来源的消息"
+    }
+
+    /** Never infer the author from the text. Preserve the legacy display for unmarked messages. */
+    public static func historySource(_ message: NativeJSON, returns: Set<String>?) -> HistorySource? {
+        guard message["role"].string == "user", message["personalChatInput"].string == "other" else { return nil }
+        if !message["steered"].bool, message["imported"] == .null, message["queuedAt"] == .null,
+           let request = message["requestId"].string, returns?.contains(request) == true { return .codeReturn }
+        if message["origin"].string == "conversation-reference" { return .reference }
+        if message["queuedAt"] != .null { return .queued }
+        if message["steered"].bool { return .steered }
+        return .other
+    }
+
     public static func clearCarry(_ snapshot: NativeJSON, owner: String) throws -> NativePendingWrite {
         let chat = slot(snapshot, owner: owner)
         guard PhoneAgents.validId(owner), chat["state"].string == "empty",

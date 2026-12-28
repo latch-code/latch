@@ -539,14 +539,26 @@ describe('skill feedback in the open chat', () => {
     messages: [{ id: use.messageId, role: 'user', turnId: use.runId, turn: { endedAt: use.at } }],
   } as unknown as TaskDetail
   let placement: ReturnType<typeof useTopicLearning>
-  function Chat({ active, inWindow, previous }: { active: boolean; inWindow: boolean; previous?: string }) {
+  function Chat({
+    active,
+    inWindow,
+    previous,
+    current = use.sessionId,
+    latest = true,
+  }: {
+    active: boolean
+    inWindow: boolean
+    previous?: string
+    current?: string
+    latest?: boolean
+  }) {
     placement = useTopicLearning(
       {
         snapshot: {
           device: { id: deviceId, dataScope: 'all', scopes: ['view', 'run'] },
           customAgents: [{ id: agent, revision: 1, hasSkillUses: active }],
           agentChats: {
-            [agent]: previous ? { state: 'empty', history: [{ sessionId: previous }] } : { state: 'ready', sessionId: use.sessionId },
+            [agent]: previous ? { state: 'empty', history: [{ sessionId: previous }] } : { state: 'ready', sessionId: current },
           },
           catalog: { features: { singleAgentChat: true } },
         },
@@ -554,7 +566,8 @@ describe('skill feedback in the open chat', () => {
         connection: 'connected',
         refresh: settled,
       } as unknown as ShellState,
-      detail,
+      current === use.sessionId ? detail : { ...detail, summary: { ...detail.summary, id: current } },
+      latest,
     )
     const key = inWindow ? use.messageId : 'another-turn'
     return placement?.([{ key }]).get(key) ?? null
@@ -571,6 +584,27 @@ describe('skill feedback in the open chat', () => {
     await retired('another-session')
     expect(container.textContent).not.toContain(use.name)
     expect(api).toHaveBeenCalledOnce()
+  })
+
+  it.each(['rating', 'restore'] as const)('only shows one pending %s across the previous and current segments', async kind => {
+    bindAllAuthorities('multiple-segments')
+    api.mockRejectedValueOnce(new ApiTimeoutError()).mockImplementation(async endpoint => ({
+      uses: [endpoint.endsWith('session=next') ? { ...use, sessionId: 'next', id: 'next-use' } : use],
+    }))
+    await show()
+    await act(async () => {
+      if (kind === 'rating') await submit()
+      else await submitRestore()
+    })
+    await close()
+    await renderAtHost([
+      createElement(Chat, { key: 'history', active: true, inWindow: true, previous: use.sessionId, latest: false }),
+      createElement(Chat, { key: 'current', active: true, inWindow: true, current: 'next' }),
+    ])
+    expect(container.querySelectorAll('.agent-use-entry')).toHaveLength(2)
+    expect(Array.from(container.querySelectorAll('button')).filter(button => button.textContent === '重试同一请求')).toHaveLength(1)
+    expect(container.querySelector('aside') !== null).toBe(kind === 'restore')
+    if (kind === 'rating') expect(container.querySelector('.agent-use-entry')?.textContent).toContain('重试同一请求')
   })
 
   it('keeps placement stable and never revives uses after the last skill is deleted', async () => {

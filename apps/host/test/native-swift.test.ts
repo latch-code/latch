@@ -2038,6 +2038,68 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   })
 
+  it('attributes automatic returns only to their own retired chat and later segments of the same Agent', async () => {
+    const owner = `agt_${randomUUID()}`
+    const history = ['first', 'next'].map(sessionId => ({
+      sessionId,
+      reason: 'harness-changed',
+      fromHarnessId: 'standard',
+      toHarnessId: 'fake',
+      retiredAt: '2026-12-12T13:00:00.000Z',
+    }))
+    const sent = {
+      sourceSessionId: 'first',
+      targetSessionId: 'code',
+      agentDispatched: true,
+      status: 'returned',
+      agentDelivery: { state: 'sent' },
+      resultTurnRequestId: 'auto',
+    }
+    const message = { role: 'user', requestId: 'auto', personalChatInput: 'other', text: '代码会话已交回' }
+    const row = (sessionId: string, patch: Record<string, unknown> = {}) => ({ sessionId, message: { ...message, ...patch } })
+    const result = await invoke({
+      operation: 'phoneAgentPages',
+      owner,
+      snapshot: {
+        catalog: { features: { singleAgentChat: true, agentHarnessSwitch: true } },
+        device: { status: 'active', scopes: ['view'], dataScope: 'all' },
+        customAgents: [{ id: owner }],
+        agentChats: { [owner]: { state: 'empty', history } },
+        tasks: [...history.map(item => ({ id: item.sessionId, agent: { customAgentId: owner } })), { id: 'code' }],
+        handoffs: [
+          sent,
+          { ...sent, sourceSessionId: 'next', resultTurnRequestId: 'later' },
+          { ...sent, sourceSessionId: 'unrelated', resultTurnRequestId: 'elsewhere' },
+          { ...sent, agentDelivery: { state: 'carried' }, resultTurnRequestId: 'carried' },
+        ],
+      },
+      historyInputs: [
+        row('first'),
+        row('next'),
+        row('first', { personalChatInput: 'direct' }),
+        row('next', { personalChatInput: undefined }),
+        row('first', { requestId: 'later' }),
+        row('next', { requestId: 'elsewhere' }),
+        row('next', { requestId: 'carried' }),
+        row('next', { queuedAt: '2026-12-13T13:00:00.000Z' }),
+        row('next', { steered: true }),
+        row('next', { imported: true }),
+      ],
+    })
+    expect(result.sources).toEqual([
+      '代码会话已交回',
+      '代码会话已交回',
+      '',
+      '',
+      '其他来源的消息',
+      '其他来源的消息',
+      '其他来源的消息',
+      '排队消息',
+      '追加消息',
+      '其他来源的消息',
+    ])
+  })
+
   it('keeps native Standard defaults and the current personal chat permission separate', async () => {
     const host = await startTestHost({ seed: withGeneral() })
     try {

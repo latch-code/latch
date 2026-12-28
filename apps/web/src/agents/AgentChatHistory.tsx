@@ -9,6 +9,7 @@ import { defineCopy } from '../core/i18n.ts'
 import { joinHistoryRows } from '../core/projection.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import type { useReadingPosition } from '../core/useReadingPosition.ts'
+import { codeReturnRequests } from '../handoffs/model.ts'
 import { GenerativeUiActionContext } from '../generative-ui/actionContext.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { useTopicLearning } from './TopicLearning.tsx'
@@ -36,22 +37,32 @@ const COPY = defineCopy(
   },
 )
 
-interface Segment {
-  chat: RetiredAgentChat
-  detail: TaskDetail
-}
 type Reader = Pick<ReturnType<typeof useReadingPosition>, 'holdAnchor' | 'containerRef'>
 
 const noApprovals: Approval[] = []
 const inertActions = { canWrite: false, canRunWidgetScripts: false }
-function SegmentRows({ shell, segment, reading }: { shell: ShellState; segment: Segment; reading: Reader }) {
-  const { chat, detail } = segment
+function SegmentRows({
+  shell,
+  chat,
+  detail,
+  reading,
+  latest,
+}: {
+  shell: ShellState
+  chat: RetiredAgentChat
+  detail: TaskDetail
+  reading: Reader
+  latest: boolean
+}) {
   const { snapshot, catalog } = shell
   const name = (id: string) => {
     const harness = catalog?.harnesses.find(item => item.id === id)
     return harness ? harnessName(harness) : id
   }
-  const placed = useTopicLearning(shell, detail)
+  const placed = useTopicLearning(shell, detail, latest)
+  const owner = topicOwner(detail.summary)
+  const slot = owner ? personalChat(snapshot, owner) : undefined
+  const codeReturns = useMemo(() => codeReturnRequests(snapshot.handoffs, chat.sessionId, slot), [snapshot.handoffs, chat.sessionId, slot])
   const { customAgents, generalAgent } = snapshot
   const speaker = useMemo(() => speakerOf({ customAgents, generalAgent }, detail.summary), [customAgents, generalAgent, detail.summary])
   const from = name(chat.fromHarnessId)
@@ -63,6 +74,7 @@ function SegmentRows({ shell, segment, reading }: { shell: ShellState; segment: 
       <GenerativeUiActionContext.Provider value={inertActions}>
         <Transcript
           detail={detail}
+          codeReturns={codeReturns}
           approvals={noApprovals}
           harnessName={from}
           retained
@@ -102,17 +114,17 @@ interface HistoryProps {
 
 /** Load one tail or one cursor page at a time. Retired rows never enter the live session's projection or send path. */
 function HistoryPages({ shell, owner, reading, history }: HistoryProps & { history: RetiredAgentChat[] }) {
-  // The parent remounts us for any change of authority or history. Polling snapshots cannot restart an in-flight read.
-  const [segments] = useState(history)
-  const [rows, setRows] = useState<Array<Segment | null>>([])
-  const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
+  // Only changes of authority or segment IDs remount the reader. A new target label never restarts a request.
+  const { api, snapshot } = shell
+  const empty = personalChat(snapshot, owner)?.state === 'empty'
+  const [rows, setRows] = useState<Array<TaskDetail | null>>([])
+  const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>(empty ? 'loading' : 'idle')
   const sentinel = useRef<HTMLDivElement>(null)
   const head = rows[0]
-  const older = head?.detail.history?.hasOlder ? head.detail.history.cursor : undefined
-  const chat = older ? head?.chat : segments.at(-1 - rows.length)
-  const { api, snapshot } = shell
+  const older = head?.history?.hasOlder ? head.history.cursor : undefined
   const { containerRef, holdAnchor } = reading
-  const id = chat?.sessionId
+  const id = older ? head?.summary.id : history.at(-1 - rows.length)?.sessionId
+  const latest = empty ? rows.findLast(detail => detail !== null) : undefined
   const first = rows.length === 0
   useEffect(() => {
     const marker = sentinel.current
@@ -138,7 +150,7 @@ function HistoryPages({ shell, owner, reading, history }: HistoryProps & { histo
     }
   }, [containerRef, id, status, first])
   useEffect(() => {
-    if (!id || !chat || status !== 'loading') return undefined
+    if (!id || status !== 'loading') return undefined
     const controller = new AbortController()
     const { signal } = controller
     const path = `tasks/${encodeURIComponent(id)}`
@@ -146,7 +158,7 @@ function HistoryPages({ shell, owner, reading, history }: HistoryProps & { histo
       const detail =
         older && head
           ? prependRetired(
-              head.detail,
+              head,
               await api<TaskHistoryPage>(`${path}/history?before=${encodeURIComponent(older)}`, { signal }),
               snapshot.instanceId,
             )
@@ -162,7 +174,7 @@ function HistoryPages({ shell, owner, reading, history }: HistoryProps & { histo
         return
       }
       holdAnchor(false)
-      setRows(current => [{ chat, detail }, ...(older ? current.slice(1) : current)])
+      setRows(current => [detail, ...(older ? current.slice(1) : current)])
       setStatus('idle')
     }
     void read().catch((error: unknown) => {
@@ -173,10 +185,10 @@ function HistoryPages({ shell, owner, reading, history }: HistoryProps & { histo
       } else setStatus('failed')
     })
     return () => controller.abort()
-  }, [api, owner, chat, id, older, head, holdAnchor, snapshot.instanceId, status])
+  }, [api, owner, id, older, head, holdAnchor, snapshot.instanceId, status])
   return (
     <>
-      {chat && (
+      {id && (
         <div className="older-history" role="status" ref={sentinel}>
           {status === 'loading' ? (
             COPY.loading
@@ -190,7 +202,15 @@ function HistoryPages({ shell, owner, reading, history }: HistoryProps & { histo
           )}
         </div>
       )}
-      {rows.map(segment => segment && <SegmentRows key={segment.chat.sessionId} segment={segment} shell={shell} reading={reading} />)}
+      {rows.map(detail => {
+        if (!detail) return null
+        const chat = history.find(segment => segment.sessionId === detail.summary.id)
+        return (
+          chat && (
+            <SegmentRows key={chat.sessionId} chat={chat} detail={detail} shell={shell} reading={reading} latest={latest === detail} />
+          )
+        )
+      })}
     </>
   )
 }
@@ -203,7 +223,7 @@ export function AgentChatHistory({ shell, owner, reading }: HistoryProps) {
   if (!visible.length) return null
   return (
     <HistoryPages
-      key={JSON.stringify([snapshotAuthority(snapshot), owner, visible])}
+      key={JSON.stringify([snapshotAuthority(snapshot), owner, visible.map(chat => chat.sessionId)])}
       shell={shell}
       owner={owner}
       reading={reading}

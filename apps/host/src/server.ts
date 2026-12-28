@@ -3472,6 +3472,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       audit,
       now,
       canSwitchAccount: sameSharedStoreAccount,
+      harnessInfo: id => hub?.info(id),
       chatRetired: sessionId => {
         void hub?.releaseIdle(sessionId)
       },
@@ -4828,7 +4829,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function restrictChatRemoval(id: string): void {
       const owner = hub!.agentOf(id)?.customAgentId ?? (hub!.generalChatOf(id) ? GENERAL_AGENT_ID : undefined)
       if (!owner || hub!.automationOf(id)) return
-      const chat = customAgents.chats()[owner]
+      const chat = customAgents.chat(owner)
       if (!chat && customAgents.find(owner)) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
       if (chat?.state === 'starting') throw new AppError(409, 'agent-chat-starting', '第一条消息仍在确认，请确认聊天后再管理历史。')
       if (chat?.state === 'ready' && chat.sessionId === id)
@@ -6146,38 +6147,27 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       agents: {
         agents: customAgents,
         migrateChats: migrateAgentChats,
-        prepareSwitch: (req, caller) => async (agent, sessionId) => {
+        bindHarness: bindUnconfirmedHarness,
+        prepareSwitch: caller => async (agent, sessionId) => {
           const actor = agentAccess(caller, true)
-          agentAccess(caller)
-          const id = agent.harnessId
-          const ready = () => {
-            const target = hub!.info(id)
-            if (
-              !target
-              || !hub!.has(id)
-              || target.status !== 'ready'
-              || !target.agentContext
-              || target.offer
-              || config.settings().agents.some(record => record.id === id && record.offer)
-            ) {
-              throw new AppError(409, 'harness-unavailable', '这个 Harness 还不能运行个人 Agent，请检查配置后重试。')
-            }
-            if (!target.modes.includes(agent.mode)) throw new AppError(400, 'mode-unsupported', '请选择目标 Harness 支持的会话模式。')
-            if (agent.model) {
-              assertModel(agent.model)
-              if (target.capabilities.models.owner !== 'latch') modelRouteFor(target, agent.model)
-            }
-            const reason = agentPlans.unavailable(agent)
-            if (reason) throw new AppError(409, 'agent-unavailable', reason)
-            return target
-          }
           if (sessionId) await assertChatMovable(sessionId)
           actor.authorize()
-          ready()
-          await bindUnconfirmedHarness(req, caller, id)
-          actor.authorize()
           agentAccess(caller)
-          return ready()
+          const id = agent.harnessId
+          const record = config.settings().agents.find(row => row.id === id)
+          const target = hub!.info(id)
+          if (!target || !hub!.has(id) || target.status !== 'ready' || !target.agentContext || target.offer || record?.offer)
+            throw new AppError(409, 'harness-unavailable', '这个 Harness 还不能运行个人 Agent，请检查配置后重试。')
+          if (!target.modes.includes(agent.mode)) throw new AppError(400, 'mode-unsupported', '请选择目标 Harness 支持的会话模式。')
+          if (agent.model) {
+            assertModel(agent.model)
+            if (target.capabilities.models.owner !== 'latch') modelRouteFor(target, agent.model)
+          }
+          const reason = agentPlans.unavailable(agent)
+          if (reason) throw new AppError(409, 'agent-unavailable', reason)
+          if (record && record.confirmedCommand === undefined)
+            throw new AppError(409, 'harness-unconfirmed', '请先在执行电脑上确认这个 Harness。')
+          return target
         },
         mentions: () => agentMentions,
         batches: () => agentBatches,
@@ -6983,7 +6973,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!customAgents.find(customAgentId)) return undefined
           await migrateAgentChats(caller)
           customAgents.assertWorksHere(customAgentId)
-          const chat = customAgents.chats()[customAgentId]
+          const chat = customAgents.chat(customAgentId)
           if (!chat) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
           return chat.state === 'ready' ? { state: 'ready', sessionId: chat.sessionId } : { state: chat.state }
         },
@@ -8497,7 +8487,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (turn.specialists.length && !hub!.agentPrivate(sessionId)) throw autoTeamDenied()
       if (turn.owner) {
         const granted = consultationTurns.forCodeRun(sessionId, turn.runId)
-        const chat = customAgents.chats()[turn.owner]
+        const chat = customAgents.chat(turn.owner)
         if (
           granted.owner !== turn.owner
           || granted.caller.device.id !== caller.device.id
@@ -8673,7 +8663,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         checkPrivateSession(caller, sessionId, true)
         const owner = sessionOwner(sessionId)
         if (owner) {
-          const chat = customAgents.chats()[owner]
+          const chat = customAgents.chat(owner)
           if (!codeDispatchGrant(owner) || chat?.state !== 'ready' || chat.sessionId !== sessionId) throw deny()
         }
       }
@@ -8876,7 +8866,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function authorizeCodeContext(caller: DeviceCaller, owner: string | undefined, sessionId?: string): void {
       agentAccess(caller)
       agentAccess(caller, true)
-      const slot = owner && customAgents.chats()[owner]
+      const slot = owner && customAgents.chat(owner)
       if (!owner || (sessionId !== undefined && (!slot || slot.state !== 'ready' || slot.sessionId !== sessionId)))
         throw codeContextChatRequired()
       customAgents.assertWorksHere(owner)
@@ -8888,7 +8878,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function isStandardAgentChat(sessionId: string): boolean {
       if (hub!.ownerOf(sessionId) !== STANDARD) return false
       const owner = sessionOwner(sessionId)
-      const chat = owner && customAgents.chats()[owner]
+      const chat = owner && customAgents.chat(owner)
       return !!chat && chat.state === 'ready' && chat.sessionId === sessionId
     }
     /** 「它做过什么」, set once schedules and handoffs are open; until then no turn carries a digest. */
@@ -9305,7 +9295,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           : policy.get().unattended.approvalTtlHours.standard) * 3600000,
       /** The owner's interactive chat, and what the run said and touched; read when the run settles. */
       async resultContent(run) {
-        const chat = customAgents.hasPending() ? undefined : customAgents.chats()[run.owner]
+        const chat = customAgents.hasPending() ? undefined : customAgents.chat(run.owner)
         const files = run.sessionId && run.detail ? await changeRoutes.sessionFiles(run.sessionId, run.quietWhenIdle) : undefined
         return {
           ...(chat?.state === 'ready' ? { topicId: chat.sessionId } : {}),
@@ -9732,7 +9722,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || hub!.personalOf(sessionId)
         )
           return 'gone'
-        const unique = customAgents.chats()[agentId]
+        const unique = customAgents.chat(agentId)
         if (unique?.state === 'ready' && unique.sessionId === sessionId) return 'gone'
         const summary = await hub!.summary(sessionId).catch(() => undefined)
         if (!summary || summary.archived || summary.harnessId !== customAgents.find(agentId)?.harnessId) return 'gone'
@@ -9905,7 +9895,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       async slot(caller, id) {
         await migrateAgentChats(caller)
-        const slot = customAgents.chats()[id]
+        const slot = customAgents.chat(id)
         if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
         return slot
       },
@@ -10373,7 +10363,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const member = harnessHub.projectCoordinatorOf(session)
         if (member?.agentId === owner && projectCoordinators.source(member, session)) return
-        const slot = customAgents.chats()[owner]
+        const slot = customAgents.chat(owner)
         if (slot?.state !== 'ready' || slot.sessionId !== session || sessionOwner(session) !== owner) throw staleDispatch()
       },
       audit: async (caller, owner, batchId, input, res) => {
@@ -10412,7 +10402,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       handoffs,
       now,
       log,
-      summary: id => hub!.summary(id),
+      recorded: id => harnessHub.sessionRecord(id) !== undefined || harnessHub.ownerOf(id) !== undefined,
       detail: id => hub!.detail(id),
       totals: id => changeRoutes.sessionTotals(id),
       pr: id => hub!.prOf(id),
@@ -10427,7 +10417,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const slot = member.agentId === agentId && projectCoordinators.source(member, sessionId)
           return !slot || !savedProject(member.projectId) ? 'gone' : slot.ready ? 'ready' : 'later'
         }
-        const chat = customAgents.chats()[agentId]
+        const chat = customAgents.chat(agentId)
         if (chat?.state === 'starting') return 'later'
         const current = chat?.state === 'ready' ? chat.sessionId : undefined
         const history = chat?.history?.filter(entry => entry.reason === 'harness-changed').map(entry => entry.sessionId) ?? []
@@ -10652,7 +10642,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       owner: string,
       requestId: string,
     ): Promise<CarriedTurn | undefined> {
-      const slot = !customAgents.hasPending() ? customAgents.chats()[owner] : undefined
+      const slot = !customAgents.hasPending() ? customAgents.chat(owner) : undefined
       const starting = !id && slot?.state === 'starting' && customAgents.knowsChatStart(owner, caller.device.id, requestId)
       const current = slot?.state === 'ready' && slot.sessionId === id
       const history =
@@ -13826,7 +13816,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw historyUnavailable()
         agentAccess(person.caller, true)
         agentAccess(person.caller)
-        const slot = customAgents.chats()[person.owner]
+        const slot = customAgents.chat(person.owner)
         if (
           !(slot?.state === 'ready' && slot.sessionId === sessionId)
           && !(slot?.state === 'starting' && customAgents.knowsChatStart(person.owner, person.caller.device.id, person.requestId))
@@ -13874,7 +13864,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw historyUnavailable()
         agentAccess(person.caller, true)
         agentAccess(person.caller)
-        const slot = customAgents.chats()[person.owner]
+        const slot = customAgents.chat(person.owner)
         if (
           !slot
           || sessionOwner(sessionId) !== person.owner
@@ -14114,7 +14104,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         agentAccess(person.caller, true)
         agentAccess(person.caller)
         customAgents.assertWorksHere(person.owner)
-        const slot = customAgents.chats()[person.owner]
+        const slot = customAgents.chat(person.owner)
         if (
           !slot
           || sessionOwner(sessionId) !== person.owner
@@ -14368,7 +14358,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       agentAccess(caller, true)
       agentAccess(caller)
-      const chat = customAgents.chats()[owner]
+      const chat = customAgents.chat(owner)
       if (
         !chat
         || ((chat.state !== 'ready' || chat.sessionId !== sessionId)
@@ -21087,7 +21077,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const owner = input.customAgentId
         if (
           owner
-          && customAgents.chats()[owner]?.state === 'starting'
+          && customAgents.chat(owner)?.state === 'starting'
           && customAgents.knowsChatStart(owner, caller.device.id, input.requestId)
         ) {
           const actor = agentAccess(caller, true)
@@ -21146,7 +21136,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
       }
       const started = input.customAgentId ? await startAgentChat(caller, input, start) : await start()
-      const chat = input.customAgentId && !customAgents.hasPending() ? customAgents.chats()[input.customAgentId] : undefined
+      const chat = input.customAgentId && !customAgents.hasPending() ? customAgents.chat(input.customAgentId) : undefined
       const current = chat?.state === 'ready' && chat.sessionId === started.sessionId
       if (current && input.customAgentId)
         await automations
@@ -21250,7 +21240,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A topic a plugin event or a GitHub event opened is its own conversation: the person may answer in it.
       if (!owner || pluginTriggers?.ownsSession(id) || hub!.wakeOf(id)) return false
       await migrateAgentChats(caller)
-      const chat = customAgents.chats()[owner]
+      const chat = customAgents.chat(owner)
       if (!chat && customAgents.find(owner)) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
       return chat?.state !== 'ready' || chat.sessionId !== id
     }
@@ -21326,7 +21316,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       // The chat in the slot may never run again (its home is under another start directory): this person's message,
       // which found that, starts the new chat in the home under the current one. The new home is established first.
-      const slot = customAgents.chats()[owner]
+      const slot = customAgents.chat(owner)
       const retire = slot?.state === 'ready' && (await chatHomeMoved(owner, slot.sessionId)) ? slot.sessionId : undefined
       if (retire) {
         if (input.workspaceId !== undefined && input.workspaceId !== 'default')
@@ -21464,7 +21454,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (input.queue || input.steer || input.teamRequest) return undefined
       const owner = hub!.agentOf(id)?.customAgentId ?? (hub!.generalChatOf(id) ? GENERAL_AGENT_ID : undefined)
       if (!owner || customAgents.hasPending()) return undefined
-      const slot = customAgents.chats()[owner]
+      const slot = customAgents.chat(owner)
       const retry =
         (slot?.state === 'starting' || (slot?.state === 'ready' && slot.sessionId !== id))
         && customAgents.knowsChatStart(owner, caller.device.id, input.requestId)
@@ -21840,25 +21830,32 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ?? (edited && privateSession(edited) ? { instructions: '', revision: sha256Hex(canonicalJson(['edit', edited.id])) } : undefined)
           ?? (privateFrom ? { instructions: '', revision: sha256Hex(canonicalJson(['handoff', privateFrom])) } : undefined)
         const harness = hub!.info(harnessId)
+        // Automatic planning accepts only the person's current request, never a carried transcript.
         const source =
-          customAgentId && baseContext && startScope === 'all'
+          customAgentId && baseContext && startScope === 'all' && !input.autoTeam
             ? customAgents.pendingContext(customAgentId, caller.device.id, input.requestId)
             : undefined
         let carriedContext: string | undefined
         if (source && customAgentId && sessionOwner(source) === customAgentId) {
           agentAccess(caller)
-          const previous = await hub!.detail(source).catch(() => undefined)
-          agentAccess(caller)
-          if (
-            previous
-            && !previous.contextCleared
-            && !previous.summary.automationId
-            && !previous.summary.roomOf
-            && !previous.summary.imported
-            && !previous.summary.forkOf
-            && sessionOwner(source) === customAgentId
-          ) {
-            carriedContext = recentChatContext(previous.messages)
+          try {
+            const previous = await hub!.detailHead(source)
+            agentAccess(caller)
+            if (
+              !previous.contextCleared
+              && !previous.summary.automationId
+              && !previous.summary.roomOf
+              && !previous.summary.imported
+              && !previous.summary.forkOf
+              && sessionOwner(source) === customAgentId
+            ) {
+              const recent = await hub!.detailRows(source, { recentDirectTurns: 12 })
+              agentAccess(caller)
+              if (sessionOwner(source) === customAgentId) carriedContext = recentChatContext(recent.messages)
+            }
+          } catch (error) {
+            // Only a deleted segment may disappear silently. Keep the pending source if a driver read failed.
+            if (codeOf(error) !== 'task-not-found' || hub!.sessionRecord(source)) throw error
           }
         }
         const agentContext =
@@ -23064,7 +23061,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (owner === GENERAL_AGENT_ID) return false
       const agent = customAgents.get(owner)
       if (agentPlans.unavailable(agent) !== undefined) return false
-      const chat = customAgents.chats()[owner]
+      const chat = customAgents.chat(owner)
       if (chat?.state !== 'ready') return false
       const sessionId = chat.sessionId
       if (hub!.agentOf(sessionId)?.customAgentId !== owner || hub!.personalOf(sessionId)) return false
@@ -23171,7 +23168,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         if (harnessId !== STANDARD) return context
-        const chat = customAgents.chats()[owner.customAgentId]
+        const chat = customAgents.chat(owner.customAgentId)
         if (chat?.state !== 'ready' || chat.sessionId !== sessionId) return context
         const agent = customAgents.get(owner.customAgentId)
         return agent.harnessId === STANDARD && agent.model ? { ...context, defaultModel: agent.model } : context
