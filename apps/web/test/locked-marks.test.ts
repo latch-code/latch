@@ -97,7 +97,8 @@ const LOCKED_SOURCES: ReadonlyArray<[file: string, what: string, needle: RegExp]
   ],
   ['settings/PluginToolTrustGroup.tsx', '插件工具权限组（锁令牌、不遮挡设置页）', /<SettingsGroup\s+title=\{COPY\.title\}\s+locked\b/u],
   ['agents/HomeMore.tsx', 'Agent 主页「更多」里的后台仅内置警告', /agent-wb-posture" data-warn="" data-lock=""/u],
-  ['agents/HomeMore.tsx', '「更多」收起时标题行的同一警告', /className="agent-fold-warn" data-lock=\{limited \? '' : undefined\}/u],
+  ['agents/HomeMore.tsx', '「更多」收起时标题行的同一警告', /<MoreFold[^>]*warning=\{warning\} lock=\{limited\}/u],
+  ['agents/MoreFold.tsx', '「更多」标题行带锁的警告', /className="agent-fold-warn" data-lock=\{lock \? '' : undefined\}/u],
 ]
 
 describe('the places that say it in their own words', () => {

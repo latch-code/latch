@@ -851,13 +851,11 @@ export function AgentsSpaceList({
   page = false,
   resume,
   focusChats = false,
-  scheduledBelow,
 }: {
   shell: ShellState
   page?: boolean
   resume?: TaskSummary | undefined
   focusChats?: boolean
-  scheduledBelow?: readonly string[]
 }) {
   const api = useApi()
   const now = useMinuteClock()
@@ -1442,7 +1440,7 @@ export function AgentsSpaceList({
                     const continuing = !row.gone && resume && topicOwner(resume) === item.id ? resume : undefined
                     const active = agentActiveCode(snapshot, row.id)
                     const prefetchTaskId = continuing?.id ?? rowSession(snapshot, row)
-                    const nextAt = page && !row.gone && !scheduledBelow?.includes(row.id) ? nextRun(snapshot, row.id) : undefined
+                    const nextAt = page && !row.gone ? nextRun(snapshot, row.id) : undefined
                     const nextText = nextAt ? COPY.next(whenWords(nextAt, now)) : undefined
                     const workHostId = row.workComputer ? agentMapForFeed?.get(row.id)?.workComputer?.hostId : undefined
                     const computerName = workHostId ? computerNameByHostId.get(workHostId) : undefined

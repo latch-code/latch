@@ -1,4 +1,4 @@
-import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 export const AGENT_SPACE_COPY = defineCopy(
   {
@@ -26,7 +26,7 @@ export const AGENT_SPACE_COPY = defineCopy(
     continueChat: '继续对话',
     continueDraft: '继续草稿',
     workComputer: '绑定的其他电脑',
-    recentChat: '上次聊到',
+    unverified: (count: number) => `${formatNumber(count)} 条送达待核对`,
     working: '正在做',
     openResult: '查看这次结果',
     viewOnly: '这台设备可以查看已有的对话。',
@@ -71,7 +71,7 @@ export const AGENT_SPACE_COPY = defineCopy(
     continueChat: 'Continue chat',
     continueDraft: 'Resume draft',
     workComputer: 'Linked computer',
-    recentChat: 'Last conversation',
+    unverified: (count: number) => plural(count, { one: '{n} delivery to check', other: '{n} deliveries to check' }),
     working: 'In progress',
     openResult: 'View this result',
     viewOnly: 'You can read existing chats on this device.',

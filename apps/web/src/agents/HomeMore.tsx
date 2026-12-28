@@ -4,11 +4,9 @@ import {
   Button,
   ChevronDownGlyph,
   ChevronRightGlyph,
-  Collapse,
   Count,
   EditGlyph,
   FolderGlyph,
-  FoldHeader,
   HistoryGlyph,
   Icon,
   MessageGlyph,
@@ -30,6 +28,7 @@ import { agentIndex } from './agentIndex.ts'
 import { topicWords } from './chat.ts'
 import { ExternalMessages } from './ExternalMessages.tsx'
 import { RUN_WORDS, scheduleWords, worksIn } from './model.ts'
+import { MoreFold } from './MoreFold.tsx'
 import { topicState } from './roster.ts'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -41,9 +40,7 @@ import { moreAttention, type AgentWorkbenchData } from './workbench.ts'
 
 const COPY = defineCopy(
   {
-    more: '更多',
     missed: (count: number) => `错过 ${formatNumber(count)} 次`,
-    unverified: (count: number) => `${formatNumber(count)} 条送达待核对`,
     schedulesCount: (count: number) => `${formatNumber(count)} 个定时任务`,
     otherCount: (count: number) => `${formatNumber(count)} 个其他对话`,
     settings: '设置',
@@ -76,9 +73,7 @@ const COPY = defineCopy(
     prepareTask: '派活',
   },
   {
-    more: 'More',
     missed: (count: number) => plural(count, { one: '{n} missed run', other: '{n} missed runs' }),
-    unverified: (count: number) => plural(count, { one: '{n} delivery to check', other: '{n} deliveries to check' }),
     schedulesCount: (count: number) => plural(count, { one: '{n} schedule', other: '{n} schedules' }),
     otherCount: (count: number) => plural(count, { one: '{n} other chat', other: '{n} other chats' }),
     settings: 'Settings',
@@ -462,7 +457,10 @@ export function HomeMore({
   const [open, setOpen] = useAutoFold(missed > 0 || unverified > 0 || unanswered)
   const schedulesOn = shell.catalog?.features?.automations === true && (!agent?.workComputer || data.schedules.length > 0)
   const limited = builtinOnly(agent, harness)
-  const warning = [missed > 0 ? COPY.missed(missed) : unverified > 0 && COPY.unverified(unverified), limited && COPY.bgBuiltinOnly]
+  const warning = [
+    missed > 0 ? COPY.missed(missed) : unverified > 0 && AGENT_SPACE_COPY.unverified(unverified),
+    limited && COPY.bgBuiltinOnly,
+  ]
     .filter(Boolean)
     .join(' · ')
   const summary = [
@@ -472,74 +470,48 @@ export function HomeMore({
     .filter(Boolean)
     .join(' · ')
   return (
-    <section className="agent-wb-more" aria-label={COPY.more} data-group="more">
-      <FoldHeader
-        open={open}
-        onOpenChange={setOpen}
-        meta={
-          open ? undefined : warning ? (
-            <span className="agent-fold-warn" data-lock={limited ? '' : undefined}>
-              {warning}
-            </span>
-          ) : (
-            summary || undefined
-          )
-        }>
-        {COPY.more}
-      </FoldHeader>
-      <Collapse open={open} onReveal={() => setOpen(true)}>
-        <div className="agent-wb-more-body">
-          <div className="agent-wb-split">
-            {lastReply && (
-              <Card
-                icon={MessageGlyph}
-                title={COPY.lastReply}
-                action={
-                  <Button size="xs" variant="ghost" onClick={onContinue}>
-                    {AGENT_SPACE_COPY.continueChat}
-                  </Button>
-                }>
-                <div className="agent-wb-last-reply">
-                  {lastReply.title && lastReply.title !== lastReply.text && (
-                    <strong>
-                      <VisibleText text={lastReply.title} />
-                    </strong>
-                  )}
-                  <p>
-                    <VisibleText text={lastReply.text} />
-                  </p>
-                  <time dateTime={lastReply.at}>{whenWords(lastReply.at, now)}</time>
-                </div>
-              </Card>
-            )}
-            {schedulesOn && (
-              <SchedulesCard
-                shell={shell}
-                owner={owner}
-                agent={agent}
-                data={data}
-                writes={writes}
-                canRun={canRun}
-                unreachable={unreachable}
-              />
-            )}
-            {otherTopics.length > 0 && (
-              <Card icon={HistoryGlyph} title={COPY.otherTopics} count={otherTopics.length}>
-                <ul className="work-overview-list">
-                  {otherTopics.slice(0, 6).map(task => (
-                    <li key={task.id}>
-                      <TopicItemRow shell={shell} task={task} frozen={frozen} />
-                    </li>
-                  ))}
-                </ul>
-              </Card>
-            )}
-            {presets}
-          </div>
-          <ExternalMessages key={owner} shell={shell} owner={owner} />
-          <Powers shell={shell} owner={owner} agent={agent} harness={harness} />
-        </div>
-      </Collapse>
-    </section>
+    <MoreFold open={open} onOpenChange={setOpen} warning={warning} lock={limited} summary={summary}>
+      <div className="agent-wb-split">
+        {lastReply && (
+          <Card
+            icon={MessageGlyph}
+            title={COPY.lastReply}
+            action={
+              <Button size="xs" variant="ghost" onClick={onContinue}>
+                {AGENT_SPACE_COPY.continueChat}
+              </Button>
+            }>
+            <div className="agent-wb-last-reply">
+              {lastReply.title && lastReply.title !== lastReply.text && (
+                <strong>
+                  <VisibleText text={lastReply.title} />
+                </strong>
+              )}
+              <p>
+                <VisibleText text={lastReply.text} />
+              </p>
+              <time dateTime={lastReply.at}>{whenWords(lastReply.at, now)}</time>
+            </div>
+          </Card>
+        )}
+        {schedulesOn && (
+          <SchedulesCard shell={shell} owner={owner} agent={agent} data={data} writes={writes} canRun={canRun} unreachable={unreachable} />
+        )}
+        {otherTopics.length > 0 && (
+          <Card icon={HistoryGlyph} title={COPY.otherTopics} count={otherTopics.length}>
+            <ul className="work-overview-list">
+              {otherTopics.slice(0, 6).map(task => (
+                <li key={task.id}>
+                  <TopicItemRow shell={shell} task={task} frozen={frozen} />
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+        {presets}
+      </div>
+      <ExternalMessages key={owner} shell={shell} owner={owner} />
+      <Powers shell={shell} owner={owner} agent={agent} harness={harness} />
+    </MoreFold>
   )
 }

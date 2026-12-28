@@ -302,7 +302,7 @@ export async function openFromSidebarMore(page: Page, name: '插件市场' | '�
   await menu.waitFor({ state: 'hidden' })
 }
 
-/** Opens 「更多」 at the end of an Agent's 主页, unless something in it already opened it. */
+/** Opens 「更多」 at the end of an Agent's 主页, or of the overview, unless something in it already opened it. */
 export async function openHomeMore(workbench: Locator): Promise<void> {
   const fold = workbench.locator('[data-group="more"] > .ui-fold-header')
   await fold.waitFor()

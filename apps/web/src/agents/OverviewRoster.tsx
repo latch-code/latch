@@ -8,31 +8,21 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
 const COPY = defineCopy(
   {
-    focus: '接着聊',
-    drafts: '对话草稿',
     all: (n: number) => `全部 Agent · ${formatNumber(n)}`,
     less: '收起名单',
-    reply: '上次回复',
-    topic: '对话',
     unsent: '首条消息还没发出',
     search: '查找 Agent',
     hint: '搜全部名字、做什么、对话或电脑',
     none: '没有匹配的 Agent。换个关键词或清空搜索。',
-    chat: '对话',
     home: '主页',
   },
   {
-    focus: 'Continue chatting',
-    drafts: 'Chat drafts',
     all: (n: number) => `All Agents · ${formatNumber(n)}`,
     less: 'Collapse list',
-    reply: 'Last reply',
-    topic: 'Chat',
     unsent: 'First message not sent',
     search: 'Find an Agent',
     hint: 'All Agents · Name, what it does, chat or computer',
     none: 'No matches. Try another term or clear the search.',
-    chat: 'Chat',
     home: 'Home',
   },
 )
@@ -50,47 +40,42 @@ export interface OverviewEntry {
   draft?: boolean
   firstDraft?: boolean
   status?: ReactNode
-  waiting: boolean
   chat: () => void
   home: () => void
 }
 
 /** Return the matching hint as well, so a match on a role hidden behind the topic is understandable. */
 function matched(entry: OverviewEntry, term: string) {
-  if (!term || rosterSearchTerm(entry.name).includes(term))
-    return entry.firstDraft ? COPY.unsent : entry.topic || entry.duty || entry.computer || ''
-  if (entry.computer && rosterSearchTerm(entry.computer).includes(term)) return entry.topic || entry.computer
+  if (!term) return entry.firstDraft ? COPY.unsent : entry.reply || entry.topic || entry.duty || ''
+  if (rosterSearchTerm(entry.name).includes(term)) return entry.firstDraft ? COPY.unsent : entry.topic || entry.duty || ''
+  if (entry.computer && rosterSearchTerm(entry.computer).includes(term)) return entry.topic || ''
   return [entry.topic, entry.duty].find(text => text && rosterSearchTerm(text).includes(term))
 }
 
-export function OverviewRoster({ entries, busy, label }: { entries: OverviewEntry[]; busy: boolean; label: string }) {
+/** Unsent words come first, then the chat they were last in. The rest keep the roster's order. */
+const rank = (entry: OverviewEntry) => (entry.draft ? 0 : entry.recentTime ? 1 : 2)
+
+/** Every Agent once, a line each: the line opens its chat and the button after it its 主页. Search spans the whole list. */
+export function OverviewRoster({ entries, label }: { entries: readonly OverviewEntry[]; label: string }) {
   const [expanded, setExpanded] = useState(false)
   const [query, setQuery] = useState('')
   const id = useId()
   const term = rosterSearchTerm(query)
-  // The sidebar already lists every chat. Keep the work in progress here and let search span the whole roster.
-  const unfinished = entries.filter(entry => entry.draft)
-  const recent = entries.find(entry => entry.recentTime)
-  if (recent && !recent.draft) unfinished.push(recent)
-  const summarize = busy || unfinished.length > 0 || entries.length > OVERVIEW_ROWS
-  const canFold = summarize && unfinished.length < entries.length
-  const focused = !term && !expanded && summarize
-  const visible = focused ? unfinished : entries
-  const results = visible.flatMap(entry => {
+  const ordered = entries.toSorted((a, b) => rank(a) - rank(b))
+  // A draft nobody can see is a draft forgotten.
+  const short = Math.max(OVERVIEW_ROWS, entries.filter(entry => entry.draft).length)
+  const canFold = entries.length > short
+  const results = (term || expanded ? ordered : ordered.slice(0, short)).flatMap(entry => {
     const line = matched(entry, term)
     return line === undefined ? [] : [{ entry, line }]
   })
   const { search, results: list, navigateResults } = useRosterKeys('.agent-overview-chat', term, results.length)
-  const searchable = entries.length > OVERVIEW_ROWS || !!query
   return (
-    <section className="agents-home-roster" aria-label={label} data-focused={focused && unfinished.length ? '' : undefined}>
+    <section className="agents-home-roster" aria-label={label}>
       <header className="agent-roster-heading">
-        {(!focused || !!unfinished.length) && (
-          <h3>
-            {!focused ? label : unfinished.every(entry => entry.draft) ? COPY.drafts : COPY.focus}{' '}
-            {results.length > 1 && <Count value={results.length} />}
-          </h3>
-        )}
+        <h3>
+          {label} {term && results.length > 0 && <Count value={results.length} />}
+        </h3>
         {canFold && !term && (
           <Button
             variant="ghost"
@@ -103,7 +88,7 @@ export function OverviewRoster({ entries, busy, label }: { entries: OverviewEntr
             <Icon icon={expanded ? ChevronDownGlyph : ChevronRightGlyph} size={14} />
           </Button>
         )}
-        {searchable && (
+        {(entries.length > OVERVIEW_ROWS || !!query) && (
           <SearchField
             ref={search}
             className="agent-directory-find"
@@ -122,76 +107,40 @@ export function OverviewRoster({ entries, busy, label }: { entries: OverviewEntr
         </p>
       )}
       <ul id={id} className="agents-roster-cards" ref={list} onKeyDown={navigateResults}>
-        {results.map(({ entry, line }) => (
-          <li
-            className="agent-overview-card"
-            key={(entry.remote ? 'remote:' : 'local:') + entry.id}
-            data-resume={focused && entry.recentTime ? '' : undefined}
-            data-overview-agent={entry.remote ? undefined : entry.id}
-            data-overview-remote-agent={entry.remote ? entry.id : undefined}>
-            <div
-              className="agent-overview-main"
-              role={entry.recentTime ? 'region' : undefined}
-              aria-label={entry.recentTime ? AGENT_SPACE_COPY.recentChat : undefined}>
+        {results.map(({ entry, line }) => {
+          const key = (entry.remote ? 'remote:' : 'local:') + entry.id
+          return (
+            <li
+              className="agent-overview-card"
+              key={key}
+              data-resume={entry.recentTime ? '' : undefined}
+              data-overview-agent={entry.remote ? undefined : entry.id}
+              data-overview-remote-agent={entry.remote ? entry.id : undefined}>
               <button type="button" className="agent-overview-chat" onClick={entry.chat}>
                 {entry.avatar}
-                <span className="agent-overview-card-info">
-                  <span className="agent-overview-byline">
-                    <strong id={`${id}-${entry.remote ? 'remote' : 'local'}-${entry.id}`} className="agent-overview-card-name">
-                      <VisibleText text={entry.name} />
-                    </strong>
-                    {entry.recentTime && <span className="agent-overview-time">{entry.recentTime}</span>}
+                <strong id={`${id}-${key}`} className="agent-overview-card-name">
+                  <VisibleText text={entry.name} />
+                </strong>
+                {entry.computer && (
+                  <span className="agents-home-computer-chip">
+                    <VisibleText text={entry.computer} />
                   </span>
-                  {focused && entry.reply && entry.reply !== line && (
-                    <span className="agent-overview-reply">
-                      <span>{COPY.reply} · </span>
-                      <span>
-                        <VisibleText text={entry.reply} />
-                      </span>
-                    </span>
-                  )}
-                  {line && (
-                    <span className="agent-overview-card-duty">
-                      {focused && entry.reply && entry.reply !== line && <span>{COPY.topic} · </span>}
-                      {entry.computer && entry.computer !== line && (
-                        <span>
-                          <VisibleText text={entry.computer} /> ·{' '}
-                        </span>
-                      )}
-                      <span className="agent-overview-topic">
-                        <VisibleText text={line} />
-                      </span>
-                    </span>
-                  )}
-                </span>
+                )}
+                <span className="agent-overview-topic">{line && <VisibleText text={line} />}</span>
                 {entry.status}
-                <span className="agent-overview-link" data-draft={entry.draft ? '' : undefined}>
-                  {entry.draft && <Icon icon={EditGlyph} size={14} />}
-                  {entry.draft ? AGENT_SPACE_COPY.continueDraft : entry.recentTime ? AGENT_SPACE_COPY.continueChat : COPY.chat}
-                  {!entry.draft && <Icon icon={ChevronRightGlyph} size={14} />}
-                </span>
+                {entry.draft ? (
+                  <span className="agent-overview-link" data-draft="">
+                    <Icon icon={EditGlyph} size={14} />
+                    {AGENT_SPACE_COPY.continueDraft}
+                  </span>
+                ) : (
+                  entry.recentTime && <span className="agent-overview-time">{entry.recentTime}</span>
+                )}
               </button>
-            </div>
-            {focused && !entry.waiting ? (
-              <IconButton
-                aria-describedby={`${id}-${entry.remote ? 'remote' : 'local'}-${entry.id}`}
-                size="sm"
-                icon={OverviewGlyph}
-                label={COPY.home}
-                onClick={entry.home}
-              />
-            ) : (
-              <Button
-                aria-describedby={`${id}-${entry.remote ? 'remote' : 'local'}-${entry.id}`}
-                size="sm"
-                variant={entry.waiting ? 'outline' : 'ghost'}
-                icon={OverviewGlyph}
-                onClick={entry.home}>
-                {COPY.home}
-              </Button>
-            )}
-          </li>
-        ))}
+              <IconButton aria-describedby={`${id}-${key}`} size="sm" icon={OverviewGlyph} label={COPY.home} onClick={entry.home} />
+            </li>
+          )
+        })}
       </ul>
     </section>
   )

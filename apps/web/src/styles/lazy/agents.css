@@ -3039,13 +3039,6 @@
     gap: var(--sp-8);
     max-width: 100%;
   }
-  .agents-first-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-8);
-    margin-top: var(--sp-4);
-  }
   .agents-first-task > .ui-button {
     margin-top: var(--sp-4);
   }
@@ -3260,10 +3253,6 @@
   }
   .agents-root.agents-home-content {
     display: flow-root;
-  }
-  .agents-home-content > .agents-root-topics {
-    width: 100%;
-    margin-block-start: var(--sp-16);
   }
   .agents-root .space-list {
     flex: none;
@@ -4862,11 +4851,27 @@
     color: var(--ink);
     font-weight: 600;
   }
+  .agent-wb-more > .ui-fold-header > .ui-fold-label {
+    flex: 1 0 auto;
+  }
+  .agent-wb-more > .ui-fold-header > .ui-fold-meta {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .agent-wb-more-body {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-20);
     padding-top: var(--sp-12);
+  }
+  .agent-wb-more-body > .ui-button {
+    justify-content: flex-start;
+  }
+  .agents-home-compact .agent-wb-more {
+    margin-inline: var(--sp-12);
   }
   .agent-wb-last-reply {
     display: grid;

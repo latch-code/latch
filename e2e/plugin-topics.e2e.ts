@@ -70,10 +70,12 @@ it('shows a receive-only external conversation on the Agents overview as soon as
     })
     const incoming = page.getByRole('region', { name: '外部消息', exact: true })
     const topic = incoming.getByRole('button', { name: /飞书私聊 · 周会纪要/u })
-    await topic.waitFor()
     const home = page.locator('.agents-home')
+    // Work that runs is said above the fold, wherever it came from; the fold keeps every outside message.
     await home.getByText('1 项进行中', { exact: true }).waitFor()
-    expect(await home.getByText(title, { exact: true }).count()).toBe(1)
+    await home.getByRole('region', { name: '正在做', exact: true }).getByText(title, { exact: true }).waitFor()
+    await openHomeMore(home)
+    await topic.waitFor()
     const running = topic.getByText('运行中', { exact: true })
     await running.waitFor()
     await mkdir('test-results/plugin-topics', { recursive: true })
@@ -227,6 +229,7 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     await connected(page)
     await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
     await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
+    await openHomeMore(page.locator('.agents-home'))
     const topic = page.getByRole('region', { name: '飞书对话', exact: true }).getByRole('button', { name: /编辑组/u })
     await topic.getByText(/^回复 · 交接已确认/u).waitFor()
     expect(await topic.count()).toBe(1)
@@ -343,6 +346,7 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     expect(await page.locator('.external-conversation:visible').count()).toBe(0)
     expect(sent).toEqual([answer])
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    await openHomeMore(page.locator('.agents-home'))
     await topic.getByText('2 个话题', { exact: true }).waitFor()
 
     // Deletion on another device must retire even a warm inbox, without losing the original receipt.

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { storageScope, type HostRef } from '../core/apiHost.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -124,18 +125,26 @@ export function keepSwitchFocus(before: Element | null): (() => void) | undefine
   }
 }
 
-/** An inactive Agent page and other computers can stay mounted. Focus only this shell's visible overview editor. */
+/**
+ * An inactive Agent page and other computers can stay mounted. Focus only this shell's overview editor, and open the
+ * fold it waits in the way the browser's find does.
+ */
 export function focusOverviewDraft(frame: HTMLElement | null): boolean {
   if (!frame) return false
+  const shut = (input: Element) => input.closest('[hidden="until-found"]')
   const field = [...frame.querySelectorAll<HTMLTextAreaElement>('.agents-page[data-view="home"] textarea[data-agent-overview-draft]')].find(
-    input =>
-      input.closest('.app-shell') === frame
-      && !input.closest('[inert], [hidden], [aria-hidden="true"]')
-      && !input.matches(':disabled')
-      && !input.readOnly
-      && input.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+    input => {
+      if (input.closest('.app-shell') !== frame || input.matches(':disabled') || input.readOnly) return false
+      const shown = shut(input)?.parentElement ?? input
+      return (
+        !shown.closest('[inert], [hidden], [aria-hidden="true"]')
+        && shown.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      )
+    },
   )
   if (!field) return false
+  const fold = shut(field)
+  if (fold) flushSync(() => fold.dispatchEvent(new Event('beforematch')))
   field.focus()
   return field.ownerDocument.activeElement === field
 }
