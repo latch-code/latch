@@ -855,26 +855,75 @@
   .pj-group[data-group='running'] .pj-card-icon::after {
     background: var(--work-running);
   }
-  .pj-detail-top {
-    padding: var(--sp-8) var(--sp-12) 0;
+  .pj-detail-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-10);
+    padding: var(--sp-10) var(--sp-16);
+    border-bottom: 1px solid var(--line);
     flex: none;
-    gap: var(--sp-4);
+    min-width: 0;
+  }
+  .pj-detail-top {
+    margin-inline-start: calc(-1 * var(--bleed));
+    flex: none;
+    gap: var(--sp-6);
   }
   .pj-detail-top > :first-child {
     margin-right: auto;
   }
-  .pj-detail h3 {
-    margin: var(--sp-12) var(--sp-16);
-    font-size: var(--fs-heading);
-    font-weight: 600;
+  .pj-detail-title {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    min-width: 0;
   }
-  .pj-detail > .pj-tabs {
-    margin: 0 var(--sp-16) var(--sp-8);
+  .pj-detail h3 {
+    margin: 0;
+    font-size: var(--fs-heading);
+    line-height: var(--lh-heading);
+    font-weight: 600;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .pj-detail-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-4) var(--sp-10);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    min-width: 0;
+  }
+  .pj-detail-fact {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .pj-detail-fact > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pj-detail-fact > svg {
     flex: none;
+  }
+  .pj-detail-head > .pj-tabs {
+    flex: none;
+  }
+  .pj-detail > .pj-list {
+    padding-top: var(--sp-16);
+    gap: var(--sp-16);
   }
   .pj-session-list,
   .pj-many-sessions {
-    margin: 0 var(--sp-16) var(--sp-12);
+    margin: 0;
     flex: none;
     min-width: 0;
   }
@@ -963,7 +1012,6 @@
       min-height: 44px;
     }
   }
-  .pj-git,
   .pj-files {
     border-top: 1px solid var(--line);
   }
@@ -1012,11 +1060,67 @@
     padding: var(--sp-8) var(--sp-12);
     margin: 0;
   }
+  .pj-excerpt {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-10);
+    padding: var(--sp-12) var(--sp-16);
+    border-radius: var(--r-12);
+    border: 1px solid var(--line);
+    background: var(--raised);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .pj-excerpt[data-error] {
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .pj-excerpt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-4) var(--sp-8);
+    min-width: 0;
+  }
   .pj-excerpt h4 {
     font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
     color: var(--muted);
     font-weight: 500;
-    margin: 0 0 var(--sp-8);
+    margin: 0;
+  }
+  .pj-excerpt .ui-status-word[data-tone='running'] > .ui-status-word-glyph {
+    color: var(--work-running);
+  }
+  .pj-excerpt .message-text {
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui-para);
+  }
+  .pj-excerpt-step {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+    font-variant-numeric: tabular-nums;
+  }
+  .pj-excerpt-empty {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui-para);
+  }
+  .pj-item-section,
+  .pj-item-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-12);
+    min-width: 0;
+  }
+  .pj-item-section {
+    padding-top: var(--sp-16);
+    border-top: 1px solid var(--line);
   }
   .pj-empty,
   .pj-welcome {
@@ -1571,6 +1675,7 @@
     .pj-panel-head {
       padding-inline: var(--sp-8);
     }
+    .pj-detail-head,
     .pj-list {
       padding-inline: var(--sp-12);
     }
@@ -1778,6 +1883,12 @@
       scrollbar-gutter: auto;
       gap: var(--sp-8);
     }
+    .pj-detail > .pj-list {
+      gap: var(--sp-12);
+    }
+    .pj-detail-head {
+      padding-inline: var(--sp-12);
+    }
     .pj-group-label {
       height: 44px;
       margin-block: calc(-1 * var(--sp-4));
@@ -1788,6 +1899,7 @@
     .pj-visit .ui-button,
     .pj-card > .ui-button,
     .pj-detail-top .ui-button,
+    .pj-detail .pj-actions .ui-button,
     .pj-git .delivery-line[data-lock] .ui-button,
     .pj-git .delivery-sync .ui-button,
     .pj-git .delivery-foot .ui-button {
