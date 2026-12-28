@@ -16,7 +16,7 @@ import type {
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
@@ -47,7 +47,7 @@ async function openConversation(page: Page, width: number, name = '资讯') {
     await page.getByRole('button', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
     await page.getByRole('list', { name: '我的 Agent', exact: true }).getByRole('button', { name: agent }).first().click()
   } else {
-    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+    await showSidebarSpace(page, 'Agent 与聊天室')
     await page.getByRole('navigation', { name: '我的 Agent', exact: true }).getByRole('button', { name: agent }).first().click()
   }
   await page.locator('.agent-frame').first().waitFor()
