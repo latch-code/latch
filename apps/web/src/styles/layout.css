@@ -211,8 +211,9 @@ body {
     opacity: 0;
   }
 }
+/* With another computer on stage, the page this Mac keeps under it says nothing about the list. */
 @media (max-width: 1023.98px) {
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace']) .sidebar {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-remote-stage]) .sidebar {
     visibility: hidden;
     opacity: 0;
   }
@@ -348,6 +349,9 @@ body {
   /* The page writes these: where the stage starts, how high an SSH dock stands, how far this Mac's lead reaches. */
   --stage-left: 0px;
   --stage-dock: 0px;
+  /* The frame the rail layout draws around the stage (work-rail.css): the ground beside and below it, and over it. */
+  --stage-gutter: 0px;
+  --stage-top: 0px;
   --frame-lead: 0px;
   position: relative;
   isolation: isolate;
@@ -364,7 +368,8 @@ body {
   --frame-lead-inset: max(0px, calc(var(--frame-lead) - var(--stage-left)));
   position: absolute;
   z-index: 4;
-  inset: 0 0 calc(var(--workbench-connection-height, 0px) + var(--stage-dock)) var(--stage-left);
+  inset: var(--stage-top) var(--stage-gutter) calc(var(--workbench-connection-height, 0px) + var(--stage-gutter) + var(--stage-dock))
+    var(--stage-left);
   height: auto;
   transition:
     left var(--m-panel) var(--e-panel),
@@ -384,10 +389,6 @@ body {
 }
 .app-shell[data-remote-stage] > .titlebar > .titlebar-lead {
   pointer-events: auto;
-}
-/* The handle stays grabbable beside the stage: inside the sidebar's edge, over the stage's. */
-.app-shell[data-remote-stage] .sidebar-resize {
-  left: max(0px, calc(var(--sidebar-width) - 5px));
 }
 /* Where the window's own bell stands in the row of the computer on stage. */
 .titlebar-frame-slot {

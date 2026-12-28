@@ -711,7 +711,13 @@ export function useShellLayout({
   const sidebarColumn = !layer && (viewport === 'laptop' || viewport === 'desktop')
   const workbenchRail = sidebarColumn && !preferences.classicNavigation
   const railWidth = workbenchRail ? 50 : 0
-  const windowWidth = useWindowWidth() - (workbenchRail && !remoteStageActive && !board ? 8 : 0)
+  /** The window has the rail, whichever computer's workbench this is; a layer draws none of its own. */
+  const windowRail = layer ? frame?.rail === true : workbenchRail
+  /** What the window's frame leaves beside and below the stage (`--stage-gutter`). 看板 has no frame. */
+  const stageGutter = windowRail && (layer || !board) ? 8 : 0
+  /** The page that shapes the window's own parts. What this Mac keeps under another computer's workbench does not. */
+  const frameEntry = remoteStageActive ? 'sessions' : route.entry
+  const windowWidth = useWindowWidth() - stageGutter
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
   const [sidebarDrag, setSidebarDrag] = useState<{ collapsed: boolean } | null>(null)
@@ -1373,7 +1379,7 @@ export function useShellLayout({
     inertWhenOpen: [
       { ref: main, base: route.entry !== 'sessions' || route.start === true || board },
       { ref: titlebar, base: false },
-      { ref: tabletRail, base: (route.entry !== 'sessions' && !marketplace) || board },
+      { ref: tabletRail, base: (frameEntry !== 'sessions' && !marketplace) || board },
       { ref: terminalDock, base: !terminalOpen || board || marketplace },
       { ref: marketFocus, base: !marketplace },
     ],
@@ -2987,7 +2993,7 @@ export function useShellLayout({
     }
     if (board) return
     if (!drawerMode) setSidebarShut(!sidebarCollapsed)
-    else if (route.entry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
+    else if (frameEntry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
   }
   // The window has one notification list, this Mac's own and what the connected computers report. This Mac's shell
   // builds it; a layer's title row shows that same list (`frameShell`).
@@ -3102,6 +3108,7 @@ export function useShellLayout({
       ...(computerFocus ? { computerFocus } : {}),
       stageLeft: panelLeft,
       sidebarResizing: frameResizing,
+      rail: workbenchRail,
       setStageColumn,
       sidebarShut: frameShut,
       toggleSidebar: frameSidebar,
@@ -3121,6 +3128,7 @@ export function useShellLayout({
     session.markNotificationRead,
     panelLeft,
     frameResizing,
+    workbenchRail,
     frameShut,
     frameSidebar,
     frameSettings,
@@ -4976,6 +4984,9 @@ export function useShellLayout({
     returnToLocalStage,
     sidebarColumn,
     workbenchRail,
+    windowRail,
+    stageGutter,
+    frameEntry,
     railWidth,
     sidebarToggle,
     tabletRail,
@@ -5257,6 +5268,7 @@ export function useShellLayout({
     marketplaceBackInPage: !sidebarColumn || marketOrigin !== null,
     canAddPlugins,
     marketplace,
+    givenWay,
     marketFocus,
     marketplacePath: marketplace && canBrowseMarketplace ? marketplaceUrl(location.href, true) : undefined,
     marketplaceOverHome: marketplace && underMarket.entry === 'sessions' && underMarket.start === true && !keepBoard,

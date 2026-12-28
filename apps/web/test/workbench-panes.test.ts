@@ -37,8 +37,8 @@ it('keeps the same places beside the bell in a session, on the start page and in
     }),
   )
   expect(agentHome).toEqual({ terminal: false, terminalPlace: true, right: true, rightPlace: false })
-  // A device without a terminal has no toggle to keep a place for; 看板 and a phone have neither.
-  expect(taken({ canTerminal: false, terminalTarget: undefined })).toEqual([false, true])
+  // So does a computer without a terminal, or the bell would move between two computers. 看板 and a phone have neither.
+  expect(taken({ canTerminal: false, terminalTarget: undefined })).toEqual(session)
   expect(taken({ board: true, canTerminal: false })).toEqual([false, false])
   expect(taken({ phone: true, canTerminal: false })).toEqual([false, false])
 })

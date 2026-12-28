@@ -75,7 +75,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
       ref={tabletRail}
       className="workbench-tablet-rail"
       aria-label={COPY.nav}
-      inert={(route.entry !== 'sessions' && !marketplace) || board || undefined}>
+      inert={(shell.frameEntry !== 'sessions' && !marketplace) || board || undefined}>
       <span className="workbench-rail-brand">
         <BrandMark size={24} />
       </span>

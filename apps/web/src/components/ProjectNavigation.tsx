@@ -237,7 +237,7 @@ export function ProjectGroupHeading(props: HeadingProps) {
   return (
     <ProjectHeading
       {...props}
-      selected={active === props.project.id && !props.pinnedProject && (!!props.folded || tree?.governance !== active)}
+      selected={!tree?.offStage && active === props.project.id && !props.pinnedProject && (!!props.folded || tree?.governance !== active)}
       openProject={tree?.open}
       createRoom={tree?.createRoom}
       settings={tree?.settings ?? false}
@@ -552,7 +552,11 @@ export function ProjectFacets({
       {caption && <div className="project-section-caption">{rail ? COPY.direct : COPY.personal}</div>}
       {resume && <ParkedProjectDraft id={id} />}
       {drafting && onNewIn && (
-        <button className="project-child project-draft" type="button" aria-current="page" onClick={() => onNewIn(id)}>
+        <button
+          className="project-child project-draft"
+          type="button"
+          aria-current={tree.offStage ? undefined : 'page'}
+          onClick={() => onNewIn(id)}>
           <SquarePen size={14} aria-hidden="true" />
           <span>{COPY.draft}</span>
         </button>

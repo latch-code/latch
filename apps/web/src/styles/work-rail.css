@@ -1,17 +1,22 @@
+/* The window frames its stage, whichever computer's workbench stands there: a change of computer moves no edge. */
+.shell-stack[data-rail] {
+  --stage-gutter: var(--sp-8);
+  --stage-top: var(--stage-gutter);
+}
+.shell-stack[data-rail][data-lights] {
+  --stage-top: 0px;
+}
 /* The rail lives inside the existing sidebar track. Its width never animates with the list. */
 .v3-frame {
   --rail-size: 50px;
-  --stage-gutter: var(--sp-8);
 }
-.v3-frame:not([data-view='board'], [data-remote-stage]) {
-  padding-block-start: var(--stage-gutter);
+.v3-frame:not([data-view='board']) {
+  padding-block-start: var(--stage-top);
   padding-block-end: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter));
   padding-inline-end: var(--stage-gutter);
 }
-.v3-frame[data-lights]:not([data-view='board'], [data-remote-stage]) {
-  padding-block-start: 0;
-}
-.v3-frame:not([data-view='board'], [data-remote-stage])::after {
+/* Last in this shell and over the stage of another computer (z 4), so it cuts that one's corners too. */
+.v3-frame:not([data-view='board'])::after {
   content: '';
   position: absolute;
   inset: var(--stage-gutter) var(--stage-gutter) calc(var(--workbench-connection-height, 0px) + var(--stage-gutter)) var(--sidebar-width);
@@ -21,10 +26,10 @@
   border-radius: var(--r-12);
   box-shadow: 0 0 0 var(--stage-gutter) var(--sidebar);
 }
-.v3-frame[data-lights][data-sidebar='collapsed']:not([data-view='board'], [data-remote-stage])::after {
+.v3-frame[data-lights][data-sidebar='collapsed']:not([data-view='board'])::after {
   top: calc(var(--lights-line, 27px) * 2);
 }
-.v3-frame[data-inspector='open']:not([data-view='board'], [data-remote-stage], [data-quick-chat]) > .inspector-resize {
+.v3-frame[data-inspector='open']:not([data-view='board'], [data-quick-chat]) > .inspector-resize {
   right: calc(var(--inspector-width) + var(--stage-gutter) - 3px);
 }
 .v3-frame[data-quick-chat]::after {
@@ -35,9 +40,6 @@
   flex-direction: row;
   box-shadow: none;
   visibility: visible;
-}
-.v3-frame[data-remote-stage]:not([data-view='board'], [data-sidebar='collapsed']) > .sidebar {
-  box-shadow: inset -1px 0 var(--line);
 }
 /* The rail and the list are one ground: a selected row is a flat fill one step above hover, never a raised card. */
 .v3-frame > .sidebar {
@@ -103,6 +105,10 @@
 }
 .v3-frame .titlebar[data-shut]:not([data-lights]) .titlebar-lead {
   padding-inline-start: calc(var(--rail-size) + var(--sp-10));
+}
+/* Beside the rail this lead holds nothing of its own: it only steps past this Mac's, whose end padding is in that width. */
+.shell-stack[data-rail] .titlebar[data-embedded] .titlebar-lead {
+  padding-inline-end: 0;
 }
 .v3-frame .titlebar[data-shut] .titlebar-lead > .brand-mark {
   position: absolute;
@@ -431,13 +437,17 @@
 }
 /*
  * Only transform the list. Interpolating the grid would reflow the full conversation on each animation frame, and so
- * would sliding the stage under its title row: the column, the stage and its head land in the same frame.
+ * would sliding the stage under its title row: the column, the stage and its head land in the same frame, for this Mac's
+ * workbench and for another computer's.
  */
-.v3-frame[data-sidebar-toggled],
-.v3-frame[data-sidebar-toggled] :is(.titlebar-lead, .sidebar-resize, .inspector-column, .inspector-resize),
-.v3-frame[data-sidebar-toggled] > .titlebar:not([data-embedded])::before,
-.v3-frame[data-sidebar-toggled] > :is(.workspace, .workbench-home, .agents-page),
-.v3-frame[data-sidebar-toggled] > .workspace > .workspace-view > .topbar {
+.shell-stack[data-rail] > .app-shell[data-embedded-stage] {
+  transition: grid-template-columns var(--m-panel) var(--e-panel);
+}
+.shell-stack[data-rail] > .app-shell[data-sidebar-toggled],
+.shell-stack[data-rail] > [data-sidebar-toggled] :is(.titlebar-lead, .sidebar-resize, .inspector-column, .inspector-resize),
+.shell-stack[data-rail] > [data-sidebar-toggled] > .titlebar:not([data-embedded])::before,
+.shell-stack[data-rail] > [data-sidebar-toggled] > :is(.workspace, .workbench-home, .agents-page),
+.shell-stack[data-rail] > [data-sidebar-toggled] > .workspace > .workspace-view > .topbar {
   transition: none;
 }
 /* The list comes back in a short step, not across the column it already fills. */
@@ -451,7 +461,7 @@
 .pj-room-entry {
   display: contents;
 }
-.v3-frame .pj-head {
+.shell-stack[data-rail] .pj-head {
   container: pj-title pj-heading / inline-size;
 }
 .pj-facets {
@@ -554,10 +564,10 @@
   }
 }
 
-.v3-frame .pl-strip > .ui-button {
+.shell-stack[data-rail] .pl-strip > .ui-button {
   display: none;
 }
-.v3-frame .pl-overview[data-compact] {
+.shell-stack[data-rail] .pl-overview[data-compact] {
   display: none;
 }
 .v3-frame .titlebar:not([data-board]) .titlebar-lead {

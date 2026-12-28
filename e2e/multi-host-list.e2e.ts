@@ -219,7 +219,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       const text = '先保留这份本机计划，回来继续。'
       await input.fill(text)
       const entry = page.locator('#session-navigation').getByRole('button', { name: '待你处理', exact: true })
-      const count = entry.locator('.work-inbox-count')
+      const count = entry.locator('.rail-count')
       const queue = page.locator('.work-inbox:visible')
       const list = queue.locator('.inbox-list button')
       const review = queue.locator('.inbox-preview')
@@ -600,10 +600,11 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         .locator('.app-shell[data-remote-stage] > .titlebar > .titlebar-lead')
         .evaluate(lead => lead.lastElementChild!.getBoundingClientRect().right)
       const nextStart = await page
-        .locator('.titlebar[data-embedded] .titlebar-lead button')
-        .first()
-        .evaluate(button => button.getBoundingClientRect().left)
+        .locator('.titlebar[data-embedded]')
+        .evaluate(row => Math.min(...[...row.querySelectorAll('button')].map(button => button.getBoundingClientRect().left)))
       expect(nextStart).toBeGreaterThanOrEqual(leadEnd)
+      // What the rail beside it already offers is not offered in B's row again.
+      expect(await page.locator('.titlebar[data-embedded] :is(.titlebar-lead, .titlebar-foot) button').count()).toBe(0)
       await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
       await settleShell(page)
       // 新会话 at the top of the list starts on the computer in front, and says so.

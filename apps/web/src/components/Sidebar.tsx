@@ -991,6 +991,7 @@ export const Sidebar = memo(function Sidebar({
   clearing,
   now,
   computerChip,
+  sshTools,
   computerFeedback,
   spaces,
   work,
@@ -1015,6 +1016,9 @@ export const Sidebar = memo(function Sidebar({
     railMoreRef?: import('react').RefObject<SidebarMoreHandle | null> | undefined
     /** The computer popover in the sidebar's head (`NavTop`'s `computer`). */
     computerChip?: ((computers: ComputersView | undefined) => ReactNode) | undefined
+    /** SSH tools put aside, each a way back to them. */
+    sshTools?: ReactNode
+    /** How going to another computer is going. It stands over the list's foot and takes no room from it. */
     computerFeedback?: ReactNode
     computersView?: ComputersView | undefined
     activeHostId?: string | undefined
@@ -1097,7 +1101,7 @@ export const Sidebar = memo(function Sidebar({
           externalMoreRef={railMoreRef}
         />
       )}
-      {computerFeedback}
+      {sshTools}
       <div className="sidebar-spaces">
         {agents && (
           <div
@@ -1160,6 +1164,7 @@ export const Sidebar = memo(function Sidebar({
           </FrozenSidebarPane>
         </div>
       </div>
+      {computerFeedback && <div className="computer-feedback-foot">{computerFeedback}</div>}
       {work && !workbenchRail && <SidebarTools links={links} hasSpaces={!!spaces} primary={inAgents ? agents.primary : null} />}
       {!workbenchRail && <SidebarFoot {...foot} connection={connection} />}
     </div>

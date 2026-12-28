@@ -607,7 +607,7 @@
 }
 
 @media (min-width: 768px) and (max-width: 1023.98px) {
-  .app-shell[data-entry='sessions'] .workbench-tablet-rail {
+  .app-shell:is([data-entry='sessions'], [data-remote-stage]) .workbench-tablet-rail {
     overflow-y: auto;
     scrollbar-width: none;
     gap: var(--sp-4);
