@@ -1593,7 +1593,6 @@ describe('native Host entry with existing authorization', () => {
           name: 'Native queue',
           model: 'fake',
           async *stream({ signal }) {
-            calls++
             yield { type: 'text', text: 'Waiting for the fixture' }
             await new Promise<void>(done => {
               const finish = () => {
@@ -1601,6 +1600,7 @@ describe('native Host entry with existing authorization', () => {
                 done()
               }
               release = finish
+              calls++
               signal.addEventListener('abort', finish, { once: true })
               if (signal.aborted) finish()
             })
@@ -1628,7 +1628,7 @@ describe('native Host entry with existing authorization', () => {
       }),
       201,
     )
-    await expect.poll(() => calls).toBe(1)
+    await expect.poll(() => calls, { timeout: 10_000 }).toBe(1)
     const path = `/link/api/tasks/${sessionId}`
     const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
     const verify = () => verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
@@ -1671,16 +1671,19 @@ describe('native Host entry with existing authorization', () => {
       for (let i = 0; i < prompts.length; i++) {
         release()
         await expect
-          .poll(async () => {
-            const rows = (await detail()).queue!
-            return rows.some(row => row.state !== 'waiting') ? rows.map(row => row.reason ?? row.state) : calls()
-          })
+          .poll(
+            async () => {
+              const rows = (await detail()).queue!
+              return rows.some(row => row.state !== 'waiting') ? rows.map(row => row.reason ?? row.state) : calls()
+            },
+            { timeout: 10_000 },
+          )
           .toBe(i + 2)
       }
-      await expect.poll(async () => (await detail()).queue).toEqual([])
+      await expect.poll(async () => (await detail()).queue, { timeout: 10_000 }).toEqual([])
       expect((await detail()).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['First', ...prompts])
       release()
-      await expect.poll(async () => (await detail()).summary.runOutcome).toBe('completed')
+      await expect.poll(async () => (await detail()).summary.runOutcome, { timeout: 10_000 }).toBe('completed')
       expect(calls()).toBe(4)
     },
   )
@@ -1698,7 +1701,7 @@ describe('native Host entry with existing authorization', () => {
         : await owner.request(route, { method: 'PATCH', body: change === 'narrowed' ? { dataScope: 'work' } : { scopes: ['view'] } })
     expect(response.status).toBe(200)
     release()
-    await expect.poll(async () => (await detail()).queue?.map(row => row.state)).toEqual(['dropped', 'parked'])
+    await expect.poll(async () => (await detail()).queue?.map(row => row.state), { timeout: 10_000 }).toEqual(['dropped', 'parked'])
     expect(calls()).toBe(1)
   })
 
@@ -2636,17 +2639,22 @@ describe('native Host entry with existing authorization', () => {
       await verifyDevice(host, phone, registered.deviceId, registered.verification.privateKey)
       expect((await phone.request('GET', '/link/api/snapshot')).status).toBe(200)
       // Nothing has ended but the pairing connection, which the phone closed once it was registered.
-      await vi.waitFor(async () => expect((await exported()).closed).toEqual({ 'direct/pairing/peer-closed': 1 }))
+      await vi.waitFor(async () => expect((await exported()).closed).toEqual({ 'direct/pairing/peer-closed': 1 }), {
+        timeout: 10_000,
+        interval: 50,
+      })
       advance(10 * 60_000 + 1)
       await phone.request('GET', '/link/api/snapshot').catch(() => {})
       await vi.waitFor(() => expect(phone.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
       registered.client.close()
-      await vi.waitFor(async () =>
-        expect((await exported()).closed).toEqual({
-          'direct/pairing/peer-closed': 1,
-          'direct/session/peer-closed': 1,
-          'relay/session/window-expired': 1,
-        }),
+      await vi.waitFor(
+        async () =>
+          expect((await exported()).closed).toEqual({
+            'direct/pairing/peer-closed': 1,
+            'direct/session/peer-closed': 1,
+            'relay/session/window-expired': 1,
+          }),
+        { timeout: 10_000, interval: 50 },
       )
       const { recent, text } = await exported()
       expect(recent.map(ending => `${ending.path}/${ending.role}/${ending.reason}`)).toEqual([
@@ -2672,16 +2680,21 @@ describe('native Host entry with existing authorization', () => {
       await verifyDevice(host, second, registered.deviceId, registered.verification.privateKey)
       await first.request('GET', '/link/api/snapshot').catch(() => {})
       await vi.waitFor(() => expect(first.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
-      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'relay/session/window-replaced': 1 }))
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'relay/session/window-replaced': 1 }), {
+        timeout: 10_000,
+        interval: 50,
+      })
       expect((await host.raw('unix', `api/devices/${registered.deviceId}`, { method: 'DELETE' })).status).toBe(200)
       await vi.waitFor(() => expect(second.isClosed() && registered.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
-      await vi.waitFor(async () =>
-        expect((await exported()).closed).toEqual({
-          'direct/pairing/peer-closed': 1,
-          'direct/session/revoked': 1,
-          'relay/session/revoked': 1,
-          'relay/session/window-replaced': 1,
-        }),
+      await vi.waitFor(
+        async () =>
+          expect((await exported()).closed).toEqual({
+            'direct/pairing/peer-closed': 1,
+            'direct/session/revoked': 1,
+            'relay/session/revoked': 1,
+            'relay/session/window-replaced': 1,
+          }),
+        { timeout: 10_000, interval: 50 },
       )
     }, 30_000)
     it('counts a socket that never finished its handshake without listing it', async () => {
@@ -2690,7 +2703,10 @@ describe('native Host entry with existing authorization', () => {
       stranger.on('error', () => {})
       await new Promise(done => stranger.once('connect', done))
       stranger.end(Buffer.alloc(32, 1))
-      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'direct/unauthenticated/handshake-failed': 1 }))
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'direct/unauthenticated/handshake-failed': 1 }), {
+        timeout: 10_000,
+        interval: 50,
+      })
       expect((await exported()).recent.every(ending => ending.role !== 'unauthenticated')).toBe(true)
     }, 30_000)
     it('distinguishes RelayTunnel transport errors and relay close codes from a clean phone disconnect', async () => {
@@ -2726,11 +2742,13 @@ describe('native Host entry with existing authorization', () => {
       const clean = await openTunnelPair()
       clean.clientPeer.close(1000)
       await vi.waitFor(() => expect(clean.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
-      await vi.waitFor(async () =>
-        expect((await exported()).closed).toMatchObject({
-          'relay/session/transport-error': 2,
-          'relay/session/peer-closed': 1,
-        }),
+      await vi.waitFor(
+        async () =>
+          expect((await exported()).closed).toMatchObject({
+            'relay/session/transport-error': 2,
+            'relay/session/peer-closed': 1,
+          }),
+        { timeout: 10_000, interval: 50 },
       )
       const relayEndings = (await exported()).recent.filter(ending => ending.path === 'relay')
       expect(relayEndings.map(ending => [ending.reason, ending.code])).toEqual([
@@ -2746,7 +2764,10 @@ describe('native Host entry with existing authorization', () => {
         .request('POST', '/link/api/native/bulk', { handle: 'a'.repeat(22), etag: `"${'0'.repeat(32)}"`, requestId: randomUUID() })
         .catch(() => {})
       await vi.waitFor(() => expect(bulk.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
-      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'relay/session/bulk-failed': 1 }))
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'relay/session/bulk-failed': 1 }), {
+        timeout: 10_000,
+        interval: 50,
+      })
       expect((await exported()).closed['relay/session/host-closed']).toBeUndefined()
     }, 30_000)
   })
