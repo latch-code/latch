@@ -1018,18 +1018,29 @@ describe('Host provider helpers', () => {
       response.end(
         JSON.stringify(
           first
-            ? { data: [{ id: 'claude-b', type: 'model' }], has_more: true, first_id: 'claude-b', last_id: 'claude-b' }
-            : { data: [{ id: 'claude-a', type: 'model' }], has_more: false, first_id: 'claude-a', last_id: 'claude-a' },
+            ? {
+                data: [{ id: 'claude-b', type: 'model', context_window: 65_536 }],
+                has_more: true,
+                first_id: 'claude-b',
+                last_id: 'claude-b',
+              }
+            : {
+                data: [{ id: 'claude-a', type: 'model', context_length: 131_072 }],
+                has_more: false,
+                first_id: 'claude-a',
+                last_id: 'claude-a',
+              },
         ),
       )
     })
+    const contextTokens = new Map<string, number>()
     expect(
-      await listProviderModels(
-        { kind: 'anthropic', baseURL: endpoint.replace(/\/v1$/u, ''), apiKey: 'list-secret' },
-        freshSignal(),
-        direct,
-      ),
+      await listProviderModels({ kind: 'anthropic', baseURL: endpoint.replace(/\/v1$/u, ''), apiKey: 'list-secret' }, freshSignal(), {
+        ...direct,
+        contextTokens,
+      }),
     ).toEqual(['claude-a', 'claude-b'])
+    expect(Object.fromEntries(contextTokens)).toEqual({ 'claude-a': 131_072, 'claude-b': 65_536 })
     expect(seen).toEqual([
       { url: '/v1/models?limit=1000', key: 'list-secret', version: '2023-06-01' },
       { url: '/v1/models?limit=1000&after_id=claude-b', key: 'list-secret', version: '2023-06-01' },

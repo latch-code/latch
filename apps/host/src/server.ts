@@ -11771,11 +11771,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!force && (discoverRetryAfter.get(id) ?? 0) > now()) return
       discovering.add(id)
       try {
+        const contextTokens = new Map<string, number>()
         const models = await listProviderModels(
           // A Host-run service's own token, when it reads one, else the key its plugin's setting holds.
           { kind: record.kind, baseURL: record.baseURL, apiKey: keyFor(record) },
           AbortSignal.timeout(10_000),
-          { fetch: providerFetchFor(record.baseURL) },
+          { fetch: providerFetchFor(record.baseURL), contextTokens },
         )
         if (!models.length) {
           discoverRetryAfter.set(id, now() + DISCOVER_BACKOFF_MS)
@@ -11786,7 +11787,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const latest = effectiveProvider(id)
           if (!latest?.offer?.owned || latest.baseURL !== record.baseURL || latest.kind !== record.kind || latest.models.length) return
           const listed = models.slice(0, 1000)
-          await saveProviderAs(() => {}, { ...latest, models: listed, defaultModel: listed[0]! })
+          const capabilities = listed.flatMap(model => {
+            const length = contextTokens.get(model)
+            return length === undefined ? [] : ([[model, { contextTokens: length, ...latest.modelCapabilities?.[model] }]] as const)
+          })
+          await saveProviderAs(() => {}, {
+            ...latest,
+            models: listed,
+            defaultModel: listed[0]!,
+            ...(capabilities.length && { modelCapabilities: { ...latest.modelCapabilities, ...Object.fromEntries(capabilities) } }),
+          })
           refresh()
         })
       } catch (error) {

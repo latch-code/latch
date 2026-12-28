@@ -775,7 +775,7 @@ describe('a managed service’s offer', () => {
       "  if (req.headers.authorization !== `Bearer ${token}`) return send(res, 401, { error: { message: 'bad token' } })",
       "  if (path === '/v1/models') {",
       "    if (!unlocked) return send(res, 401, { error: { message: 'login required' } })",
-      "    return send(res, 200, { object: 'list', data: [{ id: 'deferred-a', object: 'model' }, { id: 'deferred-b', object: 'model' }] })",
+      "    return send(res, 200, { object: 'list', data: [{ id: 'deferred-a', context_window: 65536 }, { id: 'deferred-b', context_window: 512 }] })",
       '  }',
       "  send(res, 404, { error: { message: 'not found' } })",
       "}).listen(port, '127.0.0.1')",
@@ -818,6 +818,8 @@ describe('a managed service’s offer', () => {
     await expect
       .poll(async () => (await provides(owner)).models[0], { timeout: 12_000 })
       .toMatchObject({ id: 'chat', state: 'running', models: 2 })
-    expect((await owned(owner))[0]?.models).toEqual(['deferred-a', 'deferred-b'])
+    const discovered = (await owned(owner))[0]!
+    expect(discovered.models).toEqual(['deferred-a', 'deferred-b'])
+    expect(discovered.modelCapabilities).toEqual({ 'deferred-a': { contextTokens: 65_536 } })
   })
 })
