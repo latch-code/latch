@@ -112,7 +112,6 @@ export function TitleBar({
   const approvalsBefore = useLivePrevious(approvals)
   const sessions = route.entry === 'sessions'
   const embedded = shell.layer
-  const frameHasRail = embedded && !shell.preferences.classicNavigation && (shell.viewport === 'laptop' || shell.viewport === 'desktop')
   const board = shell.board && !embedded
   /** A 待办 of the computer on stage, in its conversation's place: the row keeps what stands for that computer. */
   const itemPage = shell.board && embedded
@@ -129,7 +128,7 @@ export function TitleBar({
   const startContext = sessions && route.start && !route.projectId && !route.inbox && !shell.board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
   const codeProject =
-    shell.workbenchRail
+    shell.windowRail
     && sessions
     && !route.start
     && shell.summary?.workspaceId
@@ -232,7 +231,7 @@ export function TitleBar({
                 />
               )
             ))}
-          {offers && !shell.workbenchRail && (
+          {offers && !shell.windowRail && (
             <div className="titlebar-shut-actions">
               {placed && <SpaceButtons {...spaces} />}
               {placed && shell.space === 'agents' ? (
@@ -321,8 +320,8 @@ export function TitleBar({
               <HeadComputer shell={shell} size={12} />
             </div>
           )}
-          {/* Classic and embedded views have no permanent rail when their list closes. */}
-          {(embedded || (sidebarColumn && !shell.workbenchRail)) && sidebarCollapsed && (
+          {/* The classic layout has no permanent rail when its list closes. */}
+          {(embedded || sidebarColumn) && !shell.windowRail && sidebarCollapsed && (
             <div className="titlebar-foot">
               {shell.canBrowseMarketplace && (
                 <IconButton
@@ -342,16 +341,13 @@ export function TitleBar({
                   onClick={() => shell.goEntry('settings')}
                 />
               )}
-              {!frameHasRail && shell.access.scopes.has('view') && <UsageEntry />}
+              {shell.access.scopes.has('view') && <UsageEntry />}
               {/* Latch's own update is the window's: it stays at the sidebar's foot. */}
               {!embedded && <ShellUpdateCheck shell={shell} />}
             </div>
           )}
           <div className="titlebar-views">
-            {draftSummary}
             {!route.projectId && !route.inbox && <QuickChatButton compact={shell.conversationWidth < 850} />}
-            {codeProject && <IconButton label={COPY.overview} icon={LayoutDashboard} onClick={() => shell.showProject(codeProject.id)} />}
-            {embedded ? <span ref={bellSlot} className="titlebar-frame-slot" /> : <NotificationCenter shell={shell} />}
             {showCloudHandoff && (
               <IconButton
                 label={COPY.cloudHandoff}
@@ -385,6 +381,11 @@ export function TitleBar({
                 onClick={shell.openSshTools}
               />
             )}
+            {/* Every computer's row has these two, so they stand after what only one computer's row holds. */}
+            {draftSummary}
+            {codeProject && <IconButton label={COPY.overview} icon={LayoutDashboard} onClick={() => shell.showProject(codeProject.id)} />}
+            {/* What only one page or one computer has stands before the bell, which is followed by two places at most. */}
+            {embedded ? <span ref={bellSlot} className="titlebar-frame-slot" /> : <NotificationCenter shell={shell} />}
             {!itemPage && !route.projectId && !route.inbox && <WorkbenchPanes shell={shell} />}
           </div>
         </>

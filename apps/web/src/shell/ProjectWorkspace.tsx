@@ -262,7 +262,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const lastVisit = useProjectVisit(shell, id, open && tab === 'tasks' && !focus && !settings && !compose)
   const width = column && open ? place.width : 0
   const maxWidth = rightPanelMax(windowWidth, panelInset)
-  const facets = shell.workbenchRail && state.available && !state.locked
+  const facets = shell.windowRail && state.available && !state.locked
   // Above a narrow work area, give navigation its own row rather than clipping controls next to the title.
   const separateNavigation = facets && windowWidth - panelInset < 960
   const wide = !facets && windowWidth >= 1280 && !shell.sidebarCollapsed && shell.onStage

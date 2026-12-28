@@ -56,6 +56,9 @@ export interface ComputerNavigationOptions {
   onLeave?: () => void
 }
 
+/** A computer that answers sooner is simply there: words that came and went would only flash. */
+const OPENING_WORDS_MS = 300
+
 /**
  * Going to a computer from this Mac's page. One that speaks this app's API comes on stage (`HostRegistry.show`) and its
  * workbench answers for the place asked; any computer can open in a window of its own, which is also where one with
@@ -175,12 +178,19 @@ export function useComputerNavigation({ layer = false, onSettings, onLeave }: Co
     setFeedback(null)
     if (waited && !waited.separate && registry?.pending?.hostId === waited.hostId) registry.cancelPending()
   })
+  const [slow, setSlow] = useState<Visit | null>(null)
+  useEffect(() => {
+    if (!feedback || feedback.error) return undefined
+    const timer = setTimeout(() => setSlow(feedback), OPENING_WORDS_MS)
+    return () => clearTimeout(timer)
+  }, [feedback])
+  const told = feedback && (feedback.error || slow === feedback)
   const feedbackComputer = desktopComputers?.computers.find(item => item.hostId === feedback?.hostId)
   const name = feedbackComputer?.name
   // A computer that is no longer listed has no name to say, and that is exactly when the person needs to be told.
   const gone = feedback?.error === 'computer-not-found' || feedback?.error === 'computer-target-unavailable'
   const feedbackText =
-    !feedback || (!name && !gone)
+    !told || (!name && !gone)
       ? undefined
       : gone
         ? COPY.missing

@@ -1973,12 +1973,28 @@ button.update-check-item-main:focus-visible {
   gap: var(--sp-4);
 }
 
+/* Over the foot of the list, with no height of its own: a row under the pointer stays there while a computer opens. */
+.computer-feedback-foot {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  height: 0;
+}
+.computer-feedback-foot > .computer-feedback {
+  position: absolute;
+  inset: auto 0 var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--canvas);
+  box-shadow: var(--sh-pop);
+}
+
 /* The same line while the sidebar is out of view: over the stage's corner, above the status bar. */
 .computer-feedback-float {
   position: absolute;
   z-index: var(--z-float);
   inset-inline-start: calc(var(--stage-left) + var(--sp-12));
-  bottom: calc(var(--workbench-connection-height, 0px) + var(--sp-12));
+  bottom: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter) + var(--sp-12));
   max-width: min(360px, calc(100% - var(--sp-24)));
   overflow: hidden;
   border: 1px solid var(--line);

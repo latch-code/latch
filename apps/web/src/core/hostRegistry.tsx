@@ -68,6 +68,8 @@ export interface ShellFrame {
   /** Width of what stands left of the stage: the open sidebar, a narrow window's rail, or nothing. */
   readonly stageLeft: number
   readonly sidebarResizing: boolean
+  /** The window has its rail, and frames the stage beside it: a workbench on it is arranged as this Mac's own is. */
+  readonly rail: boolean
   setStageColumn(column: StageColumn | undefined): void
   /** The sidebar is shut, or a drawer: the workbench's title row then holds the way to open it. */
   readonly sidebarShut: boolean

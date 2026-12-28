@@ -363,7 +363,7 @@
     display: flex;
   }
   /* Over 我的 Agent / 应用, the rail keeps only its mark at 0..60px; the lead holds the view switch beside it. */
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board']) > .titlebar .titlebar-lead {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board'], [data-remote-stage]) > .titlebar .titlebar-lead {
     display: flex;
     width: calc(var(--entry-nav-width) - 60px);
     min-width: 0;
@@ -372,7 +372,9 @@
     box-shadow: none;
     pointer-events: auto;
   }
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board']) > .titlebar .titlebar-wordmark {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board'], [data-remote-stage])
+    > .titlebar
+    .titlebar-wordmark {
     display: none;
   }
 }
