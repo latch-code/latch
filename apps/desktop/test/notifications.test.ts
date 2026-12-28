@@ -326,12 +326,13 @@ describe('Host-authorized notifications', () => {
       open: vi.fn(),
     })
     cleanup.push(() => controller.close())
-    const listeners = new Map<string, (event: { sender: string }, ids?: unknown) => void>()
+    const listeners = new Map<string, (event: { sender: string }, ids?: unknown, listed?: unknown) => void>()
     const onUnread = vi.fn()
     handleNotificationRequests({
       ipcMain: {
         handle: vi.fn(),
-        on: (channel: string, listener: (event: { sender: string }, ids?: unknown) => void) => listeners.set(channel, listener),
+        on: (channel: string, listener: (event: { sender: string }, ids?: unknown, listed?: unknown) => void) =>
+          listeners.set(channel, listener),
       },
       trusted: (event: { sender: string }) => event.sender === 'local',
       controller,
@@ -341,7 +342,12 @@ describe('Host-authorized notifications', () => {
     report({ sender: 'h-other' }, ['rdy:a'])
     expect(onUnread).not.toHaveBeenCalled()
     report({ sender: 'local' }, ['rdy:a', 'rdy:a', 7, '', 'x'.repeat(321), { toString: () => 'rdy:b' }, 'rdy:c'])
-    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a', 'rdy:c'])
+    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a', 'rdy:c'], [])
+    report({ sender: 'local' }, ['rdy:a', 'rdy:c'], ['rdy:c', 7])
+    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a', 'rdy:c'], ['rdy:c'])
+    // A page of an earlier version names none, and what is no list says nothing.
+    report({ sender: 'local' }, ['rdy:a'], 'rdy:a')
+    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a'], [])
     report(
       { sender: 'local' },
       Array.from({ length: 2000 }, (_, at) => `rdy:${at}`),
@@ -432,6 +438,11 @@ describe('Host-authorized notifications', () => {
     expect(unread.count()).toBe(0)
     unread.observe(['rdy:later', 'rdy:third'])
     expect(unread.count()).toBe(2)
+    // What the page's 「需要你」 list already holds counts there, and here again once the page is gone.
+    unread.report(['rdy:later', 'rdy:third'], ['rdy:third', 'rdy:elsewhere'])
+    expect(unread.count()).toBe(1)
+    unread.leave()
+    expect(unread.count()).toBe(2)
   })
   it('sends a test notification with fixed words and opens system settings only after a real press in the top frame', async () => {
     const show = vi.fn((_options: { title: string; body: string }) => ({ close: vi.fn() }))
@@ -492,6 +503,7 @@ describe('Host-authorized notifications', () => {
             get: () => Promise<unknown>
             set: (input: unknown) => Promise<unknown>
             needsYou: (here: unknown, elsewhere: unknown) => void
+            unread: (ids: unknown, listed?: unknown) => void
             subscribeState: (listener: (value: unknown) => void) => () => void
             subscribe: (listener: (value: unknown) => void) => () => void
             subscribeWorkItem: (listener: (itemId: string, eventId?: string) => void) => () => void
@@ -526,6 +538,14 @@ describe('Host-authorized notifications', () => {
     expect(send).not.toHaveBeenCalled()
     shell!.notifications.needsYou(2, 1)
     expect(send).toHaveBeenCalledExactlyOnceWith('latch:notifications:needs-you', { here: 2, elsewhere: 1 })
+    shell!.notifications.unread('rdy:a', [])
+    expect(send).toHaveBeenCalledTimes(1)
+    shell!.notifications.unread(['rdy:a', 7, 'rdy:b'], ['rdy:b', {}])
+    shell!.notifications.unread(['rdy:a'])
+    expect(send.mock.calls.slice(1)).toEqual([
+      ['latch:notifications:unread', ['rdy:a', 'rdy:b'], ['rdy:b']],
+      ['latch:notifications:unread', ['rdy:a'], []],
+    ])
     expect(await shell!.notifications.set({ completion: true, approval: true, title: false, text: 'never forwarded' })).toBeUndefined()
     expect(invoke).toHaveBeenCalledTimes(1)
     // A click that reopens the window arrives before the page subscribes: it waits for the first subscriber, once.

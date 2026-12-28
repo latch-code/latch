@@ -506,7 +506,10 @@ function waitingCount(snapshot) {
   return attentionOf(snapshot, { limit: 0 }).count
 }
 
-/** What the Dock shows while no page is open to say how many things 「需要你」 lists (`createNeedsYou`). */
+/**
+ * This Mac's part of what the Dock counts as 「需要你」 while no page is open to say it (`createNeedsYou`). Main adds the
+ * other computers' part and the finished sessions nobody read (`createUnreadReady`).
+ */
 function dockBadgeCount(snapshot) {
   const live = attentionOf(snapshot, { limit: Number.POSITIVE_INFINITY })
   const seen = new Set(live.items.map(item => item.taskId))
@@ -1509,9 +1512,10 @@ function activeReadyIds(snapshot) {
 
 /**
  * Finished sessions nobody has read on this Mac, for the Dock and the menu bar. Read marks live in the page, so an open
- * page says which ones are unread. With no page (the window closed, or Latch opened at login) whatever finishes from
- * then on is unread, and an item stops counting when the Host withdraws it. What had already finished before the first
- * snapshot is not counted: nothing here says whether it was read.
+ * page says which ones are unread, and which of them (`listed`) its 「需要你」 list already holds: those stand in that
+ * number (`createNeedsYou`), not in this one too. With no page (the window closed, or Latch opened at login) whatever
+ * finishes from then on is unread, and an item stops counting when the Host withdraws it. What had already finished
+ * before the first snapshot is not counted: nothing here says whether it was read.
  */
 function createUnreadReady() {
   let paged = false
@@ -1521,11 +1525,14 @@ function createUnreadReady() {
   let active = new Set()
   /** @type {Set<string>} */
   let unread = new Set()
+  /** @type {Set<string>} */
+  let held = new Set()
   return {
-    /** @param {string[]} ids */
-    report(ids) {
+    /** @param {string[]} ids @param {string[]} [listed] */
+    report(ids, listed = []) {
       paged = true
       unread = new Set(ids)
+      held = new Set(listed.filter(id => unread.has(id)))
     },
     leave() {
       paged = false
@@ -1547,7 +1554,7 @@ function createUnreadReady() {
     },
     count() {
       if (offline) return 0
-      if (paged) return unread.size
+      if (paged) return unread.size - held.size
       let count = 0
       for (const id of unread) if (active.has(id)) count += 1
       return count
@@ -1602,15 +1609,15 @@ function handleNotificationRequests({
   controller,
   gesture = /** @type {(event: Electron.IpcMainInvokeEvent) => boolean} */ (() => false),
   openSettings = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
-  onUnread = /** @type {((sender: Electron.WebContents, ids: string[]) => void) | undefined} */ (undefined),
+  onUnread = /** @type {((sender: Electron.WebContents, ids: string[], listed: string[]) => void) | undefined} */ (undefined),
   onNeedsYou = /** @type {((sender: Electron.WebContents, here: number, elsewhere: number) => void) | undefined} */ (undefined),
 }) {
   // Which finished items are unread on this Mac's page, for the Dock and the menu bar: only the page knows what was
   // read here. Event IDs and nothing else.
   if (onUnread)
-    ipcMain.on('latch:notifications:unread', (event, value) => {
+    ipcMain.on('latch:notifications:unread', (event, value, listed) => {
       const ids = unreadIds(value)
-      if (ids && trusted(event)) onUnread(event.sender, ids)
+      if (ids && trusted(event)) onUnread(event.sender, ids, unreadIds(listed) ?? [])
     })
   // How many things 「需要你」 lists on this Mac's page: two numbers and nothing else.
   if (onNeedsYou)

@@ -923,8 +923,11 @@ export interface LatchShell {
     subscribeWorkItem?(callback: (itemId: string, eventId?: string) => void): () => void
     /** An Agent Chat Room notification opens that room (optionally jumping to a message ID) and marks the event read. */
     subscribeRoom?(callback: (roomId: string, messageId?: string, eventId?: string) => void): () => void
-    /** The finished items unread on this Mac's page (event IDs), which the Dock and the menu bar count. Absent on older shells. */
-    unread?(eventIds: string[]): void
+    /**
+     * The finished items unread on this Mac's page (event IDs), which the Dock and the menu bar count beside `needsYou`,
+     * and those of them that number already holds. Absent on older shells.
+     */
+    unread?(eventIds: string[], listed: string[]): void
     /** The size of this window's 「需要你」 list, this Mac's part and the rest, for the Dock and the menu bar. Absent on older shells. */
     needsYou?(here: number, elsewhere: number): void
     /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */

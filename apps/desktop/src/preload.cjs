@@ -2037,9 +2037,13 @@ if (!REMOTE)
           const checked = notificationPreferenceInput(value)
           return checked ? ipcRenderer.invoke('latch:notifications:set', checked).then(notificationState) : Promise.resolve(undefined)
         },
-        /** The finished items unread on this page, for the Dock and the menu bar: main takes event IDs and nothing else. */
-        unread: ids => {
-          if (Array.isArray(ids)) ipcRenderer.send('latch:notifications:unread', ids.filter(id => typeof id === 'string').slice(0, 500))
+        /**
+         * The finished items unread on this page, and which of them its 「需要你」 list already holds, for the Dock and the
+         * menu bar: main takes event IDs and nothing else.
+         */
+        unread: (ids, listed) => {
+          const events = value => value.filter(id => typeof id === 'string').slice(0, 500)
+          if (Array.isArray(ids)) ipcRenderer.send('latch:notifications:unread', events(ids), Array.isArray(listed) ? events(listed) : [])
         },
         /** How many things 「需要你」 lists on this page, this Mac's and other computers', for the Dock and the menu bar. */
         needsYou: (here, elsewhere) => {

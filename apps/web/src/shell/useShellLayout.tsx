@@ -138,7 +138,7 @@ import { isActionRequiredEntry, mergeRemoteNotifications, projectReadKey, queueE
 import type { Handoff } from '@latch-code/protocol'
 import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
 import { findNeedsYou, needsYouIn, type NeedsYouItem } from '../core/needsYou.ts'
-import { needsYouOf } from '../needsYouList.ts'
+import { needsYouHolds, needsYouOf } from '../needsYouList.ts'
 import { sameData } from '../conversation.ts'
 
 import type { PaletteLevel } from '../palette/model.ts'
@@ -3158,12 +3158,24 @@ export function useShellLayout({
   const needsYouHere = useMemo(() => needsYouIn(needsYou, { host: snapshot.host?.hostId ?? '' }), [needsYou, snapshot.host?.hostId])
   const waits = useMemo(() => placeWaits(needsYouHere, hasAgentsPlace), [needsYouHere, hasAgentsPlace])
   // The Dock and the menu bar show this same number while the window is open. Only this Mac's own shell says it.
-  const reportNeedsYou = layer || currentShell()?.remote ? undefined : currentShell()?.notifications?.needsYou
+  const dock = layer || currentShell()?.remote ? undefined : currentShell()?.notifications
+  const reportNeedsYou = dock?.needsYou
   const needsHere = needsYouHere.length
   const needsElsewhere = needsYou.length - needsHere
   useEffect(() => {
     reportNeedsYou?.(needsHere, needsElsewhere)
   }, [reportNeedsYou, needsHere, needsElsewhere])
+  // They count finished work nobody read beside it: read marks are this page's, so main cannot tell by itself. What the
+  // list already holds is named too, or a followed session's result would count twice.
+  const reportUnread = dock?.unread
+  const finished = useMemo(() => {
+    const entries = session.notificationCenter.entries.filter(entry => entry.category === 'ready' && entry.unread)
+    return JSON.stringify([entries, entries.filter(needsYouHolds(needsYouHere, snapshot))].map(list => list.map(entry => entry.eventId)))
+  }, [session.notificationCenter.entries, needsYouHere, snapshot])
+  useEffect(() => {
+    const [ids, listed] = JSON.parse(finished) as [string[], string[]]
+    reportUnread?.(ids, listed)
+  }, [reportUnread, finished])
   const { hasUnreadReady, windowFront } = session
   const title = windowTitle(windowFront, SHELL_COPY.untitled, needsYou.length, hasUnreadReady)
   useEffect(() => {

@@ -18,7 +18,7 @@ import { remoteCards } from '../src/board/remote.ts'
 import { projectAttention } from '../src/core/projectNavigation.ts'
 import { listedAgentMap } from '../src/core/projection.ts'
 import { findNeedsYou, needsYouAmong, needsYouCount, needsYouIn, type NeedsYouItem } from '../src/core/needsYou.ts'
-import { needsYouOf } from '../src/needsYouList.ts'
+import { needsYouHolds, needsYouOf } from '../src/needsYouList.ts'
 import {
   buildNotificationCenter,
   emptyNotificationLedger,
@@ -414,6 +414,35 @@ describe('what is in it is the Host’s to say', () => {
     expect(ids(alone)).toEqual(['dispatch:work'])
     expect(alone[0]!.chat).toBe('talk')
   })
+})
+
+it('knows which finished items the list already holds, so that the Dock counts one thing once', () => {
+  const done = (id: string, extra: Partial<TaskSummary> = {}) => task(id, { runOutcome: 'completed', ...extra })
+  const state = snapshot([chat('talk', 'agt_1'), done('followed'), done('sent'), done('checked'), done('plain')], {
+    catalog,
+    customAgents: [agent('agt_1')],
+    sessionFollows: [
+      { id: 'f', agentId: 'agt_1', sessionIds: ['followed'], notices: [{ id: 'n', sessionId: 'followed', kind: 'result', at: time }] },
+    ],
+    handoffs: [handoff('h', 'talk', 'sent', { status: 'returned', hasDeliveryDraft: true })],
+    items: [item('job', ['checked'], { group: 'deliver' }, { dispatchedSessionIds: ['checked'] })],
+    agentRooms: [room('rm_1', { decision: { id: 'q', at: time, count: 1 } })],
+  } as unknown as Partial<AppSnapshot>)
+  const items = listed(state)
+  expect(ids(items)).toEqual(['dispatch:sent', 'follow:n', 'room:rm_1', 'work:job'])
+  const finished = buildNotificationCenter(state, { ledger: emptyNotificationLedger(), isSessionUnread: () => true }).entries.filter(
+    entry => entry.category === 'ready',
+  )
+  expect(finished.map(entry => entry.sessionId).toSorted()).toEqual(['checked', 'followed', 'plain', 'sent', 'talk'])
+  const holds = needsYouHolds(items, state)
+  expect(
+    finished
+      .filter(entry => !holds(entry))
+      .map(entry => entry.sessionId)
+      .toSorted(),
+  ).toEqual(['plain', 'talk'])
+  const mention = { ...finished[0]!, eventId: 'rdy:room', kind: 'room-mention' as const, roomId: 'rm_1' }
+  expect([holds(mention), holds({ ...mention, roomId: 'rm_2' })]).toEqual([true, false])
 })
 
 describe('several computers', () => {

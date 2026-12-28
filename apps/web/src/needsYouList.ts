@@ -483,3 +483,22 @@ export function needsYouOf(
   }
   return result
 }
+
+/**
+ * Whether a notice is about a thing already in the list of its own computer (`items`): the conversation of a followed
+ * result, one of a 待办's, a dispatched task's, or a chat room. Counted beside the list, it would be the same thing twice.
+ */
+export function needsYouHolds(items: readonly NeedsYouItem[], snapshot: AppSnapshot): (entry: NotificationCenterEntry) => boolean {
+  const own = snapshot.host?.hostId ?? ''
+  const keys = new Set(items.map(item => item.key))
+  const rooms = new Set(items.flatMap(item => (item.kind === 'room' ? (item.notification.roomId ?? []) : [])))
+  const works = new Set(items.flatMap(item => item.itemId ?? []))
+  const sessions = new Set([
+    ...items.flatMap(item => item.sessions),
+    ...(snapshot.items ?? []).flatMap(item => (works.has(item.id) ? item.sessionIds : [])),
+  ])
+  return ({ roomId, sessionId }) =>
+    roomId !== undefined
+      ? rooms.has(roomId)
+      : sessionId !== undefined && (sessions.has(sessionId) || keys.has(needsYouKey(own, 'dispatch', sessionId)))
+}

@@ -2859,9 +2859,9 @@ async function start() {
     trusted,
     controller: notifications,
     gesture: event => gestures.get(event.sender)?.take() === true,
-    onUnread: (sender, ids) => {
+    onUnread: (sender, ids, listed) => {
       followPage(sender)
-      unreadReady.report(ids)
+      unreadReady.report(ids, listed)
       updateBadge()
     },
     onNeedsYou: (sender, here, elsewhere) => {
