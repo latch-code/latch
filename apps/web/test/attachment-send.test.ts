@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, AttachmentCapabilities, AttachmentRef } from '@latch-code/protocol'
 import * as client from '../src/core/api.ts'
 import { AttachmentDrafts } from '../src/composer/AttachmentDrafts.tsx'
+import { draftFigures } from '../src/composer/imageReferences.ts'
 import { QueueEditForm } from '../src/composer/QueueEditForm.tsx'
 import { OnStage } from '../src/shell/OnStage.tsx'
 import {
@@ -811,6 +812,134 @@ describe('rendering attachment tiles immediately during send and across confirma
       bindMediaAuthority('host-b:device-2')
     } finally {
       act(() => root.unmount())
+    }
+  })
+
+  it('marks figure buttons as referenced or shifted only when bound and preserves editor focus on primary press', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const imageRef = (id: string): AttachmentRef => ({
+      id,
+      name: 'ui.png',
+      kind: 'image',
+      size: 4,
+      sha256: 'deadbeef',
+      mime: 'image/png',
+    })
+    const makeController = (items: AttachmentDraftController['items']): AttachmentDraftController => ({
+      items,
+      lastFigure: 2,
+      releaseFigures: () => {},
+      bindFigures: () => true,
+      canAdd: true,
+      trayKey: 'test-figures',
+      caps: CAPS,
+      checking: false,
+      note: '',
+      noteDetail: '',
+      explain: () => {},
+      heldBack: undefined,
+      error: '',
+      dismissError: undefined,
+      preparing: false,
+      add: () => {},
+      reuse: () => {},
+      remove: () => {},
+      replace: () => false,
+      retry: () => {},
+      markReleased: () => {},
+      readyIds: () => [],
+      wait: async () => [],
+      cancel: () => {},
+      clear: () => {},
+      setError: () => {},
+    })
+    const first = {
+      key: 'img-1',
+      requestId: 'req-1',
+      ref: imageRef('A'.repeat(22)),
+      status: 'ready' as const,
+      file: new File([], 'ui.png', { type: 'image/png' }),
+      progress: 1,
+      figure: 1,
+      figureBound: false,
+    }
+    const second = {
+      key: 'img-2',
+      requestId: 'req-2',
+      ref: imageRef('B'.repeat(22)),
+      status: 'ready' as const,
+      file: new File([], 'ui\u202e.png', { type: 'image/png' }),
+      progress: 1,
+      figure: 2,
+      figureBound: false,
+    }
+    try {
+      // Unbound pasted tokens must not falsely highlight unbound tiles as referenced.
+      const pasted = '旧稿【图 2 · 随附第 2 张】'
+      const unboundCtrl = makeController([first, second])
+      await act(async () => {
+        root.render(
+          createElement(AttachmentDrafts, {
+            controller: unboundCtrl,
+            locked: false,
+            figures: draftFigures(pasted, unboundCtrl),
+            draft: pasted,
+            onRestore: () => true,
+          }),
+        )
+      })
+      const unboundButtons = [...container.querySelectorAll<HTMLButtonElement>('.attachment-figure')]
+      expect(unboundButtons).toHaveLength(2)
+      expect(unboundButtons[1]!.hasAttribute('data-referenced')).toBe(false)
+      expect([...container.querySelectorAll('.attachment-figure-index')].map(node => node.textContent)).toEqual(['1', '2'])
+
+      // Once bound, an in-place figure shows referenced, and removing the preceding image marks it shifted.
+      const boundCtrl = makeController([first, { ...second, figureBound: true }])
+      await act(async () => {
+        root.render(
+          createElement(AttachmentDrafts, {
+            controller: boundCtrl,
+            locked: false,
+            figures: draftFigures(pasted, boundCtrl),
+            draft: pasted,
+            onRestore: () => true,
+          }),
+        )
+      })
+      const referencedBtn = container.querySelectorAll<HTMLButtonElement>('.attachment-figure')[1]!
+      expect(referencedBtn.hasAttribute('data-referenced')).toBe(true)
+      expect(referencedBtn.hasAttribute('data-shifted')).toBe(false)
+
+      const primaryDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      referencedBtn.dispatchEvent(primaryDown)
+      expect(primaryDown.defaultPrevented).toBe(true)
+      const contextDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 })
+      referencedBtn.dispatchEvent(contextDown)
+      expect(contextDown.defaultPrevented).toBe(false)
+
+      const shiftedCtrl = makeController([{ ...second, figureBound: true }])
+      await act(async () => {
+        root.render(
+          createElement(AttachmentDrafts, {
+            controller: shiftedCtrl,
+            locked: true,
+            figures: draftFigures(pasted, shiftedCtrl),
+            draft: pasted,
+            onRestore: () => true,
+          }),
+        )
+      })
+      const shiftedBtn = container.querySelector<HTMLButtonElement>('.attachment-figure')!
+      expect(shiftedBtn.hasAttribute('data-referenced')).toBe(true)
+      expect(shiftedBtn.hasAttribute('data-shifted')).toBe(true)
+      const lockedDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      shiftedBtn.dispatchEvent(lockedDown)
+      expect(lockedDown.defaultPrevented).toBe(false)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
     }
   })
 })

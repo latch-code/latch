@@ -68,7 +68,10 @@ describe('prompt marks', () => {
     }
     const tray = { items: [item], lastFigure: 2, checking: false, caps: { images: true, text: true, textBytes: 128 } }
     expect(draftFigures(text, tray).issue).toEqual(issue)
+    expect([...draftFigures(text, tray).reserved]).toEqual([1, 2])
+    expect([...draftFigures(text, tray).shiftedIds]).toEqual([2])
     expect(draftFigures(fixed, tray).issue).toBeUndefined()
+    expect([...draftFigures(fixed, tray).shiftedIds]).toEqual([])
     expect(draftFigures(fixed, { ...tray, items: [{ ...item, figureBound: false }] }).issue?.message).toBe('图 2 未关联图片')
     expect(draftFigures(fixed, { ...tray, caps: { ...tray.caps, images: false } }).issue).toMatchObject({
       next: '对比与',

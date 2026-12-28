@@ -31,15 +31,71 @@
   flex-direction: column;
   gap: var(--sp-4);
 }
+.attachment-draft[data-figure] .attachment-tile-name {
+  display: none;
+}
+.attachment-tile > .attachment-figure-index {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: var(--sp-4);
+  inset-inline-start: var(--sp-4);
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-6);
+  background: color-mix(in srgb, var(--tip-bg) 76%, transparent);
+  color: var(--tip-ink);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 .attachment-draft > .attachment-figure {
   width: 100%;
-  min-height: 24px;
-  padding-inline: var(--sp-2);
-  background: var(--sunken);
+  min-height: 22px;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-6);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   font-variant-numeric: tabular-nums;
 }
-.attachment-draft > .attachment-figure:hover {
+.attachment-draft > .attachment-figure:hover:not([aria-disabled='true']) {
   background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--ink);
+}
+.attachment-draft > .attachment-figure[data-referenced] {
+  background: var(--content-chip-wash);
+  box-shadow: none;
+  color: var(--content-path-ink);
+}
+.attachment-draft > .attachment-figure[data-referenced]:hover:not([aria-disabled='true']) {
+  background: var(--content-chip-wash-strong);
+  box-shadow: 0 0 0 1px var(--content-chip-ring);
+  color: var(--content-path-ink);
+}
+.attachment-draft > .attachment-figure[data-shifted] {
+  background: var(--amber-soft);
+  box-shadow: inset 0 0 0 1px var(--amber-line);
+  color: var(--amber);
+}
+.attachment-draft > .attachment-figure[data-shifted]:hover:not([aria-disabled='true']) {
+  background: var(--amber-soft);
+  box-shadow: inset 0 0 0 1px var(--amber);
+  color: var(--amber);
+}
+.attachment-draft:has(> .attachment-figure:is(:hover, :focus-visible):not([aria-disabled='true'])) .attachment-tile-face {
+  border-color: var(--line-strong);
+}
+.attachment-draft:has(> .attachment-figure[data-referenced]:is(:hover, :focus-visible):not([aria-disabled='true'])) .attachment-tile-face {
+  border-color: var(--content-chip-ring);
 }
 .draft-context {
   margin: var(--sp-4) var(--sp-12);
