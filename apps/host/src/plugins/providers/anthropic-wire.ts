@@ -9,6 +9,7 @@ import {
   ProviderError,
   errorMessage,
   invalidListing,
+  listedModelSchema,
   parseBaseURL,
   replayLayout,
   sameIds,
@@ -425,7 +426,7 @@ async function* decodeAnthropicStream(
 }
 
 const listingSchema = z.object({
-  data: z.array(z.object({ id: z.string() })),
+  data: z.array(listedModelSchema),
   has_more: z.boolean().optional(),
   last_id: z.string().nullable().optional(),
 })
