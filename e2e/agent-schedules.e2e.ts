@@ -9,7 +9,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { promptValue } from './helpers/prompt.ts'
-import { motionEnded, noHorizontalOverflow, reachable, tooltipText } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, showSidebarSpace, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-schedules'
 
@@ -56,7 +56,7 @@ async function openConversation(page: Page) {
     return
   }
   const place = page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first()
-  await place.click()
+  await showSidebarSpace(page, 'Agent 与聊天室')
   await expect.poll(() => place.getAttribute('aria-checked')).toBe('true')
   // The list stands in 我的 Agent's drawer on tablets, or in the persistent sidebar on desktop.
   const pageNav = page.locator('.agents-page').getByRole('navigation', { name: '我的 Agent', exact: true })
@@ -481,7 +481,7 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
       )
       .toBe(2)
     shift = 0
-    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
+    await showSidebarSpace(page, 'Agent 与聊天室')
     await page.getByRole('button', { name: '总览', exact: true }).first().click()
     const results = page.getByRole('region', { name: '最近定时结果', exact: true })
     await results.getByRole('button', { name: /周报摘要.*查看这次结果/u }).waitFor()

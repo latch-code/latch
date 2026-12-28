@@ -8,7 +8,7 @@ import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
-import { motionEnded, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, settleShell, showSidebarSpace } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-rooms'
 // The suite's own limit: a shared runner takes these cases past half a minute.
@@ -1112,7 +1112,8 @@ it('browses attachments and generated files without opening the member session o
       await target.setViewportSize({ width: 1440, height: 900 })
       await target.reload()
       await connected(target)
-      await target.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+      // A reload comes back to the room with its list already shown: pressing that place again would shut the list.
+      await showSidebarSpace(target, 'Agent 与聊天室')
       await target
         .locator('aside')
         .getByRole('button', { name: /文件联调/u })

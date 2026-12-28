@@ -7,7 +7,7 @@ import type { AgentLearning, AppSnapshot, CustomAgent, CustomAgentDetail, Memory
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, settleShell, showSidebarSpace } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
@@ -38,7 +38,7 @@ async function expectFooterBefore(footer: Locator, card: Locator) {
 
 /** Opens the Agent's current topic from 我的 Agent. */
 async function openTopic(page: Page, name: string) {
-  await place(page, '我的 Agent').click()
+  await showSidebarSpace(page, 'Agent 与聊天室')
   await page
     .getByRole('navigation', { name: '我的 Agent', exact: true })
     .getByRole('button', { name: new RegExp(name, 'u') })

@@ -6,7 +6,7 @@ import type { AgentComputer, AppSnapshot, Automation, AutomationDetail, CustomAg
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-computer'
@@ -41,7 +41,7 @@ async function openProfile(page: Page, width: number) {
       .first()
       .click()
   } else {
-    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+    await showSidebarSpace(page, 'Agent 与聊天室')
     await page
       .getByRole('navigation', { name: '我的 Agent', exact: true })
       .getByRole('button', { name: /^晨报助手/u })
