@@ -640,6 +640,23 @@
     max-width: var(--content-width);
     margin: 0 auto;
   }
+  /*
+   * A handle is being dragged: the timeline keeps its width, so no line breaks anew and no tile is drawn again. It moves
+   * by as much as the column's start does in the pane, so the release shifts nothing sideways; what the pane cannot show
+   * is cut at its edge until then.
+   */
+  .agent-room-timeline-shell:has(> .agent-room-timeline[data-hold-width]) {
+    overflow-x: clip;
+  }
+  .agent-room-timeline[data-hold-width] {
+    /* The width it had at the press, written on the element by useHeldWidth. */
+    --held-width: 100%;
+    align-self: flex-start;
+    width: var(--held-width);
+    margin-inline-start: calc(
+      max(var(--gutter), (100% - var(--content-width)) / 2) - max(var(--gutter), (var(--held-width) - var(--content-width)) / 2)
+    );
+  }
   .agent-room-stream[data-empty='true'] {
     flex: 1;
     justify-content: center;

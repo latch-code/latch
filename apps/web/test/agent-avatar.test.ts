@@ -318,9 +318,9 @@ describe('the motion scheduler', () => {
       delete dataset.capture
       expect(host.still()).toBe(false)
       const stop = host.watch(() => {})
-      expect(observed.map(options => options.attributeFilter)).toEqual([['data-motion', 'data-capture']])
+      expect(observed.map(options => options.attributeFilter)).toEqual([['data-motion', 'data-capture'], ['data-resizing']])
       stop()
-      expect(disconnected).toBe(1)
+      expect(disconnected).toBe(2)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -341,6 +341,54 @@ describe('the motion scheduler', () => {
       page.advance(20_000)
       expect(page.state.setIntervalCalls).toBe(0)
       expect(avatar.played).toEqual([])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('stands the faces still while a width handle is dragged, and moves them again after the release', () => {
+    const dataset: Record<string, string> = {}
+    let changed = () => {}
+    vi.stubGlobal('document', { documentElement: { dataset }, addEventListener: () => {}, removeEventListener: () => {} })
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('no-preference'),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    vi.stubGlobal(
+      'MutationObserver',
+      class {
+        constructor(private readonly run: () => void) {}
+        observe(_target: unknown, options: { attributeFilter?: string[] }) {
+          if (options.attributeFilter?.includes('data-resizing')) changed = this.run
+        }
+        disconnect() {}
+      },
+    )
+    try {
+      // Every roll is a squint for an idle face.
+      const page = fakeHost({ random: () => 0.95 })
+      const real = browserMotionHost()
+      const scheduler = new AvatarScheduler({ ...page.host, still: real.still, watch: real.watch })
+      const avatar = fakeAvatar()
+      avatar.clockFrom(page.host.now)
+      scheduler.add(avatar.element, avatar.target, 'full', 'idle')
+      page.show(avatar.element)
+      expect(scheduler.running).toBe(true)
+      dataset.resizing = ''
+      changed()
+      expect(scheduler.running).toBe(false)
+      expect(avatar.moving.at(-1)).toBe(false)
+      const before = avatar.played.length
+      // A face scrolled into view in the middle of the drag does not start the timer either.
+      page.show(avatar.element)
+      page.advance(30_000)
+      expect(avatar.played.length).toBe(before)
+      delete dataset.resizing
+      changed()
+      expect(scheduler.running).toBe(true)
+      page.advance(30_000)
+      expect(avatar.played.length).toBeGreaterThan(before)
     } finally {
       vi.unstubAllGlobals()
     }

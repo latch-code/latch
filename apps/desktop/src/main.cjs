@@ -37,7 +37,7 @@ const {
 const { constants: fsConstants } = require('node:fs')
 const { createHash } = require('node:crypto')
 const { lstat, open: openFile, readdir, readFile, realpath, rm, stat } = require('node:fs/promises')
-const { homedir, hostname } = require('node:os')
+const { homedir, hostname, totalmem } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
 const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, resetSocketPool, socketRequest } = require('./host.cjs')
 const { coalesceChanges } = require('./coalesce-changes.cjs')
@@ -84,6 +84,7 @@ const {
   handleNotificationRequests,
 } = require('./notifications.cjs')
 const { createTrayController, markImage } = require('./tray.cjs')
+const { applyTileBudget } = require('./tile-budget.cjs')
 const { createFileActions } = require('./files.cjs')
 const { createEditors, readEditorChoice, writeEditorChoice } = require('./editors.cjs')
 const { execFile } = require('node:child_process')
@@ -2471,6 +2472,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
 }
 
 async function start() {
+  // Before anything awaits: the first page's process reads the switch when it starts.
+  applyTileBudget({ commandLine: app.commandLine, displays: screen.getAllDisplays(), memoryBytes: totalmem() })
   // Independent startup I/O runs concurrently while keeping session hardening, locale and credentials ready before any window.
   const userData = app.getPath('userData')
   const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }

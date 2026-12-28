@@ -101,23 +101,18 @@ function installProbe() {
     return found
   }
   const frameBox = () => {
-    const shell = mac()
-    const style = getComputedStyle(shell, '::after')
-    if (style.content === 'none' || style.position !== 'absolute') return null
-    const box = shell.getBoundingClientRect()
-    const [top, right, bottom, left] = [style.top, style.right, style.bottom, style.left].map(Number.parseFloat)
+    // Four strips around no box of their own: the top one gives the frame's start and width, the bottom one its end.
+    const strips = mac().querySelector<HTMLElement>(':scope > .stage-outline')
+    const strip = (edge: string) => strips?.querySelector<HTMLElement>(`[data-edge="${edge}"]`)
+    const [first, last] = [strip('top'), strip('bottom')]
+    if (!first || !last || !shown(first)) return null
+    const [top, bottom] = [getComputedStyle(first), getComputedStyle(last)]
+    const [start, end] = [first.getBoundingClientRect(), last.getBoundingClientRect()]
     return {
-      place: [
-        round(box.left + left!),
-        round(box.top + top!),
-        round(box.width - left! - right!),
-        round(box.height - top! - bottom!),
-      ] as Place,
-      radius: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius].join(
-        ' ',
-      ),
-      border: `${style.borderTopWidth} ${style.borderTopStyle} ${style.borderTopColor}`,
-      ring: style.boxShadow,
+      place: [round(start.left), round(start.top), round(start.width), round(end.bottom - start.top)] as Place,
+      radius: [top.borderTopLeftRadius, top.borderTopRightRadius, bottom.borderBottomRightRadius, bottom.borderBottomLeftRadius].join(' '),
+      border: `${top.borderTopWidth} ${top.borderTopStyle} ${top.borderTopColor}`,
+      ring: top.boxShadow,
     }
   }
   const scene = (): Scene => {

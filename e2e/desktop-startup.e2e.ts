@@ -1,7 +1,9 @@
 import { _electron, type ElectronApplication } from '@playwright/test'
+import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { describe, expect, it, vi } from 'vitest'
 import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
@@ -116,6 +118,17 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         expect(fixture.atWindow).toContain('latch:notifications:get')
         expect(fixture.atWindow).toContain('latch:lifecycle')
         expect(fixture.registered.filter(channel => !fixture.atWindow!.includes(channel))).toEqual([])
+        // The page's own process starts with the tile memory of the largest display, whichever screen the window is on.
+        const tiles = await app.evaluate(({ app: shell, webContents }) => ({
+          megabytes: shell.commandLine.getSwitchValue('force-gpu-mem-available-mb'),
+          pid: webContents
+            .getAllWebContents()
+            .find(contents => contents.getURL().startsWith('latch://app/'))!
+            .getOSProcessId(),
+        }))
+        expect(Number(tiles.megabytes)).toBeGreaterThanOrEqual(512)
+        const { stdout } = await promisify(execFile)('ps', ['-ww', '-o', 'args=', '-p', String(tiles.pid)])
+        expect(stdout).toContain(`--force-gpu-mem-available-mb=${tiles.megabytes}`)
         await app.close()
         application = undefined
       }

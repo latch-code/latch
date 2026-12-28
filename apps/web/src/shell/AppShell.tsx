@@ -113,6 +113,21 @@ const ProjectWorkspace = deferredComponent(
  * This Mac's shell owns the window's frame and takes `stage`: the workbenches of other computers, drawn over its stage
  * while one of them is in front. Each of those is this component again as a `layer`, with no frame of its own.
  */
+
+/**
+ * The line and the cut corners around the stage, as four strips. One box that large stands over every scroller on the
+ * stage, so the compositor keeps a layer the size of the stage for it and redraws that at every step of a sidebar drag.
+ */
+function StageOutline() {
+  return (
+    <div className="stage-outline" aria-hidden="true">
+      {(['top', 'right', 'bottom', 'left'] as const).map(edge => (
+        <span key={edge} data-edge={edge} />
+      ))}
+    </div>
+  )
+}
+
 export function AppShell({
   harness,
   snapshot,
@@ -1357,6 +1372,7 @@ export function AppShell({
               {!layer && <OnboardingLayer shell={shell} />}
               {!layer && <EditLeaveGuard />}
               {!layer && <EditorChooser />}
+              {shell.workbenchRail && <StageOutline />}
             </div>
           </LiveScope>
         </LayerHistory>
