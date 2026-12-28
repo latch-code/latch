@@ -30,8 +30,8 @@ const COPY = defineCopy(
   },
   {
     untitled: 'Untitled session',
-    carryOn: (title: string, branch: string) => `Continue the work in the code session “${title}”${branch}.`,
-    from: (title: string, branch: string) => `From the code session “${title}”${branch}.`,
+    carryOn: (title: string, branch: string) => `Continue the work in the Code session “${title}”${branch}.`,
+    from: (title: string, branch: string) => `From the Code session “${title}”${branch}.`,
     branch: (name: string) => ` (branch ${name})`,
     selected: 'Selected in the conversation:',
   },

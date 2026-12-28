@@ -241,7 +241,7 @@ describe('what it takes along', () => {
     expect(brief({}, { branch: undefined, worktree: { branch: 'latch/one' } }).goal).toContain('（分支 latch/one）')
     expect(brief({}, { title: ' ' }).goal).toContain('「未命名会话」')
     setLocale('en')
-    expect(brief().goal).toBe('Continue the work in the code session “修复重连” (branch fix/reconnect).')
+    expect(brief().goal).toBe('Continue the work in the Code session “修复重连” (branch fix/reconnect).')
   })
 
   it('starts from what was being written, and quotes what was selected once', () => {

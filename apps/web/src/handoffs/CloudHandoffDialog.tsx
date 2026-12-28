@@ -231,8 +231,8 @@ const COPY = defineCopy(
     failedTitle: 'That Agent did not succeed',
     doneCodeDetail: (name: string, hasSession: boolean) =>
       hasSession
-        ? `Created a code session on ${name}. Jump directly to it below to monitor progress or approvals.`
-        : `Created a code session on ${name}. Approvals or questions will still pause for confirmation.`,
+        ? `Created a Code session on ${name}. Jump directly to it below to monitor progress or approvals.`
+        : `Created a Code session on ${name}. Approvals or questions will still pause for confirmation.`,
     doneAgentDetail: (name: string, status?: AgentDeliveryStatus, failure?: string) => {
       if (status === 'waiting-approval') return `The Agent on ${name} paused for your approval or input.`
       if (status === 'failed' || status === 'cancelled' || status === 'interrupted') {
@@ -247,7 +247,7 @@ const COPY = defineCopy(
     jumpToApprove: 'Approve on that computer',
     doneClose: 'Stay here',
     trailLine: (when: string, name: string, agent: boolean, progress: string) =>
-      `Last handoff: ${when}, to ${name} (${agent ? 'Agent' : 'code session'})${progress ? ': ' + progress : ''}`,
+      `Last handoff: ${when}, to ${name} (${agent ? 'Agent' : 'Code session'})${progress ? ': ' + progress : ''}`,
     trailUnconfirmed: (when: string, name: string) =>
       `The handoff to ${name} at ${when} was never confirmed and may have started there. Look on that computer before handing off again, so the work is not started twice.`,
     trailVerifying: (name: string) => `Asking ${name} about the last unconfirmed handoff…`,
