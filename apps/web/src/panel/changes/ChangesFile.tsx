@@ -21,13 +21,14 @@ import {
 } from '@latch-code/ui'
 import { CodeSideAnswers, CodeSideAsk, useCodeSideQuestions } from '../../conversation/CodeSideQuestions.tsx'
 import { selectedDiffRows, diffRangeExcerpt } from '../../conversation/codeSideSelection.ts'
-import { DiffLines, type DiffViewFile } from '../../components/DiffView.tsx'
+import { DiffLines, PREVIOUS_NOTES, type DiffViewFile } from '../../components/DiffView.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { errorMessage } from '../../core/api.ts'
-import type { DiffLine } from '../../diff.ts'
+import { diffLines, previousState, type DiffLine } from '../../diff.ts'
 import { REVIEW_COPY, type RowReview } from './DiffReview.tsx'
 import type { DiffMatch } from './reviewProgress.ts'
 import { contentHidden, fileId, fileNote, fitPath, reviewOf } from './model.ts'
+import { isUncoveredFile, type UncoveredFileEntry } from './uncovered.ts'
 import {
   inSelection,
   noted,
@@ -68,6 +69,8 @@ const COPY = defineCopy(
     moved: '内容相同，只是换了路径',
     modeOnly: '内容没有变化，只改了执行位',
     unchanged: '内容没有变化',
+    outsideNoDiff: '这个文件不在会话文件夹的快照范围内，没有记录到可展示的改动内容。',
+    editPart: (number: number) => `第 ${formatNumber(number)} 处修改`,
     retry: '重试',
     loading: '正在读取…',
     beforeLine: (line: number) => `反馈修改前第 ${formatNumber(line)} 行`,
@@ -96,6 +99,8 @@ const COPY = defineCopy(
     moved: 'Same contents at a new path',
     modeOnly: 'Contents unchanged · Executable bit changed',
     unchanged: 'Contents unchanged',
+    outsideNoDiff: 'This file is outside the session’s folder snapshot, and no diff was recorded for it.',
+    editPart: (number: number) => `Edit ${formatNumber(number)}`,
     retry: 'Retry',
     loading: 'Reading…',
     beforeLine: (line: number) => `Give feedback on original line ${formatNumber(line)}`,
@@ -137,19 +142,23 @@ export interface FileRowProps {
   selected: boolean
   /** 撤销此文件 went through here: the list still shows what the turn recorded. */
   undone: boolean
+  /** The turn was undone while uncovered files remain on screen: snapshot-covered rows dim without saying 已撤销 twice. */
+  turnUndone?: boolean | undefined
   layout: 'unified' | 'split'
   /** Bumped when the list refreshes, so an open file reads its diff again. */
   revision: number
   /** Absent: no 撤销此文件 here. */
   onUndo?: () => void
   onToggle: () => void
-  onOpenFile: () => void
+  onOpenFile?: (() => void) | undefined
   /** 在 <编辑器> 中打开, in the desktop app's own window: the label, and what it does. */
   editor?: { label: string; run(): void }
   /** 文件历史: the commits that changed this file. */
   onHistory?: () => void
   notes?: FileNotes
   progress?: RowReview
+  /** Tool-recorded change metadata for files outside the Host's folder snapshot. */
+  uncovered?: UncoveredFileEntry | undefined
   /** `heldImages`: digests of image sides the row already shows, which the Host then answers without their bytes. */
   read: (file: Pick<ChangedFile, 'root' | 'path'>, signal: AbortSignal, heldImages?: readonly string[]) => Promise<FileChangeDetail>
   /** The phone's rows: the name over its folder, with the note. */
@@ -278,10 +287,11 @@ export function FileBody({
   revision,
   read,
   notes,
+  uncovered,
   onStale,
   onDetail,
   match,
-}: Pick<FileRowProps, 'file' | 'layout' | 'revision' | 'read' | 'notes'> & {
+}: Pick<FileRowProps, 'file' | 'layout' | 'revision' | 'read' | 'notes' | 'uncovered'> & {
   onStale: (count: number) => void
   match?: DiffMatch | undefined
   onDetail?: ((detail: FileChangeDetail | undefined) => void) | undefined
@@ -329,6 +339,32 @@ export function FileBody({
   useEffect(() => {
     onDetail?.(fresh ? detail : undefined)
   }, [detail, fresh, onDetail])
+  const disjointRef = useRef<HTMLDivElement>(null)
+  const disjointParts = useMemo(
+    () =>
+      uncovered?.disjointDiffs?.map(part => {
+        const prev = previousState(part)
+        return { part, note: PREVIOUS_NOTES[prev], view: diffLines(part.oldText, part.newText) }
+      }),
+    [uncovered?.disjointDiffs],
+  )
+  const disjointTarget = useMemo(() => {
+    if (!match || !fresh || !disjointParts?.length) return undefined
+    for (const { view } of disjointParts) {
+      const found = view.hunks
+        .flatMap(hunk => hunk.lines)
+        .find(line => line.kind === match.kind && (line.kind === 'add' ? line.newLine : line.oldLine) === match.line)
+      if (found) return found
+    }
+    return undefined
+  }, [match, fresh, disjointParts])
+  useLayoutEffect(() => {
+    if (!disjointTarget) return undefined
+    const frame = requestAnimationFrame(() =>
+      disjointRef.current?.querySelector<HTMLElement>('[data-mark="match"]')?.scrollIntoView({ block: 'center', inline: 'nearest' }),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [match, disjointTarget])
   if (error)
     return (
       <p className="changes-body-note">
@@ -344,16 +380,43 @@ export function FileBody({
       </p>
     )
   if (!detail) return <p className="changes-body-note">{COPY.loading}</p>
+  if (uncovered?.missingDiff) return <p className="changes-body-note">{COPY.outsideNoDiff}</p>
+  if (disjointParts?.length) {
+    return (
+      <div ref={disjointRef}>
+        {disjointParts.map(({ part, note, view }, index) => (
+          <div key={index} className="changes-disjoint-part">
+            {disjointParts.length > 1 && <p className="changes-body-note">{COPY.editPart(index + 1)}</p>}
+            {note && <p className="diff-note">{note}</p>}
+            <DiffLines
+              diff={part}
+              view={view}
+              layout={layout}
+              findLine={disjointTarget}
+              lineMark={line => (line === disjointTarget ? 'match' : undefined)}
+            />
+          </div>
+        ))}
+      </div>
+    )
+  }
+  const previousNote = uncovered?.previous ? PREVIOUS_NOTES[uncovered.previous] : undefined
   if (!detail.hunks?.length)
     return (
       <>
+        {previousNote && <p className="diff-note">{previousNote}</p>}
         {notes?.notes.map(note => (
           <NoteCard key={note.id} note={note} quote {...(notes.writing ? { writing: notes.writing } : {})} />
         ))}
         {detail.images ? <RasterDiff images={detail.images} /> : <p className="changes-body-note">{whyEmpty(detail.file)}</p>}
       </>
     )
-  return <FileReview match={match} file={file} detail={detail} fresh={fresh} layout={layout} notes={notes} onStale={onStale} />
+  return (
+    <>
+      {previousNote && <p className="diff-note">{previousNote}</p>}
+      <FileReview match={match} file={file} detail={detail} fresh={fresh} layout={layout} notes={notes} onStale={onStale} />
+    </>
+  )
 }
 
 /** The comparison of an image file. Its megabyte data URLs are built once per pair of sides, not on every render. */
@@ -388,7 +451,8 @@ function FileReview({
   const [own, setSelection] = useState<LineSelection>()
   const source = useRef<HTMLDivElement>(null)
   const controls = useCodeSideQuestions()
-  const canAsk = Boolean(controls?.targets.length)
+  const outsideSnapshot = isUncoveredFile(file)
+  const canAsk = !outsideSnapshot && Boolean(controls?.targets.length)
   const ranges = useMemo(() => {
     const positions = new Map<DiffLine, string>()
     if (canAsk && detail.revision) {
@@ -547,7 +611,7 @@ function FileReview({
               )
             }}
           />
-          {fresh && detail.revision && (
+          {!outsideSnapshot && fresh && detail.revision && (
             <CodeSideAsk
               source={source}
               anchor={range => {
@@ -580,16 +644,18 @@ function FileReview({
               }}
             />
           )}
-          <CodeSideAnswers
-            match={origin =>
-              origin.kind === 'diff'
-              && origin.scope === detail.scope
-              && origin.turnId === detail.turnId
-              && origin.root === file.root
-              && origin.path === file.path
-            }
-            sourceChanged={origin => origin.kind === 'diff' && origin.revision !== detail.revision}
-          />
+          {!outsideSnapshot && (
+            <CodeSideAnswers
+              match={origin =>
+                origin.kind === 'diff'
+                && origin.scope === detail.scope
+                && origin.turnId === detail.turnId
+                && origin.root === file.root
+                && origin.path === file.path
+              }
+              sourceChanged={origin => origin.kind === 'diff' && origin.revision !== detail.revision}
+            />
+          )}
         </>
       )}
     </>
@@ -621,6 +687,7 @@ export function ChangesFile({
   open,
   selected,
   undone,
+  turnUndone = false,
   layout,
   revision,
   onUndo,
@@ -629,6 +696,7 @@ export function ChangesFile({
   editor,
   onHistory,
   notes,
+  uncovered,
   read,
   twoLines,
   progress,
@@ -644,7 +712,10 @@ export function ChangesFile({
   const shown = escapeHiddenCharacters(file.oldPath ? `${file.oldPath} → ${file.path}` : file.path)
   const { state: copyState, copy } = useCopy()
   const hidden = file.secret || file.notRetained || file.large
-  const folder = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : ''
+  const slashPath = file.path.replaceAll('\\', '/')
+  const lastSlash = slashPath.lastIndexOf('/')
+  const folder = lastSlash === 0 ? '/' : lastSlash > 0 ? file.path.slice(0, lastSlash) : ''
+  const baseName = lastSlash >= 0 ? file.path.slice(lastSlash + 1) : file.path
   // Each action carries a tooltip; a long list mounts them only for the row in use.
   const [touched, setTouched] = useState(false)
   const showActions = touched || open || selected || HOVERLESS()
@@ -653,7 +724,7 @@ export function ChangesFile({
       className="changes-file"
       data-open={open ? '' : undefined}
       data-selected={selected ? '' : undefined}
-      data-file-undone={undone ? '' : undefined}>
+      data-file-undone={undone || turnUndone ? '' : undefined}>
       <div
         className="changes-file-head"
         onPointerEnter={() => {
@@ -681,7 +752,7 @@ export function ChangesFile({
             <span className="changes-file-lines">
               <span className="changes-file-line">
                 <span className="changes-path">
-                  <VisibleText text={file.path.split('/').at(-1)!} />
+                  <VisibleText text={baseName} />
                 </span>
                 <HeadFacts file={file} only="stat" />
               </span>
@@ -713,7 +784,7 @@ export function ChangesFile({
             {
               id: 'file',
               items: [
-                { id: 'open', label: COPY.open, icon: FileGlyph, onSelect: onOpenFile },
+                ...(onOpenFile ? [{ id: 'open', label: COPY.open, icon: FileGlyph, onSelect: onOpenFile }] : []),
                 ...(editor && !file.secret && !file.binary && file.status !== 'D'
                   ? [{ id: 'editor', label: editor.label, icon: CodeGlyph, onSelect: editor.run }]
                   : []),
@@ -728,7 +799,7 @@ export function ChangesFile({
         />
         {showActions && (
           <span className="changes-file-actions">
-            <IconButton size="xs" icon={FileGlyph} label={COPY.open} onClick={onOpenFile} />
+            {onOpenFile && <IconButton size="xs" icon={FileGlyph} label={COPY.open} onClick={onOpenFile} />}
             {editor && !file.secret && !file.binary && file.status !== 'D' && (
               <IconButton size="xs" icon={CodeGlyph} label={editor.label} onClick={editor.run} />
             )}
@@ -754,6 +825,7 @@ export function ChangesFile({
               revision={revision}
               read={read}
               notes={notes}
+              uncovered={uncovered}
               onStale={setStale}
               onDetail={detailChanged}
               match={progress?.match}

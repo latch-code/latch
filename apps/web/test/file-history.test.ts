@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message, TaskDetail } from '@latch-code/protocol'
-import { fileHistories, recordedFileHistory } from '../src/preview/fileHistory.ts'
+import { fileHistories, outsideFileHistories, recordedFileHistory, recordedFileHistoryForPath } from '../src/preview/fileHistory.ts'
 const summary: TaskDetail['summary'] = {
   harnessId: 'standard',
   id: 'session',
@@ -112,5 +112,44 @@ describe('per-file recorded history', () => {
 
     expect(recordedFileHistory(detail, 'wait', 0)).toBeUndefined()
     expect(recordedFileHistory(detail, 'missing', 0)).toBeUndefined()
+  })
+
+  it('resolves outside-folder paths for 打开改动 per turn and excludes secret-looking outside filenames', () => {
+    const homeSummary = {
+      ...summary,
+      runId: 'run-2',
+      folders: [{ id: 'main', path: '/Users/me/project' }],
+    }
+    const turn1InsideTilde = edit('t0', 'main', '~/project/report.md')
+    const turn1Outside = edit('t1', 'main', '~/.gemini/antigravity-cli/brain/s1/learning_proposal.md')
+    const turn2Outside = edit('t2', 'main', '/Users/me/.gemini/config/GEMINI.md')
+    const secretOutside = edit('t3', 'main', '~/.aws/credentials')
+    const authJsonOutside = edit('t4', 'main', '~/.codex/auth.json')
+    const keyFileOutside = edit('t5', 'main', '/tmp/tls-private.key')
+    const detail = {
+      summary: homeSummary,
+      messages: [
+        { id: 'u1', role: 'user' as const, text: 'first', turnId: 'run-1' },
+        turn1InsideTilde,
+        turn1Outside,
+        { id: 'u2', role: 'user' as const, text: 'second', turnId: 'run-2' },
+        turn2Outside,
+        secretOutside,
+        authJsonOutside,
+        keyFileOutside,
+      ],
+    }
+    expect(fileHistories(detail).map(item => [item.root, item.path])).toEqual([['main', 'report.md']])
+    expect(outsideFileHistories(detail).map(item => item.path)).toEqual([
+      '~/.gemini/antigravity-cli/brain/s1/learning_proposal.md',
+      '/Users/me/.gemini/config/GEMINI.md',
+    ])
+    const turn1Match = recordedFileHistoryForPath(detail, '~/.gemini/antigravity-cli/brain/s1/learning_proposal.md', undefined, 'run-1')
+    expect(turn1Match?.insideRoot).toBe(false)
+    expect(turn1Match?.focus).toEqual({ entryId: 't1:0', messageId: 't1', diffIndex: 0 })
+    expect(recordedFileHistoryForPath(detail, '~/.aws/credentials', undefined, 'run-2')).toBeUndefined()
+    expect(recordedFileHistoryForPath(detail, '~/.codex/auth.json', undefined, 'run-2')).toBeUndefined()
+    expect(recordedFileHistory(detail, 't4', 0)).toBeUndefined()
+    expect(recordedFileHistory(detail, 't5', 0)).toBeUndefined()
   })
 })

@@ -33,7 +33,7 @@ import { isIgnoredPath } from '../files/ignore.ts'
 import { openRootGitIgnore } from '../files/git-ignore-scope.ts'
 import type { FileRoot, ManagedHomeAccess } from '../files/resolve.ts'
 import { RUN_ID } from '../session-meta.ts'
-import { attributeChange, editsByFile, uncoveredEdits, type FolderSpellings } from './attribution.ts'
+import { attributeChange, editsByFile, resolveEditPath, uncoveredEdits, type FolderSpellings } from './attribution.ts'
 import { capture, compare, sameState, stateOf } from './capture.ts'
 import { EMPTY_TEXT, TEXT_LIMIT } from './diff.ts'
 import { GitIndexCache } from './git-index.ts'
@@ -734,12 +734,13 @@ export class ChangesEngine {
         const omittedEdits = new Set<string>()
         for (const edit of edits) {
           if (typeof edit.path !== 'string' || !edit.path) continue
+          const resolved = resolveEditPath(edit.path)
           for (const folder of spellings) {
-            const rel = edit.path.startsWith('/')
+            const rel = resolved.startsWith('/')
               ? folder.paths
-                  .map(base => (edit.path.startsWith(`${base}/`) ? edit.path.slice(base.length + 1) : undefined))
+                  .map(base => (resolved.startsWith(`${base}/`) ? resolved.slice(base.length + 1) : undefined))
                   .find(value => value !== undefined)
-              : edit.path.replaceAll('\\', '/').replace(/^\.\//u, '')
+              : resolved.replaceAll('\\', '/').replace(/^\.\//u, '')
             if (rel && (await scopes.get(folder.id)?.isIgnored(rel))) omittedEdits.add(fileKey(folder.id, rel))
           }
         }

@@ -436,7 +436,7 @@ export function TurnCards({
       </div>
     )
   const canUndo = decision.kind === 'undo'
-  const count = list?.totals.files ?? summary.files.length
+  const count = summary.files.length
   // The lines changed go before the rest of the row: it stands empty until they are read, or cannot be.
   const counting = (unread || awaited) && summary.add === undefined && summary.del === undefined
   const undoControl = (

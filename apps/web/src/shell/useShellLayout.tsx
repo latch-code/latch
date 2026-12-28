@@ -195,7 +195,7 @@ import { popWait } from './popWait.ts'
 import { settingsSections, type SettingsSection } from '../settings/sections.ts'
 import { useSessionController, type SessionSelectionIntent } from './useSessionController.ts'
 import type { ChangesLink, ChangesTarget, DeliveryLink, OutputsOpenTarget, ToolDiffTarget } from '../conversation/changesLink.ts'
-import { recordedFileHistory } from '../preview/fileHistory.ts'
+import { recordedFileHistory, recordedFileHistoryForPath } from '../preview/fileHistory.ts'
 import { useFrozenAt } from '../conversation/useFrozenAt.ts'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { toggleUsage } from '../usage/surface.ts'
@@ -4242,26 +4242,54 @@ export function useShellLayout({
     }
     if (selectedId === null || !target.path) return
     // The per-file history is built from the tools' own edits, so a file only a command changed opens as itself.
-    const editedIn = (detail: TaskDetail | null | undefined) =>
-      detail?.messages.some(message => message.tool?.diffs?.some(diff => diff.path === target.path)) === true
-    if (current && !editedIn(current) && holdsOlder(current)) {
+    const hasMatch = (detail: TaskDetail | null | undefined) =>
+      detail ? recordedFileHistoryForPath(detail, target.path!, target.root, target.turnId) !== undefined : false
+    if (current && !hasMatch(current) && holdsOlder(current)) {
       // Older turns than the pages held may have edited it: the whole session decides.
       const sessionId = selectedId
       void wholeDetail(api, current)
-        .then(whole => editedIn(whole))
-        .catch(() => false)
-        .then(edited => openChangesFile(sessionId, target, edited))
+        .then(whole => openChangesFile(sessionId, target, whole))
+        .catch(() => openChangesFile(sessionId, target, current))
       return
     }
-    openChangesFile(selectedId, target, editedIn(current))
+    openChangesFile(selectedId, target, current)
   })
-  const openChangesFile = useStableCallback((sessionId: string, target: ChangesTarget, edited: boolean) => {
+  const openChangesFile = useStableCallback((sessionId: string, target: ChangesTarget, source: TaskDetail | null | undefined) => {
     if (selectedId !== sessionId || !target.path) return
+    const match = source ? recordedFileHistoryForPath(source, target.path, target.root, target.turnId) : undefined
+    if (match) {
+      const canPreview = match.insideRoot && snapshot.catalog?.features?.filePreview === true
+      setSubagentView(null)
+      toolDiffNonce.current += 1
+      setProfile(null)
+      setRoute({ entry: 'sessions' })
+      if (placed.kind === 'sheet') setFindOpen(false)
+      fileTabs.open(
+        match.insideRoot
+          ? { sessionId, reference: match.history.path, rootId: match.history.root, view: 'changes' }
+          : { sessionId, reference: match.history.path, view: 'changes' },
+        {
+          ...(match.focus ? { diffFocus: { ...match.focus, nonce: toolDiffNonce.current } } : {}),
+          recordedOnly: !canPreview,
+        },
+      )
+      setSurfaceShown(true)
+      setFileExpanded(false)
+      setInfoPage(true)
+      return
+    }
+    const outsideLike =
+      !target.root
+      && (target.path.startsWith('/')
+        || target.path.startsWith('~/')
+        || /^file:\/\//iu.test(target.path)
+        || /^[A-Za-z]:[\\/]/u.test(target.path)
+        || target.path.startsWith('../'))
+    if (outsideLike) return
     openFile({
       sessionId,
       reference: target.path,
       ...(target.root ? { rootId: target.root } : {}),
-      ...(edited ? { view: 'changes' as const } : {}),
     })
   })
   const changesLink = useMemo<ChangesLink | null>(

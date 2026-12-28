@@ -10,9 +10,11 @@ import type {
   NotRestoredFile,
   TurnChanges,
 } from '@latch-code/protocol'
+import { BLOCKED_COPY } from '../../conversation/turnChanges.copy.ts'
 import { turnUndo, type TurnUndo, type UndoRights } from '../../conversation/turnChanges.ts'
 import type { DiffHunk, DiffGap, DiffLine, LineDiff } from '../../diff.ts'
 import { defineCopy, formatList, formatNumber, plural } from '../../core/i18n.ts'
+import { IGNORED_CHANGE_ROOT, isUncoveredFile, isUncoveredRoot, OUTSIDE_CHANGE_ROOT } from './uncovered.ts'
 
 const COPY = defineCopy(
   {
@@ -34,6 +36,11 @@ const COPY = defineCopy(
     byCommand: '由命令修改',
     byYou: '你的修改',
     between: '两轮之间改动',
+    outsideFolder: '在文件夹之外',
+    outsideFolderGroup: '文件夹之外',
+    outsideFolderDetail: '不在会话文件夹内，仅展示工具记录的改动，不能撤销',
+    outsideSnapshot: '不在快照范围',
+    outsideSnapshotDetail: '被忽略的路径未纳入文件快照，仅展示工具记录的改动，不能撤销',
     secret: '可能含密钥，只列路径',
     notKept: '内容没有留存',
     tooLarge: '超过 1 MB，打开文件查看',
@@ -93,6 +100,11 @@ const COPY = defineCopy(
     byCommand: 'Changed by a command',
     byYou: 'Your changes',
     between: 'Changed between turns',
+    outsideFolder: 'Outside folder',
+    outsideFolderGroup: 'Outside folders',
+    outsideFolderDetail: 'Outside the session folders · Showing recorded tool edits only; undo doesn’t apply',
+    outsideSnapshot: 'Outside snapshot',
+    outsideSnapshotDetail: 'Ignored by folder snapshots · Showing recorded tool edits only; undo doesn’t apply',
     secret: 'May contain secret keys · Path only',
     notKept: 'Contents weren’t kept',
     tooLarge: 'Over 1 MB · Open the file to view it',
@@ -197,7 +209,7 @@ const clock = (iso: string) => {
 }
 
 /** A kept turn's row in the scope menu. Only a settled turn has a file count. */
-export function turnRow(turn: TurnChanges, numbers: ReadonlyMap<string, number>): { label: string; meta: string } {
+export function turnRow(turn: TurnChanges, numbers: ReadonlyMap<string, number>, extraFiles = 0): { label: string; meta: string } {
   const number = numbers.get(turn.turnId)
   const what =
     turn.state === 'running'
@@ -208,7 +220,7 @@ export function turnRow(turn: TurnChanges, numbers: ReadonlyMap<string, number>)
           ? COPY.undone
           : turn.files === undefined
             ? ''
-            : COPY.fileCount(turn.files)
+            : COPY.fileCount(turn.files + extraFiles)
   return {
     label: number === undefined ? COPY.thisTurn : COPY.turnNumber(number),
     meta: [clock(turn.startedAt), what].filter(Boolean).join(' · '),
@@ -241,11 +253,22 @@ export function scopeLabel(choice: ScopeChoice, numbers: ReadonlyMap<string, num
 
 // ---- order and tree ------------------------------------------------------------------------------------------------
 
-const segments = (file: Pick<ChangedFile, 'path'>) => file.path.split('/')
+const segments = (file: Pick<ChangedFile, 'path'>) => {
+  const slashPath = file.path.replaceAll('\\', '/')
+  if (!slashPath.startsWith('/')) return slashPath.split('/')
+  const parts = slashPath.split('/').filter(Boolean)
+  if (!parts.length) return [slashPath]
+  return parts.length === 1 ? ['/', parts[0]!] : [`/${parts[0]!}`, ...parts.slice(1)]
+}
 
 /** The tree and the diff read in one order: folders first at every level, then names. */
 export function compareFiles(a: Pick<ChangedFile, 'root' | 'path'>, b: Pick<ChangedFile, 'root' | 'path'>): number {
-  if (a.root !== b.root) return a.root.localeCompare(b.root)
+  if (a.root !== b.root) {
+    const aUncovered = isUncoveredRoot(a.root)
+    const bUncovered = isUncoveredRoot(b.root)
+    if (aUncovered !== bUncovered) return aUncovered ? 1 : -1
+    return a.root.localeCompare(b.root)
+  }
   const left = segments(a),
     right = segments(b)
   for (let index = 0; index < Math.min(left.length, right.length); index++) {
@@ -281,7 +304,7 @@ export function treeRows(files: readonly ChangedFile[], closed: ReadonlySet<stri
         id = `${prefix}/${name}`
       while (child.files.length === 0 && child.folders.size === 1) {
         const [next, inner] = [...child.folders][0]!
-        shown += `/${next}`
+        shown = shown === '/' ? `/${next}` : `${shown}/${next}`
         id += `/${next}`
         child = inner
       }
@@ -290,7 +313,7 @@ export function treeRows(files: readonly ChangedFile[], closed: ReadonlySet<stri
       if (open) walk(child, id, depth + 1)
     }
     for (const file of folder.files.toSorted((a, b) => a.path.localeCompare(b.path)))
-      rows.push({ kind: 'file', id: fileId(file), name: file.path.split('/').at(-1)!, depth, file })
+      rows.push({ kind: 'file', id: fileId(file), name: file.path.split(/[\\/]/u).at(-1)!, depth, file })
   }
   const roots = new Map<string, Folder>()
   for (const file of files) {
@@ -310,10 +333,15 @@ export function treeRows(files: readonly ChangedFile[], closed: ReadonlySet<stri
     walk(folder, root, 0)
     return rows
   }
-  for (const root of [...roots.keys()].toSorted((a, b) => a.localeCompare(b))) {
+  for (const root of [...roots.keys()].toSorted((a, b) => {
+    const aUncovered = isUncoveredRoot(a)
+    const bUncovered = isUncoveredRoot(b)
+    return aUncovered !== bUncovered ? (aUncovered ? 1 : -1) : a.localeCompare(b)
+  })) {
     const id = `root:${root}`,
       open = !closed.has(id)
-    rows.push({ kind: 'folder', id, name: rootNames?.get(root) ?? root, depth: 0, open })
+    const fallbackName = root === OUTSIDE_CHANGE_ROOT ? COPY.outsideFolderGroup : root === IGNORED_CHANGE_ROOT ? COPY.outsideSnapshot : root
+    rows.push({ kind: 'folder', id, name: rootNames?.get(root) ?? fallbackName, depth: 0, open })
     if (open) walk(roots.get(root)!, id, 1)
   }
   return rows
@@ -364,7 +392,13 @@ export const statusLetter = (file: Pick<ChangedFile, 'status' | 'conflicted'>) =
 
 /** The one short note on a file's row: why its content is absent if it is, otherwise who changed it. */
 export function fileNote(file: ChangedFile): { text: string; title?: string } | undefined {
-  const by = file.byCommand ? COPY.byCommand : file.byPerson ? COPY.byYou : file.byUser ? COPY.between : undefined
+  const outside =
+    file.root === OUTSIDE_CHANGE_ROOT
+      ? { text: COPY.outsideFolder, title: COPY.outsideFolderDetail }
+      : file.root === IGNORED_CHANGE_ROOT
+        ? { text: COPY.outsideSnapshot, title: COPY.outsideSnapshotDetail }
+        : undefined
+  const by = outside?.text ?? (file.byCommand ? COPY.byCommand : file.byPerson ? COPY.byYou : file.byUser ? COPY.between : undefined)
   const absent = file.secret
     ? COPY.secret
     : file.notRetained
@@ -375,6 +409,7 @@ export function fileNote(file: ChangedFile): { text: string; title?: string } | 
           ? COPY.binary
           : undefined
   if (absent) return { text: absent, ...(by ? { title: by } : {}) }
+  if (outside) return outside
   if (!by) return undefined
   return {
     text: by,
@@ -453,7 +488,19 @@ export interface ScopeRights extends UndoRights {
 export function scopeAction(list: ChangeList | undefined, turn: TurnChanges | undefined, rights: ScopeRights): ScopeAction {
   if (!list || list.unavailable) return { kind: 'none' }
   if (list.scope === 'session' || list.scope === 'base') return { kind: 'why', text: COPY.readOnly }
-  if (list.scope !== 'uncommitted') return turnUndo(list, turn, rights)
+  if (list.scope !== 'uncommitted') {
+    const decision = turnUndo(list, turn, rights)
+    if (
+      decision.kind === 'none'
+      && !list.undone
+      && list.undo?.available === false
+      && list.undo.reason === 'no-changes'
+      && (list.notCovered?.length ?? 0) > 0
+    ) {
+      return { kind: 'why', text: BLOCKED_COPY.undo.notCovered }
+    }
+    return decision
+  }
   if (rights.offline) return { kind: 'why', text: COPY.undoOffline }
   if (list.conflict) return { kind: 'why', text: conflictWhy(list.conflict.operation) }
   if (rights.readOnly) return { kind: 'why', text: COPY.sessionReadOnly }
@@ -495,7 +542,10 @@ export function conflictLine(conflict: NonNullable<ChangeList['conflict']>): str
  * this is then the one way to take back the rest, and the Host still refuses the files that changed.
  */
 export const canUndoFile = (action: ScopeAction, file: ChangedFile) =>
-  (action.kind === 'undo' || (action.kind === 'why' && action.someFiles === true)) && !file.secret && !file.notRetained
+  (action.kind === 'undo' || (action.kind === 'why' && action.someFiles === true))
+  && !isUncoveredFile(file)
+  && !file.secret
+  && !file.notRetained
 
 // ---- the lines above the list ----------------------------------------------------------------------------------------
 
@@ -605,6 +655,7 @@ export function undoWarning(list: ChangeList): { restore: number; remove: number
     remove = 0
   const missed: MissedFile[] = []
   for (const file of list.files) {
+    if (isUncoveredFile(file)) continue
     if (file.secret) missed.push({ path: file.path, why: NOT_RESTORED_WHY.secret })
     else if (file.notRetained) missed.push({ path: file.path, why: NOT_RESTORED_WHY['not-retained'] })
     else if (file.status === 'A') remove++

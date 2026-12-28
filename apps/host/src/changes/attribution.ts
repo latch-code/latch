@@ -1,7 +1,8 @@
 // Tells a turn's changes made by the agent's own edits (`ToolDetail.diffs`) from the ones a command made: a line the
 // turn added or removed counts as the agent's when one of its edits added or removed the same line.
 import { createHash } from 'node:crypto'
-import { isAbsolute, posix, relative, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { isAbsolute, join, posix, relative, sep } from 'node:path'
 import { redactSecrets } from '@latch-code/core/node-kit'
 import { isFileMention, type FileDiff } from '@latch-code/protocol'
 import { isIgnoredPath } from '../files/ignore.ts'
@@ -17,26 +18,42 @@ export interface FolderSpellings {
   paths: readonly string[]
 }
 
+/** Expands local `file://` URIs and `~/` prefixes so folder matching and `notCovered` agree on outside paths. */
+export function resolveEditPath(raw: string, home = homedir()): string {
+  const text = raw.trim()
+  if (/^file:\/\//iu.test(text)) {
+    try {
+      const url = new URL(text)
+      if (!url.hostname || url.hostname === 'localhost') return decodeURIComponent(url.pathname)
+    } catch {
+      return raw
+    }
+  }
+  if (text.startsWith('~/')) return join(home, text.slice(2))
+  return raw
+}
+
 /**
  * The edits that name each file, by `fileKey`, in the order they were made. An absolute path names the folder it is
  * in; a relative one (Latch's own tools write relative to a folder) may name a file in any folder.
  */
-export function editsByFile(edits: readonly FileDiff[], folders: readonly FolderSpellings[]): Map<string, FileDiff[]> {
+export function editsByFile(edits: readonly FileDiff[], folders: readonly FolderSpellings[], home?: string): Map<string, FileDiff[]> {
   const byFile = new Map<string, FileDiff[]>()
   const add = (key: string, edit: FileDiff) => byFile.set(key, [...(byFile.get(key) ?? []), edit])
   for (const edit of edits) {
     if (typeof edit.path !== 'string' || typeof edit.newText !== 'string') continue
-    if (isAbsolute(edit.path)) {
+    const resolved = resolveEditPath(edit.path, home)
+    if (isAbsolute(resolved)) {
       for (const folder of folders) {
-        const inside = folder.paths.map(path => relative(path, edit.path)).find(path => path && !path.startsWith('..') && !isAbsolute(path))
+        const inside = folder.paths.map(path => relative(path, resolved)).find(path => path && !path.startsWith('..') && !isAbsolute(path))
         const path = inside?.split(sep).join('/')
         if (path && isFileMention({ root: folder.id, path })) {
           add(fileKey(folder.id, path), edit)
           break
         }
       }
-    } else {
-      const path = posix.normalize(edit.path.replaceAll('\\', '/')).replace(/^\.\//u, '')
+    } else if (!edit.path.trim().startsWith('~/') && !/^file:\/\//iu.test(edit.path.trim())) {
+      const path = posix.normalize(resolved.replaceAll('\\', '/')).replace(/^\.\//u, '')
       for (const folder of folders) if (isFileMention({ root: folder.id, path })) add(fileKey(folder.id, path), edit)
     }
   }
@@ -51,24 +68,26 @@ export function uncoveredEdits(
   edits: readonly FileDiff[],
   folders: readonly FolderSpellings[],
   isOmitted?: (folderId: string, path: string) => boolean,
+  home?: string,
 ): string[] {
   const uncovered = new Set<string>()
   for (const edit of edits) {
     if (typeof edit.path !== 'string' || !edit.path) continue
+    const resolved = resolveEditPath(edit.path, home)
     let matchedFolder: string | undefined
     let relativePath: string | undefined
-    if (isAbsolute(edit.path)) {
+    if (isAbsolute(resolved)) {
       for (const folder of folders) {
-        const inside = folder.paths.map(path => relative(path, edit.path)).find(path => path && !path.startsWith('..') && !isAbsolute(path))
+        const inside = folder.paths.map(path => relative(path, resolved)).find(path => path && !path.startsWith('..') && !isAbsolute(path))
         if (inside !== undefined) {
           matchedFolder = folder.id
           relativePath = inside.split(sep).join('/')
           break
         }
       }
-    } else {
+    } else if (!edit.path.trim().startsWith('~/') && !/^file:\/\//iu.test(edit.path.trim())) {
       matchedFolder = folders[0]?.id
-      relativePath = posix.normalize(edit.path.replaceAll('\\', '/')).replace(/^\.\//u, '').split(sep).join('/')
+      relativePath = posix.normalize(resolved.replaceAll('\\', '/')).replace(/^\.\//u, '').split(sep).join('/')
     }
     if (
       relativePath === undefined

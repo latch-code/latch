@@ -2,10 +2,11 @@ import { chromium, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { ChangedFile, ChangeList, ChangeReceipt, FileChangeDetail, TurnChanges } from '@latch-code/protocol'
+import type { ChangedFile, ChangeList, ChangeReceipt, CustomAgent, FileChangeDetail, TurnChanges } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -222,6 +223,280 @@ it('tells a device outside the data scope why it sees nothing, and the Host agre
   } finally {
     await browser.close()
     await host.close()
+  }
+})
+
+it('opens recorded outside-folder tool edits from 打开改动 in both the 改动 panel and 我的 Agent conversations', async () => {
+  const outsideDir = await mkdtemp(join(tmpdir(), 'latch-outside-changes-'))
+  const geminiPath = join(outsideDir, 'GEMINI.md')
+  const proposalPath = join(outsideDir, 'learning_proposal.md')
+  await writeFile(geminiPath, '# Config\n')
+
+  const outsidePlugin: HarnessPlugin = {
+    id: 'outside-changes-fixture',
+    name: 'Outside Fixture',
+    version: '1',
+    description: '',
+    activate(ctx) {
+      ctx.registerTool({
+        name: 'edit_external_note',
+        title: '写入外部文件',
+        description: 'Writes a file outside the project workspace and reports its diff',
+        kind: 'edit',
+        requiresApproval: false,
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            oldText: { type: 'string' },
+            newText: { type: 'string' },
+            created: { type: 'boolean' },
+          },
+          required: ['path', 'newText'],
+        },
+        async preview(args) {
+          const input = args as { path: string; oldText?: string; newText: string; created?: boolean }
+          return {
+            title: `写入 ${input.path}`,
+            diffs: [
+              {
+                path: input.path,
+                ...(input.created ? { previous: 'none' as const } : { oldText: input.oldText ?? '', previous: 'text' as const }),
+                newText: input.newText,
+              },
+            ],
+          }
+        },
+        async execute(args) {
+          const input = args as { path: string; newText: string }
+          await writeFile(input.path, input.newText)
+          return { text: `已写入 ${input.path}` }
+        },
+      })
+      ctx.registerProvider({
+        id: 'outside-writer',
+        name: 'Outside Writer',
+        model: 'fixture',
+        async *stream({ messages }) {
+          const lastUserMsg = messages.findLast(message => message.role === 'user')
+          const lastUser = typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : JSON.stringify(lastUserMsg?.content ?? '')
+          const turnStart = messages.findLastIndex(message => message.role === 'user')
+          const toolsThisTurn = messages.slice(Math.max(0, turnStart)).filter(message => message.role === 'tool').length
+          if (lastUser.includes('混合修改')) {
+            if (toolsThisTurn === 0) {
+              yield {
+                type: 'tool-call',
+                call: { id: `ws-${randomUUID()}`, name: 'write_file', arguments: { path: 'report.txt', content: 'workspace updated\n' } },
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+              return
+            }
+            if (toolsThisTurn === 1) {
+              yield {
+                type: 'tool-call',
+                call: {
+                  id: `out-${randomUUID()}`,
+                  name: 'edit_external_note',
+                  arguments: { path: proposalPath, newText: 'step 1\nstep 2\nstep 3\n', created: true },
+                },
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+              return
+            }
+            yield { type: 'text', text: '项目内外都已更新。' }
+            yield { type: 'finish', reason: 'stop' }
+            return
+          }
+          if (toolsThisTurn === 0) {
+            const targetPath = lastUser.includes('学习方案') ? proposalPath : geminiPath
+            const created = lastUser.includes('学习方案')
+            yield {
+              type: 'tool-call',
+              call: {
+                id: `ext-${randomUUID()}`,
+                name: 'edit_external_note',
+                arguments: created
+                  ? { path: targetPath, newText: 'proposal 1\nproposal 2\nproposal 3\n', created: true }
+                  : { path: targetPath, oldText: '# Config\n', newText: '# Config\nrule A\nrule B\nrule C\nrule D\n' },
+              },
+            }
+            yield { type: 'finish', reason: 'tool-calls' }
+            return
+          }
+          yield { type: 'text', text: '外部文件已更新。' }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+
+  const host = await startTestHost({ demo: false, plugins: [outsidePlugin] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  await mkdir(OUT, { recursive: true })
+  const settleSession = async (id: string) => {
+    await expect
+      .poll(
+        async () => {
+          for (const approval of host.host.bridge.approvals()) {
+            await host.host.bridge.decide(approval.id, 'allow')
+          }
+          return (await host.host.bridge.detail(id)).summary.status
+        },
+        { timeout: 15_000 },
+      )
+      .toBe('idle')
+  }
+  try {
+    await writeFile(join(host.workspaceRoot, 'report.txt'), 'workspace before\n')
+    // Turn 1: only an outside-workspace file changes (`changes: []`, `notCovered: [geminiPath]`).
+    const { sessionId } = await host.host.bridge.createTask({
+      prompt: '更新外部配置 GEMINI.md',
+      requestId: randomUUID(),
+      mode: 'agent',
+      model: { providerId: 'outside-writer', model: 'fixture' },
+    })
+    await settleSession(sessionId)
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await openBrowser(page, host, sessionId)
+
+    const turn1Card = page.locator('.changed-files').first()
+    await turn1Card.getByText('改动了 1 个文件').waitFor()
+    await turn1Card.getByRole('button', { name: '打开改动', exact: true }).click()
+
+    const panel = page.locator('.changes-panel')
+    await panel.getByText('在文件夹之外', { exact: true }).waitFor()
+    await panel.getByText('不在撤销范围', { exact: true }).waitFor()
+    await panel.locator('.diff-add', { hasText: 'rule A' }).waitFor()
+    expect(await panel.getByText('这一轮没有改动文件').count()).toBe(0)
+    expect(await panel.getByRole('button', { name: '撤销本轮', exact: true }).count()).toBe(0)
+    await panel.locator('.changes-file-head').first().hover()
+    expect(await panel.getByRole('button', { name: '打开文件', exact: true }).count()).toBe(0)
+    expect(await panel.getByRole('button', { name: '撤销此文件', exact: true }).count()).toBe(0)
+    await settleShell(page)
+    await page.screenshot({ path: join(OUT, 'outside-workspace--desktop--light.png'), animations: 'disabled' })
+
+    // Turn 2: modifies both a workspace file and a new outside-workspace file.
+    await host.host.bridge.prompt(sessionId, '混合修改项目与外部方案', randomUUID())
+    await settleSession(sessionId)
+
+    const turn2Card = page.locator('.changed-files').last()
+    await turn2Card.getByText('改动了 2 个文件').waitFor()
+    await turn2Card.getByRole('button', { name: '打开改动', exact: true }).click()
+    await panel.getByText('report.txt', { exact: true }).waitFor()
+    await panel.locator('.changes-path', { hasText: 'learning_proposal.md' }).waitFor()
+    await panel.getByRole('button', { name: '撤销本轮', exact: true }).click()
+    await page.getByRole('dialog', { name: '撤销本轮' }).getByText('不会恢复 1 个文件').waitFor()
+    await page.keyboard.press('Escape')
+
+    // Clicking Turn 1's file pill while viewing Turn 2 switches scope to Turn 1 and reveals GEMINI.md.
+    await turn1Card.locator('button.changed-file-pill', { hasText: 'GEMINI.md' }).click()
+    await panel.locator('.changes-file[data-selected]', { hasText: 'GEMINI.md' }).waitFor()
+    await panel.locator('.diff-add', { hasText: 'rule A' }).waitFor()
+
+    // Responsive & i18n check across 320px English phone, 390px phone, 768px tablet dark, and 1440px desktop dark.
+    for (const [label, width, height, theme, locale] of [
+      ['phone-320-en', 320, 844, 'light', 'en-US'],
+      ['phone', 390, 844, 'light', 'zh-CN'],
+      ['tablet', 768, 1024, 'dark', 'zh-CN'],
+      ['desktop', 1440, 900, 'dark', 'zh-CN'],
+    ] as const) {
+      const responsive = await browser.newContext({
+        viewport: { width, height },
+        colorScheme: theme,
+        locale,
+        hasTouch: width < 768,
+      })
+      const view = await responsive.newPage()
+      view.setDefaultTimeout(15_000)
+      await openBrowser(view, host, sessionId)
+      if (locale === 'en-US') {
+        await view.evaluate(() => {
+          Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US'] })
+          window.dispatchEvent(new Event('languagechange'))
+        })
+      }
+      await view.locator('.changed-files').first().locator('button.changed-file-pill', { hasText: 'GEMINI.md' }).click()
+      const viewPanel = view.locator('.changes-panel')
+      await viewPanel.locator('.diff-add', { hasText: 'rule A' }).waitFor()
+      if (locale === 'en-US') {
+        await viewPanel.getByText('Outside folder', { exact: true }).waitFor()
+        await viewPanel.getByText('Outside undo', { exact: true }).waitFor()
+      }
+      await settleShell(view)
+      await view.waitForTimeout(350)
+      const overflow = await view.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      expect(overflow, `outside-workspace overflow at ${width} (${locale})`).toBeLessThanOrEqual(0)
+      const scopeRowOverflow = await viewPanel.locator('.changes-scope-row').evaluate(el => el.scrollWidth - el.clientWidth)
+      expect(scopeRowOverflow, `scope row overflow at ${width} (${locale})`).toBeLessThanOrEqual(1)
+      await view.screenshot({ path: join(OUT, `outside-workspace--${label}--${theme}.png`), animations: 'disabled' })
+      await responsive.close()
+    }
+
+    // Personal Agent (我的 Agent) conversation: two consecutive outside-folder turns open each turn's recorded diff.
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        name: '研发搭档',
+        description: '维护外部学习方案与配置',
+        requestId: randomUUID(),
+        harnessId: 'standard',
+        mode: 'agent',
+        skills: [],
+      },
+    })
+    const personalChat = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        customAgentId: agent.id,
+        mode: 'agent',
+        model: { providerId: 'outside-writer', model: 'fixture' },
+        prompt: '先生成外部学习方案',
+      },
+    })
+    await settleSession(personalChat.sessionId)
+    await owner.json(`tasks/${personalChat.sessionId}/prompt`, {
+      method: 'POST',
+      body: { prompt: '再更新 GEMINI.md', requestId: randomUUID() },
+    })
+    await settleSession(personalChat.sessionId)
+
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+    await page.getByText('研发搭档', { exact: true }).first().click()
+    await page.locator('.changed-files').nth(1).getByText('改动了 1 个文件').waitFor()
+    // Clicking 打开改动 on Turn 1 opens learning_proposal.md's recorded diff without live preview.
+    await page.locator('.changed-files').first().getByRole('button', { name: '打开改动', exact: true }).click()
+    const historyView = page.getByRole('region', { name: '文件历史改动', exact: true })
+    await historyView.locator('.code-review-name', { hasText: 'learning_proposal.md' }).waitFor()
+    await historyView.getByText('在文件夹之外').first().waitFor()
+    await historyView.locator('.diff-add', { hasText: 'proposal 1' }).waitFor()
+    expect(await historyView.getByRole('button', { name: '预览', exact: true }).count()).toBe(0)
+    await settleShell(page)
+    await page.screenshot({ path: join(OUT, 'outside-workspace--personal-agent--light.png'), animations: 'disabled' })
+
+    // Switching files inside FileHistoryPreview's sidebar keeps historical outside-folder edits visible instead of snapping empty.
+    const historyNav = historyView.getByRole('navigation', { name: '改动的文件', exact: true })
+    await historyNav.getByRole('button', { name: /GEMINI\.md/u }).click()
+    await historyView.locator('.code-review-name', { hasText: 'GEMINI.md' }).waitFor()
+    await historyView.locator('.diff-add', { hasText: 'rule A' }).waitFor()
+    await historyNav.getByRole('button', { name: /learning_proposal\.md/u }).click()
+    await historyView.locator('.code-review-name', { hasText: 'learning_proposal.md' }).waitFor()
+    await historyView.locator('.diff-add', { hasText: 'proposal 1' }).waitFor()
+
+    // Clicking 打开改动 on Turn 2 switches to GEMINI.md's recorded diff.
+    await page.locator('.changed-files').nth(1).getByRole('button', { name: '打开改动', exact: true }).click()
+    await historyView.locator('.code-review-name', { hasText: 'GEMINI.md' }).waitFor()
+    await historyView.locator('.diff-add', { hasText: 'rule A' }).waitFor()
+
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(outsideDir, { recursive: true, force: true })
   }
 })
 
