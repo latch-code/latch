@@ -21,7 +21,7 @@ const COPY = defineCopy(
  * icon in the sidebar's foot beside 设置, the rail, the top bar or a phone's home. It shows the computer on stage's.
  * Opened by a click, never by hover.
  */
-export function UsageEntry() {
+export function UsageEntry({ tipSide }: { tipSide?: 'top' | 'bottom' | 'right' | undefined } = {}) {
   useLocale()
   useShortcutBindings()
   const { api, open } = useStageUsage()
@@ -31,6 +31,7 @@ export function UsageEntry() {
       className="usage-entry"
       label={COPY.title}
       icon={ChartNoAxesColumn}
+      tipSide={tipSide}
       shortcut={keys}
       aria-haspopup="dialog"
       aria-expanded={open}

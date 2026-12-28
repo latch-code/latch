@@ -317,7 +317,7 @@ type IconButtonProps = Omit<ComponentProps<'button'>, 'children' | 'disabled'> &
   disabled?: boolean
   /** Replaces the label in the tooltip, for example the reason a disabled button cannot be used. */
   tooltip?: ReactNode
-  tipSide?: 'top' | 'bottom'
+  tipSide?: 'top' | 'bottom' | 'right'
   shortcut?: string
   /** A count past the face's top-right corner; the label must say the same thing, since it is hidden from screen readers. */
   badge?: ReactNode

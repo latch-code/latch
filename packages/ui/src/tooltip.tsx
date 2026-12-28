@@ -66,7 +66,7 @@ export function Tooltip({
   shortcut?: string
   /** A read-only card outside the text of its trigger. The child must forward a ref to its HTML element. */
   variant?: 'preview'
-  side?: 'top' | 'bottom'
+  side?: 'top' | 'bottom' | 'right'
   describe?: boolean
   /** One element; the tooltip listens to it and places itself next to it. */
   children: ReactElement

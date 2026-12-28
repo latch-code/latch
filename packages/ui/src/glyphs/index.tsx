@@ -4,7 +4,18 @@
 // selected or current item. The long tail of the interface still uses Lucide (ISC) through the same `Icon`.
 import { defineGlyph, Dot, Hole, Plane, Slit } from './glyph.tsx'
 
-export { defineGlyph, ICON_STROKE, type GlyphProps, type IconComponent, type IconSize, type SolidDrawing } from './glyph.tsx'
+export {
+  defineGlyph,
+  Dot,
+  Hole,
+  ICON_STROKE,
+  Plane,
+  Slit,
+  type GlyphProps,
+  type IconComponent,
+  type IconSize,
+  type SolidDrawing,
+} from './glyph.tsx'
 
 const Ring = () => <circle cx="8" cy="8" r="5.75" />
 const Disc = () => <circle cx="8" cy="8" r="5.75" fill="currentColor" />

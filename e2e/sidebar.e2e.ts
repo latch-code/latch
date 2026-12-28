@@ -834,7 +834,8 @@ describe('session panel', () => {
     const rowTip = page.getByRole('tooltip').filter({ hasText: /已读会话.*main/u })
     await rowTip.waitFor()
     for (const id of ['read', 'stopped', 'running', 'failed', 'waiting', 'silent', 'stopping', 'forced']) {
-      expect(await height(id)).toBe(34)
+      // In rail mode, a non-default branch (`failed` on `deps`) shows its second branch line (46px vs 34px).
+      expect(await height(id)).toBe(id === 'failed' ? 46 : 34)
       expect(await row(id).locator('.session-row-glyph').isVisible()).toBe(true)
       expect(await row(id).locator('.session-meta').isVisible()).toBe(false)
       expect(await row(id).locator('.session-status').isVisible()).toBe(false)

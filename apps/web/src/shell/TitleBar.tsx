@@ -112,6 +112,7 @@ export function TitleBar({
   const approvalsBefore = useLivePrevious(approvals)
   const sessions = route.entry === 'sessions'
   const embedded = shell.layer
+  const frameHasRail = embedded && !shell.preferences.classicNavigation && (shell.viewport === 'laptop' || shell.viewport === 'desktop')
   const board = shell.board && !embedded
   /** A 待办 of the computer on stage, in its conversation's place: the row keeps what stands for that computer. */
   const itemPage = shell.board && embedded
@@ -176,7 +177,7 @@ export function TitleBar({
           {shell.workbenchRail && shut && !lights && !embedded && <BrandMark size={20} />}
           {!embedded && (board || (!shut && (sidebarColumn || !sessions))) && (
             <span className="titlebar-wordmark">
-              <BrandMark size={20} />
+              {!(lights && shell.workbenchRail && !board) && <BrandMark size={20} />}
               <span className="titlebar-wordmark-text" title={DEVELOPMENT_PROFILE ? COPY.devProfile : undefined}>
                 {DEVELOPMENT_PROFILE ? (
                   <>
@@ -341,7 +342,7 @@ export function TitleBar({
                   onClick={() => shell.goEntry('settings')}
                 />
               )}
-              {shell.access.scopes.has('view') && <UsageEntry />}
+              {!frameHasRail && shell.access.scopes.has('view') && <UsageEntry />}
               {/* Latch's own update is the window's: it stays at the sidebar's foot. */}
               {!embedded && <ShellUpdateCheck shell={shell} />}
             </div>

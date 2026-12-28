@@ -120,7 +120,7 @@ function resolve(shell: ShellState, { kind, id, work }: Visit): Destination | un
   }
   if (kind === 'agents') return { label: C.agents, caption: '', icon: UserRound, go: () => shell.openMyAgent() }
 }
-const History = createContext<{ back?: () => void; forward?: () => void; recent: () => void } | null>(null)
+const History = createContext<{ back?: () => void; forward?: () => void; recent?: () => void } | null>(null)
 const focusSelector =
   'button:not([disabled]):not([aria-disabled="true"]),a[href]:not([aria-disabled="true"]),input:not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"],[tabindex="0"]:not([aria-disabled="true"])'
 const preferredSelector =
@@ -178,7 +178,8 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
     target.go()
   })
   const action = useMemo(() => {
-    if (!enabled || trail.scope !== scope) return null
+    if (!shell.workbenchRail || shell.board) return null
+    if (!enabled || trail.scope !== scope) return {}
     const step = (delta: number) => {
       for (let i = trail.index + delta; i >= 0 && i < trail.stack.length; i += delta) {
         const v = trail.stack[i]
@@ -190,6 +191,8 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
       forward = step(1)
     return { recent, ...(back ? { back } : {}), ...(forward ? { forward } : {}) }
   }, [
+    shell.workbenchRail,
+    shell.board,
     enabled,
     trail,
     shell.snapshot.tasks,
@@ -296,10 +299,6 @@ export function HistoryButtons() {
     </div>
   ) : null
 }
-export function RecentButton() {
-  const h = useContext(History)
-  const shortcut = currentShell() ? '⌥⇧H' : 'Alt Shift H'
-  return h ? (
-    <IconButton size="md" aria-keyshortcuts="Alt+Shift+H" icon={Clock3} label={C.recent} shortcut={shortcut} onClick={h.recent} />
-  ) : null
+export function useWorkHistory() {
+  return useContext(History)
 }

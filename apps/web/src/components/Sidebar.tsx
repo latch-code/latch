@@ -96,6 +96,7 @@ import {
   type SidebarLinks,
   type SpacesProps,
 } from '../shell/SpaceNav.tsx'
+import type { SidebarMoreHandle } from '../shell/SidebarMore.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useProjectReorder, type ProjectReorder } from './useProjectReorder.ts'
@@ -949,7 +950,7 @@ export function SidebarFoot({
       // While the desktop app keeps this Mac awake, a small glyph in the row says so on hover.
       awake={
         awake && (
-          <Tooltip content={keepAwake}>
+          <Tooltip side={rail ? 'right' : undefined} content={keepAwake}>
             <span className="sidebar-awake" tabIndex={0} role="img" aria-label={SIDEBAR_COPY.keepingAwake}>
               <Icon icon={Coffee} size={14} />
             </span>
@@ -962,6 +963,7 @@ export function SidebarFoot({
 
 export const Sidebar = memo(function Sidebar({
   workbenchRail = false,
+  railMoreRef,
   snapshot,
   archiveBatch,
   archiveUndo,
@@ -1010,6 +1012,7 @@ export const Sidebar = memo(function Sidebar({
 }: ProjectNavigationActions
   & SidebarFootProps & {
     workbenchRail?: boolean
+    railMoreRef?: import('react').RefObject<SidebarMoreHandle | null> | undefined
     /** The computer popover in the sidebar's head (`NavTop`'s `computer`). */
     computerChip?: ((computers: ComputersView | undefined) => ReactNode) | undefined
     computerFeedback?: ReactNode
@@ -1085,6 +1088,15 @@ export const Sidebar = memo(function Sidebar({
         links={links}
         computerAtFoot={computerAtFoot}
       />
+      {work && workbenchRail && (
+        <SidebarTools
+          railList
+          links={links}
+          hasSpaces={!!spaces}
+          primary={inAgents ? agents.primary : null}
+          externalMoreRef={railMoreRef}
+        />
+      )}
       {computerFeedback}
       <div className="sidebar-spaces">
         {agents && (

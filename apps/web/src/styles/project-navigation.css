@@ -295,9 +295,9 @@
   align-items: center;
   gap: var(--sp-4);
   overflow-x: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
   min-width: 0;
-  padding: var(--sp-4) var(--sp-2) 0;
+  padding: var(--sp-2) 0;
 }
 .sidebar-computer-choices button,
 .phone-inbox {
@@ -476,21 +476,28 @@
   flex-shrink: 0;
   min-height: 36px;
   border-top: 1px solid var(--line);
-  padding-block: var(--sp-4);
+  padding-block: var(--sp-6);
 }
-.sidebar-quick + .sidebar-work-computer,
-.sidebar-quick + .sidebar-foot {
+.sidebar-quick + .sidebar-work-computer {
   border-top: 0;
   padding-top: 0;
 }
 .sidebar-quick[data-custom] {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-4);
   max-height: 24%;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 .sidebar-quick .sidebar-agent-actions {
   flex: 0 1 auto;
+}
+.sidebar-quick[data-custom] > .sidebar-agent-actions {
+  grid-column: 1 / -1;
+}
+.sidebar-quick[data-custom] > .sidebar-agent-actions > .sidebar-nav-row {
+  flex: 1;
 }
 .sidebar-quick .sidebar-nav-row {
   height: 32px;
@@ -504,9 +511,8 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.sidebar-quick[data-custom] > .sidebar-nav-row:not(.sidebar-more-trigger) {
-  flex: 1 0 auto;
-  max-width: 100%;
+.sidebar-quick[data-custom] > .sidebar-nav-row {
+  width: 100%;
 }
 .sidebar-quick .sidebar-more-trigger {
   flex: none;
@@ -517,14 +523,52 @@
 .sidebar-quick .sidebar-more-trigger span {
   display: none;
 }
+.sidebar-quick[data-custom] > .sidebar-more-trigger {
+  width: 100%;
+  justify-content: flex-start;
+  margin-left: 0;
+}
+.sidebar-quick[data-custom] > .sidebar-more-trigger > span:first-of-type {
+  display: inline;
+}
 .sidebar-quick .sidebar-compact-action {
   color: var(--muted);
 }
 .sidebar-quick .sidebar-compact-action.is-primary:not([aria-pressed='true'])::before {
   background: transparent;
 }
+/* Space-scoped header at the top of `.sidebar-body` in desktop rail mode: clear text labels, never clipped at the bottom. */
+.sidebar-quick.sidebar-space-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-2);
+  min-height: 0;
+  max-height: none;
+  overflow: visible;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+  margin-inline: calc(-1 * var(--sp-8));
+  padding: 0 var(--sp-8) var(--sp-6);
+  margin-bottom: var(--sp-4);
+}
+.sidebar-space-tools > .sidebar-agent-actions {
+  grid-column: 1 / -1;
+}
+.sidebar-space-pins {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-2);
+}
+.sidebar-space-pins[data-grid] {
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: var(--sp-2) var(--sp-4);
+}
+.sidebar-space-tools .sidebar-nav-row {
+  width: 100%;
+  height: 30px;
+}
 @media (pointer: coarse) {
-  .sidebar-quick .sidebar-more-trigger {
+  .sidebar-quick:not([data-custom]) .sidebar-more-trigger {
     width: 44px;
   }
   .sidebar-quick .sidebar-nav-row {

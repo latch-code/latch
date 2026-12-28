@@ -2,9 +2,10 @@ import { useApi } from '../core/hostScope.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { HistoryGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
-import { Store, Columns3, Flag, UserRoundPlus, UsersRound, Settings } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { HistoryGlyph, InboxGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
+import { Store, UserRoundPlus, UsersRound, Settings } from 'lucide-react'
+import { BoardGlyph } from './railGlyphs.tsx'
+import { useRef, type ReactNode, type RefObject } from 'react'
 import type { AppSnapshot } from '@latch-code/protocol'
 import {
   Button,
@@ -320,7 +321,7 @@ export function NavTop({
                   aria-label={WORK_NAV.inbox}
                   aria-current={work.inbox ? 'page' : undefined}
                   onClick={work.openInbox}>
-                  <Flag size={16} aria-hidden="true" />
+                  <Icon icon={InboxGlyph} size={16} solid={work.inbox} />
                   <span>{WORK_NAV.inbox}</span>
                   {work.count > 0 && <span className="work-inbox-count">{work.count}</span>}
                 </Button>
@@ -332,7 +333,7 @@ export function NavTop({
                 aria-label={WORK_NAV.board}
                 {...capsOf('view', drawer)}
                 onClick={work.openBoard}>
-                <Columns3 size={16} aria-hidden="true" />
+                <Icon icon={BoardGlyph} size={16} />
                 <span>{WORK_NAV.board}</span>
               </Button>
             </>
@@ -372,48 +373,16 @@ export function NavTop({
   )
 }
 
-/** The flex slot is independent of the number of visible pins, so moving one to More never resizes it. */
-function useRailPins(enabled: boolean, overview: boolean) {
-  const group = useRef<HTMLDivElement>(null)
-  const [capacity, setCapacity] = useState(Infinity)
-  useLayoutEffect(() => {
-    const slot = group.current
-    if (!enabled || !slot || typeof ResizeObserver === 'undefined') return
-    const more = slot.querySelector<HTMLElement>('.sidebar-more-trigger')
-    const divider = slot.querySelector<HTMLElement>(':scope > .rail-rule')
-    const actions = slot.querySelector<HTMLElement>(':scope > .sidebar-agent-actions')
-    if (!more || !divider) return
-    const measure = () => {
-      const gap = parseFloat(getComputedStyle(slot).rowGap)
-      const step = more.offsetHeight + gap
-      if (!step) return
-      const actionsHeight = actions ? actions.offsetHeight + gap : 0
-      // One gap on either side of the divider. Each button includes its leading gap, including More.
-      const available = slot.clientHeight - divider.offsetHeight - 2 * gap - actionsHeight
-      const count = Math.max(0, Math.floor(available / step) - 1)
-      const focused = slot.querySelector<HTMLElement>(':scope > [data-rail-pin]:focus')
-      if (focused && Number(focused.dataset.railPin) >= count) more.focus({ preventScroll: true })
-      setCapacity(count)
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(slot)
-    observer.observe(more)
-    if (actions) observer.observe(actions)
-    return () => observer.disconnect()
-  }, [enabled, overview])
-  return { group, capacity: enabled ? capacity : Infinity }
-}
-
-/** Keep list-specific destinations together, outside the shared switch and its scrollable results. */
+/** Keep list-specific destinations together with readable labels, outside the scrollable results. */
 export function SidebarTools({
-  rail = false,
+  railList = false,
   links,
   hasSpaces,
   primary,
   drawer,
   onClose,
   search,
+  externalMoreRef,
 }: {
   links: SidebarLinks | undefined
   hasSpaces: boolean
@@ -421,20 +390,45 @@ export function SidebarTools({
   drawer?: boolean
   onClose?: (() => void) | undefined
   search?: ReactNode
-  rail?: boolean
+  /** Drawn at the head of `.sidebar-body` beside the desktop rail (`More` lives on the rail itself). */
+  railList?: boolean
+  externalMoreRef?: RefObject<SidebarMoreHandle | null> | undefined
 }) {
   useLocale()
   const { overview, nav } = links ?? {}
-  const moreRef = useRef<SidebarMoreHandle>(null)
+  const ownMoreRef = useRef<SidebarMoreHandle>(null)
+  const moreRef = externalMoreRef ?? ownMoreRef
   const compact = !search
-  const { group, capacity } = useRailPins(rail && !!nav?.available.length, !!overview)
-  if (compact && !overview && !nav?.available.length) return null
+  const pinned = nav?.pinned ?? []
+  if (railList && !overview && pinned.length === 0) return null
+  if (compact && !railList && !overview && !nav?.available.length) return null
+  const renderPins = () =>
+    pinned.map(item => (
+      <Button
+        key={item.id}
+        variant="ghost"
+        className="sidebar-nav-row"
+        aria-current={item.active ? 'page' : undefined}
+        aria-label={item.label}
+        data-marketplace-nav={item.marketplace ? '' : undefined}
+        onClick={item.onSelect}
+        onContextMenu={event => {
+          event.preventDefault()
+          moreRef.current?.openCustomize(item.id)
+        }}
+        onKeyDown={event => {
+          if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+          event.preventDefault()
+          moreRef.current?.openCustomize(item.id)
+        }}>
+        <Icon icon={item.icon} size={16} />
+        <span>{item.label}</span>
+      </Button>
+    ))
   return (
     <div
-      ref={group}
-      className={compact ? 'sidebar-quick' : 'sidebar-normal'}
-      data-custom={!rail && nav && nav.pinned.length > 1 ? '' : undefined}>
-      {rail && <span className="rail-rule" />}
+      className={compact ? (railList ? 'sidebar-quick sidebar-space-tools' : 'sidebar-quick') : 'sidebar-normal'}
+      data-custom={compact && pinned.length > 1 ? '' : undefined}>
       {overview ? (
         <div className="sidebar-nav-line sidebar-agent-actions">
           <Button
@@ -442,13 +436,12 @@ export function SidebarTools({
             className="sidebar-nav-row"
             data-space-primary=""
             aria-label={SHELL_COPY.overview}
-            tooltip={rail ? SHELL_COPY.overview : undefined}
             aria-pressed={overview.active}
             onClick={overview.open}>
             <Icon icon={OverviewGlyph} size={16} />
-            {!rail && <span>{SHELL_COPY.overview}</span>}
+            <span>{SHELL_COPY.overview}</span>
           </Button>
-          {(!compact || rail) && primary}
+          {(!compact || railList || pinned.length > 1) && primary}
         </div>
       ) : compact ? null : (
         <div className="sidebar-nav-line">
@@ -457,33 +450,19 @@ export function SidebarTools({
         </div>
       )}
       {search}
-      {nav?.pinned.slice(0, capacity).map((item, index) => (
-        <Button
-          key={item.id}
-          data-rail-pin={rail ? index : undefined}
-          variant="ghost"
-          className="sidebar-nav-row"
-          aria-current={item.active ? 'page' : undefined}
-          aria-label={item.label}
-          tooltip={rail ? item.label : undefined}
-          title={rail ? undefined : item.label}
-          data-marketplace-nav={item.marketplace ? '' : undefined}
-          onClick={item.onSelect}
-          onContextMenu={event => {
-            event.preventDefault()
-            moreRef.current?.openCustomize(item.id)
-          }}
-          onKeyDown={event => {
-            if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
-            event.preventDefault()
-            moreRef.current?.openCustomize(item.id)
-          }}>
-          <Icon icon={item.icon} size={16} />
-          {!rail && <span>{item.label}</span>}
-        </Button>
-      ))}
-      {compact && !rail && overview && primary}
-      {nav && nav.available.length > 0 && <SidebarMore ref={moreRef} nav={nav} visible={capacity} showSpaceName={hasSpaces} />}
+      {railList ? (
+        pinned.length > 0 && (
+          <div className="sidebar-space-pins" data-grid={pinned.length > 1 ? '' : undefined}>
+            {renderPins()}
+          </div>
+        )
+      ) : (
+        <>
+          {renderPins()}
+          {compact && pinned.length <= 1 && overview && primary}
+          {nav && nav.available.length > 0 && <SidebarMore ref={ownMoreRef} nav={nav} showSpaceName={hasSpaces} />}
+        </>
+      )}
     </div>
   )
 }
@@ -522,11 +501,13 @@ export function NavFoot({
 }) {
   useShortcutBindings()
   const keys = shortcutKeys('settings', currentShell() !== null) ?? undefined
+  const tipSide = rail ? ('right' as const) : undefined
   const preferences = settings ? (
     <IconButton
       label={SHELL_COPY.settings}
       data-testid="open-settings"
       icon={rail ? Settings : SettingsGlyph}
+      tipSide={tipSide}
       shortcut={keys}
       onClick={settings}
       {...(trouble
@@ -535,7 +516,7 @@ export function NavFoot({
     />
   ) : (
     trouble && (
-      <Tooltip content={trouble.text} describe={false}>
+      <Tooltip side={tipSide} content={trouble.text} describe={false}>
         <span className="icon-dot" data-tone={trouble.tone} role="status" tabIndex={0}>
           <span className="sr-only">{trouble.text}</span>
         </span>
@@ -547,7 +528,13 @@ export function NavFoot({
       {!rail && preferences}
       {quota}
       {apps && (
-        <IconButton label={SHELL_COPY.apps} icon={PluginsGlyph} aria-current={apps.current ? 'page' : undefined} onClick={apps.onOpen} />
+        <IconButton
+          label={SHELL_COPY.apps}
+          icon={PluginsGlyph}
+          tipSide={tipSide}
+          aria-current={apps.current ? 'page' : undefined}
+          onClick={apps.onOpen}
+        />
       )}
       {awake}
       {!rail && <span className="sidebar-foot-spacer" />}

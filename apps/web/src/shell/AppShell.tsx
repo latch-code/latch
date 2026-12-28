@@ -61,6 +61,7 @@ import {
 } from './lazyRoutes.tsx'
 import { listedAgents } from '../agents/model.ts'
 import { ShellNewAgent, shellSidebarLinks, WORK_NAV } from './SpaceNav.tsx'
+import type { SidebarMoreHandle } from './SidebarMore.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
@@ -353,11 +354,16 @@ export function AppShell({
     <SidebarComputer shell={shell} computers={computers} />
   ))
   const sidebarComputerAtFoot = viewport !== 'tablet' && access.scopes.has('view')
-  const sidebarQuota = useMemo(() => (sidebarComputerAtFoot ? <UsageEntry /> : undefined), [sidebarComputerAtFoot])
+  const railTipSide = shell.workbenchRail ? ('right' as const) : undefined
+  const sidebarQuota = useMemo(
+    () => (sidebarComputerAtFoot ? <UsageEntry tipSide={railTipSide} /> : undefined),
+    [sidebarComputerAtFoot, railTipSide],
+  )
   const sidebarUpdate = useMemo(
-    () => <ShellUpdateCheck shell={shell} />,
+    () => <ShellUpdateCheck shell={shell} tipSide={railTipSide} />,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ShellUpdateCheck reads stable callbacks plus these displayed fields.
     [
+      railTipSide,
       snapshot.instanceId,
       snapshot.build,
       snapshot.catalog,
@@ -371,6 +377,7 @@ export function AppShell({
   )
   const sidebarApps = useMemo(() => (hasApps ? { current: false, onOpen: sidebarOpenApp } : undefined), [hasApps, sidebarOpenApp])
   const preview = useRailPreview(shell)
+  const railMoreRef = useRef<SidebarMoreHandle>(null)
   const lens = preview.peek ?? shell.sidebarLens
   const sidebarSpaces = useMemo(
     () =>
@@ -409,9 +416,9 @@ export function AppShell({
       shell.computerFocus,
     ],
   )
-  // Hover previews must not swap a shortcut underneath the pointer.
+  // Keep More on the rail anchored to the committed space while hover-previewing the other space's list header.
   const toolSpace = shell.sidebarLens
-  const sidebarLinks = useMemo(
+  const railLinks = useMemo(
     () => shellSidebarLinks(shell, toolSpace),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSidebarLinks.
     [
@@ -435,6 +442,11 @@ export function AppShell({
       snapshot.generalAgent !== undefined,
       shell.preferences?.sidebarNav,
     ],
+  )
+  const sidebarLinks = useMemo(
+    () => (lens === toolSpace ? railLinks : shellSidebarLinks(shell, lens)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Recompute only when hovering the opposite space.
+    [lens, toolSpace, railLinks],
   )
   const shared = sharedKey(shell.desktopComputers?.computers)
   const sidebarAgents = useMemo(
@@ -832,13 +844,14 @@ export function AppShell({
                   aria-modal={drawerMode && drawer.open ? true : undefined}
                   tabIndex={-1}>
                   {shell.workbenchRail && (
-                    <WorkRail shell={shell} agents={hasAgents} preview={preview} links={sidebarLinks}>
+                    <WorkRail shell={shell} agents={hasAgents} preview={preview} links={railLinks} moreRef={railMoreRef}>
                       <SidebarFoot {...sidebarFoot} rail />
                     </WorkRail>
                   )}
                   <Sidebar
                     {...sidebarFoot}
                     workbenchRail={shell.workbenchRail}
+                    railMoreRef={railMoreRef}
                     projectTree
                     projectOrder={shell.projectOrder}
                     onReorderProjects={shell.reorderProjects}

@@ -2482,6 +2482,7 @@ export function useShellLayout({
   const openApp = useStableCallback((target?: AppTarget) => {
     returnToLocalStage()
     drawer.setOpen(false)
+    if (workbenchRail && preferences.sidebar.collapsed) setPreference('sidebar', { ...preferences.sidebar, collapsed: false })
     setRoute({ entry: 'apps', ...(target ? { app: target } : {}) })
   })
   const openCreator = (seed = '') => {

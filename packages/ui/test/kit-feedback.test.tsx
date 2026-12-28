@@ -61,6 +61,44 @@ describe('keyGlyphs and the tooltip words', () => {
     expect(tooltip()?.textContent).toBe('侧边面板(⌘B)')
   })
 
+  it('places right-side tooltips centered beside rail buttons and end-aligned popovers flush at the bottom', async () => {
+    const screen = await render(
+      <div style={{ padding: '120px 24px', display: 'flex', flexDirection: 'column', gap: '24px', alignItems: 'flex-start' }}>
+        <Tooltip side="right" content="全局看板" shortcut="⌥⌘L" describe={false}>
+          <button type="button" style={{ width: '36px', height: '36px' }}>
+            看板
+          </button>
+        </Tooltip>
+        <Popover
+          label="更多"
+          side="right"
+          align="end"
+          size="xs"
+          trigger={props => (
+            <button {...props} type="button" style={{ width: '36px', height: '36px' }}>
+              更多
+            </button>
+          )}>
+          <div style={{ height: '72px' }}>快捷菜单内容</div>
+        </Popover>
+      </div>,
+    )
+    await userEvent.tab()
+    const tip = screen.container.querySelector<HTMLElement>('[role="tooltip"]:popover-open')!
+    expect(tip).not.toBeNull()
+    expect(tip.dataset.side).toBe('right')
+    const boardBox = screen.getByRole('button', { name: '看板' }).element().getBoundingClientRect()
+    const tipBox = tip.getBoundingClientRect()
+    expect(Math.abs(tipBox.left - boardBox.right - 6)).toBeLessThanOrEqual(1)
+    expect(Math.abs(tipBox.top + tipBox.height / 2 - (boardBox.top + boardBox.height / 2))).toBeLessThanOrEqual(1)
+    await screen.getByRole('button', { name: '更多' }).click()
+    const pop = document.querySelector<HTMLElement>('.ui-popover:popover-open')!
+    expect(pop.dataset.side).toBe('right')
+    const moreBox = screen.getByRole('button', { name: '更多' }).element().getBoundingClientRect()
+    const popBox = pop.getBoundingClientRect()
+    expect(Math.abs(popBox.bottom - moreBox.bottom)).toBeLessThanOrEqual(1)
+  })
+
   it('keeps a link preview out of prose and preserves its focus, description and native menu', async () => {
     const screen = await render(
       <>
