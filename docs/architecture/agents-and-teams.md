@@ -54,6 +54,11 @@ sources:
 - **家目录与 `latch-home` 安全删除。** 家目录（`helpers/<Agent ID>`，macOS `general` 为 `~/.latch/agent-homes/general`）仅由分配器在首次开始、人类回合或定时运行时以 `0700` 非递归创建并经 `O_NOFOLLOW` 核验空目录属主；读取、预热、工具与终端绝不建目录，已删 Agent 返回 409 `agent-deleted`。删除家目录前**必须先写成 `agent.folder.removing` 审计**（写不进则保留目录），并核对计数、`dev:ino`、`0700`、非链接且位于 `helpers/` 下，由 `latch-home` 不跟随链接、拒跨挂载永久删除；导出家目录需本机主进程签名并先写 `agent.folder.exporting`，写出不含记忆与秘密的不压缩 zip。
 - **头像、专属技能、导入导出与绑定其他电脑。** 头像交空环境限时限内存一次性子进程按魔数重编码剥离元数据，`GET` 仅响应在用哈希并附 `sandbox` CSP 与 `nosniff`。专属技能随定义保存并计入 `definitionHash`，更新会改变无人值守授权基准。概览不返回技能正文。可选 `workComputer`（目标 Host 指纹 + 助手 ID）仅限本机 `host.sock` + `run` + `all` 修改，绑定后原 Host 暂停本地定时并拒绝新启动与续聊（仅保留已收请求回执核对），且禁止开启本机能力（400 `agent-work-computer-local`）。
 
+- **创建默认值与第一次回复。**
+  - `POST /custom-agents` 不带任何能力开关（含 `githubRepos`、`wakeOn`）时，Host 按 `newAgentPowers` 开启派活、联系其他 Agent、联网与 GitHub 只读，与空白新建页一致，各端得到同样的 Agent。对话模式不开，运行方式不支持派活时只开 GitHub 只读。带了任一开关（含 `false`）就按原样保存。Harness 不在目录里或工作在其他电脑时不补。创建前先写 `agent.changed` 审计。
+  - `templateId` 记下来源模板，只在 `catalog.features.agentTemplateId` 可用时发送，未知 ID 返回 400。它不计入 `definitionHash`，修改职责后保留。
+  - 从没聊过的 Agent 首次由本人直接发起回合时，Host 附上 `FIRST_REPLY_GUIDANCE`：先做一小块并给出结果，最多问一个问题，不改变任何权限与确认。内置 Agent 随该回合指令送入，有一条完成的回复后不再附上，一直没完成时最多附三次。外部 Harness 只在首轮的 `latch` 段送一次。提及、代发、定时与插件回合不带。
+
 ### 更换 Harness 与模型
 
 - **同一位 Agent。** `catalog.features.agentHarnessSwitch` 可用时，使用 `PATCH /custom-agents/:id` 和当前 `baseRevision`、`requestId`、目标 `harnessId`、`switchHarness: true` 一次提交模型、会话模式和起始选项。Host 核对 `view`、`run`、完整数据范围、目标就绪、接收指令的能力和命令绑定。外部命令未确认时只有执行电脑桌面端可走本机确认。不能切向插件临时入口或替工作在其他电脑的 Agent 切换。模型、思考和同预设共用会话存储的就绪账号沿用原设置路径，空闲时尝试同步当前对话。未确认的跨存储修改和绕过设置在任务里更换 Harness 仍返回 `agent-harness-fixed`。
@@ -67,7 +72,7 @@ sources:
 - **密钥。** 像密钥的记忆、提议、人格设定、共享画像、导出与导入在审计之前拒绝（422 `agent-memory-secret`、`agent-export-secret`、`agent-import-secret`），什么都不存。
 - **人格与共享画像。** 具名 Agent 即使未填 `instructions`，也会收到身份说明，明确职责、沟通基调、所属聊天室及本机 CLI 账号的使用边界。可选的 `persona` 含 `style`、`voice`、`boundaries`，概览只列 `voiceStyle`。这台 Host 共享的「关于你」保存在 `agents/custom.json` 的 `userProfile`（`GET`、`PUT /custom-agents/user-profile`，沿用权限和幂等回执，写 `agent.changed` 的 `user-profile`，审计不含正文）。画像最多 4 000 字，和「通用」里用户本人的事实合计最多 24 条、6 KiB，优先保留完整画像。只有开启「认识你」（未设 `generalFactsOff`）的具名 Agent 在完整数据范围的个人回合中收到这些事实。定时启动不带共享画像，画像变化不改变定时授权基准，人格变更会改变基准。
 - **分层记忆。** 每个 Agent 自己的用户记忆按 `pinned` 优先、最近更新优先选入上下文，最多 24 条、8 KiB。可选 `category` 为 `preference`、`decision`、`knowledge`、`lesson`。外部资料单列。Standard 和接入工具网关的外部 Harness 可用只读 `recall_memory` 检索本 Agent 已确认的记忆，包括未选入上下文的条目。Host 在本机按词频、中文片段和中英同义词排序，默认返回 5 条、最多 10 条，标明来源和外部内容。查到记忆只说明曾经检索。
-- **导出与导入。** 只由人显式操作，Agent 没有这个工具。导出文件不含模型、`engineOptions`、MCP 与秘密值、设备、审计、家、会话、提议、专属技能和学习记录。导入总是新建，导入的记忆算资料，定时以关闭状态创建。
+- **导出与导入。** 只由人显式操作，Agent 没有这个工具。导入不开启任何能力。导出文件不含模板 ID、模型、`engineOptions`、MCP 与秘密值、设备、审计、家、会话、提议、专属技能和学习记录。导入总是新建，导入的记忆算资料，定时以关闭状态创建。
 
 ### 专属技能与学习记录
 
@@ -118,7 +123,7 @@ GitHub 发生指定事件时，Host 无需开放入站端口或 webhook，仅凭
 
 ## 个人 Agent 主动协作
 
-- **跨 Agent 咨询授权（`consult_personal_agent`）。** 来源 Agent 须同时开启 `canConsultAgents` 与 `canConsultLocalAgents`（初始及导入均关闭），且仅在人类直接向其主对话发消息的当轮绑定发起设备与 `runId`（复核读写权限、`dataScope: 'all'` 与原生正文窗口；定时、插件与被叫回合无此权限，中途关开关或权限模式漂移立即停发）。
+- **跨 Agent 咨询授权（`consult_personal_agent`）。** 来源 Agent 须同时开启 `canConsultAgents` 与 `canConsultLocalAgents`（导入关闭，新建默认值见[创建默认值与第一次回复](#我的-agent-与定时)），且仅在人类直接向其主对话发消息的当轮绑定发起设备与 `runId`（复核读写权限、`dataScope: 'all'` 与原生正文窗口；定时、插件与被叫回合无此权限，中途关开关或权限模式漂移立即停发）。
 - **目标接单隔离与等待结算。** `list_personal_agents` 返回候选、忙碌参考态 `busy` 与接单方式；目标始终使用自身的 Harness、模型与主对话，不接收发起方的对话历史。目标默认处于**纯文字回复模式**（Standard 关闭全部工具与提议；支持文字限制的外部 Harness 逐轮核验并记 `agent.consultation.guard-verified`）；不支持文字限制的外部 Harness 须由人显式为目标开启 `useOwnPermissionsForConsultations`（且命令已本机确认）才进入候选并按目标原对话权限与审批执行。单次调用最多等待 45 秒（流事件唤醒加 300ms→5s 退避回读，每 750ms 复核来源授权），答复作为外部资料返回发起方；目标接受下一条不同输入前先固化上一轮结算证据以防覆盖。
 
 ## 团队与交接
