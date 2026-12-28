@@ -52,10 +52,10 @@ sources:
 | 会话引用（`@` 会话）与代码旁问 | `conversation-references.test.ts`（带标题的标记、索引同步失败重试、分批检索与原文分页、撤权）、`browser-mcp.test.ts`（同轮纠正参数、跨轮缺少标记）、`codex-wire-hardening.test.ts`（失败提示与正文隔离）、`side-questions.test.ts`、`project-session-lookup.test.ts`、`e2e/{conversation-references,code-side-question,agent-project-sessions}.e2e.ts` |
 | 事件流、阅读位置与后台列表刷新 | `streaming.test.ts`、`apps/web/test/{reading-position,conversation}.test.ts`、`e2e/{streaming-ui,takeover,open-history,stream-render,streaming-render,session-entry,background-activity}.e2e.ts` |
 | 断流、慢读、事件循环卡顿与增量恢复 | `streaming.test.ts`、`traffic.test.ts`、`loop-health.test.ts`、`stream-delta.test.ts`、`task-messages.test.ts`（Host 与 Web）、`apps/desktop/test/desktop-proxy.test.ts`、`apps/web/test/{client-stream,session-connection-read,reconnect-timings}.test.ts`、`e2e/{host-state,stream-delta}.e2e.ts` |
-| 个人 Agent、咨询、工作电脑与外部消息回复 | `agent-routes.test.ts`、`automations.test.ts`、`agent-chat-history.test.ts`、`agent-consultations*.test.ts`、`agent-consultation-replies.test.ts`、`plugin-{triggers,replies}.test.ts`、`e2e/{my-agents,helper-chat,multi-host-list,plugin-topics,source-replies}.e2e.ts` |
+| 个人 Agent、咨询、绑定的其他电脑与外部消息回复 | `agent-routes.test.ts`、`automations.test.ts`、`agent-chat-history.test.ts`、`agent-consultations*.test.ts`、`agent-consultation-replies.test.ts`、`plugin-{triggers,replies}.test.ts`、`e2e/{my-agents,helper-chat,multi-host-list,plugin-topics,source-replies}.e2e.ts` |
 | 个人 Agent 记忆、技能更新与评价 | `memory-proposal-routes.test.ts`、`custom-agents.test.ts`、`agent-persona-memory.test.ts`、`learning-writes.test.ts` 与 [`e2e/agent-memory.e2e.ts` 反馈流程](e2e-and-visual.md#个人-agent-的学习与反馈) |
-| Agent 聊天室、群文件与交互视图 | `agent-rooms.test.ts`、`apps/web/test/agent-room-composer.test.ts`、`tests/generative-ui*.test.ts`、`e2e/{agent-rooms,generative-ui}.e2e.ts` |
-| 团队编排、子 Agent 与派发确认 | `teams.test.ts`、`team-{queue,notes,merge}.test.ts`、`agent-dispatch-{loop,review}.test.ts`、`dispatch-profiles.test.ts`、`handoffs.test.ts`、`custom-agents.test.ts`、`apps/web/test/{teams,subagent-flow,agent-dispatch-preferences,dispatch-levels,my-agents,agent-session-list,agent-workbench,batch-approval}.test.ts`、`e2e/{teams,team-auto,codex-team,transcript-rows,personal-agent-upgrade}.e2e.ts` |
+| Agent 聊天室、聊天室文件与交互视图 | `agent-rooms.test.ts`、`apps/web/test/agent-room-composer.test.ts`、`tests/generative-ui*.test.ts`、`e2e/{agent-rooms,generative-ui}.e2e.ts` |
+| 团队编排、子 Agent 与派活确认 | `teams.test.ts`、`team-{queue,notes,merge}.test.ts`、`agent-dispatch-{loop,review}.test.ts`、`dispatch-profiles.test.ts`、`handoffs.test.ts`、`custom-agents.test.ts`、`apps/web/test/{teams,subagent-flow,agent-dispatch-preferences,dispatch-levels,my-agents,agent-session-list,agent-workbench,batch-approval}.test.ts`、`e2e/{teams,team-auto,codex-team,transcript-rows,personal-agent-upgrade}.e2e.ts` |
 | ACP 进程、白名单、日志轨迹与批量落盘 | `packages/harness-acp/test/{acp,subagents,replay,conformance,antigravity,codex,cursor-sdk,telemetry,trace,batching,command-cache,pi-plugins}.test.ts`、`diagnostics.test.ts`、`extensions.test.ts`、`e2e/{harness-launch-options,harness-extensions}.e2e.ts` |
 | 多账号共用会话记录 | `shared-sessions.test.ts`、`apps/web/test/harness-account-dialog.test.ts` |
 | 模型服务、密钥与网关 | `providers.test.ts`、`config.test.ts`、`model-gateway.test.ts`、`gateway-tool-search.test.ts`、`agent-env-secrets.test.ts` |
@@ -145,7 +145,7 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 | 命令 / 用例 | 验证范围 |
 | --- | --- |
 | `cd native/android && ./gradlew :core:test` | JUnit 4 校验全部共享向量、`EncryptedVault`、`PacedTextReveal` 与 Markdown 解析 |
-| `cd native/android && ./gradlew :app:testScreensDebugUnitTest :app:testProductDebugUnitTest` | 核对两个构建变体的 Agent 投影、主聊天归属、待核对命令与失效处理 |
+| `cd native/android && ./gradlew :app:testScreensDebugUnitTest :app:testProductDebugUnitTest` | 核对两个构建变体的 Agent 投影、主对话归属、待核对命令与失效处理 |
 | `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`（需 JDK 21 `JAVA_HOME`）：TLS 1.3 mTLS、六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、看板、个人 Agent、窗口续期与撤销墓碑 |
 | `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 等测试符号 |
 

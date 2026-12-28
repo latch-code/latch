@@ -193,7 +193,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | `fake-codex-app-server.mjs`（`FAKE_CODEX_APP_SERVER`） | Codex `app-server` |
 | `fake-pi-agent.mjs`（`FAKE_PI_AGENT`） | pi `--mode rpc` |
 | `fake-mcp-stdio.mjs`（`FAKE_MCP_STDIO`） | stdio MCP 服务器（HTTP/OAuth 替身见 [MCP.md](MCP.md#测试替身)） |
-| `fake-gh.mjs`（`installFakeGh`） | 隔离 PATH 下的假 `gh`（模拟事件叫醒只读列表与交付命令，遇 token 参数或环境变量即记违规） |
+| `fake-gh.mjs`（`installFakeGh`） | 隔离 PATH 下的假 `gh`（模拟按事件自动开始只读列表与交付命令，遇 token 参数或环境变量即记违规） |
 
 - `fake-acp-agent.mjs` 将跨进程状态与逐行日志写入 `FAKE_ACP_STATE` 与 `FAKE_ACP_LOG`；仅在 `shell-edit`、`FAKE_ACP_EDIT_QUEUE`、模拟 Qwen 设置或 `FAKE_ACP_DSH_LOG` 时写临时文件，仅在 `model` 轮次请求客户端指定的本地假模型服务（`startFakeModels()` 监听 `127.0.0.1`，只记录请求密钥与请求头名，不记头值）。
 - 支持 `--dump-config`（模拟 `dsh`，可用 `FAKE_DSH_DUMP` 覆盖）、Qwen `deleteSession` 与 goose 扩展移除；行为由 `FAKE_ACP_*` 环境变量与首词指令驱动。`FAKE_SECRET` 与 `FAKE_ACP_DUMP_ENV=1` 专用于校验 stderr 脱敏与环境白名单（`latchEnv` 必须为空）。`acp.test.ts` 用 `expectedLaunchHash` 代替 Host 确认。

@@ -27,7 +27,7 @@ Latch 在你的电脑上运行一个本地 Host，统一持有会话、执行权
 
 | 进阶指南 | 范围 |
 | --- | --- |
-| [桌面工作台、Agent 协作与远程接入](usage/workbench-and-remote.md) | 桌面端操作与大附件、语音输入、「我的 Agent」工作台与聊天室/团队编制、GitHub 事件叫醒、派发偏好、插件市场、正式签名与公证、手机 HTTPS 与原生接入、连接 Linux 工作区 |
+| [桌面工作台、Agent 协作与远程接入](usage/workbench-and-remote.md) | 桌面端操作与大附件、语音输入、「我的 Agent」工作台与聊天室/团队编制、按 GitHub 事件自动开始、派活权限、插件市场、正式签名与公证、手机 HTTPS 与原生接入、连接 Linux 工作区 |
 | [CLI 安装与排障](CLI-INSTALL.md) | `latch` 命令行链接、各平台 PATH 自检与常见安装排障 |
 
 ## 要求
@@ -113,15 +113,15 @@ pnpm desktop
 
 从[在项目里工作](usage/workbench-and-remote.md#在项目里工作)了解如何指定统筹、查看任务和恢复草稿。[从会话请人评审](usage/workbench-and-remote.md#从会话请人评审)介绍让 Agent 跟进会话、交给聊天室和验收。
 
-桌面端日常操作（>50 MB 附件断点续传、运行中排队与引导快捷键、本机离线/Apple 语音听写、插件市场审阅更新、正式版 Developer ID 签名公证与 `pnpm release` 发布流、以及一键 SSH 连接 Linux 工作区与云端合盖交接）[详见桌面工作台与远程接入](usage/workbench-and-remote.md)。以下保留高频入口索引：
+桌面端日常操作（>50 MB 附件断点续传、运行中排队与引导快捷键、本机离线/Apple 语音听写、插件市场审阅更新、正式版 Developer ID 签名公证与 `pnpm release` 发布流、以及一键 SSH 连接 Linux 工作区与跨电脑合盖交接）[详见桌面工作台与远程接入](usage/workbench-and-remote.md)。以下保留高频入口索引：
 
 ### 我的 Agent 工作台、团队编制与通知中心
 
-「我的 Agent」提供 9 个场景模板、代码会话派发与 `draft_delivery` 一键起草提交/PR、多 Agent 聊天室（支持共享目录或独立工作树、`@` 接力与群文件）、最多 32 套可复用团队编制及跨端同步的通知中心与批量审批。[详见桌面工作台与远程接入](usage/workbench-and-remote.md#我的-agent-工作台团队编制与通知中心)（含 GitHub 事件自动叫醒与飞书/Lark 机器人对话接入）。
+「我的 Agent」提供 9 个角色模板、派活与 `draft_delivery` 一键起草提交/PR、多 Agent 聊天室（支持共享目录或独立工作树、`@` 接力与聊天室文件）、最多 32 套可复用团队编制及跨端同步的通知中心与批量审批。[详见桌面工作台与远程接入](usage/workbench-and-remote.md#我的-agent-工作台团队编制与通知中心)（含按 GitHub 事件自动开始与飞书/Lark 机器人对话接入）。
 
-#### 设置派发偏好
+#### 设置派活权限
 
-在 Agent 的「设置 › 协作与外部能力」开启代码派发后，可选择「先给我看」「熟活直接做」（默认，同设备同项目同配置复派免问）或「放手做」三档放手程度；无论哪一档，提交、推送、开 PR 与合并均须由你本人确认。完整档位矩阵与默认工作树配置[详见桌面工作台与远程接入](usage/workbench-and-remote.md#设置派发偏好)。
+在 Agent 的「设置 › 协作与外部能力」开启派活后，可选择「先给我看」「熟活直接做」（默认，同设备同项目同配置复派免问）或「放手做」三档派活权限；无论哪一档，提交、推送、开 PR 与合并均须由你本人确认。完整档位矩阵与默认工作树配置[详见桌面工作台与远程接入](usage/workbench-and-remote.md#设置派活权限)。
 
 ### 手机接入（HTTPS）
 

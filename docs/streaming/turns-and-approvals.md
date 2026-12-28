@@ -22,7 +22,7 @@ sources:
 
 源码：[runtime.ts](../../packages/core/src/runtime.ts)、[Transcript.tsx](../../apps/web/src/components/Transcript.tsx)、[conversation.ts](../../apps/web/src/conversation.ts)、[approvalDecision.ts](../../apps/web/src/core/approvalDecision.ts)、[cancelRequest.ts](../../apps/web/src/core/cancelRequest.ts)。
 
-内置个人聊天按当前权限档位核对发送、追加与排队派发所需审批权（已接收的同号请求仍按原回执核对；因档位变化暂发不出的排队项留在队列中）。自建 Agent 改绑工作电脑后，原 Host 在 `sessions-meta.json` 保留最近 4,096 条接收记录（原会话、设备、`requestId`、请求体 SHA-256 与接收方式，删会话即清），供原设备以相同内容重试核对。客户端经 `api.ts` 发出的请求遇到 `429 rate-limited` 且 `retryAfter <= 5s` 时自动等待并安全重试一次。撤销文件改动后的首条用户消息最前端附带给 Agent 的事实说明，消息文本即为实际发出内容。
+内置个人聊天按当前权限档位核对发送、追加与排队派发所需审批权（已接收的同号请求仍按原回执核对；因档位变化暂发不出的排队项留在队列中）。自建 Agent 改绑其他电脑后，原 Host 在 `sessions-meta.json` 保留最近 4,096 条接收记录（原会话、设备、`requestId`、请求体 SHA-256 与接收方式，删会话即清），供原设备以相同内容重试核对。客户端经 `api.ts` 发出的请求遇到 `429 rate-limited` 且 `retryAfter <= 5s` 时自动等待并安全重试一次。撤销文件改动后的首条用户消息最前端附带给 Agent 的事实说明，消息文本即为实际发出内容。
 
 - **消息身份稳定。** 每次模型调用在收到首字前分配固定 `liveMessageId`：流式增量只更新内存 `liveText` 与 `liveReasoning`，正常完成或截断保留时最终 assistant 消息沿用同一 ID（`TaskDetail` 绝不同时出现同 ID 的 live 消息与已提交消息；ACP 约每 2 秒落盘在途回复，Host 强退重启后沿用该 ID 固化为中断轮回复；Harness 报告 `readRetry` 从头重生成时清空 `liveText` 但保持 ID 不变）。DOM 按 `message.id` 渲染 `data-message-id`，折叠进 `hidden="until-found"` 容器与尾轮转历史均保持同一节点 key，不破坏展开态、选区与查找锚点。
 - **工具串行结算与审批位置。** 收到完整模型 `finish` 事件后先持久化助手正文与工具批次再串行执行（缺少 `finish` 视为失败，Standard 不派发未确认调用；纯 chat 模式隐藏失败的工具尝试）。工具行 ID 固定为 `tool:<callId>`，沿 `queued → awaiting-approval → running → completed/failed/cancelled` 原地演进（拒绝直接结算，不经 `running`）；崩溃中断的工具结果未知，绝不自动重放或回滚。审批卡片固定在输入框上方抽屉（带 `toolCallId` 时复用对应工具行描述与差异），Host 在异步等待前串行认领审批，重复或迟到决定一律拒绝。
@@ -56,7 +56,7 @@ sources:
 
 ### 旁问的回复归属
 
-项目会话概览仅消费已授权会话摘要，切项目与筛标题不逐条读正文；聊天中的项目来源仅依据已完成查询工具结果解析 ID 并按当前 Host 可见范围复核。Code 会话内的 `@` 旁问仅在发起设备与原选区旁展示，按原 `requestId` 核对等待、答复与失败（同选区新问答排在后面；「继续问」作为新提问分配新 ID，仅重试未确认提交时复用原 `requestId`）。网页 `@` 旁问借用主输入区但独立保留原 Code 草稿；点「去它的聊天」时将选区或答复作为带来源引用追加到同 Host 固定聊天草稿，由用户显式发送。
+项目会话概览仅消费已授权会话摘要，切项目与筛标题不逐条读正文；聊天中的项目来源仅依据已完成查询工具结果解析 ID 并按当前 Host 可见范围复核。Code 会话内的 `@` 旁问仅在发起设备与原选区旁展示，按原 `requestId` 核对等待、答复与失败（同选区新问答排在后面；「继续问」作为新提问分配新 ID，仅重试未确认提交时复用原 `requestId`）。网页 `@` 旁问借用主输入区但独立保留原 Code 草稿；点「去它的聊天」时将选区或答复作为带来源引用追加到同 Host 主对话草稿，由用户显式发送。
 
 ### 输入身份与分叉上下文
 
@@ -112,9 +112,9 @@ sources:
 
 ## Agent 提问与回答
 
-派发确认与工具提问（`catalog.features.questions` 及 ACP `askUser`）随选中会话 `detail.questions` 到达，统一渲染在输入框上方的 `QuestionDrawer`：
+派活确认与工具提问（`catalog.features.questions` 及 ACP `askUser`）随选中会话 `detail.questions` 到达，统一渲染在输入框上方的 `QuestionDrawer`：
 
-- 派发确认仅接受显式点击确认或取消（禁用数字键快捷选择），Host 先持久化首份合法回答的设备、`requestId` 与内容哈希再唤醒原轮，重试仅取回执。
+- 派活确认仅接受显式点击确认或取消（禁用数字键快捷选择），Host 先持久化首份合法回答的设备、`requestId` 与内容哈希再唤醒原轮，重试仅取回执。
 - 普通提问先列阻塞式（与审批共用等待状态和暂停计时），再列 `nonBlocking`（执行期间可答，不占等待计时、不发待处理提醒，本轮结束或撤回即关；显式跳过记 `declined: true`）。提交前持久化 `requestId` 与 `answers`（Android 存入对应电脑需正文窗口解锁的加密待发箱），工具结果落盘后才收起卡片；Host 崩溃重启时仅当实际 completed 输出完全匹配才恢复已答回执。多设备并发作答先到生效，后到收 `409 question-answered`（或 `question-closed`/`question-not-found`）时清本地草稿并重读会话。计划审批（`Approval.plan`）在审批抽屉内完整渲染 Markdown 并沿用审批回执。
 - Codex 的异步消息题也随 `detail.questions` 下发。卡片的 `asyncReply` 在运行时是当前 `runId`，空闲后是 `new-turn`。提交与重试原样带回该值，跨轮返回 `409 question-target-changed`，刷新后保留已填答案，由用户决定是否重提。投递中同一提交复用回执，另一份提交收到 `409 question-answering` 并保留草稿。送达后原助手消息带 `suggestedAnswer`。这类回答不会从追加自动转为排队或新一轮。
 

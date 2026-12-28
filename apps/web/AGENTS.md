@@ -5,7 +5,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/core/` | API、事件流、版本门禁、阅读位置、权限展示与桌面桥（不含布局） |
-| `src/shell/`、`src/handoffs/` | 路由、顶栏、通知中心、跨机侧栏树与云电脑交接 |
+| `src/shell/`、`src/handoffs/` | 路由、顶栏、通知中心、跨机侧栏树与跨电脑交接 |
 | `src/composer/`、`src/conversation/` | 输入框、模型与权限面板、审批提问抽屉、对话回合 |
 | `src/agents/`、`src/teams/`、`src/board/` | 我的 Agent 与聊天室、团队分工图、五列看板 |
 | `src/markdown/`、`src/preview/` | 流式 Markdown 与隔离文件预览（见 `src/preview/AGENTS.md`） |

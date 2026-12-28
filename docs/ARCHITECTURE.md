@@ -47,12 +47,12 @@ Cordis Context → 每个插件一个 fiber → 逆序清理 effect
 
 | 领域专题文档 | 涵盖范围 |
 | --- | --- |
-| [各功能的安全规则](architecture/security-rules.md) | 模型网关、外部可达名单、模拟器与预览浏览器、受限 Git 与工作树、终端、分片附件、改动与编辑、插件原消息回复与对话内决定、协作房间、插件设置与托管服务 |
-| [我的 Agent、事件叫醒与团队协作](architecture/agents-and-teams.md) | 我的 Agent 与家目录、定时调度、GitHub 事件叫醒、跨 Agent 主动咨询与代码/编制派发、会话引用、`TeamPreset`、人工与自行组队、试合并与 `team_note`、跨 Agent 会话审查 |
+| [各功能的安全规则](architecture/security-rules.md) | 模型网关、外部可达名单、模拟器与预览浏览器、受限 Git 与工作树、终端、分片附件、改动与编辑、插件原消息回复与对话内决定、聊天室、插件设置与托管服务 |
+| [我的 Agent、按事件自动开始与团队协作](architecture/agents-and-teams.md) | 我的 Agent 与家目录、定时调度、按 GitHub 事件自动开始、跨 Agent 主动咨询与派活/编制、会话引用、`TeamPreset`、人工与自行组队、试合并与 `team_note`、跨 Agent 会话审查 |
 | [Host 进程、应用包与路径目录](architecture/host-and-paths.md) | `host.json` 与 `host.lock`、`host-format.json`、Host 生命周期与时间机器排除、macOS/iOS/Android 应用包与确认组件身份、L1/L3 级别、十项文件夹规则与有界会话文件检索 |
 | [Harness 路由、看板待办与会话交互](architecture/routing-and-sessions.md) | `HarnessHub`、看板分组与本地交付事实、待办与提议及讨论投递、Standard 循环、审批与取消、搜索与批处理、提示模板、会话分叉、排队输入、提问与配置修改回执 |
 | [持久化、锁域、数据导出与 HTTP API](architecture/persistence-and-api.md) | 数据目录布局、单会话增量落盘与崩溃恢复、10 个 `SerialDomain` 锁域、数据清点与保留期、脱敏审计查阅、全量签名导出、多端同步与完整 `/link/api` 路由权限矩阵 |
-| [桌面端、跨电脑连接、更新与通知](architecture/desktop-and-computers.md) | `latch:` / `latch-frame:` 隔离协议、HTTPS 证书固定、托管 SSH 隧道与 Linux 无界面部署、单页多机切换与云端交接、Ed25519 签名更新与 `HostNotificationHub` / 菜单栏通知 |
+| [桌面端、跨电脑连接、更新与通知](architecture/desktop-and-computers.md) | `latch:` / `latch-frame:` 隔离协议、HTTPS 证书固定、托管 SSH 隧道与 Linux 无界面部署、单页多机切换与跨电脑交接、Ed25519 签名更新与 `HostNotificationHub` / 菜单栏通知 |
 
 ## 代码地图
 
@@ -69,7 +69,7 @@ Cordis Context → 每个插件一个 fiber → 逆序清理 effect
 | 路径解析、项目与会话文件夹、多仓工作树、数据清点与导出 | `apps/host/src/paths.ts`、`projects.ts`、`session-folders.ts`、`worktrees.ts`、`data-entries.ts`、`data-format.ts`、`data-inventory.ts`、`data-export.ts` |
 | 风险分级、会话文件树/全文检索与改动快照 | `apps/host/src/risk.ts`、`files/`、`changes/` |
 | `host.json` 与单写者锁、`HarnessHub` 路由与会话生命周期 | `apps/host/src/host-state.ts`、`hub.ts`、`session-meta.ts`、`harness-trust.ts`、`session-lifecycle.ts` |
-| 我的 Agent、协作房间、事件叫醒、看板待办与多工作树团队 | `apps/host/src/custom-agents.ts`、`agent-rooms.ts`、`automations.ts`、`github-wakes.ts`、`board.ts`、`work-items.ts`、`work-threads.ts`、`teams.ts`、`team-presets.ts`、`session-reviews.ts` |
+| 我的 Agent、聊天室、按事件自动开始、看板待办与多工作树团队 | `apps/host/src/custom-agents.ts`、`agent-rooms.ts`、`automations.ts`、`github-wakes.ts`、`board.ts`、`work-items.ts`、`work-threads.ts`、`teams.ts`、`team-presets.ts`、`session-reviews.ts` |
 | 内置插件（模型 Provider、文件/提问/浏览器工具与 `standard`） | `apps/host/src/plugins/`（`providers/`、`tools/`、`standard/`） |
 | 启停与管理 CLI、桌面启动器与发布打包脚本 | `apps/host/scripts/start.ts`、`stop.ts`、`latch.ts`、`desktop.ts`、`host-bundle.ts`、`desktop-release.ts` |
 | 插件作者与协议 DTO、Cordis 注册表、Standard 循环与 ACP 驱动 | `packages/sdk/src/`、`packages/protocol/src/`、`packages/core/src/registry.ts`、`runtime.ts`、`store.ts`、`node-kit/`、`packages/harness-acp/src/` |
@@ -156,7 +156,7 @@ Latch 的安全边界是**谁能让 Host 做什么**，而非对执行中 Agent 
 
 ### 我的 Agent 与定时
 
-无内置默认 Agent 与旧「通用」幂等升级、`dataScope: 'all'` 隔离、`0700` 家目录与 `latch-home` 先审计后删除、`automations.json` 无人值守级别及代码派发自动交回闭环，[详见我的 Agent 与定时](architecture/agents-and-teams.md#我的-agent-与定时)及[安全边界](architecture/security-rules.md#我的-agent-与协作安全边界)。
+无内置默认 Agent 与旧「通用」幂等升级、`dataScope: 'all'` 隔离、`0700` 家目录与 `latch-home` 先审计后删除、`automations.json` 无人值守级别及派活自动交回闭环，[详见我的 Agent 与定时](architecture/agents-and-teams.md#我的-agent-与定时)及[安全边界](architecture/security-rules.md#我的-agent-与协作安全边界)。
 
 ### 设备与浏览器
 
@@ -178,15 +178,15 @@ Latch 的安全边界是**谁能让 Host 做什么**，而非对执行中 Agent 
 
 跳过受保护路径与构建缓存的回合快照、带 `creationVerified` 证据与 `planHash` 的生成文件/临时产物清理、哈希一致才执行的撤销及 `baseHash` 锁内编辑，[详见改动与文件编辑](architecture/security-rules.md#改动与文件编辑)。
 
-### 事件叫醒
+### 按事件自动开始
 
-零入站端口的本机 `gh` 按需低频轮询、首次与满页基线去重、同对象话题折叠及每小时/每日唤醒配额与只读汇报约束，[详见事件叫醒](architecture/agents-and-teams.md#事件叫醒)。
+零入站端口的本机 `gh` 按需低频轮询、首次与满页基线去重、同对象续用一条对话及每小时/每日次数上限与只读汇报约束，[详见按事件自动开始](architecture/agents-and-teams.md#按事件自动开始)。
 
 ### 个人 Agent 主动协作
 
-项目内的统筹与个人固定聊天分开存取。[项目统筹](architecture/project-coordination.md#项目统筹)说明如何换期、派发和恢复，[协作与跟进](architecture/project-coordination.md#会话依据跟进与聊天室协作)说明谁能查看会话、接力或作决定。
+项目内的统筹与个人主对话分开存取。[项目统筹](architecture/project-coordination.md#项目统筹)说明如何换期、派发和恢复，[协作与跟进](architecture/project-coordination.md#会话依据跟进与聊天室协作)说明谁能查看会话、接力或作决定。
 
-人类直发回合绑定的 `consult_personal_agent` 跨 Agent 咨询、默认纯文字无工具接单隔离、45 秒流唤醒等待及代码派发状态索引，[详见个人 Agent 主动协作](architecture/agents-and-teams.md#个人-agent-主动协作)。
+人类直发回合绑定的 `consult_personal_agent` 跨 Agent 咨询、默认纯文字无工具接单隔离、45 秒流唤醒等待及派活状态索引，[详见个人 Agent 主动协作](architecture/agents-and-teams.md#个人-agent-主动协作)。
 
 ### 团队与交接
 
@@ -268,7 +268,7 @@ macOS `Latch.app` 打包与内置/固定目录 Node 校验、`latch-presence` CD
 
 ## 桌面端与其他电脑
 
-`latch:` / `latch-frame:` 协议与分区隔离、HTTPS 固定证书与 `POST /host-proof`、托管 SSH 隧道与 Linux 无界面常驻部署、主窗口 `HostScope` 多机聚合及云端交接，[详见桌面端与其他电脑](architecture/desktop-and-computers.md#桌面端与其他电脑)。
+`latch:` / `latch-frame:` 协议与分区隔离、HTTPS 固定证书与 `POST /host-proof`、托管 SSH 隧道与 Linux 无界面常驻部署、主窗口 `HostScope` 多机聚合及跨电脑交接，[详见桌面端与其他电脑](architecture/desktop-and-computers.md#桌面端与其他电脑)。
 
 ### 桌面端更新与通知
 
@@ -288,7 +288,7 @@ macOS `Latch.app` 打包与内置/固定目录 Node 校验、`latch-presence` CD
 | 领域 | 尚未实现或不提供的事项及原因 |
 | --- | --- |
 | 本机套接字与凭证存储 | `host.sock` 对端进程签名身份校验与系统 Keychain 存 Host 私钥（需已签名原生 Host 扩展，目前靠 `0700` 运行目录与 `0600` 文件）；回环 TCP 请求的额外设备签名绑定；桌面端设备私钥存入 Secure Enclave 与发行包 asar 完整性校验。 |
-| 平台确认与跨端边界 | Linux 图形弹窗（目前为独立终端 `latch confirm` 与 SSH 公钥预批邀请）、Windows 本机确认及 Windows 默认应用关联；`policy.json` 的独立系统用户 `operators` 委托确认；浏览器内连接多台电脑、桌面端经原生 `link-client`/中继连其他电脑或跨电脑共享同一会话；手机/远端电脑查看本机模拟器与预览浏览器画面。 |
+| 平台确认与跨端边界 | Linux 图形弹窗（目前为独立终端 `latch confirm` 与 SSH 公钥预批邀请）、Windows 本机确认及 Windows 默认应用关联；`policy.json` 的独立系统用户 `operators` 委托确认；浏览器内连接多台电脑、桌面端经原生 `link-client`/中继连其他电脑或跨电脑共享同一会话；手机/其他电脑查看本机模拟器与预览浏览器画面。 |
 | 发布签名与隔离沙箱 | `--release` 的 Developer ID 签名、公证与自动更新源尚未由所有者正式运行分发；OS 级进程沙箱、ACP 出站强制代理、预览浏览器连接时的目标 IP 校验、阻止 `policy.json`/`settings.json` 带外改写、审计与业务写入单事务原子提交、数据降级导出均未实现。 |
 | 分级、审批与项目授权 | Standard 的 L0 / L2 级别与 `unattended.allowAutoApproveRules` 自动批准规则（目前 Standard 固定 L1，无人值守按 `unattended.maxLevel` 与 `approvalTtlHours` 停下）；`write_file` 基于原内容哈希的并发乐观锁；跟踪被移动/改名的项目文件夹（非 App Sandbox 构建无安全范围书签）；按设备或单文件夹划分项目读写权限。 |
 | 中继与多 Agent 接力 | 官方托管中继、安装包 DMG 内置中继部署向导、Cloudflare Workers 逐人费用配额、开放公众无令牌登记的 edge 中继及 WebSocket 内层对节点密钥的二次加密（详见 [RELAY.md](RELAY.md)）；`apps/host/src/agent-relay.ts` 的单消息多 Agent 顺序接力路由尚未接入；macOS TCC 弹窗、网络卷访达定位与真机 APNs 推送送达仍待真机验收。 |

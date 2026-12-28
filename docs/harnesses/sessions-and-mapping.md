@@ -104,7 +104,7 @@ ACP 与内置驱动均声明 `teamLeadWait`（[团队与交接](../architecture/
 
 握手声明 `clientCapabilities.subagents: {}`：收到 `subagent_update` 或经 `readSubagentCall` 识别父轮委派/追问/终止调用（`Agent`/`Task`/`subagent`/`delegate`/`invoke_subagent`/`send_message`/`manage_subagents`）时原位建立或归并入 `Message.subagent` 行（非独立 Latch 会话，最多嵌套展示 4 层，单段输出保留约 64 KiB；处理 `session_message*` 区分父会话委托/追问、自身回复与第三方「来自…的消息」，进程记忆最近 200 条消息归属；工具内容中的 `session` 引用仅渲染提示行）。
 
-- **父会话权限上限与单独停止**：父会话处「只看不改」时子 Agent 仅只读类（`read/search/think/fetch`）请求可交给人，其余或换往更宽模式的选项直接自动拒绝并记 `task.approval-auto-rejected`（`subagent-wider`）；子 Agent 上报自身模式宽于父会话预期模式时按整会话权限漂移中止。宣告 `capabilities.cancel` 的活跃子 Agent 暴露 `Subagent.stoppable`，`view` 设备调 `POST /tasks/:id/stop-subagent { subagentId }`（写 `task.subagent.stopped` 审计）对子会话发 `session/cancel`、取消其挂起询问并置 `stopping` 直至报 `idle`/`unknown`。父轮自然结束时若有待答子 Agent 审批则保持会话「等你处理」且不回收进程；直连线明确报告后台仍在运行的子 Agent（Codex 成员、Claude 后台任务、OpenCode 直连子会话）在父轮 `idle` 后继续保留运行态直至终态或进程退出（OpenCode ACP 2.x 的 `_meta["opencode/child-session"]` 投影见 [`pi-and-opencode.md`](pi-and-opencode.md#opencode-的服务接口)）。
+- **父会话权限上限与单独停止**：父会话处「只看不改」时子 Agent 仅只读类（`read/search/think/fetch`）请求可交给人，其余或换往更宽模式的选项直接自动拒绝并记 `task.approval-auto-rejected`（`subagent-wider`）；子 Agent 上报自身模式宽于父会话预期模式时按整会话权限漂移中止。宣告 `capabilities.cancel` 的活跃子 Agent 暴露 `Subagent.stoppable`，`view` 设备调 `POST /tasks/:id/stop-subagent { subagentId }`（写 `task.subagent.stopped` 审计）对子会话发 `session/cancel`、取消其挂起询问并置 `stopping` 直至报 `idle`/`unknown`。父轮自然结束时若有待答子 Agent 审批则保持会话「需要你」且不回收进程；直连线明确报告后台仍在运行的子 Agent（Codex 成员、Claude 后台任务、OpenCode 直连子会话）在父轮 `idle` 后继续保留运行态直至终态或进程退出（OpenCode ACP 2.x 的 `_meta["opencode/child-session"]` 投影见 [`pi-and-opencode.md`](pi-and-opencode.md#opencode-的服务接口)）。
 - **Antigravity 子 Agent 与转录增量读取**：`1.5.20+` 在单次 `session/prompt` 内等全部后台子 Agent 完成后才回 `end_turn`（父分段静默后切 `RunLive.awaitingSubagents` 防闪烁，收 `end_turn` 做末次短轮询同步后立即落回 `idle`）；`< 1.5.20` 在首个 `end_turn` 后保持轮次 `running` 等待后台唤醒续写；全版本在 `idle` 后若进程推来延迟唤醒新输出自动重入 `running`。当启用 `cliStores` 且非网关路由时，以 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`（逐段核对本人目录属主、拒符号链接、过滤 `thinking`/`update_steps` 并经 `redactKnownSecrets` 脱敏）按尾窗（512 KiB / 4 MiB）解析父会话 `transcript.jsonl` 精确绑定当轮子会话 UUID，并以 16 MiB / 2 万行上限轮询活跃子会话转录补齐步骤、diff、token 与终态（`observability: 'streamed'`；关闭 `cliStores` 时退回 `envelope`）。
 
 ## Agent 自己的请求
@@ -122,7 +122,7 @@ Codex 直连的 `agentMessage.questions` 来自异步消息。它与上述表单
 
 ## 不支持的请求
 
-除 `session/request_permission` 与上述提问外的一切反向请求（含未声明的 `fs/*`、`terminal/*` 及畸形询问）立即回 `-32601` 或 `-32602` 防死锁，每轮每种方法记一次脱敏系统消息（最多 8 种，带附件轮次不写正文）并更新 `TaskSummary.live.unrecognized`（时间不早于已知输出，触发「等你处理」提醒）。
+除 `session/request_permission` 与上述提问外的一切反向请求（含未声明的 `fs/*`、`terminal/*` 及畸形询问）立即回 `-32601` 或 `-32602` 防死锁，每轮每种方法记一次脱敏系统消息（最多 8 种，带附件轮次不写正文）并更新 `TaskSummary.live.unrecognized`（时间不早于已知输出，触发「需要你」提醒）。
 
 ## 持久化与恢复
 
@@ -184,6 +184,6 @@ Codex 直连的 `agentMessage.questions` 来自异步消息。它与上述表单
 
 支持技能服务的 ACP 会话在下一轮发送前同步专属技能。驱动核对 Agent 归属并取得本轮执行权后，按 `agent/<owner>/<skillId>` 更新会话私有的 `skills.json`，保留插件技能。只在内容变化时原子替换，删除最后一项也会同步。重放、追加、被拒的并发输入和咨询不改这份清单。更新失败则本轮报错。长驻的 `latch-skills` 每次列出或读取时重读清单，读失败不返回旧副本。同步不写 CLI 的技能目录，也不改 `guides.json`。
 
-`latch-skills` 的 `propose_skill` 只提交待审阅的步骤，经人保存后才生效。`list_skills`、`read_skill` 和同步本身均不生成采用记录。采用和查历史走 `latch-browser` 的 `use_personal_skill`。即使 Harness 缓存了工具清单，Host 仍逐次核对本人直接发起的固定主聊天回合和技能版本。只有 `history` 可返回本聊天当前版最近保存的纠正原因，`apply` 不带原因。纠正意见只供提议改进时参考，不随技能清单同步。工具不能代用户评分或批准新版。详见[专属技能与学习记录](../architecture/agents-and-teams.md#专属技能与学习记录)。
+`latch-skills` 的 `propose_skill` 只提交待审阅的步骤，经人保存后才生效。`list_skills`、`read_skill` 和同步本身均不生成采用记录。采用和查历史走 `latch-browser` 的 `use_personal_skill`。即使 Harness 缓存了工具清单，Host 仍逐次核对本人直接发起的主对话回合和技能版本。只有 `history` 可返回本聊天当前版最近保存的纠正原因，`apply` 不带原因。纠正意见只供提议改进时参考，不随技能清单同步。工具不能代用户评分或批准新版。详见[专属技能与学习记录](../architecture/agents-and-teams.md#专属技能与学习记录)。
 
 会话私有的 `latch-skills` 将 `list_skills`、`read_skill` 与 `render_ui` 标为只读无外联（Codex 完成后从同次 MCP 调用取完整参数渲染卡片）；普通会话通过 `guides.json` 注入 `latch-generative-ui` 与示例指南（不接收 MCP 的 pi、只读 Cursor 等自动回退单轮 Markdown 围栏提示）；`render_ui` 经独立构建入口 `src/ui-validator.ts`（`dist/harness/ui-validator.js`）复用与内置 Standard 同源的 schema 校验并将具体字段错误交还模型修正。
