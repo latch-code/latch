@@ -28,14 +28,16 @@ import {
   FileGlyph,
   MoreGlyph,
   PlusGlyph,
+  CheckGlyph,
   CloseGlyph,
 } from '@latch-code/ui'
-import { PenLine } from 'lucide-react'
+import { ArrowUpDown, PenLine } from 'lucide-react'
 import { ImagePinAnnotateModal } from './ImagePinAnnotate.tsx'
 import { FIGURES, type draftFigures } from './imageReferences.ts'
 import { DraftContext } from './DraftContext.tsx'
 import { deliveryHint, draftSize, type AttachmentDraftController, type DraftAttachment } from '../hooks/useAttachments.ts'
 import { AttachmentTile, draftDocumentKind, extOf, isMarkdownFile, tileType } from '../components/AttachmentTile.tsx'
+import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { FileSession } from '../components/FileChip.tsx'
 import { MediaPreview } from '../components/MediaPreview.tsx'
 import { MessageAttachment } from '../components/MessageAttachments.tsx'
@@ -524,7 +526,7 @@ function DraftAttachmentCard({
   onPreview(): void
   onConfirm(): void
   onAnnotate?(): void
-  reference?: { id: number; position: number; insert(): void } | undefined
+  reference?: { id: number; position: number; referenced: boolean; shifted: boolean; insert(): void } | undefined
 }) {
   const name = item.pastedText === undefined ? item.file.name : COPY.pastedCount(item.pastedText.length)
   const mime = item.ref?.mime || item.file.type
@@ -589,6 +591,7 @@ function DraftAttachmentCard({
       className="attachment-draft"
       data-state={item.status}
       data-figure={reference?.id}
+      data-referenced={reference?.referenced ? '' : undefined}
       data-kind={type === 'image' ? 'image' : 'file'}
       data-delivery={hint ? 'path' : undefined}>
       <AttachmentTile
@@ -605,6 +608,11 @@ function DraftAttachmentCard({
         {...(opens ? { onOpen: type === 'image' && previewUrl ? picture.open : onPreview } : {})}
         corner={
           <>
+            {reference && (
+              <span className="attachment-figure-index" aria-hidden="true">
+                {formatNumber(reference.id)}
+              </span>
+            )}
             <RemoveAttachment name={item.file.name} locked={locked} onRemove={() => controller.remove(item.key)} />
             {type === 'image'
               && item.status === 'ready'
@@ -631,10 +639,24 @@ function DraftAttachmentCard({
         <Button
           size="xs"
           variant="ghost"
+          icon={reference.shifted ? ArrowUpDown : reference.referenced ? CheckGlyph : PlusGlyph}
           className="attachment-figure"
+          data-referenced={reference.referenced ? '' : undefined}
+          data-shifted={reference.shifted ? '' : undefined}
           aria-label={FIGURES.insert(FIGURES.label(reference.id), item.file.name)}
-          tooltip={FIGURES.token(reference.id, reference.position)}
+          tooltip={(() => {
+            const safeName = escapeHiddenCharacters(item.file.name)
+            return reference.shifted
+              ? `${FIGURES.shifted(FIGURES.label(reference.id), reference.position)} · ${safeName}`
+              : reference.referenced
+                ? FIGURES.referencedTip(FIGURES.label(reference.id), safeName)
+                : FIGURES.insertTip(FIGURES.label(reference.id), safeName)
+          })()}
           disabled={locked}
+          onMouseDown={event => {
+            // Keep the editor focused on primary mouse press so the reference inserts cleanly at the live caret.
+            if (!locked && event.button === 0) event.preventDefault()
+          }}
           onClick={reference.insert}>
           {FIGURES.label(reference.id)}
         </Button>
@@ -739,6 +761,8 @@ export function AttachmentDrafts({
                       ? {
                           id,
                           position,
+                          referenced: Boolean(item.figureBound) && figures.reserved.has(id),
+                          shifted: Boolean(item.figureBound) && figures.shiftedIds.has(id),
                           insert: () => {
                             if (onRestore(FIGURES.token(id, position))) controller.bindFigures(figures.figures, item.key)
                           },

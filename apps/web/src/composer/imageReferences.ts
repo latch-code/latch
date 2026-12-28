@@ -8,6 +8,8 @@ export const FIGURES = defineCopy(
   {
     label: (id: number) => `图 ${formatNumber(id)}`,
     insert: (label: string, name: string) => `引用${label} · ${name}`,
+    insertTip: (label: string, name: string) => `插入「${label}」到光标处 · ${name}`,
+    referencedTip: (label: string, name: string) => `已在正文中引用「${label}」· 点击再次插入 · ${name}`,
     token: (id: number, position: number) => `【图 ${id} · 随附第 ${position} 张】`,
     missing: (labels: string) => `${labels} 未关联图片`,
     missingMany: (count: number) => `${formatNumber(count)} 个图号未关联图片`,
@@ -24,6 +26,8 @@ export const FIGURES = defineCopy(
   {
     label: (id: number) => `Fig. ${formatNumber(id)}`,
     insert: (label: string, name: string) => `Insert ${label} · ${name}`,
+    insertTip: (label: string, name: string) => `Insert ${label} at cursor · ${name}`,
+    referencedTip: (label: string, name: string) => `${label} referenced in draft · Click to insert again · ${name}`,
     token: (id: number, position: number) => `[Fig. ${id} · attached image ${position}]`,
     missing: labels => `No image linked to ${labels}`,
     missingMany: count => `${formatNumber(count)} figures have no linked image`,
@@ -109,16 +113,23 @@ export function draftFigures(text: string, tray: Pick<AttachmentDraftController,
       figures.set(image.key, image.figure ?? ++next)
     }
   }
+  const boundPositions = new Map<number, number>()
+  for (let index = 0; index < images.length; index++) {
+    const image = images[index]!
+    if (image.figureBound && image.figure !== undefined) boundPositions.set(image.figure, index + 1)
+  }
+  const shiftedIds = new Set<number>()
+  if (ready && supported) {
+    for (const mark of marks) {
+      const position = boundPositions.get(mark.id) ?? 0
+      if (position > 0 && position !== mark.position) shiftedIds.add(mark.id)
+    }
+  }
   const issue =
     marks.length && !ready
       ? { message: FIGURES.waiting, warnings: undefined }
-      : reconcile(
-          text,
-          marks,
-          mark => images.findIndex(image => image.figureBound && image.figure === mark.id) + 1,
-          supported || !images.length,
-        )
-  return { figures, issue, images, reserved }
+      : reconcile(text, marks, mark => boundPositions.get(mark.id) ?? 0, supported || !images.length)
+  return { figures, issue, images, reserved, shiftedIds }
 }
 
 /** The queue already owns a fixed, ordered set. Newly uploaded files cannot stand in for a removed one. */

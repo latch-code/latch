@@ -631,13 +631,19 @@ export function ProjectSettings({
             {canDispatch && canManage && (
               <label className="pj-option">
                 {COPY.handoff}
-                <select disabled={disabled || !canManage} value={mode} onChange={e => changeMode(e.target.value)}>
-                  {(['always', 'smart', 'defaults'] as const).map(value => (
-                    <option key={value} value={value}>
-                      {COPY[value]}
-                    </option>
-                  ))}
-                </select>
+                <span className="pj-select">
+                  <select
+                    className="pj-select-input"
+                    disabled={disabled || !canManage}
+                    value={mode}
+                    onChange={e => changeMode(e.target.value)}>
+                    {(['always', 'smart', 'defaults'] as const).map(value => (
+                      <option key={value} value={value}>
+                        {COPY[value]}
+                      </option>
+                    ))}
+                  </select>
+                </span>
               </label>
             )}
             {canDispatch && mode !== 'always' && (

@@ -1,4 +1,7 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { ProjectBrief } from '../src/shell/ProjectBrief.tsx'
 import { snapshot } from './collaboration-snapshot.ts'
 import { sharedLabel, SHARE_TEXT } from '../src/agents/collaboration/shareText.ts'
 import {
@@ -767,4 +770,68 @@ it('never includes another project or a settled entry in a scoped proposal, even
     { kind: 'proposal', proposal: { entries: [{ index: 0, title: 'first' }] } },
   ])
   expect(state.workProposals?.[0]?.entries).toHaveLength(3)
+})
+
+it('renders ProjectBrief compactly without a goal and switches to stacked grid when dense or when a goal is set', () => {
+  const baseDetail: ProjectCoordinatorDetail = {
+    projectId: 'web',
+    revision: 1,
+    milestone: 1,
+    goal: '',
+    memoryCount: 0,
+    memories: [],
+    messages: [],
+    history: [],
+  }
+  const emptyGroups = cardsInProject(snapshot([]), 'web', Date.parse(time)).groups
+  const compactGroups = cardsInProject(
+    snapshot([task('run-1', 'web', { status: 'running', board: { card: true, group: 'running' } }), task('done-1', 'web')]),
+    'web',
+    Date.parse(time),
+  ).groups
+  const compactHtml = renderToStaticMarkup(
+    createElement(ProjectBrief, {
+      detail: baseDetail,
+      groups: compactGroups,
+      settings: () => {},
+      handoff: () => {},
+      show: () => {},
+    }),
+  )
+  expect(compactHtml).not.toContain('pj-distribution')
+  expect(compactHtml).not.toContain('data-has-goal')
+  expect(compactHtml).not.toContain('data-dense')
+
+  const denseState = snapshot(
+    [
+      task('att-1', 'web', { status: 'waiting-approval', board: { card: true, group: 'attention' } }),
+      task('run-1', 'web', { status: 'running', board: { card: true, group: 'running' } }),
+      task('del-1', 'web', { board: { card: true, group: 'deliver' } }),
+      task('done-1', 'web', { board: { card: true, group: 'done' } }),
+    ],
+    { items: [item('todo-1', 'web', [], 'todo')] },
+  )
+  const denseHtml = renderToStaticMarkup(
+    createElement(ProjectBrief, {
+      detail: { ...baseDetail, memoryCount: 2 },
+      groups: cardsInProject(denseState, 'web', Date.parse(time)).groups,
+      settings: () => {},
+      handoff: () => {},
+      show: () => {},
+    }),
+  )
+  expect(denseHtml).toContain('data-dense=""')
+
+  const goalHtml = renderToStaticMarkup(
+    createElement(ProjectBrief, {
+      detail: { ...baseDetail, goal: '保持多设备切换零闪烁' },
+      groups: emptyGroups,
+      settings: () => {},
+      handoff: undefined,
+      show: () => {},
+    }),
+  )
+  expect(goalHtml).toContain('data-has-goal=""')
+  expect(goalHtml).toContain('保持多设备切换零闪烁')
+  expect(goalHtml).not.toContain('项目目标')
 })
