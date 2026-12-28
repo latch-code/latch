@@ -22,6 +22,7 @@ import { ProjectIcon, projectName } from '../projects.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useProjectBranch } from '../components/projectTree.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
+import { LEVEL_COPY } from '../agents/dispatchLevels.ts'
 import { findAgent } from '../agents/model.ts'
 import { WorkBoardNew, type NewMode } from '../board/WorkBoardNew.tsx'
 import { CONVERSATION_MIN, placeRightPanel, PROJECT_PANEL_DEFAULT, RIGHT_PANEL_MIN, rightPanelMax } from './panelLayout.ts'
@@ -81,9 +82,6 @@ const COPY = defineCopy(
     hidden: '隐藏项目面板',
     show: '显示项目面板',
     noAgent: '直接开始代码会话，或指定一位 Agent 持续跟进这个项目。',
-    review: '每次先确认',
-    smart: '熟活直接做',
-    direct: '派活不先问',
     missing: '工作目录当前不可用。',
     draft: '另一份新会话草稿已保留。先处理原草稿，避免把内容发到错误的项目。',
     returnDraft: '返回原草稿',
@@ -101,7 +99,6 @@ const COPY = defineCopy(
     tasksTitle: '项目任务',
     panelClose: '关闭项目面板',
     edit: '编辑项目',
-    scope: '每次派活都需要你先确认',
     back: '返回',
     other: '更多项目操作',
   },
@@ -141,9 +138,6 @@ const COPY = defineCopy(
     hidden: 'Hide project panel',
     show: 'Show project panel',
     noAgent: 'Start a code session or assign an agent to coordinate ongoing work.',
-    review: 'Review every time',
-    smart: 'Auto if familiar',
-    direct: 'Auto-dispatch',
     missing: 'Working directory unavailable.',
     draft: 'A new session draft for another project has been kept. Finish it before starting here.',
     returnDraft: 'Return to draft',
@@ -161,7 +155,6 @@ const COPY = defineCopy(
     tasksTitle: 'Project tasks',
     panelClose: 'Close project panel',
     edit: 'Edit project',
-    scope: 'You review every dispatch',
     back: 'Back',
     other: 'More project actions',
   },
@@ -218,8 +211,8 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const { row, tree } = useProjectBranch(id)
   const lead = state.coordinator
   const agent = lead && findAgent(snapshot, lead.agentId)
-  const dispatchLabel =
-    lead?.canDispatch && lead.dispatchMode !== 'always' ? (lead.dispatchMode === 'defaults' ? COPY.direct : COPY.smart) : undefined
+  // The Agent's own frame marks the same levels with the same words.
+  const dispatchLabel = lead?.canDispatch && lead.dispatchMode !== 'always' ? LEVEL_COPY.marks[lead.dispatchMode] : undefined
   const cards = useMemo(() => cardsInProject(snapshot, id, hostNow(shell.api)), [snapshot, id, shell.api])
   // Keep the same review and receipt outside the responsive panel. Resizing must not discard an in-flight request.
   const [handoff, setHandoff] = useState<string>()

@@ -1650,7 +1650,7 @@
     .pj-assignee:has(.pj-assignee-mode) {
       min-height: 42px;
       flex-shrink: 0;
-      max-width: 164px;
+      max-width: 176px;
     }
     .pj-assignee .pj-compact-dispatch {
       display: block;
@@ -1680,7 +1680,7 @@
       display: none;
     }
     .pj-assignee:has(.pj-assignee-mode) {
-      max-width: 142px;
+      max-width: 172px;
     }
   }
   @container pj-panel (max-width:424px) {
@@ -1745,9 +1745,6 @@
     .pj-name {
       gap: var(--sp-4);
     }
-    .pj-assignee:has(.pj-assignee-mode) {
-      flex-shrink: 0;
-    }
     .pj-assignee .pj-compact-dispatch {
       display: block;
     }
@@ -1763,6 +1760,11 @@
       padding: 0 var(--sp-8);
       max-width: 44vw;
       min-height: 44px;
+    }
+    /* The whole name of the level fits beside the face. */
+    .pj-assignee:has(.pj-assignee-mode) {
+      flex-shrink: 0;
+      max-width: max(44vw, 172px);
     }
     .pj-head > .ui-icon-button,
     .pj-head-tools > .ui-icon-button {
@@ -2108,6 +2110,7 @@
       margin-inline-start: var(--sp-4);
       gap: var(--sp-2);
       padding-inline: var(--sp-6);
+      max-width: 44vw;
     }
     .pj-assignee > .agent-avatar {
       display: none;

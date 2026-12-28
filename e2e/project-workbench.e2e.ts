@@ -2129,7 +2129,7 @@ it('can still require confirmation while the coordinator Harness is offline with
       await button(page, '打开项目 ' + name).click()
       await button(page.locator('.pj-head:visible'), '项目统筹与记忆').click()
       const rules = page.getByRole('dialog', { name: '项目统筹与记忆' })
-      const mode = rules.getByRole('combobox', { name: '派活前确认' })
+      const mode = rules.getByRole('combobox', { name: '本项目的派活权限' })
       const save = button(rules, '保存设置')
       expect(await rules.locator('.pj-person:disabled').filter({ hasText: '研发统筹' }).count()).toBe(1)
       await mode.selectOption('always')
@@ -2173,7 +2173,7 @@ it('shows a relaxed dispatch policy before sending from a narrow project and kee
     await mkdir(output, { recursive: true })
     for (const width of [1440, 1024, 800, 390, 320]) {
       await page.setViewportSize({ width, height: width < 768 ? 740 : 830 })
-      const notice = head.getByText('派活不先问', { exact: true }).filter({ visible: true })
+      const notice = head.getByText('派活不先问你', { exact: true }).filter({ visible: true })
       await notice.waitFor()
       expect(await notice.count()).toBe(1)
       expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -2238,7 +2238,7 @@ it('keeps the dispatch warning and memory scope readable on a narrow English pro
     const text = 'Read the requirements before editing.'
     await field.fill(text)
     const panel = page.locator('.project-workspace')
-    const badge = page.locator('.pj-head:visible').getByText('Auto if familiar', { exact: true }).filter({ visible: true })
+    const badge = page.locator('.pj-head:visible').getByText('Repeat work unasked', { exact: true }).filter({ visible: true })
     await mkdir(output, { recursive: true })
     for (const width of [1280, 768, 390, 320]) {
       await page.setViewportSize({ width, height: width >= 768 ? 820 : 690 })

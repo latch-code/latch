@@ -6,7 +6,7 @@ import { PROJECT_CONTEXT_LIMITS, type DispatchPreferences, type ProjectRolePrevi
 import { defineCopy } from '../core/i18n.ts'
 import { projectName } from '../projects.tsx'
 import { findAgentTemplate } from '../agents/templates.ts'
-import { LEVEL_COPY } from '../agents/dispatchLevels.ts'
+import { DISPATCH_LEVELS, LEVEL_COPY } from '../agents/dispatchLevels.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { ShellState } from './useShellLayout.tsx'
@@ -48,10 +48,7 @@ const COPY = defineCopy(
     roleHelp: '共享后，统筹可以在回复和派活时引用这些内容。之后修改角色需要重新核对。',
     releaseRole: '允许本项目使用以上内容',
     replace: '本次更改会开启新一期。原对话将只读，已派出的任务继续执行，结果保留在原交接记录。',
-    handoff: '派活前确认',
-    always: '每次都问我',
-    smart: '熟悉的任务直接派出',
-    defaults: '按默认设置直接派出',
+    handoff: '本项目的派活权限',
     private: '仅全部数据设备可修改统筹和权限。',
     unlink: '解除统筹',
     retire: '开启新一期',
@@ -138,10 +135,7 @@ const COPY = defineCopy(
       'The shared chat uses project notes and repository guidance. Devices with file access can participate. Regular Code tasks are visible to work devices.',
     replace:
       'This starts a new milestone. The previous conversation becomes read-only. Its tasks keep running and results stay with the original handoffs.',
-    handoff: 'Before dispatch',
-    always: 'Ask every time',
-    smart: 'Skip review for familiar work',
-    defaults: 'Dispatch using defaults',
+    handoff: 'Dispatch permission in this project',
     private: 'Only devices with full data access can manage the coordinator.',
     unlink: 'Unlink coordinator',
     retire: 'New milestone',
@@ -639,7 +633,7 @@ export function ProjectSettings({
             {canDispatch && !canManage && (
               <div className="pj-option">
                 {COPY.handoff}
-                <strong>{COPY[mode]}</strong>
+                <strong>{LEVEL_COPY.levels[mode].title}</strong>
               </div>
             )}
             {canDispatch && canManage && (
@@ -651,9 +645,9 @@ export function ProjectSettings({
                     disabled={disabled || !canManage}
                     value={mode}
                     onChange={e => changeMode(e.target.value)}>
-                    {(['always', 'smart', 'defaults'] as const).map(value => (
+                    {DISPATCH_LEVELS.map(value => (
                       <option key={value} value={value}>
-                        {COPY[value]}
+                        {LEVEL_COPY.levels[value].title}
                       </option>
                     ))}
                   </select>
