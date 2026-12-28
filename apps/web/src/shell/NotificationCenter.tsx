@@ -69,19 +69,13 @@ const COPY = defineCopy(
     read: '已读',
     unread: '未读',
     emptyUnread: '没有未读通知',
-    unreadHint: '需要你确认的请求仍在「待处理」中。',
     emptyAllTitle: '暂无新通知',
-    emptyAllDetail: '会话完成、出错或需要你确认时会在这里提醒。',
     emptyDecisionTitle: '没有待处理项',
-    emptyDecisionDetail: '审批、方案确认与提问都会显示在这里。',
     emptyProblemTitle: '没有异常记录',
-    emptyProblemDetail: '会话失败、意外中断或结果未知时会显示在这里。',
     emptyReadyTitle: '没有已完成提醒',
-    emptyReadyDetail: '后台完成的会话、团队汇总与定时任务会显示在这里。',
-    browserEnableHint: '开启浏览器通知，切走标签页也能收到完成与异常提醒',
-    browserEnableButton: '允许',
+    browserEnable: '开启浏览器通知',
+    browserEnableHint: '切走标签页也能收到完成与异常提醒',
     browserBlockedHint: '浏览器通知已被拦截',
-    desktopDisabledHint: '桌面系统通知已关闭',
     openSettings: '去设置',
     tooltipIdle: '通知 · 暂无未读',
     tooltipDecision: (n: number) => `${n} 项待处理`,
@@ -111,19 +105,13 @@ const COPY = defineCopy(
     read: 'Read',
     unread: 'Unread',
     emptyUnread: 'No unread notifications',
-    unreadHint: 'Requests waiting for a decision stay under Needs you.',
     emptyAllTitle: 'All caught up',
-    emptyAllDetail: 'Finished sessions, errors and pending decisions will appear here.',
     emptyDecisionTitle: 'Nothing waiting on you',
-    emptyDecisionDetail: 'Approvals, plan reviews and questions will appear here.',
     emptyProblemTitle: 'No errors',
-    emptyProblemDetail: 'Failed sessions, unexpected exits and unverified outcomes appear here.',
     emptyReadyTitle: 'No completed updates',
-    emptyReadyDetail: 'Finished sessions, team rounds and scheduled runs appear here.',
-    browserEnableHint: 'Allow browser notifications for background finish & error alerts',
-    browserEnableButton: 'Allow',
+    browserEnable: 'Turn on browser notifications',
+    browserEnableHint: 'Finish and error alerts reach you in other tabs too',
     browserBlockedHint: 'Browser notifications are blocked',
-    desktopDisabledHint: 'Desktop notifications are turned off',
     openSettings: 'Settings',
     tooltipIdle: 'Notifications · All caught up',
     tooltipDecision: (n: number) => `${n} waiting`,
@@ -339,14 +327,6 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
   const approvalsById = useMemo(() => new Map(snapshot.approvals.map(item => [item.id, item])), [snapshot.approvals])
   const prefs = useNotificationPreferences(snapshot.device.id)
   const shownPrefs = prefs.value ? effectiveSwitches(prefs.value, prefs.desktop) : undefined
-  const desktopAllOff =
-    prefs.desktop
-    && prefs.value?.supported === true
-    && prefs.value.consent === 'accepted'
-    && shownPrefs !== undefined
-    && !shownPrefs.approval
-    && !shownPrefs.completion
-    && !shownPrefs.failure
 
   const [reading, setReading] = useState<{ eventId: string; slot: number }>()
   const filtered = filterNotificationEntries(notificationCenter.entries, filter, reading)
@@ -389,16 +369,16 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
     },
   ]
 
-  const emptyCopy =
+  const emptyTitle =
     filter === 'unread'
-      ? { title: COPY.emptyUnread, detail: COPY.unreadHint }
+      ? COPY.emptyUnread
       : filter === 'decision'
-        ? { title: COPY.emptyDecisionTitle, detail: COPY.emptyDecisionDetail }
+        ? COPY.emptyDecisionTitle
         : filter === 'problem'
-          ? { title: COPY.emptyProblemTitle, detail: COPY.emptyProblemDetail }
+          ? COPY.emptyProblemTitle
           : filter === 'ready'
-            ? { title: COPY.emptyReadyTitle, detail: COPY.emptyReadyDetail }
-            : { title: COPY.emptyAllTitle, detail: COPY.emptyAllDetail }
+            ? COPY.emptyReadyTitle
+            : COPY.emptyAllTitle
 
   /** The 待办 a delegation on a work computer opens, while this device still lists it. */
   const remoteItem = (entry: NotificationCenterEntry): string | undefined => {
@@ -514,7 +494,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
       <div ref={listRef} className="notif-center-list" role="list" tabIndex={-1}>
         {filtered.length === 0 ? (
           <div className="notif-center-empty">
-            <EmptyState title={emptyCopy.title} description={emptyCopy.detail} />
+            <EmptyState title={emptyTitle} />
           </div>
         ) : (
           filtered.map((entry, slot) => {
@@ -640,20 +620,20 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
 
       {prefs.browserNeedsPermission && shownPrefs && (
         <div className="notif-center-foot">
-          <span className="notif-center-foot-text">{COPY.browserEnableHint}</span>
           <Button
             size="xs"
-            variant="primary"
+            variant="outline"
+            tooltip={COPY.browserEnableHint}
             onClick={() => {
               void prefs.save({ ...shownPrefs, approval: true, completion: true, failure: true })
             }}>
-            {COPY.browserEnableButton}
+            {COPY.browserEnable}
           </Button>
         </div>
       )}
-      {!prefs.browserNeedsPermission && (prefs.browserDenied || desktopAllOff) && canOpenSettings && (
+      {!prefs.browserNeedsPermission && prefs.browserDenied && canOpenSettings && (
         <div className="notif-center-foot">
-          <span className="notif-center-foot-text">{prefs.browserDenied ? COPY.browserBlockedHint : COPY.desktopDisabledHint}</span>
+          <span className="notif-center-foot-text">{COPY.browserBlockedHint}</span>
           <Button
             size="xs"
             variant="ghost"

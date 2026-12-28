@@ -21,7 +21,6 @@ const COPY = defineCopy(
     modelUnchecked: '模型访问尚未验证。',
     loginAndModelUnchecked: '登录状态与模型访问尚未验证。',
     checkDiagnostics: '查看诊断，检查安装、启动配置或登录状态后重试。',
-    whatItChecks: '检查程序能否启动，以及它声明的能力。',
     images: '图片',
     embeddedContext: '嵌入上下文',
     resume: '恢复会话',
@@ -29,7 +28,7 @@ const COPY = defineCopy(
     extraFolders: '附加文件夹',
     test: '测试启动',
     noPrompt: '不发送提示词',
-    noPromptDetail: '会运行 Harness 程序，只检查启动握手。',
+    noPromptDetail: '会运行 Harness 程序，只检查启动握手和它声明的能力。',
     testing: '正在测试启动',
     retryThis: '重试本次测试',
     uncertain: '测试结果未确认；请重试同一次请求以同步结果。',
@@ -58,7 +57,6 @@ const COPY = defineCopy(
     modelUnchecked: 'Model access not checked yet.',
     loginAndModelUnchecked: 'Login and model access not checked yet.',
     checkDiagnostics: 'See the diagnostics, check the install, launch setup or login, then try again.',
-    whatItChecks: 'Checks that the program launches and what it supports.',
     images: 'images',
     embeddedContext: 'embedded context',
     resume: 'resuming sessions',
@@ -66,7 +64,7 @@ const COPY = defineCopy(
     extraFolders: 'extra folders',
     test: 'Test launch',
     noPrompt: 'Sends no prompt',
-    noPromptDetail: 'Runs the Harness program and only checks the launch handshake.',
+    noPromptDetail: 'Runs the Harness program and only checks the launch handshake and what it reports to support.',
     testing: 'Testing launch',
     retryThis: 'Retry this test',
     uncertain: 'Result not confirmed. Retry the same test to sync it.',
@@ -93,14 +91,15 @@ export function probeResultTitle(result: AgentProbeResult | undefined): string {
   return result.status === 'authentication-required' ? COPY.loginNeeded : COPY.testFailed
 }
 
-export function probeRowDescription(result: AgentProbeResult | undefined, busy: boolean): string {
+/** What is still unknown or what to do next; nothing before the first test, whose note says what it checks. */
+export function probeRowDescription(result: AgentProbeResult | undefined, busy: boolean): string | undefined {
   if (busy) return COPY.timeout(AGENT_PROBE_MAX_MS / 1000)
   if (result?.status === 'ready') {
     if (result.login === 'unauthenticated') return COPY.loginInTerminal
     return result.login === 'authenticated' ? COPY.modelUnchecked : COPY.loginAndModelUnchecked
   }
   if (result?.status === 'authentication-required') return COPY.loginInTerminal
-  return result ? COPY.checkDiagnostics : COPY.whatItChecks
+  return result ? COPY.checkDiagnostics : undefined
 }
 
 export function AgentProbe({

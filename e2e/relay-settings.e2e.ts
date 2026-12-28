@@ -14,7 +14,7 @@ import {
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openEntry } from './helpers/layout.ts'
+import { openEntry, tooltipText } from './helpers/layout.ts'
 
 /**
  * 设置 › 连接转发 against a scripted Host: every state a relay row has, 添加转发服务 through a relay file with the check card and
@@ -684,8 +684,12 @@ describe('设置 › 连接转发', () => {
         await connected(page)
         await openEntry(page, '连接转发')
 
-        await page.getByText('始终先尝试直接连接；转发服务按从上到下的顺序优先连接，可拖动调整。', { exact: true }).waitFor()
         const directRow = page.locator('.settings-card > .settings-row').first()
+        // The order is the direct row's tooltip, not a line under the list.
+        expect(await page.locator('.settings-caption').count()).toBe(0)
+        expect(await tooltipText(page, directRow.locator('.settings-row-title'))).toBe(
+          '始终先尝试直接连接；转发服务按从上到下的顺序优先连接，可拖动调整。',
+        )
         await expect.poll(() => directRow.innerText()).toContain('直接连接')
         expect(await directRow.locator('.relay-row-grip').count()).toBe(0)
         const rows = page.getByTestId('relay-own')

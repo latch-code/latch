@@ -166,7 +166,7 @@ const COPY = defineCopy(
     localSshSharingFailed: '未能自动打开共享设置。请手动打开 macOS「系统设置 › 通用 › 共享」，开启「远程登录」。',
     localSshLinkFailed: '未能创建 ~/.local/bin/latch，请检查 ~/.local 与 ~/.local/bin 的目录属主和写入权限后重试。',
     localSshCopyFailed: '未能自动复制地址，请直接选中上方的 user@host 地址手动复制。',
-    localSshGuide: '在另一台电脑打开 设置 › 电脑 › 添加电脑，填入上方 SSH 地址即可连接。',
+    localSshGuide: '在另一台电脑的 设置 › 电脑 › 添加电脑 里填入',
     updateTitle: '更新 Linux 上的 Latch',
     restartTitle: '需要重启远端 Latch',
     startTitle: '远端 Latch 未运行',
@@ -339,7 +339,7 @@ const COPY = defineCopy(
     localSshLinkFailed:
       'Couldn’t create ~/.local/bin/latch. Check ownership and write permissions on ~/.local and ~/.local/bin, then try again.',
     localSshCopyFailed: 'Couldn’t copy automatically. Select and copy the user@host address above.',
-    localSshGuide: 'On the other computer, open Settings › Computers › Add computer and paste an SSH address above.',
+    localSshGuide: 'Paste it on the other computer in Settings › Computers › Add computer',
     updateTitle: 'Update Latch on Linux',
     restartTitle: 'Restart Latch on the remote computer',
     startTitle: 'Latch is stopped on the remote computer',
@@ -1153,6 +1153,7 @@ function LocalSshDrawer({
             variant="secondary"
             icon={CopyGlyph}
             data-copy-ssh-target={target}
+            tooltip={COPY.localSshGuide}
             onClick={() => {
               setActionError(undefined)
               void writeClipboard(target)
@@ -1171,7 +1172,6 @@ function LocalSshDrawer({
         </div>
       ))}
       {actionError && <InlineNotice tone="error">{COPY[actionError]}</InlineNotice>}
-      <p className="computers-tools-outcome">{COPY.localSshGuide}</p>
     </div>
   )
 }

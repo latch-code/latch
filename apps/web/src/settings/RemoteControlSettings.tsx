@@ -14,7 +14,7 @@ import { Loading, MiddleEllipsis, ObjectRow, SettingsGroup, SettingsRow } from '
 const COPY = defineCopy(
   {
     harnessesTitle: '远端 Harness',
-    harnessesCaption: '经 SSH 在远端主机上检测并启停官方 CLI Harness；自定义命令请在远端本地配置。',
+    harnessesTip: '经 SSH 在远端主机上检测并启停官方 CLI Harness；自定义命令请在远端本地配置。',
     recheck: '重新检测',
     enable: '启用',
     disable: '停用',
@@ -25,7 +25,7 @@ const COPY = defineCopy(
     copyInstall: (name: string) => `复制 ${name} 的安装命令`,
     copyUpgrade: (name: string) => `复制 ${name} 的升级命令`,
     providersTitle: '远端模型服务',
-    providersCaption: '密钥仅经 SSH 发送到远端 0600 文件，不在本机保存，也不会返回页面。',
+    providersTip: '密钥仅经 SSH 发送到远端 0600 文件，不在本机保存，也不会返回页面。',
     addProvider: '添加模型服务',
     noProviders: '还没有模型服务',
     noProvidersDesc: '添加模型服务后即可在远端使用 Latch 内置或作为外部 Harness 的转发模型。',
@@ -45,7 +45,7 @@ const COPY = defineCopy(
   },
   {
     harnessesTitle: 'Remote Harnesses',
-    harnessesCaption: 'Detect and toggle official CLI Harnesses on the remote machine over SSH.',
+    harnessesTip: 'Detect and toggle official CLI Harnesses on the remote machine over SSH.',
     recheck: 'Check again',
     enable: 'Enable',
     disable: 'Disable',
@@ -56,7 +56,7 @@ const COPY = defineCopy(
     copyInstall: (name: string) => `Copy ${name} install command`,
     copyUpgrade: (name: string) => `Copy ${name} upgrade command`,
     providersTitle: 'Remote model services',
-    providersCaption: 'API keys are sent write-only over SSH to the remote 0600 file and never returned to this page.',
+    providersTip: 'API keys are sent write-only over SSH to the remote 0600 file and never returned to this page.',
     addProvider: 'Add model service',
     noProviders: 'No model services yet',
     noProvidersDesc: 'Add a model service to use Latch built-in or forward models on the remote machine.',
@@ -163,7 +163,7 @@ export function RemoteHarnessesSettings({ remote, onChanged }: { remote: ShellRe
       ) : (
         <SettingsGroup
           title={COPY.harnessesTitle}
-          caption={COPY.harnessesCaption}
+          tip={COPY.harnessesTip}
           meta={
             <Button size="sm" variant="outline" icon={RefreshGlyph} loading={checking} onClick={() => void load(true)}>
               {COPY.recheck}
@@ -283,13 +283,13 @@ export function RemoteProvidersSettings({ remote, onChanged }: { remote: ShellRe
       ) : (
         <SettingsGroup
           title={COPY.providersTitle}
-          caption={COPY.providersCaption}
+          tip={COPY.providersTip}
           meta={
             <Button size="sm" variant="primary" icon={PlusGlyph} onClick={() => setAdding(value => !value)}>
               {COPY.addProvider}
             </Button>
           }>
-          {providers.length === 0 && <SettingsRow title={COPY.noProviders} description={COPY.noProvidersDesc} />}
+          {providers.length === 0 && <SettingsRow title={COPY.noProviders} tip={COPY.noProvidersDesc} />}
           {providers.map(provider => (
             <ObjectRow
               key={provider.id}

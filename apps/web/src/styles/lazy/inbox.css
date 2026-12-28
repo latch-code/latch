@@ -28,6 +28,16 @@
     font-size: var(--fs-caption);
     color: var(--muted);
   }
+  /* A tenth entry takes the place already kept for its digit, so the refresh button stays put. */
+  .inbox-head span {
+    min-width: 2ch;
+    font-variant-numeric: tabular-nums;
+  }
+  /* The line stays when an entry has no project, Agent or other computer to name. */
+  .inbox-kicker {
+    min-height: var(--lh-caption);
+    line-height: var(--lh-caption);
+  }
   .inbox-grid {
     /* A dragged list sets its width inline. The numbers match `inboxListWidth`; the handle stands on the track's edge. */
     --inbox-list-width: clamp(248px, 30%, 370px);
@@ -52,11 +62,26 @@
     min-width: 0;
     min-height: 0;
   }
+  /* Both keep their scrollbar's room at any length, inside the padding. */
+  .inbox-list {
+    scrollbar-gutter: stable;
+  }
+  .inbox-preview {
+    scrollbar-gutter: stable both-edges;
+  }
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    @supports selector(::-webkit-scrollbar) {
+      .inbox-preview {
+        overflow-y: scroll;
+      }
+    }
+  }
   .inbox-list {
     display: flex;
     flex-direction: column;
     gap: var(--sp-6);
     padding: var(--sp-12);
+    padding-inline-end: calc(var(--sp-12) - var(--ui-scrollbar-gutter));
     border-right: 1px solid var(--line);
   }
   .inbox-list button {
@@ -102,6 +127,7 @@
     line-height: var(--lh-ui);
   }
   .inbox-list button small {
+    min-height: var(--lh-caption);
     font-weight: 400;
     color: var(--muted);
     font-size: var(--fs-caption);
@@ -111,7 +137,7 @@
     color: var(--amber);
   }
   .inbox-preview {
-    padding: var(--sp-32);
+    padding: var(--sp-32) calc(var(--sp-32) - var(--ui-scrollbar-gutter));
     outline: none;
   }
   .inbox-detail {
@@ -134,8 +160,7 @@
     margin: 0;
     font-weight: 600;
   }
-  .inbox-detail p,
-  .inbox-empty p {
+  .inbox-detail p {
     margin: 0;
     color: var(--muted);
     line-height: var(--lh-ui);
@@ -157,7 +182,7 @@
   }
   @media (max-width: 1079.98px) {
     .inbox-preview {
-      padding: var(--sp-16);
+      padding: var(--sp-16) calc(var(--sp-16) - var(--ui-scrollbar-gutter));
     }
   }
   @media (max-width: 767.98px) {

@@ -44,6 +44,13 @@ describe('Agent diagnostic presentation', () => {
     expect(probeRowDescription(undefined, true)).toBe('最多等待 20 秒。')
     expect(probeRowDescription(base, true)).toBe('最多等待 20 秒。')
   })
+  it('keeps what the test does behind its note, with no line under a harness not tested yet', () => {
+    expect(probeRowDescription(undefined, false)).toBeUndefined()
+    const html = render()
+    expect(html).not.toContain('settings-row-description')
+    expect(html).toMatch(/class="ui-hint-label" tabindex="0"[^>]*>不发送提示词</iu)
+    expect(html).toContain('只检查启动握手和它声明的能力')
+  })
   it('explains why a device cannot run the test without suggesting it can', () => {
     const html = render(undefined, '这台设备没有管理这台 Mac 的权限。')
     expect(html).toContain('没有管理这台 Mac 的权限')
