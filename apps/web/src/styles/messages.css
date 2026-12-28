@@ -168,6 +168,10 @@
   }
 }
 .user-bubble[data-clamped] > .user-bubble-text {
+  /* Allow cloned end padding on a wrapped inline code fragment to paint into the bubble gutter. */
+  padding-inline-end: var(--sp-4);
+  margin-inline-end: calc(-1 * var(--sp-4));
+  max-width: calc(100% + var(--sp-4));
   max-height: 176px;
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent 100%);

@@ -6,11 +6,11 @@ import type { AppSnapshot, CustomAgent, PluginReplySummary, TaskDetail } from '@
 import type { PluginAgentBridge } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { noHorizontalOverflow, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 async function openReply(page: Page) {
-  await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+  await showSidebarSpace(page, 'Agent 与聊天室')
   await page
     .getByRole('navigation', { name: '我的 Agent', exact: true })
     .getByRole('button', { name: /^文档助手/u })

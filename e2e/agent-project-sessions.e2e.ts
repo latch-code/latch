@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, reachable, settleShell, showSidebarSpace } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
@@ -178,7 +178,7 @@ it('goes from the project overview or a personal chat to the exact Code session 
     expect(await pending.count()).toBe(0)
     await draft.fill('')
     await pending.waitFor()
-    await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).first().click()
+    await showSidebarSpace(page, '项目与代码')
     await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     const region = page.getByRole('region', { name: '项目会话', exact: true })
     const picker = pickerOf(region, '项目')
@@ -333,7 +333,7 @@ it('keeps project filtering local and the project list bounded with a thousand C
       return fulfillModifiedJson(route, response, { ...snapshot, tasks, tasksComplete: complete, tasksAsOf: complete ? asOf : undefined })
     })
     await enroll(page, host, owner)
-    await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).first().click()
+    await showSidebarSpace(page, '项目与代码')
     await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     const section = page.getByRole('region', { name: '项目会话', exact: true })
     const picker = pickerOf(section, '项目')
@@ -401,7 +401,7 @@ it('keeps project filtering local and the project list bounded with a thousand C
     complete = false
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).first().click()
+    await showSidebarSpace(page, '项目与代码')
     await page.getByRole('button', { name: '查看项目会话', exact: true }).filter({ visible: true }).first().click()
     await choose(page, picker, '结算台')
     await section.getByRole('button', { name: '最近', exact: true }).click()

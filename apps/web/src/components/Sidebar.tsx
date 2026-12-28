@@ -1055,57 +1055,67 @@ export const Sidebar = memo(function Sidebar({
         computerAtFoot={computerAtFoot}
       />
       {computerFeedback}
-      {agents && (
-        <div className="sidebar-space-pane" hidden={!inAgents} aria-hidden={!inAgents || undefined}>
-          <FrozenSidebarPane active={inAgents} shared={shared}>
-            {agents.list}
+      <div className="sidebar-spaces">
+        {agents && (
+          <div
+            className="sidebar-space-pane"
+            hidden={!workbenchRail && !inAgents}
+            inert={workbenchRail && !inAgents}
+            aria-hidden={!inAgents || undefined}>
+            <FrozenSidebarPane active={inAgents} shared={shared}>
+              {agents.list}
+            </FrozenSidebarPane>
+          </div>
+        )}
+        <div
+          className="sidebar-space-pane"
+          hidden={!workbenchRail && inAgents}
+          inert={workbenchRail && inAgents}
+          aria-hidden={inAgents || undefined}>
+          <FrozenSidebarPane active={!inAgents} shared={shared}>
+            <SidebarRail.Provider value={workbenchRail}>
+              {!workbenchRail && archiveBatch}
+              <CodeList
+                railBatch={workbenchRail ? archiveBatch : undefined}
+                reviewingInbox={work?.inbox === true}
+                projectTree={projectTree}
+                projectOrder={projectOrder}
+                onReorderProjects={onReorderProjects}
+                snapshot={snapshot}
+                selectedId={selectedId}
+                isUnread={isUnread}
+                cancelling={cancelling}
+                filter={filter}
+                onFilter={onFilter}
+                onSelect={onSelect}
+                onNew={onNew}
+                onNewHere={onNewHere}
+                onNewIn={onNewIn}
+                onNewWithoutProject={onNewWithoutProject}
+                onEditProject={onEditProject}
+                onCreateProject={onCreateProject}
+                onBrowseProjects={onBrowseProjects}
+                connection={connection}
+                sessionMenu={sessionMenu}
+                onPinSession={onPinSession}
+                onArchiveSession={onArchiveSession}
+                onRenameSession={onRenameSession}
+                clearing={clearing}
+                now={now}
+                space={spaces ? 'code' : undefined}
+                computersView={computersView}
+                activeHostId={activeHostId}
+                activeRemoteSession={activeRemoteSession}
+                onSwitchComputer={onSwitchComputer}
+                onOpenRemoteSession={onOpenRemoteSession}
+                onStartOnComputer={onStartOnComputer}
+                onManageComputers={onManageComputers}
+                onAddComputer={onAddComputer}
+              />
+              {archiveUndo}
+            </SidebarRail.Provider>
           </FrozenSidebarPane>
         </div>
-      )}
-      <div className="sidebar-space-pane" hidden={inAgents} aria-hidden={inAgents || undefined}>
-        <FrozenSidebarPane active={!inAgents} shared={shared}>
-          <SidebarRail.Provider value={workbenchRail}>
-            {!workbenchRail && archiveBatch}
-            <CodeList
-              railBatch={workbenchRail ? archiveBatch : undefined}
-              reviewingInbox={work?.inbox === true}
-              projectTree={projectTree}
-              projectOrder={projectOrder}
-              onReorderProjects={onReorderProjects}
-              snapshot={snapshot}
-              selectedId={selectedId}
-              isUnread={isUnread}
-              cancelling={cancelling}
-              filter={filter}
-              onFilter={onFilter}
-              onSelect={onSelect}
-              onNew={onNew}
-              onNewHere={onNewHere}
-              onNewIn={onNewIn}
-              onNewWithoutProject={onNewWithoutProject}
-              onEditProject={onEditProject}
-              onCreateProject={onCreateProject}
-              onBrowseProjects={onBrowseProjects}
-              connection={connection}
-              sessionMenu={sessionMenu}
-              onPinSession={onPinSession}
-              onArchiveSession={onArchiveSession}
-              onRenameSession={onRenameSession}
-              clearing={clearing}
-              now={now}
-              space={spaces ? 'code' : undefined}
-              computersView={computersView}
-              activeHostId={activeHostId}
-              activeRemoteSession={activeRemoteSession}
-              onSwitchComputer={onSwitchComputer}
-              onOpenRemoteSession={onOpenRemoteSession}
-              onStartOnComputer={onStartOnComputer}
-              onManageComputers={onManageComputers}
-              onAddComputer={onAddComputer}
-            />
-            {archiveUndo}
-          </SidebarRail.Provider>
-        </FrozenSidebarPane>
       </div>
       {work && <SidebarTools links={links} hasSpaces={!!spaces} primary={inAgents ? agents.primary : null} />}
       <NavFoot

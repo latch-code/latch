@@ -114,7 +114,7 @@ test('dragging both panes to their extremes and resizing the window never pushes
       await settleShell(page)
       await drag(page, '.inspector-resize', -2000)
       await fits(page, 'wide inspector')
-      expect((await page.locator('.inspector-column').boundingBox())!.width).toBe(1856)
+      expect((await page.locator('.inspector-column').boundingBox())!.width).toBe(2560 - 8 - 264 - 440)
       expect((await page.locator('main.workspace').boundingBox())!.width).toBe(440)
       await page.screenshot({ path: `${OUT}/wide-2560-${colorScheme}.png` })
       await page.locator('.inspector-resize').dblclick()
@@ -131,8 +131,8 @@ test('dragging both panes to their extremes and resizing the window never pushes
       await drag(page, '.sidebar-resize', 400)
       await drag(page, '.inspector-resize', -900)
       await fits(page, 'both widest')
-      // The right panel keeps 360px and the conversation 440px, leaving 640px for the sidebar.
-      expect((await page.locator('#session-navigation').boundingBox())!.width).toBe(640)
+      // Reserve the frame gutter, minimum panel and minimum conversation first.
+      expect((await page.locator('#session-navigation').boundingBox())!.width).toBe(1440 - 8 - 360 - 440)
       await drag(page, '.sidebar-resize', -640)
       await expect.poll(() => page.locator('.app-shell').getAttribute('data-sidebar')).toBe('collapsed')
       await fits(page, 'sidebar snapped shut')

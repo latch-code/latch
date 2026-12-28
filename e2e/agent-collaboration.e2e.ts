@@ -11,7 +11,7 @@ import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
-import { checkPhoneTabs, noHorizontalOverflow, openSession, reachable, settleShell } from './helpers/layout.ts'
+import { checkPhoneTabs, noHorizontalOverflow, openSession, reachable, settleShell, showSidebarSpace } from './helpers/layout.ts'
 
 const output = 'test-results/agent-collaboration'
 const button = (page: Page | Locator, name: string) => page.getByRole('button', { name, exact: true })
@@ -178,7 +178,7 @@ async function themes(page: Page, name: string, scope?: Locator) {
   await page.evaluate(() => (document.documentElement.dataset.theme = 'light'))
 }
 const selectRoom = async (page: Page) => {
-  await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+  await showSidebarSpace(page, 'Agent 与聊天室')
   await page
     .locator('aside')
     .getByRole('button', { name: new RegExp(title, 'u') })

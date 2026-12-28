@@ -238,6 +238,25 @@
 .sidebar-compact-action.is-primary.ui-icon-button:not([aria-pressed='true'])::before {
   background: var(--hover);
 }
+.sidebar-spaces {
+  display: contents;
+}
+/* Keep both visited lists in the same slot on desktop. Restoring a large project tree from display:none rebuilds every row. */
+.v3-frame .sidebar-spaces {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.v3-frame .sidebar-space-pane {
+  grid-area: 1 / 1;
+}
+.v3-frame .sidebar-space-pane[inert] {
+  content-visibility: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
 .sidebar-space-pane {
   display: flex;
   flex-direction: column;
