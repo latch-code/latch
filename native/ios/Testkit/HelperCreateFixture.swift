@@ -66,6 +66,17 @@ func phoneHelperCreateFixture(_ input: [String: Any]) throws -> [String: Any] {
                 "savedMode": savedMode as Any? ?? NSNull()]
         } catch NativeFailure.invalidRecord { return ["accepted": false] }
     }
+    let switches = try value["switches"].array.map { item -> [String: Any] in
+        let agent = item["agent"], owner = agent["id"].string ?? ""
+        do {
+            let draft = try PhoneHelperCreate.runnerDraft(catalog, agent: agent, target: item["target"].string ?? "")
+            let write = try PhoneHelperCreate.changeRunner(catalog, agent: agent, draft: draft, keepConsultations: item["keepConsultations"].bool)
+            let restored = try JSONDecoder().decode(NativePendingWrite.self, from: JSONEncoder().encode(write))
+            return ["accepted": true, "method": write.method, "path": write.path, "body": try plain(NativeJSON.decode(write.body)),
+                    "held": PhoneHelperCreate.isDefaultsWrite(restored, agentId: owner, general: owner == PhoneAgents.generalId)
+                        && restored.body == write.body && restored.requestId == write.requestId]
+        } catch NativeFailure.invalidRecord { return ["accepted": false] }
+    }
     let speech = value["speech"].array.map { item -> [String: Any] in
         let detail = item["detail"], note = PhoneHelperSpeech.permission(detail, harness: item["harness"])
         let status = PhoneHelperSpeech.status(detail, stopping: item["stopping"].bool, engine: "Fixture CLI", hostNow: Date(timeIntervalSince1970: 1000), waitingForReply: true)
@@ -80,5 +91,6 @@ func phoneHelperCreateFixture(_ input: [String: Any]) throws -> [String: Any] {
         let write = try item["select"].string.map { try PhoneSessionConfig.write(sessionId: summary["id"].string ?? "", configId: control.configId, value: $0, detail: detail) }
         return ["current": control.label, "allowed": allowed.map(\.value), "body": try write.map { try plain(NativeJSON.decode($0.body)) } ?? NSNull()]
     }
-    return ["ready": candidates.ready.map(entry), "waiting": candidates.waiting.map(entry), "cases": rows, "models": models, "changes": changes, "speech": speech, "permissions": permissions]
+    return ["ready": candidates.ready.map(entry), "waiting": candidates.waiting.map(entry), "cases": rows, "models": models,
+            "changes": changes, "switches": switches, "speech": speech, "permissions": permissions]
 }

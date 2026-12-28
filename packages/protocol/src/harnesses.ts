@@ -188,6 +188,13 @@ export interface HarnessCapabilities {
  */
 export const LADDER_MODE = '~mode'
 
+/** A fresh personal chat does not inherit a more permissive starting mode from either engine. */
+export function agentSwitchMode(harness: HarnessInfo): string | undefined {
+  if (harness.id === 'standard') return 'ask'
+  const permission = harness.permission
+  return permission?.modes?.find(mode => permission.modeTiers?.[mode]?.tier === 'ask') ?? permission?.modes?.[0] ?? permission?.startMode
+}
+
 /** Public suggestions from an earlier real session in the same project or the Harness's own definition-level catalogue. */
 export interface HarnessCommandCatalogue {
   commands: SessionCommand[]

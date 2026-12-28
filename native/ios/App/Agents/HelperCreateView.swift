@@ -251,7 +251,7 @@ struct HelperCreateSheet: View {
                     .font(PhoneTheme.row.weight(.semibold))
                     .foregroundStyle(PhoneTheme.ink)
                 Spacer(minLength: 4)
-                Text("建好后不可更换")
+                Text(catalog["features"]["agentHarnessSwitch"].bool ? "可在运行设置中更换" : "建好后不可更换")
                     .font(PhoneTheme.caption)
                     .foregroundStyle(PhoneTheme.muted)
             }
@@ -905,6 +905,9 @@ struct HelperDefaultFields: View {
     @Binding var draft: PhoneHelperDraft
     let catalog: NativeJSON
     var permissionsTitle = "新聊天的权限"
+    var showsProject = true
+    var switching = false
+    var showsPermission = true
     private var harness: NativeJSON { PhoneStart.harness(catalog, draft.harnessId) }
     private var options: [NativeJSON] {
         var offered = harness["catalogue"]["options"].array
@@ -967,15 +970,20 @@ struct HelperDefaultFields: View {
                     }
                 }
             }
-            HelperPermissionPicker(title: permissionsTitle, harness: harness, options: $draft.engineOptions)
-            row("工作位置") {
-                Menu {
-                    ForEach(PhoneHelperCreate.projects(catalog, harnessId: draft.harnessId)) { place in
-                        Button { draft.defaultProjectId = place.id == "default" ? nil : place.id } label: {
-                            checked(place.name, on: place.id == (draft.defaultProjectId ?? "default"))
-                        }.disabled(place.unavailable != nil)
-                    }
-                } label: { value(draft.defaultProjectId.map { id in PhoneHelperCreate.projects(catalog, harnessId: draft.harnessId).first { $0.id == id }?.name ?? "项目不可用" } ?? "家") }
+            if showsPermission {
+                HelperPermissionPicker(title: permissionsTitle, harness: harness, options: $draft.engineOptions,
+                                       defaultMode: switching ? PhoneHelperCreate.switchPermission(harness) : nil)
+            }
+            if showsProject {
+                row("工作位置") {
+                    Menu {
+                        ForEach(PhoneHelperCreate.projects(catalog, harnessId: draft.harnessId)) { place in
+                            Button { draft.defaultProjectId = place.id == "default" ? nil : place.id } label: {
+                                checked(place.name, on: place.id == (draft.defaultProjectId ?? "default"))
+                            }.disabled(place.unavailable != nil)
+                        }
+                    } label: { value(draft.defaultProjectId.map { id in PhoneHelperCreate.projects(catalog, harnessId: draft.harnessId).first { $0.id == id }?.name ?? "项目不可用" } ?? "家") }
+                }
             }
         }
     }
@@ -1008,9 +1016,10 @@ struct HelperPermissionPicker: View {
     let title: String
     let harness: NativeJSON
     @Binding var options: [String: String]
+    var defaultMode: String? = nil
     private var harnessId: String { harness["id"].string ?? "" }
     private var picked: String? { PhoneHelperCreate.selectedPermission(options, harnessId: harnessId) }
-    private var current: String? { picked ?? harness["permission"]["startMode"].string }
+    private var current: String? { picked ?? defaultMode ?? harness["permission"]["startMode"].string }
     private var modes: [String] { PhoneHelperCreate.permissionModes(harness) }
     var body: some View {
         HStack(spacing: 12) {

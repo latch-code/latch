@@ -23,7 +23,7 @@ import type {
 } from '@latch-code/protocol'
 import { AGENT_AVATAR_IMAGE, AGENT_FILE_BYTES, GENERAL_AGENT_ID, isNativeListener } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { parseAgentFile, type AgentActor, type AgentMutation, type CustomAgents } from '../custom-agents.ts'
+import { parseAgentFile, type AgentActor, type AgentMutation, type CustomAgents, type PrepareAgentSwitch } from '../custom-agents.ts'
 import type { ServerResponse } from 'node:http'
 import type { AgentBatches } from '../agent-batches.ts'
 import type { AgentMentions } from '../agent-mentions.ts'
@@ -39,6 +39,9 @@ import { CONFIG_BODY_LIMIT, type Caller, type DeviceCaller, type RouteContext, t
 
 export interface AgentRouteDeps {
   agents: CustomAgents
+  prepareSwitch(caller: DeviceCaller): PrepareAgentSwitch
+  bindHarness(req: Parameters<NonNullable<RouteModule['route']>>[0]['req'], caller: DeviceCaller, id: string): Promise<void>
+  migrateChats(caller: DeviceCaller): Promise<void>
   mentions: () => AgentMentions
   batches: () => AgentBatches
   cancelBatchTask: (caller: DeviceCaller, sessionId: string, runId: string, requestId: string, res: ServerResponse) => Promise<void>
@@ -210,7 +213,7 @@ const IMPORT_BODY_LIMIT = AGENT_FILE_BYTES + 64 * 1024
 
 /**
  * The 通用 patch body of a page written before 通用 became an ordinary Agent: its Harness is dropped where it only
- * repeats the Agent's own (and refused by `patch` where it differs), and `skills: null`, which meant 「every enabled
+ * repeats the Agent's own without explicit switch confirmation, and `skills: null`, which meant 「every enabled
  * skill」, is refused: an Agent names the skills it takes.
  */
 function generalPatch(body: unknown, agent: CustomAgent): unknown {
@@ -221,7 +224,7 @@ function generalPatch(body: unknown, agent: CustomAgent): unknown {
   return {
     ...rest,
     ...(skills !== undefined ? { skills } : {}),
-    ...(named !== undefined && named !== agent.harnessId ? { harnessId: named } : {}),
+    ...(named !== undefined && (named !== agent.harnessId || 'switchHarness' in body) ? { harnessId: named } : {}),
   }
 }
 
@@ -254,6 +257,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
       ({
         customAgents: true,
         agentLearningOverview: true,
+        agentHarnessSwitch: true,
         agentWorkComputer: true,
         agentMentions: true,
         agentBatches: true,
@@ -943,10 +947,19 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
       } else if (method === 'PATCH') {
         const body = await jsonBody(req, AGENT_DEFINITION_BYTES)
         checkWorkComputer(body)
-        // The 通用 patch an older page sends: its Harness may only repeat the Agent's own, and it no longer takes
-        // 「every enabled skill」 by leaving the skills out.
-        const patch = general ? generalPatch(body, agents.record(GENERAL_AGENT_ID)) : body
-        await edit(id, pauseForMove => agents.patch(id, patch as Parameters<CustomAgents['patch']>[1], actor, pauseForMove))
+        context.requireDevice(caller)
+        const patch = (general ? generalPatch(body, agents.record(GENERAL_AGENT_ID)) : body) as Parameters<CustomAgents['patch']>[1]
+        if (patch?.switchHarness && agents.needsChatMigration()) await deps.migrateChats(caller)
+        const save = () => edit(id, pauseForMove => agents.patch(id, patch, actor, pauseForMove, deps.prepareSwitch(caller)))
+        try {
+          await save()
+        } catch (error) {
+          // Presence can wait on a human. Release the Agent journal first, then recheck the receipt, revision and chat.
+          if (!(error instanceof AppError) || error.code !== 'harness-unconfirmed' || !patch.switchHarness || !patch.harnessId) throw error
+          actor.authorize()
+          await deps.bindHarness(req, caller, patch.harnessId)
+          await save()
+        }
         // A face chosen in a picture's place leaves that picture unused.
         sweepAvatars()
       } else if (method === 'DELETE') {

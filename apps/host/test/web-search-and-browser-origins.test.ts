@@ -189,7 +189,7 @@ describe('WebSearchStore and public web_fetch safety', () => {
 })
 
 describe('Host web search routes, external tainting, General Harness switching, and BrowserBroker origin grants', () => {
-  it('keeps 通用 on the Harness it was made on: a switch is refused, and its chat stays the ready one', async () => {
+  it('keeps 通用 on the saved Harness until an explicit switch is confirmed and safely replayed', async () => {
     const simpleProvider: HarnessPlugin = {
       id: 'gen-provider',
       name: 'gen',
@@ -245,7 +245,7 @@ describe('Host web search routes, external tainting, General Harness switching, 
       cwd: join(host.workspaceRoot, 'helpers', 'general'),
     })
 
-    // Like any Agent, 通用 keeps its Harness: a switch is refused and retires nothing.
+    // A legacy patch has not confirmed the switch and cannot retire the current chat.
     const initialGeneral = (await owner.json<{ general: GeneralAgent }>('custom-agents/general')).general
     const switched = await owner.request('custom-agents/general', {
       method: 'PATCH',
@@ -287,6 +287,22 @@ describe('Host web search routes, external tainting, General Harness switching, 
     expect(elsewhere.status).toBe(503)
     expect(await elsewhere.json()).toMatchObject({ error: 'general-start-unconfirmed' })
     expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(before)
+    const change = { requestId: randomUUID(), baseRevision: initialGeneral.revision, harnessId: 'fake-acp', switchHarness: true }
+    const switchToAcp = () => owner.json<GeneralAgent>('custom-agents/general', { method: 'PATCH', body: change })
+    const saved = await switchToAcp()
+    expect(saved).toMatchObject({ id: 'general', harnessId: 'fake-acp' })
+    expect(await switchToAcp()).toEqual(saved)
+    const follow = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { customAgentId: 'general', requestId: randomUUID(), prompt: 'echo new' },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${follow.sessionId}`)).summary.status).toBe('idle')
+    const joined = await owner.json<TaskDetail>(`tasks/${follow.sessionId}`)
+    expect(joined.summary).toMatchObject({ generalChat: true, harnessId: 'fake-acp', cwd: join(host.workspaceRoot, 'helpers', 'general') })
+    expect(joined.messages[0]?.agentBrief?.segments.at(-1)).toMatchObject({
+      source: 'material',
+      text: expect.stringContaining('还在这个会话发'),
+    })
   })
 
   it('runs a 通用 an earlier version made on an external Harness there, privately, in helpers/general', async () => {

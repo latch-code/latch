@@ -2,7 +2,17 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { testHarness } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
-import { BUILTIN_HELPER_CARD, type HostCatalog, type Message, type RunLive, type TaskDetail } from '@latch-code/protocol'
+import {
+  emptyHistoryFacts,
+  type TaskHistoryPage,
+  BUILTIN_HELPER_CARD,
+  type HostCatalog,
+  type Message,
+  type RunLive,
+  type TaskDetail,
+} from '@latch-code/protocol'
+import { switchDraft, switchTargets } from '../src/agents/HarnessSwitch.tsx'
+import { prependRetired } from '../src/agents/AgentChatHistory.tsx'
 import { Transcript } from '../src/components/Transcript.tsx'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
@@ -483,5 +493,76 @@ describe('a helper’s frame on an open topic', () => {
     expect(helperPermissionBlocked({ ...detail, activity: { phase: 'starting', since: '2026-01-01T00:00:00Z' } })).toBe(true)
     // Once startup ends without reporting config, missing readback blocks as before.
     expect(helperPermissionBlocked({ ...detail, config: [], activity: { phase: 'model', since: '2026-01-01T00:00:00Z' } })).toBe(true)
+  })
+})
+
+describe('personal Agent Harness changes', () => {
+  const original = {
+    name: '资料助手',
+    description: '准备资料',
+    instructions: '结合已知事实',
+    skills: ['read'],
+    harnessId: 'standard',
+    mode: 'agent' as const,
+    tools: ['reports'],
+    engineOptions: { mode: 'never' },
+    model: { providerId: 'svc', model: 'm1' },
+  }
+  it('retains Agent fields, drops old model and permission choices, and limits candidates to ready saved Harnesses', () => {
+    const targets = switchTargets(catalog(), original)
+    expect(targets.map(h => h.id)).toEqual(['codex', 'pi', 'fake-agent'])
+    const next = switchDraft(original, { ...codex, modes: ['chat'] })
+    expect(next).toEqual({
+      name: original.name,
+      description: original.description,
+      instructions: original.instructions,
+      skills: ['read'],
+      tools: ['reports'],
+      harnessId: codex.id,
+      mode: 'chat',
+    })
+    expect(original.engineOptions.mode).toBe('never')
+  })
+
+  it('leaves a shared-store account in Model and treats an independent account as a new session', () => {
+    const source = {
+      ...codex,
+      presetId: 'codex',
+      sessionStore: 'shared',
+      capabilities: { ...codex.capabilities, models: { ...codex.capabilities.models, accountSwitch: true as const } },
+    }
+    const shared = { ...source, account: true as const, id: 'shared-account' }
+    const independent = { ...shared, id: 'own-account', sessionStore: 'another' }
+    expect(
+      switchTargets({ ...catalog(), harnesses: [source, shared, independent, builtin] }, { ...original, harnessId: source.id }).map(
+        h => h.id,
+      ),
+    ).toEqual(['own-account', 'standard'])
+  })
+
+  it('joins only pages from the same Host and retired session with a matching cursor boundary', () => {
+    const detail: TaskDetail = {
+      summary: { harnessId: 'standard', id: 'old', title: '旧记录', status: 'idle', updatedAt: '' },
+      cursor: 1,
+      liveText: '',
+      approvals: [],
+      messages: [{ id: 'next', role: 'user', text: '新消息' }],
+      history: { start: 2, total: 3, hasOlder: true, cursor: 'token', previousId: 'answer', earlier: emptyHistoryFacts() },
+    }
+    const page: TaskHistoryPage = {
+      sessionId: 'old',
+      sync: { instanceId: 'host', revision: 1 },
+      history: { start: 0, total: 3, hasOlder: false, earlier: emptyHistoryFacts() },
+      messages: [
+        { id: 'first', role: 'user', text: '第一条' },
+        { id: 'answer', role: 'assistant', text: '回复' },
+      ],
+    }
+    expect(prependRetired(detail, page, 'host')?.messages.map(item => item.id)).toEqual(['first', 'answer', 'next'])
+    expect(prependRetired(detail, page, 'restarted')).toBeUndefined()
+    expect(prependRetired(detail, { ...page, sessionId: 'elsewhere' }, 'host')).toBeUndefined()
+    expect(prependRetired(detail, { ...page, messages: page.messages.toReversed() }, 'host')).toBeUndefined()
+    expect(prependRetired(detail, { ...page, messages: [detail.messages[0]!, page.messages[1]!] }, 'host')).toBeUndefined()
+    expect(detail.messages).toHaveLength(1)
   })
 })

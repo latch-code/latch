@@ -2379,7 +2379,9 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'helper-home-unavailable': 'Agent 的工作文件夹被改动过（权限、替换或链接），Latch 不会接手它。原文件已保留，请在这台 Mac 上检查。',
     'helper-home-overlap': 'Agent 的工作文件夹与一个项目重叠，请在这台 Mac 上检查项目。',
     'helper-home-moved': 'Agent 的工作文件夹在另一个默认文件夹里，请在它的聊天里重新发送。',
-    'agent-chat-move-pending': '旧聊天里还有进行中、排队或结果未核对的消息。处理完再发送。',
+    'agent-chat-move-pending': '旧聊天里还有进行中、排队或结果未核对的消息。处理完再试。',
+    'agent-chat-starting': '正在确认首条消息的结果，请稍后重试。',
+    'agent-harness-fixed': '请在 Agent 设置里选择运行方式并确认切换。',
     'agent-chat-move-project': '这个 Agent 的聊天要先在它的家里重新开始。这条消息不选项目再发送。',
     // Opening a terminal.
     'terminal-limit': '这里的终端已到上限，请先关掉一个。',
@@ -2502,7 +2504,9 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'helper-home-overlap': 'The Agent’s work folder overlaps a project. Check the projects on this Mac.',
     'helper-home-moved': 'The Agent’s work folder is in another default folder. Send the message again in its chat.',
     'agent-chat-move-pending':
-      'The old chat still has a turn under way, a queued message or an unchecked result. Deal with it, then send again.',
+      'The old chat still has a turn under way, a queued message or an unchecked result. Resolve it, then try again.',
+    'agent-chat-starting': 'The first message is being confirmed. Try again shortly.',
+    'agent-harness-fixed': 'Choose a Harness and confirm the switch in Agent settings.',
     'agent-chat-move-project': 'This Agent’s chat restarts in its home first. Send this message without a project.',
     'terminal-limit': 'This has reached its terminal limit. Close one first.',
     'terminal-total-limit': 'Too many terminals are open on this computer. Close ones you don’t use.',

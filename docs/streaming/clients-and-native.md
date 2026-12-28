@@ -17,6 +17,8 @@ sources:
 
 源码：[useHarness.ts](../../apps/web/src/core/useHarness.ts)、[eventStream.ts](../../apps/web/src/core/eventStream.ts)、[credentials.ts](../../apps/web/src/core/credentials.ts)、[api.ts](../../apps/web/src/core/api.ts)、[projection.ts](../../apps/web/src/core/projection.ts)。
 
+个人 Agent 在 Host 声明 `agentHarnessSwitch` 时可更换运行方式。Web、桌面端和 iOS 按[主聊天历史](../architecture/agents-and-teams.md#更换-harness-与模型)倒序请求旧段的尾页和更早消息，按原会话核对归属。只读历史不写入当前会话的增量投影。切换和清空待衔接上下文按设备与请求编号核对结果。
+
 网页恢复上次选中的会话时，先以首份快照核对会话与 Agent 名单：已确认删除的 Agent 名下，普通已结束聊天不再自动拉取正文或订阅会话流，但保留手动查看历史、恢复运行中会话与处理未决事项的能力；名单暂缺时不推断为已删除。
 
 固定私聊处于前台时，当前会话的流式状态直接更新正文。结算后复用列表失效的合并读取，向 Host 获取已脱敏的最后一条消息预览。运行中的文字增量、相同结算和迟到的旧状态不另读列表。普通代码会话与聊天室由原有路径更新。

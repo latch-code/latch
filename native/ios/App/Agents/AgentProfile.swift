@@ -159,15 +159,20 @@ struct AgentProfileSheet: View {
             )
         }
         if entry.destination != .local { section("工作电脑") { AgentWorkComputer(entry: entry) } }
+        if entry.destination == .local, model.snapshot["catalog"]["features"]["agentHarnessSwitch"].bool {
+            detailed { value in
+                runnerSettings(value["agent"])
+            }
+        }
         if entry.destination == .local, model.snapshot["catalog"]["features"]["agentMentions"].bool {
             detailed { value in
                 let agent = value["agent"]
                 let engine = model.engineInfo(entry.harnessId)
-                let supported = general || (agent["mode"].string == "agent" && (entry.harnessId == "standard" || engine["skills"].string == "server"))
+                let supported = agent["mode"].string == "agent" && (entry.harnessId == "standard" || engine["skills"].string == "server")
                 ConsultationPermission(owner: id, agent: agent, supported: supported,
-                                       textOnly: general || engine["textOnlyConsultations"].bool, external: engine["level"].string == "L3",
+                                       textOnly: entry.harnessId == "standard" || engine["textOnlyConsultations"].bool, external: engine["level"].string == "L3",
                                        showsCodeDispatch: PhoneAutoTeam.supportedHost(model.snapshot),
-                                       supportsAutoTeam: general || (entry.harnessId == "standard" && agent["mode"].string == "agent"),
+                                       supportsAutoTeam: entry.harnessId == "standard" && agent["mode"].string == "agent",
                                        settingsQueue: settingsQueue, saved: reload)
             }
         }
@@ -180,8 +185,27 @@ struct AgentProfileSheet: View {
         section("工作位置") { Text(entry.place ?? "不带项目").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(1) }
         if !general {
             section("技能与工具") {
-                Text(PhoneAgentChat.kitWords(model.snapshot["catalog"], agent: summary)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                Text(PhoneAgentChat.kitWords(model.snapshot["catalog"], agent: editableAgentRecord)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                if entry.harnessId != "standard" {
+                    Text("工具名单只对内置 Harness 生效。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                }
             }
+        }
+    }
+    @ViewBuilder private func runnerSettings(_ agent: NativeJSON) -> some View {
+        let name = PhoneConversation.visible(model.engineName(agent["harnessId"].string))
+        if model.canRun {
+            NavigationLink { HelperDefaultsEditor(agent: agent, general: general, saved: reload) } label: {
+                PhoneNavigationLabel {
+                    HStack(spacing: 8) {
+                        Text("运行方式与模型").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
+                        Spacer(minLength: 4)
+                        Text(name).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(2)
+                    }
+                }
+            }.buttonStyle(.plain).disabled(settingsQueue.syncing || settingsQueue.heldWrite != nil)
+        } else {
+            section("运行方式") { Text(name).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2) }
         }
     }
     private func settings(_ entry: PhoneAgentEntry) -> some View {
@@ -201,12 +225,14 @@ struct AgentProfileSheet: View {
                     }
                 }
                 detailed { value in
-                    if !general, model.canRun {
+                    if entry.destination == .local, model.snapshot["catalog"]["features"]["agentHarnessSwitch"].bool {
+                        runnerSettings(value["agent"])
+                    } else if !general, model.canRun {
                         NavigationLink { HelperDefaultsEditor(agent: value["agent"], saved: reload) } label: {
                             PhoneNavigationLabel { Text("做事方式").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink) }
                         }.buttonStyle(.plain)
                     }
-                    if general {
+                    if general && !model.snapshot["catalog"]["features"]["agentHarnessSwitch"].bool {
                         let general = value["agent"]
                         let harnessId = general["harnessId"].string ?? ""
                         let harness = model.engineInfo(harnessId)

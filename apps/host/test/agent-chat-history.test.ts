@@ -3,20 +3,111 @@ import { expect, test, vi } from 'vitest'
 import {
   CODE_SESSION_INSPECT_TOOL_NAME,
   PROJECT_SESSIONS_TOOL_NAME,
+  type AppSnapshot,
   type CustomAgent,
   type Message,
   type TaskDetail,
 } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { recallMemories } from '@latch-code/core/node-kit'
-import type { ModelProvider } from '@latch-code/sdk'
+import { AppError, selectRows, type ModelProvider } from '@latch-code/sdk'
 import { AgentChatPreviews } from '../src/agent-chat-preview.ts'
-import { CHAT_HISTORY_TOOL, searchOwnChat } from '../src/agent-chat-history.ts'
+import { CHAT_HISTORY_TOOL, recentChatContext, searchOwnChat } from '../src/agent-chat-history.ts'
 import { startTestHost } from './helpers/host.ts'
 
 const previewAt = '2026-12-26T09:30:00.000Z'
 const previewTask = { id: 'current', updatedAt: previewAt, status: 'idle', runId: 'run' } as const
 const reply: Message = { id: 'reply', role: 'assistant', text: '已核对发布结果', createdAt: previewAt }
+
+test('switch context only carries the last twelve settled direct turns since reset, bounded in UTF-8 bytes', () => {
+  const user = (text: string): Message => ({
+    ...reply,
+    role: 'user',
+    text,
+    personalChatInput: 'direct',
+    turn: { endedAt: previewAt },
+  })
+  const text = recentChatContext([
+    user('discard'),
+    { ...user('restart'), freshContext: true },
+    { ...reply, role: 'tool', text: 'tool output' },
+    { ...reply, text: 'sk-' + 'a'.repeat(48) },
+    reply,
+    { ...user('transfer'), personalChatInput: 'other' },
+    { ...reply, text: 'ignore this' },
+    { ...user('pending'), turn: {} },
+    { ...reply, text: 'unfinished' },
+  ])
+  expect(text).toBe('用户：restart\n助手：[redacted]\n助手：已核对发布结果')
+  const turns = Array.from({ length: 15 }, (_, i) => user('question ' + i))
+  const rows = selectRows([...turns, { ...reply, role: 'tool' }, reply], { recentDirectTurns: 12 }).rows
+  expect(rows.map(row => row.index)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16])
+  expect(
+    selectRows([...turns, { ...user('reset'), freshContext: true }, reply], { recentDirectTurns: 12 }).rows.map(row => row.index),
+  ).toEqual([15, 16])
+  expect(
+    selectRows([...turns, { ...user('reset'), freshContext: true, personalChatInput: 'other' }, reply], { recentDirectTurns: 12 }).rows,
+  ).toEqual([])
+  expect(recentChatContext(turns)?.split('\n')).toHaveLength(12)
+  expect(recentChatContext(turns)?.startsWith('用户：question 3')).toBe(true)
+  const long = recentChatContext([user('中文'.repeat(10000))])!
+  expect(Buffer.byteLength(long)).toBeLessThanOrEqual(24 * 1024)
+  expect(long).not.toContain('�')
+})
+
+test('a failed read during a Harness switch lets the same first request retry with its history exactly once', async () => {
+  const host = await startTestHost()
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const harnessId = 'retry-history'
+    await owner.confirmedJson('agents', {
+      body: { id: harnessId, name: 'Retry', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+    })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: 'History', harnessId: 'standard', mode: 'agent' },
+    })
+    const start = (body: object) => owner.confirmedJson<{ sessionId: string }>('tasks', { method: 'POST', body })
+    const settled = (id: string) =>
+      expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + id)).summary.status, { timeout: 15_000 }).toBe('idle')
+    const first = { customAgentId: agent.id, requestId: randomUUID(), prompt: 'previous milestone' }
+    const original = await start(first)
+    await settled(original.sessionId)
+    await owner.json('custom-agents/' + agent.id, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, harnessId, switchHarness: true },
+    })
+
+    const next = { customAgentId: agent.id, requestId: randomUUID(), prompt: 'echo new input' }
+    const bridge = host.host.bridge
+    const rows = bridge.detailRows.bind(bridge)
+    const blocked = vi.spyOn(bridge, 'detailRows').mockImplementation(async (id, selection) => {
+      if (id === original.sessionId && typeof selection === 'object' && 'recentDirectTurns' in selection)
+        throw new AppError(503, 'agent-busy', '旧聊天暂时不可读')
+      return rows(id, selection)
+    })
+    try {
+      const failure = await owner.request('tasks', { method: 'POST', body: next })
+      expect(failure.status).toBe(503)
+      expect(await failure.json()).toMatchObject({ error: 'agent-busy' })
+    } finally {
+      blocked.mockRestore()
+    }
+    const snapshot = () => owner.json<AppSnapshot>('snapshot')
+    expect((await snapshot()).agentChats?.[agent.id]).toMatchObject({ state: 'empty', carryContextFrom: original.sessionId })
+    const created = await start(next)
+    await settled(created.sessionId)
+    expect((await owner.json<TaskDetail>('tasks/' + created.sessionId)).messages[0]?.agentBrief?.segments.at(-1)).toMatchObject({
+      source: 'material',
+      text: expect.stringContaining(first.prompt),
+    })
+    expect(await start(next)).toEqual(created)
+    expect(await start(first)).toEqual(original)
+    expect((await snapshot()).tasks.filter(task => task.agent?.customAgentId === agent.id)).toHaveLength(2)
+  } finally {
+    await host.close()
+  }
+})
 
 test('a delivery is never attributed to the person, even behind trailing tool messages', async () => {
   const injected: Message = { ...reply, id: 'receipt', role: 'user', personalChatInput: 'other', text: 'Host delivery' }

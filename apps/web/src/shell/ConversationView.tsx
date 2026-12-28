@@ -55,7 +55,8 @@ import { BatchCards, BatchProvider, BatchReadError } from '../agents/AgentBatche
 import { batchPlacement } from '../agents/agentBatches.ts'
 import { AgentMentionHistory, EarlierMentions } from '../agents/AgentMentions.tsx'
 import { ExternalConversationHeader } from '../agents/ExternalMessages.tsx'
-import { isPersonalChat, topicOwner } from '../agents/chat.ts'
+import { AgentChatHistory } from '../agents/AgentChatHistory.tsx'
+import { isPersonalChat, personalChat, topicOwner } from '../agents/chat.ts'
 import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
 import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
@@ -374,6 +375,28 @@ export function ConversationView({
     [customAgents, generalAgent, agent, generalChat],
   )
   const projectOwner = current && isPersonalChat(snapshot, current.summary) ? topicOwner(current.summary) : undefined
+  // Follow a switch made on another device only from the primary chat the person was already viewing.
+  // A deliberately opened historical record, a pending write or an unsent draft stays where it is.
+  const lastPrimary = useRef<{ owner: string; sessionId: string; authority: string } | null>(null)
+  useEffect(() => {
+    const prior = lastPrimary.current
+    if (!showTranscript || !current || current.summary.id !== selectedId || shell.retainedDetail) {
+      lastPrimary.current = null
+      return
+    }
+    const authority = snapshotAuthority(snapshot)
+    if (projectOwner) {
+      lastPrimary.current = { owner: projectOwner, sessionId: selectedId, authority }
+      return
+    }
+    if (!prior || prior.sessionId !== selectedId || prior.authority !== authority || shell.profileShown) return
+    lastPrimary.current = null
+    const slot = personalChat(snapshot, prior.owner)
+    if (!slot?.history?.some(item => item.sessionId === selectedId && item.reason === 'harness-changed')) return
+    if (shell.submission.isTargetBusy(`session:${selectedId}`) || shell.hasSessionDraft(selectedId) || shell.attachmentDraft.items.length)
+      return
+    shell.openMyAgent({ id: prior.owner })
+  }, [showTranscript, current, selectedId, snapshot, shell, projectOwner])
   const projectIndex = projectOwner ? shell.projectWorkIndex : undefined
   const queryAvailable = !!projectOwner && projectQueryAvailable(snapshot, projectOwner, current?.summary, personalAgent)
   const projectTime = Math.floor(useHostNow() / 60_000) * 60_000
@@ -690,7 +713,12 @@ export function ConversationView({
     setHandoffRequest({ nonce: handoffNonce.current, sessionId: current!.summary.id, messageIds, ...(text ? { text } : {}) })
   }
   const handOff = useStableCallback(takeHandoff)
-  const returnRequests = useMemo(() => codeReturnRequests(snapshot.handoffs, current?.summary.id), [snapshot.handoffs, current?.summary.id])
+  const chatOwner = topicOwner(current?.summary)
+  const returnChat = chatOwner ? personalChat(snapshot, chatOwner) : undefined
+  const returnRequests = useMemo(
+    () => codeReturnRequests(snapshot.handoffs, current?.summary.id, returnChat),
+    [snapshot.handoffs, current?.summary.id, returnChat],
+  )
   const returned = useMemo(
     () =>
       handing
@@ -1086,6 +1114,10 @@ export function ConversationView({
                       inert={preparing || undefined}
                       data-align-latest={alignLatest && !starting ? '' : undefined}
                       data-retained={shell.retainedDetail ? '' : undefined}>
+                      {/* Keep history outside the active session’s terminal, diffs, links and review controls. */}
+                      {!starting && current && !olderHeld && projectOwner && showTranscript && !shell.retainedDetail && (
+                        <AgentChatHistory shell={shell} owner={projectOwner} reading={reading} />
+                      )}
                       {starting ? (
                         <SendingMessage view={starting} showUnknown={false} />
                       ) : current === null ? (

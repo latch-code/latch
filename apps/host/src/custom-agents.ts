@@ -64,6 +64,8 @@ import {
   type MemorySource,
   type PersonalSkillUse,
   type PersonalAgentChat,
+  type HarnessInfo,
+  agentSwitchMode,
   type TaskSummary,
   MEMORY_UNDO_DAYS,
   outsideMemory,
@@ -337,6 +339,8 @@ const createSchema = config.extend({
   wakeOn: wakeOnInput.optional(),
 })
 const patchSchema = z.strictObject({
+  switchHarness: z.literal(true).optional(),
+  clearCarryContext: z.literal(true).optional(),
   workComputer: workComputer.nullable().optional(),
   name: name.optional(),
   description: z
@@ -737,11 +741,31 @@ export type AgentSessionSelection = z.infer<typeof selection>
 const firstChatStartSchema = z.strictObject({ deviceId: z.string().min(1).max(256), requestId, hash })
 export type FirstChatStart = z.infer<typeof firstChatStartSchema>
 const chatSessionId = z.string().min(1).max(256)
+const history = z
+  .array(
+    z.strictObject({
+      sessionId: chatSessionId,
+      fromHarnessId: harnessId,
+      toHarnessId: harnessId,
+      toModelLabel: z.string().max(256).refine(printable).optional(),
+      reason: z.enum(['harness-changed', 'home-moved']),
+      retiredAt: z.iso.datetime(),
+    }),
+  )
+  .max(6)
+  .optional()
+const carryContextFrom = chatSessionId.optional()
 const chatSlotSchema = z.discriminatedUnion('state', [
-  z.strictObject({ state: z.literal('empty') }),
+  z.strictObject({ state: z.literal('empty'), history, carryContextFrom }),
   /** `replaces`: the chat this first message is to replace (its home moved); a start that never begins gives it back. */
-  z.strictObject({ state: z.literal('starting'), first: firstChatStartSchema, replaces: chatSessionId.optional() }),
-  z.strictObject({ state: z.literal('ready'), sessionId: chatSessionId, first: firstChatStartSchema.optional() }),
+  z.strictObject({
+    state: z.literal('starting'),
+    history,
+    carryContextFrom,
+    first: firstChatStartSchema,
+    replaces: chatSessionId.optional(),
+  }),
+  z.strictObject({ state: z.literal('ready'), history, sessionId: chatSessionId, first: firstChatStartSchema.optional() }),
 ])
 
 // Compatibility for the hash only. These values are never used to choose an execution mode.
@@ -810,6 +834,14 @@ const stateSchema = z
   })
 type State = z.infer<typeof stateSchema>
 
+/** Keep the first request and pending replacement private, including on snapshot reads. */
+function publicChat(slot: State['chats'][string]): PersonalAgentChat {
+  const prior = slot.history?.length ? { history: slot.history } : {}
+  if (slot.state === 'ready') return { ...prior, state: 'ready', sessionId: slot.sessionId }
+  if (slot.state === 'starting') return { ...prior, state: 'starting' }
+  return { ...prior, state: 'empty', ...(slot.carryContextFrom ? { carryContextFrom: slot.carryContextFrom } : {}) }
+}
+
 export interface AgentActor {
   actor: AuditActor & { deviceId: string }
   authorize(mode?: BuiltinMode): void
@@ -843,6 +875,29 @@ export interface AgentMutation<T> {
   value: T
   audited: boolean
 }
+interface MutationPlan {
+  target: string
+  customAgentId?: string
+  via?: 'proposal' | 'undo' | 'own'
+  permission?: BuiltinMode | undefined
+  dispatchPermission?: BuiltinMode | undefined
+  consultationChange?: ConsultationChange
+  /** A scope reduction that must be durable before this agent change becomes visible. */
+  beforeAudit?: () => Promise<void>
+  beforeCommit?: () => Promise<void>
+  /** The audit record in place of `agent.changed`. */
+  record?: { action: 'agent.imported'; detail: { customAgentId: string; memories: number; schedules: number; fileHash: string } }
+  /** Overrides `agent.changed` kind & operation while keeping a fixed idempotency receipt payload. */
+  audit?: { kind: 'agent' | 'general' | 'memory' | 'proposal' | 'user-profile'; operation: 'create' | 'update' | 'delete' }
+  /** Only takes something away: it goes through when the audit cannot be written. */
+  lowering?: boolean
+  /** 「谁能找它」 after this change, when the change touched it. */
+  reach?: { reach: 'open' | 'listed'; reachPeople: number }
+  retiredSession?: string
+}
+
+export type PrepareAgentSwitch = (agent: CustomAgent, sessionId?: string) => Promise<HarnessInfo>
+
 interface Options {
   dataDir: string
   audit: Pick<AuditLog, 'append'>
@@ -850,6 +905,8 @@ interface Options {
   consultationChanged?: (owner: string, change: ConsultationChange) => void
   /** Some Agent's wake events, or what they depend on (GitHub, its repositories, its computer), changed. */
   wakesChanged?: () => void
+  chatRetired?: (sessionId: string) => void
+  harnessInfo?: (id: string) => HarnessInfo | undefined
   /** Whether a saved Agent may switch to another ready shared-session-store account of the same preset. */
   canSwitchAccount?: (fromHarnessId: string, toHarnessId: string) => boolean
   atomicFs?: AtomicWriteFs
@@ -941,9 +998,55 @@ function missing(): AppError {
 function changed(): AppError {
   return new AppError(409, 'agent-changed', '这项记录已更新，请刷新后再修改。')
 }
-/** The Harness an Agent was created on is fixed: a change of it, or a start on another, is refused with this. */
+/** Validate the new engine’s own picks and derive a conservative foreground mode when none was chosen. */
+function resetAgentOptions(agent: CustomAgent, target: HarnessInfo): void {
+  const options = agent.engineOptions ?? {}
+  const reported = target.catalogue?.options.find(option => option.category === 'mode')
+  const invalid = () => new AppError(400, 'config-value-invalid', '请重新选择目标 Harness 支持的模型和权限。')
+  const keys = Object.keys(options)
+  if (target.id === 'standard') {
+    if (keys.length && (keys.length !== 1 || !standardAgentMode(target.id, options) || agent.mode === 'chat')) throw invalid()
+    return
+  }
+  const catalogue = target.catalogue
+  const modelOption = catalogue?.options.find(row => row.category === 'model')
+  const modelId = modelOption && options[modelOption.id]
+  if (agent.model && modelId) throw invalid()
+  const selected = agent.model
+  const specific = selected
+    ? target.serviceOptions?.find(entry => entry.providerId === selected.providerId && entry.model === selected.model)
+    : modelId && modelId !== modelOption?.currentValue
+      ? catalogue?.perModel.find(entry => entry.model === modelId)
+      : undefined
+  const picks = keys.filter(key => key === LADDER_MODE || key === reported?.id)
+  if (picks.length > 1) throw invalid()
+  for (const key of keys) {
+    const value = options[key]!
+    const option = specific?.options.find(row => row.id === key) ?? catalogue?.options.find(row => row.id === key)
+    if (key === LADDER_MODE && target.permission?.modes?.includes(value)) continue
+    if (!option || !value || looksSecret(value)) throw invalid()
+    if (
+      option.options.length
+      && !option.options.some(row => row.value === value && !row.unavailable)
+      && !(option.category === 'model' && target.customModels?.includes(value))
+    )
+      throw invalid()
+  }
+  const mode = agentSwitchMode(target)
+  if (!picks.length && mode && (mode !== target.permission?.startMode || catalogue?.cliStartMode)) {
+    if (keys.length >= 8) throw invalid()
+    agent.engineOptions = { ...options, [LADDER_MODE]: mode }
+  }
+}
+
+function switchedModelLabel(agent: CustomAgent, target?: HarnessInfo): string | undefined {
+  const modelOption = target?.catalogue?.options.find(option => option.category === 'model')
+  const selected = agent.model?.model ?? (modelOption ? agent.engineOptions?.[modelOption.id] : undefined)
+  return selected && selected.length <= 256 && printable(selected) && !looksSecret(selected) ? selected : undefined
+}
+
 export function harnessFixed(status: 400 | 409 = 409): AppError {
-  return new AppError(status, 'agent-harness-fixed', 'Agent 建好后不能换 Harness，要用别的 Harness 就新建一个 Agent。')
+  return new AppError(status, 'agent-harness-fixed', '未确认时不能换 Harness，请在 Agent 设置里确认切换。')
 }
 export function assertAgentWorksHere(agent: Pick<CustomAgent, 'workComputer'> | undefined): void {
   if (agent?.workComputer) throw new AppError(409, 'agent-work-computer', '请在这个助手的工作电脑上继续。')
@@ -987,31 +1090,29 @@ export class CustomAgents {
     return new CustomAgents(options, journal)
   }
 
-  /** Retires `sessionId` from `owner`'s unique chat slot back to `empty` when its execution Harness changed while idle. */
-  async retireChat(
-    owner: string,
-    sessionId: string,
-    reqId: string,
-    reason: 'home-moved' | 'harness-changed',
-    actor: AgentActor,
-  ): Promise<void> {
-    await this.journal.change(
-      digest(['chat-retire', owner, actor.actor.deviceId, reqId]),
-      digest([sessionId, reason]),
-      async state => {
-        const slot = state.chats[owner]
-        if (!slot || slot.state !== 'ready' || slot.sessionId !== sessionId) return { value: undefined, changed: false }
-        await this.options.audit.append({
-          action: 'agent.chat.retired',
-          actor: actor.actor,
-          target: owner,
-          detail: { customAgentId: owner, sessionId, reason },
-        })
-        state.chats[owner] = { state: 'empty' }
-        return { value: undefined }
-      },
-      actor.authorize,
-    )
+  /** Pending only while a change holds the journal. The slot itself remains authoritative after publication. */
+  private readonly switching = new Map<string, symbol>()
+
+  /** A switch never makes an older chat writable when it falls outside the displayed six segments. */
+  isRetired(owner: string, sessionId: string): boolean {
+    return this.journal.read(state => {
+      const slot = state.chats[owner]
+      if (!slot?.history?.length) return false
+      return slot.state !== 'ready' || slot.sessionId !== sessionId
+    })
+  }
+
+  isSwitching(sessionId: string): boolean {
+    return this.switching.has(sessionId)
+  }
+
+  pendingContext(owner: string, deviceId: string, request: string): string | undefined {
+    return this.journal.read(state => {
+      const slot = state.chats[owner]
+      if (slot?.state !== 'starting' || slot.first.deviceId !== deviceId || slot.first.requestId !== request) return undefined
+      const last = slot.history?.at(-1)
+      return last?.reason === 'harness-changed' && last.sessionId === slot.carryContextFrom ? last.sessionId : undefined
+    })
   }
 
   list(): CustomAgent[] {
@@ -1585,7 +1686,13 @@ export class CustomAgents {
     }).then(result => ({ ...result, value: this.get(result.value) }))
   }
 
-  patch(id: string, input: CustomAgentPatch, actor: AgentActor, pauseSchedules?: () => Promise<void>): Promise<AgentMutation<CustomAgent>> {
+  patch(
+    id: string,
+    input: CustomAgentPatch,
+    actor: AgentActor,
+    pauseSchedules?: () => Promise<void>,
+    prepareSwitch?: PrepareAgentSwitch,
+  ): Promise<AgentMutation<CustomAgent>> {
     memoryOwner.parse(id)
     const parsed = patchSchema.parse(input)
     // 通用's chat stays in its own home on this Mac, in no project.
@@ -1594,18 +1701,35 @@ export class CustomAgents {
       && ((parsed.workComputer ?? null) !== null || (parsed.defaultProjectId ?? null) !== null || parsed.mode === 'chat')
     )
       throw new AppError(400, 'general-chat-project', '通用的聊天不带项目，也不换到别的电脑。')
-    return this.mutate('update', 'agent', id, parsed, actor, state => {
+    const switchOwner = Symbol()
+    let retiring: string | undefined
+    let retirementAudited = false
+    return this.mutate('update', 'agent', id, parsed, actor, async state => {
       const found = recordOf(state, id)
       if (!found) throw missing()
       if (found.revision !== parsed.baseRevision) throw changed()
-      // A helper stays on its Harness: only another ready shared-session-store account of the same preset is allowed.
-      if (
-        parsed.harnessId !== undefined
-        && parsed.harnessId !== found.harnessId
-        && !this.options.canSwitchAccount?.(found.harnessId, parsed.harnessId)
-      )
-        throw harnessFixed()
+      const from = found.harnessId
+      const switching =
+        parsed.harnessId !== undefined && parsed.harnessId !== from && !this.options.canSwitchAccount?.(from, parsed.harnessId)
+      if (switching && (!parsed.switchHarness || !prepareSwitch)) throw harnessFixed()
+      const slot = state.chats[id]
+      if (parsed.clearCarryContext) {
+        if (slot?.state !== 'empty' || !slot.carryContextFrom || parsed.switchHarness) throw changed()
+        delete slot.carryContextFrom
+      }
+      if (switching) {
+        if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
+        if (slot.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的聊天还在确认是否开始。')
+        if (found.workComputer || parsed.workComputer)
+          throw new AppError(409, 'agent-work-computer', '请到 Agent 工作的电脑上切换运行方式。')
+        if (slot.state === 'ready') {
+          retiring = slot.sessionId
+          this.switching.set(retiring, switchOwner)
+        }
+      }
       const {
+        switchHarness: _confirmed,
+        clearCarryContext: _clear,
         requestId: _,
         baseRevision: __,
         persona: nextPersona,
@@ -1656,12 +1780,41 @@ export class CustomAgents {
         found.reach = { mode: 'listed', people: listed.filter(person => nextReach.people.includes(person.id)) }
       }
       assign(found, 'notifications', nextNotifications)
-      // Off is the default, so it is stored only as on.
+      assign(found, 'model', switching ? (nextModel ?? null) : nextModel)
+      assign(found, 'engineOptions', switching ? (nextOptions ?? null) : nextOptions)
+      assign(found, 'tools', nextTools)
+      assign(found, 'defaultProjectId', project)
+      const target = switching ? await prepareSwitch!(found, retiring) : undefined
+      if (target) resetAgentOptions(found, target)
+      if (target && slot?.state === 'ready') {
+        const label = switchedModelLabel(found, target)
+        const records = slot.history ?? []
+        records.push({
+          sessionId: slot.sessionId,
+          fromHarnessId: from,
+          toHarnessId: target.id,
+          ...(label ? { toModelLabel: label } : {}),
+          reason: 'harness-changed',
+          retiredAt: this.at(),
+        })
+        state.chats[id] = { state: 'empty', history: records.slice(-6), carryContextFrom: slot.sessionId }
+      } else if (slot?.state === 'empty' && (parsed.harnessId || nextModel !== undefined || nextOptions !== undefined)) {
+        // Edits to the pending segment still describe the same boundary, even after context was discarded.
+        const last = slot.history?.at(-1)
+        if (last?.reason === 'harness-changed') {
+          last.toHarnessId = found.harnessId
+          const label = switchedModelLabel(found, target ?? this.options.harnessInfo?.(found.harnessId))
+          if (label) last.toModelLabel = label
+          else delete last.toModelLabel
+        }
+      }
+      // A grant for text-only consultations never silently becomes permission to run tools on another engine.
       const consultation = applyConsultationPatch(found, {
         canConsultAgents: consult,
         canConsultDeepSeek: deepSeek,
         canConsultLocalAgents: local,
-        useOwnPermissionsForConsultations: ownPermissions,
+        useOwnPermissionsForConsultations:
+          ownPermissions ?? (target && target.id !== 'standard' && !target.textOnlyConsultations ? false : undefined),
         canDispatchCode: dispatchCode,
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
@@ -1686,11 +1839,7 @@ export class CustomAgents {
       assign(found, 'keepAwakeForSchedules', wake === undefined ? undefined : wake ? true : null)
       // On is the default, so it is stored only as off.
       assign(found, 'generalFactsOff', knows === undefined ? undefined : knows ? null : true)
-      assign(found, 'model', nextModel)
-      assign(found, 'engineOptions', nextOptions)
       assign(found, 'dispatchPreferences', preferences)
-      assign(found, 'tools', nextTools)
-      assign(found, 'defaultProjectId', project)
       const moves =
         destination !== undefined
         && (found.workComputer?.hostId !== destination?.hostId || found.workComputer?.agentId !== destination?.agentId)
@@ -1699,7 +1848,22 @@ export class CustomAgents {
       return {
         target: id,
         customAgentId: id,
-        permission: standardAgentMode(found.harnessId, nextOptions),
+        permission: standardAgentMode(found.harnessId, target ? found.engineOptions : nextOptions),
+        ...(retiring
+          ? {
+              retiredSession: retiring,
+              beforeAudit: async () => {
+                actor.authorize(standardAgentMode(found.harnessId, found.engineOptions))
+                await this.options.audit.append({
+                  action: 'agent.chat.retired',
+                  actor: actor.actor,
+                  target: id,
+                  detail: { customAgentId: id, sessionId: retiring!, reason: 'harness-changed' },
+                })
+                retirementAudited = true
+              },
+            }
+          : {}),
         dispatchPermission: preferences || dispatchCode ? found.dispatchPreferences?.profile?.permission : undefined,
         consultationChange: moves
           ? {
@@ -1715,7 +1879,29 @@ export class CustomAgents {
         ...(nextReach !== undefined ? { reach: reachAudit(found.reach) } : {}),
         lowering: lowersOnly(parsed, nextRepos === undefined ? undefined : !reposAdded),
       }
-    }).then(result => ({ ...result, value: this.record(id) }))
+    })
+      .then(result => ({ ...result, value: this.record(id) }))
+      .catch(async (error: unknown) => {
+        // A failed second audit or authorization left the original slot intact. Unknown writes can still publish.
+        if (retiring && retirementAudited && !this.journal.hasPending()) {
+          const current = this.journal.read(state => state.chats[id])
+          if (current?.state === 'ready' && current.sessionId === retiring) {
+            await this.options.audit
+              .append({
+                action: 'agent.chat.restored',
+                actor: actor.actor,
+                target: id,
+                detail: { customAgentId: id, sessionId: retiring, reason: 'not-committed' },
+              })
+              .catch(() => undefined)
+          }
+        }
+        throw error
+      })
+      .finally(() => {
+        // The journal can start the next queued switch before the previous rejection reaches this finalizer.
+        if (retiring && this.switching.get(retiring) === switchOwner) this.switching.delete(retiring)
+      })
   }
 
   /** 「谁能找它」 of one Agent: undefined while everyone a plugin lets through may reach it, and for an Agent that is gone. */
@@ -2211,7 +2397,9 @@ export class CustomAgents {
       if (!agent) throw missing()
       assertAgentWorksHere(agent)
       const chat = state.chats[owner]
-      return chat?.state === 'ready' && chat.sessionId === id ? sessionUses(agent, state.learning?.[owner], id) : []
+      return (chat?.state === 'ready' && chat.sessionId === id) || chat?.history?.some(row => row.sessionId === id)
+        ? sessionUses(agent, state.learning?.[owner], id)
+        : []
     })
   }
 
@@ -2507,20 +2695,23 @@ export class CustomAgents {
 
   /** The original choice of this device's start, before a retry can confirm or bind any program. */
   recordedStart(id: string, deviceId: string, rid: string): AgentSessionSelection | undefined {
-    const held = this.journal.read().starts[digest(['start', deviceId, rid])]
+    const key = digest(['start', deviceId, rid])
+    const held = this.journal.read(state => state.starts[key])
     if (held?.customAgentId !== id) return undefined
     const { customAgentId: _, ...selection } = held
     return selection
   }
 
-  /** Only the public part of a private chat slot. Its first request is never sent to a client. */
+  /** Per-turn authorization should not clone every Agent’s history. */
+  chat(owner: string): PersonalAgentChat | undefined {
+    return this.journal.read(({ chats }) => {
+      const slot = chats[owner]
+      return slot && publicChat(slot)
+    })
+  }
+
   chats(): Record<string, PersonalAgentChat> {
-    return Object.fromEntries(
-      Object.entries(this.journal.read(state => state.chats)).map(([owner, slot]) => [
-        owner,
-        slot.state === 'ready' ? { state: 'ready', sessionId: slot.sessionId } : { state: slot.state },
-      ]),
-    )
+    return this.journal.read(({ chats }) => Object.fromEntries(Object.entries(chats).map(([id, slot]) => [id, publicChat(slot)])))
   }
 
   needsChatMigration(): boolean {
@@ -2528,7 +2719,7 @@ export class CustomAgents {
   }
 
   knowsChatStart(owner: string, deviceId: string, id: string): boolean {
-    const slot = this.journal.read().chats[owner]
+    const slot = this.journal.read(state => state.chats[owner])
     if (!slot || slot.state === 'empty') return false
     return slot.first?.deviceId === deviceId && slot.first.requestId === id
   }
@@ -2583,7 +2774,7 @@ export class CustomAgents {
         const slot = state.chats[owner]
         if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
         if (slot.state === 'empty') {
-          state.chats[owner] = { state: 'starting', first }
+          state.chats[owner] = { ...slot, state: 'starting', first }
           return { value: { state: 'starting', fresh: true } }
         }
         const original = slot.first?.deviceId === first.deviceId && slot.first.requestId === first.requestId
@@ -2596,7 +2787,7 @@ export class CustomAgents {
             detail: { customAgentId: owner, sessionId: retire.sessionId, reason: retire.reason ?? 'home-moved' },
           })
           retired = true
-          state.chats[owner] = { state: 'starting', first, replaces: retire.sessionId }
+          state.chats[owner] = { state: 'starting', first, replaces: retire.sessionId, history: slot.history }
           return { value: { state: 'starting', fresh: true } }
         }
         if (slot.state === 'ready') {
@@ -2615,7 +2806,7 @@ export class CustomAgents {
       // never left the slot, and the record says so.
       // A write whose outcome is unknown may still land: then nothing is said until it is known.
       if (retired && retire && !this.journal.hasPending()) {
-        const slot = this.journal.read().chats[owner]
+        const slot = this.journal.read(state => state.chats[owner])
         if (!(slot?.state === 'starting' && slot.first.requestId === first.requestId && slot.first.deviceId === first.deviceId))
           await this.options.audit
             .append({
@@ -2653,6 +2844,11 @@ export class CustomAgents {
           && slot.first.hash === first.hash
         ) {
           const replaced = slot.replaces
+          // Only a proven non-start can release the choice. Otherwise a retry must keep the original execution target.
+          if (!sessionId) {
+            const key = digest(['start', first.deviceId, first.requestId])
+            if (state.starts[key]?.customAgentId === owner) delete state.starts[key]
+          }
           if (!sessionId && replaced)
             await this.options.audit
               .append({
@@ -2663,10 +2859,10 @@ export class CustomAgents {
               })
               .catch(() => undefined)
           state.chats[owner] = sessionId
-            ? { state: 'ready', sessionId, first }
+            ? { state: 'ready', sessionId, first, history: slot.history }
             : replaced
-              ? { state: 'ready', sessionId: replaced }
-              : { state: 'empty' }
+              ? { state: 'ready', sessionId: replaced, history: slot.history }
+              : { state: 'empty', history: slot.history, carryContextFrom: slot.carryContextFrom }
           return { value: undefined }
         }
         if (sessionId && (slot?.state !== 'ready' || slot.sessionId !== sessionId))
@@ -2785,25 +2981,7 @@ export class CustomAgents {
     subject: string,
     input: { requestId: string },
     actor: AgentActor,
-    apply: (state: State) => {
-      target: string
-      customAgentId?: string
-      via?: 'proposal' | 'undo' | 'own'
-      permission?: BuiltinMode | undefined
-      dispatchPermission?: BuiltinMode | undefined
-      consultationChange?: ConsultationChange
-      /** A scope reduction that must be durable before this agent change becomes visible. */
-      beforeAudit?: () => Promise<void>
-      beforeCommit?: () => Promise<void>
-      /** The audit record in place of `agent.changed`. */
-      record?: { action: 'agent.imported'; detail: { customAgentId: string; memories: number; schedules: number; fileHash: string } }
-      /** Overrides `agent.changed` kind & operation while keeping a fixed idempotency receipt payload. */
-      audit?: { kind: 'agent' | 'general' | 'memory' | 'proposal' | 'user-profile'; operation: 'create' | 'update' | 'delete' }
-      /** Only takes something away: it goes through when the audit cannot be written. */
-      lowering?: boolean
-      /** 「谁能找它」 after this change, when the change touched it. */
-      reach?: { reach: 'open' | 'listed'; reachPeople: number }
-    },
+    apply: (state: State) => MutationPlan | Promise<MutationPlan>,
     lowering = false,
   ): Promise<AgentMutation<string>> {
     let permission: BuiltinMode | undefined
@@ -2831,7 +3009,7 @@ export class CustomAgents {
             : digest([state.general ?? null, state.userProfile ?? null, state.agents, state.memories, state.proposals])
         const before = auditHash(),
           wakesBefore = wakeBasis(state),
-          result = apply(state),
+          result = await apply(state),
           after = auditHash()
         if (result.beforeAudit) await result.beforeAudit()
         const wakesMoved = wakeBasis(state) !== wakesBefore
@@ -2872,11 +3050,12 @@ export class CustomAgents {
           change && (change.outgoing || change.receiverChanged || change.codeDispatchOff || change.webSearchOff || change.githubOff)
         return {
           value: stored,
-          ...(told || wakesMoved
+          ...(told || wakesMoved || result.retiredSession
             ? {
                 afterPublish: () => {
                   if (change && told) this.options.consultationChanged?.(result.target, change)
                   if (wakesMoved) this.options.wakesChanged?.()
+                  if (result.retiredSession) this.options.chatRetired?.(result.retiredSession)
                 },
               }
             : {}),

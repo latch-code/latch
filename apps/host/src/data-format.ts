@@ -20,8 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  // Revision 8 allows directory: true on persisted message fileRefs after project coordination records (v7).
-  revision: 8,
+  // Revision 9 adds read-only history and pending context to strict personal chat slots.
+  revision: 9,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 
