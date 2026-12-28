@@ -59,7 +59,7 @@ const SSH_CONTROL_CHANNELS = Object.freeze({
 })
 
 const HOST_ID_PATTERN = /^[a-z2-7]{52}$/u
-const FORBIDDEN = Object.freeze({ ok: false, error: 'forbidden', message: '只接受该 SSH 电脑页面的请求。' })
+const FORBIDDEN = Object.freeze({ ok: false, error: 'forbidden', message: '只接受那台电脑页面的请求。' })
 const NO_GESTURE = Object.freeze({ ok: false, error: 'gesture-required', message: '请在 Latch 页面上点按后再试。' })
 const INVALID_INPUT = Object.freeze({ ok: false, error: 'invalid-input', message: '请求参数无效。' })
 
@@ -341,7 +341,7 @@ function classifySshExecFailure(code, stderr) {
   if (cleanLine?.includes('SSH 目标与已配对的 Host 不符'))
     return { error: 'wrong-host', message: 'SSH 目标与已配对的 Host 不符。请核对 SSH 配置。' }
   if (cleanLine?.includes('有完全访问会话正在运行或等你处理')) {
-    return { error: 'presence-blocked', message: '有完全访问会话正在运行或等你处理。请等它结束后再试。' }
+    return { error: 'presence-blocked', message: '有完全访问会话正在运行或需要你处理。请等它结束后再试。' }
   }
   if (cleanLine?.includes('仍有会话在运行或等待审批')) {
     return { error: 'host-busy', message: '仍有会话在运行或等待审批。请等它们结束后再重启，或确认强制重启。' }

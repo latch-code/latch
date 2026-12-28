@@ -1876,12 +1876,12 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
           cancelId: 0,
           noLink: true,
           message: english
-            ? 'Send this post to the work computer? The target Agent will use its own permissions to handle it.'
-            : '发给工作电脑？目标 Agent 会按自己的权限处理这条发言。',
+            ? 'Send this post to the linked computer? The target Agent will use its own permissions to handle it.'
+            : '发给绑定的电脑？目标 Agent 会按自己的权限处理这条发言。',
           detail: [
             english
-              ? 'The source work item keeps this post if the work computer is offline or the request times out. Check the status there and click Retry to send again.'
-              : '如果工作电脑离线或发送超时，发言会保存在来源待办。可在那里刷新状态，需要再次发送时请点「重试」。',
+              ? 'The source work item keeps this post if that computer is offline or the request times out. Check the status there and click Retry to send again.'
+              : '如果那台电脑离线或发送超时，发言会保存在来源待办。可在那里刷新状态，需要再次发送时请点「重试」。',
             '',
             visible(name) + ' · ' + hostId,
             visible(agentName ?? 'Agent') + ' · ' + agentId,
@@ -1937,8 +1937,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         const targetLine =
           mode === 'agent'
             ? english
-              ? `Cloud Agent: ${visible(agentName || 'Agent')}`
-              : `云端 Agent：${visible(agentName || 'Agent')}`
+              ? `Agent: ${visible(agentName || 'Agent')}`
+              : `接手的 Agent：${visible(agentName || 'Agent')}`
             : [
                 workspaceName
                   ? english
@@ -1972,7 +1972,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         const charCount = [...text].length
         const choice = await dialog.showMessageBox(parent, {
           type: 'question',
-          buttons: english ? ['Cancel', 'Hand off to cloud'] : ['取消', '交给云电脑'],
+          buttons: english ? ['Cancel', 'Hand off'] : ['取消', '交给其他电脑'],
           defaultId: 0,
           cancelId: 0,
           noLink: true,
@@ -1980,7 +1980,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
           detail: [
             english
               ? 'Starts a new task on the destination computer from this summary. Local uncommitted changes will not be synced, the local session will not stop automatically, and approvals/questions still require your confirmation.'
-              : '将基于下方完整说明在目标电脑新建任务；本机未提交的改动不会同步，本机原会话也不会自动停止。若中途触发审批或提问，仍需你确认后继续。',
+              : '将基于下方完整说明在接手的电脑新建任务；本机未提交的改动不会同步，本机原会话也不会自动停止。若中途触发审批或提问，仍需你确认后继续。',
             '',
             `${visible(name)} · ${hostId}`,
             targetLine,

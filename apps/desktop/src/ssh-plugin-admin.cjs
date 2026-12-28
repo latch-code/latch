@@ -12,7 +12,7 @@ const {
 } = require('./proxy.cjs')
 
 const PLUGIN_ID = /^[A-Za-z0-9_-]{1,64}$/u
-const FORBIDDEN = Object.freeze({ ok: false, error: 'forbidden', message: '只接受该 SSH 电脑页面的请求。' })
+const FORBIDDEN = Object.freeze({ ok: false, error: 'forbidden', message: '只接受那台电脑页面的请求。' })
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 const SSH_PLUGIN_READ_POSTS = new Set([

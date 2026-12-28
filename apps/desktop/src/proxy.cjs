@@ -1479,7 +1479,7 @@ function createShellProxy(options) {
       return url ? { ok: /** @type {true} */ (true), url } : refusal(502, 'copy-link-failed', COPY_FAILED)
     } catch {
       // A fixed line: nothing from the answer, which may carry the link.
-      log('生成另一台电脑的链接失败')
+      log('生成其他电脑的链接失败')
       return refusal(502, 'host-unavailable', HOST_UNAVAILABLE)
     }
   }
@@ -1755,7 +1755,7 @@ function createShellProxy(options) {
       if (route.kind === 'work-receipt') {
         if (origin !== 'shell') {
           await discardRequestBody(request)
-          return errorResponse(403, 'shell-managed', '跨电脑委托由 Latch 桌面端处理')
+          return errorResponse(403, 'shell-managed', '跨电脑的任务由 Latch 桌面端处理')
         }
         return await forward(request, target, { kind: 'forward' })
       }

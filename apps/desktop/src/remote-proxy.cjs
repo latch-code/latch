@@ -1014,7 +1014,7 @@ function createRemoteProxy(options) {
     report({ kind: 'revoked' })
     if (store.current()?.credential !== credential) return
     await store.clear()
-    log('另一台电脑已移除这台设备，已删除它的凭据与密钥')
+    log('那台电脑已移除这台设备，已删除它的凭据与密钥')
   }
 
   /** The Host's answer about a credential: online when it took it, revoked when it refused it for good. */
@@ -1043,7 +1043,7 @@ function createRemoteProxy(options) {
       try {
         renewed = await renewCredential(current)
       } catch (error) {
-        log(`另一台电脑的设备凭据续期失败：${error instanceof Error ? error.message : '未知错误'}`)
+        log(`其他电脑的设备凭据续期失败：${error instanceof Error ? error.message : '未知错误'}`)
       }
       failures = renewed ? 0 : failures + 1
       retryAt = renewed ? 0 : now() + Math.min(RENEW_RETRY_MAX_MS, RENEW_RETRY_MS * 2 ** Math.min(failures - 1, 10))
@@ -1075,7 +1075,7 @@ function createRemoteProxy(options) {
     try {
       await store.setCredential(next)
     } catch (error) {
-      log(`另一台电脑的设备凭据已续期，但保存失败，继续使用原凭据：${error instanceof Error ? error.message : '未知错误'}`)
+      log(`其他电脑的设备凭据已续期，但保存失败，继续使用原凭据：${error instanceof Error ? error.message : '未知错误'}`)
       return false
     }
     // Connections kept for the old credential are not reused for the new one.
@@ -1415,7 +1415,7 @@ function createRemoteProxy(options) {
       return await forward(request, target, route, combinedSignal)
     } catch (error) {
       if (error instanceof ProxyError) return errorResponse(error.status, error.code, error.message)
-      if (!(error instanceof RemoteError)) log(`转发到另一台电脑的请求失败：${error instanceof Error ? error.message : '未知错误'}`)
+      if (!(error instanceof RemoteError)) log(`转发到其他电脑的请求失败：${error instanceof Error ? error.message : '未知错误'}`)
       return refused(target.pathname, error)
     }
   }

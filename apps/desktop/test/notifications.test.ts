@@ -557,7 +557,7 @@ describe('Host-authorized notifications', () => {
     snapshot.approvals.push({ id: 'three', sessionId: 'a' })
     await controller.poll()
     expect(show).toHaveBeenCalledTimes(2)
-    // The Dock says what 等你处理 lists: one session with three requests is one.
+    // The Dock says what 需要你 lists: one session with three requests is one.
     expect(badge).toHaveBeenLastCalledWith(1)
     snapshot.approvals = []
     await controller.poll()
@@ -590,7 +590,7 @@ describe('Host-authorized notifications', () => {
     await controller.poll()
     expect(badge).toHaveBeenLastCalledWith(3)
     expect(show).toHaveBeenCalledTimes(3)
-    expect(show.mock.calls.at(-1)?.[0]).toMatchObject({ body: '有一个问题等你回答。' })
+    expect(show.mock.calls.at(-1)?.[0]).toMatchObject({ body: '有一个问题需要你回答。' })
   })
   it('tells of a new question from the agent under the approval preference, once, and opens its session', async () => {
     const snapshot = {
@@ -612,7 +612,7 @@ describe('Host-authorized notifications', () => {
     await controller.poll()
     snapshot.tasks[0]!.pendingQuestions = 1
     await controller.poll()
-    expect(show).toHaveBeenCalledWith(expect.objectContaining({ title: 'Agent 提问', body: '有一个问题等你回答。' }))
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ title: 'Agent 提问', body: '有一个问题需要你回答。' }))
     show.mock.calls[0]![0].onClick()
     expect(open).toHaveBeenCalledWith('q')
     // The same question on the next read is not news; answered, nothing is either.
@@ -698,7 +698,7 @@ describe('Host-authorized notifications', () => {
     await controller.poll()
     expect(controller.view()).toMatchObject({ consent: 'accepted', completion: true, approval: true })
     expect(show).toHaveBeenCalledTimes(1)
-    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: '方案待确认', body: '实现方案已就绪，等你确认。' }))
+    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: '方案待确认', body: '实现方案已就绪，需要你确认。' }))
 
     // 500ms later (well inside 2s/10s!), user approves on iPhone and the turn finishes (`completed`).
     // The plan banner is retracted via `.close()`, and the completion banner still fires immediately.
@@ -722,7 +722,7 @@ describe('Host-authorized notifications', () => {
       ],
     }
     await controller.poll()
-    expect(closedIds).toEqual(['实现方案已就绪，等你确认。'])
+    expect(closedIds).toEqual(['实现方案已就绪，需要你确认。'])
     expect(show).toHaveBeenCalledTimes(2)
     expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: '会话已完成', body: '一个会话已完成。' }))
   })
@@ -919,7 +919,7 @@ describe('what waits, from Host snapshots', () => {
     await controller.observeRemote('b'.repeat(52), 'build-mini', asking)
     await controller.observeRemote('b'.repeat(52), 'build-mini', asking)
     expect(show).toHaveBeenCalledTimes(1)
-    expect(show.mock.calls[0]![0]).toMatchObject({ title: 'build-mini · 待审批', body: '有一个请求等你处理。' })
+    expect(show.mock.calls[0]![0]).toMatchObject({ title: 'build-mini · 待审批', body: '有一个请求需要你处理。' })
     show.mock.calls[0]![0].onClick()
     expect(openRemote).toHaveBeenCalledWith('b'.repeat(52), 'remote-1')
     expect(open).not.toHaveBeenCalled()
@@ -1078,7 +1078,7 @@ describe('what waits, from Host snapshots', () => {
     expect(show).toHaveBeenCalledTimes(2)
     expect(show.mock.calls[1]![0].title).toBe('高风险审批')
     expect(show.mock.calls[1]![0].subtitle).toBeUndefined()
-    expect(show.mock.calls[1]![0].body).toBe('有一个高风险操作等你确认。')
+    expect(show.mock.calls[1]![0].body).toBe('有一个高风险操作需要你确认。')
     expect(show.mock.calls[1]![0].silent).toBeUndefined()
     // A private session's banner stays generic with no project/agent/Latch subtitle.
     feed = {
@@ -1130,7 +1130,7 @@ describe('what waits, from Host snapshots', () => {
     expect(show.mock.calls[3]![0].subtitle).toBeUndefined()
     // Retracting session closes open OS notification for that session.
     controller.retractSession('local', 's-fail')
-    expect(closed).toContain('有一个高风险操作等你确认。')
+    expect(closed).toContain('有一个高风险操作需要你确认。')
   })
 
   it('forwards approval targetId on click, provides native action labels, and coalesces >2 background items into one summary', async () => {
@@ -1220,7 +1220,7 @@ describe('what waits, from Host snapshots', () => {
     expect(shown).toHaveLength(2)
     expect(shown[1]).toMatchObject({
       title: '新提醒',
-      body: '1 个待处理 · 1 个异常 · 1 个已完成，点击查看。',
+      body: '1 项需要你 · 1 个异常 · 1 个已完成，点击查看。',
       actionText: '去处理',
     })
     ;(shown[1]!.onClick as () => void)()
@@ -1269,10 +1269,10 @@ describe('what waits, from Host snapshots', () => {
     }
     await controller.poll()
     expect(shown).toHaveLength(2)
-    expect(shown[0]).toMatchObject({ actionText: '去处理', body: '工作电脑上的委托等你审批，请到那台电脑处理。' })
+    expect(shown[0]).toMatchObject({ actionText: '去处理', body: '其他电脑上的任务需要你审批，请到那台电脑处理。' })
     ;(shown[0]!.onClick as () => void)()
     expect(openItem).toHaveBeenCalledExactlyOnceWith(itemId, `rwa:${postId}:2`)
-    expect(closed).toEqual(['工作电脑上的委托等你审批，请到那台电脑处理。'])
+    expect(closed).toEqual(['其他电脑上的任务需要你审批，请到那台电脑处理。'])
     ;(shown[1]!.onClick as () => void)()
     expect(openItem).toHaveBeenCalledTimes(1)
     expect(open).not.toHaveBeenCalled()
@@ -1478,7 +1478,7 @@ describe('what waits, from Host snapshots', () => {
       ],
     }
     await controller.poll()
-    expect(shown).toEqual([{ title: '专业 Reviewer · 文档助手', body: '有一个请求等你处理。' }])
+    expect(shown).toEqual([{ title: '专业 Reviewer · 文档助手', body: '有一个请求需要你处理。' }])
 
     // An open completion banner is retracted immediately if the session flips back to running even before activeIds drops it.
     snapshot.tasks = [{ id: 's-live-exec', title: 'Personal Agent 交互与 A2', status: 'idle', updatedAt: '2026-12-18T12:28:00.000Z' }]
@@ -2052,7 +2052,7 @@ describe('what waits, from Host snapshots', () => {
     })
     expect(shown[2]).toMatchObject({
       title: '支付协同室',
-      body: '聊天室连续自动回应已达上限，等你确认。',
+      body: '聊天室连续自动回应已达上限，需要你确认。',
     })
     expect(badges.at(-1)).toBe(1)
   })

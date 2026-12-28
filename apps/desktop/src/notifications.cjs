@@ -6,14 +6,14 @@ const { join } = require('node:path')
 const { currentLocale, defineCopy } = require('./locale.cjs')
 const COPY = defineCopy(
   {
-    approval: '有一个请求等你处理。',
-    approvalElevated: '有一个高风险操作等你确认。',
-    planApproval: '实现方案已就绪，等你确认。',
-    question: '有一个问题等你回答。',
-    questions: count => `有 ${count} 个问题等你回答。`,
-    proposalReady: '团队分工草案已就绪，等你确认。',
-    roomLimit: '聊天室连续自动回应已达上限，等你确认。',
-    stuck: '一个会话遇到阻塞，等你处理。',
+    approval: '有一个请求需要你处理。',
+    approvalElevated: '有一个高风险操作需要你确认。',
+    planApproval: '实现方案已就绪，需要你确认。',
+    question: '有一个问题需要你回答。',
+    questions: count => `有 ${count} 个问题需要你回答。`,
+    proposalReady: '团队分工草案已就绪，需要你确认。',
+    roomLimit: '聊天室连续自动回应已达上限，需要你确认。',
+    stuck: '一个会话遇到阻塞，需要你处理。',
     failure: '一个会话失败了。',
     loginRequired: '一个会话需要重新登录后才能继续。',
     processExited: '一个会话的进程意外退出，点击查看。',
@@ -28,11 +28,11 @@ const COPY = defineCopy(
     teamReady: '团队本轮工作已完成汇总。',
     scheduleResult: '一个定时任务已完成。',
     prFeedback: '跟进的 PR 有新评审或检查反馈。',
-    remoteApproval: '工作电脑上的委托等你审批，请到那台电脑处理。',
-    remoteCompleted: '工作电脑上的委托已完成。',
-    remoteFailed: '工作电脑上的委托执行失败。',
+    remoteApproval: '其他电脑上的任务需要你审批，请到那台电脑处理。',
+    remoteCompleted: '其他电脑上的任务已完成。',
+    remoteFailed: '其他电脑上的任务执行失败。',
     untitled: '未命名会话',
-    otherComputer: '另一台电脑',
+    otherComputer: '其他电脑',
     test: '这是一条测试通知。',
     actionHandle: '去处理',
     actionInspect: '去查看',
@@ -64,7 +64,7 @@ const COPY = defineCopy(
     speakerExcerpt: (speaker, text) => `${speaker}：${text}`,
     batchTitle: '新提醒',
     batchSummary: parts => `${parts.join(' · ')}，点击查看。`,
-    batchDecisions: count => `${count} 个待处理`,
+    batchDecisions: count => `${count} 项需要你`,
     batchProblems: count => `${count} 个异常`,
     batchReady: count => `${count} 个已完成`,
   },
@@ -91,9 +91,9 @@ const COPY = defineCopy(
     teamReady: 'A team round finished.',
     scheduleResult: 'A scheduled run finished.',
     prFeedback: 'A followed PR has new feedback.',
-    remoteApproval: 'A delegation on the work computer needs your approval there.',
-    remoteCompleted: 'A delegation on the work computer finished.',
-    remoteFailed: 'A delegation on the work computer failed.',
+    remoteApproval: 'A task on another computer needs your approval there.',
+    remoteCompleted: 'A task on another computer finished.',
+    remoteFailed: 'A task on another computer failed.',
     untitled: 'Untitled session',
     otherComputer: 'Another computer',
     test: 'This is a test notification.',
@@ -307,7 +307,7 @@ function attentionExcerpt(value, limit = EXCERPT_LIMIT) {
     .trimEnd()}…`
 }
 /**
- * What 等你处理 lists, as items: sessions with a request or a question (`approval`, `question`), a request Latch did not
+ * What 需要你 lists, as items: sessions with a request or a question (`approval`, `question`), a request Latch did not
  * recognise and nothing since (`stuck`); a stop already asked for answers all of these.
  * Unread results and running work do not count. `count` is every such session, `items` the newest `limit` of them with
  * the title and when it began to wait, and `running` the sessions running without waiting on the person. Nothing else
@@ -501,7 +501,7 @@ function agentSilenced(snapshot) {
 function sameName(value) {
   return String(value).normalize('NFKC').replace(INVISIBLE, '').toLowerCase()
 }
-/** How many sessions 等你处理 lists (attentionOf); the Dock also adds unhandled failed/unknown board attention items. */
+/** How many sessions 需要你 lists (attentionOf); the Dock also adds unhandled failed/unknown board attention items. */
 function waitingCount(snapshot) {
   return attentionOf(snapshot, { limit: 0 }).count
 }

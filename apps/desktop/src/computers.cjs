@@ -359,12 +359,12 @@ function createStartHandler({ senderOf, gestureOf, has, localHostId, startOn }) 
 }
 
 const CUSTOM_AGENT = /^agt_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
-const unavailableAgent = () => refusal(409, 'work-computer-unavailable', '这台工作电脑上的助手暂不可用。')
+const unavailableAgent = () => refusal(409, 'work-computer-unavailable', '那台电脑上的 Agent 暂不可用。')
 // What this Mac can say without naming anything of the other computer's roster: that it does not answer, what this
 // device may do there by its own grant, and whether that Latch knows work computers at all.
-const offlineWorkComputer = () => refusal(409, 'work-computer-offline', '这台工作电脑现在连不上。')
+const offlineWorkComputer = () => refusal(409, 'work-computer-offline', '绑定的电脑现在连不上。')
 const noWorkAccess = () => refusal(403, 'work-computer-access', '这台 Mac 在那台电脑上缺少查看、运行权限或全部数据范围。')
-const outdatedWorkComputer = () => refusal(409, 'work-computer-outdated', '那台电脑上的 Latch 不支持工作电脑。')
+const outdatedWorkComputer = () => refusal(409, 'work-computer-outdated', '那台电脑上的 Latch 不支持绑定到其他电脑。')
 
 /** Why an answering computer offers no assistants to this device; one that is deleted, unavailable or bound stays "unavailable". */
 function workRefusal(snapshot, hostId) {
@@ -673,7 +673,7 @@ function createComputers(options) {
     try {
       observe(hostId, entry, result)
     } catch {
-      log('无法读取另一台电脑的状态')
+      log('无法读取其他电脑的状态')
     } finally {
       schedule(entry)
     }
@@ -871,7 +871,7 @@ function createComputers(options) {
       for (const item of opened) {
         if ('error' in item) {
           unavailable.add(item.record.hostId)
-          log(`无法打开另一台电脑的设备凭据：${item.error instanceof Error ? item.error.message : '未知错误'}`)
+          log(`无法打开其他电脑的设备凭据：${item.error instanceof Error ? item.error.message : '未知错误'}`)
           continue
         }
         try {
@@ -879,7 +879,7 @@ function createComputers(options) {
           void probe(entry.record.hostId)
         } catch (error) {
           unavailable.add(item.record.hostId)
-          log(`无法打开另一台电脑的设备凭据：${error instanceof Error ? error.message : '未知错误'}`)
+          log(`无法打开其他电脑的设备凭据：${error instanceof Error ? error.message : '未知错误'}`)
         }
       }
     } finally {
@@ -960,7 +960,7 @@ function createComputers(options) {
   async function add(text, ssh) {
     if (!listed) await whenListed
     if (readOnly()) return refusal(409, 'computers-read-only', READ_ONLY)
-    if (adding) return refusal(409, 'add-busy', '正在添加另一台电脑。')
+    if (adding) return refusal(409, 'add-busy', '正在添加其他电脑。')
     const given = ssh ? undefined : parseLink(text ?? '')
     if (!ssh && !given) return refusal(400, 'invalid-link', '没有找到电脑链接。请在那台电脑的 Latch 里点「复制链接」。')
     const existing = ssh?.existingId ? entries.get(ssh.existingId) : undefined
@@ -1267,11 +1267,11 @@ function createComputers(options) {
     entry.watcher?.close()
     entry.proxy.close?.()
     entries.delete(entry.record.hostId)
-    await entry.store.clear().catch(() => log('无法删除另一台电脑的设备凭据'))
+    await entry.store.clear().catch(() => log('无法删除其他电脑的设备凭据'))
     try {
       await forgetPartition(entry.record.hostId)
     } catch {
-      log('无法清除另一台电脑的页面数据')
+      log('无法清除其他电脑的页面数据')
     }
   }
 
