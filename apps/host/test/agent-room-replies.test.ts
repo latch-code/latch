@@ -434,11 +434,15 @@ describe('a default responder that is still answering', () => {
       const question = await room.post({ text: '这张图哪里不对？' })
       const waiting = [{ agentId: ids.阿甲, messageId: question.message.id }]
       expect(question.room.room.waiting).toEqual(waiting)
-      const retried = await room.control({ action: 'retry', agentId: ids.阿甲, ...(named ? { messageId: failed.id } : {}) })
+      const asked = room.control({ action: 'retry', agentId: ids.阿甲, ...(named ? { messageId: failed.id } : {}) })
+      // The fake engine turns to the next prompt only once the turn it was told to stop has run out. A retry may also
+      // wait for that turn before it answers, so the gate opens once the stop has had time to reach the engine.
+      const settledFirst = await Promise.race([asked.then(() => true), new Promise<false>(r => setTimeout(() => r(false), 1_000))])
+      if (!settledFirst) await open('stopped')
+      const retried = await asked
       // Naming no message asks for the newest one: the turn that starts now answers what waited. Naming an earlier one
       // repeats that alone, so what waits keeps its own turn; dropping it would leave it unanswered.
       expect(retried.room.waiting).toEqual(named ? waiting : undefined)
-      // The fake engine turns to the next prompt only once the turn it was told to stop has run out.
       await open('stopped')
       const done = await room.idle()
       expect(room.startedBy(done, first.message.id)).toHaveLength(named ? 2 : 1)
