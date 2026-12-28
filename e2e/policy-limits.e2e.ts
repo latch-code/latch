@@ -293,7 +293,8 @@ describe('what this computer can take back', () => {
       })
       .toBe('idle')
 
-    await page.getByText('新会话', { exact: true }).first().click()
+    // The rail's 新建会话: its words are a tooltip there, so the control is found by its name.
+    await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
     await expect.poll(() => picker.textContent()).toContain('model-a')
     await page.screenshot({ path: `${OUTPUT}/pinned-next-draft--desktop--light.png` })
 

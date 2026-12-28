@@ -7,7 +7,7 @@ import type { PluginAgentBridge } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { noHorizontalOverflow, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 it('shows a receive-only external conversation on the Agents overview as soon as a message arrives', async () => {
@@ -369,7 +369,8 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     })
     await page.reload()
     await connected(page)
-    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).first().click()
+    // A reload keeps the place it was on: pressing the place again would shut its list.
+    await showSidebarSpace(page, 'Agent 与聊天室')
     await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
     for (const viewport of VISUAL_VIEWPORTS) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height })

@@ -419,7 +419,8 @@ describe('permission states in a browser', () => {
     const reject = card.getByRole('button', { name: '拒绝', exact: true })
     await reject.waitFor()
     await expect.poll(() => card.getAttribute('data-arming')).toBeNull()
-    await page.locator('.transcript').click({ position: { x: 4, y: 4 } })
+    // Past the sidebar's resize handle, whose hit zone reaches 5px over the conversation's edge.
+    await page.locator('.transcript').click({ position: { x: 8, y: 8 } })
     await page.keyboard.press('Enter')
     expect((await detail(first)).approvals).toHaveLength(1)
     // Text in the input keeps Esc from throwing it away along with a refusal.
@@ -429,7 +430,7 @@ describe('permission states in a browser', () => {
       await input.press('Escape')
       expect((await detail(first)).approvals).toHaveLength(1)
       await input.fill('')
-      await page.locator('.transcript').click({ position: { x: 4, y: 4 } })
+      await page.locator('.transcript').click({ position: { x: 8, y: 8 } })
     }
     await page.keyboard.press('Escape')
     await expect.poll(async () => (await detail(first)).summary.status).toBe('idle')

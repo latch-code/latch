@@ -18,7 +18,7 @@ import {
 } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 import { homeInput, switchView } from './helpers/workbench.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 
 const output = process.env.LATCH_SHOTS_DIR ?? 'test-results/project-workbench'
 const name = '星图工作台'
@@ -588,9 +588,13 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
       await reachable(enabled)
       await capture(page, 'review-' + width + '-light')
       await area.getByRole('button', { name: '返回任务', exact: true }).click()
-      await button(page, '文件').filter({ visible: true }).last().click()
-      await page.locator('.pj-files').getByText('README.md', { exact: true }).first().waitFor()
-      await capture(page, 'files-' + width)
+      // The project's files are the macOS Host's file tree. A Host without one offers no 文件 tab.
+      const filesTab = page.locator('.pj-tabs').getByRole('button', { name: '文件', exact: true }).filter({ visible: true })
+      if (MAC_HOST) {
+        await filesTab.last().click()
+        await page.locator('.pj-files').getByText('README.md', { exact: true }).first().waitFor()
+        await capture(page, 'files-' + width)
+      } else expect(await filesTab.count()).toBe(0)
       if (compact) await current.getByRole('button', { name: '统筹', exact: true }).click()
       else if (sheet) await button(page, '关闭项目面板').click()
       else await area.getByRole('button', { name: '任务态势', exact: true }).click()
@@ -835,7 +839,9 @@ it('keeps the command palette on the project or inbox instead of exporting the p
       if (label === 'inbox') {
         expect(await palette.getByRole('option', { name: /项目文件/u }).count()).toBe(0)
       } else if (label) {
-        await palette.getByRole('option', { name: '搜索项目文件' }).waitFor()
+        // Searching a project's files takes the macOS Host's file tree.
+        if (MAC_HOST) await palette.getByRole('option', { name: '搜索项目文件' }).waitFor()
+        else expect(await palette.getByRole('option', { name: /项目文件/u }).count()).toBe(0)
         await capture(page, 'commands-' + label)
       }
       await search.fill('')
@@ -871,7 +877,7 @@ it('keeps the command palette on the project or inbox instead of exporting the p
   }
 })
 
-it.each([1440, 768, 390].flatMap(width => ['files', 'all'].map(scope => ({ width, scope }))))(
+it.skipIf(!MAC_HOST).each([1440, 768, 390].flatMap(width => ['files', 'all'].map(scope => ({ width, scope }))))(
   'quotes only the open project file into the visible new conversation and returns focus at $width, $scope',
   async ({ width, scope }) => {
     const { host, owner, complete, release } = await projectFixture()
@@ -1983,7 +1989,7 @@ it('follows new project text after revealing the conversation and preserves a re
       el.scrollTop = 0
     })
     await reveal.waitFor()
-    await segment('文件').click()
+    await segment('任务').click()
     await feed.waitFor({ state: 'hidden' })
     release()
     await feed.getByText('检查全部完成。', { exact: true }).waitFor({ state: 'attached' })
@@ -2467,9 +2473,12 @@ it('keeps keyboard focus on the active project, including a new or hidden side p
     await focused(button(panel, '任务态势'))
     await page.keyboard.press('Alt+d')
     await focused(button(panel, '改动'))
-    await page.keyboard.press('Alt+Shift+e')
-    await focused(button(panel, '文件'))
-    await panel.getByText('README.md', { exact: true }).first().waitFor()
+    // 文件 is the macOS Host's file tree; a Host without one has no such tab to focus.
+    if (MAC_HOST) {
+      await page.keyboard.press('Alt+Shift+e')
+      await focused(button(panel, '文件'))
+      await panel.getByText('README.md', { exact: true }).first().waitFor()
+    } else expect(await button(panel, '文件').count()).toBe(0)
     await page.keyboard.press('Alt+l')
     await focused(input)
     expect(await input.inputValue()).toBe(draft)
