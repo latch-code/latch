@@ -143,6 +143,23 @@ describe('resizable sidebar', () => {
     expect(await sidebarWidth()).toBe(264)
   })
 
+  it('uses the release position even when the last move has not painted', async () => {
+    const edge = handle()
+    for (const end of [264, 340]) {
+      const pointer = { pointerId: 42, isPrimary: true, button: 0 }
+      await edge.dispatchEvent('pointerdown', { ...pointer, clientX: 264 })
+      await edge.dispatchEvent('pointermove', { ...pointer, clientX: 400 })
+      await expect.poll(sidebarWidth).toBe(400)
+      // Release before another animation frame, including a return to the unchanged saved width.
+      await edge.dispatchEvent('pointerup', { ...pointer, clientX: end })
+      expect(await sidebarWidth()).toBe(end)
+      expect(await edge.evaluate(element => element.getAnimations().length)).toBe(0)
+      expect(await edge.getAttribute('aria-valuenow')).toBe(String(end))
+    }
+    await edge.dblclick()
+    await expect.poll(sidebarWidth).toBe(264)
+  })
+
   it('steps with the arrow keys, goes to the ends with Home and End, and shuts and opens with Enter', async () => {
     await handle().focus()
     await page.keyboard.press('ArrowRight')

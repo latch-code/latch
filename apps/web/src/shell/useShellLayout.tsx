@@ -3033,6 +3033,11 @@ export function useShellLayout({
   })
   // What this Mac's shell offers the workbench of another computer standing on its stage.
   const frameShut = sidebarColumn && sidebarCollapsed
+  // Only the drag boundaries cross the frame. The divider still follows the pointer via CSS each frame.
+  const sidebarMoving = sidebarColumn && (sidebarDrag !== null || sidebarSnapping)
+  const frameResizing = remoteStageActive && sidebarMoving
+  const holdTranscript = onStage && conversationVisible && !underSettings && (frame?.sidebarResizing ?? sidebarMoving)
+  useLayoutEffect(() => (holdTranscript ? reading.holdWidth() : undefined), [holdTranscript, reading.holdWidth, selectedId])
   const frameSidebar = useStableCallback(toggleSidebar)
   const frameSettings = useStableCallback((section: string | undefined, hostId: string, extra?: object) => {
     openSettings(section as SettingsSection | undefined, { ...extra, targetHostId: hostId })
@@ -3053,6 +3058,7 @@ export function useShellLayout({
       returnFromInbox,
       ...(computerFocus ? { computerFocus } : {}),
       stageLeft: panelLeft,
+      sidebarResizing: frameResizing,
       setStageColumn,
       sidebarShut: frameShut,
       toggleSidebar: frameSidebar,
@@ -3071,6 +3077,7 @@ export function useShellLayout({
     computerFocus,
     session.markNotificationRead,
     panelLeft,
+    frameResizing,
     frameShut,
     frameSidebar,
     frameSettings,
@@ -3101,6 +3108,17 @@ export function useShellLayout({
     setSidebarDrag(null)
     saveSidebar({ width: null, collapsed: false })
   }
+  const paintSidebar = (width: number, commit = false) => {
+    const shell = appShell.current
+    const size = `${width}px`
+    if (!shell || shell.style.getPropertyValue('--sidebar-width') === size) return
+    shell.style.setProperty('--sidebar-width', size)
+    shell.style.setProperty('--sidebar-open-width', size)
+    // Another computer's stage follows the same edge without a render.
+    shell.closest<HTMLElement>('.shell-stack')?.style.setProperty('--stage-left', size)
+    // A release can beat the pending frame. Resolve that last change before React restores the transitions.
+    if (commit) void shell.offsetWidth
+  }
   const resizeSidebar = (raw: number, step: ResizePhase) => {
     const next = sidebarAfterDrag(raw, windowWidth, inspectorBeside, adjacent?.mainMin)
     if (step === 'drag') {
@@ -3127,12 +3145,7 @@ export function useShellLayout({
           sidebarRafRef.current = requestAnimationFrame(() => {
             sidebarRafRef.current = 0
             const live = sidebarDragWidthRef.current
-            if (live !== null && sidebarDragCollapsedRef.current === false && appShell.current) {
-              appShell.current.style.setProperty('--sidebar-width', `${live}px`)
-              appShell.current.style.setProperty('--sidebar-open-width', `${live}px`)
-              // The stage of another computer starts at the sidebar's edge: it follows in the same frame, without a render.
-              appShell.current.closest<HTMLElement>('.shell-stack')?.style.setProperty('--stage-left', `${live}px`)
-            }
+            if (live !== null && sidebarDragCollapsedRef.current === false) paintSidebar(live)
           })
         }
       }
@@ -3140,6 +3153,9 @@ export function useShellLayout({
     }
     cancelAnimationFrame(sidebarRafRef.current)
     sidebarRafRef.current = 0
+    // Returning to the saved width is a React no-op, even if a different width is still on screen.
+    if (sidebarColumn && sidebarDragCollapsedRef.current === false && !sidebarSnappingRef.current && !next.collapsed)
+      paintSidebar(next.width, true)
     sidebarDragCollapsedRef.current = null
     sidebarDragWidthRef.current = null
     setSidebarDrag(null)

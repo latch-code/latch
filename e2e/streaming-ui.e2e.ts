@@ -517,6 +517,75 @@ describe('streamed messages in the real workspace', () => {
     }
   })
 
+  it('keeps a long reply still while dragging the sidebar', async () => {
+    const { context, page } = await open(1440, 900)
+    try {
+      const { id, reply } = await start(page, '检验拖动侧栏时的长回复')
+      reply.append(Array.from({ length: 48 }, (_, i) => `第 ${i} 段，${'调整侧栏宽度时继续阅读这一段。'.repeat(5 + (i % 4))}`).join('\n\n'))
+      reply.finish()
+      await expect.poll(async () => (await host.bridge.detail(id)).summary.status).toBe('idle')
+      const paragraphs = page.locator('.message-assistant p')
+      await expect.poll(() => paragraphs.count()).toBe(48)
+      const panel = page.getByRole('button', { name: '侧边面板', exact: true })
+      if ((await panel.getAttribute('aria-pressed')) === 'true') await panel.click()
+      await settleShell(page)
+      const handle = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
+      const pressEdge = async () => {
+        const box = (await handle.boundingBox())!
+        const y = box.y + box.height / 2
+        await page.mouse.move(box.x + box.width / 2, y)
+        await page.mouse.down()
+        return y
+      }
+      // Narrowing the conversation while following should leave its last line in view.
+      const firstY = await pressEdge()
+      await page.mouse.move(800, firstY, { steps: 6 })
+      await page.mouse.up()
+      await settleShell(page)
+      expect(Math.abs((await geometry(page)).gap)).toBeLessThanOrEqual(2)
+
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      await input.press('PageUp')
+      await input.press('PageUp')
+      await page.getByRole('button', { name: '回到最新', exact: true }).waitFor()
+      const index = await paragraphs.evaluateAll(nodes => {
+        const top = document.querySelector('.transcript')!.getBoundingClientRect().top
+        // The first readable paragraph starts below the 16px fade, even when the previous one has a clipped line.
+        return nodes.findIndex(p => p.getBoundingClientRect().top >= top + 16)
+      })
+      expect(index).toBeGreaterThan(0)
+      const sample = () =>
+        paragraphs.nth(index).evaluate(p => ({
+          edge: document.querySelector('#session-navigation')!.getBoundingClientRect().right,
+          top: p.getBoundingClientRect().top,
+          left: p.getBoundingClientRect().left,
+          height: p.closest('.message-assistant')!.getBoundingClientRect().height,
+        }))
+      const before = await sample()
+      const y = await pressEdge()
+      let last = before
+      for (const x of [620, 540, 470, 580, 450]) {
+        await page.mouse.move(x, y)
+        await settleShell(page)
+        last = await sample()
+        expect(last.edge).toBe(x)
+        expect(last.height).toBe(before.height)
+        expect(Math.abs(last.top - before.top)).toBeLessThanOrEqual(1)
+      }
+      await page.screenshot({ path: 'test-results/streaming/resize-during.png' })
+      await page.mouse.up()
+      await settleShell(page)
+      const after = await sample()
+      // Line breaks change only once. Neither the first visible paragraph nor its left edge jumps at release.
+      expect(after.height).toBeLessThan(before.height)
+      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1)
+      expect(Math.abs(after.left - last.left)).toBeLessThanOrEqual(1)
+      await page.screenshot({ path: 'test-results/streaming/resize-after.png' })
+    } finally {
+      await context.close()
+    }
+  })
+
   it('preserves the live row through commit, bounds HTTP work, and respects a reader scrolling upward', async () => {
     const { context, page, counts } = await open(1280, 820)
     try {

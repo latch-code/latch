@@ -836,6 +836,10 @@ body {
   max-width: calc(var(--content-width) + 2 * (var(--gutter) - var(--ui-scrollbar-gutter)));
   padding-inline: calc(var(--gutter) - var(--ui-scrollbar-gutter));
 }
+/* The line breaks stay put during a drag. Align their start with the final column so release doesn't shift it sideways. */
+.transcript > .transcript-content[data-hold-width] {
+  margin-inline-start: max(0px, (100% - var(--content-width)) / 2 - var(--gutter) + var(--ui-scrollbar-gutter));
+}
 /* The previous Host instance's transcript, kept until the new instance's arrives: in muted ink, not live. */
 .transcript-content[data-retained],
 .transcript-content[data-retained] :is(.user-bubble, .message-text, .assistant-meta-name, .process-object, .subagent-name) {

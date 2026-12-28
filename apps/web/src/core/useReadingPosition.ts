@@ -6,6 +6,8 @@ type Mode = 'follow' | 'read'
 export interface ReadingAnchor {
   messageId: string
   offset: number
+  /** During a width change, lines above the viewport can rewrap inside the very same reply. */
+  block?: { index: number; offset: number }
   /** Anchored to the in-flow `[data-new-mark]` divider rather than the row underneath it. */
   mark?: boolean
 }
@@ -26,7 +28,7 @@ export interface ViewportGeometry {
 }
 export interface ReadingViewport {
   measure(): ViewportGeometry
-  anchor(): ReadingAnchor | null
+  anchor(withinReply?: boolean): ReadingAnchor | null
   positionFor(anchor: ReadingAnchor): number | null
   write(top: number): void
 }
@@ -271,16 +273,14 @@ export class ReadingPositionController {
     }
   }
 
-  /**
-   * Older rows are about to go in above what is read (docs/STREAMING.md#分段读取历史): the row now at the top keeps its
-   * place on the screen, mid-scroll too, where the browser's own scroll anchoring may not hold it.
-   */
-  holdAnchor(viewport: ReadingViewport): void {
+  /** Prepending history holds the row even mid-scroll. Resizing starts a new gesture and can rewrap that row itself. */
+  holdAnchor(viewport: ReadingViewport, reason: 'prepend' | 'resize' = 'prepend'): void {
     const position = this.position
     if (!this.ready || !position || position.mode !== 'read') return
-    position.anchor = viewport.anchor() ?? position.anchor
+    if (reason === 'resize') this.inputUntil = 0
+    position.anchor = viewport.anchor(reason === 'resize') ?? position.anchor
     position.pin = null
-    this.expectingPrepend = true
+    if (reason === 'prepend') this.expectingPrepend = true
   }
 
   /**
@@ -560,6 +560,33 @@ function nestedScrollerConsumes(target: EventTarget | null, container: HTMLEleme
   return false
 }
 
+/** Turns and the blocks within a reply are in vertical order. Avoid laying out every preceding item. */
+function firstVisibleIndex(items: ArrayLike<Element>, top: number): number {
+  let first = 0
+  let end = items.length
+  while (first < end) {
+    const middle = Math.floor((first + end) / 2)
+    if (items[middle]!.getBoundingClientRect().bottom <= top) first = middle + 1
+    else end = middle
+  }
+  return first
+}
+
+function replyBlock(message: HTMLElement, top: number, bottom: number) {
+  const blocks = message.querySelector('.message-content')?.children
+  if (!blocks) return
+  const start = top + OVERFLOW_CLEARANCE
+  const index = firstVisibleIndex(blocks, start)
+  const rect = blocks[index]?.getBoundingClientRect()
+  if (!rect || rect.height === 0 || rect.top >= bottom) return
+  // A clipped paragraph may lose its last line. Prefer the first start below the fade if one is in view.
+  if (rect.top < start) {
+    const next = blocks[index + 1]?.getBoundingClientRect()
+    if (next && next.height > 0 && next.top < bottom) return { index: index + 1, offset: next.top - top }
+  }
+  return { index, offset: rect.top - top }
+}
+
 /** Attach containerRef/handlers to the scroller; contentRef to its content wrapper. */
 export function useReadingPosition({
   sessionId,
@@ -618,7 +645,7 @@ export function useReadingPosition({
         const element = containerRef.current
         return { top: element?.scrollTop ?? 0, height: element?.clientHeight ?? 0, extent: element?.scrollHeight ?? 0 }
       },
-      anchor: () => {
+      anchor: withinReply => {
         const container = containerRef.current
         const content = contentRef.current
         if (!container || !content) return null
@@ -626,15 +653,7 @@ export function useReadingPosition({
         const bottom = top + container.clientHeight
         // A turn's box can be measured while its content is skipped. Reading a far message forces that content to lay out.
         const turns = content.querySelectorAll('[data-turn]')
-        // Turns appear in vertical order, including those whose content the browser has skipped.
-        let first = 0
-        let end = turns.length
-        while (first < end) {
-          const middle = Math.floor((first + end) / 2)
-          if (turns[middle]!.getBoundingClientRect().bottom <= top) first = middle + 1
-          else end = middle
-        }
-        for (let index = first; index < turns.length; index++) {
+        for (let index = firstVisibleIndex(turns, top); index < turns.length; index++) {
           const turn = turns[index]!
           const bounds = turn.getBoundingClientRect()
           if (bounds.top >= bottom) break
@@ -644,7 +663,12 @@ export function useReadingPosition({
             const rect = message.getBoundingClientRect()
             // Measuring a row can lay out its turn. The row only counts where the turn actually reaches the view.
             if (rect.height > 0 && rect.bottom > top && rect.top < bottom && turn.getBoundingClientRect().bottom > top) {
-              return { messageId: message.dataset.messageId!, offset: rect.top - top }
+              const anchor: ReadingAnchor = { messageId: message.dataset.messageId!, offset: rect.top - top }
+              if (withinReply && rect.top < top && message.classList.contains('message-assistant')) {
+                const block = replyBlock(message, top, bottom)
+                if (block) anchor.block = block
+              }
+              return anchor
             }
           }
         }
@@ -663,13 +687,18 @@ export function useReadingPosition({
           message = raw ? visibleMessageTarget(raw) : null
         }
         if (!message) return null
-        draw(message, message.getBoundingClientRect().top - anchor.offset + container.clientHeight)
+        let target: Element = message
+        let offset = anchor.offset
+        if (anchor.block && message.classList.contains('message-assistant')) {
+          const block = message.querySelector('.message-content')?.children[anchor.block.index]
+          if (block && block.getClientRects().length) {
+            target = block
+            offset = anchor.block.offset
+          }
+        }
+        draw(message, target.getBoundingClientRect().top - offset + container.clientHeight)
         return (
-          container.scrollTop
-          + message.getBoundingClientRect().top
-          - container.getBoundingClientRect().top
-          - container.clientTop
-          - anchor.offset
+          container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - container.clientTop - offset
         )
       },
       write: top => {
@@ -837,6 +866,20 @@ export function useReadingPosition({
   )
 
   const jumpToLatest = useCallback(() => controller.jumpToLatest(viewport), [controller, viewport])
+  // Keep the live DOM and its line breaks while the column moves. ResizeObserver aligns the final reflow before paint.
+  const holdWidth = useCallback(() => {
+    const content = contentRef.current
+    if (!content || content.querySelector('[data-secure]')) return undefined
+    const width = content.getBoundingClientRect().width
+    if (!width) return undefined
+    controller.holdAnchor(viewport, 'resize')
+    content.dataset.holdWidth = ''
+    content.style.width = `${width}px`
+    return () => {
+      delete content.dataset.holdWidth
+      content.style.removeProperty('width')
+    }
+  }, [controller, viewport])
   const following = useCallback(() => controller.isFollowing, [controller])
   const holdAnchor = useCallback(
     (trimming: boolean) => {
@@ -872,6 +915,7 @@ export function useReadingPosition({
     isFollowing,
     following,
     jumpToLatest,
+    holdWidth,
     holdAnchor,
     reveal,
     show,
