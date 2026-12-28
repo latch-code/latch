@@ -754,10 +754,13 @@ describe('thinking on the built-in Harness', () => {
     for (const level of ['默认', '低', '中', '高']) expect(thinking(current, current)).toContain(`>${level}<`)
     // A level switch is the thinking's; the model control stays as it is.
     expect(named(session({ providerId: 'lab', model: 'alpha' }, current), '模型')).toBe('alpha')
-    expect(named(thinking({ providerId: 'lab', model: 'alpha' }, current), '思考')).toBe('下一条：默认')
-    expect(named(thinking({ providerId: 'lab', model: 'alpha', effort: 'low' }, current), '思考')).toBe('下一条：低')
+    expect(named(thinking({ providerId: 'lab', model: 'alpha' }, current), '思考')).toBe('默认')
+    expect(named(thinking({ providerId: 'lab', model: 'alpha', effort: 'low' }, current), '思考')).toBe('低')
     expect(thinking({ providerId: 'lab', model: 'alpha', effort: 'low' }, current)).toContain('撤销切换，继续使用 alpha · 高')
-    expect(named(session({ providerId: 'lab', model: 'beta' }, current), '模型')).toBe('下一条：beta')
+    expect(named(session({ providerId: 'lab', model: 'beta' }, current), '模型')).toBe('beta')
+    // A small dot after the value, and the chip's hover, say it applies from the next message; nothing does without a switch.
+    expect(session({ providerId: 'lab', model: 'beta' }, current).match(/从下一条消息起用/gu)).toHaveLength(2)
+    expect(session(current, current)).not.toContain('从下一条消息起用')
     // The model chip opens the same panel, with the model's levels beside its list.
     expect(levelNames(session(current, current))).toEqual(['默认', '低', '中', '高'])
   })
@@ -768,9 +771,8 @@ describe('thinking on the built-in Harness', () => {
     expect(named(none, '思考')).toBe('默认')
     // Still a button that opens, without the arrow.
     expect(none).toMatch(/<button[^>]*class="ui-value-picker thinking-picker is-fixed"[^>]*aria-haspopup="menu"/u)
-    // A short label; where to set it is its tooltip.
-    expect(none).toContain('用模型默认值')
-    expect(none).toMatch(/用模型默认值<\/span><span[^>]*role="tooltip"/u)
+    // What it runs on is the row's tooltip.
+    expect(none).toMatch(/role="tooltip"[^>]*><span>用模型服务的默认值/u)
     expect(none).not.toContain('aria-label="说明"')
     const gone = { providerId: 'lab', model: 'alpha', effort: 'max' }
     expect(named(thinking(gone, gone), '思考')).toBe('最高')
@@ -902,8 +904,7 @@ describe('thinking on a service model before the session starts', () => {
     const thinking = renderToStaticMarkup(createElement(DraftThinkingControl, draft))
     expect(named(thinking, '思考')).toBe('默认')
     expect(levelNames(thinking)).toEqual(['默认'])
-    expect(levelsColumn(thinking)).toContain('用模型默认值')
-    expect(levelsColumn(thinking)).toContain('可以在 设置 › 模型服务 里为它选择。')
+    expect(levelsColumn(thinking)).toMatch(/role="tooltip"[^>]*><span>用模型服务的默认值/u)
     expect(levelsColumn(thinking)).toContain('设置思考档位')
     for (const words of ['开始后', '发第一条消息后可以换']) expect(thinking).not.toContain(words)
   })

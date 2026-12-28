@@ -85,10 +85,13 @@ const computer = (extra: Partial<ComputerSummary>): ComputerSummary => ({
 })
 
 describe('computers on the start page and in the computer menu', () => {
-  it('says how each computer stands and names this Mac on hover', () => {
+  it('says how a computer stands in words only when it is not online, and names this Mac on hover', () => {
     // The page's own computer is a Mac here; off a Mac it says 这台电脑 (core/securityCopy.ts `onMac`).
     vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '' })
-    expect(startComputerOption(computer({}))).toMatchObject({ label: 'build-mini', description: '在线' })
+    const online = startComputerOption(computer({}))
+    expect(online).not.toHaveProperty('description')
+    expect(online).not.toHaveProperty('disabledReason')
+    expect(renderToStaticMarkup(online.media)).toContain('data-live="" role="img" aria-label="在线"')
     expect(startComputerOption(computer({ state: 'offline' }))).toMatchObject({ disabledReason: '离线' })
     expect(startComputerOption(computer({ hostId: localId, local: true, name: 'studio' }))).toMatchObject({
       label: '这台 Mac',
@@ -187,7 +190,7 @@ it('shows a failed switch beside the start page’s computer until the list open
     const trigger = container.querySelector<HTMLButtonElement>('[data-start-computer] button[aria-haspopup]')!
     act(() => trigger.click())
     const row = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent?.includes('build-mini'))!
-    expect(row.textContent).toContain('在线')
+    expect(row.querySelector('.ui-live-dot[data-live]')?.getAttribute('aria-label')).toBe('在线')
     await act(async () => row.click())
     expect(start).toHaveBeenCalledExactlyOnceWith(remoteId)
     const failed = container.querySelector('[data-start-computer-failed]')
@@ -201,7 +204,7 @@ it('shows a failed switch beside the start page’s computer until the list open
   }
 })
 
-it('shows the computer picker when only this Mac is configured, opens 添加电脑…, and carries plain-text drafts across switches', async () => {
+it('shows no computer picker for this Mac alone, and with a second one opens 添加电脑… and carries plain-text drafts across switches', async () => {
   const singleView: ComputersView = {
     computers: [computer({ hostId: localId, local: true, name: 'studio' })],
   }
@@ -222,15 +225,8 @@ it('shows the computer picker when only this Mac is configured, opens 添加电�
     await act(async () => {
       root.render(createElement(StartComputer, { hostId: localId, onAddComputer }))
     })
-    const trigger = container.querySelector<HTMLButtonElement>('[data-start-computer] button[aria-haspopup]')!
-    expect(trigger).toBeTruthy()
-    act(() => trigger.click())
-    const addLink = [...document.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('添加电脑…'))!
-    expect(addLink).toBeTruthy()
-    act(() => addLink.click())
-    expect(onAddComputer).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-start-computer]')).toBeNull()
 
-    // Now test carrying a plain-text draft to another computer.
     const multiView: ComputersView = {
       computers: [computer({ hostId: localId, local: true, name: 'studio' }), computer({})],
     }
@@ -245,8 +241,12 @@ it('shows the computer picker when only this Mac is configured, opens 添加电�
         }),
       )
     })
-    const trigger2 = container.querySelector<HTMLButtonElement>('[data-start-computer] button[aria-haspopup]')!
-    act(() => trigger2.click())
+    const trigger = container.querySelector<HTMLButtonElement>('[data-start-computer] button[aria-haspopup]')!
+    act(() => trigger.click())
+    const addLink = [...document.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('添加电脑…'))!
+    act(() => addLink.click())
+    expect(onAddComputer).toHaveBeenCalledTimes(1)
+    act(() => trigger.click())
     const row = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent?.includes('build-mini'))!
     await act(async () => row.click())
     expect(start).toHaveBeenCalledExactlyOnceWith(remoteId, '切电脑带走的草稿')

@@ -9,7 +9,6 @@ import { ANNOTATED_LIMIT, annotatedName, lineWidth, toImagePoint, type Point } f
 const COPY = defineCopy(
   {
     title: '标注图片',
-    hint: '点按打点，拖动框选（最多 9 处），拖动编号可以挪位置，说明会随编号写入输入框',
     full: '已到 9 处上限，删掉一处才能再加。拖动编号仍可挪位置。',
     canvasLabel: '在图片上点按或拖动添加编号批注。按回车在中央添加一处，方向键移动选中的一处',
     undo: '撤销上一处',
@@ -22,7 +21,7 @@ const COPY = defineCopy(
     notePlaceholder: (index: number) => `第 ${formatNumber(index)} 处要改什么…`,
     noteLabel: (index: number) => `第 ${formatNumber(index)} 处说明`,
     removeMark: (index: number) => `删除第 ${formatNumber(index)} 处标注`,
-    empty: '在图片上点按或拖动即可添加第 1 处标注。',
+    empty: '在图片上点按打点，拖动框选，最多 9 处。',
     noImage: '没有生成标注图片。',
     tooLarge: '标注后的图片超过 5 MB。',
     unreadable: '无法读取这张图片。',
@@ -30,7 +29,6 @@ const COPY = defineCopy(
   },
   {
     title: 'Annotate image',
-    hint: 'Click to drop a numbered pin or drag a box (up to 9). Drag a number to move it. Notes are inserted into your message.',
     full: 'All 9 marks are placed. Remove one to add another. You can still drag a number to move it.',
     canvasLabel: 'Click or drag on the image to add numbered pins. Enter adds one at the centre, arrow keys move the selected one',
     undo: 'Undo last mark',
@@ -43,7 +41,7 @@ const COPY = defineCopy(
     notePlaceholder: (index: number) => `What should change at #${formatNumber(index)}…`,
     noteLabel: (index: number) => `Note for mark #${formatNumber(index)}`,
     removeMark: (index: number) => `Remove mark #${formatNumber(index)}`,
-    empty: 'Click or drag on the image to place mark #1.',
+    empty: 'Click the image to drop a pin or drag to draw a box, up to 9.',
     noImage: 'Could not generate the annotated image.',
     tooLarge: 'The annotated image exceeds 5 MB.',
     unreadable: 'Could not read this image.',
@@ -486,9 +484,6 @@ export function ImagePinAnnotateModal({
           }
         }}>
         {error && <InlineNotice tone="error">{error}</InlineNotice>}
-        <p className="pin-annotate-hint" role="status">
-          {full ? COPY.full : COPY.hint}
-        </p>
         <div className="pin-annotate-layout">
           <div className="pin-annotate-stage">
             {natural && (
@@ -638,6 +633,9 @@ export function ImagePinAnnotateModal({
                 </div>
               ))
             )}
+            <p className="pin-annotate-hint" role="status">
+              {full && COPY.full}
+            </p>
           </div>
         </div>
       </div>

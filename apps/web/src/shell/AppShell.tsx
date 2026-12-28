@@ -17,6 +17,7 @@ import { keepAwakeLine } from '../core/shellLifecycle.ts'
 import { openLayer, useBackLayer } from '../hooks/backStack.ts'
 import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import { FoundHarnessesCard } from '../newSession/NewSession.tsx'
+import { StartColumn } from '../newSession/StartColumn.tsx'
 import { HistoryImportEntry } from '../history/HistoryImport.tsx'
 import { harnessName as harnessLabel, usesDemoModel, listsFoundHarnesses } from '../composerChoice.ts'
 import { MoveHistory, MovingThread } from '../conversation/HarnessMove.tsx'
@@ -1168,18 +1169,34 @@ export function AppShell({
                         />
                       </MovingThread>
                     )}
-                    {/* The whole column of words keeps the background clear: notices, counts and the history entry too. */}
-                    <div className="code-home-input" data-backdrop-clear="">
-                      {usesDemoModel(snapshot, choice.harnessId, choice.model?.providerId) && (
-                        <p className="workbench-home-demo" data-backdrop-clear="">
-                          <StatusPill tone="warn">{SHELL_COPY.demoModel}</StatusPill>
-                        </p>
-                      )}
-                      <ConnectionBanners shell={shell} />
-                      <div className="code-home-notices">
-                        <SetupNotices shell={homeShell} />
-                        {listsFoundHarnesses(catalog, snapshot.tasks.length, shell.access) && <FoundHarnessesCard onRecheck={refresh} />}
-                      </div>
+                    <StartColumn
+                      phone={phone}
+                      above={
+                        <>
+                          {usesDemoModel(snapshot, choice.harnessId, choice.model?.providerId) && (
+                            <p className="workbench-home-demo" data-backdrop-clear="">
+                              <StatusPill tone="warn">{SHELL_COPY.demoModel}</StatusPill>
+                            </p>
+                          )}
+                          <ConnectionBanners shell={shell} />
+                          <div className="code-home-notices">
+                            <SetupNotices shell={homeShell} />
+                            {listsFoundHarnesses(catalog, snapshot.tasks.length, shell.access) && (
+                              <FoundHarnessesCard onRecheck={refresh} />
+                            )}
+                          </div>
+                        </>
+                      }
+                      under={
+                        <>
+                          {!phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
+                          {!submission.fork && !shell.creator && (
+                            <div className="workbench-home-history">
+                              <HistoryImportEntry snapshot={snapshot} workspaceId={choice.workspaceId} phone={phone} onOpen={choose} />
+                            </div>
+                          )}
+                        </>
+                      }>
                       <div className="workbench-home-composer" data-backdrop-clear="">
                         {/* On a phone the input keeps to the foot, and the count line stands over it. */}
                         {phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
@@ -1188,13 +1205,7 @@ export function AppShell({
                           <SessionComposer key={shell.startRevision} shell={shell} home />
                         </AttachmentDropTarget.Provider>
                       </div>
-                      {!phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
-                      {!submission.fork && !shell.creator && (
-                        <div className="workbench-home-history">
-                          <HistoryImportEntry snapshot={snapshot} workspaceId={choice.workspaceId} phone={phone} onOpen={choose} />
-                        </div>
-                      )}
-                    </div>
+                    </StartColumn>
                   </section>
                 )}
                 {/* 看板 covers 对话 between the title row and the status bar; 对话 stays mounted, hidden and inert, under it. */}

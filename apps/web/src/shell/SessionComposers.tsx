@@ -82,8 +82,7 @@ import { ComposerControl, openControlWhenShown } from '../composer/ComposerContr
 import { composerActions } from './composerActions.ts'
 import { MoreMenu } from '../composer/Footer.tsx'
 import { canSwitchBranch } from '../composer/BranchSwitch.tsx'
-import { FolderControl, ProjectBranch } from '../composer/FolderControl.tsx'
-import { ComposerStatus, FolderSegment, statusRoute } from '../composer/ComposerStatus.tsx'
+import { FolderControl } from '../composer/FolderControl.tsx'
 import { SessionVitalsLine } from '../composer/VitalsStrip.tsx'
 import {
   defaultModelOf,
@@ -111,8 +110,9 @@ import { RejectNoteForm } from '../composer/RejectNoteForm.tsx'
 import { QueueDrawer } from '../composer/QueueDrawer.tsx'
 import { WorkspaceRecovery } from '../composer/WorkspaceRecovery.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
-import { ModeSwitch, ProjectPicker, projectWhere } from '../components/Pickers.tsx'
+import { ModeSwitch, ProjectPicker } from '../components/Pickers.tsx'
 import { HarnessInstallCard, RemoteSetupCard, SetupCard } from '../newSession/NewSession.tsx'
+import { StartSlot } from '../newSession/StartColumn.tsx'
 import { StartComputer } from '../newSession/StartComputer.tsx'
 import { hostView } from '../core/permissions.ts'
 import { DraftLoginNotice } from '../components/HarnessLogin.tsx'
@@ -136,6 +136,7 @@ const COMPOSER_COPY = defineCopy(
   {
     service: (harness: string) => `${harness} 用的模型服务`,
     privateChat: '私下聊',
+    readOnly: '只读',
     runRecord: '记录只读，内容不会带入聊天',
     currentChat: '打开当前聊天',
     queueNotice: '排队消息无法搜索聊天记录或项目会话。如需查询，请等本轮结束再发送。',
@@ -146,18 +147,14 @@ const COMPOSER_COPY = defineCopy(
     askIn: '想在 ',
     askAfter: ' 里做什么？',
     ask: '想做什么？',
-    skipProject: '不选项目直接开始',
-    directProject: '发送后将在此项目开启新的 Code 会话',
     pickProject: '选一个项目',
-    chooseDestination: '要在哪里继续？',
     addProject: '添加项目…',
     place: '在哪里开始',
     purpose: '模式',
     regular: '常规',
     creation: '创造模式',
     creatorTitle: '想为 Latch 做什么？',
-    creatorScope: '在专用文件夹以 Agent 模式开发；插件经你审阅和启用后生效。',
-    creatorHelp: '用对话制作插件、界面，或组合技能和工具。在专用文件夹以 Agent 模式开发。',
+    creatorHelp: '用对话制作插件、界面，或组合技能和工具。在专用文件夹以 Agent 模式开发，插件经你审阅和启用后生效。',
     creatorUnsupported: '请选择支持创造模式的 Harness。',
     creatorPrompt: '描述想要的功能、界面或工作方法',
     busy: '正在切换，请稍后。',
@@ -179,6 +176,7 @@ const COMPOSER_COPY = defineCopy(
   {
     service: (harness: string) => `Model service used by ${harness}`,
     privateChat: 'Private chat',
+    readOnly: 'Read-only',
     runRecord: 'Read-only record. Its contents stay here.',
     currentChat: 'Open current chat',
     queueNotice: 'Queued messages can’t search chat history or project sessions. To search, send after this turn ends.',
@@ -189,18 +187,15 @@ const COMPOSER_COPY = defineCopy(
     askIn: 'What should we build in ',
     askAfter: '?',
     ask: 'What should we build?',
-    skipProject: 'Start without a project',
-    directProject: 'Send to start a new Code session in this project',
     pickProject: 'Choose a project',
-    chooseDestination: 'Where would you like to continue?',
     addProject: 'Add project…',
     place: 'Where it starts',
     purpose: 'Mode',
     regular: 'Standard',
     creation: 'Creation mode',
     creatorTitle: 'What should we make for Latch?',
-    creatorScope: 'Develop in Agent mode in a dedicated folder. Review and enable the plugin when it is ready.',
-    creatorHelp: 'Create plugins, interfaces or combinations of skills and tools with an agent in a dedicated folder.',
+    creatorHelp:
+      'Create plugins, interfaces or combinations of skills and tools with an agent in a dedicated folder. A plugin takes effect once you review and enable it.',
     creatorUnsupported: 'Choose a Harness that supports creation mode.',
     creatorPrompt: 'Describe the feature, interface or workflow you want',
     busy: 'Switching. Try again in a moment.',
@@ -242,11 +237,12 @@ export function recentProjects(tasks: readonly TaskSummary[], workspaces: readon
 
 /**
  * The start page's headline over its input: 「想在 〈项目〉 里做什么？」, the project's name with a dotted underline that
- * opens the project list (its hover: the whole name and where it is), and under it one small action, 「不选项目直接开始」.
- * With no project chosen it asks 「想做什么？」 and the small line 「选一个项目」 opens the list. What the list offers (不选项目,
- * adding one, the reason a folder was refused) is the project picker's own. With no saved project yet, where this
- * device adds projects, the small line is 「添加项目…」 and opens the system's folder panel at once; a refusal stands
- * beside it.
+ * opens the project list (its hover: the whole name and where it is). With no project chosen it asks 「想做什么？」 and
+ * the small line 「选一个项目」 under it opens the list; that line keeps its height when it is empty, so the input under
+ * the headline stays put. What the list offers (不选项目, adding one, the reason a folder was refused) is the project
+ * picker's own. With no saved project yet, where this device adds projects, the small line is 「添加项目…」 and opens the
+ * system's folder panel at once; a refusal stands over the headline. A project that left the Host leaves only the way to
+ * choose again: the notice says why.
  */
 function HomeHeadline({ shell }: { shell: ShellState }) {
   const { catalog, choice, newChoicesLocked, access, owner, openSettings, createProject, projectAsk, chooseProject } = shell
@@ -256,7 +252,7 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
     return (
       <div className="home-headline" data-backdrop-clear="">
         <h2 className="home-headline-ask">{COMPOSER_COPY.creatorTitle}</h2>
-        <p className="home-headline-sub">{COMPOSER_COPY.creatorScope}</p>
+        <div className="home-headline-sub" />
       </div>
     )
   const project = catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
@@ -270,7 +266,7 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
           <span className="home-headline-project">{name}</span>
           {COMPOSER_COPY.askAfter}
         </h2>
-        <p className="home-headline-sub">{COMPOSER_COPY.directProject}</p>
+        <div className="home-headline-sub" />
       </div>
     )
   const firstProject = createProject && !catalog.workspaces.some(item => item.id !== 'default')
@@ -299,7 +295,6 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
   if (missing)
     return (
       <div className="home-headline" data-backdrop-clear="" data-missing-project="">
-        <h2 className="home-headline-ask">{COMPOSER_COPY.chooseDestination}</h2>
         {picker(COMPOSER_COPY.pickProject)}
       </div>
     )
@@ -317,27 +312,28 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
         )}
       </h2>
       <div className="home-headline-sub">
-        {name ? (
-          <button type="button" className="home-headline-skip" disabled={newChoicesLocked} onClick={() => chooseProject('default')}>
-            {COMPOSER_COPY.skipProject}
-          </button>
-        ) : firstProject ? (
-          <button
-            type="button"
-            className="home-headline-skip"
-            data-add-project=""
-            disabled={newChoicesLocked}
-            onClick={() => {
-              projectAsk.clearNotice()
-              createProject()
-            }}>
-            {COMPOSER_COPY.addProject}
-          </button>
-        ) : (
-          <span className="home-headline-pick">{picker(COMPOSER_COPY.pickProject)}</span>
-        )}
+        {!name
+          && (firstProject ? (
+            <button
+              type="button"
+              className="home-headline-add"
+              data-add-project=""
+              disabled={newChoicesLocked}
+              onClick={() => {
+                projectAsk.clearNotice()
+                createProject()
+              }}>
+              {COMPOSER_COPY.addProject}
+            </button>
+          ) : (
+            <span className="home-headline-pick">{picker(COMPOSER_COPY.pickProject)}</span>
+          ))}
       </div>
-      {!name && firstProject && projectAsk.notice && <InlineNotice tone="error">{projectAsk.notice}</InlineNotice>}
+      {!name && firstProject && projectAsk.notice && (
+        <StartSlot at="above">
+          <InlineNotice tone="error">{projectAsk.notice}</InlineNotice>
+        </StartSlot>
+      )}
     </div>
   )
 }
@@ -892,30 +888,6 @@ export function SessionComposer({
   const worktreeOffer = selectedId === null ? worktreeProject(catalog, choice, submission.fork !== null) : undefined
   const branchSwitchable = canSwitchBranch(shell.snapshot, shell.access, shell.connection)
   const status = (() => {
-    if (selectedId === null) {
-      const project = catalog?.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
-      const place = worktreeOffer ? (
-        <FolderControl
-          project={worktreeOffer}
-          worktree={submission.worktree}
-          onWorktree={submission.setWorktree}
-          disabled={newChoicesLocked}
-          branch={project?.branch}
-          starts
-          switchBranch={branchSwitchable}
-        />
-      ) : project && choice.mode !== 'chat' ? (
-        <>
-          <FolderSegment name={project.name || basename(project.path)} tip={projectWhere(project)} />
-          {project.branch && <ProjectBranch projectId={project.id} branch={project.branch} switchable={branchSwitchable} />}
-        </>
-      ) : undefined
-      const route = statusRoute(catalog, chosenHarness, {
-        picked: servicePick(catalog, chosenHarness, choice.config),
-        model: ownModelName(draftConfig(chosenHarness, choice.config)?.config),
-      })
-      return <ComposerStatus place={place} route={route} phone={phone} />
-    }
     // A session's input has no status line: where it works and what it used are the title row's. Only a route that
     // needs saying (a service the next turn fails on, a turn that went around Latch) is said, in its own short line.
     if (!summary || (!speaker && summary.personal)) return null
@@ -1220,7 +1192,7 @@ export function SessionComposer({
   ) : ownLogin && ownLogin.capabilities.models.owner === 'harness' ? (
     <HarnessLimitChip harness={ownLogin} model={ownModel} active={shell.active} />
   ) : undefined
-  const quotaResetNotice =
+  const quotaReset =
     !serviceId && ownLogin && ownLogin.capabilities.models.owner === 'harness' ? (
       <ComposerQuotaResetNotice
         harness={ownLogin}
@@ -1231,6 +1203,7 @@ export function SessionComposer({
         active={shell.active}
       />
     ) : undefined
+  const quotaResetNotice = quotaReset && showHomeChrome ? <StartSlot at="above">{quotaReset}</StartSlot> : quotaReset
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.
   const teamAvailable = Boolean(catalog?.features?.teams && access.scopes.has('run'))
@@ -1473,8 +1446,16 @@ export function SessionComposer({
           ) : chatOwner && gate.kind === 'read-only' && !gate.reason && !editing && !submission.pending ? (
             <div className="external-chat-footer">
               <span role="note" data-lock="">
-                <Icon icon={LockGlyph} size={14} />
-                {historyHint ?? COMPOSER_COPY.runRecord}
+                {historyHint ? (
+                  <>
+                    <Icon icon={LockGlyph} size={14} />
+                    {historyHint}
+                  </>
+                ) : (
+                  <Hint lead={<Icon icon={LockGlyph} size={14} />} label={COMPOSER_COPY.readOnly}>
+                    {COMPOSER_COPY.runRecord}
+                  </Hint>
+                )}
               </span>
               {findAgent(shell.snapshot, chatOwner) && (
                 <Button variant="outline" size="sm" icon={MessageGlyph} onClick={() => shell.openMyAgent({ id: chatOwner })}>
@@ -1671,21 +1652,23 @@ export function SessionComposer({
             <>
               {!phone && homePlace}
               {/* Captions open under the input like disclosures, so the input and everything above it stay put. */}
-              <Collapse open={codeRootChoice !== undefined}>
-                <p className="composer-notice" data-tint="warn" role="note">
-                  <Icon icon={ShieldAlertGlyph} size={14} />
-                  {codeRootChoice && CODE_ROOT_COPY.notice}
-                </p>
-              </Collapse>
-              <Collapse open={chosenScopeCaption !== undefined}>
-                <div className="composer-notice composer-scope" role="note">
-                  {chosenScopeCaption && (
-                    <Hint lead={<Icon icon={FolderGlyph} size={14} />} label={<VisibleText text={chosenScopeCaption.label} />}>
-                      {chosenScopeCaption.detail && <VisibleText text={chosenScopeCaption.detail} />}
-                    </Hint>
-                  )}
-                </div>
-              </Collapse>
+              <StartSlot at="under">
+                <Collapse open={codeRootChoice !== undefined}>
+                  <p className="composer-notice" data-tint="warn" role="note">
+                    <Icon icon={ShieldAlertGlyph} size={14} />
+                    {codeRootChoice && CODE_ROOT_COPY.notice}
+                  </p>
+                </Collapse>
+                <Collapse open={chosenScopeCaption !== undefined}>
+                  <div className="composer-notice composer-scope" role="note">
+                    {chosenScopeCaption && (
+                      <Hint lead={<Icon icon={FolderGlyph} size={14} />} label={<VisibleText text={chosenScopeCaption.label} />}>
+                        {chosenScopeCaption.detail && <VisibleText text={chosenScopeCaption.detail} />}
+                      </Hint>
+                    )}
+                  </div>
+                </Collapse>
+              </StartSlot>
             </>
           ) : seedService ? (
             <div className="composer-notice composer-seed" data-tint="warn" role="note">
@@ -1737,8 +1720,6 @@ export function SessionComposer({
               catalog={shell.catalog}
               deviceId={shell.snapshot.device.id}
               access={access}
-              leadModelLabel={effectiveModel?.model ?? ownModelName(current.config) ?? current.summary.model}
-              leadPermission={permission}
               dataScope={shell.snapshot.device.dataScope}
               commands={commands}
               skills={skills}
@@ -1877,10 +1858,10 @@ export function SessionComposer({
               <ComposerControl name="permission">
                 <ComposerPermission
                   lazy
+                  draft={selectedId === null || personalAgentChat}
                   permission={composerPermission}
                   awaited={awaitingDetail}
                   submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
-                  named={selectedId === null || personalAgentChat}
                 />
               </ComposerControl>
               <ComposerControl name="model">

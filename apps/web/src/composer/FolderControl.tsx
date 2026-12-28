@@ -68,7 +68,7 @@ const WORKTREE_COPY = defineCopy(
 )
 
 /** 从 main 的 3f2a1c9 (or 从 main 等 3 个仓库 for multi-repo bundles). */
-export function baseWords(base: WorktreeBase): string {
+function baseWords(base: WorktreeBase): string {
   const readyRepos = base.folders?.filter(f => f.status === 'ready') ?? []
   if (readyRepos.length > 1) {
     return base.branch ? COPY.fromMultiBranch(base.branch, readyRepos.length) : COPY.fromMultiCount(readyRepos.length)
@@ -78,7 +78,7 @@ export function baseWords(base: WorktreeBase): string {
 }
 
 /** Where a start point begins, in a few words: 从 feature/x、检出 feature/x、沿用 20261112-ab12. */
-export function startWords(start: WorktreeStart, base: WorktreeBase | undefined): string | undefined {
+function startWords(start: WorktreeStart, base: WorktreeBase | undefined): string | undefined {
   switch (start.from) {
     case 'head':
       return base && baseWords(base)
@@ -166,7 +166,7 @@ export function FolderControl({
 }) {
   const { base, read } = useWorktreeBase(project.id)
   const [choosing, setChoosing] = useState(false)
-  // Picked earlier: the base is shown beside it, so it is read without opening the menu.
+  // Picked earlier: a start other than HEAD is named beside it, and a refusal is known, without opening the menu.
   const picked = worktree !== undefined
   useEffect(() => {
     if (picked) read()
@@ -255,12 +255,13 @@ export function FolderControl({
     />
   )
   if (variant === 'row') return picker
-  // In the status line: the choice is the folder segment, and the branch segment says where a new worktree starts.
-  const words = picked ? startWords(start, base?.state === 'ready' ? base.base : undefined) : undefined
+  // In the line under the input: the choice is the folder segment. A new worktree starts at the folder's HEAD unless the
+  // person picked another start, so only that one is said beside it; the list says both.
+  const words = start.from !== 'head' ? startWords(start, base?.state === 'ready' ? base.base : undefined) : undefined
   return (
     <>
       <StatusSegment kind="folder">{picker}</StatusSegment>
-      {picked && words && (start.from !== 'head' || base?.state === 'ready') ? (
+      {words ? (
         <BranchSegment branch={words} base />
       ) : (
         !picked && branch && <ProjectBranch projectId={project.id} branch={branch} switchable={switchBranch} />
@@ -270,7 +271,7 @@ export function FolderControl({
 }
 
 /** A project folder's branch in the status line: a control that switches it where this device may, else the name. */
-export function ProjectBranch({ projectId, branch, switchable }: { projectId: string; branch: string; switchable: boolean }) {
+function ProjectBranch({ projectId, branch, switchable }: { projectId: string; branch: string; switchable: boolean }) {
   if (!switchable) return <BranchSegment branch={branch} />
   return (
     <StatusSegment kind="branch">

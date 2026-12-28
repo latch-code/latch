@@ -39,7 +39,7 @@ function OptionRows({
             key={option.id}
             className="composer-more-line"
             title={escapeHiddenCharacters(option.name)}
-            description={option.description ? escapeHiddenCharacters(option.description) : undefined}
+            tooltip={option.description ? escapeHiddenCharacters(option.description) : undefined}
             checked={option.currentValue === 'true'}
             disabled={disabled}
             onCheckedChange={next => {

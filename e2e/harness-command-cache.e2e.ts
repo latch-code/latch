@@ -229,7 +229,7 @@ it('offers previous-session commands in a normal new draft after recovery withou
             }
             await selectProject('另一个项目', other.id)
             await input.fill('/')
-            await list.getByText('发送第一条消息后，可查看 Harness 返回的命令', { exact: true }).waitFor()
+            await list.getByText('/new', { exact: true }).waitFor()
             expect(await list.getByText('/public-plan', { exact: true }).count()).toBe(0)
             expect(await starts()).toBe(before)
             let enter!: () => void
@@ -276,7 +276,7 @@ it('offers previous-session commands in a normal new draft after recovery withou
               await input.fill('')
               await input.fill('/')
               await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
-              await list.getByText('发送第一条消息后，可查看 Harness 返回的命令', { exact: true }).waitFor()
+              await list.getByText('/new', { exact: true }).waitFor()
               expect(await list.getByText('/public-plan', { exact: true }).count()).toBe(0)
               await page.screenshot({ path: `${output}/project-switch-late-1440-light.png`, animations: 'disabled' })
             } finally {
@@ -461,7 +461,7 @@ it('offers previous-session commands in a normal new draft after recovery withou
         method: 'PUT',
         body: { defaults: { harnessId: 'cached-agent', workspaceId: project.id, mode: 'agent', pinned: true } },
       })
-      await list.getByText('发送第一条消息后，可查看 Harness 返回的命令', { exact: true }).waitFor({ timeout: 5_000 })
+      await list.getByText('/updated-plan', { exact: true }).waitFor({ state: 'detached', timeout: 5_000 })
       liveEvidence.push({ event: 'private-after-snapshot', elapsedMs: performance.now() - changedAt, reads, starts: await starts() })
       expect(await list.getByText('/updated-plan', { exact: true }).count()).toBe(0)
       expect(await promptValue(input)).toBe('/')
@@ -482,7 +482,7 @@ it('offers previous-session commands in a normal new draft after recovery withou
       // This advances browser timers only: HTTP still reaches the real temporary Host and rechecks source privacy.
       changedAt = performance.now()
       await currentPage.clock.fastForward(30_000)
-      await list.getByText('发送第一条消息后，可查看 Harness 返回的命令', { exact: true }).waitFor({ timeout: 5_000 })
+      await list.getByText('/updated-plan', { exact: true }).waitFor({ state: 'detached', timeout: 5_000 })
       liveEvidence.push({
         event: 'private-after-30s-browser-timers',
         elapsedMs: performance.now() - changedAt,
@@ -500,7 +500,7 @@ it('offers previous-session commands in a normal new draft after recovery withou
       changedAt = performance.now()
       await owner.json(`tasks/${removable.sessionId}`, { method: 'DELETE' })
       await expect.poll(async () => (await owner.json<AppSnapshot>('snapshot')).tasks.length).toBe(2)
-      await list.getByText('发送第一条消息后，可查看 Harness 返回的命令', { exact: true }).waitFor({ timeout: 5_000 })
+      await list.getByText('/updated-plan', { exact: true }).waitFor({ state: 'detached', timeout: 5_000 })
       liveEvidence.push({ event: 'delete', elapsedMs: performance.now() - changedAt, reads, starts: await starts() })
       expect(await list.getByText('/updated-plan', { exact: true }).count()).toBe(0)
       expect(await promptValue(input)).toBe('/')
