@@ -337,6 +337,7 @@ describe('going between the places', () => {
       space: 'agents' as const,
       goSpace: () => {},
       waits: { code: false, agents: false },
+      chatUnread: { count: 0 },
       route: { entry },
     })
     expect(shellSpaces(shell('apps') as never)?.space).toBeNull()

@@ -60,8 +60,8 @@ import { addressable, OVERVIEW_ROWS, rosterRows, waitingTopic, type RosterRow, t
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import {
-  activeChatReplyAt,
   buildUnifiedChats,
+  countsUnread,
   formatImTime,
   serverPinsMap,
   sortUnifiedFeed,
@@ -70,6 +70,7 @@ import {
   useUnifiedPins,
   useUnifiedPinsCollapsed,
   useUnifiedSeen,
+  type SeenMarks,
   type UnifiedChatItem,
 } from './unifiedFeed.ts'
 import { rosterSearchTerm, useRosterKeys } from './useRosterKeys.ts'
@@ -343,7 +344,7 @@ interface UnifiedAgentRowProps {
   activeTasksNode?: ReactNode
   sources?: ExternalGroup[] | undefined
   sourceId?: string | undefined
-  seen?: ReturnType<typeof useUnifiedSeen> | undefined
+  seen?: SeenMarks | undefined
   onOpenTopic: (id: string) => void
   onOpenAgent: (row: RosterRow, continuing?: TaskSummary) => void
   onOpenHome: (agentId: string) => void
@@ -437,7 +438,11 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
   const unread = item.unread && <span className="unified-im-unread" aria-hidden="true" />
 
   return (
-    <li className="agent-row unified-im-item" data-current={selected ? '' : undefined} data-resume={resuming ? '' : undefined}>
+    <li
+      className="agent-row unified-im-item"
+      data-current={selected ? '' : undefined}
+      data-unread={countsUnread(item) ? '' : undefined}
+      data-resume={resuming ? '' : undefined}>
       <button
         type="button"
         className="space-agent unified-im-row"
@@ -702,6 +707,7 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
     <li
       className="agent-row agent-room-nav-item unified-im-item"
       data-current={current ? '' : undefined}
+      data-unread={countsUnread(item) ? '' : undefined}
       data-renaming={renaming ? '' : undefined}>
       {renaming ? (
         <div
@@ -912,16 +918,8 @@ export function AgentsSpaceList({
   const [pinsFolded, togglePinsFolded] = useUnifiedPinsCollapsed(snapshot.host?.hostId, snapshot.device.id)
   const [pinOrder, savePinOrder] = useUnifiedPinOrder(snapshot.host?.hostId)
 
-  // Single O(A + R) pass: O(1) active reply timestamp drives `useUnifiedSeen`, then `buildUnifiedChats` runs ONCE.
-  // Gate read-cursor advancement on `shell.appFocused` so background replies & `@` mentions stay unread until focused.
-  const fixed = activeAgentId ? snapshot.agentChats?.[activeAgentId] : undefined
-  const readingKey =
-    shell.appFocused && (activeRoomId || (sourceId && fixed?.state === 'ready' && fixed.sessionId === sourceId)) ? activeKey : undefined
-  const activeReplyAt = useMemo(
-    () => activeChatReplyAt(snapshot, rooms, readingKey),
-    [snapshot.agentChats, snapshot.customAgents, snapshot.generalAgent, rooms, readingKey],
-  )
-  const seenState = useUnifiedSeen(snapshot.host?.hostId, readingKey, activeReplyAt)
+  // The shell owns the read marks (`useChatUnread`), so this list and the number on the way to it cannot disagree.
+  const { seen: seenState, readingKey } = shell.chatUnread
   // The other computers' Agents are listed by the window's own list only: a computer on stage lists its own.
   const localDesktop = !page && !shell.layer && !locked && shell.desktopComputers !== undefined && !currentShell()?.remote
   const focus = localDesktop ? shell.computerFocus : undefined

@@ -387,9 +387,10 @@ export function AppShell({
             onSpace: shell.setLens,
             lens: true as const,
             waits: { code: shell.waits.code, agents: shell.waits.agents },
+            unread: shell.chatUnread.count,
           }
         : undefined,
-    [hasAgents, lens, shell.setLens, shell.waits.code, shell.waits.agents],
+    [hasAgents, lens, shell.setLens, shell.waits.code, shell.waits.agents, shell.chatUnread.count],
   )
   const openInbox = useStableCallback(() => shell.visitInbox())
   const openGlobalBoard = useStableCallback(() => shell.openBoard())

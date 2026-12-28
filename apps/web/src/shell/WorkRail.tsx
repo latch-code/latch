@@ -12,7 +12,7 @@ import type { Space } from '../sessions.ts'
 import { SHELL_COPY } from './copy.ts'
 import { BoardGlyph, ColleagueChatsGlyph, ProjectWorkspaceGlyph } from './railGlyphs.tsx'
 import { SidebarMore, type SidebarExtraAction, type SidebarMoreHandle } from './SidebarMore.tsx'
-import { type SidebarLinks, WAITS_TITLE, WORK_NAV } from './SpaceNav.tsx'
+import { indicatorTip, type SidebarLinks, spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
 import { useWorkHistory } from './WorkHistory.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -121,16 +121,19 @@ export function WorkRail({
   const spaceButton = (space: Space) => {
     const active = (preview.peek ?? sidebarLens) === space
     const solid = active && !(sidebarCollapsed && inboxActive && !preview.peek)
-    const waiting = !active && Boolean(waits[space])
+    const indicator = spaceIndicator(space, { waiting: waits[space], unread: shell.chatUnread.count, current: active })
     const glyph = space === 'code' ? ProjectWorkspaceGlyph : ColleagueChatsGlyph
     return (
-      <Tooltip key={space} side="right" content={preview.peek ? undefined : waiting ? WAITS_TITLE[space] : WORK_NAV[space]}>
+      <Tooltip
+        key={space}
+        side="right"
+        content={preview.peek ? undefined : indicator ? indicatorTip(WORK_NAV[space], indicator) : WORK_NAV[space]}>
         <button
           type="button"
           role="radio"
           aria-checked={active}
           aria-label={WORK_NAV[space]}
-          aria-description={waiting ? WAITS_TITLE[space] : undefined}
+          aria-description={indicator?.words}
           tabIndex={active ? 0 : -1}
           className="rail-space"
           onPointerEnter={e => preview.hover(e, space)}
@@ -147,7 +150,7 @@ export function WorkRail({
           }}>
           <Icon icon={glyph} size={20} solid={solid} />
           <span className="sr-only">{WORK_NAV[space]}</span>
-          {waiting && <i className="space-dot" aria-hidden />}
+          {indicator && <SpaceMark indicator={indicator} />}
         </button>
       </Tooltip>
     )

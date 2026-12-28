@@ -262,13 +262,27 @@
   background: var(--ink);
   border-radius: 0 var(--r-full) var(--r-full) 0;
 }
+/* Marks are placed from the button's centre, so they keep to the glyph's corner at each hit size. */
 .rail-space .space-dot {
   position: absolute;
-  inset: var(--sp-6) var(--sp-6) auto auto;
+  inset: calc(50% - 12px) calc(50% - 12px) auto auto;
 }
+/*
+ * Inside the button at every size: past it a shut sidebar's stage frame covers the rail, and the command group clips.
+ * The ring is the surface under the pill, so it reads as cut out of the glyph.
+ */
+.rail-space > .space-unread,
 .rail-place > .rail-count {
+  --surface: var(--sidebar);
   position: absolute;
-  inset: calc(-1 * var(--sp-2)) calc(-1 * var(--sp-4)) auto auto;
+  inset: max(0px, calc(50% - 18px)) max(1px, calc(50% - 16px)) auto auto;
+  box-shadow: 0 0 0 2px var(--surface);
+  /* The glyph meets only its left and lower sides; the rest of the ring would show past a selected button. */
+  clip-path: inset(0 -1px -2px -2px);
+}
+.rail-space[aria-checked='true'] > .space-unread,
+.rail-place[aria-pressed='true'] > .rail-count {
+  --surface: var(--raised);
 }
 .rail-count {
   display: grid;
@@ -277,18 +291,20 @@
   min-width: 16px;
   height: 16px;
   border-radius: var(--r-full);
-  color: var(--amber);
-  border: 1px solid var(--amber-line);
-  background: var(--raised);
-  box-shadow: 0 0 0 2px var(--sidebar);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+  color: var(--canvas);
+  background: var(--amber);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 .v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true'] {
   background: transparent;
   box-shadow: none;
   color: var(--ink-2);
+}
+.v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true'] > .space-unread {
+  --surface: var(--sidebar);
 }
 .v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true']::before {
   display: none;
@@ -515,13 +531,6 @@
   }
 }
 
-.work-rail .ui-icon-button-badge:has(.rail-count) {
-  top: 0;
-  right: 0;
-  background: transparent;
-  box-shadow: none;
-  padding: 0;
-}
 .v3-frame .pl-strip > .ui-button {
   display: none;
 }

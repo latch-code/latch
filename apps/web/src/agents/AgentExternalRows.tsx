@@ -4,7 +4,7 @@ import { MessagesSquare, MessageSquare } from 'lucide-react'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import type { ExternalGroup } from './externalNavigation.ts'
-import type { useUnifiedSeen } from './unifiedFeed.ts'
+import type { SeenMarks } from './unifiedFeed.ts'
 
 const COPY = defineCopy(
   {
@@ -37,7 +37,7 @@ export const AgentExternalRows = memo(function AgentExternalRows({
 }: {
   groups: ExternalGroup[]
   selectedId?: string | undefined
-  seen: ReturnType<typeof useUnifiedSeen>
+  seen: SeenMarks
   onOpen: (id: string) => void
 }) {
   useLocale()

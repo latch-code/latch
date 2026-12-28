@@ -1267,6 +1267,36 @@
   border-radius: var(--r-full);
   background: var(--amber);
 }
+/* The number of unread chats, in ink; amber while the place also waits. Its digits are the canvas in both themes. */
+.space-unread {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-full);
+  background: var(--ink);
+  color: var(--canvas);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.space-unread[data-waits] {
+  background: var(--amber);
+}
+/*
+ * On an icon button the badge's own pill of the surface is its ring. In the title row the number keeps inside the
+ * button's corner; on the tablet rail it rides the corner in line with the counts above and below it.
+ */
+.ui-icon-button-badge:has(> .space-unread) {
+  padding: 0;
+}
+.space-buttons .ui-icon-button-badge:has(> .space-unread) {
+  top: calc(50% - var(--icon-button-size) / 2);
+  right: calc(50% - var(--icon-button-size) / 2);
+}
 /* Shut, the title row keeps the two places as icon buttons; the dot rides the glyph's corner. */
 .space-buttons {
   display: inline-flex;

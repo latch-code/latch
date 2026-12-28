@@ -392,7 +392,7 @@ describe('Sidebar memoization and minute-clock isolation', () => {
             connection: 'connected',
             onRefresh: noop,
             sessionMenu: () => [],
-            spaces: { space, onSpace: noop, waits: { code: false, agents: false } },
+            spaces: { space, onSpace: noop, waits: { code: false, agents: false }, unread: 0 },
             agents: { primary: null, list: createElement('p', { className: 'chats' }, chats) },
             computersView: { computers: [{ hostId: 'h_other', name: 'B', local: false, state: 'online', generation }] },
           }),

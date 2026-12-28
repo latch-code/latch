@@ -104,6 +104,7 @@ import {
 } from './spaces.ts'
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
+import { useChatUnread } from '../agents/chatUnread.ts'
 import { conversationRows, useExternalNavigation } from '../agents/externalNavigation.ts'
 import { evictAgentData } from '../agents/useAgentData.ts'
 import { prefetchAgentRoom } from '../agents/rooms/roomsModel.ts'
@@ -1691,6 +1692,13 @@ export function useShellLayout({
     leave: () => {
       drawer.setOpen(false)
     },
+  })
+  const chatUnread = useChatUnread({
+    snapshot,
+    sessionId: sessionInFront ? selectedId : null,
+    roomId: visibleRoomId,
+    focused: appFocused,
+    readAll: session.readAllChats,
   })
   const space = remoteStageActive ? (computers.position?.space ?? 'code') : localSpace
   // Explicit navigation follows the destination. Browsing the other list leaves the stage, draft and stream alone.
@@ -4958,6 +4966,7 @@ export function useShellLayout({
     focusComputer,
     computerFocus,
     waits,
+    chatUnread,
     delegate,
     titleSlot,
     setTitleSlot,

@@ -22,7 +22,7 @@ import { defineCopy } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
-import { formatImTime, UNIFIED_COPY, type UnifiedChatItem } from './unifiedFeed.ts'
+import { countsUnread, formatImTime, UNIFIED_COPY, type UnifiedChatItem } from './unifiedFeed.ts'
 
 const COPY = defineCopy(
   {
@@ -272,7 +272,11 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
     : []
 
   return (
-    <li className="agent-row unified-im-item" data-current={active ? '' : undefined} data-stale={live ? undefined : ''}>
+    <li
+      className="agent-row unified-im-item"
+      data-current={active ? '' : undefined}
+      data-unread={countsUnread(item) ? '' : undefined}
+      data-stale={live ? undefined : ''}>
       <button
         type="button"
         className="space-agent unified-im-row"
