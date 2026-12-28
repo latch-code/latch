@@ -19,7 +19,8 @@ import {
   SegmentedControl,
   TrashGlyph,
 } from '@latch-code/ui'
-import { ListTodo, StickyNote, Store } from 'lucide-react'
+import { ListTodo, StickyNote } from 'lucide-react'
+import { MarketGlyph } from '../shell/railGlyphs.tsx'
 import { SHELL_COPY } from '../shell/copy.ts'
 import type { SendingMessage } from '../core/sendingMessage.ts'
 import { useHostNow, useTicker } from '../core/hostClock.ts'
@@ -812,7 +813,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
             <AllFilters options={options} filters={filters} onFilters={setFilters} />
             {savedFilters}
             {shell.canBrowseMarketplace && (
-              <IconButton label={SHELL_COPY.marketplace} icon={Store} data-marketplace-nav="" onClick={shell.openMarketplace} />
+              <IconButton label={SHELL_COPY.marketplace} icon={MarketGlyph} data-marketplace-nav="" onClick={shell.openMarketplace} />
             )}
             <span className="work-board-phone-todo">
               {phoneGroup === 'todo' && startAll}

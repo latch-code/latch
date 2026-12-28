@@ -10,6 +10,7 @@ import {
   BlockedGlyph,
   Button,
   ChevronDownGlyph,
+  ChevronRightGlyph,
   ChevronUpGlyph,
   CodeGlyph,
   Count,
@@ -39,6 +40,7 @@ import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import { forgetRoomDraft } from '../core/roomDrafts.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { SHELL_COPY } from '../shell/copy.ts'
 import { agentPageTarget } from '../shell/routes.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentExternalRows } from './AgentExternalRows.tsx'
@@ -1192,7 +1194,15 @@ export function AgentsSpaceList({
   const writableRemotes = remoteComputers.filter(c => (!focus || c.hostId === focus) && c.state === 'online' && c.canRun && !!c.agents)
   const showUnifiedPlusMenu =
     localDesktop && !focus && remoteComputers.length > 0 && (showNewRoomBtn || canWrite || writableRemotes.length > 0)
-  const empty = !page && !locked && orderedFeed.length === 0 && !showUnifiedPlusMenu && snapshot.customAgents !== undefined
+  // Beside the page the heading is the way to 全部对话; a phone's root page has its own row for it.
+  const allChats = !page && !locked
+  const empty =
+    allChats
+    && orderedFeed.length === 0
+    && !showUnifiedPlusMenu
+    && snapshot.customAgents !== undefined
+    // A deleted Agent leaves its conversations, which only 全部对话 lists.
+    && !snapshot.tasks.some(task => topicOwner(task) !== undefined)
   const agentMapForFeed = useMemo(() => listedAgentMap(snapshot), [snapshot])
   const scope =
     page && shell.phone && !locked && localAccess.scopes.has('view') && snapshot.customAgents !== undefined
@@ -1271,8 +1281,21 @@ export function AgentsSpaceList({
       {!empty && (
         <section className="space-group unified-chats-section" aria-label={UNIFIED_COPY.chats}>
           {(!page || showNewRoomBtn || showUnifiedPlusMenu || inlineSearch || extra > 0) && (
-            <div className="space-head unified-chats-head" data-search={inlineSearch ? '' : undefined}>
-              {inlineSearch ? finder : <span>{UNIFIED_COPY.chats}</span>}
+            <div className={allChats ? 'sidebar-group-label' : 'space-head unified-chats-head'} data-search={inlineSearch ? '' : undefined}>
+              {allChats ? (
+                <button
+                  type="button"
+                  className="project-browser-link"
+                  aria-label={SHELL_COPY.allChats}
+                  title={SHELL_COPY.allChats}
+                  onClick={() => shell.openAgentTopics()}>
+                  {UNIFIED_COPY.chats} <ChevronRightGlyph size={12} aria-hidden="true" />
+                </button>
+              ) : inlineSearch ? (
+                finder
+              ) : (
+                <span>{UNIFIED_COPY.chats}</span>
+              )}
               {extra > 0 && (
                 <Button
                   className="agent-recent-chats"

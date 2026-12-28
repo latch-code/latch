@@ -996,6 +996,32 @@ describe('what the rows draw', () => {
     expect(html).not.toContain('agent-row')
   })
 
+  it('opens 全部对话 from its heading beside the page, also where only a deleted Agent’s conversations are left', async () => {
+    const openAgentTopics = vi.fn()
+    const mount = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(mount)
+    const door = () => mount.querySelector<HTMLButtonElement>('.sidebar-group-label > button[aria-label="全部对话"]')
+    const draw = (extra: object, page = false) =>
+      act(async () => root.render(createElement(AgentsSpaceList, { shell: shell({ openAgentTopics, ...extra }), page })))
+    try {
+      await draw({})
+      expect(door()?.textContent?.trim()).toBe('对话')
+      expect(mount.querySelector('section[aria-label="对话"]')).not.toBeNull()
+      await act(async () => door()!.click())
+      expect(openAgentTopics.mock.calls).toEqual([[]])
+      const device = { id: 'd1', dataScope: 'all' }
+      await draw({ snapshot: { ...snapshot([topic('old', 'gone', 3)], []), device } })
+      expect(door()).not.toBeNull()
+      await draw({ snapshot: { ...snapshot([], []), device } })
+      expect(door()).toBeNull()
+      await draw({}, true)
+      expect(door()).toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      mount.remove()
+    }
+  })
+
   it('finds the Agent in view from the open topic or the new topic, and none on the 总览 or under Code’s start screen', () => {
     const base = shell()
     expect(currentAgent(base)).toBe('man')
@@ -1030,54 +1056,55 @@ describe('总览 in the navigation', () => {
     expect(calls).toEqual(['agents'])
   })
 
-  it('keeps every destination under 更多 by default, with the open one marked, and honors a device’s own pins', () => {
-    const openAgentSchedules = () => {}
-    const openMarketplace = () => {}
-    const openSettings = () => {}
-    const openAgentTopics = () => {}
-    const base = {
-      snapshot: { device: { dataScope: 'all' } },
-      entries: ['sessions', 'agents', 'settings'] as ShellState['entries'],
-      catalog: { features: { automations: true, teamPresets: true } },
-      canBrowseMarketplace: true,
-      openMarketplace,
-      openAgentSchedules,
-      openSettings,
-      openAgentTopics,
-    }
-    const inCode = shellSidebarLinks({ ...shell('code', { entry: 'sessions' }), ...base } as never)
-    expect(inCode.overview).toBeUndefined()
-    expect(inCode.nav.pinned).toEqual([])
-    expect(inCode.nav.overflow.map(item => item.id)).toEqual(['marketplace', 'schedules', 'teams'])
-    expect(inCode.nav.custom).toBe(false)
-    const tools = (links: typeof inCode) => {
+  const offered = {
+    snapshot: { device: { dataScope: 'all' } },
+    entries: ['sessions', 'agents', 'settings'] as ShellState['entries'],
+    catalog: { features: { automations: true, teamPresets: true } },
+    canBrowseMarketplace: true,
+    openMarketplace: () => calls.push('marketplace'),
+    openAgentSchedules: () => calls.push('schedules'),
+  }
+
+  it('offers 定时任务 and 插件市场 from either list, each only where the Host and the device have it', () => {
+    const places = (extra: object, space: 'code' | 'agents' = 'code', route: ShellState['route'] = { entry: 'sessions' }) =>
+      shellSidebarLinks({ ...shell(space, route), ...offered, ...extra } as never).places
+    const ids = (extra: object) => places(extra).map(place => place.id)
+    const current = (extra: object, route: ShellState['route']) =>
+      places(extra, 'agents', route)
+        .filter(place => place.active)
+        .map(place => place.id)
+    expect(ids({})).toEqual(['schedules', 'marketplace'])
+    expect(places({}, 'agents').map(place => place.id)).toEqual(['schedules', 'marketplace'])
+    expect(ids({ canBrowseMarketplace: false })).toEqual(['schedules'])
+    expect(ids({ catalog: { features: {} } })).toEqual(['marketplace'])
+    expect(ids({ catalog: undefined })).toEqual(['marketplace'])
+    expect(ids({ entries: ['sessions'] })).toEqual(['marketplace'])
+
+    const schedules: ShellState['route'] = { entry: 'agents', schedules: true }
+    expect(current({}, schedules)).toEqual(['schedules'])
+    expect(current({ marketplace: 'open' }, schedules)).toEqual(['marketplace'])
+    expect(current({ remoteStageActive: true }, schedules)).toEqual([])
+    expect(current({}, { entry: 'agents' })).toEqual([])
+
+    calls.length = 0
+    for (const place of places({})) place.open()
+    expect(calls).toEqual(['schedules', 'marketplace'])
+  })
+
+  it('writes the two pages as rows only where no rail stands beside the list', () => {
+    const links = (space: 'code' | 'agents') => shellSidebarLinks({ ...shell(space, { entry: 'agents' }), ...offered } as never)
+    const rows = (space: 'code' | 'agents', extra: object = {}) => {
       const view = document.createElement('div')
-      view.innerHTML = renderToStaticMarkup(createElement(SidebarTools, { links, hasSpaces: true, primary: null }))
-      return view.firstElementChild!
+      view.innerHTML = renderToStaticMarkup(createElement(SidebarTools, { links: links(space), hasSpaces: true, primary: null, ...extra }))
+      return [...view.querySelectorAll('button')].map(row => row.textContent)
     }
-    // With nothing beside it, 更多 is a whole row, and closing 插件市场 returns the focus to it.
-    expect([...tools(inCode).querySelectorAll('.sidebar-nav-row')].map(row => row.getAttribute('aria-label'))).toEqual(['更多'])
-    expect(tools(inCode).hasAttribute('data-bare')).toBe(true)
-    expect(tools(inCode).querySelector('.sidebar-more-trigger')?.hasAttribute('data-marketplace-nav')).toBe(true)
-
-    const inAgents = shellSidebarLinks({ ...shell('agents', { entry: 'agents', schedules: true }), ...base } as never)
-    expect(inAgents.overview?.active).toBe(false)
-    expect(inAgents.nav.pinned).toEqual([])
-    expect(inAgents.nav.overflow.map(item => item.id)).toEqual(['schedules', 'marketplace', 'teams', 'topics'])
-    expect(inAgents.nav.overflow.filter(item => item.active).map(item => item.id)).toEqual(['schedules'])
-    expect(tools(inAgents).hasAttribute('data-bare')).toBe(false)
-    expect(tools(inAgents).querySelector('.sidebar-more-trigger')?.getAttribute('aria-current')).toBe('page')
-
-    const customized = shellSidebarLinks({
-      ...shell('agents', { entry: 'agents' }),
-      ...base,
-      marketplace: true,
-      preferences: { sidebarNav: { agents: ['marketplace', 'schedules'] } },
-    } as never)
-    expect(customized.nav.pinned.map(item => item.id)).toEqual(['marketplace', 'schedules'])
-    expect(customized.nav.pinned[0]?.active).toBe(true)
-    expect(customized.nav.overflow.map(item => item.id)).toEqual(['teams', 'topics'])
-    expect(customized.nav.custom).toBe(true)
+    expect(rows('code')).toEqual(['定时任务', '插件市场'])
+    expect(rows('agents')).toEqual(['总览', '定时任务', '插件市场'])
+    // The desktop rail and the tablet's hold both pages.
+    for (const beside of [{ railList: true }, { drawer: true }]) {
+      expect(rows('code', beside)).toEqual([])
+      expect(rows('agents', beside)).toEqual(['总览'])
+    }
   })
 })
 

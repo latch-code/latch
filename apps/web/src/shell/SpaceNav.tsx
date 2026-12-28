@@ -2,10 +2,11 @@ import { useApi } from '../core/hostScope.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { defineCopy, plural, useLocale } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { HistoryGlyph, InboxGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
-import { Store, UserRoundPlus, UsersRound, Settings } from 'lucide-react'
-import { BoardGlyph } from './railGlyphs.tsx'
-import { useRef, type ReactNode, type RefObject } from 'react'
+import { InboxGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
+import { UserRoundPlus, Settings } from 'lucide-react'
+import { BoardGlyph, MarketGlyph } from './railGlyphs.tsx'
+import { railLit, type RailPlace } from './railLit.ts'
+import type { ReactNode } from 'react'
 import type { AppSnapshot } from '@latch-code/protocol'
 import {
   Button,
@@ -22,10 +23,10 @@ import {
   SettingsGlyph,
   NewSessionGlyph,
   CloseGlyph,
+  type IconComponent,
 } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { listOffersNewAgent } from '../agents/createEntry.ts'
-import { readsAgents } from '../agents/model.ts'
 import { useComputers } from '../core/computers.ts'
 import { deviceAccess } from '../core/permissions.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
@@ -36,8 +37,6 @@ import type { Space } from '../sessions.ts'
 import { shortcutButtonKeys, shortcutKeys } from '../workbenchShortcuts.ts'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { useCutText } from '../components/MiddleEllipsis.tsx'
-import { SidebarMore, type SidebarMoreHandle } from './SidebarMore.tsx'
-import { resolveSidebarNav, type SidebarNavItem } from './sidebarNav.ts'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 
@@ -425,7 +424,10 @@ export function NavTop({
   )
 }
 
-/** Keep list-specific destinations together with readable labels, outside the scrollable results. */
+/**
+ * The list's own row (总览 and 新建 Agent), then a row for each page that has no button beside this sidebar: the desktop
+ * rail and the tablet's hold those pages, so over a rail's list and in the tablet's drawer there are none.
+ */
 export function SidebarTools({
   railList = false,
   links,
@@ -434,7 +436,6 @@ export function SidebarTools({
   drawer,
   onClose,
   search,
-  externalMoreRef,
 }: {
   links: SidebarLinks | undefined
   hasSpaces: boolean
@@ -442,47 +443,16 @@ export function SidebarTools({
   drawer?: boolean
   onClose?: (() => void) | undefined
   search?: ReactNode
-  /** Drawn at the head of `.sidebar-body` beside the desktop rail (`More` lives on the rail itself). */
+  /** Drawn at the head of `.sidebar-body` beside the desktop rail. */
   railList?: boolean
-  externalMoreRef?: RefObject<SidebarMoreHandle | null> | undefined
 }) {
   useLocale()
-  const { overview, nav } = links ?? {}
-  const ownMoreRef = useRef<SidebarMoreHandle>(null)
-  const moreRef = externalMoreRef ?? ownMoreRef
+  const { overview, places = [] } = links ?? {}
   const compact = !search
-  const pinned = nav?.pinned ?? []
-  if (railList && !overview && pinned.length === 0) return null
-  if (compact && !railList && !overview && !nav?.available.length) return null
-  const renderPins = () =>
-    pinned.map(item => (
-      <Button
-        key={item.id}
-        variant="ghost"
-        className="sidebar-nav-row"
-        aria-current={item.active ? 'page' : undefined}
-        aria-label={item.label}
-        data-marketplace-nav={item.marketplace ? '' : undefined}
-        onClick={item.onSelect}
-        onContextMenu={event => {
-          event.preventDefault()
-          moreRef.current?.openCustomize(item.id)
-        }}
-        onKeyDown={event => {
-          if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
-          event.preventDefault()
-          moreRef.current?.openCustomize(item.id)
-        }}>
-        <Icon icon={item.icon} size={16} />
-        <span>{item.label}</span>
-      </Button>
-    ))
+  const rows = railList || (compact && drawer) ? [] : places
+  if (compact && !overview && rows.length === 0) return null
   return (
-    <div
-      className={compact ? (railList ? 'sidebar-quick sidebar-space-tools' : 'sidebar-quick') : 'sidebar-normal'}
-      data-custom={compact && pinned.length > 1 ? '' : undefined}
-      // 更多 is alone on its line in the Code list, so it reads as a row with its name, not as a stray icon.
-      data-bare={compact && !railList && !overview && pinned.length === 0 ? '' : undefined}>
+    <div className={compact ? (railList ? 'sidebar-quick sidebar-space-tools' : 'sidebar-quick') : 'sidebar-normal'}>
       {overview ? (
         <div className="sidebar-nav-line sidebar-agent-actions">
           <Button
@@ -495,7 +465,7 @@ export function SidebarTools({
             <Icon icon={OverviewGlyph} size={16} />
             <span>{SHELL_COPY.overview}</span>
           </Button>
-          {(!compact || railList || pinned.length > 1) && primary}
+          {primary}
         </div>
       ) : compact ? null : (
         <div className="sidebar-nav-line">
@@ -504,19 +474,18 @@ export function SidebarTools({
         </div>
       )}
       {search}
-      {railList ? (
-        pinned.length > 0 && (
-          <div className="sidebar-space-pins" data-grid={pinned.length > 1 ? '' : undefined}>
-            {renderPins()}
-          </div>
-        )
-      ) : (
-        <>
-          {renderPins()}
-          {compact && pinned.length <= 1 && overview && primary}
-          {nav && nav.available.length > 0 && <SidebarMore ref={ownMoreRef} nav={nav} showSpaceName={hasSpaces} />}
-        </>
-      )}
+      {rows.map(place => (
+        <Button
+          key={place.id}
+          variant="ghost"
+          className="sidebar-nav-row"
+          aria-current={place.active ? 'page' : undefined}
+          data-marketplace-nav={place.id === 'marketplace' ? '' : undefined}
+          onClick={place.open}>
+          <Icon icon={place.icon} size={16} />
+          <span>{place.label}</span>
+        </Button>
+      ))}
     </div>
   )
 }
@@ -676,9 +645,65 @@ export function shellOverview(
   }
 }
 
-/**
- * Each list has its own shortcuts. Reordering them must not move the list switch.
- */
+export interface ShellPlace {
+  id: 'schedules' | 'marketplace'
+  label: string
+  icon: IconComponent
+  active: boolean
+  open: () => void
+}
+
+/** 定时任务 and 插件市场, each where the Host and this device offer it: the rails' buttons, or rows where no rail stands. */
+export function shellPlaces(
+  shell: Pick<
+    ShellState,
+    'entries' | 'catalog' | 'route' | 'marketplace' | 'canBrowseMarketplace' | 'openAgentSchedules' | 'openMarketplace'
+  > & { remoteStageActive?: boolean },
+): ShellPlace[] {
+  const { route } = shell
+  const places: ShellPlace[] = []
+  if (shell.entries.includes('agents') && shell.catalog?.features?.automations)
+    places.push({
+      id: 'schedules',
+      label: SHELL_COPY.schedules,
+      icon: ScheduleGlyph,
+      active: !shell.marketplace && !shell.remoteStageActive && route.entry === 'agents' && route.schedules === true,
+      open: shell.openAgentSchedules,
+    })
+  if (shell.canBrowseMarketplace)
+    places.push({
+      id: 'marketplace',
+      label: SHELL_COPY.marketplace,
+      icon: MarketGlyph,
+      active: Boolean(shell.marketplace),
+      open: shell.openMarketplace,
+    })
+  return places
+}
+
+/** The one lit button of a rail in this shell; `peek` is a list shown over the column for the moment. */
+export function shellRailLit(
+  shell: Pick<ShellState, 'board' | 'marketplace' | 'route' | 'remoteStageActive' | 'position' | 'sidebarLens'>,
+  places: ShellPlace[],
+  peek?: Space,
+): RailPlace {
+  const { route } = shell
+  return railLit({
+    board: shell.board,
+    marketplace: !!shell.marketplace,
+    inbox: !!route.inbox,
+    schedules: route.entry === 'agents' && route.schedules === true,
+    remote: shell.remoteStageActive ? { inbox: !!shell.position?.inbox } : undefined,
+    offered: {
+      schedules: places.some(place => place.id === 'schedules'),
+      marketplace: places.some(place => place.id === 'marketplace'),
+    },
+    lens: shell.sidebarLens,
+    peek,
+  })
+}
+
+/** What stands over a list: 总览 in 我的 Agent's own (`lens` where the column shows another list than the stage's), and the pages. */
 export function shellSidebarLinks(shell: ShellState, lens?: Space) {
   const overview = lens
     ? lens === 'agents'
@@ -692,58 +717,7 @@ export function shellSidebarLinks(shell: ShellState, lens?: Space) {
         })
       : undefined
     : shellOverview(shell)
-  const space: Space = overview ? 'agents' : 'code'
-  const features = shell.catalog?.features
-  const marketplace: SidebarNavItem | undefined = shell.canBrowseMarketplace
-    ? {
-        id: 'marketplace',
-        label: SHELL_COPY.marketplace,
-        icon: Store,
-        active: Boolean(shell.marketplace),
-        onSelect: shell.openMarketplace,
-        marketplace: true,
-      }
-    : undefined
-  const schedules: SidebarNavItem | undefined =
-    shell.entries.includes('agents') && features?.automations
-      ? {
-          id: 'schedules',
-          label: SHELL_COPY.schedules,
-          icon: ScheduleGlyph,
-          active: !shell.marketplace && shell.route.entry === 'agents' && shell.route.schedules === true,
-          onSelect: shell.openAgentSchedules,
-        }
-      : undefined
-  const teams: SidebarNavItem | undefined =
-    features?.teamPresets && shell.entries.includes('settings')
-      ? {
-          id: 'teams',
-          label: SHELL_COPY.teamPresets,
-          icon: shell.workbenchRail ? UsersRound : AgentsGlyph,
-          active: !shell.marketplace && shell.settings?.section === 'teams',
-          onSelect: () => {
-            shell.openSettings('teams')
-          },
-        }
-      : undefined
-  const topics: SidebarNavItem | undefined =
-    space === 'agents' && shell.snapshot && readsAgents(shell.snapshot)
-      ? {
-          id: 'topics',
-          label: SHELL_COPY.allChats,
-          icon: HistoryGlyph,
-          active: !shell.marketplace && shell.route.entry === 'agents' && shell.route.topics === true,
-          onSelect: () => {
-            shell.openAgentTopics()
-          },
-        }
-      : undefined
-  const ordered = space === 'agents' ? [schedules, marketplace, teams, topics] : [marketplace, schedules, teams]
-  const available = ordered.filter((item): item is SidebarNavItem => item !== undefined)
-  return {
-    overview,
-    nav: resolveSidebarNav(space, available, shell.preferences?.sidebarNav),
-  }
+  return { overview, places: shellPlaces(shell) }
 }
 
 export type SidebarLinks = ReturnType<typeof shellSidebarLinks>

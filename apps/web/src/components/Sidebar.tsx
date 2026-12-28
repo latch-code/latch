@@ -96,7 +96,6 @@ import {
   type SidebarLinks,
   type SpacesProps,
 } from '../shell/SpaceNav.tsx'
-import type { SidebarMoreHandle } from '../shell/SidebarMore.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useProjectReorder, type ProjectReorder } from './useProjectReorder.ts'
@@ -963,7 +962,6 @@ export function SidebarFoot({
 
 export const Sidebar = memo(function Sidebar({
   workbenchRail = false,
-  railMoreRef,
   snapshot,
   archiveBatch,
   archiveUndo,
@@ -1013,7 +1011,6 @@ export const Sidebar = memo(function Sidebar({
 }: ProjectNavigationActions
   & SidebarFootProps & {
     workbenchRail?: boolean
-    railMoreRef?: import('react').RefObject<SidebarMoreHandle | null> | undefined
     /** The computer popover in the sidebar's head (`NavTop`'s `computer`). */
     computerChip?: ((computers: ComputersView | undefined) => ReactNode) | undefined
     /** SSH tools put aside, each a way back to them. */
@@ -1092,15 +1089,7 @@ export const Sidebar = memo(function Sidebar({
         links={links}
         computerAtFoot={computerAtFoot}
       />
-      {work && workbenchRail && (
-        <SidebarTools
-          railList
-          links={links}
-          hasSpaces={!!spaces}
-          primary={inAgents ? agents.primary : null}
-          externalMoreRef={railMoreRef}
-        />
-      )}
+      {work && workbenchRail && <SidebarTools railList links={links} hasSpaces={!!spaces} primary={inAgents ? agents.primary : null} />}
       {sshTools}
       <div className="sidebar-spaces">
         {agents && (
@@ -1165,7 +1154,9 @@ export const Sidebar = memo(function Sidebar({
         </div>
       </div>
       {computerFeedback && <div className="computer-feedback-foot">{computerFeedback}</div>}
-      {work && !workbenchRail && <SidebarTools links={links} hasSpaces={!!spaces} primary={inAgents ? agents.primary : null} />}
+      {work && !workbenchRail && (
+        <SidebarTools links={links} hasSpaces={!!spaces} drawer={drawer} primary={inAgents ? agents.primary : null} />
+      )}
       {!workbenchRail && <SidebarFoot {...foot} connection={connection} />}
     </div>
   )

@@ -66,3 +66,30 @@ export const BoardGlyph = defineGlyph(
   </>,
   { plane: <Plane d={BOARD_FRAME} />, cut: <Slit d={BOARD_COLUMNS} /> },
 )
+
+const STALL_ROOF = 'M2.75 2.75 H13.25 L14.25 6.5 H1.75 Z'
+const STALL_BODY = 'M2.75 6.5 V12.25 A1 1 0 0 0 3.75 13.25 H12.25 A1 1 0 0 0 13.25 12.25 V6.5'
+
+/** 插件市场: a market stall, its awning over an open door. */
+export const MarketGlyph = defineGlyph(
+  'market',
+  <>
+    <path d={STALL_ROOF} />
+    <path d={STALL_BODY} />
+    <path d="M6.25 13.25 V9.5 H9.75 V13.25" />
+  </>,
+  {
+    plane: (
+      <>
+        <Plane d={STALL_ROOF} />
+        <Plane d={`${STALL_BODY} Z`} />
+      </>
+    ),
+    cut: (
+      <>
+        <Slit d="M2.75 6.75 H13.25" />
+        <Hole x={6.25} y={9.5} w={3.5} h={4.5} />
+      </>
+    ),
+  },
+)

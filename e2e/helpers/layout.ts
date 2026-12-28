@@ -288,19 +288,11 @@ export async function openEntry(page: Page, name: string): Promise<void> {
 }
 
 /**
- * The wide sidebar's 更多, which holds 插件市场, 定时任务, 团队编制 and 全部对话 until a device pins one beside it. It
- * carries `aria-current` while one of them is open and takes the focus back when that one closes.
+ * The wide window's way to 定时任务 or 插件市场: a button on the rail, or a row under the list in the classic layout. It
+ * carries `aria-current` while its page is open and takes the focus back when that page closes.
  */
-export const sidebarMore = (page: Page): Locator =>
-  page.locator('#session-navigation').getByRole('button', { name: '更多', exact: true }).filter({ visible: true }).first()
-
-/** Opens one of the places under the sidebar's 更多. */
-export async function openFromSidebarMore(page: Page, name: '插件市场' | '定时任务' | '团队编制' | '全部对话'): Promise<void> {
-  const menu = page.getByRole('dialog', { name: '更多', exact: true })
-  if (!(await menu.isVisible())) await sidebarMore(page).click()
-  await menu.getByRole('button', { name, exact: true }).click()
-  await menu.waitFor({ state: 'hidden' })
-}
+export const sidebarPlace = (page: Page, name: '插件市场' | '定时任务'): Locator =>
+  page.locator('#session-navigation').getByRole('button', { name, exact: true }).filter({ visible: true })
 
 /** Opens 「更多」 at the end of an Agent's 主页, unless something in it already opened it. */
 export async function openHomeMore(workbench: Locator): Promise<void> {

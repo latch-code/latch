@@ -302,60 +302,16 @@ describe('对话 or 看板 on this device', () => {
     expect(preferences.readPreferences().remoteProjectOrder).toEqual({ h2: ['p2', 'p1'] })
   })
 
-  it('validates, toggles, reorders and resets device-local sidebarNav preferences per space', async () => {
-    expect(parsePreferences(null).sidebarNav).toBeUndefined()
-    // Nothing is pinned by default, so empty arrays normalize away; unknown or cross-space IDs are dropped.
-    expect(
-      parsePreferences(
-        JSON.stringify({
-          sidebarNav: {
-            code: [],
-            agents: [],
-          },
-        }),
-      ).sidebarNav,
-    ).toBeUndefined()
-    // What was the default before stays as it is where a device saved it as its own pins.
-    expect(parsePreferences(JSON.stringify({ sidebarNav: { code: ['marketplace'] } })).sidebarNav).toEqual({ code: ['marketplace'] })
-    expect(
-      parsePreferences(
-        JSON.stringify({
-          sidebarNav: {
-            code: ['teams', 'topics', 'marketplace', 'teams', 'bogus'],
-            agents: [],
-          },
-        }),
-      ).sidebarNav,
-    ).toEqual({ code: ['teams', 'marketplace'] })
+  it('reads past the sidebar entries an older version stored, without an error or a write', async () => {
+    const stored = JSON.stringify({ theme: 'dark', sidebarNav: { code: ['marketplace', 'bogus'], agents: ['topics'] } })
+    expect(parsePreferences(stored)).toEqual(parsePreferences(JSON.stringify({ theme: 'dark' })))
 
-    const entries = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => entries.get(key) ?? null,
-      setItem: (key: string, value: string) => entries.set(key, value),
-    })
+    const setItem = vi.fn()
+    vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'latch.preferences' ? stored : null), setItem })
     vi.resetModules()
     const preferences = await import('../src/preferences.ts')
-    const sidebarNav = await import('../src/shell/sidebarNav.ts')
-
-    // Pin two destinations in 我的 Agent, reorder them, then reset back to default.
-    sidebarNav.toggleSidebarNavItem('agents', preferences.readPreferences().sidebarNav?.agents, 'schedules', true)
-    sidebarNav.toggleSidebarNavItem('agents', preferences.readPreferences().sidebarNav?.agents, 'marketplace', true)
-    expect(preferences.readPreferences().sidebarNav).toEqual({ agents: ['schedules', 'marketplace'] })
-    sidebarNav.moveSidebarNavItem(
-      'agents',
-      preferences.readPreferences().sidebarNav?.agents,
-      ['schedules', 'marketplace', 'teams'],
-      'marketplace',
-      -1,
-    )
-    expect(preferences.readPreferences().sidebarNav).toEqual({ agents: ['marketplace', 'schedules'] })
-    // Unpinning the last one is the default again, so nothing is stored for that space.
-    sidebarNav.toggleSidebarNavItem('code', preferences.readPreferences().sidebarNav?.code, 'marketplace', true)
-    expect(preferences.readPreferences().sidebarNav).toEqual({ code: ['marketplace'], agents: ['marketplace', 'schedules'] })
-    sidebarNav.toggleSidebarNavItem('code', preferences.readPreferences().sidebarNav?.code, 'marketplace', false)
-    expect(preferences.readPreferences().sidebarNav).toEqual({ agents: ['marketplace', 'schedules'] })
-    sidebarNav.resetSidebarNav('agents')
-    sidebarNav.resetSidebarNav('code')
-    expect(preferences.readPreferences().sidebarNav).toBeUndefined()
+    expect(preferences.readPreferences().theme).toBe('dark')
+    expect(preferences.readPreferences()).not.toHaveProperty('sidebarNav')
+    expect(setItem).not.toHaveBeenCalled()
   })
 })

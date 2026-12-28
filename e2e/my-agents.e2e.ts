@@ -12,12 +12,12 @@ import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import {
   closeSettings,
   noHorizontalOverflow,
-  openFromSidebarMore,
   openHomeMore,
   openSession,
   reachable,
   settleShell,
   showSidebarSpace,
+  sidebarPlace,
 } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -608,12 +608,12 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const generalMessage = page.locator('.transcript-shell').getByText('今天先做什么？', { exact: true })
     await generalMessage.waitFor()
     await page.screenshot({ path: `${OUT}/general-1440.png` })
-    // Neither list shows 定时任务 beside its rows: under 更多, it opens every Agent's schedules grouped by Agent and leaves
-    // General's chat as it was.
+    // 定时任务 is offered beside either list. It opens every Agent's schedules grouped by Agent and leaves General's chat as
+    // it was.
     await place(page, 'Code').click()
-    expect(await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
+    await sidebarPlace(page, '定时任务').waitFor()
     await place(page, '我的 Agent').click()
-    await openFromSidebarMore(page, '定时任务')
+    await sidebarPlace(page, '定时任务').click()
     const schedulePage = page.locator('.agent-all-schedules')
     await schedulePage.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()
     await expect.poll(async () => (await schedulePage.boundingBox())?.width ?? 0).toBeGreaterThan(0)

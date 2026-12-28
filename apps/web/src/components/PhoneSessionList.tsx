@@ -5,7 +5,8 @@ import { ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } from './ProjectP
 import { useDirectSessions } from './projectTree.ts'
 import { ParkedProjectDraft, ProjectChildren, ProjectGroupHeading, type ProjectNavigationActions } from './ProjectNavigation.tsx'
 import { memo, useContext, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { FolderGit2, Store, Flag, ChevronRight } from 'lucide-react'
+import { FolderGit2, Flag, ChevronRight } from 'lucide-react'
+import { MarketGlyph } from '../shell/railGlyphs.tsx'
 import { escapeSecurityText, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
 import { deviceAccess } from '../core/permissions.ts'
 import { useLocale } from '../core/i18n.ts'
@@ -534,7 +535,7 @@ export function PhoneSessionList({
         <h1>{WORK_NAV.project}</h1>
         {onBrowseProjects && <IconButton size="lg" label={COPY.browseProjects} icon={FolderGit2} onClick={onBrowseProjects} />}
         {onMarketplace && (
-          <IconButton size="lg" label={SHELL_COPY.marketplace} icon={Store} data-marketplace-nav="" onClick={onMarketplace} />
+          <IconButton size="lg" label={SHELL_COPY.marketplace} icon={MarketGlyph} data-marketplace-nav="" onClick={onMarketplace} />
         )}
         {notifications}
         <IconButton size="lg" label={COPY.create} icon={NewSessionGlyph} onClick={onNew} />

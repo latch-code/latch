@@ -1,5 +1,4 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { Store } from 'lucide-react'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import type { ComponentProps } from 'react'
 import {
@@ -24,7 +23,8 @@ import { BoardGlyph } from './railGlyphs.tsx'
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
 import type { ConnectionStatus } from '../core/useHarness.ts'
-import { indicatorTip, spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
+import type { RailPlace } from './railLit.ts'
+import { indicatorTip, shellPlaces, shellRailLit, spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
 import { BrandMark } from '../components/ui.tsx'
 import { ComputerChip, SidebarComputerTrigger } from '../components/Computers.tsx'
 import { CONNECTION_WORDS, connectionTransport } from '../core/computers.ts'
@@ -62,13 +62,17 @@ const COPY = defineCopy(
 
 /** On tablets the project tree is a drawer beside a persistent 60px navigation rail. */
 export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWaiting: number }) {
-  const { tabletRail, sidebarToggle, route, marketplace, board, drawer, inboxCount, sidebarLens } = shell
+  const { tabletRail, sidebarToggle, marketplace, board, drawer, inboxCount, sidebarLens } = shell
   const openList = (lens: 'code' | 'agents') => {
     shell.setLens(lens)
     drawer.show()
   }
   // This rail shows the number only: what waits is already counted on its inbox.
   const unread = spaceIndicator('agents', { waiting: shell.waits.agents, unread: shell.chatUnread.count, current: true })
+  const places = shellPlaces(shell)
+  // One lit button here too, by the rail's rule; the open drawer covers the stage, so its list is what is on show.
+  const at = drawer.open ? sidebarLens : shellRailLit(shell, places)
+  const lit = (place: RailPlace) => (at === place ? '' : undefined)
   return (
     // Under a page the rail's column is the page's own list: nothing here is in the focus order then.
     <nav
@@ -83,7 +87,8 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         icon={InboxGlyph}
         tipSide="right"
         label={WORK_NAV.inbox}
-        pressed={!!route.inbox}
+        aria-current={at === 'inbox' ? 'page' : undefined}
+        data-lit={lit('inbox')}
         badge={inboxCount ? <Count tone="warn" value={inboxCount} /> : undefined}
         onClick={() => shell.visitInbox()}
       />
@@ -95,6 +100,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         icon={PanelLeftGlyph}
         aria-controls="session-navigation"
         aria-expanded={drawer.open && sidebarLens === 'code'}
+        data-lit={lit('code')}
         onClick={() => openList('code')}
       />
       {shell.entries.includes('agents') && (
@@ -105,6 +111,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
           {...(unread ? { tooltip: indicatorTip(WORK_NAV.agents, unread), badge: <SpaceMark indicator={unread} /> } : {})}
           aria-controls="session-navigation"
           aria-expanded={drawer.open && sidebarLens === 'agents'}
+          data-lit={lit('agents')}
           onClick={() => openList('agents')}
         />
       )}
@@ -112,21 +119,25 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         icon={BoardGlyph}
         tipSide="right"
         label={WORK_NAV.board}
+        aria-current={at === 'board' ? 'page' : undefined}
+        data-lit={lit('board')}
         badge={boardWaiting ? <Count tone="warn" value={boardWaiting} /> : undefined}
         onClick={() => shell.openBoard()}
       />
+      {places.map(place => (
+        <IconButton
+          key={place.id}
+          tipSide="right"
+          label={place.label}
+          icon={place.icon}
+          aria-current={at === place.id ? 'page' : undefined}
+          data-lit={lit(place.id)}
+          data-marketplace-nav={place.id === 'marketplace' ? '' : undefined}
+          onClick={place.open}
+        />
+      ))}
       <IconButton tipSide="right" label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startOnStage} />
       <IconButton tipSide="right" label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
-      {shell.canBrowseMarketplace && (
-        <IconButton
-          tipSide="right"
-          label={SHELL_COPY.marketplace}
-          icon={Store}
-          aria-current={marketplace ? 'page' : undefined}
-          data-marketplace-nav=""
-          onClick={shell.openMarketplace}
-        />
-      )}
       <span className="workbench-rail-spacer" />
       {shell.access.scopes.has('view') && <UsageEntry tipSide="right" />}
       {shell.entries.includes('settings') && (

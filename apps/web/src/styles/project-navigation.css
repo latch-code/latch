@@ -506,6 +506,7 @@
 }
 .sidebar-quick {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
@@ -518,24 +519,12 @@
   border-top: 0;
   padding-top: 0;
 }
-.sidebar-quick[data-custom] {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-2) var(--sp-4);
-  max-height: 24%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
 .sidebar-quick .sidebar-agent-actions {
-  flex: 0 1 auto;
+  flex: 1 0 100%;
 }
-.sidebar-quick[data-custom] > .sidebar-agent-actions {
-  grid-column: 1 / -1;
-}
-.sidebar-quick[data-custom] > .sidebar-agent-actions > .sidebar-nav-row {
-  flex: 1;
-}
+/* Two pages share a line while both names fit in it. */
 .sidebar-quick .sidebar-nav-row {
+  flex: 1 1 auto;
   height: 32px;
   width: auto;
   gap: var(--sp-6);
@@ -547,27 +536,6 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.sidebar-quick[data-custom] > .sidebar-nav-row {
-  width: 100%;
-}
-.sidebar-quick .sidebar-more-trigger {
-  flex: none;
-  width: 32px;
-  justify-content: center;
-  margin-left: auto;
-}
-.sidebar-quick .sidebar-more-trigger span {
-  display: none;
-}
-.sidebar-quick:is([data-custom], [data-bare]) > .sidebar-more-trigger {
-  width: 100%;
-  justify-content: flex-start;
-  margin-left: 0;
-}
-.sidebar-quick[data-custom] > .sidebar-more-trigger > span:first-of-type,
-.sidebar-quick[data-bare] > .sidebar-more-trigger > span {
-  display: inline;
-}
 .sidebar-quick .sidebar-compact-action {
   color: var(--muted);
 }
@@ -576,37 +544,16 @@
 }
 /* Space-scoped header at the top of `.sidebar-body` in desktop rail mode: clear text labels, never clipped at the bottom. */
 .sidebar-quick.sidebar-space-tools {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--sp-2);
   min-height: 0;
-  max-height: none;
-  overflow: visible;
   border-top: 0;
   margin-inline: calc(-1 * var(--sp-8));
   padding: 0 var(--sp-8);
   margin-bottom: var(--sp-8);
 }
-.sidebar-space-tools > .sidebar-agent-actions {
-  grid-column: 1 / -1;
-}
-.sidebar-space-pins {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--sp-2);
-}
-.sidebar-space-pins[data-grid] {
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
-  gap: var(--sp-2) var(--sp-4);
-}
 .sidebar-space-tools .sidebar-nav-row {
-  width: 100%;
   height: 30px;
 }
 @media (pointer: coarse) {
-  .sidebar-quick:not([data-custom], [data-bare]) .sidebar-more-trigger {
-    width: 44px;
-  }
   .sidebar-quick .sidebar-nav-row {
     height: 44px;
   }
