@@ -2,8 +2,9 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AutomationSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, AutomationSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import { AgentsHome } from '../src/agents/AgentsHome.tsx'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { setPreference } from '../src/preferences.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
@@ -78,19 +79,21 @@ const catalog = {
   defaults: {},
 }
 
-const shell = (snapshot: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): ShellState =>
-  ({
-    snapshot: {
-      tasks: [chat('m1', 'man'), chat('r1', 'rev', { updatedAt: at(50) })],
-      approvals: [],
-      automations: [],
-      customAgents: [agent('man', '小满'), agent('rev', '审阅')],
-      agentChats: { man: { state: 'ready', sessionId: 'm1' }, rev: { state: 'ready', sessionId: 'r1' } },
-      catalog,
-      tasksComplete: true,
-      device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'], status: 'active' },
-      ...snapshot,
-    },
+const shell = (snapshot: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): ShellState => {
+  const state = {
+    tasks: [chat('m1', 'man'), chat('r1', 'rev', { updatedAt: at(50) })],
+    approvals: [],
+    automations: [],
+    customAgents: [agent('man', '小满'), agent('rev', '审阅')],
+    agentChats: { man: { state: 'ready', sessionId: 'm1' }, rev: { state: 'ready', sessionId: 'r1' } },
+    catalog,
+    tasksComplete: true,
+    device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'], status: 'active' },
+    ...snapshot,
+  }
+  return {
+    snapshot: state,
+    needsYouHere: needsYouOf([], state as unknown as AppSnapshot),
     catalog,
     connection: 'connected',
     route: { entry: 'agents' },
@@ -115,7 +118,8 @@ const shell = (snapshot: Record<string, unknown> = {}, extra: Record<string, unk
     openSettings: vi.fn(),
     choose: vi.fn(),
     ...extra,
-  }) as unknown as ShellState
+  } as unknown as ShellState
+}
 
 let root: Root | undefined
 let host: HTMLElement | undefined
