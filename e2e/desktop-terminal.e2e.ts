@@ -382,7 +382,16 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await switchView(page, 'chat')
       await screen.locator('.xterm[data-test-mounted="retained"]').waitFor()
       await capture(page, 'independent-panes-1440')
+      // The capture changed the theme under a shut sidebar, whose list the page skips. A style read in that list then
+      // ended the renderer (Chromium 152) while a row there was a query container, so a skipped row is none.
+      const rowContainer = () =>
+        page
+          .locator('.sidebar-body .session-item')
+          .first()
+          .evaluate(row => getComputedStyle(row).containerType)
+      expect(await rowContainer()).toBe('normal')
       await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
+      await expect.poll(rowContainer).toBe('inline-size')
       await rightToggle.click()
       await rightPanel.waitFor({ state: 'hidden' })
       await panel.waitFor()
