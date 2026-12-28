@@ -97,8 +97,8 @@ const LOCKED_SOURCES: ReadonlyArray<[file: string, what: string, needle: RegExp]
   ],
   ['settings/PluginToolTrustGroup.tsx', '插件工具权限组（锁令牌、不遮挡设置页）', /<SettingsGroup\s+title=\{COPY\.title\}\s+locked\b/u],
   [
-    'agents/AgentWorkbench.tsx',
-    'Agent 主页的后台仅内置警告',
+    'agents/HomeMore.tsx',
+    'Agent 主页「更多」里的后台仅内置警告',
     /agent-wb-posture[\s\S]{0,160}data-lock=\{agent\?\.available && !agent\.canAutomate \? '' : undefined\}/u,
   ],
 ]

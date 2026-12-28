@@ -62,8 +62,8 @@ const COPY = defineCopy(
     webResearchPrompt: '帮我联网调研下面这个主题，先给结论，再附关键依据和来源链接：',
     reach: {
       decide: { when: '需要你时', where: '出现在它主页的「需要你」；审批和提问还会进通知中心。' },
-      schedule: { when: '按时间自动开始时', where: '结果出现在主页的「最近完成与交回」，带着那个定时的名字。' },
-      returned: { when: '派的活做完时', where: '默认交回这个对话，也列在主页的「最近完成与交回」。' },
+      schedule: { when: '按时间自动开始时', where: '结果出现在主页的「最近完成」，带着那个定时的名字。' },
+      returned: { when: '派的活做完时', where: '默认交回这个对话，也列在主页的「最近完成」。' },
     } satisfies Record<ReachId, ReachCopy>,
     firstSteps: {
       connect: '连上飞书或别的聊天工具',

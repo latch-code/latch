@@ -34,6 +34,7 @@ const COPY = defineCopy(
     running: '进行中',
     settled: '已结束',
     noMatches: '没有符合条件的任务',
+    matches: (n: number) => `${formatNumber(n)} 个任务`,
     more: '查看更多',
     returned: '已交回',
     dispatch: '派活',
@@ -65,6 +66,7 @@ const COPY = defineCopy(
     running: 'In progress',
     settled: 'Finished',
     noMatches: 'No matching tasks',
+    matches: (n: number) => plural(n, { one: '{n} task', other: '{n} tasks' }),
     more: 'Show more',
     returned: 'Returned',
     dispatch: 'New task',
@@ -89,7 +91,37 @@ const COPY = defineCopy(
   },
 )
 
-type Props = { onDispatch: () => void; shell: ShellState; owner: string; work: ReturnType<typeof agentWork>; frozen: boolean }
+type Props = { shell: ShellState; owner: string; work: ReturnType<typeof agentWork>; frozen: boolean }
+
+/** Whether this Agent can be handed work from here now, and why not. */
+function dispatchState(shell: ShellState, owner: string) {
+  const agent = findAgent(shell.snapshot, owner)
+  const harness = shell.catalog?.harnesses.find(item => item.id === agent?.harnessId)
+  const supported = !!agent && supportsDelegation(agent.mode, agent.harnessId, harness?.skills)
+  const canWrite = !!agent && !agent.workComputer && shell.access.scopes.has('run')
+  const enabled = canWrite && supported && !!agent.canDispatchCode
+  const { held, available, busy } = workbenchDraftState(shell, owner)
+  const blocked = !available || busy || shell.connection !== 'connected' || !agent?.available
+  const hint = held ? COPY.contactPending : busy ? COPY.busy : blocked ? AGENT_SPACE_COPY.cannotStart : COPY.draft
+  return { supported, canWrite, enabled, blocked, hint }
+}
+
+/** 「派活」 beside the name of the list its tasks land in, or the way to the switch that allows it. */
+export function DispatchEntry({ shell, owner, onDispatch }: { shell: ShellState; owner: string; onDispatch: () => void }) {
+  const { supported, canWrite, enabled, blocked, hint } = dispatchState(shell, owner)
+  if (enabled)
+    return (
+      <Button size="sm" variant="outline" icon={PlusGlyph} disabled={blocked} tooltip={hint} onClick={onDispatch}>
+        {COPY.dispatch}
+      </Button>
+    )
+  if (!canWrite || !supported) return null
+  return (
+    <Button size="sm" variant="ghost" onClick={() => shell.openProfile(owner, 'dispatch')}>
+      {COPY.enable}
+    </Button>
+  )
+}
 
 function codeState(shell: ShellState, { task, handoff, team }: AgentCodeSession, frozen: boolean, decision: boolean) {
   if (task.archived) return <StatusWord>{COPY.archived}</StatusWord>
@@ -150,7 +182,7 @@ function SessionMeta({
   )
 }
 
-export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props) {
+export function AgentSessions({ shell, owner, work, frozen }: Props) {
   const { snapshot, access } = shell
   const view = shell.agentSessionView(owner) ?? INITIAL_SESSION_VIEW
   const [activeId, setActiveId] = useState(shell.restoringAgentSession)
@@ -169,33 +201,11 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
   const anchor = useRef<HTMLButtonElement>(null)
   const authority = snapshotAuthority(snapshot)
   const connected = shell.connection === 'connected'
-  const agent = findAgent(snapshot, owner)
-  const harness = shell.catalog?.harnesses.find(item => item.id === agent?.harnessId)
-  const supported = agent && supportsDelegation(agent.mode, agent.harnessId, harness?.skills)
-  const local = agent && !agent.workComputer
-  const canWrite = local && access.scopes.has('run')
-  const enabled = canWrite && agent.canDispatchCode && supported
-  const { held, available, busy } = workbenchDraftState(shell, owner)
-  const blocked = !available || busy || shell.connection !== 'connected' || !agent?.available
-  const hint = held ? COPY.contactPending : busy ? COPY.busy : blocked ? AGENT_SPACE_COPY.cannotStart : COPY.draft
+  const { supported, canWrite, enabled, blocked, hint } = dispatchState(shell, owner)
   return (
     <section className="agent-wb-sessions" aria-label={COPY.code}>
+      <h3 className="sr-only">{COPY.code}</h3>
       <EvidenceActions shell={shell} owner={owner} compact />
-      <header className="work-overview-group-heading">
-        <Icon icon={CodeGlyph} size={16} />
-        <h3>{COPY.code}</h3>
-        {count > 0 && <Count value={count} />}
-        {enabled && (
-          <Button size="xs" variant="outline" icon={PlusGlyph} disabled={blocked} tooltip={hint} onClick={onDispatch}>
-            {COPY.dispatch}
-          </Button>
-        )}
-        {canWrite && supported && !agent.canDispatchCode && (
-          <Button size="xs" variant="ghost" onClick={() => shell.openProfile(owner, 'dispatch')}>
-            {COPY.enable}
-          </Button>
-        )}
-      </header>
       {canWrite && !enabled ? (
         <p className="agent-profile-quiet">{supported ? COPY.off : COPY.unsupported}</p>
       ) : (
@@ -221,6 +231,7 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
             align="end"
             onValueChange={filter => changeFilter(view.query, filter)}
           />
+          <Count value={count} label={COPY.matches(count)} />
         </div>
       )}
       {work.code.length > 0 && count === 0 && (

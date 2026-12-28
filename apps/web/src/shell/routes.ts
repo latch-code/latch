@@ -75,7 +75,11 @@ export interface MyAgentTarget {
   /** An Agent's ID (`general` for a kept 通用), or `new` for the form that creates one. */
   id: string
   tab?: MyAgentTab
-  /** The selected list on this Agent's home, otherwise its overview. */
+  /**
+   * With `tab: 'home'`, which half of the Agent's 「任务」 page is open: `code` the tasks it dispatched, `collaboration`
+   * its teams and consultations. Both were pages of their own and keep their names, so a link made then, or by another
+   * computer on an earlier version, still lands on the right half. Absent, its 主页.
+   */
   work?: 'code' | 'collaboration'
   /** Optional starting template ID when `id === 'new'`. */
   template?: string
@@ -83,6 +87,21 @@ export interface MyAgentTarget {
   roleFrom?: string
   /** A new topic: the next message starts a new session of the Agent instead of continuing the current one. */
   topic?: 'new'
+}
+
+/** One Agent's three pages, as its header and a phone's switch name them: 对话, 主页, 任务. */
+export type AgentPageTab = 'chat' | 'home' | 'tasks'
+
+/** The page a target shows; either half of 「任务」 is that one page. */
+export function agentPageTab(target: Pick<MyAgentTarget, 'tab' | 'work'> | undefined): AgentPageTab {
+  if (target?.tab !== 'home') return 'chat'
+  return target.work ? 'tasks' : 'home'
+}
+
+/** Where choosing a page goes: 「任务」 opens on the dispatched tasks. */
+export function agentPageTarget(id: string, page: AgentPageTab): MyAgentTarget {
+  if (page === 'chat') return { id, tab: 'delegate' }
+  return { id, tab: 'home', ...(page === 'tasks' ? { work: 'code' as const } : {}) }
 }
 
 /** Sections in reading and keyboard order. Each group is shown only when it contains an available section. */

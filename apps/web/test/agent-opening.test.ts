@@ -218,8 +218,8 @@ describe('a new Agent’s first day', () => {
   it('says where its news lands, in the names its home and the notification centre really use', () => {
     expect(reachRows({ canAutomate: true, canDispatchCode: true })).toEqual([
       { id: 'decide', when: '需要你时', where: '出现在它主页的「需要你」；审批和提问还会进通知中心。' },
-      { id: 'schedule', when: '按时间自动开始时', where: '结果出现在主页的「最近完成与交回」，带着那个定时的名字。' },
-      { id: 'returned', when: '派的活做完时', where: '默认交回这个对话，也列在主页的「最近完成与交回」。' },
+      { id: 'schedule', when: '按时间自动开始时', where: '结果出现在主页的「最近完成」，带着那个定时的名字。' },
+      { id: 'returned', when: '派的活做完时', where: '默认交回这个对话，也列在主页的「最近完成」。' },
     ])
     // No row for what this Agent cannot do.
     expect(reachRows({ canAutomate: false, canDispatchCode: false }).map(row => row.id)).toEqual(['decide'])
@@ -230,8 +230,8 @@ describe('a new Agent’s first day', () => {
     const centre = source('shell/NotificationCenter.tsx')
     const lanes = (quoted: RegExp) =>
       reachRows({ canAutomate: true, canDispatchCode: true }).flatMap(row => [...row.where.matchAll(quoted)].map(match => match[1]))
-    expect(lanes(/「([^」]+)」/gu)).toEqual(['需要你', '最近完成与交回', '最近完成与交回'])
-    for (const lane of ['需要你', '最近完成与交回']) expect(home).toContain(`'${lane}'`)
+    expect(lanes(/「([^」]+)」/gu)).toEqual(['需要你', '最近完成', '最近完成'])
+    for (const lane of ['需要你', '最近完成']) expect(home).toContain(`'${lane}'`)
     expect(centre).toContain("notifications: '通知中心'")
     const previous = currentLocale()
     try {
@@ -267,7 +267,7 @@ describe('a helper on a page of its own', () => {
   const row = { state: 'idle' as const, unavailable: undefined, topics: [], duty: '查资料' }
   it('says what it is doing, else what it last did, else its role', () => {
     expect(helperLine({ ...row, state: 'running', word: { words: '在看文件', tone: 'running' } }, false)).toBe('在看文件')
-    expect(helperLine({ ...row, state: 'waiting' }, true)).toBe('上次状态：等你点头')
+    expect(helperLine({ ...row, state: 'waiting' }, true)).toBe('上次状态：需要你')
     expect(helperLine({ ...row, topics: [{ title: '比较三家汇率接口' }] as never }, false)).toBe('比较三家汇率接口')
     expect(helperLine(row, false)).toBe('查资料')
     expect(helperLine({ ...row, duty: '' }, false)).toBe('还没聊过')

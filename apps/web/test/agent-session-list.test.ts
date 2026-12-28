@@ -47,7 +47,6 @@ function render(code: AgentCodeSession[], view?: AgentSessionView, restoringAgen
       shell,
       work: { code, teams: [], leads: new Map() },
       frozen: false,
-      onDispatch: () => {},
     }),
   )
 }

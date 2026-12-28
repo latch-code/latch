@@ -375,11 +375,22 @@
     line-height: var(--lh-ui);
     font-weight: 600;
   }
-  .agent-form-section h3 {
+  .agent-form-section h3,
+  .agent-form-section > header > h4 {
+    margin: 0;
     color: var(--muted);
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
     font-weight: 500;
+  }
+  /* 设置's four first groups and the name of 「高级」 read as one list of headings. */
+  .agent-form-section[data-primary] > header > h3,
+  .agent-form-advanced > h3 {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    font-weight: 600;
   }
   .agent-recent,
   .agent-memory-list {
@@ -637,6 +648,60 @@
     gap: var(--sp-12);
     min-width: 0;
   }
+  .agent-form-who {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--sp-12) var(--sp-16);
+    min-width: 0;
+  }
+  .agent-form-who > .avatar-picker-notice {
+    grid-area: 2 / 1 / auto / -1;
+  }
+  .agent-form-name {
+    display: grid;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  /* Its label is the group's own heading, so it takes no line of its own. */
+  .agent-form-duty {
+    gap: 0;
+  }
+  .agent-settings-view:not([hidden]) {
+    display: grid;
+    gap: var(--sp-20);
+    min-width: 0;
+  }
+  .agent-form-advanced {
+    display: grid;
+    min-width: 0;
+  }
+  .agent-form-advanced > h3 {
+    padding: 0 var(--sp-2) var(--sp-8);
+  }
+  .agent-settings-group {
+    min-width: 0;
+    border-top: 1px solid var(--line);
+  }
+  .agent-settings-group > .ui-fold-header {
+    min-height: max(40px, var(--touch));
+    padding-inline: var(--sp-2);
+  }
+  .agent-settings-group > .ui-collapse > .ui-collapse-inner > .helper-more-stack {
+    padding: var(--sp-4) 0 var(--sp-20);
+  }
+  .agent-autostart-entry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8) var(--sp-12);
+    min-width: 0;
+    padding: var(--sp-10) var(--sp-16);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--raised);
+  }
   .agent-form-footer {
     position: sticky;
     bottom: 0;
@@ -768,7 +833,7 @@
     min-width: 0;
     padding-block: var(--sp-4) var(--sp-12);
   }
-  /* 「自动开始 · 按事件」: switches inside the card, with any unavailability reason or state warning beside it. */
+  /* 「自动开始」 › 「按事件」: switches inside the card, with any unavailability reason or state warning beside it. */
   .agent-wakes {
     display: grid;
     gap: var(--sp-8);
@@ -2755,22 +2820,17 @@
   .helper-fold > .ui-collapse > .ui-collapse-inner > :not(.helper-more-stack):first-child {
     margin-top: var(--sp-8);
   }
-  .agent-advanced-fold,
-  .agent-runtime-fold {
-    padding-top: var(--sp-12);
-    border-top: 1px solid var(--line);
-  }
   .agent-fold-warn {
     color: var(--amber);
   }
-  .agent-runtime-fold .agent-work-field {
+  .agent-settings-group .agent-work-field {
     padding: var(--sp-10) var(--sp-16);
     border: 1px solid var(--line);
     border-radius: var(--r-12);
     background: var(--raised);
   }
   @media (min-width: 768px) {
-    .agent-runtime-fold .agent-work-field {
+    .agent-settings-group .agent-work-field {
       justify-content: space-between;
       grid-template-columns: auto auto;
     }
@@ -4499,6 +4559,21 @@
     gap: var(--sp-8);
   }
 
+  .agent-profile-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .agent-profile-links .ui-button[aria-current='page'] {
+    background: var(--press);
+  }
+  .agent-profile[data-phone] .agent-profile-primary-actions .ui-button,
+  .agent-profile[data-phone] .agent-settings-group > .ui-fold-header,
+  .agent-profile[data-phone] .agent-autostart-entry .ui-button {
+    min-height: max(44px, var(--touch));
+  }
+
   .agent-wb-scroll {
     flex: 1;
     min-height: 0;
@@ -4535,12 +4610,6 @@
   .agent-wb-row-meta > span {
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-  .agent-wb-sessions .work-overview-group-heading {
-    flex-wrap: wrap;
-  }
-  .agent-wb-sessions .work-overview-group-heading .ui-button {
-    margin-inline-start: auto;
   }
   .agent-wb-content {
     display: grid;
@@ -4727,6 +4796,9 @@
     grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
     gap: var(--sp-12);
   }
+  .agent-wb-split:empty {
+    display: none;
+  }
   .agent-wb-card {
     display: grid;
     align-content: start;
@@ -4756,46 +4828,75 @@
     line-height: var(--lh-ui);
     font-weight: 600;
   }
-  .agent-wb-empty {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+  /* 主页 with nothing in its three lists: one quiet line, with the next step beside it where there is one. */
+  .agent-wb-calm {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--sp-16);
-    min-width: 0;
-    padding: var(--sp-20);
-    border: 1px solid var(--line);
-    border-radius: var(--r-16);
-    background: var(--raised);
-    box-shadow: var(--sh-1);
+    justify-content: space-between;
+    gap: var(--sp-8) var(--sp-16);
+    min-height: var(--sp-48);
   }
-  .agent-wb-resume {
+  .agent-wb-calm > p {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-8);
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+  }
+  .agent-wb-calm .ui-icon {
+    flex-shrink: 0;
+    color: var(--muted);
+  }
+  /* 「更多」: a line between the lists and everything that waits for nobody. */
+  .agent-wb-more {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+    padding-top: var(--sp-8);
+  }
+  .agent-wb-more > .ui-fold-header {
+    min-height: max(32px, var(--touch));
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .agent-wb-more-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-20);
+    padding-top: var(--sp-12);
+  }
+  .agent-wb-last-reply {
     display: grid;
     gap: var(--sp-4);
+    min-width: 0;
     color: var(--ink-2);
     font-size: var(--fs-ui);
     line-height: var(--lh-ui-para);
     overflow-wrap: anywhere;
   }
-  .agent-wb-resume > h3 {
-    margin: 0;
+  .agent-wb-last-reply > strong {
     color: var(--ink);
-    font-size: var(--fs-work-section);
-    line-height: var(--lh-work-section);
-    font-weight: 600;
+    font-weight: 500;
   }
-  .agent-wb-resume > p {
+  .agent-wb-last-reply > p {
     margin: 0;
   }
-  @media (max-width: 767.98px) {
-    .agent-wb-empty {
-      grid-template-columns: auto minmax(0, 1fr);
-      gap: var(--sp-12);
-      padding: var(--sp-16);
-    }
-    .agent-wb-empty > .ui-button {
-      grid-column: 1 / -1;
-      min-height: max(44px, var(--touch));
-    }
+  .agent-wb-last-reply > time {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  /* 「任务」: which half is open, and 派活 at the end of the same line. */
+  .agent-wb-task-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    min-height: 32px;
   }
   .agents-batch-approve {
     margin-inline-start: auto;
@@ -5279,7 +5380,7 @@
 
   .agent-wb-sessions .agent-session-filters {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     gap: var(--sp-8);
     margin-block: var(--sp-8);

@@ -7,7 +7,7 @@ import { canReviewSessions, EVIDENCE_COPY as C } from './evidence.ts'
 import { findAgent } from '../model.ts'
 import { personalChat } from '../chat.ts'
 
-/** One row by the composer so the title bar can still accommodate the four views on a small screen. */
+/** One row by the composer so the title bar can still accommodate the three views on a small screen. */
 export function EvidenceActions({ shell, owner, compact = false }: { shell: ShellState; owner: string; compact?: boolean }) {
   const { snapshot, current, openEvidence } = shell
   const agent = findAgent(snapshot, owner)

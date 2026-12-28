@@ -1,9 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
 import {
-  BranchGlyph,
   Button,
-  ChevronDownGlyph,
   ChevronLeftGlyph,
   ChevronRightGlyph,
   CircleCheckGlyph,
@@ -12,30 +10,28 @@ import {
   Count,
   EditGlyph,
   EmptyState,
-  FolderGlyph,
-  HistoryGlyph,
+  FilterPills,
   Icon,
   IconButton,
+  InlineNotice,
+  Loading,
   MessageGlyph,
-  PlusGlyph,
   RunningGlyph,
   ScheduleGlyph,
   Scrim,
   SegmentedControl,
-  SettingsGlyph,
   StatusWord,
-  Switch,
   WaitingGlyph,
 } from '@latch-code/ui'
-import type { TaskSummary, TeamPreset } from '@latch-code/protocol'
+import type { TeamPreset } from '@latch-code/protocol'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { useMounted } from '../hooks/useMounted.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
-import { relativeTime } from '../format.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
+import { agentPageTarget, type AgentPageTab } from '../shell/routes.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { useHandNow } from './handNow.ts'
 import { AgentBatches } from './AgentBatches.tsx'
@@ -43,15 +39,14 @@ import { AgentCollaboration } from './AgentCollaboration.tsx'
 import { AgentDispatch } from './AgentDispatch.tsx'
 import { supportsDelegation } from './helpers.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
-import { AgentSessions } from './AgentSessions.tsx'
+import { AgentSessions, DispatchEntry } from './AgentSessions.tsx'
 import { DelegatedAttention, DelegatedPrompt, delegatedPrompt } from './DelegatedAttention.tsx'
 import { AgentTeams } from './AgentTeams.tsx'
 import { agentIndex } from './agentIndex.ts'
-import { ExternalMessages } from './ExternalMessages.tsx'
+import { HomeMore, PresetsCard, TopicItemRow } from './HomeMore.tsx'
 import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentProfileAside } from './ProfileSlot.tsx'
-import { RosterMark } from './AgentsSpaceList.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { SkillProposalRow } from './SkillProposalRow.tsx'
 import { ProposalRow } from './ProposalRow.tsx'
@@ -60,20 +55,17 @@ import { ReachRequestRow } from './ReachRequestRow.tsx'
 import { ScheduleProposalRow } from './ScheduleProposalRow.tsx'
 import { TopicFrame } from './TopicFrame.tsx'
 import { UnaskedStop, UnaskedWord } from './UnaskedMark.tsx'
-import { firstSchedule, templateOf } from './templates.ts'
-import { AgentAvatar } from './AgentAvatar.tsx'
+import { templateOf } from './templates.ts'
 import { proposalDraft } from './activity.ts'
-import { personalChat, topicOwner, topicWords } from './chat.ts'
+import { personalChat, topicOwner } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
-import { AGENT_DELIVERY_COPY, agentDeliveryWords, findAgent, readsAgents, RUN_WORDS, scheduleWords, worksIn } from './model.ts'
+import { AGENT_DELIVERY_COPY, agentDeliveryWords, findAgent, readsAgents, RUN_WORDS } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { effectWords } from './proposals.ts'
-import { wakeChip } from './wakes.ts'
-import { topicState } from './roster.ts'
-import { scheduleBlock, whenWords } from './scheduleModel.ts'
+import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { useProposals, useReachRequests } from './useAgentData.ts'
-import { useAgentWrites, writeFor } from './useAgentWrites.ts'
+import { useAgentWrites } from './useAgentWrites.ts'
 import {
   agentWork,
   agentWorkbenchData,
@@ -89,28 +81,27 @@ const COPY = defineCopy(
     missing: '找不到这个 Agent',
     maybeDeleted: '它可能已在别处删除。',
     backList: '回到列表',
-    openChat: '去对话',
-    workViews: '主页内容',
+    views: '主页与任务',
     overview: '主页',
-    settings: '设置',
     needsYou: '需要你',
     running: '进行中',
-    waitingReturn: '在等交回',
-    schedulesAndThreads: '定时与其他对话',
-    completed: '最近完成与交回',
-    capabilities: '已开启的能力',
-    capCode: '派活',
-    capGitHub: 'GitHub',
-    capWeb: '联网搜索',
-    capOff: '未开启能力',
-    capConfigure: '调整能力',
+    completed: '最近完成',
+    calm: '现在没有需要你的事。',
+    calmBefore: '断开前没有需要你的事。',
+    calmDraft: '你有一条消息还没发出。',
+    checking: '正在读取需要你的事',
+    readFailed: '有需要你的事，但没能读取',
+    retry: '重试',
+    firstTask: '起草第一件事',
+    taskViews: '任务页内容',
+    tasks: '派出的任务',
+    together: '分工与咨询',
     proposalsGroup: '需要你确认的提议',
     replyDraft: '审阅外部消息回复',
     deliveryReady: '交付草稿就绪',
     goDeliver: '去对话交付',
     openCode: '打开任务',
     sourceChat: '查看原对话',
-    openTopic: '打开对话',
     untitled: '未命名对话',
     startingCode: '正在启动任务',
     startFailed: '启动失败',
@@ -120,60 +111,37 @@ const COPY = defineCopy(
     delegatedOpen: '待交回',
     delegatedReturned: '已交回',
     noReturn: '无需交回',
-    schedules: '定时任务',
-    noSchedules: '还没有定时任务',
-    newSchedule: '新建定时',
-    manageSchedules: '管理定时',
-    enabled: (name: string) => `${name} 开启`,
-    next: (time: string) => `下次 ${time}`,
-    externalThreads: '其他对话',
-    threadScheduled: '定时对话',
-    threadExternal: '对话',
-    lastReply: '上次回复',
-    firstStepTitle: '暂无待跟进的任务',
-    firstTask: '第一件事',
-    draftTask: '起草消息',
-    inDraft: '有一条消息还没发出',
-    place: '工作位置',
-    firstStepHint: '从对话发起任务，在这里看进度。',
     openResult: '查看结果',
     showMore: (count: number) => `还有 ${formatNumber(count)} 项`,
     collapse: '收起',
-    reposCount: (count: number) => `GitHub（${formatNumber(count)} 个仓库）`,
-    pluginTrustLink: '插件权限',
-    bgBuiltinOnly: '后台仅限内置',
     acceptAllMemories: (count: number) => `保存可信记忆（${formatNumber(count)}）`,
     acceptedAllMemories: (count: number) => `已记住 ${formatNumber(count)} 条记忆提议`,
-    teamPresets: '团队编制',
-    managePresets: '管理编制',
-    noTeamPresets: '保存团队角色和分工后，可带到对话中派活。',
-    presetRoles: (count: number) => `${formatNumber(count)} 个角色`,
-    prepareTask: '派活',
   },
   {
     missing: 'Agent not found',
     maybeDeleted: 'It may have been deleted elsewhere.',
     backList: 'Back to list',
-    openChat: 'Open chat',
-    settings: 'Settings',
+    views: 'Home and tasks',
+    overview: 'Home',
     needsYou: 'Needs you',
     running: 'In progress',
-    waitingReturn: 'Waiting for return',
-    schedulesAndThreads: 'Schedules & other chats',
     completed: 'Recently completed',
-    capabilities: 'Active capabilities',
-    capCode: 'Dispatch work',
-    capGitHub: 'GitHub',
-    capWeb: 'Web search',
-    capOff: 'No extra capabilities enabled',
-    capConfigure: 'Configure',
+    calm: 'Nothing needs you right now.',
+    calmBefore: 'Nothing needed you before the connection was lost.',
+    calmDraft: 'You have an unsent message.',
+    checking: 'Reading what needs you',
+    readFailed: 'Something needs you, but it could not be read',
+    retry: 'Retry',
+    firstTask: 'Draft a first task',
+    taskViews: 'Task page sections',
+    tasks: 'Dispatched tasks',
+    together: 'Teams & consultations',
     proposalsGroup: 'Proposals that need you',
     replyDraft: 'Review outgoing reply',
     deliveryReady: 'Delivery draft ready',
     goDeliver: 'Review & deliver',
     openCode: 'Open task',
     sourceChat: 'View original chat',
-    openTopic: 'Open chat',
     untitled: 'Untitled chat',
     startingCode: 'Starting task',
     startFailed: 'Start failed',
@@ -183,37 +151,11 @@ const COPY = defineCopy(
     delegatedOpen: 'Open',
     delegatedReturned: 'Returned',
     noReturn: 'No return requested',
-    schedules: 'Schedules',
-    noSchedules: 'No schedules yet',
-    newSchedule: 'New schedule',
-    manageSchedules: 'Manage schedules',
-    enabled: (name: string) => `Enable ${name}`,
-    next: (time: string) => `Next ${time}`,
-    externalThreads: 'Other chats',
-    threadScheduled: 'Scheduled',
-    threadExternal: 'Chat',
-    lastReply: 'Last reply',
-    firstStepTitle: 'No tasks to follow up on',
-    firstTask: 'First task',
-    draftTask: 'Draft message',
-    inDraft: 'You have an unsent message',
-    place: 'Work location',
-    firstStepHint: 'Start a task in chat and track it here.',
     openResult: 'View result',
     showMore: (count: number) => plural(count, { one: '{n} more', other: '{n} more' }),
     collapse: 'Collapse',
-    reposCount: (count: number) => `GitHub (${formatNumber(count)})`,
-    pluginTrustLink: 'Plugin tools',
-    bgBuiltinOnly: 'Built-in only in background',
     acceptAllMemories: (count: number) => `Save trusted memories (${formatNumber(count)})`,
     acceptedAllMemories: (count: number) => plural(count, { one: 'Remembered {n} proposal', other: 'Remembered {n} proposals' }),
-    teamPresets: 'Team presets',
-    managePresets: 'Manage presets',
-    workViews: 'Home sections',
-    overview: 'Home',
-    noTeamPresets: 'Save roles and responsibilities to start a team from chat.',
-    presetRoles: (count: number) => plural(count, { one: '{n} role', other: '{n} roles' }),
-    prepareTask: 'New task',
   },
 )
 
@@ -340,64 +282,10 @@ function DelegatedRow({
   )
 }
 
-function TopicItemRow({
-  shell,
-  task,
-  frozen,
-  asking,
-}: {
-  shell: ShellState
-  task: TaskSummary
-  frozen: boolean
-  asking: ReadonlySet<string>
-}) {
-  const now = useMinuteClock()
-  const state = topicState(task, asking)
-  const words = topicWords(task, frozen)
-  // What woke it, in words only: the row is one button, so the link out is on the topic's own header.
-  const woken = wakeChip(task.wake)
-  return (
-    <button type="button" className="agent-wb-row agent-wb-row-main" data-workbench-topic={task.id} onClick={() => shell.choose(task.id)}>
-      <span className="agent-wb-row-icon">
-        <RosterMark state={state} frozen={frozen} />
-      </span>
-      <span className="agent-wb-row-text">
-        <span className="agent-wb-row-title">
-          <VisibleText text={task.title || COPY.untitled} />
-        </span>
-        <span className="agent-wb-row-meta">
-          <span>{woken ? woken.line : task.automationId ? COPY.threadScheduled : COPY.threadExternal}</span>
-          <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, new Date(now))}</time>
-        </span>
-      </span>
-      {words && (
-        <StatusWord
-          tone={
-            frozen
-              ? 'neutral'
-              : state === 'waiting'
-                ? 'waiting'
-                : state === 'running'
-                  ? 'running'
-                  : state === 'failed'
-                    ? 'failed'
-                    : 'neutral'
-          }>
-          {words}
-        </StatusWord>
-      )}
-      <span className="agents-home-link">
-        {COPY.openTopic}
-        <Icon icon={ChevronRightGlyph} size={14} />
-      </span>
-    </button>
-  )
-}
-
 /**
- * Per-Agent Home workbench: gathers everything for one Agent in clear action lanes
- * (Needs you, In progress, Waiting for return, Schedules & external threads, Recently completed)
- * with inline decision cards, 1-click proposal confirmation, and schedule switches.
+ * One Agent's 主页 and 「任务」. 主页 is an inbox: 需要你, 进行中 and 最近完成, each only while it holds something, then
+ * everything that waits for nobody in one fold (`HomeMore`). 「任务」 holds the tasks it dispatched, and its teams and
+ * consultations beside them.
  */
 export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; owner: string; onBack: () => void }) {
   const mounted = useMounted()
@@ -413,7 +301,8 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const name = agent?.name ?? ''
   const data = useMemo(() => agentWorkbenchData(snapshot, owner, shell.stopping), [snapshot, owner, shell.stopping])
   const work = useMemo(() => agentWork(snapshot, owner), [snapshot, owner])
-  const view = shell.route.myAgent?.work ?? 'overview'
+  // An Agent bound to another computer has its tasks there, so an old link to them lands on its 主页.
+  const view = (!agent?.workComputer && shell.route.myAgent?.work) || 'overview'
   const overview = view === 'overview'
   const external = shell.external?.bySession
   const otherTopics = useMemo(() => {
@@ -479,8 +368,6 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const effect = effectWords(harness)
   const schedulesOn = catalog?.features?.automations === true
   const presetsOn = Boolean(agent?.canDispatchCode && !agent.workComputer && catalog?.features?.teamPresets === true)
-  const savedPresets = snapshot.teamPresets ?? []
-  const asking = agentIndex(snapshot).asking
   const chat = personalChat(snapshot, owner)
   const draftState = workbenchDraftState(shell, owner)
   const canDraft = canRun && !agent?.workComputer && draftState.available && !draftState.busy
@@ -521,34 +408,28 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     && topicOwner(lastChat) === owner
     && chat?.state === 'ready'
     && chat.lastMessage?.role === 'assistant'
-      ? chat.lastMessage.preview
+    && chat.lastMessage.preview
+      ? { title: lastChat.title, text: chat.lastMessage.preview, at: chat.lastMessage.at }
       : undefined
-  const hasAnyWork =
-    needsYouCount > 0
-    || data.needsYouCount > 0
-    || data.runningSessions.length > 0
-    || data.runningDelegated.length > 0
-    || data.waitingReturn.length > 0
-    || data.otherTopics.length > 0
-    || data.schedules.length > 0
-    || data.returnedDelegated.length > 0
-    || data.recentRuns.length > 0
-
-  const quietHome = overview && !hasAnyWork
+  const inProgress = data.runningSessions.length + data.runningDelegated.length + data.waitingReturn.length
+  const completed = data.returnedDelegated.length + data.recentRuns.length
+  // The snapshot counts what two reads have yet to bring: nothing may be called quiet until they have.
+  const proposalsOut = data.pendingProposals > 0 && !('value' in proposalRead && proposalRead.value)
+  const readFailed = (proposalsOut && proposalRead.state === 'failed') || (data.heldRequests > 0 && reach.failed)
+  const reading = !readFailed && needsYouCount === 0 && (proposalsOut || (data.heldRequests > 0 && reach.requests.length === 0))
+  const calm = !readFailed && !reading && needsYouCount === 0 && inProgress === 0 && completed === 0
   const hasDraft =
-    quietHome
+    calm
     && canDraft
     && (chat?.state === 'empty'
       ? !!shell.firstChatDrafts.peek(owner, true).trim()
       : chat?.state === 'ready' && shell.hasSessionDraft(chat.sessionId))
-  const starter = quietHome && canDraft && !hasDraft && chat?.state === 'empty' ? templateOf(agent) : undefined
-  const capabilityTags = [
-    ...(agent?.canDispatchCode ? [COPY.capCode] : []),
-    ...(agent?.canConsultAgents ? [AGENT_SPACE_COPY.consult] : []),
-    ...(agent?.canUseGitHub ? [agent.githubRepos?.length ? COPY.reposCount(agent.githubRepos.length) : COPY.capGitHub] : []),
-    ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
-  ]
+  const starter = calm && canDraft && !hasDraft && chat?.state === 'empty' ? templateOf(agent) : undefined
   const activeDecision = data.attentionSessions.some(task => task.id === opened) ? opened : data.attentionSessions[0]?.id
+
+  const presets = presetsOn ? (
+    <PresetsCard shell={shell} canDispatch={canDispatch} onDispatch={preset => setDispatch({ scope: dispatchScope, preset })} />
+  ) : undefined
 
   return (
     <div className="agent-chat" data-profile={shell.profileShown && !phone ? '' : undefined} data-agent-workbench="">
@@ -577,91 +458,54 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     onClose={() => setDispatch(undefined)}
                   />
                 )}
-                <section className="agent-wb-hero" aria-label={COPY.capabilities}>
-                  <div className="agent-wb-hero-meta">
-                    <span className="agent-wb-place">
-                      <Icon icon={FolderGlyph} size={14} />
-                      <span>{COPY.place}</span>
-                      <VisibleText text={worksIn(catalog ?? undefined, agent?.defaultProjectId)} />
-                    </span>
-                    {harness && agent?.available && !agent.canAutomate && (
-                      <span
-                        className="agent-wb-cap agent-wb-posture"
-                        data-warn=""
-                        data-lock={agent?.available && !agent.canAutomate ? '' : undefined}>
-                        {COPY.bgBuiltinOnly}
-                      </span>
-                    )}
-                    {capabilityTags.length > 0 ? (
-                      <details className="agent-wb-tools">
-                        <summary>
-                          {COPY.capabilities} <Count value={capabilityTags.length} />
-                          <Icon icon={ChevronDownGlyph} size={14} />
-                        </summary>
-                        <ul className="agent-wb-caps" aria-label={COPY.capabilities}>
-                          {capabilityTags.map(tag => (
-                            <li key={tag} className="agent-wb-cap">
-                              {tag}
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    ) : (
-                      <span className="agent-wb-cap is-muted">{COPY.capOff}</span>
-                    )}
-                  </div>
-                  <div className="agent-wb-hero-actions">
-                    {access.admin && catalog?.features?.pluginToolTrust && (
-                      <Button size="sm" variant="ghost" onClick={() => shell.openSettings('plugins')}>
-                        {COPY.pluginTrustLink}
-                      </Button>
-                    )}
-                    <Button size="sm" variant="ghost" icon={SettingsGlyph} onClick={() => shell.openProfile(owner, 'settings')}>
-                      {capabilityTags.length === 0 ? COPY.capConfigure : COPY.settings}
-                    </Button>
-                  </div>
-                </section>
-
-                {phone && (
-                  <SegmentedControl<'overview' | 'code' | 'collaboration'>
+                {phone && !agent?.workComputer && (
+                  <SegmentedControl<Exclude<AgentPageTab, 'chat'>>
                     className="agent-wb-views"
-                    label={COPY.workViews}
+                    label={COPY.views}
                     size="md"
-                    value={view}
+                    value={overview ? 'home' : 'tasks'}
                     options={[
                       {
-                        value: 'overview',
+                        value: 'home',
                         label: COPY.overview,
-                        badge: data.needsYouCount > 0 ? <Count value={data.needsYouCount} tone="warn" /> : undefined,
+                        ...(data.needsYouCount > 0 ? { badge: <Count value={data.needsYouCount} tone="warn" /> } : {}),
                       },
                       {
-                        value: 'code',
+                        value: 'tasks',
                         label: AGENT_SPACE_COPY.codeSessions,
-                        badge: work.code.length ? <Count value={work.code.length} /> : undefined,
+                        ...(work.code.length ? { badge: <Count value={work.code.length} /> } : {}),
                       },
-                      { value: 'collaboration', label: AGENT_SPACE_COPY.collaboration },
                     ]}
-                    onValueChange={next => shell.openMyAgent({ id: owner, tab: 'home', ...(next === 'overview' ? {} : { work: next }) })}
+                    onValueChange={next => {
+                      if (next !== (overview ? 'home' : 'tasks')) shell.openMyAgent(agentPageTarget(owner, next))
+                    }}
                   />
                 )}
-                {view === 'code' && (
-                  <AgentSessions
-                    shell={shell}
-                    owner={owner}
-                    work={work}
-                    frozen={frozen}
-                    onDispatch={() => setDispatch({ scope: dispatchScope })}
-                  />
+                {!overview && (
+                  <header className="agent-wb-task-head">
+                    <FilterPills<'code' | 'collaboration'>
+                      label={COPY.taskViews}
+                      value={view}
+                      options={[
+                        { value: 'code', label: COPY.tasks },
+                        { value: 'collaboration', label: COPY.together },
+                      ]}
+                      onValueChange={next => shell.openMyAgent({ id: owner, tab: 'home', work: next })}
+                    />
+                    {view === 'code' && (
+                      <DispatchEntry shell={shell} owner={owner} onDispatch={() => setDispatch({ scope: dispatchScope })} />
+                    )}
+                  </header>
                 )}
+                {view === 'code' && <AgentSessions shell={shell} owner={owner} work={work} frozen={frozen} />}
                 {view === 'collaboration' && (
                   <>
                     <AgentBatches shell={shell} />
                     <AgentTeams shell={shell} work={work} frozen={frozen} />
                     <AgentCollaboration shell={shell} owner={owner} restoreId={shell.restoringExchange} />
+                    {presets && <div className="agent-wb-split">{presets}</div>}
                     {shell.agentMentions.source !== owner && !work.teams.length && !presetsOn && (
-                      <p className="agent-profile-quiet">
-                        {agent?.workComputer ? AGENT_SPACE_COPY.workComputer : AGENT_SPACE_COPY.cannotStart}
-                      </p>
+                      <p className="agent-profile-quiet">{AGENT_SPACE_COPY.cannotStart}</p>
                     )}
                   </>
                 )}
@@ -670,6 +514,23 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                   && (!overview || !pendingProposals.some(item => writes.state?.write.key.startsWith(`proposal:${item.id}:`))) && (
                     <WriteNotice state={writes.state} onRetry={() => void writes.retry()} />
                   )}
+
+                {overview && readFailed && (
+                  <InlineNotice
+                    tone="warn"
+                    title={COPY.readFailed}
+                    action={
+                      <Button
+                        onClick={() => {
+                          reloadProposals()
+                          reloadReach()
+                        }}>
+                        {COPY.retry}
+                      </Button>
+                    }
+                  />
+                )}
+                {overview && reading && <Loading label={COPY.checking} />}
 
                 {overview && needsYouCount > 0 && (
                   <section
@@ -830,20 +691,20 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                   </section>
                 )}
 
-                {overview && (data.runningSessions.length > 0 || data.runningDelegated.length > 0) && (
-                  <section className="agents-home-working" data-group="running" aria-label={COPY.running}>
+                {overview && inProgress > 0 && (
+                  <section className="work-overview-group agents-home-working" data-group="running" aria-label={COPY.running}>
                     <header className="work-overview-group-heading">
                       <Icon icon={RunningGlyph} size={16} />
                       <h3>{COPY.running}</h3>
-                      <Count value={data.runningSessions.length + data.runningDelegated.length} />
+                      <Count value={inProgress} />
                     </header>
                     <ul className="work-overview-list">
                       {data.runningSessions.map(task => (
                         <li key={task.id}>
-                          <TopicItemRow shell={shell} task={task} frozen={frozen} asking={asking} />
+                          <TopicItemRow shell={shell} task={task} frozen={frozen} live />
                         </li>
                       ))}
-                      {data.runningDelegated.map(item => (
+                      {[...data.runningDelegated, ...data.waitingReturn].map(item => (
                         <li key={item.handoff.id}>
                           <DelegatedRow shell={shell} owner={owner} item={item} />
                         </li>
@@ -852,25 +713,8 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                   </section>
                 )}
 
-                {overview && data.waitingReturn.length > 0 && (
-                  <section data-group="waiting-return" aria-label={COPY.waitingReturn}>
-                    <header className="work-overview-group-heading">
-                      <Icon icon={CodeGlyph} size={16} />
-                      <h3>{COPY.waitingReturn}</h3>
-                      <Count value={data.waitingReturn.length} />
-                    </header>
-                    <ul className="work-overview-list">
-                      {data.waitingReturn.map(item => (
-                        <li key={item.handoff.id}>
-                          <DelegatedRow shell={shell} owner={owner} item={item} />
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-
-                {overview && (data.returnedDelegated.length > 0 || data.recentRuns.length > 0) && (
-                  <section data-group="completed" aria-label={COPY.completed}>
+                {overview && completed > 0 && (
+                  <section className="work-overview-group" data-group="completed" aria-label={COPY.completed}>
                     <header className="work-overview-group-heading">
                       <Icon icon={CircleCheckGlyph} size={16} />
                       <h3>{COPY.completed}</h3>
@@ -932,200 +776,48 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     )}
                   </section>
                 )}
-                {overview && <ExternalMessages key={owner} shell={shell} owner={owner} />}
-
-                {quietHome && (
-                  <section
-                    className="agent-wb-empty"
-                    aria-label={lastReply ? COPY.lastReply : starter ? COPY.firstTask : COPY.firstStepTitle}>
-                    <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={48} still />
-                    <div className="agent-wb-resume">
-                      {lastReply && chat?.state === 'ready' && chat.lastMessage && (
-                        <span className="agent-profile-quiet">
-                          {COPY.lastReply} · <time dateTime={chat.lastMessage.at}>{whenWords(chat.lastMessage.at, now)}</time>
-                        </span>
-                      )}
-                      <h3>
-                        {lastReply && lastChat?.title && lastChat.title !== lastReply ? (
-                          <VisibleText text={lastChat.title} />
-                        ) : hasDraft ? (
-                          COPY.inDraft
-                        ) : (
-                          (starter?.firstStepLabel ?? (lastReply ? AGENT_SPACE_COPY.recentChat : COPY.firstStepTitle))
-                        )}
-                      </h3>
-                      {lastReply ? (
-                        <p>
-                          <VisibleText text={lastReply} />
-                        </p>
-                      ) : (
-                        !hasDraft && <p>{COPY.firstStepHint}</p>
-                      )}
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={starter || hasDraft ? EditGlyph : MessageGlyph}
-                      onClick={() => {
-                        if (starter) shell.fillAgentDraft(owner, starter.firstStepPrompt)
-                        else {
+                {calm && overview && (
+                  <div className="agent-wb-calm" data-group="calm">
+                    <p>
+                      <Icon icon={CircleCheckGlyph} size={16} />
+                      {hasDraft ? COPY.calmDraft : frozen ? COPY.calmBefore : COPY.calm}
+                    </p>
+                    {(starter || hasDraft) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon={EditGlyph}
+                        tooltip={starter?.firstStepLabel}
+                        onClick={() => {
+                          if (starter) {
+                            shell.fillAgentDraft(owner, starter.firstStepPrompt)
+                            return
+                          }
                           openChat()
-                          if (hasDraft && chat?.state === 'ready') shell.focusChatDraft?.()
-                        }
-                      }}>
-                      {starter
-                        ? COPY.draftTask
-                        : hasDraft
-                          ? AGENT_SPACE_COPY.continueDraft
-                          : lastReply
-                            ? AGENT_SPACE_COPY.continueChat
-                            : COPY.openChat}
-                    </Button>
-                  </section>
+                          if (chat?.state === 'ready') shell.focusChatDraft?.()
+                        }}>
+                        {starter ? COPY.firstTask : AGENT_SPACE_COPY.continueDraft}
+                      </Button>
+                    )}
+                  </div>
                 )}
 
-                {((overview && (schedulesOn || otherTopics.length > 0)) || (view !== 'code' && presetsOn)) && (
-                  <section className="agent-wb-split" aria-label={overview ? COPY.schedulesAndThreads : COPY.teamPresets}>
-                    {presetsOn && (
-                      <div className="agent-wb-card" aria-label={COPY.teamPresets}>
-                        <header className="agent-wb-card-head">
-                          <span className="agent-wb-card-title">
-                            <Icon icon={BranchGlyph} size={14} />
-                            <h3>{COPY.teamPresets}</h3>
-                            {savedPresets.length > 0 && <Count value={savedPresets.length} />}
-                          </span>
-                          <Button size="xs" variant="ghost" onClick={() => shell.openSettings('teams')}>
-                            {COPY.managePresets}
-                          </Button>
-                        </header>
-                        {savedPresets.length === 0 ? (
-                          <p className="agent-profile-quiet">{COPY.noTeamPresets}</p>
-                        ) : (
-                          <ul className="agent-upcoming" aria-label={COPY.teamPresets}>
-                            {savedPresets.slice(0, 5).map(preset => (
-                              <li key={preset.id}>
-                                <button
-                                  type="button"
-                                  className="agent-wb-row agent-wb-row-main agent-wb-preset-row"
-                                  data-wb-preset={preset.id}
-                                  disabled={!canDispatch}
-                                  onClick={() => setDispatch({ scope: dispatchScope, preset })}>
-                                  <span className="agent-wb-row-text">
-                                    <span className="agent-wb-row-title">
-                                      <VisibleText text={preset.name} />
-                                    </span>
-                                    <span className="agent-wb-row-meta">
-                                      <span>{COPY.presetRoles(preset.roles.length)}</span>
-                                      {preset.description && <VisibleText text={preset.description} />}
-                                    </span>
-                                  </span>
-                                  <span className="agents-home-link">
-                                    {COPY.prepareTask}
-                                    <Icon icon={ChevronRightGlyph} size={14} />
-                                  </span>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-                    {overview && schedulesOn && (!agent?.workComputer || data.schedules.length > 0) && (
-                      <div className="agent-wb-card" aria-label={COPY.schedules}>
-                        <header className="agent-wb-card-head">
-                          <span className="agent-wb-card-title">
-                            <Icon icon={ScheduleGlyph} size={14} />
-                            <h3>{COPY.schedules}</h3>
-                            {data.schedules.length > 0 && <Count value={data.schedules.length} />}
-                          </span>
-                          {canRun && !agent?.workComputer && (
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              icon={data.schedules.length ? EditGlyph : PlusGlyph}
-                              onClick={() =>
-                                shell.openProfile(
-                                  owner,
-                                  'schedules',
-                                  snapshot.automations && !data.schedules.length && !offline && agent?.available
-                                    ? firstSchedule(agent)
-                                    : undefined,
-                                )
-                              }>
-                              {data.schedules.length ? COPY.manageSchedules : COPY.newSchedule}
-                            </Button>
-                          )}
-                        </header>
-                        {data.schedules.length === 0 ? (
-                          <p className="agent-profile-quiet">{COPY.noSchedules}</p>
-                        ) : (
-                          <ul className="agent-upcoming" aria-label={COPY.schedules}>
-                            {data.schedules.map(automation => {
-                              const writeState = writeFor(writes.state, `automation:${automation.id}`)
-                              const block = scheduleBlock({ offline, unreachable, canRun: access.scopes.has('run'), agent })
-                              return (
-                                <li key={automation.id}>
-                                  <div className="agent-upcoming-row">
-                                    <span className="agent-recent-text">
-                                      <span className="agent-recent-title">
-                                        <VisibleText text={automation.name} />
-                                      </span>
-                                      <span className="agent-schedule-meta">
-                                        {scheduleWords(automation.schedule)}
-                                        {automation.nextRunAt && automation.enabled
-                                          ? ` · ${COPY.next(whenWords(automation.nextRunAt, now))}`
-                                          : ''}
-                                      </span>
-                                    </span>
-                                    <Switch
-                                      label={COPY.enabled(automation.name)}
-                                      checked={automation.enabled}
-                                      disabled={
-                                        !canRun
-                                        || Boolean(agent?.workComputer)
-                                        || writes.saving
-                                        || writes.held
-                                        || (!automation.enabled && block !== undefined)
-                                      }
-                                      {...(!automation.enabled && block ? { title: block } : {})}
-                                      onCheckedChange={enabled => {
-                                        void writes.run(
-                                          `automation:${automation.id}`,
-                                          `automations/${encodeURIComponent(automation.id)}/enabled`,
-                                          'POST',
-                                          { enabled, baseRevision: automation.revision },
-                                        )
-                                      }}
-                                    />
-                                  </div>
-                                  <WriteNotice state={writeState} onRetry={() => void writes.retry()} />
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-
-                    {overview && otherTopics.length > 0 && (
-                      <div className="agent-wb-card" aria-label={COPY.externalThreads}>
-                        <header className="agent-wb-card-head">
-                          <span className="agent-wb-card-title">
-                            <Icon icon={HistoryGlyph} size={14} />
-                            <h3>{COPY.externalThreads}</h3>
-                            <Count value={otherTopics.length} />
-                          </span>
-                        </header>
-                        <ul className="work-overview-list">
-                          {otherTopics.slice(0, 6).map(task => (
-                            <li key={task.id}>
-                              <TopicItemRow shell={shell} task={task} frozen={frozen} asking={asking} />
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </section>
+                {overview && (
+                  <HomeMore
+                    shell={shell}
+                    owner={owner}
+                    agent={agent}
+                    harness={harness}
+                    data={data}
+                    otherTopics={otherTopics}
+                    writes={writes}
+                    canRun={canRun}
+                    frozen={frozen}
+                    unreachable={unreachable}
+                    lastReply={lastReply}
+                    onContinue={openChat}
+                    presets={presets}
+                  />
                 )}
               </>
             )}
