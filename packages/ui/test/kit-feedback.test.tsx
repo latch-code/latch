@@ -87,6 +87,8 @@ describe('keyGlyphs and the tooltip words', () => {
     const tip = screen.container.querySelector<HTMLElement>('[role="tooltip"]:popover-open')!
     expect(tip).not.toBeNull()
     expect(tip.dataset.side).toBe('right')
+    // It enters from a scale of .98: measured before that ends, its box is still up to 1% narrower on each side.
+    await Promise.all(tip.getAnimations().map(animation => animation.finished))
     const boardBox = screen.getByRole('button', { name: '看板' }).element().getBoundingClientRect()
     const tipBox = tip.getBoundingClientRect()
     expect(Math.abs(tipBox.left - boardBox.right - 6)).toBeLessThanOrEqual(1)
