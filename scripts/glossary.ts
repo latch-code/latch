@@ -4,7 +4,7 @@ import { parseAst } from 'vite'
 
 /**
  * The words the product's interface never uses (`docs/DESIGN.md`). Scans what a person can read: string literals,
- * template text and JSX text. Identifiers, comments, type positions, imports and log calls are not interface, and
+ * template text and JSX text, in the pages, the desktop app, the site and the relays' lock-screen alerts. Identifiers, comments, type positions, imports and log calls are not interface, and
  * documentation is for developers and keeps these words. Latin words match case-sensitively, so an identifier-like
  * string such as `host-desktop` is not a hit.
  */
@@ -35,6 +35,33 @@ export const BANNED_WORDS = [
   '权限上限',
   '数据范围',
   '运行 Latch 的电脑',
+  // 聊天室 is the one name of a room with several Agents.
+  '协作房间',
+  '讨论室',
+  '群文件',
+  // 对话 is the one name of a session kept under an Agent; its main one is 主对话.
+  '全部聊天',
+  '主聊天',
+  '未命名聊天',
+  // 这台电脑 or 其他电脑; a handoff names 原来的电脑 and 接手的电脑.
+  '工作电脑',
+  '云电脑',
+  '远端电脑',
+  '远程电脑',
+  '目标电脑',
+  '执行电脑',
+  // 需要你, or what for: 需要你审批, 需要你回答, 需要你确认.
+  '等你处理',
+  '待你处理',
+  '等你点头',
+  '等你决定',
+  // 派活权限, 运行方式, 角色模板, 沟通风格 and 自动开始.
+  '放手程度',
+  '由谁运行',
+  '场景模板',
+  '常用角色',
+  '人格设定',
+  '叫醒',
 ] as const
 
 /** A finding's `key` is the path of names around the text: `FIXED.enrollment-denied`, or `<file>` at no name. */
@@ -137,8 +164,18 @@ export function scanGlossary(path: string, source: string, allowances: readonly 
   )
 }
 
-/** The directories the scan covers: every page. */
-export const GLOSSARY_SCOPE = { directories: ['apps/web/src'] } as const
+/**
+ * The directories the scan covers: every place whose text a person reads as Latch's own. `except` names the terms a
+ * place may use because it explains or diagnoses the technology itself; the words for Agents, chats, rooms, computers
+ * and what waits hold everywhere. The Host's messages also reach developers and are not scanned.
+ */
+export const GLOSSARY_SCOPE: readonly { directory: string; except?: readonly (typeof BANNED_WORDS)[number][]; why?: string }[] = [
+  { directory: 'apps/web/src' },
+  { directory: 'apps/desktop/src', except: ['Host'], why: 'Start, crash and SSH errors name the process that failed.' },
+  { directory: 'apps/site/src', except: ['Host', 'ACP', '引擎'], why: 'The site introduces the architecture and its protocols.' },
+  { directory: 'apps/relay/src' },
+  { directory: 'apps/relay-edge/src' },
+]
 
 export const GLOSSARY_ALLOWANCES: readonly GlossaryAllowance[] = [
   {
@@ -147,6 +184,13 @@ export const GLOSSARY_ALLOWANCES: readonly GlossaryAllowance[] = [
     words: ['助手'],
     text: '问助手',
     why: 'The generic ask action uses this exact label before the person chooses an Agent.',
+  },
+  {
+    file: 'apps/desktop/src/ssh-control.cjs',
+    key: 'classifySshExecFailure',
+    words: ['等你处理'],
+    text: '有完全访问会话正在运行或等你处理',
+    why: 'Recognizes the message a Host prints; the person is shown other words.',
   },
 ]
 
@@ -159,16 +203,20 @@ async function sourcesUnder(root: string, directory: string): Promise<string[]> 
     return []
   }
   return entries
-    .filter(entry => entry.isFile() && /\.tsx?$/u.test(entry.name))
+    .filter(entry => entry.isFile() && /\.(?:tsx?|[cm]js)$/u.test(entry.name))
     .map(entry => posix.join(entry.parentPath.slice(root.length).replaceAll('\\', '/').replace(/^\//u, ''), entry.name))
 }
 
 /** Every banned word in the scope, as the test reports them. */
 export async function scanRepository(root: string): Promise<GlossaryFinding[]> {
-  const directories = await Promise.all(GLOSSARY_SCOPE.directories.map(directory => sourcesUnder(root, directory)))
-  const paths = directories.flat()
   const scanned = await Promise.all(
-    paths.map(async path => scanGlossary(path, await readFile(join(root, path), 'utf8'), GLOSSARY_ALLOWANCES)),
+    GLOSSARY_SCOPE.map(async ({ directory, except = [] }) => {
+      const paths = await sourcesUnder(root, directory)
+      const findings = await Promise.all(
+        paths.map(async path => scanGlossary(path, await readFile(join(root, path), 'utf8'), GLOSSARY_ALLOWANCES)),
+      )
+      return findings.flat().filter(({ word }) => !except.some(term => term === word))
+    }),
   )
   return scanned.flat()
 }

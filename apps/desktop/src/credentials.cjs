@@ -279,9 +279,9 @@ async function openCredentialStore({
           const parsed = JSON.parse(safeStorage.decryptString(Buffer.from(String(value.binding), 'base64')))
           const candidate = normalizeBinding(parsed)
           if (candidate && validBinding(candidate, hostId) && parsed.mac === bindingMac(pem, hostId, candidate)) binding = candidate
-          else log('另一台电脑的地址与证书记录无法核对，已忽略')
+          else log('其他电脑的地址与证书记录无法核对，已忽略')
         } catch {
-          log('另一台电脑的地址与证书记录无法读取，已忽略')
+          log('其他电脑的地址与证书记录无法读取，已忽略')
         }
       }
       return { key, deviceId: value.deviceId, credential, ...(binding ? { binding } : {}) }

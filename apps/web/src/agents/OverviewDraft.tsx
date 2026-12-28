@@ -22,7 +22,7 @@ const COPY = defineCopy(
     shortTask: '写下任务',
     follow: '梳理上次对话',
     project: (n: number) => `梳理 ${formatNumber(n)} 项待办`,
-    projectWhy: (name: string) => `默认项目「${name}」有代码会话等你处理。只填入草稿，确认后再发送。`,
+    projectWhy: (name: string) => `默认项目「${name}」有代码会话需要你处理。只填入草稿，确认后再发送。`,
     reviewOnly: '请标出来源，先不要审批或执行其他操作。',
     interrupted: '检查上次中断的任务',
     explain: '只填入草稿，确认后再发送',

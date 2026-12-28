@@ -161,7 +161,7 @@ it('shows a single-choice question in its conversation and takes the permitted c
   expect(offer).toMatchObject({
     kind: 'question',
     target: event.source.target,
-    title: '「文档 Agent」有个问题等你选',
+    title: '「文档 Agent」有个问题需要你选',
     lines: ['周报发给谁？', '选择收件人'],
     options: [
       { id: 'team', label: '发给团队' },

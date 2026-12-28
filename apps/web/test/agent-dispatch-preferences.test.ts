@@ -60,7 +60,7 @@ it('customizes future dispatches and lets the owner recover from a missing Harne
   }
   try {
     render()
-    expect(container.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('放手程度')
+    expect(container.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('派活权限')
     expect(level()).toBe('熟活直接做')
     expect(descriptions()).toHaveLength(1)
     expect(container.querySelector('.agent-dispatch-actions')).toBeNull()

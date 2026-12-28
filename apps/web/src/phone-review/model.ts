@@ -19,7 +19,7 @@ const COPY = defineCopy(
     sending: (count: number) => `正在发送 ${formatNumber(count)} 条反馈`,
     revising: (count: number) => `Agent 在修订 ${formatNumber(count)} 条反馈`,
     queued: (count: number) => `${formatNumber(count)} 条反馈已排队`,
-    reviewNeeded: (count: number) => `${formatNumber(count)} 条待你复核`,
+    reviewNeeded: (count: number) => `${formatNumber(count)} 条需要你复核`,
   },
   {
     reviewCount: (count: number) => `Review ${plural(count, { one: '{n} change', other: '{n} changes' })}`,

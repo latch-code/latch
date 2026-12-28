@@ -5,7 +5,7 @@ import { SUBAGENT_STATUS } from '../components/SubagentRow.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { subagentTicker } from '../conversation.ts'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
-import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { memberWords } from '../teams/copy.ts'
 import { MEMBER_TONE } from '../teams/model.ts'
 import { MemberTile } from '../teams/teamPrimitives.tsx'
@@ -22,7 +22,7 @@ const COPY = defineCopy(
     stopping: '正在停止…',
     unreported: '未报告状态',
     active: (count: number) => `${formatNumber(count)} 个运行中`,
-    waiting: (count: number) => `${formatNumber(count)} 个等你处理`,
+    waiting: (count: number) => `${formatNumber(count)} 项需要你`,
   },
   {
     members: 'Team members',
@@ -34,7 +34,7 @@ const COPY = defineCopy(
     stopping: 'Stopping…',
     unreported: 'No status reported',
     active: (count: number) => `${formatNumber(count)} running`,
-    waiting: (count: number) => `${formatNumber(count)} need attention`,
+    waiting: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
   },
 )
 

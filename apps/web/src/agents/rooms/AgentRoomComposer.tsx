@@ -50,6 +50,7 @@ import {
   filterMentionDirectRemotes,
   filterMentionSessions,
   filterMentionUnavailableRemotes,
+  roomDefaultAddress,
   roomRecipients,
   roomTextAddress,
   roomMemberLabel,
@@ -62,6 +63,7 @@ import {
   takeRoomSessionRef,
   type DirectRemoteRoomAgent,
   type MentionTrigger,
+  type RoomDefaultReply,
 } from './roomsModel.ts'
 
 export interface AgentRoomComposerHandle {
@@ -110,7 +112,7 @@ function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'fail
   return { tone: 'idle', label: ROOM_COPY.sessionStatusIdle }
 }
 
-type RoomAddress = Pick<AgentRoomPost, 'targetAgentId' | 'targetAgentIds' | 'postOnly' | 'plan'>
+type RoomAddress = Pick<AgentRoomPost, 'targetAgentId' | 'targetAgentIds' | 'expectedResponders' | 'plan'>
 
 interface PendingUnknownRoomSend {
   interruptMessageIds?: string[]
@@ -153,7 +155,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   computers,
   fileSearchHarnessId,
   defaultResponder,
-  defaultResponderName,
+  defaultReply,
+  roomRules,
   canWrite,
   backdropClear = false,
   optimisticStatus,
@@ -192,8 +195,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   workspaceNameById: ReadonlyMap<string, string>
   computers: readonly ComputerSummary[] | undefined
   fileSearchHarnessId: string
+  /** Whose engine attachments are checked against. */
   defaultResponder: CustomAgentSummary | undefined
-  defaultResponderName: string | undefined
+  /** Who answers a draft that `@`s nobody. */
+  defaultReply: RoomDefaultReply
+  /** The Host routes such a draft by the room's own setting. Older ones have to be told whom to start. */
+  roomRules: boolean
   canWrite: boolean
   backdropClear?: boolean
   optimisticStatus: AgentRoomMessage['status'] | undefined
@@ -525,42 +532,67 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const hasContent = Boolean(draft.trim() || attachments.items.length > 0)
   const recipients = useMemo(() => roomRecipients(draft, directRemotes, picks, allRoomAgents), [draft, directRemotes, picks, allRoomAgents])
   const plainText = textRouting && !sessionRefs.length && !fileRefs.length && !attachments.items.length && !replyTarget
-  const addressPreview = useMemo(
+  // Attachments, a quote or a reference never change who answers a draft that `@`s nobody.
+  const unaddressed = !recipients.mentions.length && !recipients.ambiguous
+  const addressPreview = useMemo<RoomAddress | undefined>(
     () =>
-      plainText ? roomTextAddress(draft, recipients, roomWorkspaceId, members, allRoomAgents, relayPaused, speakingLocalIds) : undefined,
-    [plainText, draft, recipients, roomWorkspaceId, members, allRoomAgents, relayPaused, speakingLocalIds],
+      unaddressed
+        ? roomDefaultAddress(defaultReply.ids, roomRules)
+        : plainText
+          ? roomTextAddress(draft, recipients, roomWorkspaceId, members, allRoomAgents, relayPaused, speakingLocalIds)
+          : undefined,
+    [
+      unaddressed,
+      defaultReply,
+      roomRules,
+      plainText,
+      draft,
+      recipients,
+      roomWorkspaceId,
+      members,
+      allRoomAgents,
+      relayPaused,
+      speakingLocalIds,
+    ],
   )
   const busyPlan = addressPreview?.plan?.responders.some(id => speakingLocalIds.split(',').includes(id))
+  const startsRemote =
+    recipients.directs.length > 0
+    || (unaddressed ? defaultReply.ids : recipients.targets).some(id => allRoomAgents.find(agent => agent.id === id)?.workComputer)
   const addressProblem = recipients.ambiguous
     ? ROOM_COPY.ambiguousAddress(recipients.ambiguous)
     : recipients.unknown && (plan || textRouting)
       ? ROOM_COPY.unknownAddress(recipients.unknown)
       : busyPlan
         ? ROOM_COPY.busyRelay
-        : undefined
+        : attachments.items.length && startsRemote
+          ? ROOM_COPY.remoteNoFiles
+          : undefined
   const sendable =
     !pendingUnknown && !addressProblem && canWrite && !sending && !steering && !dictating && !attachments.preparing && hasContent
 
   // Who the Host will start for this draft, worked out with the Host's own addressing rules, so the person sees it
-  // before sending: the default responder, several members at once, or one member first. It also says when sending
-  // interrupts a member that is still answering.
+  // before sending: the room's default, several members at once, or one member first. It also says when sending
+  // interrupts a member that is still answering, or waits for it because nobody was `@`-ed.
   const responder = useMemo(() => {
-    if (!canWrite || !members.length || !draft.trim()) return null
-    if (addressProblem || recipients.directs.length || addressPreview?.postOnly) return null
+    if (!canWrite || !members.length || !hasContent) return null
+    if (addressProblem || recipients.directs.length) return null
     const nameOf = (id: string) => {
       const person = allRoomAgents.find(agent => agent.id === id)
       return person ? roomMemberLabel(person, allRoomAgents) : id
     }
     const resolved = recipients
-    const targets =
-      addressPreview?.plan?.responders ?? (resolved.targets.length ? resolved.targets : defaultResponder ? [defaultResponder.id] : [])
-    if (!targets.length) return null
+    const targets = unaddressed ? defaultReply.ids : (addressPreview?.plan?.responders ?? resolved.targets)
+    if (!targets.length && !unaddressed) return null
     const speaking = new Set(speakingLocalIds ? speakingLocalIds.split(',') : [])
-    const interrupted = targets.filter(id => speaking.has(id))
+    const busy = targets.filter(id => speaking.has(id))
+    const waits = unaddressed && roomRules
+    const interrupted = waits ? [] : busy
     const names = targets.map(nameOf)
     const later = resolved.mentions.slice(1).map(nameOf)
-    const line =
-      addressPreview?.plan?.mode === 'relay'
+    const line = unaddressed
+      ? defaultReply.line
+      : addressPreview?.plan?.mode === 'relay'
         ? ROOM_COPY.ordered(names)
         : resolved.mentions.length > 1 && (!resolved.parallel || addressPreview?.plan?.mode === 'single')
           ? relayPaused
@@ -571,15 +603,29 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
             : ROOM_COPY.responderOne(names[0]!)
     // Adding to a running turn without restarting it only works for one member, with text alone.
     const steerSessionId =
-      interrupted.length === 1 && targets.length === 1 ? members.find(member => member.agentId === interrupted[0])?.sessionId : undefined
+      busy.length === 1 && targets.length === 1 ? members.find(member => member.agentId === busy[0])?.sessionId : undefined
     return {
       line,
       interrupted,
       targets,
       interrupts: interrupted.length ? ROOM_COPY.responderInterrupts(interrupted.map(nameOf)) : undefined,
-      steer: steerSessionId ? { sessionId: steerSessionId, name: nameOf(interrupted[0]!) } : undefined,
+      waits: waits && busy.length ? ROOM_COPY.responderWaits(busy.map(nameOf)) : undefined,
+      steer: steerSessionId ? { sessionId: steerSessionId, name: nameOf(busy[0]!) } : undefined,
     }
-  }, [canWrite, members, draft, recipients, addressProblem, addressPreview, allRoomAgents, defaultResponder, speakingLocalIds, relayPaused])
+  }, [
+    canWrite,
+    members,
+    hasContent,
+    recipients,
+    addressProblem,
+    addressPreview,
+    allRoomAgents,
+    unaddressed,
+    defaultReply,
+    roomRules,
+    speakingLocalIds,
+    relayPaused,
+  ])
   const canSteer = Boolean(responder?.steer) && sendable && attachments.items.length === 0 && sessionRefs.length === 0 && !replyTarget
 
   /** Sends the draft into the running member's own turn, so what it has done so far is kept. */
@@ -608,7 +654,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   }
 
   const interruptMessageIds =
-    plan && !addressPreview
+    plan && !addressPreview?.plan && !addressPreview?.expectedResponders
       ? localReplies.split(',').flatMap(pair => {
           const [id, messageId] = pair.split(':')
           return id && messageId && responder?.interrupted.includes(id) ? [messageId] : []
@@ -869,16 +915,15 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     return false
   }
 
-  const placeholderText =
-    plainText && members.length
-      ? ROOM_COPY.mentionHint
-      : activeSpeakerCount > 0
-        ? ROOM_COPY.composerInterrupt
-        : members.length === 0
-          ? ROOM_COPY.composerNoMembers
-          : defaultResponderName
-            ? ROOM_COPY.composerTo(defaultResponderName)
-            : ROOM_COPY.composerPlaceholder
+  const placeholderText = !members.length
+    ? ROOM_COPY.composerNoMembers
+    : activeSpeakerCount > 0
+      ? ROOM_COPY.composerInterrupt
+      : !defaultReply.ids.length
+        ? ROOM_COPY.mentionHint
+        : defaultReply.ids.length === 1
+          ? ROOM_COPY.composerTo(defaultReply.names[0]!)
+          : ROOM_COPY.composerAll
 
   return (
     <footer className="agent-room-composer-wrap" data-backdrop-clear={backdropClear ? '' : undefined}>
@@ -1119,11 +1164,6 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
             <VisibleText text={addressProblem} />
           </p>
         )}
-        {canWrite && addressPreview?.postOnly && (
-          <div className="agent-room-responder-hint" role="status">
-            <span className="agent-room-responder-line">{ROOM_COPY.postOnly}</span>
-          </div>
-        )}
         {!addressProblem && responder && (
           <div className="agent-room-responder-hint" data-interrupts={responder.interrupts ? '' : undefined} aria-live="polite">
             <span className="agent-room-responder-line">
@@ -1132,6 +1172,11 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
             {responder.interrupts && (
               <span className="agent-room-responder-warn">
                 <VisibleText text={responder.interrupts} />
+              </span>
+            )}
+            {responder.waits && (
+              <span className="agent-room-responder-line">
+                <VisibleText text={responder.waits} />
               </span>
             )}
             {canSteer && responder.steer && (

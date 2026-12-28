@@ -6,7 +6,7 @@ import type { AppSnapshot, CustomAgent, PluginReplySummary, TaskDetail } from '@
 import type { PluginAgentBridge } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, showSidebarSpace } from './helpers/layout.ts'
+import { noHorizontalOverflow, openHomeMore, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 async function openReply(page: Page) {
@@ -190,7 +190,7 @@ it('reviews the full reply to one bound message and checks an unknown delivery w
     await dialog.getByText(approved, { exact: true }).waitFor()
     const settings = dialog.locator('details.source-reply-policy')
     await dialog.getByText('后续消息 · 先审后发').click()
-    await dialog.getByText('可在执行电脑上开启直接回复。').waitFor()
+    await dialog.getByText('可在运行这个 Agent 的电脑上开启直接回复。').waitFor()
     expect(await dialog.getByRole('button', { name: '开启直接回复' }).count()).toBe(0)
     const desktop = await context.newPage()
     await desktop.addInitScript(() => {
@@ -268,6 +268,7 @@ it('reviews the full reply to one bound message and checks an unknown delivery w
     })
     expect(next.sessionId).toBe(sessionId)
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+    await openHomeMore(workbench)
     await workbench.getByRole('region', { name: '外部消息', exact: true }).locator(`[data-workbench-topic="${sessionId}"]`).click()
     const sourceCard = page.locator('.source-reply-entry').filter({ has: page.getByRole('button', { name: '起草回复' }) })
     await sourceCard.getByRole('button', { name: '起草回复' }).click()

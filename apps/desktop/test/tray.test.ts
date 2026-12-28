@@ -48,19 +48,19 @@ describe('macOS menu bar tray controller', () => {
 
     expect(setTitle).toHaveBeenCalledTimes(2) // initial '' on start, then '2' once
     expect(setTitle).toHaveBeenLastCalledWith('2')
-    expect(setToolTip).toHaveBeenLastCalledWith('Latch · 1 个等你处理 · 1 个异常待查看 · 1 个运行中')
+    expect(setToolTip).toHaveBeenLastCalledWith('Latch · 1 项需要你 · 1 个异常待查看 · 1 个运行中')
     expect(buildMenu).toHaveBeenCalledTimes(2) // initial empty menu + 1 update, NEVER 50!
 
     const latestTemplate = buildMenu.mock.calls.at(-1)![0]
     const labels = latestTemplate.map(item => item.label).filter(Boolean)
     // Private session title must NEVER appear in the menu bar.
     expect(labels.join('\n')).not.toContain('Top secret salary review')
-    expect(labels).toContain('[待处理] Deploy production')
+    expect(labels).toContain('[需要你] Deploy production')
     expect(labels).toContain('[异常] 私有会话')
     expect(labels).toContain('[运行中] Refactor auth')
 
     // Clicking the pending approval item forwards BOTH sessionId and approval targetId!
-    const approvalItem = latestTemplate.find(item => item.label === '[待处理] Deploy production') as { click: () => void }
+    const approvalItem = latestTemplate.find(item => item.label === '[需要你] Deploy production') as { click: () => void }
     approvalItem.click()
     expect(onOpenSession).toHaveBeenCalledWith('t-apr', 'ap-9')
 
@@ -187,7 +187,7 @@ describe('macOS menu bar tray controller', () => {
     // A finished session nobody read here adds to the number and has its own words in the menu.
     tray.setUnread(2)
     expect(setTitle).toHaveBeenLastCalledWith('3')
-    expect(setContextMenu.mock.lastCall![0][0]).toMatchObject({ label: '1 个等你处理 · 2 个已完成未读' })
+    expect(setContextMenu.mock.lastCall![0][0]).toMatchObject({ label: '1 项需要你 · 2 个已完成未读' })
     tray.setUnread(0)
     expect(setTitle).toHaveBeenLastCalledWith('1')
     tray.close()

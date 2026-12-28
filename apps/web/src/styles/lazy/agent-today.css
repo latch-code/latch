@@ -1117,8 +1117,8 @@
     background: transparent;
     border: 0;
     border-radius: 0;
-    border-block-end: 1px solid var(--line);
-    padding: 0 0 var(--sp-12);
+    border-block-start: 1px solid var(--line);
+    padding: var(--sp-12) 0 0;
     gap: var(--sp-8) var(--sp-12);
   }
   .agent-wb-content .agent-wb-hero .agent-wb-place,
@@ -1169,11 +1169,6 @@
   .agent-wb-place > span:first-of-type {
     color: var(--muted);
   }
-  .agent-wb-empty > .ui-button {
-    min-height: max(36px, var(--touch));
-    padding-inline: var(--sp-16);
-    font-size: var(--fs-ui);
-  }
   .agent-wb-split > .agent-wb-card {
     padding: var(--sp-12) 0 0;
     border: 0;
@@ -1209,14 +1204,8 @@
       gap: var(--sp-12);
       padding-block-start: var(--sp-8);
     }
-    .agent-wb-content .agent-wb-hero {
-      padding-block-end: 0;
-      border: 0;
-    }
-    .agent-wb-content .agent-wb-empty {
-      padding-block: var(--sp-16);
-    }
-    .agent-wb-content :is(.agent-wb-hero, .agent-wb-card-head, .agent-wb-empty) .ui-button,
+    .agent-wb-content :is(.agent-wb-hero, .agent-wb-card-head, .agent-wb-calm, .agent-wb-task-head) .ui-button,
+    .agent-wb-more > .ui-fold-header,
     .agent-wb-tools summary,
     .agent-wb-content .agent-wb-views .ui-segmented-option {
       min-height: max(44px, var(--touch));

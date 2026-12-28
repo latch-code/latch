@@ -6,7 +6,7 @@
 | `src/auth.ts`、`src/presence.ts`、`src/audit.ts`、`src/policy.ts`、`src/egress.ts` | 设备登记、本机确认、哈希链审计、安全与出站策略 |
 | `src/model-gateway.ts`、`src/model-gateway/`、`src/tool-gateway.ts`、`src/risk.ts` | 模型网关、进程级凭据绑定、工具网关与风险分级 |
 | `src/hub.ts`、`src/host-state.ts`、`src/paths.ts`、`src/worktrees.ts`、`src/files/` | `HarnessHub` 路由、单写者锁、项目路径与工作树、有界文件检索 |
-| `src/custom-agents.ts`、`src/agent-rooms.ts`、`src/teams.ts`、`src/plugins/`、`scripts/` | 我的 Agent、房间、团队、内置插件与启停打包脚本 |
+| `src/custom-agents.ts`、`src/agent-rooms.ts`、`src/teams.ts`、`src/plugins/`、`scripts/` | 我的 Agent、聊天室、团队、内置插件与启停打包脚本 |
 
 ## 不可由静态检查替代的不变量
 

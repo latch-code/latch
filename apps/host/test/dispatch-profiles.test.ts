@@ -119,6 +119,24 @@ describe('dispatch choices from the Host catalogue', () => {
     expect(() => changed.resolve(profile)).toThrow('重新选择')
   })
 
+  it('tells a choice that would start something else apart from the same one, where the catalogue reads alike', () => {
+    const model = { providerId: service.id, model: 'core', effort: 'high' }
+    const input = { harnesses: [standard, codex()], providers: [service], defaultHarnessId: 'standard', scopes, defaultModel: () => model }
+    const first = buildDispatchProfiles(input)
+    expect(buildDispatchProfiles(input).starts()).toEqual(first.starts())
+    const remapped = codex()
+    remapped.permission!.modes = remapped.permission!.modes!.map(mode => (mode === 'read-only' ? 'guarded' : mode))
+    remapped.permission!.modeTiers = { ...remapped.permission!.modeTiers, guarded: { tier: 'ask', line: '改文件先问你' } }
+    for (const other of [
+      { ...input, harnesses: [standard, remapped] },
+      { ...input, defaultModel: () => ({ ...model, effort: 'low' }) },
+    ]) {
+      const next = buildDispatchProfiles(other)
+      expect(next.catalog).toEqual(first.catalog)
+      expect(next.starts()).not.toEqual(first.starts())
+    }
+  })
+
   it('retains a project default when the permission alone is selected and rejects a vanished default', () => {
     const model = { providerId: service.id, model: 'core', effort: 'high' }
     const input = { harnesses: [standard], providers: [service], defaultHarnessId: 'standard', scopes, defaultModel: () => model }

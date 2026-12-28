@@ -19,6 +19,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
+import { agentPageTab, agentPageTarget, type AgentPageTab } from '../shell/routes.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentFrame } from './AgentFrame.tsx'
 import { personalChat } from './chat.ts'
@@ -41,7 +42,7 @@ const COPY = defineCopy(
     schedules: (count: number) => `${formatNumber(count)} 个定时任务`,
     viewOnly: '这台设备只能查看',
     afterTurn: '这一轮结束后可用',
-    confirmingOptions: '正在确认会话选项',
+    confirmingOptions: '正在确认对话选项',
     evidence: '查看本次依据',
     viewSwitch: '视图切换',
     chatTab: '对话',
@@ -52,7 +53,7 @@ const COPY = defineCopy(
     schedules: (count: number) => plural(count, { one: '{n} scheduled task', other: '{n} scheduled tasks' }),
     viewOnly: 'This device is read only',
     afterTurn: 'Available after this turn',
-    confirmingOptions: 'Confirming session options',
+    confirmingOptions: 'Confirming chat options',
     evidence: 'Show sources for this turn',
     viewSwitch: 'Switch view',
     chatTab: 'Chat',
@@ -204,16 +205,14 @@ export function TopicFrame({
     [canReadProfile, snapshot, owner, shell.stopping],
   )
   const external = current !== null && viewMode === 'chat' && shell.external?.bySession.has(current)
-  const showWorkTabs = canReadProfile && !phone && !found?.workComputer && !external
-  const codeCount = useMemo(() => (showWorkTabs ? agentWork(snapshot, owner).code.length : 0), [showWorkTabs, snapshot, owner])
-  const activeTab: 'chat' | 'overview' | 'code' | 'collaboration' =
+  const showTasks = canReadProfile && !phone && !found?.workComputer && !external
+  const codeCount = useMemo(() => (showTasks ? agentWork(snapshot, owner).code.length : 0), [showTasks, snapshot, owner])
+  const activeTab: AgentPageTab =
     viewMode === 'chat'
       ? 'chat'
-      : shell.route.entry === 'agents' && shell.route.myAgent?.work === 'code'
-        ? 'code'
-        : shell.route.entry === 'agents' && shell.route.myAgent?.work === 'collaboration'
-          ? 'collaboration'
-          : 'overview'
+      : !found?.workComputer && shell.route.entry === 'agents' && agentPageTab(shell.route.myAgent) === 'tasks'
+        ? 'tasks'
+        : 'home'
   const evidenceOpen = shell.profileShown?.section === 'evidence'
   // A topic GitHub started says so beside its title, with the way out to what woke it.
   const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
@@ -269,8 +268,8 @@ export function TopicFrame({
               {COPY.homeTab}
             </Button>
           )}
-          {showWorkTabs && (
-            <SegmentedControl<'chat' | 'overview' | 'code' | 'collaboration'>
+          {canReadProfile && !phone && !external && (
+            <SegmentedControl<AgentPageTab>
               className="agent-view-switch"
               label={COPY.viewSwitch}
               size="sm"
@@ -278,43 +277,23 @@ export function TopicFrame({
               options={[
                 { value: 'chat', label: COPY.chatTab },
                 {
-                  value: 'overview',
-                  label: COPY.homeTab,
-                  ...(needsYou > 0 && activeTab !== 'overview' ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
-                },
-                {
-                  value: 'code',
-                  label: AGENT_SPACE_COPY.codeSessions,
-                  ...(codeCount > 0 ? { badge: <Count value={codeCount} /> } : {}),
-                },
-                { value: 'collaboration', label: AGENT_SPACE_COPY.collaboration },
-              ]}
-              onValueChange={next => {
-                if (next === activeTab) return
-                if (next === 'chat') shell.openMyAgent({ id: owner, tab: 'delegate' })
-                else if (next === 'overview') shell.openMyAgent({ id: owner, tab: 'home' })
-                else shell.openMyAgent({ id: owner, tab: 'home', work: next })
-              }}
-            />
-          )}
-          {canReadProfile && !phone && !external && found?.workComputer && (
-            <SegmentedControl<'chat' | 'home'>
-              className="agent-view-switch"
-              label={COPY.viewSwitch}
-              size="sm"
-              value={viewMode}
-              options={[
-                { value: 'chat', label: COPY.chatTab },
-                {
                   value: 'home',
                   label: COPY.homeTab,
-                  ...(needsYou > 0 && viewMode === 'chat' ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
+                  ...(needsYou > 0 && activeTab !== 'home' ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
                 },
+                // An Agent bound to another computer dispatches from there: its tasks are on that computer's page.
+                ...(found?.workComputer
+                  ? []
+                  : [
+                      {
+                        value: 'tasks' as const,
+                        label: AGENT_SPACE_COPY.codeSessions,
+                        ...(codeCount > 0 ? { badge: <Count value={codeCount} /> } : {}),
+                      },
+                    ]),
               ]}
               onValueChange={next => {
-                if (next === viewMode) return
-                if (next === 'home') shell.openMyAgent({ id: owner, tab: 'home' })
-                else shell.openMyAgent({ id: owner, tab: 'delegate' })
+                if (next !== activeTab) shell.openMyAgent(agentPageTarget(owner, next))
               }}
             />
           )}

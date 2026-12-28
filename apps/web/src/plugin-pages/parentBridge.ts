@@ -377,7 +377,7 @@ export function createParentBridge(deps: ParentBridgeDeps): ParentBridge {
         if (deps.covered?.() === true || deps.activated?.() === false) throw new Refusal('forbidden')
         if (!deps.snapshot().tasks.some(task => task.id === sessionId)) throw new Refusal('not-found')
         if (sessionWaits(deps.snapshot(), sessionId)) {
-          report('等你处理的会话请从列表打开')
+          report('需要你处理的会话请从列表打开')
           throw new Refusal('forbidden')
         }
         deps.openSession(sessionId)

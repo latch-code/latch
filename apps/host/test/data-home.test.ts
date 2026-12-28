@@ -75,7 +75,7 @@ describe('sharing a release directory with a source Host', () => {
     expect(await readFile(policy, 'utf8')).toBe(pinned)
   })
 
-  it.each([5, 8, 9, 10])('keeps the project and room format distinct from a directory written by revision %i', async revision => {
+  it.each([5, 8, 9, 10, 11])('keeps the project and room format distinct from a directory written by revision %i', async revision => {
     const { root } = await home({ old: false })
     const file = join(root, 'host-format.json')
     await recordHostFormat(root)

@@ -18,10 +18,7 @@ import { currentLocale, defineCopy } from '../core/i18n.ts'
 import { MODE_COPY, type Brief } from '../core/securityCopy.ts'
 import { agentHarnesses } from './model.ts'
 
-/** Personal delegation needs the built-in Agent loop or the ACP tool gateway. */
-export function supportsDelegation(mode: TaskMode, harnessId: string, skills: HarnessInfo['skills']): boolean {
-  return mode === 'agent' && (harnessId === 'standard' || skills === 'server')
-}
+export { supportsDelegation } from '@latch-code/protocol'
 
 /**
  * 「用哪个 Harness 运行」: each ready Harness that can take an Agent is a candidate, Latch 内置 first. A card says only

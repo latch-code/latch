@@ -474,7 +474,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         || deps.questions(sessionId) > 0
         || deps.queued(sessionId) > 0
       )
-        throw new AppError(409, 'team-member-busy', `「${member.title}」还在运行或等你处理，请先停下或改用发话。`)
+        throw new AppError(409, 'team-member-busy', `「${member.title}」还在运行或需要你处理，请先停下或改用发话。`)
     }
     context.recheck(caller, 'run')
     await context.audited({

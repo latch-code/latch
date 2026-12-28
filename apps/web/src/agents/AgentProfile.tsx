@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { EvidenceRail, RAIL_COPY } from './collaboration/EvidenceRail.tsx'
 import { canReviewSessions } from './collaboration/evidence.ts'
@@ -20,6 +20,7 @@ import {
 } from '@latch-code/protocol'
 import {
   Button,
+  CodeGlyph,
   Collapse,
   EmptyState,
   FileGlyph,
@@ -30,6 +31,9 @@ import {
   LiveDot,
   Loading,
   MessageGlyph,
+  OverviewGlyph,
+  ScheduleGlyph,
+  SettingsGlyph,
   Sheet,
   SegmentedControl,
   Switch,
@@ -44,12 +48,13 @@ import { currentShell } from '../core/shell.ts'
 import { withStartChoices } from '../composerChoice.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { snapshotAuthority } from '../core/useHarness.ts'
-import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { isActive } from '../format.ts'
 import { PanelAddMenu } from '../panel/PanelChoices.tsx'
 import { closedFileName } from '../preview/useFileTabs.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
+import { agentPageTab, agentPageTarget } from '../shell/routes.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentHome } from './AgentHome.tsx'
@@ -72,6 +77,7 @@ import { IdentityContractDialog, voiceStyleLabel } from './PersonaStudio.tsx'
 import { Availability, LockedAgents } from './parts.tsx'
 import { SchedulesTab } from './Schedules.tsx'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
+import { settingsTarget } from './settingsGroups.ts'
 import {
   useAgentComputer,
   useAgentDetail,
@@ -98,15 +104,22 @@ const NO_PLUGINS: CustomAgentList['plugins'] = []
 
 const COPY = defineCopy(
   {
-    schedulesCount: (count: number) => `定时 (${formatNumber(count)})`,
+    pages: (name: string) => `${name} 的页面与设置`,
+    home: '主页',
+    tasks: '任务',
+    autostart: '自动开始',
+    schedulesCount: (count: number) => `${formatNumber(count)} 个定时任务`,
+    noSchedules: '还没有定时任务',
     newSchedule: '新建定时',
+    manageSchedules: '管理定时',
+    viewSchedules: '查看定时',
     upcoming: '即将进行',
     schedules: '定时任务',
     next: (time: string) => `下次 ${time}`,
     enabled: (name: string) => `${name} 开启`,
     profile: '资料',
     back: '返回资料',
-    sourceSettings: '这里修改原电脑上的配置。要调整新委托使用的技能和工具，请打开工作电脑上的 Agent。',
+    sourceSettings: '这里修改原来的电脑上的配置。要调整新任务使用的技能和工具，请打开绑定的其他电脑上的 Agent。',
     missing: '找不到这个 Agent',
     missingDetail: '它可能已在别处删除。',
     readFailed: '读取失败',
@@ -119,15 +132,19 @@ const COPY = defineCopy(
     recentLog: '最近记录',
     loading: '正在读取',
     settings: '设置',
-    openHome: '打开主页',
     joinedRooms: '所在聊天室',
     identityDoc: '身份.md',
-    runtimeFold: '电脑、通知与导出',
-    missedCount: (count: number) => `错过 ${formatNumber(count)} 次`,
   },
   {
-    schedulesCount: (count: number) => `Schedules (${formatNumber(count)})`,
+    pages: (name: string) => `${name}’s pages and settings`,
+    home: 'Home',
+    tasks: 'Tasks',
+    autostart: 'Starts by itself',
+    schedulesCount: (count: number) => plural(count, { one: '{n} schedule', other: '{n} schedules' }),
+    noSchedules: 'No schedules yet',
     newSchedule: 'New schedule',
+    manageSchedules: 'Manage schedules',
+    viewSchedules: 'View schedules',
     upcoming: 'Upcoming',
     schedules: 'Scheduled tasks',
     next: (time: string) => `Next ${time}`,
@@ -135,7 +152,7 @@ const COPY = defineCopy(
     profile: 'Profile',
     back: 'Back to profile',
     sourceSettings:
-      'These settings belong to the original computer. Open the Agent on its work computer to change the skills and tools for new requests.',
+      'These settings belong to the original computer. Open the Agent on its linked computer to change the skills and tools for new tasks.',
     missing: 'Agent not found',
     missingDetail: 'It may have been deleted elsewhere.',
     readFailed: 'Couldn’t load the Agent',
@@ -148,15 +165,24 @@ const COPY = defineCopy(
     recentLog: 'Recent history',
     loading: 'Loading',
     settings: 'Settings',
-    openHome: 'Open Home',
     joinedRooms: 'Joined rooms',
     identityDoc: '身份.md',
-    runtimeFold: 'Computer, notifications & export',
-    missedCount: (count: number) => `${formatNumber(count)} missed`,
   },
 )
 
 type View = 'main' | 'settings' | 'schedules' | 'evidence'
+
+/** The drawer's page a link asks for: every setting is in 设置, whichever row of it the link names. */
+const viewOf = (wanted: ProfileSection | undefined): View =>
+  wanted === 'evidence' || wanted === 'schedules'
+    ? wanted
+    : wanted === 'settings'
+        || wanted === 'dispatch'
+        || wanted === 'consult'
+        || wanted === 'autostart'
+        || (typeof wanted === 'string' && wanted.startsWith('wake-'))
+      ? 'settings'
+      : 'main'
 type ProfileTab = 'memory' | 'library' | 'learning'
 
 function Upcoming({
@@ -254,23 +280,17 @@ export function AgentProfile({
           messages: shell.current.messages,
         }
       : undefined
-  const viewOf = (wanted: ProfileSection | undefined): View =>
-    wanted === 'evidence'
-      ? 'evidence'
-      : wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' || (typeof wanted === 'string' && wanted.startsWith('wake-'))
-        ? 'settings'
-        : wanted === 'schedules'
-          ? 'schedules'
-          : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
   const highlight = typeof section === 'object' ? section.skillUse : undefined
   const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : section === 'library' ? 'library' : 'memory')
   const [logOpen, setLogOpen] = useState(false)
   const [identityOpen, setIdentityOpen] = useState(false)
-  const [runtimeOpen, setRuntimeOpen] = useState(false)
+  /** 「按时间」 was opened from 设置, which stays mounted under it: unsaved words there are still there on the way back. */
+  const [fromSettings, setFromSettings] = useState<{ top: number; prefill?: SchedulePrefill | undefined }>()
   const tabsId = useId()
   const body = useRef<HTMLDivElement>(null)
-  const { read: listRead, reload: reloadList } = useAgentList(snapshot, view === 'settings')
+  const settingsKept = view === 'settings' || (view === 'schedules' && fromSettings !== undefined)
+  const { read: listRead, reload: reloadList } = useAgentList(snapshot, settingsKept)
   const detail = useAgentDetail(snapshot, owner)
   const learning = useLearning(snapshot, owner, view === 'main' && tab === 'learning')
   const home = useAgentHome(snapshot, owner, view === 'main' && tab === 'library')
@@ -324,6 +344,7 @@ export function AgentProfile({
     allowed: access.scopes.has('view') && access.scopes.has('run') && snapshot.device.dataScope === 'all',
   })
   useLasting(() => {
+    setFromSettings(undefined)
     setView(viewOf(section))
     if (section === 'memory') setTab('memory')
     else if (section === 'library') setTab('library')
@@ -337,18 +358,23 @@ export function AgentProfile({
   const locked = detail.read.state === 'locked'
   const value = detail.value
   const canLocateGrant = !!value && view === 'settings'
+  const located = useRef<number>(undefined)
   useEffect(() => {
-    if (!canLocateGrant || typeof section !== 'string') return
-    const wake = section.startsWith('wake-')
-    if (section !== 'dispatch' && section !== 'consult' && !wake) return
+    if (!canLocateGrant || !value || located.current === nonce) return
+    const target = settingsTarget(section, value.detail.agent)
+    if (!target) return
     const frame = requestAnimationFrame(() => {
-      const row = body.current?.querySelector<HTMLElement>(`.agent-grant-${section}`)
-      const repos = !row && wake ? body.current?.querySelector<HTMLElement>('.agent-github') : undefined
-      const target = row ?? repos
-      target?.scrollIntoView({ block: 'center' })
-      const control =
-        repos?.querySelector<HTMLElement>('.agent-github-add input:enabled') ?? target?.querySelector<HTMLElement>('[role="switch"]')
-      control?.focus({ preventScroll: true })
+      // Once for each link: coming back from the schedules must not jump to it again.
+      located.current = nonce
+      const row = body.current?.querySelector<HTMLElement>(target.row)
+      if (!row) return
+      row.scrollIntoView({ block: section === 'autostart' ? 'start' : 'center' })
+      for (const selector of target.controls) {
+        const control = row.querySelector<HTMLElement>(selector)
+        if (!control) continue
+        control.focus({ preventScroll: true })
+        break
+      }
     })
     return () => cancelAnimationFrame(frame)
   }, [canLocateGrant, section, nonce])
@@ -376,8 +402,6 @@ export function AgentProfile({
   const harness = catalog?.harnesses.find(item => item.id === summary?.harnessId)
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
   const missedRunsCount = 'value' in computerRead ? (computerRead.value?.missed?.length ?? 0) : 0
-  const hasMissedRuns = missedRunsCount > 0
-  const showRuntimeExpanded = runtimeOpen || hasMissedRuns
   const memberRooms = (snapshot.agentRooms ?? []).filter(room => !room.archived && room.memberIds.includes(owner))
   const roomTitles = memberRooms.map(room => room.title)
   const persona = value?.detail.agent.persona
@@ -491,6 +515,36 @@ export function AgentProfile({
         ]}
       />
     ) : undefined
+  const openSection = (next: ProfileSection) => {
+    writes.clear()
+    shell.openProfile(owner, next)
+  }
+  const goToPage = (page: 'home' | 'tasks') => {
+    if (phone) shell.closeProfile()
+    shell.openMyAgent(agentPageTarget(owner, page))
+  }
+  const page = shell.route.entry === 'agents' && shell.route.myAgent?.id === owner ? agentPageTab(shell.route.myAgent) : undefined
+  const autostart = !summary?.workComputer && (schedulesOn || (catalog?.features?.agentWakes === true && summary !== undefined))
+  const openSchedules = () => {
+    setFromSettings({
+      top: body.current?.scrollTop ?? 0,
+      prefill:
+        automations?.length === 0 && !offline && summary?.available && !scheduleWrites.held && !scheduleWrites.saving
+          ? firstSchedule(summary)
+          : undefined,
+    })
+    setView('schedules')
+    body.current?.scrollTo({ top: 0 })
+  }
+  const backToSettings = () => {
+    const top = fromSettings?.top ?? 0
+    setFromSettings(undefined)
+    setView('settings')
+    requestAnimationFrame(() => {
+      body.current?.scrollTo({ top })
+      body.current?.querySelector<HTMLElement>('[data-open-schedules]')?.focus({ preventScroll: true })
+    })
+  }
   const back = (
     <Button
       variant="ghost"
@@ -498,9 +552,10 @@ export function AgentProfile({
       icon={ChevronLeftGlyph}
       onClick={() => {
         writes.clear()
-        setView('main')
+        if (view === 'schedules' && fromSettings) backToSettings()
+        else setView('main')
       }}>
-      {phone ? COPY.back : name}
+      {view === 'schedules' && fromSettings ? COPY.settings : phone ? COPY.back : name}
     </Button>
   )
   return (
@@ -597,43 +652,49 @@ export function AgentProfile({
               </div>
             </div>
             <div className="agent-profile-primary-actions">
-              <Button
-                className="agent-profile-settings"
-                disabled={!value}
-                onClick={() => {
-                  writes.clear()
-                  setView('settings')
-                }}>
-                {COPY.settings}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  if (phone) shell.closeProfile()
-                  shell.openMyAgent({ id: owner, tab: 'home' })
-                }}>
-                {COPY.openHome}
-              </Button>
+              <nav className="agent-profile-links" aria-label={COPY.pages(name)}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={OverviewGlyph}
+                  aria-current={page === 'home' ? 'page' : undefined}
+                  onClick={() => goToPage('home')}>
+                  {COPY.home}
+                </Button>
+                {!summary?.workComputer && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={CodeGlyph}
+                    aria-current={page === 'tasks' ? 'page' : undefined}
+                    onClick={() => goToPage('tasks')}>
+                    {COPY.tasks}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={SettingsGlyph}
+                  className="agent-profile-settings"
+                  disabled={!value}
+                  onClick={() => openSection('settings')}>
+                  {COPY.settings}
+                </Button>
+                {autostart && (
+                  <Button size="sm" variant="outline" icon={ScheduleGlyph} disabled={!value} onClick={() => openSection('autostart')}>
+                    {COPY.autostart}
+                  </Button>
+                )}
+              </nav>
               {phone && !general && value && !summary?.workComputer && (
                 <Button
+                  size="sm"
                   variant="ghost"
                   icon={FileGlyph}
                   onClick={() => {
                     setIdentityOpen(true)
                   }}>
                   {COPY.identityDoc}
-                </Button>
-              )}
-              {schedulesOn && canRun && !summary?.workComputer && (
-                <Button
-                  variant="ghost"
-                  icon={automations?.length ? EditGlyph : PlusGlyph}
-                  onClick={() => {
-                    if (automations?.length === 0 && !offline && summary?.available && !scheduleWrites.held && !scheduleWrites.saving)
-                      shell.openProfile(owner, 'schedules', firstSchedule(summary))
-                    else setView('schedules')
-                  }}>
-                  {automations?.length ? COPY.schedulesCount(automations.length) : COPY.newSchedule}
                 </Button>
               )}
             </div>
@@ -671,10 +732,7 @@ export function AgentProfile({
                 instructions={value.detail.agent.instructions}
                 rooms={roomTitles}
                 onClose={() => setIdentityOpen(false)}
-                onEditSettings={() => {
-                  writes.clear()
-                  setView('settings')
-                }}
+                onEditSettings={() => openSection('settings')}
               />
             )}
             {schedulesOn && automations && automations.length > 0 && !summary?.workComputer && (
@@ -857,9 +915,22 @@ export function AgentProfile({
           </>
         )}
         {!locked && view === 'settings' && !value && detail.read.state === 'loading' && <Loading label={COPY.loading} />}
-        {!locked && view === 'settings' && value && catalog && (
+        {!locked && settingsKept && value && catalog && (
           <AgentSettingsView
             key={value.detail.agent.id}
+            shown={view === 'settings'}
+            section={section}
+            nonce={nonce}
+            avatar={
+              canRun ? (
+                <AvatarPicker agent={value.detail.agent} state={activity} writes={writes} disabled={held} onReload={settleAvatar} />
+              ) : (
+                <AgentAvatar avatar={value.detail.agent.avatar ?? 'unknown'} size={56} state={activity} />
+              )
+            }
+            automations={automations}
+            onSchedules={openSchedules}
+            chatBusy={chat?.state === 'ready' && snapshot.tasks.some(task => task.id === chat.sessionId && isActive(task.status))}
             shell={shell}
             catalog={catalog}
             owner={owner}
@@ -877,10 +948,7 @@ export function AgentProfile({
             phone={phone}
             writes={writes}
             scheduleWrites={scheduleWrites}
-            showRuntimeExpanded={showRuntimeExpanded}
-            hasMissedRuns={hasMissedRuns}
             missedRunsCount={missedRunsCount}
-            onRuntimeOpenChange={setRuntimeOpen}
             onAdopt={(saved, patch) => {
               detail.adopt(saved)
               if ('keepAwakeForSchedules' in patch || 'workComputer' in patch) reloadComputer()
@@ -919,7 +987,7 @@ export function AgentProfile({
             onOpenSession={shell.choose}
             onReload={settle}
             onCreated={settleSchedule}
-            prefill={prefill}
+            prefill={fromSettings ? fromSettings.prefill : prefill}
             chatSource={summary && !summary.workComputer ? currentChat : undefined}
           />
         )}
@@ -930,6 +998,13 @@ export function AgentProfile({
 
 /** Unified Agent settings body sharing one optimistic revision-chained PATCH queue across all controls. */
 function AgentSettingsView({
+  shown,
+  section,
+  nonce,
+  avatar,
+  automations,
+  onSchedules,
+  chatBusy,
   shell,
   catalog,
   owner,
@@ -947,10 +1022,7 @@ function AgentSettingsView({
   phone,
   writes,
   scheduleWrites,
-  showRuntimeExpanded,
-  hasMissedRuns,
   missedRunsCount,
-  onRuntimeOpenChange,
   onAdopt,
   onAdoptDetail,
   onDrained,
@@ -958,6 +1030,14 @@ function AgentSettingsView({
   onOptionsRead,
   onDeleted,
 }: {
+  /** False while the schedules it opened stand in its place. */
+  shown: boolean
+  section: ProfileSection | undefined
+  nonce: number
+  avatar: ReactNode
+  automations: AutomationSummary[] | undefined
+  onSchedules: () => void
+  chatBusy: boolean
   shell: ShellState
   catalog: HostCatalog
   owner: string
@@ -975,10 +1055,7 @@ function AgentSettingsView({
   phone: boolean
   writes: AgentWrites
   scheduleWrites: AgentWrites
-  showRuntimeExpanded: boolean
-  hasMissedRuns: boolean
   missedRunsCount: number
-  onRuntimeOpenChange: (open: boolean) => void
   onAdopt: (saved: CustomAgent, patch: SettingsPatch) => void
   onAdoptDetail: (detail: CustomAgentDetail) => void
   onDrained: (latestSaved: CustomAgent, accumulatedPatch: SettingsPatch) => void
@@ -999,8 +1076,9 @@ function AgentSettingsView({
   })
   const effective = settingsQueue.effectiveAgent
   const controlDisabled = readOnly || settingsQueue.held
+  const [mcpAttached, setMcpAttached] = useState(false)
   return (
-    <>
+    <div className="agent-settings-view" hidden={!shown}>
       {effective.workComputer && <InlineNotice>{COPY.sourceSettings}</InlineNotice>}
       <AgentForm
         peers={[...(snapshot.customAgents ?? []), ...(snapshot.generalAgent ? [snapshot.generalAgent] : [])]}
@@ -1017,6 +1095,12 @@ function AgentSettingsView({
           },
         }}
         chatSource={chatSource}
+        avatar={avatar}
+        target={section}
+        nonce={nonce}
+        facts={{ schedules: automations?.length ?? 0, missed: missedRunsCount, mcp: mcpAttached }}
+        chatBusy={chatBusy}
+        schedules={schedulesOn && <ScheduleEntry automations={automations} canRun={canRun} onOpen={onSchedules} />}
         projectless={general}
         rooms={rooms}
         plugins={plugins}
@@ -1033,7 +1117,7 @@ function AgentSettingsView({
           onReload()
         }}
         {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
-        afterSkills={
+        moreSkills={
           <>
             {!effective.workComputer && <AgentProjectSkills shell={shell} owner={owner} disabled={controlDisabled} />}
             {catalog.features?.mcp === true ? (
@@ -1044,76 +1128,90 @@ function AgentSettingsView({
                 builtin={harness !== undefined && harness.id === builtinHarness(catalog)?.id}
                 access={access}
                 disabled={offline || writes.held || settingsQueue.held}
+                onAttached={setMcpAttached}
               />
             ) : undefined}
           </>
         }
-        afterAdvanced={
-          <div className="helper-fold agent-runtime-fold">
-            <FoldHeader
-              open={showRuntimeExpanded}
-              onOpenChange={onRuntimeOpenChange}
-              meta={
-                !showRuntimeExpanded && hasMissedRuns ? (
-                  <span className="agent-fold-warn" aria-hidden="true">
-                    {COPY.missedCount(missedRunsCount)}
-                  </span>
-                ) : undefined
-              }>
-              {COPY.runtimeFold}
-            </FoldHeader>
-            <Collapse open={showRuntimeExpanded} onReveal={() => onRuntimeOpenChange(true)}>
-              <div className="helper-more-stack">
-                {/* Converged legacy proxy binding: keep existing bindings inspectable/removable, do not create new proxies. */}
-                {effective.workComputer && catalog.features?.agentWorkComputer && access.local && canRun && (
-                  <AgentWorkComputerField
-                    target={effective.workComputer}
-                    disabled={controlDisabled}
-                    onManage={() => shell.openSettings('computers')}
-                    onChange={async next => {
-                      await settingsQueue.enqueue({ workComputer: next ?? null })
-                    }}
-                  />
-                )}
-                {phone && effective.workComputer && (
-                  <AgentWorkDestination
-                    owner={owner}
-                    target={effective.workComputer}
-                    onNavigateInline={(hostId, agentId) => shell.navigateComputer(hostId, { kind: 'agent', agentId })}
-                  />
-                )}
-                <ComputerSection
-                  hostName={snapshot.hostName}
-                  read={computerRead}
-                  reachable={connection === 'connected'}
-                  sleeping={shell.harness.hostNotice?.state === 'sleeping'}
-                  agent={effective}
-                  schedulesOn={schedulesOn}
-                  canRun={canRun}
-                  disabled={offline || writes.held || settingsQueue.held}
-                  runBlock={scheduleBlock({ offline, unreachable, canRun, agent: effective, trigger: 'manual' })}
-                  scheduleWrites={scheduleWrites}
-                  onKeepAwakeChange={on => {
-                    void settingsQueue.enqueue({ keepAwakeForSchedules: on })
-                  }}
-                />
-                <NotificationSection
-                  agent={effective}
-                  canRun={canRun}
-                  disabled={offline || writes.held || settingsQueue.held}
-                  onToggleNotification={(kind, on) => {
-                    void settingsQueue.enqueue({
-                      notifications: notificationsPatch(effective.notifications, kind, on),
-                    })
-                  }}
-                />
-                {!general && <AgentExport agent={effective} offline={offline} unreachable={unreachable} />}
-              </div>
-            </Collapse>
-          </div>
+        runtime={
+          <>
+            {/* Converged legacy proxy binding: keep existing bindings inspectable/removable, do not create new proxies. */}
+            {effective.workComputer && catalog.features?.agentWorkComputer && access.local && canRun && (
+              <AgentWorkComputerField
+                target={effective.workComputer}
+                disabled={controlDisabled}
+                onManage={() => shell.openSettings('computers')}
+                onChange={async next => {
+                  await settingsQueue.enqueue({ workComputer: next ?? null })
+                }}
+              />
+            )}
+            {phone && effective.workComputer && (
+              <AgentWorkDestination
+                owner={owner}
+                target={effective.workComputer}
+                onNavigateInline={(hostId, agentId) => shell.navigateComputer(hostId, { kind: 'agent', agentId })}
+              />
+            )}
+            <ComputerSection
+              hostName={snapshot.hostName}
+              read={computerRead}
+              reachable={connection === 'connected'}
+              sleeping={shell.harness.hostNotice?.state === 'sleeping'}
+              agent={effective}
+              schedulesOn={schedulesOn}
+              canRun={canRun}
+              disabled={offline || writes.held || settingsQueue.held}
+              runBlock={scheduleBlock({ offline, unreachable, canRun, agent: effective, trigger: 'manual' })}
+              scheduleWrites={scheduleWrites}
+              onKeepAwakeChange={on => {
+                void settingsQueue.enqueue({ keepAwakeForSchedules: on })
+              }}
+            />
+            <NotificationSection
+              agent={effective}
+              canRun={canRun}
+              disabled={offline || writes.held || settingsQueue.held}
+              onToggleNotification={(kind, on) => {
+                void settingsQueue.enqueue({
+                  notifications: notificationsPatch(effective.notifications, kind, on),
+                })
+              }}
+            />
+            {!general && <AgentExport agent={effective} offline={offline} unreachable={unreachable} />}
+          </>
         }
       />
-    </>
+    </div>
+  )
+}
+
+/** 「自动开始」 › 「按时间」 in 设置: how many tasks run on a schedule, when the next one does, and the way to them. */
+function ScheduleEntry({
+  automations,
+  canRun,
+  onOpen,
+}: {
+  automations: AutomationSummary[] | undefined
+  canRun: boolean
+  onOpen: () => void
+}) {
+  // The Host leaves them out of the snapshot while it confirms a write.
+  if (!automations) return <Loading label={AGENT_SPACE_COPY.confirming} />
+  const next = automations.flatMap(item => (item.enabled && item.nextRunAt ? [item.nextRunAt] : [])).toSorted()[0]
+  const label = automations.length ? (canRun ? COPY.manageSchedules : COPY.viewSchedules) : canRun ? COPY.newSchedule : undefined
+  return (
+    <div className="agent-autostart-entry">
+      <span className="agent-recent-text">
+        <span className="agent-recent-title">{automations.length ? COPY.schedulesCount(automations.length) : COPY.noSchedules}</span>
+        {next && <span className="agent-schedule-meta">{COPY.next(whenWords(next))}</span>}
+      </span>
+      {label && (
+        <Button size="sm" variant="outline" icon={automations.length ? EditGlyph : PlusGlyph} data-open-schedules="" onClick={onOpen}>
+          {label}
+        </Button>
+      )}
+    </div>
   )
 }
 

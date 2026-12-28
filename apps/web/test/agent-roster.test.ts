@@ -18,6 +18,7 @@ import {
 import { externalTopics, groupExternalTopics } from '../src/agents/ExternalMessages.tsx'
 import { conversationRows, indexConversations } from '../src/agents/externalNavigation.ts'
 import { AgentsSpaceList, currentAgent, faceState, hasChatDraft, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
+import { buildRemoteFeedItems, RemoteUnifiedRow } from '../src/agents/ComputerAgents.tsx'
 import { delegatedAttention, delegatedPrompt } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData, todayBrief } from '../src/agents/AgentsHome.tsx'
 import { agentSnapshot } from './agentSnapshot.ts'
@@ -28,7 +29,7 @@ import { OverviewRoster, type OverviewEntry } from '../src/agents/OverviewRoster
 import { hasAgentTopics } from '../src/agents/AgentTopics.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
-import { shellOverview, shellSidebarLinks } from '../src/shell/SpaceNav.tsx'
+import { shellOverview, shellSidebarLinks, SidebarTools } from '../src/shell/SpaceNav.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 14, 9, minute)).toISOString()
@@ -36,7 +37,7 @@ const at = (minute: number) => new Date(Date.UTC(2026, 10, 14, 9, minute)).toISO
 const agent = (id: string, name: string, extra: Partial<CustomAgentSummary> = {}): CustomAgentSummary => ({
   id,
   name,
-  description: `${name}的职责`,
+  description: `${name}做的事`,
   harnessId: 'standard',
   mode: 'agent',
   avatar: { kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'pine' },
@@ -62,7 +63,7 @@ const topic = (id: string, owner: string, minute: number, extra: Partial<TaskSum
   const task: TaskSummary = {
     harnessId: 'standard',
     id,
-    title: `话题 ${id}`,
+    title: `对话 ${id}`,
     status: 'idle',
     updatedAt: at(minute),
     ...(owner === 'general' ? { generalChat: true } : { agent: { customAgentId: owner } }),
@@ -284,7 +285,7 @@ describe('the roster of 我的 Agent', () => {
     const question = topic('answer', 'man', 3, { status: 'waiting-approval', pendingQuestions: 1 })
     const failure = topic('failed', 'man', 4, { status: 'failed' })
     expect(todayBrief([both, question, failure], new Set([both.id]), 4, 2)).toBe(
-      '1 个会话等审批 · 1 个会话等回答 · 2 项待查看 · 2 项进行中',
+      '1 个对话需要你审批 · 1 个对话需要你回答 · 2 项待查看 · 2 项进行中',
     )
     expect(todayBrief([], new Set(), 0, 0)).toBe('')
   })
@@ -386,7 +387,7 @@ describe('the roster of 我的 Agent', () => {
       ),
     )
     expect(rows.map(row => row.state)).toEqual(['waiting', 'running', 'failed', 'idle'])
-    expect(rows[0].word).toEqual({ words: '等你点头', tone: 'waiting' })
+    expect(rows[0].word).toEqual({ words: '需要你', tone: 'waiting' })
     expect(rows[1].word).toEqual({ words: '在跑命令', tone: 'running' })
     // Nothing reported, nothing said.
     expect(rows[2].word).toBeUndefined()
@@ -445,7 +446,7 @@ describe('the roster of 我的 Agent', () => {
       ['general', 'Agent', false, true],
     ])
     // What waits for you is still said, and still reachable: every open topic hangs under exactly one row.
-    expect(rows.find(row => row.id === 'man')).toMatchObject({ state: 'waiting', word: { words: '等你点头' } })
+    expect(rows.find(row => row.id === 'man')).toMatchObject({ state: 'waiting', word: { words: '需要你' } })
     expect(
       rosterTopics(rows)
         .map(task => task.id)
@@ -604,8 +605,8 @@ describe('what the rows draw', () => {
 
   it('ends a row with an icon for the state and nothing at rest', () => {
     expect(mark({ state: 'idle', frozen: false })).toBe('')
-    expect(mark({ state: 'waiting', frozen: false, words: '等你点头' })).toContain('data-tone="waiting"')
-    expect(mark({ state: 'waiting', frozen: false, words: '等你点头' })).toContain('aria-label="等你点头"')
+    expect(mark({ state: 'waiting', frozen: false, words: '需要你' })).toContain('data-tone="waiting"')
+    expect(mark({ state: 'waiting', frozen: false, words: '需要你' })).toContain('aria-label="需要你"')
     expect(mark({ state: 'running', frozen: false, words: '在跑命令' })).toContain('data-tone="running"')
     expect(mark({ state: 'failed', frozen: false })).toContain('aria-label="失败"')
   })
@@ -810,13 +811,13 @@ describe('what the rows draw', () => {
     expect(html).not.toContain('agent-tree')
     expect(html).not.toContain('上周没看的 PR')
     // The row says its state by icon alone: the word is the header's, written once.
-    expect(html).not.toMatch(/>等你点头</u)
+    expect(html).not.toMatch(/>需要你</u)
     expect(html).not.toMatch(ENGINE_WORDS)
     expect(list({ route: { entry: 'agents' } } as never)).not.toContain('aria-current="page"')
   })
 
   it.each(['code', 'collaboration'] as const)(
-    'keeps the Agent row highlighted on %s views and puts shortcuts in its row menu',
+    'keeps the Agent row highlighted on both halves of 任务 (%s) and has one 任务 in its row menu',
     async work => {
       const current = { route: { entry: 'agents', myAgent: { id: 'man', tab: 'home', work } } } as const
       const html = list(current)
@@ -826,9 +827,39 @@ describe('what the rows draw', () => {
       expect(html).toContain('aria-label="更多操作：小满"')
       expect(html).not.toContain('role="menu" aria-label="小满 的操作"')
       const menu = await rowMenu('小满', current)
-      expect(menu).toContain(work === 'code' ? 'data-label="代码会话"' : 'data-label="协作"')
+      expect(menu.match(/data-label="任务"/gu)).toHaveLength(1)
+      expect(menu).toContain('data-label="主页"')
+      expect(menu).not.toContain('协作')
     },
   )
+
+  it('has the same one 任务 for an Agent on another computer, by the name every version of its page knows', async () => {
+    const hostId = 'b'.repeat(52)
+    const agents = [{ id: 'agt_far', name: 'Builder', available: true, status: 'idle' as const }]
+    const [item] = buildRemoteFeedItems([{ hostId, name: 'Mini', local: false, state: 'online', agents }], [], [], {}, '', undefined)
+    const onNavigate = vi.fn()
+    // Choosing an item gives the focus back to the button, whose tooltip then opens.
+    const layer = HTMLElement.prototype
+    const missing = (['showPopover', 'hidePopover'] as const).filter(key => !(key in layer))
+    for (const key of missing) Object.defineProperty(layer, key, { configurable: true, value: () => {} })
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const mount = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(mount)
+    try {
+      const actions = { onNavigate, onManage: () => {}, onTogglePin: () => {} }
+      await act(async () => root.render(createElement(RemoteUnifiedRow, { item: item!, active: false, now: 0, ...actions })))
+      const items = [...mount.querySelectorAll<HTMLElement>('[role="menu"] [data-label]')]
+      expect(items.map(entry => entry.dataset.label)).toEqual(['置顶', '主页', '任务', '记忆', '设置', '管理电脑连接…'])
+      await act(async () => items[2]!.click())
+      // 任务 there holds both halves; an earlier version opens its tasks, with the tab for the other list beside them.
+      expect(onNavigate).toHaveBeenCalledExactlyOnceWith(hostId, { kind: 'agent', agentId: 'agt_far', tab: 'code' })
+    } finally {
+      await act(async () => root.unmount())
+      mount.remove()
+      for (const key of missing) Reflect.deleteProperty(layer, key)
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('offers row settings and deletion for every visible Agent, a kept 通用 too, and none on view-only menus', async () => {
     // 通用 is not built in: the roster draws it only where the Host still has that Agent, as one of them.
@@ -855,9 +886,9 @@ describe('what the rows draw', () => {
     const task = topic('wait', 'remote', 5, { status: 'waiting-approval' })
     const state = { ...shell().snapshot, tasks: [task], customAgents: [remote] }
     const html = list({ snapshot: state })
-    expect(html).toContain('工作电脑')
+    expect(html).toContain('绑定的其他电脑')
     expect(html).not.toContain('data-unavailable=')
-    expect(html).toContain('等你点头')
+    expect(html).toContain('需要你')
   })
 
   it('points the deleted owner’s row and prefetch at the pending topic even after a later chat settled', () => {
@@ -869,13 +900,13 @@ describe('what the rows draw', () => {
       tasks: [old, running, wait],
       customAgents: [],
       agentChats: {
-        gone: { state: 'ready', sessionId: old.id, lastMessage: { at: at(3), role: 'assistant', preview: '旧聊天的预览' } },
+        gone: { state: 'ready', sessionId: old.id, lastMessage: { at: at(3), role: 'assistant', preview: '旧对话的预览' } },
       },
     } as AppSnapshot
     const html = list({ snapshot: state })
     expect(html).toContain('data-prefetch-task-id="wait"')
     expect(html).toContain(wait.title)
-    expect(html).not.toContain('旧聊天的预览')
+    expect(html).not.toContain('旧对话的预览')
     expect(html).not.toContain('aria-label="更多操作：')
     expect(list({ snapshot: { ...state, tasks: [old, running] } })).toContain('data-prefetch-task-id="run"')
     expect(list({ snapshot: { ...state, tasks: [old] } })).not.toContain('data-agent-id="gone"')
@@ -923,7 +954,7 @@ describe('总览 in the navigation', () => {
     expect(calls).toEqual(['agents'])
   })
 
-  it('pins 插件市场 in Code and 定时任务 in 我的 Agent by default, tucking the rest into 更多 and honoring custom preferences', () => {
+  it('keeps every destination under 更多 by default, with the open one marked, and honors a device’s own pins', () => {
     const openAgentSchedules = () => {}
     const openMarketplace = () => {}
     const openSettings = () => {}
@@ -940,15 +971,26 @@ describe('总览 in the navigation', () => {
     }
     const inCode = shellSidebarLinks({ ...shell('code', { entry: 'sessions' }), ...base } as never)
     expect(inCode.overview).toBeUndefined()
-    expect(inCode.nav.pinned.map(item => item.id)).toEqual(['marketplace'])
-    expect(inCode.nav.overflow.map(item => item.id)).toEqual(['schedules', 'teams'])
+    expect(inCode.nav.pinned).toEqual([])
+    expect(inCode.nav.overflow.map(item => item.id)).toEqual(['marketplace', 'schedules', 'teams'])
     expect(inCode.nav.custom).toBe(false)
+    const tools = (links: typeof inCode) => {
+      const view = document.createElement('div')
+      view.innerHTML = renderToStaticMarkup(createElement(SidebarTools, { links, hasSpaces: true, primary: null }))
+      return view.firstElementChild!
+    }
+    // With nothing beside it, 更多 is a whole row, and closing 插件市场 returns the focus to it.
+    expect([...tools(inCode).querySelectorAll('.sidebar-nav-row')].map(row => row.getAttribute('aria-label'))).toEqual(['更多'])
+    expect(tools(inCode).hasAttribute('data-bare')).toBe(true)
+    expect(tools(inCode).querySelector('.sidebar-more-trigger')?.hasAttribute('data-marketplace-nav')).toBe(true)
 
     const inAgents = shellSidebarLinks({ ...shell('agents', { entry: 'agents', schedules: true }), ...base } as never)
     expect(inAgents.overview?.active).toBe(false)
-    expect(inAgents.nav.pinned.map(item => item.id)).toEqual(['schedules'])
-    expect(inAgents.nav.pinned[0]?.active).toBe(true)
-    expect(inAgents.nav.overflow.map(item => item.id)).toEqual(['marketplace', 'teams', 'topics'])
+    expect(inAgents.nav.pinned).toEqual([])
+    expect(inAgents.nav.overflow.map(item => item.id)).toEqual(['schedules', 'marketplace', 'teams', 'topics'])
+    expect(inAgents.nav.overflow.filter(item => item.active).map(item => item.id)).toEqual(['schedules'])
+    expect(tools(inAgents).hasAttribute('data-bare')).toBe(false)
+    expect(tools(inAgents).querySelector('.sidebar-more-trigger')?.getAttribute('aria-current')).toBe('page')
 
     const customized = shellSidebarLinks({
       ...shell('agents', { entry: 'agents' }),
@@ -989,7 +1031,7 @@ describe('the topic header', () => {
 
   it('the role line, one state word and one identity entry', () => {
     const html = frame()
-    expect(html).toContain('小满的职责')
+    expect(html).toContain('小满做的事')
     expect(said(html)).toHaveLength(1)
     expect(html).toContain('aria-label="小满 的资料"')
     expect(html).toContain('agent-frame-profile-action')
@@ -1066,10 +1108,10 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
       ],
     }
     const html = home([], tasks, replies)
-    expect(html).toContain('aria-label="等你处理"')
+    expect(html).toContain('aria-label="需要你"')
     expect(html.match(/条待审回复/gu)).toHaveLength(1)
     expect(html).toContain('2 条待审回复')
-    expect(html).toContain('话题 source')
+    expect(html).toContain('对话 source')
     expect(html).toContain('去对话')
     expect(html).not.toMatch(/已删除的 Agent|agents-external-section|data-empty="agents"/u)
     expect(home(undefined, tasks, replies)).not.toContain('待审回复')
@@ -1078,7 +1120,7 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
 
   it('still draws what waits for you, instead of a skeleton', () => {
     const html = home(undefined, [waiting])
-    expect(html).toContain('aria-label="等你处理"')
+    expect(html).toContain('aria-label="需要你"')
     expect(html).toContain('data-work-session="m1"')
     expect(html).not.toContain('agents-home-loading')
     // Nobody is called deleted, and nobody is told they have no Agents, while the list is not known.
@@ -1120,7 +1162,7 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
 
   it('shows the skeleton only while there is nothing to draw, and the empty state only once the list is known', () => {
     expect(home(undefined, [])).toContain('agents-home-loading')
-    expect(home([], [])).toContain('这台设备可以查看已有的聊天。')
+    expect(home([], [])).toContain('这台设备可以查看已有的对话。')
     expect(home([], [])).not.toContain('和通用聊聊')
     expect(home([], [])).not.toContain('agents-home-loading')
     // A device that cannot write gets no starters to fill a draft it could not send.
@@ -1173,7 +1215,7 @@ it('resumes only the latest chat selected by the Host, ignoring newer retired, a
     ...state.snapshot,
     agentChats: {
       a: { state: 'ready', sessionId: 'mine', lastMessage: { role: 'assistant', at: at(7), preview: '刚回复' } },
-      general: { state: 'ready', sessionId: 'gen', lastMessage: { role: 'user', at: at(6), preview: '更早的聊天' } },
+      general: { state: 'ready', sessionId: 'gen', lastMessage: { role: 'user', at: at(6), preview: '更早的对话' } },
     },
   } satisfies AppSnapshot
   expect(agentsHomeData({ ...state, snapshot: active })).toMatchObject({ recent: { id: 'mine' }, recentAt: at(7) })
@@ -1183,7 +1225,7 @@ it('resumes only the latest chat selected by the Host, ignoring newer retired, a
   expect(agentsHomeData({ ...state, snapshot: { ...state.snapshot, agentChats: {} } }).recent).toBeUndefined()
 })
 
-describe('the phone root’s 全部聊天', () => {
+describe('the phone root’s 全部对话', () => {
   const shell = (tasks: TaskSummary[], agents: CustomAgentSummary[] = [agent('man', '小满')]) =>
     ({ snapshot: { ...snapshot(tasks, agents), device: { id: 'd1', dataScope: 'all' } }, catalog: undefined }) as unknown as ShellState
 

@@ -16,7 +16,7 @@ const C = defineCopy(
     proposal: '提炼为项目待办',
     sent: '查看已转入的项目记录',
     missing: '项目记录已不可用，请重新核对来源。',
-    unavailable: '目标项目暂不可用，请连接原电脑后再试。',
+    unavailable: '目标项目暂不可用，请连接原来的电脑后再试。',
   },
   {
     excerpt: 'Share excerpt with project',

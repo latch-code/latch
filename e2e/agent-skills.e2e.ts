@@ -5,7 +5,7 @@ import { expect, it } from 'vitest'
 import type { AppSnapshot, CustomAgent, CustomAgentDetail, TaskDetail } from '@latch-code/protocol'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { noHorizontalOverflow, openAgentSettingsGroup, reachable } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 it('saves a Markdown procedure for one Agent without putting its contents in the overview', async () => {
@@ -52,6 +52,7 @@ it('saves a Markdown procedure for one Agent without putting its contents in the
     const panel = page.locator('.agent-profile').filter({ visible: true })
     await panel.getByRole('button', { name: '设置', exact: true }).click()
     const form = panel.getByRole('form', { name: /的设置$/u })
+    await openAgentSettingsGroup(panel, 'skills')
     const skills = form.getByRole('group', { name: '这个 Agent 的专属技能' })
     const body = '汇总已定事项，在每项后列出负责人和截止日期。'
     await skills.locator('input[type=file]').setInputFiles({ name: '周报整理.md', mimeType: 'text/markdown', buffer: Buffer.from(body) })
@@ -77,9 +78,9 @@ it('saves a Markdown procedure for one Agent without putting its contents in the
     expect(JSON.stringify(snapshot)).not.toContain(body)
 
     await page.setViewportSize({ width: 1440, height: 900 })
-    const fromChat = skills.getByRole('button', { name: '从聊天选取', exact: true })
+    const fromChat = skills.getByRole('button', { name: '从对话选取', exact: true })
     await fromChat.click()
-    const picker = skills.getByRole('combobox', { name: '从当前聊天选答复' })
+    const picker = skills.getByRole('combobox', { name: '从当前对话选答复' })
     await picker.selectOption(original.id)
     const editing = skills.locator('details[open]')
     expect(await editing.getByRole('textbox', { name: '工作步骤', exact: true }).inputValue()).toBe(original.text)

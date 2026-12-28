@@ -542,7 +542,7 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
     // Drawn as this Mac's rows: the Harness's icon with the state on its corner, said in words to a screen reader.
     expect(projectNode.querySelector('.session-row-glyph[data-tone="waiting"] .session-row-state')).toBeTruthy()
     expect(projectNode.querySelector('.session-row-glyph img')).toBeTruthy()
-    expect(projectNode.querySelector('[data-other-task="task-1"] .sr-only')!.textContent).toContain('等你处理')
+    expect(projectNode.querySelector('[data-other-task="task-1"] .sr-only')!.textContent).toContain('需要你')
     act(() => projectNode.querySelector<HTMLButtonElement>('.other-project-toggle')!.click())
     expect(onFold).toHaveBeenLastCalledWith(`computer:${remoteId}:project:p1`)
 
@@ -1185,22 +1185,22 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     await act(async () => {
       root.render(handoffDialog(makeShell(removedProjectComputers)))
     })
-    expect(container.textContent).toContain('所选项目已从云电脑移除')
+    expect(container.textContent).toContain('所选项目已从接手的电脑移除')
     expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我编辑好的交接正文')
-    const submitWhenRemoved = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    const submitWhenRemoved = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给其他电脑'))!
     expect(submitWhenRemoved.getAttribute('aria-disabled')).toBe('true')
     act(() => submitWhenRemoved.click())
     expect(cloudHandoff).not.toHaveBeenCalled()
-    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Agent 接手'))!.click())
-    expect(container.textContent).not.toContain('所选项目已从云电脑移除')
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Agent 接手'))!.click())
+    expect(container.textContent).not.toContain('所选项目已从接手的电脑移除')
     expect(submitWhenRemoved.getAttribute('aria-disabled')).not.toBe('true')
-    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Code 会话'))!.click())
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Code 会话'))!.click())
 
     // Restore proj-1 and submit -> returns unknown, storing pending request outside dialog state.
     await act(async () => {
       root.render(handoffDialog(makeShell(onlineComputers)))
     })
-    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给其他电脑'))!
     await act(async () => {
       submitBtn.click()
     })
@@ -1220,13 +1220,13 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     })
     expect(container.textContent).toContain('linux-a')
     expect(container.textContent).toContain('已保留原请求号和目标绑定')
-    expect(container.textContent).toContain('不会停止远端任务')
+    expect(container.textContent).toContain('不会停止那边的任务')
     expect(getPendingCloudHandoff('sess-local-1')?.requestId).toBe(firstArg.requestId)
 
     // 4. Click "放弃" to explicitly clear pending state.
     const discardBtn = [...container.querySelectorAll('button')].find(b => b.textContent === '放弃')!
     act(() => discardBtn.click())
-    expect(container.textContent).toContain('云电脑上的任务可能仍在运行')
+    expect(container.textContent).toContain('那台电脑上的任务可能仍在运行')
     expect(getPendingCloudHandoff('sess-local-1')?.requestId).toBe(firstArg.requestId)
     act(() => [...container.querySelectorAll('button')].find(b => b.textContent === '确认放弃')!.click())
     expect(getPendingCloudHandoff('sess-local-1')).toBeUndefined()
@@ -1235,15 +1235,15 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     await act(async () => {
       root.render(handoffDialog(makeShell(onlineComputers)))
     })
-    const agentModeBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Agent 接手'))!
+    const agentModeBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Agent 接手'))!
     act(() => agentModeBtn.click())
-    const submitAgentBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    const submitAgentBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给其他电脑'))!
     await act(async () => {
       submitAgentBtn.click()
     })
-    expect(container.textContent).toContain('云端 Agent 执行未成功')
+    expect(container.textContent).toContain('那位 Agent 执行未成功')
     expect(container.textContent).toContain('远端审批已拒绝')
-    expect(container.textContent).not.toContain('目标云电脑已接收交接任务')
+    expect(container.textContent).not.toContain('接手的电脑已接收交接任务')
   } finally {
     act(() => root.unmount())
     clearPendingCloudHandoff('sess-local-1')
@@ -1420,7 +1420,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
     expect(inspectCloudHandoff).toHaveBeenCalledTimes(1)
 
     // Start submit, immediately unmount (Esc mid-flight), remount while still submitting, then settle!
-    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给其他电脑'))!
     act(() => submitBtn.click())
     const originalRequestId = (cloudHandoff.mock.calls[0]![0] as { requestId: string }).requestId
     // A8: transitioning to submitting MUST NOT re-trigger inspectCloudHandoff.
@@ -1430,7 +1430,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
     await act(async () => {
       root.render(handoffDialog(shell))
     })
-    expect(container.textContent).toContain('正在交给云电脑')
+    expect(container.textContent).toContain('正在交出')
 
     // Release first attempt with unknown -> reopened dialog immediately transitions from submitting to unknown!
     await act(async () => {
@@ -1458,7 +1458,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
       retryBtn2.click()
     })
     expect(container.textContent).toContain('尚未确认开始执行')
-    expect(container.textContent).not.toContain('目标云电脑已开始执行')
+    expect(container.textContent).not.toContain('接手的电脑已开始执行')
     expect(getPendingCloudHandoff('sess-live-1')?.state).toBe('sending')
 
     // Refreshing status once Host reports `running` transitions cleanly to done!
@@ -1466,7 +1466,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
     await act(async () => {
       refreshBtn.click()
     })
-    expect(container.textContent).toContain('目标云电脑已开始执行')
+    expect(container.textContent).toContain('接手的电脑已开始执行')
   } finally {
     act(() => root.unmount())
     clearPendingCloudHandoff('sess-live-1')
@@ -1623,7 +1623,7 @@ it('keeps systemd persistence warning visible on the computer card after initial
     },
   ])
   expect(items.find(i => i.agent.id === validAgentId)?.deliverable).toBe(true)
-  expect(items.find(i => i.agent.id === unavailableAgentId)).toMatchObject({ deliverable: false, reason: '远端 Agent 未就绪' })
+  expect(items.find(i => i.agent.id === unavailableAgentId)).toMatchObject({ deliverable: false, reason: '其他电脑上的 Agent 未就绪' })
   expect(items.find(i => i.agent.id === 'general')?.deliverable).toBe(false)
 })
 
@@ -1719,7 +1719,7 @@ it('hydrates locked pending Cloud Handoff record from Electron main process afte
         sourceKey: 'sess-reloaded-1',
       }),
     )
-    expect(container.textContent).toContain('目标云电脑已开始执行')
+    expect(container.textContent).toContain('接手的电脑已开始执行')
   } finally {
     act(() => root.unmount())
     clearPendingCloudHandoff('sess-reloaded-1')
@@ -1829,7 +1829,10 @@ it('preserves migrated proxy member and exact requestId across lost-response ret
     })
     // Pick the direct remote agent so both localAgent and remoteAgent are selected.
     const remotePick = container.querySelector<HTMLButtonElement>(`[data-remote-pick="${remoteId}:${remoteAgentId}"]`)!
+    expect(container.textContent).not.toContain('不 @ 时由')
     act(() => remotePick.click())
+    // Several members: the dialog says who answers by default, and asks nothing.
+    expect(container.textContent).toContain('不 @ 时由最先选中的 本地成员 回应')
 
     // Attempt 1: creates proxy agent, then POST /agent-rooms loses its HTTP response!
     const form = container.querySelector('form')!
@@ -1954,7 +1957,7 @@ it.each(['live', 'hidden', 'rejected'])('restores a reloaded Cloud Handoff after
     await act(async () => {
       root.render(handoffDialog(shell))
     })
-    expect(container.textContent).toContain('正在交给云电脑')
+    expect(container.textContent).toContain('正在交出')
 
     const result =
       scenario === 'rejected'
@@ -1975,8 +1978,8 @@ it.each(['live', 'hidden', 'rejected'])('restores a reloaded Cloud Handoff after
       expect(getPendingCloudHandoff(basePending.sourceKey)).toBeUndefined()
       return
     }
-    expect(container.textContent).toContain('目标云电脑已开始执行')
-    expect(container.textContent).toContain('切到云电脑查看')
+    expect(container.textContent).toContain('接手的电脑已开始执行')
+    expect(container.textContent).toContain('切到那台电脑查看')
   } finally {
     act(() => root.unmount())
     clearPendingCloudHandoff('sess-inflight-reload')
@@ -2310,7 +2313,8 @@ it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on
           computers,
           fileSearchHarnessId: 'standard',
           defaultResponder: localAgent,
-          defaultResponderName: localAgent.name,
+          defaultReply: { ids: [localAgentId], names: [localAgent.name], line: '' },
+          roomRules: true,
           canWrite: true,
           optimisticStatus: undefined,
           replyTarget: null,
@@ -2334,7 +2338,7 @@ it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on
     expect(remoteOption).not.toBeNull()
     expect(remoteOption?.textContent).toContain('devbox 小助手')
     expect(remoteOption?.textContent).toContain('SSH · devbox')
-    expect(container.querySelector('.agent-room-suggest-group')?.textContent).toBe('工作电脑')
+    expect(container.querySelector('.agent-room-suggest-group')?.textContent).toBe('其他电脑')
 
     // Picking the devbox agent inserts its mention, and submitting binds it (firing onAgentBound for Frame-0 avatar), posts, and dispatches directly!
     blurEditor()
@@ -2419,6 +2423,16 @@ it('hides roomOf waiting items from Code otherWaiting, parses remote room prompt
     ),
   ).toEqual({ speaker: '用户', body: '帮我检查 Linux 构建失败原因' })
   expect(parseRoomPromptTrigger('[来自本机聊天室「研发群」@本地架构师 的协作交接]\n请核对 Cargo.toml 变更')).toEqual({
+    speaker: '本地架构师',
+    body: '请核对 Cargo.toml 变更',
+  })
+  // The same prompts as a current Host writes them; the ones above stay in the history of older sessions.
+  expect(
+    parseRoomPromptTrigger(
+      '[聊天室「研发群」· 你是 @devbox 小助手 · 成员：@本地架构师、@devbox 小助手]\n最近的聊天室发言（仅供参考，以最新消息为准）：\n[用户] 先看架构\n\n最新消息：\n帮我检查 Linux 构建失败原因',
+    ),
+  ).toEqual({ speaker: '用户', body: '帮我检查 Linux 构建失败原因' })
+  expect(parseRoomPromptTrigger('[来自本机聊天室「研发群」@本地架构师 的接力]\n请核对 Cargo.toml 变更')).toEqual({
     speaker: '本地架构师',
     body: '请核对 Cargo.toml 变更',
   })

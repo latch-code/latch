@@ -37,7 +37,7 @@ const COPY = defineCopy(
     previous: '上一个会话',
     next: '下一个会话',
     numbered: '跳到第 N 个会话 · 模型面板里选第 N 个模型',
-    attention: '下一个等你处理的请求',
+    attention: '下一个需要你的请求',
     approval: '允许、拒绝选中的请求',
     composer: '聚焦输入框',
     sendNow: '立即发送',

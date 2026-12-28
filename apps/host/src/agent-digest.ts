@@ -108,7 +108,9 @@ export function agentDigest(input: DigestInput): AgentNote | undefined {
     const parts = [
       minute(handoff.updatedAt),
       gave
-        ? `交接给「${oneLine(input.party(handoff.targetSessionId))}」`
+        ? handoff.direct
+          ? '用户亲手派给你的任务'
+          : `交接给「${oneLine(input.party(handoff.targetSessionId))}」`
         : `收到「${oneLine(input.party(handoff.sourceSessionId))}」的交接`,
       HANDOFF[handoff.status],
     ]
@@ -125,7 +127,7 @@ export function agentDigest(input: DigestInput): AgentNote | undefined {
       minute(activeAt),
       `聊天室「${oneLine(room.title)}」`,
       room.ownTurns > 0 ? `你发言 ${room.ownTurns} 次（共 ${room.totalMessages} 条）` : `共 ${room.totalMessages} 条消息`,
-      `房间 ${room.id}（可用 search_own_chat 查发言记录）`,
+      `聊天室 ${room.id}（可用 search_own_chat 查发言记录）`,
       DIGEST_EXTERNAL,
     ]
     rows.push({ at: activeAt, id: room.id, text: `- ${parts.join(' · ')}` })

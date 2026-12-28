@@ -199,8 +199,8 @@ describe('我的 Agent model', () => {
     expect(dutyLine({ description: '', instructions: '\n  查资料  \n写摘要' })).toBe('查资料')
     expect(dutyLine({})).toBe('')
     expect(worksIn(catalog(), 'notes')).toBe('notes')
-    expect(worksIn(catalog(), undefined)).toBe('家')
-    expect(worksIn(catalog({ sessionFolders: true }), 'default')).toBe('家')
+    expect(worksIn(catalog(), undefined)).toBe('默认文件夹')
+    expect(worksIn(catalog({ sessionFolders: true }), 'default')).toBe('默认文件夹')
     expect(worksIn(catalog(), 'removed')).toBe('项目已移除')
   })
 
@@ -219,7 +219,7 @@ describe('我的 Agent model', () => {
     expect(sessionAgent({ customAgents: [summary()] }, tasks[4])).toBeUndefined()
   })
 
-  it('shows on the face what the Agent’s own sessions say: 等你处理, then 运行中, then 休息, then a failure of its latest', () => {
+  it('shows on the face what the Agent’s own sessions say: 需要你, then 运行中, then 休息, then a failure of its latest', () => {
     const mine = (id: string, extra: Partial<TaskSummary> = {}) => task(id, { agent: { customAgentId: 'agt_1' }, ...extra })
     const state = (tasks: TaskSummary[], extra: Partial<CustomAgentSummary> = {}, approvals: Array<{ sessionId: string }> = []) =>
       agentActivity({ tasks, approvals: approvals as never }, summary(extra))
@@ -243,8 +243,8 @@ describe('我的 Agent model', () => {
     const edited = { ...before, instructions: '只查资料' }
     expect(rebaseDraft(before, { ...before }, edited)).toEqual({ draft: edited, conflicts: [] })
     // Another field changed elsewhere: it comes in, and the person's edit stays.
-    expect(rebaseDraft(before, { ...before, description: '新的职责' }, edited)).toEqual({
-      draft: { ...edited, description: '新的职责' },
+    expect(rebaseDraft(before, { ...before, description: '新的说明' }, edited)).toEqual({
+      draft: { ...edited, description: '新的说明' },
       conflicts: [],
     })
     // An untouched form takes the new definition whole, cleared fields included.
@@ -254,10 +254,10 @@ describe('我的 Agent model', () => {
     expect(rebaseDraft(before, edited, edited)).toEqual({ draft: edited, conflicts: [] })
     // The same field changed there to something else: the person's text stays, and it is a conflict.
     // The same field changed there to something else: the person's text stays to copy, and 保存 waits for 载入最新.
-    const clash = rebaseDraft(before, { ...before, instructions: '别的', description: '新的职责' }, edited)
-    expect(clash).toEqual({ draft: { ...edited, description: '新的职责' }, conflicts: ['instructions'] })
+    const clash = rebaseDraft(before, { ...before, instructions: '别的', description: '新的说明' }, edited)
+    expect(clash).toEqual({ draft: { ...edited, description: '新的说明' }, conflicts: ['instructions'] })
     expect(saveWaits(clash.conflicts)).toBe(true)
-    expect(saveWaits(rebaseDraft(before, { ...before, description: '新的职责' }, edited).conflicts)).toBe(false)
+    expect(saveWaits(rebaseDraft(before, { ...before, description: '新的说明' }, edited).conflicts)).toBe(false)
   })
 
   it('sends only what changed, clearing with null', () => {

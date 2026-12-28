@@ -2,7 +2,9 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { AgentRoomMessage, AgentRoomReplies, CustomAgentSummary } from '@latch-code/protocol'
 import { AgentRoomComposer } from '../src/agents/rooms/AgentRoomComposer.tsx'
+import { roomDefaultReply } from '../src/agents/rooms/roomsModel.ts'
 import { forgetRoomDrafts, rememberRoomDraft, roomDraft } from '../src/core/roomDrafts.ts'
 import { forgetStoredDrafts } from '../src/core/sessionDrafts.ts'
 
@@ -30,8 +32,25 @@ type Handle = { setDraftText(text: string, append?: boolean): void }
 const otherComputer = 'latch://h-0123456789abcdef'
 
 function mount(
-  options: { speakingLocalIds?: string; room?: string; deviceId?: string; relayPaused?: boolean; textRouting?: boolean } = {},
+  options: {
+    speakingLocalIds?: string
+    room?: string
+    deviceId?: string
+    relayPaused?: boolean
+    textRouting?: boolean
+    /** Absent: a Host without the setting. */
+    replies?: AgentRoomReplies
+    replyTarget?: AgentRoomMessage
+    agents?: CustomAgentSummary[]
+  } = {},
 ) {
+  const agents = options.agents ?? [xiaoman, laozhou]
+  const members = [
+    { agentId: xiaoman.id, addedAt: stamp, sessionId: 'ses-xiaoman' },
+    { agentId: laozhou.id, addedAt: stamp, sessionId: 'ses-laozhou' },
+  ]
+  const defaultReply = roomDefaultReply(options.replies, members, agents)
+
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -48,14 +67,11 @@ function mount(
           roomId: options.room ?? roomId,
           roomWorkspaceId: undefined,
           textRouting: options.textRouting ?? false,
-          members: [
-            { agentId: xiaoman.id, addedAt: stamp, sessionId: 'ses-xiaoman' },
-            { agentId: laozhou.id, addedAt: stamp, sessionId: 'ses-laozhou' },
-          ],
+          members,
           activeSpeakerCount: speakingLocalIds ? speakingLocalIds.split(',').length : 0,
           speakingLocalIds,
           relayPaused: options.relayPaused ?? false,
-          allRoomAgents: [xiaoman, laozhou],
+          allRoomAgents: agents,
           directRemotes: [],
           agentSnapshot: { customAgents: [xiaoman, laozhou] },
           memberIds: new Set([xiaoman.id, laozhou.id]),
@@ -63,10 +79,11 @@ function mount(
           computers: undefined,
           fileSearchHarnessId: 'standard',
           defaultResponder: laozhou,
-          defaultResponderName: laozhou.name,
+          defaultReply,
+          roomRules: options.replies !== undefined,
           canWrite: true,
           optimisticStatus: undefined,
-          replyTarget: null,
+          replyTarget: options.replyTarget ?? null,
           replyBanner: undefined,
           onClearReply: vi.fn(),
           onOptimisticMessage: vi.fn(),
@@ -108,7 +125,7 @@ afterEach(() => {
 
 it('says before sending who will answer: the default responder, several members at once, or one member first', async () => {
   quietPage()
-  const view = mount()
+  const view = mount({ replies: { mode: 'one', agentId: laozhou.id } })
   try {
     await view.start()
     expect(view.hint()).toBeNull()
@@ -133,9 +150,10 @@ it('says before sending who will answer: the default responder, several members 
   }
 })
 
-it('only posts plain text, orders local mentions once each, and preserves explicit parallel requests', async () => {
+/** Everything posted to the room, as the Host would receive it. */
+function recordPosts() {
   quietPage()
-  const sent: unknown[] = []
+  const sent: Record<string, unknown>[] = []
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -144,30 +162,111 @@ it('only posts plain text, orders local mentions once each, and preserves explic
       return new Response(JSON.stringify({ room: {}, message: {} }), { status: 200, headers: { 'content-type': 'application/json' } })
     }),
   )
-  const view = mount({ textRouting: true })
-  const send = async () => {
-    ;(document.activeElement as HTMLElement | null)?.blur?.()
-    await act(async () => view.container.querySelector('form')?.requestSubmit())
+  return sent
+}
+
+async function submit(view: ReturnType<typeof mount>) {
+  ;(document.activeElement as HTMLElement | null)?.blur?.()
+  await act(async () => view.container.querySelector('form')?.requestSubmit())
+}
+
+const quoted: AgentRoomMessage = {
+  id: 'rmsg_' + 'q'.repeat(16),
+  at: stamp,
+  author: { kind: 'agent', agentId: xiaoman.id, harnessId: 'standard', sessionId: 'ses-xiaoman' },
+  text: '小满说过的话',
+  status: 'completed',
+}
+
+it.each<[AgentRoomReplies, string, string[]]>([
+  [{ mode: 'one', agentId: laozhou.id }, '由 老周 回应', [laozhou.id]],
+  [{ mode: 'one' }, '由 小满 回应', [xiaoman.id]],
+  [{ mode: 'all' }, '所有成员同时回应', [xiaoman.id, laozhou.id]],
+  [{ mode: 'mentions' }, '仅发到聊天室，没有成员会回应。@ 一位成员请它回应', []],
+])('sends exactly what the line said under the rule %o, also with a quote', async (replies, line, expectedResponders) => {
+  for (const extra of [{}, { replyTarget: quoted }]) {
+    const sent = recordPosts()
+    const view = mount({ textRouting: true, replies, ...extra })
+    try {
+      await view.start()
+      expect(view.hint()).toBeNull()
+      await view.type('留个记录，示例 `@小满` 不点名')
+      expect(view.hint()?.textContent).toBe(line)
+      await submit(view)
+      expect(sent).toHaveLength(1)
+      expect(sent[0]).toMatchObject({ expectedResponders, ...('replyTarget' in extra ? { replyToId: quoted.id } : {}) })
+      for (const field of ['postOnly', 'plan', 'targetAgentId', 'interruptMessageIds']) expect(sent[0]).not.toHaveProperty(field)
+    } finally {
+      view.unmount()
+    }
   }
+})
+
+it('names the members when not everyone here can answer, and tells an older Host whom to start', async () => {
+  const away = { ...laozhou, workComputer: { hostId: 'h'.repeat(52), agentId: 'agt_r1' } } as CustomAgentSummary
+  expect(roomDefaultReply({ mode: 'all' }, [{ agentId: xiaoman.id }, { agentId: away.id }], [xiaoman, away])).toEqual({
+    ids: [xiaoman.id],
+    names: ['小满'],
+    line: '由 小满 回应',
+  })
+  const third = agent('agt_33333333-3333-3333-3333-333333333333', '阿丙')
+  const trio = [{ agentId: xiaoman.id }, { agentId: third.id }, { agentId: away.id }]
+  expect(roomDefaultReply({ mode: 'all' }, trio, [xiaoman, third, away]).line).toBe('小满、阿丙 同时回应')
+  expect(roomDefaultReply({ mode: 'all' }, [{ agentId: away.id }], [away]).ids).toEqual([])
+
+  const sent = recordPosts()
+  const view = mount({ textRouting: true })
   try {
     await view.start()
-    await view.type('留个记录，示例 `@小满` 不点名')
-    expect(view.hint()?.textContent).toContain('不会唤醒成员')
-    await send()
-    const audience = [xiaoman.id, laozhou.id]
-    expect(sent[0]).toMatchObject({ postOnly: { audience, workspaceId: null } })
+    await view.type('看一下')
+    expect(view.hint()?.textContent).toBe('由 小满 回应')
+    await submit(view)
+    expect(sent[0]).toMatchObject({ targetAgentId: xiaoman.id })
+    expect(sent[0]).not.toHaveProperty('expectedResponders')
+  } finally {
+    view.unmount()
+  }
+})
+
+it('waits for a busy default responder instead of interrupting it, and still offers to add to its turn', async () => {
+  const sent = recordPosts()
+  const view = mount({ textRouting: true, speakingLocalIds: laozhou.id, replies: { mode: 'one', agentId: laozhou.id } })
+  try {
+    await view.start()
+    await view.type('再看一下这个')
+    expect(view.hint()?.hasAttribute('data-interrupts')).toBe(false)
+    expect([...view.hint()!.querySelectorAll('.agent-room-responder-line')].map(node => node.textContent)).toEqual([
+      '由 老周 回应',
+      '老周 正在回应，忙完后再回应这条消息',
+    ])
+    expect([...view.hint()!.querySelectorAll('button')].map(button => button.textContent)).toEqual(['补充，不打断'])
+    expect(view.container.querySelector('[aria-label="打断并发送"]')).toBeNull()
+    await submit(view)
+    expect(sent[0]).toMatchObject({ expectedResponders: [laozhou.id] })
     expect(sent[0]).not.toHaveProperty('interruptMessageIds')
+  } finally {
+    view.unmount()
+  }
+})
+
+it('orders local mentions once each, and preserves explicit parallel requests', async () => {
+  const sent = recordPosts()
+  const view = mount({ textRouting: true, replies: { mode: 'one' } })
+  const send = () => submit(view)
+  try {
+    await view.start()
+    const audience = [xiaoman.id, laozhou.id]
     await view.type('@老周 @小满 @老周 看看 `并行` 的使用场景')
     expect(view.hint()?.textContent).toContain('老周 → 小满')
     await send()
-    expect(sent[1]).toMatchObject({ plan: { audience, workspaceId: null, mode: 'relay', responders: [laozhou.id, xiaoman.id] } })
+    expect(sent[0]).toMatchObject({ plan: { audience, workspaceId: null, mode: 'relay', responders: [laozhou.id, xiaoman.id] } })
     await view.type('@小满 @老周 各自给一个方案')
     expect(view.hint()?.textContent).toBe('小满、老周 同时回应')
     await send()
-    expect(sent[2]).toMatchObject({ plan: { mode: 'parallel', responders: audience } })
+    expect(sent[1]).toMatchObject({ plan: { mode: 'parallel', responders: audience } })
     await view.type('@小满 帮我看一下')
     await send()
-    expect(sent[3]).toMatchObject({ plan: { mode: 'single', responders: [xiaoman.id] } })
+    expect(sent[2]).toMatchObject({ plan: { mode: 'single', responders: [xiaoman.id] } })
   } finally {
     view.unmount()
   }
@@ -215,7 +314,7 @@ it('keeps an unsent draft when the room is left and reopened, and forgets it wit
   const again = mount()
   try {
     await again.start()
-    expect(again.hint()?.textContent).toBe('由 老周 回应')
+    expect(again.hint()?.textContent).toBe('由 小满 回应')
     expect(again.container.textContent).toContain('写到一半的想法')
   } finally {
     again.unmount()

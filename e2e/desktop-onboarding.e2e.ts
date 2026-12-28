@@ -133,7 +133,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await page.locator('.app-shell[data-connection="connected"]').waitFor()
       const flow = page.getByRole('dialog', { name: '开始使用 Latch', exact: true })
       await flow.waitFor()
-      await flow.getByText('1 / 4', { exact: true }).waitFor()
+      await flow.getByText('1 / 5', { exact: true }).waitFor()
 
       // Step 1: the found preset is a choice for the draft; the rest show how to install them.
       await flow.getByRole('heading', { name: '默认用哪个 Harness？' }).waitFor()
@@ -157,7 +157,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await page.keyboard.down('Meta')
       await page.keyboard.press('Enter')
       await page.keyboard.up('Meta')
-      await flow.getByText('2 / 4', { exact: true }).waitFor()
+      await flow.getByText('2 / 5', { exact: true }).waitFor()
 
       // Step 2: the theme applies at once.
       await flow.getByRole('heading', { name: '选一个外观' }).waitFor()
@@ -188,7 +188,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         .poll(() => page.evaluate(() => window.latchShell!.notifications!.get()))
         .toMatchObject({ consent: 'accepted', completion: true, failure: true, approval: true, title: true })
       await flow.getByRole('button', { name: /^继续/ }).click()
-      await flow.getByText('4 / 4', { exact: true }).waitFor()
+      await flow.getByText('4 / 5', { exact: true }).waitFor()
       expect(await page.evaluate(() => window.latchShell!.notifications!.get())).toMatchObject({
         consent: 'accepted',
         completion: true,
@@ -197,10 +197,20 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         title: true,
       })
 
-      // Step 4: one button to the pairing sheet; the primary opens the folder panel after the record is written.
+      // Step 4: one button to the pairing sheet.
       await flow.getByRole('heading', { name: '在手机上接着用' }).waitFor()
       await flow.getByRole('button', { name: '连接手机' }).waitFor()
       await shoot(application, page, '4-phone')
+      await flow.getByRole('button', { name: /^继续/ }).click()
+
+      // Step 5, only while there is no Agent: the empty state's starters. The primary opens the folder panel after the
+      // record is written.
+      await flow.getByText('5 / 5', { exact: true }).waitFor()
+      await flow.getByRole('heading', { name: '第一位 Agent' }).waitFor()
+      expect(await flow.locator('[data-onboard-template]').count()).toBe(5)
+      await flow.getByRole('button', { name: '从空白开始', exact: true }).waitFor()
+      await flow.getByRole('button', { name: '稍后', exact: true }).waitFor()
+      await shoot(application, page, '5-agent')
       await flow.getByRole('button', { name: /^选择第一个项目/ }).click()
       await flow.waitFor({ state: 'detached' })
       await expect.poll(async () => (await fixture(application!)).picked).toBe(1)
@@ -214,10 +224,19 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       // 设置 › 通用 opens it again; 稍后设置 closes it and leaves the notification choice as it was.
       await openSection(await openSettings(page), '通用')
       await page.getByRole('button', { name: '重新查看引导', exact: true }).click()
-      await flow.getByText('1 / 4', { exact: true }).waitFor()
+      await flow.getByText('1 / 5', { exact: true }).waitFor()
       expect(await page.locator('.settings-overlay').count()).toBe(0)
       await flow.getByRole('button', { name: '稍后设置', exact: true }).click()
       await flow.waitFor({ state: 'detached' })
+
+      // A starter on the last step closes the flow and opens the ordinary creation page, filled in; nothing is created.
+      await openSection(await openSettings(page), '通用')
+      await page.getByRole('button', { name: '重新查看引导', exact: true }).click()
+      await flow.getByRole('button', { name: '第 5 步 · 第一位 Agent', exact: true }).click()
+      await flow.locator('[data-onboard-template="standup"]').click()
+      await flow.waitFor({ state: 'detached' })
+      await page.getByRole('form', { name: '新建 Agent' }).waitFor()
+      expect((await fixture(application)).picked).toBe(1)
     } finally {
       await application?.close()
       await host.close()

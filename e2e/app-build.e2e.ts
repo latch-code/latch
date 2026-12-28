@@ -21,11 +21,13 @@ import {
   backToPhoneSessions,
   closeSettings,
   noHorizontalOverflow,
+  openFromSidebarMore,
   openSection,
   openSettings,
   phoneStartScreen,
   reachable,
   settleShell,
+  sidebarMore,
 } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -274,8 +276,10 @@ describe('page drafts from a session, built by the Host (browser)', () => {
           if (new URL(request.url()).pathname.includes('/api/plugin-packages')) assetReads.push(request.method())
         })
         if (width < 768) await backToPhoneSessions(page)
-        const entry = page.locator(navigation).getByRole('button', { name: '插件市场', exact: true })
-        await entry.click()
+        // A wide sidebar keeps it under 更多, which is then the control marked and focused again.
+        const entry = width < 1024 ? page.locator(navigation).getByRole('button', { name: '插件市场', exact: true }) : sidebarMore(page)
+        if (width < 1024) await entry.click()
+        else await openFromSidebarMore(page, '插件市场')
         const catalog = page.getByRole('region', { name: '插件市场', exact: true })
         const search = catalog.getByRole('searchbox', { name: '搜索任务或插件', exact: true })
         await search.waitFor()
@@ -614,8 +618,12 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('page drafts on t
         await expect.poll(() => promptValue(prompt)).toBe(request)
         await switchMode('常规')
         await expect.poll(() => promptValue(prompt)).toBe(regular)
-        const browsePlugins = window.locator('#session-navigation').getByRole('button', { name: '插件市场', exact: true })
+        const browsePlugins = sidebarMore(window)
         await browsePlugins.press('Enter')
+        await window
+          .getByRole('dialog', { name: '更多', exact: true })
+          .getByRole('button', { name: '插件市场', exact: true })
+          .press('Enter')
         const marketplace = window.getByRole('region', { name: '插件市场', exact: true })
         const marketSearch = marketplace.getByRole('searchbox', { name: '搜索任务或插件', exact: true })
         await marketSearch.waitFor()
@@ -625,14 +633,14 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('page drafts on t
         await expect.poll(() => browsePlugins.evaluate(element => element === document.activeElement)).toBe(true)
         await expect.poll(() => promptValue(prompt)).toBe(regular)
         const create = marketplace.getByRole('button', { name: '创建插件', exact: true })
-        await browsePlugins.click()
+        await openFromSidebarMore(window, '插件市场')
         await marketSearch.fill('另一个搜索词')
         await create.click()
         await expect.poll(() => promptValue(prompt)).toBe(request)
         await prompt.clear()
         await switchMode('常规')
         await expect.poll(() => promptValue(prompt)).toBe(regular)
-        await browsePlugins.click()
+        await openFromSidebarMore(window, '插件市场')
         await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setMinimumSize(320, 560))
         await resizeContent(320, 844)
         await expect.poll(() => window.evaluate(() => innerWidth)).toBe(320)

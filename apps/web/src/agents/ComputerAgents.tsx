@@ -22,6 +22,7 @@ import { defineCopy } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
+import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { countsUnread, formatImTime, UNIFIED_COPY, type UnifiedChatItem } from './unifiedFeed.ts'
 
 const COPY = defineCopy(
@@ -35,7 +36,7 @@ const COPY = defineCopy(
     createHere: '新建 Agent',
     unsupported: '更新远端 Latch 后可用',
     restricted: '需要查看全部数据权限',
-    waiting: '等你处理',
+    waiting: '需要你',
     failed: '运行失败',
     running: '运行中',
     offline: '不是实时',
@@ -44,8 +45,7 @@ const COPY = defineCopy(
     settings: '设置',
     memory: '记忆',
     home: '主页',
-    code: '派出的代码会话',
-    collaboration: '协作',
+    code: '派出的任务',
     unread: '有新回复',
     computersStatus: '其他电脑状态',
   },
@@ -68,8 +68,7 @@ const COPY = defineCopy(
     settings: 'Settings',
     memory: 'Memory',
     home: 'Home',
-    code: 'Delegated code sessions',
-    collaboration: 'Collaboration',
+    code: 'Dispatched tasks',
     unread: 'New reply',
     computersStatus: 'Other computers',
   },
@@ -258,8 +257,8 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
     ? (
         [
           ['home', COPY.home, OverviewGlyph],
-          ['code', COPY.code, CodeGlyph],
-          ['collaboration', COPY.collaboration, Users],
+          // One item for both halves of 「任务」, as in this computer's own rows; an earlier version's page has a tab for each.
+          ['code', AGENT_SPACE_COPY.codeSessions, CodeGlyph],
           ['memory', COPY.memory, BookOpen],
           ['settings', COPY.settings, SettingsGlyph],
         ] as const

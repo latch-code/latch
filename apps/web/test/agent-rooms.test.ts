@@ -448,7 +448,8 @@ describe('agent rooms web model', () => {
       canAutomate: false,
     })
     const agents = [makeAgent('agt_1', '小满'), makeAgent('agt_2', '老周')]
-    const detail: Pick<AgentRoomDetail, 'members' | 'messages'> = {
+    const detail: Pick<AgentRoomDetail, 'members' | 'messages'> & { room: Pick<AgentRoomSummary, 'replies'> } = {
+      room: {},
       members: [
         { agentId: 'agt_1', addedAt: '2026-12-18T00:00:00.000Z' },
         { agentId: 'agt_2', addedAt: '2026-12-18T00:00:00.000Z' },
@@ -462,7 +463,10 @@ describe('agent rooms web model', () => {
         },
       ],
     }
-    expect(defaultRoomResponder(detail, agents)?.id).toBe('agt_2')
+    // Who spoke last does not matter: the room's rule decides, and its first member when it names no one.
+    expect(defaultRoomResponder(detail, agents)?.id).toBe('agt_1')
+    expect(defaultRoomResponder({ ...detail, room: { replies: { mode: 'one', agentId: 'agt_2' } } }, agents)?.id).toBe('agt_2')
+    expect(defaultRoomResponder({ ...detail, room: { replies: { mode: 'mentions' } } }, agents)?.id).toBe('agt_1')
 
     const segs = splitRoomMentions('@小满 请看 @w1:src/auth.ts 文件', agents, [{ root: 'w1', path: 'src/auth.ts' }])
     expect(segs.map(s => s.kind)).toEqual(['agent', 'text', 'file', 'text'])
@@ -796,7 +800,7 @@ describe('agent rooms web model', () => {
     ])
     expect(filterMentionDirectRemotes('', connectingRemotes)).toHaveLength(0)
     expect(filterMentionUnavailableRemotes('devbox', connectingRemotes)).toMatchObject([
-      { agent: { name: 'devbox 小助手' }, deliverable: false, reason: '正在连接工作电脑…' },
+      { agent: { name: 'devbox 小助手' }, deliverable: false, reason: '正在连接其他电脑…' },
     ])
   })
 

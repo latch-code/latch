@@ -11,7 +11,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { makeTestTls } from '@latch-code/testkit'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openEntry, openSection, openSession, openSessions, settleShell } from './helpers/layout.ts'
+import { openAgentSettingsGroup, openEntry, openSection, openSession, openSessions, settleShell } from './helpers/layout.ts'
 import { freePort, openPairedDesktop } from './helpers/paired-computers.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -218,7 +218,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       const input = page.getByRole('textbox', { name: '发给项目统筹' })
       const text = '先保留这份本机计划，回来继续。'
       await input.fill(text)
-      const entry = page.locator('#session-navigation').getByRole('button', { name: '待你处理', exact: true })
+      const entry = page.locator('#session-navigation').getByRole('button', { name: '需要你', exact: true })
       const count = entry.locator('.rail-count')
       const queue = page.locator('.work-inbox:visible')
       const list = queue.locator('.inbox-list button')
@@ -269,7 +269,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await expect.poll(localWait.status).toBe('idle')
       expect((await readFile(local.file, 'utf8')).trim()).toBe(localText)
       expect((await readFile(remote.file, 'utf8')).trim()).toBe(remoteText)
-      await queue.getByText('暂时没有待处理项', { exact: true }).waitFor()
+      await queue.getByText('暂时没有需要你的事项', { exact: true }).waitFor()
       await back.click()
       await input.waitFor()
       expect(await input.inputValue()).toBe(text)
@@ -492,7 +492,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await handoffTrigger.click()
       const handoffDialog = page.locator('.cloud-handoff-dialog')
       await handoffDialog.waitFor()
-      const submitBtn = handoffDialog.getByRole('button', { name: '交给云电脑', exact: true })
+      const submitBtn = handoffDialog.getByRole('button', { name: '交给其他电脑', exact: true })
       await submitBtn.waitFor()
       expect(await submitBtn.evaluate(el => getComputedStyle(el).pointerEvents)).not.toBe('none')
       await handoffDialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -506,7 +506,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       const doneFold = desk.locator('.pj-group[data-group="done"] > button[aria-expanded="false"]')
       if (await doneFold.isVisible()) await doneFold.click()
       await desk.locator('[data-project-card="' + aSession.sessionId + '"] .pj-card-main').click()
-      await desk.getByRole('button', { name: '交给云电脑继续', exact: true }).click()
+      await desk.getByRole('button', { name: '交给其他电脑继续', exact: true }).click()
       const brief = await handoffDialog.locator('#cloud-handoff-brief').inputValue()
       expect(brief).toContain('甲方项目')
       expect(brief).toContain('读回同一会话里的流式演示')
@@ -851,7 +851,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       const chatsSection = page.locator('.unified-chats-section')
       const remoteAgent = chatsSection.locator(`[data-remote-host="${b.host.hostId}"][data-remote-agent="${worker.id}"]`)
       await remoteAgent.waitFor({ timeout: 5_000 })
-      // Online remote computer merges directly into the unified 聊天 list without a separate 电脑 divider group.
+      // Online remote computer merges directly into the unified 对话 list without a separate 电脑 divider group.
       expect(await page.locator(`[data-agent-computer="${b.host.hostId}"]`).count()).toBe(0)
       await remoteAgent.click()
       await page.getByRole('textbox', { name: '给云端执行助手发消息', exact: true }).waitFor({ timeout: 15_000 })
@@ -879,7 +879,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await remoteRoom.waitFor()
 
       // Unified New Agent form creates a native Agent directly on the selected computer via SettingsHostBar.
-      await chatsSection.getByRole('button', { name: '新建聊天或 Agent', exact: true }).click()
+      await chatsSection.getByRole('button', { name: '新建对话或 Agent', exact: true }).click()
       await page.getByRole('menuitem', { name: '新建本机 Agent', exact: true }).click()
       await backOnMac()
       const creating = page.locator('.agents-page[data-view="new"]')
@@ -968,10 +968,10 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await page.getByRole('button', { name: '本地负责人 的资料', exact: true }).click()
       const profile = page.getByRole('region', { name: '本地负责人 的资料', exact: true })
       await profile.getByRole('button', { name: '设置', exact: true }).click()
-      await profile.getByRole('button', { name: '电脑、通知与导出', exact: true }).click()
+      await openAgentSettingsGroup(profile, 'runtime')
       const workField = profile.locator('[data-work-computer]')
       await workField.getByRole('button').first().press('ArrowDown')
-      const workMenu = page.getByRole('menu', { name: '工作电脑', exact: true })
+      const workMenu = page.getByRole('menu', { name: '绑定的其他电脑', exact: true })
       await workMenu.getByRole('menuitemradio', { name: new RegExp(bName, 'u'), checked: true }).waitFor()
       await workMenu.getByRole('menuitemradio', { name: '这台 Mac', exact: true }).click()
       await expect.poll(binding).toBeUndefined()

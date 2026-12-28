@@ -15,8 +15,10 @@ import type {
   CustomAgentDetail,
   CustomAgentList,
   GeneralAgentDetail,
+  Handoff,
   HostFeatures,
   MemoryProposalList,
+  PersonDispatchCard,
   ScheduleResultList,
   TaskDetail,
   TaskSummary,
@@ -44,6 +46,9 @@ export interface AgentRouteDeps {
   migrateChats(caller: DeviceCaller): Promise<void>
   mentions: () => AgentMentions
   batches: () => AgentBatches
+  /** 派活 by the person: the task card for one project, and the press on it. */
+  dispatchCard: (caller: DeviceCaller, owner: string, projectId: unknown) => Promise<PersonDispatchCard>
+  dispatch: (caller: DeviceCaller, owner: string, body: unknown, res: ServerResponse) => Promise<{ value: Handoff; created: boolean }>
   cancelBatchTask: (caller: DeviceCaller, sessionId: string, runId: string, requestId: string, res: ServerResponse) => Promise<void>
   /** After an Agent is deleted: what other stores kept for it goes too. Never rejects. */
   removed?: (agentId: string) => Promise<void>
@@ -145,8 +150,8 @@ function referenceRefusal(status: number, code: string | undefined): AppError {
     return new AppError(status, 'agent-mention-busy', '这位 Agent 正在处理另一轮，请等它停下后再发。')
   if (code === 'agent-mention-secret') return new AppError(status, 'agent-mention-secret', '这条消息含有凭据，请移除后再发送。')
   if (code === 'agent-mention-reference') return new AppError(status, 'agent-mention-reference', '提及只发送文字，请先移除会话引用。')
-  if (code === 'agent-mention-expired') return new AppError(status, 'agent-mention-expired', '工作电脑未返回可用回执。')
-  return new AppError(status, 'agent-mention-unavailable', '工作电脑未返回可用回执。')
+  if (code === 'agent-mention-expired') return new AppError(status, 'agent-mention-expired', '那台电脑未返回可用回执。')
+  return new AppError(status, 'agent-mention-unavailable', '那台电脑未返回可用回执。')
 }
 /** A paired computer follows the turn by identity. Its answer, failures and approval details stay on this Host. */
 function mentionReference(mention: AgentMention, includeReply = false, includeLive = false) {
@@ -197,6 +202,7 @@ function mentionReference(mention: AgentMention, includeReply = false, includeLi
   }
 }
 const BATCHES = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/batches(?:\/([a-f0-9-]{36}))?$/u
+const DISPATCH = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/dispatch$/u
 const MENTION_ITEM = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions\/([a-f0-9-]{36})$/u
 const MENTIONS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions$/u
 /** A person's message to one Agent from a device, sent from no Agent's chat: a 待办 handed to another computer. */
@@ -257,10 +263,12 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
       ({
         customAgents: true,
         agentLearningOverview: true,
+        agentTemplateId: true,
         agentHarnessSwitch: true,
         agentWorkComputer: true,
         agentMentions: true,
         agentBatches: true,
+        agentDirectDispatch: true,
         agentMentionLookup: true,
         agentDelivery: true,
         agentDeliveryReply: true,
@@ -342,6 +350,21 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         } else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }
+      const dispatch = DISPATCH.exec(path)
+      if (dispatch) {
+        context.requireDevice(caller)
+        res.setHeader('cache-control', 'no-store')
+        if (method === 'GET') {
+          const project = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('projectId')
+          json(res, await deps.dispatchCard(caller, dispatch[1]!, project))
+        } else if (method === 'POST') {
+          const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+          actor.authorize()
+          const { value, created } = await deps.dispatch(caller, dispatch[1]!, body, res)
+          json(res, value, created ? 201 : 200)
+        } else throw new AppError(404, 'not-found', '接口不存在。')
+        return true
+      }
       const singleMention = method === 'GET' && MENTION_ITEM.exec(path)
       if (singleMention) {
         context.requireDevice(caller)
@@ -378,7 +401,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         context.requireLocal(caller)
         const target = body.workComputer
         if (target && typeof target === 'object' && 'hostId' in target && target.hostId === context.hostId)
-          throw new AppError(400, 'agent-work-computer-local', '请选择另一台电脑，或清除工作电脑以使用本机。')
+          throw new AppError(400, 'agent-work-computer-local', '请选择其他电脑，或清除绑定的其他电脑，改用这台电脑。')
       }
       const reply = <T>(result: AgentMutation<T>, code = 200) => {
         actor.authorize()
@@ -415,7 +438,9 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         if (method === 'POST') {
           const body = await jsonBody(req, AGENT_DEFINITION_BYTES)
           checkWorkComputer(body)
-          reply(await agents.create(body as Parameters<CustomAgents['create']>[0], actor), 201)
+          // An app's connection carries the certificate it paired with; no page can open one (`checkRequest`, `native.ts`).
+          const nativeApp = isNativeListener(caller.connection.listener)
+          reply(await agents.create(body as Parameters<CustomAgents['create']>[0], actor, { nativeApp }), 201)
           return true
         }
         throw new AppError(404, 'not-found', '接口不存在。')
@@ -779,7 +804,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         const search = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
         if (search.size) {
           const session = search.get('session')
-          if (search.size !== 1 || !session) throw new AppError(400, 'invalid-request', '请指定一个聊天。')
+          if (search.size !== 1 || !session) throw new AppError(400, 'invalid-request', '请指定一个对话。')
           const uses = agents.sessionSkillUses(owner, session)
           reader.authorize()
           json(res, { uses })
@@ -846,7 +871,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agents.get(owner)
         // The deletion that follows the export would be refused now: say so before anything is written.
         if (agents.chats()[owner]?.state === 'starting')
-          throw new AppError(409, 'agent-chat-starting', '这个 Agent 的聊天还在确认是否开始。')
+          throw new AppError(409, 'agent-chat-starting', '这个 Agent 的对话还在确认是否开始。')
         const state = await deps.folders.startExport({
           deviceId: caller.device.id,
           requestId: input.requestId,

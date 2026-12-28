@@ -47,6 +47,8 @@ import {
 } from './model.ts'
 import { useExecutionWrites } from './useExecutionWrites.ts'
 import { WriteNotice } from './AgentForm.tsx'
+import { DispatchEntry } from './DispatchEntry.tsx'
+import { directDispatch } from './directDispatch.ts'
 import { CarryResults } from './CarryResults.tsx'
 import { carriedText } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -58,19 +60,19 @@ const COPY = defineCopy(
     clearTeamHint: '普通消息会带上近期对话，自行组队时仅使用本次请求。',
     clearing: '正在确认运行设置…',
     carry: '带入上次成果…',
-    noPrevious: '还没有之前的聊天',
+    noPrevious: '还没有之前的对话',
     inProject: '在项目里做',
     noProject: '不在项目里',
     folderLimit: (limit: number, count: number) => `最多用 ${formatNumber(limit)} 个文件夹，这个项目有 ${formatNumber(count)} 个`,
     more: '更多',
     released: '已在 设置 › 设备 里释放，请移除后重新添加。',
-    cannotRun: '这台设备不能开始会话',
-    confirming: '正在确认聊天',
-    continue: '打开聊天继续',
+    cannotRun: '这台设备不能开始对话',
+    confirming: '正在确认对话',
+    continue: '打开对话继续',
     cannotStart: '现在不能开始',
-    openWithDraft: '带上草稿打开聊天',
-    open: '打开聊天',
-    attachmentsBeforeOpen: '打开聊天前请先在此移除附件，再到聊天中添加。',
+    openWithDraft: '带上草稿打开对话',
+    open: '打开对话',
+    attachmentsBeforeOpen: '打开对话前请先在此移除附件，再到对话中添加。',
     message: (name: string) => `给${name}发消息`,
     placeholder: (name: string) => `给${name}发消息…`,
     refused: (message: string) => `没有开始：${message}`,
@@ -461,6 +463,7 @@ export function NewTopic({
         ? { view: draftPermView, onChoose: () => {} }
         : undefined
   // Keep permission and model chips steady while the first message is starting/sending so the input bar never jumps.
+  const directEntry = directDispatch(shell, owner)
   const showDraftControls = Boolean(
     agent
     && !agent.workComputer
@@ -564,6 +567,20 @@ export function NewTopic({
           }}
           sendKey={preferences.sendKey}
           coarse={coarse}
+          secondary={
+            // The first message makes the chat a task's result comes back to. Until then it says so.
+            !lead
+            && directEntry && (
+              <DispatchEntry
+                shell={shell}
+                owner={owner}
+                draft={draft}
+                attached={attachments.items.length > 0}
+                reason={directEntry.reason}
+                onStarted={used => setDraft(previous => (previous === used ? '' : previous))}
+              />
+            )
+          }
           attachments={attachable ? attachments : undefined}
           attachmentMenu={menu}
           controls={

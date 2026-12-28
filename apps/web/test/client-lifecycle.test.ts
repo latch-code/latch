@@ -159,7 +159,7 @@ describe('desktop lifecycle copy', () => {
     const awake = (patch: Partial<ShellLifecycle['keepAwake']>) =>
       keepAwakeLine({ enabled: true, active: false, cause: null, power: 'ac', batteryLimitReached: false, ...patch })
     expect(awake({ active: true, cause: 'running' })).toBe('保持唤醒中：有会话在运行')
-    expect(awake({ active: true, cause: 'waiting' })).toBe('保持唤醒中：有审批在等你')
+    expect(awake({ active: true, cause: 'waiting' })).toBe('保持唤醒中：有审批需要你')
     expect(awake({ power: 'battery', batteryLimitReached: true })).toBe('用电池时已到 1 小时上限')
     expect(awake({ power: 'battery' })).toBe('用电池时每次最长 1 小时')
     // Off, or on with nothing to keep awake for: the switch says it, so the row has no line.

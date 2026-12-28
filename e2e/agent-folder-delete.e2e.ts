@@ -171,7 +171,7 @@ it.skipIf(!MAC_HOST)('asks once before an Agent’s folder goes: export first on
     // A folder that is no longer the one Latch made stays where it is, and the page says so.
     await chmod(second.home, 0o755)
     // Not the folder it made: nothing to ask about it, and it is not touched.
-    dialog = await open(second.agent, '它的记忆会删除，聊天记录保留。')
+    dialog = await open(second.agent, '它的记忆会删除，对话记录保留。')
     await dialog.getByRole('button', { name: '删除', exact: true }).click()
     await dialog.waitFor({ state: 'hidden' })
     const kept = page.getByText('已删除 Agent，文件夹保留在原处', { exact: false })

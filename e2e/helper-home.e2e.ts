@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, permissionControl, reachable, showSidebarSpace } from './helpers/layout.ts'
+import { noHorizontalOverflow, openProfileSchedules, permissionControl, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/helper-home'
@@ -560,7 +560,7 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
       await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
       panel = await openSettings()
       await panel.getByRole('button', { name: '守家', exact: true }).click()
-      await panel.getByRole('button', { name: '新建定时', exact: true }).click()
+      await openProfileSchedules(panel)
       const schedule = panel.getByRole('form', { name: '新建定时任务', exact: true })
       await schedule.waitFor()
       expect((await owner.json<AppSnapshot>('snapshot')).automations).toEqual([])

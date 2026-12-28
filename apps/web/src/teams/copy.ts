@@ -92,7 +92,7 @@ export const TEAM_COPY = defineCopy(
     notesShared: '成员之间互通说明',
     switchOn: '开',
     switchOff: '关',
-    needsDecision: '需要决定',
+    needsDecision: '需要你确认',
     conflicts: (count: number) => `冲突 ${formatNumber(count)}`,
     overlaps: (count: number) => `同改 ${formatNumber(count)}`,
     conflictWith: (name: string, files: string) => `与「${name}」：${files}`,

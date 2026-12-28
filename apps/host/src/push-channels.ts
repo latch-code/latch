@@ -244,14 +244,14 @@ function noticeCopy(
 ): { title: string; body: string } {
   const agentName = agentId ? presetDisplayName.get(agentId) : undefined
   if (attention === 'approval') {
-    if (detail === 'elevated') return { title: 'Latch · 高风险审批', body: '有一个高风险审批等你确认，打开手机或电脑查看。' }
-    if (detail === 'plan-approval') return { title: 'Latch · 方案待确认', body: '实现方案已就绪，等你确认后继续。' }
+    if (detail === 'elevated') return { title: 'Latch · 高风险审批', body: '有一个高风险审批需要你确认，打开手机或电脑查看。' }
+    if (detail === 'plan-approval') return { title: 'Latch · 方案待确认', body: '实现方案已就绪，需要你确认后继续。' }
     if (detail === 'proposal-ready') return { title: 'Latch · 分工待确认', body: '团队分工草案待确认，打开查看。' }
-    return { title: agentName ? `Latch · ${agentName} 待审批` : 'Latch · 待审批', body: '有审批等你处理，打开查看。' }
+    return { title: agentName ? `Latch · ${agentName} 待审批` : 'Latch · 待审批', body: '有审批需要你处理，打开查看。' }
   }
   if (attention === 'question') {
     if (detail === 'stuck') return { title: 'Latch · 会话遇阻', body: '一个会话遇到阻塞，需要你介入处理。' }
-    return { title: agentName ? `Latch · ${agentName} 提问` : 'Latch · Agent 提问', body: 'Agent 有问题等你回答。' }
+    return { title: agentName ? `Latch · ${agentName} 提问` : 'Latch · Agent 提问', body: 'Agent 有问题需要你回答。' }
   }
   if (attention === 'completed') {
     if (detail === 'schedule-result') return { title: 'Latch · 定时任务已完成', body: '定时任务已完成，打开查看结果。' }

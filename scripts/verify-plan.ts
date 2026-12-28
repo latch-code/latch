@@ -230,11 +230,14 @@ function coveringE2e(path: string, e2e: readonly string[]): Need[] {
   return [...files].map(file => `e2e:${file}` as const)
 }
 
-/** Copy the scans of the root project read: the glossary and locales (pages, design system, desktop) and error copy (Host). */
+/** Copy the scans of the root project read: the glossary (pages, desktop, site, relays), locales and error copy (Host). */
 const COPY_SCOPES = [
   'apps/web/src/',
   'packages/ui/src/',
   'apps/desktop/src/',
+  'apps/site/src/',
+  'apps/relay/src/',
+  'apps/relay-edge/src/',
   'apps/host/src/',
   'packages/core/src/',
   'packages/harness-acp/src/',

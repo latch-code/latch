@@ -87,7 +87,7 @@ describe('the board model', () => {
     expect(boardColumns(tasks, filters, workspaces, NOW).find(column => column.group === 'done')?.total).toBe(4)
   })
 
-  it('sorts by priority, then the Host’s reason in rule order within 等你处理, then the newest first', () => {
+  it('sorts by priority, then the Host’s reason in rule order within 需要你, then the newest first', () => {
     const tasks = [
       task('silent', { board: card('attention', 'silent'), updatedAt: at(0, 1) }),
       task('failed', { board: card('attention', 'failed'), updatedAt: at(0, 2) }),

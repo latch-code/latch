@@ -233,7 +233,7 @@ const COPY = defineCopy(
     backToAgent: (name: string) => `返回${name}`,
     originalTurnUnavailable: '原回合已不可用',
     mentionUnavailable: '原协作记录已不可用',
-    switchedDropAttachments: (name: string) => `已切换到 ${name}，原电脑上的附件未随草稿迁移`,
+    switchedDropAttachments: (name: string) => `已切换到 ${name}，原来的电脑上的附件未随草稿迁移`,
     remoteRestartFailed: '远端 Latch 重启失败。',
     remoteRestartedSyncing: '远端 Latch 已重启，正在重新连接…',
   },
@@ -2566,7 +2566,7 @@ export function useShellLayout({
     if (notice) setToast({ text: notice, tone: 'error' })
     void refresh()
   })
-  /** 全部聊天: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
+  /** 全部对话: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
   const openAgentTopics = (archived = false) => {
     returnToLocalStage()
     drawer.setOpen(false)
@@ -2579,7 +2579,7 @@ export function useShellLayout({
     drawer.setOpen(false)
     setRoute({ entry: 'agents', schedules: true })
   }
-  /** 协作房间: an open Agent Chat Room inside 我的 Agent. */
+  /** 聊天室: an open Agent Chat Room inside 我的 Agent. */
   const openAgentRoom = (roomId: string, roomDecision?: ShellRoute['roomDecision'], focusMessageId?: string) => {
     if (remoteStageActive) returnToLocalStage()
     closeSettings()
@@ -2786,7 +2786,7 @@ export function useShellLayout({
     if (layer) return undefined
     const shell = currentShell()
     const browserNotifications = browserNotificationsFor(api, snapshot.device.id)
-    // Another computer's window: main asks it to open a session of its own Host (from this Mac's 等你处理 or a notification).
+    // Another computer's window: main asks it to open a session of its own Host (from this Mac's 需要你 or a notification).
     const stops = [
       shell?.notifications?.subscribe((id, approvalId) => open(id, undefined, approvalId)),
       browserNotifications?.subscribe((id, approvalId) => open(id, undefined, approvalId)),

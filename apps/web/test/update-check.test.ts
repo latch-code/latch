@@ -189,7 +189,7 @@ describe('检查更新', () => {
         waiting: { count: 2, running: 1, waiting: 1, unknown: 0, queued: 0, terminals: 0, services: 0 },
       }),
     })
-    expect(waiting).toMatch(/等 2 项结束.*运行中 1 · 等你处理 1.*取消<\/button>/u)
+    expect(waiting).toMatch(/等 2 项结束.*运行中 1 · 需要你处理 1.*取消<\/button>/u)
 
     const failed = body(app, { appUpdate: update({ state: 'failed', release, failure: { stage: 'download', code: 'network' } }) })
     expect(failed).toMatch(/下载中断，当前版本照常可用.*重试<\/button>/u)

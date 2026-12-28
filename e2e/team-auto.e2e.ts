@@ -335,12 +335,13 @@ it('a personal first message borrows only selected instructions, and a follow-up
   await overview.click()
   await page.locator('[data-project-return]').click()
   await expect.poll(() => overview.evaluate(node => node === document.activeElement)).toBe(true)
-  const collaboration = page
+  const tasks = page
     .getByRole('radiogroup', { name: '视图切换' })
-    .getByRole('radio', { name: '协作', exact: true })
+    .getByRole('radio', { name: /^任务/u })
     .filter({ visible: true })
-  await collaboration.click()
+  await tasks.click()
   const workbench = page.locator('[data-agent-workbench]')
+  await workbench.getByRole('button', { name: '分工与咨询', exact: true }).click()
   const pendingTeam = workbench.locator(`[data-agent-team="${pending.id}"]`)
   const waiting = pendingTeam.locator(`[data-agent-session="${pendingId}"]`)
   await waiting.getByText('待审批', { exact: true }).waitFor()
@@ -365,7 +366,8 @@ it('a personal first message borrows only selected instructions, and a follow-up
     expect.arrayContaining([PERSONAL, FOLLOWUP]),
   )
   expect(specialistRuns).toBe(1)
-  await collaboration.click()
+  await tasks.click()
+  await workbench.getByRole('button', { name: '分工与咨询', exact: true }).click()
   const team = workbench.locator(`[data-agent-team="${first.id}"]`)
   const memberId = first.members[0]!.sessionId!
   const member = team.locator(`[data-agent-session="${memberId}"]`)

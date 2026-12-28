@@ -963,7 +963,7 @@ describe('the live run', () => {
     const phase = (extra: Partial<TaskDetail>, opts: { cancelling?: boolean; approvals?: number } = {}) =>
       phaseText(livePhase({ ...base, ...extra }, { cancelling: false, approvals: 0, hostNow: T0 + 12_000, ...opts }), 'Codex')
     expect(phase({}, { cancelling: true })).toBe('正在停止…')
-    expect(phase({}, { approvals: 1 })).toBe('等你处理')
+    expect(phase({}, { approvals: 1 })).toBe('需要你')
     const optional = {
       id: 'q',
       toolCallId: 't',
@@ -973,7 +973,7 @@ describe('the live run', () => {
       nonBlocking: true as const,
     }
     expect(phase({ questions: [optional], liveText: '好' })).toBe('正在回复')
-    expect(phase({ questions: [optional] }, { approvals: 1 })).toBe('等你处理')
+    expect(phase({ questions: [optional] }, { approvals: 1 })).toBe('需要你')
     expect(
       phase({ messages: [user('u'), tool('t', { state: 'running', tool: { kind: 'execute', input: '{"command":"pnpm test"}' } })] }),
     ).toBe('运行 pnpm test')
@@ -1014,7 +1014,7 @@ describe('the live run', () => {
       clock: '1:12',
       inHeader: true,
     })
-    expect(status({}, { live: live({ activity: 'approval' }) }, { approvals: 1 })).toEqual({ tone: 'quiet', text: '等你处理' })
+    expect(status({}, { live: live({ activity: 'approval' }) }, { approvals: 1 })).toEqual({ tone: 'quiet', text: '需要你' })
     expect(status({ questions: [{}] as unknown as TaskDetail['questions'] }).tone).toBe('quiet')
     expect(status({}, {}, { cancelling: true })).toEqual({ tone: 'plain', text: '正在停止…', inHeader: true })
     expect(status({ activity: { phase: 'starting', since: at(71_000) } })).toEqual({ tone: 'plain', text: '正在启动 Codex…' })

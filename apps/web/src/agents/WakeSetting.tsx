@@ -57,8 +57,9 @@ function useWakeStatus(on: boolean): GitHubWakeStatus | undefined {
 }
 
 /**
- * 「什么时候叫醒它」: three events on GitHub that start this Agent by themselves. Part of the Agent's form: the switches
- * edit its draft and are saved with it. They need GitHub on and a repository listed, both just above in the same form.
+ * 「自动开始」 › 「按事件」: three events on GitHub that start this Agent by themselves. Part of the Agent's form: the
+ * switches edit its draft and are saved with it. They need GitHub on and a repository listed, which stand in another
+ * group of the same form, so the reason they are off carries the way there.
  */
 export function WakeSetting({
   agentId,
@@ -67,6 +68,7 @@ export function WakeSetting({
   onChange,
   onLabelChange,
   onTurnOnGitHub,
+  onAddRepo,
 }: {
   agentId: string
   draft: WakeDraft
@@ -75,6 +77,7 @@ export function WakeSetting({
   /** Separate text-editing handler so toggling switches saves immediately while typing a custom label waits for 保存. */
   onLabelChange?: (label: string) => void
   onTurnOnGitHub(): void
+  onAddRepo(): void
 }) {
   const readiness = wakeReadiness(draft)
   const ready = readiness === 'ready'
@@ -98,11 +101,14 @@ export function WakeSetting({
       {!ready && (
         <p className="agent-wakes-reason">
           <span>{readiness === 'github-off' ? COPY.needsGitHub : COPY.needsRepo}</span>
-          {readiness === 'github-off' && (
-            <Button type="button" variant="ghost" size="xs" disabled={disabled} onClick={onTurnOnGitHub}>
-              {COPY.turnOnGitHub}
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={disabled}
+            onClick={readiness === 'github-off' ? onTurnOnGitHub : onAddRepo}>
+            {readiness === 'github-off' ? COPY.turnOnGitHub : COPY.addRepo}
+          </Button>
         </p>
       )}
       <div className="agent-switch-card">
@@ -120,7 +126,7 @@ export function WakeSetting({
                 autoCapitalize="off"
                 autoComplete="off"
                 maxLength={GITHUB_LABEL_MAX}
-                {...(problem ? { error: problem } : {})}
+                {...(problem ? { error: problem } : { hint: COPY.labelSaved })}
                 onKeyDown={event => {
                   // Inside the Agent's form: Enter in this field does not save the form.
                   if (event.key === 'Enter') event.preventDefault()

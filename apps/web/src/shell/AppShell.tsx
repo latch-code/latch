@@ -457,7 +457,7 @@ export function AppShell({
     () =>
       hasAgents
         ? {
-            primary: <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />,
+            primary: <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" aboveList />,
             list: <AgentsSpaceList shell={shell} />,
           }
         : undefined,

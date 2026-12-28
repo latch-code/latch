@@ -20,7 +20,7 @@ function makeAgentSummary(id: string, name: string, extra: Partial<CustomAgentSu
   return {
     id,
     name,
-    description: `${name}的职责`,
+    description: `${name}做的事`,
     harnessId: 'standard',
     mode: 'agent',
     avatar: { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'pine', icon: 'cat', tone: 'spark' },
@@ -375,7 +375,7 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     ]
     expect(unifiedPinsFoldSummary(mixed, false)).toEqual({
       mark: 'waiting',
-      words: '1 个等你处理 · 1 个失败 · 1 个运行中 · 1 个有新内容',
+      words: '1 项需要你 · 1 个失败 · 1 个运行中 · 1 个有新内容',
     })
     // When disconnected/frozen, live states pause so only settled unread badges stay visible.
     expect(unifiedPinsFoldSummary(mixed, true)).toEqual({

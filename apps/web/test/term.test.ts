@@ -24,7 +24,7 @@ describe('a product word explained in place', () => {
     expect(html).toMatch(
       /^<span class="agent-term" tabindex="0" data-term="worktree">工作树<\/span><span[^>]*role="tooltip"[^>]*><span>同一个仓库的另一份工作副本，在里面改不会动到你手上的文件。<\/span>/u,
     )
-    expect(explained(renderToStaticMarkup(createElement(Term, { id: 'codeSession' })))).toEqual([['codeSession', '代码会话']])
+    expect(explained(renderToStaticMarkup(createElement(Term, { id: 'codeSession' })))).toEqual([['codeSession', '任务']])
     expect(explained(renderToStaticMarkup(createElement(Term, { id: 'handback' }, '交回这里')))).toEqual([['handback', '交回这里']])
     for (const id of ['codeSession', 'worktree', 'handback'] as const) {
       const tips = renderToStaticMarkup(createElement(Term, { id })).match(TIP) ?? []
@@ -44,17 +44,17 @@ describe('a product word explained in place', () => {
     expect(word.tabIndex).toBe(0)
     const tip = document.getElementById(word.getAttribute('aria-describedby')!)
     expect(tip?.getAttribute('role')).toBe('tooltip')
-    expect(tip?.textContent).toBe('活干完，结果回到派它的那个对话，等你看；默认带摘要和证据。')
+    expect(tip?.textContent).toBe('活干完，结果回到派它的那条对话给你看；默认带摘要和证据。')
     act(() => {
       root.unmount()
     })
   })
 
   it('explains the first mention of each word in a sentence and leaves the sentence as written', () => {
-    const text = '它派出的代码会话做完会交回这里；项目支持时默认在工作树里做，交回后工作树还在。'
+    const text = '它派出的任务做完会交回这里；项目支持时默认在工作树里做，交回后工作树还在。'
     const html = renderToStaticMarkup(createElement(TermText, { text }))
     expect(explained(html)).toEqual([
-      ['codeSession', '代码会话'],
+      ['codeSession', '任务'],
       ['handback', '交回'],
       ['worktree', '工作树'],
     ])
@@ -62,7 +62,7 @@ describe('a product word explained in place', () => {
   })
 
   it('explains only the words it is asked to, and nothing in a sentence without them', () => {
-    const text = '代码会话默认在工作树里做。'
+    const text = '任务默认在工作树里做。'
     expect(explained(renderToStaticMarkup(createElement(TermText, { text, terms: ['worktree'] })))).toEqual([['worktree', '工作树']])
     const none = renderToStaticMarkup(createElement(TermText, { text: '查资料，写成一页摘要。' }))
     expect(none).toBe('查资料，写成一页摘要。')
@@ -70,11 +70,11 @@ describe('a product word explained in place', () => {
 
   it('follows the language: English words, whatever their capitals', () => {
     setLocale('en')
-    const text = 'Worktree by default. A code session will return here.'
+    const text = 'Worktree by default. A task will return here.'
     const html = renderToStaticMarkup(createElement(TermText, { text }))
     expect(explained(html)).toEqual([
       ['worktree', 'Worktree'],
-      ['codeSession', 'code session'],
+      ['codeSession', 'task'],
       ['handback', 'return'],
     ])
     expect(plain(html)).toBe(text)

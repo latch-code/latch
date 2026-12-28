@@ -295,7 +295,7 @@ export function useReachRequests(snapshot: Pick<AppSnapshot, 'device' | 'agentRe
   )
   // What was read stays in the hook after the last request is gone; the snapshot says when to stop showing it.
   const value = path !== null && 'value' in read ? read.value : undefined
-  return { requests: value?.requests ?? [], dropped: value?.dropped ?? 0, reload }
+  return { requests: value?.requests ?? [], dropped: value?.dropped ?? 0, failed: path !== null && read.state === 'failed', reload }
 }
 
 type Inbox = { conversations: LarkConversationPreview[] }

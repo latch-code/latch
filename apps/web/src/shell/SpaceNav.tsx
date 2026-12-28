@@ -24,6 +24,7 @@ import {
   CloseGlyph,
 } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
+import { listOffersNewAgent } from '../agents/createEntry.ts'
 import { readsAgents } from '../agents/model.ts'
 import { useComputers } from '../core/computers.ts'
 import { deviceAccess } from '../core/permissions.ts'
@@ -52,7 +53,7 @@ export interface SpacesProps {
 
 export const WORK_NAV = defineCopy(
   {
-    inbox: '待你处理',
+    inbox: '需要你',
     board: '全局看板',
     all: '全部',
     computers: '电脑范围',
@@ -102,8 +103,8 @@ function SpaceGlyph({ space, size = 16, solid = false }: { space: Space; size?: 
 
 /** The amber dot on the other place while something waits for you there. */
 const WAITS_TITLE = defineCopy<Record<Space, string>>(
-  { code: 'Code 里有等你处理的会话', agents: '我的 Agent 里有等你处理的会话' },
-  { code: 'A Code session needs you', agents: 'A session in My Agents needs you' },
+  { code: 'Code 里有会话需要你', agents: '我的 Agent 里有对话需要你' },
+  { code: 'A Code session needs you', agents: 'A chat in My Agents needs you' },
 )
 
 const UNREAD = defineCopy(
@@ -113,7 +114,7 @@ const UNREAD = defineCopy(
 
 export type SpaceIndicator =
   | { kind: 'dot'; words: string }
-  /** `waits`: the number takes the amber of 等你处理, so both facts keep to one mark. */
+  /** `waits`: the number takes the amber of 需要你, so both facts keep to one mark. */
   | { kind: 'count'; text: string; waits: boolean; words: string }
 
 /**
@@ -479,7 +480,9 @@ export function SidebarTools({
   return (
     <div
       className={compact ? (railList ? 'sidebar-quick sidebar-space-tools' : 'sidebar-quick') : 'sidebar-normal'}
-      data-custom={compact && pinned.length > 1 ? '' : undefined}>
+      data-custom={compact && pinned.length > 1 ? '' : undefined}
+      // 更多 is alone on its line in the Code list, so it reads as a row with its name, not as a stray icon.
+      data-bare={compact && !railList && !overview && pinned.length === 0 ? '' : undefined}>
       {overview ? (
         <div className="sidebar-nav-line sidebar-agent-actions">
           <Button
@@ -616,12 +619,16 @@ export function ShellNewAgent({
   compact = false,
   size = 'md',
   className,
+  aboveList = false,
 }: {
   shell: ShellState
   compact?: boolean
   size?: 'sm' | 'md'
   className?: string | undefined
+  /** The Agent list stands right under it: where that list's 「+」 menu offers 新建 Agent, this button is not drawn. */
+  aboveList?: boolean
 }) {
+  if (aboveList && listOffersNewAgent(shell)) return null
   const target = shell.computerFocus ?? (shell.remoteStageActive ? shell.settledHostId : undefined)
   const stagedRemote = target ? shell.desktopComputers?.computers.find(item => !item.local && item.hostId === target) : undefined
   const canRun = stagedRemote

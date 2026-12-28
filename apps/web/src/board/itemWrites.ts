@@ -134,7 +134,7 @@ export function useItemWrites(refresh: () => Promise<void>, onStartedOutside?: (
   )
 
   /**
-   * A session dropped on 已结束 from 等你处理: `POST /tasks/:id/attend`, the failed run opened or its unknown results
+   * A session dropped on 已结束 from 需要你: `POST /tasks/:id/attend`, the failed run opened or its unknown results
    * checked, for the settlement the card showed. Kept under the session's ID, as the card's own write.
    */
   const attend = useCallback(

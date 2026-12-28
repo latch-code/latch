@@ -60,6 +60,8 @@ export const SESSION_ACTIONS = {
     promptHash: hex64,
     /** An Agent's dispatch that started under its saved level, with no review card. */
     unasked: z.literal(true).optional(),
+    /** The person started the Agent's task with their own press: the actor is who decided, and no turn proposed it. */
+    direct: z.literal(true).optional(),
   }),
   /** By a person, or (`by: 'host'`) by the Host when the target of an Agent's `start_code_session` settled. */
   'handoff.returned': z.strictObject({

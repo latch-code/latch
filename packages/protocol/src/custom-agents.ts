@@ -1,4 +1,4 @@
-import type { ModelRef, PluginInfo, TaskMode, TaskSummary } from './types.ts'
+import type { HarnessInfo, ModelRef, PluginInfo, TaskMode, TaskSummary } from './types.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { AutomationRunState, AutomationSchedule, AutomationSummary, ScheduleResult, ScheduleResultOutcome } from './automations.ts'
 import type { DispatchPreferences } from './agent-dispatch.ts'
@@ -403,6 +403,44 @@ export function consultationScope(agent: AgentConsultationSettings): 'off' | 'bu
   return agent.canConsultDeepSeek ? 'legacy-dsh' : 'builtin'
 }
 
+/** Asking other Agents, dispatching code and searching the web need the built-in Agent loop or the tool gateway of an external one. */
+export function supportsDelegation(mode: TaskMode, harnessId: string, skills: HarnessInfo['skills']): boolean {
+  return mode === 'agent' && (harnessId === 'standard' || skills === 'server')
+}
+
+type NewAgentPowers = Pick<
+  AgentConsultationSettings,
+  'canDispatchCode' | 'canConsultAgents' | 'canConsultLocalAgents' | 'canSearchWeb' | 'canUseGitHub'
+>
+/**
+ * What a new Agent may do on the person's own turns when nobody said otherwise: the one default of a blank creation page
+ * and of the phone and tablet apps, whose creation page has no switches. Never what its Harness or mode cannot use, and
+ * nothing that lets others in (`useOwnPermissionsForConsultations`, `canReadProjectSessionsExternally`).
+ */
+export function newAgentPowers(harness: Pick<HarnessInfo, 'id' | 'skills'>, mode: TaskMode): NewAgentPowers {
+  if (mode !== 'agent') return {}
+  return {
+    ...(supportsDelegation(mode, harness.id, harness.skills)
+      ? { canDispatchCode: true, canConsultAgents: true, canConsultLocalAgents: true, canSearchWeb: true }
+      : {}),
+    canUseGitHub: true,
+  }
+}
+
+/** The role templates a new Agent can start from. Their words live with each client; the Host keeps only the ID. */
+export const AGENT_TEMPLATE_IDS = [
+  'chief',
+  'pr-review',
+  'ci-watch',
+  'standup',
+  'research',
+  'issue-triage',
+  'release-follow',
+  'deps-upgrade',
+  'oncall-handoff',
+] as const
+export type AgentTemplateId = (typeof AGENT_TEMPLATE_IDS)[number]
+
 /** How many people one Agent's 「谁能找它」 list holds. */
 export const AGENT_REACH_PEOPLE_MAX = 64
 /** One person on an Agent's 「谁能找它」 list, as the owner accepted them from an outside conversation. */
@@ -424,6 +462,11 @@ export interface AgentReach {
 export interface CustomAgent extends CustomAgentConfig, AgentConsultationSettings {
   id: string
   /**
+   * The role template it was created from, kept when its duty line is edited. One this client does not know (an
+   * `AgentTemplateId` added later, or removed since) names no template. Never exported, and no part of `definitionHash`.
+   */
+  templateId?: string
+  /**
    * 「只有名单里的人」: an outside event starts a turn only when its verified sender is listed; anyone else is held for the
    * owner. Absent: everyone a plugin lets through. Never part of the exported definition or `definitionHash`.
    */
@@ -434,7 +477,7 @@ export interface CustomAgent extends CustomAgentConfig, AgentConsultationSetting
    */
   githubRepos?: string[]
   /**
-   * 「什么时候叫醒它」: GitHub events that start a turn by themselves. Absent: none. The Host drops it when GitHub goes off
+   * 「按事件」: GitHub events that start a turn by themselves. Absent: none. The Host drops it when GitHub goes off
    * or the last repository is removed.
    */
   wakeOn?: AgentWakeOn
@@ -484,11 +527,17 @@ export type CustomAgentSummary = Omit<
    */
   generalFacts?: { sent: number; total: number }
 }
-/** `avatar`: the face chosen while creating (never a picture); absent, the Host assigns an unused one. */
+/**
+ * `avatar`: the face chosen while creating (never a picture); absent, the Host assigns an unused one. A capability switch
+ * left out is off. Only over a phone or tablet app's own connection does a request with none of them (nor `githubRepos`
+ * or `wakeOn`) get `newAgentPowers`; one that names any of them, `false` included, is taken as sent there too.
+ */
 export type CustomAgentCreate = CustomAgentConfig
   & AgentConsultationSettings & {
     requestId: string
     avatar?: AgentAvatar
+    /** Only for a Host with `HostFeatures.agentTemplateId`; an unknown ID is refused. */
+    templateId?: AgentTemplateId
     /** Watched repositories `github_read` may read without asking (`GITHUB_REPOS_MAX`). */
     githubRepos?: string[]
     /** Refused with 400 `agent-wake-needs-github` unless GitHub is on and a repository is listed. */

@@ -36,7 +36,7 @@ import { hasHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { useArmed } from '../composer/useArmed.ts'
 import { approvalCommand, toolHeading } from '../conversation.ts'
 import { useTicker } from '../core/hostClock.ts'
-import { defineCopy, useLocale } from '../core/i18n.ts'
+import { defineCopy, plural, useLocale } from '../core/i18n.ts'
 import {
   filterNotificationEntries,
   isActionRequiredEntry,
@@ -58,7 +58,7 @@ const COPY = defineCopy(
     clearRead: '清空已读',
     settings: '通知设置',
     all: '全部',
-    decisions: '待处理',
+    decisions: '需要你',
     problems: '异常',
     ready: '已完成',
     untitled: '未命名会话',
@@ -70,7 +70,7 @@ const COPY = defineCopy(
     unread: '未读',
     emptyUnread: '没有未读通知',
     emptyAllTitle: '暂无新通知',
-    emptyDecisionTitle: '没有待处理项',
+    emptyDecisionTitle: '没有需要你的事项',
     emptyProblemTitle: '没有异常记录',
     emptyReadyTitle: '没有已完成提醒',
     browserEnable: '开启浏览器通知',
@@ -78,7 +78,7 @@ const COPY = defineCopy(
     browserBlockedHint: '浏览器通知已被拦截',
     openSettings: '去设置',
     tooltipIdle: '通知 · 暂无未读',
-    tooltipDecision: (n: number) => `${n} 项待处理`,
+    tooltipDecision: (n: number) => `${n} 项需要你`,
     tooltipProblem: (n: number) => `${n} 项异常`,
     tooltipReady: (n: number) => `${n} 个已完成`,
     reject: '拒绝',
@@ -114,7 +114,7 @@ const COPY = defineCopy(
     browserBlockedHint: 'Browser notifications are blocked',
     openSettings: 'Settings',
     tooltipIdle: 'Notifications · All caught up',
-    tooltipDecision: (n: number) => `${n} waiting`,
+    tooltipDecision: (n: number) => plural(n, { one: '{n} needs you', other: '{n} need you' }),
     tooltipProblem: (n: number) => `${n} errors`,
     tooltipReady: (n: number) => `${n} finished`,
     reject: 'Reject',

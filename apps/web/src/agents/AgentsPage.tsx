@@ -35,7 +35,7 @@ import { SHELL_COPY } from '../shell/copy.ts'
 import { unreachableWords } from './connection.ts'
 
 /**
- * The left of 我的 Agent on wide windows: the sidebar's own top (the switch, 总览, 新建 Agent, 搜索, 定时任务), the roster
+ * The left of 我的 Agent on wide windows: the sidebar's own top (the switch, 总览, 新建 Agent, 搜索, 更多), the roster
  * and the shared foot.
  */
 function AgentsNav({ shell }: { shell: ShellState }) {
@@ -47,7 +47,7 @@ function AgentsNav({ shell }: { shell: ShellState }) {
         snapshot={shell.snapshot}
         spaces={shellSpaces(shell)}
         links={shellSidebarLinks(shell)}
-        primary={<ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />}
+        primary={<ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" aboveList />}
         onSearch={shell.openSearch}
         drawer={false}
         computerAtFoot
@@ -241,7 +241,7 @@ export const AgentsPage = memo(
               className={chat || roomId ? 'settings-panel agent-chat-panel' : 'settings-panel'}
               aria-label={
                 roomId
-                  ? (roomSummary?.title ?? '协作房间')
+                  ? (roomSummary?.title ?? '聊天室')
                   : chat
                     ? (findAgent(snapshot, id)?.name ?? 'Agent')
                     : topics

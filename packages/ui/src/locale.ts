@@ -88,7 +88,7 @@ export const UI_COPY = defineCopy(
     pixels: (value: number) => `${value} 像素`,
     loading: '正在加载',
     running: '运行中',
-    waiting: '等你处理',
+    waiting: '需要你',
     failed: '失败',
     fresh: '有新内容',
     moreTabs: (count: number) => `其余 ${count} 个标签`,

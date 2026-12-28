@@ -96,7 +96,7 @@ sources:
 
 每条待办拥有独立讨论文件 `work/threads/<itemId>.json`（`0700`/`0600` strict，上限 500 条，随待办删除清理；损坏待办主文件缺失时不误删讨论）。
 
-- **单向人工发起与防冒充双层引用。** 仅人可调用 `POST /work/items/:id/posts` 发言并可选投递给该待办下的一个空闲会话或某位「我的 Agent」的已启动唯一聊天（`@` Agent 前先将该待办永久升为 `private` 并校验 `dataScope: 'all'`，先写 `work.item.posted` 再落盘 `unknown` 状态并调用 `sendPrompt` 投递，回复仅在 `GET …/reply` 读取时按 `turnId` 动态截取而不写回讨论，杜绝 `@` 循环唤醒）。附带的讨论上下文将换行归一化后置于双层引用（标签在 `> `、正文在 `> > `，且不带可能由窄权限设备命名的会话标题/Agent 名；非私有目标自动剥离所有 Agent 发言与私有回复），使模型输出无法伪造顶层「我：」标签，并在目标会话标记 `outsideContent`。
+- **单向人工发起与防冒充双层引用。** 仅人可调用 `POST /work/items/:id/posts` 发言并可选投递给该待办下的一个空闲会话或某位「我的 Agent」的已启动主对话（`@` Agent 前先将该待办永久升为 `private` 并校验 `dataScope: 'all'`，先写 `work.item.posted` 再落盘 `unknown` 状态并调用 `sendPrompt` 投递，回复仅在 `GET …/reply` 读取时按 `turnId` 动态截取而不写回讨论，杜绝 `@` 循环唤醒）。附带的讨论上下文将换行归一化后置于双层引用（标签在 `> `、正文在 `> > `，且不带可能由窄权限设备命名的会话标题/Agent 名；非私有目标自动剥离所有 Agent 发言与私有回复），使模型输出无法伪造顶层「我：」标签，并在目标会话标记 `outsideContent`。
 
 ## Standard 的会话与运行
 
@@ -131,9 +131,10 @@ sources:
 
 ## Agent 提问
 
-### 派发确认
+### 派活确认
 
-- **三档放手程度与权限复核。** 仅 Host 处理 `start_code_session`、`start_team_preset` 与 `continue_code_session` 时可生成 `AgentQuestion.dispatch`。`DispatchPreferences.mode`（默认 `smart`）：`always` 每次均问；`smart` 在同次 Host 运行期、同设备同 Agent 同项目同配置且无常规编辑/团队/咨询/依赖时复用上次确认；`defaults` 匹配已存默认配置且未选常规编辑时免问。免问直启的交接标 `unasked: true`（`start_team_preset` 始终询问；任何档位均不赋予 Agent 提交、推送或建 PR 权限）。确认时复核发起与答题双端权限（选常规编辑要求双端均持 `approve:standard`）。
+- **三档派活权限与权限复核。** 仅 Host 处理 `start_code_session`、`start_team_preset` 与 `continue_code_session` 时可生成 `AgentQuestion.dispatch`。`DispatchPreferences.mode`（默认 `smart`）：`always` 每次均问；`smart` 在同次 Host 运行期、同设备同 Agent 同项目同配置且无常规编辑/团队/咨询/依赖时复用上次确认；`defaults` 匹配已存默认配置且未选常规编辑时免问。免问直启的交接标 `unasked: true`（`start_team_preset` 始终询问；任何档位均不赋予 Agent 提交、推送或建 PR 权限）。确认时复核发起与答题双端权限（选常规编辑要求双端均持 `approve:standard`）。
+- **本人直接派活（`features.agentDirectDispatch`）。** `GET /custom-agents/:id/dispatch?projectId=` 返回当前任务卡 `review` 及其 `basis`（卡片所依据的身份、Agent 修订、目标条件，以及卡上所列选项和每个选项实际启动内容的哈希，不含任务原文），`POST` 带 `requestId`、任务、验收标准、`basis` 与所选配置，一次只派一个任务。按下即决定，只替代模型提议和卡片作答：`callCodeDispatch` 的其余核对照常，另按一条普通消息核对设备对主对话的权限（对话的审批级别、归档、切换与权限漂移、「只看不改」）。三档不影响本人直接派活，也不因此记为熟活。条件变化返回 409 `dispatch-stale`，不启动，同名选项换了内容也算。勾选「记住」时，交接落盘后才另写审计并修改 Agent；此前失败则 Agent 不变，原请求可直接重试；此后修改失败只记日志，任务照常。团队、追加、咨询与带待办的派活仍由 Agent 提议。
 - **我的 Agent 分工批次（`agentBatches`）。** `agents/agent-batches.json` 管理同一轮提交的多任务 DAG（`additionalTasks` + `after` + `consultations`）：串行启动、按并行度并发执行；前置失败/取消/未知即阻塞下游为 `blocked`；支持批次暂停与停止（仅取消本批新建代码首轮，不碰顾问聊天）；同批自动交回按原设备与来源聊天合并送达。
 
 ### 普通提问
@@ -148,7 +149,7 @@ Host 从当前会话原始助手消息中的 `suggestedQuestions` 生成独立�
 
 ## 附件内容与 Agent 领域
 
-会话历史仅存附件元数据引用，私有存储、分片校验与 `0700`/`0600` 按路径交付副本规则见 [附件](security-rules.md#附件)；我的 Agent 与团队交接见 [我的 Agent、事件叫醒与团队协作](agents-and-teams.md)。`apps/host/src/agent-relay.ts` 预留了单消息跨多 Agent 顺序转交的纯规则（最多 3 次、中途配置变化即停、等真实结算才确认停止），当前尚未接入任何路由。
+会话历史仅存附件元数据引用，私有存储、分片校验与 `0700`/`0600` 按路径交付副本规则见 [附件](security-rules.md#附件)；我的 Agent 与团队交接见 [我的 Agent、按事件自动开始与团队协作](agents-and-teams.md)。`apps/host/src/agent-relay.ts` 预留了单消息跨多 Agent 顺序转交的纯规则（最多 3 次、中途配置变化即停、等真实结算才确认停止），当前尚未接入任何路由。
 
 ## 会话配置修改回执
 

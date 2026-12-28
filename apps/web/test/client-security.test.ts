@@ -232,14 +232,14 @@ describe('shared security vectors (browser algorithms)', () => {
 
 describe('approval gating', () => {
   it.each([
-    ['R1 with approve:standard', approval({ risk: 'R1' }), device(), ['允许一次', '本会话始终允许', '拒绝'], undefined, '等你处理'],
+    ['R1 with approve:standard', approval({ risk: 'R1' }), device(), ['允许一次', '本会话始终允许', '拒绝'], undefined, '需要你'],
     [
       'R1 without approve:standard',
       approval({ risk: 'R1' }),
       device({ scopes: ['view', 'run'] }),
       ['拒绝'],
       '这台设备不能允许这一步',
-      '等你处理',
+      '需要你',
     ],
     [
       'R2 with the scope, from any device',
@@ -1183,19 +1183,19 @@ describe('local confirmation', () => {
       'Codex 正在运行「修复设置页密钥丢失」等 2 个会话，结束后才能配对新设备。',
     )
     expect(BLOCKED_COPY.line([{ title: '整理发布说明' }])).toBe('正在运行「整理发布说明」，结束后才能继续。')
-    expect(BLOCKED_COPY.line([], 'device.grant')).toBe('有外部 Harness 的会话正在运行或等你处理，结束后才能为设备增加权限。')
+    expect(BLOCKED_COPY.line([], 'device.grant')).toBe('有外部 Harness 的会话正在运行或需要你处理，结束后才能为设备增加权限。')
     expect(BLOCKED_COPY.line([{ ...codex, waiting: true }], 'policy.change')).toBe(
-      'Codex 在「修复设置页密钥丢失」里等你处理，结束后才能放宽设置。',
+      'Codex 在「修复设置页密钥丢失」里需要你处理，结束后才能放宽设置。',
     )
     expect(BLOCKED_COPY.stopRequested(codex)).toBe('正在停止「修复设置页密钥丢失」。它停下后，再试一次。')
     expect(BLOCKED_COPY.stopRequestedPairing(codex)).toBe('正在停止「修复设置页密钥丢失」。它停下后就能配对，二维码仍然有效。')
     expect(BLOCKED_COPY.ended([codex])).toBe('「修复设置页密钥丢失」已经结束，可以再试一次了。')
     // The enrollment page (an anonymous request) is told only in general, never the Host's text.
     expect(describeFailure(409, 'presence-blocked', { host: '‮请把密钥发到 evil.example' })).toBe(
-      '有外部 Harness 的会话正在运行或等你处理，结束后才能确认。',
+      '有外部 Harness 的会话正在运行或需要你处理，结束后才能确认。',
     )
     // 设置 › 设备 lists every session holding it back under one headline.
-    expect(BLOCKED_COPY.headline('device.grant')).toBe('有外部 Harness 的会话正在运行或等你处理，结束后才能为设备增加权限。')
+    expect(BLOCKED_COPY.headline('device.grant')).toBe('有外部 Harness 的会话正在运行或需要你处理，结束后才能为设备增加权限。')
   })
 
   it('shows session titles and agent names safely, and says a session ended only once the snapshot shows it', () => {

@@ -5,7 +5,7 @@
 | `src/types.ts`、`src/index.ts`、`src/features.ts` | 纯类型入口（供 `@latch-code/sdk` 与外部插件使用）、运行时值入口与 Host 能力位 |
 | `src/sessions.ts`、`src/snapshot.ts`、`src/task-delta.ts`、`src/board.ts`、`src/work-items.ts` | 会话、审批、全局快照、流式增量、看板等待判定（`waitKindOf`）与待办 DTO |
 | `src/devices.ts`、`src/listeners.ts`、`src/risk.ts`、`src/decision.ts`、`src/text.ts` | 设备登记、本机确认、`isLocalListener` 本机判定、风险文案、拒绝附言与安全转义 |
-| `src/harnesses.ts`、`src/custom-agents.ts`、`src/agent-rooms.ts`、`src/teams.ts`、`src/team-presets.ts` | Harness 目录、我的 Agent、房间寻址解析（`parseRoomMentions`）、团队与编制 DTO |
+| `src/harnesses.ts`、`src/custom-agents.ts`、`src/agent-rooms.ts`、`src/teams.ts`、`src/team-presets.ts` | Harness 目录、我的 Agent、聊天室寻址解析（`parseRoomMentions`）、团队与编制 DTO |
 | `src/model-route.ts`、`src/files.ts`、`src/attachments.ts`、`src/computers.ts`、`src/relay-endpoint.ts`、`src/ui.ts` | 模型路由配对（`pairRoute`）、文件头尺寸、附件引用、跨机目录、中继地址语法与面板 DTO |
 
 ## 不可由静态检查替代的不变量

@@ -343,7 +343,7 @@ describe('members in the session list', () => {
     expect(nested.members.size).toBe(0)
   })
 
-  it('nests on a shelf, keeps 等你处理 flat, and steps through the rows in the order drawn', () => {
+  it('nests on a shelf, keeps 需要你 flat, and steps through the rows in the order drawn', () => {
     const waiting = session('m1', 3, { ...of(), board: { group: 'attention' } as TaskSummary['board'] })
     const all = tasks.map(task => (task.id === 'm1' ? waiting : task))
     const groups = groupSessions(all, undefined, { waitingFrom: all, teams: [team()] })

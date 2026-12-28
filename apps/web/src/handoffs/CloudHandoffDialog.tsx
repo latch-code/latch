@@ -61,19 +61,19 @@ const MAX_SOURCE_REPOS = 16
 
 const COPY = defineCopy(
   {
-    title: '交给云电脑继续执行',
-    subtitle: '云电脑将按交接说明新建任务。本机会话继续运行，未提交的改动不会同步。',
-    computer: '目标云电脑',
-    noComputers: '没有在线且可运行的云电脑。请先在「设置 › 电脑」添加并连接一台 Linux 电脑或另一台 Mac。',
+    title: '交给其他电脑继续',
+    subtitle: '接手的电脑会按交接说明新建任务。本机会话继续运行，未提交的改动不会同步。',
+    computer: '接手的电脑',
+    noComputers: '没有在线且可运行的其他电脑。请先在「设置 › 电脑」添加并连接一台（Mac 或 Linux）。',
     lockedOffline: (name: string) =>
-      `目标云电脑「${name}」当前离线。已保留原请求号和目标绑定，重新连接后可核对结果。放弃记录不会停止远端任务。`,
+      `接手的电脑「${name}」当前离线。已保留原请求号和目标绑定，重新连接后可核对结果。放弃记录不会停止那边的任务。`,
     mode: '承接方式',
-    modeCode: '云端 Code 会话',
-    modeAgent: '云端 Agent 接手',
+    modeCode: 'Code 会话',
+    modeAgent: 'Agent 接手',
     project: '目标项目',
     folder: '启动仓库目录',
     selectFolderPlaceholder: '请选择启动仓库目录',
-    folderRemoved: '所选仓库目录已从远端项目移除，请重新选择目录（下方交接说明已保留）。',
+    folderRemoved: '所选仓库目录已从接手的项目移除，请重新选择目录（下方交接说明已保留）。',
     removedFolderOption: '已移除的目录（请重选）',
     multiFolderHint: '该项目包含多个 Git 仓库。请选择要使用的仓库并核对分支与提交。',
     defaultProject: '默认目录（不绑定项目）',
@@ -81,65 +81,65 @@ const COPY = defineCopy(
     sameNameHint: (name: string) => `发现同名项目「${name}」，但未能通过完整仓库标识唯一确认，请手动选择并核对分支。`,
     targetBaseline: (repo: string | undefined, branch: string | undefined, commit: string | undefined) =>
       [repo, branch ? `分支 ${branch}` : '', commit ? `提交 ${commit}` : ''].filter(Boolean).join(' · '),
-    projectRemoved: '所选项目已从云电脑移除，请重新选择项目（下方交接说明已保留）。',
+    projectRemoved: '所选项目已从接手的电脑移除，请重新选择项目（下方交接说明已保留）。',
     removedProjectOption: '已移除的项目（请重选）',
-    harness: '远端 Harness',
+    harness: '运行方式',
     unavailableSuffix: '（未就绪）',
     worktree: '从目标 HEAD 新建独立 Git 工作树',
-    worktreeTip: '从已核对的提交创建独立工作树，保留远端原目录中的改动。',
-    agent: '目标云端 Agent',
-    noAgents: '该云电脑暂无可接收任务的 Agent（可在远端新建 Agent 或检查「全部数据」权限）。',
+    worktreeTip: '从已核对的提交创建独立工作树，保留那边原目录中的改动。',
+    agent: '接手的 Agent',
+    noAgents: '那台电脑暂无可接收任务的 Agent（可在那边新建 Agent 或检查「全部数据」权限）。',
     brief: '交接说明与下一步指令',
     briefCount: (n: number) => `${n} 字`,
     briefCountTip: '确认框将完整展示全文，无截断，且仅发送此处正文。',
-    briefPlaceholder: '补充希望云电脑接续完成的任务目标、验证命令与注意事项…',
-    inspecting: '正在核对目标云电脑能力与仓库状态…',
+    briefPlaceholder: '补充希望接手后完成的任务目标、验证命令与注意事项…',
+    inspecting: '正在核对接手的电脑的能力与仓库状态…',
     inspectRetry: '重新核对',
-    inspectFailed: '无法读取目标云电脑的能力列表，请检查连接状态。',
-    selectionInvalid: '目标电脑目录已变化，当前所选项目、目录、Harness 或 Agent 已失效，请重新选择后再提交。',
-    discardWarning: '放弃只会清除本机记录，云电脑上的任务可能仍在运行。再次提交可能重复执行。',
+    inspectFailed: '无法读取接手的电脑的能力列表，请检查连接状态。',
+    selectionInvalid: '接手的电脑的目录已变化，当前所选项目、目录、Harness 或 Agent 已失效，请重新选择后再提交。',
+    discardWarning: '放弃只会清除本机记录，那台电脑上的任务可能仍在运行。再次提交可能重复执行。',
     confirmDiscard: '确认放弃',
     keepRequest: '保留请求',
-    approvalCaveat: '中途触发审批或提问时将暂停等待你确认',
-    approvalCaveatTip: '任务若中途触发审批或提问，将等待你在手机或另一设备确认后继续，不会在无人确认时自动绕过。',
-    noRunScope: '当前连接缺少这台云电脑的运行权限（run）。',
+    approvalCaveat: '中途触发审批或提问时会暂停，需要你确认',
+    approvalCaveatTip: '任务若中途触发审批或提问，需要你在手机或另一设备确认后继续，不会在无人确认时自动绕过。',
+    noRunScope: '当前连接缺少那台电脑的运行权限（run）。',
     cancel: '取消',
     closeKeepPending: '稍后核对',
     closeKeepPendingTip: '关闭弹窗但保留当前待核对的请求号，重新打开即可继续核对。',
-    submit: '交给云电脑',
-    submitting: '正在交给云电脑…',
-    sendingTitle: '正在向云端 Agent 投递 · 尚未确认开始执行',
+    submit: '交给其他电脑',
+    submitting: '正在交出…',
+    sendingTitle: '正在向那位 Agent 投递 · 尚未确认开始执行',
     sendingRefresh: '刷新核对状态',
     unknownTitle: '结果未知 · 已保留原请求号',
     retrySameRequest: '按原请求核对 / 重试',
     verifySameRequest: '按原请求核对状态',
     discardRequest: '放弃',
-    doneTitle: '目标云电脑已开始执行',
-    doneCompletedTitle: '云端 Agent 已完成这一轮',
+    doneTitle: '接手的电脑已开始执行',
+    doneCompletedTitle: '那位 Agent 已完成这一轮',
     agentBusyOption: (name: string) => `${name}（有工作在执行）`,
-    agentBusy: (name: string) => `${name} 有工作正在执行。如果是它的聊天在处理另一轮，这次交接会被拒绝；可以等它停下，或换一位 Agent。`,
-    waitingApprovalTitle: '云端 Agent 正在等待审批',
-    failedTitle: '云端 Agent 执行未成功',
+    agentBusy: (name: string) => `${name} 有工作正在执行。如果是它的对话在处理另一轮，这次交接会被拒绝；可以等它停下，或换一位 Agent。`,
+    waitingApprovalTitle: '那位 Agent 需要你审批',
+    failedTitle: '那位 Agent 执行未成功',
     doneCodeDetail: (name: string, hasSession: boolean) =>
       hasSession
-        ? `已在 ${name} 创建云端 Code 会话，可点击下方按钮直达该会话查看执行或审批状态。`
-        : `已在 ${name} 创建云端 Code 会话；若中途触发审批或提问，仍需你在设备上确认。`,
+        ? `已在 ${name} 创建 Code 会话，可点击下方按钮直达该会话查看执行或审批状态。`
+        : `已在 ${name} 创建 Code 会话；若中途触发审批或提问，仍需你在设备上确认。`,
     doneAgentDetail: (name: string, status?: AgentDeliveryStatus, failure?: string) => {
-      if (status === 'waiting-approval') return `${name} 上的云端 Agent 已触发审批或确认，请前往目标电脑处理。`
+      if (status === 'waiting-approval') return `${name} 上的 Agent 需要你审批或确认，请到那台电脑处理。`
       if (status === 'failed' || status === 'cancelled' || status === 'interrupted') {
         const label = status === 'cancelled' ? '已取消' : status === 'interrupted' ? '已中断' : '执行失败'
-        return failure ? `${name} 上的云端 Agent ${label}：${failure}` : `${name} 上的云端 Agent ${label}，请到目标电脑查看详情。`
+        return failure ? `${name} 上的 Agent ${label}：${failure}` : `${name} 上的 Agent ${label}，请到那台电脑查看详情。`
       }
-      if (status === 'completed') return `${name} 上的云端 Agent 已完成该轮任务。`
-      return `${name} 上的云端 Agent 已开始执行（若中途触发审批或提问，仍需你在设备上确认）。`
+      if (status === 'completed') return `${name} 上的 Agent 已完成这一轮。`
+      return `${name} 上的 Agent 已开始执行（若中途触发审批或提问，仍需你在设备上确认）。`
     },
-    jumpToCloud: '切到云电脑查看',
-    jumpToApprove: '前往云电脑审批',
+    jumpToCloud: '切到那台电脑查看',
+    jumpToApprove: '去那台电脑审批',
     doneClose: '留在当前页面',
-    fallbackTitle: '云端交接任务',
+    fallbackTitle: '交接任务',
     serverTag: 'Linux Server',
     trailLine: (when: string, name: string, agent: boolean, progress: string) =>
-      `上次交接：${when} 交给 ${name}（${agent ? '云端 Agent 接手' : '云端 Code 会话'}）${progress ? '，' + progress : ''}`,
+      `上次交接：${when} 交给 ${name}（${agent ? 'Agent 接手' : 'Code 会话'}）${progress ? '，' + progress : ''}`,
     trailUnconfirmed: (when: string, name: string) =>
       `${when} 交给 ${name} 的那次没有收到确认，可能已经在那边开始。再次交接前先去那台电脑看一眼，以免重复。`,
     trailVerifying: (name: string) => `正在向 ${name} 核对上次没确认的交接…`,
@@ -167,15 +167,15 @@ const COPY = defineCopy(
       `本机在提交 ${local}，${name} 上是 ${remote}。任务会从那台电脑上的提交开始。`,
   },
   {
-    title: 'Hand off to cloud computer',
+    title: 'Hand off to another computer',
     subtitle: 'The destination starts a new task from your brief. This session stays open. Uncommitted changes stay on this computer.',
     computer: 'Destination computer',
-    noComputers: 'No online runnable cloud computers found. Connect a Linux server or another Mac in Settings › Computers first.',
+    noComputers: 'No other computer is online and able to run. Connect one (Mac or Linux) in Settings › Computers first.',
     lockedOffline: (name: string) =>
       `“${name}” is offline. Verify the original request when it reconnects. Discarding the record will not stop work on the remote computer.`,
     mode: 'Handoff mode',
-    modeCode: 'Cloud Code session',
-    modeAgent: 'Cloud Agent',
+    modeCode: 'Code session',
+    modeAgent: 'Agent takes over',
     project: 'Target project',
     folder: 'Starting repository folder',
     selectFolderPlaceholder: 'Select starting Git folder',
@@ -191,16 +191,16 @@ const COPY = defineCopy(
       [repo, branch ? `branch ${branch}` : '', commit ? `commit ${commit}` : ''].filter(Boolean).join(' · '),
     projectRemoved: 'The selected project was removed from the destination computer. Pick another project (your brief is preserved).',
     removedProjectOption: 'Removed project (select another)',
-    harness: 'Remote Harness',
+    harness: 'Runs with',
     unavailableSuffix: ' (not ready)',
     worktree: 'Create isolated Git worktree from target HEAD',
     worktreeTip: 'Creates a new worktree on the verified remote HEAD without modifying the main checkout.',
-    agent: 'Destination cloud Agent',
+    agent: 'Destination Agent',
     noAgents: 'No available Agents. Create one on that computer or check your access to all data.',
     brief: 'Handoff brief & next steps',
     briefCount: (n: number) => `${n} chars`,
     briefCountTip: 'Shown in full on confirmation without truncation; only this text is sent.',
-    briefPlaceholder: 'Describe what the cloud computer should continue doing, checks to run, and notes…',
+    briefPlaceholder: 'Describe what the destination should continue doing, checks to run, and notes…',
     inspecting: 'Checking destination capabilities & repositories…',
     inspectRetry: 'Check again',
     inspectFailed: 'Could not read capabilities from the destination computer.',
@@ -209,45 +209,45 @@ const COPY = defineCopy(
     confirmDiscard: 'Confirm discard',
     keepRequest: 'Keep request',
     approvalCaveat: 'Pauses for your confirmation on approvals or questions',
-    approvalCaveatTip: 'If the cloud task triggers an approval or question, it will pause until you confirm on another device.',
+    approvalCaveatTip: 'If the task triggers an approval or question, it will pause until you confirm on another device.',
     noRunScope: 'This connection does not have run permission on the selected computer.',
     cancel: 'Cancel',
     closeKeepPending: 'Check later',
     closeKeepPendingTip: 'Hide this dialog while keeping the original request ID for verification.',
-    submit: 'Hand off to cloud',
+    submit: 'Hand off',
     submitting: 'Handing off…',
-    sendingTitle: 'Delivering to cloud Agent · Execution not yet confirmed',
+    sendingTitle: 'Delivering to that Agent · Execution not yet confirmed',
     sendingRefresh: 'Refresh status',
     unknownTitle: 'Outcome unknown · Original request ID preserved',
     retrySameRequest: 'Verify / retry same request',
     verifySameRequest: 'Verify request status',
     discardRequest: 'Discard',
-    doneTitle: 'Started on cloud computer',
-    doneCompletedTitle: 'The cloud Agent finished this turn',
+    doneTitle: 'Started on the destination computer',
+    doneCompletedTitle: 'That Agent finished this turn',
     agentBusyOption: (name: string) => `${name} (work running)`,
     agentBusy: (name: string) =>
       `${name} has work running. If its chat is in the middle of another turn, this handoff is refused; wait for it to stop, or pick another Agent.`,
-    waitingApprovalTitle: 'Cloud Agent is waiting for approval',
-    failedTitle: 'Cloud Agent did not succeed',
+    waitingApprovalTitle: 'That Agent needs your approval',
+    failedTitle: 'That Agent did not succeed',
     doneCodeDetail: (name: string, hasSession: boolean) =>
       hasSession
-        ? `Created a Cloud Code session on ${name}. Jump directly to it below to monitor progress or approvals.`
-        : `Created a Cloud Code session on ${name}. Approvals or questions will still pause for confirmation.`,
+        ? `Created a Code session on ${name}. Jump directly to it below to monitor progress or approvals.`
+        : `Created a Code session on ${name}. Approvals or questions will still pause for confirmation.`,
     doneAgentDetail: (name: string, status?: AgentDeliveryStatus, failure?: string) => {
-      if (status === 'waiting-approval') return `The cloud Agent on ${name} paused for your approval or input.`
+      if (status === 'waiting-approval') return `The Agent on ${name} paused for your approval or input.`
       if (status === 'failed' || status === 'cancelled' || status === 'interrupted') {
         return failure
-          ? `The cloud Agent on ${name} ${status === 'failed' ? 'failed' : status === 'cancelled' ? 'was cancelled' : 'was interrupted'}: ${failure}`
-          : `The cloud Agent on ${name} ${status === 'failed' ? 'failed' : status === 'cancelled' ? 'was cancelled' : 'was interrupted'}. Open that computer for details.`
+          ? `The Agent on ${name} ${status === 'failed' ? 'failed' : status === 'cancelled' ? 'was cancelled' : 'was interrupted'}: ${failure}`
+          : `The Agent on ${name} ${status === 'failed' ? 'failed' : status === 'cancelled' ? 'was cancelled' : 'was interrupted'}. Open that computer for details.`
       }
-      if (status === 'completed') return `The cloud Agent on ${name} completed this turn.`
-      return `The cloud Agent on ${name} is now running. Approvals or questions will still pause for confirmation.`
+      if (status === 'completed') return `The Agent on ${name} completed this turn.`
+      return `The Agent on ${name} is now running. Approvals or questions will still pause for confirmation.`
     },
-    jumpToCloud: 'Switch to cloud computer',
-    jumpToApprove: 'Approve on cloud computer',
+    jumpToCloud: 'Switch to that computer',
+    jumpToApprove: 'Approve on that computer',
     doneClose: 'Stay here',
     trailLine: (when: string, name: string, agent: boolean, progress: string) =>
-      `Last handoff: ${when}, to ${name} (${agent ? 'cloud Agent' : 'cloud Code session'})${progress ? ': ' + progress : ''}`,
+      `Last handoff: ${when}, to ${name} (${agent ? 'Agent' : 'Code session'})${progress ? ': ' + progress : ''}`,
     trailUnconfirmed: (when: string, name: string) =>
       `The handoff to ${name} at ${when} was never confirmed and may have started there. Look on that computer before handing off again, so the work is not started twice.`,
     trailVerifying: (name: string) => `Asking ${name} about the last unconfirmed handoff…`,
@@ -273,7 +273,7 @@ const COPY = defineCopy(
     },
     baselineDiffers: (name: string, local: string, remote: string) =>
       `This computer is at commit ${local}; ${name} is at ${remote}. The task starts from the commit on that computer.`,
-    fallbackTitle: 'Cloud handoff task',
+    fallbackTitle: 'Handoff task',
     serverTag: 'Linux Server',
   },
 )

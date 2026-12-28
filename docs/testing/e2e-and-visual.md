@@ -37,7 +37,7 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 
 - **日常回访与定时。** `my-agents.e2e.ts` 检查职责复用不继承权限、手机模板预览返回与替换确认、待办隐藏和撤销后的焦点、点击只打开原待办。八位 Agent 的关闭菜单不挂载选项，键盘和右键可打开，收起后恢复焦点。只读设备打开菜单后没有删除操作。定时建议覆盖 320、390、768、1440 像素的浅深色、窄屏中英文切换和重复周期控件命中。丢弃首次成功的保存响应，确认取回同一请求的回执后编辑器关闭且没有第二条定时。`agent-schedules.e2e.ts` 核对修改后的输入按提交内容保存、回车不误启用、原会话内容不变。连续丢弃两次保存响应后，关闭并重开资料面板再重试，三次请求须同号且只产生一个定时任务。窄屏可展开请求编号，重试成功后焦点回到该任务。`agent-activity.e2e.ts` 在滚动前检查中断卡首屏可见，延迟并中断一次读取，确认重读不会重跑任务。核对打开记录和再次执行的按钮尺寸及顺序，取消后没有新运行。故意丢弃一次手动运行的成功响应，重载后重试同一请求不重复启动。另一设备改派负责人后，原聊天的运行确认关闭，旧记录仍可查看。`agent-helper.e2e.ts` 断言没有待展示结果时不发起详情读取。
 
-- **固定聊天的排队与直接发送。** `helper-chat.e2e.ts` 先等到可以直接发送，再检查查找历史与定位原文。另用尚未结束的回复，在 320、390、768、1440 宽度和浅深色下核对排队提示及快捷键。检查排队消息与其前后两次直接发送的工具范围。与 `agent-chat-history.test.ts` 一起覆盖队列通过事件流送达后的自动执行。
+- **主对话的排队与直接发送。** `helper-chat.e2e.ts` 先等到可以直接发送，再检查查找历史与定位原文。另用尚未结束的回复，在 320、390、768、1440 宽度和浅深色下核对排队提示及快捷键。检查排队消息与其前后两次直接发送的工具范围。与 `agent-chat-history.test.ts` 一起覆盖队列通过事件流送达后的自动执行。
 
 ### 个人 Agent 的学习与反馈
 
@@ -45,7 +45,7 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 
 1. V1 仅报告支付用例失败。在原答复下选择「返工后通过」，补充核对耗时的原因。页面的 `localStorage` 不得含原因原文。
 2. 点击「起草改进请求」后由人发送。夹具须从 `history` 读到返工评价和原因才提议改进。浏览器核对新旧步骤和突出显示的变化，确认更新后再问。V2 须同时报告失败和耗时增加 50%。
-3. 主聊天只请求当前会话的采用记录，点开 V2 才读取完整记录。核对本次采用、原消息、纠正原因和「上版末次 · 返工后通过 → 新版首次 · 一次通过」。恢复 V1 生成 V3，旧评价仍归原版。回跳原消息并重测，V3 应只报告失败。
+3. 主对话只请求当前会话的采用记录，点开 V2 才读取完整记录。核对本次采用、原消息、纠正原因和「上版末次 · 返工后通过 → 新版首次 · 一次通过」。恢复 V1 生成 V3，旧评价仍归原版。回跳原消息并重测，V3 应只报告失败。
 4. 对 V3 的两次采用分别标为「返工后通过」，留下第三次待评价。筛选「多次返工」应只列出 V3 的两条记录。再加一次采用，标记为「不参与对比」后，焦点应移到剩余一条待评价。补评最后一条后焦点回到「全部」，V3 的返工次数与可比评价次数分别为 2 和 3。
 5. 总览显示 V3 的 4 次采用、一次通过 1 / 3、返工后通过 2 次，悬停提示给出 3 次可比评价和 2 条纠正。核对提示与按钮的无障碍关联。跨断点只读一次摘要，点开才读取历史。资料页起草改进请求不得发送、覆盖已有文字或复制纠正原文。
 6. 补充两条一次通过，使 V3 为 3/5。手动更新后 V4 未采用，界面不沿用上版结果。故意遗漏失败检查后模拟两次返工、一次未通过，核对 0/3、下降 60 个百分点的提示、核对原任务与总览回跳。
@@ -53,7 +53,7 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 
 英文 320 像素窄屏另验改进请求按钮可完整点击。「技能记录」在 1440、768、390 像素宽度分别检查横向溢出并保存浅深色截图至 `test-results/agent-memory/`。这组用例验证指令传递和人工反馈路径。50% 是夹具报告中的耗时变化，无法衡量 Latch 的运行性能。V1、V2 各有一次可比评价，不能比较通过率。V3 和 V4 的比较验证了退化提示逻辑，无法估计真实模型的改进幅度。
 
-- Host 的 `memory-proposal-routes.test.ts` 验证回合未结束时拒绝评价、设备权限、主聊天范围、返回字段、幂等回执和审计脱敏，另用假 ACP 检查重启前后的技能同步与采用去重。`custom-agents.test.ts` 验证纠正原因按人工修改顺序取最新、隔离聊天和版本、清除、重启、冲突及历史上限。
+- Host 的 `memory-proposal-routes.test.ts` 验证回合未结束时拒绝评价、设备权限、主对话范围、返回字段、幂等回执和审计脱敏，另用假 ACP 检查重启前后的技能同步与采用去重。`custom-agents.test.ts` 验证纠正原因按人工修改顺序取最新、隔离聊天和版本、清除、重启、冲突及历史上限。
 - Web 的 `agent-persona-memory.test.ts` 验证原消息与轮次精确匹配、样本不足、排除评价和通过率升降。`learning-writes.test.ts` 验证结果未知时重试、原页面丢失纠正原文后阻止重发、撤权与跨设备隔离。
 - 交回结果用 `returned-result.test.ts` 核对验收原文、证据来源、仅摘要、证据缺失与权限不足。`e2e/handoffs.e2e.ts` 验证从原聊天打开交回的文件和消息，以及数据范围收窄后的展示。
 
@@ -108,8 +108,8 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
   3. 原生对话框、`shell.openExternal`、`shell.showItemInFolder`、系统通知与剪贴板均在主进程替换为内存记录实现；`desktop-attachments.e2e.ts` 在隔离窗口内验证本地草稿与已发音频播放及大图打开；模型请求阻断外部 DNS；终端与登录使用假终端组件与假 `codex login` / 假 `agy`；SSH 用例（`linux-host.e2e.ts`、`multi-host.e2e.ts`、`apps/desktop/test/ssh-computers.test.ts`）一律传入临时 `HOME` 与假 `ssh` 脚本（`sshPath`），绝不运行真实 `ssh`（含 `ssh -G`）或读取 `~/.ssh`。
   4. 被主进程 `will-frame-navigate` 拦截的拒绝导航在 Playwright 中会一直视作进行中，必须放在用例末尾，触发后只读取地址、不再驱动页面。
 - **核心桌面与多电脑回归覆盖**：
-  - **启动、引导、恢复与更新**：`desktop-startup.e2e.ts` 核对首窗创建时 IPC 通道一次性注册完毕、无后续新增及 `host.sock` 失效时的失败页诊断操作；`desktop-onboarding.e2e.ts` 核对四步首次引导（`Esc` 不关、`⌘↵` 前进、外观即时生效、通知需真实点击）；`desktop-recovery.e2e.ts` 强杀真实渲染进程核对原分区重连与草稿保留、主文档加载失败原生重载及双 Host 远端窗口撤销；`desktop-first-use.e2e.ts`、`desktop.e2e.ts` 与 `shell.e2e.ts` 核对预设自动发现、路径迁移重试、官方 pi 升级提示与应用内更新状态机。
-  - **多电脑、SSH 隧道、云端交接与中继导入**：`linux-host.e2e.ts`、`multi-host-list.e2e.ts` 与 `multi-host-return.e2e.ts` 验证假 SSH 安装重试、双 Host 同窗切换/跨机搜索/权限收窄即时撤下/离线不回落本机、以及切回后画布与插件页原帧保活和丢回执单次发送；`multi-host-frame.e2e.ts` 逐帧核对切换电脑时外框、导轨、列表各行、标题行起首、「项目总览」与铃铛不移动（窗口与全屏、侧栏开合、经典布局与平板），以及 SSH 工具停靠在外框之内；`work-delegation.e2e.ts` 与 `remote-work-proposal.e2e.ts` 验证跨 Host 待办委托与提议采纳的幂等重试；`native-relay-edge.e2e.ts` 验证桌面导入 Linux 及双地址 Workers 中继文件、丢回执重试与手机连接簿签发（配合 `apps/relay-edge/test/accept.test.ts`）。
+  - **启动、引导、恢复与更新**：`desktop-startup.e2e.ts` 核对首窗创建时 IPC 通道一次性注册完毕、无后续新增及 `host.sock` 失效时的失败页诊断操作；`desktop-onboarding.e2e.ts` 核对首次引导的五步（`Esc` 不关、`⌘↵` 前进、外观即时生效、通知需真实点击、最后一步点模板只打开新建页）；`desktop-recovery.e2e.ts` 强杀真实渲染进程核对原分区重连与草稿保留、主文档加载失败原生重载及双 Host 远端窗口撤销；`desktop-first-use.e2e.ts`、`desktop.e2e.ts` 与 `shell.e2e.ts` 核对预设自动发现、路径迁移重试、官方 pi 升级提示与应用内更新状态机。
+  - **多电脑、SSH 隧道、跨电脑交接与中继导入**：`linux-host.e2e.ts`、`multi-host-list.e2e.ts` 与 `multi-host-return.e2e.ts` 验证假 SSH 安装重试、双 Host 同窗切换/跨机搜索/权限收窄即时撤下/离线不回落本机、以及切回后画布与插件页原帧保活和丢回执单次发送；`multi-host-frame.e2e.ts` 逐帧核对切换电脑时外框、导轨、列表各行、标题行起首、「项目总览」与铃铛不移动（窗口与全屏、侧栏开合、经典布局与平板），以及 SSH 工具停靠在外框之内；`work-delegation.e2e.ts` 与 `remote-work-proposal.e2e.ts` 验证跨 Host 待办委托与提议采纳的幂等重试；`native-relay-edge.e2e.ts` 验证桌面导入 Linux 及双地址 Workers 中继文件、丢回执重试与手机连接簿签发（配合 `apps/relay-edge/test/accept.test.ts`）。
   - **配套桌面与 Web 多机单测**：`apps/host/test/linux-cli.test.ts`（双架构独立包、请求隔离与日志中断）；`apps/desktop/test/` 的 `ssh-computers.test.ts`（共用隧道取消隔离与正常退出区分）、`ssh-tools.test.ts`（终端与转发上限及撤销）、`session-handoff.test.ts` 与 `handoff-trail.test.ts`（交接超时不重放、去向记录权限/容量/移除清理）、`computers.test.ts` 与 `exchange-timeout.test.ts`（单次超时不判离线、前台唤醒补查、ETag 304 复用）、`coalesce-changes.test.ts`、`phone-reach.test.ts`；`apps/web/test/` 的 `cloud-handoff-lid-check.test.ts`（合盖四项检查、多仓合计与未提交提醒）、`computer-switch.test.ts`、`computer-lists.test.ts`、`computer-remove-warning.test.ts`、`hand-now.test.ts`（立即交回幂等复用请求号）及 `agent-room-composer.test.ts`。在一次性真实 Linux 环境人工验收时，另行覆盖系统 Node / 版本管理器 / 私有运行时、独立账号更新重启、退出 SSH 与系统重启后的身份保持及组织 MFA。
 
 ### 应用包定向验收

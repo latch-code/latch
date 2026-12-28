@@ -211,7 +211,7 @@ const occurrences = (text: string) => container!.textContent!.split(text).length
 // `visible` is the control: the same send with the workbench left in front.
 it.each(['visible', 'hidden'] as const)('finishes a message sent to another computer whose workbench is %s when it answers', async mode => {
   const layer = await mountLayer()
-  await send('发往另一台电脑')
+  await send('发往其他电脑')
   expect(layer.sent).toHaveLength(1)
   await layer.show(mode)
   expect(drawn()).toBe(mode === 'visible')
@@ -221,7 +221,7 @@ it.each(['visible', 'hidden'] as const)('finishes a message sent to another comp
   expect(layer.sent).toHaveLength(1)
   expect(container!.querySelector('.sending-message-status')).toBeNull()
   // Said once, in the conversation: not left in the input, where it could be sent a second time.
-  expect(occurrences('发往另一台电脑')).toBe(1)
+  expect(occurrences('发往其他电脑')).toBe(1)
   expect(editor().state.doc.toString()).toBe('')
 })
 

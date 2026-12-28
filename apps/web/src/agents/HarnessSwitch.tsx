@@ -1,4 +1,4 @@
-import { useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { escapeSecurityText, type CustomAgent, type HarnessInfo, type HostCatalog } from '@latch-code/protocol'
 import { Button, Checkbox, ValuePicker } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
@@ -17,10 +17,11 @@ import type { ExecutionWrites } from './useExecutionWrites.ts'
 
 const COPY = defineCopy(
   {
-    runner: '由谁运行',
+    runner: '运行方式',
+    harness: 'Harness',
     title: (name: string) => `切换至 ${name}`,
     context: '对话记录留在这里。下一条消息会带上已脱敏的近期对话，可在发送前清空上下文。',
-    kept: '当前聊天记录会保留，新对话不带入之前的内容。',
+    kept: '当前对话的记录会保留，之后的消息不带入之前的内容。',
     identity: '这位 Agent 的指令、记忆和支持的技能会交给新的 Harness。',
     external: '外部程序以你的电脑账户运行，Latch 不提供系统沙箱隔离。',
     unasked: '这个 Harness 执行操作前不会询问你。',
@@ -28,13 +29,13 @@ const COPY = defineCopy(
     paused: (count: number, names: string) => `超出后台运行等级上限，${formatNumber(count)} 个定时任务将暂停（${names}）。`,
     schedules: (count: number, names: string) => `${formatNumber(count)} 个已开启的定时任务将改用新的运行方式（${names}）。`,
     unavailableActions: (names: string) => `暂时不能使用${names}。`,
-    dispatch: '代码派发',
+    dispatch: '派活',
     consult: '主动咨询',
     skills: '技能',
     restrict: '内置工具的限制不会应用于外部程序。',
     noTextOnly: '这个 Harness 无法限制为纯文字回复，默认关闭接单。',
     retain: '仍允许按自身权限接单',
-    busy: '当前聊天还有任务在执行或待你处理，结束后再切换。',
+    busy: '当前对话还在执行或需要你处理，结束后再切换。',
     blocked: '请先处理排队消息或核对上次的执行结果。',
     cancel: '取消',
     confirm: '确认切换',
@@ -43,7 +44,8 @@ const COPY = defineCopy(
     join: '、',
   },
   {
-    runner: 'Run with',
+    runner: 'Runs with',
+    harness: 'Harness',
     title: (name: string) => `Switch to ${name}`,
     context: 'Your messages stay here. Recent redacted messages go with your next message unless you clear context first.',
     kept: 'Messages stay here. Earlier messages won’t be included in the new context.',
@@ -56,7 +58,7 @@ const COPY = defineCopy(
     schedules: (count: number, names: string) =>
       `${plural(count, { one: '{n} active schedule', other: '{n} active schedules' })} will use the new Harness (${names}).`,
     unavailableActions: (names: string) => `Temporarily unavailable — ${names}.`,
-    dispatch: 'code tasks',
+    dispatch: 'dispatching work',
     consult: 'outgoing consultations',
     skills: 'skills',
     restrict: 'Restrictions on built-in tools don’t apply to external programs.',
@@ -95,10 +97,23 @@ interface SwitchProps extends ComponentProps<typeof AgentDefaults>, ExecutionCon
   revision: number
   changed: boolean
   syncing: boolean
+  /** While a Harness is being chosen its own model and permission are shown here, so the saved ones step aside. */
+  onChoosing?: (choosing: boolean) => void
   children: ReactNode
 }
 
-export function HarnessSwitch({ owner, revision, shell, writes, changed, syncing, onSaved, children, ...defaults }: SwitchProps) {
+export function HarnessSwitch({
+  owner,
+  revision,
+  shell,
+  writes,
+  changed,
+  syncing,
+  onSaved,
+  onChoosing,
+  children,
+  ...defaults
+}: SwitchProps) {
   const { catalog, draft, disabled, access, onRead } = defaults
   const current = catalog.harnesses.find(h => h.id === draft.harnessId)
   const targets = switchTargets(catalog, draft)
@@ -106,6 +121,12 @@ export function HarnessSwitch({ owner, revision, shell, writes, changed, syncing
   const [staged, setStaged] = useState<{ revision: number; draft: AgentDraft }>()
   const selection = staged?.revision === revision ? staged.draft : undefined
   const setSelection = (next: AgentDraft | undefined) => setStaged(next ? { revision, draft: next } : undefined)
+  const choosing = selection !== undefined
+  useEffect(() => {
+    if (!choosing) return
+    onChoosing?.(true)
+    return () => onChoosing?.(false)
+  }, [choosing, onChoosing])
   const [retain, setRetain] = useState(false)
   const root = useRef<HTMLDListElement>(null)
   const target = targets.find(h => h.id === selection?.harnessId)
@@ -164,7 +185,7 @@ export function HarnessSwitch({ owner, revision, shell, writes, changed, syncing
   return (
     <>
       <dl ref={root} className="agent-facts is-controls">
-        <dt>{COPY.runner}</dt>
+        <dt>{COPY.harness}</dt>
         <dd>
           <ValuePicker
             label={COPY.runner}
@@ -188,7 +209,7 @@ export function HarnessSwitch({ owner, revision, shell, writes, changed, syncing
             <AgentDefaults {...defaults} key={selection.harnessId} staging draft={selection} disabled={locked} onDraft={setSelection} />
           )
         ) : (
-          <AgentDefaults {...defaults} />
+          <AgentDefaults {...defaults} part="model" />
         )}
       </dl>
       {selection && (

@@ -290,7 +290,7 @@ it('goes from the project overview or a personal chat to the exact Code session 
       .filter({ visible: true })
       .first()
       .waitFor()
-    await page.getByRole('button', { name: '返回 Agent 聊天', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('button', { name: '返回 Agent 对话', exact: true }).filter({ visible: true }).first().click()
     await source.waitFor()
     expect(await promptValue(input)).toBe('我正在整理下一条问题。')
     expect((await owner.confirmed('devices/' + deviceId, { method: 'PATCH', body: { dataScope: 'work' } })).ok).toBe(true)

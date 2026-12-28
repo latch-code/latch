@@ -1464,7 +1464,7 @@ test('records a room decision once, links its task without starting a run and re
   const audience = [agent.id]
   const { room } = await user.json<{ room: import('@latch-code/protocol').AgentRoomDetail }>('agent-rooms', {
     method: 'POST',
-    body: { requestId: randomUUID(), title: '重连讨论室', memberIds: audience, workspaceId: projectId },
+    body: { requestId: randomUUID(), title: '重连聊天室', memberIds: audience, workspaceId: projectId },
   })
   const path = 'agent-rooms/' + room.room.id
   const read = () => user.json<import('@latch-code/protocol').AgentRoomDetail>(path)

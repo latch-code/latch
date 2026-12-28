@@ -9,7 +9,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { promptValue } from './helpers/prompt.ts'
-import { motionEnded, noHorizontalOverflow, reachable, showSidebarSpace, tooltipText } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openProfileSchedules, reachable, showSidebarSpace, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-schedules'
 
@@ -68,7 +68,7 @@ async function openConversation(page: Page) {
     .click()
 }
 
-/** The profile has a direct schedule action even before the first schedule exists. */
+/** The profile leads to the schedules through 自动开始, even before the first one exists. */
 async function openSchedules(page: Page) {
   await openConversation(page)
   // A profile left open since stays open on the same Agent: it starts again from its top.
@@ -77,7 +77,7 @@ async function openSchedules(page: Page) {
   await open.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
   const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true }).last()
-  await profile.getByRole('button', { name: /^(?:新建定时|定时 \(\d+\))$/u }).click()
+  await openProfileSchedules(profile)
   return profile
 }
 
@@ -128,7 +128,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     await form.getByLabel('几点').fill(time)
     await form.getByLabel('每次的输入').fill('整理本周汇率')
     // A schedule starts at home even when topics use a default project; choosing notes is explicit.
-    await form.getByRole('button', { name: /^项目.*家/u }).waitFor()
+    await form.getByRole('button', { name: /^项目.*默认文件夹/u }).waitFor()
     await form.getByRole('button', { name: /^项目/u }).click()
     await choice(page, /notes/u).click()
     await page.screenshot({ path: `${OUT}/form-1440.png` })
@@ -250,7 +250,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     const chatInput = page.locator('.composer .cm-content:visible')
     await chatInput.fill('保留这份草稿')
     await page.getByRole('button', { name: '打开运行' }).first().click()
-    const resume = page.getByRole('button', { name: '打开当前聊天', exact: true })
+    const resume = page.getByRole('button', { name: '打开当前对话', exact: true })
     await reachable(resume)
     await page.screenshot({ path: `${OUT}/run-history-1440.png` })
     await resume.press('Enter')
@@ -391,7 +391,7 @@ it('turns the last direct request into an editable schedule, preserving the orig
     await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
     await profile.waitFor({ state: 'detached' })
     await page.getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
-    await profile.getByRole('button', { name: '定时 (1)', exact: true }).click()
+    await openProfileSchedules(profile)
     const create = profile.getByRole('button', { name: '新建定时', exact: true })
     await create.waitFor()
     expect(await create.isDisabled()).toBe(true)
@@ -493,7 +493,7 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
     await results.getByRole('button', { name: /会议提纲.*查看这次结果/u }).click()
     await page.locator('.transcript-shell').getByText('echo: 整理明天例会的议题', { exact: true }).waitFor()
     expect(await page.locator('.transcript-shell').getByText('echo: 整理本周已经完成的三件事', { exact: true }).count()).toBe(0)
-    const back = page.getByRole('button', { name: '打开当前聊天', exact: true })
+    const back = page.getByRole('button', { name: '打开当前对话', exact: true })
     await reachable(back)
     expect((await back.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     await noHorizontalOverflow(page)

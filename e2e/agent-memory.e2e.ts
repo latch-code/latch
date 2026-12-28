@@ -7,7 +7,7 @@ import type { AgentLearning, AppSnapshot, CustomAgent, CustomAgentDetail, Memory
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, reachable, settleShell, showSidebarSpace } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openHomeMore, reachable, settleShell, showSidebarSpace } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
@@ -930,6 +930,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await scores.nth(1).getByText('一次通过 3 / 5', { exact: true }).waitFor()
     await scores.nth(1).getByText('可比评价 5', { exact: true }).waitFor()
     await scores.nth(2).getByText('不足 3 次', { exact: true }).waitFor()
+    await openHomeMore(page.locator('[data-agent-workbench]'))
     await page.getByRole('region', { name: '上次回复', exact: true }).getByText('耗时增加 50%', { exact: true }).waitFor()
     await stats.getByText(/核对任务难度/u).waitFor()
     const check = stats.getByRole('button', { name: '核对原任务', exact: true })

@@ -12,14 +12,14 @@ import { UI_COPY, useUiLocale } from './locale.ts'
  */
 
 /**
- * waiting: 等你处理, amber with a shield. running: 运行中, ink with the spinner. failed: 失败, red with circle-alert.
+ * waiting: 需要你, amber with a shield. running: 运行中, ink with the spinner. failed: 失败, red with circle-alert.
  * done: 已完成, ink with a check. warn: amber words without a glyph, for a warning (不可用, 演示). neutral: muted words
  * (已取消, 已停用).
  */
 export type StatusTone = 'neutral' | 'waiting' | 'running' | 'failed' | 'done' | 'warn'
 
 /**
- * The tones that speak of safety or of something the person must look at (等你处理, 不先问你, 来自外部内容, 结果未知, 失败)
+ * The tones that speak of safety or of something the person must look at (需要你, 不先问你, 来自外部内容, 结果未知, 失败)
  * keep the product's own tokens under every customisation (`data-lock`, tokens.css).
  */
 const LOCKED_TONES: ReadonlySet<StatusTone> = new Set(['waiting', 'warn', 'failed'])

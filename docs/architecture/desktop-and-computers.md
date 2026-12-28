@@ -1,5 +1,5 @@
 ---
-description: Electron 桌面端隔离协议与渲染限制、跨电脑 HTTPS 与托管 SSH 隧道连接、Linux 无界面 Host 远程安装与常驻、单页多机切换与云端交接、Ed25519 签名更新与安装窗口以及系统与菜单栏未读通知聚合。
+description: Electron 桌面端隔离协议与渲染限制、跨电脑 HTTPS 与托管 SSH 隧道连接、Linux 无界面 Host 远程安装与常驻、单页多机切换与跨电脑交接、Ed25519 签名更新与安装窗口以及系统与菜单栏未读通知聚合。
 sources:
   - apps/desktop/src/main.cjs
   - apps/desktop/src/proxy.cjs
@@ -42,11 +42,11 @@ sources:
 ---
 # 桌面端、跨电脑连接、更新与通知
 
-本篇说明 Electron 桌面端的自定义协议隔离、跨电脑 HTTPS 固定证书与托管 SSH 隧道、Linux 无界面 Host 远程部署、主窗口多机聚合与云端交接，以及签名自动更新与通知中心计数规则。
+本篇说明 Electron 桌面端的自定义协议隔离、跨电脑 HTTPS 固定证书与托管 SSH 隧道、Linux 无界面 Host 远程部署、主窗口多机聚合与跨电脑交接，以及签名自动更新与通知中心计数规则。
 
 ## 桌面端与其他电脑
 
-每台电脑的 Host 始终是自身会话与权限的唯一权威；Host 之间互不登记、互不持有凭据，也不存在跨电脑共享的会话。跨机视图聚合、云端交接与委托投递均由桌面端主进程按每台电脑独立密封的凭据转发完成。
+每台电脑的 Host 始终是自身会话与权限的唯一权威；Host 之间互不登记、互不持有凭据，也不存在跨电脑共享的会话。跨机视图聚合、跨电脑交接与派活投递均由桌面端主进程按每台电脑独立密封的凭据转发完成。
 
 ### 隔离协议、会话分区与本机界面解耦
 
@@ -85,14 +85,14 @@ sources:
 - **Linux 无界面部署与 `systemd --user` 常驻（`linux-host.cjs`）。** `pnpm build:linux-cli` 默认构建 `headless` 包，包含 Host、管理 CLI、插件 SDK 入口、Linux x64/arm64 原生 TLS 组件、[离线页面编译工具](../APP-PAGES.md)与许可证。只有显式传 `--with-web` 才附带 `dist/web`。远端缺兼容 Node 时由 Mac 主进程隔离下载会话按固定 SHA-256 取官方 Linux Node 分阶段上传至远端 `~/.local/share/latch/ssh/.runtime-cache` 复用，在私有暂存目录校验解包并记录 `.latch-node-bin`（不跑 npm 生命周期脚本、不覆盖非 Latch 命令，升级保留 `previous` 回退链接）。仅当服务文件不存在或带 `# Managed-By: latch-ssh` 标记时写入 `Type=simple` 的 `systemd --user` 单元并尝试开 `linger`（如实回报 `enabled`、`enabled-no-linger`、`skipped-external`、`unavailable`、`failed`）；更新切换 `current` 后核验同一 Host 身份与忙闲再重启，遇忙或失败自动回退 `current` 链接。
 - **SSH 多标签终端与回环端口转发（`ssh-pty.cjs`、`ssh-tools.cjs`）。** 由 Mac 主窗口统一持有（每机 ≤ 4、全局 ≤ 8 个终端，64 KiB 帧流控，宽屏底部停靠 / 窄屏同树覆盖层不卸载运行中 PTY；新建前复核本机与远端 `run` + `all`、`sshBinding`、Host 身份与手势，经 `latch project path` 取远端路径）。端口转发仅在本机 `127.0.0.1` 随机端口监听并经 `-O forward -L` 指向远端非 Host 回环端口（上限 8 个，超限报 `ssh-port-limit`），停止、重载或撤权时等待 `-O cancel` 确认后才销账（回收失败解除页面归属并保留孤儿记录退避重试）。
 
-### 单页多机切换、聚合视图、云端交接与跨机委托
+### 单页多机切换、聚合视图、跨电脑交接与跨机派活
 
-主窗口按来源电脑与项目 ID 组织已授权目录。项目活动只收当前目录里能找到的项目，数量限正整数，只有 `files` 与 `all` 可显示是否设有统筹。选择列表筛选只改变侧栏，项目入口保持原电脑归属。统筹、聊天室与审查的内部会话不作为普通 Code 会话重复列出，项目中的后台任务保留后台标志。跨机待处理只把用户带回来源电脑，审批与原文由有权的连接重新核对。
+主窗口按来源电脑与项目 ID 组织已授权目录。项目活动只收当前目录里能找到的项目，数量限正整数，只有 `files` 与 `all` 可显示是否设有统筹。选择列表筛选只改变侧栏，项目入口保持原电脑归属。统筹、聊天室与审查的内部会话不作为普通 Code 会话重复列出，项目中的后台任务保留后台标志。跨机待处理只让用户回到来源电脑，审批与原文由有权的连接重新核对。
 
 - **`HostScope` 隔离、微任务合并与 ETag 轮询。** 主窗口每个工作台图层挂载时绑定唯一 `HostScope`（请求、缓存与草稿存储键均由此推出，无全局「当前电脑」；`registry.show` 切换在目标会话或新会话页确实打开前保持原舞台，全局仅保留一次在途切换，后次点击令前次以 `superseded` 静默让出，切换成功后通过 `computers.setActiveHost` 告知主进程当前前台电脑以抑制重复通知；菜单栏、系统通知与独立窗口跳转统一发 `latch:computers:shell-navigate` 驱动主窗口同一入口；后台图层用 React `Activity` 收起并由 `useLasting` 维持在途写入与上传）。主进程通过 `coalesce-changes.cjs` 微任务合并高频状态通知，轮询携带按凭据摘要隔离的 `ETag`（304 零重解析，配合前端 `shareComputersView` 引用复用）；单次 `host-timeout`（504）仅淘汰空闲连接而不判电脑离线，防止误关活跃 SSH 终端。
 - **跨电脑聚合与缩权清理。** 主进程对每台配对电脑拉取 `GET /snapshot?part=attention`，提取脱敏截断的 `waiting`（≤ 50 条）与未归档 Code `sessions`（≤ 60 条，不含正文、路径或模型参数；NFKC 同形或混写电脑名自动补 `hostId` 前 4 位），仅下发这台 Mac 主窗口供侧栏、看板（仅合并远端会话，不含远端待办）、通知中心、⌘K、我的 Agent 总览与定时聚合。远端缩权或撤权时立即关闭舞台上已打开的私有会话或 Agent 页并清空缓存。
-- **跨电脑云端交接（`session-handoff.cjs`、`handoff-trail.cjs`）。** 仅限本机主窗口顶层页经 1 秒手势发起：按需调目标 `GET /link/api/handoff-target`（需 `run`）核验 Harness、多仓 `repoKeys` + 实时 40 位 `fullCommit`（`repo-keys.ts` 不缓存 `HEAD`）及手机锁屏提醒可达态（`phonePaired` / `phoneAlerts`）；多 Git 目录强制显式选目录、缺 `fullCommit` 拒建工作树（绝不降级为无基线 `worktree: true`），经主进程原生对话框完整确认目标、基线（`verified-head` + `expectedCommit`）与未截断正文后，调用目标 `POST /tasks`（目标 `TaskCreateReceipts` 以 `0600` 追加日志持久保留最近 4,096 条创建回执）或 `POST /agent-deliveries?receipt=reference`。确认开始后在 `<userData>/handoff-trail.json`（`0600`，不含交接正文）记录去向；超时未获答复的请求记入 `unconfirmed`（主进程最多留 32 条在途记录，满额拒绝挤占），重启后提示先经只读 `verify` 查目标回执（凡回执已含 `sessionId` 无论终态如何均算已接手，防止重复执行）。
-- **工作电脑、待办后台委托与聊天室跨机幂等。** 绑定 `workComputer` 的助手点击后直接在目标机对话打开，原机暂停本地定时。待办讨论 `@` 该助手时经系统框确认后由主进程发往目标机 `/agent-deliveries?receipt=reference`，后台 `followDelegations`（`work-delegations.cjs`）每 30 秒查本机 `GET /work/remote-posts` 并只读同步目标回执，驱动本机发出 `rwa:` / `rwd:` / `rwf:` 待办通知。跨机建聊天室（`roomCreateStore.ts`）固定 `requestId` 直至明确被拒；远端成员移出或切项目用 `!revoked` 永久吊销旧消息接力资格，终态拉取 `?includeReply=1` 失败时标 `replySyncPending: true` 由后台只读补拉而不重放 POST。
+- **跨电脑交接（`session-handoff.cjs`、`handoff-trail.cjs`）。** 仅限本机主窗口顶层页经 1 秒手势发起：按需调目标 `GET /link/api/handoff-target`（需 `run`）核验 Harness、多仓 `repoKeys` + 实时 40 位 `fullCommit`（`repo-keys.ts` 不缓存 `HEAD`）及手机锁屏提醒可达态（`phonePaired` / `phoneAlerts`）；多 Git 目录强制显式选目录、缺 `fullCommit` 拒建工作树（绝不降级为无基线 `worktree: true`），经主进程原生对话框完整确认目标、基线（`verified-head` + `expectedCommit`）与未截断正文后，调用目标 `POST /tasks`（目标 `TaskCreateReceipts` 以 `0600` 追加日志持久保留最近 4,096 条创建回执）或 `POST /agent-deliveries?receipt=reference`。确认开始后在 `<userData>/handoff-trail.json`（`0600`，不含交接正文）记录去向；超时未获答复的请求记入 `unconfirmed`（主进程最多留 32 条在途记录，满额拒绝挤占），重启后提示先经只读 `verify` 查目标回执（凡回执已含 `sessionId` 无论终态如何均算已接手，防止重复执行）。
+- **绑定其他电脑、待办跨机派活与聊天室跨机幂等。** 绑定 `workComputer` 的助手点击后直接在目标机对话打开，原机暂停本地定时。待办讨论 `@` 该助手时经系统框确认后由主进程发往目标机 `/agent-deliveries?receipt=reference`，后台 `followDelegations`（`work-delegations.cjs`）每 30 秒查本机 `GET /work/remote-posts` 并只读同步目标回执，驱动本机发出 `rwa:` / `rwd:` / `rwf:` 待办通知。跨机建聊天室（`roomCreateStore.ts`）固定 `requestId` 直至明确被拒；远端成员移出或切项目用 `!revoked` 永久吊销旧消息接力资格，终态拉取 `?includeReply=1` 失败时标 `replySyncPending: true` 由后台只读补拉而不重放 POST。
 - **iPhone / iPad 多电脑观察（`NativeListWatcher`）。** 未选中电脑在前台最多并发 3 条只读连接（串行试直连与中继，仅请求 `/native/revocation` 与 `/snapshot`，不开正文窗口、不订 SSE、不发写入；验过 Root 签名的本设备撤销证明后才清除本地身份）。
 
 ## 桌面端更新与通知
@@ -108,5 +108,5 @@ sources:
 通知文案与未读角标完全由桌面端主进程自拉已认证快照生成（页面只获 `approval`、`completion`、`failure`、`sound`、`title` 五项偏好与 `supported`/`consent` 状态，不提交系统通知文字；首个后台事件默认开启三类提醒）：
 
 - **`HostNotificationHub` 三分类与隐私裁剪（`apps/host/src/notifications.ts`）。** 统一计算「待我决策」（审批、计划确认、提问、待办提案、聊天室连续自动回应上限 `room-limit`、卡住）、「会话就绪」（完成、聊天室 `@用户` 即时提及 `room-mention`、聊天室整轮结算完成 `room-ready`、团队汇总、开启通知的定时、PR 反馈）与「异常」（失败、聊天室成员失败、意外中断、结果未知、定时暂停）：屏蔽仍有后续排队的中间轮、主动取消、团队子成员结算、聊天室/审查支线孤立完成、旧只读 `personal` 会话与已删 Agent 的普通完成提醒，遵守 Agent、聊天室 `notifications`（`all` / `mentions` / `mute`）与定时的通知开关（关闭即撤回活跃条目），并按调用方 `dataScope` 与原生正文窗口裁剪。
-- **默认隐藏标题、防刷屏合并与跨端消退。** 系统通知默认关闭 `title`（仅显示通用状态与分类文案，不透露会话标题、项目名或 Agent 名）；显式开启 `title` 且本机 `host.sock` 快照带有单行脱敏去 Markdown 的当前轮 `excerpt` 时，以两行「会话标题 → 最新摘要」展示（macOS 审批与聊天室通知带快捷跳转 `targetId` 及 `latch:notifications:open-room` 直达房间与目标消息）。单次快照到达超过 2 条后台新事件时自动合并为一条摘要通知；任一端经 `POST /tasks/:id/attend` 或 `POST /agent-rooms/:id/attend` 标为 `opened: true`（前台自动已读须同时满足页面可见与窗口聚焦 `appFocused`）或事项在他端解决后，桌面端与浏览器通知横幅自动收起。
+- **默认隐藏标题、防刷屏合并与跨端消退。** 系统通知默认关闭 `title`（仅显示通用状态与分类文案，不透露会话标题、项目名或 Agent 名）；显式开启 `title` 且本机 `host.sock` 快照带有单行脱敏去 Markdown 的当前轮 `excerpt` 时，以两行「会话标题 → 最新摘要」展示（macOS 审批与聊天室通知带快捷跳转 `targetId` 及 `latch:notifications:open-room` 直达聊天室与目标消息）。单次快照到达超过 2 条后台新事件时自动合并为一条摘要通知；任一端经 `POST /tasks/:id/attend` 或 `POST /agent-rooms/:id/attend` 标为 `opened: true`（前台自动已读须同时满足页面可见与窗口聚焦 `appFocused`）或事项在他端解决后，桌面端与浏览器通知横幅自动收起。
 - **Dock 徽标与指纹记忆化菜单栏（`tray.cjs`）。** `dockBadgeCount` 与顶部菜单栏模板图标（`markGlyph` 提取纯标记轮廓避免深色底板成实心块，仅在计数或列表指纹变化时重建菜单，零轮询开销，私有会话仅写「私有会话」）保持同一口径：汇总本机实时待处理、在线其他电脑实时待处理（离线/移除立即清退，本机 Host 停止或连败立即清零防幽灵角标）及本机主窗口经 `latch:notifications:unread` 上报的未读已完成会话 ID（≤ 500 条；无窗口期间新完成的暂计未读，启动前已完成的旧会话不误计）。

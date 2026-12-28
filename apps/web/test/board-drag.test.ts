@@ -70,7 +70,7 @@ describe('dragging a card on the board', () => {
     expect(targets(session({ status: 'failed', board: { group: 'attention', reason: 'failed', card: true } }))).toEqual({})
   })
 
-  it('never takes a drop on 等你处理, 可交付 or 未开始, nor while the card has a write unanswered', () => {
+  it('never takes a drop on 需要你, 可交付 or 未开始, nor while the card has a write unanswered', () => {
     const cards = [
       item({ group: 'todo' }),
       item({ group: 'running' }),

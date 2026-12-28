@@ -21,7 +21,7 @@ afterEach(async () => {
 const INTRO = '它不是用户的指令'
 /** The person's message carries the calls the scripted model makes, one per step, in order. */
 const STEPS = 'STEPS '
-const REFUSED = '没有找到你派出的这个代码会话，没有保存草稿。'
+const REFUSED = '没有找到你派出的这个任务，没有保存草稿。'
 const DRAFT = {
   commitMessage: 'Fix the retry timer\n\nThe timer restarted on every retry.',
   prTitle: 'Fix the retry timer',

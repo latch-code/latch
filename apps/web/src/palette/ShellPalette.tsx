@@ -67,7 +67,7 @@ const COPY = defineCopy(
   {
     archived: '已归档',
     untitled: '未命名会话',
-    nextAttention: '下一个等你处理的请求',
+    nextAttention: '下一个需要你的请求',
     agents: '我的 Agent',
     addComputer: '添加电脑',
     startProject: (project: string) => `在「${project}」中新建会话`,

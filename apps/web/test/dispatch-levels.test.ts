@@ -46,7 +46,7 @@ it('says every new start is asked about once the saved profile allows routine ed
 
 it('marks the frame amber only when new work starts unasked, neutral for remembered work, and not at all when it always asks', () => {
   expect(dispatchMark({ mode: 'always' })).toBeUndefined()
-  expect(dispatchMark({ mode: 'smart' })).toMatchObject({ tone: 'neutral', words: '熟活直接派' })
+  expect(dispatchMark({ mode: 'smart' })).toMatchObject({ tone: 'neutral', words: '熟活直接做' })
   expect(dispatchMark(undefined)).toEqual(dispatchMark({ mode: 'smart' }))
   const open = dispatchMark({ mode: 'defaults' })!
   expect(open).toMatchObject({ tone: 'warn', words: '派活不先问你' })
@@ -64,8 +64,8 @@ it('draws the frame mark with its words: amber as the warning the phone frame ma
   expect(html('defaults')).toContain('agent-dispatch-note agent-boundary-trigger is-warn')
   expect(html('defaults')).toContain('<span class="agent-dispatch-note-words">派活不先问你</span>')
   expect(html('smart')).toContain('agent-dispatch-note agent-boundary-trigger is-neutral')
-  expect(html('smart')).toContain('<span class="agent-dispatch-note-words">熟活直接派</span>')
-  expect(html('smart')).toContain('aria-label="熟活直接派：说明"')
+  expect(html('smart')).toContain('<span class="agent-dispatch-note-words">熟活直接做</span>')
+  expect(html('smart')).toContain('aria-label="熟活直接做：说明"')
 })
 
 it('keeps an unasked start open only while it can still be stopped', () => {

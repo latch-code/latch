@@ -16,7 +16,7 @@ import {
 import { pageApi } from '../src/core/api.ts'
 import type { EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
-import { setPreference } from '../src/preferences.ts'
+import { setPreference, setSidebarNav } from '../src/preferences.ts'
 import { AuthenticatedShell } from '../src/shell/AuthenticatedShell.tsx'
 
 /** The change stream each computer's page last opened, by its address. */
@@ -180,6 +180,8 @@ beforeEach(async () => {
   setPreference('sidebarLens', 'projects')
   setPreference('workView', 'chat')
   setPreference('classicNavigation', false)
+  // The pages these cases put over the list are opened from the sidebar itself, so the link is pinned there.
+  setSidebarNav('code', ['marketplace'])
   sent = []
   read = []
   silent = new Set()

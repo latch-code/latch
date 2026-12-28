@@ -12,7 +12,7 @@ const COPY = defineCopy(
     unknown: (count: number) => `发送结果未知 · ${formatNumber(count)} 条反馈仍待发`,
     ready: (count: number) => `待发反馈 ${formatNumber(count)} 条`,
     queuedCount: (count: number) => `${formatNumber(count)} 条反馈已排队`,
-    reviewCount: (count: number) => `${formatNumber(count)} 条待你复核`,
+    reviewCount: (count: number) => `${formatNumber(count)} 条需要你复核`,
     queued: '已排队',
     sending: '发送中',
     anchored: '锚定这一版',

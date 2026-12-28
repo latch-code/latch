@@ -16,11 +16,11 @@ describe('the words a newcomer from chat bots brings', () => {
   let root: Root | undefined
   let host: HTMLElement | undefined
 
-  const mount = (fold = false) => {
+  const mount = (fold?: boolean) => {
     host = document.body.appendChild(document.createElement('div'))
     root = createRoot(host)
     act(() => {
-      root!.render(createElement(BotWords, { fold }))
+      root!.render(createElement(BotWords, fold === undefined ? {} : { fold }))
     })
     return host
   }
@@ -44,17 +44,17 @@ describe('the words a newcomer from chat bots brings', () => {
   })
 
   it('lists each word next to the one used here, under one title', () => {
-    const container = mount()
+    const container = mount(false)
     const card = container.querySelector('[data-bot-words]')!
     const title = document.getElementById(card.getAttribute('aria-labelledby')!)
     expect(title?.textContent).toBe('从 Bot 过来？这几个词对一下')
     expect(words(container)).toEqual([
       ['Bot', 'Agent'],
-      ['Trigger（触发器）', '定时（到点自己开始）'],
+      ['Trigger（触发器）', '自动开始（按时间或按事件）'],
       ['Needs you', '需要你'],
-      ['一次 Run', '一个话题'],
-      ['Full access', '派活要不要先问你，在 Agent 设置里选'],
-      ['Workspace', '家（它的默认文件夹）和工作树'],
+      ['一次 Run', '一段对话'],
+      ['Full access', '派活权限，在 Agent 设置里选'],
+      ['Workspace', '它的默认文件夹和工作树'],
     ])
     // One quiet button and nothing else to press.
     expect([...container.querySelectorAll('button')].map(item => item.textContent)).toEqual(['知道了'])
@@ -64,20 +64,20 @@ describe('the words a newcomer from chat bots brings', () => {
   it('uses none of the words the interface never uses, in either language', () => {
     for (const locale of ['zh-CN', 'en'] as const) {
       setLocale(locale)
-      const text = mount().textContent ?? ''
+      const text = mount(false).textContent ?? ''
       expect(text.length).toBeGreaterThan(40)
       expect(NEVER.filter(word => text.includes(word))).toEqual([])
       unmount()
     }
     setLocale('en')
-    const container = mount()
+    const container = mount(false)
     expect(container.querySelector('h3')?.textContent).toBe('Coming from bots? Match up a few words')
     expect(words(container)).toHaveLength(6)
     expect(container.textContent).not.toMatch(/\p{Script=Han}/u)
   })
 
   it('goes for good on 知道了: the dismissal is a preference of this device', () => {
-    const container = mount()
+    const container = mount(false)
     expect(readPreferences().botWordsDismissed).toBeUndefined()
     act(() => {
       button(container, '知道了')!.click()
@@ -101,8 +101,8 @@ describe('the words a newcomer from chat bots brings', () => {
       expect(parsePreferences(raw)).not.toHaveProperty('botWordsDismissed')
   })
 
-  it('starts as one line where a form shares the page, and opens on its title', () => {
-    const container = mount(true)
+  it('starts as one line unless told otherwise, and opens on its title', () => {
+    const container = mount()
     const card = container.querySelector('[data-bot-words]')!
     const title = document.getElementById(card.getAttribute('aria-labelledby')!)!
     expect(title.tagName).toBe('BUTTON')

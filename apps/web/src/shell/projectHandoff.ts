@@ -10,7 +10,7 @@ const COPY = defineCopy(
     heading: '项目交接',
     ended: '近 7 天结束',
     own: '执行',
-    by: '派发',
+    by: '派活',
     action: '下一步',
     sessions: (n: number) => formatNumber(n) + ' 个会话',
   },

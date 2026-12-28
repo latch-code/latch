@@ -38,6 +38,7 @@ import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import { forgetRoomDraft } from '../core/roomDrafts.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { agentPageTarget } from '../shell/routes.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentExternalRows } from './AgentExternalRows.tsx'
 import type { ExternalGroup } from './externalNavigation.ts'
@@ -80,19 +81,19 @@ const menuIcon = (icon: IconComponent) => <Icon icon={icon} size={14} />
 
 const COPY = defineCopy(
   {
-    state: { waiting: '等你点头', running: '在工作', failed: '失败' },
+    state: { waiting: '需要你', running: '在工作', failed: '失败' },
     unavailable: (message: string) => `不可用：${message}`,
     previous: (state: string) => `上次状态：${state}`,
-    untitled: '未命名聊天',
+    untitled: '未命名对话',
     noChats: '还没聊过',
     search: '查找 Agent 或聊天室',
-    moreChats: (n: number) => `再看 ${formatNumber(n)} 个聊天`,
-    fewerChats: '收起聊天列表',
-    searchHint: '搜名字、职责、话题或聊天室',
-    findChat: '查找聊天',
+    moreChats: (n: number) => `再看 ${formatNumber(n)} 个对话`,
+    fewerChats: '收起对话列表',
+    searchHint: '搜名字、做什么、对话或聊天室',
+    findChat: '查找对话',
     unread: '有新回复',
     resume: '接着聊',
-    topic: '话题',
+    topic: '对话',
     noMatches: '没有匹配的 Agent 或聊天室。',
     noShared: '这台电脑暂时没有可显示的 Agent 或聊天室。',
     act: '去处理',
@@ -102,17 +103,17 @@ const COPY = defineCopy(
     settings: '设置',
     deleteAgent: '删除 Agent',
     moreActions: (name: string) => `更多操作：${name}`,
-    archivedCount: (count: number) => `已归档的聊天（${formatNumber(count)}）`,
+    archivedCount: (count: number) => `已归档的对话（${formatNumber(count)}）`,
     archived: '已归档',
-    delegatedActive: (count: number) => `派出的代码会话（${formatNumber(count)}）`,
-    newChatMenu: '新建聊天或 Agent',
+    delegatedActive: (count: number) => `派出的任务（${formatNumber(count)}）`,
+    newChatMenu: '新建对话或 Agent',
     newAgent: '新建 Agent',
     newLocalAgent: '新建本机 Agent',
     newRemoteAgent: (name: string) => `在 ${name} 上新建 Agent`,
     manageComputers: '添加或管理电脑…',
   },
   {
-    state: { waiting: 'Waiting for you', running: 'Working', failed: 'Failed' },
+    state: { waiting: 'Needs you', running: 'Working', failed: 'Failed' },
     unavailable: (message: string) => `Unavailable. ${message}`,
     previous: (state: string) => `Last status: ${state}`,
     untitled: 'Untitled chat',
@@ -120,11 +121,11 @@ const COPY = defineCopy(
     search: 'Find an Agent or room',
     moreChats: (n: number) => plural(n, { one: '1 more chat', other: '{n} more chats' }),
     fewerChats: 'Show less',
-    searchHint: 'Name, role, topic or room',
+    searchHint: 'Name, what it does, chat or room',
     findChat: 'Find',
     unread: 'New reply',
     resume: 'Continue',
-    topic: 'Topic',
+    topic: 'Chat',
     noMatches: 'No matching Agents or rooms.',
     noShared: 'This computer has no visible agents or chats.',
     act: 'Review',
@@ -136,7 +137,7 @@ const COPY = defineCopy(
     moreActions: (name: string) => `More actions for ${name}`,
     archivedCount: (count: number) => `Archived chats (${formatNumber(count)})`,
     archived: 'Archived',
-    delegatedActive: (count: number) => `Active delegated code tasks (${formatNumber(count)})`,
+    delegatedActive: (count: number) => `Active dispatched tasks (${formatNumber(count)})`,
     newChatMenu: 'New chat or Agent',
     newAgent: 'New Agent',
     newLocalAgent: 'New local Agent',
@@ -349,7 +350,7 @@ interface UnifiedAgentRowProps {
   onOpenAgent: (row: RosterRow, continuing?: TaskSummary) => void
   onOpenHome: (agentId: string) => void
   onOpenSettings: (agentId: string) => void
-  onOpenWork: (agentId: string, work: 'code' | 'collaboration') => void
+  onOpenTasks: (agentId: string) => void
   onTogglePin: (item: UnifiedChatItem) => void
   onRequestDelete: (row: Pick<RosterRow, 'id' | 'name'>) => void
 }
@@ -427,7 +428,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
   onOpenAgent,
   onOpenHome,
   onOpenSettings,
-  onOpenWork,
+  onOpenTasks,
   onTogglePin,
   onRequestDelete,
 }: UnifiedAgentRowProps) {
@@ -559,13 +560,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                         id: 'code',
                         label: AGENT_SPACE_COPY.codeSessions,
                         leading: menuIcon(CodeGlyph),
-                        onSelect: () => onOpenWork(row.id, 'code'),
-                      },
-                      {
-                        id: 'collaboration',
-                        label: AGENT_SPACE_COPY.collaboration,
-                        leading: menuIcon(Users),
-                        onSelect: () => onOpenWork(row.id, 'collaboration'),
+                        onSelect: () => onOpenTasks(row.id),
                       },
                     ]
                   : []),
@@ -1145,14 +1140,14 @@ export function AgentsSpaceList({
     shell.returnToLocalStage()
     shell.openMyAgent({ id: agentId, tab: 'settings' })
   })
-  const handleOpenWork = useStableCallback((agentId: string, work: 'code' | 'collaboration') => {
+  const handleOpenTasks = useStableCallback((agentId: string) => {
     const direct = resolveDirectRemoteWorkTarget(agentId)
     if (direct) {
-      shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId, tab: work })
+      shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId, tab: 'code' })
       return
     }
     shell.returnToLocalStage()
-    shell.openMyAgent({ id: agentId, tab: 'home', work })
+    shell.openMyAgent(agentPageTarget(agentId, 'tasks'))
   })
   const handleRequestDeleteAgent = useStableCallback((row: Pick<RosterRow, 'id' | 'name'>) => {
     shell.agentRemovals.clear()
@@ -1491,7 +1486,7 @@ export function AgentsSpaceList({
                         onOpenAgent={handleOpenAgent}
                         onOpenHome={handleOpenHome}
                         onOpenSettings={handleOpenSettings}
-                        onOpenWork={handleOpenWork}
+                        onOpenTasks={handleOpenTasks}
                         onTogglePin={handleTogglePin}
                         onRequestDelete={handleRequestDeleteAgent}
                       />

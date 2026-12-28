@@ -22,7 +22,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openProfileSchedules, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 import { visualContext, VISUAL_TIME, type VisualViewport } from './helpers/visual.ts'
 
@@ -331,7 +331,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
     expect(await report.getAttribute('data-handoff-id')).toBe(firstDispatch.id)
     await report.getByText(retryCheck, { exact: true }).waitFor()
     expect((await report.innerText()).split(retryCheck)).toHaveLength(2)
-    await report.getByText('代码会话回复', { exact: true }).waitFor()
+    await report.getByText('任务的回复', { exact: true }).waitFor()
     const proof = report.getByRole('button', { name: '代码会话里的一条消息', exact: true })
     for (const [width, height] of [
       [1440, 900],
@@ -458,7 +458,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         const sourceMessage = page.locator(`.transcript [data-message-id="${original.messages.at(-1)!.id}"]`)
         await sourceMessage.waitFor()
         const returnedLine = page.locator('.transcript .code-return-line')
-        const expand = returnedLine.getByRole('button', { name: /代码会话已交回/u })
+        const expand = returnedLine.getByRole('button', { name: /任务已交回/u })
         await expand.waitFor()
         expect(await expand.getAttribute('aria-expanded')).toBe('false')
         expect(await page.locator('.transcript').innerText()).not.toContain('start_code_session')
@@ -519,8 +519,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         }
         const workbench = page.locator('[data-agent-workbench]')
         const views = page.getByRole('radiogroup', { name: '视图切换', exact: true })
-        const sessions =
-          name === 'phone' ? workbench.getByRole('radio', { name: /^代码会话/u }) : views.getByRole('radio', { name: /^代码会话/u })
+        const sessions = name === 'phone' ? workbench.getByRole('radio', { name: /^任务/u }) : views.getByRole('radio', { name: /^任务/u })
         if (name === 'phone') await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
         let reads = 0
         page.on('request', request => {
@@ -558,13 +557,15 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         await delegated.waitFor()
         expect(await sessions.getAttribute('aria-checked')).toBe('true')
 
-        const newTask = workbench.getByRole('button', { name: '派发任务', exact: true })
+        const newTask = workbench.getByRole('button', { name: '派活', exact: true })
         await newTask.click()
-        const plan = page.getByRole('dialog', { name: '派发任务', exact: true })
+        const plan = page.getByRole('dialog', { name: '派活', exact: true })
         const review = plan.getByRole('button', { name: '去对话确认' })
-        expect(await review.isDisabled()).toBe(true)
+        // One task starts from here; a team is still proposed by the Agent.
+        expect(await plan.getByRole('button', { name: '派活', exact: true }).isDisabled()).toBe(true)
+        expect(await review.count()).toBe(0)
         await plan.getByLabel('项目', { exact: true }).selectOption(projectId)
-        await plan.getByLabel('执行方式').selectOption(preset.id)
+        await plan.getByLabel('派活方式').selectOption(preset.id)
         await plan.getByLabel('任务目标').fill(goal)
         await plan.getByLabel('验收要求').fill(acceptance)
         expect(await plan.innerText()).toContain('等待「开发」完成')
@@ -586,8 +587,8 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
           expect(
             await card.locator('.dispatch-destination bdi').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)),
           ).toBe(true)
-          const edit = card.getByRole('button', { name: '编辑派发任务', exact: true })
-          const remove = card.getByRole('button', { name: '移除派发任务', exact: true })
+          const edit = card.getByRole('button', { name: '编辑任务', exact: true })
+          const remove = card.getByRole('button', { name: '移除任务', exact: true })
           await reachable(edit)
           await reachable(remove)
           for (const colorScheme of ['light', 'dark'] as const) {
@@ -603,7 +604,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
           await page.keyboard.insertText(`\n\n${after}`)
           await expect.poll(() => promptValue(draft)).toContain(after)
           const unchanged = await promptValue(draft)
-          const editor = page.getByRole('dialog', { name: '编辑派发任务', exact: true })
+          const editor = page.getByRole('dialog', { name: '编辑任务', exact: true })
           const task = editor.getByLabel('任务目标', { exact: true })
           const criteria = editor.getByLabel('验收要求（可选）', { exact: true })
           await edit.click()
@@ -648,7 +649,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
               body: { requestId: randomUUID(), baseRevision: preset.revision, notesShared: false },
             })
             await expect.poll(() => review.isDisabled()).toBe(true)
-            await plan.getByLabel('执行方式').selectOption(preset.id)
+            await plan.getByLabel('派活方式').selectOption(preset.id)
             await plan.getByText('成员说明只交给带队会话。').waitFor()
             expect(await review.isEnabled()).toBe(true)
           }
@@ -717,12 +718,12 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
             .getByText(/每 4 小时/u)
             .waitFor()
           await profile.getByRole('button', { name: '设置', exact: true }).click()
-          const dispatchSwitch = profile.getByRole('switch', { name: '允许派出代码会话' })
+          const dispatchSwitch = profile.getByRole('switch', { name: '允许派活' })
           await dispatchSwitch.scrollIntoViewIfNeeded()
           expect(await dispatchSwitch.getAttribute('aria-checked')).toBe('true')
           const options = profile.locator('.agent-dispatch-settings')
           await expect.poll(() => options.getByRole('radio', { name: '放手做', exact: true }).getAttribute('aria-checked')).toBe('true')
-          const dispatchMore = options.getByRole('button', { name: '派发默认配置', exact: true })
+          const dispatchMore = options.getByRole('button', { name: '派活默认配置', exact: true })
           if ((await dispatchMore.getAttribute('aria-expanded')) === 'false') await dispatchMore.click()
           const execution = options.getByLabel('执行配置', { exact: true })
           await execution.selectOption('custom')
@@ -735,8 +736,8 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
 
           await roster.locator(`[data-agent-id="${onCall.id}"]`).click()
           const acpProfile = await openProfile(page, onCall.name)
-          // One click must reach the editable form even for an external Agent.
-          await acpProfile.getByRole('button', { name: '新建定时', exact: true }).click()
+          // 自动开始 leads to the editable form for an external Agent too.
+          await openProfileSchedules(acpProfile)
           const schedule = acpProfile.getByRole('form', { name: '新建定时任务', exact: true })
           await schedule.getByRole('radio', { name: '间隔', exact: true }).click()
           await schedule.getByLabel('起始时间').waitFor()
@@ -783,11 +784,11 @@ it('keeps a first-message dispatch card in the Agent draft until sent and render
     await draft.waitFor()
     await page
       .getByRole('radiogroup', { name: '视图切换' })
-      .getByRole('radio', { name: /^代码会话/u })
+      .getByRole('radio', { name: /^任务/u })
       .click()
     const workbench = page.locator('[data-agent-workbench]')
-    await workbench.getByRole('button', { name: '派发任务', exact: true }).click()
-    const plan = page.getByRole('dialog', { name: '派发任务', exact: true })
+    await workbench.getByRole('button', { name: '派活', exact: true }).click()
+    const plan = page.getByRole('dialog', { name: '派活', exact: true })
     await plan.getByLabel('项目', { exact: true }).selectOption('default')
     await plan.getByLabel('任务目标').fill(reviewGoal)
     await plan.getByRole('button', { name: '去对话确认' }).click()
@@ -805,7 +806,7 @@ it('keeps a first-message dispatch card in the Agent draft until sent and render
     expect(sent.map(message => message.text)).toEqual([serialized])
     const card = page.locator(`.transcript [data-message-id="${sent[0]!.id}"] .dispatch-message-card`)
     await card.filter({ hasText: reviewGoal }).waitFor()
-    expect(await card.getByRole('button', { name: '移除派发任务' }).count()).toBe(0)
+    expect(await card.getByRole('button', { name: '移除任务' }).count()).toBe(0)
     expect(await promptValue(page.getByRole('textbox', { name: '继续对话', exact: true }))).toBe('')
     await capture(page, 'desktop-1440-dispatch-message-light')
     await context.close()
@@ -905,7 +906,7 @@ it('confirms a mixed plan once, checks dependencies and shows the same six resul
       const { page, card } = await openDispatchReview(browser, viewport, host, owner, agent, name)
       devices.push({ page, viewport })
       const confirm = card.getByRole('button', { name: '确认 6 项', exact: true })
-      const additions = card.getByRole('checkbox', { name: '仅本轮允许追加代码会话' })
+      const additions = card.getByRole('checkbox', { name: '仅本轮允许追加任务' })
       const tasks = card.locator('.dispatch-task')
       await reachable(confirm)
       expect(await card.locator('.dispatch-consultation input:checked').count()).toBe(2)
@@ -959,13 +960,14 @@ it('confirms a mixed plan once, checks dependencies and shows the same six resul
       const workbench = page.locator('[data-agent-workbench]')
       if (viewport.name === 'phone') {
         await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
-        await workbench.getByRole('radio', { name: /^协作/u }).click()
+        await workbench.getByRole('radio', { name: /^任务/u }).click()
       } else {
         await page
           .getByRole('radiogroup', { name: '视图切换', exact: true })
-          .getByRole('radio', { name: /^协作/u })
+          .getByRole('radio', { name: /^任务/u })
           .click()
       }
+      await workbench.getByRole('button', { name: '分工与咨询', exact: true }).click()
       const batch = workbench.locator('[data-agent-batch-id]')
       await batch.getByText('已完成 6 / 6', { exact: true }).waitFor()
       expect(await batch.locator('.agent-batch-item').count()).toBe(6)
@@ -1026,12 +1028,12 @@ it('reviews Code dispatch on three widths, cancels a stale choice and retries th
     ] as const) {
       const name = `dispatch-review-${viewport.name}`
       const { context, page, card } = await openDispatchReview(browser, viewport, host, owner, agent, name)
-      const confirm = card.getByRole('button', { name: '确认派发', exact: true })
-      const cancel = card.getByRole('button', { name: '取消派发', exact: true })
+      const confirm = card.getByRole('button', { name: '确认派活', exact: true })
+      const cancel = card.getByRole('button', { name: '取消派活', exact: true })
       const remember = card.getByRole('checkbox', { name: '记住这套执行配置' })
       await card.getByText(reviewGoal, { exact: true }).waitFor()
       const composer = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
-      expect(await composer.getAttribute('aria-placeholder')).toContain('请在上方卡片确认或取消派发')
+      expect(await composer.getAttribute('aria-placeholder')).toContain('请在上方卡片确认或取消派活')
       const model = card.getByRole('combobox', { name: '模型', exact: true })
       expect(await model.getAttribute('title')).toBe('默认 · fixture')
       expect(await card.getByRole('combobox', { name: '思考强度' }).count()).toBe(0)
@@ -1067,7 +1069,7 @@ it('reviews Code dispatch on three widths, cancels a stale choice and retries th
           else await route.continue()
         })
         await confirm.click()
-        await card.getByText(/请取消派发/u).waitFor()
+        await card.getByText(/请取消派活/u).waitFor()
         await cancel.click()
         await expect.poll(async () => (await chat()).summary.status).toBe('idle')
         expect(sent[1]?.answers).toEqual([{ questionId: 'dispatch', optionIds: ['cancel'] }])
@@ -1080,7 +1082,7 @@ it('reviews Code dispatch on three widths, cancels a stale choice and retries th
         await remember.check()
         await card.getByRole('checkbox', { name: '自动交回摘要和证据' }).uncheck()
         await confirm.click()
-        const retry = card.getByRole('button', { name: '重试确认派发' })
+        const retry = card.getByRole('button', { name: '重试确认派活' })
         await expect.poll(() => retry.getAttribute('aria-busy')).toBe(null)
         expect(await remember.isDisabled()).toBe(true)
         await retry.click()
@@ -1245,7 +1247,7 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         expect(await warning.innerText()).toContain('高风险')
         expect(await warning.innerText()).toContain('ui_gate_tool')
         expect(await notice.innerText()).not.toContain('deploy preview')
-        expect(await toggle.innerText()).toContain('全部待处理')
+        expect(await toggle.innerText()).toContain('全部需要你的任务')
         for (const request of await requests.all()) {
           expect(await request.getAttribute('aria-describedby')).toBe(await warning.getAttribute('id'))
           expect(await request.innerText()).toContain('查看原请求')
@@ -1295,8 +1297,11 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         await expect.poll(() => toggle.evaluate(node => node === document.activeElement)).toBe(true)
         expect(await toggle.getAttribute('aria-expanded')).toBe('false')
         await items.first().waitFor({ state: 'hidden' })
-        await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '协作', exact: true }).click()
-        await workbench.waitFor()
+        await page
+          .getByRole('radiogroup', { name: '视图切换', exact: true })
+          .getByRole('radio', { name: /^任务/u })
+          .click()
+        await workbench.getByRole('button', { name: '分工与咨询', exact: true }).click()
         expect(await toggle.getAttribute('aria-expanded')).toBe('false')
         await person.click()
         await expect.poll(() => promptValue(draft)).toBe(reminder)
@@ -1324,15 +1329,15 @@ it('opens a live Code request from the selected Agent and returns to its chat or
       const list = workbench.locator('.agent-wb-sessions')
       const rows = list.locator('.agent-wb-row-main[data-agent-session]')
       await expect.poll(() => rows.count()).toBe(6)
-      await list.getByLabel('搜索代码会话', { exact: true }).fill('整理发版记录')
+      await list.getByLabel('搜索任务', { exact: true }).fill('整理发版记录')
       await expect.poll(() => rows.count()).toBe(1)
       expect(await rows.innerText()).toContain('整理发版记录')
       if (desktop) {
         await rows.click()
         await page.locator('[data-project-return]').click()
         await expect.poll(() => rows.evaluate(node => node === document.activeElement)).toBe(true)
-        expect(await list.getByLabel('搜索代码会话', { exact: true }).inputValue()).toBe('整理发版记录')
-        await list.getByLabel('搜索代码会话', { exact: true }).fill('')
+        expect(await list.getByLabel('搜索任务', { exact: true }).inputValue()).toBe('整理发版记录')
+        await list.getByLabel('搜索任务', { exact: true }).fill('')
         await list.getByRole('button', { name: /^会话状态/u }).click()
         await page.getByRole('menuitemradio', { name: '已结束', exact: true }).click()
         await expect.poll(() => rows.count()).toBe(2)
@@ -1487,7 +1492,7 @@ it('groups an Agent’s code sessions by project and opens the project from its 
       await page.locator(phone ? '.topbar .topbar-back' : '[data-project-return]').click()
       await expect.poll(() => row.evaluate(el => el === document.activeElement)).toBe(true)
 
-      await views.getByRole('radio', { name: /^代码会话/u }).click()
+      await views.getByRole('radio', { name: /^任务/u }).click()
       const groups = workbench.locator('[data-agent-project]')
       const heading = groups.locator('h4')
       await expect.poll(() => heading.allInnerTexts()).toEqual(['release-notes', 'payments-service', '无项目'])
@@ -1510,7 +1515,7 @@ it('groups an Agent’s code sessions by project and opens the project from its 
       await open.click()
       await opened('release-notes')
       await back()
-      await views.getByRole('radio', { name: /^代码会话/u }).click()
+      await views.getByRole('radio', { name: /^任务/u }).click()
       await expect.poll(() => heading.count()).toBe(3)
     }
 

@@ -11,7 +11,7 @@ import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentDat
 
 const COPY = defineCopy(
   {
-    more: '派发默认配置',
+    more: '派活默认配置',
     execution: '执行配置',
     profiles: { code: '跟随 Code 默认', custom: '自定义' },
     worktree: '工作树',
@@ -20,7 +20,7 @@ const COPY = defineCopy(
     scopes: { 'summary-and-evidence': '摘要与证据', summary: '仅摘要', none: '不交回' },
     automatic: '自动模式会为支持工作树的已保存项目新建工作树。',
     current: '任务可能直接修改当前文件夹里的文件。',
-    rule: '允许常规编辑时，每次派发都要确认。确认后，项目内的常规编辑可直接执行。',
+    rule: '允许常规编辑时，每次派活都要确认。确认后，项目内的常规编辑可直接执行。',
     team: '团队沿用编制中的执行配置。',
     loading: '正在读取执行配置',
     unavailable: '无法读取执行配置。请重试或选择跟随 Code 默认。',

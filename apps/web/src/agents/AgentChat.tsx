@@ -45,6 +45,7 @@ import {
   fillDraft,
   firstSteps,
   inOpeningDraft,
+  neverSpokenTo,
   openingActions,
   openingChoices,
   reachRows,
@@ -64,7 +65,7 @@ import { ProjectQuestion } from './ProjectWork.tsx'
 import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { suggestedWake } from './wakes.ts'
-import { firstSchedule, templateForDuty } from './templates.ts'
+import { firstSchedule, templateOf } from './templates.ts'
 import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
 import { useAgentDetail, useWaitingResults } from './useAgentData.ts'
@@ -72,16 +73,16 @@ import { unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
   {
-    history: (name: string) => `与${name}的聊天记录`,
+    history: (name: string) => `与${name}的对话记录`,
     opening: (name: string) => `${name}的开场`,
     suggestions: '可以这样开始',
     missing: '找不到这个 Agent',
     maybeDeleted: '它可能已在别处删除。',
     backList: '回到列表',
-    capCode: '代码派发',
+    capCode: '派活',
     capGitHub: 'GitHub',
     capWeb: '联网搜索',
-    configureCaps: '开启代码派发或 GitHub',
+    configureCaps: '开启派活或 GitHub',
     presetLabel: (presetName: string) => `请「${presetName}」分工处理`,
     presetDraft: (presetName: string) => `请按团队编制「${presetName}」推进以下任务：`,
     memoryCount: (count: number) => `已保存 ${formatNumber(count)} 条记忆`,
@@ -112,7 +113,7 @@ const COPY = defineCopy(
     capCode: 'Code tasks',
     capGitHub: 'GitHub',
     capWeb: 'Web search',
-    configureCaps: 'Enable code sessions or GitHub',
+    configureCaps: 'Enable code tasks or GitHub',
     presetLabel: (presetName: string) => `Work with “${presetName}”`,
     presetDraft: (presetName: string) => `Dispatch team preset “${presetName}” for this goal: `,
     memoryCount: (count: number) => plural(count, { one: '{n} saved memory', other: '{n} saved memories' }),
@@ -142,7 +143,7 @@ export function agentOpening(shell: Pick<ShellState, 'api' | 'snapshot' | 'catal
   const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent?.harnessId ?? 'standard'))
   const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
   const project = agent?.defaultProjectId ? catalog?.workspaces.find(item => item.id === agent.defaultProjectId)?.name : undefined
-  const template = templateForDuty(agent?.description)
+  const template = templateOf(agent)
   return openingActions({
     description: agent?.description,
     abilities: harness ? helperAbilities(catalog ?? undefined, harness) : [],
@@ -190,9 +191,10 @@ const stepsHidden = new Set<string>()
 /**
  * The Agent speaks first: its face, turned to the person, and three things to ask that it can really do here (its name
  * and line are in the header above). Fixed, no model call; a click fills the input and sends nothing. Under them, for
- * this first day only: where its news will land, and the few steps that get it going.
+ * this first day only: where its news will land, and the few steps that get it going. The steps stand in the open while
+ * nobody has talked with it; for anyone coming back they are in the disclosure.
  */
-function Opening({
+export function Opening({
   shell,
   owner,
   name,
@@ -217,7 +219,7 @@ function Opening({
   const [hidden, setHidden] = useState(() => stepsHidden.has(owner))
   const canRun = shell.access.scopes.has('run')
   const canAutomate = catalog?.features?.automations === true && agent?.canAutomate === true
-  const template = templateForDuty(agent?.description)
+  const template = templateOf(agent)
   const initial =
     !afterResult
     && canRun
@@ -244,6 +246,18 @@ function Opening({
     } else if (id === 'schedule') shell.openProfile(owner, 'schedules', initial)
     else onWrite()
   }
+  const stepList = steps.length > 0 && (
+    <OpeningSteps
+      steps={steps}
+      disabled={disabled}
+      onStep={step}
+      onHide={() => {
+        stepsHidden.add(owner)
+        setHidden(true)
+      }}
+    />
+  )
+  const firstDay = !afterResult && neverSpokenTo(agent, personalChat(snapshot, owner))
   const presetActions =
     agent?.canDispatchCode && snapshot.teamPresets?.length
       ? snapshot.teamPresets.slice(0, 2).map(preset => ({
@@ -342,6 +356,7 @@ function Opening({
                 </Button>
               )}
             </div>
+            {firstDay && stepList}
           </>
         )}
         <div className="agent-opening-more">
@@ -404,17 +419,7 @@ function Opening({
             </Button>
           )}
           <OpeningReach rows={reach} folded={shell.phone} />
-          {steps.length > 0 && (
-            <OpeningSteps
-              steps={steps}
-              disabled={disabled}
-              onStep={step}
-              onHide={() => {
-                stepsHidden.add(owner)
-                setHidden(true)
-              }}
-            />
-          )}
+          {!firstDay && stepList}
         </div>
       </Collapse>
     </section>

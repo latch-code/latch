@@ -143,7 +143,7 @@ const PERSON: Words = (refusal, member) => {
   if (refusal === 'unstarted') return `${who}没有开始过，不能再派活。`
   if (refusal === 'private') return 'Agent 含有私有记忆，请先在电脑上允许这台设备使用。'
   if (refusal === 'archived') return `${who}的会话已归档或不在了。`
-  if (refusal === 'busy') return `${who}还在运行或等你处理，等它结束后再派。`
+  if (refusal === 'busy') return `${who}还在运行或需要你处理，等它结束后再派。`
   if (refusal === 'prompt') return `每个成员的要求要 1–${TEAM_LIMITS.promptChars} 个字符。`
   return '审计记录暂时无法保存，这一轮没有开始，请重试。'
 }

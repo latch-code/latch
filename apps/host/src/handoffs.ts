@@ -268,6 +268,8 @@ const record = z.strictObject({
     .optional(),
   /** With `agentId` only: the dispatch started under the Agent's saved level, with no review card. */
   unasked: z.literal(true).optional(),
+  /** With `agentId` only: the person pressed 派活 themselves (`POST /custom-agents/:id/dispatch`), and no turn proposed it. */
+  direct: z.literal(true).optional(),
   /** `turn`: the request ID of the person's turn that claimed it while `carry` (`CarryStep`). */
   delivery: z.strictObject({ state: deliveryState, at, reason: deliveryReason.optional(), turn: rid.optional() }).optional(),
   /**
@@ -349,6 +351,8 @@ export interface HandoffDelivery {
   since: string
   /** While `carry`: the person's turn that claimed it, not yet known to be accepted (`CarryStep`). */
   turn?: string
+  /** What the person asked for, when they started it themselves: the Agent never saw this task before its result. */
+  asked?: string
 }
 /** PR news on its way to the Agent whose dispatched Code session it is about. */
 export interface HandoffPrNews extends Omit<HandoffDelivery, 'summary' | 'targetSessionId'> {
@@ -377,6 +381,10 @@ function isAgentDispatch(item: HandoffRecord): boolean {
 /** How it started says something of the source's Agent, so only a reader of the source is told. */
 function startedUnasked(item: Pick<HandoffRecord, 'agentId' | 'unasked' | 'contentRemoved'>): boolean {
   return item.unasked === true && item.agentId !== undefined && !item.contentRemoved
+}
+/** The person's own press started it: said, as `startedUnasked`, only to a reader of the source. */
+function startedDirect(item: Pick<HandoffRecord, 'agentId' | 'direct' | 'contentRemoved'>): boolean {
+  return item.direct === true && item.agentId !== undefined && !item.contentRemoved
 }
 /** An Agent handoff that expects a result: the Host returns it itself. */
 function returnsItself(item: Pick<HandoffRecord, 'agentId' | 'returnScope'>): boolean {
@@ -689,6 +697,7 @@ export class Handoffs {
           ...(isAgentDispatch(item) && visible.has(item.sourceSessionId) ? { agentDispatched: true as const } : {}),
           ...(returnsItself(item) ? { autoReturn: true as const } : {}),
           ...(startedUnasked(item) && visible.has(item.sourceSessionId) ? { unasked: true as const } : {}),
+          ...(startedDirect(item) && visible.has(item.sourceSessionId) ? { direct: true as const } : {}),
           ...(item.deliveryDraft
           && !item.contentRemoved
           && (item.status === 'started' || item.status === 'returned')
@@ -765,8 +774,15 @@ export class Handoffs {
       sharedProject?: string
       /** The Agent's dispatch started with no review card. Kept only with `agentId`. */
       unasked?: boolean
+      /**
+       * The person's own press on an Agent's task card, by the hash of what they pressed: the receipt is of that, since
+       * what its choices resolve to can change before a retry. Kept only with `agentId`.
+       */
+      pressed?: string
       execution?: DispatchExecution
       authorize?: () => void
+      /** Called once, when a new handoff is on record: what may follow only then. The start waits for none of it. */
+      recorded?: () => Promise<void>
     },
   ): Promise<{ value: Handoff; created: boolean }> {
     const input = (options?.teamPreset ? teamCreateSchema : createSchema).parse(body)
@@ -776,24 +792,16 @@ export class Handoffs {
     // Preserve the receipt identity of materialized decisions from earlier versions.
     const submitted = work?.decision ? { ...input, decisions } : input
     const unasked = options?.unasked === true && !!options.agentId
+    const direct = options?.pressed !== undefined && !!options.agentId
     const authorize = () => {
       this.options.recheck(caller, 'run')
       options?.authorize?.()
     }
     const deviceId = caller.device.id,
       receiptKey = digest(['handoff', deviceId, input.requestId]),
-      payload = digest(execution ? ['create', submitted, execution] : ['create', submitted])
-    await this.journal.recover()
-    await this.sweepDeletions()
-    const prior = this.journal.read().receipts[receiptKey]
-    if (prior) {
-      if (prior.hash !== payload) throw conflict()
-      if (this.unresolved(this.find(this.journal.read(), prior.id))) {
-        await this.lookup(prior.id)
-        if (this.unresolved(this.find(this.journal.read(), prior.id))) await this.runStart(caller, prior.id, res, false)
-      }
-      return { value: this.visibleView(caller, this.find(this.journal.read(), prior.id), await this.live()), created: false }
-    }
+      payload = options?.pressed ?? digest(execution ? ['create', submitted, execution] : ['create', submitted])
+    const prior = await this.replay(caller, input.requestId, payload, res)
+    if (prior) return { value: prior, created: false }
     if (input.acceptance && looksSecret(input.acceptance)) throw new AppError(422, 'dispatch-secret', '验收标准不能包含密钥或凭据。')
     if (!input.materials.length && !input.requirements.trim()) throw new AppError(400, 'handoff-empty', '请至少选一项材料或写下要求。')
     if (input.target.kind === 'session' && input.target.sessionId === input.sourceSessionId)
@@ -825,7 +833,7 @@ export class Handoffs {
           ? !work || input.target.projectId !== shared
           : !this.wasDispatchedByAgent(options.agentId, input.target.sessionId, id => id === input.sourceSessionId))
       )
-        throw new AppError(403, 'handoff-project-required', '只能派发本项目的代码任务。')
+        throw new AppError(403, 'handoff-project-required', '只能派出本项目的代码任务。')
       authorize()
     }
     const source = shared ? undefined : await this.options.readSession(caller, input.sourceSessionId)
@@ -893,6 +901,7 @@ export class Handoffs {
             returnScope: input.returnScope,
             promptHash: sha256Hex(prompt),
             ...(unasked ? { unasked: true as const } : {}),
+            ...(direct ? { direct: true as const } : {}),
           },
         })
         draft.handoffs.push({
@@ -922,6 +931,7 @@ export class Handoffs {
           ...(options?.batchId && options.agentId ? { batchId: options.batchId } : {}),
           ...(work ? { projectWork: { ...work, state: 'pending' as const } } : {}),
           ...(unasked ? { unasked: true as const } : {}),
+          ...(direct ? { direct: true as const } : {}),
           locale: language,
           status: 'starting',
           pending: {
@@ -944,8 +954,35 @@ export class Handoffs {
       authorize,
     )
     this.options.changed([input.sourceSessionId])
-    await this.runStart(caller, written, res, written === id)
-    return { value: this.visibleView(caller, this.find(this.journal.read(), written), await this.live()), created: written === id }
+    const created = written === id
+    await Promise.all([this.runStart(caller, written, res, created), created ? options?.recorded?.() : undefined])
+    return { value: this.visibleView(caller, this.find(this.journal.read(), written), await this.live()), created }
+  }
+
+  /**
+   * What a request already on record has to say, before anything about it is checked again. For a start without an answer
+   * it first looks for the session, and only then sends the same start again, once `authorize` still allows one.
+   */
+  async replay(
+    caller: DeviceCaller,
+    requestId: string,
+    payload: string,
+    res?: ServerResponse,
+    authorize?: () => void,
+  ): Promise<Handoff | undefined> {
+    await this.journal.recover()
+    await this.sweepDeletions()
+    const prior = this.journal.read().receipts[digest(['handoff', caller.device.id, requestId])]
+    if (!prior) return undefined
+    if (prior.hash !== payload) throw conflict()
+    if (this.unresolved(this.find(this.journal.read(), prior.id))) {
+      await this.lookup(prior.id)
+      if (this.unresolved(this.find(this.journal.read(), prior.id))) {
+        authorize?.()
+        await this.runStart(caller, prior.id, res, false)
+      }
+    }
+    return this.visibleView(caller, this.find(this.journal.read(), prior.id), await this.live())
   }
 
   /** `POST /handoffs/:id/return`: the target's result, cut to the agreed scope, onto the handoff record. */
@@ -1291,6 +1328,7 @@ export class Handoffs {
         state: item.delivery!.state,
         since: item.delivery!.at,
         ...(item.delivery!.turn ? { turn: item.delivery!.turn } : {}),
+        ...(item.direct ? { asked: item.requirements } : {}),
       }))
       .toSorted((a, b) => a.since.localeCompare(b.since))
   }
@@ -1463,6 +1501,7 @@ export class Handoffs {
         state: item.prNews!.state,
         since: item.prNews!.at,
         ...(item.prNews!.turn ? { turn: item.prNews!.turn } : {}),
+        ...(item.direct ? { asked: item.requirements } : {}),
       }))
       .toSorted((a, b) => a.since.localeCompare(b.since))
   }
@@ -1839,7 +1878,7 @@ export class Handoffs {
     if (pending) return pending
     const task = this.linkOnce(id)
       .catch(() => {
-        this.options.log('统筹派出的代码会话等待关联待办，将在本机重新核对。')
+        this.options.log('统筹派出的任务等待关联待办，将在本机重新核对。')
         this.retryProjectWork()
       })
       .finally(() => this.joining.delete(id))
@@ -1931,6 +1970,7 @@ export class Handoffs {
       returnScope: item.returnScope,
       ...(returnsItself(item) ? { autoReturn: true as const } : {}),
       ...(source && startedUnasked(item) ? { unasked: true as const } : {}),
+      ...(source && startedDirect(item) ? { direct: true as const } : {}),
       locale: item.locale,
       status: item.status,
       ...(item.contentRemoved ? { contentRemoved: true as const } : {}),

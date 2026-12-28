@@ -1060,7 +1060,7 @@ function computersApi(full) {
   if (!full) ipcRenderer.on('latch:computers:session', holdEarlyRemoteSession)
   if (!full)
     /**
-     * A session of this page's own Host that main was asked to open (from this Mac's 等你处理 or a notification); one
+     * A session of this page's own Host that main was asked to open (from this Mac's 需要你 or a notification); one
      * that arrives before the page subscribes waits for the first subscriber.
      */
     api.subscribeSession = callback => {

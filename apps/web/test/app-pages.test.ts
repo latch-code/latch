@@ -436,7 +436,7 @@ describe('the parent bridge', () => {
     current = snapshot([task({ id: 'idle' })], { approvals: [{ id: 'a', sessionId: 'idle' }] as never })
     expect(await call('nav.openSession', { sessionId: 'idle' })).toMatchObject({ ok: false, code: 'forbidden' })
     expect(open).not.toHaveBeenCalled()
-    expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ body: { source: 'bridge', message: '等你处理的会话请从列表打开' } })
+    expect(api.mock.calls.at(-1)?.[1]).toMatchObject({ body: { source: 'bridge', message: '需要你处理的会话请从列表打开' } })
     current = snapshot([task({ id: 'idle' })])
     expect(await call('nav.openSession', { sessionId: 'idle' })).toMatchObject({ ok: true })
   })

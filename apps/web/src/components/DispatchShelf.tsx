@@ -17,7 +17,7 @@ import '../styles/lazy/dispatch-shelf.css'
 
 const COPY = defineCopy(
   {
-    active: '已派发任务',
+    active: '派出的任务',
     worktrees: '活跃工作树',
     returned: '已交回',
     removed: '工作树已移除',
@@ -26,7 +26,7 @@ const COPY = defineCopy(
     offline: '上次确认',
   },
   {
-    active: 'Dispatched work',
+    active: 'Dispatched tasks',
     worktrees: 'Active worktrees',
     returned: 'Returned work',
     removed: 'Worktree removed',

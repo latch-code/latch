@@ -1446,7 +1446,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   private consultationRefusal(): AppError {
-    return new AppError(409, 'agent-consultation-guard', '无法确认这次委托只能回复文字，未发送问题。')
+    return new AppError(409, 'agent-consultation-guard', '无法确认这次咨询只能回复文字，未发送问题。')
   }
 
   async createTask(raw: CreateTaskInput): Promise<{ sessionId: string }> {
@@ -4749,7 +4749,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (consultationRun) {
       const gate = this.selection.profile?.minimumVersion
       if (!gate || !this.canReceiveConsultation()) throw this.consultationRefusal()
-      await assertVersion(this.agent, first.command, { ...gate, minimum: DSH_CONSULTATION_MINIMUM }, '接收文字委托', true)
+      await assertVersion(this.agent, first.command, { ...gate, minimum: DSH_CONSULTATION_MINIMUM }, '接收文字咨询', true)
     }
     const cacheDirectory = await commandDirectory(cwd)
     // A command older than its profile supports would not start, or would start and never answer: refused before it

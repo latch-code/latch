@@ -88,7 +88,7 @@ describe('the update area', () => {
     )
     expect(html).toContain('data-tone="waiting"')
     expect(html).toContain('等 3 项结束')
-    expect(html).toContain('运行中 1 · 等你处理 1 · 终端命令 1 · 本地服务 2（随终端结束）')
+    expect(html).toContain('运行中 1 · 需要你处理 1 · 终端命令 1 · 本地服务 2（随终端结束）')
     expect(html).toContain('查看')
     expect(html).toContain('取消')
     expect(primaries(html)).toEqual([])

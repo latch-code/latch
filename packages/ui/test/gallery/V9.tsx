@@ -280,7 +280,7 @@ function Counts() {
     <span className="gallery-move">
       <LiveChanges value="gallery">
         <span className="gallery-move-figure">
-          <Roll value={count} label={`等你处理 ${count} 件`} />
+          <Roll value={count} label={`${count} 项需要你`} />
         </span>
       </LiveChanges>
       <Button
@@ -347,7 +347,7 @@ function Rule() {
   return (
     <span className="gallery-move gallery-move-wide">
       <LiveChanges value="gallery">
-        <SectionTitle key={turn} title="等你处理" count={4} lead={<Icon icon={WaitingGlyph} size={16} />} />
+        <SectionTitle key={turn} title="需要你" count={4} lead={<Icon icon={WaitingGlyph} size={16} />} />
       </LiveChanges>
       <Button
         size="xs"

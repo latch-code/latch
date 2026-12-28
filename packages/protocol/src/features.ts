@@ -108,7 +108,7 @@ export interface HostFeatures {
   /** `/simulators`: this Mac's iOS simulators in the 设备 panel; only on host.sock, for `run` with all data. */
   simulators?: true
   customAgents?: true
-  /** `wakeOn` on an Agent, `TaskSummary.wake`, `GET /github/wakes`: GitHub events start a turn (docs/ARCHITECTURE.md#事件叫醒). */
+  /** `wakeOn` on an Agent, `TaskSummary.wake`, `GET /github/wakes`: GitHub events start a turn (docs/ARCHITECTURE.md#按事件自动开始). */
   agentWakes?: true
   /** `POST /github/link-summaries`: read-only cached PR and issue metadata for links cited in a conversation. */
   githubLinkSummaries?: true
@@ -118,6 +118,8 @@ export interface HostFeatures {
   singleAgentChat?: true
   /** GET /custom-agents/learning-overview serves recent personal skill updates to full-data viewers. */
   agentLearningOverview?: true
+  /** Creating an Agent takes `templateId`, and the Agent keeps it. */
+  agentTemplateId?: true
   /** Confirmed changes of a personal Agent's engine, with continuous read-only history. */
   agentHarnessSwitch?: true
   /** A direct personal Agent turn can look up Code project session summaries. */
@@ -132,6 +134,8 @@ export interface HostFeatures {
   /** A device can read its own manual mention by request ID without resending it. */
   agentMentionLookup?: true
   agentBatches?: true
+  /** `/custom-agents/:id/dispatch`: a person starts a task for an Agent with their own press, no model turn in between. */
+  agentDirectDispatch?: true
   /** `/agent-deliveries`: a person's message to one Agent from a device, sent from no Agent's chat, read back by request ID. */
   agentDelivery?: true
   /** `GET /agent-deliveries/by-request/:id?includeReply=1`: returns the bounded, redacted reply text alongside delivery evidence. */

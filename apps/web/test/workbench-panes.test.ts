@@ -26,7 +26,7 @@ it('keeps the same places beside the bell in a session, on the start page and in
   expect(session).toEqual([true, true])
   expect(taken({ route: { entry: 'sessions', start: true }, summary: undefined, canTerminal: false })).toEqual(session)
   expect(taken({ route: { entry: 'agents', start: false }, canTerminal: false })).toEqual(session)
-  // Single Personal Agent pages (主页 / 代码会话 / 协作 / first-day chat) expose the right panel toggle for 资料 while keeping bell slots steady.
+  // Single Personal Agent pages (主页 / 任务 / 协作 / first-day chat) expose the right panel toggle for 资料 while keeping bell slots steady.
   const agentHome = workbenchPanes(
     shell({
       route: { entry: 'agents', start: false },

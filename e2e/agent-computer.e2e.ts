@@ -6,7 +6,7 @@ import type { AgentComputer, AppSnapshot, Automation, AutomationDetail, CustomAg
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, reachable, showSidebarSpace } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openAgentSettingsGroup, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-computer'
@@ -57,9 +57,7 @@ async function openProfile(page: Page, width: number) {
 
 async function openRuntimeSettings(profile: Locator) {
   await profile.getByRole('button', { name: '设置', exact: true }).click()
-  const fold = profile.getByRole('button', { name: '电脑、通知与导出', exact: true })
-  await fold.waitFor()
-  if ((await fold.getAttribute('aria-expanded')) === 'false') await fold.click()
+  await openAgentSettingsGroup(profile, 'runtime')
 }
 
 it('unified 设置 contains the computer and per-Agent switches, reads back changes, and preserves the missed-run action and permissions', async () => {
@@ -109,6 +107,8 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
       await expect.poll(() => computer.or(notifications).or(mcp).count()).toBe(0)
     }
     await openRuntimeSettings(profile)
+    // Nothing was put on this Agent, so its skills and MCP wait folded.
+    await openAgentSettingsGroup(profile, 'skills')
     await mcp.getByText('没有 MCP 服务器', { exact: true }).waitFor()
     await computer.getByText('在线', { exact: true }).waitFor()
     await expect.poll(() => computer.textContent()).not.toMatch(/永远在线|always on/iu)
@@ -129,6 +129,7 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     // switches stay responsive (no global mutual-exclusion lock) and chain revisions with zero snap-back.
     const completion = notifications.getByRole('switch', { name: '完成', exact: true })
     const failure = notifications.getByRole('switch', { name: '失败', exact: true })
+    await openAgentSettingsGroup(profile, 'abilities')
     const githubSwitch = profile.getByRole('switch', { name: 'GitHub', exact: true })
     expect(await completion.getAttribute('aria-checked')).toBe('true')
     expect(await failure.getAttribute('aria-checked')).toBe('true')
@@ -239,7 +240,7 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     const form = page.getByRole('form', { name: '新建 Agent' })
     expect(await form.getByRole('group', { name: '从模板开始', exact: true }).count()).toBe(0)
     await form.getByRole('textbox', { name: '名字', exact: true }).fill('会议纪要')
-    await form.getByRole('textbox', { name: '职责', exact: true }).fill('把会后的决定整理成一页记录')
+    await form.getByRole('textbox', { name: '它是谁、做什么', exact: true }).fill('把会后的决定整理成一页记录')
     await form.getByRole('textbox', { name: '指令', exact: true }).fill('列出每项决定的负责人。')
     await motionEnded(page)
     await page.screenshot({ path: `${OUT}/creation-fields-1440.png` })

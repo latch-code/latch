@@ -37,7 +37,7 @@ test('an ACP chat distinguishes disabled delegation from a non-direct prompt and
     }
     const off = await ask(calls)
     expect(off).toContain(`${LIST_CODE_PROJECTS}: error: 仅查看项目`)
-    expect(off).toContain('允许派出代码会话')
+    expect(off).toContain('允许派活')
     expect(off).toContain('允许主动联系其他 Agent')
     expect(off).toContain(`${PROJECT_SESSIONS_TOOL_NAME}: ok:`)
     expect(off).toContain('"status":"choose-project"')

@@ -15,6 +15,7 @@ import {
   backToPhoneSessions,
   noHorizontalOverflow,
   openEntry,
+  openFromSidebarMore,
   openPanelTab,
   openSession,
   openSessions,
@@ -697,7 +698,9 @@ describe('the shell', () => {
         await page.mouse.move(700, 350)
         await nav.screenshot({ path: `${CONNECTION_SHOTS}/rail-${name}.png`, animations: 'disabled' })
       }
-      await strip.waitFor()
+      // Nothing is pinned until a person pins it: the Code list starts right under the switch.
+      await tool('更多').waitFor()
+      expect(await strip.count()).toBe(0)
       await save('default')
       await checkTools()
       // The 50px rail stays pure icon-only: active destinations switch to their 16-grid solid variant and tooltips open to the right.
@@ -711,7 +714,7 @@ describe('the shell', () => {
       await page.keyboard.press('Escape')
       await tool('更多').click()
       const more = page.getByRole('dialog', { name: '更多', exact: true })
-      await more.getByRole('button', { name: '定时任务', exact: true }).waitFor()
+      for (const name of ['插件市场', '定时任务', '团队编制']) await more.getByRole('button', { name, exact: true }).waitFor()
       await more.getByRole('button', { name: '最近访问', exact: true }).waitFor()
       await more.getByRole('button', { name: '键盘快捷键', exact: true }).waitFor()
       await page.keyboard.press('Escape')
@@ -773,7 +776,7 @@ describe('the shell', () => {
       await expect.poll(() => tool('设置').evaluate(n => n === document.activeElement)).toBe(true)
       await agents.click()
       await save('agents-light')
-      expect(await labels()).toEqual(['总览', '新建 Agent', '定时任务', '插件市场', '团队编制', '全部聊天'])
+      expect(await labels()).toEqual(['总览', '新建 Agent', '定时任务', '插件市场', '团队编制', '全部对话'])
       expect((await tool('设置').boundingBox())!.y).toBe(settingsY)
       await page.emulateMedia({ colorScheme: 'dark' })
       await save('agents-dark')
@@ -781,7 +784,7 @@ describe('the shell', () => {
       await settleShell(page)
       await checkTools()
       const top = (await tool('设置').boundingBox())!.y
-      for (const target of ['更多', '新建会话', '待你处理', '全局看板']) await reachable(tool(target))
+      for (const target of ['更多', '新建会话', '需要你', '全局看板']) await reachable(tool(target))
       for (const target of ['总览', '新建 Agent', '定时任务']) await reachable(pin(target))
       expect(await nav.locator('.rail-commands').evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true)
       await tool('更多').click()
@@ -792,7 +795,7 @@ describe('the shell', () => {
       expect((await tool('设置').boundingBox())!.y).toBe(top)
       await save('short-dark')
       await page.setViewportSize({ width: 1440, height: 900 })
-      await pin('全部聊天').waitFor()
+      await pin('全部对话').waitFor()
       await nav.getByRole('radio', { name: '项目与代码' }).click()
       await save('code-dark')
       await page.evaluate(() => {
@@ -837,7 +840,7 @@ describe('the shell', () => {
         ),
       )
 
-    const commands = ['新会话', '搜索', '待你处理', '全局看板']
+    const commands = ['新会话', '搜索', '需要你', '全局看板']
     const positions = async () => {
       const tools = await box(page, '#session-navigation .sidebar-quick')
       const list = await box(page, '#session-navigation .sidebar-space-pane:not([hidden])')
@@ -847,7 +850,9 @@ describe('the shell', () => {
       return switcher.top
     }
     const switchTop = await positions()
-    expect(await rowLabels()).toEqual([...commands, '插件市场', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '更多'])
+    // Alone on its line, 更多 reads as a row with its name.
+    expect((await box(page, '#session-navigation .sidebar-more-trigger')).width).toBeGreaterThan(100)
     const codeHeight = (await box(page, '#session-navigation .sidebar-top')).height
     const codeSearchTop = (await box(page, '#session-navigation .sidebar-top [aria-label="搜索"]')).top
 
@@ -855,7 +860,7 @@ describe('the shell', () => {
     const codeRadio = page.locator('#session-navigation').getByRole('radio', { name: '项目与代码', exact: true })
     const agentsRadio = page.locator('#session-navigation').getByRole('radio', { name: 'Agent 与聊天室', exact: true })
     await agentsRadio.click()
-    expect(await rowLabels()).toEqual([...commands, '总览', '定时任务', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '更多'])
     expect(await positions()).toBe(switchTop)
     expect((await box(page, '#session-navigation .sidebar-top')).height).toBe(codeHeight)
     expect((await box(page, '#session-navigation .sidebar-top [aria-label="搜索"]')).top).toBe(codeSearchTop)
@@ -864,7 +869,7 @@ describe('the shell', () => {
     await codeRadio.click()
     const switchStarted = await page.evaluate(() => performance.now())
     await agentsRadio.click()
-    await top.locator('.sidebar-quick').getByRole('button', { name: '定时任务', exact: true }).waitFor()
+    await top.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).waitFor()
     const switchMs = await page.evaluate(start => performance.now() - start, switchStarted)
     // A shared runner's clock says nothing about it.
     if (!process.env.CI) expect(switchMs).toBeLessThan(150)
@@ -883,10 +888,15 @@ describe('the shell', () => {
     await page.goBack()
     await page.getByRole('region', { name: '插件市场', exact: true }).waitFor({ state: 'hidden' })
 
-    // Right-clicking a pinned row jumps straight into Customize focused on that row's switch.
+    // Right-clicking 更多 opens Customize, where 定时任务 is pinned; right-clicking a pinned row lands on that row's switch.
+    await more.click({ button: 'right' })
+    const schedulesSwitch = popover.getByRole('switch', { name: '在侧栏显示 定时任务', exact: true })
+    await schedulesSwitch.click()
+    expect(await rowLabels()).toEqual([...commands, '总览', '定时任务', '更多'])
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
     await top.getByRole('button', { name: '定时任务', exact: true }).click({ button: 'right' })
     await popover.waitFor()
-    const schedulesSwitch = popover.getByRole('switch', { name: '在侧栏显示 定时任务', exact: true })
     await schedulesSwitch.waitFor()
     await expect.poll(() => schedulesSwitch.evaluate(element => element === document.activeElement)).toBe(true)
 
@@ -911,16 +921,16 @@ describe('the shell', () => {
 
     // Pinning every item makes 更多 open straight into Customize, and unpinning one stays inside Customize.
     await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).click()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).click()
     await page.keyboard.press('Escape')
     await popover.waitFor({ state: 'hidden' })
     await more.click()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).waitFor()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).click()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).waitFor()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).click()
     await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
     expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
 
-    // Customization persists across reload; 恢复默认 restores 3 aligned rows while keeping focus inside the popover.
+    // Customization persists across reload; 恢复默认 leaves 总览 and 更多 while keeping focus inside the popover.
     await page.keyboard.press('Escape')
     await page.reload()
     await connected(page)
@@ -929,7 +939,7 @@ describe('the shell', () => {
     await more.click()
     await popover.getByRole('button', { name: '自定义侧边栏', exact: true }).click()
     await popover.getByRole('button', { name: '恢复默认', exact: true }).click()
-    expect(await rowLabels()).toEqual([...commands, '总览', '定时任务', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', '更多'])
     await expect
       .poll(() => popover.evaluate(element => element.contains(document.activeElement) && document.activeElement !== document.body))
       .toBe(true)
@@ -973,7 +983,7 @@ describe('the shell', () => {
     const sidebar = page.locator('#session-navigation')
     expect(await sidebar.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
     await sidebar.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).click()
-    await sidebar.getByRole('button', { name: '定时任务', exact: true }).click()
+    await openFromSidebarMore(page, '定时任务')
     const schedules = page.locator('.agent-all-schedules')
     await schedules.waitFor()
     await schedules.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()

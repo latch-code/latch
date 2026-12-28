@@ -23,7 +23,7 @@ const COPY = defineCopy(
     riskR2: '高风险',
     riskAdvisory: '外部 Harness',
     pluginTag: (name: string) => `插件 · ${name}`,
-    untitled: '未命名会话',
+    untitled: '未命名对话',
   },
   {
     trigger: (count: number) => `Approve all (${formatNumber(count)})`,
@@ -42,7 +42,7 @@ const COPY = defineCopy(
     riskR2: 'High risk',
     riskAdvisory: 'External Harness',
     pluginTag: (name: string) => `Plugin · ${name}`,
-    untitled: 'Untitled session',
+    untitled: 'Untitled chat',
   },
 )
 

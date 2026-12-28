@@ -13,6 +13,7 @@ import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { endWords } from '../teams/copy.ts'
 import { endMark } from '../teams/model.ts'
 import { agentIndex, codeTime } from './agentIndex.ts'
+import { directDispatch } from './directDispatch.ts'
 import { supportsDelegation } from './helpers.ts'
 import { EvidenceActions } from './collaboration/EvidenceActions.tsx'
 import { AgentProjectHeading, openableProjects } from './AgentProject.tsx'
@@ -27,29 +28,30 @@ import { workbenchDraftState, type AgentCodeSession, type agentWork } from './wo
 
 const COPY = defineCopy(
   {
-    code: '派出的代码会话',
-    search: '搜索代码会话',
+    code: '派出的任务',
+    search: '搜索任务',
     searchHint: '标题、项目或分支',
-    filter: '会话状态',
+    filter: '任务状态',
     all: '全部',
     attention: '需要你',
     running: '进行中',
     settled: '已结束',
-    noMatches: '没有符合条件的代码会话',
+    noMatches: '没有符合条件的任务',
+    matches: (n: number) => `${formatNumber(n)} 个任务`,
     more: '查看更多',
     returned: '已交回',
-    dispatch: '派发任务',
+    dispatch: '派活',
     continue: '追问',
     result: '查看结果',
-    followUp: (id: string) => `请继续追问你派出的原代码会话（会话 ID ${id}），不要另开会话。我的问题是：`,
+    followUp: (id: string) => `请继续追问你派出的原任务（代码会话 ID ${id}），不要另开任务。我的问题是：`,
     draft: '带到这位 Agent 的对话草稿，由你发送',
     contactPending: '请先处理对话里的收件人、提问或待确认消息',
-    busy: '等当前对话空闲后再派发，排队的消息无法派发任务',
-    empty: '还没有派出的代码会话',
+    busy: '等当前对话空闲后再派活，排队的消息不能派活',
+    empty: '还没有派出的任务',
     enable: '前往设置',
-    off: '要在对话里派发任务，请开启「允许派出代码会话」。',
-    unsupported: '当前运行方式不能派出代码会话。',
-    count: (n: number) => `${formatNumber(n)} 次派发`,
+    off: '要在对话里派活，请开启「允许派活」。',
+    unsupported: '当前运行方式不能派活。',
+    count: (n: number) => `${formatNumber(n)} 次派活`,
     idle: '空闲',
     archived: '已归档',
     stopping: '正在停止',
@@ -58,29 +60,30 @@ const COPY = defineCopy(
     unavailable: '上次状态',
   },
   {
-    code: 'Dispatched code sessions',
-    search: 'Search code sessions',
+    code: 'Dispatched tasks',
+    search: 'Search tasks',
     searchHint: 'Title, project or branch',
     filter: 'Session status',
     all: 'All',
     attention: 'Needs you',
     running: 'In progress',
     settled: 'Finished',
-    noMatches: 'No matching code sessions',
+    noMatches: 'No matching tasks',
+    matches: (n: number) => plural(n, { one: '{n} task', other: '{n} tasks' }),
     more: 'Show more',
     returned: 'Returned',
     dispatch: 'New task',
     continue: 'Follow up',
     result: 'View result',
     followUp: (id: string) =>
-      `Follow up with the original code session you dispatched (session ID ${id}). Do not start a new one. My question is: `,
+      `Follow up with the original task you dispatched (code session ID ${id}). Do not start a new one. My question is: `,
     draft: 'Open a draft in this Agent’s chat for you to send',
     contactPending: 'Resolve the recipient, question or pending message in chat first',
     busy: 'Wait for this chat to finish. Queued messages cannot dispatch work.',
-    empty: 'No code sessions dispatched yet',
+    empty: 'No tasks dispatched yet',
     enable: 'Go to settings',
-    off: 'Turn on “Allow dispatching code sessions” to assign work in chat.',
-    unsupported: 'This setup can’t dispatch code sessions.',
+    off: 'Turn on “Allow dispatching work” to assign work in chat.',
+    unsupported: 'This setup can’t dispatch work.',
     count: (n: number) => plural(n, { one: '{n} dispatch', other: '{n} dispatches' }),
     idle: 'Idle',
     archived: 'Archived',
@@ -91,7 +94,46 @@ const COPY = defineCopy(
   },
 )
 
-type Props = { onDispatch: () => void; shell: ShellState; owner: string; work: ReturnType<typeof agentWork>; frozen: boolean }
+type Props = { shell: ShellState; owner: string; work: ReturnType<typeof agentWork>; frozen: boolean }
+
+/**
+ * Whether this Agent can be handed work from here now, and why not. `draft` is for what goes through its chat's draft;
+ * `entry` for 「派活」 itself, which a press can start without one.
+ */
+function dispatchState(shell: ShellState, owner: string) {
+  const agent = findAgent(shell.snapshot, owner)
+  const harness = shell.catalog?.harnesses.find(item => item.id === agent?.harnessId)
+  const supported = !!agent && supportsDelegation(agent.mode, agent.harnessId, harness?.skills)
+  const canWrite = !!agent && !agent.workComputer && shell.access.scopes.has('run')
+  const enabled = canWrite && supported && !!agent.canDispatchCode
+  const { held, available, busy } = workbenchDraftState(shell, owner)
+  const waiting = !available || busy || shell.connection !== 'connected' || !agent?.available
+  const draft = {
+    blocked: waiting,
+    hint: held ? COPY.contactPending : busy ? COPY.busy : waiting ? AGENT_SPACE_COPY.cannotStart : COPY.draft,
+  }
+  // Its own press needs no free chat. The form says what else is missing, and can still leave the task to the Agent.
+  const direct = directDispatch(shell, owner)
+  const entry = direct ? { blocked: shell.connection !== 'connected', hint: direct.reason } : draft
+  return { supported, canWrite, enabled, entry, draft }
+}
+
+/** 「派活」 beside the name of the list its tasks land in, or the way to the switch that allows it. */
+export function DispatchEntry({ shell, owner, onDispatch }: { shell: ShellState; owner: string; onDispatch: () => void }) {
+  const { supported, canWrite, enabled, entry } = dispatchState(shell, owner)
+  if (enabled)
+    return (
+      <Button size="sm" variant="outline" icon={PlusGlyph} disabled={entry.blocked} tooltip={entry.hint} onClick={onDispatch}>
+        {COPY.dispatch}
+      </Button>
+    )
+  if (!canWrite || !supported) return null
+  return (
+    <Button size="sm" variant="ghost" onClick={() => shell.openProfile(owner, 'dispatch')}>
+      {COPY.enable}
+    </Button>
+  )
+}
 
 function codeState(shell: ShellState, { task, handoff, team }: AgentCodeSession, frozen: boolean, decision: boolean) {
   if (task.archived) return <StatusWord>{COPY.archived}</StatusWord>
@@ -137,7 +179,7 @@ function SessionMeta({ shell, item, frozen }: { shell: ShellState; item: AgentCo
   )
 }
 
-export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props) {
+export function AgentSessions({ shell, owner, work, frozen }: Props) {
   const { snapshot, access } = shell
   const view = shell.agentSessionView(owner) ?? INITIAL_SESSION_VIEW
   const [activeId, setActiveId] = useState(shell.restoringAgentSession)
@@ -157,33 +199,11 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
   const anchor = useRef<HTMLButtonElement>(null)
   const authority = snapshotAuthority(snapshot)
   const connected = shell.connection === 'connected'
-  const agent = findAgent(snapshot, owner)
-  const harness = shell.catalog?.harnesses.find(item => item.id === agent?.harnessId)
-  const supported = agent && supportsDelegation(agent.mode, agent.harnessId, harness?.skills)
-  const local = agent && !agent.workComputer
-  const canWrite = local && access.scopes.has('run')
-  const enabled = canWrite && agent.canDispatchCode && supported
-  const { held, available, busy } = workbenchDraftState(shell, owner)
-  const blocked = !available || busy || shell.connection !== 'connected' || !agent?.available
-  const hint = held ? COPY.contactPending : busy ? COPY.busy : blocked ? AGENT_SPACE_COPY.cannotStart : COPY.draft
+  const { supported, canWrite, enabled, draft } = dispatchState(shell, owner)
   return (
     <section className="agent-wb-sessions" aria-label={COPY.code}>
+      <h3 className="sr-only">{COPY.code}</h3>
       <EvidenceActions shell={shell} owner={owner} compact />
-      <header className="work-overview-group-heading">
-        <Icon icon={CodeGlyph} size={16} />
-        <h3>{COPY.code}</h3>
-        {count > 0 && <Count value={count} />}
-        {enabled && (
-          <Button size="xs" variant="outline" icon={PlusGlyph} disabled={blocked} tooltip={hint} onClick={onDispatch}>
-            {COPY.dispatch}
-          </Button>
-        )}
-        {canWrite && supported && !agent.canDispatchCode && (
-          <Button size="xs" variant="ghost" onClick={() => shell.openProfile(owner, 'dispatch')}>
-            {COPY.enable}
-          </Button>
-        )}
-      </header>
       {canWrite && !enabled ? (
         <p className="agent-profile-quiet">{supported ? COPY.off : COPY.unsupported}</p>
       ) : (
@@ -209,6 +229,7 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
             align="end"
             onValueChange={filter => changeFilter(view.query, filter)}
           />
+          <Count value={count} label={COPY.matches(count)} />
         </div>
       )}
       {work.code.length > 0 && count === 0 && (
@@ -265,8 +286,8 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
                           <Button
                             size="xs"
                             variant="ghost"
-                            disabled={blocked}
-                            tooltip={hint}
+                            disabled={draft.blocked}
+                            tooltip={draft.hint}
                             onClick={() => shell.fillAgentDraft(owner, COPY.followUp(task.id))}>
                             {COPY.continue}
                           </Button>

@@ -151,7 +151,7 @@ export const SHORTCUT_ACTION_LABELS: Readonly<Record<ShortcutAction, string>> = 
   'close-file': '关闭当前文件',
   previous: '上一个会话',
   next: '下一个会话',
-  'next-approval': '下一个等你处理的请求',
+  'next-approval': '下一个需要你的请求',
   compose: '聚焦输入框',
   'send-now': '立即发送',
   'queue-message': '排队发送',

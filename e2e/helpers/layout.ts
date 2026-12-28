@@ -287,6 +287,44 @@ export async function openEntry(page: Page, name: string): Promise<void> {
   await button.click()
 }
 
+/**
+ * The wide sidebar's 更多, which holds 插件市场, 定时任务, 团队编制 and 全部对话 until a device pins one beside it. It
+ * carries `aria-current` while one of them is open and takes the focus back when that one closes.
+ */
+export const sidebarMore = (page: Page): Locator =>
+  page.locator('#session-navigation').getByRole('button', { name: '更多', exact: true }).filter({ visible: true }).first()
+
+/** Opens one of the places under the sidebar's 更多. */
+export async function openFromSidebarMore(page: Page, name: '插件市场' | '定时任务' | '团队编制' | '全部对话'): Promise<void> {
+  const menu = page.getByRole('dialog', { name: '更多', exact: true })
+  if (!(await menu.isVisible())) await sidebarMore(page).click()
+  await menu.getByRole('button', { name, exact: true }).click()
+  await menu.waitFor({ state: 'hidden' })
+}
+
+/** Opens 「更多」 at the end of an Agent's 主页, unless something in it already opened it. */
+export async function openHomeMore(workbench: Locator): Promise<void> {
+  const fold = workbench.locator('[data-group="more"] > .ui-fold-header')
+  await fold.waitFor()
+  if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click()
+}
+
+/** Opens a group under 「高级」 in an Agent's 设置, unless what it holds already opened it. */
+export async function openAgentSettingsGroup(
+  profile: Locator,
+  group: 'style' | 'autostart' | 'abilities' | 'skills' | 'bounds' | 'runtime',
+): Promise<void> {
+  const fold = profile.locator(`[data-settings-group="${group}"] > .ui-fold-header`)
+  await fold.waitFor()
+  if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click()
+}
+
+/** From an open profile to the Agent's schedules: 自动开始 is their one place, by time and by event. */
+export async function openProfileSchedules(profile: Locator): Promise<void> {
+  await profile.getByRole('button', { name: '自动开始', exact: true }).click()
+  await profile.locator('[data-open-schedules]').click()
+}
+
 /** Back to the workbench from the settings panel. */
 export async function openSessions(page: Page): Promise<void> {
   await closeSettings(settingsPage(page))

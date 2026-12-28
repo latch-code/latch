@@ -308,7 +308,7 @@ export function useComputers(enabled = true): ComputersView | undefined {
   )
 }
 
-/** What waits on one other computer, for 等你处理: live while it answers, otherwise what waited before it went. */
+/** What waits on one other computer, for 需要你: live while it answers, otherwise what waited before it went. */
 export interface OtherWaiting {
   computer: ComputerSummary
   items: AttentionItem[]

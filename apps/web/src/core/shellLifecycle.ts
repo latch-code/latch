@@ -13,7 +13,7 @@ const LIFECYCLE_COPY = defineCopy(
     loginPlatform: '只在 macOS 上可用。',
     loginApproval: '需要在「系统设置 › 通用 › 登录项」中允许 Latch。',
     awakeScheduled: '保持唤醒中：定时任务快到点了',
-    awakeWaiting: '保持唤醒中：有审批在等你',
+    awakeWaiting: '保持唤醒中：有审批需要你',
     awakeRunning: '保持唤醒中：有会话在运行',
     batteryLimitReached: '用电池时已到 1 小时上限',
     batteryLimit: '用电池时每次最长 1 小时',

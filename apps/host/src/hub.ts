@@ -2207,7 +2207,7 @@ export class HarnessHub implements Bridge {
       await this.owner(sessionId)?.bridge?.releaseIdle?.(sessionId)
     } catch {
       // Retirement is already durable. Normal process cleanup remains active.
-      this.log('未能立即释放旧聊天的空闲进程。')
+      this.log('未能立即释放旧对话的空闲进程。')
     }
   }
 

@@ -116,7 +116,7 @@ test('mentions start only the addressed Agent, replay once, and show only the ad
   expect(await owner.json(path + '?receipt=reference', { method: 'POST', body: input })).toEqual(reference)
   const conflict = await owner.request(path + '?receipt=reference', { method: 'POST', body: { ...input, text: 'Changed' } })
   expect(conflict.status).toBe(409)
-  expect(await conflict.json()).toMatchObject({ error: 'agent-mention-unavailable', message: '工作电脑未返回可用回执。' })
+  expect(await conflict.json()).toMatchObject({ error: 'agent-mention-unavailable', message: '那台电脑未返回可用回执。' })
   const another = await host.enroll({ listener: 'unix' })
   expect((await another.request(lookup)).status).toBe(404)
   const reader = await host.enroll({ listener: 'unix', scopes: ['view'], dataScope: 'all' })
@@ -2099,7 +2099,7 @@ test('an external engine gets the labelled first-turn block, and the confirmatio
   expect(detail.summary).toMatchObject({ agent: { customAgentId: agent.id }, harnessId: 'fake-engine' })
   expect(detail.messages[0]?.text).toBe('echo hello')
   expect(detail.messages[0]?.agentBrief?.segments).toContainEqual({ source: 'user', text: 'AGENT INSTRUCTIONS' })
-  expect(detail.messages[0]?.agentBrief?.segments.at(-1)?.text).toContain('审阅清单')
+  expect(detail.messages[0]?.agentBrief?.segments).toContainEqual({ source: 'latch', text: '技能「审阅清单」可以用技能服务取到。' })
   await owner.json(`custom-agents/${agent.id}`, {
     method: 'PATCH',
     body: { requestId: randomUUID(), baseRevision: agent.revision, instructions: 'UPDATED ACP INSTRUCTIONS' },
@@ -2527,7 +2527,7 @@ test('an unconfirmed Agent patch or start may not change the saved Harness', asy
     body: { requestId: randomUUID(), baseRevision: agent.revision, harnessId: 'fake-engine' },
   })
   expect(moved.status).toBe(409)
-  expect(await moved.json()).toMatchObject({ error: 'agent-harness-fixed', message: expect.stringContaining('不能换 Harness') })
+  expect(await moved.json()).toMatchObject({ error: 'agent-harness-fixed', message: expect.stringContaining('不能更换运行方式') })
   expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).agent).toMatchObject({ harnessId: 'standard', revision: 1 })
   // A start on another Harness is refused before anything starts; on its own (or naming none) it starts.
   const elsewhere = await owner.request('tasks', {
@@ -2670,4 +2670,39 @@ test('changes CustomAgentSummary.memoryStamp when memory content changes without
   expect(snap2.revision).toBe(snap1.revision)
   expect(snap2.memoryStamp).toMatch(/^[0-9a-f]{16}$/u)
   expect(snap2.memoryStamp).not.toBe(snap1.memoryStamp)
+})
+
+test('a page’s request that names no capability turns none on, and a template ID the Host does not know makes no Agent', async () => {
+  const { owner } = await fixture()
+  const post = (extra: Record<string, unknown> = {}) =>
+    owner.request('custom-agents', {
+      method: 'POST',
+      // What a page loaded before the Host's upgrade sends once the person has turned every switch off.
+      body: {
+        requestId: randomUUID(),
+        name: '小助',
+        description: '',
+        instructions: '',
+        harnessId: 'standard',
+        mode: 'agent',
+        skills: [],
+        ...extra,
+      },
+    })
+  const made = (await (await post()).json()) as CustomAgent
+  const listed = async () => (await owner.json<AppSnapshot>('snapshot')).customAgents!
+  for (const key of ['canDispatchCode', 'canConsultAgents', 'canConsultLocalAgents', 'canSearchWeb', 'canUseGitHub']) {
+    expect(made).not.toHaveProperty(key)
+    expect((await listed()).find(agent => agent.id === made.id)).not.toHaveProperty(key)
+  }
+  // Nor can a request claim to come from the phone app.
+  expect((await post({ nativeApp: true })).status).toBe(400)
+
+  const templated = (await (await post({ templateId: 'research', canSearchWeb: true })).json()) as CustomAgent
+  expect((await listed()).find(agent => agent.id === templated.id)).toMatchObject({ templateId: 'research', canSearchWeb: true })
+  expect((await listed()).find(agent => agent.id === templated.id)).not.toHaveProperty('canDispatchCode')
+  expect((await owner.json<AppSnapshot>('snapshot')).catalog?.features?.agentTemplateId).toBe(true)
+  const before = (await listed()).length
+  expect((await post({ templateId: 'no-such-template' })).status).toBe(400)
+  expect(await listed()).toHaveLength(before)
 })

@@ -589,14 +589,14 @@ describe('the safe mode banner and the settings', () => {
     expect(admin.match(/<button/gu)).toHaveLength(1)
     // A device that cannot change the Host says where to do it.
     const phone = renderToStaticMarkup(
-      createElement(SafeModeBanner, { admin: false, computer: '工作电脑', onChanged: () => {}, writer: idleWriter }),
+      createElement(SafeModeBanner, { admin: false, computer: '办公室 Mac', onChanged: () => {}, writer: idleWriter }),
     )
     expect(
       phone
         .replace(/<[^>]+>/gu, '|')
         .split('|')
         .filter(Boolean),
-    ).toEqual(['默认外观', '在 工作电脑 上恢复'])
+    ).toEqual(['默认外观', '在 办公室 Mac 上恢复'])
     expect(phone).not.toContain('<button')
   })
 
@@ -612,7 +612,7 @@ describe('the safe mode banner and the settings', () => {
       retry: idleWriter.retry,
       abandon: notify,
     }
-    const bannerProps = { admin: false, computer: '工作电脑', onChanged: notify, writer, baseRevision: 10 }
+    const bannerProps = { admin: false, computer: '办公室 Mac', onChanged: notify, writer, baseRevision: 10 }
     const settingsProps = { admin: false, onChanged: notify, writer }
     const entries = [
       renderToStaticMarkup(createElement(SafeModeBanner, bannerProps)),

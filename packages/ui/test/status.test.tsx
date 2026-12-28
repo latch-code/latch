@@ -71,7 +71,7 @@ const slot = (epoch: number, status: SlotStatus) => (
   </Live>
 )
 
-/** A row that shows its waiting count only above zero, as the sidebar's 等你处理 row does. */
+/** A row that shows its waiting count only above zero, as the sidebar's 需要你 row does. */
 function Waiting({ value }: { value: number }) {
   const before = useLivePrevious(value)
   return <div>{value > 0 && <Count value={value} tone="warn" from={before} />}</div>
@@ -101,7 +101,7 @@ describe('status words', () => {
   it('says a state in 12/16·500 words with tabular digits, after its 12px glyph in the colour of what it means', async () => {
     const screen = await render(
       <div>
-        <StatusWord tone="waiting">等你处理</StatusWord>
+        <StatusWord tone="waiting">需要你</StatusWord>
         <StatusWord tone="running">运行中 1:12</StatusWord>
         <StatusWord tone="failed">失败</StatusWord>
         <StatusWord tone="done">已完成</StatusWord>
@@ -112,7 +112,7 @@ describe('status words', () => {
     const words = Array.from(screen.container.querySelectorAll<HTMLElement>('.ui-status-word'))
     const style = (element: Element) => getComputedStyle(element)
     expect(words.map(item => [item.textContent, style(item).color])).toEqual([
-      ['等你处理', 'rgb(136, 74, 6)'],
+      ['需要你', 'rgb(136, 74, 6)'],
       ['运行中 1:12', 'rgb(23, 23, 26)'],
       ['失败', 'rgb(180, 35, 31)'],
       ['已完成', 'rgb(23, 23, 26)'],
@@ -328,7 +328,7 @@ describe('the spinner', () => {
 })
 
 describe('the status slot', () => {
-  it('shows one thing per status in the vocabulary: 运行中, 等你处理, 失败, the unread check or the time', async () => {
+  it('shows one thing per status in the vocabulary: 运行中, 需要你, 失败, the unread check or the time', async () => {
     const screen = await render(
       <div>
         <StatusSlot status="running" />
@@ -347,7 +347,7 @@ describe('the status slot', () => {
     expect(slots.map(item => item.getAttribute('aria-hidden'))).toEqual(Array(10).fill('true'))
     expect(slots.map(item => item.textContent)).toEqual([
       '运行中',
-      '等你处理',
+      '需要你',
       '失败',
       '',
       '周三',

@@ -7,6 +7,8 @@ import {
   isValidUserTokenBoundary,
   resolveMentionDispatchTargets,
   requestsParallelRoomReplies,
+  roomDefaultResponders,
+  roomRepliesOf,
   unknownRoomAddress,
   modeScopes,
   type AgentRoomActiveSpeaker,
@@ -25,6 +27,8 @@ import {
   type AgentRoomPost,
   type AgentRoomRemoteDispatchRef,
   type AgentRoomRemoteStatus,
+  type AgentRoomReplies,
+  type AgentRoomReplyMode,
   type AgentRoomSteer,
   type AgentRoomSummary,
   type AgentRoomWorktreesSummary,
@@ -54,7 +58,7 @@ export const ROOM_COPY = defineCopy(
     rooms: '聊天室',
     newRoom: '新建聊天室',
     newRoomTitle: '新建聊天室',
-    inbox: '等你处理',
+    inbox: '需要你',
     roomName: '名称（选填）',
     roomNamePlaceholder: '留空则按成员自动命名',
     project: '关联项目',
@@ -76,14 +80,23 @@ export const ROOM_COPY = defineCopy(
     roomWorktreesCount: (n: number) => `${n} 仓`,
     manageWorktrees: '释放工作树…',
     members: '成员',
-    membersHint: '选择本机或已配对电脑上的 Agent。之后也可以在聊天室里 @ 其他成员加入。',
+    membersHint: '选择这台电脑或其他电脑上的 Agent。之后也可以在聊天室里 @ 其他成员加入。',
+    firstReplies: (name: string) => `不 @ 时由最先选中的 ${name} 回应，之后可以在聊天室设置里改。`,
     roomFull: (limit: number) => `聊天室最多 ${limit} 位成员，已经满了。先移出一位，才能再加。`,
-    waitingBelow: (count: number) => (count > 1 ? `${count} 位成员在等你处理` : '有成员在等你处理'),
+    waitingBelow: (count: number) => (count > 1 ? `${count} 位成员需要你` : '有成员需要你'),
     notificationsLabel: '消息提醒',
     notifyAll: '全部完成',
     notifyMentions: '仅 @我',
     notifyMute: '免打扰',
     notificationsMutedHint: '已开启免打扰',
+    repliesLabel: '默认谁回应',
+    repliesOne: '一位成员',
+    repliesAll: '所有成员',
+    repliesMentions: '只有被 @ 的',
+    repliesPick: '默认回应的成员',
+    repliesOneHint: (name: string) => `没有 @ 任何人的消息由 ${name} 回应。`,
+    repliesAllHint: '没有 @ 任何人的消息由这台电脑上的成员同时回应。',
+    repliesMentionsHint: '没有 @ 任何人的消息只发到聊天室，没有成员会回应。',
     relayLimit: '连续自动回应上限',
     relayTurns: (n: number) => `${n} 轮`,
     create: '开始聊天',
@@ -91,7 +104,7 @@ export const ROOM_COPY = defineCopy(
     cancel: '取消',
     deleteRoom: '删除聊天室',
     deleteRoomTitle: (title: string) => `删除「${title}」？`,
-    deleteRoomMessage: '聊天记录与房间内的临时执行会话会一并清理。',
+    deleteRoomMessage: '聊天记录与聊天室里的临时执行会话会一并清理。',
     confirmProjectTitle: '切换关联项目？',
     confirmWorktreeOnTitle: '开启独立工作树？',
     confirmWorktreeOffTitle: '改用共享项目目录？',
@@ -118,7 +131,7 @@ export const ROOM_COPY = defineCopy(
     pause: '暂停自动回应',
     resume: '恢复自动回应',
     pausedTag: '已暂停自动回应',
-    heldTag: '本轮交接已停，点此恢复',
+    heldTag: '本轮接力已停，点此恢复',
     stop: '停止',
     stopAll: '停止全部',
     continueLimit: '继续对话',
@@ -126,23 +139,25 @@ export const ROOM_COPY = defineCopy(
     limitBannerBody: '已暂停自动回应以防空转。你可以直接发消息，或点右侧继续。',
     viewProcess: '查看过程',
     stepsCount: (n: number) => `已执行 ${n} 步`,
-    switchHarness: '换 Harness',
+    switchHarness: '更换运行方式',
     switchPermission: '权限',
     permissionUpdated: '已调整成员权限',
     openSession: '在 Code 打开',
     files: '文件',
-    roomFiles: '群文件',
-    sidePanel: '群侧边面板',
+    roomFiles: '聊天室文件',
+    sidePanel: '聊天室侧边面板',
     viewMode: '视图模式',
-    handoffTitle: (name: string) => `为 ${name} 更换 Harness`,
-    handoffNote: '保留当前聊天上下文，下一轮用新的 Harness 继续。',
+    handoffTitle: (name: string) => `为 ${name} 更换运行方式`,
+    handoffNote: '保留当前聊天上下文，下一轮用新的运行方式继续。',
     addMember: '管理成员',
-    inRoom: '已在房内',
+    inRoom: '已在聊天室',
+    membersWork: '聊天室里成员自己动手，不派活；要派活到它的对话里说。',
+    openChat: '打开它的对话',
     autoInviteTag: '提及后加入',
-    composerPlaceholder: '发消息，@ 提及成员，# 引用代码会话…',
-    composerNoMembers: '房间暂无成员，点右上角添加成员或 @ 提及 Agent…',
+    composerNoMembers: '聊天室还没有成员，点右上角添加成员或 @ 提及 Agent…',
     composerTo: (name: string) => `发消息给 ${name}，@ 提及成员或 # 引用代码会话…`,
-    composerInterrupt: '发消息，@ 成员或 # 引用代码会话…发给正在回应的成员会打断它',
+    composerAll: '发消息给所有成员，@ 提及成员或 # 引用代码会话…',
+    composerInterrupt: '发消息，# 引用代码会话…@ 正在回应的成员会打断它',
     send: '发送',
     interruptSend: '打断并发送',
     interruptTitle: '打断当前回应？',
@@ -150,10 +165,13 @@ export const ROOM_COPY = defineCopy(
     waitInstead: '继续等待',
     responderOne: (name: string) => `由 ${name} 回应`,
     mentionHint: '发消息，@ 点名请成员回应…',
-    postOnly: '仅发到聊天室，不会唤醒成员',
+    postOnly: '仅发到聊天室，没有成员会回应。@ 一位成员请它回应',
     ordered: (names: string[]) => names.join(' → ') + ' · 按顺序各回应一次',
     busyRelay: '点名的成员还在回应。请等本轮结束，或只点名一位成员补充。',
+    responderAll: '所有成员同时回应',
     responderParallel: (names: readonly string[]) => `${names.join('、')} 同时回应`,
+    responderWaits: (names: readonly string[]) => `${names.join('、')} 正在回应，忙完后再回应这条消息`,
+    remoteNoFiles: '其他电脑上的成员还收不到附件。请 @ 这台电脑上的成员，或移除附件。',
     ambiguousAddress: (name: string) => '有多位 @' + name + '。请从点名列表选择一位，或指定回应人。',
     unknownAddress: (name: string) => '找不到 @' + name + '。请选择成员，或移除点名。',
     responderSequential: (first: string, rest: readonly string[]) => `${first} 先回应，写完后由它 @ ${rest.join('、')} 接手`,
@@ -190,18 +208,18 @@ export const ROOM_COPY = defineCopy(
     turnContext: '本轮对话上下文',
     yourNote: '你的补充',
     noProcess: '成员开始执行后，这里会显示它的操作记录。',
-    inboxApproval: (count: number) => `${count} 项待审批`,
-    inboxQuestion: (count: number) => `${count} 个待回答`,
+    inboxApproval: (count: number) => `${count} 项需要你审批`,
+    inboxQuestion: (count: number) => `${count} 个问题需要你回答`,
     inboxLimit: '连续回应已暂停',
     inboxFailed: '回应失败',
     projectSwitched: '已更新关联项目',
-    handoffDone: '已更换 Harness',
+    handoffDone: '已更换运行方式',
     roomDeleted: '已删除聊天室',
     roomMissing: '找不到这个聊天室',
     roomMissingHint: '它可能已被删除。',
     backToList: '返回',
     noAvailableAgents: '还没有可用的 Agent。',
-    emptyNoMembers: '房间里的成员已被移除，点击右上角添加成员，或直接 @ 提及一位 Agent 拉入房间。',
+    emptyNoMembers: '聊天室里的成员都已移出。点右上角添加成员，或直接 @ 一位 Agent 让它加入。',
     loadFailed: '读取聊天室失败',
     loadingRoom: '正在加载聊天室…',
     syncFailed: '同步聊天室更新失败',
@@ -219,56 +237,60 @@ export const ROOM_COPY = defineCopy(
     attachmentsExcerpt: (count: number) => `[${count} 个附件]`,
     replyingTo: (name: string) => `引用 ${name}`,
     jumpToQuoted: '跳转到原消息',
-    relayedFrom: (name: string) => `接 ${name} 的交接`,
-    jumpToRelaySource: '跳转到交接的那条消息',
+    relayedFrom: (name: string) => `接 ${name} 的接力`,
+    jumpToRelaySource: '跳转到接力的那条消息',
     earlierMessage: '较早消息',
     quotedUnavailable: '找不到对应的原消息',
     loadOlder: '加载更早消息',
     trimmedHistory: (limit: number) => `聊天室只保留最近 ${limit} 条消息，更早的已经不在这里。`,
     loadingOlder: '正在加载…',
     membersGroup: '成员',
-    remoteGroup: '工作电脑',
+    remoteGroup: '其他电脑',
     filesGroup: '项目文件',
-    emptyPrompt: '直接发消息开始聊，或点击成员名字 @ 它先出手；同时 @ 多人可并行协作。',
+    emptyPrompt: (line: string) => `直接发消息：${line}`,
+    emptyPick: '@ 一位成员就换它来回应。',
+    emptySeveral: '@ 多位成员会按顺序依次回应，写明「同时」或「各自」则一起回应。',
+    waitingRelay: (to: string, from: string) => `${to} 忙完后会接 ${from} 的接力`,
+    waitingPost: (to: string) => `${to} 忙完后会回应你的消息`,
     mentionPick: '提及成员、文件或会话',
     currentEngine: '当前',
     thisComputer: '这台电脑',
-    remoteComputer: '工作电脑',
-    remoteOffline: '工作电脑离线',
-    remoteConnecting: '正在连接工作电脑…',
-    remoteOfflineAutoHint: '工作电脑离线，重新连线后将自动发送',
+    remoteComputer: '其他电脑',
+    remoteOffline: '其他电脑离线',
+    remoteConnecting: '正在连接其他电脑…',
+    remoteOfflineAutoHint: '其他电脑离线，重新连线后将自动发送',
     remoteStopping: '正在停止…',
-    remoteUnpaired: '未配对的工作电脑',
+    remoteUnpaired: '未配对的电脑',
     remotePrepared: '待发送',
     remoteUnknown: '未确认送达',
     remoteRunning: '执行中',
-    remoteWaitingApproval: '等你审批',
+    remoteWaitingApproval: '需要你审批',
     remoteCompleted: '已完成',
     remoteFailed: '执行失败',
     remoteUndelivered: '没有送达',
     remoteCancelled: '已取消',
     remoteInterrupted: '执行中断',
-    remoteDesktopOnly: '请在桌面端发送或查看工作电脑的进度',
-    remoteDispatching: '正在发送到工作电脑…',
-    remoteSendNow: '发送到工作电脑',
+    remoteDesktopOnly: '请在桌面端发送或查看其他电脑的进度',
+    remoteDispatching: '正在发送到其他电脑…',
+    remoteSendNow: '发送到其他电脑',
     remoteRefresh: '刷新状态',
     remoteOpenResult: (name: string) => `在 ${name} 上查看结果`,
     remoteOpenApproval: (name: string) => `在 ${name} 上审批`,
     remoteOpenTurn: (name: string) => `在 ${name} 上查看`,
     remoteOpenProcess: (name: string) => `在 ${name} 上查看过程`,
-    remoteRelayBanner: '由本机成员 @交接',
-    syncRemoteRepliesLabel: '同步云端回复正文',
-    syncRemoteRepliesHint: '开启后，云端成员完成的脱敏回复会直接回显到本机聊天室，并可供本机成员继续接力协作。',
-    syncRemoteRepliesOn: '已开启云端回复正文同步',
-    syncRemoteRepliesOff: '已关闭云端回复正文同步',
-    openRemoteComputer: '打开工作电脑',
+    remoteRelayBanner: '由这台电脑上的成员 @ 接力',
+    syncRemoteRepliesLabel: '同步其他电脑的回复正文',
+    syncRemoteRepliesHint: '开启后，其他电脑上的成员完成的脱敏回复会直接显示在聊天室里，这台电脑上的成员可以接着接力。',
+    syncRemoteRepliesOn: '已开启其他电脑的回复正文同步',
+    syncRemoteRepliesOff: '已关闭其他电脑的回复正文同步',
+    openRemoteComputer: '在其他电脑上打开',
     dispatchTitle: (count: number) => `并行协作 · ${count} 项任务`,
     dispatchMultiHost: (hosts: number) => `跨 ${hosts} 台电脑`,
     dispatchRunningSummary: (running: number, done: number) => `${running} 进行中 · ${done} 已完成`,
-    dispatchApprovalSummary: (count: number) => `${count} 项等你审批`,
+    dispatchApprovalSummary: (count: number) => `${count} 项需要你审批`,
     dispatchDoneSummary: '全部完成',
-    dispatchSynthesize: '汇总交接',
-    dispatchSynthesizeDraft: (names: string) => `请基于上方 ${names} 的并行结果汇总结论、冲突点与下一步行动。`,
+    dispatchSynthesize: '汇总结果',
+    dispatchSynthesizeDraft: (who: string, names: string) => `@${who} 请基于上方 ${names} 的并行结果汇总结论、冲突点与下一步行动。`,
     deliveryChanges: (files: number) => `修改了 ${files} 个文件`,
     viewDiff: '查看改动',
     copy: '复制',
@@ -276,7 +298,7 @@ export const ROOM_COPY = defineCopy(
     showLess: '收起',
     sessionPick: '引用代码会话 (#)',
     sessionsGroup: '代码会话',
-    sessionStatusWaiting: '等你处理',
+    sessionStatusWaiting: '需要你',
     sessionStatusRunning: '运行中',
     sessionStatusFailed: '失败',
     sessionStatusIdle: '空闲',
@@ -288,10 +310,10 @@ export const ROOM_COPY = defineCopy(
     discardCreateAttempt: '放弃重填',
     discardCreateWarning: '这个聊天室可能已经创建。放弃后会清除本机的请求记录，重新创建可能出现重复的聊天室。',
     confirmDiscardCreate: '确认放弃',
-    remoteCustomOnly: '只能向远端的自建 Agent 投递',
+    remoteCustomOnly: '只能发给其他电脑上的自建 Agent',
     remoteNeedsRun: '缺少该电脑的运行权限（run）',
-    remoteRequiresUpdate: '该电脑版本暂不支持跨机 Agent 投递',
-    remoteNotReady: '远端 Agent 未就绪',
+    remoteRequiresUpdate: '更新该电脑上的 Latch 后才能把消息发给它的 Agent',
+    remoteNotReady: '其他电脑上的 Agent 未就绪',
     checkCreateLater: '稍后核对',
     retryCreateAccess: '原请求已保留。请在这台电脑的「设置 › 设备」恢复运行权限和全部数据访问，再按原请求重试。',
     frozenCreateNotice: '还没确认聊天室是否已创建。按原请求重试可以找回已建的聊天室，避免重复创建。',
@@ -322,14 +344,23 @@ export const ROOM_COPY = defineCopy(
     roomWorktreesCount: (n: number) => `${n} repos`,
     manageWorktrees: 'Release worktrees…',
     members: 'Members',
-    membersHint: 'Pick Agents to join (local or paired SSH / work computers). You can @mention any other Agent later to bring them in.',
+    membersHint: 'Pick Agents on this computer or your other computers. You can @mention any other Agent later to bring them in.',
+    firstReplies: (name: string) => `${name}, picked first, answers messages that @ nobody. Change this in Room settings.`,
     roomFull: (limit: number) => `A chat room holds ${limit} members and this one is full. Remove one to add another.`,
-    waitingBelow: (count: number) => (count > 1 ? `${count} members are waiting for you` : 'A member is waiting for you'),
+    waitingBelow: (count: number) => (count > 1 ? `${count} members need you` : 'A member needs you'),
     notificationsLabel: 'Notifications',
     notifyAll: 'All rounds',
     notifyMentions: 'Mentions',
     notifyMute: 'Muted',
     notificationsMutedHint: 'Notifications muted',
+    repliesLabel: 'Who answers by default',
+    repliesOne: 'One member',
+    repliesAll: 'All members',
+    repliesMentions: 'Only when @mentioned',
+    repliesPick: 'Default responder',
+    repliesOneHint: (name: string) => `${name} answers messages that @ nobody.`,
+    repliesAllHint: 'Every member on this computer answers messages that @ nobody, at the same time.',
+    repliesMentionsHint: 'Messages that @ nobody are only posted. No member answers.',
     relayLimit: 'Auto-reply turn cap',
     relayTurns: (n: number) => `${n} turns`,
     create: 'Start chatting',
@@ -365,7 +396,7 @@ export const ROOM_COPY = defineCopy(
     pause: 'Pause auto-replies',
     resume: 'Resume auto-replies',
     pausedTag: 'Auto-replies paused',
-    heldTag: 'Hand-offs held this round. Resume',
+    heldTag: 'Relays held this round. Resume',
     stop: 'Stop',
     stopAll: 'Stop all',
     continueLimit: 'Continue',
@@ -373,7 +404,7 @@ export const ROOM_COPY = defineCopy(
     limitBannerBody: 'Paused to prevent loops. Send a message or continue from here.',
     viewProcess: 'Details',
     stepsCount: (n: number) => `${n} steps`,
-    switchHarness: 'Switch Harness',
+    switchHarness: 'Change how it runs',
     switchPermission: 'Permissions',
     permissionUpdated: 'Member permissions updated',
     openSession: 'Open in Code',
@@ -381,15 +412,17 @@ export const ROOM_COPY = defineCopy(
     roomFiles: 'Room files',
     sidePanel: 'Room panel',
     viewMode: 'View mode',
-    handoffTitle: (name: string) => `Switch Harness for ${name}`,
-    handoffNote: 'Keeps room context and continues with the new Harness.',
+    handoffTitle: (name: string) => `Change how ${name} runs`,
+    handoffNote: 'Keeps the room context and continues with the new choice.',
     addMember: 'Members',
     inRoom: 'In room',
+    membersWork: 'Members do the work here themselves and cannot dispatch tasks. To dispatch, open the Agent’s own chat.',
+    openChat: 'Open its chat',
     autoInviteTag: 'Joins on @',
-    composerPlaceholder: 'Message room, @ to mention, # to link a Code session…',
     composerNoMembers: 'No members in this room. Add one above or @mention an Agent…',
     composerTo: (name: string) => `Message ${name}, @ to mention or # to link a session…`,
-    composerInterrupt: 'Message, @ mention or # link a session… sending to a member that is answering interrupts it',
+    composerAll: 'Message all members, @ to mention or # to link a session…',
+    composerInterrupt: 'Message, # to link a session… @mentioning a member that is answering interrupts it',
     send: 'Send',
     interruptSend: 'Interrupt and send',
     interruptTitle: 'Interrupt the current reply?',
@@ -397,10 +430,13 @@ export const ROOM_COPY = defineCopy(
     waitInstead: 'Keep waiting',
     responderOne: (name: string) => `${name} will answer`,
     mentionHint: 'Post a message, @mention members to ask for a reply…',
-    postOnly: 'Post to the room without starting an Agent',
+    postOnly: 'Posted to the room only; no member will answer. @mention one to ask it',
     ordered: (names: string[]) => names.join(' → ') + ' · one reply each, in order',
     busyRelay: 'A named member is still replying. Wait for the turn to finish, or mention just one member to add to it.',
+    responderAll: 'All members will answer at the same time',
     responderParallel: (names: readonly string[]) => `${names.join(', ')} will answer at the same time`,
+    responderWaits: (names: readonly string[]) => `${names.join(', ')} is still answering and will take this up next`,
+    remoteNoFiles: 'Members on other computers cannot receive attachments yet. @mention a member on this computer, or remove the files.',
     ambiguousAddress: (name: string) => 'More than one @' + name + ' matched. Pick a name from the list or choose responders.',
     unknownAddress: (name: string) => 'No match for @' + name + '. Select a member or remove the mention.',
     responderSequential: (first: string, rest: readonly string[]) => `${first} answers first, then hands off to ${rest.join(', ')}`,
@@ -437,12 +473,12 @@ export const ROOM_COPY = defineCopy(
     turnContext: 'Current turn context',
     yourNote: 'Your note',
     noProcess: 'Member activity appears here once they start working.',
-    inboxApproval: (count: number) => `${count} approval${count > 1 ? 's' : ''} waiting`,
-    inboxQuestion: (count: number) => `${count} question${count > 1 ? 's' : ''} waiting`,
+    inboxApproval: (count: number) => (count > 1 ? `${count} approvals need you` : `${count} approval needs you`),
+    inboxQuestion: (count: number) => (count > 1 ? `${count} questions need you` : `${count} question needs you`),
     inboxLimit: 'Auto-replies paused',
     inboxFailed: 'Turn failed',
     projectSwitched: 'Project updated',
-    handoffDone: 'Harness switched',
+    handoffDone: 'Now runs with the new choice',
     roomDeleted: 'Chat room deleted',
     roomMissing: 'Chat room not found',
     roomMissingHint: 'It may have been deleted.',
@@ -466,56 +502,62 @@ export const ROOM_COPY = defineCopy(
     attachmentsExcerpt: (count: number) => `[${count} attachments]`,
     replyingTo: (name: string) => `Replying to ${name}`,
     jumpToQuoted: 'Jump to original message',
-    relayedFrom: (name: string) => `Handed over by ${name}`,
-    jumpToRelaySource: 'Jump to the hand-off message',
+    relayedFrom: (name: string) => `Relayed by ${name}`,
+    jumpToRelaySource: 'Jump to the message it took over',
     earlierMessage: 'Earlier message',
     quotedUnavailable: 'Original message not found',
     loadOlder: 'Load earlier messages',
     trimmedHistory: (limit: number) => `A chat room keeps its latest ${limit} messages. Earlier ones are no longer here.`,
     loadingOlder: 'Loading…',
     membersGroup: 'Members',
-    remoteGroup: 'Work computers',
+    remoteGroup: 'Other computers',
     filesGroup: 'Project files',
-    emptyPrompt: 'Send a message to get started, or tap a member below. Mention multiple members to run them in parallel.',
+    emptyPrompt: (line: string) => `Just send a message: ${line}`,
+    emptyPick: '@mention a member to have it answer instead. ',
+    emptySeveral: 'Several @mentions answer in order, or at the same time if you say “simultaneously” or “each”.',
+    waitingRelay: (to: string, from: string) => `${to} will take over from ${from} after its current reply`,
+    waitingPost: (to: string) => `${to} will answer your message after its current reply`,
     mentionPick: 'Mention member, file, or session',
     currentEngine: 'Current',
     thisComputer: 'This computer',
-    remoteComputer: 'Work computer',
-    remoteOffline: 'Work computer offline',
-    remoteConnecting: 'Connecting to work computer…',
-    remoteOfflineAutoHint: 'Work computer is offline; will send automatically when back online',
+    remoteComputer: 'Other computer',
+    remoteOffline: 'Other computer offline',
+    remoteConnecting: 'Connecting to the other computer…',
+    remoteOfflineAutoHint: 'The other computer is offline; will send automatically when back online',
     remoteStopping: 'Stopping…',
-    remoteUnpaired: 'Unpaired work computer',
+    remoteUnpaired: 'Unpaired computer',
     remotePrepared: 'Ready to send',
     remoteUnknown: 'Delivery unconfirmed',
     remoteRunning: 'Running',
-    remoteWaitingApproval: 'Waiting for approval',
+    remoteWaitingApproval: 'Needs your approval',
     remoteCompleted: 'Completed',
     remoteFailed: 'Failed',
     remoteUndelivered: 'Not delivered',
     remoteCancelled: 'Cancelled',
     remoteInterrupted: 'Interrupted',
-    remoteDesktopOnly: 'Send or inspect work computer runs from the desktop app',
-    remoteDispatching: 'Sending to work computer…',
-    remoteSendNow: 'Send to work computer',
+    remoteDesktopOnly: 'Send or inspect runs on other computers from the desktop app',
+    remoteDispatching: 'Sending to the other computer…',
+    remoteSendNow: 'Send to the other computer',
     remoteRefresh: 'Refresh',
     remoteOpenResult: (name: string) => `View on ${name}`,
     remoteOpenApproval: (name: string) => `Approve on ${name}`,
     remoteOpenTurn: (name: string) => `Open on ${name}`,
     remoteOpenProcess: (name: string) => `Inspect on ${name}`,
-    remoteRelayBanner: 'Handed off by local member',
-    syncRemoteRepliesLabel: 'Sync remote replies',
-    syncRemoteRepliesHint: 'Show redacted replies from remote members inline here so local members can continue collaborating.',
-    syncRemoteRepliesOn: 'Remote reply sync enabled',
-    syncRemoteRepliesOff: 'Remote reply sync disabled',
-    openRemoteComputer: 'Open work computer',
+    remoteRelayBanner: 'Relayed by a member on this computer',
+    syncRemoteRepliesLabel: 'Sync replies from other computers',
+    syncRemoteRepliesHint:
+      'Show redacted replies from members on other computers here, so members on this computer can take over from them.',
+    syncRemoteRepliesOn: 'Syncing replies from other computers',
+    syncRemoteRepliesOff: 'No longer syncing replies from other computers',
+    openRemoteComputer: 'Open on the other computer',
     dispatchTitle: (count: number) => `Parallel run · ${count} tasks`,
     dispatchMultiHost: (hosts: number) => `Across ${hosts} computers`,
     dispatchRunningSummary: (running: number, done: number) => `${running} running · ${done} done`,
-    dispatchApprovalSummary: (count: number) => `${count} awaiting approval`,
+    dispatchApprovalSummary: (count: number) => (count > 1 ? `${count} need your approval` : `${count} needs your approval`),
     dispatchDoneSummary: 'All completed',
-    dispatchSynthesize: 'Synthesize',
-    dispatchSynthesizeDraft: (names: string) => `Synthesize the parallel results from ${names} above into conclusions and next steps.`,
+    dispatchSynthesize: 'Summarize results',
+    dispatchSynthesizeDraft: (who: string, names: string) =>
+      `@${who} Summarize the parallel results from ${names} above: conclusions, conflicts and next steps.`,
     deliveryChanges: (files: number) => `Changed ${files} file${files > 1 ? 's' : ''}`,
     viewDiff: 'View diff',
     copy: 'Copy',
@@ -538,7 +580,7 @@ export const ROOM_COPY = defineCopy(
     remoteCustomOnly: 'Only custom Agents on that computer can receive messages',
     remoteNeedsRun: 'Run access is required on that computer',
     remoteRequiresUpdate: 'Update Latch on that computer to send messages to its Agents',
-    remoteNotReady: 'The remote Agent is unavailable',
+    remoteNotReady: 'The Agent on the other computer is unavailable',
     checkCreateLater: 'Check later',
     retryCreateAccess:
       'The original request is saved. Restore run permission and full access in Settings › Devices on this computer, then retry the same request.',
@@ -644,25 +686,92 @@ export function activeSpeakersOf(room: Pick<AgentRoomSummary, 'activeSpeaker' | 
   return room.activeSpeaker ? [room.activeSpeaker] : []
 }
 
-/** Mirrors Host's sticky default responder: continues with the most recent living Agent who spoke in the room. */
+/** Whose engine the composer checks files against: the member that answers by default, or else the first living one. */
 export function defaultRoomResponder(
-  detail: Pick<AgentRoomDetail, 'members' | 'messages'> | undefined,
+  detail: (Pick<AgentRoomDetail, 'members'> & { room: Pick<AgentRoomSummary, 'replies'> }) | undefined,
   agents: readonly CustomAgentSummary[],
 ): CustomAgentSummary | undefined {
-  if (!detail?.members.length) return undefined
-  const memberSet = new Set(detail.members.map(m => m.agentId))
-  for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
-    const author = detail.messages[i]!.author
-    if (author.kind === 'agent' && memberSet.has(author.agentId)) {
-      const hit = agents.find(a => a.id === author.agentId)
-      if (hit) return hit
-    }
-  }
-  for (const member of detail.members) {
-    const hit = agents.find(a => a.id === member.agentId)
-    if (hit) return hit
-  }
-  return undefined
+  const living = (detail?.members ?? []).flatMap(member => agents.find(agent => agent.id === member.agentId) ?? [])
+  const { agentId } = roomRepliesOf(
+    detail?.room.replies,
+    living.map(agent => agent.id),
+  )
+  return living.find(agent => agent.id === agentId) ?? living[0]
+}
+
+/** What happens to a draft that `@`s nobody, by the rule the Host routes with, and the line that says so. */
+export interface RoomDefaultReply {
+  ids: string[]
+  names: string[]
+  line: string
+}
+
+export function roomDefaultReply(
+  replies: AgentRoomReplies | undefined,
+  members: readonly Pick<AgentRoomMember, 'agentId'>[],
+  agents: readonly CustomAgentSummary[],
+): RoomDefaultReply {
+  const byId = new Map(agents.map(agent => [agent.id, agent]))
+  const ids = roomDefaultResponders(
+    replies,
+    members.map(member => member.agentId),
+    id => byId.get(id)?.workComputer === undefined && byId.has(id),
+  )
+  const names = ids.map(id => {
+    const agent = byId.get(id)
+    return agent ? roomMemberLabel(agent, agents) : id
+  })
+  const line = !ids.length
+    ? ROOM_COPY.postOnly
+    : ids.length === 1
+      ? ROOM_COPY.responderOne(names[0]!)
+      : ids.length === members.length
+        ? ROOM_COPY.responderAll
+        : ROOM_COPY.responderParallel(names)
+  return { ids, names, line }
+}
+
+/**
+ * How a draft that `@`s nobody is sent: a Host with the setting routes by it and checks the line that was shown, while
+ * an older one is told whom to start.
+ */
+export function roomDefaultAddress(ids: readonly string[], byRule: boolean): Pick<AgentRoomPost, 'expectedResponders' | 'targetAgentId'> {
+  return byRule ? { expectedResponders: [...ids] } : ids[0] ? { targetAgentId: ids[0] } : {}
+}
+
+export const ROOM_REPLY_OPTIONS: readonly { mode: AgentRoomReplyMode; label: () => string }[] = [
+  { mode: 'one', label: () => ROOM_COPY.repliesOne },
+  { mode: 'all', label: () => ROOM_COPY.repliesAll },
+  { mode: 'mentions', label: () => ROOM_COPY.repliesMentions },
+]
+
+/** Asks one member by name, so sending it starts someone: the default one, or the first here that took part. */
+export function roomSummaryDraft(
+  replies: AgentRoomReplies | undefined,
+  members: readonly Pick<AgentRoomMember, 'agentId'>[],
+  agents: readonly CustomAgentSummary[],
+  participants: readonly { id: string; name: string }[],
+): string {
+  const { agentId } = roomRepliesOf(
+    replies,
+    members.map(member => member.agentId),
+  )
+  const byId = new Map(agents.map(agent => [agent.id, agent]))
+  const who =
+    (agentId ? byId.get(agentId)?.name : undefined)
+    ?? (participants.find(({ id }) => byId.has(id) && !byId.get(id)!.workComputer) ?? participants[0])?.name
+    ?? ''
+  return ROOM_COPY.dispatchSynthesizeDraft(who, participants.map(({ name }) => name).join('、'))
+}
+
+/** One line per member that is still answering and already has something next. */
+export function roomWaitingLines(waiting: AgentRoomSummary['waiting'], nameOf: (agentId: string) => string | undefined): string[] {
+  return (waiting ?? []).flatMap(({ agentId, fromAgentId }) => {
+    const to = nameOf(agentId)
+    const from = fromAgentId ? nameOf(fromAgentId) : undefined
+    if (!to || (fromAgentId && !from)) return []
+    return [from ? ROOM_COPY.waitingRelay(to, from) : ROOM_COPY.waitingPost(to)]
+  })
 }
 
 /** Unified "Needs You" inbox across all non-archived rooms, ordered by urgency then recency. */
@@ -1275,6 +1384,8 @@ export function reconcileRoomDetailWithSnapshot(
       || summary.relayLimit !== detail.room.relayLimit
       || summary.pausedReason !== detail.room.pausedReason
       || summary.notifications !== detail.room.notifications
+      || summary.replies?.mode !== detail.room.replies?.mode
+      || summary.replies?.agentId !== detail.room.replies?.agentId
       || summary.lastMention?.id !== detail.room.lastMention?.id
       || summary.pinnedAt !== detail.room.pinnedAt
       || summary.archived !== detail.room.archived
@@ -1427,7 +1538,7 @@ export function roomRecipients(
 }
 
 /**
- * Pin a text post to the audience shown at send time. Invitations, cross-computer handoffs and explicit
+ * Pin a text post that `@`s members to the audience shown at send time. Invitations, cross-computer handoffs and explicit
  * agent-led handoffs retain their original dispatch protocol. A plan never expands its audience.
  */
 export function roomTextAddress(
@@ -1438,12 +1549,11 @@ export function roomTextAddress(
   agents: readonly Pick<CustomAgentSummary, 'id' | 'workComputer'>[],
   paused: boolean,
   speakingLocalIds: string,
-): Pick<AgentRoomPost, 'plan' | 'postOnly'> | undefined {
+): Pick<AgentRoomPost, 'plan'> | undefined {
   const { mentions, ambiguous, unknown, directs, parallel, pinned } = recipients
-  if (!text.trim() || ambiguous || unknown || directs.length || pinned) return undefined
+  if (!text.trim() || !mentions.length || ambiguous || unknown || directs.length || pinned) return undefined
   const audience = members.map(member => member.agentId)
   const scope = { audience, workspaceId: workspaceId ?? null }
-  if (!mentions.length) return { postOnly: scope }
   if (!mentions.every(id => audience.includes(id) && agents.some(a => a.id === id && !a.workComputer))) return undefined
   // A person who explicitly says “hand off to” asks the first speaker to decide how to involve the next one.
   if (mentions.length > 1 && !parallel) return undefined

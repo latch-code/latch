@@ -9,15 +9,15 @@ import { dispatchDraft, type DispatchDraft } from './dispatchDraft.ts'
 
 const COPY = defineCopy(
   {
-    title: '派发任务',
-    edit: '编辑派发任务',
-    remove: '移除派发任务',
+    title: '派活',
+    edit: '编辑任务',
+    remove: '移除任务',
     cancel: '取消',
     save: '保存修改',
     source: '查看完整指令',
     project: '项目',
     preset: '团队编制',
-    solo: '单个代码会话',
+    solo: '单个任务',
     goal: '任务目标',
     goalHint: '例如，修复登录超时后无法重试的问题',
     acceptance: '验收要求（可选）',
@@ -25,15 +25,15 @@ const COPY = defineCopy(
     criteria: '验收要求',
   },
   {
-    title: 'Dispatch task',
-    edit: 'Edit dispatch task',
-    remove: 'Remove dispatch task',
+    title: 'Dispatch work',
+    edit: 'Edit task',
+    remove: 'Remove task',
     cancel: 'Cancel',
     save: 'Save changes',
     source: 'View full instructions',
     project: 'Project',
     preset: 'Team preset',
-    solo: 'One code session',
+    solo: 'One task',
     goal: 'Goal',
     goalHint: 'For example, fix retry after a login timeout',
     acceptance: 'Acceptance criteria (optional)',
@@ -47,9 +47,11 @@ interface Fields {
   acceptance: string
   setGoal: (value: string) => void
   setAcceptance: (value: string) => void
+  problem?: { goal?: string; acceptance?: string }
+  disabled?: boolean
 }
 
-export function DispatchTaskFields({ goal, acceptance, setGoal, setAcceptance }: Fields) {
+export function DispatchTaskFields({ goal, acceptance, setGoal, setAcceptance, problem, disabled }: Fields) {
   return (
     <>
       <TextAreaField
@@ -59,6 +61,8 @@ export function DispatchTaskFields({ goal, acceptance, setGoal, setAcceptance }:
         value={goal}
         maxLength={TEAM_LIMITS.promptChars}
         placeholder={COPY.goalHint}
+        error={problem?.goal}
+        disabled={disabled}
         onChange={event => setGoal(event.target.value)}
       />
       <TextAreaField
@@ -67,6 +71,8 @@ export function DispatchTaskFields({ goal, acceptance, setGoal, setAcceptance }:
         value={acceptance}
         maxLength={TEAM_LIMITS.acceptanceChars}
         placeholder={COPY.acceptanceHint}
+        error={problem?.acceptance}
+        disabled={disabled}
         onChange={event => setAcceptance(event.target.value)}
       />
     </>

@@ -225,7 +225,7 @@ describe('browser notifications', () => {
     expect(harness.shown[0]).toMatchObject({
       id: 'apr:a2',
       title: '方案待确认',
-      body: '实现方案已就绪，等你确认。',
+      body: '实现方案已就绪，需要你确认。',
       closed: false,
     })
     expect(await controller.get()).toMatchObject({
@@ -442,7 +442,7 @@ describe('browser notifications', () => {
     expect(harness.shown.map(({ title, body }) => ({ title, body }))).toEqual([
       { title: '会话已完成', body: '一个会话已完成。' },
       { title: '会话已完成', body: '一个会话已完成。' },
-      { title: '会话已完成', body: '工作电脑上的委托已完成。' },
+      { title: '会话已完成', body: '其他电脑上的任务已完成。' },
       { title: '会话已完成', body: '一个会话已完成。' },
     ])
   })
@@ -494,12 +494,12 @@ describe('browser notifications', () => {
 describe('notification center model', () => {
   it('words a delegation on a work computer as such and opens its 待办, never a session', () => {
     const remote = { eventId: 'rwa:pst_1:2', kind: 'approval' as const, itemId: 'itm_1' }
-    expect(notificationDescription(remote)).toBe('工作电脑上的委托等你审批，请到那台电脑处理')
-    expect(notificationDescription({ ...remote, eventId: 'rwd:pst_1', kind: 'completed' })).toBe('工作电脑上的委托已完成')
-    expect(notificationDescription({ ...remote, eventId: 'rwf:pst_1', kind: 'failed' })).toBe('工作电脑上的委托执行失败')
+    expect(notificationDescription(remote)).toBe('其他电脑上的任务需要你审批，请到那台电脑处理')
+    expect(notificationDescription({ ...remote, eventId: 'rwd:pst_1', kind: 'completed' })).toBe('其他电脑上的任务已完成')
+    expect(notificationDescription({ ...remote, eventId: 'rwf:pst_1', kind: 'failed' })).toBe('其他电脑上的任务执行失败')
     expect(remoteWorkItemOf(remote)).toBe('itm_1')
     // A session's own row keeps its words and its session.
-    expect(notificationDescription({ ...remote, eventId: 'apr:x', sessionId: 'ses_1' })).toBe('审批等你确认')
+    expect(notificationDescription({ ...remote, eventId: 'apr:x', sessionId: 'ses_1' })).toBe('需要你审批')
     expect(remoteWorkItemOf({ ...remote, sessionId: 'ses_1' })).toBeUndefined()
     expect(remoteWorkItemOf({ eventId: 'rdy:ses_1:r', itemId: 'itm_1' })).toBeUndefined()
   })

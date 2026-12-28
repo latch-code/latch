@@ -41,7 +41,7 @@ const C = defineCopy(
     saved: '已将确认的摘录写入项目。原会话仍由你管理。',
     sent: '提议等待接纳，尚未开始执行。',
     blank: '仅分享愿意带进项目的内容',
-    unavailable: '请连接原电脑后再操作。',
+    unavailable: '请连接原来的电脑后再操作。',
   },
   {
     share: 'Share excerpt with project',

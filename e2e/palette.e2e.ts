@@ -250,7 +250,7 @@ it.skipIf(!MAC_HOST).each([
       expect(await groupNames()).toEqual(['最近会话 · Code', '命令'])
       expect(await palette.locator('section[aria-label="最近会话"] [role="option"]').count()).toBe(3)
       // A request waits, so the way to it is a command at hand.
-      await palette.getByRole('option', { name: '下一个等你处理的请求', exact: true }).waitFor()
+      await palette.getByRole('option', { name: '下一个需要你的请求', exact: true }).waitFor()
       const frame = await palette.locator('.ui-modal-surface').boundingBox()
       expect(frame!.width).toBe(Math.min(560, width - 32))
       expect(frame!.height).toBeLessThanOrEqual(420)
@@ -264,7 +264,7 @@ it.skipIf(!MAC_HOST).each([
       // The project, then the state and time the row's end shows.
       const descriptions = await projectSessions.evaluateAll(rows => rows.map(row => row.getAttribute('aria-description')))
       for (const description of descriptions) expect(description).toMatch(/^面板项目(?: · [^·]+)? · 刚刚$/u)
-      expect(descriptions).toContain('面板项目 · 等你处理 · 刚刚')
+      expect(descriptions).toContain('面板项目 · 需要你 · 刚刚')
       expect(['升级依赖', '补充审批的端到端测试', '修复设置页密钥丢失']).toContain(await selectedRow())
       await shot(page, 'project-sessions')
 

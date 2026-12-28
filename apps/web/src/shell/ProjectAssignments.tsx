@@ -14,7 +14,7 @@ const COPY = defineCopy(
     title: '按分工查看',
     short: '分工',
     help: '按项目任务统计，同一任务可涉及多个角色。',
-    dispatch: '派发',
+    dispatch: '派活',
     execution: '执行',
     unstarted: '尚无执行会话',
     end: '近 7 天结束',

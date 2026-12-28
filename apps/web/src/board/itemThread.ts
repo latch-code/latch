@@ -20,8 +20,8 @@ export const THREAD_COPY = defineCopy(
     unknown: '未确认送达',
     failed: '没有送达',
     waiting: {
-      approval: { status: '等你审批', action: '查看审批' },
-      question: { status: '等你回答', action: '查看问题' },
+      approval: { status: '需要你审批', action: '查看审批' },
+      question: { status: '需要你回答', action: '查看问题' },
     },
   },
   {
@@ -32,8 +32,8 @@ export const THREAD_COPY = defineCopy(
     unknown: 'Delivery unconfirmed',
     failed: 'Not delivered',
     waiting: {
-      approval: { status: 'Waiting for your approval', action: 'View approval' },
-      question: { status: 'Waiting for your answer', action: 'View question' },
+      approval: { status: 'Needs your approval', action: 'View approval' },
+      question: { status: 'Needs your answer', action: 'View question' },
     },
   },
 )

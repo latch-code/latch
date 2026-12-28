@@ -400,7 +400,7 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     await role.click()
     await dialog.locator('.pj-create').waitFor()
     await role.click()
-    const destination = dialog.getByRole('group', { name: '执行电脑和项目' })
+    const destination = dialog.getByRole('group', { name: '电脑和项目' })
     expect(await destination.textContent()).toContain(name)
     expect(await destination.textContent()).toContain('本机')
     await capture(page, '02-picker')
@@ -441,7 +441,7 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     await lens('项目与代码').click()
     await open.waitFor()
     await expect.poll(() => field.inputValue()).toBe(draft)
-    await button(page, '待你处理').click()
+    await button(page, '需要你').click()
     const inbox = page.locator('.work-inbox')
     await inbox.locator('[data-approval-id]').first().waitFor()
     expect(await inbox.locator('.inbox-list button').count()).toBe(1)
@@ -528,7 +528,7 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
       }
       if (compact) {
         const tasks = current.getByRole('button', { name: '任务', exact: true })
-        expect(await tasks.getAttribute('aria-description')).toBe('共 4 项任务，1 项等你处理')
+        expect(await tasks.getAttribute('aria-description')).toBe('共 4 项任务，1 项需要你')
         expect(await tasks.locator('[data-wait]').textContent()).toBe('4')
         await tasks.click()
       } else if (sheet) await button(page, '显示项目面板').click()
@@ -607,7 +607,7 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     await open.click()
     await expect.poll(() => field.inputValue()).toBe(draft)
     const progress = current.getByRole('group', { name: '项目进度' })
-    await progress.getByRole('button', { name: /等你处理/u }).click()
+    await progress.getByRole('button', { name: /需要你/u }).click()
     await current.locator('[data-approval-id]').first().waitFor()
     await button(current, '返回任务').click()
     expect(await field.inputValue()).toBe(draft)
@@ -733,8 +733,8 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
     expect(await scheduled.count()).toBe(0)
     expect((await state()).automations?.some(a => a.projectId === next)).toBe(false)
     await project.click()
-    await button(page, '讨论室').click()
-    await page.getByRole('menuitem', { name: '新建项目讨论室' }).click()
+    await button(page, '聊天室').click()
+    await page.getByRole('menuitem', { name: '新建项目聊天室' }).click()
     const room = page.getByRole('dialog', { name: '新建聊天室' })
     await expect.poll(() => room.getByLabel('关联项目', { exact: true }).inputValue()).toBe(id)
     await room.getByLabel('名称（选填）').fill('项目联调')
@@ -747,7 +747,7 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
     await reachable(crumb)
     await crumb.click()
     await workspace.waitFor()
-    await page.getByRole('button', { name: /^讨论室 · 1$/u }).click()
+    await page.getByRole('button', { name: /^聊天室 · 1$/u }).click()
     await page.getByRole('menuitem', { name: '项目联调', exact: true }).waitFor()
     await page.keyboard.press('Escape')
     await capture(page, '08-back')
@@ -778,7 +778,7 @@ it('advances the inbox only on host settlement and restores the exact project', 
     safe = true
     await button(page, '打开项目 ' + name).click()
     await page.locator('.project-workspace').waitFor()
-    await button(page, '待你处理').click()
+    await button(page, '需要你').click()
     const list = page.locator('.inbox-list button')
     await expect.poll(() => list.count()).toBe(2)
     const preview = page.locator('.inbox-preview')
@@ -797,7 +797,7 @@ it('advances the inbox only on host settlement and restores the exact project', 
       await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
       await expect.poll(() => list.count()).toBe(sessionId === first ? 1 : 0)
     }
-    await page.getByText('暂时没有待处理项', { exact: true }).waitFor()
+    await page.getByText('暂时没有需要你的事项', { exact: true }).waitFor()
     await capture(page, '09-empty')
     await button(page, '返回工作台').click()
     await page.getByRole('region', { name, exact: true }).first().waitFor()
@@ -854,7 +854,7 @@ it('keeps the command palette on the project or inbox instead of exporting the p
     await project.fill(draft)
     await mkdir(output, { recursive: true })
     await inspect(false, 'project')
-    await button(page, '待你处理').click()
+    await button(page, '需要你').click()
     await page.locator('.work-inbox').waitFor()
     await inspect(false, 'inbox')
     await button(page, '返回工作台').click()
@@ -1173,7 +1173,7 @@ it('lets an authorized device review a first message left pending across a resta
     const confirmation = page.getByRole('dialog', { name: /若尚未启动/u })
     await confirmation.getByText(/无法确认时保持原状。只有确认未启动才会放弃原消息/u).waitFor()
     expect(await dialog.count()).toBe(0)
-    const destination = confirmation.getByRole('group', { name: '执行电脑和项目' })
+    const destination = confirmation.getByRole('group', { name: '电脑和项目' })
     expect(await destination.textContent()).toContain(name)
     expect(await destination.textContent()).toContain('本机')
     await reachable(button(confirmation, '核对并处理'))
@@ -2129,7 +2129,7 @@ it('can still require confirmation while the coordinator Harness is offline with
       await button(page, '打开项目 ' + name).click()
       await button(page.locator('.pj-head:visible'), '项目统筹与记忆').click()
       const rules = page.getByRole('dialog', { name: '项目统筹与记忆' })
-      const mode = rules.getByRole('combobox', { name: '派发前确认' })
+      const mode = rules.getByRole('combobox', { name: '派活前确认' })
       const save = button(rules, '保存设置')
       expect(await rules.locator('.pj-person:disabled').filter({ hasText: '研发统筹' }).count()).toBe(1)
       await mode.selectOption('always')
@@ -2173,7 +2173,7 @@ it('shows a relaxed dispatch policy before sending from a narrow project and kee
     await mkdir(output, { recursive: true })
     for (const width of [1440, 1024, 800, 390, 320]) {
       await page.setViewportSize({ width, height: width < 768 ? 740 : 830 })
-      const notice = head.getByText('派发不先问', { exact: true }).filter({ visible: true })
+      const notice = head.getByText('派活不先问', { exact: true }).filter({ visible: true })
       await notice.waitFor()
       expect(await notice.count()).toBe(1)
       expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -2192,10 +2192,10 @@ it('shows a relaxed dispatch policy before sending from a narrow project and kee
     await rules.getByText(/任务内容不同也一样/u).waitFor()
     await rules.press('Escape')
     await rules.waitFor({ state: 'hidden' })
-    await head.getByText('熟活直接派', { exact: true }).filter({ visible: true }).waitFor()
+    await head.getByText('熟活直接做', { exact: true }).filter({ visible: true }).waitFor()
     expect(await input.inputValue()).toBe(draft)
     await mode(2, 'always')
-    await head.getByText('熟活直接派', { exact: true }).filter({ visible: true }).waitFor({ state: 'hidden' })
+    await head.getByText('熟活直接做', { exact: true }).filter({ visible: true }).waitFor({ state: 'hidden' })
     expect(await input.inputValue()).toBe(draft)
     const detail = await owner.json<ProjectCoordinatorDetail>(path)
     expect(detail.milestone).toBe(1)
@@ -2643,7 +2643,7 @@ it('resumes from a complete project visit without hiding pending requests and re
     })
     await home.click()
     await list.locator('.pj-visit').waitFor()
-    await list.getByRole('button', { name: '更新与待处理' }).click()
+    await list.getByRole('button', { name: '更新与需要你' }).click()
     const pending = panel.locator('[data-project-card="' + target + '"] .pj-card-main')
     await pending.waitFor()
     await list
@@ -2718,7 +2718,7 @@ it('confirms a dispatch, follows one background worker and opens the returned it
     const field = page.getByRole('textbox', { name: '发给项目统筹' })
     await field.fill(dispatch)
     await field.press('Enter')
-    const confirm = current.getByRole('button', { name: '确认派发', exact: true })
+    const confirm = current.getByRole('button', { name: '确认派活', exact: true })
     await confirm.waitFor()
     await current.locator('.work-decision').getByText(reviewGoal, { exact: true }).waitFor()
     expect((await snapshot()).handoffs ?? []).toHaveLength(0)
@@ -2752,7 +2752,7 @@ it('confirms a dispatch, follows one background worker and opens the returned it
       }
       await reachable(confirm)
       expect((await confirm.boundingBox())?.height).toBeGreaterThanOrEqual(44)
-      await reachable(button(page, '取消派发'))
+      await reachable(button(page, '取消派活'))
       await reachable(button(page, '停止统筹'))
       await reachable(field)
       await reachable(confirm)
@@ -2794,7 +2794,7 @@ it('confirms a dispatch, follows one background worker and opens the returned it
     const area = current.locator('.pj-panel:visible')
     await button(area, '按分工查看').click()
     const assignments = area.getByRole('region', { name: '按分工查看' })
-    await assignments.getByRole('button', { name: /派发 · 研发统筹/u }).click()
+    await assignments.getByRole('button', { name: /派活 · 研发统筹/u }).click()
     await expect.poll(() => area.locator('.pj-card-main:visible').count()).toBe(1)
     await noHorizontalOverflow(page, area)
     await capture(page, 'dispatch-assigned')
@@ -3626,7 +3626,7 @@ it('leads back with 后退 to the exact place of a project page from every place
     const openTopics = async () => {
       await showSidebarSpace(page, chats)
       await press(button(page.locator('.work-rail'), '更多'))
-      await press(button(page, '全部聊天').filter({ visible: true }))
+      await press(button(page, '全部对话').filter({ visible: true }))
     }
     const ways: Record<string, Way> = {
       session: {
@@ -3640,7 +3640,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         head: page.locator('.agent-room-titlebar-inner'),
         body: agents.locator('.agent-room-body'),
         open: async () => {
-          await press(page.locator('.pj-facets').getByRole('button', { name: /^讨论室/u }))
+          await press(page.locator('.pj-facets').getByRole('button', { name: /^聊天室/u }))
           await press(page.getByRole('menuitem', { name: title }))
         },
         listed: () => listed(chats, nav.getByRole('button', { name: new RegExp('^' + title, 'u') }).first()),
@@ -3676,7 +3676,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         tab: '定时任务',
       },
       topics: {
-        ready: agents.getByRole('heading', { name: '全部聊天', exact: true }),
+        ready: agents.getByRole('heading', { name: '全部对话', exact: true }),
         head: agents.locator('.workbench-sessions-head'),
         body: agents.locator('.workbench-sessions-head + *'),
         open: openTopics,
@@ -3923,7 +3923,7 @@ it('draws a project page where it was left, at its normal place from elsewhere, 
       return new Set(await page.evaluate(() => (window as unknown as { listTops: number[] }).listTops))
     }
     const openRoom = async () => {
-      await facets.getByRole('button', { name: /^讨论室/u }).click()
+      await facets.getByRole('button', { name: /^聊天室/u }).click()
       await page.getByRole('menuitem', { name: title }).click()
       await page.getByRole('heading', { name: title }).waitFor()
     }

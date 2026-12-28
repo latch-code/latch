@@ -40,7 +40,7 @@ export interface ExternalPluginFiles {
 }
 
 export const invalidSource = () =>
-  new AppError(400, 'plugin-external-source-invalid', '请输入 Git 仓库的 HTTPS 或 SSH 地址，或在目标电脑上选择插件文件夹或插件文件。')
+  new AppError(400, 'plugin-external-source-invalid', '请输入 Git 仓库的 HTTPS 或 SSH 地址，或在所选电脑上选择插件文件夹或插件文件。')
 export const invalidContent = () => new AppError(400, 'plugin-external-content-invalid', '来源里的 Latch 目录清单、插件声明或文件无效。')
 export const externalLimit = () => new AppError(413, 'plugin-external-limit', '来源里的目录或插件超过了可读取的大小或数量。')
 const prohibitedPath = () => new AppError(403, 'plugin-external-path', '来源中有受保护的路径或链接。请选择正常的插件目录和文件。')
@@ -228,7 +228,7 @@ export async function resolveLocalSource(input: string, options: ExternalReaderO
   const path = await localPath(input, options)
   const info = await localEntry(path)
   options.check?.()
-  if (!info) throw new AppError(404, 'plugin-external-local-missing', '目标电脑上找不到所选的插件文件或文件夹。')
+  if (!info) throw new AppError(404, 'plugin-external-local-missing', '所选电脑上找不到这个插件文件或文件夹。')
   if (info.isDirectory()) return { kind: 'local-folder' as const, directory: path }
   const bundleName = options.allowPlainJsonBundle ? /\.json$/iu : /(?:^|\.)latch-plugin\.json$/iu
   if (info.isFile() && info.nlink === 1n && !isSecretPathName(basename(path)) && bundleName.test(basename(path)))

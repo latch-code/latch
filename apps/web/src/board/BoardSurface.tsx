@@ -590,7 +590,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
     }),
     [shell],
   )
-  // The first card in 等你处理 whose waiting session (its own, or a 待办's) takes an ordinary request answers it in place.
+  // The first card in 需要你 whose waiting session (its own, or a 待办's) takes an ordinary request answers it in place.
   const waitingOf = (card: BoardCard): TaskSummary | undefined =>
     card.kind === 'session'
       ? card.task
@@ -1077,7 +1077,7 @@ function noteItems(note: string | undefined, edit: () => void, clear: () => void
 }
 
 /**
- * The first card in 等你处理 that waits on an ordinary request answers it in place: R1, and not one the Agent raised
+ * The first card in 需要你 that waits on an ordinary request answers it in place: R1, and not one the Agent raised
  * for itself. Anything else is read in 对话.
  */
 function answerable(task: TaskSummary, approvals: ShellState['snapshot']['approvals']): boolean {

@@ -20,7 +20,6 @@ import {
   ScheduleGlyph,
   Skeleton,
   StatusWord,
-  Tooltip,
   WaitingGlyph,
 } from '@latch-code/ui'
 import { Menu } from '../components/overlays.tsx'
@@ -58,7 +57,8 @@ import { LockedAgents } from './parts.tsx'
 import { addressable, agentsOverview, defaultAddressee, latestPersonalChat, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
 import { needsReview, scheduleOverview, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
-import { agentTemplates, templateAvatar, templateBadges } from './templates.ts'
+import { STARTER_TEMPLATES, TemplatePill } from './TemplatePill.tsx'
+import { agentTemplates } from './templates.ts'
 import { hasOverviewDraft, OverviewDraft } from './OverviewDraft.tsx'
 import { agentWorkbenchData, canSuggestDraft, latestChatReturn } from './workbench.ts'
 import { unreachableWords } from './connection.ts'
@@ -75,27 +75,27 @@ const HOME_COPY = defineCopy(
     yourAgents: '你的 Agent',
     today: '今天',
     actions: '总览操作',
-    approvals: (n: number) => `${formatNumber(n)} 个会话等审批`,
-    questions: (n: number) => `${formatNumber(n)} 个会话等回答`,
+    approvals: (n: number) => `${formatNumber(n)} 个对话需要你审批`,
+    questions: (n: number) => `${formatNumber(n)} 个对话需要你回答`,
     other: (n: number) => `${formatNumber(n)} 项待查看`,
     working: (n: number) => `${formatNumber(n)} 项进行中`,
     partial: '只显示已同步的任务',
     pendingProposals: (count: number) => `${formatNumber(count)} 条待确认提议`,
     pendingReplies: (count: number) => `${formatNumber(count)} 条待审回复`,
     reviewReply: '审阅草稿',
-    pendingReach: (count: number) => `${formatNumber(count)} 条外面来的消息等你决定接不接`,
+    pendingReach: (count: number) => `${formatNumber(count)} 条外面来的消息，需要你确认接不接`,
     reviewInHome: '去主页处理',
     deliveryReady: '交付草稿就绪',
     goDeliver: '去交付',
-    startFailed: '代码会话启动失败',
-    startUnknown: '代码会话结果未知',
-    runningCode: '代码会话运行中',
-    codeTask: '代码会话',
+    startFailed: '任务启动失败',
+    startUnknown: '任务启动结果未知',
+    runningCode: '任务运行中',
+    codeTask: '任务',
     goChat: '去对话',
     checkSchedule: '查看定时记录',
-    needsBadge: (count: number) => `${formatNumber(count)} 项等你`,
+    needsBadge: (count: number) => `${formatNumber(count)} 项需要你`,
     runningBadge: '运行中',
-    remoteWaiting: '等你处理',
+    remoteWaiting: '需要你',
     remoteFailed: '运行失败',
     remoteRunning: '运行中',
   },
@@ -120,10 +120,10 @@ const HOME_COPY = defineCopy(
     reviewInHome: 'Review in Home',
     deliveryReady: 'Delivery draft ready',
     goDeliver: 'Deliver',
-    startFailed: 'Code task failed to start',
-    startUnknown: 'Code task start unknown',
-    runningCode: 'Code task running',
-    codeTask: 'Code task',
+    startFailed: 'Task failed to start',
+    startUnknown: 'Task start unknown',
+    runningCode: 'Task running',
+    codeTask: 'Task',
     goChat: 'Open chat',
     checkSchedule: 'View run history',
     needsBadge: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
@@ -239,9 +239,6 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
   return { attention, delegated, running, results, upcoming, recent, recentAt, orphanReplies }
 }
 
-/** Each starter previews a template. No work is dispatched before the person sends a message. */
-const ONBOARD_TASKS = 5
-
 /** A Host with no Agents: clear onboarding with quick-start role templates and explicit creation. */
 export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connection' | 'openMyAgent' | 'snapshot'> }) {
   const canCreate = shell.access.scopes.has('run')
@@ -252,7 +249,7 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
   const [more, setMore] = useState(false)
   const extraId = useId()
   const firstExtra = useRef<HTMLButtonElement>(null)
-  const visible = more ? templates : templates.slice(0, ONBOARD_TASKS)
+  const visible = more ? templates : templates.slice(0, STARTER_TEMPLATES)
   return (
     <section className="agents-first-task agents-no-agents" aria-labelledby={title} data-empty="agents">
       <div className="agents-onboard-heading">
@@ -280,32 +277,17 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
           </div>
           <div className="agents-onboard-templates" role="group" aria-label={HOME_COPY.onboardTemplates}>
             <ul className="agents-onboard-pills" id={extraId}>
-              {visible.map((template, index) => {
-                const badges = templateBadges(template)
-                const tip = badges.length ? `${template.tagline}（${badges.join(' · ')}）` : template.tagline
-                return (
-                  <li key={template.id}>
-                    <Tooltip content={tip} describe={false}>
-                      <button
-                        type="button"
-                        className="agents-onboard-pill"
-                        ref={index === ONBOARD_TASKS ? firstExtra : undefined}
-                        data-onboard-template={template.id}
-                        disabled={offline}
-                        onClick={() => {
-                          shell.openMyAgent({ id: 'new', template: template.id })
-                        }}>
-                        <AgentAvatar avatar={templateAvatar(template)} size={36} still />
-                        <span className="agents-onboard-example">{template.firstStepLabel}</span>
-                        <span className="agents-onboard-role">{template.name}</span>
-                        <Icon icon={ChevronRightGlyph} size={14} />
-                      </button>
-                    </Tooltip>
-                  </li>
-                )
-              })}
+              {visible.map((template, index) => (
+                <TemplatePill
+                  key={template.id}
+                  template={template}
+                  disabled={offline}
+                  buttonRef={index === STARTER_TEMPLATES ? firstExtra : undefined}
+                  onPick={id => shell.openMyAgent({ id: 'new', template: id })}
+                />
+              ))}
             </ul>
-            {templates.length > ONBOARD_TASKS && (
+            {templates.length > STARTER_TEMPLATES && (
               <Button
                 variant="ghost"
                 className="agents-more-templates"
@@ -318,7 +300,7 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
                   }
                   setMore(!more)
                 }}>
-                {more ? HOME_COPY.fewerTemplates : HOME_COPY.moreTemplates(templates.length - ONBOARD_TASKS)}
+                {more ? HOME_COPY.fewerTemplates : HOME_COPY.moreTemplates(templates.length - STARTER_TEMPLATES)}
               </Button>
             )}
           </div>
@@ -838,7 +820,8 @@ export function AgentsHome({
               <h2>{frozen ?? HOME_COPY.today}</h2>
               {!compact && !frozen && <time>{agentCalendar(now)}</time>}
             </div>
-            {showAgentCards && online && (
+            {/* 新建 Agent is not here: the sidebar, the title row or the rail shows it wherever this header does. */}
+            {showAgentCards && online && (canCreateRoom || shell.catalog?.features?.teamPresets) && (
               <Menu
                 label={HOME_COPY.actions}
                 placement="bottom-end"
@@ -846,7 +829,6 @@ export function AgentsHome({
                   {
                     id: 'overview',
                     items: [
-                      { id: 'agent', label: COPY.newAgent, onSelect: () => shell.openMyAgent({ id: 'new' }) },
                       ...(canCreateRoom ? [{ id: 'room', label: ROOM_COPY.newRoom, onSelect: () => setCreatingRoom(true) }] : []),
                       ...(shell.catalog?.features?.teamPresets
                         ? [{ id: 'teams', label: SHELL_COPY.teamPresets, onSelect: () => shell.openSettings('teams') }]

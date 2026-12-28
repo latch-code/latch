@@ -395,12 +395,12 @@ export class AgentMentions {
     if (sourceAgentId === targetAgentId) throw new AppError(400, 'agent-mention-self', '请选择另一位 Agent。')
     if (input.room) {
       if (sourceAgentId !== undefined || byAgent) {
-        throw new AppError(400, 'invalid-input', '房间上下文仅用于跨电脑群聊投递。')
+        throw new AppError(400, 'invalid-input', '聊天室上下文仅用于跨电脑的聊天室投递。')
       }
       if (input.room.title !== undefined) {
-        if (CTRL_TITLE.test(input.room.title)) throw new AppError(400, 'room-title-invalid', '房间名称包含无效字符。')
+        if (CTRL_TITLE.test(input.room.title)) throw new AppError(400, 'room-title-invalid', '聊天室名称包含无效字符。')
         if (containsSecret(input.room.title) || redactKnownSecrets(input.room.title) !== input.room.title) {
-          throw new AppError(422, 'agent-mention-secret', '房间名称疑似包含凭据，请移除后再发送。')
+          throw new AppError(422, 'agent-mention-secret', '聊天室名称疑似包含凭据，请移除后再发送。')
         }
       }
     }
@@ -645,7 +645,7 @@ export class AgentMentions {
         const safeName = rawName.replace(/[^\p{L}\p{N}_.:/-]/gu, '').slice(0, 36)
         if (safeName) activeTool = safeName
       }
-      const activity = view.status === 'waiting-approval' ? '等待你的确认' : activeTool ? `正在执行 ${activeTool}` : undefined
+      const activity = view.status === 'waiting-approval' ? '需要你确认' : activeTool ? `正在执行 ${activeTool}` : undefined
       if (activity || toolCount > 0) {
         view.live = { ...(activity ? { activity } : {}), ...(toolCount > 0 ? { toolCount } : {}) }
       }
@@ -697,7 +697,7 @@ export class AgentMentions {
       if (draft.records.length - remove.size < MAX_RECORDS && bytes < MAX_TEXT_BYTES) break
     }
     if (bytes >= MAX_TEXT_BYTES)
-      throw new AppError(409, 'agent-mention-capacity', '尚未结束的提及占满了记录，请先处理目标聊天中的进行项或确认结果未知的发送。')
+      throw new AppError(409, 'agent-mention-capacity', '尚未结束的提及占满了记录，请先处理目标对话中的进行项或确认结果未知的发送。')
     draft.records = draft.records.filter(row => !remove.has(row.id))
     return retired
   }

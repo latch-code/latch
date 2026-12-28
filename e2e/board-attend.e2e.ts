@@ -21,7 +21,7 @@ async function shot(page: Page, name: string, width: number, theme: 'light' | 'd
 }
 
 /**
- * Inside a session: opening a failed run takes it out of 等你处理 for every device and keeps 失败; the run-end line's
+ * Inside a session: opening a failed run takes it out of 需要你 for every device and keeps 失败; the run-end line's
  * 已核对 repeats the same request while its result is unknown; the session menu sets 优先级 and 标签; the header names
  * one source. The board's own card (package C) is checked through the second device's snapshot here.
  */

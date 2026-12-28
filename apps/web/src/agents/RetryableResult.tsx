@@ -12,7 +12,7 @@ const COPY = defineCopy(
     run: '立即运行',
     title: '再运行一次？',
     again: '再运行一次',
-    confirm: (name: string) => `上次可能已执行了部分操作，请先核对，避免重复。确认后将按「${name}」当前的设置新开会话。`,
+    confirm: (name: string) => `上次可能已执行了部分操作，请先核对，避免重复。确认后将按「${name}」当前的设置新开对话。`,
     stop: '放弃等待这次运行？',
     detail: '任务可能已经启动。放弃等待不会停止任务，请先核对运行记录。',
     abandon: '放弃等待',

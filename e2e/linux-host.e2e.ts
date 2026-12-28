@@ -281,7 +281,7 @@ require(${JSON.stringify(baseBootstrap)})
           await page.locator('.sidebar').getByRole('button', { name: '添加电脑' }).click()
           await size(1440)
           await settings.getByRole('tab', { name: '设备', exact: true }).click()
-          await settings.getByText('另一台电脑：未开链接入口，可在「设置 › 电脑」经 SSH 连接', { exact: true }).waitFor()
+          await settings.getByText('其他电脑：未开链接入口，可在「设置 › 电脑」经 SSH 连接', { exact: true }).waitFor()
           await settings.locator('[data-open-computers-ssh]').click()
           await settings.getByRole('button', { name: '添加电脑', exact: true }).click()
         } else {

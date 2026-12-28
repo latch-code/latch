@@ -338,7 +338,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await settled(host, approval.sessionId, 'waiting-approval')
       await poll(app)
       await vi.waitFor(async () => expect(await rows(app)).toHaveLength(3))
-      expect((await rows(app))[2]).toEqual({ title: '高风险审批', body: '有一个高风险操作等你确认。' })
+      expect((await rows(app))[2]).toEqual({ title: '高风险审批', body: '有一个高风险操作需要你确认。' })
       await app.evaluate(() => (Reflect.get(globalThis, 'notificationFixture') as MainFixture).items[2]!.emit('click'))
       await page.locator(`[data-task-id="${approval.sessionId}"][aria-current="page"]`).waitFor()
       // Straight to what waits: its tool row is marked and holds focus, not just the session opened at its latest line.
@@ -357,7 +357,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await poll(app)
         expect(await rows(app)).toHaveLength(4)
       })
-      expect((await rows(app))[3]).toEqual({ title: 'Agent 提问', body: '有一个问题等你回答。' })
+      expect((await rows(app))[3]).toEqual({ title: 'Agent 提问', body: '有一个问题需要你回答。' })
       await app.evaluate(() => (Reflect.get(globalThis, 'notificationFixture') as MainFixture).items[3]!.emit('click'))
       await page.locator(`[data-task-id="${question.sessionId}"][aria-current="page"]`).waitFor()
       await page.getByRole('region', { name: 'Harness 提问', exact: true }).getByRole('group', { name: 'Pick one', exact: true }).waitFor()

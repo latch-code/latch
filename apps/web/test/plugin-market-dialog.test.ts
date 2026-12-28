@@ -253,7 +253,7 @@ it('says the Host has not read the catalog on a view-only device, and offers to 
     return answer()
   })
   const viewer = {
-    snapshot: { revision: 0, device: { id: 'viewer' }, hostName: '工作电脑' } as AppSnapshot,
+    snapshot: { revision: 0, device: { id: 'viewer' }, hostName: '办公室 Mac' } as AppSnapshot,
     access: { legacy: false, local: false, admin: false, scopes: new Set(['view'] as const), device: null },
   }
   await render(viewer)
@@ -263,7 +263,7 @@ it('says the Host has not read the catalog on a view-only device, and offers to 
   await act(async () => listed(Response.json({ plugins: [] } satisfies PluginCatalogList)))
   await settle()
   expect(element.querySelectorAll('.plugin-market-card')).toHaveLength(0)
-  expect(element.querySelector('.ui-empty-title')?.textContent).toBe('工作电脑 尚未读取官方目录')
+  expect(element.querySelector('.ui-empty-title')?.textContent).toBe('办公室 Mac 尚未读取官方目录')
   expect(buttons(element, '重试')).toHaveLength(0)
   expect(buttons(element, '检查更新')).toHaveLength(0)
 

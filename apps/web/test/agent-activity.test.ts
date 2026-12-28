@@ -67,7 +67,7 @@ describe('a schedule result card', () => {
     expect(failed).toContain('打开设置 › 模型服务')
     expect(failed).toContain('data-outcome="failed"')
     const removed = card({ result: result({ contentRemoved: true }) })
-    expect(removed).toContain('运行的会话已删除')
+    expect(removed).toContain('运行的对话已删除')
     expect(removed).not.toContain('打开运行')
   })
 
@@ -194,7 +194,7 @@ describe('动态', () => {
     ])
     expect(activityWords(items[0]!)).toEqual({ lead: '定时结果', subject: '早间精选', state: { word: '失败', tone: 'failed' } })
     expect(activityWords(items[1]!)).toEqual({ lead: '记忆 +1' })
-    expect(activityWords(items[2]!)).toEqual({ lead: '提议定时', state: { word: '等你决定', tone: 'warn' } })
+    expect(activityWords(items[2]!)).toEqual({ lead: '提议定时', state: { word: '需要你确认', tone: 'warn' } })
   })
   it('leads each row where it happened', () => {
     expect(activityTarget(items[0]!)).toEqual({ session: 't' })

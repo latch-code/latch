@@ -181,7 +181,7 @@ describe('the bottom bar’s one action', () => {
     })
     expect(footAction({ ...base, tally: { ...base.tally, sent: 2, toReview: 2 } })).toEqual({
       kind: 'deliver',
-      status: { text: '2 条待你复核', running: false },
+      status: { text: '2 条需要你复核', running: false },
     })
     expect(footAction({ ...base, canDeliver: false })).toEqual({ kind: 'none' })
     // A device that reads but cannot write sees no send, and never picks lines to write about.

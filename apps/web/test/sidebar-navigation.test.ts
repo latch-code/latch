@@ -129,15 +129,15 @@ describe('a folded shelf', () => {
   const read: RowStatus = { kind: 'read' }
 
   it('marks the most pressing of its rows and says how many of each are in there', () => {
-    expect(foldSummary([read, running, waiting, running])).toEqual({ mark: 'waiting', words: '1 个等你处理 · 2 个运行中' })
-    expect(foldSummary([failed, waiting])).toEqual({ mark: 'waiting', words: '1 个等你处理 · 1 个失败' })
+    expect(foldSummary([read, running, waiting, running])).toEqual({ mark: 'waiting', words: '1 项需要你 · 2 个运行中' })
+    expect(foldSummary([failed, waiting])).toEqual({ mark: 'waiting', words: '1 项需要你 · 1 个失败' })
     expect(foldSummary([unread, failed])).toEqual({ mark: 'failed', words: '1 个失败 · 1 个有新内容' })
     expect(foldSummary([unread, running, { kind: 'stopping' }])).toEqual({ mark: 'running', words: '2 个运行中 · 1 个有新内容' })
     expect(foldSummary([unread, { kind: 'ended', word: '已停止', unknown: 0, unread: true }])?.mark).toBe('unread')
   })
 
   it('counts results nobody can vouch for as waiting, and draws nothing for rows at rest', () => {
-    expect(foldSummary([{ kind: 'ended', word: '已停止', unknown: 2 }])).toEqual({ mark: 'waiting', words: '1 个等你处理' })
+    expect(foldSummary([{ kind: 'ended', word: '已停止', unknown: 2 }])).toEqual({ mark: 'waiting', words: '1 项需要你' })
     expect(foldSummary([read, { kind: 'frozen' }, { kind: 'ended', word: '已停止', unknown: 0 }])).toBeUndefined()
     expect(foldSummary([])).toBeUndefined()
   })

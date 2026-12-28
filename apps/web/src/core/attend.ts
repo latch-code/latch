@@ -9,7 +9,7 @@ const live = (task: Pick<TaskSummary, 'status'>) => task.status === 'running' ||
 const ABNORMAL_END_REASONS = new Set(['process-exited', 'login-required', 'turn-ended', 'host-stopped'])
 
 /**
- * The settlement to mark opened when this session is shown: its run failed and the Host still holds it in 等你处理.
+ * The settlement to mark opened when this session is shown: its run failed and the Host still holds it in 需要你.
  * The run's failure decides, not the Host's reason: unknown results come first there, and once checked the session
  * would otherwise turn into 「失败」 while it is open.
  */
@@ -21,7 +21,7 @@ export function openedSettle(task: Pick<TaskSummary, 'status' | 'runOutcome' | '
 
 /**
  * Settlement eligible for `POST /tasks/:id/attend { opened: true }` when acknowledging a problem notification:
- * either a failed run held in 等你处理 (`openedSettle`), or an abnormal interruption (`process-exited` / `login-required`
+ * either a failed run held in 需要你 (`openedSettle`), or an abnormal interruption (`process-exited` / `login-required`
  * / `turn-ended` / `host-stopped`) carrying a `board.settle` so its active Host `err:` notification clears across all devices.
  */
 export function problemOpenedSettle(task: Pick<TaskSummary, 'status' | 'runOutcome' | 'runEnd' | 'board'>): string | undefined {
@@ -49,7 +49,7 @@ export function settledOpenedSettle(task: Pick<TaskSummary, 'status' | 'runOutco
   return undefined
 }
 
-/** The Host holds the session in 等你处理 for results nobody can vouch for: 已核对 can name this settlement. */
+/** The Host holds the session in 需要你 for results nobody can vouch for: 已核对 can name this settlement. */
 export function checkSettle(task: Pick<TaskSummary, 'status' | 'board'>): string | undefined {
   return !live(task) && task.board?.reason === 'unknown' ? task.board.settle : undefined
 }
@@ -86,7 +86,7 @@ export function usePageVisible(): boolean {
 
 /**
  * 打开过: while `shown` (the conversation is in view, in a visible tab) a failed run's settlement is marked
- * opened, so it leaves 等你处理 on every device. Once per settlement on this page; a failure is sent again on the next
+ * opened, so it leaves 需要你 on every device. Once per settlement on this page; a failure is sent again on the next
  * open, show or reconnect, never queued offline. A stale settlement is left to the newer one already on its way.
  */
 export function useOpenedMark(summary: TaskSummary | undefined, shown: boolean, online: boolean): void {
@@ -108,7 +108,7 @@ export function useOpenedMark(summary: TaskSummary | undefined, shown: boolean, 
 
 /**
  * 打开过 for Agent Chat Rooms: while `shown` (the room is loaded, focused, and in a visible tab),
- * marks unseen `failed` attention opened on the Host so `等你处理` clears across devices without lifting any relay pause.
+ * marks unseen `failed` attention opened on the Host so `需要你` clears across devices without lifting any relay pause.
  * Ready/mention notifications are attended in one deduplicated place by `useSessionController`.
  */
 export function useRoomOpenedMark(

@@ -266,7 +266,7 @@ describe('a schedule on the page', () => {
   it('names where it works and its input in a line', () => {
     const catalog = { workspaces: [{ id: 'notes', name: 'notes', path: '/w/notes' }] } as never
     expect(scheduleWhere(catalog, { projectId: 'notes' })).toBe('notes')
-    expect(scheduleWhere(catalog, {})).toBe('家')
+    expect(scheduleWhere(catalog, {})).toBe('默认文件夹')
     expect(inputLine('\n  整理本周汇率\n写成一页')).toBe('整理本周汇率')
     expect(inputLine('长'.repeat(80), 10)).toBe(`${'长'.repeat(9)}…`)
   })

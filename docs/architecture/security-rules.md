@@ -1,5 +1,5 @@
 ---
-description: 各功能的安全边界与执行约束：模型网关、我的 Agent 与协作安全边界、模拟器与预览浏览器、受限 Git 与工作树、终端、分片附件、文件快照与编辑、插件原消息回复与对话内单选决定、协作房间、插件设置与托管服务及客户端状态卸载。
+description: 各功能的安全边界与执行约束：模型网关、我的 Agent 与协作安全边界、模拟器与预览浏览器、受限 Git 与工作树、终端、分片附件、文件快照与编辑、插件原消息回复与对话内单选决定、聊天室、插件设置与托管服务及客户端状态卸载。
 sources:
   - apps/host/src/model-gateway.ts
   - apps/host/src/model-gateway
@@ -61,14 +61,14 @@ sources:
 
 ## 我的 Agent 与协作安全边界
 
-**跨会话分享。** 从个人对话发到聊天室时，先显示全室成员与可编辑摘录，发送时再核对项目和受众。`excerptOnly` 对该轮及其接力禁用项目会话枚举、代码会话读取和工作树升级。它限制的是 Latch 提供的上下文与能力，原聊天室可见历史仍在，既有本机插件或外部 Harness 仍是受信任的本机程序。个人对话、原始附件和个人记忆不会随摘录复制到房间。聊天室转待办保留原消息标识，沿用私有范围。追加到现有会话仅编辑草稿，发送前须核对该会话的可见范围。
+**跨会话分享。** 从个人对话发到聊天室时，先显示全室成员与可编辑摘录，发送时再核对项目和受众。`excerptOnly` 对该轮及其接力禁用项目会话枚举、代码会话读取和工作树升级。它限制的是 Latch 提供的上下文与能力，原聊天室可见历史仍在，既有本机插件或外部 Harness 仍是受信任的本机程序。个人对话、原始附件和个人记忆不会随摘录复制到聊天室。聊天室转待办保留原消息标识，沿用私有范围。追加到现有会话仅编辑草稿，发送前须核对该会话的可见范围。
 
-我的 Agent、定时任务、事件叫醒、主动咨询与团队编排的完整机制见 [我的 Agent、事件叫醒与团队协作](agents-and-teams.md)。安全边界遵循四条硬约束：
+我的 Agent、定时任务、按事件自动开始、主动咨询与团队编排的完整机制见 [我的 Agent、按事件自动开始与团队协作](agents-and-teams.md)。安全边界遵循四条硬约束：
 
 1. **完整数据范围隔离。** `/custom-agents…`、`/automations…`、`/agent-deliveries…` 与 `/agent-rooms…` 读写均强制 `dataScope: 'all'`（否则 403 `agent-scope-required` 或按不存在返回 404）；`agentPrivate` 在首轮发往模型前即锁定，分叉、定时与交接单向继承私有属性（只增不减）。原生连接另须持有有效正文窗口，且禁止导入 Agent（403 `agent-import-device`）。
 2. **审计与秘密拦截。** 创建、修改、建家、导出、导入、预热、投递与打开能力开关均先写审计再执行；只撤下授权、只收紧派发方式、停止共享「关于你」、收窄可联系名单或关闭定时保持唤醒的修改，以及只移出聊天室成员、归档、关闭自动回应或关闭回复同步的修改，审计失败时照常执行并附 `x-latch-audit: failed`，夹带其他改动则拒绝；疑似含密钥的记忆、提议、草稿与导入导出在写审计前即以 422 拒绝。**永久删除 Agent 家目录是「删除容忍审计失败」的唯一例外**：`agent.folder.removing` 写不进时必须保留家目录。
 3. **外部内容污染标记（`outsideContent` / `outsideStart`）。** 凡读过会话目录外文件、网络搜索/网页、GitHub、外部会话引用、代码交回结果、PR 跟进反馈、插件入站事件或无人值守运行的回合，一律标记外部内容：后续记忆提议归为外部资料而非用户指令，看板提议标 `external`（「全部开始」跳过），且读过 GitHub 后同轮 `web_fetch` 升级为 R2（ACP 工具网关拒绝）以防经 URL 外带数据。
-4. **无人值守能力上限。** 定时、事件叫醒、插件触发与自动交回送达受 `policy.json` 的 `unattended.maxLevel` 与活跃作保设备约束，内置 Harness 权限最多「先问你」，审批按 `approvalTtlHours` 超时取消，且不开放代码派发、模拟器输入与主动跨 Agent 咨询。
+4. **无人值守能力上限。** 定时、按事件自动开始、插件触发与自动交回送达受 `policy.json` 的 `unattended.maxLevel` 与活跃作保设备约束，内置 Harness 权限最多「先问你」，审批按 `approvalTtlHours` 超时取消，且不开放派活、模拟器输入与主动跨 Agent 咨询。
 
 ### 谁能找它
 
@@ -91,7 +91,7 @@ sources:
 - **页面与网络隔离。** 预览标签（`apps/desktop/src/browser.cjs`）顶层只允许 `http(s)`，子框额外允许 `about:`、`data:`、`blob:`。向其他私有地址的顶层导航须为手动输入或标签里的真实点击，私网子请求仅放行来自同一私有地址的网页（回环名称视作同一台电脑），且严禁触达 Host 入口与模型网关。本机地址仅认 `localhost`、`*.localhost`、`127.0.0.0/8`、`::1` 与 `::ffff:127.x.x.x`（不含 `0.0.0.0` 与 `::`）。网络面板不记请求头、Cookie、正文与查询串。预览分区请求头的 User-Agent 只移除 `Electron/*` 标记，访问 `accounts.google.com` 及其子域时保持原值。不更改系统浏览器或页面的 JavaScript 接口。
 - **分区与窗口。** 普通标签和 Agent 新开的标签使用项目临时分区，退出即清除。只有工作台主窗口的真实手势可新建保留登录的标签。其分区名使用已核验的 Host ID 和项目 ID 的组合摘要。保存登录或单次接受开发证书前，当前桌面提供者经 `host.sock` 核对会话的实际项目，先写 `browser.access` 审计。清数据需要再次确认，先关闭该项目的标签再清两种分区。不会读取外部浏览器的 Cookie 或钥匙串。保留登录的页面可能让获得操作权的 Agent 看到登录后的信息。
 - **网页对话框。** Chromium 的原生对话框与打印保持禁用。只在普通标签的主框架加载打包的 `browser-dialog-preload.cjs`，将三个 DOM 方法的固定入参送到本页专用通道。无应用桥、通用 IPC 或 Node 能力。主进程校验调用方、顶层框架、实际来源及近期操作。等待只阻塞发起页面，45 秒未处理或页面离开即取消。子框架直接请求的模态框仍受浏览器策略限制。工作台确认须有新的用户手势，并复核来源。挂起期间停用截图和选取元素，打开工作台菜单直接隐藏原生视图，避免等待被阻塞的渲染进程。网页提示及回复不进入工具结果。
-- **登录弹窗。** 仅允许刚在可见标签里手动触发的独立窗口请求。每标签最多一个，可访问与发起页同源的回环地址或公开 HTTPS 地址，沿用原项目分区及封锁规则。来源栏仅允许打包的静态文件 `browser-origin.html`，禁用脚本和网络。登录窗口首次提交前不显示，后续主框架导航期间隐藏来源栏和网页。提交后核对实际地址与主框架来源，再显示可换行的完整来源和网页。初始空白页不显示，校验失败或导航超时即关闭。网页不能控制标题栏，不再嵌套开窗。主标签关闭或切换工作电脑时销毁。
+- **登录弹窗。** 仅允许刚在可见标签里手动触发的独立窗口请求。每标签最多一个，可访问与发起页同源的回环地址或公开 HTTPS 地址，沿用原项目分区及封锁规则。来源栏仅允许打包的静态文件 `browser-origin.html`，禁用脚本和网络。登录窗口首次提交前不显示，后续主框架导航期间隐藏来源栏和网页。提交后核对实际地址与主框架来源，再显示可换行的完整来源和网页。初始空白页不显示，校验失败或导航超时即关闭。网页不能控制标题栏，不再嵌套开窗。主标签关闭或切换电脑时销毁。
 - **本机开发证书。** 默认拒绝证书错误。仅手动打开的回环 HTTPS 顶层页、主机名和有效期正确且可验证为自签的证书，可在一分钟内核对 SHA-256 指纹后再以真实手势单次确认。新的非持久分区仅允许原地址 GET 一次及同源子请求，验证原指纹，不能用作 Agent 工具或跨设备填写目标。关闭即清数据。不会修改应用、系统或项目的证书信任设置。
 - **敏感输入。** 隔离世界以弱集合记住密码、隐藏、验证码、银行卡及文字掩码字段。快照中的对应值在页内替换，截图前后分别测量遮挡区域，无法安全测量时拒绝截图。跨源子框架整块遮挡，尚未实现内部元素访问。同源子框架或其祖先带有影响坐标的变换时也整块遮挡。收起小窗或切换后台预设时同步原生视图尺寸，取图前后复核几何信息。截取位图按实测像素、视图尺寸及网页可视区域的缩放和偏移换算，标号避开遮罩，尺寸不符时不返回图片。键盘输入和右键粘贴均检查焦点链，按标签、来源和路径保护 15 分钟，禁止 Agent 读取控制台、网络、查找文字和等待探测。期间 `browser_read` 仅给出控件类型和引用，标签报告省略标题和路径，避免已移除的字段通过普通文字回显。内置 Agent 仅能在当次 R2 确认后请求截图，仍遮挡字段。审批时绑定该标签的来源，标题无法完整展示来源时拒绝截图。等待人交还、派发和取图时复核，换站后原批准失效。网页自行将内容绘制成图像的情况无法全面识别，手动截屏仍须检查草稿。外部网页和本机开发页均须视为不可信内容。
 - **一次性跨设备填写。** 主窗口的操作先绑定顶层文档当前可见、空白、可编辑的登录字段，用户对真实来源和字段类型确认后才登记 90 秒一次性公钥。只允许同会话且有 `view`、`run`、`all` 的配对加密连接。Host 在提供和转交前写 `browser.input` 审计，只记会话、标签、来源摘要与阶段。网页端使用 Web Crypto 的 RSA-OAEP 加密，私钥仅存于目标页的隔离世界。密文经独立的 `host.sock` 响应转交，不走 SSE。若未收到回执，网页端可在授权期内重试原请求。Host 以内存中的设备、授权、请求标识和密文摘要核对，只投递一次，过期即清除。填写前复核地址、文档代次、可见性、焦点、原节点及一次性标识，页面跳转或切换标签取消。解密的字节数组用毕覆盖，输入不进聊天、工具结果或审计详情。页面自身将获得所填内容，浏览器和 JavaScript 字符串的内存清理时点由运行时管理。
@@ -150,18 +150,18 @@ sources:
 无任何有效许可时，全部入口首步即返回（零开销）。开启后（`HostFeatures.pluginDecisions`），仅允许指定已核验发送者在原平台对话内点击回答阻塞式单选题：
 
 - **许可绑定（`deciders`）。** `POST /tasks/:id/source-replies/:replyId/decider` 开启条件与直接回复相同（本机 `host.sock` + `admin` + `approve:elevated` + `all` + `policy.change` 确认），且要求该对话已处于 `direct` 模式、来信含已核验 `reply.sender`、插件当前代已注册决定处理器、授权设备可作保。每对话仅限一位被许可人；插件安装/修订/设置变化、设备缩权失活、切回先审后发或删话题立即使许可失效（记 `plugin.decider.granted` / `revoked`）。
-- **内存转交与严格核验。** `apps/host/src/plugin-decisions.ts` 纯驻内存：仅当阻塞提问为单道 2–6 选项普通 `ask_user`（非代码派发确认）、题面与选项不含凭据、触发本轮的最新待回来信属该被许可发送者且话题未被人从 Latch 接手时，先写 `plugin.decision.offered` 再交插件展示（每题仅一次）。插件调 `decide` 上报时，Host 依次核对插件代次、限速（每安装 30/min、每对话 6/min）、决定与对话归属、发送者摘要、许可未变且未过期、选项合法及会话末尾仍为该轮，先写 `plugin.decision.accepted`（任一步不符写 `refused`），再以授权设备身份走 `Questions.answer` 完整权限校验结算，结算或重启失效后调 `settled`。
-- **永不转交。** 工具/命令审批、权限档位变更、代码派发确认、团队配置、`rule` 确认、多题/多选/自由文本输入及含凭据提问永远只留在 Latch 内处理。
+- **内存转交与严格核验。** `apps/host/src/plugin-decisions.ts` 纯驻内存：仅当阻塞提问为单道 2–6 选项普通 `ask_user`（非派活确认）、题面与选项不含凭据、触发本轮的最新待回来信属该被许可发送者且话题未被人从 Latch 接手时，先写 `plugin.decision.offered` 再交插件展示（每题仅一次）。插件调 `decide` 上报时，Host 依次核对插件代次、限速（每安装 30/min、每对话 6/min）、决定与对话归属、发送者摘要、许可未变且未过期、选项合法及会话末尾仍为该轮，先写 `plugin.decision.accepted`（任一步不符写 `refused`），再以授权设备身份走 `Questions.answer` 完整权限校验结算，结算或重启失效后调 `settled`。
+- **永不转交。** 工具/命令审批、权限档位变更、派活确认、团队配置、`rule` 确认、多题/多选/自由文本输入及含凭据提问永远只留在 Latch 内处理。
 
-## 协作房间
+## 聊天室
 
-多 Agent 协作房间（`apps/host/src/agent-rooms.ts`、`routes/agent-rooms.ts`）状态原子保存在 `agents/rooms/<roomId>.json`（`0700` 目录、`0600` strict 文件），全部接口强制 `dataScope: 'all'` 及 `view`/`run`（原生连接另需有效正文窗口）。
+多 Agent 聊天室（`apps/host/src/agent-rooms.ts`、`routes/agent-rooms.ts`）状态原子保存在 `agents/rooms/<roomId>.json`（`0700` 目录、`0600` strict 文件），全部接口强制 `dataScope: 'all'` 及 `view`/`run`（原生连接另需有效正文窗口）。
 
-- **独立 `roomOf` 支线会话与按需建工作树。** 每位本机成员经 `roomMemberStart` 派生带不可伪造 `TaskSummary.roomOf: { roomId, agentId }` 与 `agentPrivate: true` 的独立支线会话，绝不占用个人 Agent 的 1:1 唯一聊天，也不进 Code 侧栏、看板或全局搜索；按 `lastSeenMessageId` 仅投递增量同伴消息并跳过自身回复。开启 `worktree: true` 时默认先以零开销只读轻量会话启动（Standard 收敛为 `plan` 档），仅当成员输出非代码块内的 `[[LATCH_ENTER_WORKTREE]]` 或调用 R0 工具 `enter_worktree` 时，Host 才回收轻量会话、按成员完整档位建立单仓或多仓独立工作树组并带上下文续跑。删房、移出成员、切项目或换引擎时自动取消并清理孤儿支线与空白工作树。
-- **启动中停止。** 本机成员在派发新会话、接续旧会话或升级工作树前复核本轮是否仍有效。停止时先撤下该成员的活动标记，尚未交给驱动的请求不得继续派发。驱动已接收但会话编号尚未返回时，在房间写入队列外等待启动与孤立会话回收，再向调用方确认。复用旧会话时只补停与原请求和当前运行编号都相符的回合，保留会话历史。补停后仍在运行则返回冲突，允许再次停止。其他成员可继续工作。
-- **寻址、沉默、分层通知与三道护栏。** `parseRoomMentions` 统一判定并行点名与顺序交接；无补充时回复 `[[LATCH_NO_REPLY]]` 归还接力名额且不触发后续交接；`@` 仍在运行成员时暂存内存待其结算后投递（期间有人发言、停止或移出即作废）。通知中心屏蔽所有 `roomOf` 支线的孤立完成/失败提醒，仅透出本机支线阻塞用户的实时审批与提问（目标端派生的 `remote:` `roomOf` 支线不发孤立通知），并由房间级状态机按 `notifications`（`all` / `mentions` / `mute`）输出即时 `@用户`（`room-mention`，`roomMessageMentionsUser` 跳过代码围栏、邮箱与更长成员名）、整轮完成（`room-ready`，仅 `all` 且末条未触发 `@用户`）、接力上限（`room-limit`）与房间级未读失败（`err:room:…`）；`POST /agent-rooms/:id/attend`（支持 `{ opened, messageIds, upToMessageId }`）写入 `seenFailureIds` 与 `seenNotificationIds` 跨设备消除提醒，但不自动解除 `pausedReason: 'error'`。三道护栏：① 自动接力达上限（默认 6 轮，可设 1–12 轮）即置 `pausedReason: 'relay-limit'` 暂停；② R2 审批与提问在房内行内拦截；③ Git 提交、推送与合并仍仅由人手动触发。
-- **跨电脑成员零直连代理派发。** 严守「其他电脑互不相通」：本机 Host 绝不连接远端电脑、不持远端凭据。命中 `workComputer` 成员时，本机 Host 仅先写 `agent.room.posted` 审计并落盘 `status: 'prepared'` 回执，在内部 `remoteDispatch` 冻结脱敏外发正文（≤ 4000 字，剥离会话引用、拒已知凭据）与 `syncReply` 标志（关闭房间 `syncRemoteReplies` 立即永久吊销旧投递同步权）。由桌面端主进程（`apps/desktop/src/room-delegations.cjs`）经目标电脑自己的认证代理调用远端 `POST /agent-deliveries?receipt=reference`（支持 `agentDeliveryRoom` 时传 `room: { id, title }` 在目标机独立 `roomOf` 支线执行），再经仅限本机 `host.sock` 的 `/agent-rooms/:id/messages/:msgId/remote(/live)` 回写进度、取消（`cancel`）以及已完成且双 ID 核验通过的脱敏最终回复（≤ 12,000 字，作为 `outsideContent: true` 呈现；若触发本机/远端 `@` 接力，在同一房间锁内原子核扣 `relayLimit`）。
-- **Code 会话只读打通与群文件。** `list_project_sessions` 与 `inspect_code_session`（R0，结果全脱敏，记 `agent.chat.code-session-inspected` 并标 `outsideContent`）仅开放给个人主聊天人类直发回合、协作房间本机成员人类触发回合，以及显式开启 `canReadProjectSessionsExternally` 后的外部插件回合（后者强制 `externalClamped: true` 仅回状态、分支、改动文件计数与简短摘要，禁透源码与路径细节）。群文件列表只列绑定 `roomId` 的附件原件与按需核验的生成文件，每次预览与下载独立复核权限。
+- **独立 `roomOf` 支线会话与按需建工作树。** 每位本机成员经 `roomMemberStart` 派生带不可伪造 `TaskSummary.roomOf: { roomId, agentId }` 与 `agentPrivate: true` 的独立支线会话，绝不占用个人 Agent 的 1:1 主对话，也不进 Code 侧栏、看板或全局搜索；按 `lastSeenMessageId` 仅投递增量同伴消息并跳过自身回复。开启 `worktree: true` 时默认先以零开销只读轻量会话启动（Standard 收敛为 `plan` 档），仅当成员输出非代码块内的 `[[LATCH_ENTER_WORKTREE]]` 或调用 R0 工具 `enter_worktree` 时，Host 才回收轻量会话、按成员完整档位建立单仓或多仓独立工作树组并带上下文续跑。删房、移出成员、切项目或换引擎时自动取消并清理孤儿支线与空白工作树。
+- **启动中停止。** 本机成员在派发新会话、接续旧会话或升级工作树前复核本轮是否仍有效。停止时先撤下该成员的活动标记，尚未交给驱动的请求不得继续派发。驱动已接收但会话编号尚未返回时，在聊天室写入队列外等待启动与孤立会话回收，再向调用方确认。复用旧会话时只补停与原请求和当前运行编号都相符的回合，保留会话历史。补停后仍在运行则返回冲突，允许再次停止。其他成员可继续工作。
+- **寻址、沉默、分层通知与三道护栏。** `parseRoomMentions` 统一判定并行点名与顺序交接；无补充时回复 `[[LATCH_NO_REPLY]]` 归还接力名额且不触发后续交接；`@` 仍在运行成员时暂存内存待其结算后投递，期间有人发言、停止或移出即作废。没有点名的人类消息从不停下成员，同样暂存到结算后，开始前重新核对发送设备的权限与正文窗口，失效即不启动。通知中心屏蔽所有 `roomOf` 支线的孤立完成/失败提醒，仅透出本机支线阻塞用户的实时审批与提问（目标端派生的 `remote:` `roomOf` 支线不发孤立通知），并由房间级状态机按 `notifications`（`all` / `mentions` / `mute`）输出即时 `@用户`（`room-mention`，`roomMessageMentionsUser` 跳过代码围栏、邮箱与更长成员名）、整轮完成（`room-ready`，仅 `all` 且末条未触发 `@用户`）、接力上限（`room-limit`）与房间级未读失败（`err:room:…`）；`POST /agent-rooms/:id/attend`（支持 `{ opened, messageIds, upToMessageId }`）写入 `seenFailureIds` 与 `seenNotificationIds` 跨设备消除提醒，但不自动解除 `pausedReason: 'error'`。三道护栏：① 自动接力达上限（默认 6 轮，可设 1–12 轮）即置 `pausedReason: 'relay-limit'` 暂停；② R2 审批与提问在房内行内拦截；③ Git 提交、推送与合并仍仅由人手动触发。
+- **跨电脑成员零直连代理派发。** 严守「其他电脑互不相通」：本机 Host 绝不连接其他电脑、不持远端凭据。命中 `workComputer` 成员时，本机 Host 仅先写 `agent.room.posted` 审计并落盘 `status: 'prepared'` 回执，在内部 `remoteDispatch` 冻结脱敏外发正文（≤ 4000 字，剥离会话引用、拒已知凭据）与 `syncReply` 标志（关闭聊天室 `syncRemoteReplies` 立即永久吊销旧投递同步权）。由桌面端主进程（`apps/desktop/src/room-delegations.cjs`）经目标电脑自己的认证代理调用远端 `POST /agent-deliveries?receipt=reference`（支持 `agentDeliveryRoom` 时传 `room: { id, title }` 在目标机独立 `roomOf` 支线执行），再经仅限本机 `host.sock` 的 `/agent-rooms/:id/messages/:msgId/remote(/live)` 回写进度、取消（`cancel`）以及已完成且双 ID 核验通过的脱敏最终回复（≤ 12,000 字，作为 `outsideContent: true` 呈现；若触发本机/远端 `@` 接力，在同一聊天室锁内原子核扣 `relayLimit`）。
+- **Code 会话只读打通与聊天室文件。** `list_project_sessions` 与 `inspect_code_session`（R0，结果全脱敏，记 `agent.chat.code-session-inspected` 并标 `outsideContent`）仅开放给个人主对话人类直发回合、聊天室本机成员人类触发回合，以及显式开启 `canReadProjectSessionsExternally` 后的外部插件回合（后者强制 `externalClamped: true` 仅回状态、分支、改动文件计数与简短摘要，禁透源码与路径细节）。聊天室文件列表只列绑定 `roomId` 的附件原件与按需核验的生成文件，每次预览与下载独立复核权限。
 
 ## 插件设置与托管服务
 

@@ -60,7 +60,8 @@ const formSchema = inputSchema.extend({
     .max(10),
 })
 type Form = z.infer<typeof formSchema>
-const selection = z.strictObject({
+/** What a task card hands back, from an answer to the Agent's card or from the person's own press on it. */
+export const dispatchSelectionSchema = z.strictObject({
   tasks: z.array(
     z.strictObject({
       id: key,
@@ -85,7 +86,7 @@ const selection = z.strictObject({
 })
 export const questionSubmissionSchema = z
   .strictObject({
-    dispatch: selection.optional(),
+    dispatch: dispatchSelectionSchema.optional(),
     decline: z.literal(true).optional(),
     requestId: z.string().uuid(),
     answers: z
@@ -411,14 +412,14 @@ export class Questions {
     const flight: Review & { accepted?: Accepted } = { ...review }
     await this.publish(
       {
-        prompt: review.plan.consultations?.length ? '确认本次分工' : '确认派发代码任务',
+        prompt: review.plan.consultations?.length ? '确认本次分工' : '确认派活',
         questions: [
           {
             id: 'dispatch',
-            label: '确认派发',
+            label: '确认派活',
             options: [
-              { id: 'confirm', label: '确认派发' },
-              { id: 'cancel', label: '取消派发' },
+              { id: 'confirm', label: '确认派活' },
+              { id: 'cancel', label: '取消派活' },
             ],
           },
         ],
@@ -426,7 +427,7 @@ export class Questions {
       { sessionId, signal, callId: `dispatch-${randomUUID()}` },
       flight,
     )
-    if (!flight.accepted) throw new AppError(409, 'question-closed', '本次派发已结束')
+    if (!flight.accepted) throw new AppError(409, 'question-closed', '本次派活已结束')
     return flight.accepted
   }
 
@@ -535,9 +536,9 @@ export class Questions {
         if (!respondent || respondent.device.id !== deviceId) throw new AppError(403, 'question-invalid', '未能确认回答设备')
         const answer = input.answers[0]!
         if (answer.other || answer.optionIds.length !== 1 || (answer.optionIds[0] === 'confirm') !== Boolean(choice))
-          throw new AppError(400, 'question-invalid', '请在派发卡片中核对执行配置')
+          throw new AppError(400, 'question-invalid', '请在派活卡片中核对执行配置')
         if (choice) producer.review.validate(choice, respondent)
-      } else if (choice) throw new AppError(400, 'question-invalid', '这个问题不接受派发配置')
+      } else if (choice) throw new AppError(400, 'question-invalid', '这个问题不接受派活配置')
       await audit()
       await authorize()
       if (producer.signal.aborted) throw new AppError(409, 'question-closed', '本次提问已结束')

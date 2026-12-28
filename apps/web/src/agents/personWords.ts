@@ -19,7 +19,7 @@ export interface PersonWord {
 const running = (words: string): PersonWord => ({ words, tone: 'running' })
 const COPY = defineCopy(
   {
-    waits: '等你点头',
+    waits: '需要你',
     delegates: '在分头做',
     usingServer: (server: string) => `在用 ${server}`,
     browser: '在看网页',
@@ -40,7 +40,7 @@ const COPY = defineCopy(
     unknownMode: 'Latch 不认识这一档，它是这个 Agent 自己的设置。Latch 也不隔离它。',
   },
   {
-    waits: 'Waiting for you',
+    waits: 'Needs you',
     delegates: 'Delegating',
     usingServer: (server: string) => `Using ${server}`,
     browser: 'Browsing',
@@ -112,7 +112,7 @@ export function toolWord(message: Pick<Message, 'tool' | 'toolName' | 'subagent'
 /**
  * The fine word for the conversation's running line, from the session's detail: the latest running tool row says what
  * it does; otherwise the reply streams (在回复), reasoning streams or the model is asked (在想), the Harness starts (在准备),
- * a stop settles (在停下), or it waits on the person (等你点头).
+ * a stop settles (在停下), or it waits on the person (需要你).
  */
 export function personStatus(detail: TaskDetail, opts: LivePhaseOptions): PersonWord {
   const phase = livePhase(detail, opts)

@@ -490,6 +490,12 @@ test('the phone app may export by its scope but never imports: the route refuses
       cancelBatchTask: () => {
         throw new Error('unexpected cancellation')
       },
+      dispatchCard: () => {
+        throw new Error('unexpected dispatch card')
+      },
+      dispatch: () => {
+        throw new Error('unexpected dispatch')
+      },
       mentions: () => {
         throw new Error('unexpected mention')
       },

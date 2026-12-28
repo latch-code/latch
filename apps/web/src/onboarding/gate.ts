@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from 'react'
+import type { AppSnapshot } from '@latch-code/protocol'
+import { listedAgents, readsAgents } from '../agents/model.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { LatchShell } from '../core/shell.ts'
+import type { ShellEntry } from '../shell/routes.ts'
 
 /**
  * What the first-run flow does when the page has what it needs to decide, once per page load:
@@ -34,6 +37,28 @@ export function onboardingGate({
   if (access.legacy || !access.local || !access.admin || !catalogLoaded || done !== false) return 'none'
   if (sessions > 0) return 'record'
   return complete ? 'show' : 'none'
+}
+
+/**
+ * Whether the flow ends with 「第一位 Agent」: this device may create one and read the list, and the Host listed none. A
+ * list the Host withheld (`customAgents` undefined) proves nothing, so the flow then ends on the phone step.
+ */
+export function offersFirstAgent({
+  entries,
+  access,
+  snapshot,
+}: {
+  entries: readonly ShellEntry[]
+  access: Pick<DeviceAccess, 'scopes'>
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'device'>
+}): boolean {
+  return (
+    entries.includes('agents')
+    && access.scopes.has('run')
+    && access.scopes.has('view')
+    && readsAgents(snapshot)
+    && listedAgents(snapshot)?.length === 0
+  )
 }
 
 /** 「重新查看引导」: an open asked for from settings, read by the one layer the shell mounts. */

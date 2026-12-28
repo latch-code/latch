@@ -99,7 +99,7 @@ const COPY = defineCopy(
     retry: '重试',
     attachments: (count: number) => `${count} 个附件`,
     checkDetails: (harness: string) =>
-      `核对会先结束这个会话的 ${harness} 进程，再让它重新打开会话、报告现在的设置；不会再发送一次修改。会话运行中、等你处理或子 Agent 可能还在运行时不核对。`,
+      `核对会先结束这个会话的 ${harness} 进程，再让它重新打开会话、报告现在的设置；不会再发送一次修改。会话运行中、需要你处理或子 Agent 可能还在运行时不核对。`,
   },
   {
     actionUnavailable: 'This action is unavailable here',
@@ -235,6 +235,7 @@ export function Composer({
   answer,
   approvalWaits = false,
   meta,
+  secondary,
   usage,
   drawers,
   stepBack = false,
@@ -387,6 +388,8 @@ export function Composer({
   approvalWaits?: boolean
   /** The footer's right side, before send: 「⋯」. */
   meta?: ReactNode
+  /** What else the written text can become, right beside send: an Agent's 派活. Never what Enter does. */
+  secondary?: ReactNode
   /**
    * The limit of what runs it (a Harness's window, a service's budget), last before the entry and send. On a phone it
    * stands at the end of the line under the input, so it is always in sight and never moves a control of the input.
@@ -1238,6 +1241,7 @@ export function Composer({
               {meta && !dictating && <div className="composer-meta">{meta}</div>}
               {dictating && <CancelDictationButton dictation={dictation} />}
               {showDictation && <ComposerMicrophone key={dictationScope} dictation={dictation} disabled={locked} />}
+              {!dictating && secondary}
               {!dictating && action}
             </div>
           </div>

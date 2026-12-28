@@ -9,16 +9,16 @@ import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
-    title: '家',
-    folder: '默认工作文件夹',
-    purpose: '家是它默认干活的文件夹，不是隔离。选了项目时，那个聊天在项目里做；删除 Agent 时，你选择先导出再删除，或永久删除。',
+    title: '默认文件夹',
+    folder: '没有选项目时在这里做',
+    purpose: '它默认在这个文件夹里干活，文件夹不提供隔离。选了项目时，那条对话在项目里做；删除 Agent 时，你选择先导出再删除，或永久删除。',
     failed: '工作位置无法确认，请同步后重试。',
     pending: '下次发消息时建立',
     refused: '工作文件夹不可用，原文件已保留',
   },
   {
-    title: 'Home',
-    folder: 'Default work folder',
+    title: 'Default folder',
+    folder: 'Used when no project is selected',
     purpose:
       'The Agent works here by default. The folder offers no isolation. Chats with a project run in that project. When you delete the Agent, you choose to export the folder first or delete it for good.',
     failed: 'The work location couldn’t be confirmed. Sync and try again.',

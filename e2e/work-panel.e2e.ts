@@ -245,7 +245,7 @@ describe('the v8 work canvas', () => {
           expect(await liveReply.getAttribute('aria-label')).not.toBeNull()
           expect(await title.locator('.ui-status-word[data-tone="running"]').count()).toBe(0)
           await choose(page, sessions.waiting)
-          await title.locator('.ui-status-word[data-tone="waiting"]', { hasText: '等你处理' }).waitFor()
+          await title.locator('.ui-status-word[data-tone="waiting"]', { hasText: '需要你' }).waitFor()
           await choose(page, sessions.failed)
           await title.locator('.ui-status-word[data-tone="failed"]', { hasText: '失败' }).waitFor()
 

@@ -9,7 +9,7 @@ import '../styles/lazy/agent-project-skills.css'
 const COPY = defineCopy(
   {
     title: '项目技能',
-    detail: '选择这位同事参与过的项目。回放和采用规则只影响该项目的后续派发。',
+    detail: '选择这位同事参与过的项目。回放和采用规则只影响该项目之后派出的任务。',
     choose: '选择项目',
     open: '查看与试用规则',
   },

@@ -73,7 +73,7 @@ const COPY = defineCopy(
     taskProperties: '待办属性',
     viewPost: '查看发言',
     status: '状态',
-    attention: '等你处理',
+    attention: '需要你',
     project: '项目',
     tags: '标签',
     none: '无',

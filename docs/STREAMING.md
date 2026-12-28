@@ -76,9 +76,9 @@ Provider.stream             Standard Runtime             Host                   
 | `refresh` | 设备、配置、Harness 版本检测等全局变化，流刚建立，或本轮有会话详情读取失败 | 重新同步 `/snapshot` 与当前选中的会话 `detail` |
 | `host-state` | Host 即将停止应答（`stopping`、`sleeping`）或睡眠唤醒（`awake`） | 按 `retryAfter` 推迟重连并展示原因横幅，`awake` 后立即重同步 |
 | `app.data`、`app.updated` | 插件页面存储文档或已应用的插件页面更新（仅发有权读取该作用域的连接） | 刷新对应插件页面数据或沙箱资源，见 [APP-PAGES.md](./APP-PAGES.md) |
-| `agent-room.live` | 聊天室本机成员启动、流式生成正文或更新工具进度（按房间 75 ms 节流，仅非原生 `dataScope: 'all'` 流） | 按 `roomId` 原地叠加到已打开房间的内存状态，不触发 `/snapshot` 或房间 HTTP 轮询 |
+| `agent-room.live` | 聊天室本机成员启动、流式生成正文或更新工具进度（按聊天室 75 ms 节流，仅非原生 `dataScope: 'all'` 流） | 按 `roomId` 原地叠加到已打开聊天室的内存状态，不触发 `/snapshot` 或聊天室 HTTP 轮询 |
 
-**列表阶段更新与聊天室实时流。** 网页以 `activity=1` 订阅时，普通 Code 会话的运行阶段变化可携带 `activityUpdate`（涉及私有数据、待办或团队汇总时沿用完整列表同步）；网页仅在连接已同步、完整快照版本不低于 `baseRevision` 且列表仍是同一次 `runId` 时原地更新运行状态、更新时间与用量，不推进原快照版本。聊天室成员流式回应时，Host 向非原生 `all` 连接按 75 ms 合并推送 `agent-room.live`，向原生连接（及 `nativeReplay`）按 260 ms 节流发送附带 `roomLive: { roomId, liveRevision }` 的私有 `tasks-invalidated`（不推进 `listGeneration` 与快照版本，同时屏蔽 `roomOf`/`reviewOf` 支线会话单纯阶段切换的列表失效），原生端仅对当前打开的房间拉取 `?after=` 增量并按修订号单调合并；回合进入审批、完成或失败终态时跳过节流立即结算。
+**列表阶段更新与聊天室实时流。** 网页以 `activity=1` 订阅时，普通 Code 会话的运行阶段变化可携带 `activityUpdate`（涉及私有数据、待办或团队汇总时沿用完整列表同步）；网页仅在连接已同步、完整快照版本不低于 `baseRevision` 且列表仍是同一次 `runId` 时原地更新运行状态、更新时间与用量，不推进原快照版本。聊天室成员流式回应时，Host 向非原生 `all` 连接按 75 ms 合并推送 `agent-room.live`，向原生连接（及 `nativeReplay`）按 260 ms 节流发送附带 `roomLive: { roomId, liveRevision }` 的私有 `tasks-invalidated`（不推进 `listGeneration` 与快照版本，同时屏蔽 `roomOf`/`reviewOf` 支线会话单纯阶段切换的列表失效），原生端仅对当前打开的聊天室拉取 `?after=` 增量并按修订号单调合并；回合进入审批、完成或失败终态时跳过节流立即结算。
 
 **私有会话与外部收件箱。** 私有会话（个人 Agent、通用、接入、定时与 `agentPrivate`）的 `task-state` 与 `tasks-invalidated` 绝不发给 `dataScope !== 'all'` 的设备，连不含 ID 的失效提示也不发送；原生重放同样按读者过滤，`agent-room.live` 在私有定义待确认期间静默。网页侧栏、总览、主页与当前话题共用纯内存私有收件箱，按可见话题、最近入站时间与回复修订刷新；飞书来信在最新一轮正文进入视口后才计已读（本地仅存话题标识与入站时间，不落盘正文预览），设备、权限或 Host 实例变化时立即清空。
 
@@ -197,7 +197,7 @@ Harness 派出的子 Agent 与 Codex 原生团队委派统一收敛在 `Message.
 
 ### Agent 提问与回答
 
-派发确认、工具提问和 Codex 异步问题统一经详情 `questions` 进入输入框上方的 `QuestionDrawer`（区分阻塞式与 `nonBlocking`），提交前持久化 `requestId` 与答案，多设备并发作答只接收一份，异步回答提交时须绑定界面所示的运行轮次或明确开始新一轮。[详见消息、审批与取消](streaming/turns-and-approvals.md#agent-提问与回答)。
+派活确认、工具提问和 Codex 异步问题统一经详情 `questions` 进入输入框上方的 `QuestionDrawer`（区分阻塞式与 `nonBlocking`），提交前持久化 `requestId` 与答案，多设备并发作答只接收一份，异步回答提交时须绑定界面所示的运行轮次或明确开始新一轮。[详见消息、审批与取消](streaming/turns-and-approvals.md#agent-提问与回答)。
 
 ### 时间与用量
 

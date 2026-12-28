@@ -1023,7 +1023,7 @@ describe('who reads a team, and as whom its results go back', () => {
     await allowAll(owner, [secret])
     await teamIn(owner, team.id, 'returned')
     const [text] = await returnsIn(owner, lead)
-    expect(text).toContain('【会变私有】（Beta）：已完成\n交给它的要求：会变私有\n它的会话是私有的，结果没有带回')
+    expect(text).toContain('【会变私有】（Beta）：已完成\n交给它的要求：会变私有\n它的会话是私有的，结果没有附在这里')
     expect(text).not.toContain('allowed')
     expect(text).toContain('echo: echo open')
     const seen = (await snapshotOf(device)).teams?.find(row => row.id === team.id)

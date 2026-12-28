@@ -185,7 +185,7 @@ it('keeps 待办 in 未开始, starts them as one card with their sessions, and 
       method: 'POST',
       body: { requestId: randomUUID(), baseRevision: after.revision, prompt: 'hang 再看一遍登录' },
     })
-    await column(page, '等你处理')
+    await column(page, '需要你')
       .locator(`[data-work-item="${broken.id}"]`)
       .getByText(/^失败/u)
       .first()

@@ -441,7 +441,7 @@ function Pills() {
   return (
     <Section title="状态词、徽标、计数与状态点">
       <Row label="状态词">
-        <StatusWord tone="waiting">等你处理</StatusWord>
+        <StatusWord tone="waiting">需要你</StatusWord>
         <StatusWord tone="running">运行中 1:12</StatusWord>
         <StatusWord tone="failed">失败</StatusWord>
         <StatusWord tone="done">已完成</StatusWord>
@@ -473,9 +473,9 @@ function Pills() {
             定时任务 <Count value={2} tone="strong" />
           </span>
         </Cell>
-        <Cell caption="等你处理">
+        <Cell caption="需要你">
           <span className="gallery-inline">
-            等你处理 <Count value={128} tone="warn" />
+            需要你 <Count value={128} tone="warn" />
           </span>
         </Cell>
       </Row>
@@ -1195,7 +1195,7 @@ function Choices() {
                 label: '我的 Agent',
                 icon: <Icon icon={AgentsSample} size={16} />,
                 badge: <span className="gallery-dot" aria-hidden="true" />,
-                title: '我的 Agent 里有等你处理的会话',
+                title: '我的 Agent 里有对话需要你',
               },
             ]}
           />
@@ -2009,12 +2009,12 @@ function Replay<T>({ before, after, children }: { before: T; after: T; children:
   return <LiveChanges value="gallery">{children(value)}</LiveChanges>
 }
 
-/** A row that shows its waiting count only above zero, as the sidebar's 等你处理 row does. */
+/** A row that shows its waiting count only above zero, as the sidebar's 需要你 row does. */
 function Arrival({ value }: { value: number }) {
   const before = useLivePrevious(value)
   return (
     <span className="gallery-inline">
-      等你处理
+      需要你
       {value > 0 && <Count value={value} tone="warn" from={before} />}
     </span>
   )
@@ -2022,7 +2022,7 @@ function Arrival({ value }: { value: number }) {
 
 const SLOTS: Array<[SlotStatus, string]> = [
   ['running', '运行中'],
-  ['waiting', '等你处理'],
+  ['waiting', '需要你'],
   ['failed', '失败'],
   ['unread', '未读'],
   ['time', '时间'],
@@ -2132,7 +2132,7 @@ function Live() {
         </Cell>
         <Cell caption="计数 +1：新数字淡入">
           <Replay before={2} after={3}>
-            {value => <Count value={value} tone="warn" label={`${value} 项等你处理`} />}
+            {value => <Count value={value} tone="warn" label={`${value} 项需要你`} />}
           </Replay>
         </Cell>
         <Cell caption="首次到达 0 → 1">
@@ -2300,7 +2300,7 @@ export function Gallery() {
     <main className="gallery" aria-label="@latch-code/ui">
       <header className="gallery-header">
         <h1>Latch 界面原语</h1>
-        <p>蓝色只给动作、焦点与勾选，琥珀只表示等你处理，红色只表示真实的失败与风险；状态是一个词，最多带一个图形。</p>
+        <p>蓝色只给动作、焦点与勾选，琥珀只表示需要你，红色只表示真实的失败与风险；状态是一个词，最多带一个图形。</p>
       </header>
       <div className="gallery-grid">
         <Buttons />

@@ -81,7 +81,7 @@ const COPY = defineCopy(
     stopping: '正在停止…',
     subagent: (name: string, status: string) => `子 Agent ${name} ${status}`,
     awaitingSubagents: (count: number) => `等待 ${count} 个子 Agent 返回结果…`,
-    subagentApproval: (what: string) => `等你批准：${what}`,
+    subagentApproval: (what: string) => `需要你审批：${what}`,
     subagentChildRunning: (name: string) => `子 Agent ${name} 运行中`,
     subagentBackground: '后台运行中',
     running: '运行中',
@@ -110,8 +110,8 @@ const COPY = defineCopy(
     signIn: (harness: string) => `${harness} 还没登录 · 登录后重试`,
     turnEnded: (harness: string, uncertain: string) => `${harness} 结束了这一轮${uncertain}`,
     subagentsWorking: (count: number) => `${count} 个子 Agent 运行中`,
-    subagentsWaiting: (count: number) => `${count} 个子 Agent 等你处理`,
-    subagentsMixed: (running: number, waiting: number) => `${running} 个子 Agent 运行中 · ${waiting} 个等你处理`,
+    subagentsWaiting: (count: number) => `${count} 个子 Agent 需要你`,
+    subagentsMixed: (running: number, waiting: number) => `${running} 个子 Agent 运行中 · ${waiting} 个需要你`,
   },
   {
     times: (note: string, count: number) => `${note} · ${count} times`,
@@ -1780,7 +1780,7 @@ export interface RunEndLine {
   /** What was running when it ended, and has no row of its own in the turn: nobody can vouch for these. */
   unknown: string[]
   retry: boolean
-  /** The Host holds the session in 等你处理 for these results: 已核对 takes it out. */
+  /** The Host holds the session in 需要你 for these results: 已核对 takes it out. */
   check: boolean
 }
 

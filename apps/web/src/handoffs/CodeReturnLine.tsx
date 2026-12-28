@@ -7,14 +7,14 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
-    title: '代码会话已交回',
+    title: '任务已交回',
     show: '查看原文',
     hide: '收起原文',
     detail: '由 Latch 自动转交给 Agent，仅作参考。',
     copy: '复制交回原文',
   },
   {
-    title: 'Code session result received',
+    title: 'Task returned',
     show: 'View original',
     hide: 'Hide original',
     detail: 'Forwarded automatically by Latch for the Agent’s reference.',

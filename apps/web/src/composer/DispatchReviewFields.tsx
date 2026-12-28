@@ -25,7 +25,7 @@ const COPY = defineCopy(
     clearAll: '取消全选',
     choose: '请至少选择一项。',
     oneTime: '本次只执行勾选项，不更改已有设置。',
-    openEnded: '本轮可继续追加代码会话，可能持续产生模型用量。',
+    openEnded: '本轮可继续追加任务，可能持续产生模型用量。',
     settings: '执行配置',
     collapse: '收起配置',
     invalid: '配置不可用，请重新选择。',
@@ -33,7 +33,7 @@ const COPY = defineCopy(
     defaultModel: 'Code 默认',
     defaultPermission: '安全默认',
     folder: '直接在项目目录执行',
-    additions: '仅本轮允许追加代码会话',
+    additions: '仅本轮允许追加任务',
     independent: '仅本轮追加与记住配置只能选一项。',
     conditions: '请至少选择一项代码任务，保留原执行配置、独立工作树和交回范围。',
     scope: '同一项目、相同执行配置、独立工作树，交回范围不扩大。追加无需再确认，次数不限，可能持续产生模型用量。可随时撤回。',
@@ -54,7 +54,7 @@ const COPY = defineCopy(
     summary: '自动交回摘要',
     evidence: '自动交回摘要和证据',
     remember: '记住这套执行配置',
-    rememberHint: '下次这位 Agent 派发任务时使用。',
+    rememberHint: '下次这位 Agent 派活时使用。',
   },
   {
     consult: 'Consult Agents',
@@ -77,7 +77,7 @@ const COPY = defineCopy(
     clearAll: 'Clear selection',
     choose: 'Select at least one item.',
     oneTime: 'Only selected items will run. Your saved settings stay the same.',
-    openEnded: 'Additional code sessions can keep using your model quota this turn.',
+    openEnded: 'Additional tasks can keep using your model quota this turn.',
     settings: 'Settings',
     collapse: 'Hide settings',
     invalid: 'Settings unavailable. Choose again.',
@@ -85,7 +85,7 @@ const COPY = defineCopy(
     defaultModel: 'Code default',
     defaultPermission: 'Safe default',
     folder: 'Works directly in the project folder',
-    additions: 'Allow additional code sessions this turn',
+    additions: 'Allow additional tasks this turn',
     independent: 'Choose either additional sessions this turn or saved settings for future tasks.',
     conditions: 'Select a code task and keep its original settings, separate worktree and return scope.',
     scope:
@@ -296,17 +296,19 @@ function TaskSettings({
   index,
   value,
   disabled,
+  folded,
   patch,
 }: {
   review: DispatchReview
   index: number
   value: TaskSelection
   disabled: boolean
+  folded: boolean
   patch: (changes: Partial<TaskSelection>) => void
 }) {
   const task = review.tasks[index]!
   const [open, setOpen] = useState(false)
-  const compact = isDispatchPlan(review) && !task.team && !task.continuation
+  const compact = folded && !task.team && !task.continuation
   const profile = value.roles[0]?.profile
   const harness = compact && profile ? review.catalog.harnesses.find(item => item.id === profile.harnessId) : undefined
   const model = harness?.models.find(item => item.id === profile?.modelId)
@@ -491,11 +493,14 @@ export function DispatchReviewFields({
   review,
   selection,
   disabled,
+  embedded = false,
   onChange,
 }: {
   review: DispatchReview
   selection: DispatchSelection
   disabled: boolean
+  /** Under a form that holds the project and the task itself: only the settings, on one line until opened. */
+  embedded?: boolean
   onChange: (next: DispatchSelection) => void
 }) {
   const plan = isDispatchPlan(review)
@@ -595,32 +600,36 @@ export function DispatchReviewFields({
               className="dispatch-task"
               role="group"
               aria-label={plan ? `${taskName(task.id)} · ${escapeHiddenCharacters(task.project)}` : escapeHiddenCharacters(task.project)}>
-              <div className="dispatch-task-intro">
-                {plan ? (
-                  <Checkbox
-                    label={target}
-                    checked={checked}
-                    disabled={disabled || !!blocked}
-                    onChange={event => toggle(event.target.checked, task.id)}
-                    description={
-                      <>
-                        {!!parents?.length && (blocked ? COPY.blocked(listText(parents)) : COPY.waitsFor(listText(parents)))}
-                        <span className="dispatch-prompt">
-                          <VisibleText text={task.goal} />
-                        </span>
-                      </>
-                    }
-                  />
-                ) : (
-                  <>
-                    <span className="dispatch-task-target">{target}</span>
-                    <p>
-                      <VisibleText text={task.goal} />
-                    </p>
-                  </>
-                )}
-              </div>
-              {checked && <TaskSettings review={review} index={index} value={value} disabled={disabled} patch={patch} />}
+              {!embedded && (
+                <div className="dispatch-task-intro">
+                  {plan ? (
+                    <Checkbox
+                      label={target}
+                      checked={checked}
+                      disabled={disabled || !!blocked}
+                      onChange={event => toggle(event.target.checked, task.id)}
+                      description={
+                        <>
+                          {!!parents?.length && (blocked ? COPY.blocked(listText(parents)) : COPY.waitsFor(listText(parents)))}
+                          <span className="dispatch-prompt">
+                            <VisibleText text={task.goal} />
+                          </span>
+                        </>
+                      }
+                    />
+                  ) : (
+                    <>
+                      <span className="dispatch-task-target">{target}</span>
+                      <p>
+                        <VisibleText text={task.goal} />
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+              {checked && (
+                <TaskSettings review={review} index={index} value={value} disabled={disabled} folded={plan || embedded} patch={patch} />
+              )}
             </div>
           )
         })}

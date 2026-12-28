@@ -29,12 +29,12 @@ export const UPDATE_COPY = defineCopy(
     appOnly: '只重启 Latch 应用，会话不受影响',
     hostChange: '包含 Latch 服务的更新',
     hostChangeDetail:
-      '安装前会等这台 Mac 上运行中、等你处理和结果未知的会话、排队的消息与终端里的命令结束；等待期间不能开始新会话。安装后数据目录不变。',
+      '安装前会等这台 Mac 上运行中、需要你处理和结果未知的会话、排队的消息与终端里的命令结束；等待期间不能开始新会话。安装后数据目录不变。',
     waiting: (count: number) => `等 ${count} 项结束`,
     waitingDetail: (counts: NonNullable<UpdateView['waiting']>) =>
       [
         counts.running && `运行中 ${counts.running}`,
-        counts.waiting && `等你处理 ${counts.waiting}`,
+        counts.waiting && `需要你处理 ${counts.waiting}`,
         counts.unknown && `结果未知 ${counts.unknown}`,
         counts.queued && `排队 ${counts.queued}`,
         counts.terminals && `终端命令 ${counts.terminals}`,

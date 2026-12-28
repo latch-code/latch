@@ -56,9 +56,10 @@ export const SIDEBAR_NAV_ALLOWED: Record<SidebarNavSpace, readonly SidebarNavIte
   code: ['marketplace', 'schedules', 'teams'],
   agents: ['schedules', 'marketplace', 'teams', 'topics'],
 }
+/** Nothing is pinned until a person pins it: every destination starts under 更多. */
 export const DEFAULT_SIDEBAR_NAV: Record<SidebarNavSpace, readonly SidebarNavItemId[]> = {
-  code: ['marketplace'],
-  agents: ['schedules'],
+  code: [],
+  agents: [],
 }
 const APPEARANCE_COPY = defineCopy(
   {

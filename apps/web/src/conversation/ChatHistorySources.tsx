@@ -5,7 +5,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { shownToolOutput } from '../conversation.ts'
 
 const COPY = defineCopy(
-  { sources: (count: number) => `查看 ${formatNumber(count)} 条聊天原文` },
+  { sources: (count: number) => `查看 ${formatNumber(count)} 条对话原文` },
   { sources: (count: number) => plural(count, { one: 'View {n} source message', other: 'View {n} source messages' }) },
 )
 

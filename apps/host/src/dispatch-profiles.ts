@@ -38,7 +38,7 @@ type Model = {
 const permissionLabels = { ask: '先问你', plan: '只看不改', rule: '允许常规编辑' }
 const serviceId = ({ providerId, model }: ModelRef) => JSON.stringify(['service', providerId, model])
 const ownId = (pick?: TeamStartConfig[number]) => JSON.stringify(pick ? ['own', pick.configId, pick.value] : ['own'])
-const unavailable = () => new AppError(409, 'dispatch-profile-unavailable', '派发设置已不可用，请重新选择执行方式、模型和权限。')
+const unavailable = () => new AppError(409, 'dispatch-profile-unavailable', '派活设置已不可用，请重新选择运行方式、模型和权限。')
 const usable = (value: string) => !!value && value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value) && !looksSecret(value)
 const available = (item: SessionConfigOption['options'][number]) => !item.unavailable && usable(item.value)
 // A reported model or thinking option must never be interpretable as a permission override.
@@ -244,7 +244,16 @@ export function buildDispatchProfiles(input: {
     else if (pickedMode && !tier) throw unavailable()
     return profile
   }
-  return { catalog, resolve, fromPreset }
+  /** What every offered choice would start, which its ID and label in the catalogue need not tell. For comparing only. */
+  const starts = () =>
+    Array.from(engines, ([id, { options, modes, initial, fallback }]) => ({
+      id,
+      models: Array.from(options, ([model, item]) => [model, item.service ?? null, item.pick ?? null, thinking(item.options)?.id ?? null]),
+      modes: [...modes],
+      initial: initial?.choice.id ?? null,
+      fallback: fallback ?? null,
+    }))
+  return { catalog, resolve, fromPreset, starts }
 }
 
 function addSpeed(config: TeamStartConfig, role: Role, harnessId: string, options: Options) {

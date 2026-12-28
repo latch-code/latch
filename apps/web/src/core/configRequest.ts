@@ -4,7 +4,7 @@ import { defineCopy } from './i18n.ts'
 
 const COPY = defineCopy(
   {
-    running: '会话正在运行或等你处理，结束后再核对。',
+    running: '会话正在运行或需要你处理，结束后再核对。',
     subagent: '子 Agent 可能还在运行，结束后再核对。',
     different: (harness: string) => `${harness} 现在用的既不是原来的值，也不是所选的值；结果仍未知。`,
     missing: (harness: string) => `没有读到 ${harness} 的设置，稍后再核对。`,

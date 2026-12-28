@@ -45,7 +45,7 @@ export const MENTION_COPY = defineCopy(
     from: (source: string, target: string) => `${source}联系了${target}`,
     open: '查看原对话',
     continue: '继续聊',
-    destination: (name: string) => `前往${name}的聊天`,
+    destination: (name: string) => `前往${name}的对话`,
     approval: '查看待审批操作',
     modes: { 'text-only': '仅回复文字', 'own-permissions': '按自身权限接单' },
     full: '查看完整回复',

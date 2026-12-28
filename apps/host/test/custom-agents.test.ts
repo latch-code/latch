@@ -2,15 +2,23 @@ import { mkdir, mkdtemp, readFile, rename, rm, open, stat, writeFile } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { canonicalJson, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
-import { AGENT_HUES, DEFAULT_MATRIX_ICONS, GENERAL_AGENT_ID, type CustomAgentCreate, type CustomAgentPatch } from '@latch-code/protocol'
+import {
+  AGENT_HUES,
+  DEFAULT_MATRIX_ICONS,
+  GENERAL_AGENT_ID,
+  type CustomAgentCreate,
+  type CustomAgentPatch,
+  type HarnessInfo,
+} from '@latch-code/protocol'
 import { testHarness, writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
 import type { AuditLog } from '../src/audit.ts'
 import {
   avatarFor,
   CustomAgents,
   dispatchPreferencesSchema,
+  FIRST_REPLY_GUIDANCE,
   firstTurnBrief,
   privateInstructions,
   type AgentActor,
@@ -1765,4 +1773,193 @@ test('pinning and unpinning an Agent persists pinnedAt across reloads without mu
     actor,
   )
   expect(unpinned.value.pinnedAt).toBeUndefined()
+})
+
+const POWERS = ['canDispatchCode', 'canConsultAgents', 'canConsultLocalAgents', 'canSearchWeb', 'canUseGitHub'] as const
+const powersOf = (agent: object) => POWERS.filter(key => (agent as Record<string, unknown>)[key] === true)
+const APP = { nativeApp: true }
+
+test('a phone app’s request that names no capability gets the defaults of a blank creation page, within what its Harness can use', async () => {
+  const harnesses: Record<string, HarnessInfo> = {
+    standard: { ...testHarness('standard', { kind: 'builtin' }), skills: 'native' },
+    gateway: { ...testHarness('gateway'), skills: 'server' },
+    plain: testHarness('plain'),
+  }
+  const { store, audit, open: reopen } = await fixture({ harnessInfo: id => harnesses[id] })
+  const make = async (extra: object = {}) => (await store.create({ ...definition(), ...extra } as CustomAgentCreate, actor, APP)).value
+  const blank = await make()
+  expect(powersOf(blank)).toEqual([...POWERS])
+  // Nothing that lets others in, and no repository to read without asking, is ever a default.
+  for (const key of [
+    'useOwnPermissionsForConsultations',
+    'canReadProjectSessionsExternally',
+    'canConsultDeepSeek',
+    'githubRepos',
+    'wakeOn',
+  ])
+    expect(blank).not.toHaveProperty(key)
+  expect(powersOf(await make({ harnessId: 'gateway' }))).toEqual([...POWERS])
+  expect(powersOf(await make({ harnessId: 'plain' }))).toEqual(['canUseGitHub'])
+  expect(powersOf(await make({ mode: 'chat' }))).toEqual([])
+  expect(powersOf(await make({ harnessId: 'not-installed' }))).toEqual([])
+  // An entry for an Agent on another computer has no powers here, and still is not refused for asking for none.
+  const elsewhere = await make({ workComputer: { hostId: 'a'.repeat(52), agentId: 'agt_00000000-0000-4000-8000-000000000000' } })
+  expect(powersOf(elsewhere)).toEqual([])
+
+  // The defaults are a grant like any other: no record, no Agent.
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  const count = store.list().length
+  await expect(make()).rejects.toThrow('audit down')
+  expect(store.list()).toHaveLength(count)
+
+  await store.close()
+  const again = await reopen()
+  stores.push(again)
+  expect(powersOf(again.get(blank.id))).toEqual([...POWERS])
+})
+
+test('a switch left out is off for every caller but a phone app, whatever the Harness can use', async () => {
+  const harnesses: Record<string, HarnessInfo> = {
+    standard: { ...testHarness('standard', { kind: 'builtin' }), skills: 'native' },
+    gateway: { ...testHarness('gateway'), skills: 'server' },
+    plain: testHarness('plain'),
+  }
+  const { store } = await fixture({ harnessInfo: id => harnesses[id] })
+  // A page loaded before this Host was upgraded leaves out each switch the person turned off.
+  for (const extra of [{}, { harnessId: 'gateway' }, { harnessId: 'plain' }, { mode: 'chat' }, { templateId: 'research' }]) {
+    const body = { ...definition(), ...extra } as CustomAgentCreate
+    expect(powersOf((await store.create(body, actor)).value)).toEqual([])
+    expect(powersOf((await store.create({ ...body, requestId: randomUUID() }, actor, { nativeApp: false })).value)).toEqual([])
+  }
+})
+
+describe.each([
+  ['a phone app', true],
+  ['any other caller', false],
+])('from %s', (_name, nativeApp) =>
+  test.each([
+    [{ canDispatchCode: false }, []],
+    [{ canConsultAgents: false }, []],
+    [{ canSearchWeb: false }, []],
+    [{ canUseGitHub: false }, []],
+    [{ canDispatchCode: false, canConsultAgents: false, canSearchWeb: false, canUseGitHub: false }, []],
+    [{ canDispatchCode: true }, ['canDispatchCode']],
+    [{ canSearchWeb: true, canUseGitHub: false }, ['canSearchWeb']],
+    [{ canConsultAgents: true, canConsultLocalAgents: true }, ['canConsultAgents', 'canConsultLocalAgents']],
+    [{ useOwnPermissionsForConsultations: false }, []],
+    [{ canReadProjectSessionsExternally: false }, []],
+    [{ githubRepos: ['octo-org/example'] }, []],
+  ])('a create request that says %o is taken as sent', async (sent, expected) => {
+    const { store } = await fixture()
+    expect(powersOf((await store.create({ ...definition(), ...sent }, actor, { nativeApp })).value)).toEqual(expected)
+  }),
+)
+
+test('the defaults do not change what a retry sends, and a wake event still needs GitHub named with its repository', async () => {
+  const { store } = await fixture()
+  const body = definition()
+  const first = (await store.create(body, actor, APP)).value
+  expect((await store.create({ ...body }, actor, APP)).value.id).toBe(first.id)
+  expect(store.list()).toHaveLength(1)
+  await expect(store.create({ ...definition(), wakeOn: { ciFailed: true } }, actor, APP)).rejects.toMatchObject({
+    code: 'agent-wake-needs-github',
+  })
+})
+
+test('importing a file grants nothing, whatever a new Agent gets', async () => {
+  const { store } = await fixture()
+  const source = (await store.create({ ...definition(), templateId: 'research' }, actor, APP)).value
+  expect(powersOf(source)).toEqual([...POWERS])
+  const { file } = store.exportFile(source.id, [])
+  expect(JSON.stringify(file)).not.toContain('templateId')
+  const copy = (await store.importAgent({ requestId: randomUUID(), file, schedules: 0 }, actor)).value
+  expect(powersOf(copy)).toEqual([])
+  expect(copy).not.toHaveProperty('templateId')
+})
+
+test('an Agent keeps the template it came from through edits and restarts, outside its schedules’ basis', async () => {
+  const { store, dataDir, open: reopen } = await fixture()
+  const plain = (await store.create(definition(), actor)).value
+  expect(plain).not.toHaveProperty('templateId')
+  const agent = (await store.create({ ...definition(), templateId: 'pr-review' }, actor)).value
+  expect(agent.templateId).toBe('pr-review')
+  const edited = (
+    await store.patch(agent.id, { requestId: randomUUID(), baseRevision: agent.revision, description: '只看安全问题' }, actor)
+  ).value
+  expect(edited).toMatchObject({ description: '只看安全问题', templateId: 'pr-review' })
+  // A patch cannot name one, and an ID this Host does not know creates nothing.
+  expect(() =>
+    store.patch(agent.id, { requestId: randomUUID(), baseRevision: edited.revision, templateId: 'research' } as never, actor),
+  ).toThrow()
+  for (const templateId of ['unknown', '', '../research', 'x'.repeat(200)])
+    expect(() => store.create({ ...definition(), templateId } as never, actor)).toThrow()
+  expect(store.list()).toHaveLength(2)
+
+  const hash = store.definitionHash(agent.id)
+  await store.close()
+  const path = join(dataDir, 'agents/custom.json')
+  const disk = JSON.parse(await readFile(path, 'utf8')) as { agents: { id: string; templateId?: string }[] }
+  // A template a later version adds or drops must not make the whole store unreadable.
+  disk.agents.find(item => item.id === agent.id)!.templateId = 'retired-template'
+  await writeFile(path, JSON.stringify(disk))
+  const again = await reopen()
+  stores.push(again)
+  expect(again.get(agent.id).templateId).toBe('retired-template')
+  expect(again.definitionHash(agent.id)).toBe(hash)
+})
+
+test('a first chat is the one the first message started, until another follows it', async () => {
+  const { store } = await fixture()
+  const agent = (await store.create(definition(), actor)).value
+  const first = { deviceId: 'dev_owner', requestId: randomUUID(), hash: 'a'.repeat(64) }
+  expect(store.isFirstChat(agent.id)).toBe(false)
+  await store.reserveChat(agent.id, first, () => {})
+  expect(store.isFirstChat(agent.id)).toBe(true)
+  // A start that never began leaves the Agent as new as it was.
+  await store.settleChat(agent.id, first)
+  const next = { ...first, requestId: randomUUID() }
+  await store.reserveChat(agent.id, next, () => {})
+  expect(store.isFirstChat(agent.id)).toBe(true)
+  await store.settleChat(agent.id, next, 'task-1')
+  expect(store.isFirstChat(agent.id)).toBe(false)
+  expect(store.isFirstChat(agent.id, 'task-1')).toBe(true)
+  expect(store.isFirstChat(agent.id, 'task-2')).toBe(false)
+  // The chat's home moved: the message that finds out starts another one, which is nobody's first.
+  await store.reserveChat(agent.id, { ...first, requestId: randomUUID() }, () => {}, { sessionId: 'task-1', actor: actor.actor })
+  expect(store.isFirstChat(agent.id)).toBe(false)
+  expect(store.isFirstChat('agt_00000000-0000-4000-8000-000000000000')).toBe(false)
+})
+
+test('the first-reply guidance says whose words it is, stands apart from the person’s, and is absent unless asked for', () => {
+  const brief = {
+    identity: true,
+    agentName: '小助',
+    engineName: 'Codex',
+    instructions: 'OWNER INSTRUCTIONS',
+    memories: [
+      { id: 'mem_1', content: 'OWN MEMORY', revision: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+      {
+        id: 'mem_2',
+        content: 'IMPORTED MEMORY',
+        revision: 1,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        imported: { origin: 'user' as const, external: true, savedAt: '2026-01-01T00:00:00.000Z' },
+      },
+    ],
+    skillNames: [],
+  }
+  expect(FIRST_REPLY_GUIDANCE).toContain('由 Latch 添加，不是用户说的话')
+  expect(FIRST_REPLY_GUIDANCE).toContain('只用于你给用户的第一条回复，之后不再适用')
+  expect(FIRST_REPLY_GUIDANCE).toContain('权限、审批和确认的规则都不变')
+  const system = privateInstructions({ ...brief, firstReply: true })
+  // After the owner's instructions and before the memories: never under a heading that says whose words those are.
+  const order = ['OWNER INSTRUCTIONS', FIRST_REPLY_GUIDANCE, 'OWN MEMORY', 'IMPORTED MEMORY'].map(text => system.indexOf(text))
+  expect(order.every(at => at >= 0)).toBe(true)
+  expect(order).toEqual(order.toSorted((a, b) => a - b))
+  const { segments } = firstTurnBrief({ ...brief, firstReply: true })!
+  expect(segments.filter(segment => segment.text === FIRST_REPLY_GUIDANCE)).toEqual([{ source: 'latch', text: FIRST_REPLY_GUIDANCE }])
+  expect(segments.at(-1)).toEqual({ source: 'material', text: 'IMPORTED MEMORY' })
+  expect(privateInstructions(brief)).not.toContain('第一次回复的指引')
+  expect(JSON.stringify(firstTurnBrief(brief))).not.toContain('第一次回复的指引')
 })

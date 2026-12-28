@@ -617,7 +617,7 @@ describe('approval cards', () => {
     expect(deep).toContain('<span class="approval-path-folder">apps/<wbr/>web/</span><wbr/>')
     expect(titleOf(deep)).toBe('写入文件 apps/web/notes.md')
     // No word of waiting stands in for the title, and the tool's ID and 查看改动 sit on the line under it.
-    expect(html).not.toMatch(/等你处理|需要你允许/u)
+    expect(html).not.toMatch(/需要你/u)
     expect(html).toMatch(
       /<div class="approval-meta"><code class="tool-card-name">write_file<\/code><button[^>]*class="ui-button approval-see"[^>]*>查看改动<\/button>/u,
     )
@@ -994,6 +994,16 @@ describe('composer', () => {
     expect(empty).not.toMatch(/<button[^>]*aria-label="发送"[^>]*disabled=""/u)
   })
 
+  it('puts what else the text can become right before send, and Enter stays with send', () => {
+    const html = renderToStaticMarkup(createElement(Composer, { ...base, secondary: createElement('button', { type: 'button' }, '派活') }))
+    const send = html.indexOf('aria-label="发送"')
+    expect(html.indexOf('派活')).toBeGreaterThan(0)
+    expect(html.slice(html.indexOf('派活'), send).match(/<button/gu)).toHaveLength(1)
+    expect(html.match(/type="submit"/gu)?.length ?? 0).toBe(
+      renderToStaticMarkup(createElement(Composer, base)).match(/type="submit"/gu)?.length ?? 0,
+    )
+  })
+
   it('keeps an oversized prompt editable and counts the source of a folded reference before sending', () => {
     const boundary = '😀'.repeat(8000)
     const render = (draft: string) => renderToStaticMarkup(createElement(Composer, { ...base, draft }))
@@ -1195,12 +1205,12 @@ describe('QuestionDrawer', () => {
       id: 'review',
       toolCallId: 'start',
       state: 'pending',
-      prompt: '确认派发',
+      prompt: '确认派活',
       dispatch: review,
       questions: [
         {
           id: 'dispatch',
-          label: '确认派发',
+          label: '确认派活',
           multiple: false,
           options: [
             { id: 'confirm', label: '确认' },
@@ -1244,7 +1254,7 @@ describe('QuestionDrawer', () => {
     expect(html).toContain('自动交回摘要')
     expect(html).not.toContain('摘要和证据')
     expect(html).toContain('记住这套执行配置')
-    expect(html).toContain('取消派发')
+    expect(html).toContain('取消派活')
     expect(html).not.toContain('question-option')
     expect(html).not.toContain('aria-keyshortcuts')
     const selection = initialDispatchSelection(review)
@@ -1253,10 +1263,10 @@ describe('QuestionDrawer', () => {
     expect(answer).toEqual({ answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }], dispatch: selection })
     expect(dispatchAnswer(selection, 'cancel')).toEqual({ answers: [{ questionId: 'dispatch', optionIds: ['cancel'] }] })
     const retry = dispatchMarkup(review, { dispatch: selection, pending: { requestId: 'first', ...answer } })
-    expect(retry).toContain('重试确认派发')
-    expect(retry).not.toContain('取消派发')
+    expect(retry).toContain('重试确认派活')
+    expect(retry).not.toContain('取消派活')
     expect(dispatchMarkup(review, {}, false)).toContain('此设备没有回答权限')
-    expect(dispatchMarkup(review, {}, false)).not.toContain('取消派发')
+    expect(dispatchMarkup(review, {}, false)).not.toContain('取消派活')
   })
 
   function collaborationReview(): DispatchReview {
@@ -1325,8 +1335,8 @@ describe('QuestionDrawer', () => {
     expect(canConfirmDispatch(review, { ...initial, allowAdditions: true })).toBe(false)
     const html = dispatchMarkup(review)
     expect(html).toContain('确认 2 项')
-    expect(html).not.toContain('继续原代码会话')
-    expect(html).not.toContain('仅本轮允许追加代码会话')
+    expect(html).not.toContain('继续原任务')
+    expect(html).not.toContain('仅本轮允许追加任务')
     const empty = selectDispatchItems(review, initial, false)
     expect(matchesDispatch(review, empty)).toBe(true)
     expect(canConfirmDispatch(review, empty)).toBe(false)
@@ -1342,7 +1352,7 @@ describe('QuestionDrawer', () => {
     expect(dispatchMarkup(review, { dispatch: selected })).toContain('确认 6 项并允许追加')
     const pending = { requestId: 'first', ...dispatchAnswer(selected, 'confirm') }
     const retry = dispatchMarkup(review, { dispatch: selected, pending })
-    expect(retry).toContain('重试确认派发')
+    expect(retry).toContain('重试确认派活')
     expect(retry).toContain('可能持续产生模型用量')
     expect(JSON.parse(storedQuestionDraft({ step: 0, answers: [], other: [], dispatch: selected, pending }))).toMatchObject({ pending })
     const first = selected.tasks[0]!
@@ -1434,7 +1444,7 @@ describe('QuestionDrawer', () => {
     selection.tasks[0]!.returnScope = 'none'
     expect(canConfirmDispatch(review, selection)).toBe(true)
     const html = dispatchMarkup(review)
-    expect(html).toContain('继续原代码会话')
+    expect(html).toContain('继续原任务')
     expect(html).toContain('项目里的改动直接做')
     expect(html).toContain('自动交回摘要')
     expect(html).not.toContain('<select')
@@ -1445,7 +1455,7 @@ describe('QuestionDrawer', () => {
 
   it('allows edits after a definite dispatch refusal, never on an uncertain write or receipt conflict', () => {
     setLocale('zh-CN')
-    expect(dispatchRefusal(new ApiError(409, 'dispatch-stale', ''))?.()).toContain('取消派发')
+    expect(dispatchRefusal(new ApiError(409, 'dispatch-stale', ''))?.()).toContain('取消派活')
     expect(dispatchRefusal(new ApiError(400, 'dispatch-selection-invalid', ''))?.()).toContain('调整')
     expect(dispatchRefusal(new ApiError(409, 'dispatch-profile-unavailable', ''))?.()).toContain('调整')
     expect(dispatchRefusal(new ApiError(403, 'scope-required', ''))?.()).toContain('权限')

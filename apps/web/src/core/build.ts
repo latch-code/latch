@@ -11,7 +11,7 @@ const COPY = defineCopy(
     restart: (computer: string) =>
       `在 ${computer} 上重启 Latch 服务。仅当「关于」提示开发组件签名已变，才需在停机后运行 ${LATCH_COMMAND} presence repin。`,
     restartHeadless: (computer: string) => `在 ${computer} 上运行 ${LATCH_COMMAND} host restart（或停止 Latch 服务后重新启动）。`,
-    restartRemote: '点「重启远端 Latch」。有会话在运行、等你处理或终端在跑命令时，会先提示确认。',
+    restartRemote: '点「重启远端 Latch」。有会话在运行、需要你处理或终端在跑命令时，会先提示确认。',
     restartHere: '请先关闭终端，等会话、审批和其他操作完成，再点「重启 Latch」。',
     checking: '正在检查更新…',
     version: (version: string) => `Latch ${version} 可更新`,

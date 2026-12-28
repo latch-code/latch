@@ -545,7 +545,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         })
         await lookAtB()
         const waitingTitle = (await hostB.bridge.detail(waitingId)).summary.title
-        expect(await shown()).toEqual([{ title: `${bName} · ${waitingTitle}`, body: '有一个请求等你处理。' }])
+        expect(await shown()).toEqual([{ title: `${bName} · ${waitingTitle}`, body: '有一个请求需要你处理。' }])
         await lookAtB()
         expect(await shown()).toHaveLength(1)
         expect(await app.evaluate(({ app: electronApp }) => electronApp.dock?.getBadge())).toBe('1')
@@ -557,7 +557,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         )
         expect(bLists.computers.every(item => item.waiting === undefined && item.running === undefined)).toBe(true)
 
-        // This Mac's window: B's session under 等你处理 › 其他电脑, with B's name; the computer menu lists both.
+        // This Mac's window: B's session under 需要你 › 其他电脑, with B's name; the computer menu lists both.
         await app.evaluate(({ BrowserWindow }) => {
           const window = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('latch://app/'))!
           window.show()

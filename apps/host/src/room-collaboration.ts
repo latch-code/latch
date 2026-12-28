@@ -82,7 +82,7 @@ function sameAudience(plan: Pick<AgentRoomPlan, 'audience' | 'workspaceId'>, roo
 }
 
 export function validateRoomAudience(plan: Pick<AgentRoomPlan, 'audience' | 'workspaceId'>, room: Room | undefined): asserts room is Room {
-  if (!room || !sameAudience(plan, room)) throw new AppError(409, 'project-room-changed', '讨论室的项目或成员已变化，请重新打开后核对。')
+  if (!room || !sameAudience(plan, room)) throw new AppError(409, 'project-room-changed', '聊天室的项目或成员已变化，请重新打开后核对。')
 }
 
 export function validateRoomPlan(

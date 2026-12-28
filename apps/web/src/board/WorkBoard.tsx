@@ -42,7 +42,7 @@ const COPY = defineCopy(
   },
 )
 
-/** The column's count: the whole column, or 「shown / whole」 while a filter narrows it. Amber only for 等你处理. */
+/** The column's count: the whole column, or 「shown / whole」 while a filter narrows it. Amber only for 需要你. */
 function ColumnCount({ column, filtered }: { column: BoardColumn; filtered: boolean }) {
   const tone = column.group === 'attention' && column.total > 0 ? 'warn' : 'neutral'
   if (!filtered) return <Count value={column.total} tone={tone} label={COPY.count(column.total)} />

@@ -5,7 +5,7 @@ import { SessionRowGlyph, statusLabel } from '../components/SessionStatus.tsx'
 import { useFoldedShelves } from '../components/TeamFold.tsx'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { runningHarness } from '../composerChoice.ts'
-import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { projectName } from '../projects.tsx'
 import { rowStatus, type RowStatus } from '../sessions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -19,26 +19,26 @@ const LIMIT = 3
 const COPY = defineCopy(
   {
     tasks: '活跃任务',
-    allWaiting: '全部待处理',
-    needs: (n: number) => `${formatNumber(n)} 项待处理`,
+    allWaiting: '全部需要你的任务',
+    needs: (n: number) => `${formatNumber(n)} 项需要你`,
     review: '待审批',
     answer: '待回答',
-    team: '团队待处理',
+    team: '团队需要你',
     draft: '待交付',
-    carry: '待带回对话',
-    all: '查看全部代码会话',
+    carry: '待交回',
+    all: '查看全部任务',
     last: '上次状态',
   },
   {
     tasks: 'Active tasks',
-    allWaiting: 'All need review',
-    needs: (n: number) => `${formatNumber(n)} to review`,
+    allWaiting: 'All that need you',
+    needs: (n: number) => plural(n, { one: '{n} needs you', other: '{n} need you' }),
     review: 'Approval',
     answer: 'Question',
     team: 'Team needs you',
     draft: 'Ready to deliver',
     carry: 'Pending return',
-    all: 'All code chats',
+    all: 'All tasks',
     last: 'Last known',
   },
 )

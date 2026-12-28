@@ -716,7 +716,7 @@ describe('session panel', () => {
   const now = () => new Date(Date.now()).toISOString()
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
   const base = { updatedAt: ago(3_600_000), harnessId: 'standard', mode: 'agent' as const }
-  // As the Host places them (cae787a4): the window title counts the sessions in its 等你处理.
+  // As the Host places them (cae787a4): the window title counts the sessions in its 需要你.
   const attention = (reason: string) => ({ group: 'attention', reason, card: true })
   const tasks = () => [
     { ...base, id: 'read', title: '已读会话', status: 'idle', branch: 'main' },
@@ -806,7 +806,7 @@ describe('session panel', () => {
 
   // The 总览 home's request list went in cae787a4 (看板 shows the Host's groups now, board.e2e); the rows keep what waits.
   it('keeps what waits on the rows while keeping every session in the project tree', async () => {
-    // The tab counts the Host's 等你处理: the approval, the failure and the unknown results.
+    // The tab counts the Host's 需要你: the approval, the failure and the unknown results.
     expect(await page.title()).toBe('(3) Latch')
     expect(await row('forced').locator('.session-item-main').ariaSnapshot()).toContain('2 条结果未知')
     expect(await row('failed').locator('.session-row-glyph').getAttribute('data-tone')).toBe('failed')
@@ -905,7 +905,7 @@ describe('session panel', () => {
     // Folded, the count carries the most pressing mark of what it hides, and the name's hover says what is in there.
     expect(await shelf.locator('.shelf-mark').getAttribute('data-state')).toBe('waiting')
     await page.mouse.move(720, 450)
-    expect(await tooltipText(page, toggle)).toMatch(/^2 个等你处理 · 1 个失败 · 3 个运行中/u)
+    expect(await tooltipText(page, toggle)).toMatch(/^2 项需要你 · 1 个失败 · 3 个运行中/u)
     await page.reload()
     await connected(page)
     await expect.poll(() => shelf.locator('.shelf-toggle').getAttribute('aria-expanded')).toBe('false')

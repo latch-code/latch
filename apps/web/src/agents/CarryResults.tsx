@@ -12,10 +12,10 @@ import { useLasting } from '../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
-    untitled: '未命名聊天',
+    untitled: '未命名对话',
     attach: '带入',
-    noTopics: '还没有聊天',
-    previousTopics: '之前的聊天',
+    noTopics: '还没有对话',
+    previousTopics: '之前的对话',
     scheduled: '定时',
     loading: '正在读取',
     lastReply: '最后的回复',

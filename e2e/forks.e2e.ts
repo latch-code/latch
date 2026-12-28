@@ -131,7 +131,7 @@ describe('conversation forks', () => {
       const forkRow = popover.locator('.harness-fork')
       await page.getByRole('button', { name: 'Harness：Qwen Code', exact: true }).click()
       // The lock is the chip's tooltip; the fork row is its word alone.
-      expect(await page.getByRole('tooltip', { includeHidden: true }).filter({ hasText: '开始后不能换 Harness' }).count()).toBe(1)
+      expect(await page.getByRole('tooltip', { includeHidden: true }).filter({ hasText: '开始后不能更换运行方式' }).count()).toBe(1)
       await forkRow.getByText('分叉', { exact: true }).waitFor()
       expect(await forkRow.getAttribute('aria-disabled')).toBeNull()
       await forkRow.click()

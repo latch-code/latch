@@ -115,7 +115,7 @@ import { SessionReviews } from './session-reviews.ts'
 import { AgentRoomStore, ROOM_ENTER_WORKTREE_TOOL } from './agent-rooms.ts'
 import { AgentChatPreviews } from './agent-chat-preview.ts'
 import { computerDirectory } from './computer-directory.ts'
-import { withChatHistory, AgentPlans, canPropose } from './agent-plans.ts'
+import { withChatHistory, AgentPlans, canPropose, FIRST_REPLY_TRIES, firstReplyPending } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
 import { agentDigest } from './agent-digest.ts'
 import { resultContent, sessionOwner as taskOwner } from './agent-activity.ts'
@@ -153,6 +153,7 @@ import {
   type BuiltinMode,
   GENERAL_AGENT_ID,
   consultationScope,
+  supportsDelegation,
   type AgentConsultationMode,
   outsideMemory,
   BOARD_SETTLE_CHARS,
@@ -202,7 +203,16 @@ import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor, ty
 import { Questions } from './questions.ts'
 import { ASYNC_QUESTION, targetChanged } from './async-questions.ts'
 import { buildDispatchProfiles } from './dispatch-profiles.ts'
-import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch } from './agent-dispatch.ts'
+import {
+  checkSelection,
+  DispatchConfirmations,
+  initialSelection,
+  personDispatchInput,
+  personDispatchProject,
+  personDispatchReceipt,
+  pressDenied,
+  staleDispatch,
+} from './agent-dispatch.ts'
 import { createGenerativeUiPlugin } from './plugins/tools/generative-ui/index.ts'
 import { createPlanPlugin } from './plugins/tools/plan/index.ts'
 import { createQuestionsPlugin } from './plugins/tools/questions/index.ts'
@@ -290,9 +300,12 @@ import {
   type ModelCapabilities,
   type DispatchPreferences,
   type DispatchProfile,
+  type DispatchReview,
   type DispatchTask,
   type DispatchSelection,
   type DispatchConsultation,
+  type Handoff,
+  type PersonDispatchCard,
   type AgentMention,
   type ModelRef,
   type PermissionLevel,
@@ -3111,7 +3124,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function generalHomeUnavailable() {
-      return new AppError(409, 'helper-home-unavailable', '通用的家无法确认，工作文件夹迁移尚未完成。请在这台 Mac 上检查。')
+      return new AppError(409, 'helper-home-unavailable', '通用的默认文件夹无法确认，工作文件夹迁移尚未完成。请在这台 Mac 上检查。')
     }
 
     const helperAllocator = (owner: string) => (owner === GENERAL_AGENT_ID && generalHomes ? generalHomes : ownFolders)
@@ -3907,7 +3920,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 } catch (error) {
                   return {
                     isError: true,
-                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法读取聊天记录。' }],
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法读取对话记录。' }],
                   }
                 }
               }
@@ -3972,7 +3985,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   const text = await call(input.sessionId, input.context.runId, input.tool, input.args, input.signal)
                   return { content: [{ type: 'text', text }] }
                 } catch (error) {
-                  const fallback = consulting ? '无法联系这位 Agent。' : '无法派出代码会话。'
+                  const fallback = consulting ? '无法联系这位 Agent。' : '无法派活。'
                   return { isError: true, content: [{ type: 'text', text: error instanceof AppError ? error.message : fallback }] }
                 }
               }
@@ -4855,7 +4868,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!wholeListing(current)) return
       await customAgents.migrateChats(current.tasks, actor.authorize)
       for (const [owner, chat] of Object.entries(customAgents.chats())) {
-        if (chat.state === 'ready') void automations?.adoptResults(owner, chat.sessionId).catch(() => log('聊天中的定时成果卡片带入失败'))
+        if (chat.state === 'ready') void automations?.adoptResults(owner, chat.sessionId).catch(() => log('对话中的定时成果卡片带入失败'))
       }
     }
 
@@ -4864,9 +4877,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!owner || hub!.automationOf(id)) return
       const chat = customAgents.chat(owner)
       if (!chat && customAgents.find(owner)) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
-      if (chat?.state === 'starting') throw new AppError(409, 'agent-chat-starting', '第一条消息仍在确认，请确认聊天后再管理历史。')
+      if (chat?.state === 'starting') throw new AppError(409, 'agent-chat-starting', '第一条消息仍在确认，请确认对话后再管理历史。')
       if (chat?.state === 'ready' && chat.sessionId === id)
-        throw new AppError(409, 'agent-chat-retained', '这个 Agent 的聊天不能归档或删除。')
+        throw new AppError(409, 'agent-chat-retained', '这个 Agent 的对话不能归档或删除。')
     }
     /** A create, prompt or queued prompt with this request ID is on its way, was accepted in this run, or waits in a queue. */
     function reservationBusy(deviceId: string, requestId: string): boolean {
@@ -6211,11 +6224,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const reason = agentPlans.unavailable(agent)
           if (reason) throw new AppError(409, 'agent-unavailable', reason)
           if (record && record.confirmedCommand === undefined)
-            throw new AppError(409, 'harness-unconfirmed', '请先在执行电脑上确认这个 Harness。')
+            throw new AppError(409, 'harness-unconfirmed', '请先在运行这个 Agent 的电脑上确认这个 Harness。')
           return target
         },
         mentions: () => agentMentions,
         batches: () => agentBatches,
+        dispatchCard: personDispatchCard,
+        dispatch: startPersonDispatch,
         async cancelBatchTask(caller, sessionId, runId, requestId, res) {
           agentAccess(caller)
           agentAccess(caller, true)
@@ -6233,7 +6248,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .catch(error => log(`清理已删除 Agent 的聊天室成员失败：${errorText(error)}`))
           await teamPresets.forgetAgent(id).catch(error => log(`清理已删除 Agent 的团队编制绑定失败：${errorText(error)}`))
           await mcpStore.forgetAgent(id).catch(error => log(`清理已删除 Agent 的 MCP 作用域失败：${errorText(error)}`))
-          await githubWakes?.forgetAgent(id).catch(error => log(`清理已删除 Agent 的 GitHub 叫醒记录失败：${errorText(error)}`))
+          await githubWakes?.forgetAgent(id).catch(error => log(`清理已删除 Agent 的 GitHub 事件记录失败：${errorText(error)}`))
           await agentBatches?.forget('agent', id).catch(() => log('未能清理已删除 Agent 的分工。'))
           await sideQuestions.forget('agent', id).catch(() => log('未能清理已删除 Agent 的旁支问题。'))
           await agentMentions.forget('agent', id).catch(error => log(`清理已删除 Agent 的提及失败：${errorText(error)}`))
@@ -8310,7 +8325,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw new AppError(403, 'web-turn-changed', '发起联网请求的回合已变化。')
           agentAccess(person.caller, true)
         } else if (needsPerson) {
-          throw new AppError(403, 'web-fetch-needs-person', '请在与这位 Agent 的聊天中发起网页读取。')
+          throw new AppError(403, 'web-fetch-needs-person', '请在与这位 Agent 的对话中发起网页读取。')
         }
       }
       authorize()
@@ -8367,7 +8382,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const authorize = () => {
         signal.throwIfAborted()
         if (!owner || !deliveryDraftOffered(owner) || githubRevocations.get(owner) !== revoked)
-          throw new AppError(403, 'delivery-draft-disabled', '这个 Agent 没有同时开启 GitHub 与派出代码会话。')
+          throw new AppError(403, 'delivery-draft-disabled', '这个 Agent 没有同时开启 GitHub 与派活。')
         if (person) {
           if (!runId || consultationTurns.personForRun(sessionId, runId) !== person || person.owner !== owner)
             throw new AppError(403, 'delivery-draft-turn-changed', '发起草稿的回合已变化。')
@@ -9297,7 +9312,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     /** An assistant's or a group's session only opens to be read: nothing runs its private context any more. */
     function assertWritable(id: string, access?: 'check-config'): void {
-      if (customAgents.isSwitching(id)) throw new AppError(409, 'agent-chat-move-pending', '正在切换运行方式，请稍后在当前聊天中重试。')
+      if (customAgents.isSwitching(id)) throw new AppError(409, 'agent-chat-move-pending', '正在切换运行方式，请稍后在当前对话中重试。')
       const owner = sessionOwner(id)
       if (
         access !== 'check-config'
@@ -9310,7 +9325,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         && !hub!.wakeOf(id)
         && customAgents.isRetired(owner, id)
       )
-        throw new AppError(409, 'agent-chat-history-read-only', '之前的聊天仍可查看，请到这个 Agent 的当前聊天发送。')
+        throw new AppError(409, 'agent-chat-history-read-only', '之前的对话仍可查看，请到这个 Agent 的当前对话发送。')
       const member = hub!.projectCoordinatorOf(id)
       if (member && !projectCoordinators.source(member, id)?.ready)
         throw new AppError(409, 'session-read-only', '这期项目统筹已结束，请回到项目继续。')
@@ -10007,7 +10022,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     pluginTriggers = await PluginTriggers.open(triggerOptions)
     startupCleanup.push(() => pluginTriggers?.close())
     /**
-     * 「什么时候叫醒它」: GitHub events that start an Agent's turn (docs/ARCHITECTURE.md#事件叫醒). The same authority check,
+     * 「自动开始 · 按事件」: GitHub events that start an Agent's turn (docs/ARCHITECTURE.md#按事件自动开始). The same authority check,
      * topic state and continuation a plugin trigger uses, and the same unattended start; only the session's `wake` mark
      * is its own. No timer and no `gh` run while no Agent has an event on.
      */
@@ -10193,12 +10208,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 || membership?.agentId !== item.targetAgentId
                 || hub!.ownerOf(item.destination) !== harnessId
               )
-                throw new AppError(409, 'agent-chat-changed', '目标聊天已改变，请重新选择 Agent。')
+                throw new AppError(409, 'agent-chat-changed', '目标对话已改变，请重新选择 Agent。')
             } else if (
               sessionOwner(item.destination) !== item.targetAgentId
               || (automated && hub!.ownerOf(item.destination) !== harnessId)
             ) {
-              throw new AppError(409, 'agent-chat-changed', '目标聊天已改变，请重新选择 Agent。')
+              throw new AppError(409, 'agent-chat-changed', '目标对话已改变，请重新选择 Agent。')
             }
           }
           if (customAgents.record(item.targetAgentId).harnessId !== harnessId)
@@ -10213,7 +10228,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             || evidence.version < 1
             || (item.destination && evidence.sessionId !== item.destination)
           )
-            throw new AppError(409, 'agent-consultation-guard', '未能核对这次文字委托的工具限制，委托未发出。')
+            throw new AppError(409, 'agent-consultation-guard', '未能核对这次文字咨询的工具限制，咨询未发出。')
           await audited({
             action: 'agent.consultation.guard-verified',
             actor: actorOf(caller),
@@ -10684,11 +10699,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const detail = await hub!.detailHead(delivery.sourceSessionId)
       const permission = detail.permission
-      if (permission?.drift) throw new AppError(409, 'agent-code-result-mode', '聊天的权限模式与 Latch 的记录不一致，结果留到下一次对话。')
+      if (permission?.drift) throw new AppError(409, 'agent-code-result-mode', '对话的权限模式与 Latch 的记录不一致，结果留到下一次对话。')
       if (detail.summary.harnessId === STANDARD || !permission?.expectedMode || !permission.modeTiers) return
       const tier = permission.modeTiers[permission.expectedMode]?.tier
       if (tier !== 'plan' && tier !== 'ask')
-        throw new AppError(409, 'agent-code-result-mode', '聊天的权限模式不会先问你，结果留到下一次对话。')
+        throw new AppError(409, 'agent-code-result-mode', '对话的权限模式不会先问你，结果留到下一次对话。')
     }
     /**
      * Gives an Agent its code result, or news of its Code session's pull request, as a turn of its own in its chat: on
@@ -10703,7 +10718,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       input: { requestId: string; prompt: string; live?: () => 'ready' | 'gone' | 'later' },
     ): Promise<'sent' | 'dropped' | 'later'> {
       const device = devices.get(item.deviceId)
-      if (!device) throw new AppError(403, 'automation-owner', '派出代码会话的设备已不可用。')
+      if (!device) throw new AppError(403, 'automation-owner', '派出这个任务的设备已不可用。')
       const caller = queuedCaller({ deviceId: device.id, listener: device.listener, dataScope: 'all' })
       const id = item.sourceSessionId
       const stopped = () => {
@@ -10890,7 +10905,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const live = prNewsLive(item)
           if (live === 'gone') await handoffs.movePrNews(item.id, item.news.noticeAt, ['carry'], 'dropped')
           if (live !== 'ready') continue
-          const text = carriedNewsText(item.locale, item.targetSessionId, newsFacts(item.news))
+          const text = carriedNewsText(item.locale, item.targetSessionId, newsFacts(item.news), item.asked !== undefined)
           await audited(prNewsAudit({ ...item, sourceSessionId: sessionId }, 'person', actorOf(caller), text))
           if (!(await handoffs.carryPrNews(item.id, item.news.noticeAt, requestId, 'claim'))) continue
           taken.push(entry)
@@ -14551,7 +14566,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         project,
         deviceScopeEpoch,
       }: { caller: DeviceCaller; owner: string; requestId: string; project?: ProjectCoordinatorMembership; deviceScopeEpoch?: string },
-      denied: typeof consultDenied | typeof codeDispatchDenied,
+      denied: typeof consultDenied | typeof codeDispatchDenied | typeof pressDenied,
+      /** A press is not the chat's turn: a turn nobody pressed that runs there now neither lends nor takes away anything. */
+      turn = true,
     ) {
       if (project) {
         if (
@@ -14576,7 +14593,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || agentMentions.wasDispatched(owner, requestId)
       )
         throw denied('direct')
-      if (hub!.automationOf(sessionId) || hub!.unattended(sessionId)) throw denied('unattended')
+      if (hub!.automationOf(sessionId) || (turn && hub!.unattended(sessionId))) throw denied('unattended')
+    }
+
+    /** A chat that only talks or only reads hands nobody work, whoever asks. */
+    function checkDelegationMode(
+      { summary, permission }: Pick<TaskDetail, 'summary' | 'permission'>,
+      denied: typeof consultDenied | typeof codeDispatchDenied | typeof pressDenied,
+    ) {
+      if (summary.mode !== 'agent' || permission?.modeTiers?.[permission.expectedMode ?? '']?.tier === 'plan') throw denied('mode')
     }
 
     async function checkDelegationTurn(
@@ -14595,8 +14620,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || detail.permission?.drift
       )
         throw denied('expired')
-      if (detail.summary.mode !== 'agent' || detail.permission?.modeTiers?.[detail.permission.expectedMode ?? '']?.tier === 'plan')
-        throw denied('mode')
+      checkDelegationMode(detail, denied)
       return prompt.id
     }
 
@@ -14793,20 +14817,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return { id, name: redactKnownSecrets(record.name), worktreeSupported: await projectWorktreeSupported(id) }
     }
 
+    /**
+     * The person's own press on the task card, in place of the model's call and of the card's answer. `callCodeDispatch`
+     * makes every other check it makes for a tool call. Without `selection` the card is only drawn: nothing starts.
+     */
+    type CardPress = { caller: DeviceCaller; owner: string; requestId: string } & (
+      | { selection?: undefined; show(review: DispatchReview, basis: string): void }
+      | { selection: DispatchSelection; basis: string; receipt: string; res: ServerResponse; started(handoff: Handoff): void }
+    )
+
     async function callCodeDispatch(
       sessionId: string,
+      /** Empty for a press, which belongs to no run. */
       runId: string,
       tool: string,
       args: unknown,
       signal: AbortSignal,
       waitForUser?: (() => () => void) | undefined,
+      press?: CardPress,
     ): Promise<string> {
-      const authorize = () => {
+      type Source = Pick<CardPress, 'caller' | 'owner' | 'requestId'> & {
+        project?: ProjectCoordinatorMembership
+        deviceScopeEpoch?: string
+      }
+      const authorize = (): Source => {
         signal.throwIfAborted()
-        const active = consultationTurns.forCodeRun(sessionId, runId, tool)
-        if (autoTeamTurns.get(sessionId)?.runId === runId) throw autoTeamDenied()
-        authorizeDelegationSource(sessionId, active, codeDispatchDenied)
-        if (!codeDispatchGrant(active.owner)) throw codeDispatchDenied('expired')
+        const active: Source = press ?? consultationTurns.forCodeRun(sessionId, runId, tool)
+        if (!press && autoTeamTurns.get(sessionId)?.runId === runId) throw autoTeamDenied()
+        authorizeDelegationSource(sessionId, active, press ? pressDenied : codeDispatchDenied, !press)
+        if (!codeDispatchGrant(active.owner)) throw press ? pressDenied('disabled') : codeDispatchDenied('expired')
         return active
       }
       const { caller, owner, requestId, project: lead } = authorize()
@@ -14856,7 +14895,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const requireBoundProject = (id: string) => {
         if (lead && id !== lead.projectId) throw codeDispatchDenied('direct')
       }
-      const sourceMessageId = await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+      const checkTurn = () =>
+        press ? checkPressedChat(sessionId, caller) : checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+      const sourceMessageId = await checkTurn()
       const origin = { sourceAgentId: owner, sourceSessionId: sessionId, runId, sourceMessageId }
       authorize()
       // A new Code session's default, as the composer starts one; the chat's own Harness may be one that cannot run commands.
@@ -14925,7 +14966,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const handoffRequirements = (requirements: string) => {
         const text = withPractice(requirements)
         if (Buffer.byteLength(text, 'utf8') > HANDOFF_LIMITS.requirementsBytes)
-          throw new AppError(400, 'dispatch-selection-invalid', '派发要求与项目规则合计超过交接上限，请精简任务要求后重新派发。')
+          throw new AppError(400, 'dispatch-selection-invalid', '任务要求与项目规则合计超过交接上限，请精简任务要求后重新派活。')
         return text
       }
       const clamped = !!lead && budgetExhausted(lead.projectId)
@@ -14968,12 +15009,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           tasks,
           catalog,
           ...(peers ? { consultations: peers.consultations } : {}),
-          ...(homogeneous && preferences.mode !== 'always' && !appendTo ? { allowAdditions: true as const } : {}),
+          // Adding to a group belongs to the turn that made it, and a press is none.
+          ...(homogeneous && preferences.mode !== 'always' && !appendTo && !press ? { allowAdditions: true as const } : {}),
           canRemember: !lead && !peers && !appendTo && tasks.length === 1 && !base.team && !continuation,
         }
 
         if (!plan.catalog.harnesses.length && !tasks[0]?.continuation)
-          throw new AppError(409, 'dispatch-unavailable', '没有可派发的 Harness，请检查运行状态和模型服务。')
+          throw new AppError(409, 'dispatch-unavailable', '没有可以接活的 Harness，请检查运行状态和模型服务。')
         const snapshotKey = () =>
           sha256Hex(
             canonicalJson([
@@ -15024,7 +15066,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 recheck(person, 'approve:standard')
               }
               if (projectIds.length > 1 && profile.effort && !profile.modelId)
-                throw new AppError(400, 'dispatch-selection-invalid', '跨项目派发时请先选择模型，再选择思考强度。')
+                throw new AppError(400, 'dispatch-selection-invalid', '跨项目派活时请先选择模型，再选择思考强度。')
               const submitted = issued.resolve(profile)
               if (revalidate && canonicalJson(submitted) !== canonicalJson(fresh.resolve(profile))) throw staleDispatch()
             }
@@ -15058,6 +15100,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (!key || peers) break
           }
         }
+        if (press) {
+          // All the card shows but the words, which are the page's own, and all its choices would start: the offers below
+          // are this request's, so nothing else could tell that the catalogue changed since the person read it.
+          const shown = { ...plan, tasks: tasks.map(({ goal: _goal, ...task }) => task) }
+          const basis = sha256Hex(canonicalJson([identity, revision, shown, projectIds.map(id => offers.get(id)!.starts())]))
+          if (press.selection === undefined) {
+            press.show(plan, basis)
+            return undefined
+          }
+          if (press.basis !== basis) throw staleDispatch()
+        }
         const decision = dispatchConfirmations.review(
           JSON.stringify(lead ? [caller.device.id, owner, sessionId] : [caller.device.id, owner]),
           preferences,
@@ -15067,17 +15120,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           preferredHarness,
         )
         // The one start no card stands behind: a grant from 允许追加 above was given on a card.
-        if (!clamped && !decision.ask && !peers && !appendTo && !joinsExisting)
+        if (!press && !clamped && !decision.ask && !peers && !appendTo && !joinsExisting)
           return { selection: initial, offers, check: current, unasked: true as const }
         const resume = waitForUser?.()
-        const answer = await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.())
+        const answer = press ?? (await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.()))
         const selection = answer.selection
         if (!selection) return undefined
-        await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+        await checkTurn()
         validate(selection, answer.caller)
         const first = selection.tasks[0]!
-        if (selection.remember) {
-          if (lead) throw staleDispatch()
+        if (selection.remember && lead) throw staleDispatch()
+        const remember = async () => {
           const saved = await customAgents.patch(
             owner,
             {
@@ -15095,6 +15148,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           revision = saved.value.revision
           refresh()
         }
+        // An answered card is not sent again. A press is, unchanged, until its handoff is on record: the edit waits for
+        // that, or a start that was refused would leave a changed Agent and a retry its own edit made stale.
+        if (selection.remember && !press) await remember()
         const skipped = new Set(selection.excluded)
         const edits = selection.tasks.some(task => !skipped.has(task.id) && task.roles.some(role => role.profile.permission === 'rule'))
         const check = () => {
@@ -15106,9 +15162,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         check()
-        if (!peers && !appendTo && tasks.length === 1) decision.remember(first)
+        // 熟活直接做 rests on the person's yes to the Agent's own proposal. A press says nothing about the next one.
+        if (!press && !peers && !appendTo && tasks.length === 1) decision.remember(first)
         if (selection.allowAdditions && !grantKey) throw staleDispatch()
-        return { selection, offers, check, ...(selection.allowAdditions && grantKey ? { grantKey } : {}) }
+        return {
+          selection,
+          offers,
+          check,
+          ...(selection.allowAdditions && grantKey ? { grantKey } : {}),
+          ...(selection.remember && press
+            ? {
+                // The task is under way by then, whatever becomes of this.
+                recorded: () => remember().catch(error => log(`本人派活已开始，但执行配置没有记住：${errorText(error)}`)),
+              }
+            : {}),
+        }
       }
       const cancelled = JSON.stringify({ status: 'cancelled', note: 'The person cancelled the dispatch. Do not retry it.' })
       if (tool === CONTINUE_CODE_SESSION) {
@@ -15119,17 +15187,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           !handoffs.wasDispatchedByAgent(owner, parsed.sessionId, sameSource)
           || (sharedProject && !sharedProjectTarget(sharedProject, parsed.sessionId))
         )
-          throw new AppError(403, 'agent-code-dispatch-denied', '只能追问这位 Agent 之前派出的代码会话。')
+          throw new AppError(403, 'agent-code-dispatch-denied', '只能追问这位 Agent 之前派出的任务。')
         const target = await hub!.detailHead(parsed.sessionId).then(
           ({ summary, permission }) => ({ summary, permission }),
           () => undefined,
         )
         if (!target || target.summary.archived || hub!.sessionRecord(parsed.sessionId)?.archived)
-          throw new AppError(404, 'task-not-found', '找不到该代码会话，或它已归档。')
+          throw new AppError(404, 'task-not-found', '找不到这个任务，或它已归档。')
         const { summary: targetSummary, permission } = target
         if (permission?.drift || targetSummary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
         if (ACTIVE_STATUSES.has(targetSummary.status) || teams.openOf(parsed.sessionId).length > 0)
-          throw new AppError(409, 'task-running', '该代码会话仍在运行或等待团队交回，请等它结束后再追问。')
+          throw new AppError(409, 'task-running', '这个任务仍在运行或等待团队交回，请等它结束后再追问。')
         // A person may have relaxed the target's permissions after dispatch. A follow-up uses its current mode.
         const mode = permission?.expectedMode
         const info = mode ? permission?.modeTiers?.[mode] : undefined
@@ -15145,7 +15213,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ...(scopes.length
                 ? { continuationWarning: redactKnownSecrets(info?.line || '原会话权限未归类，执行操作时可能不会询问。') }
                 : {}),
-              project: redactKnownSecrets(targetSummary.title || '原代码会话'),
+              project: redactKnownSecrets(targetSummary.title || '原任务'),
               goal: redactKnownSecrets(
                 [parsed.requirements, ...(parsed.acceptance ? [`验收标准：${parsed.acceptance}`] : []), ...(parsed.decisions ?? [])].join(
                   '\n',
@@ -15254,7 +15322,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const basePrompt = goal ?? taskOverrides.get(activeRoles[index]!.id)?.prompt ?? parsed.goal
           const prompt = memberInstructions[index]! + basePrompt
           if (prompt.length > TEAM_LIMITS.promptChars)
-            throw new AppError(400, 'dispatch-selection-invalid', '成员任务和绑定的工作指令合计过长，请精简后重新派发。')
+            throw new AppError(400, 'dispatch-selection-invalid', '成员任务和绑定的工作指令合计过长，请精简后重新派活。')
           return { basePrompt, prompt }
         }
         const leadRequirements = handoffRequirements(
@@ -15384,7 +15452,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ),
           )
           if (!handoff.targetSessionId) {
-            throw new AppError(409, 'team-lead-unstarted', '带队代码会话未能启动，团队没有建立。')
+            throw new AppError(409, 'team-lead-unstarted', '带队会话未能启动，团队没有建立。')
           }
           approved.check()
           const teamRequestId = derivedUuid(['agent-team-preset-start', sessionId, runId, handoffRequestId])
@@ -15437,7 +15505,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (input.after?.some(n => n > index) || new Set(input.after).size !== (input.after?.length ?? 0))
           throw new AppError(400, 'dispatch-dependency-invalid', '前置任务必须是清单中更早的代码任务，且不能重复。')
         if (input.worktree && !project.worktreeSupported)
-          throw new AppError(400, 'worktree-project', '该项目不支持所请求的独立工作树，未派发。')
+          throw new AppError(400, 'worktree-project', '该项目不支持所请求的独立工作树，任务没有派出。')
         const saved = preferences.profile
         if (input.modelId && (looksSecret(input.modelId) || redactKnownSecrets(input.modelId) !== input.modelId))
           throw new AppError(400, 'dispatch-selection-invalid', '推荐的模型标识不合法。')
@@ -15506,10 +15574,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               decisions: input.decisions ?? [],
               returnScope: task.returnScope,
             },
-            undefined,
+            press?.selection && press.res,
             {
               withoutDeviceGrant: true,
               agentId: owner,
+              ...(press?.selection ? { pressed: press.receipt } : {}),
+              ...('recorded' in approved && approved.recorded ? { recorded: approved.recorded } : {}),
               ...(sharedProject ? { sharedProject } : {}),
               ...(work[i] ? { projectWork: work[i] } : {}),
               authorize: () => {
@@ -15522,6 +15592,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             },
           ),
         )
+        if (press?.selection) press.started(handoff)
         return {
           handoffId: handoff.id,
           status: handoff.status,
@@ -15537,7 +15608,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
       }
       if (tasks.length === 1 && !peers && !appendTo && !approved.selection.allowAdditions)
-        return JSON.stringify(await launch(0, randomUUID(), approved.check))
+        return JSON.stringify(await launch(0, press?.requestId ?? randomUUID(), approved.check))
       const proposed: BatchInput[] = [
         ...(peers?.consultations ?? []).map(peer => ({
           id: peer.id,
@@ -15583,6 +15654,95 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ? { note: 'Some tasks did not start or their state is unknown. Check the receipts in the chat. Do not retry the batch.' }
           : {}),
       })
+    }
+
+    /** The Agent's own chat, where a task started for it hands its result back; every reason it may not take one comes first. */
+    function pressChat(caller: DeviceCaller, owner: string): string {
+      agentAccess(caller, true)
+      agentAccess(caller)
+      customAgents.assertWorksHere(owner)
+      const agent = customAgents.record(owner)
+      if (!codeDispatchGrant(owner)) throw pressDenied('disabled')
+      if (!supportsDelegation(agent.mode, agent.harnessId, hub!.info(agent.harnessId)?.skills)) throw pressDenied('mode')
+      const chat = customAgents.chat(owner)
+      if (chat?.state !== 'ready') throw pressDenied('direct')
+      return chat.sessionId
+    }
+
+    /** What a message of this device to that chat would have to pass, and what a turn there would need to hand out work. */
+    async function checkPressedChat(sessionId: string, caller: DeviceCaller): Promise<string> {
+      await routeContext.assertSessionInput(caller, sessionId)
+      const detail = await harnessHub.detailHead(sessionId)
+      const { summary, permission } = detail
+      if (summary.archived) throw pressDenied('expired')
+      if (permission?.drift || summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
+      checkDelegationMode(detail, pressDenied)
+      const mode = isStandardAgentChat(sessionId) ? builtinMode(permission?.expectedMode) : undefined
+      if (mode) agentAccess(caller, true).authorize(mode)
+      return ''
+    }
+
+    /** `GET /custom-agents/:id/dispatch`: the card as the Agent would show it for one task in this project. */
+    async function personDispatchCard(caller: DeviceCaller, owner: string, project: unknown): Promise<PersonDispatchCard> {
+      const projectId = personDispatchProject.parse(project)
+      let card: PersonDispatchCard | undefined
+      await callCodeDispatch(
+        pressChat(caller, owner),
+        '',
+        START_CODE_SESSION,
+        // The tool takes no task without words. These are never shown: the page holds what the person writes.
+        { projectId, requirements: '-' },
+        new AbortController().signal,
+        undefined,
+        {
+          caller,
+          owner,
+          requestId: '',
+          show(review, basis) {
+            card = { review: { ...review, tasks: review.tasks.map(task => ({ ...task, goal: '' })) }, basis }
+          },
+        },
+      )
+      agentAccess(caller)
+      if (!card) throw staleDispatch()
+      return card
+    }
+
+    const pressing = new Map<string, { receipt: string; result: Promise<{ value: Handoff; created: boolean }> }>()
+    /** `POST /custom-agents/:id/dispatch`. A retry is answered by its receipt before anything about it is checked again. */
+    async function startPersonDispatch(caller: DeviceCaller, owner: string, body: unknown, res: ServerResponse) {
+      agentAccess(caller, true)
+      const input = personDispatchInput.parse(body)
+      const { requestId, basis, selection, ...args } = input
+      const receipt = personDispatchReceipt(owner, input)
+      const key = canonicalJson([caller.device.id, requestId])
+      const flight = pressing.get(key)
+      if (flight) {
+        if (flight.receipt !== receipt) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的任务。')
+        const { value } = await flight.result
+        agentAccess(caller, true)
+        return { value, created: false }
+      }
+      const run = async () => {
+        const known = await handoffs.replay(caller, requestId, receipt, res, () => void pressChat(caller, owner))
+        if (known) return { value: known, created: false }
+        let made: Handoff | undefined
+        await callCodeDispatch(pressChat(caller, owner), '', START_CODE_SESSION, args, new AbortController().signal, undefined, {
+          caller,
+          owner,
+          requestId,
+          basis,
+          selection,
+          receipt,
+          res,
+          started: handoff => void (made = handoff),
+        })
+        if (!made) throw staleDispatch()
+        return { value: made, created: true }
+      }
+      const result = run().finally(() => pressing.delete(key))
+      pressing.set(key, { receipt, result })
+      return result
     }
 
     async function builtinMcpTools({
@@ -17993,13 +18153,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function assertAgentHomeOf(task: TaskSummary, absentHome?: true): Promise<void> {
       const cwd = task.cwd!
       if (homeOwnerOf(task) === GENERAL_AGENT_ID && generalMigrationBlocked) throw generalHomeUnavailable()
-      if (await homeMoved(cwd)) throw new AppError(409, 'helper-home-moved', 'Agent 的家在另一个默认文件夹里，这个会话不能继续。')
+      if (await homeMoved(cwd)) throw new AppError(409, 'helper-home-moved', 'Agent 的默认文件夹已经换了位置，这个会话不能继续。')
       if (absentHome) {
         const owner = await currentHomeOf(task)
         if (owner && (await helperAllocator(owner).helperState(owner)) === 'absent') return
       }
       if (!(await verifyHelperHome(cwd)))
-        throw new AppError(409, 'helper-home-unavailable', 'Agent 的家无法确认，原文件已保留；请在这台 Mac 上检查工作文件夹。')
+        throw new AppError(409, 'helper-home-unavailable', 'Agent 的默认文件夹无法确认，原文件已保留；请在这台 Mac 上检查工作文件夹。')
       await assertHelperHome(cwd)
     }
 
@@ -18045,11 +18205,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** Evaluated inside the settings write too: an allocation can finish while a folder picker or audit is awaiting. */
     function assertNoHelperProject(paths: readonly string[]): void {
       if (generalHomes && paths.some(path => isInsidePath(path, generalHomeParent) || isInsidePath(generalHomeParent, path)))
-        throw new AppError(409, 'helper-home-overlap', '通用的家保留为它自己的工作位置，不能登记成项目。')
+        throw new AppError(409, 'helper-home-overlap', '通用的默认文件夹保留为它自己的工作位置，不能登记成项目。')
       for (const name of ownFolders.helperNames()) {
         const home = join(canonicalWorkspace, name)
         if (paths.some(path => isInsidePath(path, home) || isInsidePath(home, path)))
-          throw new AppError(409, 'helper-home-overlap', 'Agent 的家保留为它自己的工作位置，不能登记成项目。')
+          throw new AppError(409, 'helper-home-overlap', 'Agent 的默认文件夹保留为它自己的工作位置，不能登记成项目。')
       }
     }
 
@@ -19064,7 +19224,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   { label: '对话', value: redactKnownSecrets(plan.binding.source.destination) },
                   { label: '可以替你回答的人', value: redactKnownSecrets(person) },
                 ],
-                ['这个人在这个对话里作出的选择，会当作你对这个 Agent 提问的回答。工具审批、放宽权限和派发代码任务仍只能在 Latch 里确认。'],
+                ['这个人在这个对话里作出的选择，会当作你对这个 Agent 提问的回答。工具审批、放宽权限和派活仍只能在 Latch 里确认。'],
                 redactKnownSecrets(plan.binding.source.destination),
               )
             : 'none'
@@ -21152,7 +21312,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const folder of project.folders) {
           const registered = await canonicalPath(folder.path).catch(() => folder.path)
           if (isInsidePath(candidate, registered) || isInsidePath(registered, candidate))
-            throw new AppError(409, 'helper-home-overlap', 'Agent 的家与已登记的项目重叠，请在这台 Mac 上检查工作文件夹。')
+            throw new AppError(409, 'helper-home-overlap', 'Agent 的默认文件夹与已登记的项目重叠，请在这台 Mac 上检查工作文件夹。')
         }
       }
     }
@@ -21166,7 +21326,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function prepareHelperHome(owner: string, actor: { actor: AuditActor; authorize(): void }) {
       if (owner === GENERAL_AGENT_ID && generalMigrationBlocked) throw generalHomeUnavailable()
       // A deleted Agent's home is never made again, whoever asks: its record may be gone, which would read as a first one.
-      if (!customAgents.find(owner)) throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，可以查看旧聊天。')
+      if (!customAgents.find(owner)) throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，可以查看旧对话。')
       let made = false
       const folder = await helperAllocator(owner).helperHome(
         owner,
@@ -21437,7 +21597,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (current && input.customAgentId)
         await automations
           .adoptResults(input.customAgentId, started.sessionId)
-          .catch(error => log(`Agent 聊天没有收下定时结果：${errorText(error)}`))
+          .catch(error => log(`Agent 对话没有收下定时结果：${errorText(error)}`))
       const refused =
         current && input.prompt
           ? await rememberFromPerson(
@@ -21618,7 +21778,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (input.workspaceId !== undefined && input.workspaceId !== 'default')
           throw owner === GENERAL_AGENT_ID
             ? new AppError(400, 'general-chat-project', '和通用的对话不带项目、工作树或分叉。')
-            : new AppError(409, 'agent-chat-move-project', '这个 Agent 的聊天要先在它的家里重新开始：这条消息不选项目再发送。')
+            : new AppError(409, 'agent-chat-move-project', '这个 Agent 的对话要先在它的默认文件夹里重新开始：这条消息不选项目再发送。')
         await assertChatMovable(retire)
         precheckMovedStart(owner, input)
         await prepareHelperHome(owner, actor)
@@ -21714,7 +21874,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || (customAgents.isSwitching(sessionId)
           && (turnRequests.someInFlight(key => key.startsWith(`${sessionId}:`)) || configRequests.pendingIn(sessionId)))
       )
-        throw new AppError(409, 'agent-chat-move-pending', '旧聊天里还有进行中、排队或结果未核对的消息，处理完再发送。')
+        throw new AppError(409, 'agent-chat-move-pending', '旧对话里还有进行中、排队或结果未核对的消息，处理完再发送。')
     }
 
     /**
@@ -21760,7 +21920,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       checkPrivateSession(caller, id, true)
       agentAccess(caller, true)
       // A file named in the old home is not in the new one.
-      if (input.fileRefs?.length) throw new AppError(409, 'file-reference-refused', '引用的文件不在这个 Agent 新的家里，请重新选择。')
+      if (input.fileRefs?.length)
+        throw new AppError(409, 'file-reference-refused', '引用的文件不在这个 Agent 新的默认文件夹里，请重新选择。')
       if (!retry) await assertChatMovable(id)
       const summary = await hub!.summary(id)
       const generalHarness = owner === GENERAL_AGENT_ID ? customAgents.find(owner)?.harnessId : undefined
@@ -21829,7 +21990,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const recorded = deviceId ? customAgents.recordedStart(GENERAL_AGENT_ID, deviceId, input.requestId) : undefined
       const expectedHarness = recorded?.harnessId ?? customAgents.record(GENERAL_AGENT_ID).harnessId
       if ((input.harnessId !== undefined && input.harnessId !== expectedHarness) || input.mode === 'chat')
-        throw new AppError(503, 'general-start-unconfirmed', '这次旧版通用启动尚未确认。请核对已有话题，或放弃这次提交后再开始。')
+        throw new AppError(503, 'general-start-unconfirmed', '这次旧版通用启动尚未确认。请核对已有对话，或放弃这次提交后再开始。')
       if (
         input.forkOf
         || input.editOf
@@ -22025,7 +22186,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const detail = await hub!.detail(input.forkOf!.taskId)
             recheck(caller, 'view')
             privateAccess(caller, detail.summary)
-            if (input.forkOf!.brief && !input.forkOf!.moved) throw new AppError(400, 'invalid-input', '交接说明只用于换 Harness 继续')
+            if (input.forkOf!.brief && !input.forkOf!.moved) throw new AppError(400, 'invalid-input', '交接说明只用于更换运行方式后继续')
             const seeded = {
               ...forkSeed(detail, input.forkOf!.upToMessageId, undefined, input.forkOf!.brief === true),
               source: detail.summary,
@@ -22081,6 +22242,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'run')
         const prompt = fork ? fork.text + (input.prompt || '请接着这个会话继续。') : input.prompt
         const startScope = withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope
+        // Only the person's own first message to an Agent nobody has talked with; never another Agent, a schedule, an
+        // event, a plugin, a room or a planning turn.
+        const firstReply =
+          customAgentId !== undefined
+          && !generalChat
+          && consultationTurns.isPersonPrompt(customAgentId, input.requestId)
+          && !agentConsultation
+          && !outsideStart
+          && !pageStart
+          && !seed
+          && !fork
+          && !edited
+          && !input.autoTeam
+          && codeContext === undefined
+          && customAgents.isFirstChat(customAgentId)
         // A session that names no Agent carries no Agent's instructions or memories at all.
         const roomAgentContext: AgentExecutionContext | undefined = roomMemberStart
           ? (() => {
@@ -22118,7 +22294,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ?? (generalChat
             ? agentPlans.generalChatContext(harnessId, startScope)
             : customAgentId
-              ? agentPlans.agentContext(customAgentId, harnessId, startScope, agentConsultation === 'text-only')
+              ? agentPlans.agentContext(customAgentId, harnessId, startScope, agentConsultation === 'text-only', firstReply)
               : undefined)
           ?? (fork && privateSession(fork.source)
             ? { instructions: '', revision: sha256Hex(canonicalJson(['fork', fork.source.id])) }
@@ -23063,8 +23239,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           customAgents.assertWorksHere(chatOwner)
           const owner = chatOwner
           if (owner && !customAgents.list().some(agent => agent.id === owner))
-            throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，可以查看旧聊天。')
-          throw new AppError(409, 'agent-chat-history-read-only', '之前的聊天仍可查看，请到这个 Agent 的当前聊天发送。')
+            throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，可以查看旧对话。')
+          throw new AppError(409, 'agent-chat-history-read-only', '之前的对话仍可查看，请到这个 Agent 的当前对话发送。')
         }
         if (
           prior.text !== input.prompt
@@ -23257,6 +23433,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const sessionHarness = await hub!.harnessOf(id)
       await rereadOutdated(sessionHarness)
       refuseOutdated(sessionHarness)
+      const firstReply =
+        !projectTurn
+        && !withoutPrivateContext
+        && !carriesOutsideContent
+        && !unattended
+        && !input.teamRequest
+        && !input.autoTeam
+        && !input.freshContext
+        && (await awaitsFirstReply(id, input.requestId))
       const harnessId = sessionHarness,
         liveSync: { commit?: () => void } = {},
         agentTurn =
@@ -23267,6 +23452,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope,
             input.freshContext,
             liveSync,
+            firstReply,
           ),
         attachmentModel = input.model ?? agentTurn?.defaultModel,
         attachments = await promptAttachments(
@@ -23489,6 +23675,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!context || !model) throw queueContextChanged()
       return { binding: context.revision, model, agentContext: context }
     }
+    /**
+     * Whether the person's message `requestId` continues an Agent's first chat in which no reply has finished yet: the
+     * earlier tries failed or were stopped, so `FIRST_REPLY_GUIDANCE` still holds. Only for an engine that is told its
+     * context each turn; one that keeps the first-turn block already has it. Gives up after a few tries.
+     */
+    async function awaitsFirstReply(sessionId: string, requestId: string): Promise<boolean> {
+      const owner = hub!.agentOf(sessionId)?.customAgentId
+      if (!owner || !consultationTurns.isPersonPrompt(owner, requestId) || !customAgents.isFirstChat(owner, sessionId)) return false
+      const { runOutcome, harnessId } = await hub!.summary(sessionId)
+      if (!runOutcome || runOutcome === 'completed' || hub!.info(harnessId)?.agentContext !== 'private') return false
+      return firstReplyPending((await hub!.detailRows(sessionId, { recentDirectTurns: FIRST_REPLY_TRIES })).messages)
+    }
     /** What this turn of a session sends: an engine that got the first-turn block keeps it in its own history. */
     function turnContext(
       sessionId: string,
@@ -23496,6 +23694,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       dataScope: DataScope | undefined,
       freshContext = false,
       liveSync?: { commit?: () => void },
+      firstReply = false,
     ): AgentExecutionContext | undefined {
       const contextKind = hub!.info(harnessId)?.agentContext
       const roomTurn = roomTurnInput.getStore()
@@ -23520,7 +23719,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (isGeneral) {
         // A migration that has yet to go through is not a deletion: it is answered as unavailable for now.
         if (customAgents.needsGeneralMigration())
-          throw new AppError(503, 'agent-migration-pending', '「通用」的记录仍在整理，请稍后再继续这个聊天。')
+          throw new AppError(503, 'agent-migration-pending', '「通用」的记录仍在整理，请稍后再继续这条对话。')
         if (!customAgents.general()) throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，请在新会话中继续。')
         if (contextKind === 'private') return agentPlans.generalChatContext(harnessId, dataScope)
       }
@@ -23529,7 +23728,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       try {
         const context = isGeneral
           ? agentPlans.generalChatContext(harnessId, dataScope)
-          : agentPlans.agentContext(owner.customAgentId, harnessId, dataScope)
+          : agentPlans.agentContext(owner.customAgentId, harnessId, dataScope, false, firstReply)
         if (!context) return undefined
         if (freshContext && contextKind === 'first-turn') {
           const apply = agentPlans.prepareSessionLiveSync(owner.customAgentId, harnessId, dataScope)
@@ -27153,7 +27352,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           attentionOnly ? attentionCatalog(caller) : undefined,
         ])
         if (canReadAgents() && !customAgents.hasPending())
-          await migrateAgentChats(caller, listing).catch(error => log(`Agent 聊天未能核对：${errorText(error)}`))
+          await migrateAgentChats(caller, listing).catch(error => log(`Agent 对话未能核对：${errorText(error)}`))
         const filtered = blockingSection('snapshot.build')
         const itemRecords = attentionOnly
           ? []

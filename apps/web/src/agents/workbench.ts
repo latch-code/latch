@@ -153,8 +153,10 @@ export interface AgentWorkbenchData {
   otherTopics: TaskSummary[]
   /** Schedules owned by this Agent. */
   schedules: AutomationSummary[]
-  /** Recent settled schedule runs owned by this Agent. */
+  /** Recent settled schedule runs owned by this Agent. A time that was missed or skipped has no result to list. */
   recentRuns: Array<{ automation: AutomationSummary; run: NonNullable<AutomationSummary['lastRun']> }>
+  /** Schedules whose latest time passed without a run. */
+  missedSchedules: AutomationSummary[]
 }
 
 /** A held result needs a message, never approval of a later turn in the same Code session. */
@@ -225,11 +227,12 @@ export function agentWorkbenchData(
   const recentRuns = schedules
     .filter((automation): automation is AutomationSummary & { lastRun: NonNullable<AutomationSummary['lastRun']> } => {
       const run = automation.lastRun
-      if (!run || run.state === 'running' || run.state === 'waiting') return false
+      if (!run || run.state === 'running' || run.state === 'waiting' || run.state === 'missed' || run.state === 'skipped') return false
       return !run.sessionId || !attentionIds.has(run.sessionId)
     })
     .map(automation => ({ automation, run: automation.lastRun }))
     .toSorted((a, b) => b.run.at.localeCompare(a.run.at))
+  const missedSchedules = schedules.filter(automation => automation.lastRun?.state === 'missed')
 
   const pendingProposals = snapshot.agentProposals?.[owner]?.pending ?? 0
   const replyDrafts = index.replies.get(owner) ?? []
@@ -259,6 +262,21 @@ export function agentWorkbenchData(
     otherTopics,
     schedules,
     recentRuns,
+    missedSchedules,
+  }
+}
+
+/**
+ * What 「更多」 on an Agent's 主页 holds that a person should look at now, so it opens by itself: a schedule whose time
+ * passed without a run, and an outside reply nobody can say was delivered. Counts only; they are never stored.
+ */
+export function moreAttention(
+  data: Pick<AgentWorkbenchData, 'missedSchedules'>,
+  outside: readonly { unknownCount: number }[] | undefined,
+): { missed: number; unverified: number } {
+  return {
+    missed: data.missedSchedules.length,
+    unverified: (outside ?? []).reduce((sum, group) => sum + group.unknownCount, 0),
   }
 }
 

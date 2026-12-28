@@ -174,7 +174,7 @@ describe('Notification Center and floating session reminders', () => {
     aprGate.resolve()
     await expect.poll(async () => (await enrolled.json<TaskDetail>(`tasks/${aprTask.sessionId}`)).approvals.length).toBe(1)
 
-    const aprToast = page.locator('.toast').filter({ hasText: '另一个会话等你处理' })
+    const aprToast = page.locator('.toast').filter({ hasText: '另一个会话需要你' })
     await aprToast.waitFor()
     await expect.poll(() => aprToast.textContent()).toContain('执行迁移脚本')
     await motionEnded(page)

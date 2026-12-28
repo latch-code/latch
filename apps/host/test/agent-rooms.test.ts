@@ -42,7 +42,6 @@ import {
   prepareQuestionReminder,
   projectRoomDetail,
   projectRoomSummary,
-  resolveDefaultRoomTarget,
   resolveMentionDispatchTargets,
   sanitizeRoomFileRefs,
   sanitizeRoomText,
@@ -555,9 +554,9 @@ describe('agent-rooms helpers and persistence', () => {
       isRelay: false,
       mode: 'delta',
     })
-    expect(full).toContain('房间成员：')
+    expect(full).toContain('聊天室成员：')
     expect(full).toContain('协作约定：')
-    expect(delta).not.toContain('房间成员：')
+    expect(delta).not.toContain('聊天室成员：')
     expect(delta).not.toContain('协作约定：')
     expect(delta).toContain('第二条增量')
     expect(delta).toContain('@w1:src/app.ts')
@@ -565,25 +564,6 @@ describe('agent-rooms helpers and persistence', () => {
 
     expect(sanitizeRoomFileRefs([{ root: 'w1', path: 'src/index.ts' }])).toEqual([{ root: 'w1', path: 'src/index.ts' }])
     expect(() => sanitizeRoomFileRefs([{ root: 'w1', path: '../etc/passwd' }])).toThrow()
-  })
-
-  it('continues with the latest active Agent speaker when no @mention is written', () => {
-    expect(
-      resolveDefaultRoomTarget({
-        members: [
-          { agentId: 'agt_1', addedAt: '2026-12-18T00:00:00.000Z' },
-          { agentId: 'agt_2', addedAt: '2026-12-18T00:00:00.000Z' },
-        ],
-        messages: [
-          {
-            id: newRoomMessageId(),
-            at: '2026-12-18T00:01:00.000Z',
-            author: { kind: 'agent', agentId: 'agt_2', harnessId: 'h1', sessionId: 's2' },
-            text: '我来看',
-          },
-        ],
-      }),
-    ).toBe('agt_2')
   })
 })
 
@@ -1083,29 +1063,29 @@ describe('Host Agent Chat Rooms integration', () => {
       // Confirm delta prompt was sent on 小满's reused session (did NOT re-include the full roster preamble).
       const xiaomanSessionId = afterParallel.members.find(m => m.agentId === xiaomanId)!.sessionId!
       const xiaomanSession = await owner.json<TaskDetail>(`tasks/${xiaomanSessionId}`)
-      const deltaPrompts = xiaomanSession.messages.filter(m => m.role === 'user' && m.text.startsWith('房间「'))
+      const deltaPrompts = xiaomanSession.messages.filter(m => m.role === 'user' && m.text.startsWith('聊天室「'))
       expect(deltaPrompts.length).toBeGreaterThanOrEqual(1)
 
-      // Sticky default speaker: follow-up with no `@` continues with whichever Agent spoke last!
-      const lastAgentMsg = [...afterParallel.messages].reverse().find(m => m.author.kind === 'agent')!
-      const expectedStickyId = lastAgentMsg.author.kind === 'agent' ? lastAgentMsg.author.agentId : xiaomanId
-      const stickyCountBefore = afterParallel.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length
-      const stickyPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+      // A follow-up that `@`s nobody goes to the room's default member, even as a quote of somebody else.
+      const quoted = afterParallel.messages.findLast(m => m.author.kind === 'agent' && m.author.agentId === laozhouId)!
+      expect(afterParallel.room.replies).toEqual({ mode: 'one', agentId: xiaomanId })
+      const doneBefore = afterParallel.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length
+      const followUp = await owner.request(`agent-rooms/${roomId}/messages`, {
         method: 'POST',
-        body: { requestId: randomUUID(), text: '好的，确认一下没有遗漏？', replyToId: lastAgentMsg.id },
+        body: { requestId: randomUUID(), text: '好的，确认一下没有遗漏？', replyToId: quoted.id },
       })
-      expect(stickyPost.status).toBe(201)
-      const afterSticky = await waitFor<AgentRoomDetail>(async () => {
+      expect(followUp.status).toBe(201)
+      const afterFollowUp = await waitFor<AgentRoomDetail>(async () => {
         const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
         const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
-        return (d.room.activeSpeakers?.length ?? 0) === 0 && done.length > stickyCountBefore ? d : undefined
+        return (d.room.activeSpeakers?.length ?? 0) === 0 && done.length > doneBefore ? d : undefined
       })
-      const newestAgent = [...afterSticky.messages].reverse().find(m => m.author.kind === 'agent')!
-      expect(newestAgent.author.kind === 'agent' && newestAgent.author.agentId).toBe(expectedStickyId)
-      expect(afterSticky.messages.some(m => m.replyToId === lastAgentMsg.id)).toBe(true)
+      const answered = afterFollowUp.messages.find(m => m.replyToId === quoted.id)!
+      const starters = afterFollowUp.messages.filter(m => m.author.kind === 'agent' && m.triggerMessageId === answered.id)
+      expect(starters.map(m => m.author.kind === 'agent' && m.author.agentId)).toEqual([xiaomanId])
 
       // One-click retry control re-dispatches a member cleanly.
-      const completedBeforeRetry = afterSticky.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length
+      const completedBeforeRetry = afterFollowUp.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length
       const retryRes = await owner.request(`agent-rooms/${roomId}/control`, {
         method: 'POST',
         body: { requestId: randomUUID(), action: 'retry', agentId: xiaomanId },
@@ -1568,7 +1548,7 @@ describe('Host Agent Chat Rooms integration', () => {
       }
       expect(dispatchInfo.roomTitle).toBe('跨机联调房')
       expect(dispatchInfo.syncRemoteReplies).toBe(true)
-      expect(dispatchInfo.promptText).toContain('[协作房间「跨机联调房」· 你是 @SSH后端')
+      expect(dispatchInfo.promptText).toContain('[聊天室「跨机联调房」· 你是 @SSH后端')
       expect(dispatchInfo.promptText).toContain('@本地前端 @SSH后端 各自核对一下接口兼容')
 
       // Unclaimed prepared turn authored by this desktop device appears in `/remote-turns` with `autoDispatch: true`!
@@ -1730,7 +1710,7 @@ describe('Host Agent Chat Rooms integration', () => {
         `agent-rooms/${syncRoomId}/messages/${withPreparedHandoff.handoff.id}/remote?dispatch=1`,
       )
       expect(handoffRead.syncRemoteReplies).toBe(true)
-      expect(handoffRead.promptText).toContain('来自本机聊天室「跨机同步群」@本地前端 的协作交接')
+      expect(handoffRead.promptText).toContain('来自本机聊天室「跨机同步群」@本地前端 的接力')
     },
   )
 
@@ -3779,7 +3759,9 @@ describe('Host Agent Chat Rooms integration', () => {
       // Held with the reason; auto-reply itself stays as the person left it, so their next message lifts the hold.
       expect(afterB3.room.autoRelay).toBe(true)
       expect(afterB3.room.pausedReason).toBe('error')
-      expect(afterB3.messages.some(m => m.author.kind === 'system' && m.text.includes('远端回复已保存，但未能自动接力本机成员'))).toBe(true)
+      expect(
+        afterB3.messages.some(m => m.author.kind === 'system' && m.text.includes('其他电脑上的回复已保存，但未能自动接力本机成员')),
+      ).toBe(true)
     },
   )
 
@@ -4591,7 +4573,7 @@ describe('Host Agent Chat Rooms integration', () => {
     const session = await owner.json<TaskDetail>(`tasks/${second.members[0]!.sessionId}`)
     expect(session.summary.harnessId).toBe(harnessId)
     const prompt = session.messages.find(m => m.role === 'user')!.text
-    expect(prompt).toContain('房间成员')
+    expect(prompt).toContain('聊天室成员')
     expect(prompt).toContain('第二份报告')
     expect(prompt).not.toContain('QZ001')
   })
@@ -4720,7 +4702,7 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(by(settled, laozhouId)).toHaveLength(2)
     // The `@` that woke nobody is said in the room, with how to hand over by hand.
     const heldLine = settled.messages.filter(m => m.author.kind === 'system').at(-1)!
-    expect(heldLine.text).toBe('小满 @ 了 老周，但自动回应已暂停，没有唤起对方。需要的话直接 @ 老周。')
+    expect(heldLine.text).toBe('小满 @ 了 老周，但自动回应已暂停，对方没有回应。需要的话直接 @ 老周。')
   })
 
   it('refuses a message addressed to an Agent a full room cannot take, and says when a mentioned one stayed out', SLOW, async () => {
@@ -4899,7 +4881,7 @@ describe('Host Agent Chat Rooms integration', () => {
     await new Promise(resolve => setTimeout(resolve, 600))
     const afterHeld = await room()
     expect(by(afterHeld, xiaomanId)).toHaveLength(1)
-    expect(systemLines(afterHeld)).toContain('老周 @ 了 小满，但本轮有成员没有完成，没有唤起对方。需要的话直接 @ 小满。')
+    expect(systemLines(afterHeld)).toContain('老周 @ 了 小满，但本轮有成员没有完成，对方没有回应。需要的话直接 @ 小满。')
     expect(held.room.pausedReason).toBe('error')
 
     // 2. The person speaks: the hold is lifted. 小满 hands over while 老周 is answering, so the hand-off waits; the person
@@ -4927,7 +4909,7 @@ describe('Host Agent Chat Rooms integration', () => {
       const d = await room()
       return systemLines(d).some(text => text.startsWith('小满 @ 了 老周')) ? d : undefined
     })
-    expect(systemLines(settled)).toContain('小满 @ 了 老周，但自动回应已暂停，没有唤起对方。需要的话直接 @ 老周。')
+    expect(systemLines(settled)).toContain('小满 @ 了 老周，但自动回应已暂停，对方没有回应。需要的话直接 @ 老周。')
     expect(by(settled, laozhouId)).toHaveLength(2)
   })
 

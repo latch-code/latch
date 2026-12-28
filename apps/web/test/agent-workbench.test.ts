@@ -609,7 +609,7 @@ describe('Per-Agent Home workbench projection', () => {
     expect(wb.needsYouCount).toBe(1)
 
     const held = agentDeliveryWords(snapshot.handoffs[0]!)
-    expect(held).toMatchObject({ word: '等你下次发消息时带给 Agent', tone: 'warn', carry: true })
+    expect(held).toMatchObject({ word: '随你的下一条消息交回 Agent', tone: 'warn', carry: true })
     expect(held?.reason).toBeTruthy()
     expect(agentDeliveryWords(snapshot.handoffs[1]!)).toMatchObject({ word: '正在交给 Agent', tone: 'running', carry: false })
     expect(agentDeliveryWords(snapshot.handoffs[2]!)).toMatchObject({ word: 'Agent 已收到', tone: 'done' })
@@ -677,8 +677,7 @@ describe('Agent home routing and templates', () => {
     })
     // External harness without server skills cannot initiate code dispatch/web search; GitHub still works.
     const external = helperRequest(acpNoServer, base)
-    expect(external).not.toHaveProperty('canDispatchCode')
-    expect(external).not.toHaveProperty('canSearchWeb')
+    expect(external).toMatchObject({ canDispatchCode: false, canConsultAgents: false, canSearchWeb: false })
     expect(external).toMatchObject({ canUseGitHub: true, githubRepos: ['latch-code/latch'] })
     // Work-computer agents carry no local grants.
     const remote = helperRequest(standard, base, { hostId: 'a'.repeat(52), agentId: 'agt_remote' })

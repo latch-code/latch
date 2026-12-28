@@ -36,10 +36,10 @@ const COPY = defineCopy(
     next: '下一题',
     cancel: '取消',
     retry: '重试',
-    loading: '正在读取工作电脑上的待确认请求…',
-    answerOffline: '工作电脑恢复连接后可以回答',
+    loading: '正在读取其他电脑上需要你确认的请求…',
+    answerOffline: '那台电脑恢复连接后可以回答',
     readOnly: '这台设备只能看',
-    decideOffline: '工作电脑恢复连接后可以处理',
+    decideOffline: '那台电脑恢复连接后可以处理',
   },
   {
     other: 'Write another answer',
@@ -48,10 +48,10 @@ const COPY = defineCopy(
     next: 'Next question',
     cancel: 'Cancel',
     retry: 'Retry',
-    loading: 'Loading pending request from work computer…',
-    answerOffline: 'Answer when the work computer reconnects',
+    loading: 'Loading the request that needs you from the other computer…',
+    answerOffline: 'Answer when that computer reconnects',
     readOnly: 'This device can only view',
-    decideOffline: 'Respond when the work computer reconnects',
+    decideOffline: 'Respond when that computer reconnects',
   },
 )
 

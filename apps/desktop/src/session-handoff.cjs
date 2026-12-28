@@ -1,5 +1,5 @@
 'use strict'
-// Cross-computer Cloud Handoff ("我要关电脑了，交给云电脑继续做"):
+// Cross-computer Cloud Handoff ("我要关电脑了，交给其他电脑继续做"):
 // Main-process bridge that lets this Mac's local window hand off an active Code session or Personal Agent chat to a
 // paired remote computer (Linux Cloud Computer or another Mac) as either a new Cloud Code Session or a Cloud Personal
 // Agent delivery. Local Host never touches remote credentials; every write requires a real user gesture and explicit
@@ -36,36 +36,36 @@ const cleanOneLine = (value, limit) => {
 
 const COPY = defineCopy(
   {
-    forbidden: '请在这台 Mac 的主窗口发起云端交接。',
+    forbidden: '请在这台 Mac 的主窗口发起交接。',
     gesture: '请点按交接按钮后再试。',
     invalid: '交接参数无效，请重新检查目标配置。',
     pending: '请先核对这次对话里尚未确认的交接。',
     capacity: '待核对的交接已满。请先在原对话里核对一条交接，再试一次。',
-    unavailable: '目标云电脑当前不可达或缺少运行权限，请检查连接状态。',
-    agentUnavailable: '目标云电脑上所选 Agent 不可用或未启用接收能力。',
-    harnessUnavailable: '目标云电脑上所选 Harness 不可用或已停用。',
-    projectMissing: '目标云电脑上找不到所选项目。',
+    unavailable: '接手的电脑当前不可达或缺少运行权限，请检查连接状态。',
+    agentUnavailable: '接手的电脑上所选 Agent 不可用或未启用接收能力。',
+    harnessUnavailable: '接手的电脑上所选 Harness 不可用或已停用。',
+    projectMissing: '接手的电脑上找不到所选项目。',
     baselineChanged: commit =>
-      `目标仓库已发生变化${commit ? '（远端返回的提交为 ' + commit + '）' : ''}。交接说明已保留，请核对最新提交后重新确认。`,
+      `目标仓库已发生变化${commit ? '（那边返回的提交为 ' + commit + '）' : ''}。交接说明已保留，请核对最新提交后重新确认。`,
     baselineUnverified: '未能核验目标项目的 Git HEAD 基线，请刷新后重试或取消勾选新建独立工作树。',
     folderMissing: '目标项目的指定仓库目录已不存在或不再是 Git 仓库，请重新选择目录。',
     folderAmbiguous: '该项目包含多个 Git 仓库目录，请明确选择要创建工作树的目录。',
-    sending: '请求正在向目标云端 Agent 投递，尚未确认开始执行。请稍候点击「刷新核对状态」。',
-    unknown: '请求已发出但未确认目标电脑处理结果。请保持原请求号核对或重试，避免重复创建任务。',
-    failed: '云端交接未能启动，请检查目标电脑状态后重试。',
+    sending: '请求正在向那位 Agent 投递，尚未确认开始执行。请稍候点击「刷新核对状态」。',
+    unknown: '请求已发出但未确认接手的电脑的处理结果。请保持原请求号核对或重试，避免重复创建任务。',
+    failed: '交接未能启动，请检查接手的电脑的状态后重试。',
     agentBusy: '那位 Agent 正在处理另一轮，这次没有交接出去。等它停下再试，或换一位 Agent。',
-    briefSecret: '交接说明里可能含有密钥或其他凭据，目标电脑没有接收。请删掉后再交接。',
+    briefSecret: '交接说明里可能含有密钥或其他凭据，接手的电脑没有接收。请删掉后再交接。',
     briefReference: '交接说明里含有会话引用，交接只发送文字。请删掉引用后再交接。',
-    harnessUnconfirmed: '目标电脑上还没有确认过这个 Harness。请先在那台电脑上用它开始一个会话，再交接。',
+    harnessUnconfirmed: '接手的电脑上还没有确认过这个 Harness。请先在那台电脑上用它开始一个会话，再交接。',
   },
   {
-    forbidden: 'Start cloud handoff from this Mac’s main window.',
+    forbidden: 'Start a handoff from this Mac’s main window.',
     gesture: 'Click the handoff action to continue.',
     invalid: 'Invalid handoff options. Review the destination settings.',
     pending: 'Verify the pending handoff in this conversation first.',
     capacity: 'Too many pending handoffs. Verify one in its original conversation and try again.',
     unavailable: 'The destination computer is offline or missing run permissions.',
-    agentUnavailable: 'The selected cloud Agent is unavailable or does not accept deliveries.',
+    agentUnavailable: 'The selected Agent is unavailable or does not accept deliveries.',
     harnessUnavailable: 'The selected Harness is unavailable on the destination computer.',
     projectMissing: 'The selected project no longer exists on the destination computer.',
     baselineChanged: commit =>
@@ -73,9 +73,9 @@ const COPY = defineCopy(
     baselineUnverified: 'Could not verify the destination Git HEAD baseline. Refresh and retry, or uncheck creating a new Git worktree.',
     folderMissing: 'The selected repository folder no longer exists on the destination computer. Re-select a folder.',
     folderAmbiguous: 'This project contains multiple Git folders. Pick the exact folder for the worktree.',
-    sending: 'Delivering to the cloud Agent; execution has not been confirmed yet. Refresh status to verify.',
+    sending: 'Delivering to that Agent; execution has not been confirmed yet. Refresh status to verify.',
     unknown: 'The delivery outcome is unconfirmed. Verify or retry with the same request ID to avoid duplicating work.',
-    failed: 'Could not start the cloud handoff. Check the destination computer and retry.',
+    failed: 'Could not start the handoff. Check the destination computer and retry.',
     agentBusy: 'That Agent is busy with another turn, so nothing was handed off. Try again once it stops, or pick another Agent.',
     briefSecret: 'The brief may contain a key or another credential, so the destination did not take it. Remove it and hand off again.',
     briefReference: 'The brief contains a session reference, and a handoff sends text only. Remove it and hand off again.',

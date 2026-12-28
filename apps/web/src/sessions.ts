@@ -40,7 +40,7 @@ const COPY = defineCopy(
     questions: (count: number) => `${count} 个问题`,
     unsupported: '不支持的请求',
     stopping: '正在停止',
-    attention: '等你处理',
+    attention: '需要你',
     pinned: '置顶',
     last: (status: string) => `上次状态：${status}`,
     failedUnknown: (count: number) => `失败 · ${count} 条结果未知`,
@@ -133,7 +133,7 @@ export function waitsOnYou(task: TaskSummary): boolean {
   return waitKindOf(task) !== undefined
 }
 
-/** The Host puts the session in 等你处理: something waits on the person, a failure not yet opened, or results not yet checked. */
+/** The Host puts the session in 需要你: something waits on the person, a failure not yet opened, or results not yet checked. */
 export const inAttention = (task: Pick<TaskSummary, 'board'>): boolean => task.board?.group === 'attention'
 
 /**
@@ -286,7 +286,7 @@ export function unknownNote(task: TaskSummary, status: RowStatus): string | unde
 /** The branch a session's row names: the one the Host read for it, else the branch of the worktree it made for it. */
 export const sessionBranch = (task: Pick<TaskSummary, 'branch' | 'worktree'>): string | undefined => task.branch ?? task.worktree?.branch
 
-/** What the phone row's second line adds after the Harness: its project in 等你处理, otherwise its branch; unknown results first. */
+/** What the phone row's second line adds after the Harness: its project in 需要你, otherwise its branch; unknown results first. */
 export function rowMeta(task: TaskSummary, status: RowStatus, project: string | undefined): string | undefined {
   return unknownNote(task, status) ?? project ?? sessionBranch(task)
 }
@@ -306,7 +306,7 @@ export const rowGateway = (task: Pick<TaskSummary, 'modelRoute'>): boolean =>
   task.modelRoute !== undefined && task.modelRoute.bypassed !== true
 
 /**
- * What a row in 等你处理 waits on, from the summary alone. The list holds no request content.
+ * What a row in 需要你 waits on, from the summary alone. The list holds no request content.
  */
 export function waitWords(task: TaskSummary): string | undefined {
   switch (waitKindOf(task)) {
@@ -423,7 +423,7 @@ export interface SessionGroup {
 /**
  * A shelf's rows with the members of a team right under the session that started it, in the team's order (the order
  * they were listed in where this device was not given the team). Only a member whose session is on the same shelf
- * moves: one lifted to 等你处理, filtered apart from it or found alone by a search stays where it was.
+ * moves: one lifted to 需要你, filtered apart from it or found alone by a search stays where it was.
  */
 export function nestMembers(
   tasks: readonly TaskSummary[],
@@ -501,13 +501,13 @@ export function recentProjectSessions(
 }
 
 /**
- * 等你处理 while the Host puts something there (`board`), 置顶 above the projects when `pinnedShelf` is asked for, saved projects,
+ * 需要你 while the Host puts something there (`board`), 置顶 above the projects when `pinnedShelf` is asked for, saved projects,
  * then conversations outside a project. Pinned sessions also remain at the head of their own project shelf. Only
- * `waitingFrom` moves a session to 等你处理: a search or the archive keeps it in place.
+ * `waitingFrom` moves a session to 需要你: a search or the archive keeps it in place.
  *
- * `layout` puts everything outside 等你处理 on one shelf instead: this computer's (`computer`, named by `computer`) or the
+ * `layout` puts everything outside 需要你 on one shelf instead: this computer's (`computer`, named by `computer`) or the
  * one list (`merged`). The pinned sessions head that shelf, so 置顶 is not drawn beside it. `sort` orders every shelf but
- * 等你处理. Projects follow their first session until the sidebar applies its own order.
+ * 需要你. Projects follow their first session until the sidebar applies its own order.
  */
 export function groupSessions(
   tasks: TaskSummary[],
@@ -539,7 +539,7 @@ export function groupSessions(
   // A stable sort, so pinned rows keep their own order at the head of the shelf.
   const arranged = (group: SessionGroup): SessionGroup => {
     const pinnedFirst = group.tasks.toSorted((a, b) => Number(b.pinned === true) - Number(a.pinned === true))
-    // 等你处理 and 置顶 are flat lists: a member there is shown like any other session.
+    // 需要你 and 置顶 are flat lists: a member there is shown like any other session.
     if (group === waiting || group === pinned) return { ...group, tasks: pinnedFirst }
     const nested = nestMembers(pinnedFirst, options.teams)
     return { ...group, tasks: nested.tasks, ...(nested.members.size ? { members: nested.members } : {}) }
@@ -621,7 +621,7 @@ export const SHELF_LIMIT = 5
 /** What a shelf shown whole is remembered under, beside the folded shelves (`shelvesKey`). */
 export const shelfMoreKey = (groupId: string): string => `more:${groupId}`
 
-/** Each project, 无项目 and this computer's shelf list their first sessions; 等你处理, 置顶 and the one merged list are whole. */
+/** Each project, 无项目 and this computer's shelf list their first sessions; 需要你, 置顶 and the one merged list are whole. */
 export const cutsShelf = (groupId: string): boolean => groupId !== 'waiting' && groupId !== 'pinned' && groupId !== 'all'
 
 /**
@@ -659,8 +659,8 @@ export function cutShelf<T extends TaskSummary>(
 }
 
 /**
- * The rows as the list draws them, top to bottom, for stepping through it: 等你处理 first and nothing from a folded shelf.
- * Only browsing moves a session to 等你处理, as in the list itself; a pinned session drawn both in 置顶 and in its project
+ * The rows as the list draws them, top to bottom, for stepping through it: 需要你 first and nothing from a folded shelf.
+ * Only browsing moves a session to 需要你, as in the list itself; a pinned session drawn both in 置顶 and in its project
  * is visited once, at its first visible shelf.
  */
 export function listedSessions(
@@ -732,7 +732,7 @@ export const RECENT_DELEGATIONS = 6
 
 /**
  * The delegations 我的 Agent's list draws, in its order. 最近委托 lifts what waits on you to the top (archived or not,
- * as Code's 等你处理 does), then the rest newest first without the archived, and cuts after `limit` unless expanded,
+ * as Code's 需要你 does), then the rest newest first without the archived, and cuts after `limit` unless expanded,
  * never before the last one that waits; under 已归档 it is the archived ones, newest first. `total` is how many 全部
  * would show; `archived` how many 已归档 holds.
  */

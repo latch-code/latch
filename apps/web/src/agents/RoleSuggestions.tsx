@@ -6,7 +6,7 @@ import { AgentAvatar } from './AgentAvatar.tsx'
 
 const LABELS = defineCopy(
   {
-    title: '参考常用角色',
+    title: '参考角色模板',
     apply: '填入回复偏好和边界',
     details: '只替换下面的回复偏好和边界，应用到表单前可以继续修改。',
     design: '产品设计',
@@ -23,7 +23,7 @@ const LABELS = defineCopy(
     productLimit: '区分需求、建议与已经确认的决定。优先级有冲突时请负责人取舍，不代表团队承诺发布时间。',
   },
   {
-    title: 'Role suggestions',
+    title: 'Role templates',
     apply: 'Fill response preferences and boundaries',
     details: 'This changes the response settings below. You can edit them before applying them to the form.',
     design: 'Product designer',

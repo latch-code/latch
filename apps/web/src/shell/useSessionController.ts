@@ -174,7 +174,7 @@ const COPY = defineCopy(
     saveFolderSync: '没有保存这个会话的文件夹，请同步后重试。',
     rebuiltReadOnly: '已按文字重建为新会话 · 这个会话只能查看',
     runDenied: '此设备没有「发起和继续会话」权限',
-    previousChat: '聊天记录 · 请在这个 Agent 的当前聊天发送',
+    previousChat: '对话记录 · 请在这个 Agent 的当前对话发送',
     removedWorktree: '工作树已移除 · 只能查看',
     chooseProject: '选择一个项目继续，当前草稿会保留。',
     harnessUnavailable: (name: string) => `${name} 暂不可用`,
@@ -185,7 +185,7 @@ const COPY = defineCopy(
     pending: '等待确认上一条提交…',
     noInput: '这个会话不再接收输入',
     answer: '输入你自己的回答',
-    dispatchHint: '请在上方卡片确认或取消派发',
+    dispatchHint: '请在上方卡片确认或取消派活',
     steerOrQueue: '补充或排队一条消息',
     writeNow: '可以先写，本轮结束后发送…',
     messageTopic: (name: string) => `给${name}发消息…`,
@@ -1686,7 +1686,7 @@ export function useSessionController({
     const awaiting = snapshot.tasks
       .filter(task => reachable(task.id) && waitsOnYou(task))
       .toSorted((a, b) => (a.live?.lastEventAt ?? '').localeCompare(b.live?.lastEventAt ?? ''))[0]
-    // Else the newest session the Host keeps in 等你处理: a failure not yet opened, results not yet checked.
+    // Else the newest session the Host keeps in 需要你: a failure not yet opened, results not yet checked.
     const settled = snapshot.tasks
       .filter(task => !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && !task.personal && inAttention(task))
       .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
@@ -1812,7 +1812,7 @@ export function useSessionController({
     })
     if (matched.some(entry => entry.kind === 'failed')) {
       const task = snapshot.tasks.find(item => item.id === focusedSessionId)
-      // Failed runs in 等你处理 are already marked opened by `ConversationView`'s `useOpenedMark`;
+      // Failed runs in 需要你 are already marked opened by `ConversationView`'s `useOpenedMark`;
       // only abnormal interruptions without an `openedSettle` need a fallback `/attend` from here.
       if (task && !openedSettle(task)) attendProblemTasks([task], false)
     }

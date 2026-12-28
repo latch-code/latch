@@ -318,7 +318,8 @@
 .composer-microphone:focus-visible {
   outline-offset: 2px;
 }
-.composer-dictation-cancel.ui-button {
+.composer-dictation-cancel.ui-button,
+.composer-dispatch.ui-button {
   color: var(--ink-2);
   font-weight: 400;
 }
@@ -877,6 +878,19 @@ button.prompt-chip {
 }
 .composer-toolbar [data-composer-control='model'] > .ui-value-picker {
   min-width: min-content;
+}
+/* 派活 beside send: its glyph alone where the line is narrow, its name in the hover and for a screen reader. */
+.composer-dispatch.ui-button {
+  flex: none;
+}
+@container composer-stack (max-width: 479.98px) {
+  .composer-dispatch.ui-button {
+    min-width: 32px;
+    padding-inline: var(--sp-6);
+  }
+  .composer-dispatch-words {
+    display: none;
+  }
 }
 @container composer-stack (max-width: 449.98px) {
   .composer-toolbar [data-composer-control='harness'] :is(.ui-value-picker-value, .chip-text, .ui-value-picker-chevron, .chip-chevron) {

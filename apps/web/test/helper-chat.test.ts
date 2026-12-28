@@ -81,13 +81,13 @@ describe('the status words of a helper, from real events only', () => {
     expect(mcpServer('mcp__')).toBeUndefined()
   })
 
-  it('says the phase when no tool runs: 在准备, 在想, 在回复, 等你点头, 在停下', () => {
+  it('says the phase when no tool runs: 在准备, 在想, 在回复, 需要你, 在停下', () => {
     const base = running({ state: 'completed' })
     expect(personStatus({ ...base, activity: { phase: 'starting' } }, opts).words).toBe('在准备')
     expect(personStatus({ ...base, liveReasoning: '嗯' }, opts).words).toBe('在想')
     expect(personStatus(base, opts).words).toBe('在想')
     expect(personStatus({ ...base, liveText: '好的' }, opts).words).toBe('在回复')
-    expect(personStatus(base, { ...opts, approvals: 1 })).toEqual({ words: '等你点头', tone: 'waiting' })
+    expect(personStatus(base, { ...opts, approvals: 1 })).toEqual({ words: '需要你', tone: 'waiting' })
     expect(personStatus(base, { ...opts, cancelling: true }).words).toBe('在停下')
   })
 
@@ -98,7 +98,7 @@ describe('the status words of a helper, from real events only', () => {
     expect(personActivity(live('model'))?.words).toBe('在想')
     expect(personActivity(live('command'))?.words).toBe('在跑命令')
     expect(personActivity(live('tool'))?.words).toBe('在动手')
-    expect(personActivity(live('approval'))).toEqual({ words: '等你点头', tone: 'waiting' })
+    expect(personActivity(live('approval'))).toEqual({ words: '需要你', tone: 'waiting' })
     expect(personActivity(live('cancelling'))?.words).toBe('在停下')
     expect(toolWord({ toolName: undefined })).toBe('在动手')
   })
@@ -205,7 +205,7 @@ describe('a conversation of 我的 Agent reads as the helper', () => {
   })
 })
 
-describe('creating a helper: 「用哪个 Harness 运行」', () => {
+describe('creating a helper: 「运行方式」', () => {
   it('suggests a distinct editable name without shortening or copying sensitive labels', () => {
     const names = [{ name: '审核 · Codex' }, { name: '审核 · CODEX 2' }]
     expect(suggestedHelperName('审核', 'Codex', names)).toBe('审核 · Codex 3')
@@ -290,6 +290,11 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
       skills: [],
       avatar,
       model: { providerId: 'svc', model: 'm1' },
+      // Every switch is said, so the Host never adds the ones a new Agent starts with to a form that showed them off.
+      canDispatchCode: false,
+      canConsultAgents: false,
+      canSearchWeb: false,
+      canUseGitHub: false,
     })
     expect(helperRequest(codex, { ...draft, model: undefined } as never)).not.toHaveProperty('model')
     expect(helperRequest(builtin, { ...draft, harnessId: 'standard', defaultProjectId: 'notes' })).toMatchObject({
@@ -333,9 +338,9 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
         workComputer: { hostId: 'b'.repeat(52), agentId: 'agt_00000000-0000-4000-8000-000000000007' },
       }),
     )
-    expect(html).toContain('添加工作电脑上的 Agent')
+    expect(html).toContain('添加其他电脑上的 Agent')
     expect(html).toContain('给它起个名字')
-    expect(html).not.toContain('用哪个 Harness 运行')
+    expect(html).not.toContain('运行方式')
   })
 
   it.each(['agent', 'chat'] as const)('previews exactly the template grants sent for a %s Harness before creating', mode => {
@@ -352,10 +357,11 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
         onCancel: () => {},
       }),
     )
-    expect(html).toContain('运行电脑 · Studio Mac')
-    expect(html).toContain('GitHub 只读')
+    expect(html).toContain('在 Studio Mac 上运行')
+    // A chat-only Harness gets no switch, so it previews and sends none.
+    expect(html.includes('GitHub 只读')).toBe(mode === 'agent')
     expect(html.includes('派活 · 先给我看')).toBe(mode === 'agent')
-    expect(html.includes('代码派发与组队')).toBe(mode === 'agent')
+    expect(html.includes('派活与组队')).toBe(mode === 'agent')
     expect(html).toContain('创建并开始对话')
     expect(html).toContain('调整模型与权限')
     expect(html).toContain('沟通风格与工作指令')
@@ -377,7 +383,7 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
         onCancel: () => {},
       }),
     )
-    expect(html).toContain('用哪个 Harness 运行')
+    expect(html).toContain('运行方式')
     expect(html).toContain('稳当，动手前每次问你。')
     // 不先问你 stands beside the name of the one it is said of, not among what it can do.
     expect(html).toMatch(/class="helper-card-name">(?:(?!helper-card-line).)*helper-unasked[^>]*>(?:<[^>]*>)*不先问你/u)
@@ -387,7 +393,7 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
     // Single-step creation pre-selects the primary ready Harness, enables core capabilities, and exposes 创建 immediately.
     expect(html).toContain('建好后不可更换')
     expect(html).toContain('默认已开启')
-    expect(html).toContain('代码派发与组队')
+    expect(html).toContain('派活与组队')
     expect(html).toContain('创建')
   })
 })

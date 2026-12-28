@@ -1,16 +1,19 @@
 import { useViewport } from '../breakpoints.ts'
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 
-import type {
-  AgentAvatar as AvatarValue,
-  AgentPersona,
-  CustomAgent,
-  CustomAgentSummary,
-  CustomAgentList,
-  DispatchPreferences,
-  HarnessInfo,
-  HostCatalog,
-  ModelRef,
+import {
+  newAgentPowers,
+  type AgentAvatar as AvatarValue,
+  type AgentPersona,
+  type AgentTemplateId,
+  type CustomAgent,
+  type CustomAgentSummary,
+  type CustomAgentList,
+  type DispatchPreferences,
+  type HarnessInfo,
+  type HelperAbility,
+  type HostCatalog,
+  type ModelRef,
 } from '@latch-code/protocol'
 import {
   Button,
@@ -89,7 +92,6 @@ import {
   type TemplateFilter,
 } from './templates.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
-import type { HelperAbility } from '@latch-code/protocol'
 
 const COPY = defineCopy(
   {
@@ -107,10 +109,10 @@ const COPY = defineCopy(
     abandonDetail: (computer: string) =>
       `${computer} 可能已经创建了这个 Agent。这里只放下此设备保存的待确认请求，不会撤销创建；再次创建会是另一个请求。`,
     abandon: '放弃等待',
-    choose: '用哪个 Harness 运行',
+    choose: '运行方式',
     fixedHint: '建好后不可更换',
     switchHint: '创建后可在设置中更换',
-    reused: (name: string) => `沿用「${name}」的职责。原对话、指令、记忆、技能和权限不会复制。`,
+    reused: (name: string) => `沿用「${name}」的「它是谁、做什么」。原来的对话、指令、记忆、技能和权限不会复制。`,
     original: '原 Agent 使用',
     suggested: '建议名字',
     selectRuntime: '选择运行方式',
@@ -123,10 +125,9 @@ const COPY = defineCopy(
     identitySetup: '沟通风格与工作指令',
     reviewOptions: '调整模型与权限',
     createTemplate: '创建并开始对话',
-    onComputer: (computer: string) => `运行电脑 · ${computer}`,
+    onComputer: (computer: string) => `在 ${computer} 上运行`,
     permissions: '创建后的权限',
     chosenPowersLead: '已选择',
-    templateRuntime: '运行方式',
     dispatchMode: (level: string) => `派活 · ${level}`,
     nextStep: '下一步',
     prevStep: '上一步',
@@ -141,23 +142,23 @@ const COPY = defineCopy(
     boundary: (label: string, detail?: string) => (detail ? `${label}。${detail}` : label),
     name: '名字',
     namePrompt: '给它起个名字',
-    duty: '职责',
+    duty: '它是谁、做什么',
     dutyPrompt: '一句话，例如：查资料，写成一页摘要',
     instructions: '指令',
     instructionsPrompt: '可选：补充它的工作习惯、输出格式或边界要求',
-    cloudEntry: '添加工作电脑上的 Agent',
-    entryBrief: '用工作电脑上的配置',
-    entryIdentity: '名字和职责显示在这台电脑的名单里。新委托使用工作电脑上所选 Agent 的配置。',
-    localStandby: '选回这台电脑后，新委托会使用 Latch 内置和这里的模型设置。',
+    cloudEntry: '添加其他电脑上的 Agent',
+    entryBrief: '用那台电脑上的配置',
+    entryIdentity: '名字和职责显示在这台电脑的名单里。新派的活使用那台电脑上所选 Agent 的配置。',
+    localStandby: '选回这台电脑后，新派的活会使用 Latch 内置和这里的模型设置。',
     more: '更多',
     model: '用的模型',
     useDefault: '用默认',
-    beforeActing: '新聊天的权限',
+    beforeActing: '对话权限',
     workspace: '工作位置',
-    ownFolder: '它自己的文件夹',
-    ownFolderDetail: '不是隔离：它仍能读写这台电脑上别处的文件。选了项目，首次聊天就在项目里做。',
+    ownFolder: '它的默认文件夹',
+    ownFolderDetail: '不是隔离：它仍能读写这台电脑上别处的文件。选了项目，第一次对话就在项目里做。',
     create: '创建',
-    templatesTitle: '从场景模板开始',
+    templatesTitle: '从角色模板开始',
     templatesBack: '返回模板列表',
     replaceTitle: '替换已编辑的内容？',
     replaceDetail: (name: string) => `「${name}」将替换当前名字、职责、头像、风格、指令和能力选择。创建前仍然可以调整。`,
@@ -173,17 +174,17 @@ const COPY = defineCopy(
     templatesClear: '改用空白',
     powerSection: '核心能力',
     defaultPowersLead: '默认已开启',
-    capCode: '代码派发与组队',
+    capCode: '派活与组队',
     capConsult: '联系其他 Agent',
     capWeb: '联网与网页',
     capGitHub: 'GitHub 只读',
-    dispatchCode: '允许派出代码会话',
+    dispatchCode: '允许派活',
     consultLocal: '允许主动联系其他 Agent',
     webSearch: '允许联网搜索与读取网页',
     webSearchBrief: '结果标为外部资料',
     webSearchDetail: '可使用「设置 › 模型服务」中配置的搜索服务并读取公开网页正文。',
     scheduleHint: (name: string) => `「${name}」需在创建后单独确认。`,
-    dispatchLevel: (level: string) => `派活：${level}（创建后可在设置里改）`,
+    dispatchLevel: (level: string) => `派活权限：${level}（创建后可在设置里改）`,
   },
   {
     abilities: 'Capabilities',
@@ -200,11 +201,11 @@ const COPY = defineCopy(
     abandonDetail: (computer: string) =>
       `${computer} may already have created the Agent. This clears the pending request on this device. It does not undo creation. Creating again sends a new request.`,
     abandon: 'Stop waiting',
-    choose: 'Which Harness should run your Agent?',
+    choose: 'Runs with',
     fixedHint: 'Fixed after creation',
     switchHint: 'Change later in settings',
     reused: (name: string) =>
-      `Reuse the role of “${name}”. Chats, instructions, memory, skills and permissions stay with the original Agent.`,
+      `Reuse who “${name}” is and what it does. Chats, instructions, memory, skills and permissions stay with the original Agent.`,
     original: 'Original',
     suggested: 'Suggested name',
     selectRuntime: 'Choose a Harness',
@@ -220,7 +221,6 @@ const COPY = defineCopy(
     onComputer: (computer: string) => `Runs on ${computer}`,
     permissions: 'Permissions after creation',
     chosenPowersLead: 'Selected',
-    templateRuntime: 'Runs with',
     dispatchMode: (level: string) => `Dispatch · ${level}`,
     nextStep: 'Next',
     prevStep: 'Back',
@@ -235,23 +235,23 @@ const COPY = defineCopy(
     boundary: (label: string, detail?: string) => (detail ? `${label}. ${detail}` : label),
     name: 'Name',
     namePrompt: 'Give your Agent a name',
-    duty: 'Role',
+    duty: 'Who it is and what it does',
     dutyPrompt: 'One sentence, such as “Research a topic and write a one-page summary”',
     instructions: 'Instructions',
     instructionsPrompt: 'Optional: how it works, output format, or boundaries',
-    cloudEntry: 'Add an Agent from the work computer',
-    entryBrief: 'Uses the work computer’s setup',
-    entryIdentity: 'The name and role appear in this computer’s list. New requests use the target Agent’s settings.',
+    cloudEntry: 'Add an Agent from another computer',
+    entryBrief: 'Uses that computer’s setup',
+    entryIdentity: 'The name and role appear in this computer’s list. New work uses the settings of the Agent chosen there.',
     localStandby: 'Switching back uses the built-in Harness and this computer’s model settings.',
     more: 'More',
     model: 'Model',
     useDefault: 'Use default',
-    beforeActing: 'Permission for new chats',
+    beforeActing: 'Chat permission',
     workspace: 'Work location',
-    ownFolder: 'Its own folder',
+    ownFolder: 'Its default folder',
     ownFolderDetail: 'The Agent can still read and write files elsewhere on this computer. Choose a project to start its first chat there.',
     create: 'Create',
-    templatesTitle: 'Start from a template',
+    templatesTitle: 'Start from a role template',
     templatesBack: 'Back to templates',
     replaceTitle: 'Replace your edits?',
     replaceDetail: (name: string) =>
@@ -272,13 +272,13 @@ const COPY = defineCopy(
     capConsult: 'Contact local Agents',
     capWeb: 'Web search & read',
     capGitHub: 'GitHub read-only',
-    dispatchCode: 'Allow dispatching code sessions',
+    dispatchCode: 'Allow dispatching work',
     consultLocal: 'Allow contacting other Agents',
     webSearch: 'Allow web search and page reading',
     webSearchBrief: 'Marked as external material',
     webSearchDetail: 'Uses the search service configured in Settings › Model services and reads public web pages.',
     scheduleHint: (name: string) => `Confirm “${name}” separately after creating this Agent.`,
-    dispatchLevel: (level: string) => `Dispatch: ${level} (change it in settings after creating)`,
+    dispatchLevel: (level: string) => `Dispatch permission: ${level} (change it in settings after creating)`,
   },
 )
 
@@ -429,17 +429,23 @@ interface HelperDraft {
   githubRepos?: string[]
   /** A template's dispatch-confirmation mode; absent, the Agent keeps the built-in default. */
   dispatchMode?: DispatchPreferences['mode']
+  /** The template the draft was made from, on a Host that keeps it. */
+  templateId?: AgentTemplateId
 }
 
-/** Out-of-the-box human-turn capabilities for a newly created Agent; incoming tool delegation stays off by default. */
+/** What a blank page starts with, as an Agent made in the phone app. The request names each: to the Host, absent is off. */
+const BLANK = newAgentPowers({ id: 'standard' }, 'agent')
 const DEFAULT_OPEN_POWERS = {
-  canDispatchCode: true,
-  canConsultLocal: true,
-  canSearchWeb: true,
-  canUseGitHub: true,
+  canDispatchCode: BLANK.canDispatchCode === true,
+  canConsultLocal: BLANK.canConsultLocalAgents === true,
+  canSearchWeb: BLANK.canSearchWeb === true,
+  canUseGitHub: BLANK.canUseGitHub === true,
 } as const
 
-/** The request 创建 sends: the initial Harness and what the person wrote; nothing the Harness cannot use. */
+/**
+ * The request 创建 sends: the initial Harness and what the person wrote; nothing the Harness cannot use. The switches are
+ * always named, off ones as `false`: the Host fills in its defaults only for a request that says nothing about them.
+ */
 export function helperRequest(
   harness: Pick<HarnessInfo, 'id' | 'modes' | 'capabilities' | 'skills' | 'agentContext'>,
   draft: HelperDraft,
@@ -447,7 +453,9 @@ export function helperRequest(
 ) {
   const mode = helperMode(harness)
   const canDelegateTools = !workComputer && supportsDelegation(mode, harness.id, harness.skills)
-  const repos = !workComputer && draft.canUseGitHub ? (draft.githubRepos ?? []) : []
+  const consults = canDelegateTools && draft.canConsultLocal === true
+  const github = !workComputer && mode === 'agent' && draft.canUseGitHub === true
+  const repos = github ? (draft.githubRepos ?? []) : []
   const persona = !workComputer ? cleanPersona(draft.persona) : undefined
   return {
     ...(workComputer ? { workComputer } : {}),
@@ -464,11 +472,18 @@ export function helperRequest(
     ...(draft.model ? { model: draft.model } : {}),
     ...(draft.engineOptions && Object.keys(draft.engineOptions).length ? { engineOptions: draft.engineOptions } : {}),
     ...(draft.defaultProjectId ? { defaultProjectId: draft.defaultProjectId } : {}),
-    ...(canDelegateTools && draft.canDispatchCode ? { canDispatchCode: true } : {}),
+    ...(!workComputer && draft.templateId ? { templateId: draft.templateId } : {}),
+    // An Agent that works on another computer has no switches here: that computer's own apply.
+    ...(workComputer
+      ? {}
+      : {
+          canDispatchCode: canDelegateTools && draft.canDispatchCode === true,
+          canConsultAgents: consults,
+          ...(consults ? { canConsultLocalAgents: true } : {}),
+          canSearchWeb: canDelegateTools && draft.canSearchWeb === true,
+          canUseGitHub: github,
+        }),
     ...(canDelegateTools && draft.canDispatchCode && draft.dispatchMode ? { dispatchPreferences: { mode: draft.dispatchMode } } : {}),
-    ...(canDelegateTools && draft.canConsultLocal ? { canConsultAgents: true, canConsultLocalAgents: true } : {}),
-    ...(canDelegateTools && draft.canSearchWeb ? { canSearchWeb: true } : {}),
-    ...(!workComputer && draft.canUseGitHub ? { canUseGitHub: true } : {}),
     ...(repos.length ? { githubRepos: repos } : {}),
   }
 }
@@ -1189,11 +1204,11 @@ export function HelperCreate({
     ...(canDelegateTools && effectiveDraft.canDispatchCode ? [COPY.capCode] : []),
     ...(canDelegateTools && effectiveDraft.canConsultLocal ? [COPY.capConsult] : []),
     ...(canDelegateTools && effectiveDraft.canSearchWeb ? [COPY.capWeb] : []),
-    ...(effectiveDraft.canUseGitHub ? [COPY.capGitHub] : []),
+    ...(harness && helperMode(harness) === 'agent' && effectiveDraft.canUseGitHub ? [COPY.capGitHub] : []),
   ]
 
   const dispatchMode = canDelegateTools && effectiveDraft.canDispatchCode ? (effectiveDraft.dispatchMode ?? 'smart') : undefined
-  const chooseLabel = reusing ? COPY.selectRuntime : activeTemplate ? COPY.templateRuntime : COPY.choose
+  const chooseLabel = reusing ? COPY.selectRuntime : COPY.choose
   const trimmedQuery = harnessQuery.trim().toLowerCase()
   const filteredReady = trimmedQuery
     ? ready.filter(candidate => {
@@ -1209,7 +1224,17 @@ export function HelperCreate({
       'agent:new',
       'custom-agents',
       'POST',
-      helperRequest(harness, { ...effectiveDraft, harnessId: harness.id, name, description }, workComputer),
+      helperRequest(
+        harness,
+        {
+          ...effectiveDraft,
+          harnessId: harness.id,
+          name,
+          description,
+          ...(activeTemplate && catalog.features?.agentTemplateId ? { templateId: activeTemplate.id } : {}),
+        },
+        workComputer,
+      ),
     )
     if (saved) onCreated(saved)
   }

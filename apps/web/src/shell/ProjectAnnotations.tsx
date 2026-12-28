@@ -34,7 +34,7 @@ const COPY = defineCopy(
     invalid: '请移除疑似凭据或不可见控制字符。',
     scope: '点击行号旁的加号添加批注。关闭验收窗口后清空，退回前可核对和编辑意见。',
     count: (n: number) => formatNumber(n) + ' 条批注',
-    pending: '有待处理的批注。请退回修改，或移除批注再验收。',
+    pending: '还有批注需要你处理。请退回修改，或移除批注再验收。',
   },
   {
     show: 'Review changes and annotate',

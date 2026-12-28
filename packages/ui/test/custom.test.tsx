@@ -92,7 +92,7 @@ function Controls() {
       <Switch label="可以批准" checked onCheckedChange={() => {}} />
       <Checkbox label="记住" checked onChange={() => {}} />
       <TextField label="名称" value="手机" onChange={() => {}} />
-      <StatusWord tone="waiting">等你处理</StatusWord>
+      <StatusWord tone="waiting">需要你</StatusWord>
       <StatusWord tone="running">运行中</StatusWord>
       <StatusWord tone="failed">失败</StatusWord>
       <Badge>R2</Badge>
@@ -121,7 +121,7 @@ function Surfaces() {
         <StatusWord tone="warn">权限没确认</StatusWord>
         <StatusWord tone="warn">来自外部内容</StatusWord>
         <StatusWord tone="warn">结果未知</StatusWord>
-        <StatusWord tone="waiting">等你处理</StatusWord>
+        <StatusWord tone="waiting">需要你</StatusWord>
         <StatusWord tone="failed">失败</StatusWord>
         <InlineNotice tone="warn" title="结果未知">
           重试沿用同一请求

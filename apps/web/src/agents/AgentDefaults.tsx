@@ -13,21 +13,25 @@ import { useApi } from '../core/hostScope.tsx'
 const COPY = defineCopy(
   {
     model: '模型',
-    beforeActing: '默认执行权限',
+    beforeActing: '对话权限',
     confirmingWrite: '正在确认修改结果',
     resetDefaults: '恢复默认模型和权限',
     defaultHarness: '用 Harness 默认',
   },
   {
     model: 'Model',
-    beforeActing: 'Default permission',
+    beforeActing: 'Chat permission',
     confirmingWrite: 'Confirming the change',
     resetDefaults: 'Restore default model and permissions',
     defaultHarness: 'Use Harness default',
   },
 )
 
-/** The same controls as a new Code session, saved as defaults and synced to an idle active chat on save. */
+/**
+ * The same controls as a new Code session, saved as defaults and synced to an idle active chat on save. 设置 draws the two
+ * halves in the groups they belong to (`part`): the model with 运行方式, the chat permission with 权限. A Harness being
+ * chosen shows both together, since they are confirmed together.
+ */
 export function AgentDefaults({
   catalog,
   draft,
@@ -37,12 +41,14 @@ export function AgentDefaults({
   onRead,
   onManage,
   staging = false,
+  part,
 }: {
   catalog: HostCatalog
   draft: AgentDraft
   access: DeviceAccess
   disabled: boolean
   staging?: boolean
+  part?: 'model' | 'permission'
   onDraft(draft: AgentDraft): void
   onRead?: () => void | Promise<void>
   onManage?: (providerId?: string) => void
@@ -68,39 +74,47 @@ export function AgentDefaults({
   }
   return (
     <>
-      <dt>{COPY.model}</dt>
-      <dd>
-        <DraftModelControl
-          withLevel
-          chooseAccount={staging ? false : 'shared'}
-          catalog={catalog}
-          choice={choice}
-          onChoice={update}
-          access={access}
-          disabled={disabled}
-          onRead={onRead}
-          onManageModels={onManage}
-        />
-      </dd>
-      <dt>{COPY.beforeActing}</dt>
-      <dd>
-        {permission && (
-          <PermissionChip
-            view={
-              disabled
-                ? { ...permission, rows: permission.rows?.map(row => ({ ...row, disabledReason: COPY.confirmingWrite })) }
-                : permission
-            }
-            onChoose={(option, value) =>
-              update({ config: usesHostModels(harness) ? { [option.id]: value } : { ...choice.config, [option.id]: value } })
-            }
-            onOpenChange={open => {
-              if (open && !disabled && readsOnPermission(api, harness, access)) readOnSelect(api, harness, onRead)
-            }}
-          />
-        )}
-      </dd>
-      {(draft.model || draft.engineOptions) && (
+      {part !== 'permission' && (
+        <>
+          <dt>{COPY.model}</dt>
+          <dd>
+            <DraftModelControl
+              withLevel
+              chooseAccount={staging ? false : 'shared'}
+              catalog={catalog}
+              choice={choice}
+              onChoice={update}
+              access={access}
+              disabled={disabled}
+              onRead={onRead}
+              onManageModels={onManage}
+            />
+          </dd>
+        </>
+      )}
+      {part !== 'model' && (
+        <>
+          <dt>{COPY.beforeActing}</dt>
+          <dd>
+            {permission && (
+              <PermissionChip
+                view={
+                  disabled
+                    ? { ...permission, rows: permission.rows?.map(row => ({ ...row, disabledReason: COPY.confirmingWrite })) }
+                    : permission
+                }
+                onChoose={(option, value) =>
+                  update({ config: usesHostModels(harness) ? { [option.id]: value } : { ...choice.config, [option.id]: value } })
+                }
+                onOpenChange={open => {
+                  if (open && !disabled && readsOnPermission(api, harness, access)) readOnSelect(api, harness, onRead)
+                }}
+              />
+            )}
+          </dd>
+        </>
+      )}
+      {part !== 'permission' && (draft.model || draft.engineOptions) && (
         <>
           <dt aria-hidden="true" />
           <dd>
