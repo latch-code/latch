@@ -75,6 +75,33 @@
     display: none;
   }
 }
+/*
+ * A sidebar body the page skips (layout.css) holds no query container. With one inside, Chromium 152 (Electron 44.13.3)
+ * ends the renderer at the first computed-style read in the skipped body after the whole page is styled again, as when
+ * the theme follows the system: `getComputedStyle` in a script, or a test's lookup by role. The peeked list
+ * (work-rail.css) is on show, so its rows keep theirs.
+ */
+.app-shell:is([data-view='board'], :not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='agents'])):not(
+    [data-preview-space]
+  )
+  > .sidebar
+  > .sidebar-body
+  :is(.session-item, .project-lead-hint, .agent-roster) {
+  container-type: normal;
+}
+@media (min-width: 1024px) {
+  .app-shell[data-sidebar='collapsed']:not([data-preview-space])
+    .sidebar
+    > .sidebar-body
+    :is(.session-item, .project-lead-hint, .agent-roster) {
+    container-type: normal;
+  }
+}
+@media (max-width: 1023.98px) {
+  .app-shell:not([data-preview-space]) .sidebar:not(.is-open) > .sidebar-body :is(.session-item, .project-lead-hint, .agent-roster) {
+    container-type: normal;
+  }
+}
 .project-destination .shelf-tail {
   flex: none;
   min-width: 50px;

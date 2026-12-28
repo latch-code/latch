@@ -96,7 +96,7 @@ Latch 是跨电脑、浏览器与手机的 AI Agent 工作台：任务在 Host �
 长会话常驻数百条侧栏行与上千个 DOM 节点，样式规则必须将重算限制在发生变化的局部子树（前三条由 `styles.test.ts` 静态强制）：
 - **具名主体选择器。** 左侧含动态状态（属性、`:hover` 等伪类、`:has()`）的选择器，最右侧主体必须具名（类名、ID 或属性），严禁以 `*`、`:not(…)`、`:first-child` 收尾（含 `:is()`/`:where()`/`:not()` 内部主体）；相邻兄弟 `+` 与 `~` 两侧至少一侧具名。
 - **外壳禁写 `:has()`。** 严禁在 `body`、`.app-shell`、`.workspace`、`.transcript-shell`、`.sidebar` 等整页容器上写 `:has()`，一律改用外壳自身属性或局部兄弟/子代选择器；外壳属性变化选后代时只按类名不按裸标签名。
-- **拖拽零 React 重排与隐藏子树跳过绘制。** `.shell-stack` 及列宽拖拽每帧直接改写 CSS 几何变量（不写 React state），并在各分区内容根部将尺寸变量复位为 `initial`（`layout.css`）隔绝继承扩散。收起侧栏或看板盖住对话时先置 `content-visibility: hidden` 阻断后代重算并保留滚动条；离屏列表行、卡片与已结算回合置 `content-visibility: auto`；长列表内未打开的 `Menu` 以函数惰性传入 `sections`。
+- **拖拽零 React 重排与隐藏子树跳过绘制。** `.shell-stack` 及列宽拖拽每帧直接改写 CSS 几何变量（不写 React state），并在各分区内容根部将尺寸变量复位为 `initial`（`layout.css`）隔绝继承扩散。收起侧栏或看板盖住对话时先置 `content-visibility: hidden` 阻断后代重算并保留滚动条，被跳过的侧栏列表内各行同时不再是查询容器（`project-navigation.css`：Chromium 152 在整页重算样式后读取其中的计算样式会终止渲染进程）；离屏列表行、卡片与已结算回合置 `content-visibility: auto`；长列表内未打开的 `Menu` 以函数惰性传入 `sections`。
 
 ### 安全界面的锁定
 

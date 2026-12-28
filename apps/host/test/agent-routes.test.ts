@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import type {
   AgentComputer,
   AgentMention,
@@ -17,7 +17,7 @@ import type {
   TaskDetail,
   WorkspaceInfo,
 } from '@latch-code/protocol'
-import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
+import { AppError, type HarnessPlugin, type ModelMessage } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { FAKE_ACP_AGENT, seedLegacyAgents, USED_GENERAL, type LegacyGeneral } from '@latch-code/testkit'
 import { queryHostInfo } from '../src/host-state.ts'
@@ -677,6 +677,44 @@ test('custom Agents and a kept 通用 expose dispatch preferences only to author
   const snapshot = await owner.json<AppSnapshot>('snapshot')
   expect(snapshot.customAgents?.find(item => item.id === agent.id)?.dispatchPreferences).toEqual(preferences)
   expect(snapshot.generalAgent?.dispatchPreferences).toEqual(preferences)
+})
+
+test('a stricter dispatch level applies while the audit is down and says so, and a wider one is refused', async () => {
+  const { host, owner } = await fixture()
+  const dispatchPreferences = { mode: 'defaults', profile: { harnessId: 'standard', permission: 'ask' }, worktree: true }
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    method: 'POST',
+    body: definition({ canDispatchCode: true, dispatchPreferences }),
+  })
+  const path = `custom-agents/${agent.id}`
+  const saved = async () => (await owner.json<CustomAgentDetail>(path)).agent
+  const patch = (body: object) => owner.request(path, { method: 'PATCH', body })
+  const edit = <T extends object>(baseRevision: number, change: T) => ({ requestId: randomUUID(), baseRevision, ...change })
+  const audit = host.host.security.audit
+  const append = audit.append.bind(audit)
+  const spy = vi
+    .spyOn(audit, 'append')
+    .mockImplementation(event =>
+      event.action === 'agent.changed' ? Promise.reject(new AppError(503, 'audit-unavailable', '审计暂不可用')) : append(event),
+    )
+  const stricter = edit(agent.revision, { dispatchPreferences: { ...dispatchPreferences, mode: 'always' } })
+  try {
+    expect((await patch({ ...stricter, requestId: randomUUID(), canSearchWeb: true })).status).toBe(503)
+    expect(await saved()).toMatchObject({ revision: agent.revision, dispatchPreferences })
+    const response = await patch(stricter)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('x-latch-audit')).toBe('failed')
+    const now = await saved()
+    expect(now.dispatchPreferences).toEqual(stricter.dispatchPreferences)
+    expect((await patch(edit(now.revision, { dispatchPreferences }))).status).toBe(503)
+    expect(await saved()).toEqual(now)
+  } finally {
+    spy.mockRestore()
+  }
+  // The receipt keeps saying that the change has no record.
+  const replay = await patch(stricter)
+  expect(replay.status).toBe(200)
+  expect(replay.headers.get('x-latch-audit')).toBe('failed')
 })
 
 test('saving a Standard foreground default requires the approvals it answers and leaves the open chat on its chosen mode', async () => {

@@ -23,7 +23,7 @@ import {
   type TaskDetail,
   type TaskSummary,
 } from '@latch-code/protocol'
-import type { ModelProvider } from '@latch-code/sdk'
+import { AppError, type ModelProvider } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { findGit } from '../src/changes/git.ts'
 import { roomTurnScope, checkReviewedRetry, reviewedRoomTargets } from '../src/room-collaboration.ts'
@@ -3081,6 +3081,80 @@ describe('Host Agent Chat Rooms integration', () => {
         release.resolve()
         creation.mockRestore()
       }
+    },
+  )
+
+  it(
+    'removes a member, archives a room and stops automatic replies and reply sync while the audit is down, and refuses anything mixed with them',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: true })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const create = async (name: string) =>
+        (
+          await owner.json<{ id: string }>('custom-agents', {
+            method: 'POST',
+            body: {
+              requestId: randomUUID(),
+              name,
+              description: name,
+              harnessId: 'standard',
+              mode: 'agent',
+              instructions: name,
+              skills: [],
+            },
+          })
+        ).id
+      const [first, second, outsider] = [await create('检查员'), await create('记录员'), await create('旁观者')]
+      const { room } = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '收紧', memberIds: [first, second], syncRemoteReplies: true },
+      })
+      const path = `agent-rooms/${room.room.id}`
+      const read = async () => (await owner.json<AgentRoomDetail>(path)).room
+      const patch = async (change: object) =>
+        owner.request(path, { method: 'PATCH', body: { requestId: randomUUID(), baseRevision: (await read()).revision, ...change } })
+      const audit = host.host.security.audit
+      const append = audit.append.bind(audit)
+      const spy = vi
+        .spyOn(audit, 'append')
+        .mockImplementation(event =>
+          event.action === 'agent.room.changed' ? Promise.reject(new AppError(503, 'audit-unavailable', '审计暂不可用')) : append(event),
+        )
+      const refused = async (change: object) => {
+        const before = await read()
+        const response = await patch(change)
+        expect(response.status, JSON.stringify(change)).toBe(503)
+        expect(await read()).toEqual(before)
+      }
+      const applied = async (change: object) => {
+        const response = await patch(change)
+        expect(response.status, JSON.stringify(change)).toBe(200)
+        expect(response.headers.get('x-latch-audit')).toBe('failed')
+        return read()
+      }
+      try {
+        for (const reduction of [{ removeMemberId: second }, { archived: true }, { syncRemoteReplies: false }])
+          for (const other of [{ addMemberId: outsider }, { workspaceId: null, worktree: true }, { title: '改名' }, { autoRelay: true }])
+            await refused({ ...reduction, ...other })
+        await refused({ addMemberId: outsider })
+        await refused({ removeMemberId: second, syncRemoteReplies: true })
+
+        expect((await applied({ syncRemoteReplies: false })).syncRemoteReplies).toBe(false)
+        await refused({ syncRemoteReplies: true })
+        await refused({ removeMemberId: second, syncRemoteReplies: true })
+        expect((await applied({ autoRelay: false })).autoRelay).toBe(false)
+        await refused({ autoRelay: true })
+        expect((await applied({ removeMemberId: second })).memberIds).toEqual([first])
+        expect((await applied({ archived: true })).archived).toBe(true)
+        await refused({ archived: false })
+      } finally {
+        spy.mockRestore()
+      }
+      const restored = await patch({ archived: false })
+      expect(restored.status).toBe(200)
+      expect(restored.headers.get('x-latch-audit')).toBeNull()
     },
   )
 
