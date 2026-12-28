@@ -249,7 +249,7 @@ it('pins responders in the room, keeps one decision through the inbox and follow
       expect(await panel.locator('.collab-step').count()).toBe(2)
       await button(page, '需要你').click()
       const inbox = page.locator('.work-inbox')
-      await inbox.getByText('成员请你决定', { exact: true }).first().waitFor()
+      await inbox.getByText('成员需要你确认', { exact: true }).first().waitFor()
       await themes(page, 'inbox', inbox)
       await button(inbox, '回到聊天室回复').click()
       await page.getByRole('heading', { name: title }).waitFor()

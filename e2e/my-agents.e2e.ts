@@ -1799,6 +1799,8 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
       await settleShell(page)
       await page.screenshot({ path: `${OUT}/starter-filled-${width}.png`, animations: 'disabled' })
       const more = page.getByRole('button', { name: '更多建议', exact: true })
+      // On a phone the steps of a first day leave this row under the fold: bring it in before measuring what a click moves.
+      await more.scrollIntoViewIfNeeded()
       const before = (await more.boundingBox())!
       const bottom = (await input.boundingBox())!
       await more.click()
