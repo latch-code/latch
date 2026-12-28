@@ -554,12 +554,13 @@
 .sidebar-quick .sidebar-more-trigger span {
   display: none;
 }
-.sidebar-quick[data-custom] > .sidebar-more-trigger {
+.sidebar-quick:is([data-custom], [data-bare]) > .sidebar-more-trigger {
   width: 100%;
   justify-content: flex-start;
   margin-left: 0;
 }
-.sidebar-quick[data-custom] > .sidebar-more-trigger > span:first-of-type {
+.sidebar-quick[data-custom] > .sidebar-more-trigger > span:first-of-type,
+.sidebar-quick[data-bare] > .sidebar-more-trigger > span {
   display: inline;
 }
 .sidebar-quick .sidebar-compact-action {
@@ -598,7 +599,7 @@
   height: 30px;
 }
 @media (pointer: coarse) {
-  .sidebar-quick:not([data-custom]) .sidebar-more-trigger {
+  .sidebar-quick:not([data-custom], [data-bare]) .sidebar-more-trigger {
     width: 44px;
   }
   .sidebar-quick .sidebar-nav-row {

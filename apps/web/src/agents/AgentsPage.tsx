@@ -35,7 +35,7 @@ import { SHELL_COPY } from '../shell/copy.ts'
 import { unreachableWords } from './connection.ts'
 
 /**
- * The left of 我的 Agent on wide windows: the sidebar's own top (the switch, 总览, 新建 Agent, 搜索, 定时任务), the roster
+ * The left of 我的 Agent on wide windows: the sidebar's own top (the switch, 总览, 新建 Agent, 搜索, 更多), the roster
  * and the shared foot.
  */
 function AgentsNav({ shell }: { shell: ShellState }) {

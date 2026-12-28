@@ -38,6 +38,7 @@ import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import { forgetRoomDraft } from '../core/roomDrafts.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { agentPageTarget } from '../shell/routes.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentExternalRows } from './AgentExternalRows.tsx'
 import type { ExternalGroup } from './externalNavigation.ts'
@@ -349,7 +350,7 @@ interface UnifiedAgentRowProps {
   onOpenAgent: (row: RosterRow, continuing?: TaskSummary) => void
   onOpenHome: (agentId: string) => void
   onOpenSettings: (agentId: string) => void
-  onOpenWork: (agentId: string, work: 'code' | 'collaboration') => void
+  onOpenTasks: (agentId: string) => void
   onTogglePin: (item: UnifiedChatItem) => void
   onRequestDelete: (row: Pick<RosterRow, 'id' | 'name'>) => void
 }
@@ -427,7 +428,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
   onOpenAgent,
   onOpenHome,
   onOpenSettings,
-  onOpenWork,
+  onOpenTasks,
   onTogglePin,
   onRequestDelete,
 }: UnifiedAgentRowProps) {
@@ -559,13 +560,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                         id: 'code',
                         label: AGENT_SPACE_COPY.codeSessions,
                         leading: menuIcon(CodeGlyph),
-                        onSelect: () => onOpenWork(row.id, 'code'),
-                      },
-                      {
-                        id: 'collaboration',
-                        label: AGENT_SPACE_COPY.collaboration,
-                        leading: menuIcon(Users),
-                        onSelect: () => onOpenWork(row.id, 'collaboration'),
+                        onSelect: () => onOpenTasks(row.id),
                       },
                     ]
                   : []),
@@ -1145,14 +1140,14 @@ export function AgentsSpaceList({
     shell.returnToLocalStage()
     shell.openMyAgent({ id: agentId, tab: 'settings' })
   })
-  const handleOpenWork = useStableCallback((agentId: string, work: 'code' | 'collaboration') => {
+  const handleOpenTasks = useStableCallback((agentId: string) => {
     const direct = resolveDirectRemoteWorkTarget(agentId)
     if (direct) {
-      shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId, tab: work })
+      shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId, tab: 'code' })
       return
     }
     shell.returnToLocalStage()
-    shell.openMyAgent({ id: agentId, tab: 'home', work })
+    shell.openMyAgent(agentPageTarget(agentId, 'tasks'))
   })
   const handleRequestDeleteAgent = useStableCallback((row: Pick<RosterRow, 'id' | 'name'>) => {
     shell.agentRemovals.clear()
@@ -1491,7 +1486,7 @@ export function AgentsSpaceList({
                         onOpenAgent={handleOpenAgent}
                         onOpenHome={handleOpenHome}
                         onOpenSettings={handleOpenSettings}
-                        onOpenWork={handleOpenWork}
+                        onOpenTasks={handleOpenTasks}
                         onTogglePin={handleTogglePin}
                         onRequestDelete={handleRequestDeleteAgent}
                       />

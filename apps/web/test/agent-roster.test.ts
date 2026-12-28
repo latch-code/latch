@@ -28,7 +28,7 @@ import { OverviewRoster, type OverviewEntry } from '../src/agents/OverviewRoster
 import { hasAgentTopics } from '../src/agents/AgentTopics.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
-import { shellOverview, shellSidebarLinks } from '../src/shell/SpaceNav.tsx'
+import { shellOverview, shellSidebarLinks, SidebarTools } from '../src/shell/SpaceNav.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 14, 9, minute)).toISOString()
@@ -816,7 +816,7 @@ describe('what the rows draw', () => {
   })
 
   it.each(['code', 'collaboration'] as const)(
-    'keeps the Agent row highlighted on %s views and puts shortcuts in its row menu',
+    'keeps the Agent row highlighted on both halves of 任务 (%s) and has one 任务 in its row menu',
     async work => {
       const current = { route: { entry: 'agents', myAgent: { id: 'man', tab: 'home', work } } } as const
       const html = list(current)
@@ -826,7 +826,9 @@ describe('what the rows draw', () => {
       expect(html).toContain('aria-label="更多操作：小满"')
       expect(html).not.toContain('role="menu" aria-label="小满 的操作"')
       const menu = await rowMenu('小满', current)
-      expect(menu).toContain(work === 'code' ? 'data-label="任务"' : 'data-label="协作"')
+      expect(menu.match(/data-label="任务"/gu)).toHaveLength(1)
+      expect(menu).toContain('data-label="主页"')
+      expect(menu).not.toContain('协作')
     },
   )
 
@@ -923,7 +925,7 @@ describe('总览 in the navigation', () => {
     expect(calls).toEqual(['agents'])
   })
 
-  it('pins 插件市场 in Code and 定时任务 in 我的 Agent by default, tucking the rest into 更多 and honoring custom preferences', () => {
+  it('keeps every destination under 更多 by default, with the open one marked, and honors a device’s own pins', () => {
     const openAgentSchedules = () => {}
     const openMarketplace = () => {}
     const openSettings = () => {}
@@ -940,15 +942,26 @@ describe('总览 in the navigation', () => {
     }
     const inCode = shellSidebarLinks({ ...shell('code', { entry: 'sessions' }), ...base } as never)
     expect(inCode.overview).toBeUndefined()
-    expect(inCode.nav.pinned.map(item => item.id)).toEqual(['marketplace'])
-    expect(inCode.nav.overflow.map(item => item.id)).toEqual(['schedules', 'teams'])
+    expect(inCode.nav.pinned).toEqual([])
+    expect(inCode.nav.overflow.map(item => item.id)).toEqual(['marketplace', 'schedules', 'teams'])
     expect(inCode.nav.custom).toBe(false)
+    const tools = (links: typeof inCode) => {
+      const view = document.createElement('div')
+      view.innerHTML = renderToStaticMarkup(createElement(SidebarTools, { links, hasSpaces: true, primary: null }))
+      return view.firstElementChild!
+    }
+    // With nothing beside it, 更多 is a whole row, and closing 插件市场 returns the focus to it.
+    expect([...tools(inCode).querySelectorAll('.sidebar-nav-row')].map(row => row.getAttribute('aria-label'))).toEqual(['更多'])
+    expect(tools(inCode).hasAttribute('data-bare')).toBe(true)
+    expect(tools(inCode).querySelector('.sidebar-more-trigger')?.hasAttribute('data-marketplace-nav')).toBe(true)
 
     const inAgents = shellSidebarLinks({ ...shell('agents', { entry: 'agents', schedules: true }), ...base } as never)
     expect(inAgents.overview?.active).toBe(false)
-    expect(inAgents.nav.pinned.map(item => item.id)).toEqual(['schedules'])
-    expect(inAgents.nav.pinned[0]?.active).toBe(true)
-    expect(inAgents.nav.overflow.map(item => item.id)).toEqual(['marketplace', 'teams', 'topics'])
+    expect(inAgents.nav.pinned).toEqual([])
+    expect(inAgents.nav.overflow.map(item => item.id)).toEqual(['schedules', 'marketplace', 'teams', 'topics'])
+    expect(inAgents.nav.overflow.filter(item => item.active).map(item => item.id)).toEqual(['schedules'])
+    expect(tools(inAgents).hasAttribute('data-bare')).toBe(false)
+    expect(tools(inAgents).querySelector('.sidebar-more-trigger')?.getAttribute('aria-current')).toBe('page')
 
     const customized = shellSidebarLinks({
       ...shell('agents', { entry: 'agents' }),

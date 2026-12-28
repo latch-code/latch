@@ -480,7 +480,9 @@ export function SidebarTools({
   return (
     <div
       className={compact ? (railList ? 'sidebar-quick sidebar-space-tools' : 'sidebar-quick') : 'sidebar-normal'}
-      data-custom={compact && pinned.length > 1 ? '' : undefined}>
+      data-custom={compact && pinned.length > 1 ? '' : undefined}
+      // 更多 is alone on its line in the Code list, so it reads as a row with its name, not as a stray icon.
+      data-bare={compact && !railList && !overview && pinned.length === 0 ? '' : undefined}>
       {overview ? (
         <div className="sidebar-nav-line sidebar-agent-actions">
           <Button

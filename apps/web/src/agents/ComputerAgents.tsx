@@ -45,7 +45,6 @@ const COPY = defineCopy(
     memory: '记忆',
     home: '主页',
     code: '派出的任务',
-    collaboration: '协作',
     unread: '有新回复',
     computersStatus: '其他电脑状态',
   },
@@ -69,7 +68,6 @@ const COPY = defineCopy(
     memory: 'Memory',
     home: 'Home',
     code: 'Dispatched tasks',
-    collaboration: 'Collaboration',
     unread: 'New reply',
     computersStatus: 'Other computers',
   },
@@ -259,7 +257,6 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
         [
           ['home', COPY.home, OverviewGlyph],
           ['code', COPY.code, CodeGlyph],
-          ['collaboration', COPY.collaboration, Users],
           ['memory', COPY.memory, BookOpen],
           ['settings', COPY.settings, SettingsGlyph],
         ] as const
