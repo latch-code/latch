@@ -531,13 +531,6 @@ button.prompt-chip {
   align-items: center;
   gap: var(--sp-6);
 }
-.composer-queue-note {
-  margin: 0;
-  padding: 0 var(--sp-12) var(--sp-6);
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption-para);
-}
 .composer-command-hint {
   color: var(--muted);
 }
@@ -768,8 +761,8 @@ button.prompt-chip {
 .composer-permission > .ui-spinner {
   color: var(--muted);
 }
-/* A new session's mode, named in muted words beside its glyph. */
-.composer-permission[data-named] {
+/* Before the modes are read, muted words beside the glyph say so. */
+.composer-permission[data-unread] {
   color: var(--muted);
 }
 .composer-permission[data-amber] {
@@ -896,8 +889,8 @@ button.prompt-chip {
     min-width: 28px;
     padding-inline: var(--sp-6);
   }
-  /* A new session names a mode that asks only where the model's name has its room too. */
-  .composer-toolbar .composer-permission[data-named] > .composer-permission-name {
+  /* That the modes are not read yet is said only where the model's name has its room too. */
+  .composer-toolbar .composer-permission[data-unread] > .composer-permission-name {
     display: none;
   }
 }
@@ -997,28 +990,7 @@ button.prompt-chip {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
-/*
- * The status line, the frame's last row: a faint band under a hairline, in the caption size with tabular figures and the
- * values in the mono face. Where the session works and which way its model goes on the left; what it used on the right,
- * after a gap. Segments are split by thin rules. A narrow line lets go of 用时, then the tokens, then the cost, then
- * the route (ComposerStatus sets data-drop); the folder and the branch are cut with an ellipsis; the context stays.
- */
-.composer-status {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  min-height: 30px;
-  padding: 0 var(--sp-12);
-  overflow: hidden;
-  border-radius: 0 0 var(--r-16) var(--r-16);
-  background: var(--band);
-  box-shadow: inset 0 1px 0 var(--line);
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+/* The parts of the line under the input that says where a session starts: the folder and the branch, cut with an ellipsis. */
 .composer-status-seg {
   display: inline-flex;
   flex: none;
@@ -1034,23 +1006,12 @@ button.prompt-chip {
   margin: 0 var(--sp-8);
   background: var(--line-strong);
 }
-.composer-status-gap {
-  flex: 1 1 auto;
-  min-width: var(--sp-12);
-}
 .composer-status-seg:is([data-seg='folder'], [data-seg='branch']) {
   flex: 0 1 auto;
   max-width: 200px;
 }
-/* 工作树 · latch/20261108-a1b2 is read whole where there is room. */
-.composer-status-seg[data-seg='branch']:has([data-worktree]) {
-  max-width: 320px;
-}
 .composer-status-seg:is([data-seg='folder'], [data-seg='branch']):not(:has(.ui-value-picker)) {
   min-width: 64px;
-}
-.composer-status[data-fit='whole'] .composer-status-seg:is([data-seg='folder'], [data-seg='branch']) {
-  flex-shrink: 0;
 }
 .composer-status-cut {
   display: inline-flex;
@@ -1087,30 +1048,15 @@ button.prompt-chip {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* A branch keeps its tail: 工作树 · then the name, whose middle gives way first. */
+/* A branch keeps its tail: the middle of its name gives way first. */
 .composer-branch-name {
   display: flex;
   align-items: baseline;
-}
-.composer-branch-lead {
-  flex: none;
-  white-space: pre;
 }
 .composer-status-value {
   color: var(--ink-2);
   font-family: var(--mono);
   font-weight: 500;
-}
-.composer-status-key,
-.composer-status-by {
-  color: var(--muted);
-}
-.composer-status-route,
-.composer-status-pair,
-.composer-status-meter {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-6);
 }
 /* The folder choice of a draft sits in the line at its own size; its glyph lines up where a folder's would. */
 .composer-status-seg:has(> .ui-value-picker[data-size='xs']):first-child {
@@ -1118,12 +1064,6 @@ button.prompt-chip {
 }
 .composer-status-seg > .ui-value-picker[data-size='xs'] {
   color: var(--ink-2);
-}
-.composer-status[data-drop='1'] [data-seg='time'],
-.composer-status[data-drop='2'] :is([data-seg='time'], [data-seg='tokens']),
-.composer-status[data-drop='3'] :is([data-seg='time'], [data-seg='tokens'], [data-seg='cost']),
-.composer-status[data-drop='4'] :is([data-seg='time'], [data-seg='tokens'], [data-seg='cost'], [data-seg='route']) {
-  display: none;
 }
 .composer-more-body {
   display: grid;
@@ -1161,13 +1101,10 @@ button.prompt-chip {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
 }
-/* Undeclared service model in the thinking column: quiet note + compact jump to Settings › Model services. */
+/* Undeclared service model in the thinking column: a compact jump to Settings › Model services. */
 .model-thinking-setup {
   display: grid;
   gap: var(--sp-4);
-}
-.model-thinking-setup > .model-note {
-  padding: 0;
 }
 .model-thinking-setup > .ui-menu-footer-link {
   min-height: 28px;

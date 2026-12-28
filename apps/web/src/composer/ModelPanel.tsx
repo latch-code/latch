@@ -20,6 +20,7 @@ import {
   AlertGlyph,
   HistoryGlyph,
   Icon,
+  LiveDot,
   ModelGlyph,
   PlusGlyph,
   Badge,
@@ -116,7 +117,7 @@ const COPY = defineCopy(
     entryModel: (value1: string) => `模型：${value1}`,
     entryThinking: (value1: string) => `思考：${value1}`,
     entryFast: '速度：快速',
-    nextMessage: (value1: string) => `下一条：${value1}`,
+    nextMessage: '从下一条消息起用',
     modelUnavailableNote: (model: string, harness: string) =>
       `当前会话原选模型「${model}」已不在 ${harness} 的可选列表中，请重新选择模型。`,
     sharedStore: '共用会话记录',
@@ -144,7 +145,7 @@ const COPY = defineCopy(
     entryModel: (value1: string) => `Model: ${value1}`,
     entryThinking: (value1: string) => `Thinking: ${value1}`,
     entryFast: 'Speed: fast',
-    nextMessage: (value1: string) => `Next message: ${value1}`,
+    nextMessage: 'From the next message',
     modelUnavailableNote: (model: string, harness: string) =>
       `The session’s previous model “${model}” is no longer in ${harness}’s model list. Choose another model.`,
     sharedStore: 'Shares session history',
@@ -171,6 +172,8 @@ interface ChipFace {
   disabledReason?: string | undefined
   /** The tooltip of an enabled chip: a fact about its value the panel does not spell out. */
   hint?: string | undefined
+  /** The value applies from the next message: a small dot after it, in words on the chip's hover. */
+  next?: boolean
 }
 
 /**
@@ -397,6 +400,7 @@ function BoardChip({
               ),
             }
           : {})}
+        {...(face.next || level?.next ? { mark: <LiveDot live={false} label={COPY.nextMessage} /> } : {})}
         className={entry ? `${face.className} entry-picker` : face.className}
         menuChevron
         anchor={besideModel}
@@ -482,16 +486,13 @@ function noteOf(note: string | Brief | ReactNode | undefined): ReactNode {
   return isBrief(note) ? <BriefHint brief={note} className="model-note" /> : note
 }
 
-/** Explains that a model service uses its own default until levels are declared, with a direct jump to that service. */
-function ServiceThinkingNote({ onConfigure }: { onConfigure?: (() => void) | undefined }) {
+/** Where the levels of a service's model that declares none are set; that it runs on its own default is the row's hover. */
+function ServiceThinkingLink({ onConfigure }: { onConfigure: () => void }) {
   return (
     <div className="model-thinking-setup">
-      {noteOf(REASONING_COPY.builtinNote)}
-      {onConfigure && (
-        <MenuFooterLink closes onClick={onConfigure}>
-          {COPY.configureThinking}
-        </MenuFooterLink>
-      )}
+      <MenuFooterLink closes onClick={onConfigure}>
+        {COPY.configureThinking}
+      </MenuFooterLink>
     </div>
   )
 }
@@ -563,14 +564,16 @@ function builtinLevels(
   return {
     value: effort ?? MODEL_DEFAULT_LEVEL,
     options: [
-      ...defaultOnly(),
+      ...defaultOnly().map(option => (levels.length === 0 ? { ...option, hint: REASONING_COPY.serviceDefault } : option)),
       ...levels.map(level => ({ value: level, label: thinkingWord(level) })),
       ...(withdrawn ? [{ value: effort, label: thinkingWord(effort), disabledReason: COPY.levelUnavailable }] : []),
     ],
     note: withdrawn ? (
       noteOf(COPY.chooseAnotherLevel(thinkingWord(effort)))
     ) : levels.length === 0 ? (
-      <ServiceThinkingNote onConfigure={onManageModels && configurable ? () => onManageModels(ref.providerId) : undefined} />
+      onManageModels && configurable ? (
+        <ServiceThinkingLink onConfigure={() => onManageModels(ref.providerId)} />
+      ) : undefined
     ) : undefined,
   }
 }
@@ -1224,17 +1227,17 @@ function useDraftBoard({
     const readable = unknown && readsModel(harness, access)
     const bySelf = !disabled && !panelOpen && readable && harness.catalogueRead?.when === 'select'
     const serviceDefault = service !== undefined && !option && harness.capabilities.models.serviceThinking === true
+    // One whose thinking is part of the model's name: the lone level says where to choose, on its hover.
+    const inModel = harness.capabilities.models.thinkingInModel === true && !service
     const thinkingNote =
-      harness.capabilities.models.thinkingInModel && !service ? (
-        COPY.useModelList
-      ) : serviceDefault ? (
-        <ServiceThinkingNote onConfigure={onManageModels ? () => onManageModels(service.providerId) : undefined} />
-      ) : undefined
+      serviceDefault && onManageModels ? <ServiceThinkingLink onConfigure={() => onManageModels(service.providerId)} /> : undefined
     const thinkingDefault = serviceDefault
       ? REASONING_COPY.serviceDefault
-      : thinkingNote !== undefined || service || !known || known.thinkingUnknown
-        ? undefined
-        : unreportedThinkingNote(name, true, known.config, harness.capabilities.models.thinkingPerModel === true)
+      : inModel
+        ? COPY.useModelList
+        : service || !known || known.thinkingUnknown
+          ? undefined
+          : unreportedThinkingNote(name, true, known.config, harness.capabilities.models.thinkingPerModel === true)
     const board = harnessBoard({
       catalog,
       harness,
@@ -1302,7 +1305,7 @@ function useDraftBoard({
         noteOf: value => {
           const ref = serviceRef(value)
           if (!ref || !harness.capabilities.models.serviceThinking) return undefined
-          return <ServiceThinkingNote onConfigure={onManageModels ? () => onManageModels(ref.providerId) : undefined} />
+          return onManageModels ? <ServiceThinkingLink onConfigure={() => onManageModels(ref.providerId)} /> : undefined
         },
         defaultHintOf: value =>
           serviceRef(value) && harness.capabilities.models.serviceThinking ? REASONING_COPY.serviceDefault : undefined,
@@ -1571,14 +1574,16 @@ function useSessionBoard({
     const level = builtinLevels(catalog, model, undefined, onManageModels)
     return {
       model: {
-        valueText: !model ? REASONING_COPY.defaultModel : sameModelId(model, current) ? model.model : COPY.nextMessage(model.model),
+        valueText: model ? model.model : REASONING_COPY.defaultModel,
+        ...(model && !sameModelId(model, current) ? { next: true, hint: COPY.nextMessage } : {}),
         ...(provider ? { leading: <ProviderTile provider={provider} size={14} /> } : {}),
         className: model ? 'model-picker is-id' : 'model-picker',
         disabled: locked !== undefined,
         disabledReason: locked,
       },
       thinking: {
-        valueText: switching ? COPY.nextMessage(word) : word,
+        valueText: word,
+        ...(switching ? { next: true, hint: COPY.nextMessage } : level.options.length <= 1 ? { hint: REASONING_COPY.serviceDefault } : {}),
         className: level.options.length <= 1 ? 'thinking-picker is-fixed' : 'thinking-picker',
         disabled: locked !== undefined,
         disabledReason: locked,
@@ -1640,18 +1645,13 @@ function useSessionBoard({
     computer,
     thinking: {
       option,
-      note:
-        !routed && harness?.capabilities.models.thinkingInModel ? (
-          COPY.useModelList
-        ) : routed && !option ? (
-          <ServiceThinkingNote onConfigure={onManageModels ? () => onManageModels(route.providerId) : undefined} />
-        ) : undefined,
+      note: routed && !option && onManageModels ? <ServiceThinkingLink onConfigure={() => onManageModels(route.providerId)} /> : undefined,
       defaultHint: routed
         ? !option
           ? REASONING_COPY.serviceDefault
           : undefined
         : harness?.capabilities.models.thinkingInModel
-          ? undefined
+          ? COPY.useModelList
           : unreportedThinkingNote(name, true, shownConfig, harness?.capabilities.models.thinkingPerModel === true),
       hint: routed && !option ? REASONING_COPY.serviceDefault : undefined,
       // Another model (the Harness's own, another model of the same service, or another route): its levels as the Host
@@ -1666,7 +1666,7 @@ function useSessionBoard({
             noteOf: (value: string) => {
               const svc = targetService(value)
               if (!svc || harness?.capabilities.models.serviceThinking !== true) return undefined
-              return <ServiceThinkingNote onConfigure={onManageModels ? () => onManageModels(svc.providerId) : undefined} />
+              return onManageModels ? <ServiceThinkingLink onConfigure={() => onManageModels(svc.providerId)} /> : undefined
             },
             defaultHintOf: (value: string) =>
               targetService(value) && harness?.capabilities.models.serviceThinking === true ? REASONING_COPY.serviceDefault : undefined,

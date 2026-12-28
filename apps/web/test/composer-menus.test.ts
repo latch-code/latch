@@ -652,15 +652,16 @@ describe('the 权限 panel', () => {
     for (const gone of ['ui-hint', '收起', '更多']) expect(html).not.toContain(gone)
   })
 
-  it('says what Latch hands the program for a mode Latch implements, on the segment’s hover and under the strip', () => {
+  it('says what Latch hands the program for a mode Latch implements on the segment’s hover alone', () => {
     const list = rows(3).map((row, index) => (index === 1 ? { ...row, sets: '--yolo' } : row))
     const html = renderToStaticMarkup(createElement(PermissionPanel, { view: view(list), onChoose() {} }))
-    // Behind the chosen segment's hover, and once more under the strip, where the Harness's own settings are listed.
-    expect(html.match(/Latch 设置 --yolo/gu)).toHaveLength(2)
-    expect(html).toContain('class="permission-in-effect"')
-    // Nothing is listed for a Harness whose modes are all its own.
-    expect(renderToStaticMarkup(createElement(PermissionPanel, { view: view(rows(3)), onChoose() {} }))).not.toContain(
-      'permission-in-effect',
+    expect(html.match(/Latch 设置 --yolo/gu)).toHaveLength(1)
+    expect(html).toMatch(/role="tooltip"[^>]*><span>Latch 设置 --yolo/u)
+    expect(html).not.toContain('permission-in-effect')
+    // What the Harness's own settings decide is listed under the strip.
+    const inEffect = { ...view(list), inEffect: ['总是允许 git status'] }
+    expect(renderToStaticMarkup(createElement(PermissionPanel, { view: inEffect, onChoose() {} }))).toContain(
+      '<li>总是允许 git status</li>',
     )
   })
 
@@ -689,6 +690,13 @@ describe('the 权限 panel', () => {
     expect(quiet).not.toMatch(/composer-permission"[^>]*data-amber/u)
     expect(quiet).not.toMatch(/composer-permission"[^>]*data-lock/u)
     expect(quiet).not.toContain('composer-permission-name')
+    // A session not started yet is no different; only while its modes are not read do words say when there will be any.
+    const draft = (shown: PermissionView) =>
+      renderToStaticMarkup(createElement(ComposerPermission, { draft: true, permission: { view: shown, onChoose() {} } }))
+    expect(draft(view(rows(3)))).not.toContain('composer-permission-name')
+    const unread: PermissionView = { label: '开始后可选', line: '', icon: 'shield', amber: false, unread: true }
+    expect(draft(unread)).toContain('class="chip-text composer-permission-name">开始后可选<')
+    expect(control(unread)).not.toContain('composer-permission-name')
     const never: PermissionView = { label: '不再询问', line: '改文件、运行命令都不再问你', icon: 'shield-alert', amber: true }
     const starting = renderToStaticMarkup(
       createElement(ComposerPermission, {

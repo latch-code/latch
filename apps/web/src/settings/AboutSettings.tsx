@@ -469,10 +469,11 @@ export function AboutSettings({
         {dev && <Hint lead={<Icon icon={WarningGlyph} size={12} />} label={RUNS_AS_YOU_COPY.devMode.label} />}
       </header>
       {(DEVELOPMENT_PROFILE || mixed || host?.presence.installedHelper) && (
-        <SettingsGroup secure caption={DEVELOPMENT_PROFILE ? COPY.separate : undefined}>
+        <SettingsGroup secure>
           {DEVELOPMENT_PROFILE && (
             <SettingsRow
               title={COPY.development}
+              tip={COPY.separate}
               description={<code className="settings-mono">{statusCommand}</code>}
               trailing={<CopyButton text={statusCommand} label={COPY.copyStatus} size="xs" />}
             />
@@ -537,7 +538,7 @@ export function AboutSettings({
         <SettingsGroup>
           <SettingsRow
             title={COPY.reconnects}
-            description={COPY.reconnectDetail}
+            tip={COPY.reconnectDetail}
             trailing={<CopyButton label={COPY.copyReconnects} text={reconnects.join('\n')} />}
           />
         </SettingsGroup>

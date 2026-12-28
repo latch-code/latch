@@ -177,7 +177,8 @@
     color: var(--muted);
   }
   /*
- * The selected section is the neutral selection of a list row, with its text and icon in ink; the selection changes
+ * The selected section is the neutral selection of a list row, with its text and icon in ink at the same weight, so
+ * no name changes width; the selection changes
  * in 120ms, and a hover fades both ways over --m-micro.
  */
   .settings-nav > button {
@@ -218,7 +219,6 @@
     background: var(--selected);
     box-shadow: var(--selected-ring);
     color: var(--ink);
-    font-weight: 500;
     /* The button just clicked is still under the pointer: its selection fades in too. */
     transition-duration: var(--m-micro);
   }
@@ -240,7 +240,6 @@
     color: var(--muted);
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
-    font-weight: 400;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
@@ -304,7 +303,6 @@
   @keyframes settings-enter {
     from {
       opacity: 0;
-      transform: translateY(4px);
     }
   }
   :where(:root[data-motion='reduce']) .settings-enter {
@@ -477,7 +475,6 @@
     }
     .settings-nav > button[aria-selected='true'] {
       background: transparent;
-      font-weight: 400;
     }
     .settings-nav > button[aria-selected='true'] > .ui-icon:not(.chevron) {
       color: var(--muted);

@@ -46,7 +46,7 @@ import { parseTime, useTicker } from '../core/hostClock.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { currentShell, revealLabel, shellFolders } from '../core/shell.ts'
 import { absoluteTime, basename, formatDuration, formatTokens, messageTime, tokenAmount } from '../format.ts'
-import { folderAccessText, projectFolders, projectName } from '../projects.tsx'
+import { projectFolders, projectName } from '../projects.tsx'
 import { rowGateway, rowModel } from '../sessions.ts'
 import { frozenFolders } from './SessionEnvironment.tsx'
 import type { ShellState } from './useShellLayout.tsx'
@@ -75,7 +75,7 @@ const COPY = defineCopy(
     context: '上下文',
     model: '模型',
     harness: 'Harness',
-    viaGateway: ' · 经 Latch 网关',
+    viaGateway: '经 Latch 网关',
     permissions: '权限',
     permissionsChanged: '权限已变化',
     usage: '用量',
@@ -110,7 +110,7 @@ const COPY = defineCopy(
     context: 'Context',
     model: 'Model',
     harness: 'Harness',
-    viaGateway: ' · via Latch gateway',
+    viaGateway: 'Via Latch gateway',
     permissions: 'Permissions',
     permissionsChanged: 'Permissions changed',
     usage: 'Usage',
@@ -368,18 +368,17 @@ export function OverviewProjectSection({
           )
         })}
       </ul>
-      {folders.length > 1 && harness && !allFolders && (
-        <p className="session-overview-note">
-          {harness.capabilities.display.label}：{folderAccessText(harness, folders.length)}
-        </p>
-      )}
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
       {codeRoot && <CodeRootNotice workspace={codeRoot} />}
     </section>
   )
 }
 
-/** The session's runtime configuration, permission mode, context window share, and accumulated usage. */
+/**
+ * What the session's input does not say: that its model goes through Latch's gateway, that its permission mode changed
+ * under it, and what it used. A session that takes no input has no controls to read its Harness, model, permission and
+ * context from, so there they are stated here too, with the reason.
+ */
 export function OverviewSessionSection({
   summary,
   detail,
@@ -396,25 +395,29 @@ export function OverviewSessionSection({
   const now = useTicker('minute')
   const totals = sessionTotals({ summary, detail, harness })
   const created = parseTime(summary.createdAt)
-  const model = rowModel(summary)
+  const locked = shell.gate.kind !== 'open'
+  const model = locked ? rowModel(summary) : undefined
   const gateway = rowGateway(summary)
   const running = runningHarness(shell.catalog, summary) ?? harness
-  const harnessLabel = running ? harnessName(running) : undefined
-  const perm = permissionView({
-    harness,
-    mode: summary.mode,
-    ...(detail?.permission ? { permission: detail.permission } : {}),
-    config: detail?.config ?? [],
-    access: { legacy: shell.access.legacy, local: shell.access.local, scopes: shell.access.scopes },
-  })
-  const tip = perm ? permissionTip(perm) : undefined
-  const lockedConfig: readonly SessionConfigOption[] =
-    shell.gate.kind !== 'open' && detail?.summary.id === summary.id ? (detail.config ?? []) : []
-  const contextText = totals.context
-    ? totals.context.size !== undefined
-      ? `${formatTokens(totals.context.used)} / ${tokenAmount(totals.context.size)}${totals.context.percent !== undefined ? `（${totals.context.percent}%）` : ''}`
-      : tokenAmount(totals.context.used)
+  const harnessLabel = locked && running ? harnessName(running) : undefined
+  const engine = [harnessLabel, model, gateway && COPY.viaGateway].filter(Boolean).join(' · ')
+  const perm = locked
+    ? permissionView({
+        harness,
+        mode: summary.mode,
+        ...(detail?.permission ? { permission: detail.permission } : {}),
+        config: detail?.config ?? [],
+        access: { legacy: shell.access.legacy, local: shell.access.local, scopes: shell.access.scopes },
+      })
     : undefined
+  const tip = perm ? permissionTip(perm) : undefined
+  const lockedConfig: readonly SessionConfigOption[] = locked && detail?.summary.id === summary.id ? (detail.config ?? []) : []
+  const contextText =
+    locked && totals.context
+      ? totals.context.size !== undefined
+        ? `${formatTokens(totals.context.used)} / ${tokenAmount(totals.context.size)}${totals.context.percent !== undefined ? `（${totals.context.percent}%）` : ''}`
+        : tokenAmount(totals.context.used)
+      : undefined
 
   return (
     <section className="session-overview-section" aria-label={COPY.session}>
@@ -427,14 +430,11 @@ export function OverviewSessionSection({
         )}
       </header>
       <div className="session-overview-facts">
-        {(harnessLabel || model) && (
+        {engine && (
           <div className="crumb-row">
-            <span className="crumb-label">{model ? COPY.model : COPY.harness}</span>
+            <span className="crumb-label">{model || !harnessLabel ? COPY.model : COPY.harness}</span>
             <div className="crumb-value">
-              <span>
-                {[harnessLabel, model].filter(Boolean).join(' · ')}
-                {gateway && <span className="session-overview-base">{COPY.viaGateway}</span>}
-              </span>
+              <span>{engine}</span>
             </div>
           </div>
         )}

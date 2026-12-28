@@ -520,21 +520,22 @@
 }
 /*
  * The start page asks over its input, in the question role (centred, 500): 「想在 〈项目〉 里做什么？」, the project's
- * name with a dotted underline that opens the project list. Under it one small muted action, or with no project the
- * small line that opens the list. Text on the canvas: the backdrop keeps clear of it (data-backdrop-clear).
+ * name with a dotted underline that opens the project list. One line whatever the name, which gives way with an
+ * ellipsis; under it, with no project, the small line that opens the list, whose height stays when it is empty, so the
+ * input never moves. Text on the canvas: the backdrop keeps clear of it (data-backdrop-clear).
  */
 .home-headline {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: var(--sp-6);
-  margin: 0 auto var(--sp-20);
+  margin: 0 auto var(--sp-12);
   max-width: 100%;
   padding: 0 var(--sp-16);
   text-align: center;
 }
 .home-headline-ask {
   display: flex;
-  flex-wrap: wrap;
   justify-content: center;
   align-items: baseline;
   max-width: 100%;
@@ -543,6 +544,7 @@
   font-size: var(--fs-question);
   line-height: var(--lh-question);
   font-weight: 500;
+  white-space: nowrap;
 }
 .home-headline-project {
   display: inline-flex;
@@ -581,6 +583,11 @@
 .home-headline .project-inline > .ui-value-picker-chevron {
   display: none;
 }
+/* A project that left: only the way to choose again, as tall as the question and its line. */
+.home-headline[data-missing-project] {
+  align-content: center;
+  min-height: calc(var(--lh-question) + var(--sp-6) + var(--lh-ui));
+}
 .home-headline[data-missing-project] .project-inline.ui-value-picker {
   min-height: 44px;
   padding-inline: var(--sp-16);
@@ -604,7 +611,7 @@
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
 }
-.home-headline-skip,
+.home-headline-add,
 .home-headline-pick .project-inline.ui-value-picker {
   padding: 0;
   border: 0;
@@ -613,15 +620,15 @@
   font: inherit;
   cursor: pointer;
 }
-.home-headline-skip:hover:not(:disabled),
+.home-headline-add:hover:not(:disabled),
 .home-headline-pick .project-inline.ui-value-picker:hover {
   color: var(--ink-2);
   text-decoration: none;
 }
-.home-headline-skip:disabled {
+.home-headline-add:disabled {
   opacity: 0.45;
 }
-.home-headline-skip:focus-visible {
+.home-headline-add:focus-visible {
   border-radius: var(--r-4);
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1066,11 +1073,18 @@ button.overview-agent-line:hover {
   margin: -1px;
   padding: 1px;
 }
+/* The rows' boxes are the wide start page's own; anywhere else their contents are the column's. */
+.code-home-above,
+.code-home-under {
+  display: contents;
+}
 /* The input never gives way: what stands over it (notices, what was found) scrolls in what is left. */
-.code-home-input > * {
+.code-home-input > *,
+.code-home-above > *,
+.code-home-under > * {
   flex-shrink: 0;
 }
-.code-home-input > .code-home-notices {
+.code-home-above > .code-home-notices {
   --notices-end: var(--sp-12);
   flex-shrink: 1;
   min-height: 0;
@@ -1082,7 +1096,7 @@ button.overview-agent-line:hover {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--sp-12), #000 calc(100% - var(--notices-end)), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 var(--sp-12), #000 calc(100% - var(--notices-end)), transparent 100%);
 }
-.code-home-input > .code-home-notices:empty {
+.code-home-above > .code-home-notices:empty {
   display: none;
 }
 /* Use the available height before asking the user to scroll through what is open here. Other notices keep their own height. */
@@ -1102,38 +1116,87 @@ button.overview-agent-line:hover {
   flex: none;
   max-height: 100%;
 }
+/*
+ * The start page in three rows. The headline and the input keep the middle one, at a place only the window decides; what
+ * comes and goes over them ends at them and scrolls when it is taller than its row, and what is under them starts there.
+ */
 @media (min-width: 768px) {
-  .app-shell .code-home:has(.harness-found[data-open]) {
-    padding-top: calc(var(--title-row) + var(--sp-4));
+  .workbench-home.code-home:not([data-moving]) > .code-home-input {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+  }
+  .workbench-home.code-home:not([data-moving]) .code-home-above {
+    display: flex;
+    flex-direction: column;
+    align-self: end;
+    min-height: 0;
+    max-height: 100%;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .workbench-home.code-home:not([data-moving]) .code-home-under {
+    display: block;
+    align-self: start;
+    min-height: 0;
+    max-height: 100%;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  /* A team's plan or a long draft can be taller than the window: this row alone then scrolls. */
+  .workbench-home.code-home:not([data-moving]) > .code-home-input > .workbench-home-composer {
+    min-height: 0;
+    /* The row and the outer edge's room on both sides: any less leaves a scroll, and its bar, with nothing to scroll to. */
+    max-height: calc(100% + 2px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    /* Room for the composer's outer edge inside the scroll. */
+    margin-block: -1px;
+    padding: 1px;
   }
 }
+/* What the input itself says over the headline keeps the cards' step to it. */
+.code-home-above > .code-home-slot > * {
+  margin-bottom: var(--sp-12);
+}
+/*
+ * A short window gives the row over the input what it can spare, whether or not something is there. The shorter it is,
+ * the more of the row under the input goes too, down to one line of it: one whole line of the found list then still
+ * stands over the input. This follows the page's own height, so a window's frame and status line count: 350px is the
+ * headline and an empty input (218px) with that line's card and its margins (132px).
+ */
 @media (min-width: 768px) and (max-height: 640px) {
-  .app-shell .code-home:has(.harness-found[data-open]) {
-    padding-bottom: var(--sp-8);
+  .app-shell > .code-home:not([data-moving], :has(.work-overview)) {
+    padding-block: calc(var(--title-row) + var(--sp-4)) var(--sp-8);
   }
-  .code-home-input > .code-home-notices:has(> .harness-found[data-open]) {
+  .workbench-home.code-home:not([data-moving]) > .code-home-input {
+    grid-template-rows: minmax(0, 1fr) auto clamp(var(--sp-40), calc(100% - 350px), calc(var(--sp-40) + var(--sp-32)));
+  }
+  .code-home-above > .code-home-notices:has(> .harness-found[data-open]) {
     --notices-end: var(--sp-4);
     margin-bottom: var(--sp-8);
   }
 }
-/* The start page makes room for the list as it grows. Keep that change in step with the disclosure. */
+/* That one line is what is there: empty counts do not hold it from the history entry. */
+@media (min-width: 768px) and (max-height: 520px) {
+  .code-home-under > .start-counts[data-empty] {
+    display: none;
+  }
+}
+/* The list opens and folds within its row. */
 @media (prefers-reduced-motion: no-preference) {
-  .code-home:has(.harness-found[data-toggled]) {
-    --harness-found-transition: calc(var(--m-panel) * 0.7) var(--e-exit);
-    transition:
-      padding-block-start var(--harness-found-transition),
-      padding-block-end var(--harness-found-transition);
-  }
-  .code-home:has(.harness-found[data-toggled][data-open]) {
-    --harness-found-transition: var(--m-panel) var(--e-panel);
-  }
-  .code-home-input:has(.harness-found[data-toggled]) {
-    transition: max-height var(--harness-found-transition);
-  }
   .code-home-notices:has(> .harness-found[data-toggled]) {
+    --harness-found-transition: calc(var(--m-panel) * 0.7) var(--e-exit);
     transition:
       margin-block-end var(--harness-found-transition),
       padding-block-end var(--harness-found-transition);
+  }
+  .code-home-notices:has(> .harness-found[data-toggled][data-open]) {
+    --harness-found-transition: var(--m-panel) var(--e-panel);
   }
   .harness-found[data-toggled] {
     transition:
@@ -1163,8 +1226,6 @@ button.overview-agent-line:hover {
 /* The device setting gives transitions a nonzero duration globally, so also disable the properties here. */
 :root[data-motion='reduce']
   :is(
-    .code-home:has(.harness-found),
-    .code-home-input:has(.harness-found),
     .code-home-notices:has(> .harness-found),
     .harness-found,
     .harness-found :is(.harness-found-head, .harness-found-body, .harness-found-indicator, .harness-found-marks, .harness-found-chevron)
@@ -1933,10 +1994,6 @@ button.overview-agent-line:hover {
   .code-home-notices > .project-destination-notice {
     margin-inline: var(--sp-12);
   }
-  .home-headline[data-missing-project] .home-headline-ask {
-    white-space: normal;
-    text-wrap: balance;
-  }
   .workbench-home > .work-overview {
     padding-top: var(--sp-20);
   }
@@ -1960,17 +2017,6 @@ button.overview-agent-line:hover {
   }
   .workbench-home-composer .composer-stack {
     gap: 0;
-  }
-  /* One line: the project's name gives way with an ellipsis, the question's words stay whole. */
-  .home-headline-ask {
-    flex-wrap: nowrap;
-    white-space: nowrap;
-  }
-  .home-headline-project {
-    flex: 0 1 auto;
-  }
-  .home-headline {
-    margin-bottom: var(--sp-12);
   }
   /* The place stands over the input, the headline over both. */
   .workbench-home-composer .home-place {
@@ -2061,14 +2107,6 @@ button.overview-agent-line:hover {
 .work-running .work-overview-row-context {
   margin-left: var(--sp-24);
 }
-.composer-status-note {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-4);
-}
-.composer-status-note > .composer-status-value {
-  border-radius: var(--r-4);
-}
 
 /* The start page's background begins under the title row: the computer's name and the row's controls sit on a clear strip. */
 .code-home > .workbench-backdrop {
@@ -2076,9 +2114,6 @@ button.overview-agent-line:hover {
   height: calc(100% - var(--title-row));
 }
 /* In the board's 新建 and a 待办's 开始, a dialog with a title of its own: the same question, at the title's size. */
-.work-board-new .home-headline {
-  margin-bottom: var(--sp-12);
-}
 .work-board-new .home-headline-ask {
   font-size: var(--fs-title);
   line-height: var(--lh-title);
@@ -2088,9 +2123,6 @@ button.overview-agent-line:hover {
  * A conversation going on with another Harness, before its next message: what was said so far fills the page and
  * scrolls, as in the session it came from, and the input keeps to the foot under it.
  */
-.workbench-home.code-home[data-moving] {
-  justify-content: flex-start;
-}
 .code-home-thread {
   flex: 1 1 auto;
   min-height: 0;

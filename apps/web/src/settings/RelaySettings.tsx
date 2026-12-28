@@ -715,10 +715,11 @@ export function RelaySettings({
   }
   return (
     <>
-      <SettingsGroup caption={info.relays.length > 0 ? (canReorder ? COPY.orderHintManage : COPY.orderHint) : undefined}>
+      <SettingsGroup>
         <SettingsRow
           leading={<IconTile icon={Radio} />}
           title={COPY.direct}
+          tip={info.relays.length > 0 ? (canReorder ? COPY.orderHintManage : COPY.orderHint) : undefined}
           record
           description={direct && refusedAccess ? <LocalNetworkNote state={info.localNetwork} openable={openable} /> : undefined}
           trailing={
@@ -1103,7 +1104,7 @@ export function RelaySettings({
       <SettingsGroup title={COPY.paddingSectionTitle} meta={COPY.paddingSectionMeta}>
         <SettingsRow
           title={COPY.paddingMode}
-          description={(info.paddingMode ?? 'adaptive') === 'strict' ? COPY.paddingStrictHint : COPY.paddingAdaptiveHint}
+          tip={(info.paddingMode ?? 'adaptive') === 'strict' ? COPY.paddingStrictHint : COPY.paddingAdaptiveHint}
           trailing={
             <SegmentedControl
               label={COPY.paddingMode}

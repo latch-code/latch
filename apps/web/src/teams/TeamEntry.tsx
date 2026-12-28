@@ -63,8 +63,6 @@ export interface TeamEntryProps {
   catalog: HostCatalog
   deviceId: string
   access: Pick<DeviceAccess, 'legacy' | 'local' | 'admin' | 'scopes'>
-  leadModelLabel?: string | undefined
-  leadPermission?: PermissionView | undefined
   dataScope?: 'work' | 'files' | 'all' | undefined
   commands?: readonly SessionCommand[] | undefined
   skills?: readonly SessionSkill[] | undefined
@@ -85,8 +83,6 @@ function TeamPanel({
   catalog,
   deviceId,
   access,
-  leadModelLabel,
-  leadPermission,
   dataScope,
   commands,
   skills,
@@ -314,16 +310,6 @@ function TeamPanel({
             {leadHarness ? <HarnessTile harness={leadHarness} size={16} /> : <MarkTile mark={undefined} size={16} />}
             <VisibleText text={leadHarness ? harnessName(leadHarness) : summary.harnessId} />
           </span>
-          {(leadModelLabel || summary.model) && (
-            <span className="team-panel-readonly-chip is-muted">
-              <VisibleText text={leadModelLabel ?? summary.model ?? ''} />
-            </span>
-          )}
-          {leadPermission && (
-            <span className="team-panel-readonly-chip is-muted" data-amber={leadPermission.amber ? '' : undefined}>
-              <VisibleText text={leadPermission.label} />
-            </span>
-          )}
         </div>
         <Tooltip content={!splitSupported && leadHarness ? TEAM_COPY.cannotPropose(harnessName(leadHarness)) : undefined}>
           <span>

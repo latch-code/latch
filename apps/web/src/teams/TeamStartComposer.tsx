@@ -486,7 +486,7 @@ export function TeamStartComposer({
             </ComposerControl>
             <ComposerControl name="permission">
               <ComposerPermission
-                named
+                draft
                 permission={
                   leadPermission && validLeadId
                     ? {

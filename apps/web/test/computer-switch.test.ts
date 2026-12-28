@@ -423,7 +423,8 @@ it('shows every paired computer with status, quick new session, in-window switch
 
     const idleShelf = container.querySelector<HTMLElement>(`[data-other-computer="${idleRemoteId}"]`)!
     expect(idleShelf.textContent).toContain('gpu-box')
-    expect(idleShelf.textContent).toContain('在线')
+    // Online is the quiet default: the row draws no word for it.
+    expect(idleShelf.querySelector('.other-computer-state')).toBeNull()
     const quickNew = idleShelf.querySelector<HTMLButtonElement>(`[data-other-new="${idleRemoteId}"]`)!
     act(() => quickNew.click())
     expect(onStartOnComputer).toHaveBeenCalledOnce()
@@ -431,6 +432,7 @@ it('shows every paired computer with status, quick new session, in-window switch
 
     const offlineShelf = container.querySelector<HTMLElement>(`[data-other-computer="${offlineRemoteId}"]`)!
     expect(offlineShelf.hasAttribute('data-stale')).toBe(true)
+    expect(offlineShelf.querySelector('.other-computer-state')).not.toBeNull()
     expect(offlineShelf.querySelector(`[data-other-new="${offlineRemoteId}"]`)).toBeNull()
   } finally {
     act(() => root.unmount())

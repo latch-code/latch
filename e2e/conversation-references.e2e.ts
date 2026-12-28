@@ -730,7 +730,8 @@ it.each(VISUAL_VIEWPORTS)('starts one session with the chosen references on $nam
       await grants.locator('.reference-grant').filter({ hasText: '旧的排查记录' }).getByRole('button', { name: '撤销' }).click()
       await expect.poll(() => chips.count()).toBe(2)
       await grants.getByRole('button', { name: '关闭', exact: true }).click()
-      await home.getByRole('button', { name: '不选项目直接开始' }).click()
+      await home.getByRole('button', { name: /^项目：/u }).click()
+      await page.getByRole('menuitemradio', { name: /^不选项目/u }).click()
       await home
         .locator('.ui-notice-text')
         .filter({ hasText: /当前选择不支持引用会话/u })

@@ -80,7 +80,6 @@ export function PermissionPanel({
   const rows = stripRows(view)
   const keys = controlKeyCaps('permission')
   // Under the strip: what Latch hands the program for the mode in force, where Latch is the one that implements it.
-  const sets = rows.find(row => row.current)?.sets
   return (
     // What a session may do without asking keeps the product's own tokens under every customisation (tokens.css).
     <div className="permission-panel" data-lock="">
@@ -97,7 +96,7 @@ export function PermissionPanel({
           ...(row.neverAsks ? { risk: true } : {}),
           ...(row.disabledReason ? { disabledReason: row.disabledReason } : {}),
           // A mode Latch implements for this Harness: what it hands the program, behind the segment's hover.
-          ...(row.sets ? { hint: MODE_COPY.modeSets(row.sets) } : {}),
+          ...(row.sets ? { hint: escapeHiddenCharacters(MODE_COPY.modeSets(row.sets)) } : {}),
         }))}
         onChoose={value => {
           if (!keepOpen) close()
@@ -105,10 +104,9 @@ export function PermissionPanel({
           if (view.rows) onChoose(value)
         }}
       />
-      {sets || view.inEffect?.length ? (
+      {view.inEffect?.length ? (
         <ul className="permission-in-effect">
-          {sets ? <li key="sets">{escapeHiddenCharacters(MODE_COPY.modeSets(sets))}</li> : null}
-          {(view.inEffect ?? []).map(line => (
+          {view.inEffect.map(line => (
             <li key={line}>{escapeHiddenCharacters(line)}</li>
           ))}
         </ul>

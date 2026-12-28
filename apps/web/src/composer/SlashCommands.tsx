@@ -31,11 +31,7 @@ const COPY = defineCopy(
     skills: '技能',
     previous: '（上次会话）',
     reading: (value1: string) => `正在读取 ${value1} 的命令列表…`,
-    afterStart: '发送第一条消息后，可查看 Harness 返回的命令',
-    noPrevious: '上次会话没有列出命令',
-    noHarnessCommands: '当前 Harness 没有列出命令',
     unreported: '当前连接尚未提供命令列表',
-    reportedEmpty: '当前会话没有可用的 Harness 命令',
     groupedElsewhere: '没有可单独列出的 Harness 命令',
     unsupported: '当前接入方式不提供 Harness 命令',
     noSkills: (harness: string) => `${harness} 还没有可选的技能`,
@@ -60,11 +56,7 @@ const COPY = defineCopy(
     skills: 'Skills',
     previous: ' (previous session)',
     reading: (value1: string) => `Reading commands from ${value1}…`,
-    afterStart: 'Commands the Harness reports will appear after your first message',
-    noPrevious: 'No commands were reported in the previous session',
-    noHarnessCommands: 'This Harness listed no commands',
     unreported: 'This connection has not supplied a command list',
-    reportedEmpty: 'No Harness commands are available in this session',
     groupedElsewhere: 'No separate Harness commands to list',
     unsupported: 'This connection does not provide Harness commands',
     noSkills: (harness: string) => `${harness} has no skills to choose yet`,
@@ -92,18 +84,19 @@ export function harnessCommandSource(
   return { source, name: harnessName(harness), media: <HarnessTile harness={harness} size={16} /> }
 }
 
+/**
+ * What stands in the Harness's group without a command to list: a read under way, or why there is no list. Nothing for a
+ * list that came back empty or comes with the first message: the group is left out.
+ */
 export function emptyCommandList(
   source: CommandListSource,
   commands: readonly SessionCommand[] | undefined,
   options?: { reading?: boolean; harnessName?: string },
-): string {
+): string | undefined {
   if (options?.reading && !commands?.length) return COPY.reading(options.harnessName ?? COPY.thisHarness)
   if (commands?.length) return COPY.groupedElsewhere
-  if (source === 'previous-session') return COPY.noPrevious
-  if (source === 'harness') return COPY.noHarnessCommands
   if (source === 'unsupported') return COPY.unsupported
-  if (source === 'before-session') return COPY.afterStart
-  return commands ? COPY.reportedEmpty : COPY.unreported
+  return source === 'session' && !commands ? COPY.unreported : undefined
 }
 
 /**
@@ -339,7 +332,7 @@ function slashGroups(menu: ReturnType<typeof useSlashCommands>, empty: string): 
         label: labels[kind],
         media: media[kind],
         items: [],
-        ...(kind === 'command' && menu.showCommands ? { empty: menu.noCommands } : {}),
+        ...(kind === 'command' && menu.showCommands && menu.noCommands ? { empty: menu.noCommands } : {}),
       })
     }
   }
@@ -386,7 +379,7 @@ export function SlashCommands({
         ? latchActionOf('/' + menu.query)
           ? COPY.unavailable
           : COPY.sendAsTyped(escapeSecurityText(menu.query), menu.harnessName)
-        : menu.noCommands
+        : (menu.noCommands ?? COPY.noMatch)
   // Moving the highlight must not rescore the catalogue or rebuild every highlighted label.
   const groups = useMemo(
     () => slashGroups(menu, empty),

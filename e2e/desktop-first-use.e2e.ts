@@ -586,16 +586,24 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(0)
         expect((await owner.json<{ agents: AgentSettings[] }>('agents')).agents).toEqual([])
 
-        // The Host's data folder remains protected; the refusal stands beside the button and keeps the draft in place.
+        // The Host's data folder remains protected; the refusal stands over the headline and keeps the draft and the input
+        // in place.
+        const over = page.locator('.workbench-home .code-home-above')
+        const composer = page.locator('.workbench-home form.composer')
+        const still = (await composer.boundingBox())!
         await application.evaluate(({ BrowserWindow, dialog }, chosen) => {
           dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [chosen] })) as typeof dialog.showOpenDialog
           BrowserWindow.prototype.isFocused = () => true
         }, host.dataDir)
         await open.click()
-        await place
-          .getByRole('alert')
-          .getByText(/^没有打开 .*不能添加到项目的目录重叠。$/u)
-          .waitFor()
+        const refusal = over.getByRole('alert')
+        await refusal.getByText(/^没有打开 .*不能添加到项目的目录重叠。$/u).waitFor()
+        const refused = (await refusal.boundingBox())!
+        expect(refused.y + refused.height).toBeLessThan((await place.boundingBox())!.y)
+        expect(await visibleRatio(refusal)).toBe(1)
+        expect(await composer.boundingBox()).toEqual(still)
+        // The input's row has nothing to scroll to, so no scroll bar takes room beside the input.
+        expect(await page.locator('.workbench-home-composer').evaluate(row => row.scrollHeight - row.clientHeight)).toBe(0)
         await page.screenshot({ path: 'test-results/desktop-first-use/refused-1440.png', animations: 'disabled' })
         expect(await page.getByRole('menu', { name: '项目', exact: true }).count()).toBe(0)
         expect(await promptValue(input)).toBe('修一下测试')
@@ -606,7 +614,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         }, project)
         await open.click()
         await page.locator('.home-headline').getByText('rust-learn', { exact: true }).first().waitFor()
-        expect(await place.getByRole('alert').count()).toBe(0)
+        expect(await page.locator('.workbench-home').getByRole('alert').count()).toBe(0)
         expect(await page.locator('.home-headline [aria-haspopup]').first().getAttribute('aria-expanded')).toBe('false')
         await expect.poll(() => input.evaluate(element => element === document.activeElement)).toBe(true)
 
@@ -666,7 +674,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await pick(codeRoot)
         await add.click()
         await place.getByText('latch-program', { exact: true }).first().waitFor()
-        await page.locator('#session-navigation').getByText('latch-program', { exact: true }).waitFor()
+        await page.locator('#session-navigation .shelf-label').getByText('latch-program', { exact: true }).waitFor()
         await page
           .locator('.composer-notice')
           .getByText('正在开发当前运行的 Latch，构建或重启可能影响当前使用。', { exact: true })
