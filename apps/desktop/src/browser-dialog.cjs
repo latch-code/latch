@@ -1,6 +1,8 @@
 'use strict'
 
 const { randomUUID } = require('node:crypto')
+const { pageAvailable, panelPresented } = require('./browser-view.cjs')
+
 const kinds = new Set(['alert', 'prompt', 'confirm'])
 
 function dialogInput(value) {
@@ -8,8 +10,8 @@ function dialogInput(value) {
     !value
     || typeof value !== 'object'
     || Object.keys(value).length !== 4
-    || !/^brw_[A-Za-z0-9_-]{22}$/.test(value.tabId)
     || typeof value.tabId !== 'string'
+    || !/^brw_[A-Za-z0-9_-]{22}$/.test(value.tabId)
     || typeof value.id !== 'string'
     || !/^[a-f0-9-]{36}$/.test(value.id)
     || typeof value.accept !== 'boolean'
@@ -33,17 +35,16 @@ function watchDialogs(tab, { allowed, clean, changed, mark }) {
     try {
       const frame = event.senderFrame
       if (
-        c.isDestroyed()
+        tab.contents !== c
+        || !pageAvailable(tab)
         || event.sender !== c
         || !frame
         || frame !== c.mainFrame
-        || tab.contents !== c
         || !kinds.has(kind)
         || typeof message !== 'string'
         || message.length > 1024
         || tab.dialog
         || tab.handoff
-        || tab.suspended
         || Date.now() < next
         || !allowed()
       )
@@ -57,15 +58,22 @@ function watchDialogs(tab, { allowed, clean, changed, mark }) {
         if (tab.dialog?.info.id !== id) return
         clearTimeout(timer)
         tab.dialog = undefined
-        changed(tab)
         if (typeof value === 'string') mark(tab)
+        changed(tab)
         try {
           event.returnValue = value
         } catch {
           /* The frame closed. */
         }
       }
-      tab.dialog = { info: { id, kind, origin, message: clean(message, 1024) }, reply }
+      const current = () => {
+        try {
+          return tab.contents === c && c.mainFrame === frame && frame.origin === origin && new URL(c.getURL()).origin === origin
+        } catch {
+          return false
+        }
+      }
+      tab.dialog = { info: { id, kind, origin, message: clean(message, 1024) }, reply, current }
       pending = true
       next = Date.now() + 1000
       changed(tab)
@@ -82,13 +90,15 @@ function answerDialog(tab, input) {
   if (
     !dialog
     || dialog.info.id !== input.id
-    || !tab.bounds
-    || tab.mini
-    || tab.suspended
+    || !panelPresented(tab)
     || tab.occluded
     || (input.accept && (dialog.info.kind === 'prompt') !== (input.text !== null))
   )
     return { ok: false, error: 'unavailable' }
+  if (!dialog.current()) {
+    dialog.reply(null)
+    return { ok: false, error: 'unavailable' }
+  }
   dialog.reply(input.accept ? (input.text ?? true) : null)
   return { ok: true }
 }

@@ -1,11 +1,19 @@
 'use strict'
 
 const { cursorScript } = require('./browser-cursor.cjs')
+const { sensitiveFields, fieldPolicyScript } = require('./browser-privacy.cjs')
 const { defineCopy } = require('./locale.cjs')
 
 const ACTIVITY_COPY = defineCopy(
   {
     opening: '正在打开页面',
+    waiting: '正在等待页面',
+    reading: '正在读取页面',
+    finding: '正在查找元素',
+    screenshot: '正在截取页面',
+    console: '正在查看控制台',
+    network: '正在查看网络请求',
+    viewport: '正在调整视口',
     protected: '输入受保护，等待用户操作',
     login: '页面包含登录或验证字段，请由用户填写',
     gated: '页面提示需要登录或没有访问权限，请由用户核对账号权限。',
@@ -19,6 +27,13 @@ const ACTIVITY_COPY = defineCopy(
   },
   {
     opening: 'Opening page',
+    waiting: 'Waiting for page',
+    reading: 'Reading page',
+    finding: 'Finding elements',
+    screenshot: 'Capturing page',
+    console: 'Checking console',
+    network: 'Checking network requests',
+    viewport: 'Adjusting viewport',
     protected: 'Protected input. Wait for the user.',
     login: 'The page has sign-in or verification fields. Ask the user to fill them.',
     gated: 'This page may require sign-in or additional access. Ask the user to check their account.',
@@ -271,7 +286,7 @@ function shortUrl(raw) {
 
 /**
  * The Agent's side of a tab's isolated world, the one 标注 uses: main sends its source (`agentWorld.toString()`) with a
- * task, so it may use nothing outside its own body. DOM members are called through this world's prototypes: a named
+ * task and the shared field policy. No page-world functions are invoked. DOM members are called through this world's prototypes: a named
  * form control can shadow a member of its form, and of `document`, in this world too. The reference table and the set
  * of fields seen as sensitive live in this world alone, which the page's scripts never see.
  *
@@ -368,7 +383,7 @@ function agentWorld(scope, epoch, limits, task) {
   // Carry the monotonically increasing counter across document changes and human hand-backs.
   // The weak maps are local to one generation, so a new read must never reassign the old numbers.
   state.next = Math.max(state.next, task.startRef ?? 1)
-  const seenSensitive = own.__latchAgentSensitive || (own.__latchAgentSensitive = new WeakSet())
+  const sensitive = own.__latchPrivacy?.sensitive ?? sensitiveFields(scope).sensitive
   const refOf = element => {
     let id = state.ids.get(element)
     if (!id) {
@@ -382,20 +397,6 @@ function agentWorld(scope, epoch, limits, task) {
   const byRef = id => {
     const element = state.refs.get(id)?.deref()
     return element && isConnected(element) ? element : null
-  }
-  const SENSITIVE_AUTOCOMPLETE = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:\s|$)/i
-  const sensitiveNow = element => {
-    const name = localName(element)
-    if (name !== 'input' && name !== 'textarea' && name !== 'select') return false
-    if (name === 'input' && ['password', 'hidden'].includes(inputType(element))) return true
-    const masking = viewOf(ownerOf(element))?.getComputedStyle(element)?.getPropertyValue('-webkit-text-security')
-    return Boolean(masking && masking !== 'none') || SENSITIVE_AUTOCOMPLETE.test(getAttribute(element, 'autocomplete') || '')
-  }
-  const sensitive = element => {
-    if (seenSensitive.has(element) || own.__latchPrivacy?.sensitive(element)) return true
-    if (!sensitiveNow(element)) return false
-    seenSensitive.add(element)
-    return true
   }
   const FRAMES = new Set(['iframe', 'frame', 'embed', 'object'])
   const SKIPPED = new Set(['script', 'style', 'noscript', 'template'])
@@ -862,23 +863,6 @@ function agentWorld(scope, epoch, limits, task) {
     }
   }
 
-  if (task.kind === 'quiet') {
-    return new Promise(resolve => {
-      const observer = new scope.MutationObserver(() => {
-        scope.clearTimeout(idle)
-        idle = scope.setTimeout(done, 65)
-      })
-      const done = () => {
-        observer.disconnect()
-        scope.clearTimeout(idle)
-        scope.clearTimeout(limit)
-        resolve(true)
-      }
-      let idle = scope.setTimeout(done, 65)
-      const limit = scope.setTimeout(done, task.ms)
-      observer.observe(document, { childList: true, subtree: true, characterData: true })
-    })
-  }
   if (task.kind === 'read') return read()
   if (task.kind === 'find') return find()
   if (task.kind === 'target') return target()
@@ -886,11 +870,32 @@ function agentWorld(scope, epoch, limits, task) {
   return { error: 'invalid' }
 }
 
+// A quiet check runs after most writes. It only needs a mutation observer, not the DOM reader and ref table.
+function waitForQuiet(scope, ms) {
+  return new Promise(resolve => {
+    const observer = new scope.MutationObserver(() => {
+      scope.clearTimeout(idle)
+      idle = scope.setTimeout(done, 65)
+    })
+    const done = () => {
+      observer.disconnect()
+      scope.clearTimeout(idle)
+      scope.clearTimeout(limit)
+      resolve(true)
+    }
+    let idle = scope.setTimeout(done, 65)
+    const limit = scope.setTimeout(done, ms)
+    observer.observe(scope.document, { childList: true, subtree: true, characterData: true })
+  })
+}
+
+const QUIET_SOURCE = `(${waitForQuiet.toString()})`
 const WORLD_LIMITS = Object.freeze({ name: NAME_LIMIT, value: VALUE_LIMIT, find: FIND_LIMIT })
 
-/** A task for the Agent's side of the isolated world, as the code main runs there. */
+// Serialize the fixed helpers once. Use the same policy before and after the first privacy inspection.
+const WORLD_SOURCE = `((sensitiveFields) => (${agentWorld.toString()}))(${fieldPolicyScript()})`
 function worldScript(epoch, task) {
-  return `(${agentWorld.toString()})(globalThis, ${Number(epoch)}, ${JSON.stringify(WORLD_LIMITS)}, ${JSON.stringify(task)})`
+  return `${WORLD_SOURCE}(globalThis, ${Number(epoch)}, ${JSON.stringify(WORLD_LIMITS)}, ${JSON.stringify(task)})`
 }
 
 /** The accessibility tree of the tab's main frame and its same-origin frames, with references. */
@@ -964,15 +969,14 @@ function plainTarget(raw) {
 /** @type {(ms: number, signal?: AbortSignal) => Promise<void>} */
 const sleep = (ms, signal) =>
   new Promise(done => {
-    const timer = setTimeout(done, ms)
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        done()
-      },
-      { once: true },
-    )
+    if (signal?.aborted) return done()
+    const finish = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
+      done()
+    }
+    const timer = setTimeout(finish, ms)
+    signal?.addEventListener('abort', finish, { once: true })
   })
 
 /** A failure the runner answers with: `dispatched` says whether anything reached the page. */
@@ -981,6 +985,41 @@ class AgentFailure extends Error {
     super(code)
     this.code = code
     this.dispatched = dispatched
+  }
+}
+
+function clickLabel(args) {
+  return args.hover ? ACTIVITY_COPY.hovering : args.double ? ACTIVITY_COPY.doubleClicking : ACTIVITY_COPY.clicking
+}
+
+function activityFor({ tool, args }) {
+  switch (tool) {
+    case 'browser_wait':
+      return ACTIVITY_COPY.waiting
+    case 'browser_read':
+      return ACTIVITY_COPY.reading
+    case 'browser_find':
+      return ACTIVITY_COPY.finding
+    case 'browser_screenshot':
+      return ACTIVITY_COPY.screenshot
+    case 'browser_console':
+      return ACTIVITY_COPY.console
+    case 'browser_network':
+      return ACTIVITY_COPY.network
+    case 'browser_viewport':
+      return ACTIVITY_COPY.viewport
+    case 'browser_scroll':
+      return ACTIVITY_COPY.scrolling
+    case 'browser_click':
+      return clickLabel(args)()
+    case 'browser_key':
+      return ACTIVITY_COPY.key
+    case 'browser_select':
+      return ACTIVITY_COPY.select
+    case 'browser_type':
+      return ACTIVITY_COPY.typing()
+    default:
+      return ACTIVITY_COPY.opening
   }
 }
 
@@ -1058,23 +1097,31 @@ function createAgentRunner({ access, controller, now = Date.now }) {
     target.contents.setBackgroundThrottling(false)
   }
 
-  /** Runs an action as the Agent's: no click of the person's counts, during it or a second after. */
-  async function acting(target, activity, run) {
-    access.gesture(target)?.clear()
-    target.agentBusy = true
+  // Readers and waits own a visible activity until the final privacy check settles. Only actual
+  // input/navigation suppresses external gestures afterward. Fast reads use the normal buffered tab report.
+  function beginActivity(target, call) {
+    const entry = running.get(call.callId)
+    entry.tabId = target.id
+    entry.target = target
+    const writes = ACTIONS.has(call.tool)
+    if (writes) access.gesture(target)?.clear()
+    target.agentBusy = writes
     target.touched = true
     target.control = 'agent'
-    target.activity = activity
-    access.changed(target, true)
-    try {
-      return await run()
-    } finally {
-      target.agentBusy = false
-      target.agentUntil = now() + access.aftermath
-      if (target.control === 'agent') target.control = null
-      target.activity = null
-      access.changed(target, true)
-    }
+    target.activity = activityFor(call)
+    access.changed(target, writes || call.tool === 'browser_wait')
+  }
+
+  function finishActivity(call) {
+    const target = running.get(call.callId)?.target
+    if (!target) return
+    restoreBackgroundThrottling(target)
+    const writes = ACTIONS.has(call.tool)
+    target.agentBusy = false
+    if (writes) target.agentUntil = now() + access.aftermath
+    if (target.control === 'agent') target.control = null
+    target.activity = null
+    access.changed(target, writes || call.tool === 'browser_wait')
   }
 
   async function waitForLoad(target, signal, ms) {
@@ -1086,7 +1133,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       await sleep(16, signal)
       if (contents.isDestroyed() || !contents.isLoading()) return
     }
-    while (!contents.isDestroyed() && contents.isLoading()) {
+    while (!contents.isDestroyed() && !target.dialog && contents.isLoading()) {
       if (signal.aborted) {
         contents.stop()
         throw new AgentFailure('cancelled', true)
@@ -1131,7 +1178,9 @@ function createAgentRunner({ access, controller, now = Date.now }) {
     const point = { x: found.rect.x + found.rect.width / 2, y: found.rect.y + found.rect.height / 2 }
     if (target.bounds && !target.occluded && !target.suspended) {
       target.cursor = true
-      await inWorld(target, cursorScript(point, zoomOf(target), 'move'), 450).catch(() => {})
+      const reduced = access.reducedMotion?.() === true
+      const moved = inWorld(target, cursorScript(point, zoomOf(target), 'move', reduced), 450).catch(() => {})
+      if (!reduced) await moved
     }
     await waitForComposition(signal)
     step(target, signal, checkWorkbench, false)
@@ -1154,7 +1203,7 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       target.injecting = false
     }
     if (target.cursor && target.bounds && !target.occluded) {
-      void inWorld(target, cursorScript(point, zoom, 'press'), 450).catch(() => {})
+      void inWorld(target, cursorScript(point, zoom, 'press', access.reducedMotion?.() === true), 450).catch(() => {})
     }
   }
 
@@ -1242,20 +1291,19 @@ function createAgentRunner({ access, controller, now = Date.now }) {
   async function observe(target, before, signal, check) {
     const until = Date.now() + 750
     const guard = () => {
+      check(true, true)
       if (target.dialog) throw new AgentFailure('dialog-pending', true)
-      step(target, signal, check, true)
-      if (target.contents.isDestroyed() || !access.mayActOn(target.sessionId, target.contents.getURL()))
-        throw new AgentFailure('result-unknown', true)
     }
     guard()
     while ((target.inflight || target.contents.isLoading()) && Date.now() + 80 < until) {
-      await sleep(32)
+      await sleep(32, signal)
       guard()
     }
     const ms = until - Date.now()
-    if (ms > 65) await inWorld(target, worldScript(target.refEpoch, { kind: 'quiet', ms }), ms + 20).catch(() => {})
+    if (ms > 65) await inWorld(target, `${QUIET_SOURCE}(globalThis, ${ms})`, ms + 20).catch(() => {})
     guard()
     const privacy = await privacyOf(target, '', true, true)
+    guard()
     if (privacy.tainted || privacy.echo) return { text: '\n[effects] ' + JSON.stringify({ authNotice: ACTIVITY_COPY.protected }) }
     const summary = await inWorld(
       target,
@@ -1268,14 +1316,15 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       .filter(row => row.level === 'error')
       .slice(-5)
       .map(row => row.text.slice(0, 240))
-    const failures = recent(target.network, before.network)
+    const requests = recent(target.network, before.network)
+    const failures = requests
       .filter(row => row.error || row.status >= 400)
       .slice(-5)
       .map(row => ({ method: row.method, status: row.status, error: row.error, url: row.url }))
-    const gated =
-      privacy.authRequired
-      || recent(target.network, before.network).some(row => row.type === 'mainFrame' && [401, 403].includes(row.status))
+    const gated = privacy.authRequired || requests.some(row => row.type === 'mainFrame' && [401, 403].includes(row.status))
+    const origin = originOf(target.contents.getURL())
     const effects = {
+      ...(origin && before.origin !== origin ? { origin } : {}),
       ...(Array.isArray(summary?.delta) && summary.delta.length ? { delta: summary.delta } : {}),
       ...(errors.length ? { console: errors } : {}),
       ...(failures.length ? { network: failures } : {}),
@@ -1310,20 +1359,18 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       const created = access.tab(opened.tabId)
       if (!created) throw new AgentFailure('unavailable')
       created.agentLocalOnly = !call.readsInternet
-      running.get(call.callId).tabId = created.id
+      beginActivity(created, call)
       present(created)
       if (!target) return { text: `已打开空白标签 ${created.id}。`, tab: state(created) }
-      try {
-        return await acting(created, ACTIVITY_COPY.opening, async () => {
-          prepare(created)
-          access.load(created, target)
-          await waitForLoad(created, signal, call.deadline - 2_500)
-          const facts = state(created)
-          return { text: `已在 ${created.id} 打开 ${facts.url}：${JSON.stringify(facts.title)}`, tab: facts, dispatched: true }
-        })
-      } finally {
-        // The requested tab ID is absent on an open, so the caller's cleanup cannot find this tab.
-        restoreBackgroundThrottling(created)
+      prepare(created)
+      access.load(created, target)
+      await waitForLoad(created, signal, call.deadline - 2_500)
+      const facts = state(created)
+      return {
+        text: `已在 ${created.id} 打开 ${facts.url}：${JSON.stringify(facts.title)}`,
+        opened: `已在 ${created.id} 打开页面。\n`,
+        tab: facts,
+        dispatched: true,
       }
     },
     async browser_navigate(call, signal) {
@@ -1334,24 +1381,22 @@ function createAgentRunner({ access, controller, now = Date.now }) {
         if (!url) throw new AgentFailure('invalid-url')
         if (!allowedTarget(call, url) || !access.verdict(url).ok) throw new AgentFailure('not-local')
       }
-      return acting(target, ACTIVITY_COPY.opening, async () => {
-        prepare(target)
-        const history = target.contents.navigationHistory
-        // Back and forward go only to an entry on this Mac or a granted origin of this session.
-        const entry = action => {
-          const at = history.getActiveIndex() + (action === 'back' ? -1 : 1)
-          const found = at >= 0 && at < history.length() ? history.getEntryAtIndex(at) : undefined
-          if (found && !allowedTarget(call, found.url)) throw new AgentFailure('not-local')
-          return found !== undefined
-        }
-        if (url) access.load(target, url)
-        else if (call.args.action === 'back' && history.canGoBack() && entry('back')) history.goBack()
-        else if (call.args.action === 'forward' && history.canGoForward() && entry('forward')) history.goForward()
-        else if (call.args.action === 'reload') target.contents.reload()
-        await waitForLoad(target, signal, call.deadline - 500)
-        const facts = state(target)
-        return { text: `现在在 ${facts.url}：${JSON.stringify(facts.title)}${note(target)}`, tab: facts, dispatched: true }
-      })
+      prepare(target)
+      const history = target.contents.navigationHistory
+      // Back and forward go only to an entry on this Mac or a granted origin of this session.
+      const entry = action => {
+        const at = history.getActiveIndex() + (action === 'back' ? -1 : 1)
+        const found = at >= 0 && at < history.length() ? history.getEntryAtIndex(at) : undefined
+        if (found && !allowedTarget(call, found.url)) throw new AgentFailure('not-local')
+        return found !== undefined
+      }
+      if (url) access.load(target, url)
+      else if (call.args.action === 'back' && history.canGoBack() && entry('back')) history.goBack()
+      else if (call.args.action === 'forward' && history.canGoForward() && entry('forward')) history.goForward()
+      else if (call.args.action === 'reload') target.contents.reload()
+      await waitForLoad(target, signal, call.deadline - 500)
+      const facts = state(target)
+      return { text: `现在在 ${facts.url}：${JSON.stringify(facts.title)}${note(target)}`, tab: facts, dispatched: true }
     },
     async browser_read(call) {
       const target = tabFor(call)
@@ -1394,10 +1439,11 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       await sleep(16)
       checkWorkbench()
       let rect
+      const epoch = target.documentEpoch
+      const zoom = zoomOf(target)
+      const view = target.view.getBounds()
       if (call.args.ref !== undefined) {
         const found = await element(target, { ref: call.args.ref }, call.deadline - 1000)
-        const zoom = zoomOf(target)
-        const view = target.view.getBounds()
         const x = Math.max(0, Math.floor(found.rect.x * zoom))
         const y = Math.max(0, Math.floor(found.rect.y * zoom))
         const right = Math.min(view.width, Math.ceil((found.rect.x + found.rect.width) * zoom))
@@ -1425,12 +1471,19 @@ function createAgentRunner({ access, controller, now = Date.now }) {
           )
         : undefined
       checkWorkbench()
+      const current = target.view.getBounds()
+      if (
+        epoch !== target.documentEpoch
+        || (rect && (zoom !== zoomOf(target) || view.width !== current.width || view.height !== current.height))
+      )
+        throw new AgentFailure('capture-failed')
       let image
       try {
         image = await access.snapshot(target, rect, CAPTURE_LIMITS, { agent: true, confirmed, labels: annotated?.boxes })
       } catch {
         image = undefined
       }
+      checkWorkbench()
       if (!image) throw new AgentFailure('capture-failed')
       if (confirmed && call.origin !== originOf(target.contents.getURL())) throw new AgentFailure('origin-changed')
       return {
@@ -1444,16 +1497,14 @@ function createAgentRunner({ access, controller, now = Date.now }) {
     },
     async browser_scroll(call) {
       const target = tabFor(call)
-      return acting(target, ACTIVITY_COPY.scrolling, async () => {
-        prepare(target)
-        if (call.args.ref !== undefined) {
-          const found = await element(target, { ref: call.args.ref }, call.deadline - 500)
-          return { text: `已把 ${targetName(found)} 滚到视野里。${note(target)}`, tab: state(target), dispatched: true }
-        }
-        const raw = await inWorld(target, scrollScript(call.args.direction, call.args.amount ?? 600), call.deadline - 500)
-        const at = isPlainObject(raw) ? `（现在在 ${Number(raw.x) || 0}, ${Number(raw.y) || 0}）` : ''
-        return { text: `已滚动${at}。${note(target)}`, tab: state(target), dispatched: true }
-      })
+      prepare(target)
+      if (call.args.ref !== undefined) {
+        const found = await element(target, { ref: call.args.ref }, call.deadline - 500)
+        return { text: `已把 ${targetName(found)} 滚到视野里。${note(target)}`, tab: state(target), dispatched: true }
+      }
+      const raw = await inWorld(target, scrollScript(call.args.direction, call.args.amount ?? 600), call.deadline - 500)
+      const at = isPlainObject(raw) ? `（现在在 ${Number(raw.x) || 0}, ${Number(raw.y) || 0}）` : ''
+      return { text: `已滚动${at}。${note(target)}`, tab: state(target), dispatched: true }
     },
     async browser_viewport(call) {
       const target = tabFor(call)
@@ -1515,94 +1566,86 @@ function createAgentRunner({ access, controller, now = Date.now }) {
     async browser_click(call, signal, checkWorkbench) {
       const target = tabFor(call)
       const verb = call.args.hover ? '悬停' : call.args.double ? '双击' : '点击'
-      const label = call.args.hover ? ACTIVITY_COPY.hovering : call.args.double ? ACTIVITY_COPY.doubleClicking : ACTIVITY_COPY.clicking
-      return acting(target, label(), async () => {
-        prepare(target)
-        // Its centre must be the element itself, not something the page laid over it.
-        const found = await element(target, { ref: call.args.ref, hit: true }, call.deadline - 1000)
-        // A file chooser would open a native panel on the person's screen.
-        if (found.file) throw new AgentFailure('file-input')
-        target.activity = label(targetName(found))
-        access.changed(target, true)
-        step(target, signal, checkWorkbench, false)
-        const point = await approach(target, found, signal, checkWorkbench)
-        // A layout shift, navigation, or takeover during flight invalidates the click before it is sent.
-        const current = await element(target, { ref: call.args.ref, hit: true, scroll: false }, 1500)
-        if (current.file) throw new AgentFailure('file-input')
-        if (
-          Math.abs(current.rect.x + current.rect.width / 2 - point.x) > 1
-          || Math.abs(current.rect.y + current.rect.height / 2 - point.y) > 1
-        )
-          throw new AgentFailure('obscured')
-        step(target, signal, checkWorkbench, false)
-        mouse(target, point, call.args.hover ? 'hover' : 'click', call.args.double ? 2 : 1)
-        await sleep(30)
-        return { text: `已${verb} ${targetName(found)}。${note(target)}`, tab: state(target), dispatched: true }
-      })
+      const label = clickLabel(call.args)
+      prepare(target)
+      // Its centre must be the element itself, not something the page laid over it.
+      const found = await element(target, { ref: call.args.ref, hit: true }, call.deadline - 1000)
+      // A file chooser would open a native panel on the person's screen.
+      if (found.file) throw new AgentFailure('file-input')
+      step(target, signal, checkWorkbench, false)
+      target.activity = label(targetName(found))
+      access.changed(target)
+      const point = await approach(target, found, signal, checkWorkbench)
+      // A layout shift, navigation, or takeover during flight invalidates the click before it is sent.
+      const current = await element(target, { ref: call.args.ref, hit: true, scroll: false }, 1500)
+      if (current.file) throw new AgentFailure('file-input')
+      if (
+        Math.abs(current.rect.x + current.rect.width / 2 - point.x) > 1
+        || Math.abs(current.rect.y + current.rect.height / 2 - point.y) > 1
+      )
+        throw new AgentFailure('obscured')
+      step(target, signal, checkWorkbench, false)
+      mouse(target, point, call.args.hover ? 'hover' : 'click', call.args.double ? 2 : 1)
+      await sleep(30)
+      return { text: `已${verb} ${targetName(found)}。${note(target)}`, tab: state(target), dispatched: true }
     },
     async browser_key(call, signal, checkWorkbench) {
       const target = tabFor(call)
-      return acting(target, ACTIVITY_COPY.key, async () => {
-        prepare(target)
-        // A character into a password field one key at a time is typing into it: refused below R2, as browser_type is.
-        const printable = call.args.key === 'Space' || !Object.hasOwn(NAMED_KEYS, call.args.key)
-        if (printable) await keyboardAllows(target, call, call.deadline - 1000)
-        step(target, signal, checkWorkbench, false)
-        key(target, call.args.key)
-        await sleep(20)
-        return { text: `已按 ${call.args.key}。${note(target)}`, tab: state(target), dispatched: true }
-      })
+      prepare(target)
+      // A character into a password field one key at a time is typing into it: refused below R2, as browser_type is.
+      const printable = call.args.key === 'Space' || !Object.hasOwn(NAMED_KEYS, call.args.key)
+      if (printable) await keyboardAllows(target, call, call.deadline - 1000)
+      step(target, signal, checkWorkbench, false)
+      key(target, call.args.key)
+      await sleep(20)
+      return { text: `已按 ${call.args.key}。${note(target)}`, tab: state(target), dispatched: true }
     },
     async browser_select(call) {
       const target = tabFor(call)
-      return acting(target, ACTIVITY_COPY.select, async () => {
-        prepare(target)
-        const found = await element(target, { ref: call.args.ref, option: call.args.value }, call.deadline - 500)
-        return {
-          text: `已在 ${targetName(found)} 选择 ${JSON.stringify(call.args.value)}。${note(target)}`,
-          tab: state(target),
-          dispatched: true,
-        }
-      })
+      prepare(target)
+      const found = await element(target, { ref: call.args.ref, option: call.args.value }, call.deadline - 500)
+      return {
+        text: `已在 ${targetName(found)} 选择 ${JSON.stringify(call.args.value)}。${note(target)}`,
+        tab: state(target),
+        dispatched: true,
+      }
     },
     async browser_type(call, signal, checkWorkbench) {
       const target = tabFor(call)
-      return acting(target, ACTIVITY_COPY.typing(), async () => {
-        prepare(target)
-        // Only check, don't focus yet: a field whose value is never read takes text only at R2.
-        const peek = await element(target, { ref: call.args.ref, scroll: true }, call.deadline - 1000)
-        if (peek.sensitive && call.risk !== 'R2') throw new AgentFailure('sensitive-field')
-        if (peek.file) throw new AgentFailure('file-input')
-        target.activity = ACTIVITY_COPY.typing(targetName(peek))
-        access.changed(target, true)
-        step(target, signal, checkWorkbench, false)
-        await approach(target, peek, signal, checkWorkbench)
-        const focused = await element(
-          target,
-          { ref: call.args.ref, scroll: false, focus: true, select: call.args.clear === true },
-          call.deadline - 1000,
-        )
-        // Focusing may move the keyboard elsewhere (the page's own script): it must be this field, and checked again.
-        if (!focused.focus?.target) throw new AgentFailure('focus-moved')
-        if (focused.focus.sensitive && call.risk !== 'R2') throw new AgentFailure('sensitive-field')
-        step(target, signal, checkWorkbench, false)
-        if (call.args.clear === true) key(target, 'Backspace')
-        // Right before the text goes in: still this field, and still allowed.
-        if (!(await keyboardAllows(target, call, 2_000))) throw new AgentFailure('focus-moved', call.args.clear === true)
-        step(target, signal, checkWorkbench, call.args.clear === true)
-        await target.contents.insertText(call.args.text)
-        if (call.args.submit === true) {
-          step(target, signal, checkWorkbench, true)
-          key(target, 'Enter')
-        }
-        await sleep(20)
-        const what = peek.sensitive ? '（敏感字段，内容不回显）' : `${[...call.args.text].length} 个字`
-        return {
-          text: `已在 ${targetName(peek)} 输入 ${what}${call.args.submit ? '并按回车' : ''}。${note(target)}`,
-          tab: state(target),
-          dispatched: true,
-        }
-      })
+      prepare(target)
+      // Only check, don't focus yet: a field whose value is never read takes text only at R2.
+      const peek = await element(target, { ref: call.args.ref, scroll: true }, call.deadline - 1000)
+      if (peek.sensitive && call.risk !== 'R2') throw new AgentFailure('sensitive-field')
+      if (peek.file) throw new AgentFailure('file-input')
+      step(target, signal, checkWorkbench, false)
+      target.activity = ACTIVITY_COPY.typing(targetName(peek))
+      access.changed(target)
+      await approach(target, peek, signal, checkWorkbench)
+      const focused = await element(
+        target,
+        { ref: call.args.ref, scroll: false, focus: true, select: call.args.clear === true },
+        call.deadline - 1000,
+      )
+      // Focusing may move the keyboard elsewhere (the page's own script): it must be this field, and checked again.
+      if (!focused.focus?.target) throw new AgentFailure('focus-moved')
+      if (focused.focus.sensitive && call.risk !== 'R2') throw new AgentFailure('sensitive-field')
+      step(target, signal, checkWorkbench, false)
+      if (call.args.clear === true) key(target, 'Backspace')
+      // Right before the text goes in: still this field, and still allowed.
+      if (!(await keyboardAllows(target, call, 2_000))) throw new AgentFailure('focus-moved', call.args.clear === true)
+      step(target, signal, checkWorkbench, call.args.clear === true)
+      await target.contents.insertText(call.args.text)
+      if (call.args.submit === true) {
+        step(target, signal, checkWorkbench, true)
+        key(target, 'Enter')
+      }
+      await sleep(20)
+      const what = peek.sensitive ? '（敏感字段，内容不回显）' : `${[...call.args.text].length} 个字`
+      return {
+        text: `已在 ${targetName(peek)} 输入 ${what}${call.args.submit ? '并按回车' : ''}。${note(target)}`,
+        tab: state(target),
+        dispatched: true,
+      }
     },
     async browser_close(call) {
       const target = tabFor(call)
@@ -1619,15 +1662,29 @@ function createAgentRunner({ access, controller, now = Date.now }) {
       if (call.invalid) return { callId: call.callId, ok: false, dispatched: false, error: 'invalid' }
       const stop = new AbortController()
       const revision = access.workbenchRevision()
-      const checkWorkbench = (sent = false) => {
+      // A type operation can have already sent text and still have Enter left to send. Keep the original
+      // origin for every input, then accept an authorized navigation only after the final input.
+      const mayFollow =
+        ['browser_open', 'browser_navigate', 'browser_click', 'browser_select', 'browser_key'].includes(call.tool)
+        || (call.tool === 'browser_type' && call.args.submit === true)
+      const checkWorkbench = (sent = false, observing = false) => {
+        if (stop.signal.aborted) throw new AgentFailure('cancelled', sent)
         if (!access.workbenchVisible() || revision !== access.workbenchRevision())
           throw new AgentFailure(sent ? 'result-unknown' : 'panel-closed', sent)
-        if (call.args.tabId && !ANYWHERE.has(call.tool) && call.tool !== 'browser_navigate') {
-          const tab = access.tab(call.args.tabId)
-          const url = tab?.contents.getURL()
-          if (!tab || !allowedTarget(call, url)) throw new AgentFailure(sent ? 'result-unknown' : 'not-local', sent)
-          if (call.origin !== null && originOf(url) !== call.origin)
+        const id = running.get(call.callId)?.tabId
+        if (id && !ANYWHERE.has(call.tool)) {
+          const tab = access.tab(id)
+          if (!tab || tab.contents.isDestroyed() || tab.sessionId !== call.sessionId)
+            throw new AgentFailure(sent ? 'result-unknown' : 'not-found', sent)
+          const url = tab.contents.getURL()
+          if (!allowedTarget(call, url)) throw new AgentFailure(sent ? 'result-unknown' : 'not-local', sent)
+          if (tab.control === 'person') throw new AgentFailure('taken-over', sent)
+          if (observing && sent && mayFollow) {
+            // An explicit blank tab is valid. An action cannot follow a redirect into an opaque document.
+            if (!url || url === 'about:blank') throw new AgentFailure('result-unknown', true)
+          } else if (call.origin !== null && originOf(url) !== call.origin) {
             throw new AgentFailure(sent ? 'result-unknown' : 'origin-changed', sent)
+          }
         }
       }
       running.set(call.callId, { stop, tabId: typeof call.args.tabId === 'string' ? call.args.tabId : undefined })
@@ -1638,14 +1695,14 @@ function createAgentRunner({ access, controller, now = Date.now }) {
           if (!access.workbenchVisible()) throw new AgentFailure('panel-closed')
           target.agentLocalOnly = !call.readsInternet
           release = access.pin(target)
+          beginActivity(target, call)
           if (target.parked || target.restoring) {
             if (!(await access.wake(target))) throw new AgentFailure('unavailable')
-            if (stop.signal.aborted) throw new AgentFailure('cancelled')
+            checkWorkbench()
             tabFor(call)
           }
         }
         if (PAGE_TOOLS.has(call.tool)) {
-          if (call.tool !== 'browser_open') tabFor(call)
           if (['browser_click', 'browser_key', 'browser_select', 'browser_type'].includes(call.tool)) await waitForComposition(stop.signal)
           checkWorkbench()
           if (call.tool !== 'browser_open') present(tabFor(call))
@@ -1659,14 +1716,25 @@ function createAgentRunner({ access, controller, now = Date.now }) {
         const observing = OBSERVED.has(call.tool) ? tabFor(call) : undefined
         const before = observing
           ? {
+              origin: originOf(observing.contents.getURL()),
               console: { log: observing.console, next: observing.console.next },
               network: { log: observing.network, next: observing.network.next },
             }
           : undefined
         const result = await TOOLS[call.tool](call, stop.signal, checkWorkbench)
+        const sent = result.dispatched === true
+        const checkResult = () => {
+          if (!ANYWHERE.has(call.tool)) checkWorkbench(sent, true)
+        }
+        checkResult()
+        const opened = result.opened ?? ''
         const interrupted = () => result.tab && access.tab(result.tab.tabId)?.dialog
-        const pending = () => ({ callId: call.callId, ok: true, dispatched: true, text: '[effects] {"dialog":"pending"}' })
-        if (interrupted() && result.dispatched) return pending()
+        const pending = () => {
+          checkResult()
+          if (!sent) throw new AgentFailure('dialog-pending')
+          return { callId: call.callId, ok: true, dispatched: true, text: opened + '[effects] {"dialog":"pending"}' }
+        }
+        if (interrupted()) return pending()
         if (observing && before && call.risk !== 'R2') {
           try {
             const effects = await observe(observing, before, stop.signal, checkWorkbench)
@@ -1679,11 +1747,10 @@ function createAgentRunner({ access, controller, now = Date.now }) {
           }
         }
         if (interrupted()) return pending()
+        checkResult()
         let text = (result.text ?? '').slice(0, RESULT_TEXT_LIMIT)
-        if (result.tab && !ANYWHERE.has(call.tool) && result.tab.url && result.tab.url !== 'about:blank') {
+        if (result.tab && !ANYWHERE.has(call.tool) && (sent || (result.tab.url && result.tab.url !== 'about:blank'))) {
           const target = access.tab(result.tab.tabId)
-          const sent = result.dispatched === true
-          if (!target || !allowedTarget(call, target.contents.getURL())) throw new AgentFailure(sent ? 'result-unknown' : 'not-local', sent)
           const privacy = await privacyOf(target, text, sent)
           if (
             privacy.tainted
@@ -1693,16 +1760,14 @@ function createAgentRunner({ access, controller, now = Date.now }) {
             throw new AgentFailure('private-page')
           if (privacy.tainted && call.tool === 'browser_screenshot' && !(call.args.confirmSensitive && call.risk === 'R2'))
             throw new AgentFailure('private-page')
-          result.tab.title = sharedTitle(target, target.contents.getTitle())
-          result.tab.url = sharedUrl(target, result.tab.url)
+          checkResult()
+          result.tab = state(target)
           if (privacy.tainted && call.tool !== 'browser_read') {
-            text = ACTIVITY_COPY.protected
+            text = opened + ACTIVITY_COPY.protected
             delete result.refs
           } else text = privacy.text
-          if (target.control === 'person') throw new AgentFailure('taken-over', sent)
         }
-        if (!ANYWHERE.has(call.tool)) checkWorkbench(result.dispatched === true)
-        if (stop.signal.aborted) throw new AgentFailure('cancelled', result.dispatched === true)
+        if (stop.signal.aborted) throw new AgentFailure('cancelled', sent)
         return {
           callId: call.callId,
           ok: true,
@@ -1722,9 +1787,8 @@ function createAgentRunner({ access, controller, now = Date.now }) {
         return { callId: call.callId, ok: false, dispatched, error: code }
       } finally {
         release?.()
+        finishActivity(call)
         running.delete(call.callId)
-        // A tab out of sight goes back to sleeping between calls.
-        if (typeof call.args.tabId === 'string') restoreBackgroundThrottling(access.tab(call.args.tabId))
       }
     },
     /** The Host stopped a call: waits end, loads stop; the call then settles and says whether it reached the page. */

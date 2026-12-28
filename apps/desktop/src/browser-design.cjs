@@ -34,7 +34,7 @@ function preview(scope, handle, patch) {
     originals.clear()
     return { changes: [] }
   }
-  if (scope.__latchPrivacy?.sensitive(node)) return null
+  if (scope.__latchPrivacy?.sensitive(node) !== false) return null
   const grouped = {
     padding: ['padding-top', 'padding-right', 'padding-bottom', 'padding-left'],
     gap: ['row-gap', 'column-gap'],

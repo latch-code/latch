@@ -1,5 +1,91 @@
 'use strict'
 
+const { pageAvailable, viewVisible, renderLayout, queueEmulation, withHiddenViewport, withTimeout } = require('./browser-view.cjs')
+
+/** The scale of the representation nearest 1x, which toPNG encodes.
+ * @param {Electron.NativeImage} image
+ */
+function pixelScale(image) {
+  const scales = typeof image.getScaleFactors === 'function' ? image.getScaleFactors() : []
+  return scales.reduce((best, scale) => (Math.abs(scale - 1) < Math.abs(best - 1) ? scale : best), scales[0] ?? 1)
+}
+
+// The physical/DIP ratio alone cannot detect an obsolete view with the same aspect ratio. Compare the
+// main-owned layout against native bounds and emulation, then pin that coordinate space until painting.
+async function captureMasked(tab, rect, options, inspect) {
+  const { contents, documentEpoch, viewport, bounds } = tab
+  const { scale, bounds: view, size } = renderLayout(tab)
+  const zoom = contents.getZoomFactor() * scale
+  const url = contents.getURL()
+  let committed = false
+  const invalidate = () => {
+    committed = true
+  }
+  function valid() {
+    if (
+      tab.dialog
+      || contents !== tab.contents
+      || !pageAvailable(tab)
+      || committed
+      || contents.getURL() !== url
+      || tab.documentEpoch !== documentEpoch
+      || bounds !== tab.bounds
+      || viewport !== tab.viewport
+      || !!size !== tab.emulated
+      || tab.scale !== scale
+      || contents.getZoomFactor() * scale !== zoom
+    )
+      return false
+    const current = tab.view.getBounds()
+    return view.width === current.width && view.height === current.height
+  }
+  if (!valid()) return undefined
+  const capture = async () => {
+    if (!valid()) return undefined
+    const permitted = info => !info.echo && (!options.agent || !info.tainted || options.confirmed)
+    const before = await inspect(tab, { capture: options.agent === true })
+    if (!valid() || !permitted(before)) return undefined
+    const image = await withTimeout(viewVisible(tab) ? contents.capturePage(rect) : contents.capturePage(rect, { stayHidden: true }), 3000)
+    if (!image || image.isEmpty() || !valid()) return undefined
+    const after = await inspect(tab)
+    if (!valid() || !permitted(after) || before.boxes.length !== after.boxes.length) return undefined
+    const visual = before.visual
+    if (visual?.scale !== after.visual?.scale || visual?.left !== after.visual?.left || visual?.top !== after.visual?.top) return undefined
+    if (visual && (!Number.isFinite(visual.scale) || visual.scale <= 0 || !Number.isFinite(visual.left) || !Number.isFinite(visual.top)))
+      return undefined
+    const boxes = [...before.boxes]
+    for (const [index, box] of before.boxes.entries()) {
+      const other = after.boxes[index]
+      let moved = false
+      for (const key of ['x', 'y', 'width', 'height']) {
+        const delta = Math.abs(box[key] - other[key])
+        if (!Number.isFinite(delta) || delta > 1) return undefined
+        if (delta) moved = true
+      }
+      if (moved) boxes.push(other)
+    }
+    return paintCapture({
+      image,
+      nativeImage: tab.nativeImage,
+      ratio: pixelScale(image),
+      view,
+      zoom: zoom * (visual?.scale ?? 1),
+      offsetX: visual?.left ?? 0,
+      offsetY: visual?.top ?? 0,
+      crop: rect,
+      boxes,
+      labels: options.labels,
+    })
+  }
+  contents.once('did-navigate', invalidate)
+  try {
+    const result = await queueEmulation(tab, () => (bounds ? capture() : withHiddenViewport(tab, valid, capture)))
+    return valid() ? result : undefined
+  } finally {
+    contents.removeListener('did-navigate', invalidate)
+  }
+}
+
 // A tiny bitmap font keeps annotation text in the image encoder, away from guest DOM, CSS and scripts.
 const GLYPHS = {
   e: [0, 0, 14, 17, 31, 16, 15],
@@ -16,7 +102,7 @@ const GLYPHS = {
 }
 
 /** Apply masks last. Nothing can cause a raw image to be returned on an invalid rectangle or scale. */
-function paintCapture({ image, nativeImage, ratio, zoom, view, crop, boxes, labels = [] }) {
+function paintCapture({ image, nativeImage, ratio, zoom, offsetX = 0, offsetY = 0, view, crop, boxes, labels = [] }) {
   if (!boxes.length && !labels.length) return image
   const size = image.getSize()
   const width = Math.round(size.width * ratio),
@@ -34,20 +120,21 @@ function paintCapture({ image, nativeImage, ratio, zoom, view, crop, boxes, labe
   const density = Math.max(sx, sy)
   const stroke = Math.max(1, Math.ceil(1.5 * density))
   const rect = (r, pad = 0) => {
-    if (![r.x, r.y, r.width, r.height].every(n => Number.isFinite(n))) throw new Error('capture-bounds')
-    const x = (r.x * zoom - (crop?.x ?? 0)) * sx
-    const y = (r.y * zoom - (crop?.y ?? 0)) * sy
+    if (![r.x, r.y, r.width, r.height].every(n => Number.isFinite(n)) || r.width <= 0 || r.height <= 0) throw new Error('capture-bounds')
+    const x = ((r.x - offsetX) * zoom - (crop?.x ?? 0)) * sx
+    const y = ((r.y - offsetY) * zoom - (crop?.y ?? 0)) * sy
     return [Math.floor(x) - pad, Math.floor(y) - pad, Math.ceil(x + r.width * sx * zoom) + pad, Math.ceil(y + r.height * sy * zoom) + pad]
   }
-  const fill = (x, y, right, bottom, rgba) => {
+  const fill = (x, y, right, bottom, bgra) => {
     const a = Math.max(0, x),
       b = Math.min(width, right)
     if (a >= b) return
     for (let row = Math.max(0, y); row < Math.min(height, bottom); row++) {
-      for (let offset = (row * width + a) * 4, end = (row * width + b) * 4; offset < end; offset += 4) pixels.writeUInt32LE(rgba, offset)
+      pixels.fill(bgra, (row * width + a) * 4, (row * width + b) * 4)
     }
   }
-  const red = 0xffcf2432
+  const red = Buffer.from([0x32, 0x24, 0xcf, 0xff])
+  const grey = Buffer.from([0x38, 0x34, 0x32, 0xff])
   const dot = Math.max(1, Math.round(2 * density))
   const masks = boxes.map(box => rect(box, Math.ceil(4 * density)))
   const occupied = [...masks]
@@ -86,13 +173,13 @@ function paintCapture({ image, nativeImage, ratio, zoom, view, crop, boxes, labe
           if (glyph[j] & (16 >> k)) {
             const xx = start + (2 + i * 6 + k) * dot,
               yy = top + (j + 2) * dot
-            fill(xx, yy, xx + dot, yy + dot, 0xffffffff)
+            fill(xx, yy, xx + dot, yy + dot, 0xff)
           }
         }
     }
   }
   for (const [x, y, right, bottom] of masks) {
-    fill(x, y, right, bottom, 0xff323438)
+    fill(x, y, right, bottom, grey)
   }
   return nativeImage.createFromBitmap(pixels, { width, height, scaleFactor: 1 })
 }
@@ -131,4 +218,4 @@ function decodedIconScript() {
   return '(' + decodedPageIcon.toString() + ')(globalThis)'
 }
 
-module.exports = { paintCapture, decodedIconScript }
+module.exports = { captureMasked, paintCapture, decodedIconScript, pixelScale }

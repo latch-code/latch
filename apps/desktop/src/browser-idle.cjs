@@ -1,5 +1,7 @@
 'use strict'
 
+const { pageAvailable } = require('./browser-view.cjs')
+
 // One in-memory list of tabs, with at most this many *idle* documents kept warm. Never evict an active page
 // to meet the target. In particular, navigationHistory.pageState may contain form values: do not retain it.
 const KEEP_WARM = 8
@@ -25,11 +27,10 @@ function idle(tab, now) {
     && !tab.hitting
     && !tab.refreshing
     && !tab.inspecting
-    && !tab.suspended
     && !tab.occluded
     && tab.bounds === null
     && now - tab.lastUsed >= IDLE_MS
-    && !c.isDestroyed()
+    && pageAvailable(tab)
     && !c.isLoading()
     && !c.isFocused()
     && !c.isDevToolsOpened()

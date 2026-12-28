@@ -12711,7 +12711,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       waitForUser?: () => () => void,
     ): Promise<{ ok: true; readsInternet: boolean } | { ok: false; error: string }> {
       if (!browserBroker.available()) return { ok: false, error: 'browser-unavailable' }
-      const check = browserBroker.ungrantedInternetOrigins(sessionId, tool, args)
+      const check = browserBroker.ungrantedInternetOrigins(sessionId, tool, args, !hub!.unattended(sessionId))
       if (check.kind === 'private') return { ok: false, error: 'not-local' }
       if (check.readsInternet && hub!.unattended(sessionId)) return { ok: false, error: 'not-local' }
       if (check.origins.length === 0) return { ok: true, readsInternet: check.readsInternet }

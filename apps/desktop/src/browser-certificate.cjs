@@ -33,10 +33,10 @@ function localCertificate({ contents, tab, url, error, certificate, main, eligib
     const grant = tab.exception
     if (grant.origin !== url.origin || fingerprint !== grant.fingerprint) return false
     if (main) {
-      if (grant.accepted || url.href !== grant.url || Date.now() > grant.until) return false
+      if (grant.accepted || url.href !== grant.url || !(Date.now() < grant.until)) return false
       grant.accepted = true
     }
-    return grant.accepted
+    return grant.accepted === true
   }
   if (!main || url.href !== tab.typedUrl) return false
   tab.certificate = { id: randomUUID(), origin: url.origin, fingerprint, url: url.href, until: Date.now() + 60_000 }
@@ -49,8 +49,8 @@ function onePage(grant, request) {
     const url = new URL(request.url)
     if (url.protocol === 'data:' || url.protocol === 'blob:') return request.resourceType !== 'mainFrame'
     if (url.origin !== grant.origin) return false
-    if (request.resourceType !== 'mainFrame') return grant.accepted
-    if (grant.started || request.method !== 'GET' || url.href !== grant.url) return false
+    if (request.resourceType !== 'mainFrame') return grant.accepted === true
+    if (grant.started || !(Date.now() < grant.until) || request.method !== 'GET' || url.href !== grant.url) return false
     grant.started = true
     return true
   } catch {

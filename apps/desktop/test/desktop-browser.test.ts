@@ -102,6 +102,7 @@ interface PreloadBrowser {
   protocolVersion: number
   find(tabId: unknown, text: unknown, direction?: unknown): Promise<unknown>
   composing(value: unknown): Promise<unknown>
+  reducedMotion(value: unknown): Promise<unknown>
   open(projectId?: unknown, sessionId?: unknown, url?: unknown, persistent?: unknown): Promise<unknown>
   list(): Promise<unknown>
   hitTest(tabId: unknown, point: unknown): Promise<unknown>
@@ -160,6 +161,9 @@ class FakeImage {
   }
   getScaleFactors() {
     return [this.scale]
+  }
+  toBitmap() {
+    return Buffer.alloc(this.width * this.height * 4, 255)
   }
   /** As Electron's: the resized image is 1x, the size asked for in pixels. */
   resize({ width, height }: { width: number; height: number }) {
@@ -248,7 +252,7 @@ class FakeSession extends EventEmitter {
   }
 }
 
-/** The tab's debugger, which main attaches only for 外观. */
+/** Main reuses this attachment for appearance and hidden viewports. */
 class FakeDebugger extends EventEmitter {
   attached = false
   commands: Array<[string, unknown]> = []
@@ -377,7 +381,7 @@ class FakeContents extends EventEmitter {
     )
   }
   executeJavaScriptInIsolatedWorld(world: number, scripts: Array<{ code: string }>) {
-    if (scripts[0]!.code.startsWith('(function inspectPrivacy(')) {
+    if (scripts[0]!.code.includes('function inspectPrivacy(')) {
       const task = JSON.parse(scripts[0]!.code.split(')(globalThis,').at(-1)!.slice(0, -1)) as { text?: string }
       return Promise.resolve({ unsafe: false, tainted: false, boxes: [], text: task.text ?? '', echo: false, ...this.privacy })
     }
@@ -463,7 +467,7 @@ class FakeWindow extends EventEmitter {
 }
 
 /** A preview browser on fakes, for one test: the Host listens on 4317 (loopback) and 4318 (TLS). */
-function setup() {
+function setup(extra: Record<string, unknown> = {}) {
   const window = new FakeWindow()
   const sessions = new Map<string, FakeSession>()
   const external: string[] = []
@@ -483,6 +487,7 @@ function setup() {
     platform: 'darwin',
     now: () => time,
     newTabId: () => `brw_${String(++tabs).padStart(22, 'x')}`,
+    ...extra,
   })
   controller.blockHost({ loopbackOrigin: `http://${HOST}:4317`, tlsOrigin: 'https://192.168.1.20:4318' })
   const open = (url: string | null = 'localhost:5173', projectId = 'alpha', sessionId = 'ses_one') => {
@@ -1309,6 +1314,180 @@ describe('preview browser tabs', () => {
     expect(await controller.capture({ tabId })).toMatchObject({ ok: true, image: { width: 2000, height: 1600 } })
   })
 
+  it('masks the actual 3x screenshot after hiding a scaled phone, and refuses a stale same-aspect backing view', async () => {
+    const bitmap = vi.fn((_pixels: Buffer, size: { width: number; height: number }) => new FakeImage(size.width, size.height))
+    const { controller, open } = setup({ nativeImage: { createFromBitmap: bitmap } })
+    const { tabId, view, contents } = open()
+    const thumb = { x: 10, y: 20, width: 242, height: 523 }
+    controller.viewport({ tabId, preset: 'phone', rotated: false })
+    controller.setBounds({ tabId, bounds: thumb })
+    expect(contents.emulation.at(-1)?.scale).toBeLessThan(1)
+    controller.setBounds({ tabId, bounds: null })
+    expect(view.visible).toBe(false)
+    expect(view.getBounds()).toEqual({ x: 0, y: 0, width: 390, height: 844 })
+    contents.emit('did-navigate')
+    expect(contents.emulation.at(-1)?.scale).toBe(1)
+    contents.privacy = { boxes: [{ x: 180, y: 480, width: 90, height: 24 }] }
+    contents.captureImage = new FakeImage(1170, 2532)
+    expect(await controller.capture({ tabId })).toMatchObject({ ok: true, image: { width: 1170, height: 2532 } })
+    expect(contents.debugger.commands).toEqual([
+      [
+        'Emulation.setDeviceMetricsOverride',
+        { width: 390, height: 844, screenWidth: 390, screenHeight: 844, deviceScaleFactor: 3, mobile: true },
+      ],
+    ])
+    expect(contents.debugger.attached).toBe(false)
+    const pixels = bitmap.mock.calls[0]![0]
+    const at = (x: number, y: number) => pixels.readUInt32LE((y * 1170 + x) * 4)
+    expect(at(180 * 3, 480 * 3)).toBe(0xff323438)
+    expect(at(269 * 3, 503 * 3)).toBe(0xff323438)
+    expect(at(180 * 3, 200)).toBe(0xffffffff)
+    view.setBounds(thumb)
+    expect(await controller.capture({ tabId })).toEqual({ ok: false, error: 'capture-failed' })
+    expect(contents.captures).toHaveLength(1)
+    expect(bitmap).toHaveBeenCalledOnce()
+  })
+
+  it('queues appearance changes behind hidden capture, restores emulation on failure and leaves other debuggers alone', async () => {
+    const { controller, open } = setup()
+    const { tabId, contents } = open()
+    controller.setBounds({ tabId, bounds: null })
+    const debug = contents.debugger
+    debug.attach('1.3')
+    expect(await controller.capture({ tabId })).toMatchObject({ ok: false })
+    expect(debug.commands).toHaveLength(0)
+    expect(debug.isAttached()).toBe(true)
+    debug.detach()
+    await controller.colorScheme({ tabId, scheme: 'dark' })
+    let finish!: () => void
+    const gate = new Promise<void>(done => {
+      finish = done
+    })
+    vi.spyOn(contents, 'capturePage').mockImplementationOnce(async () => {
+      await gate
+      throw new Error('capture interrupted')
+    })
+    const captured = controller.capture({ tabId })
+    await vi.waitFor(() => expect(contents.capturePage).toHaveBeenCalledOnce())
+    expect(controller.devTools({ tabId })).toMatchObject({ ok: false, error: 'busy' })
+    const changed = controller.colorScheme({ tabId, scheme: 'system' })
+    finish()
+    expect(await captured).toMatchObject({ ok: false, error: 'capture-failed' })
+    expect(await changed).toMatchObject({ ok: true })
+    expect(debug.commands.map(([name]) => name)).toEqual([
+      'Emulation.setEmulatedMedia',
+      'Emulation.setDeviceMetricsOverride',
+      'Emulation.clearDeviceMetricsOverride',
+      'Emulation.setEmulatedMedia',
+    ])
+    expect(debug.isAttached()).toBe(false)
+  })
+
+  it('drops a failed viewport override before reusing the appearance debugger', async () => {
+    const { controller, open } = setup()
+    const { tabId, contents } = open()
+    await controller.colorScheme({ tabId, scheme: 'dark' })
+    const debug = contents.debugger
+    const send = debug.sendCommand.bind(debug)
+    vi.spyOn(debug, 'sendCommand').mockImplementation((name, params) =>
+      name === 'Emulation.clearDeviceMetricsOverride' ? Promise.reject(new Error('lost')) : send(name, params),
+    )
+    expect(await controller.capture({ tabId })).toMatchObject({ ok: false, error: 'capture-failed' })
+    expect(debug.isAttached()).toBe(false)
+    expect(controller.state({ tabId })).toMatchObject({ state: { colorScheme: 'system' } })
+    expect(await controller.capture({ tabId })).toMatchObject({ ok: true })
+  })
+
+  it('maps visual viewport scale and pan into a mask and drops captures spanning a scale change or a commit', async () => {
+    const bitmap = vi.fn((_pixels: Buffer, size: { width: number; height: number }) => new FakeImage(size.width, size.height))
+    const { controller, open } = setup({ nativeImage: { createFromBitmap: bitmap } })
+    const { tabId, contents } = open()
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 390, height: 800 } })
+    const visual = { scale: 0.5, left: 60, top: 40 }
+    contents.privacy = { visual, boxes: [{ x: 260, y: 640, width: 100, height: 60 }] }
+    const frame = new FakeImage(780, 1600)
+    contents.captureImage = frame
+    expect(await controller.capture({ tabId })).toMatchObject({ ok: true })
+    const pixels = bitmap.mock.calls[0]![0]
+    expect(pixels.readUInt32LE((610 * 780 + 205) * 4)).toBe(0xff323438)
+    expect(pixels.readUInt32LE((610 * 780 + 330) * 4)).toBe(0xffffffff)
+    contents.capturePage = async () => {
+      contents.privacy = { ...contents.privacy, visual: { ...visual, scale: 1 } }
+      return frame
+    }
+    expect(await controller.capture({ tabId })).toEqual({ ok: false, error: 'capture-failed' })
+    contents.capturePage = async () => {
+      contents.emit('did-navigate')
+      return frame
+    }
+    expect(await controller.capture({ tabId })).toEqual({ ok: false, error: 'capture-failed' })
+    expect(bitmap).toHaveBeenCalledOnce()
+  })
+
+  it('restores a full-size background viewport after a mini player and avoids re-emulation on position-only moves', () => {
+    const { controller, open } = setup()
+    const { tabId, view, contents } = open()
+    const mini = { tabId, mini: true }
+    const bounds = { x: 40, y: 20, width: 288, height: 184 }
+    controller.setBounds({ ...mini, bounds })
+    const calls = contents.emulation.length
+    controller.setBounds({ ...mini, bounds: { ...bounds, x: 80 } })
+    expect(contents.emulation).toHaveLength(calls)
+    expect(view.getBounds().x).toBe(80)
+    controller.setBounds({ ...mini, bounds: null })
+    expect(view.getBounds()).toEqual({ x: 0, y: 0, width: 720, height: 460 })
+    expect(contents.emulation.at(-1)).toBeNull()
+    controller.viewport({ tabId, preset: 'phone', rotated: true })
+    expect(view.getBounds()).toEqual({ x: 0, y: 0, width: 844, height: 390 })
+    controller.viewport({ tabId, preset: 'tablet', rotated: false })
+    expect(view.getBounds()).toEqual({ x: 0, y: 0, width: 820, height: 1180 })
+    controller.viewport({ tabId, preset: 'fit', rotated: false })
+    expect(view.getBounds()).toEqual({ x: 0, y: 0, width: 720, height: 460 })
+    expect(view.visible).toBe(false)
+  })
+
+  it('protects a context-menu paste before the page can echo or reload, and ignores a stale menu', async () => {
+    let paste: (() => void) | undefined
+    const menu = {
+      buildFromTemplate(items: Array<{ label?: string; click?: () => void }>) {
+        paste = items.find(item => item.label === '粘贴' || item.label === 'Paste')?.click
+        return { popup: vi.fn() }
+      },
+    }
+    const { controller, open } = setup({ Menu: menu })
+    const { tabId, contents } = open()
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 640, height: 480 } })
+    const until = Date.now() + 15 * 60_000
+    const stateOnPaste = vi.fn()
+    contents.privacy = { tainted: true, until }
+    Object.assign(contents, {
+      paste() {
+        stateOnPaste(controller.state({ tabId }))
+        contents.title = 'echo'
+        contents.emit('console-message', { level: 'error', message: 'echo' })
+        contents.privacy = {}
+        contents.emit('did-start-navigation', navigation(contents.url))
+        contents.emit('did-navigate')
+      },
+    })
+    contents.emit('context-menu', { preventDefault: vi.fn() }, { isEditable: true, editFlags: { canPaste: true } })
+    expect(paste).toBeDefined()
+    paste!()
+    await vi.waitFor(() =>
+      expect(stateOnPaste).toHaveBeenCalledWith(
+        expect.objectContaining({
+          state: expect.objectContaining({ protectedUntil: until }),
+        }),
+      ),
+    )
+    expect(controller.logs({ tabId })).toMatchObject({ console: [] })
+    expect(controller.state({ tabId })).toMatchObject({ state: { protectedUntil: until, title: '' } })
+    const inspect = vi.spyOn(contents, 'executeJavaScriptInIsolatedWorld')
+    paste!()
+    expect(inspect).not.toHaveBeenCalled()
+    expect(stateOnPaste).toHaveBeenCalledOnce()
+  })
+
   it('drops a capture spanning a resize instead of applying a mask in an obsolete coordinate space', async () => {
     const { controller, open } = setup()
     const { tabId, contents } = open()
@@ -2059,6 +2238,13 @@ describe('preview browser IPC', () => {
       error: 'invalid',
     })
     expect(await call(browser.CHANNELS.open, 'main-page', { projectId: 'alpha', sessionId, url: 'localhost:5173' })).toEqual({ ok: true })
+    expect(await call(browser.CHANNELS.reducedMotion, 'guest', { active: true })).toEqual({ ok: false, error: 'shell-refused' })
+    expect(await call(browser.CHANNELS.reducedMotion, 'main-page', { active: 'yes' })).toEqual({ ok: false, error: 'invalid' })
+    expect(await call(browser.CHANNELS.reducedMotion, 'main-page', { active: true, unexpected: 0 })).toEqual({
+      ok: false,
+      error: 'invalid',
+    })
+    expect(await call(browser.CHANNELS.reducedMotion, 'main-page', { active: true })).toEqual({ ok: true })
     expect(await call(browser.CHANNELS.list, 'guest', {})).toEqual({ ok: false, error: 'shell-refused' })
     expect(await call(browser.CHANNELS.list, 'main-page', { all: true })).toEqual({ ok: false, error: 'invalid' })
     expect(await call(browser.CHANNELS.list, 'main-page', {})).toEqual({ ok: true })
@@ -2076,6 +2262,7 @@ describe('preview browser IPC', () => {
     expect(await call(browser.CHANNELS.capture, 'subframe', { tabId })).toEqual({ ok: false, error: 'shell-refused' })
     expect(calls).toEqual([
       ['open', { projectId: 'alpha', sessionId, url: 'localhost:5173' }],
+      ['reducedMotion', { active: true }],
       ['list', undefined],
       ['viewport', { tabId, preset: 'tablet', rotated: true }],
       ['colorScheme', { tabId, scheme: 'dark' }],
@@ -2119,6 +2306,7 @@ describe('preview browser IPC', () => {
       'inspector',
       'find',
       'composing',
+      'reducedMotion',
       'open',
       'list',
       'close',
@@ -2155,6 +2343,7 @@ describe('preview browser IPC', () => {
       api.open('../x', 'ses_one'),
       api.open('alpha', 'ses_one', null, 'persist:other'),
       api.composing('yes'),
+      api.reducedMotion('yes'),
       api.find(tabId, 'a'.repeat(257)),
       api.find(tabId, 'a', 'code'),
       api.open('alpha'),
@@ -2185,6 +2374,7 @@ describe('preview browser IPC', () => {
     expect(invoke).not.toHaveBeenCalled()
     await api.find(tabId, '保存')
     await api.composing(true)
+    await api.reducedMotion(true)
     await api.open('alpha', 'ses_one', null, true)
     await api.open('alpha', 'ses_one')
     await api.open('alpha', 'ses_one', 'localhost:5173')
@@ -2206,6 +2396,7 @@ describe('preview browser IPC', () => {
     expect(invoke.mock.calls).toEqual([
       ['latch:browser:find', { tabId, text: '保存', direction: 'start' }],
       ['latch:browser:composing', { active: true }],
+      ['latch:browser:reduced-motion', { active: true }],
       ['latch:browser:open', { projectId: 'alpha', sessionId: 'ses_one', url: null, persistent: true }],
       ['latch:browser:open', { projectId: 'alpha', sessionId: 'ses_one', url: null }],
       ['latch:browser:open', { projectId: 'alpha', sessionId: 'ses_one', url: 'localhost:5173' }],
@@ -2349,6 +2540,7 @@ function agentPage(html = AGENT_PAGE) {
     return hit === 'self' ? last : hit
   }
   const run = (code: string) => {
+    if (code.startsWith('(function waitForQuiet(')) return runInNewContext(code, { globalThis: window })
     if (code.startsWith('(function drawCursor(')) return undefined
     const at = code.lastIndexOf(', {"kind"')
     const task = JSON.parse(code.slice(at + 2, -1))
@@ -2458,6 +2650,86 @@ describe('the Agent in the preview browser', () => {
       expect(answer?.text).not.toMatch(/private-marker|Back.+hint=/u)
     }
   })
+  it('uses the shared isolated-world field classifier before dom-ready and skips DOM scans on input', () => {
+    const { fieldPolicyScript, privacyScript } = require('../src/browser-privacy.cjs') as {
+      fieldPolicyScript(): string
+      privacyScript(task: object): string
+    }
+    const { window, byId } = agentPage('<input id="ordinary"><input id="masked"><input id="otp" type="text">')
+    const masked = byId('masked')
+    const getComputedStyle = window.getComputedStyle.bind(window)
+    window.getComputedStyle = (field: unknown) =>
+      field === masked
+        ? { getPropertyValue: (property: string) => (property === '-webkit-text-security' ? 'disc' : '') }
+        : getComputedStyle(field)
+    const policy = runInNewContext(fieldPolicyScript())(window)
+    expect(browser.annotationScript(13, 23)).toContain(fieldPolicyScript())
+    expect(policy.sensitive(byId('ordinary'))).toBe(false)
+    expect(policy.sensitive(masked)).toBe(true)
+    expect(policy.sensitive(byId('otp'))).toBe(true)
+    window.getComputedStyle = getComputedStyle
+    masked.focus()
+    const scan = vi.spyOn(window.Document.prototype, 'querySelectorAll')
+    const result = runInNewContext(privacyScript({ input: true }), { globalThis: window })
+    expect(result).toMatchObject({ focused: true, tainted: true, boxes: [] })
+    expect(scan).not.toHaveBeenCalled()
+    scan.mockRestore()
+  })
+
+  it.each(['rotate', 'scale', 'ancestor', 'shadow', 'plain'])(
+    'masks same-origin frames under %s transforms without relying on their aspect ratio',
+    variant => {
+      const { inspectPrivacy } = require('../src/browser-privacy.cjs') as {
+        inspectPrivacy(scope: unknown, task: object): { boxes: unknown[] }
+      }
+      const { window, byId, boxes } = agentPage('<div id="outer"></div>')
+      const outer = byId('outer')
+      const frame = window.document.createElement('iframe')
+      const parent = variant === 'shadow' ? outer.attachShadow({ mode: 'open' }) : outer
+      parent.append(frame)
+      const inner = new HappyWindow({ url: 'http://localhost:5173/frame' })
+      inner.document.body.innerHTML = '<input type="password">'
+      const area = { x: 48, y: 36, width: 330, height: 210 }
+      boxes.set(frame, area)
+      boxes.set(inner.document.querySelector('input'), { x: 8, y: 12, width: 84, height: 33 })
+      Object.defineProperties(frame, {
+        offsetWidth: { value: area.width },
+        offsetHeight: { value: area.height },
+        clientLeft: { value: 0 },
+        clientTop: { value: 0 },
+      })
+      const content = vi.spyOn(window.HTMLIFrameElement.prototype, 'contentDocument', 'get').mockReturnValue(inner.document)
+      const style = window.getComputedStyle.bind(window)
+      window.getComputedStyle = (target: unknown) => {
+        if (target === frame && variant === 'rotate') return { rotate: '180deg' }
+        if (target === frame && variant === 'scale') return { scale: '-1 1' }
+        if (target === outer && (variant === 'ancestor' || variant === 'shadow')) return { transform: 'matrix(-1, 0, 0, -1, 0, 0)' }
+        return style(target)
+      }
+      try {
+        const facts = inspectPrivacy(window, {})
+        expect(facts.boxes).toEqual([variant === 'plain' ? { x: 56, y: 48, width: 84, height: 33 } : area])
+      } finally {
+        content.mockRestore()
+      }
+    },
+  )
+
+  it('marks input into a focused opaque child without inspecting that child', () => {
+    const { inspectPrivacy } = require('../src/browser-privacy.cjs') as {
+      inspectPrivacy(scope: unknown, task: object): { tainted: boolean }
+    }
+    const { window, byId } = agentPage('<iframe id="foreign"></iframe>')
+    const active = vi.spyOn(window.Document.prototype, 'activeElement', 'get').mockReturnValue(byId('foreign'))
+    const child = vi.spyOn(window.HTMLIFrameElement.prototype, 'contentDocument', 'get').mockReturnValue(null)
+    try {
+      expect(inspectPrivacy(window, { input: true })).toMatchObject({ tainted: true, focused: true })
+    } finally {
+      child.mockRestore()
+      active.mockRestore()
+    }
+  })
+
   it('recognizes a sign-in gate without claiming that every missing page needs login', () => {
     const { inspectPrivacy } = require('../src/browser-privacy.cjs') as {
       inspectPrivacy(scope: unknown, task: object): { authRequired: boolean }
@@ -2686,6 +2958,124 @@ describe('the Agent in the preview browser', () => {
     expect(await waiting).toMatchObject({ ok: false, error: 'not-local' })
   })
 
+  it('shows takeover on a user-opened tab during a wait and aborts the wait on a real click', async () => {
+    const { call, controller, contents, tabId } = agentSetup()
+    const waiting = call('browser_wait', { urlIncludes: '/finish', timeoutMs: 30_000 })
+    expect(controller.state({ tabId })).toMatchObject({ state: { opener: 'person', control: 'agent', activity: '正在等待页面' } })
+    await vi.waitFor(() => expect(contents.throttled).toBe(false))
+    contents.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left', x: 5, y: 6 })
+    expect(await waiting).toMatchObject({ ok: false, error: 'taken-over', dispatched: false })
+    expect(controller.state({ tabId })).toMatchObject({ state: { control: 'person', activity: null } })
+    expect(contents.throttled).toBe(true)
+    controller.handBack({ tabId })
+    expect(await call('browser_read', {})).toMatchObject({ ok: true })
+    expect(controller.state({ tabId })).toMatchObject({ state: { control: null, activity: null } })
+  })
+
+  it('does not publish a read completed after the person took control', async () => {
+    const { call, contents, controller, tabId } = agentSetup()
+    let finish!: () => void
+    contents.isolatedResult = () =>
+      new Promise(resolve => {
+        finish = () => resolve({ text: 'discard this', refs: {} })
+      })
+    const reading = call('browser_read', {})
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    expect(controller.state({ tabId })).toMatchObject({ state: { control: 'agent', activity: '正在读取页面' } })
+    controller.takeOver({ tabId })
+    finish()
+    const result = await reading
+    expect(result).toMatchObject({ ok: false, error: 'taken-over', dispatched: false })
+    expect(result).not.toHaveProperty('text')
+  })
+
+  it.each([
+    ['http://localhost:4173/done', false, false, true],
+    ['https://example.org/done', true, true, true],
+    ['https://example.org/done', false, true, false],
+    ['https://example.org/done', true, false, false],
+    ['http://192.168.1.10/done', true, true, false],
+    ['about:blank', false, false, false],
+  ] as const)('rechecks a dispatched click on %s with outside marking %s and grant %s', async (url, readsInternet, granted, success) => {
+    const { call, contents, controller, refOf } = agentSetup()
+    const ref = await refOf('button "保存设置"')
+    if (granted) controller.agentAccess().setSessionOrigins('ses_one', [new URL(url).origin])
+    contents.sendInputEvent = input => {
+      contents.inputs.push(input)
+      if ((input as { type: string }).type === 'mouseUp') contents.url = url
+    }
+    const result = await call('browser_click', { ref }, { readsInternet })
+    if (success) {
+      expect(result).toMatchObject({ ok: true, dispatched: true, tab: { url } })
+      expect(result?.text).toContain('"origin":' + JSON.stringify(new URL(url).origin))
+    } else {
+      expect(result).toMatchObject({ ok: false, error: 'result-unknown', dispatched: true })
+      expect(result).not.toHaveProperty('text')
+    }
+    expect(contents.inputs).toHaveLength(3)
+  })
+
+  it('keeps the original origin locked until the last key and only then follows form redirects', async () => {
+    const { call, contents, refOf } = agentSetup()
+    const ref = await refOf('textbox "名字"')
+    const next = 'http://localhost:4173/done'
+    contents.insertText = async () => {
+      contents.url = next
+    }
+    expect(await call('browser_type', { ref, text: 'test', submit: true })).toMatchObject({
+      ok: false,
+      dispatched: true,
+      error: 'result-unknown',
+    })
+    expect(contents.inputs).toHaveLength(0)
+    contents.url = 'http://localhost:5173/'
+    contents.insertText = async () => {}
+    contents.sendInputEvent = input => {
+      contents.inputs.push(input)
+      if ((input as { type: string }).type === 'keyUp') contents.url = next
+    }
+    expect(await call('browser_type', { ref, text: 'test', submit: true })).toMatchObject({
+      ok: true,
+      dispatched: true,
+      tab: { url: next },
+    })
+  })
+
+  it.each(['dialog', 'protected'])('keeps the new tab ID and suppresses page text on a %s open', async mode => {
+    const { call, controller, events } = agentSetup()
+    const access = controller.agentAccess()
+    FakeView.onCreate = contents => {
+      const load = contents.loadURL.bind(contents)
+      contents.loadURL = url => {
+        const result = load(url)
+        const opened = access.tabs().find((tab: { contents: unknown }) => tab.contents === contents)
+        if (mode === 'dialog') opened.dialog = { info: { message: 'do not share' } }
+        else contents.privacy = { tainted: true }
+        return result
+      }
+    }
+    try {
+      const result = await call('browser_open', { url: 'http://localhost:5173/do-not-share' }, { origin: null })
+      expect(result).toMatchObject({ ok: true, dispatched: true })
+      expect(result?.text).toMatch(/^已在 brw_[A-Za-z0-9_-]{22} 打开页面。/u)
+      expect(result?.text).toContain(events('opened').at(-1)!.tabId)
+      expect(result?.text).not.toMatch(/do.not.share/u)
+      if (mode === 'dialog') expect(result?.text).toContain('"dialog":"pending"')
+    } finally {
+      FakeView.onCreate = undefined
+    }
+  })
+
+  it('passes the workbench reduced-motion setting to the cursor before dispatching real input', async () => {
+    const { controller, refOf, call, contents } = agentSetup()
+    controller.reducedMotion({ active: true })
+    const ref = await refOf('button "保存设置"')
+    expect(await call('browser_click', { ref })).toMatchObject({ ok: true })
+    const scripts = contents.isolated.filter(x => x.code.includes('function drawCursor')).map(x => x.code)
+    expect(scripts.some(source => source.endsWith('"move",true)'))).toBe(true)
+    expect(scripts.some(source => source.endsWith('"press",true)'))).toBe(true)
+  })
+
   it('protects composition, skips animation in the background and accepts a real takeover during visible cursor travel', async () => {
     const { call, contents, controller, tabId, refOf } = agentSetup()
     const ref = await refOf('button "保存设置"')
@@ -2820,11 +3210,46 @@ describe('the Agent in the preview browser', () => {
     expect(events('reveal-panel')).toHaveLength(2)
   })
 
+  it('occludes a pending web dialog immediately without asking its blocked renderer for a snapshot', async () => {
+    const { controller, contents, tabId, view } = agentSetup()
+    const tab = controller.agentAccess().tab(tabId)
+    tab.dialog = { info: { id: 'pending' }, current: () => true, reply: vi.fn() }
+    const inspect = vi.spyOn(contents, 'executeJavaScriptInIsolatedWorld')
+    const hidden = controller.occlude({ tabId, occluded: true })
+    expect(view.visible).toBe(false)
+    expect(await hidden).toEqual({ ok: true, image: null })
+    expect(await controller.capture({ tabId })).toEqual({ ok: false, error: 'busy' })
+    expect(await controller.annotate({ tabId, point: { x: 1, y: 1 } })).toEqual({ ok: false, error: 'busy' })
+    expect(await controller.hitTest({ tabId, point: { x: 1, y: 1 } })).toEqual({ ok: false, error: 'busy' })
+    expect(await controller.inspector({ tabId, handles: [], force: true })).toEqual({ ok: false, error: 'hidden' })
+    expect(inspect).not.toHaveBeenCalled()
+    expect(contents.captures).toHaveLength(0)
+    await controller.occlude({ tabId, occluded: false })
+    expect(controller.focus({ tabId })).toEqual({ ok: false, error: 'hidden' })
+    expect(controller.dialog({ tabId, id: 'pending', accept: false, text: null })).toEqual({ ok: true })
+    expect(tab.dialog.reply).toHaveBeenCalledWith(null)
+  })
+
+  it('uses the current workbench motion preference and resets it on shell reload or detach', () => {
+    const { controller, window } = agentSetup()
+    controller.attach(window)
+    const access = controller.agentAccess()
+    expect(access.reducedMotion()).toBe(false)
+    controller.reducedMotion({ active: true })
+    expect(access.reducedMotion()).toBe(true)
+    window.webContents.emit('did-navigate')
+    expect(access.reducedMotion()).toBe(false)
+    controller.reducedMotion({ active: true })
+    window.emit('closed')
+    expect(access.reducedMotion()).toBe(false)
+  })
+
   it('moves the same guest between the mini player and the panel, ignoring stale unmounts', () => {
     const { controller, tabId, contents, view } = agentSetup()
     const bounds = { x: 40, y: 30, width: 288, height: 184 }
     controller.setBounds({ tabId, bounds, mini: true })
     expect(contents.emulation.at(-1)).toMatchObject({ viewSize: { width: 720, height: 460 }, scale: 0.4 })
+    expect(controller.focus({ tabId })).toEqual({ ok: true })
     controller.setBounds({ tabId, bounds: null })
     expect(view.visible).toBe(true)
     controller.setBounds({ tabId, bounds })
@@ -2841,6 +3266,7 @@ describe('the Agent in the preview browser', () => {
     expect(view.visible).toBe(true)
     controller.setWorkbenchVisible!(false)
     expect(view.visible).toBe(false)
+    expect(controller.focus({ tabId })).toEqual({ ok: false, error: 'hidden' })
     expect(await call('browser_key', { key: 'Escape' })).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
     expect(contents.inputs).toHaveLength(0)
     const bounds = { x: 0, y: 0, width: 750, height: 500 }

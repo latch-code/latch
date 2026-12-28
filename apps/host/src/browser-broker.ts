@@ -6,7 +6,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import type { ServerResponse } from 'node:http'
-import { z } from 'zod'
+import { browserBatch } from './plugins/tools/browser/batch.ts'
 import { AppError } from '@latch-code/sdk'
 import { sha256Hex } from '@latch-code/core/node-kit'
 
@@ -31,50 +31,6 @@ export const BROWSER_TOOLS = [
 ] as const
 export type BrowserTool = (typeof BROWSER_TOOLS)[number]
 
-const reference = z.string().regex(/^e[0-9]{1,6}$/u)
-const batch = z.strictObject({
-  tabId: z.string().regex(/^brw_[A-Za-z0-9_-]{22}$/u),
-  steps: z
-    .array(
-      z.discriminatedUnion('action', [
-        z.strictObject({ action: z.literal('click'), ref: reference, double: z.boolean().optional(), hover: z.boolean().optional() }),
-        z.strictObject({
-          action: z.literal('type'),
-          ref: reference,
-          text: z.string().max(10000),
-          clear: z.boolean().optional(),
-          submit: z.boolean().optional(),
-        }),
-        z.strictObject({ action: z.literal('select'), ref: reference, value: z.string().max(500) }),
-        z.strictObject({
-          action: z.literal('key'),
-          key: z.enum([
-            'Enter',
-            'Tab',
-            'Escape',
-            'Backspace',
-            'Delete',
-            'Space',
-            'ArrowLeft',
-            'ArrowRight',
-            'ArrowUp',
-            'ArrowDown',
-            'Home',
-            'End',
-            'PageUp',
-            'PageDown',
-          ]),
-        }),
-        z.strictObject({
-          action: z.literal('scroll'),
-          direction: z.enum(['left', 'right', 'up', 'down']),
-          amount: z.number().int().min(1).max(10000).optional(),
-        }),
-      ]),
-    )
-    .min(1)
-    .max(10),
-})
 /** What only looks: no approval on this Mac's own addresses. */
 export const BROWSER_READS: ReadonlySet<BrowserTool> = new Set([
   'browser_tabs',
@@ -579,15 +535,24 @@ export class BrowserBroker {
     sessionId: string,
     tool: BrowserTool,
     args: Record<string, unknown>,
+    followGranted = false,
   ): { kind: 'ok'; origins: string[]; readsInternet: boolean } | { kind: 'private' } {
     if (ANYWHERE.has(tool)) {
       const readsInternet = tool === 'browser_tabs' && this.tabsOf(sessionId).some(tab => this.isOriginAllowed(sessionId, tab.url))
       return { kind: 'ok', origins: [], readsInternet }
     }
     const needed = new Set<string>()
-    // A history navigation has no explicit URL. The desktop checks the actual entry against the grants.
-    let readsInternet =
-      tool === 'browser_navigate' && (args.action === 'back' || args.action === 'forward') && !!this.allowedOrigins.get(sessionId)?.size
+    // The destination of a link or form may only become known after dispatch. An attended call can follow
+    // an existing grant only if the Host has marked this turn as outside before delivering the action.
+    const mayNavigate =
+      tool === 'browser_click'
+      || tool === 'browser_select'
+      || tool === 'browser_key'
+      || (tool === 'browser_type' && args.submit === true)
+      || tool === 'browser_navigate'
+      || (tool === 'browser_open' && args.url !== undefined)
+    const history = tool === 'browser_navigate' && (args.action === 'back' || args.action === 'forward')
+    let readsInternet = (history || (followGranted && mayNavigate)) && !!this.allowedOrigins.get(sessionId)?.size
     const tabId = typeof args.tabId === 'string' ? args.tabId : undefined
     const tab = tabId ? this.tabs.get(tabId) : undefined
     if (tab && tab.sessionId === sessionId) {
@@ -729,7 +694,7 @@ export class BrowserBroker {
 
   /** One session lock, one origin and an audited dispatch for every concrete action. Never replay a partial batch. */
   private async runBatch(input: BrowserCallInput): Promise<BrokerOutcome> {
-    const parsed = batch.safeParse(input.args)
+    const parsed = browserBatch.safeParse(input.args)
     if (!parsed.success || input.risk !== 'R1') return refused('invalid')
     const { tabId, steps } = parsed.data
     const initial = this.tabs.get(tabId)
@@ -804,7 +769,7 @@ export class BrowserBroker {
       if (!ANYWHERE.has(tool) && originOf(current.url) !== origin) return refused('origin-changed')
       if (current.control === 'person') return refused('taken-over')
     }
-    const gate = this.ungrantedInternetOrigins(sessionId, tool, input.args)
+    const gate = this.ungrantedInternetOrigins(sessionId, tool, input.args, input.readsInternet === true)
     if (gate.kind === 'private' || gate.origins.length || (gate.readsInternet && input.readsInternet === false)) return refused('not-local')
     let settle!: (result: ProviderResult | 'gone') => void
     const answered = new Promise<ProviderResult | 'gone'>(resolve => {

@@ -106,7 +106,7 @@ const tabId = {
 const ref = {
   type: 'string',
   pattern: '^e[0-9]{1,6}$',
-  description: 'An element reference such as e12, from browser_read or browser_find.',
+  description: 'An element reference such as e12 from browser_read, browser_find, action effects or an annotated screenshot.',
 }
 const object = (properties: Record<string, unknown>, required: string[] = []) => ({
   type: 'object',
@@ -313,7 +313,7 @@ export const BROWSER_TOOL_DEFINITIONS: readonly Definition[] = [
     title: '连续操作网页',
     kind: 'other',
     description:
-      'Run 1–10 ordered actions in one tab and origin. Use only known references. Sensitive fields are not accepted. Each action is checked and audited. Stops at failedStep (one-based). Do not retry completed steps.',
+      'Run 1–10 ordered actions in one tab and origin. Use only known references. Sensitive fields are not accepted. For scroll, supply ref to reveal an element or direction to move the page. Each action is checked and audited. Stops at failedStep (one-based). Do not retry completed steps.',
     parameters: object(
       {
         tabId,

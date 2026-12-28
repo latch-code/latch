@@ -1,6 +1,7 @@
 'use strict'
 
 const { defineCopy } = require('./locale.cjs')
+const { viewInteractive, viewVisible } = require('./browser-view.cjs')
 
 const COPY = defineCopy(
   { back: '后退', forward: '前进', refresh: '重新载入', find: '在网页中查找', pick: '选取元素', copy: '复制', paste: '粘贴', all: '全选' },
@@ -30,13 +31,8 @@ function pageCommand(input, platform) {
   return commands.get(input.code)
 }
 
-/** Only the currently presented native view may direct a shortcut back into the workbench. */
-function visible(tab) {
-  return tab && tab.bounds && !tab.occluded && !tab.suspended && !tab.contents.isDestroyed() && !tab.window.isDestroyed()
-}
-
 function perform(tab, command, emit, take) {
-  if (!visible(tab)) return
+  if (!viewInteractive(tab)) return
   const { contents, window } = tab
   if (['find', 'address', 'pick'].includes(command)) {
     window.webContents.focus()
@@ -49,21 +45,34 @@ function perform(tab, command, emit, take) {
   if (command === 'reload') contents.reload()
 }
 
-function installPageControls({ tab, Menu, emit, take, platform }) {
+function installPageControls({ tab, Menu, emit, take, platform, inspect }) {
   const { contents } = tab
   const run = command => perform(tab, command, emit, take)
+  // Native paste bypasses before-input-event. Gate logs and reads before dispatch, even if the page
+  // replaces the field or reloads synchronously. A changed document or lost tab cancels the paste.
+  const paste = async (epoch, url) => {
+    const samePage = () => viewInteractive(tab) && tab.contents === contents && tab.documentEpoch === epoch && contents.getURL() === url
+    if (!samePage()) return
+    take(tab)
+    await inspect(tab, { input: true })
+    if (!samePage()) return
+    contents.paste()
+    await inspect(tab, { input: true })
+  }
   contents.on('before-input-event', (event, input) => {
     const command = pageCommand(input, platform)
-    if (!command || !visible(tab)) return
+    if (!command || !viewVisible(tab)) return
     event.preventDefault()
     if (input.type === 'keyDown' && !input.isAutoRepeat) run(command)
   })
   contents.on('context-menu', (event, params) => {
-    if (!Menu || !visible(tab)) return
+    if (!Menu || !viewVisible(tab)) return
     event.preventDefault()
     const guarded = action => () => {
-      if (visible(tab)) action()
+      if (viewVisible(tab)) action()
     }
+    const epoch = tab.documentEpoch
+    const url = contents.getURL()
     const menu = Menu.buildFromTemplate([
       { label: COPY.back, enabled: contents.navigationHistory.canGoBack(), click: () => run('back') },
       { label: COPY.forward, enabled: contents.navigationHistory.canGoForward(), click: () => run('forward') },
@@ -74,22 +83,19 @@ function installPageControls({ tab, Menu, emit, take, platform }) {
         ? [
             {
               label: COPY.paste,
-              click: guarded(() => {
-                take(tab)
-                contents.paste()
-              }),
+              click: guarded(() => void paste(epoch, url).catch(() => {})),
             },
           ]
         : []),
       { label: COPY.all, click: guarded(() => contents.selectAll()) },
       { type: 'separator' },
       { label: COPY.find, click: () => run('find') },
-      { label: COPY.pick, click: () => run('pick') },
+      { label: COPY.pick, enabled: !tab.dialog, click: () => run('pick') },
     ])
     menu.popup({ window: tab.window })
   })
   contents.on('found-in-page', (_event, result) => {
-    if (!visible(tab) || result.requestId !== tab.findRequest || !result.finalUpdate) return
+    if (!viewVisible(tab) || result.requestId !== tab.findRequest || !result.finalUpdate) return
     emit(tab, { type: 'matches', active: result.activeMatchOrdinal, count: result.matches })
   })
   contents.on('did-navigate', () => {
@@ -103,7 +109,7 @@ function findInTab(tab, { text, direction }) {
     tab.contents.stopFindInPage('clearSelection')
     return { ok: true }
   }
-  if (!visible(tab)) return { ok: false, error: 'hidden' }
+  if (!viewVisible(tab)) return { ok: false, error: 'hidden' }
   tab.findRequest = tab.contents.findInPage(text, { forward: direction !== 'previous', findNext: direction === 'start' })
   return { ok: true }
 }

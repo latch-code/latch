@@ -6,7 +6,13 @@ const { pathToFileURL } = require('node:url')
 // Only this static file can load in the strip. The guest cannot supply markup, a title or a redirect.
 const originFile = join(__dirname, 'browser-origin.html')
 const originFileUrl = pathToFileURL(originFile).href
-const BAR = 34
+const NAVIGATION_TIMEOUT = 30_000
+
+// Match browser-origin.html. Reserve at least one em per ASCII character, even on the narrowest window.
+function stripHeight(origin, width) {
+  const columns = Math.max(1, Math.floor((width - 24) / 13))
+  return 14 + 20 * Math.max(1, Math.ceil(origin.length / columns))
+}
 
 function loginPopup({ tab, origin, BaseWindow, WebContentsView, barSession, preferences, bind, allow }) {
   return {
@@ -17,7 +23,7 @@ function loginPopup({ tab, origin, BaseWindow, WebContentsView, barSession, pref
       const window = new BaseWindow({
         parent: tab.window,
         show: false,
-        title: origin,
+        title: '',
         width: 504,
         height: 716,
         minWidth: 420,
@@ -46,10 +52,15 @@ function loginPopup({ tab, origin, BaseWindow, WebContentsView, barSession, pref
       const view = new WebContentsView({ webContents: child.webContents, webPreferences: preferences })
       const page = view.webContents
       const ui = bar.webContents
+      let displayed = ''
+      let generation = 0
+      let timer
       const close = () => {
         if (!window.isDestroyed()) window.destroy()
       }
       const done = () => {
+        clearTimeout(timer)
+        generation++
         if (tab.popup === window) tab.popup = undefined
         if (!page.isDestroyed()) page.close()
         if (!ui.isDestroyed()) ui.close()
@@ -68,29 +79,50 @@ function loginPopup({ tab, origin, BaseWindow, WebContentsView, barSession, pref
       function layout() {
         if (window.isDestroyed()) return
         const [width, height] = window.getContentSize()
-        bar.setBounds({ x: 0, y: 0, width, height: BAR })
-        view.setBounds({ x: 0, y: BAR, width, height: Math.max(1, height - BAR) })
+        const top = stripHeight(displayed, width)
+        bar.setBounds({ x: 0, y: 0, width, height: top })
+        view.setBounds({ x: 0, y: top, width, height: Math.max(1, height - top) })
       }
-      let generation = 0
+
+      // The opener can still write into the initial about:blank document. No requested URL is a security indicator.
+      function pending() {
+        generation++
+        view.setVisible(false)
+        bar.setVisible(false)
+        displayed = ''
+        window.setTitle('')
+        clearTimeout(timer)
+        timer = setTimeout(close, NAVIGATION_TIMEOUT)
+        timer.unref?.()
+      }
+      pending()
       let style
       let ready = ui.loadFile(originFile).catch(close)
       const present = address => {
-        if (!allow(address)) {
-          close()
-          return
-        }
+        if (!allow(address)) return close()
         const current = new URL(address).origin
-        if (!/^https?:\/\/[a-z\d.\-_[\]:]+$/u.test(current)) return close()
+        if (current.length > 280 || !/^https?:\/\/[a-z\d.\-_[\]:]+$/u.test(current)) return close()
         const token = ++generation
-        view.setVisible(false)
-        window.setTitle(current)
         ready = ready
           .then(async () => {
             if (token !== generation || window.isDestroyed()) return
             if (style) await ui.removeInsertedCSS(style)
             style = await ui.insertCSS('body::before { content: ' + JSON.stringify(current) + ' }')
             if (token !== generation || window.isDestroyed()) return
+            // Recheck after the asynchronous strip update. Opaque origins and stale commits are never shown.
+            if (
+              ui.getURL() !== originFileUrl
+              || page.mainFrame.origin !== current
+              || new URL(page.getURL()).origin !== current
+              || !allow(page.getURL())
+            )
+              return close()
+            clearTimeout(timer)
+            displayed = current
+            // Long host names wrap in the strip. Avoid a second, truncated copy in the native title.
+            window.setTitle(current.length <= 30 ? current : '')
             layout()
+            bar.setVisible(true)
             view.setVisible(true)
             if (!window.isVisible()) window.show()
             page.focus()
@@ -104,19 +136,21 @@ function loginPopup({ tab, origin, BaseWindow, WebContentsView, barSession, pref
       window.on('resize', layout)
       layout()
       page.on('page-title-updated', event => event.preventDefault())
+      page.on('content-bounds-updated', event => event.preventDefault())
       page.on('did-start-navigation', details => {
         if (!details.isMainFrame || details.isSameDocument) return
-        if (!allow(details.url)) close()
-        else {
-          generation++
-          view.setVisible(false)
-        }
+        if (!allow(details.url)) return close()
+        pending()
       })
-      page.on('did-navigate', (_event, url) => present(url))
-      page.on('did-fail-load', (_event, error, _reason, _url, main) => {
-        if (main && error !== -3) close()
+      page.on('did-navigate', (_event, url, status) => {
+        if (status === 204 || status === 205) return close()
+        present(url)
       })
-      if (!page.isDestroyed()) present(origin)
+      const failed = (_event, _error, _reason, _url, main) => {
+        if (main) close()
+      }
+      page.on('did-fail-provisional-load', failed)
+      page.on('did-fail-load', failed)
       return page
     },
   }

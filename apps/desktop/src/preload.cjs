@@ -2220,6 +2220,7 @@ if (!REMOTE)
           )
         },
         composing: active => browserCall('latch:browser:composing', typeof active === 'boolean' ? { active } : undefined),
+        reducedMotion: active => browserCall('latch:browser:reduced-motion', typeof active === 'boolean' ? { active } : undefined),
         /**
          * A new tab of a session, in its project's own partition, empty or at an address as typed in the address field.
          */

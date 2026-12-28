@@ -1,5 +1,45 @@
 'use strict'
 
+const { loginField } = require('./browser-input.cjs')
+
+// A single definition runs in all isolated-world entry points, including inspection before dom-ready.
+function sensitiveFields(scope, classify = loginField) {
+  const auto = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:\s|$)/i
+  const seen = (scope.__latchAgentSensitive ??= new WeakSet())
+  const attr = (field, key) => scope.Element.prototype.getAttribute.call(field, key) ?? ''
+  const local = Object.getOwnPropertyDescriptor(scope.Element.prototype, 'localName')?.get
+  const sensitive = field => {
+    if (!field || field.nodeType !== 1) return false
+    if (seen.has(field)) return true
+    const name = local?.call(field) ?? field.localName
+    if (
+      name.includes('-')
+      && !field.shadowRoot
+      && (auto.test(attr(field, 'autocomplete')) || attr(field, 'role') === 'textbox' || field === field.getRootNode().activeElement)
+    ) {
+      seen.add(field)
+      return true
+    }
+    if (name !== 'input' && name !== 'textarea' && name !== 'select' && !field.isContentEditable) return false
+    const security = scope.getComputedStyle(field).getPropertyValue('-webkit-text-security')
+    if (
+      !['password', 'hidden'].includes(attr(field, 'type').toLowerCase())
+      && !auto.test(attr(field, 'autocomplete'))
+      && (!security || security === 'none')
+      && !(name === 'input' && classify(field, scope) === 'code')
+    )
+      return false
+    seen.add(field)
+    return true
+  }
+  return { sensitive, seen, auto }
+}
+
+const policy = '(scope => (' + sensitiveFields.toString() + ')(scope, ' + loginField.toString() + '))'
+function fieldPolicyScript() {
+  return policy
+}
+
 // Runs only inside the guest's isolated world. Field values never cross to main, even to prepare a redaction.
 // A cross-origin frame is treated as opaque, including its entire screenshot rectangle.
 function inspectPrivacy(scope, task) {
@@ -14,8 +54,12 @@ function inspectPrivacy(scope, task) {
   const local = getter(Element, 'localName')
   const nameOf = node => local?.call(node) ?? node.localName
   const attr = (node, key) => Element.prototype.getAttribute.call(node, key) ?? ''
-  const children = node => (node.nodeType === 9 ? Document.prototype.querySelectorAll.call(node, '*') : node.querySelectorAll('*'))
-  const auto = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:\s|$)/i
+  // A same-origin iframe has its own realm, so its Document and ShadowRoot fail instanceof checks here.
+  const nodeType = getter(scope.Node, 'nodeType')
+  if (!nodeType) throw new Error('privacy-unavailable')
+  const isDocument = root => nodeType.call(root) === 9
+  const children = root => (isDocument(root) ? Document.prototype.querySelectorAll.call(root, '*') : root.querySelectorAll('*'))
+  const { sensitive, seen, auto } = scope.__latchPrivacy ?? sensitiveFields(scope)
   const path = () => location.origin + location.pathname
   if (task.capture && scope.__latchPointer) {
     const cursor = scope.__latchPointer
@@ -23,33 +67,9 @@ function inspectPrivacy(scope, task) {
     delete scope.__latchPointer
     cursor.host.remove()
   }
-  const seen = (scope.__latchAgentSensitive ??= new WeakSet())
-  const sensitive = node => {
-    if (!node || node.nodeType !== 1) return false
-    if (seen.has(node)) return true
-    const name = nameOf(node)
-    if (
-      name.includes('-')
-      && !node.shadowRoot
-      && (auto.test(attr(node, 'autocomplete')) || attr(node, 'role') === 'textbox' || node === node.getRootNode().activeElement)
-    ) {
-      seen.add(node)
-      return true
-    }
-    if (name !== 'input' && name !== 'textarea' && name !== 'select' && !node.isContentEditable) return false
-    const security = scope.getComputedStyle(node).getPropertyValue('-webkit-text-security')
-    if (
-      !['password', 'hidden'].includes(attr(node, 'type').toLowerCase())
-      && !auto.test(attr(node, 'autocomplete'))
-      && (!security || security === 'none')
-    )
-      return false
-    seen.add(node)
-    return true
-  }
   if (!scope.__latchPrivacy) {
     const watched = new WeakSet()
-    const state = { until: 0, path: '', dirty: false, sensitive, watch, mark }
+    const state = { until: 0, path: '', dirty: false, sensitive, seen, auto, watch, mark }
     scope.__latchPrivacy = state
     function mark() {
       state.until = Date.now() + 15 * 60_000
@@ -85,6 +105,37 @@ function inspectPrivacy(scope, task) {
   const state = scope.__latchPrivacy
   if (state.path !== path()) state.until = 0
   if (task.mark) state.mark()
+  const activeOf = root => getter(isDocument(root) ? Document : scope.ShadowRoot, 'activeElement')?.call(root)
+  const frameChild = frame => getter(scope.HTMLIFrameElement, 'contentDocument')?.call(frame)
+  // A keystroke or paste only needs the focus chain. Avoid enumerating the entire DOM and collecting values
+  // on every keypress. Observe newly focused same-origin frames and treat opaque or too-deep frames as sensitive.
+  if (task.input) {
+    let root = document
+    let focused = false
+    for (let depth = 0; root; depth++) {
+      if (depth > 20) {
+        focused = true
+        break
+      }
+      state.watch(root)
+      const active = activeOf(root)
+      if (!active) break
+      if (sensitive(active)) {
+        focused = true
+        break
+      }
+      const name = nameOf(active)
+      if (name === 'iframe') {
+        root = frameChild(active)
+        if (!root) focused = true
+      } else {
+        focused = ['frame', 'object', 'embed'].includes(name)
+        root = active.shadowRoot
+      }
+    }
+    if (focused) state.mark()
+    return { unsafe: false, focused, tainted: state.until > Date.now(), until: state.until, dirty: state.dirty, boxes: [], text: '' }
+  }
   const values = new Set()
   const frameBodies = []
   const boxes = []
@@ -102,13 +153,38 @@ function inspectPrivacy(scope, task) {
     }
     boxes.push({ x: x + r.x, y: y + r.y, width: r.width, height: r.height })
   }
+  // Offset addition works only if the iframe's axes coincide with the containing document's axes. A mirror
+  // or 180-degree rotation can preserve both dimensions. Check composed ancestors too, including shadow hosts.
+  function translatedFrame(frame, rect) {
+    if (Math.abs(frame.offsetWidth - rect.width) > 1 || Math.abs(frame.offsetHeight - rect.height) > 1) return false
+    const parentElement = getter(scope.Node, 'parentElement')
+    const assignedSlot = getter(Element, 'assignedSlot')
+    const host = getter(scope.ShadowRoot, 'host')
+    if (!parentElement || !host) return false
+    let item = frame
+    for (let depth = 0; item; depth++) {
+      if (depth > 128) return false
+      const css = scope.getComputedStyle(item)
+      if (item === frame && (parseFloat(css.paddingLeft) || parseFloat(css.paddingTop))) return false
+      if ([css.rotate, css.scale, css.perspective, css.offsetPath].some(value => value && value !== 'none')) return false
+      if (css.transform && css.transform !== 'none') {
+        if (!scope.DOMMatrixReadOnly) return false
+        const m = new scope.DOMMatrixReadOnly(css.transform)
+        if (!m.is2D || m.a !== 1 || m.b !== 0 || m.c !== 0 || m.d !== 1) return false
+      }
+      const parent = assignedSlot?.call(item) ?? parentElement.call(item)
+      const owner = parent ? undefined : scope.Node.prototype.getRootNode.call(item)
+      item = parent ?? (owner && !isDocument(owner) ? host.call(owner) : null)
+    }
+    return true
+  }
   function walk(root, x, y, depth) {
     if (depth > 20) {
       unsafe = true
       return
     }
     state.watch(root)
-    const active = root.activeElement
+    const active = activeOf(root)
     for (const node of children(root)) {
       if (++count > 50_000) {
         unsafe = true
@@ -116,29 +192,23 @@ function inspectPrivacy(scope, task) {
       }
       const name = nameOf(node)
       if (name === 'iframe' || name === 'frame' || name === 'object' || name === 'embed') {
-        const inner = name === 'iframe' ? node.contentDocument : null
+        const inner = name === 'iframe' ? frameChild(node) : null
         if (!inner) {
           opaque = true
           box(node, x, y)
           if (node === active) {
             focused = true
-            if (task.input) state.mark()
           }
         } else {
           const rect = Element.prototype.getBoundingClientRect.call(node)
           const oldCount = boxes.length
           walk(inner, x + rect.x + node.clientLeft, y + rect.y + node.clientTop, depth + 1)
           frameBodies.push(inner)
-          // Bounding boxes inside a scaled/rotated subframe aren't in the outer document's pixel space.
-          if (
-            boxes.length > oldCount
-            && (Math.abs(node.offsetWidth - rect.width) > 1
-              || Math.abs(node.offsetHeight - rect.height) > 1
-              || scope.getComputedStyle(node).transform !== 'none'
-              || parseFloat(scope.getComputedStyle(node).paddingLeft)
-              || parseFloat(scope.getComputedStyle(node).paddingTop))
-          )
+          if (boxes.length > oldCount && !translatedFrame(node, rect)) {
+            // Child offsets cannot be trusted here. Replace them with the whole outer rectangle.
+            boxes.length = oldCount
             box(node, x, y)
+          }
         }
       }
       if (task.idle && !state.dirty) {
@@ -157,7 +227,6 @@ function inspectPrivacy(scope, task) {
         if (attr(node, 'type').toLowerCase() !== 'hidden') login = true
         if (node === active) {
           focused = true
-          if (task.input) state.mark()
         }
         const ctor =
           name === 'input'
@@ -216,9 +285,11 @@ function inspectPrivacy(scope, task) {
         words,
       )
   }
+  const visual = scope.visualViewport
   const designed = task.idle && !!scope.__latchDesign && [...scope.__latchDesign.values()].some(entry => entry.saved?.size)
   return {
     unsafe,
+    visual: visual && { scale: visual.scale, left: visual.offsetLeft, top: visual.offsetTop },
     title,
     tainted,
     until: state.until,
@@ -234,8 +305,9 @@ function inspectPrivacy(scope, task) {
   }
 }
 
+const inspectSource = '((sensitiveFields) => (' + inspectPrivacy.toString() + '))(' + policy + ')'
 function privacyScript(task = {}) {
-  return '(' + inspectPrivacy.toString() + ')(globalThis,' + JSON.stringify(task) + ')'
+  return inspectSource + '(globalThis,' + JSON.stringify(task) + ')'
 }
 
-module.exports = { inspectPrivacy, privacyScript }
+module.exports = { inspectPrivacy, privacyScript, sensitiveFields, fieldPolicyScript }

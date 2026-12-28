@@ -19,9 +19,22 @@ const { inputHandoff } = require('./browser-input.cjs')
 const { idlePool } = require('./browser-idle.cjs')
 const { loginPopup, originFileUrl } = require('./browser-popup.cjs')
 const { isHandle, validStyle, designScript, refreshScript } = require('./browser-design.cjs')
-const { privacyScript } = require('./browser-privacy.cjs')
-const { paintCapture, decodedIconScript } = require('./browser-image.cjs')
+const { privacyScript, fieldPolicyScript } = require('./browser-privacy.cjs')
+const { captureMasked, decodedIconScript, pixelScale } = require('./browser-image.cjs')
 const { findInTab, installPageControls, perform } = require('./browser-page.cjs')
+const {
+  VIEWPORTS,
+  viewVisible,
+  viewInteractive,
+  canInspectPanel,
+  applyVisibility,
+  viewBounds,
+  viewportSize,
+  emulationScale,
+  applyEmulation,
+  queueEmulation,
+  withTimeout,
+} = require('./browser-view.cjs')
 const { cursorScript } = require('./browser-cursor.cjs')
 const { createExternalGesture } = require('./proxy.cjs')
 
@@ -50,6 +63,7 @@ const CHANNELS = Object.freeze({
   handBack: 'latch:browser:hand-back',
   showing: 'latch:browser:showing',
   composing: 'latch:browser:composing',
+  reducedMotion: 'latch:browser:reduced-motion',
   input: 'latch:browser:input',
   dialog: 'latch:browser:dialog',
   trustLocal: 'latch:browser:trust-local',
@@ -64,19 +78,6 @@ const TAB_ID = /^brw_[A-Za-z0-9_-]{22}$/
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/
 /** As the Host hands out session IDs (and as folders.cjs and the preload check them). */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
-/**
- * The viewport presets, in CSS pixels upright, with the device pixel ratio the page renders at; 「适应面板」 (`fit`) is
- * the panel's own size. Only the size and the ratio are emulated: no user agent and no touch events.
- */
-const VIEWPORTS = Object.freeze({
-  'phone-small': Object.freeze({ width: 375, height: 667, scale: 2 }),
-  phone: Object.freeze({ width: 390, height: 844, scale: 3 }),
-  'phone-large': Object.freeze({ width: 440, height: 956, scale: 3 }),
-  android: Object.freeze({ width: 412, height: 915, scale: 2.625 }),
-  tablet: Object.freeze({ width: 820, height: 1180, scale: 2 }),
-  desktop: Object.freeze({ width: 1280, height: 800, scale: 0 }),
-})
-const MINI_VIEWPORT = Object.freeze({ width: 720, height: 460 })
 const VIEWPORT_PRESETS = new Set(['fit', ...Object.keys(VIEWPORTS)])
 /** What `prefers-color-scheme` a tab's pages see: the system's, or light or dark as the person chose. */
 const COLOR_SCHEMES = new Set(['system', 'light', 'dark'])
@@ -574,6 +575,10 @@ function rectInput(value) {
   return finite(width, 0, PANEL_LIMIT) && finite(height, 0, PANEL_LIMIT) ? { x, y, width, height } : undefined
 }
 
+function activeInput(input) {
+  return hasOnlyKeys(input, ['active']) && typeof input.active === 'boolean' ? { active: input.active } : undefined
+}
+
 /** Each IPC input: exactly its keys with values of its shape, copied; anything else is undefined (refused). */
 const INPUTS = Object.freeze({
   open: input =>
@@ -680,29 +685,13 @@ const INPUTS = Object.freeze({
       return
     return { tabId, action, challenge }
   },
-  composing: input => (hasOnlyKeys(input, ['active']) && typeof input.active === 'boolean' ? { active: input.active } : undefined),
+  composing: activeInput,
+  reducedMotion: activeInput,
   showing: input =>
     hasOnlyKeys(input, ['sessionId']) && (input.sessionId === null || isSessionId(input.sessionId))
       ? { sessionId: input.sessionId }
       : undefined,
 })
-
-const clamp = (value, max) => Math.min(Math.max(value, 0), max)
-
-/**
- * The panel rectangle the page sends (CSS pixels of the page) as view bounds in the window's content area: scaled by
- * the page's zoom, rounded and clamped to the content size. Null when nothing of it is left.
- * @param {{ x: number, y: number, width: number, height: number }} rect
- * @param {number} zoom  the page's zoom factor
- * @param {{ width: number, height: number }} content
- */
-function viewBounds(rect, zoom, content) {
-  const x = clamp(Math.round(rect.x * zoom), content.width)
-  const y = clamp(Math.round(rect.y * zoom), content.height)
-  const right = clamp(Math.round((rect.x + rect.width) * zoom), content.width)
-  const bottom = clamp(Math.round((rect.y + rect.height) * zoom), content.height)
-  return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null
-}
 
 /** The forwarded shortcut `input` is, if any: ⌘ on macOS and Ctrl elsewhere, Alt and Shift as listed. */
 function forwardedShortcut(input, platform) {
@@ -712,19 +701,6 @@ function forwardedShortcut(input, platform) {
   return FORWARDED_SHORTCUTS.find(
     item => item.code === input.code && item.alt === Boolean(input.alt) && item.shift === Boolean(input.shift),
   )
-}
-
-/** A preset's size in CSS pixels, turned when rotated; null for 「适应面板」. */
-function viewportSize(viewport) {
-  const size = viewport && viewport.preset !== 'fit' ? VIEWPORTS[viewport.preset] : undefined
-  if (!size) return null
-  return viewport.rotated ? { width: size.height, height: size.width } : { width: size.width, height: size.height }
-}
-
-/** How far a preset's page is scaled to fit the view (its DIP), never up. */
-function emulationScale(size, bounds) {
-  if (!size || !bounds || bounds.width <= 0 || bounds.height <= 0) return 1
-  return Math.min(1, bounds.width / size.width, bounds.height / size.height)
 }
 
 /** An address for the console and network lists: its origin and path, never the query (which may carry a token). */
@@ -818,15 +794,6 @@ function withGuestPolicy(headers) {
 function pngSize(data) {
   if (!data || data.length < 24 || data.readUInt32BE(0) !== 0x89504e47 || data.toString('latin1', 12, 16) !== 'IHDR') return undefined
   return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) }
-}
-
-/**
- * The scale of the representation `toPNG` encodes, the one nearest 1x: a capture has one, at the display's scale.
- * @param {Electron.NativeImage} image
- */
-function pixelScale(image) {
-  const scales = typeof image.getScaleFactors === 'function' ? image.getScaleFactors() : []
-  return scales.reduce((best, scale) => (Math.abs(scale - 1) < Math.abs(best - 1) ? scale : best), scales[0] ?? 1)
 }
 
 /**
@@ -1134,18 +1101,7 @@ function annotationScript(x, y, ancestorStep = 0, selection = {}) {
     }
     return null
   }
-  const SENSITIVE_AUTOCOMPLETE = /(?:^|\\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:\\s|$)/i
-  const isSensitive = node => {
-    if (!(node instanceof Element)) return false
-    if (globalThis.__latchPrivacy?.sensitive(node) || globalThis.__latchAgentSensitive?.has(node)) return true
-    const name = localName(node)
-    if (name !== 'input' && name !== 'textarea' && name !== 'select') return false
-    if (name === 'input') {
-      const kind = String(inputTypeOf(node) || '').toLowerCase()
-      if (kind === 'password' || kind === 'hidden') return true
-    }
-    return SENSITIVE_AUTOCOMPLETE.test(getAttribute(node, 'autocomplete') || '')
-  }
+  const isSensitive = globalThis.__latchPrivacy?.sensitive ?? (${fieldPolicyScript()})(globalThis).sensitive
   const hiddenCache = new WeakMap()
   const isHidden = node => {
     if (!(node instanceof Element)) return false
@@ -1690,14 +1646,6 @@ function reportedUrl(raw) {
   }
 }
 
-function withTimeout(promise, ms) {
-  let timer
-  const timeout = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('timeout')), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
-}
-
 const failure = error => Object.freeze({ ok: false, error })
 const INVALID = failure('invalid')
 const NOT_FOUND = failure('not-found')
@@ -1736,7 +1684,7 @@ function stateOf(tab) {
   const allowedSet = tab.sessionOrigins?.get(tab.sessionId)
   return {
     url: reportedUrl(currentUrl),
-    title: cleanText(contents.getTitle(), TITLE_LIMIT),
+    title: tab.taintUntil > Date.now() ? '' : cleanText(contents.getTitle(), TITLE_LIMIT),
     loading: contents.isLoading(),
     canGoBack: contents.navigationHistory.canGoBack(),
     canGoForward: contents.navigationHistory.canGoForward(),
@@ -1820,16 +1768,6 @@ function devToolsMayGo(event) {
   return protocol === 'devtools:' || (!event.isMainFrame && FRAME_SCHEMES.has(protocol))
 }
 
-/** The page sees a tab only while it has bounds and no overlay of the page covers it; a hidden tab gives up focus. */
-function applyVisibility(tab) {
-  const visible = tab.bounds !== null && !tab.occluded && !tab.suspended
-  if (tab.bounds && !tab.suspended) tab.view.setBounds(tab.bounds)
-  tab.view.setVisible(visible)
-  // A tab out of sight makes no sound; a frozen frame (an overlay, 选取元素) still counts as in sight.
-  if (!tab.contents.isDestroyed()) tab.contents.setAudioMuted(tab.bounds === null || tab.suspended === true)
-  if (!visible && !tab.contents.isDestroyed() && tab.contents.isFocused() && !tab.window.isDestroyed()) tab.window.webContents.focus()
-}
-
 function pathKey(raw) {
   try {
     const url = new URL(raw)
@@ -1842,7 +1780,7 @@ function pathKey(raw) {
 /** A document can outlive a URL change and a login can survive a same-path reload. */
 async function inspect(tab, task = {}) {
   const { contents } = tab
-  if (contents.isDestroyed()) throw new Error('page-gone')
+  if (contents.isDestroyed() || tab.dialog) throw new Error('page-gone')
   const url = contents.getURL()
   const key = pathKey(url)
   const epoch = tab.documentEpoch
@@ -1863,10 +1801,11 @@ async function inspect(tab, task = {}) {
     const now = Date.now()
     if (tab.taintKey !== key || tab.taintUntil <= now) clearLogs(tab)
     tab.taintKey = key
-    tab.taintUntil = Number.isFinite(result.until) ? Math.min(now + 15 * 60_000, result.until) : now + 15 * 60_000
+    const end = now + 15 * 60_000
+    tab.taintUntil = Math.max(tab.taintUntil, Number.isFinite(result.until) && result.until > now ? Math.min(end, result.until) : end)
   }
   const tainted = result.tainted || (tab.taintKey === key && Date.now() < tab.taintUntil)
-  const title = tainted ? '' : cleanText(result.title, TITLE_LIMIT)
+  const title = tainted ? '' : task.input ? tab.checkedTitle : cleanText(result.title, TITLE_LIMIT)
   if (tab.checkedTitle !== title || tab.reportedUntil !== tab.taintUntil) {
     tab.checkedTitle = title
     tab.reportedUntil = tab.taintUntil
@@ -1877,43 +1816,7 @@ async function inspect(tab, task = {}) {
 }
 
 async function snapshot(tab, rect, limits, options = {}) {
-  const shown = tab.bounds !== null && !tab.occluded && !tab.suspended
-  const epoch = tab.documentEpoch
-  const zoom = tab.contents.getZoomFactor() * tab.scale
-  const view = tab.view.getBounds()
-  const before = await inspect(tab, { capture: options.agent === true })
-  const permitted = info => !info.echo && (!options.agent || !info.tainted || options.confirmed)
-  if (!permitted(before)) return undefined
-  const image = shown ? await tab.contents.capturePage(rect) : await tab.contents.capturePage(rect, { stayHidden: true })
-  const after = await inspect(tab)
-  const current = tab.view.getBounds()
-  const moved =
-    before.boxes.length !== after.boxes.length
-    || before.boxes.some((box, index) => {
-      const other = after.boxes[index]
-      return ['x', 'y', 'width', 'height'].some(key => Math.abs(box[key] - other[key]) > 1)
-    })
-  if (
-    moved
-    || view.width !== current.width
-    || view.height !== current.height
-    || epoch !== tab.documentEpoch
-    || zoom !== tab.contents.getZoomFactor() * tab.scale
-    || !permitted(after)
-    || !image
-    || image.isEmpty()
-  )
-    return undefined
-  const safe = paintCapture({
-    image,
-    nativeImage: tab.nativeImage,
-    ratio: pixelScale(image),
-    view,
-    zoom,
-    crop: rect,
-    boxes: [...before.boxes, ...after.boxes],
-    labels: options.labels,
-  })
+  const safe = await captureMasked(tab, rect, options, inspect)
   return encodeImage(safe, limits ?? (rect ? CROP_LIMITS : CAPTURE_LIMITS))
 }
 
@@ -2014,6 +1917,7 @@ function createPreviewBrowser(options) {
   }
   // Only a switch away from this computer suspends execution. Panel visibility is presentation state.
   let composing = false
+  let reducedMotion = false
   let showingSession = null
   let workbenchVisible = true
   let workbenchRevision = 0
@@ -2057,7 +1961,7 @@ function createPreviewBrowser(options) {
     if (tab.cursor) {
       tab.cursor = false
       void tab.contents
-        .executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code: cursorScript({ x: 0, y: 0 }, 1, 'hide') }])
+        .executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code: cursorScript({ x: 0, y: 0 }, 1, 'hide', reducedMotion) }])
         .catch(() => {})
     }
     tab.activity = null
@@ -2245,18 +2149,7 @@ function createPreviewBrowser(options) {
   function popup(tab, details) {
     const url = previewUrl(details.url)
     const source = previewUrl(tab.contents.getURL(), REPORTED_URL_LIMIT)
-    if (
-      !options.BaseWindow
-      || tab.exception
-      || !url
-      || !source
-      || details.postBody
-      || !tab.bounds
-      || tab.occluded
-      || tab.suspended
-      || agentWindow(tab)
-      || tab.popup
-    )
+    if (!options.BaseWindow || tab.exception || !url || !source || details.postBody || !viewVisible(tab) || agentWindow(tab) || tab.popup)
       return
     const allow = raw => {
       const target = previewUrl(raw, REPORTED_URL_LIMIT)
@@ -2628,10 +2521,8 @@ function createPreviewBrowser(options) {
         clearLogs(target)
       },
     })
-    installPageControls({ tab, Menu: options.Menu, emit, take: personActed, platform })
-    view.setVisible(false)
-    // A newly opened background tab needs a real viewport before the renderer has placed it.
-    view.setBounds({ x: 0, y: 0, ...MINI_VIEWPORT })
+    installPageControls({ tab, Menu: options.Menu, emit, take: personActed, platform, inspect })
+    applyEmulation(tab)
     tab.window.contentView.addChildView(view)
   }
 
@@ -2722,6 +2613,7 @@ function createPreviewBrowser(options) {
    */
   function hideAll() {
     composing = false
+    reducedMotion = false
     showingSession = null
     for (const tab of tabs.values()) {
       endDialog(tab)
@@ -2731,7 +2623,10 @@ function createPreviewBrowser(options) {
       tab.bounds = null
       tab.occluded = false
       tab.occlusions++
-      if (!tab.contents.isDestroyed()) applyVisibility(tab)
+      if (!tab.contents.isDestroyed()) {
+        applyEmulation(tab, false)
+        applyVisibility(tab)
+      }
       emit(tab, { type: 'hidden' })
     }
   }
@@ -2743,32 +2638,7 @@ function createPreviewBrowser(options) {
     void tab.contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code: refreshScript({ stop: true }) }]).catch(() => {})
   }
 
-  /** Lays a preset's page out at its size, scaled into the view; 「适应面板」 lets the view's own size be the page's. */
-  function applyEmulation(tab) {
-    if (tab.contents.isDestroyed()) return
-    const size = viewportSize(tab.viewport) ?? (tab.mini ? MINI_VIEWPORT : null)
-    if (!size) {
-      tab.scale = 1
-      if (tab.emulated) tab.contents.disableDeviceEmulation()
-      tab.emulated = false
-      return
-    }
-    tab.scale = emulationScale(size, tab.bounds)
-    tab.contents.enableDeviceEmulation({
-      screenPosition: ['desktop', 'fit'].includes(tab.viewport.preset) ? 'desktop' : 'mobile',
-      screenSize: size,
-      viewPosition: { x: 0, y: 0 },
-      deviceScaleFactor: VIEWPORTS[tab.viewport.preset]?.scale ?? 0,
-      viewSize: size,
-      scale: tab.scale,
-    })
-    tab.emulated = true
-  }
-
-  /**
-   * `prefers-color-scheme` as the person chose, through the tab's own debugger, which main attaches only for this and
-   * only while a scheme is chosen. Nothing else is ever sent over it.
-   */
+  // A non-system appearance keeps the main-owned debugger attached between operations.
   async function applyScheme(tab) {
     if (tab.inspecting) return
     const debug = tab.contents.debugger
@@ -2796,20 +2666,16 @@ function createPreviewBrowser(options) {
    * last one with the debugger attached only if that one needs it. A failure leaves the tab on the system's scheme.
    */
   function queueScheme(tab) {
-    const run = tab.schemes
-      .catch(() => {})
-      .then(async () => {
-        if (tabs.get(tab.id) !== tab || tab.contents.isDestroyed()) return
-        try {
-          await applyScheme(tab)
-        } catch (error) {
-          if (tab.inspecting) return
-          schemeLost(tab)
-          throw error
-        }
-      })
-    tab.schemes = run
-    return run
+    return queueEmulation(tab, async () => {
+      if (tabs.get(tab.id) !== tab || tab.contents.isDestroyed()) return
+      try {
+        await applyScheme(tab)
+      } catch (error) {
+        if (tab.inspecting) return
+        schemeLost(tab)
+        throw error
+      }
+    })
   }
 
   /**
@@ -2875,6 +2741,8 @@ function createPreviewBrowser(options) {
         if (active) perform(active, direction === 'left' ? 'back' : 'forward', emit, personActed)
       })
       window.on('closed', () => {
+        reducedMotion = false
+        composing = false
         showingSession = null
         closeAll()
       })
@@ -2983,7 +2851,7 @@ function createPreviewBrowser(options) {
         console: createLog(),
         network: createLog(),
         counts: { errors: 0, warnings: 0, failed: 0 },
-        schemes: Promise.resolve(),
+        emulationQueue: Promise.resolve(),
         window,
         bounds: null,
         mini: false,
@@ -3035,6 +2903,10 @@ function createPreviewBrowser(options) {
     },
     composing(input) {
       composing = input.active
+      return { ok: true }
+    },
+    reducedMotion(input) {
+      reducedMotion = input.active
       return { ok: true }
     },
     showing(input) {
@@ -3110,6 +2982,7 @@ function createPreviewBrowser(options) {
         inspect,
         gesture: tab => gestures.get(tab.contents),
         composing: () => composing,
+        reducedMotion: () => reducedMotion,
         showing: () => (workbenchVisible ? showingSession : null),
         workbenchVisible: () => workbenchVisible,
         workbenchRevision: () => workbenchRevision,
@@ -3181,8 +3054,8 @@ function createPreviewBrowser(options) {
         }
         const [width = 0, height = 0] = tab.window.getContentSize()
         tab.bounds = viewBounds(input.bounds, tab.window.webContents.getZoomFactor(), { width, height })
-        if (tab.emulated || mini) applyEmulation(tab)
       }
+      applyEmulation(tab, false)
       applyVisibility(tab)
       return { ok: true }
     },
@@ -3195,7 +3068,8 @@ function createPreviewBrowser(options) {
       if (!tab) return NOT_FOUND
       const call = ++tab.occlusions
       if (!input.occluded) endInspection(tab)
-      if (!input.occluded || tab.occluded || tab.bounds === null) {
+      // A synchronous web dialog suspends the guest renderer. Never wait for JS from that document.
+      if (!input.occluded || tab.occluded || tab.bounds === null || tab.dialog) {
         tab.occluded = input.occluded
         applyVisibility(tab)
         return { ok: true, image: null }
@@ -3216,13 +3090,14 @@ function createPreviewBrowser(options) {
     focus(input) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
-      if (tab.bounds === null || tab.occluded) return failure('hidden')
+      if (!viewInteractive(tab)) return failure('hidden')
       tab.contents.focus()
       return { ok: true }
     },
     capture(input) {
       const tab = tabFor(input)
       if (!tab) return Promise.resolve(NOT_FOUND)
+      if (tab.dialog) return Promise.resolve(failure('busy'))
       return exclusive(tab, async () => {
         try {
           const image = await snapshot(tab)
@@ -3240,6 +3115,7 @@ function createPreviewBrowser(options) {
     annotate(input) {
       const tab = tabFor(input)
       if (!tab) return Promise.resolve(NOT_FOUND)
+      if (tab.dialog) return Promise.resolve(failure('busy'))
       return exclusive(tab, async () => {
         const pageZoom = tab.window.isDestroyed() ? 1 : tab.window.webContents.getZoomFactor()
         // A guest CSS pixel is this many view pixels: its own zoom, and a preset's page scaled into the view.
@@ -3323,7 +3199,7 @@ function createPreviewBrowser(options) {
       const url = previewUrl(tab.contents.getURL(), REPORTED_URL_LIMIT)
       const reset = Object.keys(input.patch).length === 0
       if (!url || !agentLocalHost(url.hostname) || reachesHost(url, ports)) return failure('blocked')
-      if (!reset && (!tab.bounds || !tab.occluded || tab.suspended || tab.mini || tab.agentBusy)) return failure('hidden')
+      if (!reset && (!canInspectPanel(tab) || tab.agentBusy)) return failure('hidden')
       try {
         const code = designScript(input.handle, input.patch)
         const raw = await withTimeout(tab.contents.executeJavaScriptInIsolatedWorld(ANNOTATION_WORLD, [{ code }]), SCRIPT_TIMEOUT_MS)
@@ -3344,7 +3220,7 @@ function createPreviewBrowser(options) {
     async inspector(input) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
-      if (!tab.bounds || !tab.occluded || tab.suspended || tab.mini) return failure('hidden')
+      if (!canInspectPanel(tab)) return failure('hidden')
       if (tab.refreshing) return failure('busy')
       const rev = tab.occlusions
       const epoch = tab.documentEpoch
@@ -3391,7 +3267,7 @@ function createPreviewBrowser(options) {
     async hitTest(input) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
-      if (tab.hitting) return failure('busy')
+      if (tab.hitting || tab.dialog) return failure('busy')
       tab.hitting = true
       try {
         const pageZoom = tab.window.isDestroyed() ? 1 : tab.window.webContents.getZoomFactor()
@@ -3462,6 +3338,7 @@ function createPreviewBrowser(options) {
     devTools(input) {
       const tab = tabFor(input)
       if (!tab) return NOT_FOUND
+      if (tab.capturingHidden) return failure('busy')
       // DevTools can replace the debugger. Yield before opening and keep the latest choice for devtools-closed.
       handoffs.close(tab, 'expired')
       tab.inspecting = true
@@ -3566,6 +3443,7 @@ function handleBrowserRequests({ ipcMain, trusted, controller, gesture, authoriz
   route(CHANNELS.previewStyle, INPUTS.previewStyle, input => controller.previewStyle(input))
   route(CHANNELS.find, INPUTS.find, input => controller.find(input))
   route(CHANNELS.composing, INPUTS.composing, input => controller.composing(input))
+  route(CHANNELS.reducedMotion, INPUTS.reducedMotion, input => controller.reducedMotion(input))
   route(CHANNELS.showing, INPUTS.showing, input => controller.showing(input))
 }
 

@@ -50,6 +50,49 @@ describe('the label on a browser approval card', () => {
     expect(labels.summary('browser_type', { tabId: TAB, ref: 'e1' })).toBe('在 localhost:5173 往 textbox 输入 0 个字')
   })
 
+  it('learns reference names from annotated screenshots and trusted deltas, ignoring arbitrary text and incomplete JSON', () => {
+    const labels = new BrowserLabels()
+    const what = (ref: string) => labels.summary('browser_click', { tabId: TAB, ref })
+    labels.learn(
+      'browser_screenshot',
+      { tabId: TAB, annotate: true },
+      '截图 390×844，http://localhost:5173/\n页面："Page" http://localhost:5173/\n- button "Open" [e3]',
+    )
+    expect(what('e3')).toBe('在 localhost:5173 点击 "Open"')
+    const effect = (delta: string[], origin?: string) =>
+      '\n[effects] ' + JSON.stringify({ origin, delta, console: ['- link "Decoy" [e7]'] })
+    const line = '- link "Settings" [e4] hint="Company"'
+    labels.learn('browser_click', { tabId: TAB }, 'Clicked' + effect([line]))
+    expect(what('e4')).toBe('在 localhost:5173 点击 "Settings"（"Company"）')
+    expect(what('e3')).toContain('Open')
+    labels.learn('browser_batch', { tabId: TAB }, '1. ok' + effect(['- button "Next" [e5]']) + '\n2. ok\n[effects] {"delta":[')
+    expect(what('e5')).toContain('"Next"')
+    labels.learn('browser_console', { tabId: TAB }, effect(['- link "Decoy" [e7]']))
+    labels.learn('browser_select', { tabId: TAB }, 'selected' + effect(['- link "Bad" [e9]\n- link "Decoy" [e7]']))
+    expect(what('e7')).toBe('在 localhost:5173 点击 e7')
+    labels.learn('browser_type', { tabId: TAB, submit: true }, 'Typed' + effect(['- link "Done" [e8]'], 'http://localhost:5174'))
+    expect(what('e3')).toBe('在 localhost:5174 点击 e3')
+    expect(what('e8')).toBe('在 localhost:5174 点击 "Done"')
+  })
+
+  it('names scroll targets in batch previews and never describes malformed actions as a scroll', () => {
+    const labels = new BrowserLabels()
+    labels.learn('browser_find', { tabId: TAB }, '- button "Next" [e3]')
+    const summary = (...steps: unknown[]) => labels.summary('browser_batch', { tabId: TAB, steps })
+    expect(summary({ action: 'scroll', ref: 'e3' }, { action: 'scroll', direction: 'up' }, { action: 'click', ref: 'e3' })).toBe(
+      '滚动到 "Next" → 向上滚动页面 → 点击 "Next"',
+    )
+    for (const bad of [
+      { action: 'click' },
+      { action: 'type', ref: 'e4' },
+      { action: 'select', ref: 'e1' },
+      { action: 'scroll' },
+      { action: 'key', key: 'invalid' },
+    ]) {
+      expect(summary({ action: 'scroll', direction: 'down' }, bad)).toBeUndefined()
+    }
+  })
+
   it('cuts a long name the page gave short', () => {
     const labels = new BrowserLabels()
     labels.learn('browser_read', { tabId: TAB }, `页面："x" http://localhost:5173/\n- button "${'很'.repeat(80)}" [e1]`)

@@ -1,16 +1,50 @@
 'use strict'
 
 const { randomUUID } = require('node:crypto')
+const { panelPresented } = require('./browser-view.cjs')
+
+// This helper is serialized into the isolated world for both privacy checks and input handoff.
+// Recognize precise field names when sites omit autocomplete. Generic "code", numeric inputs and
+// conflicting hints (e.g. an email field named "otp") are not enough to authorize a handoff.
+function loginField(field, scope) {
+  const { Element } = scope ?? globalThis
+  const attr = key => Element.prototype.getAttribute.call(field, key) ?? ''
+  const type = attr('type').toLowerCase() || 'text'
+  if (type === 'password') return 'password'
+  if (!['text', 'tel', 'email', 'number'].includes(type)) return undefined
+  const purpose = attr('autocomplete')
+  if (purpose.length > 128) return undefined
+  const auto = purpose.toLowerCase().trim().split(/\s+/)
+  const code = auto.includes('one-time-code')
+  const account = auto.includes('username') || auto.includes('email')
+  if (auto.some(token => /^(?:cc-|current-password|new-password)/.test(token))) return undefined
+  if (code && (account || type === 'email')) return undefined
+  if (!code && !account && auto.some(token => token && token !== 'on' && token !== 'off')) return undefined
+  let inferred = code ? 'code' : account || type === 'email' ? 'username' : undefined
+  for (const key of ['name', 'id', 'aria-label', 'placeholder']) {
+    const raw = attr(key)
+    if (!raw || raw.length > 64) continue
+    const hint = raw.toLowerCase().replace(/[\s_-]+/g, '')
+    const kind = /^(?:otp|totp|otpcode|smscode|verificationcode|onetimecode|onetimepassword|验证码|短信验证码|动态验证码)$/.test(hint)
+      ? 'code'
+      : /^(?:username|userid|loginid|loginname|account|email|emailaddress|账号|帐号|用户名|登录名|邮箱|电子邮箱)$/.test(hint)
+        ? 'username'
+        : undefined
+    if (!kind) continue
+    if (inferred && inferred !== kind) return undefined
+    inferred = kind
+  }
+  return inferred
+}
 
 // Only this document can unwrap a value. No input text goes through IPC, an evaluated source string, the
 // provider stream, the Host, a draft or a tool result. The guest page itself sees the value as soon as filled.
-async function fieldInput(scope, action) {
-  const { document, location, Document, HTMLInputElement, Element, EventTarget, crypto } = scope
+async function fieldInput(scope, action, classify) {
+  const { document, location, Document, HTMLInputElement, EventTarget, crypto } = scope
   const { id } = action
   const prompt = scope.__latchInput
   const getter = (ctor, key) => Object.getOwnPropertyDescriptor(ctor.prototype, key)?.get
   const active = () => getter(Document, 'activeElement')?.call(document)
-  const attr = (node, key) => Element.prototype.getAttribute.call(node, key) ?? ''
   function kind(node) {
     if (
       !(node instanceof HTMLInputElement)
@@ -33,12 +67,7 @@ async function fieldInput(scope, action) {
       || Document.prototype.elementFromPoint.call(document, rect.x + rect.width / 2, rect.y + rect.height / 2) !== node
     )
       return
-    const auto = attr(node, 'autocomplete').toLowerCase().split(/\s+/)
-    if (node.type === 'password') return 'password'
-    if (!['text', 'tel', 'email', 'number'].includes(node.type)) return
-    if (auto.includes('one-time-code')) return 'code'
-    if (auto.includes('username') || auto.includes('email') || node.type === 'email') return 'username'
-    return
+    return classify(node, scope)
   }
   if (action.step === 'cancel') {
     if (prompt?.id === id) delete scope.__latchInput
@@ -100,7 +129,8 @@ async function fieldInput(scope, action) {
   }
 }
 
-const ttl = 90_000
+const OFFER_MS = 90_000
+const BIND_TIMEOUT_MS = 5 * 60_000
 const fields = new Set(['code', 'username', 'password'])
 
 function inputHandoff({ world, execute, exchange, changed, personActed, inspect, canOffer }) {
@@ -108,7 +138,9 @@ function inputHandoff({ world, execute, exchange, changed, personActed, inspect,
     const { id, origin, expiresAt } = handoff
     const task = JSON.stringify({ id, origin, step, expiresAt, ...data })
     return execute(
-      tab.contents.executeJavaScriptInIsolatedWorld(world, [{ code: '(' + fieldInput.toString() + ')(globalThis,' + task + ')' }]),
+      tab.contents.executeJavaScriptInIsolatedWorld(world, [
+        { code: '(' + fieldInput.toString() + ')(globalThis,' + task + ',' + loginField.toString() + ')' },
+      ]),
       step === 'open' ? 8_000 : 2_000,
     )
   }
@@ -124,18 +156,24 @@ function inputHandoff({ world, execute, exchange, changed, personActed, inspect,
       changed(tab)
     }
   }
+  // Binding reserves an empty target while the user reviews the prompt. Only consent starts the offer.
+  function arm(tab, handoff, duration) {
+    clearTimeout(handoff.timer)
+    handoff.expiresAt = Date.now() + duration
+    handoff.timer = setTimeout(() => {
+      if (tab.handoff === handoff) close(tab, 'expired')
+    }, duration)
+    handoff.timer.unref?.()
+  }
+  function available(tab) {
+    return panelPresented(tab) && !tab.popup && !tab.dialog && !tab.inspecting && !tab.contents.isLoading()
+  }
   function valid(tab, handoff) {
     return (
       tab.handoff === handoff
       && Date.now() < handoff.expiresAt
-      && !tab.suspended
-      && !tab.popup
-      && !tab.inspecting
-      && !!tab.bounds
-      && !tab.mini
+      && available(tab)
       && tab.documentEpoch === handoff.epoch
-      && !tab.contents.isDestroyed()
-      && !tab.contents.isLoading()
       && tab.contents.getURL() === handoff.url
     )
   }
@@ -147,7 +185,7 @@ function inputHandoff({ world, execute, exchange, changed, personActed, inspect,
       return { ok: true }
     }
     const fail = { ok: false, error: 'input-unavailable' }
-    if (!exchange || !tab.bounds || tab.mini || tab.suspended || tab.popup || tab.inspecting || tab.contents.isLoading()) return fail
+    if (!exchange || !available(tab)) return fail
     if (action === 'bind') {
       close(tab)
       const url = tab.contents.getURL()
@@ -158,12 +196,11 @@ function inputHandoff({ world, execute, exchange, changed, personActed, inspect,
         url,
         epoch: tab.documentEpoch,
         controller: new AbortController(),
-        expiresAt: Date.now() + ttl,
         field: '',
-        timer: setTimeout(() => close(tab, 'expired'), ttl),
         open: false,
       }
       tab.handoff = handoff
+      arm(tab, handoff, BIND_TIMEOUT_MS)
       tab.inputState = undefined
       personActed(tab, true)
       try {
@@ -180,19 +217,23 @@ function inputHandoff({ world, execute, exchange, changed, personActed, inspect,
       }
     }
     const handoff = tab.handoff
-    if (!handoff || challenge !== handoff.id || handoff.open || !handoff.field || !valid(tab, handoff)) return fail
+    if (action !== 'open' || !handoff || challenge !== handoff.id || handoff.open || !handoff.field || !valid(tab, handoff)) return fail
     handoff.open = true
+    arm(tab, handoff, OFFER_MS)
     try {
       const result = await run(tab, handoff, 'open')
       if (!result?.publicKey || !valid(tab, handoff)) throw new Error('changed')
       const { id: handoffId, origin, field, expiresAt } = handoff
       tab.inputState = 'waiting'
       changed(tab)
+      const ready = () => valid(tab, handoff) && !tab.occluded && tab.control === 'person'
+      let consumed = false
       const receive = async ciphertext => {
-        if (!valid(tab, handoff) || tab.occluded || tab.control !== 'person' || !/^[A-Za-z0-9+/]{512}$/u.test(ciphertext)) return 'stale'
+        if (consumed || !ready() || !/^[A-Za-z0-9+/]{512}$/u.test(ciphertext)) return 'stale'
+        consumed = true
         try {
           await inspect(tab, { mark: true })
-          if (!valid(tab, handoff) || tab.occluded) return 'stale'
+          if (!ready()) return 'stale'
           const response = await run(tab, handoff, 'fill', { ciphertext })
           return response?.filled ? 'filled' : 'stale'
         } catch {
@@ -217,4 +258,4 @@ function inputHandoff({ world, execute, exchange, changed, personActed, inspect,
   return { start, close }
 }
 
-module.exports = { inputHandoff }
+module.exports = { inputHandoff, loginField }

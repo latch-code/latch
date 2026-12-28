@@ -103,6 +103,9 @@ describe('browser broker', () => {
       [{ action: 'open', url: 'https://example.com' }],
       [click, { ...click, tabId: OTHER_TAB }],
       [{ action: 'key', key: 'X' }],
+      [{ action: 'scroll' }],
+      [{ action: 'scroll', amount: 3 }],
+      [{ action: 'scroll', ref: 'button' }],
     ]) {
       expect(await batch(steps)).toMatchObject({ ok: false, error: 'invalid' })
     }
@@ -113,20 +116,44 @@ describe('browser broker', () => {
       dispatched: false,
     })
     expect(order).toEqual([])
-    const pending = batch([click, { action: 'scroll', direction: 'up' }, click])
+    const pending = batch([click, { action: 'scroll', ref: 'e7' }, click])
     const first = await stream.next('call')
     expect(first).toMatchObject({ tool: 'browser_click', args: { tabId: TAB, ref: 'e1' }, risk: 'R1' })
     broker.settle(DEVICE, { callId: first.callId, ok: true, text: 'done', dispatched: true })
     const second = await stream.next('call', 1)
-    expect(second).toMatchObject({ tool: 'browser_scroll', risk: 'R0' })
+    expect(second).toMatchObject({ tool: 'browser_scroll', risk: 'R0', args: { tabId: TAB, ref: 'e7' } })
     broker.settle(DEVICE, { callId: second.callId, ok: false, error: 'stale-ref', dispatched: false })
     expect(await pending).toMatchObject({ ok: false, error: 'stale-ref', failedStep: 2, dispatched: true })
     expect(order).toEqual(['audit', 'call', 'audit', 'call'])
     expect(audits[0]!.callId).not.toBe(audits[1]!.callId)
-    const success = batch([click])
+    const success = batch([{ action: 'scroll', direction: 'up' }])
     const final = await stream.next('call', 2)
+    expect(final).toMatchObject({ tool: 'browser_scroll', risk: 'R0', args: { tabId: TAB, direction: 'up' } })
     broker.settle(DEVICE, { callId: final.callId, ok: true, text: 'saved', dispatched: true })
     expect(await success).toMatchObject({ ok: true, text: '1. saved' })
+  })
+
+  it('follows granted sites only on attended, outside-marked actions that may navigate', async () => {
+    const { broker, tabs, stream } = setup()
+    tabs([{}])
+    const args = { tabId: TAB, ref: 'e1' }
+    const check = (tool: BrowserCallInput['tool'], granted: boolean, extra: Record<string, unknown> = {}) =>
+      broker.ungrantedInternetOrigins('s1', tool, { ...args, ...extra }, granted)
+    expect(check('browser_click', true)).toMatchObject({ readsInternet: false })
+    broker.setOriginAllowed('s1', 'https://example.org', true)
+    expect(check('browser_click', true)).toMatchObject({ readsInternet: true, origins: [] })
+    expect(check('browser_click', false)).toMatchObject({ readsInternet: false })
+    expect(check('browser_read', true)).toMatchObject({ readsInternet: false })
+    expect(check('browser_type', true)).toMatchObject({ readsInternet: false })
+    expect(check('browser_type', true, { submit: true })).toMatchObject({ readsInternet: true })
+    for (const readsInternet of [false, true]) {
+      const start = stream.events.length
+      const response = broker.call(call({ readsInternet }))
+      const sent = await stream.next('call', start)
+      expect(sent).toMatchObject({ readsInternet, origin: 'http://127.0.0.1:5173' })
+      broker.settle(DEVICE, { callId: sent.callId, ok: true, text: 'clicked', dispatched: true })
+      expect(await response).toMatchObject({ ok: true })
+    }
   })
 
   it('does not continue a batch on a replacement origin or after a grant is revoked while auditing', async () => {
