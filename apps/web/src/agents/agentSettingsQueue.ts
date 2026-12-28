@@ -81,6 +81,12 @@ export function samePatchFieldsChangedExternally(
   fresh: CustomAgentDetail['agent'],
   patch: SettingsPatch,
 ): boolean {
+  // Defaults and consultation permission belong to the Harness the editor saw. Never replay them onto a different one.
+  if (
+    before.harnessId !== fresh.harnessId
+    && ('mode' in patch || 'model' in patch || 'engineOptions' in patch || 'useOwnPermissionsForConsultations' in patch)
+  )
+    return true
   for (const key of Object.keys(patch) as Array<keyof SettingsPatch>) {
     if (key === 'generalFacts') {
       if (Boolean(before.generalFactsOff) !== Boolean(fresh.generalFactsOff)) return true

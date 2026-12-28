@@ -5,7 +5,7 @@ import { Button, ChevronRightGlyph, Icon } from '@latch-code/ui'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
-import { topicOwner, isPersonalChat } from './chat.ts'
+import { topicOwner, isPersonalChat, personalChat } from './chat.ts'
 import { reachesHost } from './connection.ts'
 import { useSessionSkills } from './useAgentData.ts'
 import { useLearningWrites } from './useLearningWrites.ts'
@@ -46,7 +46,9 @@ export function placeSkillUses(uses: readonly SessionSkillUse[], sessionId: stri
 
 export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
   const { snapshot, access, connection, refresh } = shell
-  const owner = detail && isPersonalChat(snapshot, detail.summary) && !detail.summary.archived ? (topicOwner(detail.summary) ?? '') : ''
+  const candidate = topicOwner(detail?.summary)
+  const previous = candidate && personalChat(snapshot, candidate)?.history?.some(chat => chat.sessionId === detail?.summary.id)
+  const owner = candidate && detail && (previous || (isPersonalChat(snapshot, detail.summary) && !detail.summary.archived)) ? candidate : ''
   const sessionId = detail?.summary.id ?? ''
   const { read, reload, fresh } = useSessionSkills(snapshot, owner, sessionId)
   const uses = read.state === 'ready' ? read.value.uses : undefined
@@ -68,7 +70,7 @@ export function useTopicLearning(shell: ShellState, detail: TaskDetail | null) {
     [uses, sessionId, messages],
   )
   const disabled = !fresh || !reachesHost(connection) || writes.storageBlocked
-  const draft = canRate && uses?.some(item => item.hasCorrection) ? workbenchDraftState(shell, owner) : undefined
+  const draft = !previous && canRate && uses?.some(item => item.hasCorrection) ? workbenchDraftState(shell, owner) : undefined
   const improve = draft?.available && !draft.busy && connection === 'connected' ? shell.fillAgentDraft : undefined
   return useMemo(() => {
     if (!owner) return undefined

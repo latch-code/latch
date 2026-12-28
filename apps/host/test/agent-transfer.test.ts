@@ -475,6 +475,12 @@ test('the phone app may export by its scope but never imports: the route refuses
         importAgent: async () => (calls.push('import'), { value: {}, audited: true }),
         list: () => [],
       } as never,
+      prepareSwitch: () => {
+        throw new Error('unexpected switch')
+      },
+      migrateChats: async () => {
+        throw new Error('unexpected migration')
+      },
       batches: () => {
         throw new Error('unexpected batch')
       },

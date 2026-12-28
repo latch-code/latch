@@ -12,6 +12,7 @@ import {
   AgentCodeReturns,
   carriedNewsText,
   type AgentTurnItem,
+  type AgentCodeReturnsOptions,
   MAX_RESULT_TURNS_PER_HOUR,
   newsFacts,
   newsRecord,
@@ -850,7 +851,7 @@ describe("an Agent's code result on its way back to the Agent", () => {
     const state = options.state ?? (await fake())
     const service = await state.open()
     const control = {
-      chat: options.chat ?? ('ready' as 'ready' | 'gone' | 'later'),
+      chat: options.chat ?? ('ready' as ReturnType<AgentCodeReturnsOptions['chat']>),
       newsLive: 'ready' as 'ready' | 'gone' | 'later',
       onAuthorize: undefined as ((item: AgentTurnItem) => void) | undefined,
       clockOffset: 0,
@@ -859,7 +860,7 @@ describe("an Agent's code result on its way back to the Agent", () => {
       refuse: undefined as AppError | undefined,
       sendFails: undefined as AppError | Error | undefined,
       held: new Set<string>(),
-      sent: [] as Array<{ id: string; requestId: string; prompt: string }>,
+      sent: [] as Array<{ id: string; requestId: string; prompt: string; sessionId: string }>,
     }
     const returns = new AgentCodeReturns({
       handoffs: service,
@@ -885,7 +886,7 @@ describe("an Agent's code result on its way back to the Agent", () => {
         if (control.sendFails) throw control.sendFails
         const live = input.live?.() ?? 'ready'
         if (live !== 'ready') return live === 'gone' ? 'dropped' : 'later'
-        control.sent.push({ id: delivery.id, requestId: input.requestId, prompt: input.prompt })
+        control.sent.push({ id: delivery.id, requestId: input.requestId, prompt: input.prompt, sessionId: delivery.sourceSessionId })
         control.held.add(input.requestId)
         return 'sent'
       },
@@ -924,6 +925,38 @@ describe("an Agent's code result on its way back to the Agent", () => {
     await pass()
     expect(control.sent).toHaveLength(1)
     expect(service.deliveries()).toEqual([])
+  })
+
+  it('routes a late result only to the current successor, even if it changes again during authorization', async () => {
+    const { service, control, settle, pass } = await loop()
+    const made = await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.chat = { current: 'new', history: ['source'] }
+    control.onAuthorize = item => {
+      expect(item.sourceSessionId).toBe('new')
+      control.chat = { current: 'newest', history: ['source', 'new'] }
+    }
+    await pass()
+    expect(control.sent).toEqual([])
+    control.onAuthorize = undefined
+    await pass()
+    await pass()
+    expect(control.sent).toMatchObject([{ id: made.value.id, sessionId: 'newest', requestId: resultRequestId(made.value.id) }])
+    expect(service.deliveries()).toEqual([])
+  })
+
+  it.each([undefined, 'running'])('carries a late result for an empty or busy successor (%s) instead of dropping it', async current => {
+    const { service, control, returns, settle, pass } = await loop()
+    const made = await service.create(callerOf('dev_owner'), agentBody(1), res, { agentId: 'agt_1' })
+    settle(1)
+    control.chat = { ...(current ? { current } : {}), history: ['source'] }
+    control.idle = false
+    await pass()
+    await pass()
+    expect(control.sent).toEqual([])
+    expect(returns.carryFor(current, 'agt_1', ['source']).map(entry => entry.item.id)).toEqual([made.value.id])
+    expect(returns.carryFor(current, 'agt_1')).toEqual([])
+    expect(returns.carryFor(current, 'another', ['source'])).toEqual([])
   })
 
   it('waits while the chat is busy and sends when it is free', async () => {

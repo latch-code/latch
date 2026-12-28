@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
 import { canonicalJson, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { AGENT_HUES, DEFAULT_MATRIX_ICONS, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
-import { writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
+import { testHarness, writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
 import type { AuditLog } from '../src/audit.ts'
 import {
   avatarFor,
@@ -274,7 +274,112 @@ test('records only a matching Host-allocated home, audits before publication and
   expect(again.get(id).home).toBe(`helpers/${id}`)
 })
 
-test('the Harness is fixed once created: another is refused, its own passes, and a retry answers from its receipt', async () => {
+test('switching a personal Agent is atomic, retains skill evidence, and restores pending context after a refused start', async () => {
+  const retired = vi.fn()
+  const { store, audit, open } = await fixture({ chatRetired: retired })
+  const skill = { id: randomUUID(), name: '周报', description: '周五', content: '列出变动' }
+  const { id } = (
+    await store.create(
+      { ...definition(), ownSkills: [skill], tools: ['agent-provider'], model: { providerId: 'old', model: 'old' } },
+      actor,
+    )
+  ).value
+  const first = { deviceId: actor.actor.deviceId, requestId: randomUUID(), hash: '1'.repeat(64) }
+  const target = testHarness('codex', { kind: 'agent', label: 'Codex' })
+  target.permission = {
+    approvals: 'prompts',
+    readback: 'mode',
+    modes: ['read', 'ask', 'full'],
+    startMode: 'full',
+    modeTiers: { read: { tier: 'plan', line: '' }, ask: { tier: 'ask', line: '' }, full: { tier: 'never', line: '' } },
+  }
+  const prepare = vi.fn(async () => target)
+  const body = { requestId: randomUUID(), baseRevision: 1, harnessId: 'codex', switchHarness: true as const }
+  const switchAgent = () => store.patch(id, body, actor, undefined, prepare)
+  await store.reserveChat(id, first, actor.authorize)
+  await expect(switchAgent()).rejects.toMatchObject({ code: 'agent-chat-starting' })
+  expect(prepare).not.toHaveBeenCalled()
+  await store.settleChat(id, first, 'first')
+  await store.skillUse(
+    { owner: id, name: skill.name, sessionId: 'first', runId: 'r', messageId: 'm', bindings: store.skillBindings(id)! },
+    'apply',
+    actor,
+  )
+  const uses = store.sessionSkillUses(id, 'first')
+  expect(uses).toHaveLength(1)
+  audit.append.mockRejectedValueOnce(new Error('audit unavailable'))
+  await expect(switchAgent()).rejects.toThrow('audit unavailable')
+  expect(store.chats()[id]).toMatchObject({ state: 'ready', sessionId: 'first' })
+  expect(store.isSwitching('first')).toBe(false)
+  expect(retired).not.toHaveBeenCalled()
+  audit.append.mockResolvedValueOnce(undefined as never).mockRejectedValueOnce(new Error('second audit failed'))
+  await expect(switchAgent()).rejects.toThrow('second audit failed')
+  expect(audit.append.mock.calls.slice(-3).map(([event]) => event.action)).toEqual([
+    'agent.chat.retired',
+    'agent.changed',
+    'agent.chat.restored',
+  ])
+  expect(store.chats()[id]).toMatchObject({ state: 'ready', sessionId: 'first' })
+  expect(retired).not.toHaveBeenCalled()
+  expect(store.get(id).revision).toBe(1)
+  await switchAgent()
+  await switchAgent()
+  expect(retired).toHaveBeenCalledTimes(1)
+  expect(audit.append.mock.calls.slice(-2).map(([event]) => event.action)).toEqual(['agent.chat.retired', 'agent.changed'])
+  const saved = store.get(id)
+  expect(saved).toMatchObject({
+    id,
+    revision: 2,
+    harnessId: 'codex',
+    tools: ['agent-provider'],
+    ownSkills: [skill],
+    engineOptions: { '~mode': 'ask' },
+  })
+  expect(saved.model).toBeUndefined()
+  expect(store.sessionSkillUses(id, 'first')).toEqual(uses)
+  expect(store.sessionSkillUses(id, 'not-this-chat')).toEqual([])
+  const next = { ...first, requestId: randomUUID() }
+  await store.reserveChat(id, next, actor.authorize)
+  expect(store.pendingContext(id, next.deviceId, next.requestId)).toBe('first')
+  expect(store.pendingContext(id, 'another-device', next.requestId)).toBeUndefined()
+  await store.settleChat(id, next, undefined)
+  const reopened = await open()
+  stores.push(reopened)
+  expect(reopened.chats()[id]).toMatchObject({ state: 'empty', carryContextFrom: 'first', history: [{ sessionId: 'first' }] })
+  expect(reopened.sessionSkillUses(id, 'first')).toEqual(uses)
+})
+
+test('the Host bounds the switch timeline and keeps a discarded context discarded across consecutive empty switches', async () => {
+  const { store } = await fixture({}, LEGACY)
+  await keepGeneral(store)
+  const id = GENERAL_AGENT_ID
+  await store.migrateChats([], actor.authorize)
+  const patch = async (harnessId: string) => {
+    const target = testHarness(harnessId, { kind: 'agent', label: harnessId })
+    await store.patch(
+      id,
+      { requestId: randomUUID(), baseRevision: store.record(id).revision, harnessId, switchHarness: true },
+      actor,
+      undefined,
+      async () => target,
+    )
+  }
+  for (let i = 0; i < 8; i++) {
+    const start = { deviceId: actor.actor.deviceId, requestId: randomUUID(), hash: '2'.repeat(64) }
+    await store.reserveChat(id, start, actor.authorize)
+    await store.settleChat(id, start, 'segment' + i)
+    await patch('next' + i)
+  }
+  await store.patch(id, { requestId: randomUUID(), baseRevision: store.record(id).revision, clearCarryContext: true }, actor)
+  await patch('last')
+  const slot = store.chats()[id]!
+  expect(slot.history?.map(row => row.sessionId)).toEqual(['segment2', 'segment3', 'segment4', 'segment5', 'segment6', 'segment7'])
+  expect(slot.history?.at(-1)?.toHarnessId).toBe('last')
+  expect(store.isRetired(id, 'segment0')).toBe(true)
+  expect(slot).not.toHaveProperty('carryContextFrom')
+})
+
+test('a patch without switch confirmation refuses another engine, accepts its own and replays from the receipt', async () => {
   const { store, audit } = await fixture()
   const { id } = (await store.create(definition(), actor)).value
   const calls = audit.append.mock.calls.length
@@ -292,7 +397,7 @@ test('the Harness is fixed once created: another is refused, its own passes, and
   expect((await store.patch(id, same, actor)).value.revision).toBe(2)
 })
 
-test('a saved Agent may switch harnessId only when canSwitchAccount allows a shared-store account', async () => {
+test('only shared-store accounts can change without confirming a switch', async () => {
   const { store, audit } = await fixture({
     canSwitchAccount: (from, to) => from === 'codex' && to === 'codex-shared',
   })

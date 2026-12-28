@@ -323,6 +323,9 @@ function resultTurns(handoffs: Handoffs, accepts: AgentCodeReturnsOptions['accep
   })
 }
 
+/** Only the Host's lineage may redirect results. An empty successor waits for the first human message. */
+type ReturnChat = 'ready' | 'gone' | 'later' | { current?: string; history: string[] }
+
 export interface AgentCodeReturnsOptions {
   handoffs: Handoffs
   now(): number
@@ -337,7 +340,7 @@ export interface AgentCodeReturnsOptions {
    * Where an Agent's result may go: `ready` its current chat is this session; `gone` the Agent, or this chat as its chat,
    * is no more, or it works on another computer; `later` the Host cannot tell yet.
    */
-  chat(agentId: string, sessionId: string): 'ready' | 'gone' | 'later'
+  chat(agentId: string, sessionId: string): ReturnChat
   /** A later turn or reassignment can make a previously shareable target private. */
   accepts?: (item: AgentTurnItem) => boolean
   /**
@@ -418,12 +421,12 @@ export class AgentCodeReturns {
    * Results and PR news that wait for this chat's next turn from the person and no other turn has claimed, oldest
    * first; nothing changes here.
    */
-  carryFor(sessionId: string, agentId: string): CarriedItem[] {
+  carryFor(sessionId: string | undefined, agentId: string, history: readonly string[] = []): CarriedItem[] {
     const { handoffs } = this.options
     const waits = (item: AgentTurnItem) =>
       item.state === 'carry'
       && item.turn === undefined
-      && item.sourceSessionId === sessionId
+      && (item.sourceSessionId === sessionId || history.includes(item.sourceSessionId))
       && item.agentId === agentId
       && this.options.accepts?.(item) !== false
     return [
@@ -569,7 +572,7 @@ export class AgentCodeReturns {
     const { item } = turn
     const { handoffs } = this.options
     const chat = this.options.chat(item.agentId, item.sourceSessionId)
-    const where = chat === 'ready' ? turn.live() : chat
+    const where = chat === 'ready' || typeof chat === 'object' ? turn.live() : chat
     // A person's turn here carries it now: that turn says whether the chat took it.
     const carried = item.state === 'carry' && item.turn !== undefined
     if (carried && this.carrying.has(turn.key)) return
@@ -579,10 +582,18 @@ export class AgentCodeReturns {
       return
     }
     if (where === 'later') return
+    const recipient = typeof chat === 'object' ? chat.current : item.sourceSessionId
+    const sessions = typeof chat === 'object' ? [...(recipient ? [recipient] : []), ...chat.history] : [item.sourceSessionId]
+    // Keep the dispatch and batch identity bound to the original chat. Reconcile uncertain sends against each
+    // possible successor before reissuing anything, even if the person has already switched again.
+    const holds = async (requestId: string) => {
+      for (const id of sessions) if (await this.options.holds(id, requestId)) return true
+      return false
+    }
     if (carried) {
       // Claimed by a person's turn before a restart or an answer that never came: the Agent has it only if the chat
       // holds that very message; otherwise it waits for the next turn again.
-      const taken = await this.options.holds(item.sourceSessionId, item.turn!)
+      const taken = await holds(item.turn!)
       await turn.carry(item.turn!, taken ? 'taken' : 'back')
       return
     }
@@ -590,7 +601,7 @@ export class AgentCodeReturns {
     const { requestId } = turn
     if (item.state === 'sending') {
       // On its way before a restart or an answer that never came: the chat's own record says whether it arrived.
-      if (await this.options.holds(item.sourceSessionId, requestId)) await turn.move(['sending'], 'sent')
+      if (await holds(requestId)) await turn.move(['sending'], 'sent')
       else await turn.move(['sending'], 'pending')
       return
     }
@@ -599,20 +610,24 @@ export class AgentCodeReturns {
       return
     }
     if (turn.batchId && handoffs.batchWaiting(turn.batchId)) return
-    if (!(await this.options.idle(item.sourceSessionId))) return
-    if (handoffs.sentWithinHour(item.sourceSessionId) >= MAX_RESULT_TURNS_PER_HOUR) {
+    if (!recipient || !(await this.options.idle(recipient))) {
+      if (recipient !== item.sourceSessionId) await turn.move(['pending'], 'carry')
+      return
+    }
+    if (sessions.reduce((count, id) => count + handoffs.sentWithinHour(id), 0) >= MAX_RESULT_TURNS_PER_HOUR) {
       await turn.move(['pending'], 'carry', 'hourly-limit')
       return
     }
+    const routed = recipient === item.sourceSessionId ? item : { ...item, sourceSessionId: recipient }
     try {
-      await this.options.authorize(item)
+      await this.options.authorize(routed)
     } catch (error) {
       this.options.log(`交接 ${item.id} 的${turn.what}不能在无人值守时交给 Agent，留到下一次对话：${errorCode(error)}`)
       await turn.move(['pending'], 'carry', 'unattended')
       return
     }
     const prompt = turn.prompt()
-    if (prompt === undefined || (turn.batchId && (await this.options.holds(item.sourceSessionId, requestId)))) {
+    if (prompt === undefined || (turn.batchId && (await holds(requestId)))) {
       // A late result must never be marked delivered on the strength of a previous group's receipt.
       await turn.move(['pending'], 'carry', 'refused')
       return
@@ -621,10 +636,11 @@ export class AgentCodeReturns {
     this.inFlight.add(turn.key)
     const live = () => {
       const destination = this.options.chat(item.agentId, item.sourceSessionId)
-      return destination === 'ready' ? turn.live(true) : destination
+      if (destination === 'gone' || destination === 'later') return destination
+      return (destination === 'ready' ? item.sourceSessionId : destination.current) === recipient ? turn.live(true) : 'later'
     }
     try {
-      const sent = await this.options.send(item, { requestId, prompt, live })
+      const sent = await this.options.send(routed, { requestId, prompt, live })
       await turn.move(['sending'], sent === 'later' ? 'pending' : sent, sent === 'dropped' ? 'gone' : undefined)
     } catch (error) {
       if (!(error instanceof AppError) || error.status >= 500 || error.status === 408) {

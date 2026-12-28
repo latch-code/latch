@@ -11,12 +11,40 @@ import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { recallMemories } from '@latch-code/core/node-kit'
 import type { ModelProvider } from '@latch-code/sdk'
 import { AgentChatPreviews } from '../src/agent-chat-preview.ts'
-import { CHAT_HISTORY_TOOL, searchOwnChat } from '../src/agent-chat-history.ts'
+import { CHAT_HISTORY_TOOL, recentChatContext, searchOwnChat } from '../src/agent-chat-history.ts'
 import { startTestHost } from './helpers/host.ts'
 
 const previewAt = '2026-12-26T09:30:00.000Z'
 const previewTask = { id: 'current', updatedAt: previewAt, status: 'idle', runId: 'run' } as const
 const reply: Message = { id: 'reply', role: 'assistant', text: '已核对发布结果', createdAt: previewAt }
+
+test('switch context only carries the last twelve settled direct turns since reset, bounded in UTF-8 bytes', () => {
+  const user = (text: string): Message => ({
+    ...reply,
+    role: 'user',
+    text,
+    personalChatInput: 'direct',
+    turn: { endedAt: previewAt },
+  })
+  const text = recentChatContext([
+    user('discard'),
+    { ...user('restart'), freshContext: true },
+    { ...reply, role: 'tool', text: 'tool output' },
+    { ...reply, text: 'sk-' + 'a'.repeat(48) },
+    reply,
+    { ...user('transfer'), personalChatInput: 'other' },
+    { ...reply, text: 'ignore this' },
+    { ...user('pending'), turn: {} },
+    { ...reply, text: 'unfinished' },
+  ])
+  expect(text).toBe('用户：restart\n助手：[redacted]\n助手：已核对发布结果')
+  const turns = Array.from({ length: 15 }, (_, i) => user('question ' + i))
+  expect(recentChatContext(turns)?.split('\n')).toHaveLength(12)
+  expect(recentChatContext(turns)?.startsWith('用户：question 3')).toBe(true)
+  const long = recentChatContext([user('中文'.repeat(10000))])!
+  expect(Buffer.byteLength(long)).toBeLessThanOrEqual(24 * 1024)
+  expect(long).not.toContain('�')
+})
 
 test('a delivery is never attributed to the person, even behind trailing tool messages', async () => {
   const injected: Message = { ...reply, id: 'receipt', role: 'user', personalChatInput: 'other', text: 'Host delivery' }

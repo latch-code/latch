@@ -539,13 +539,15 @@ describe('skill feedback in the open chat', () => {
     messages: [{ id: use.messageId, role: 'user', turnId: use.runId, turn: { endedAt: use.at } }],
   } as unknown as TaskDetail
   let placement: ReturnType<typeof useTopicLearning>
-  function Chat({ active, inWindow }: { active: boolean; inWindow: boolean }) {
+  function Chat({ active, inWindow, previous }: { active: boolean; inWindow: boolean; previous?: string }) {
     placement = useTopicLearning(
       {
         snapshot: {
           device: { id: deviceId, dataScope: 'all', scopes: ['view', 'run'] },
           customAgents: [{ id: agent, revision: 1, hasSkillUses: active }],
-          agentChats: { [agent]: { state: 'ready', sessionId: use.sessionId } },
+          agentChats: {
+            [agent]: previous ? { state: 'empty', history: [{ sessionId: previous }] } : { state: 'ready', sessionId: use.sessionId },
+          },
           catalog: { features: { singleAgentChat: true } },
         },
         access: { scopes: new Set(['view', 'run']) },
@@ -558,6 +560,18 @@ describe('skill feedback in the open chat', () => {
     return placement?.([{ key }]).get(key) ?? null
   }
   const chat = (active = true, inWindow = true) => renderAtHost(createElement(Chat, { active, inWindow }))
+
+  it('rates a retired chat only while the Host still names that segment in this Agent’s history', async () => {
+    bindAllAuthorities('retired-chat')
+    api.mockResolvedValue({ uses: [use] })
+    const retired = (previous: string) => renderAtHost(createElement(Chat, { active: true, inWindow: true, previous }))
+    await retired(use.sessionId)
+    expect(container.textContent).toContain(use.name)
+    expect(api.mock.calls[0]?.[0]).toBe(`custom-agents/${agent}/learning?session=${use.sessionId}`)
+    await retired('another-session')
+    expect(container.textContent).not.toContain(use.name)
+    expect(api).toHaveBeenCalledOnce()
+  })
 
   it('keeps placement stable and never revives uses after the last skill is deleted', async () => {
     bindAllAuthorities('test-chat')

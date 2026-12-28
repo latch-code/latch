@@ -632,6 +632,8 @@ export interface Bridge {
    * it, and not while the session runs. `false`: nothing was started (already running, at the limit, or failed).
    */
   warm?(sessionId: string): Promise<boolean>
+  /** Release an idle process after its personal chat became read-only. Never interrupt running work. */
+  releaseIdle?(sessionId: string): Promise<void>
   /**
    * Optional, with `Subagent.stoppable`. Stops one subagent's current work, named by its row's message ID, and answers its
    * open requests as cancelled; the session's turn goes on. Resolves once the stop is sent, not once it took effect: the

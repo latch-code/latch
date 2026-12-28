@@ -516,8 +516,7 @@ public enum PhoneAgents {
         return modes.isEmpty || modes.contains(wanted) ? wanted : modes[0]
     }
     /**
-     * A new topic's start request: the Agent, then what was picked for this session. The Harness is always the Agent's own:
-     * the Host refuses another (`agent-harness-fixed`).
+     * Starts use the Agent's saved Harness. A cross-store change must be confirmed in settings before the next start.
      */
     public static func fields(_ catalog: NativeJSON, agent: NativeJSON, choice: PhoneStartChoice, prompt: String) throws -> [String: NativeJSON] {
         guard PhoneAgentDestination(agent) == .local else { throw NativeFailure.forbidden }
@@ -673,7 +672,11 @@ public enum PhonePending {
         if PhoneDispatchReview.isAnswer(write) { return "分工决定结果待确认" }
         if let teamControl = PhoneTeamControl(write) { return teamControl.pendingWords }
         if PhoneAgentMentions.owner(of: write) != nil { return "协作发送结果未知" }
-        if let fields = try? NativeJSON.decode(write.body), fields.object["canConsultAgents"] != nil || fields.object["useOwnPermissionsForConsultations"] != nil { return "协作设置待确认" }
+        if let fields = try? NativeJSON.decode(write.body) {
+            if fields["switchHarness"].bool { return "切换运行方式的结果待确认" }
+            if fields["clearCarryContext"].bool { return "清空上下文的结果待确认" }
+            if fields.object["canConsultAgents"] != nil || fields.object["useOwnPermissionsForConsultations"] != nil { return "协作设置待确认" }
+        }
         if let action = PhoneQueueControl(write) { return action.pendingWords }
         if let words = PhoneHistory.pendingWords(write) { return words }
         switch kind(write) {

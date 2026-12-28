@@ -360,6 +360,11 @@ struct ConversationView: View {
             LazyVStack(alignment: .leading, spacing: 20) {
                 if let next = nextPage {
                     EarlierMessagesRow(count: next.before, session: id)
+                } else if let frame, hasContent, PhoneAgentChat.isCurrent(model.snapshot, task: summary) {
+                    let segments = PhoneAgentChat.history(model.snapshot, owner: frame.owner)
+                    if !segments.isEmpty {
+                        AgentChatHistory(owner: frame.owner, segments: segments, open: frame.openTopic)
+                    }
                 }
                 if !model.workItemsShown, model.tab == .code, let itemId = summary["itemId"].string, let item = model.workItem(itemId) {
                     Button {

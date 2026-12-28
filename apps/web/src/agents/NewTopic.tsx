@@ -45,12 +45,17 @@ import {
   withAgentDefaultChoice,
   type AgentDraft,
 } from './model.ts'
+import { useExecutionWrites } from './useExecutionWrites.ts'
+import { WriteNotice } from './AgentForm.tsx'
 import { CarryResults } from './CarryResults.tsx'
 import { carriedText } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
 const COPY = defineCopy(
   {
+    clear: '清空上下文',
+    clearHint: '下一条消息将带上近期对话',
+    clearing: '正在确认运行设置…',
     carry: '带入上次成果…',
     noPrevious: '还没有之前的聊天',
     inProject: '在项目里做',
@@ -74,6 +79,9 @@ const COPY = defineCopy(
     removeProject: '不在这个项目里做',
   },
   {
+    clear: 'Clear context',
+    clearHint: 'Your next message will include recent conversation',
+    clearing: 'Checking execution settings…',
     carry: 'Bring in previous results…',
     noPrevious: 'No earlier chats yet',
     inProject: 'Work in a project',
@@ -260,7 +268,9 @@ export function NewTopic({
   const reason = delegation.reasonFor(owner)
   const chat = personalChat(snapshot, owner)
   const refused = delegation.refusedFor(owner)
-  const locked = sending || pending !== null
+  const execution = useExecutionWrites(shell, owner)
+  const switching = execution.saving || execution.held
+  const locked = sending || pending !== null || switching
   const attachable = catalog?.features?.attachments === true && access.scopes.has('run')
   const attachments = useAttachments({
     enabled: attachable,
@@ -283,6 +293,21 @@ export function NewTopic({
     if (!sessionId || !mounted.current) return
     if (showing ? showing(route.current) : newTopicShowing(route.current, owner)) shell.choose(sessionId)
   }
+  // Another device may already have sent the first message on the new Harness. Keep a local draft or pending send intact.
+  useEffect(() => {
+    if (
+      showing
+      || locked
+      || offline
+      || draft
+      || attachments.items.length
+      || shell.profileShown
+      || chat?.state !== 'ready'
+      || !chat.history?.length
+    )
+      return
+    if (newTopicShowing(shell.route, owner)) shell.choose(chat.sessionId)
+  }, [showing, locked, offline, draft, attachments.items.length, shell, chat, owner])
   // Back online with this Agent's first message unconfirmed: the same request goes once, and the Host answers it from
   // the chat it recorded if it took the first.
   const wasOffline = useRef(offline)
@@ -300,22 +325,24 @@ export function NewTopic({
   const place = general ? undefined : catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const sessions = agentSessions(snapshot.tasks, owner)
   const available = agent?.available === true
-  const canStart = chat?.state === 'empty' && !offline && available && harness !== undefined && access.scopes.has('run')
-  const blockReason = offline
-    ? (unreachable ?? CONNECTION_COPY.offline)
-    : !access.scopes.has('run')
-      ? COPY.cannotRun
-      : catalog.features?.singleAgentChat !== true
-        ? AGENT_SPACE_COPY.updateChat
-        : !chat || chat.state === 'starting'
-          ? COPY.confirming
-          : chat.state === 'ready'
-            ? COPY.continue
-            : !available
-              ? (agent?.unavailableReason ?? COPY.cannotStart)
-              : !harness
-                ? COPY.cannotStart
-                : undefined
+  const canStart = chat?.state === 'empty' && !switching && !offline && available && harness !== undefined && access.scopes.has('run')
+  const blockReason = switching
+    ? COPY.clearing
+    : offline
+      ? (unreachable ?? CONNECTION_COPY.offline)
+      : !access.scopes.has('run')
+        ? COPY.cannotRun
+        : catalog.features?.singleAgentChat !== true
+          ? AGENT_SPACE_COPY.updateChat
+          : !chat || chat.state === 'starting'
+            ? COPY.confirming
+            : chat.state === 'ready'
+              ? COPY.continue
+              : !available
+                ? (agent?.unavailableReason ?? COPY.cannotStart)
+                : !harness
+                  ? COPY.cannotStart
+                  : undefined
   const canAutoTeam =
     supportsAutoTeam(catalog, harness)
     && snapshot.device.dataScope === 'all'
@@ -468,6 +495,30 @@ export function NewTopic({
   return (
     <div className="agent-delegate">
       {lead}
+      {chat?.state === 'empty' && chat.carryContextFrom && agent && access.scopes.has('run') && (
+        <div className="agent-carry-context">
+          <span>{COPY.clearHint}</span>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={locked || offline || execution.storageBlocked}
+            onClick={() => void execution.submit({ baseRevision: agent.revision, clearCarryContext: true })}>
+            {COPY.clear}
+          </Button>
+        </div>
+      )}
+      {!shell.profileShown && (execution.held || !!chat?.history?.length) && (
+        <WriteNotice
+          state={execution.state}
+          stacked
+          onRetry={() => void execution.retry()}
+          onAbandon={() => void execution.abandonPending()}
+          onReload={() => {
+            execution.clear()
+            void shell.refresh()
+          }}
+        />
+      )}
       {continueChat}
       {(!ready || draft.trim() || attachments.items.length > 0) && (
         <Composer

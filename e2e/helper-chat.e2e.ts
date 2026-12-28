@@ -1,5 +1,5 @@
 import { chromium, type BrowserContext, type Page } from '@playwright/test'
-import { mkdir, mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -9,7 +9,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, tooltipText } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable, settleShell, tooltipText } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -769,7 +769,10 @@ it('does not restore a revoked creation or clear a newer request when its old re
     const ids: string[] = []
     await page.route('**/link/api/custom-agents', async route => {
       if (route.request().method() !== 'POST') return route.continue()
-      ids.push((route.request().postDataJSON() as { requestId: string }).requestId)
+      const body: unknown = route.request().postDataJSON()
+      if (!body || typeof body !== 'object' || !('requestId' in body) || typeof body.requestId !== 'string')
+        throw new Error('Missing request ID')
+      ids.push(body.requestId)
       if (ids.length > 1) return route.continue()
       const response = await route.fetch()
       expect(response.ok()).toBe(true)
@@ -1481,7 +1484,7 @@ it('creates a helper in one step with default capabilities, talks to it as a per
     await page.locator('.topbar').getByRole('button', { name: '晨报 的资料', exact: true }).click()
     const panel = page.getByRole('region', { name: '晨报 的资料', exact: true })
     await panel.getByRole('button', { name: '设置', exact: true }).click()
-    await panel.getByText('由 Latch 内置 运行').waitFor()
+    await panel.getByRole('button', { name: /^由谁运行.*Latch 内置/u }).waitFor()
     const consult = panel.getByRole('switch', { name: '允许主动联系其他 Agent', exact: true })
     expect(await consult.getAttribute('aria-checked')).toBe('true')
     const webSearch = panel.getByRole('switch', { name: '允许使用 Latch 联网搜索与读取网页', exact: true })
@@ -1577,7 +1580,7 @@ it('creates a helper in one step with default capabilities, talks to it as a per
       beforeCommand + 1,
     )
 
-    // The Host keeps the Harness: a change of it is refused, in words, with nothing changed.
+    // A stale client cannot change the Harness without explicitly confirming the switch.
     const moved = await owner.request(`custom-agents/${scribe.id}`, {
       method: 'PATCH',
       body: { requestId: crypto.randomUUID(), baseRevision: scribe.revision, harnessId: 'standard' },
@@ -1689,6 +1692,164 @@ it('creates a helper in one step with default capabilities, talks to it as a per
     await stateShots('topic-failed')
   } finally {
     for (const context of contexts) await context.close().catch(() => undefined)
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('switches a personal Agent across Harnesses with a confirmed, retryable change and one continuous chat', async () => {
+  const host = await startTestHost({ plugins: [fixture], hostName: '测试电脑' })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const log = join(host.root, 'switch-acp.log')
+    const queue = join(host.root, 'switch-replies.json')
+    await writeFile(queue, JSON.stringify(['周四发布，我会按一页整理。']))
+    await owner.confirmedJson('agents', {
+      method: 'POST',
+      body: {
+        id: 'fake-agent',
+        name: 'Fake Agent',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: { FAKE_ACP_LOG: log, FAKE_ACP_REPLY_QUEUE: queue },
+      },
+    })
+    const agent = await createPeer(owner, '发布助手', '整理发布决定')
+    await owner.json(`custom-agents/${agent.id}/memories`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), content: '摘要控制在一页以内', pinned: true },
+    })
+    await owner.json('automations', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        customAgentId: agent.id,
+        name: '每周检查',
+        prompt: '整理本周计划',
+        schedule: { kind: 'weekly', day: (new Date().getDay() + 2) % 7, time: '09:00' },
+        notify: false,
+        enabled: true,
+      },
+    })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(12_000)
+    await fullScopeBrowser(page, host, owner, '运行方式验收')
+    await place(page, '我的 Agent').click()
+    await page.locator(`button[data-agent-id="${agent.id}"]`).filter({ visible: true }).first().click()
+    const input = page.getByRole('textbox', { name: '给发布助手发消息', exact: true })
+    await input.fill('这个版本定在周四发布。')
+    await input.press('ControlOrMeta+Enter')
+    const transcript = page.getByLabel('会话记录', { exact: true })
+    await transcript.getByText('好的，我来整理。', { exact: true }).waitFor()
+    const snapshot = () => owner.json<AppSnapshot>('snapshot')
+    const first = (await snapshot()).tasks.find(task => task.agent?.customAgentId === agent.id)!
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${first.id}`)).summary.status).toBe('idle')
+    const panel = page.getByRole('region', { name: '发布助手 的资料', exact: true })
+    const settings = async (target: string) => {
+      await page.locator('.topbar').getByRole('button', { name: '发布助手 的资料', exact: true }).filter({ visible: true }).first().click()
+      await panel.getByRole('button', { name: '设置', exact: true }).click()
+      await panel.getByRole('button', { name: /^由谁运行/u }).click()
+      await modelChoice(page, target).click()
+    }
+    const card = panel.locator('.agent-harness-switch')
+    const confirm = card.getByRole('button', { name: '确认切换', exact: true })
+    const directory = 'test-results/agent-harness-switch'
+    await mkdir(directory, { recursive: true })
+    const divider = page.getByRole('separator', { name: /已从 Latch 内置 切换至 Fake Agent/u }).filter({ visible: true })
+    const capture = async (scene: 'confirm' | 'chat') => {
+      for (const [width, height, viewport] of [
+        [390, 844, 'phone'],
+        [768, 1024, 'tablet'],
+        [1440, 900, 'desktop'],
+      ] as const) {
+        await page.setViewportSize({ width, height })
+        await page.locator(`.app-shell[data-viewport="${viewport}"]`).waitFor()
+        await settleShell(page)
+        if (scene === 'confirm') {
+          await card.evaluate(element => element.scrollIntoView({ block: 'center' }))
+          await reachable(confirm)
+        } else await divider.scrollIntoViewIfNeeded()
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          await motionEnded(page)
+          await noHorizontalOverflow(page, scene === 'confirm' ? card : transcript)
+          await page.screenshot({ path: `${directory}/${scene}-${width}-${colorScheme}.png`, animations: 'disabled' })
+        }
+      }
+    }
+    const observer = await browser.newPage({ locale: 'zh-CN', reducedMotion: 'reduce' })
+    observer.setDefaultTimeout(12_000)
+    await fullScopeBrowser(observer, host, owner, '另一台设备')
+    await place(observer, '我的 Agent').click()
+    await observer.locator(`button[data-agent-id="${agent.id}"]`).filter({ visible: true }).first().click()
+    const observing = observer.getByLabel('会话记录', { exact: true })
+    await observing.getByText('好的，我来整理。', { exact: true }).waitFor()
+    await page.bringToFront()
+    await settings('Fake Agent')
+    await card.getByText(/每周检查/u).waitFor()
+    await card.getByText(/近期对话/u).waitFor()
+    await card.getByText(/电脑账户/u).waitFor()
+    await card.getByRole('button', { name: '取消', exact: true }).click()
+    expect((await snapshot()).agentChats?.[agent.id]).toMatchObject({ state: 'ready', sessionId: first.id })
+    await panel.getByRole('button', { name: /^由谁运行/u }).click()
+    await modelChoice(page, 'Fake Agent').click()
+    await capture('confirm')
+
+    // Drop the successful response. The same request must recover the receipt even after a snapshot exposes the new slot.
+    const ids: string[] = []
+    const path = `**/link/api/custom-agents/${agent.id}`
+    await page.route(path, async route => {
+      if (route.request().method() !== 'PATCH') return route.continue()
+      const body: unknown = route.request().postDataJSON()
+      if (!body || typeof body !== 'object' || !('requestId' in body) || typeof body.requestId !== 'string')
+        throw new Error('Missing request ID')
+      ids.push(body.requestId)
+      if (ids.length !== 1) return route.continue()
+      const response = await route.fetch()
+      expect(response.status()).toBe(200)
+      await route.abort('failed')
+    })
+    await confirm.click()
+    await panel.getByRole('button', { name: '重试同一请求', exact: true }).click()
+    await input.waitFor()
+    expect(ids).toEqual([expect.any(String), ids[0]])
+    await page.unroute(path)
+    const current = await snapshot()
+    expect(current.agentChats?.[agent.id]).toMatchObject({ state: 'empty', history: [{ sessionId: first.id }], carryContextFrom: first.id })
+    expect(current.automations?.find(item => item.customAgentId === agent.id)?.enabled).toBe(true)
+    await divider.waitFor()
+    await page.locator('.agent-chat-body').getByText('这个版本定在周四发布。', { exact: true }).waitFor()
+    expect(await page.locator('.agent-opening').count()).toBe(0)
+    await observer.getByRole('textbox', { name: '给发布助手发消息', exact: true }).waitFor()
+    await input.fill('按这个日期写一页摘要。')
+    await input.press('ControlOrMeta+Enter')
+    await transcript.getByText('周四发布，我会按一页整理。', { exact: true }).waitFor()
+    await transcript.getByText('这个版本定在周四发布。', { exact: true }).waitFor()
+    expect(await divider.count()).toBe(1)
+    const line = (await readFile(log, 'utf8')).split('\n').find(row => row.includes('prompt-blocks'))
+    for (const fact of ['发布助手', '摘要控制在一页以内', '这个版本定在周四发布。', '好的，我来整理。']) expect(line).toContain(fact)
+    await observing.getByText('周四发布，我会按一页整理。', { exact: true }).waitFor()
+    await observing.getByText('这个版本定在周四发布。', { exact: true }).waitFor()
+    await observer.close()
+    await capture('chat')
+    const second = (await snapshot()).tasks.find(task => task.agent?.customAgentId === agent.id && task.harnessId === 'fake-agent')!
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${second.id}`)).summary.status).toBe('idle')
+    await settings('Latch 内置')
+    await confirm.click()
+    await input.waitFor()
+    const clear = page.locator('.agent-carry-context').getByRole('button', { name: '清空上下文', exact: true })
+    await clear.click()
+    await clear.waitFor({ state: 'detached' })
+    const empty = (await snapshot()).agentChats?.[agent.id]
+    expect(empty).toMatchObject({ state: 'empty', history: [{ sessionId: first.id }, { sessionId: second.id }] })
+    expect(empty).not.toHaveProperty('carryContextFrom')
+    await page.locator('.agent-chat-body').getByText('周四发布，我会按一页整理。', { exact: true }).waitFor()
+    await page.getByRole('button', { name: '加载更早的消息', exact: true }).click()
+    await divider.waitFor()
+  } finally {
     await browser.close()
     await host.close()
   }

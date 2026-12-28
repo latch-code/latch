@@ -8,6 +8,8 @@ sources:
   - apps/host/src/agent-dispatch.ts
   - apps/host/src/agent-batches.ts
   - apps/host/src/agent-chat-preview.ts
+  - apps/host/src/agent-chat-history.ts
+  - apps/host/src/agent-plans.ts
   - apps/host/src/agent-code-returns.ts
   - apps/host/src/automations.ts
   - apps/host/src/unattended-runs.ts
@@ -45,12 +47,20 @@ sources:
 
 ### 定义、迁移、家目录与基础能力
 
-- **无内置默认 Agent 与旧「通用」升级。** 新数据目录没有任何预置 Agent，客户端只渲染 Host 下发的 `customAgents` 与 `generalAgent`，不伪造或代发 `general`。旧版遗留的「通用」仅在含指令、记忆、提议、聊天、家目录或被定时/插件话题引用时，于启动时幂等升级为 ID `general` 的普通 Agent（不占 `MAX_AGENTS = 64` 上限，可正常编辑与先审计后删除；旧无主定时补记 `customAgentId: 'general'`，新建定时必选 Agent 否则 400 `automation-agent-required`）；空记录直接丢弃。缺失目标 Agent 时交互路由答 404 `agent-not-found`（旁问答 409 `side-question-target-unavailable`），绝不回退替身。升级后 Harness 固定（409 `agent-harness-fixed`，仅允许同预设且共用会话存储的可用账号间切换）。
+- **无内置默认 Agent 与旧「通用」升级。** 新数据目录没有任何预置 Agent，客户端只渲染 Host 下发的 `customAgents` 与 `generalAgent`，不伪造或代发 `general`。旧版遗留的「通用」仅在含指令、记忆、提议、聊天、家目录或被定时/插件话题引用时，于启动时幂等升级为 ID `general` 的普通 Agent（不占 `MAX_AGENTS = 64` 上限，可正常编辑与先审计后删除；旧无主定时补记 `customAgentId: 'general'`，新建定时必选 Agent 否则 400 `automation-agent-required`）；空记录直接丢弃。缺失目标 Agent 时交互路由答 404 `agent-not-found`（旁问答 409 `side-question-target-unavailable`），绝不回退替身。升级后的「通用」也能切换运行方式，仍在本机家目录工作。
 - **唯一聊天与内置权限档位。** 每位 Agent 的 1:1 主聊天槽只由 Host 持久决定与换下（`agent.chat.retired` / `restored`），拒绝客户端传会话 ID 预热或附带 `config`（400 `config-unsupported`）。内置 Standard 的新聊天档位在保存与启动、续聊、追加、排队派发时均核对设备是否持有该档代答的审批 scope；定时、插件触发与事件叫醒最高收敛为「先问你」（显式「只看不改」照常生效）。
 - **主聊天预览。** 仅在当前设备可查看 Agent 且正文窗口已打开时取最近一条可展示的用户消息或助手回复。兼容没有来源标记的旧消息。标记为 `personalChatInput: other` 时排除自动交回和其他转交，仅保留可核对的会话引用。完整引用只取标题，放在方括号中脱敏并截断，不读取引用目标。按会话、轮次、状态、结局和更新时间复用摘要，同一运行的流式更新共用一次读取。结算时即使时间戳没变也重新读取，迟到的旧读取不能覆盖新摘要。
 - **提议通道与外部记忆分层。** 技能服务以 Host 自身 Node 绝对路径、空环境运行；提议目录 `0700`、文件 `0600`（`O_NOFOLLOW` 仅读单链接普通文件至打开时大小），逐行经 strict zod 与 `containsSecret` 校验，归属只认 Host 记录。凡 ACP 宽判外部调用（`fetch`/`search`/`execute`/`think`/`other`、子 Agent、会话目录外读写）、插件 Harness、带 `automationId` 会话或本轮已标 `outsideContent` 后产生的记忆提议及导入记忆，一律归为外部资料而非用户原话；人手写「记住…」永不标外部。
 - **家目录与 `latch-home` 安全删除。** 家目录（`helpers/<Agent ID>`，macOS `general` 为 `~/.latch/agent-homes/general`）仅由分配器在首次开始、人类回合或定时运行时以 `0700` 非递归创建并经 `O_NOFOLLOW` 核验空目录属主；读取、预热、工具与终端绝不建目录，已删 Agent 返回 409 `agent-deleted`。删除家目录前**必须先写成 `agent.folder.removing` 审计**（写不进则保留目录），并核对计数、`dev:ino`、`0700`、非链接且位于 `helpers/` 下，由 `latch-home` 不跟随链接、拒跨挂载永久删除；导出家目录需本机主进程签名并先写 `agent.folder.exporting`，写出不含记忆与秘密的不压缩 zip。
 - **头像、专属技能、导入导出与工作电脑。** 头像交空环境限时限内存一次性子进程按魔数重编码剥离元数据，`GET` 仅响应在用哈希并附 `sandbox` CSP 与 `nosniff`。专属技能随定义保存并计入 `definitionHash`，更新会改变无人值守授权基准。概览不返回技能正文。可选 `workComputer`（目标 Host 指纹 + 助手 ID）仅限本机 `host.sock` + `run` + `all` 修改，绑定后原 Host 暂停本地定时并拒绝新启动与续聊（仅保留已收请求回执核对），且禁止开启本机能力（400 `agent-work-computer-local`）。
+
+### 更换 Harness 与模型
+
+- **同一位 Agent。** `catalog.features.agentHarnessSwitch` 可用时，使用 `PATCH /custom-agents/:id` 和当前 `baseRevision`、`requestId`、目标 `harnessId`、`switchHarness: true` 一次提交模型、会话模式和起始选项。Host 核对 `view`、`run`、完整数据范围、目标就绪、接收指令的能力和命令绑定。外部命令未确认时只有执行电脑桌面端可走本机确认。不能切向插件临时入口或替工作在另一台电脑的 Agent 切换。模型、思考和同预设共用会话存储的就绪账号沿用原设置路径，空闲时尝试同步当前聊天。未确认的跨存储修改和绕过设置在任务里更换 Harness 仍返回 `agent-harness-fixed`。
+- **换槽。** 正在首发、运行、待审批、排队或执行结果待核对时拒绝切换。Host 在同一次 Agent 写入中先审计 `agent.chat.retired`（`harness-changed`）和 `agent.changed`，再发布新定义和空槽，随后回收原空闲进程。旧消息留在原驱动，每段按原会话 ID 只读查询，原请求重试仍拿原回执。`history` 按时间保留最近六段，连续切换但未发消息只更新最后的目标。在首发被明确拒绝时恢复待衔接状态。姓名、家目录、长期记忆、专属技能和采用记录随 Agent ID 保留。
+- **上下文。** Host 在首条请求持有新槽时核对 `carryContextFrom` 指向当前 Agent 最近换下的一段。只截取上次清空之后、本人直接发起且已结算的最近 12 轮用户和助手文本，先脱敏再限制到 24 KiB。源已删除或已清空就跳过。工具、推理、附件与账号续接前缀不参与。摘录一律当作外部资料，只在新会话首轮送入内置指令或外部 `material` 段，另行传入当前人格和记忆。空槽时以 `clearCarryContext: true` 清除待衔接标记，不删历史或长期记忆。收到首条消息后沿用 `freshContext`。
+- **权限与定时。** 跨存储不继承旧模型和权限选项。内置默认先问你，显式放宽仍查对应 scope。外部按目标的询问档或最严已知档起步。切到不能限制纯文字的外部 Harness 时，按自身权限接单须再次明确选择。定时重算授权基准，清除不兼容的模型覆盖，原来关闭的保持关闭。超出后台等级上限的定时暂停并标明 `level-over`。
+- **其他会话。** 无单独指定运行方式的聊天室成员下次回应时换用新支线，从上次已读位置续接。插件和 GitHub 唤醒不复用不同 Harness 的旧话题。先前派出的代码结果按主聊天历史核对，交给空闲的新主聊天或随下一次人的消息带回。已开启的项目统筹仍需在项目设置里开启新一期。
 
 ### 人格、共享画像与记忆
 
@@ -64,7 +74,7 @@ sources:
 - **Agent 专属技能。** 人在设置里填写适用时机和步骤，也可从 Markdown 导入正文。Agent 用 `propose_skill` 提议新增或按同名（忽略大小写）更新。网页显示当前与提议的步骤、变化和外部来源，技能提议一律单独审阅。保存时 Host 再核对同名技能在提议时的内容和版本，拒绝覆盖冲突，检查 `PERSONAL_SKILL_LIMITS` 与凭据。提议记 `agent.memory.proposed` 的 `kind: 'skill'`，保存记 `agent.changed` 的 `via: 'proposal'`。确认后的技能保存在执行电脑。内置 Harness 在后续轮次取新定义，外部 Harness 见[专属技能同步](../harnesses/sessions-and-mapping.md#agent-专属技能)。导入不复制脚本、安装依赖或授予工具权限。
 - **版本与来源。** `agents/custom.json` 的 `ownSkills` 保存当前正文，`learning` 按 Agent 和技能 ID 保存版本来源、时间、此前两版和各版合计最近 32 次采用。既有技能从 V1 起算，缺失的来源和时间留空。改名、修改适用时机或步骤产生新版。采纳提议产生的版本保留提议来源和外部标记。删除技能清除该项历史，超出保留范围的采用连同评价和纠正原因一并移除。旧记录可省略纠正字段。新版将 Host 写入格式的 `revision` 提升至 6，防止旧版读取不兼容的记录。
 - **采用的证据。** 仅本人直接发起的个人固定主聊天回合可调用 `use_personal_skill`。Host 核对设备权限、聊天归属、正在运行的原消息、该技能在回合开始时的内容和版本。定时、代发、聊天室、导入和分叉不计入。Agent 用 `apply` 声明采用，按会话、轮次和技能去重。它能证明 Agent 在哪一轮声明用了哪一版，无法证明逐步执行或任务成功。注入、列出、读取技能和 `history` 查询均不计次。
-- **主聊天与技能记录。** Agent 摘要用 `learningRevision` 标示变化，有采用记录时带 `hasSkillUses: true`。此时网页才为当前主聊天请求 `GET /custom-agents/:id/learning?session=<sessionId>`。Host 只查学习记录，返回该聊天的采用标识、当时的名称与版本、时间、评价和 `hasCorrection` 标记。聊天不匹配时返回空列表。此请求不读取原会话，也不发送步骤和纠正原文。网页只在已加载的用户原消息、会话和轮次均匹配且回合已结束时展示。打开「技能记录」才用不带查询参数的同一路径读取各版正文、采用和纠正原因。持有 `view` 和完整数据范围的其他已配对设备也能查看。Host 只从该 Agent 可核对的本人直发原消息补取脱敏后最多 120 字的摘录，学习记录不另存问题。
+- **主聊天与技能记录。** Agent 摘要用 `learningRevision` 标示变化，有采用记录时带 `hasSkillUses: true`。此时网页才为当前主聊天或内联的历史段请求 `GET /custom-agents/:id/learning?session=<sessionId>`。Host 只查学习记录，返回该聊天的采用标识、当时的名称与版本、时间、评价和 `hasCorrection` 标记。不属于当前槽和最近六段的查询返回空列表。此请求不读取原会话，也不发送步骤和纠正原文。网页只在已加载的用户原消息、会话和轮次均匹配且回合已结束时展示。打开「技能记录」才用不带查询参数的同一路径读取各版正文、采用和纠正原因。持有 `view` 和完整数据范围的其他已配对设备也能查看。Host 只从该 Agent 可核对的本人直发原消息补取脱敏后最多 120 字的摘录，学习记录不另存问题。
 - **总览的技能摘要。** Host 声明 `agentLearningOverview` 时，已连接且持有 `view` 和完整数据范围的设备可读 `GET /custom-agents/learning-overview`。每位本机 Agent 只选当前版本最近更新或采用的一项，合并后按时间取前三位。未用过的新版没有采用时间和记录 ID。摘要保留名称、标识、来源类型、时间、版本、修订和计数。`changed` 只列与紧邻上版不同的字段名。两侧评价达到门槛时，`delta` 给出百分点差，`previous` 给出上版版本号、一次通过数和可比评价数。样本不足时，若上版末次和新版首次均有可比评价，`transition` 只给出这一对结果。不能跳过未评价或被排除的边界采用拼出一对。若能在当前主聊天中定位本版需要复核的纠正或尚未评价的采用，`focusUse` 只给出采用记录 ID 与类型。有复核建议时仅在本聊天本版最后保存的纠正与建议匹配时提供定位，否则在尚无前后比较时优先指向新版未评价的首次采用，再看最近一次采用。以上均为可选投影，不读原会话，不带会话或消息 ID、步骤、提议原文和纠正内容。响应禁止 HTTP 缓存，页面在当前授权范围内按本机名单和修订复用，非活动总览不发起读取。跳到资料页后才读取完整记录。
 - **人工反馈。** 评价和恢复均须 `view`、`run` 和完整数据范围。`POST /custom-agents/:id/learning/assess` 核对原回合已结束和采用记录的 `baseRevision`。只有「返工后通过」与「未通过」可附单行 `correction`，最多 160 字，拒绝空白、控制字符和已知凭据。省略该字段即移除已有原因，`assessment: null` 同时清除评价。评价不改变技能或定时授权。最新回合有原因，或资料页当前版的建议有同一主聊天的可回看纠正时，「起草改进请求」只把含技能名与版本的请求放入草稿，由人发送。新步骤仍须人审阅保存。
 - **Agent 能看到什么。** `apply` 和 `history` 返回该技能各版来源、变动字段、统计及最近 8 次采用的标识、时间和评价，均不带原问题或技能正文。当前版本至少有三次可比评价时，工具和界面按同一顺序判断是否建议复核。优先提示相邻两版一次通过率下降（`reviewReason: regression`），其次是本版至少两次未通过（`failure`）或至少两次返工后通过（`rework`）。有复核提示且本聊天最新的本版纠正与提示类别相符时，`apply` 另给出 `feedbackAvailable: true`。工具描述要求 Agent 查阅反馈，在交付前复核相关步骤并说明已验证和未确定的部分。提示不能证明 Agent 照做，也不改写技能或自动评分。只有显式调用 `history` 才能再取得同一主聊天、同一技能当前版本最近一次保存且仍保留的纠正原因 `latestCorrection`，按修改顺序选取，附原消息标识。它标为 `evidenceOnly`，只作参考，不能授权操作。清除后再查询不会返回该条原因，已经送达的工具结果和模型上下文无法撤回。

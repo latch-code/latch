@@ -183,6 +183,31 @@ test('lists receive-only topics privately by latest accepted inbound, including 
   expect((await reader.json<AppSnapshot>('snapshot')).pluginTopics?.map(row => row.sessionId)).toEqual([next.sessionId])
 }, 30_000)
 
+test('the next plugin event after a Harness switch opens a new topic and keeps prior receipts', async () => {
+  const { host, bridge } = await setup()
+  const { owner, agent } = await agentOf(host)
+  const harnessId = 'incoming-acp'
+  await owner.confirmedJson('agents', {
+    body: { id: harnessId, name: 'Fake ACP', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+  })
+  const inbound = (requestId: string) => bridge().trigger({ agentId: agent.id, threadKey: 'topic', requestId, prompt: requestId })
+  const first = await inbound('original-event')
+  await expect.poll(() => statusOf(owner, first.sessionId)).toBe('idle')
+  await owner.json(`custom-agents/${agent.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: agent.revision, harnessId, switchHarness: true },
+  })
+  const next = await inbound('new-event')
+  expect(next.created).toBe(true)
+  expect(next.sessionId).not.toBe(first.sessionId)
+  await expect.poll(() => statusOf(owner, next.sessionId), { timeout: 12_000 }).toBe('idle')
+  const detail = await owner.json<TaskDetail>(`tasks/${next.sessionId}`)
+  expect(detail.summary.harnessId).toBe(harnessId)
+  expect(detail.messages.filter(m => m.role === 'user')).toHaveLength(1)
+  expect((await inbound('original-event')).sessionId).toBe(first.sessionId)
+  expect((await inbound('next-event')).sessionId).toBe(next.sessionId)
+}, 30_000)
+
 test('an approval a triggered session raises expires as a schedule’s does', async () => {
   const { host, bridge, clock } = await setup()
   const { owner, agent } = await agentOf(host)

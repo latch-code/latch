@@ -606,6 +606,32 @@
     min-width: 0;
     padding-bottom: var(--sp-24);
   }
+  .agent-harness-switch {
+    display: grid;
+    gap: var(--sp-10);
+    min-width: 0;
+    padding: var(--sp-12) var(--sp-16);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--raised);
+    overflow-wrap: anywhere;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+  }
+  .agent-harness-switch ul {
+    display: grid;
+    gap: var(--sp-6);
+    margin: 0;
+    padding-inline-start: var(--sp-16);
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+    list-style: disc;
+  }
+  .agent-harness-switch .agent-form-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
   .agent-form-identity {
     display: grid;
     gap: var(--sp-12);
@@ -1163,6 +1189,26 @@
     min-height: 0;
     padding: var(--sp-24) var(--gutter);
     overflow-y: auto;
+  }
+  .agent-chat-body.has-past {
+    display: block;
+    padding: 0;
+    overflow-anchor: none;
+    overscroll-behavior: contain;
+  }
+  .agent-runtime-divider {
+    margin-block: var(--sp-16);
+  }
+  .agent-carry-context {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--sp-6);
+    margin-block-end: var(--sp-8);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
   }
   .agent-chat-composer {
     width: 100%;

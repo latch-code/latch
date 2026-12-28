@@ -2588,6 +2588,19 @@ public actor NativeWorkspace {
         return NativeReadOffer(value: range, evidence: evidence)
     }
 
+    /** Detached, read-only pages above an Agent's live chat. They never replace or acknowledge its body stream. */
+    public func earlierAgentChat(owner: String, session: String, before: Int, following: String) async throws -> NativeMessageRange {
+        guard let instance, (1...9_999_999_999).contains(before),
+              PhoneAgentChat.history(metadata, owner: owner).contains(where: { $0.id == session }) else { throw NativeFailure.forbidden }
+        let current = epoch, access = accessEpoch
+        guard let lease = await verification.currentLease(), lease.valid, access == accessEpoch, epoch == current else { throw NativeFailure.expired }
+        let path = "/link/api/tasks/" + session + "?format=reader-v1&before=" + String(before)
+        let value = try await getJSON(path, body: true, on: installedTransport)
+        guard lease.valid, epoch == current, access == accessEpoch, self.instance == instance,
+              PhoneAgentChat.history(metadata, owner: owner).contains(where: { $0.id == session }) else { throw NativeFailure.expired }
+        return try NativeMessageRange(value, session: session, instance: instance, before: before, following: following)
+    }
+
     /** One field of one message, page by page, for a message the window sent clipped. Memory only and never acknowledged. */
     public func readTranscript(for reading: NativeBodyReading, index: Int, messageId: String, field: NativeTranscriptPage.Field,
                                part: Int, version: String?) async throws -> NativeReadOffer<NativeTranscriptPage> {

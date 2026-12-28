@@ -1978,6 +1978,66 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   })
 
+  it('switches the personal chat with a Swift request, preserves the old messages and clears the pending context once', async () => {
+    const host = await startTestHost()
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name: 'Switch', harnessId: 'standard', mode: 'agent', engineOptions: { mode: 'never' } },
+      })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), prompt: 'First turn', customAgentId: agent.id },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      await owner.confirmed('agents', {
+        method: 'POST',
+        body: { id: 'fake', name: 'Fake agent', command: process.execPath, args: [FAKE_ACP_AGENT] },
+      })
+      const { catalog } = await owner.json<AppSnapshot>('snapshot')
+      const result = await invoke({
+        operation: 'phoneHelperCreate',
+        catalog,
+        switches: [
+          { agent, target: 'fake' },
+          { agent, target: 'missing' },
+          { agent: { ...agent, workComputer: {} }, target: 'fake' },
+          { agent: { ...agent, id: 'general' }, target: 'fake' },
+        ],
+      })
+      expect(result.switches).toMatchObject([
+        { accepted: true, method: 'PATCH', held: true, body: { harnessId: 'fake', switchHarness: true, model: null } },
+        { accepted: false },
+        { accepted: false },
+        { accepted: true, path: '/link/api/custom-agents/general', held: true },
+      ])
+      const [{ body }] = result.switches as [{ body: Record<string, unknown> }]
+      expect(body.engineOptions).not.toEqual({ mode: 'never' })
+      const path = `custom-agents/${agent.id}`
+      const switched = await owner.json<CustomAgent>(path, { method: 'PATCH', body })
+      expect(switched).toMatchObject({ id: agent.id, harnessId: 'fake', revision: agent.revision + 1 })
+      expect(await owner.json(path, { method: 'PATCH', body })).toEqual(switched)
+      const pages = (snapshot: unknown) => invoke({ operation: 'phoneAgentPages', owner: agent.id, snapshot })
+      const snapshot = await owner.json<AppSnapshot>('snapshot')
+      const after = await pages(snapshot)
+      expect(after.segments).toEqual([sessionId])
+      expect(after.clear).toMatchObject({ baseRevision: switched.revision, clearCarryContext: true })
+      expect(await pages({ ...snapshot, tasks: [] })).toMatchObject({ segments: [], clear: null })
+      expect(await pages({ ...snapshot, device: { ...snapshot.device, dataScope: 'work' } })).toMatchObject({ segments: [], clear: null })
+      const blocked = await pages({
+        ...snapshot,
+        agentChats: { [agent.id]: { state: 'ready', sessionId } },
+        tasks: snapshot.tasks.map(task => ({ ...task, status: 'waiting-approval' })),
+      })
+      expect(blocked.switchBlocker).toContain('请等当前对话结束')
+      await owner.json(path, { method: 'PATCH', body: after.clear })
+      expect(await pages(await owner.json('snapshot'))).toMatchObject({ segments: [sessionId], clear: null })
+    } finally {
+      await host.close()
+    }
+  })
+
   it('keeps native Standard defaults and the current personal chat permission separate', async () => {
     const host = await startTestHost({ seed: withGeneral() })
     try {

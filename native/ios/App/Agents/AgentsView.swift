@@ -2227,7 +2227,12 @@ struct AgentSettingsSection: View {
                 Text(text.isEmpty ? "没有指令" : text).foregroundStyle(text.isEmpty ? PhoneTheme.muted : PhoneTheme.ink).textSelection(.disabled)
             }
             field("技能") { Text(PhoneAgents.skillWords(catalog, skills: agent["skills"])) }
-            if !general { field("可以使用") { Text(PhoneAgents.toolWords(agent["tools"])) } }
+            if !general {
+                field("内置工具") {
+                    if agent["harnessId"].string == "standard" { Text(PhoneAgents.toolWords(agent["tools"])) }
+                    else { Text(PhoneAgents.toolWords(agent["tools"]) + "（切回内置后生效）").foregroundStyle(PhoneTheme.muted) }
+                }
+            }
             NotYet(text: general ? "修改指令" : "修改名字、职责与指令")
         }
     }

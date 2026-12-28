@@ -272,6 +272,9 @@ public enum PhoneAgentWrites {
     public static func outcome(_ write: NativePendingWrite, refusal: NativeHostRefusal, proposals: [PhoneProposal]?) -> Outcome {
         if refusal.code == "agent-proposal-decided", let proposals, saved(write, proposals: proposals) != nil { return .done }
         if changedCodes.contains(refusal.code) { return .changed }
+        if case .agent = PhonePending.kind(write), refusal.code == "harness-unconfirmed" {
+            return .refused("请先在运行这位 Agent 的电脑上确认该 Harness，再回来切换。")
+        }
         return .refused(refusal.message.isEmpty ? "没有完成。" : refusal.message)
     }
     /** What 核对并放下 says once the write is dropped, from what the Host now lists. */

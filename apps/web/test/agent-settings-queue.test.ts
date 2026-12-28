@@ -122,6 +122,15 @@ describe('agentSettingsQueue pure helpers & draft rebasing', () => {
     expect(samePatchFieldsChangedExternally(before, overlapping, { canUseGitHub: true })).toBe(true)
   })
 
+  it('does not silently replay an old Harness’s settings on a newly selected Harness', () => {
+    const before = makeAgent()
+    const switched = makeAgent({ harnessId: 'another', revision: 11 })
+    expect(samePatchFieldsChangedExternally(before, switched, { engineOptions: { mode: 'never' } })).toBe(true)
+    expect(samePatchFieldsChangedExternally(before, switched, { model: { providerId: 'service', model: 'model' } })).toBe(true)
+    expect(samePatchFieldsChangedExternally(before, switched, { useOwnPermissionsForConsultations: true })).toBe(true)
+    expect(samePatchFieldsChangedExternally(before, switched, { pinned: true })).toBe(false)
+  })
+
   it('preserves unsaved personal skills across external revision bumps', () => {
     const before = draftOf(makeAgent())
     const edited = {

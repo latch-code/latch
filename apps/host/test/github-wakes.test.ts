@@ -256,6 +256,15 @@ describe('GitHub wake-ups: looking', () => {
     expect(world.continues).toHaveLength(1)
     expect(world.starts).toHaveLength(2)
     expect(world.starts[1]).toMatchObject({ wake: { kind: 'review', repo: 'octo-org/example', number: 7 } })
+
+    // The shared plugin/wake topic check reports a session on the previous Harness as gone.
+    world.spokenIn = false
+    world.threads.set('wake-2', 'gone')
+    await ask(false)
+    await ask(true)
+    expect(world.continues).toHaveLength(1)
+    expect(world.starts).toHaveLength(3)
+    expect(world.audits.at(-1)).toMatchObject({ detail: { continued: false, number: 7 } })
   })
 
   it('wakes once for a failing commit however many checks failed, and keeps the repository’s CI in one topic', async () => {
