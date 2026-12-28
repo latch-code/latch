@@ -272,14 +272,19 @@ export function browserMotionHost(): MotionHost {
       window.clearInterval(handle as number)
     },
     hidden: () => document.visibilityState === 'hidden',
-    still: () => !motionAllowed() || captureStill(),
+    // Faces stand still while a handle is dragged (`:root[data-resizing]`): a moving face is a layer of its own, and
+    // what lies over it becomes new layers in the middle of the drag.
+    still: () => !motionAllowed() || captureStill() || document.documentElement.dataset.resizing !== undefined,
     watch(changed) {
       document.addEventListener('visibilitychange', changed)
       // The system's preference, 减弱 (data-motion) and the capture freeze (data-capture).
       const unwatch = watchMotion(changed)
+      const drag = typeof MutationObserver === 'function' ? new MutationObserver(changed) : undefined
+      drag?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-resizing'] })
       return () => {
         document.removeEventListener('visibilitychange', changed)
         unwatch()
+        drag?.disconnect()
       }
     },
     observe(element, seen) {

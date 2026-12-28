@@ -82,6 +82,7 @@ import { useComputers } from '../../core/computers.ts'
 import { HostScope, useApi } from '../../core/hostScope.tsx'
 import { currentLocale, useLocale, type Locale } from '../../core/i18n.ts'
 import { currentShell, shellComputers } from '../../core/shell.ts'
+import { useHeldWidth } from '../../core/useHeldWidth.ts'
 import { GenerativeUiActionContext, type GenerativeUiActions } from '../../generative-ui/actionContext.tsx'
 import { GenerativeUiStage } from '../../generative-ui/GenerativeUiStage.tsx'
 import { GenerativeUiStageProvider } from '../../generative-ui/stageContext.tsx'
@@ -2064,6 +2065,8 @@ export function AgentRoomView({
     if (!detailMatchesRoom || !followBottomRef.current) return
     scheduleFollowBottom()
   }, [scrollStamp, detailMatchesRoom, scheduleFollowBottom])
+
+  useHeldWidth(scrollRef)
 
   // Keep bottom pinned across late-loading images, attachment cards, and composer resizes via rAF-coalesced ResizeObserver.
   useEffect(() => {

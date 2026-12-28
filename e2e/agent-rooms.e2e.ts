@@ -352,7 +352,29 @@ it(
         await page.mouse.move(x - delta, y, { steps: 6 })
         await page.mouse.up()
       }
-      await widen(handle, 220)
+      // While a handle is dragged the timeline keeps its width and its lines. The release reflows it once, moves
+      // nothing sideways, and leaves a reader at the newest message there.
+      const timeline = page.locator('.agent-room-timeline')
+      const fromNewest = () => timeline.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight)
+      await timeline.evaluate(element => element.scrollTo(0, element.scrollHeight))
+      await expect.poll(fromNewest).toBeLessThanOrEqual(1)
+      const stream = page.locator('.agent-room-stream')
+      const grip = (await handle.boundingBox())!
+      const [gripX, gripY] = [grip.x + grip.width / 2, grip.y + grip.height / 2]
+      const before = (await timeline.boundingBox())!.width
+      await page.mouse.move(gripX, gripY)
+      await page.mouse.down()
+      await page.mouse.move(gripX - 220, gripY, { steps: 6 })
+      expect(await timeline.getAttribute('data-hold-width')).toBe('')
+      expect((await timeline.boundingBox())!.width).toBe(before)
+      const dragged = (await stream.boundingBox())!
+      await page.mouse.up()
+      await expect.poll(() => timeline.getAttribute('data-hold-width')).toBeNull()
+      await motionEnded(page)
+      const released = (await stream.boundingBox())!
+      expect(Math.abs(released.x - dragged.x)).toBeLessThanOrEqual(1)
+      expect((await timeline.boundingBox())!.width).toBeLessThan(before)
+      await expect.poll(fromNewest).toBeLessThanOrEqual(1)
       const widenedWidth = Math.round((await drawer.boundingBox())!.width)
       expect(widenedWidth).toBeGreaterThanOrEqual(initialWidth + 200)
       await page.screenshot({ path: join(OUT, 'desktop-dark-drawer-resized.png') })
