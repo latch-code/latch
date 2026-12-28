@@ -195,7 +195,14 @@ describe('session search and workbench navigation', () => {
       await page.getByRole('searchbox', { name: '搜索模型', exact: true }).fill('gpt5m')
       expect(await page.getByRole('menuitemradio', { name: /gpt-5.0-mini/u }).count()).toBe(0)
       await page.getByRole('menuitemradio', { name: /gpt-5.1-mini/u }).click()
-      await page.locator('.model-picker:visible').click()
+      // The menu stays open on a choice, for the model's 思考: a press on its entry would shut it. Escape closes it, and
+      // the next opening starts from an empty search.
+      const picker = page.locator('.model-picker:visible')
+      expect(await picker.getAttribute('aria-expanded')).toBe('true')
+      await page.keyboard.press('Escape')
+      await expect.poll(() => picker.getAttribute('aria-expanded')).toBe('false')
+      await picker.click()
+      await expect.poll(() => page.getByRole('searchbox', { name: '搜索模型', exact: true }).inputValue()).toBe('')
       // The one just used stays in the list, first.
       expect(await page.getByRole('menuitemradio').first().textContent()).toContain('gpt-5.1-mini')
       // A model hidden in 设置 stays out of the menu: there is no disclosure for it here.

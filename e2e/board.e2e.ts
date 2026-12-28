@@ -426,18 +426,21 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     expect((await owner.json<TaskDetail>(`tasks/${done2}`)).messages.length).toBe(before)
     await board(page).waitFor()
 
-    // A device that may not read private sessions: no card, no count, no filter choice for them.
+    // A device that may not read private sessions: no card, no count, no filter choice for them. The session just
+    // started finishes on its own time and each device hears of it on its own stream: the counts are the Host's once it
+    // has settled, and the other device's page reaches them.
     await openBoard(work)
+    await expect.poll(async () => (await summaryOf(fresh!.id))?.status, { timeout: 20_000 }).toBe('idle')
     const ownerCards = (await owner.json<AppSnapshot>('snapshot')).tasks.filter(task => task.board?.card)
     await card(work, running).getByText('设置页', { exact: true }).waitFor()
     expect(await card(work, scheduled!.id).count()).toBe(0)
     const visible = ownerCards.filter(task => !task.agent)
-    expect(await board(work).locator('.work-board-card').count()).toBe(visible.length)
+    await expect.poll(() => board(work).locator('.work-board-card').count()).toBe(visible.length)
     for (const group of GROUPS) {
       const count = visible.filter(task => task.board!.group === group).length
-      expect(await column(work, group).locator('.work-board-column-head').textContent()).toMatch(
-        new RegExp(`${LABELS[group]}${count}$`, 'u'),
-      )
+      await expect
+        .poll(() => column(work, group).locator('.work-board-column-head').textContent())
+        .toMatch(new RegExp(`${LABELS[group]}${count}$`, 'u'))
     }
     await board(work)
       .getByRole('button', { name: /^谁在做/u })

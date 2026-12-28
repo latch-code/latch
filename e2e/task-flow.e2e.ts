@@ -189,7 +189,8 @@ it('recovers a private proposal, reads its precise Agent turn and opens evidence
     const longPost = `${opening}\n${'发布与回滚要分别确认。\n'.repeat(210)}本轮答复终点`
     await deliver(longPost)
     await settled(chat)
-    const exact = thread.locator('.item-thread-post').filter({ hasText: prefix })
+    // The stored post, not the row that stands in while it is being sent: that row goes, and what was unfolded with it.
+    const exact = thread.locator('.item-thread-post[data-post-id]').filter({ hasText: prefix })
     const postText = exact.locator('.item-thread-post-text')
     const openPost = exact.getByRole('button', { name: '展开全文' })
     await openPost.waitFor()

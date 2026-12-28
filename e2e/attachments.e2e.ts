@@ -7,7 +7,7 @@ import { ATTACHMENT_FILE_BYTES, type AttachmentCapabilities, type TaskDetail, ty
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { MAC_BROWSER, browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import {
   closeActiveFile,
   closeSettings,
@@ -719,8 +719,14 @@ describe('private attachments through the composer', () => {
         text: '@default:tests/unit',
         fileRefs: [{ root: 'default', path: 'tests/unit', directory: true }],
       })
-      await page.locator('.message-user').getByRole('button', { name: '打开文件夹：tests/unit', exact: true }).click()
-      await page.getByRole('treeitem', { name: /sample\.test\.ts/u }).waitFor()
+      // The sent folder opens in the file tree, which is the macOS Host's; elsewhere the message names it and opens nothing.
+      const sent = page.locator('.message-user').last()
+      await expect.poll(() => sent.innerText()).toContain('unit')
+      const folder = sent.getByRole('button', { name: '打开文件夹：tests/unit', exact: true })
+      if (MAC_HOST) {
+        await folder.click()
+        await page.getByRole('treeitem', { name: /sample\.test\.ts/u }).waitFor()
+      } else expect(await folder.count()).toBe(0)
       await page.emulateMedia({ colorScheme: 'dark' })
       await page.screenshot({ path: 'test-results/attachments/1440-dark-directory-reference.png', animations: 'disabled' })
       await page.emulateMedia({ colorScheme: 'light' })
@@ -1473,9 +1479,9 @@ describe('the attach button and @ on every Harness', () => {
           await permission.getByRole('button', { name: '关闭', exact: true }).click()
           await permission.waitFor({ state: 'hidden' })
         }
-        // A browser on the work scope: @ says so instead of staying silent.
+        // A browser on the work scope: the line offers sessions at @ and no files, and @ says so instead of staying silent.
         const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-        expect(await input.getAttribute('aria-placeholder')).toBe('输入消息 · / 选择命令')
+        expect(await input.getAttribute('aria-placeholder')).toBe('输入消息 · @ 引用会话 · / 选择命令')
         await input.fill('看看 @app')
         await page
           .getByRole('listbox', { name: '引用项目文件', exact: true })

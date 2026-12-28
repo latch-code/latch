@@ -243,7 +243,10 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     kept ? kept.settings : route.projectSettings === 'governance' ? 'governance' : route.projectSettings ? 'role' : undefined,
   )
   const [history, setHistory] = useState<ProjectPage | undefined>(kept?.history)
-  const [tab, setTab] = useState<ProjectPanelTab>(kept?.tab ?? 'tasks')
+  const [chosenTab, setTab] = useState<ProjectPanelTab>(kept?.tab ?? 'tasks')
+  // A Host with no file tree has no 文件 tab. A device that may not read the files keeps it: the tab says so.
+  const hostFiles = shell.catalog?.features?.fileTree === true && shell.catalog.features.filePreview === true
+  const tab = chosenTab === 'files' && !hostFiles ? 'tasks' : chosenTab
   const [filter, setFilter] = useState<ProjectFilter>(kept?.filter ?? {})
   const [focus, setFocus] = useState<ProjectFocus | undefined>(
     kept ? kept.focus : route.projectItemId && !routeRecord ? { id: route.projectItemId } : undefined,
@@ -691,7 +694,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           <div className="pj-tabs" role="group" aria-label={COPY.tasksTitle}>
             {toggle('tasks', COPY.tasks, count)}
             {toggle('changes', COPY.changes)}
-            {toggle('files', COPY.files)}
+            {hostFiles && toggle('files', COPY.files)}
             {toggle('routines', COPY.routines, routines)}
           </div>
           {tab === 'tasks' && shell.canStart && !focus && (
@@ -748,7 +751,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           <div className="pj-tabs pj-phone-tabs" role="group" aria-label={COPY.project}>
             {toggle('primary', lead ? COPY.lead : COPY.start)}
             {toggle('tasks', COPY.compactTasks, taskTotal)}
-            {toggle('files', COPY.files)}
+            {hostFiles && toggle('files', COPY.files)}
           </div>
           <QuickChatButton compact />
         </div>

@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openProfileSchedules, permissionControl, reachable } from './helpers/layout.ts'
+import { noHorizontalOverflow, openProfileSchedules, permissionControl, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/helper-home'
@@ -203,7 +203,8 @@ it.each(['native', 'chat'] as const)(
       const openGeneral = async () => {
         await page.reload()
         await connected(page)
-        await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).filter({ visible: true }).click()
+        // A reload keeps the place it was on: pressing the place again would shut its list.
+        await showSidebarSpace(page, 'Agent 与聊天室')
         await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').first().click()
       }
       for (let index = 0; index < 2; index++) {

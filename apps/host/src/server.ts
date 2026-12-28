@@ -23289,6 +23289,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || carriesOutsideContent
           || unattended
           || writers.narrower
+          // Planning reads this request alone: a turn the Host adds text to cannot start a team without review.
+          || writers.guide !== undefined
           || coauthors.length
           || writers.agentConsultation
         )
@@ -24509,7 +24511,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return true
         }
         const owner = input.queue || input.steer || codeContextStart(input.prompt) !== undefined ? undefined : sessionOwner(id)
-        const carried = owner ? await carryResults(caller, id, owner, input.requestId) : undefined
+        // A turn that may start a team by itself plans from this request alone: what waits stays for a later message.
+        const carried = owner && !input.autoTeam ? await carryResults(caller, id, owner, input.requestId) : undefined
         let sent: PromptOutcome
         try {
           sent = await personChatTurn(
