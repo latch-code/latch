@@ -20,11 +20,11 @@ const COPY = defineCopy(
     dismiss: '知道了',
     rows: {
       bot: { from: 'Bot', to: 'Agent' },
-      trigger: { from: 'Trigger（触发器）', to: '定时（到点自己开始）' },
+      trigger: { from: 'Trigger（触发器）', to: '自动开始（按时间或按事件）' },
       needsYou: { from: 'Needs you', to: '需要你' },
-      run: { from: '一次 Run', to: '一个话题' },
-      fullAccess: { from: 'Full access', to: '派活要不要先问你，在 Agent 设置里选' },
-      workspace: { from: 'Workspace', to: '家（它的默认文件夹）和工作树' },
+      run: { from: '一次 Run', to: '一段对话' },
+      fullAccess: { from: 'Full access', to: '派活权限，在 Agent 设置里选' },
+      workspace: { from: 'Workspace', to: '它的默认文件夹和工作树' },
     } satisfies Record<WordId, WordRow>,
   },
   {
@@ -32,11 +32,11 @@ const COPY = defineCopy(
     dismiss: 'Got it',
     rows: {
       bot: { from: 'Bot', to: 'Agent' },
-      trigger: { from: 'Trigger', to: 'Schedule (starts by itself at the set time)' },
+      trigger: { from: 'Trigger', to: 'Starts by itself (at a set time or on an event)' },
       needsYou: { from: 'Needs you', to: 'Needs you, on the Agent’s home' },
-      run: { from: 'A run', to: 'A topic' },
-      fullAccess: { from: 'Full access', to: 'Whether dispatch asks you first: choose it in the Agent’s settings' },
-      workspace: { from: 'Workspace', to: 'Home (its default folder) and worktrees' },
+      run: { from: 'A run', to: 'A chat' },
+      fullAccess: { from: 'Full access', to: 'Dispatch permission, in the Agent’s settings' },
+      workspace: { from: 'Workspace', to: 'Its default folder and worktrees' },
     },
   },
 )
@@ -84,10 +84,10 @@ function Card({ fold, onDismiss }: { fold: boolean; onDismiss: () => void }) {
 /**
  * The words a person who comes from chat bots already knows, each next to what stands for it here. Shown where a newcomer
  * first lands in 我的 Agent, until 「知道了」: the dismissal is a preference of this device, read once when the card would
- * mount, so a dismissed card subscribes to nothing and renders nothing. `fold` starts it as one line, for a page that has
- * a form to keep on one screen.
+ * mount, so a dismissed card subscribes to nothing and renders nothing. It starts as one line (`fold`), so it never pushes
+ * a form or a list off the screen.
  */
-export function BotWords({ fold = false }: { fold?: boolean }) {
+export function BotWords({ fold = true }: { fold?: boolean }) {
   const [dismissed, setDismissed] = useState(() => readPreferences().botWordsDismissed === true)
   if (dismissed) return null
   return (

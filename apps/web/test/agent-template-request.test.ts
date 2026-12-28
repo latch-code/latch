@@ -41,9 +41,8 @@ describe('creating from a role template', () => {
       })
     }
     const research = helperRequest(standard, draftOf(template('research')))
-    expect(research).toMatchObject({ canSearchWeb: true })
-    expect(research).not.toHaveProperty('canDispatchCode')
-    expect(research).not.toHaveProperty('canUseGitHub')
+    // What stays off is said: a request with no switch at all would get the ones a new Agent starts with.
+    expect(research).toMatchObject({ canSearchWeb: true, canDispatchCode: false, canUseGitHub: false })
     // Code dispatch switched off after applying: the mode goes with it.
     expect(helperRequest(standard, { ...draftOf(chief), canDispatchCode: false })).not.toHaveProperty('dispatchPreferences')
     // A Harness that cannot dispatch, and an Agent on a work computer, carry no local grant and no mode.

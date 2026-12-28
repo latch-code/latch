@@ -13,7 +13,7 @@ import {
   type OpeningInput,
 } from '../src/agents/opening.ts'
 import { helperLine } from '../src/agents/AgentsSpaceList.tsx'
-import { findAgentTemplate, templateForDuty } from '../src/agents/templates.ts'
+import { findAgentTemplate, templateOf } from '../src/agents/templates.ts'
 import { currentLocale, setLocale } from '../src/core/i18n.ts'
 
 const base: OpeningInput = {
@@ -157,13 +157,26 @@ describe('a new Agent’s first day', () => {
   const source = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
   const ids = (input: OpeningInput) => openingActions(input).map(action => action.id)
 
-  it('leads with the first step of the template its duty line still names, and still only fills the input', () => {
+  it('leads with the first step of the template it was made from, and still only fills the input', () => {
     const template = findAgentTemplate('pr-review')!
     expect(templateWelcome(template.id)).toMatchObject({ question: '这次要审哪个 PR？', hint: expect.stringContaining('把改动贴给我') })
-    expect(templateForDuty(template.description)?.id).toBe('pr-review')
-    expect(templateForDuty(`  ${template.description} `)?.id).toBe('pr-review')
-    // An edited duty, or none, names no template.
-    for (const duty of [undefined, '', base.description, `${template.description}，再加一句`]) expect(templateForDuty(duty)).toBeUndefined()
+    const id = (agent: Parameters<typeof templateOf>[0]) => templateOf(agent)?.id
+    // The Host kept which template it was: no edit of 「它是谁、做什么」 loses it.
+    for (const description of [template.description, '', `${template.description}，再加一句`, findAgentTemplate('research')!.description])
+      expect(id({ templateId: 'pr-review', description })).toBe('pr-review')
+    // An Agent made before that, or by an older Host, is matched by the unedited text, with today's words or the earlier ones.
+    expect(id({ description: template.description })).toBe('pr-review')
+    expect(id({ description: `  ${template.description} ` })).toBe('pr-review')
+    for (const [earlier, name] of [
+      ['统筹项目进展、拆解需求、派发独立工作树代码会话并整理交付草稿', 'chief'],
+      ['审阅仓库 PR、跟踪评审意见与失败检查，并按需派发修复任务', 'pr-review'],
+      ['看哪些依赖该升级，读上游更新说明评估风险，小步派出代码会话去升', 'deps-upgrade'],
+    ] as const)
+      expect(id({ description: earlier })).toBe(name)
+    for (const description of ['', '查资料，写成一页摘要', `${template.description}，再加一句`]) expect(id({ description })).toBeUndefined()
+    // A template this version does not have falls back to the text too, and never throws.
+    expect(id({ templateId: 'retired-role', description: '' })).toBeUndefined()
+    expect(id({ templateId: 'retired-role', description: template.description })).toBe('pr-review')
 
     const firstStep = { label: template.firstStepLabel, text: template.firstStepPrompt }
     const made = { ...base, description: template.description, firstStep }
@@ -186,13 +199,15 @@ describe('a new Agent’s first day', () => {
     expect(fillDraft('先写了一半', actions[0]!.text)).toBe(`先写了一半\n${template.firstStepPrompt}`)
   })
 
-  it('matches a template in the language on screen only', () => {
+  it('matches the text of a template in the language on screen only', () => {
     const zh = findAgentTemplate('research')!.description
     const previous = currentLocale()
     try {
       setLocale('en')
-      expect(templateForDuty(zh)).toBeUndefined()
-      const template = templateForDuty(findAgentTemplate('research')!.description)
+      expect(templateOf({ description: zh })).toBeUndefined()
+      // A stored template reads in the language on screen, whatever language the text was written in.
+      expect(templateOf({ templateId: 'research', description: zh })?.firstStepLabel).toBe('Research a topic with trade-offs')
+      const template = templateOf({ description: findAgentTemplate('research')!.description })
       expect(template?.firstStepLabel).toBe('Research a topic with trade-offs')
       expect(templateWelcome('research').question).toBe('What would you like to find out?')
     } finally {
@@ -202,9 +217,9 @@ describe('a new Agent’s first day', () => {
 
   it('says where its news lands, in the names its home and the notification centre really use', () => {
     expect(reachRows({ canAutomate: true, canDispatchCode: true })).toEqual([
-      { id: 'decide', when: '要你拍板时', where: '出现在它主页的「需要你」；审批和提问还会进通知中心。' },
-      { id: 'schedule', when: '到点自己开始时', where: '结果出现在主页的「最近完成与交回」，带着那个定时的名字。' },
-      { id: 'returned', when: '派出的活做完时', where: '默认交回这个对话，也列在主页的「最近完成与交回」。' },
+      { id: 'decide', when: '需要你时', where: '出现在它主页的「需要你」；审批和提问还会进通知中心。' },
+      { id: 'schedule', when: '按时间自动开始时', where: '结果出现在主页的「最近完成与交回」，带着那个定时的名字。' },
+      { id: 'returned', when: '派的活做完时', where: '默认交回这个对话，也列在主页的「最近完成与交回」。' },
     ])
     // No row for what this Agent cannot do.
     expect(reachRows({ canAutomate: false, canDispatchCode: false }).map(row => row.id)).toEqual(['decide'])
@@ -234,7 +249,7 @@ describe('a new Agent’s first day', () => {
     expect(firstSteps({ canConnect: true, canSchedule: true, scheduled: false })).toEqual([
       // Whether a chat tool is connected is not in the snapshot: a way in, with no state.
       { id: 'connect', label: '连上飞书或别的聊天工具' },
-      { id: 'schedule', label: '选好它什么时候自己开始', done: false },
+      { id: 'schedule', label: '选好它什么时候自动开始', done: false },
       { id: 'first-task', label: '交给它第一件事', done: false },
     ])
     const scheduled = firstSteps({ canConnect: true, canSchedule: true, scheduled: true })

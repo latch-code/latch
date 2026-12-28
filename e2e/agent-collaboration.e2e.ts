@@ -972,7 +972,7 @@ it('previews a role, rejects a colliding local name and carries the chosen style
       await form.getByText(/本机已有同名/u).waitFor()
       expect(await button(form, '直接创建').isDisabled()).toBe(true)
       await agent.fill('岚')
-      await form.getByLabel('职责', { exact: true }).fill('移动端体验与可用性评审')
+      await form.getByLabel('它是谁、做什么', { exact: true }).fill('移动端体验与可用性评审')
       await form.getByLabel('指令', { exact: true }).fill('把每个问题还原为一次操作。')
       await form.getByText('极简干练', { exact: true }).click()
       const trial = button(form, '试用角色')

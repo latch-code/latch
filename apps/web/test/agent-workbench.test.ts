@@ -677,8 +677,7 @@ describe('Agent home routing and templates', () => {
     })
     // External harness without server skills cannot initiate code dispatch/web search; GitHub still works.
     const external = helperRequest(acpNoServer, base)
-    expect(external).not.toHaveProperty('canDispatchCode')
-    expect(external).not.toHaveProperty('canSearchWeb')
+    expect(external).toMatchObject({ canDispatchCode: false, canConsultAgents: false, canSearchWeb: false })
     expect(external).toMatchObject({ canUseGitHub: true, githubRepos: ['latch-code/latch'] })
     // Work-computer agents carry no local grants.
     const remote = helperRequest(standard, base, { hostId: 'a'.repeat(52), agentId: 'agt_remote' })

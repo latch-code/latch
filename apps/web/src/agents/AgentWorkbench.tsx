@@ -60,7 +60,7 @@ import { ReachRequestRow } from './ReachRequestRow.tsx'
 import { ScheduleProposalRow } from './ScheduleProposalRow.tsx'
 import { TopicFrame } from './TopicFrame.tsx'
 import { UnaskedStop, UnaskedWord } from './UnaskedMark.tsx'
-import { firstSchedule, templateForDuty } from './templates.ts'
+import { firstSchedule, templateOf } from './templates.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { proposalDraft } from './activity.ts'
 import { personalChat, topicOwner, topicWords } from './chat.ts'
@@ -541,7 +541,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     && (chat?.state === 'empty'
       ? !!shell.firstChatDrafts.peek(owner, true).trim()
       : chat?.state === 'ready' && shell.hasSessionDraft(chat.sessionId))
-  const starter = quietHome && canDraft && !hasDraft && chat?.state === 'empty' ? templateForDuty(agent?.description) : undefined
+  const starter = quietHome && canDraft && !hasDraft && chat?.state === 'empty' ? templateOf(agent) : undefined
   const capabilityTags = [
     ...(agent?.canDispatchCode ? [COPY.capCode] : []),
     ...(agent?.canConsultAgents ? [AGENT_SPACE_COPY.consult] : []),

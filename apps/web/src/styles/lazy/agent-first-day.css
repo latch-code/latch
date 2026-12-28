@@ -197,6 +197,12 @@
     border: 1px solid var(--line);
     border-radius: var(--r-16);
   }
+  /* Never spoken to: the steps stand under the suggestions, as wide as they are and no louder. */
+  .agent-opening-turn > .agent-opening-steps {
+    width: 100%;
+    max-width: none;
+    padding-inline: var(--sp-4);
+  }
   .agent-opening .agent-opening-action.ui-button {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -309,6 +315,7 @@
       padding-inline: var(--sp-12);
     }
     .agent-opening .agent-opening-room-chip,
+    .agent-opening-turn > .agent-opening-steps .ui-button,
     .agent-opening-more > .ui-fold-header {
       min-height: max(44px, var(--touch));
     }

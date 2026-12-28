@@ -1,10 +1,14 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Opening } from '../src/agents/AgentChat.tsx'
 import { OpeningReach, OpeningSteps } from '../src/agents/OpeningFirstDay.tsx'
-import { firstSteps, reachRows, type FirstStep } from '../src/agents/opening.ts'
+import { firstSteps, neverSpokenTo, reachRows, type FirstStep } from '../src/agents/opening.ts'
 import { setLocale } from '../src/core/i18n.ts'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
+import { fakeHostApi } from './host-api.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -48,9 +52,9 @@ describe('under a new Agent’s opening', () => {
       expect(title.textContent).toBe('它会这样来找你')
       expect(title.getAttribute('aria-expanded')).toBe('true')
       expect(shown(container)).toEqual([
-        ['decide', '要你拍板时'],
-        ['schedule', '到点自己开始时'],
-        ['returned', '派出的活做完时'],
+        ['decide', '需要你时'],
+        ['schedule', '按时间自动开始时'],
+        ['returned', '派的活做完时'],
       ])
       expect(container.querySelector('[data-reach="decide"] dd')?.textContent).toContain('「需要你」')
       // Words only: one button, the title.
@@ -86,7 +90,7 @@ describe('under a new Agent’s opening', () => {
       expect(listed().map(item => item.dataset.step)).toEqual(['connect', 'schedule', 'first-task'])
       expect(listed().map(item => item.querySelector('.agent-opening-step-label')?.textContent)).toEqual([
         '连上飞书或别的聊天工具',
-        '选好它什么时候自己开始',
+        '选好它什么时候自动开始',
         '交给它第一件事',
       ])
       // Nothing is done yet: each mark is its number.
@@ -139,5 +143,82 @@ describe('under a new Agent’s opening', () => {
       expect(step('schedule')?.textContent).toBe('Choose when it starts by itselfDone')
       expect(container.textContent).not.toMatch(/\p{Script=Han}/u)
     })
+  })
+})
+
+describe('where the 上手 steps stand', () => {
+  const agent = {
+    id: 'agt_1',
+    name: '晨报',
+    description: '每天早上整理进展',
+    harnessId: 'standard',
+    mode: 'agent',
+    avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' },
+    revision: 1,
+    skillCount: 0,
+    memoryCount: 0,
+    sessionCount: 0,
+    available: true,
+    canAutomate: true,
+  }
+  const page = ({
+    afterResult = false,
+    chat = { state: 'empty' } as object,
+    ...extra
+  }: { afterResult?: boolean; chat?: object } & Record<string, unknown> = {}) => {
+    const catalog = { features: { singleAgentChat: true, automations: true }, harnesses: [], providers: [], workspaces: [] }
+    const shell = {
+      api: fakeHostApi(),
+      snapshot: {
+        tasks: [],
+        approvals: [],
+        automations: [],
+        customAgents: [{ ...agent, ...extra }],
+        agentChats: { agt_1: chat },
+        device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] },
+        catalog,
+      },
+      catalog,
+      access: { scopes: new Set(['view', 'run', 'admin']), admin: true },
+      canBrowseMarketplace: true,
+      connection: 'connected',
+    } as unknown as ShellState
+    const props = { shell, owner: 'agt_1', name: '晨报', draft: '', afterResult, disabled: false, onFill: () => {}, onWrite: () => {} }
+    const view = document.createElement('div')
+    view.innerHTML = renderToStaticMarkup(createElement(Opening, props))
+    return view
+  }
+
+  it('is in the open, under the suggestions, for an Agent nobody has talked with', () => {
+    const view = page()
+    const steps = view.querySelector('.agent-opening-turn > [data-opening-steps]')
+    expect([...steps!.querySelectorAll<HTMLElement>('[data-step]')].map(item => item.dataset.step)).toEqual([
+      'connect',
+      'schedule',
+      'first-task',
+    ])
+    expect(steps!.previousElementSibling?.classList.contains('agent-opening-actions')).toBe(true)
+    expect(view.querySelectorAll('[data-opening-steps]')).toHaveLength(1)
+    // The rest still waits behind its closed title.
+    expect(view.querySelector('.agent-opening-more button')?.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('goes back behind 更多建议与设置 once there has been a conversation, now or before', () => {
+    for (const [why, view] of [
+      ['a session of its own', page({ sessionCount: 2 })],
+      ['a chat before this one', page({ chat: { state: 'empty', history: ['old'] } })],
+      ['a skill it has used', page({ hasSkillUses: true })],
+      ['suggestions under a result', page({ afterResult: true })],
+    ] as const)
+      expect(view.querySelector('[data-opening-steps]'), why).toBeNull()
+  })
+
+  it('reads 「never spoken to」 from the snapshot alone, and only when it is sure', () => {
+    const summary = { sessionCount: 0, hasSkillUses: undefined } as never
+    expect(neverSpokenTo(summary, { state: 'empty' })).toBe(true)
+    expect(neverSpokenTo(undefined, { state: 'empty' })).toBe(false)
+    expect(neverSpokenTo(summary, undefined)).toBe(false)
+    expect(neverSpokenTo(summary, { state: 'starting' } as never)).toBe(false)
+    expect(neverSpokenTo(summary, { state: 'ready', sessionId: 's1' } as never)).toBe(false)
   })
 })

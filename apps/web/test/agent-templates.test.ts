@@ -149,12 +149,16 @@ describe('role templates', () => {
     expect(firstSchedule(candidate('deps-upgrade', { canSearchWeb: true })).draft).toMatchObject({ kind: 'weekly', day: 1, time: '10:00' })
     expect(firstSchedule(candidate('ci-watch', { canUseGitHub: true })).draft).toMatchObject({ kind: 'weekdays', time: '09:30' })
     expect(firstSchedule(candidate('oncall-handoff')).draft).toMatchObject({ kind: 'daily', time: '18:00' })
+    // The template the Host kept outlives an edited duty line, but still asks for the access that schedule needs.
+    const edited = { templateId: 'deps-upgrade', description: '改过的一句话' }
+    expect(firstSchedule(candidate('standup', { ...edited, canSearchWeb: true })).draft).toMatchObject({ kind: 'weekly', day: 1 })
+    expect(firstSchedule(candidate('standup', edited)).source).toBe('blank')
   })
 
   it('previews only rows that are true of the template', () => {
     const rows = (id: string) => templatePreviewRows(template(id))
     expect(rows('deps-upgrade').map(row => row.id)).toEqual(['duty', 'can', 'when', 'level'])
-    expect(rows('deps-upgrade').map(row => row.label)).toEqual(['职责', '能做', '定时建议', '放手程度'])
+    expect(rows('deps-upgrade').map(row => row.label)).toEqual(['它是谁、做什么', '能做', '定时建议', '派活权限'])
     expect(rows('deps-upgrade')[0]?.value).toBe(template('deps-upgrade').description)
     expect(rows('deps-upgrade')[1]?.value).toContain('代码会话')
     expect(rows('deps-upgrade')[2]).toMatchObject({ value: '每周一 10:00，「每周依赖巡看」' })
@@ -171,7 +175,7 @@ describe('role templates', () => {
     expect(rows('issue-triage').map(row => row.id)).toEqual(['duty', 'can'])
     expect(rows('research')[1]?.value).not.toContain('代码会话')
     const labels = new Set(agentTemplates().flatMap(item => templatePreviewRows(item).map(row => row.label)))
-    expect([...labels].toSorted()).toEqual(['职责', '能做', '定时建议', '放手程度'].toSorted())
+    expect([...labels].toSorted()).toEqual(['它是谁、做什么', '能做', '定时建议', '派活权限'].toSorted())
   })
 })
 
@@ -227,7 +231,7 @@ describe('template gallery', () => {
       expect(gallery.onPick).not.toHaveBeenCalled()
       const rows = [...gallery.container.querySelectorAll<HTMLElement>('[data-row]')]
       expect(rows.map(row => row.dataset.row)).toEqual(['duty', 'can', 'level'])
-      expect(rows.map(row => row.querySelector('dt')?.textContent)).toEqual(['职责', '能做', '放手程度'])
+      expect(rows.map(row => row.querySelector('dt')?.textContent)).toEqual(['它是谁、做什么', '能做', '派活权限'])
       expect(rows[2]?.querySelector('dd')?.textContent).toContain('先给我看')
       expect(gallery.container.querySelector('.helper-tpl-instructions')?.textContent).toBe(template('release-follow').instructions)
 

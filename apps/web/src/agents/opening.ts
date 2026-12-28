@@ -1,4 +1,4 @@
-import type { AutomationSummary, HelperAbility, TaskMode } from '@latch-code/protocol'
+import type { AutomationSummary, CustomAgentSummary, HelperAbility, PersonalAgentChat, TaskMode } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import type { AgentTemplate } from './templates.ts'
 
@@ -52,22 +52,22 @@ const COPY = defineCopy(
     project: (name: string) => `梳理「${name}」的材料`,
     progress: (name: string) => `看看「${name}」的进展`,
     remember: '记住一件事',
-    dispatchProject: (name: string) => `在「${name}」派一个代码会话`,
-    dispatchProjectPrompt: (name: string) => `帮我在「${name}」里拆出第一步，并派出一个独立工作树代码会话来实现：`,
-    dispatchAny: '安排一个代码任务',
-    dispatchAnyPrompt: '帮我选一个项目并派出一个独立工作树代码会话，先跟我确认目标和范围：',
+    dispatchProject: (name: string) => `在「${name}」派一个任务`,
+    dispatchProjectPrompt: (name: string) => `帮我在「${name}」里拆出第一步，然后派活，在独立工作树里实现：`,
+    dispatchAny: '派一个代码任务',
+    dispatchAnyPrompt: '帮我选一个项目派活，在独立工作树里做，先跟我确认目标和范围：',
     githubReview: '查看一个 PR 或 Issue',
     githubReviewPrompt: '帮我读取这个 GitHub PR 或 Issue，先给结论，再列出最需要处理的项：',
     webResearch: '联网调研一个问题',
     webResearchPrompt: '帮我联网调研下面这个主题，先给结论，再附关键依据和来源链接：',
     reach: {
-      decide: { when: '要你拍板时', where: '出现在它主页的「需要你」；审批和提问还会进通知中心。' },
-      schedule: { when: '到点自己开始时', where: '结果出现在主页的「最近完成与交回」，带着那个定时的名字。' },
-      returned: { when: '派出的活做完时', where: '默认交回这个对话，也列在主页的「最近完成与交回」。' },
+      decide: { when: '需要你时', where: '出现在它主页的「需要你」；审批和提问还会进通知中心。' },
+      schedule: { when: '按时间自动开始时', where: '结果出现在主页的「最近完成与交回」，带着那个定时的名字。' },
+      returned: { when: '派的活做完时', where: '默认交回这个对话，也列在主页的「最近完成与交回」。' },
     } satisfies Record<ReachId, ReachCopy>,
     firstSteps: {
       connect: '连上飞书或别的聊天工具',
-      schedule: '选好它什么时候自己开始',
+      schedule: '选好它什么时候自动开始',
       'first-task': '交给它第一件事',
     } satisfies Record<FirstStepId, string>,
     stepsTitle: ['上手第一步', '上手两步', '上手三步'],
@@ -192,7 +192,7 @@ export interface OpeningInput {
   canDispatchCode?: boolean
   canUseGitHub?: boolean
   canSearchWeb?: boolean
-  /** The first thing to ask of the template it was made from, while its duty line still names that template. */
+  /** The first thing to ask of the template it was made from. */
   firstStep?: { label: string; text: string } | undefined
 }
 
@@ -211,7 +211,7 @@ const LEADING_CLAUSE_RE = /^(?:专注|负责|主要负责|专门负责|擅长|�
 const EN_ROLE_PREFIX_RE = /^(?:a|an|the|your)\s+/iu
 
 /**
- * Formats a grammatically natural first-person colleague introduction regardless of whether the user filled `职责`
+ * Formats a grammatically natural first-person colleague introduction regardless of whether the user filled 「它是谁、做什么」
  * with a role noun ("代码与算法评审搭档"), a descriptive clause ("专注并发边界审查"), or a task verb ("查资料，写成一页摘要").
  */
 export function colleagueGreeting(name: string, rawDuty: string | undefined, offers: readonly OpeningAction[] = []): string {
@@ -378,6 +378,17 @@ export function firstSteps(input: FirstStepsInput): FirstStep[] {
   if (input.canSchedule) steps.push({ id: 'schedule', label: COPY.firstSteps.schedule, done: input.scheduled })
   steps.push({ id: 'first-task', label: COPY.firstSteps['first-task'], done: false })
   return steps
+}
+
+/**
+ * Whether nobody has talked with this Agent yet, as far as the snapshot tells: no chat, now or before, and no session of
+ * its own. The 上手 steps then stand in the open; for anyone coming back they stay in the disclosure.
+ */
+export function neverSpokenTo(
+  agent: Pick<CustomAgentSummary, 'sessionCount' | 'hasSkillUses'> | undefined,
+  chat: PersonalAgentChat | undefined,
+): boolean {
+  return !!agent && chat?.state === 'empty' && !chat.history?.length && !agent.sessionCount && !agent.hasSkillUses
 }
 
 /** 上手三步, or as many as there are. */

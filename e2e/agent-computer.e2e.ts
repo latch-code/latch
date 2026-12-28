@@ -239,7 +239,7 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     const form = page.getByRole('form', { name: '新建 Agent' })
     expect(await form.getByRole('group', { name: '从模板开始', exact: true }).count()).toBe(0)
     await form.getByRole('textbox', { name: '名字', exact: true }).fill('会议纪要')
-    await form.getByRole('textbox', { name: '职责', exact: true }).fill('把会后的决定整理成一页记录')
+    await form.getByRole('textbox', { name: '它是谁、做什么', exact: true }).fill('把会后的决定整理成一页记录')
     await form.getByRole('textbox', { name: '指令', exact: true }).fill('列出每项决定的负责人。')
     await motionEnded(page)
     await page.screenshot({ path: `${OUT}/creation-fields-1440.png` })
