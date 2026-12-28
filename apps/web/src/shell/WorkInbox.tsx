@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowUpRight, Check, ChevronLeft, Flag, Inbox, MessageSquare, RefreshCw, TriangleAlert } from 'lucide-react'
-import { Button, Dialog, IconButton } from '@latch-code/ui'
+import { Button, Dialog, IconButton, ResizeHandle } from '@latch-code/ui'
 import { isActionRequiredEntry, notificationDescription, notificationRelativeTime } from '../core/notificationCenter.ts'
 import { useHostNow } from '../core/hostClock.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
@@ -12,6 +12,9 @@ import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { EVIDENCE_COPY } from '../agents/collaboration/evidence.ts'
 import { SourceReplyDialog } from '../agents/SourceReplies.tsx'
+import { setPreference } from '../preferences.ts'
+import { INBOX_LIST_MIN, inboxListMax, inboxListWidth } from './panelLayout.ts'
+import { usePanelResize } from './usePanelResize.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { WorkbenchDecision } from './WorkbenchDecision.tsx'
 import { CoordinatorDecision } from './CoordinatorDecision.tsx'
@@ -31,6 +34,7 @@ const COPY = defineCopy(
     view: '查看详情',
     back: '返回工作台',
     list: '返回待处理列表',
+    listWidth: '调整待处理列表宽度',
     reply: '审核外部回复',
     review: '查看并编辑回复',
     refresh: '刷新',
@@ -65,6 +69,7 @@ const COPY = defineCopy(
     view: 'View details',
     back: 'Back to workspace',
     list: 'Back to inbox',
+    listWidth: 'Resize inbox list',
     reply: 'Review external reply',
     review: 'Review and edit reply',
     refresh: 'Refresh',
@@ -288,6 +293,23 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
       detail.current?.focus({ preventScroll: true })
     }
   }, [currentKey, phone, shown, onStage])
+  const grid = useRef<HTMLDivElement>(null)
+  const saved = shell.preferences.inboxListWidth
+  const stage = shell.windowWidth - shell.panelLeft - shell.quickChatBeside
+  const width = inboxListWidth(saved, stage)
+  const resizeList = usePanelResize({
+    width,
+    min: INBOX_LIST_MIN,
+    max: inboxListMax(stage),
+    paint(next, phase) {
+      const style = grid.current?.style
+      // Left unchanged, the list goes back to its share of the page or to the saved width the page has no room for.
+      const kept = phase === 'commit' && next === width ? saved : next
+      if (kept === undefined) style?.removeProperty('--inbox-list-width')
+      else style?.setProperty('--inbox-list-width', kept + 'px')
+    },
+    save: next => setPreference('inboxListWidth', next),
+  })
   const back = () => {
     if (focus) setShown(false)
     else shell.leaveInbox()
@@ -310,7 +332,7 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
           <p>{COPY.hint}</p>
         </div>
       ) : (
-        <div className="inbox-grid">
+        <div ref={grid} className="inbox-grid" style={saved === undefined ? undefined : { '--inbox-list-width': saved + 'px' }}>
           {!focus && (
             <nav aria-label={COPY.title} className="inbox-list">
               {items.map(item => {
@@ -348,6 +370,15 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
                 )
               })}
             </nav>
+          )}
+          {!phone && (
+            <ResizeHandle
+              className="inbox-resize"
+              label={COPY.listWidth}
+              {...resizeList}
+              edge="end"
+              onReset={() => setPreference('inboxListWidth', undefined)}
+            />
           )}
           {current && (!phone || focus) && (
             <section ref={detail} className="inbox-preview" tabIndex={-1} aria-label={COPY.view}>

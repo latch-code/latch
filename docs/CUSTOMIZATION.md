@@ -263,7 +263,7 @@ Host 的文档已经是默认外观时，按键与 `#safe` 不进入安全模式
 
 ## 项目导航偏好
 
-`latch.preferences.projectPanel` 为这台设备上的所有项目保存并排面板的开关和手动调整的宽度。普通会话使用独立的 `rightPanel` 偏好。Agent 资料栏使用 `agentProfileWidth`，聊天室沿用设备上的 `latch:agent-room-drawer-width`。窄屏浮层的开关不影响并排显示。
+`latch.preferences.projectPanel` 为这台设备上的所有项目保存并排面板的开关和手动调整的宽度。普通会话使用独立的 `rightPanel` 偏好。Agent 资料栏使用 `agentProfileWidth`，停靠的同事快聊使用 `quickChatWidth`，「待你处理」的列表使用 `inboxListWidth`，聊天室沿用设备上的 `latch:agent-room-drawer-width`。窄屏浮层的开关不影响并排显示。
 
 `latch.preferences.sidebarLens` 保存正在浏览的列表。`projectPinsByComputer` 以本机 Host、设备、目标 Host、目标类型与 ID 去重，最多 128 项。只保存标识，标题与可执行操作从当前有权读取的目录解析。默认目录不能置顶，当前电脑的会话仍使用 Host 的置顶。切换电脑或撤销权限不能靠偏好恢复旧内容。
 

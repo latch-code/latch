@@ -71,7 +71,7 @@ import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl, type Marketpla
 import { conversationShown } from '../composer/useArmed.ts'
 import {
   RIGHT_PANEL_DEFAULT,
-  QUICK_CHAT_WIDTH,
+  quickChatInset,
   RIGHT_PANEL_MIN,
   AGENT_PANEL_MIN,
   CONVERSATION_MIN,
@@ -1360,8 +1360,10 @@ export function useShellLayout({
       : placement !== null && placement.kind !== 'page'
         ? placement.width
         : RIGHT_PANEL_DEFAULT
-  const [quickChatDocked, setQuickChatDocked] = useState(false)
-  const panelInset = panelLeft + (quickChatDocked && route.entry === 'sessions' ? QUICK_CHAT_WIDTH : 0)
+  // What the docked quick chat takes from the stage, its gutters included; 0 while it is shut or a sheet.
+  const [quickChatDock, setQuickChatDock] = useState(0)
+  const quickChatBeside = route.entry === 'sessions' ? quickChatDock : 0
+  const panelInset = panelLeft + quickChatInset(quickChatBeside, windowWidth - panelLeft)
   // Beside the conversation the panel widens only as far as the conversation keeps its minimum.
   const inspectorMax = rightPanelMax(windowWidth, panelInset, inspectorMin)
   const drawer = useDrawer({
@@ -2957,7 +2959,8 @@ export function useShellLayout({
     || (route.start ? session.homeComposerState.gate : gate).kind !== 'open'
   // The open column stands beside the conversation, which keeps its minimum width between the two.
   const inspectorBeside =
-    adjacent?.width ?? (onStage && route.entry === 'sessions' && columnOpen && placement?.kind === 'column' ? inspectorWidth : 0)
+    (adjacent?.width ?? (onStage && route.entry === 'sessions' && columnOpen && placement?.kind === 'column' ? inspectorWidth : 0))
+    + quickChatBeside
   const sidebarLimit = sidebarMax(windowWidth, inspectorBeside, adjacent?.mainMin)
   const reportColumn = frame?.setStageColumn
   useLayoutEffect(() => {
@@ -5324,7 +5327,8 @@ export function useShellLayout({
     promoteProjectSession,
     panelLeft,
     panelInset,
-    setQuickChatDocked,
+    quickChatBeside,
+    setQuickChatDock,
     setReadingProject,
     connectionProblem,
     /** The connection as the page's indicators draw it (`useGrace`); writes and waits go by `connection`. */
