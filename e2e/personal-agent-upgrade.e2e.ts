@@ -22,7 +22,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openProfileSchedules, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 import { visualContext, VISUAL_TIME, type VisualViewport } from './helpers/visual.ts'
 
@@ -721,8 +721,8 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
 
           await roster.locator(`[data-agent-id="${onCall.id}"]`).click()
           const acpProfile = await openProfile(page, onCall.name)
-          // One click must reach the editable form even for an external Agent.
-          await acpProfile.getByRole('button', { name: '新建定时', exact: true }).click()
+          // 自动开始 leads to the editable form for an external Agent too.
+          await openProfileSchedules(acpProfile)
           const schedule = acpProfile.getByRole('form', { name: '新建定时任务', exact: true })
           await schedule.getByRole('radio', { name: '间隔', exact: true }).click()
           await schedule.getByLabel('起始时间').waitFor()
@@ -945,13 +945,14 @@ it('confirms a mixed plan once, checks dependencies and shows the same six resul
       const workbench = page.locator('[data-agent-workbench]')
       if (viewport.name === 'phone') {
         await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
-        await workbench.getByRole('radio', { name: /^协作/u }).click()
+        await workbench.getByRole('radio', { name: /^任务/u }).click()
       } else {
         await page
           .getByRole('radiogroup', { name: '视图切换', exact: true })
-          .getByRole('radio', { name: /^协作/u })
+          .getByRole('radio', { name: /^任务/u })
           .click()
       }
+      await workbench.getByRole('button', { name: '分工与咨询', exact: true }).click()
       const batch = workbench.locator('[data-agent-batch-id]')
       await batch.getByText('已完成 6 / 6', { exact: true }).waitFor()
       expect(await batch.locator('.agent-batch-item').count()).toBe(6)
@@ -1281,8 +1282,11 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         await expect.poll(() => toggle.evaluate(node => node === document.activeElement)).toBe(true)
         expect(await toggle.getAttribute('aria-expanded')).toBe('false')
         await items.first().waitFor({ state: 'hidden' })
-        await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '协作', exact: true }).click()
-        await workbench.waitFor()
+        await page
+          .getByRole('radiogroup', { name: '视图切换', exact: true })
+          .getByRole('radio', { name: /^任务/u })
+          .click()
+        await workbench.getByRole('button', { name: '分工与咨询', exact: true }).click()
         expect(await toggle.getAttribute('aria-expanded')).toBe('false')
         await person.click()
         await expect.poll(() => promptValue(draft)).toBe(reminder)

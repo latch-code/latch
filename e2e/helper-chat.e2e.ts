@@ -9,7 +9,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, reachable, settleShell, tooltipText } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openAgentSettingsGroup, reachable, settleShell, tooltipText } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -360,10 +360,11 @@ it('shows a desktop Agent-initiated consultation in place and returns to the sam
     const profile = page.getByRole('region', { name: '编辑 的资料', exact: true })
     await page.getByRole('button', { name: '编辑 的资料', exact: true }).click()
     await profile.getByRole('button', { name: '设置', exact: true }).click()
+    await openAgentSettingsGroup(profile, 'abilities')
     expect(await profile.getByRole('switch', { name: '允许主动联系其他 Agent', exact: true }).getAttribute('aria-checked')).toBe('true')
     await profile.getByText(/当前沿用之前授权的联系范围/u).waitFor()
     const expandConsent = profile.getByRole('button', { name: '允许联系同一台电脑上的其他 Agent', exact: true })
-    await profile.getByRole('button', { name: '高级权限与边界', exact: true }).click()
+    await openAgentSettingsGroup(profile, 'bounds')
     const receive = profile.getByRole('switch', { name: '允许按自身权限接单', exact: true })
     expect(await receive.getAttribute('aria-checked')).toBe('false')
     for (const [width, height, scheme] of [
@@ -471,9 +472,9 @@ it('keeps personal and Agent requests separate in the collaboration view and ret
 
     const workbench = page.locator('[data-agent-workbench]')
     const views = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
-    const collaboration = views.getByRole('radio', { name: /^协作/u })
     const showExchanges = async () => {
-      await collaboration.click()
+      await views.getByRole('radio', { name: /^任务/u }).click()
+      await workbench.getByRole('button', { name: '分工与咨询', exact: true }).click()
       await workbench.locator('[data-workbench-exchanges]').waitFor()
     }
     const contact = workbench.locator(`[data-workbench-contact="${target.id}"]`)
@@ -523,10 +524,10 @@ it('keeps personal and Agent requests separate in the collaboration view and ret
     await page.locator(`[data-message-id="${original!.reply!.messageId}"]`).filter({ visible: true }).waitFor()
     await page.getByRole('button', { name: /^返回编辑/u }).click()
     await expect.poll(() => open.evaluate(node => node === document.activeElement)).toBe(true)
-    expect(await collaboration.getAttribute('aria-checked')).toBe('true')
+    expect(await workbench.getByRole('button', { name: '分工与咨询', exact: true }).getAttribute('aria-pressed')).toBe('true')
     expect(await summary.getAttribute('aria-expanded')).toBe('true')
     expect(await records()).toHaveLength(2)
-    await views.getByRole('radio', { name: /^任务/u }).click()
+    await workbench.getByRole('button', { name: '派出的任务', exact: true }).click()
     await workbench.getByRole('button', { name: '前往设置' }).click()
     const grant = page.getByRole('switch', { name: '允许派活', exact: true }).filter({ visible: true })
     await expect.poll(() => grant.evaluate(node => node === document.activeElement)).toBe(true)
@@ -559,6 +560,7 @@ it('turns GitHub on in 资料 › 设置 with what gh on this Mac says, and keep
     const openSettings = async () => {
       await page.getByRole('button', { name: '审阅 的资料', exact: true }).click()
       await profile.getByRole('button', { name: '设置', exact: true }).click()
+      await openAgentSettingsGroup(profile, 'abilities')
     }
     await openSettings()
     const github = profile.getByRole('switch', { name: 'GitHub', exact: true })
@@ -1487,6 +1489,7 @@ it('creates a helper in one step with default capabilities, talks to it as a per
     const panel = page.getByRole('region', { name: '晨报 的资料', exact: true })
     await panel.getByRole('button', { name: '设置', exact: true }).click()
     await panel.getByRole('button', { name: /^运行方式.*Latch 内置/u }).waitFor()
+    await openAgentSettingsGroup(panel, 'abilities')
     const consult = panel.getByRole('switch', { name: '允许主动联系其他 Agent', exact: true })
     expect(await consult.getAttribute('aria-checked')).toBe('true')
     const webSearch = panel.getByRole('switch', { name: '允许使用 Latch 联网搜索与读取网页', exact: true })

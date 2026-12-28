@@ -7,7 +7,7 @@ import type { PluginAgentBridge } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { noHorizontalOverflow, openHomeMore, reachable } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 it('shows a receive-only external conversation on the Agents overview as soon as a message arrives', async () => {
@@ -253,6 +253,8 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     expect(sent).toEqual([answer])
     expect(inboxReads).toBe(1)
     await page.getByRole('button', { name: '主页', exact: true }).filter({ visible: true }).first().click()
+    // An outside conversation that waits for nobody is under the Agent's 更多.
+    await openHomeMore(page.locator('[data-agent-workbench]'))
     await topic.getByText('2 个话题', { exact: true }).waitFor()
     expect(inboxReads).toBe(1)
     // Reopen with the first topic unread. An inaccessible source body cannot count as having read it.
@@ -266,6 +268,8 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     await page.reload()
     await connected(page)
     await page.getByRole('button', { name: '主页', exact: true }).filter({ visible: true }).first().click()
+    // An outside conversation that waits for nobody is under the Agent's 更多.
+    await openHomeMore(page.locator('[data-agent-workbench]'))
     await topic.getByText('2 个话题', { exact: true }).waitFor()
     const failSummary = (url: URL) => url.pathname === '/link/api/' + base && url.search === '?summary=1'
     await page.route(failSummary, route =>

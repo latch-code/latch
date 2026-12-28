@@ -6,7 +6,7 @@ import type { AppSnapshot, CustomAgent, PluginReplySummary, TaskDetail } from '@
 import type { PluginAgentBridge } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, showSidebarSpace } from './helpers/layout.ts'
+import { noHorizontalOverflow, openHomeMore, reachable, showSidebarSpace } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 async function openReply(page: Page) {
@@ -268,6 +268,7 @@ it('reviews the full reply to one bound message and checks an unknown delivery w
     })
     expect(next.sessionId).toBe(sessionId)
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+    await openHomeMore(workbench)
     await workbench.getByRole('region', { name: '外部消息', exact: true }).locator(`[data-workbench-topic="${sessionId}"]`).click()
     const sourceCard = page.locator('.source-reply-entry').filter({ has: page.getByRole('button', { name: '起草回复' }) })
     await sourceCard.getByRole('button', { name: '起草回复' }).click()

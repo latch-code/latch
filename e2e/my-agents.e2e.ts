@@ -9,7 +9,15 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
-import { closeSettings, noHorizontalOverflow, openSession, reachable, settleShell } from './helpers/layout.ts'
+import {
+  closeSettings,
+  noHorizontalOverflow,
+  openFromSidebarMore,
+  openHomeMore,
+  openSession,
+  reachable,
+  settleShell,
+} from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -555,12 +563,12 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const generalMessage = page.locator('.transcript-shell').getByText('今天先做什么？', { exact: true })
     await generalMessage.waitFor()
     await page.screenshot({ path: `${OUT}/general-1440.png` })
-    // Schedules belong strictly to 我的 Agent: Code hides 定时任务, while 我的 Agent's 定时任务 opens every Agent's
-    // schedules grouped by Agent and leaves General's chat as it was.
+    // Neither list shows 定时任务 beside its rows: under 更多, it opens every Agent's schedules grouped by Agent and leaves
+    // General's chat as it was.
     await place(page, 'Code').click()
     expect(await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
     await place(page, '我的 Agent').click()
-    await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).first().click()
+    await openFromSidebarMore(page, '定时任务')
     const schedulePage = page.locator('.agent-all-schedules')
     await schedulePage.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()
     await expect.poll(async () => (await schedulePage.boundingBox())?.width ?? 0).toBeGreaterThan(0)
@@ -794,10 +802,11 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     const chatTop = await rosterTop()
 
     // Clicking an Agent row in the sidebar must NEVER expand jarring sub-links underneath it; instead, the Agent's own
-    // top bar offers a single calm segmented switcher (`对话 | 主页 | 任务 | 协作`), keeping the roster rock-steady.
+    // top bar offers a single calm segmented switcher (`对话 | 主页 | 任务`), keeping the roster rock-steady.
     expect(await agentsNav(page).locator('.agent-work-links').count()).toBe(0)
     const switcher = () => page.getByRole('radiogroup', { name: '视图切换' }).filter({ visible: true }).first()
-    for (const name of ['任务', '协作']) {
+    expect(await switcher().getByRole('radio').count()).toBe(3)
+    for (const name of ['主页', '任务']) {
       const tab = switcher().getByRole('radio', { name, exact: true })
       await reachable(tab)
       await tab.click()
@@ -1017,19 +1026,19 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
       .click()
     await expect.poll(() => promptValue(draft)).toContain('列出今天要确认的三件事')
     await expect.poll(() => draft.evaluate(el => el === document.activeElement)).toBe(true)
-    // On tablet width in English, the header view switcher keeps all 4 targets on one clean line with zero overflow.
-    await switcher().getByRole('radio', { name: '协作', exact: true }).click()
+    // On tablet width in English, the header view switcher keeps its targets on one clean line with zero overflow.
+    await switcher().getByRole('radio', { name: '任务', exact: true }).click()
     await page.setViewportSize({ width: 820, height: 1024 })
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US'] })
       window.dispatchEvent(new Event('languagechange'))
     })
     const enSwitcher = page.getByRole('radiogroup', { name: 'Switch view' }).filter({ visible: true }).first()
-    const chats = enSwitcher.getByRole('radio', { name: 'Code chats', exact: true })
-    const collaboration = enSwitcher.getByRole('radio', { name: 'Collaboration', exact: true })
-    await reachable(chats)
-    await reachable(collaboration)
-    expect((await chats.boundingBox())!.y).toBe((await collaboration.boundingBox())!.y)
+    const home = enSwitcher.getByRole('radio', { name: 'Home', exact: true })
+    const tasks = enSwitcher.getByRole('radio', { name: 'Tasks', exact: true })
+    await reachable(home)
+    await reachable(tasks)
+    expect((await home.boundingBox())!.y).toBe((await tasks.boundingBox())!.y)
     expect(await enSwitcher.evaluate(item => item.scrollWidth <= item.clientWidth)).toBe(true)
     await context.close()
 
@@ -1764,6 +1773,10 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await viewSwitch.getByRole('radio', { name: '主页', exact: true }).click()
     const workbench = page.locator('[data-agent-workbench]')
     await workbench.waitFor()
+    // Nothing needs anyone yet: one calm line, and what waits for nobody in one shut fold.
+    await workbench.locator('.agent-wb-calm').getByText('现在没有需要你的事。', { exact: true }).waitFor()
+    expect(await workbench.locator('[data-group="more"] > .ui-fold-header').getAttribute('aria-expanded')).toBe('false')
+    await openHomeMore(workbench)
     await workbench.locator('.agent-wb-tools summary').click()
     await workbench.locator('.agent-wb-tools').getByText('派活', { exact: true }).waitFor()
     await workbench.locator('.agent-wb-tools summary').click()
@@ -1781,13 +1794,13 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
       await noHorizontalOverflow(page)
       // Verify workbench cards stay strictly inside the viewport (no inner scroll clipping).
       const overflow = await workbench.evaluate((root, vw) => {
-        const cards = [...root.querySelectorAll('.agent-wb-hero, .agent-wb-card, .agent-wb-empty')]
+        const cards = [...root.querySelectorAll('.agent-wb-hero, .agent-wb-card, .agent-wb-calm')]
         return cards.some(card => card.getBoundingClientRect().right > vw + 1)
       }, width)
       expect(overflow).toBe(false)
       await page.screenshot({ path: `${OUT}/agent-workbench-${width}-${colorScheme}.png`, animations: 'disabled' })
     }
-    const prepare = workbench.getByRole('button', { name: '起草消息', exact: true })
+    const prepare = workbench.getByRole('button', { name: '起草第一件事', exact: true })
     await reachable(prepare)
     await prepare.click()
     const firstDraft = page.getByRole('textbox', { name: '给研发统筹发消息', exact: true })
@@ -2106,8 +2119,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     const actions = sidebar.getByRole('button', { name: '更多操作：专业 Reviewer', exact: true })
     await actions.press('ArrowDown')
     const actionMenu = page.getByRole('menu', { name: '专业 Reviewer 的操作', exact: true })
-    for (const name of ['主页', '任务', '协作', '设置', '删除 Agent'])
-      await actionMenu.getByRole('menuitem', { name, exact: true }).waitFor()
+    for (const name of ['主页', '任务', '设置', '删除 Agent']) await actionMenu.getByRole('menuitem', { name, exact: true }).waitFor()
     await expect.poll(() => actionMenu.evaluate(menu => menu.contains(document.activeElement))).toBe(true)
     await page.keyboard.press('Escape')
     await expect.poll(() => actions.evaluate(button => document.activeElement === button)).toBe(true)

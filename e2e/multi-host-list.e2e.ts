@@ -11,7 +11,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { makeTestTls } from '@latch-code/testkit'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openEntry, openSection, openSession, openSessions, settleShell } from './helpers/layout.ts'
+import { openAgentSettingsGroup, openEntry, openSection, openSession, openSessions, settleShell } from './helpers/layout.ts'
 import { freePort, openPairedDesktop } from './helpers/paired-computers.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -967,7 +967,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await page.getByRole('button', { name: '本地负责人 的资料', exact: true }).click()
       const profile = page.getByRole('region', { name: '本地负责人 的资料', exact: true })
       await profile.getByRole('button', { name: '设置', exact: true }).click()
-      await profile.getByRole('button', { name: '电脑、通知与导出', exact: true }).click()
+      await openAgentSettingsGroup(profile, 'runtime')
       const workField = profile.locator('[data-work-computer]')
       await workField.getByRole('button').first().press('ArrowDown')
       const workMenu = page.getByRole('menu', { name: '绑定的其他电脑', exact: true })

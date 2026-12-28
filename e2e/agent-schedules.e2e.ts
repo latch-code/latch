@@ -9,7 +9,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { promptValue } from './helpers/prompt.ts'
-import { motionEnded, noHorizontalOverflow, reachable, showSidebarSpace, tooltipText } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openProfileSchedules, reachable, showSidebarSpace, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-schedules'
 
@@ -68,7 +68,7 @@ async function openConversation(page: Page) {
     .click()
 }
 
-/** The profile has a direct schedule action even before the first schedule exists. */
+/** The profile leads to the schedules through 自动开始, even before the first one exists. */
 async function openSchedules(page: Page) {
   await openConversation(page)
   // A profile left open since stays open on the same Agent: it starts again from its top.
@@ -77,7 +77,7 @@ async function openSchedules(page: Page) {
   await open.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
   const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true }).last()
-  await profile.getByRole('button', { name: /^(?:新建定时|定时 \(\d+\))$/u }).click()
+  await openProfileSchedules(profile)
   return profile
 }
 
@@ -391,7 +391,7 @@ it('turns the last direct request into an editable schedule, preserving the orig
     await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
     await profile.waitFor({ state: 'detached' })
     await page.getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
-    await profile.getByRole('button', { name: '定时 (1)', exact: true }).click()
+    await openProfileSchedules(profile)
     const create = profile.getByRole('button', { name: '新建定时', exact: true })
     await create.waitFor()
     expect(await create.isDisabled()).toBe(true)

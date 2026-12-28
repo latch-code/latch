@@ -8,7 +8,7 @@ import type { AgentFile, AutomationList, CustomAgent, CustomAgentDetail, CustomA
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openAgentSettingsGroup } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-data'
@@ -150,7 +150,7 @@ it('an Agent is exported to a file after a look at what it holds, and imported f
         // 导出: nothing downloads before the preview says what the file holds and leaves out.
         const panel = await openProfile(page, agent, viewport.width)
         await panel.getByRole('button', { name: '设置', exact: true }).click()
-        await panel.getByRole('button', { name: '电脑、通知与导出', exact: true }).click()
+        await openAgentSettingsGroup(panel, 'runtime')
         const section = panel.getByRole('region', { name: '导出', exact: true })
         await section.getByRole('button', { name: '导出', exact: true }).click()
         const preview = section.getByRole('group', { name: '导出前确认', exact: true })
