@@ -67,6 +67,7 @@ export function McpSection({
   access,
   disabled,
   assignable = true,
+  onAttached,
 }: {
   agentId: string
   harness: HarnessInfo | undefined
@@ -75,6 +76,8 @@ export function McpSection({
   disabled: boolean
   /** False for a kept 通用: a server's scope names only `agt_` IDs, so it receives the servers scoped to every session. */
   assignable?: boolean
+  /** Whether any server was put on this Agent, once the list is read: what its fold opens for. */
+  onAttached?: (attached: boolean) => void
 }) {
   const api = useApi()
   const authority = currentAgentDataAuthority()
@@ -93,6 +96,9 @@ export function McpSection({
     for (const server of data.servers) next.set(server.id, server)
     serversRef.current = next
   }, [data])
+
+  const attached = data?.servers.some(server => !server.scope.all && server.scope.agents.includes(agentId)) ?? false
+  useEffect(() => onAttached?.(attached), [attached, onAttached])
 
   const canRead = access.scopes.has('view')
   const canAttach = assignable && access.local && access.admin

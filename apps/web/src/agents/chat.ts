@@ -56,6 +56,7 @@ export type ProfileSection =
   | 'settings'
   | 'dispatch'
   | 'consult'
+  | 'autostart'
   | `wake-${WakeEvent}`
   | 'evidence'
 

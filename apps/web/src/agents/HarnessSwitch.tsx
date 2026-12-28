@@ -1,4 +1,4 @@
-import { useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { escapeSecurityText, type CustomAgent, type HarnessInfo, type HostCatalog } from '@latch-code/protocol'
 import { Button, Checkbox, ValuePicker } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
@@ -18,6 +18,7 @@ import type { ExecutionWrites } from './useExecutionWrites.ts'
 const COPY = defineCopy(
   {
     runner: '运行方式',
+    harness: 'Harness',
     title: (name: string) => `切换至 ${name}`,
     context: '对话记录留在这里。下一条消息会带上已脱敏的近期对话，可在发送前清空上下文。',
     kept: '当前对话的记录会保留，之后的消息不带入之前的内容。',
@@ -44,6 +45,7 @@ const COPY = defineCopy(
   },
   {
     runner: 'Runs with',
+    harness: 'Harness',
     title: (name: string) => `Switch to ${name}`,
     context: 'Your messages stay here. Recent redacted messages go with your next message unless you clear context first.',
     kept: 'Messages stay here. Earlier messages won’t be included in the new context.',
@@ -95,10 +97,23 @@ interface SwitchProps extends ComponentProps<typeof AgentDefaults>, ExecutionCon
   revision: number
   changed: boolean
   syncing: boolean
+  /** While a Harness is being chosen its own model and permission are shown here, so the saved ones step aside. */
+  onChoosing?: (choosing: boolean) => void
   children: ReactNode
 }
 
-export function HarnessSwitch({ owner, revision, shell, writes, changed, syncing, onSaved, children, ...defaults }: SwitchProps) {
+export function HarnessSwitch({
+  owner,
+  revision,
+  shell,
+  writes,
+  changed,
+  syncing,
+  onSaved,
+  onChoosing,
+  children,
+  ...defaults
+}: SwitchProps) {
   const { catalog, draft, disabled, access, onRead } = defaults
   const current = catalog.harnesses.find(h => h.id === draft.harnessId)
   const targets = switchTargets(catalog, draft)
@@ -106,6 +121,12 @@ export function HarnessSwitch({ owner, revision, shell, writes, changed, syncing
   const [staged, setStaged] = useState<{ revision: number; draft: AgentDraft }>()
   const selection = staged?.revision === revision ? staged.draft : undefined
   const setSelection = (next: AgentDraft | undefined) => setStaged(next ? { revision, draft: next } : undefined)
+  const choosing = selection !== undefined
+  useEffect(() => {
+    if (!choosing) return
+    onChoosing?.(true)
+    return () => onChoosing?.(false)
+  }, [choosing, onChoosing])
   const [retain, setRetain] = useState(false)
   const root = useRef<HTMLDListElement>(null)
   const target = targets.find(h => h.id === selection?.harnessId)
@@ -164,7 +185,7 @@ export function HarnessSwitch({ owner, revision, shell, writes, changed, syncing
   return (
     <>
       <dl ref={root} className="agent-facts is-controls">
-        <dt>{COPY.runner}</dt>
+        <dt>{COPY.harness}</dt>
         <dd>
           <ValuePicker
             label={COPY.runner}
@@ -188,7 +209,7 @@ export function HarnessSwitch({ owner, revision, shell, writes, changed, syncing
             <AgentDefaults {...defaults} key={selection.harnessId} staging draft={selection} disabled={locked} onDraft={setSelection} />
           )
         ) : (
-          <AgentDefaults {...defaults} />
+          <AgentDefaults {...defaults} part="model" />
         )}
       </dl>
       {selection && (

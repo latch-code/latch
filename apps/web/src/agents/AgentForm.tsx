@@ -22,7 +22,7 @@ import { HarnessTile } from '../components/BrandTile.tsx'
 import { ProjectPicker } from '../components/Pickers.tsx'
 import { harnessName, sharedStoreAccounts } from '../composerChoice.ts'
 import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { AgentSettingsQueue } from './agentSettingsQueue.ts'
 import {
@@ -36,7 +36,7 @@ import {
   saveWaits,
   type AgentDraft,
 } from './model.ts'
-import { PersonaStudioFields } from './PersonaStudio.tsx'
+import { PersonaStudioFields, voiceStyleLabel } from './PersonaStudio.tsx'
 import { isolationBrief, supportsDelegation } from './helpers.ts'
 import type { AgentWrites, WriteState } from './useAgentWrites.ts'
 import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './PersonalSkills.tsx'
@@ -48,6 +48,9 @@ import { REACH_COPY, reachCleared, reachSectionShown } from './reach.ts'
 import { ReachSetting } from './ReachSetting.tsx'
 import { WakeSetting } from './WakeSetting.tsx'
 import { WAKE_COPY, wakeLabelProblem, wakeReadiness, withWakeLabel } from './wakes.ts'
+import { changedGroups, settingsTarget, type AdvancedGroup, type GroupFacts } from './settingsGroups.ts'
+import { useAutoFold } from './useAutoFold.ts'
+import type { ProfileSection } from './chat.ts'
 import { BudgetControl, useModelSpend } from '../settings/ModelSpend.tsx'
 
 export const DELEGATION_COPY = defineCopy(
@@ -93,8 +96,12 @@ const COPY = defineCopy(
     externalProjectReadDetail:
       '开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不返回源码全文、文件路径细节或敏感内容。',
     effect: '何时生效',
-    effectDetail:
-      '切换运行方式需要确认。更改模型、共用会话的账号或权限时会自动保存，并同步到空闲的当前对话。修改名称、「它是谁、做什么」、沟通风格、指令或专属技能后需点「保存」。新的沟通风格、指令和记忆会在下一轮对话同步。删除外部 Harness 已收到的旧内容需清空上下文。',
+    effectDetail: '新的记忆从下一轮对话起生效。外部 Harness 已收到的旧内容，要清空上下文才会去掉。',
+    missedCount: (count: number) => `错过 ${formatNumber(count)} 次`,
+    whenSaved: '保存后生效',
+    nextTurn: '保存后，从下一轮对话起生效',
+    nextTurnExternal: '保存后，从下一轮对话起生效。外部 Harness 已收到的旧内容，要清空上下文才会去掉。',
+    chatBusy: '当前对话正在运行，现在改的模型和对话权限不会同步过去。',
     unknown: '结果未知',
     requestId: '请求编号',
     retry: '重试同一请求',
@@ -111,8 +118,10 @@ const COPY = defineCopy(
     duty: '它是谁、做什么',
     dutyPrompt: '一句话，例如：查资料，写成一页摘要',
     instructions: '指令',
-    execution: '运行与权限',
-    runner: '运行方式',
+    identity: '名字与头像',
+    runtime: '运行方式',
+    harness: 'Harness',
+    permission: '权限',
     runsOn: (name: string) => `由 ${name} 运行`,
     fixedHarness: '可在下方「模型」中切换此 Harness 的模型。',
     reuse: '照此新建',
@@ -123,8 +132,16 @@ const COPY = defineCopy(
     budget: '本月预算',
     project: '工作位置',
     home: { label: '默认文件夹', description: '没有选项目时，在这里做' },
-    collaboration: '协作与外部能力',
-    advanced: '高级权限与边界',
+    advanced: '高级',
+    groups: {
+      style: '沟通风格',
+      autostart: '自动开始',
+      abilities: '协作与外部能力',
+      skills: '技能与 MCP',
+      bounds: '工作位置与边界',
+      runtime: '电脑、通知与导出',
+    } satisfies Record<AdvancedGroup, string>,
+    byTime: '按时间',
     skills: '技能',
     skillsUnavailable: '这个 Harness 收不到技能',
     skillsUnavailableDetail: '技能经内置加载或技能服务送达；这个 Harness 两种都不接受，所选技能不会发送。',
@@ -135,7 +152,7 @@ const COPY = defineCopy(
     restrictDetail: '只对内置 Harness 生效：它只能调用勾选的插件的工具，不会因此获得新的能力。',
     allPlugins: '全部已启用的插件',
     conflictDetail: '这项记录已更新，请刷新后再修改。',
-    advancedSummary: {
+    boundsSummary: {
       ownPermissions: '按自身权限接单',
       listedReach: '仅名单内',
       limitedTools: '限制工具',
@@ -178,8 +195,12 @@ const COPY = defineCopy(
     externalProjectReadDetail:
       'When enabled, outside messages (such as Lark) can read saved project Code session statuses, branches, and short summaries without exposing source code or secrets.',
     effect: 'When changes take effect',
-    effectDetail:
-      'Changing the Harness requires confirmation. Models, shared accounts and permissions save immediately and sync to an idle chat. Use Save for the name, “Who it is, what it does”, communication style, instructions and personal skills. Updated style, instructions and new memories sync on the next turn. Clear context to remove previous content from an external Harness.',
+    effectDetail: 'New memories apply from the next turn. Clear context to remove what an external Harness already received.',
+    missedCount: (count: number) => `${formatNumber(count)} missed`,
+    whenSaved: 'Applies after you save',
+    nextTurn: 'Applies from the next turn after you save',
+    nextTurnExternal: 'Applies from the next turn after you save. Clear context to remove what this external Harness already received.',
+    chatBusy: 'The chat is running. Model and chat permission changes made now won’t reach it.',
     unknown: 'Outcome unknown',
     requestId: 'Request ID',
     retry: 'Retry the same request',
@@ -196,8 +217,10 @@ const COPY = defineCopy(
     duty: 'Who it is, what it does',
     dutyPrompt: 'One sentence, such as “Research a topic and write a one-page summary”',
     instructions: 'Instructions',
-    execution: 'Runtime & permissions',
-    runner: 'Runs with',
+    identity: 'Name and avatar',
+    runtime: 'Runs with',
+    harness: 'Harness',
+    permission: 'Permissions',
     runsOn: (name: string) => `Runs on ${name}`,
     fixedHarness: 'Use Model below to change models on this Harness.',
     reuse: 'Create one like this',
@@ -208,8 +231,16 @@ const COPY = defineCopy(
     budget: 'Monthly budget',
     project: 'Work location',
     home: { label: 'Default folder', description: 'Work here when no project is selected' },
-    collaboration: 'Collaboration & external capabilities',
-    advanced: 'Advanced permissions & limits',
+    advanced: 'Advanced',
+    groups: {
+      style: 'Communication style',
+      autostart: 'Starts by itself',
+      abilities: 'Collaboration & external capabilities',
+      skills: 'Skills & MCP',
+      bounds: 'Work location & limits',
+      runtime: 'Computer, notifications & export',
+    } satisfies Record<AdvancedGroup, string>,
+    byTime: 'On a schedule',
     skills: 'Skills',
     skillsUnavailable: 'This Harness cannot receive skills',
     skillsUnavailableDetail:
@@ -222,7 +253,7 @@ const COPY = defineCopy(
     toolsPending: 'Tool list unavailable',
     allPlugins: 'All enabled plugins',
     conflictDetail: 'This record has changed. Load the latest version before editing it.',
-    advancedSummary: {
+    boundsSummary: {
       ownPermissions: 'Own permissions',
       listedReach: 'Allowlist only',
       limitedTools: 'Limited tools',
@@ -238,18 +269,53 @@ const COPY = defineCopy(
   },
 )
 
+/** 「允许派活」, and while it is on the level it dispatches at: with 对话权限, the whole of what it may do unasked. */
+function DispatchSetting({
+  supported,
+  on,
+  open,
+  disabled,
+  onChange,
+  children,
+}: {
+  supported: boolean
+  on: boolean
+  open: boolean
+  disabled: boolean
+  onChange(on: boolean): void
+  children: ReactNode
+}) {
+  return (
+    <div className="agent-switch-item agent-dispatch-item">
+      <SwitchRow
+        className="agent-grant-dispatch"
+        title={COPY.dispatchCode}
+        description={
+          supported ? (
+            <Hint label={DELEGATION_COPY.dispatchCodeBrief}>{DELEGATION_COPY.dispatchCodeDetail}</Hint>
+          ) : (
+            COPY.dispatchCodeUnavailable
+          )
+        }
+        checked={on}
+        disabled={disabled}
+        onCheckedChange={onChange}
+      />
+      <Collapse open={open} lazy className="agent-dispatch-collapse">
+        {children}
+      </Collapse>
+    </div>
+  )
+}
+
 function ConsultationSetting({
   scope,
   supported = true,
   external = false,
-  canDispatchCode,
-  showDispatch,
-  dispatchSettings,
   canSearchWeb,
   canReadProjectSessionsExternally,
   disabled,
   onChange,
-  onCodeDispatchChange,
   onSearchWebChange,
   onExternalProjectReadChange,
   onManageSearch,
@@ -257,14 +323,10 @@ function ConsultationSetting({
   scope: ConsultationScope
   supported?: boolean
   external?: boolean
-  canDispatchCode: boolean
-  showDispatch: boolean
-  dispatchSettings: ReactNode
   canSearchWeb: boolean
   canReadProjectSessionsExternally: boolean
   disabled: boolean
   onChange(scope: ConsultationScope): void
-  onCodeDispatchChange(value: boolean): void
   onSearchWebChange(value: boolean): void
   onExternalProjectReadChange(value: boolean): void
   onManageSearch?: () => void
@@ -272,27 +334,6 @@ function ConsultationSetting({
   const legacy = scope === 'builtin' || scope === 'legacy-dsh'
   return (
     <>
-      {(supported || canDispatchCode) && (
-        <div className="agent-switch-item agent-dispatch-item">
-          <SwitchRow
-            className="agent-grant-dispatch"
-            title={COPY.dispatchCode}
-            description={
-              supported ? (
-                <Hint label={DELEGATION_COPY.dispatchCodeBrief}>{DELEGATION_COPY.dispatchCodeDetail}</Hint>
-              ) : (
-                COPY.dispatchCodeUnavailable
-              )
-            }
-            checked={canDispatchCode}
-            disabled={disabled}
-            onCheckedChange={onCodeDispatchChange}
-          />
-          <Collapse open={showDispatch} lazy className="agent-dispatch-collapse">
-            {dispatchSettings}
-          </Collapse>
-        </div>
-      )}
       {(supported || scope !== 'off') && (
         <div className="agent-switch-item">
           <SwitchRow
@@ -351,7 +392,7 @@ function ConsultationSetting({
   )
 }
 
-/** When a change reaches the Agent's sessions: the fine print behind ⓘ. */
+/** When a new memory reaches the Agent's sessions, behind ⓘ. In 设置 each field that waits says so under itself. */
 export function TakesEffect({ label = COPY.effect }: { label?: string }) {
   return (
     <Hint label={label} lead={false} className="agent-effect">
@@ -425,15 +466,67 @@ export function WriteNotice({
   )
 }
 
-function Section({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) {
+function Section({
+  title,
+  children,
+  aside,
+  level = 3,
+  primary = false,
+}: {
+  title: string
+  children: ReactNode
+  aside?: ReactNode
+  /** 4 inside a group of 「高级」, whose own name is above it. */
+  level?: 3 | 4
+  /** One of the four groups of 设置's first screen. */
+  primary?: boolean
+}) {
+  const Heading = level === 4 ? 'h4' : 'h3'
   return (
-    <section className="agent-form-section">
+    <section className="agent-form-section" data-primary={primary ? '' : undefined}>
       <header>
-        <h3>{title}</h3>
+        <Heading>{title}</Heading>
         {aside}
       </header>
       {children}
     </section>
+  )
+}
+
+/**
+ * One folded group of 「高级」. It opens by itself while something in it differs from what a new Agent starts with, stays
+ * open while something in it keeps the form from saving, and opens again for a link to a setting inside.
+ */
+function Group({
+  id,
+  changed,
+  problem = false,
+  visit,
+  meta,
+  children,
+}: {
+  id: AdvancedGroup
+  changed: ReadonlySet<AdvancedGroup>
+  problem?: boolean
+  /** The group a link leads into, and a key that is new for each link. */
+  visit: { group?: AdvancedGroup | undefined; key: string }
+  /** While shut: what is set in it, in a few words. */
+  meta?: ReactNode
+  children: ReactNode
+}) {
+  const asked = visit.group === id ? visit.key : undefined
+  const [wanted, setOpen] = useAutoFold(changed.has(id), asked)
+  const open = wanted || problem
+  return (
+    <div className="helper-fold agent-settings-group" data-settings-group={id}>
+      <FoldHeader open={open} onOpenChange={setOpen} meta={!open && meta ? meta : undefined}>
+        {COPY.groups[id]}
+      </FoldHeader>
+      {/* A link scrolls to a row inside, so the group must have its full height at once. */}
+      <Collapse open={open} immediate={asked !== undefined} onReveal={() => setOpen(true)}>
+        <div className="helper-more-stack">{children}</div>
+      </Collapse>
+    </div>
   )
 }
 
@@ -589,8 +682,14 @@ export function AgentForm({
   rooms,
   peers = [],
   chatSource,
-  afterSkills,
-  afterAdvanced,
+  avatar,
+  target,
+  nonce = 0,
+  facts,
+  chatBusy = false,
+  schedules,
+  moreSkills,
+  runtime,
 }: {
   catalog: HostCatalog
   access: DeviceAccess
@@ -615,10 +714,21 @@ export function AgentForm({
   onManageProviders?: (providerId?: string) => void
   onOptionsRead?: () => void | Promise<void>
   onReuseRole?: () => void
-  /** Immediate-save capability sections placed right after skills (e.g. MCP). */
-  afterSkills?: ReactNode
-  /** Secondary immediate-save sections placed right after advanced settings, above the footer bar. */
-  afterAdvanced?: ReactNode
+  /** The face, which saves at once when another is picked. */
+  avatar?: ReactNode
+  /** The setting a link asked for, and a number that changes each time one does. */
+  target?: ProfileSection | undefined
+  nonce?: number
+  /** What the groups hold beside the definition, for which of them open by themselves. */
+  facts: Omit<GroupFacts, 'harness' | 'budget'>
+  /** The Agent's own chat is running, so a change of model or permission cannot follow into it. */
+  chatBusy?: boolean
+  /** 「自动开始」 › 「按时间」: how many tasks are scheduled and the way to them. Absent where it cannot have any. */
+  schedules?: ReactNode
+  /** Skill sources saved on their own (project skills, MCP), after the Agent's skills. */
+  moreSkills?: ReactNode
+  /** The computer, its notifications and the export. */
+  runtime?: ReactNode
 }) {
   const agent = settingsQueue.effectiveAgent
   const serverAgent = settingsQueue.serverAgent
@@ -642,7 +752,10 @@ export function AgentForm({
     }))
   }
   const [deleting, setDeleting] = useState(false)
-  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [choosingHarness, setChoosingHarness] = useState(false)
+  // 「去添加仓库」 in one group opens another; a link from outside does the same through `target`.
+  const [ownVisit, setOwnVisit] = useState<{ after: number; count: number }>({ after: nonce, count: 0 })
+  const form = useRef<HTMLFormElement>(null)
   // A new server revision (an auto-save, a new avatar, an edit elsewhere) keeps unsaved text/skill edits laid over the
   // new definition; only a manual field changed both here and elsewhere flags a conflict.
   const serverRevision = serverAgent.revision
@@ -733,7 +846,6 @@ export function AgentForm({
       ? dispatchPreferenceProblem(dispatchOptions.catalog, draft.dispatchPreferences)
       : undefined
   const wakesEnabled = !agent.workComputer && catalog.features?.agentWakes === true
-  const showWakes = wakesEnabled && (wakeReadiness(draft) === 'ready' || draft.wakeOn !== undefined)
   const wakeProblem = wakesEnabled ? wakeLabelProblem(draft) : undefined
   const nameConflict =
     !agent.workComputer && draft.name.trim() !== serverBase.name ? conflictingAgentName(draft.name, peers, agent.id) : undefined
@@ -821,16 +933,32 @@ export function AgentForm({
     ? catalog.workspaces.find(workspace => workspace.id === draft.defaultProjectId)?.name
     : undefined
   const showReach = reachSectionShown(catalog.features, agent)
-  const advancedSummary = [
+  const boundsSummary = [
     projectLabel,
-    draft.useOwnPermissionsForConsultations ? COPY.advancedSummary.ownPermissions : undefined,
-    showReach && draft.reach !== undefined ? COPY.advancedSummary.listedReach : undefined,
-    builtIn && draft.tools !== undefined ? COPY.advancedSummary.limitedTools : undefined,
+    draft.useOwnPermissionsForConsultations ? COPY.boundsSummary.ownPermissions : undefined,
+    showReach && draft.reach !== undefined ? COPY.boundsSummary.listedReach : undefined,
+    builtIn && draft.tools !== undefined ? COPY.boundsSummary.limitedTools : undefined,
   ]
     .filter(Boolean)
     .join(' · ')
+  const budget = spending.spend?.budgets.some(item => item.scope === 'agent' && item.id === agent.id) === true
+  const changedIn = changedGroups(agent, draft, { ...facts, harness, budget })
+  const visit =
+    ownVisit.count > 0 && ownVisit.after === nonce
+      ? { group: 'abilities' as const, key: `${nonce}:${ownVisit.count}` }
+      : { group: settingsTarget(target, effectiveBase)?.group, key: `${nonce}` }
+  const findRepos = () => {
+    setOwnVisit(last => ({ after: nonce, count: last.after === nonce ? last.count + 1 : 1 }))
+    requestAnimationFrame(() => {
+      const github = form.current?.querySelector<HTMLElement>('.agent-github')
+      github?.scrollIntoView({ block: 'center' })
+      github?.querySelector<HTMLElement>('.agent-github-add input:enabled')?.focus({ preventScroll: true })
+    })
+  }
+  const instructionsHint = externalHarness ? COPY.nextTurnExternal : COPY.nextTurn
   return (
     <form
+      ref={form}
       className="agent-form"
       aria-label={COPY.settings(agent.name)}
       onSubmit={event => {
@@ -838,72 +966,59 @@ export function AgentForm({
         void save()
       }}>
       <div className="agent-form-body">
-        <div className="agent-form-identity">
-          <TextField
-            label={COPY.name}
-            value={draft.name}
-            maxLength={80}
-            placeholder={COPY.namePrompt}
-            disabled={locked}
-            onChange={event => {
-              updateManual({ name: event.target.value })
-            }}
-          />
-          {nameConflict && (
-            <p className="collab-warn" role="alert">
-              {nameConflict}
-            </p>
-          )}
-          <TextField
-            label={COPY.duty}
-            value={draft.description}
-            maxLength={200}
-            placeholder={COPY.dutyPrompt}
-            disabled={locked}
-            onChange={event => {
-              updateManual({ description: event.target.value.replaceAll('\n', ' ') })
-            }}
-          />
-          {!projectless && !agent.workComputer && (
-            <PersonaStudioFields
-              trialAvatar={catalog.features?.agentPersona ? (agent.avatar ?? 'unknown') : undefined}
-              trialAccess={{
-                project: catalog.workspaces.find(p => p.id === draft.defaultProjectId)?.name,
-                dispatch: canInitiateConsultation && draft.canDispatchCode ? (draft.dispatchPreferences?.mode ?? 'smart') : undefined,
-                consult:
-                  !canInitiateConsultation || !draft.consultation || draft.consultation === 'off'
-                    ? 'off'
-                    : draft.consultation === 'local'
-                      ? 'local'
-                      : 'limited',
-                external: !!draft.canReadProjectSessionsExternally,
-              }}
-              name={draft.name}
-              description={draft.description}
-              persona={draft.persona}
-              instructions={draft.instructions}
-              rooms={rooms}
+        <Section primary title={COPY.identity}>
+          <div className="agent-form-who">
+            {avatar}
+            <div className="agent-form-name">
+              <TextField
+                label={COPY.name}
+                value={draft.name}
+                maxLength={80}
+                placeholder={COPY.namePrompt}
+                hint={COPY.whenSaved}
+                disabled={locked}
+                onChange={event => {
+                  updateManual({ name: event.target.value })
+                }}
+              />
+              {nameConflict && (
+                <p className="collab-warn" role="alert">
+                  {nameConflict}
+                </p>
+              )}
+            </div>
+          </div>
+        </Section>
+
+        <Section primary title={COPY.duty}>
+          <div className="agent-form-identity">
+            <TextField
+              className="agent-form-duty"
+              label={<span className="sr-only">{COPY.duty}</span>}
+              value={draft.description}
+              maxLength={200}
+              placeholder={COPY.dutyPrompt}
+              hint={COPY.whenSaved}
               disabled={locked}
-              onChange={persona => {
-                setManualDraft(previous => {
-                  const { persona: _prev, ...rest } = previous
-                  return persona ? { ...rest, persona } : rest
-                })
+              onChange={event => {
+                updateManual({ description: event.target.value.replaceAll('\n', ' ') })
               }}
             />
-          )}
-          <TextAreaField
-            label={COPY.instructions}
-            value={draft.instructions}
-            rows={4}
-            maxLength={32_000}
-            disabled={locked}
-            onChange={event => {
-              updateManual({ instructions: event.target.value })
-            }}
-          />
-        </div>
-        <Section title={COPY.execution} aside={<TakesEffect />}>
+            <TextAreaField
+              label={COPY.instructions}
+              value={draft.instructions}
+              rows={4}
+              maxLength={32_000}
+              hint={instructionsHint}
+              disabled={locked}
+              onChange={event => {
+                updateManual({ instructions: event.target.value })
+              }}
+            />
+          </div>
+        </Section>
+
+        <Section primary title={COPY.runtime}>
           {canSwitch ? (
             <HarnessSwitch
               {...defaults}
@@ -911,12 +1026,13 @@ export function AgentForm({
               owner={agent.id}
               revision={serverRevision}
               changed={changed}
-              syncing={settingsQueue.syncing}>
+              syncing={settingsQueue.syncing}
+              onChoosing={setChoosingHarness}>
               {reuse}
             </HarnessSwitch>
           ) : (
             <dl className="agent-facts is-controls">
-              <dt>{COPY.runner}</dt>
+              <dt>{COPY.harness}</dt>
               <dd>
                 <Hint
                   label={COPY.runsOn(harness ? harnessName(harness) : draft.harnessId)}
@@ -926,8 +1042,13 @@ export function AgentForm({
                 </Hint>
                 {reuse}
               </dd>
-              <AgentDefaults {...defaults} />
+              <AgentDefaults {...defaults} part="model" />
             </dl>
+          )}
+          {chatBusy && !choosingHarness && (
+            <p className="agent-form-empty" role="status">
+              {COPY.chatBusy}
+            </p>
           )}
           <WriteNotice
             state={execution.writes.state}
@@ -942,230 +1063,298 @@ export function AgentForm({
           />
         </Section>
 
-        {!agent.workComputer && (
-          <Section title={COPY.collaboration}>
+        <Section primary title={COPY.permission}>
+          {!choosingHarness && (
+            <dl className="agent-facts is-controls">
+              <AgentDefaults {...defaults} part="permission" />
+            </dl>
+          )}
+          {!agent.workComputer && catalog.features?.agentMentions && (canInitiateConsultation || draft.canDispatchCode) && (
             <div className="agent-switch-card">
-              {catalog.features?.agentMentions && (
-                <ConsultationSetting
-                  supported={canInitiateConsultation}
-                  scope={draft.consultation ?? 'off'}
-                  external={externalHarness}
-                  canDispatchCode={!!draft.canDispatchCode}
-                  showDispatch={showDispatch}
-                  dispatchSettings={
-                    <DispatchPreferencesSetting
-                      value={draft.dispatchPreferences}
-                      options={dispatchOptions}
-                      disabled={locked}
-                      onChange={dispatchPreferences => {
-                        const prob = dispatchPreferenceProblem(dispatchOptions.catalog, dispatchPreferences)
-                        if (prob) {
-                          setPendingDispatch(dispatchPreferences)
-                        } else {
-                          setPendingDispatch(undefined)
-                          commitInstant({ ...effectiveBase, dispatchPreferences })
-                        }
-                      }}
-                    />
-                  }
-                  canSearchWeb={!!draft.canSearchWeb}
-                  canReadProjectSessionsExternally={!!draft.canReadProjectSessionsExternally}
-                  onCodeDispatchChange={value => {
-                    setPendingDispatch(undefined)
-                    commitInstant({ ...effectiveBase, canDispatchCode: value })
-                  }}
-                  onSearchWebChange={value => commitInstant({ ...effectiveBase, canSearchWeb: value })}
-                  onExternalProjectReadChange={value => commitInstant({ ...effectiveBase, canReadProjectSessionsExternally: value })}
-                  {...(onManageProviders ? { onManageSearch: onManageProviders } : {})}
-                  disabled={locked}
-                  onChange={scope => commitInstant({ ...effectiveBase, consultation: scope })}
-                />
-              )}
-              <GitHubSetting
-                wakeSetup={wakesEnabled && !showWakes}
-                on={!!draft.canUseGitHub}
-                repos={draft.githubRepos ?? []}
+              <DispatchSetting
+                supported={canInitiateConsultation}
+                on={!!draft.canDispatchCode}
+                open={showDispatch}
                 disabled={locked}
                 onChange={value => {
-                  if (!value) setWakeLabelDraft(undefined)
-                  commitInstant({ ...effectiveBase, canUseGitHub: value })
-                }}
-                onReposChange={githubRepos => {
-                  if (githubRepos.length === 0) setWakeLabelDraft(undefined)
-                  commitInstant({ ...effectiveBase, githubRepos })
-                }}
-              />
+                  setPendingDispatch(undefined)
+                  commitInstant({ ...effectiveBase, canDispatchCode: value })
+                }}>
+                <DispatchPreferencesSetting
+                  value={draft.dispatchPreferences}
+                  options={dispatchOptions}
+                  disabled={locked}
+                  onChange={dispatchPreferences => {
+                    const prob = dispatchPreferenceProblem(dispatchOptions.catalog, dispatchPreferences)
+                    if (prob) {
+                      setPendingDispatch(dispatchPreferences)
+                    } else {
+                      setPendingDispatch(undefined)
+                      commitInstant({ ...effectiveBase, dispatchPreferences })
+                    }
+                  }}
+                />
+              </DispatchSetting>
             </div>
-          </Section>
-        )}
-
-        {showWakes && (
-          <Section title={WAKE_COPY.title} aside={<Hint label={WAKE_COPY.limitsBrief}>{WAKE_COPY.limitsDetail}</Hint>}>
-            <WakeSetting
-              agentId={agent.id}
-              draft={draft}
-              disabled={locked}
-              onChange={wakeOn => {
-                setWakeLabelDraft(undefined)
-                const { wakeOn: _prevWake, ...rest } = effectiveBase
-                commitInstant(wakeOn ? { ...rest, wakeOn } : rest)
-              }}
-              onLabelChange={label => setWakeLabelDraft(label)}
-              onTurnOnGitHub={() => commitInstant({ ...effectiveBase, canUseGitHub: true })}
-            />
-          </Section>
-        )}
-
-        <Section
-          title={COPY.skills}
-          aside={!harness?.skills ? <Hint label={COPY.skillsUnavailable}>{COPY.skillsUnavailableDetail}</Hint> : undefined}>
-          <SkillChoice
-            catalog={catalog}
-            value={draft.skills}
-            disabled={locked}
-            onChange={skills => commitInstant({ ...effectiveBase, skills })}
-          />
-          {Boolean(harness?.skills) && !agent.workComputer && (
-            <PersonalSkills
-              key={agent.id}
-              skills={draft.ownSkills ?? []}
-              disabled={locked}
-              chatSource={chatSource}
-              copiedReplies={copied?.ids}
-              onCopyReply={id => {
-                if (chatSource) setCopied(known => ({ source: chatSource.key, ids: [...(known?.ids ?? []), id] }))
-              }}
-              onChange={ownSkills => updateManual({ ownSkills })}
-            />
           )}
         </Section>
 
-        {afterSkills}
+        <div className="agent-form-advanced">
+          <h3>{COPY.advanced}</h3>
+          {!projectless && !agent.workComputer && (
+            <Group
+              id="style"
+              changed={changedIn}
+              visit={visit}
+              meta={changedIn.has('style') ? voiceStyleLabel(draft.persona?.style ?? 'colleague') : undefined}>
+              <p className="agent-form-empty">{instructionsHint}</p>
+              <PersonaStudioFields
+                trialAvatar={catalog.features?.agentPersona ? (agent.avatar ?? 'unknown') : undefined}
+                trialAccess={{
+                  project: catalog.workspaces.find(p => p.id === draft.defaultProjectId)?.name,
+                  dispatch: canInitiateConsultation && draft.canDispatchCode ? (draft.dispatchPreferences?.mode ?? 'smart') : undefined,
+                  consult:
+                    !canInitiateConsultation || !draft.consultation || draft.consultation === 'off'
+                      ? 'off'
+                      : draft.consultation === 'local'
+                        ? 'local'
+                        : 'limited',
+                  external: !!draft.canReadProjectSessionsExternally,
+                }}
+                name={draft.name}
+                description={draft.description}
+                persona={draft.persona}
+                instructions={draft.instructions}
+                rooms={rooms}
+                disabled={locked}
+                onChange={persona => {
+                  setManualDraft(previous => {
+                    const { persona: _prev, ...rest } = previous
+                    return persona ? { ...rest, persona } : rest
+                  })
+                }}
+              />
+            </Group>
+          )}
 
-        <div className="helper-fold agent-advanced-fold">
-          <FoldHeader
-            open={advancedOpen}
-            onOpenChange={setAdvancedOpen}
-            meta={!advancedOpen && advancedSummary ? <span aria-hidden="true">{advancedSummary}</span> : undefined}>
-            {COPY.advanced}
-          </FoldHeader>
-          <Collapse open={advancedOpen} onReveal={() => setAdvancedOpen(true)}>
-            <div className="helper-more-stack">
-              {(!projectless || catalog.features?.modelUsage) && (
-                <dl className="agent-facts is-controls">
-                  {!projectless && (
-                    <>
-                      <dt>{COPY.project}</dt>
-                      <dd>
-                        <ProjectPicker
-                          catalog={catalog}
-                          defaultLocation={COPY.home}
-                          harness={harness}
-                          access={access}
-                          value={draft.defaultProjectId ?? 'default'}
-                          disabled={locked}
-                          onChange={id => {
-                            const { defaultProjectId: _project, ...rest } = effectiveBase
-                            commitInstant(id === 'default' ? rest : { ...rest, defaultProjectId: id })
-                          }}
-                        />
-                      </dd>
-                    </>
-                  )}
-                  {catalog.features?.modelUsage && (
-                    <>
-                      <dt>{COPY.budget}</dt>
-                      <dd>
-                        <BudgetControl
-                          scope="agent"
-                          id={agent.id}
-                          spend={spending.spend}
-                          admin={access.admin}
-                          disabled={disabled}
-                          onChanged={spending.reload}
-                        />
-                      </dd>
-                    </>
-                  )}
-                </dl>
+          {!agent.workComputer && (schedules || wakesEnabled) && (
+            <Group id="autostart" changed={changedIn} visit={visit} problem={wakeProblem !== undefined}>
+              {schedules && (
+                <Section level={4} title={COPY.byTime}>
+                  {schedules}
+                </Section>
               )}
-              {!agent.workComputer && catalog.features?.agentMentions && (
-                <div className="agent-switch-card">
-                  <SwitchRow
-                    title={COPY.receive}
-                    description={receiveDetail}
-                    checked={!!draft.useOwnPermissionsForConsultations}
-                    disabled={locked}
-                    onCheckedChange={value => commitInstant({ ...effectiveBase, useOwnPermissionsForConsultations: value })}
-                  />
-                </div>
-              )}
-              {showReach && (
-                <Section title={REACH_COPY.title} aside={<Hint label={REACH_COPY.scope}>{REACH_COPY.scopeDetail}</Hint>}>
-                  <ReachSetting
+              {wakesEnabled && (
+                <Section level={4} title={WAKE_COPY.title} aside={<Hint label={WAKE_COPY.limitsBrief}>{WAKE_COPY.limitsDetail}</Hint>}>
+                  <WakeSetting
                     agentId={agent.id}
-                    saved={agent.reach?.people}
-                    value={draft.reach}
+                    draft={draft}
                     disabled={locked}
-                    onChange={reach => {
-                      if (reachCleared(agent.reach?.people, reach) > 0) {
-                        setPendingReach({ value: reach })
-                        return
-                      }
-                      setPendingReach(undefined)
-                      const { reach: _reach, ...rest } = effectiveBase
-                      commitInstant(reach ? { ...rest, reach } : rest)
+                    onChange={wakeOn => {
+                      setWakeLabelDraft(undefined)
+                      const { wakeOn: _prevWake, ...rest } = effectiveBase
+                      commitInstant(wakeOn ? { ...rest, wakeOn } : rest)
                     }}
+                    onLabelChange={label => setWakeLabelDraft(label)}
+                    onTurnOnGitHub={() => commitInstant({ ...effectiveBase, canUseGitHub: true })}
+                    onAddRepo={findRepos}
                   />
                 </Section>
               )}
-              {(builtIn || draft.tools !== undefined) && (
-                <Section
-                  title={COPY.tools}
-                  aside={
-                    <Hint label={COPY.restrict} lead={<ShieldGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />}>
-                      {COPY.restrictDetail}
-                    </Hint>
-                  }>
-                  {!builtIn && <p className="agent-form-empty">{COPY.toolsInactive}</p>}
-                  {plugins === undefined ? (
-                    <p className="agent-form-empty">{COPY.toolsPending}</p>
-                  ) : (
-                    <div className="agent-checks-card">
-                      <div className="agent-check-row">
+            </Group>
+          )}
+
+          {!agent.workComputer && (
+            <Group id="abilities" changed={changedIn} visit={visit}>
+              <div className="agent-switch-card">
+                {catalog.features?.agentMentions && (
+                  <ConsultationSetting
+                    supported={canInitiateConsultation}
+                    scope={draft.consultation ?? 'off'}
+                    external={externalHarness}
+                    canSearchWeb={!!draft.canSearchWeb}
+                    canReadProjectSessionsExternally={!!draft.canReadProjectSessionsExternally}
+                    onSearchWebChange={value => commitInstant({ ...effectiveBase, canSearchWeb: value })}
+                    onExternalProjectReadChange={value => commitInstant({ ...effectiveBase, canReadProjectSessionsExternally: value })}
+                    {...(onManageProviders ? { onManageSearch: onManageProviders } : {})}
+                    disabled={locked}
+                    onChange={scope => commitInstant({ ...effectiveBase, consultation: scope })}
+                  />
+                )}
+                <GitHubSetting
+                  wakeSetup={wakesEnabled && wakeReadiness(draft) !== 'ready'}
+                  on={!!draft.canUseGitHub}
+                  repos={draft.githubRepos ?? []}
+                  disabled={locked}
+                  onChange={value => {
+                    if (!value) setWakeLabelDraft(undefined)
+                    commitInstant({ ...effectiveBase, canUseGitHub: value })
+                  }}
+                  onReposChange={githubRepos => {
+                    if (githubRepos.length === 0) setWakeLabelDraft(undefined)
+                    commitInstant({ ...effectiveBase, githubRepos })
+                  }}
+                />
+              </div>
+            </Group>
+          )}
+
+          <Group id="skills" changed={changedIn} visit={visit} problem={personalSkillProblem(draft.ownSkills ?? []) !== undefined}>
+            <Section
+              level={4}
+              title={COPY.skills}
+              aside={!harness?.skills ? <Hint label={COPY.skillsUnavailable}>{COPY.skillsUnavailableDetail}</Hint> : undefined}>
+              <SkillChoice
+                catalog={catalog}
+                value={draft.skills}
+                disabled={locked}
+                onChange={skills => commitInstant({ ...effectiveBase, skills })}
+              />
+              {Boolean(harness?.skills) && !agent.workComputer && (
+                <PersonalSkills
+                  key={agent.id}
+                  skills={draft.ownSkills ?? []}
+                  disabled={locked}
+                  chatSource={chatSource}
+                  copiedReplies={copied?.ids}
+                  onCopyReply={id => {
+                    if (chatSource) setCopied(known => ({ source: chatSource.key, ids: [...(known?.ids ?? []), id] }))
+                  }}
+                  onChange={ownSkills => updateManual({ ownSkills })}
+                />
+              )}
+            </Section>
+            {moreSkills}
+          </Group>
+
+          <Group
+            id="bounds"
+            changed={changedIn}
+            visit={visit}
+            meta={boundsSummary ? <span aria-hidden="true">{boundsSummary}</span> : undefined}>
+            {(!projectless || catalog.features?.modelUsage) && (
+              <dl className="agent-facts is-controls">
+                {!projectless && (
+                  <>
+                    <dt>{COPY.project}</dt>
+                    <dd>
+                      <ProjectPicker
+                        catalog={catalog}
+                        defaultLocation={COPY.home}
+                        harness={harness}
+                        access={access}
+                        value={draft.defaultProjectId ?? 'default'}
+                        disabled={locked}
+                        onChange={id => {
+                          const { defaultProjectId: _project, ...rest } = effectiveBase
+                          commitInstant(id === 'default' ? rest : { ...rest, defaultProjectId: id })
+                        }}
+                      />
+                    </dd>
+                  </>
+                )}
+                {catalog.features?.modelUsage && (
+                  <>
+                    <dt>{COPY.budget}</dt>
+                    <dd>
+                      <BudgetControl
+                        scope="agent"
+                        id={agent.id}
+                        spend={spending.spend}
+                        admin={access.admin}
+                        disabled={disabled}
+                        onChanged={spending.reload}
+                      />
+                    </dd>
+                  </>
+                )}
+              </dl>
+            )}
+            {!agent.workComputer && catalog.features?.agentMentions && (
+              <div className="agent-switch-card">
+                <SwitchRow
+                  title={COPY.receive}
+                  description={receiveDetail}
+                  checked={!!draft.useOwnPermissionsForConsultations}
+                  disabled={locked}
+                  onCheckedChange={value => commitInstant({ ...effectiveBase, useOwnPermissionsForConsultations: value })}
+                />
+              </div>
+            )}
+            {showReach && (
+              <Section level={4} title={REACH_COPY.title} aside={<Hint label={REACH_COPY.scope}>{REACH_COPY.scopeDetail}</Hint>}>
+                <ReachSetting
+                  agentId={agent.id}
+                  saved={agent.reach?.people}
+                  value={draft.reach}
+                  disabled={locked}
+                  onChange={reach => {
+                    if (reachCleared(agent.reach?.people, reach) > 0) {
+                      setPendingReach({ value: reach })
+                      return
+                    }
+                    setPendingReach(undefined)
+                    const { reach: _reach, ...rest } = effectiveBase
+                    commitInstant(reach ? { ...rest, reach } : rest)
+                  }}
+                />
+              </Section>
+            )}
+            {(builtIn || draft.tools !== undefined) && (
+              <Section
+                level={4}
+                title={COPY.tools}
+                aside={
+                  <Hint label={COPY.restrict} lead={<ShieldGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />}>
+                    {COPY.restrictDetail}
+                  </Hint>
+                }>
+                {!builtIn && <p className="agent-form-empty">{COPY.toolsInactive}</p>}
+                {plugins === undefined ? (
+                  <p className="agent-form-empty">{COPY.toolsPending}</p>
+                ) : (
+                  <div className="agent-checks-card">
+                    <div className="agent-check-row">
+                      <Checkbox
+                        label={COPY.allPlugins}
+                        checked={draft.tools === undefined}
+                        disabled={locked || !builtIn}
+                        onChange={event => {
+                          const { tools: _previous, ...rest } = effectiveBase
+                          commitInstant(event.target.checked ? rest : { ...rest, tools: toolPlugins.map(plugin => plugin.id) })
+                        }}
+                      />
+                    </div>
+                    {toolPlugins.map(plugin => (
+                      <div key={plugin.id} className="agent-check-row">
                         <Checkbox
-                          label={COPY.allPlugins}
-                          checked={draft.tools === undefined}
-                          disabled={locked || !builtIn}
+                          label={plugin.name}
+                          checked={draft.tools === undefined || draft.tools.includes(plugin.id)}
+                          disabled={locked || !builtIn || draft.tools === undefined}
                           onChange={event => {
-                            const { tools: _previous, ...rest } = effectiveBase
-                            commitInstant(event.target.checked ? rest : { ...rest, tools: toolPlugins.map(plugin => plugin.id) })
+                            const current = effectiveBase.tools ?? []
+                            const nextTools = event.target.checked ? [...current, plugin.id] : current.filter(id => id !== plugin.id)
+                            commitInstant({ ...effectiveBase, tools: nextTools })
                           }}
                         />
                       </div>
-                      {toolPlugins.map(plugin => (
-                        <div key={plugin.id} className="agent-check-row">
-                          <Checkbox
-                            label={plugin.name}
-                            checked={draft.tools === undefined || draft.tools.includes(plugin.id)}
-                            disabled={locked || !builtIn || draft.tools === undefined}
-                            onChange={event => {
-                              const current = effectiveBase.tools ?? []
-                              const nextTools = event.target.checked ? [...current, plugin.id] : current.filter(id => id !== plugin.id)
-                              commitInstant({ ...effectiveBase, tools: nextTools })
-                            }}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </Section>
-              )}
-            </div>
-          </Collapse>
-        </div>
+                    ))}
+                  </div>
+                )}
+              </Section>
+            )}
+          </Group>
 
-        {afterAdvanced}
+          {runtime && (
+            <Group
+              id="runtime"
+              changed={changedIn}
+              visit={visit}
+              meta={facts.missed > 0 ? <span className="agent-fold-warn">{COPY.missedCount(facts.missed)}</span> : undefined}>
+              {runtime}
+            </Group>
+          )}
+        </div>
       </div>
 
       <div className="agent-form-footer">

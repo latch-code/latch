@@ -1,4 +1,4 @@
-// 「自动开始 · 按事件」: the pure parts of the settings section and of the chip a woken topic carries.
+// 「自动开始」 › 「按事件」: the pure parts of the settings and of the chip a woken topic carries.
 import {
   GITHUB_LABEL_MAX,
   GITHUB_WAKE_LABEL_DEFAULT,
@@ -20,7 +20,7 @@ import type { AgentTemplate } from './templates.ts'
 
 export const WAKE_COPY = defineCopy(
   {
-    title: '自动开始 · 按事件',
+    title: '按事件',
     lead: '发生这些事时它马上开始，不用等定时。',
     limitsBrief: '只查看并汇报',
     limitsDetail: `Latch 用这台 Mac 上你自己的 gh 查看下面列出的仓库，每个仓库每分钟最多一次。这样开始后它只查看并汇报：不能在 GitHub 上评论、打标签或合并，也不会提交代码。每位 Agent 每小时最多这样开始 ${GITHUB_WAKES_PER_HOUR} 次，每天 ${GITHUB_WAKES_PER_DAY} 次；开启时已经存在的事不算。`,
@@ -33,8 +33,10 @@ export const WAKE_COPY = defineCopy(
     label: '标签名',
     labelInvalid: `标签名为 1 到 ${GITHUB_LABEL_MAX} 个字符，不能有逗号。`,
     needsGitHub: '需要先开启 GitHub，并列出至少一个仓库。',
-    needsRepo: '需要先在上面的 GitHub 里列出至少一个仓库。',
+    needsRepo: '需要先在 GitHub 里列出至少一个仓库。',
     turnOnGitHub: '开启 GitHub',
+    addRepo: '去添加仓库',
+    labelSaved: '保存后生效',
     failing: 'GitHub 读不到，稍后再试',
     failed: {
       'gh-missing': '这台 Mac 上找不到 gh（GitHub CLI）。',
@@ -57,7 +59,7 @@ export const WAKE_COPY = defineCopy(
     openThing: (thing: string) => `由 GitHub 事件开始：在 GitHub 打开 ${thing}`,
   },
   {
-    title: 'Starts by itself · On events',
+    title: 'On events',
     lead: 'It starts right away when one of these happens, without waiting for a schedule.',
     limitsBrief: 'Looks and reports only',
     limitsDetail: `Latch looks at the repositories listed below with your own gh on this Mac, each at most once a minute. Started this way, it only looks and reports: it cannot comment, label or merge on GitHub, and it commits nothing. Each Agent starts this way at most ${GITHUB_WAKES_PER_HOUR} times an hour and ${GITHUB_WAKES_PER_DAY} times a day; what already exists when you switch an event on does not count.`,
@@ -70,8 +72,10 @@ export const WAKE_COPY = defineCopy(
     label: 'Label name',
     labelInvalid: `A label name is 1 to ${GITHUB_LABEL_MAX} characters, without commas.`,
     needsGitHub: 'Turn GitHub on and list at least one repository first.',
-    needsRepo: 'List at least one repository under GitHub above first.',
+    needsRepo: 'List at least one repository under GitHub first.',
     turnOnGitHub: 'Turn GitHub on',
+    addRepo: 'Add a repository',
+    labelSaved: 'Applies after you save',
     failing: 'Cannot read GitHub, trying again later',
     failed: {
       'gh-missing': 'gh (GitHub CLI) was not found on this Mac.',
