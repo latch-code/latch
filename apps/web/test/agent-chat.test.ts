@@ -273,7 +273,7 @@ describe('topics', () => {
     expect(topicWords(mine('r', 0, { status: 'running' }), false)).toBe('运行中')
     const live = { runId: 'x', activity: 'command' as const, since: '', lastEventAt: '' }
     expect(topicWords(mine('r', 0, { status: 'running', live }), false)).toBe('在跑命令')
-    expect(topicWords(mine('w', 0, { status: 'waiting-approval' }), false)).toBe('等你点头')
+    expect(topicWords(mine('w', 0, { status: 'waiting-approval' }), false)).toBe('需要你')
     expect(topicWords(mine('f', 0, { status: 'failed' }), false)).toBe('失败')
     expect(topicWords(mine('i', 0), false)).toBeUndefined()
     // Offline nothing live is said.
