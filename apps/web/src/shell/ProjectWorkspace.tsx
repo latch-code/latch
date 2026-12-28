@@ -7,7 +7,7 @@ import { useProjectLedger } from './useProjectLedger.ts'
 import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, PanelRight, Plus, Terminal, MessagesSquare, X, FolderGit2, FilePenLine } from 'lucide-react'
-import { Button, IconButton, Menu, Modal, ResizeHandle, StatusPill, type MenuTriggerProps } from '@latch-code/ui'
+import { Button, Icon, IconButton, LaptopGlyph, Menu, Modal, ResizeHandle, StatusPill, type MenuTriggerProps } from '@latch-code/ui'
 import type { WorkspaceInfo } from '@latch-code/protocol'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -533,7 +533,10 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       {!phone && shell.renderProjectSummary(workspace)}
       {(shell.layer || (shell.desktopComputers?.computers.length ?? 0) > 1) && (
         <span className="pj-host">
-          <VisibleText text={shell.computer || COPY.local} />
+          <Icon icon={LaptopGlyph} size={14} />
+          <span>
+            <VisibleText text={shell.computer || COPY.local} />
+          </span>
         </span>
       )}
       {!phoneTasks
@@ -557,7 +560,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           </button>
         ) : (
           state.canManage && (
-            <Button className="pj-assign" variant="outline" size="sm" icon={Plus} onClick={() => setSettings('role')}>
+            <Button className="pj-assign" variant="ghost" size="sm" icon={Plus} onClick={() => setSettings('role')}>
               {COPY.role}
             </Button>
           )

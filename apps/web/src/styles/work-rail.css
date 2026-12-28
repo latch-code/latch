@@ -39,6 +39,24 @@
 .v3-frame[data-remote-stage]:not([data-view='board'], [data-sidebar='collapsed']) > .sidebar {
   box-shadow: inset -1px 0 var(--line);
 }
+/* The rail and the list are one ground: a selected row is a flat fill one step above hover, never a raised card. */
+.v3-frame > .sidebar {
+  --selected: var(--press);
+  --selected-ring: none;
+}
+/* This head sticks while rows scroll under it, so its fill keeps the ground behind it. */
+.v3-frame > .sidebar .shelf-head.project-destination[data-active] {
+  background: linear-gradient(var(--selected) 0 0), var(--sidebar);
+}
+/* Computers are told apart by space, their own heading and an indent. The one guide belongs to the project inside. */
+.v3-frame > .sidebar .device-body {
+  border-left-color: transparent;
+}
+.v3-frame > .sidebar :is(.device-section + .device-section, .session-group + .sidebar-devices-head) {
+  margin-top: var(--sp-16);
+  padding-top: 0;
+  border-top: 0;
+}
 .v3-frame > .sidebar > .sidebar-body {
   flex: none;
   width: calc(var(--sidebar-open-width) - var(--rail-size));
@@ -49,9 +67,9 @@
 }
 .v3-frame > .sidebar .sidebar-top:not(:empty) {
   margin-inline: calc(-1 * var(--sp-8));
-  padding: 0 var(--sp-8) var(--sp-6);
-  margin-bottom: var(--sp-4);
-  border-bottom: 1px solid var(--line);
+  padding: 0 var(--sp-8);
+  margin-bottom: var(--sp-8);
+  border-bottom: 0;
 }
 .v3-frame:not([data-view='board']) > .titlebar:not([data-embedded])::before {
   background: var(--sidebar);
@@ -62,7 +80,6 @@
   --lead-inset: 0px;
   padding-right: var(--sp-10);
   gap: var(--sp-4);
-  border-bottom: 1px solid var(--line);
 }
 .v3-frame .titlebar:not([data-board]) .titlebar-wordmark {
   margin-inline-start: 0;
@@ -134,7 +151,6 @@
   flex: none;
   height: 100%;
   padding-block: var(--sp-8);
-  border-right: 1px solid var(--line);
   background: var(--sidebar);
   z-index: 1;
 }
@@ -181,10 +197,10 @@
 }
 .work-rail .rail-compose.ui-icon-button::before {
   background-color: var(--raised);
-  box-shadow: var(--selected-ring);
+  box-shadow: var(--sh-1);
 }
 .work-rail .rail-compose.ui-icon-button:hover:not([aria-disabled='true'])::before {
-  background-color: var(--selected);
+  background-color: var(--raised);
   box-shadow:
     inset 0 0 0 1px var(--line-strong),
     var(--sh-1);
@@ -213,7 +229,6 @@
 .rail-more:is([aria-current='page'], [aria-expanded='true']) {
   color: var(--ink);
   background: var(--selected);
-  box-shadow: var(--selected-ring);
 }
 .rail-space,
 .rail-place {
@@ -231,7 +246,6 @@
   color: var(--ink-2);
   transition:
     background-color var(--m-micro) var(--e-micro),
-    box-shadow var(--m-micro) var(--e-micro),
     color var(--m-micro) var(--e-micro);
 }
 .rail-space:hover,
@@ -247,8 +261,7 @@
 }
 .rail-space[aria-checked='true'],
 .rail-place[aria-pressed='true'] {
-  background: var(--raised);
-  box-shadow: var(--selected-ring), var(--sh-1);
+  background: var(--selected);
   color: var(--ink);
 }
 .rail-space[aria-checked='true']::before,
@@ -269,20 +282,26 @@
 }
 /*
  * Inside the button at every size: past it a shut sidebar's stage frame covers the rail, and the command group clips.
- * The ring is the surface under the pill, so it reads as cut out of the glyph.
+ * The ring is the surface under the pill, so it reads as cut out of the glyph: the ground, under the button's own tint.
  */
 .rail-space > .space-unread,
 .rail-place > .rail-count {
-  --surface: var(--sidebar);
+  --tint: transparent;
   position: absolute;
   inset: max(0px, calc(50% - 18px)) max(1px, calc(50% - 16px)) auto auto;
-  box-shadow: 0 0 0 2px var(--surface);
+  box-shadow:
+    0 0 0 2px var(--tint),
+    0 0 0 2px var(--sidebar);
   /* The glyph meets only its left and lower sides; the rest of the ring would show past a selected button. */
   clip-path: inset(0 -1px -2px -2px);
 }
+.rail-space:hover > .space-unread,
+.rail-place:hover > .rail-count {
+  --tint: var(--hover);
+}
 .rail-space[aria-checked='true'] > .space-unread,
 .rail-place[aria-pressed='true'] > .rail-count {
-  --surface: var(--raised);
+  --tint: var(--selected);
 }
 .rail-count {
   display: grid;
@@ -300,11 +319,10 @@
 }
 .v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true'] {
   background: transparent;
-  box-shadow: none;
   color: var(--ink-2);
 }
 .v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true'] > .space-unread {
-  --surface: var(--sidebar);
+  --tint: transparent;
 }
 .v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true']::before {
   display: none;
@@ -326,7 +344,6 @@
   opacity: 1;
   transform: none;
   padding-top: var(--sp-48);
-  border: 1px solid var(--line);
   background: var(--sidebar);
   border-radius: var(--r-12);
   box-shadow: var(--sh-pop);
@@ -342,7 +359,6 @@
   padding: var(--sp-6) var(--sp-10) var(--sp-6) var(--sp-12);
   font-size: var(--fs-ui);
   font-weight: 600;
-  border-bottom: 1px solid var(--line);
 }
 .work-recent {
   display: grid;
@@ -444,60 +460,67 @@
   align-items: center;
   min-width: 0;
   flex-shrink: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--r-8);
-  padding: var(--sp-2);
-  background: var(--sunken);
 }
-.pj-facets button {
+.pj-head > .pj-facets {
+  margin-inline-start: var(--sp-10);
+}
+.pj-facets > button {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--sp-4);
-  padding: var(--sp-4) var(--sp-8);
-  color: var(--ink-2);
+  padding: 0 var(--sp-8);
+  color: var(--muted);
   background: transparent;
   border: 0;
   border-radius: var(--r-6);
   font-size: var(--fs-caption);
   font-weight: 500;
   line-height: var(--lh-ui);
-  min-height: 26px;
+  min-height: 28px;
   cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
 }
 .project-workspace > .pj-facets {
   flex: none;
   align-self: flex-start;
-  max-width: calc(100% - var(--sp-16));
-  margin: var(--sp-6) var(--sp-8);
+  max-width: calc(100% - var(--sp-20));
+  /* The first label starts under the project's name. */
+  margin: var(--sp-6) var(--sp-10);
   overflow-x: auto;
 }
-.project-workspace > .pj-facets button {
+.project-workspace > .pj-facets > button {
   flex: none;
   white-space: nowrap;
   padding-inline: var(--sp-6);
 }
 @media (pointer: coarse) {
-  .pj-facets button {
+  .pj-facets > button {
     min-height: 44px;
   }
 }
-.pj-facets button:hover {
+.pj-facets > button:hover {
   background: var(--hover);
-}
-.pj-facets button[aria-pressed='true'] {
-  background: var(--raised);
   color: var(--ink);
-  box-shadow: var(--sh-1);
+}
+.pj-facets > button[aria-pressed='true'] {
+  background: var(--press);
+  color: var(--ink);
 }
 .pj-facets small {
   font: inherit;
-  color: var(--muted);
+  font-weight: 400;
+  color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
+.pj-facets > button[aria-pressed='true'] small {
+  color: var(--muted);
+}
 @container pj-heading (max-width: 950px) {
-  .pj-facets button {
+  .pj-facets > button {
     padding-inline: var(--sp-6);
   }
   .pj-head .pj-assignee:has(.pj-assignee-mode) {

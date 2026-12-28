@@ -84,6 +84,33 @@
   padding-left: 0;
   background: transparent;
 }
+@media (hover: hover) and (pointer: fine) and (min-width: 1024px) {
+  /*
+   * A project that waits keeps its number at the row's end, and the name has the row up to it. The actions come in
+   * beside the number, in room the name gives up only while they show: a long name shortens, the number stays put.
+   */
+  .project-destination .shelf-tail[data-pending] {
+    min-width: 0;
+  }
+  .project-destination .shelf-tail[data-pending] .shelf-actions {
+    position: absolute;
+    right: 100%;
+    padding-inline-end: var(--sp-2);
+    pointer-events: none;
+  }
+  .project-destination:is(:hover, :has(:focus-visible)) .shelf-tail[data-pending] .shelf-actions,
+  .project-destination .shelf-tail[data-pending] .shelf-actions:has([aria-expanded='true']) {
+    pointer-events: auto;
+  }
+  .session-list:not([data-scrolling]) .project-destination:hover:has(> .shelf-tail[data-pending] > .shelf-actions) .project-open,
+  .project-destination:is(:has(:focus-visible), :has(.shelf-actions [aria-expanded='true'])):has(
+      > .shelf-tail[data-pending] > .shelf-actions
+    )
+    .project-open {
+    /* The actions' own width (two 24px buttons and their 2px gaps), less the gap that already follows the name. */
+    padding-right: calc(var(--sp-48) + var(--sp-2));
+  }
+}
 .project-attention {
   display: inline-flex;
   align-items: center;
@@ -176,13 +203,17 @@
   border-radius: var(--r-full);
   padding-inline: var(--sp-6);
   min-width: 20px;
-  box-shadow: inset 0 0 0 1px var(--amber-line);
+  background: var(--amber-soft);
 }
 .project-jump {
   white-space: nowrap;
-  background: transparent;
+  box-shadow: none;
   cursor: pointer;
   gap: var(--sp-4);
+  transition: background-color var(--m-micro) var(--e-micro);
+}
+.project-jump:hover {
+  background: var(--amber-line);
 }
 .project-children:not(:empty) {
   border-top: 1px solid var(--line);
@@ -546,10 +577,9 @@
   max-height: none;
   overflow: visible;
   border-top: 0;
-  border-bottom: 1px solid var(--line);
   margin-inline: calc(-1 * var(--sp-8));
-  padding: 0 var(--sp-8) var(--sp-6);
-  margin-bottom: var(--sp-4);
+  padding: 0 var(--sp-8);
+  margin-bottom: var(--sp-8);
 }
 .sidebar-space-tools > .sidebar-agent-actions {
   grid-column: 1 / -1;
