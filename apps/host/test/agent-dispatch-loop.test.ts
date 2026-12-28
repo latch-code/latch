@@ -336,5 +336,5 @@ test('closes the Personal Agent loop with list_team_presets, start_team_preset, 
       },
       { timeout: 20_000 },
     )
-    .toContain('只能追问这位 Agent 之前派出的代码会话')
+    .toContain('只能追问这位 Agent 之前派出的任务')
 }, 60_000)

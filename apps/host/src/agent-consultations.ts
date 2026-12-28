@@ -37,7 +37,7 @@ export function isCodeDispatchTool(name: string): boolean {
 // A Harness may cache the MCP list across turns and settings changes. Describe prerequisites, never a grant.
 const consultRule = 'Only on a direct user turn in this Agent’s main chat with “允许主动联系其他 Agent” enabled. '
 const dispatchRule =
-  'Only on a direct user turn in this Agent’s main chat or its project coordinator with “允许派出代码会话” enabled. A coordinator may only use its own project. '
+  'Only on a direct user turn in this Agent’s main chat or its project coordinator with “允许派活” enabled. A coordinator may only use its own project. '
 
 const peerFields = { agentId: { type: 'string' }, question: { type: 'string', maxLength: 4000 } } as const
 const peerQuestions = {
@@ -140,7 +140,7 @@ export const CODE_DISPATCH_TOOLS = [
       required: ['projectId', 'requirements'],
       additionalProperties: false,
     },
-    title: '派出代码会话',
+    title: '派活',
   },
   {
     name: LIST_TEAM_PRESETS,
@@ -206,7 +206,7 @@ export const CODE_DISPATCH_TOOLS = [
       required: ['sessionId', 'requirements'],
       additionalProperties: false,
     },
-    title: '追问代码会话',
+    title: '追问任务',
   },
 ] as const
 
@@ -495,12 +495,11 @@ export class ConsultationReplies {
 
 const turnDenials = {
   direct: '这个工具需要你在这位 Agent 的主对话里直接发消息。请等本轮结束后重新发送，不要排队或附带 Code 引用。刚改过权限也需重新发送。',
-  unattended: '无人值守回合不能派出代码会话或主动联系其他 Agent。请回到「我的 Agent」直接发一条新消息。',
-  expired: '本轮授权已失效。请核对当前权限，等聊天空闲后直接发一条新消息。',
-  mode: '当前模式不支持派出代码会话或主动联系其他 Agent。请在 Agent 模式下直接发一条新消息。',
+  unattended: '无人值守回合不能派活或主动联系其他 Agent。请回到「我的 Agent」直接发一条新消息。',
+  expired: '本轮授权已失效。请核对当前权限，等对话空闲后直接发一条新消息。',
+  mode: '当前模式不支持派活或主动联系其他 Agent。请在 Agent 模式下直接发一条新消息。',
 }
-const dispatchDisabled =
-  '发消息时未开启「允许派出代码会话」。如需派出，请在这位 Agent 的「设置 › 协作与外部能力」中开启并保存，再发一条新消息。'
+const dispatchDisabled = '发消息时未开启「允许派活」。如需派活，请在这位 Agent 的「设置 › 协作与外部能力」中开启并保存，再发一条新消息。'
 const dispatchDenials = {
   ...turnDenials,
   disabled: dispatchDisabled,

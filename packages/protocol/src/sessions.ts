@@ -244,7 +244,7 @@ export interface DriverTaskSummary {
    * belongs to 我的 Agent rather than Code. Host metadata; a driver's claim is dropped.
    */
   generalChat?: true
-  /** GitHub started this session for an Agent (docs/ARCHITECTURE.md#事件叫醒). Host metadata; a driver's claim is dropped. */
+  /** GitHub started this session for an Agent (docs/ARCHITECTURE.md#按事件自动开始). Host metadata; a driver's claim is dropped. */
   wake?: SessionWake
   /** The plugin page that started this session (Host metadata; a driver's claim is dropped). */
   origin?: SessionOrigin

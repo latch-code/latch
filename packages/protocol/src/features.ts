@@ -108,7 +108,7 @@ export interface HostFeatures {
   /** `/simulators`: this Mac's iOS simulators in the 设备 panel; only on host.sock, for `run` with all data. */
   simulators?: true
   customAgents?: true
-  /** `wakeOn` on an Agent, `TaskSummary.wake`, `GET /github/wakes`: GitHub events start a turn (docs/ARCHITECTURE.md#事件叫醒). */
+  /** `wakeOn` on an Agent, `TaskSummary.wake`, `GET /github/wakes`: GitHub events start a turn (docs/ARCHITECTURE.md#按事件自动开始). */
   agentWakes?: true
   /** `POST /github/link-summaries`: read-only cached PR and issue metadata for links cited in a conversation. */
   githubLinkSummaries?: true

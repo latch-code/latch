@@ -556,7 +556,7 @@ export function teamReturnText(
       const asked = `交给它的要求：${clipped(oneLine(hidden || !member.prompt ? member.title : member.prompt), Math.min(TASK_CHARS, limit))}`
       const head = [named, ...(member.owns ? [clipped(`负责：${member.owns.join('、')}`, LINE_CHARS)] : []), asked].join('\n')
       if (member.state === 'unstarted') return `${head}\n${member.refusal ?? '会话没有开始。'}`
-      if (hidden) return `${head}\n它的会话是私有的，结果没有带回，请到它的会话里查看。`
+      if (hidden) return `${head}\n它的会话是私有的，结果没有附在这里，请到它的会话里查看。`
       const outside = member.outOfBounds
         ? `${clipped(`越界改动：${member.outOfBounds.map(entry => `${entry.path}（属于「${called(entry.owner)}」）`).join('、')}`, LINE_CHARS)}\n`
         : ''

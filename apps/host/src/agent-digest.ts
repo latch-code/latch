@@ -125,7 +125,7 @@ export function agentDigest(input: DigestInput): AgentNote | undefined {
       minute(activeAt),
       `聊天室「${oneLine(room.title)}」`,
       room.ownTurns > 0 ? `你发言 ${room.ownTurns} 次（共 ${room.totalMessages} 条）` : `共 ${room.totalMessages} 条消息`,
-      `房间 ${room.id}（可用 search_own_chat 查发言记录）`,
+      `聊天室 ${room.id}（可用 search_own_chat 查发言记录）`,
       DIGEST_EXTERNAL,
     ]
     rows.push({ at: activeAt, id: room.id, text: `- ${parts.join(' · ')}` })

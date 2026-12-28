@@ -334,7 +334,7 @@ export class PluginDecisions {
     // From here the question has had its one chance to leave, whatever comes of it.
     this.consider(question.id, sessionId)
     const name = oneLine(redactKnownSecrets(this.options.agentName(event.agentId)), 40)
-    const title = plain(name) ? `「${name}」有个问题等你选` : '有个问题等你选'
+    const title = plain(name) ? `「${name}」有个问题需要你选` : '有个问题需要你选'
     try {
       await this.options.audit({
         action: 'plugin.decision.offered',

@@ -204,7 +204,7 @@ test("a deleted Agent's chat answers as it did before the digest: by the one-cha
     body: { prompt: 'echo again', requestId: randomUUID() },
   })
   expect(answer.status).toBe(409)
-  expect(await answer.json()).toMatchObject({ error: 'agent-deleted', message: '这个 Agent 已删除，可以查看旧聊天。' })
+  expect(await answer.json()).toMatchObject({ error: 'agent-deleted', message: '这个 Agent 已删除，可以查看旧对话。' })
   expect((await readFile(log, 'utf8')).split('session/prompt').length).toBe(prompts)
 })
 

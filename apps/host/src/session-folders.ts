@@ -279,7 +279,7 @@ function unavailable(): AppError {
   return new AppError(409, 'session-folder-unavailable', '没能在默认文件夹中为这个会话新建文件夹，会话没有开始。请重试。')
 }
 const helperUnavailable = () =>
-  new AppError(409, 'helper-home-unavailable', 'Agent 的家无法确认，原文件已保留；请在这台 Mac 上检查工作文件夹。')
+  new AppError(409, 'helper-home-unavailable', 'Agent 的默认文件夹无法确认，原文件已保留；请在这台 Mac 上检查工作文件夹。')
 
 /** What the allocator would do with an Agent's home now, without touching the disk beyond reading it. */
 export type HelperHomeState = 'ready' | 'absent' | 'refused'

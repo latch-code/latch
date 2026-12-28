@@ -75,7 +75,7 @@ function changed(): never {
 }
 
 function tooLarge(): never {
-  throw new AppError(413, 'task-state-too-large', '这个会话的待处理内容过多，暂时无法在这台设备上显示。')
+  throw new AppError(413, 'task-state-too-large', '这个会话里需要你处理的内容过多，暂时无法在这台设备上显示。')
 }
 
 /** A cut in UTF-16 units can land inside a surrogate pair. Both adjacent pages move the cut in the same direction. */

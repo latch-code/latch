@@ -35,7 +35,7 @@ export interface AutomationConfig {
   quietWhenIdle?: boolean
 }
 
-/** What stops a saved automation from running on its own. 等你处理 until the owner turns it on again. */
+/** What stops a saved automation from running on its own. 需要你 until the owner turns it on again. */
 export type AutomationPauseReason =
   | 'definition-changed'
   | 'owner-unavailable'

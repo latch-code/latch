@@ -87,7 +87,7 @@ export function parseDeliveryDraft(args: unknown): DeliveryDraftRequest {
 
 /** The one refusal for a session that is unknown, another Agent's, or whose handoff is closed: it says none of which. */
 export function draftSessionRefused(): AppError {
-  return new AppError(404, 'delivery-draft-session', '没有找到你派出的这个代码会话，没有保存草稿。')
+  return new AppError(404, 'delivery-draft-session', '没有找到你派出的这个任务，没有保存草稿。')
 }
 
 /** What the tool tells the model: saved, waiting for the person; never that anything shipped. */

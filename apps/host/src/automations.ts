@@ -1283,7 +1283,7 @@ export class Automations {
     return times
   }
   private grant(item: Row, actor: AgentActor): void {
-    if (this.moving.has(item.automation.customAgentId ?? '')) throw new AppError(409, 'automation-changed', '助手正在更改工作电脑。')
+    if (this.moving.has(item.automation.customAgentId ?? '')) throw new AppError(409, 'automation-changed', 'Agent 正在更改绑定的电脑。')
     const definition = configOf(item.automation)
     this.options.authorize(actor.actor.deviceId, definition, 'schedule')
     const plan = this.options.plan(definition, 'schedule')

@@ -318,8 +318,8 @@ async function packageDesktop(): Promise<void> {
       CFBundleVersion: manifest.version,
       CFBundleShortVersionString: manifest.version,
       LSMinimumSystemVersion: MACOS_MINIMUM,
-      NSMicrophoneUsageDescription: '用麦克风把你说的话转成聊天草稿。',
-      NSSpeechRecognitionUsageDescription: '在这台 Mac 上把你说的话转成聊天草稿。',
+      NSMicrophoneUsageDescription: '用麦克风把你说的话转成对话草稿。',
+      NSSpeechRecognitionUsageDescription: '在这台 Mac 上把你说的话转成对话草稿。',
     })
     await electronNodeFuses(contents, 'disable')
     // The local package is ad-hoc signed and touches no identity or keychain. `--release` signs with the owner's

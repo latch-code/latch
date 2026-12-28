@@ -3,8 +3,8 @@ import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { looksSecret } from './custom-agents.ts'
 
-const invalid = () => new AppError(400, 'dispatch-selection-invalid', '请核对派发任务、角色和执行配置。')
-export const staleDispatch = () => new AppError(409, 'dispatch-stale', '派发条件已变化，请取消本次派发后重新发起。')
+const invalid = () => new AppError(400, 'dispatch-selection-invalid', '请核对任务、角色和执行配置。')
+export const staleDispatch = () => new AppError(409, 'dispatch-stale', '派活条件已变化，请取消本次派活后重新发起。')
 
 export function initialSelection(tasks: DispatchTask[]): DispatchSelection {
   return {

@@ -825,7 +825,7 @@ export class Handoffs {
           ? !work || input.target.projectId !== shared
           : !this.wasDispatchedByAgent(options.agentId, input.target.sessionId, id => id === input.sourceSessionId))
       )
-        throw new AppError(403, 'handoff-project-required', '只能派发本项目的代码任务。')
+        throw new AppError(403, 'handoff-project-required', '只能派出本项目的代码任务。')
       authorize()
     }
     const source = shared ? undefined : await this.options.readSession(caller, input.sourceSessionId)
@@ -1839,7 +1839,7 @@ export class Handoffs {
     if (pending) return pending
     const task = this.linkOnce(id)
       .catch(() => {
-        this.options.log('统筹派出的代码会话等待关联待办，将在本机重新核对。')
+        this.options.log('统筹派出的任务等待关联待办，将在本机重新核对。')
         this.retryProjectWork()
       })
       .finally(() => this.joining.delete(id))

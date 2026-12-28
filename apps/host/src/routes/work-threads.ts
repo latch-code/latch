@@ -388,8 +388,8 @@ export function createWorkThreadRoutes(context: RouteContext, deps: WorkThreadRo
     if (!chat) throw new AppError(404, 'agent-not-found', '找不到这个 Agent。')
     // Its first message starts the chat, and a session started that way could propose before it was marked; it starts
     // from the Agent's own page.
-    if (chat.state === 'empty') throw new AppError(409, 'agent-chat-empty', '先在这个 Agent 的聊天里开始。')
-    if (chat.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的聊天还在确认是否开始。')
+    if (chat.state === 'empty') throw new AppError(409, 'agent-chat-empty', '先在这个 Agent 的对话里开始。')
+    if (chat.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的对话还在确认是否开始。')
     return chat.sessionId
   }
 
@@ -484,7 +484,7 @@ export function createWorkThreadRoutes(context: RouteContext, deps: WorkThreadRo
     if (target) {
       const bound = deps.workComputer(target.customAgentId)
       if (bound?.hostId !== target.hostId || bound.agentId !== target.agentId)
-        throw new AppError(409, 'post-target-gone', '这个 Agent 的工作电脑已变化，请重新选择。')
+        throw new AppError(409, 'post-target-gone', '这个 Agent 绑定的电脑已变化，请重新选择。')
     }
   }
 

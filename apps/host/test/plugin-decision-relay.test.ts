@@ -227,7 +227,7 @@ test('the permitted person answers in the conversation; anyone else, a second an
   expect(offer).toMatchObject({
     kind: 'question',
     target: { message: 'decide-3' },
-    title: '「Triage Bot」有个问题等你选',
+    title: '「Triage Bot」有个问题需要你选',
     lines: ['先确认方案', '选择语言'],
     options: [
       { id: 'ts', label: 'TypeScript' },

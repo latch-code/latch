@@ -3109,7 +3109,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
             this.output(run)
             this.notifications.stream(run.sessionId)
           } else if (delta.type === 'tool-call') {
-            if (run.mode === 'text-only') throw new AppError(502, 'chat-tools-disabled', '这轮委托只允许回复文字。')
+            if (run.mode === 'text-only') throw new AppError(502, 'chat-tools-disabled', '这轮咨询只允许回复文字。')
             if (run.teamPlanningFrom !== undefined && !tools.has(delta.call.name))
               throw new AppError(502, 'team-planning-tool-disabled', '自动组队分工只提供提出分工的工具。')
             if (run.mode === 'chat' && !tools.has(delta.call.name))

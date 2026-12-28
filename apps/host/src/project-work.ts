@@ -48,7 +48,7 @@ export async function prepareProjectWork(
 ): Promise<ProjectWorkIntent> {
   checkedPrompt(requirements)
   if (!itemId) {
-    if (store.list().length >= WORK_ITEM_LIMITS.items) throw new AppError(409, 'item-limit', '待办已满，请先整理再派发。')
+    if (store.list().length >= WORK_ITEM_LIMITS.items) throw new AppError(409, 'item-limit', '待办已满，请先整理再派活。')
     const title = checkedTitle(
       Array.from(requirements.replace(/[\p{Cc}\p{Z}]+/gu, ' ').trim())
         .slice(0, 60)

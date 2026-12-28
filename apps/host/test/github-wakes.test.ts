@@ -598,7 +598,7 @@ describe('GitHub wake-ups: what a look makes of what it read', () => {
     expect([...title].length).toBeLessThanOrEqual(124)
     // It is told what it cannot do in this turn.
     expect(prompt).toMatch(/不能在 GitHub 上评论、打标签、合并/u)
-    expect(prompt).toContain('派出代码会话')
+    expect(prompt).toContain('提交代码或派活')
 
     const labelled = wakePrompt({ ...watch, kind: 'issue', label: 'agent' }, { key: 'issue:3', number: 3, title: '' })
     expect(labelled).toContain('标签「agent」')
