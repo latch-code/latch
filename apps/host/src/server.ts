@@ -15126,8 +15126,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await checkTurn()
         validate(selection, answer.caller)
         const first = selection.tasks[0]!
-        if (selection.remember) {
-          if (lead) throw staleDispatch()
+        if (selection.remember && lead) throw staleDispatch()
+        const remember = async () => {
           const saved = await customAgents.patch(
             owner,
             {
@@ -15145,6 +15145,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           revision = saved.value.revision
           refresh()
         }
+        // An answered card is not sent again. A press is, unchanged, until its handoff is on record: the edit waits for
+        // that, or a start that was refused would leave a changed Agent and a retry its own edit made stale.
+        if (selection.remember && !press) await remember()
         const skipped = new Set(selection.excluded)
         const edits = selection.tasks.some(task => !skipped.has(task.id) && task.roles.some(role => role.profile.permission === 'rule'))
         const check = () => {
@@ -15159,7 +15162,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // 熟活直接做 rests on the person's yes to the Agent's own proposal. A press says nothing about the next one.
         if (!press && !peers && !appendTo && tasks.length === 1) decision.remember(first)
         if (selection.allowAdditions && !grantKey) throw staleDispatch()
-        return { selection, offers, check, ...(selection.allowAdditions && grantKey ? { grantKey } : {}) }
+        return {
+          selection,
+          offers,
+          check,
+          ...(selection.allowAdditions && grantKey ? { grantKey } : {}),
+          ...(selection.remember && press
+            ? {
+                // The task is under way by then, whatever becomes of this.
+                recorded: () => remember().catch(error => log(`本人派活已开始，但执行配置没有记住：${errorText(error)}`)),
+              }
+            : {}),
+        }
       }
       const cancelled = JSON.stringify({ status: 'cancelled', note: 'The person cancelled the dispatch. Do not retry it.' })
       if (tool === CONTINUE_CODE_SESSION) {
@@ -15562,6 +15576,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               withoutDeviceGrant: true,
               agentId: owner,
               ...(press?.selection ? { pressed: press.receipt } : {}),
+              ...('recorded' in approved && approved.recorded ? { recorded: approved.recorded } : {}),
               ...(sharedProject ? { sharedProject } : {}),
               ...(work[i] ? { projectWork: work[i] } : {}),
               authorize: () => {

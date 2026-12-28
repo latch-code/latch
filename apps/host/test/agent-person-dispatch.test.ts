@@ -423,6 +423,57 @@ test('without its audit nothing is kept and nothing starts', async () => {
   expect((await send(user, agent, press)).status).toBe(201)
 }, 60_000)
 
+test('记住这套执行配置 waits for the task to be on record, so a press that was refused can be sent again as it is', async () => {
+  const { host, user, projectId } = await setup()
+  const agent = await agentOf(user)
+  const chat = await chatWith(user, agent)
+  await settled(user, chat)
+  const current = async () => (await user.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).agent
+  const before = await current()
+  const card = await cardOf(user, agent, projectId)
+  const remembering = () =>
+    pressOf(card, projectId, { selection: { ...choose(card.review, task => (task.returnScope = 'summary')), remember: true } })
+  const press = remembering()
+  const append = host.host.security.audit.append.bind(host.host.security.audit)
+  const failing = (action: string) =>
+    vi
+      .spyOn(host.host.security.audit, 'append')
+      .mockImplementation(event =>
+        event.action === action ? Promise.reject(new AppError(503, 'audit-unavailable', '审计不可用')) : append(event),
+      )
+  const refused = failing('handoff.created')
+  expect((await send(user, agent, press)).status).toBe(503)
+  refused.mockRestore()
+  expect(await current()).toEqual(before)
+  expect(await handoffsOf(user, chat)).toEqual([])
+
+  const first = await send(user, agent, press)
+  expect(first.status).toBe(201)
+  const made = (await first.json()) as Handoff
+  const saved = await current()
+  expect(saved.revision).toBe(before.revision + 1)
+  expect(saved.dispatchPreferences).toMatchObject({ mode: 'smart', profile: { harnessId: 'standard' }, returnScope: 'summary' })
+  const again = await send(user, agent, press)
+  expect(again.status).toBe(200)
+  expect(await again.json()).toMatchObject({ id: made.id, targetSessionId: made.targetSessionId })
+  expect((await current()).revision).toBe(saved.revision)
+  expect(await handoffsOf(user, chat)).toHaveLength(1)
+  // On record in that order, each once.
+  const actions = (await audits(host)).filter(record => ['handoff.created', 'agent.changed'].includes(record.action))
+  expect(actions.slice(-2).map(record => record.action)).toEqual(['handoff.created', 'agent.changed'])
+
+  // The edit has its own audit: without it the configuration is not kept, and the task that is under way still answers.
+  await patch(user, agent.id, { dispatchPreferences: null })
+  const plain = await current()
+  const next = await cardOf(user, agent, projectId)
+  const unkept = failing('agent.changed')
+  const started = await send(user, agent, { ...remembering(), basis: next.basis })
+  unkept.mockRestore()
+  expect(started.status).toBe(201)
+  expect(await current()).toEqual(plain)
+  expect(await handoffsOf(user, chat)).toHaveLength(2)
+}, 60_000)
+
 test('a press while the Agent replies leaves the reply alone, and the result waits for it to end', async () => {
   const { user, projectId, asked, release } = await setup()
   const agent = await agentOf(user)

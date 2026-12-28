@@ -781,6 +781,8 @@ export class Handoffs {
       pressed?: string
       execution?: DispatchExecution
       authorize?: () => void
+      /** Called once, when a new handoff is on record: what may follow only then. The start waits for none of it. */
+      recorded?: () => Promise<void>
     },
   ): Promise<{ value: Handoff; created: boolean }> {
     const input = (options?.teamPreset ? teamCreateSchema : createSchema).parse(body)
@@ -952,8 +954,9 @@ export class Handoffs {
       authorize,
     )
     this.options.changed([input.sourceSessionId])
-    await this.runStart(caller, written, res, written === id)
-    return { value: this.visibleView(caller, this.find(this.journal.read(), written), await this.live()), created: written === id }
+    const created = written === id
+    await Promise.all([this.runStart(caller, written, res, created), created ? options?.recorded?.() : undefined])
+    return { value: this.visibleView(caller, this.find(this.journal.read(), written), await this.live()), created }
   }
 
   /**
