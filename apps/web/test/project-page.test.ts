@@ -191,6 +191,7 @@ const more = () => facets().at(-1)!
 const folded = (name: string) =>
   [...nav().querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(item => item.dataset.label === name)
 const dialog = () => document.querySelector<HTMLElement>('.pj-dialog')
+const roster = () => container.querySelector<HTMLElement>('.pj-agents')
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -271,6 +272,51 @@ it('carries what waits in a folded facet on 更多 and on its row', async () => 
   expect(pressed()).toEqual(['更多 · 环境与治理'])
 })
 
+it('lists the Agents of the project, talks to each where this device can and hands one a task here', async () => {
+  await open(snapshotOf())
+  const fold = () => roster()!.querySelector<HTMLElement>('.ui-fold-header')!
+  // Shut, one line names them all.
+  expect(fold().getAttribute('aria-expanded')).toBe('false')
+  expect(fold().textContent).toBe('在这里的 Agent 2研发统筹 · 评审')
+  await press(fold())
+  const rows = () => [...roster()!.querySelectorAll<HTMLElement>('[data-project-agent]')]
+  expect(rows().map(row => row.querySelector('.pj-agent-ties')!.textContent)).toEqual(['统筹 · 聊天室成员', '进行中 1 个任务 · 默认项目'])
+  expect(rows()[1]!.querySelector('.pj-agent-duty')!.textContent).toBe('评审的职责')
+  // Two words at most beside a name. The tooltip holds the rest and says what a press does.
+  expect(document.getElementById(rows()[1]!.getAttribute('aria-describedby')!)!.textContent).toBe(
+    '同事快聊（进行中 1 个任务、默认项目、聊天室成员）',
+  )
+
+  await press(rows()[0])
+  expect(document.activeElement).toBe(container.querySelector('.pj-prompt'))
+  await press(rows()[1])
+  await act(async () => vi.dynamicImportSettled())
+  await settle()
+  expect(document.querySelector('.quick-chat .qc-identity strong')?.textContent).toBe('评审')
+
+  await press(named(roster()!, '派活给 研发统筹'))
+  const panel = document.querySelector<HTMLElement>('.agent-dispatch-dialog')!
+  expect(panel.querySelector<HTMLSelectElement>('select[aria-label="项目"]')!.value).toBe('work')
+  expect(read).toContain(`custom-agents/${LEAD}/dispatch?projectId=work`)
+})
+
+it('opens the page of an Agent that works on another computer, and offers no 派活 to a device that cannot run', async () => {
+  const away = { workComputer: { hostId: 'b'.repeat(52), agentId: PEER }, defaultProjectId: 'work' }
+  const agentChats = { [LEAD]: { state: 'ready', sessionId: 'lead-chat' } }
+  await open(snapshotOf({ customAgents: [agent(PEER, '评审', away), agent(LEAD, '研发统筹')], handoffs: [], agentChats }, ['view']))
+  await press(roster()!.querySelector('.ui-fold-header'))
+  expect([...roster()!.querySelectorAll('.pj-agent > .ui-button')]).toEqual([])
+  const row = roster()!.querySelector<HTMLElement>(`[data-project-agent="${PEER}"]`)!
+  // This project is not on that computer, so its default project says nothing here.
+  expect(document.getElementById(row.getAttribute('aria-describedby')!)!.textContent).toBe('打开它的页面（聊天室成员）')
+  await press(row)
+  expect(container.querySelector('.agents-page:not([hidden])')).not.toBeNull()
+  expect(roster()).toBeNull()
+  // The way back brings the rows as they were left.
+  await press(named(container, '后退'))
+  expect(roster()!.querySelector('.ui-fold-header')!.getAttribute('aria-expanded')).toBe('true')
+})
+
 it('names the levels of 派活 as the Agent’s own settings do', async () => {
   await open(snapshotOf())
   const head = container.querySelector<HTMLElement>('.pj-head')!
@@ -284,4 +330,23 @@ it('names the levels of 派活 as the Agent’s own settings do', async () => {
     ['defaults', '放手做'],
   ])
   expect(level.value).toBe('defaults')
+})
+
+it('says in one line that no Agent is here, and shows nothing to a device that may not read Agents', async () => {
+  const bare = { agentRooms: [], projectCoordinators: [], handoffs: [], customAgents: [agent(LEAD, '研发统筹')] }
+  await open(snapshotOf(bare))
+  expect(roster()!.querySelector('.ui-empty')!.textContent).toBe(
+    '还没有 Agent 在这个项目里。派活时选这个项目，或指定一位统筹。指定统筹 Agent',
+  )
+  // One way to it on the page, not two.
+  expect(container.querySelectorAll('.pj-assign')).toHaveLength(0)
+  await press(named(roster()!, '指定统筹 Agent'))
+  expect(dialog()!.querySelector('.pj-tabs [aria-pressed="true"]')!.textContent).toBe('统筹角色')
+
+  await act(async () => root.unmount())
+  root = createRoot(container)
+  const { customAgents: _, agentRooms: _rooms, ...files } = snapshotOf({}, ['view', 'run'], 'files')
+  await open(files as AppSnapshot)
+  expect(facets().at(-1)!.textContent).toBe('更多')
+  expect(roster()).toBeNull()
 })

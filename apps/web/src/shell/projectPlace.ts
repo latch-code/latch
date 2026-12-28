@@ -22,6 +22,8 @@ export interface ProjectPlace {
   revealed: boolean
   settings: ProjectSettingPage | undefined
   history: ProjectPage | undefined
+  /** Whether 「在这里的 Agent」 showed its rows. */
+  agents?: boolean
   lastVisit: number | undefined
   ledger: { key: string; value: ProjectLedgerView } | undefined
   /** The offset of the list in front: the tab's, or the open task's. */
