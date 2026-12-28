@@ -2,7 +2,8 @@ import { QuickChatButton } from './QuickChat.tsx'
 import { HistoryButtons } from './WorkHistory.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { LayoutDashboard, ArrowLeft, CloudAlert, CloudCheck, CloudOff, CloudUpload, Store } from 'lucide-react'
+import { LayoutDashboard, ArrowLeft, CloudAlert, CloudCheck, CloudOff, CloudUpload } from 'lucide-react'
+import { MarketGlyph } from './railGlyphs.tsx'
 import { useCallback, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -280,7 +281,7 @@ export function TitleBar({
           </div>
           <div className="titlebar-views">
             <NotificationCenter shell={shell} />
-            {shell.canBrowseMarketplace && <IconButton label={SHELL_COPY.marketplace} icon={Store} onClick={shell.openMarketplace} />}
+            {shell.canBrowseMarketplace && <IconButton label={SHELL_COPY.marketplace} icon={MarketGlyph} onClick={shell.openMarketplace} />}
             {shell.entries.includes('settings') && (
               <IconButton
                 label={SHELL_COPY.settings}
@@ -328,7 +329,7 @@ export function TitleBar({
               {shell.canBrowseMarketplace && (
                 <IconButton
                   label={SHELL_COPY.marketplace}
-                  icon={Store}
+                  icon={MarketGlyph}
                   aria-current={shell.marketplace ? 'page' : undefined}
                   data-marketplace-nav=""
                   onClick={shell.openMarketplace}

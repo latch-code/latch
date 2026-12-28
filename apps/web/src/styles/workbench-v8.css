@@ -144,7 +144,7 @@
   border-radius: var(--r-6);
   color: var(--muted);
 }
-/* 「项目」 over the projects, with the + that adds one at its right. */
+/* 「项目」 over the projects and 「对话」 over the chats, each with the + that adds one at its right. */
 .sidebar-group-label {
   display: flex;
   align-items: center;
@@ -170,6 +170,10 @@
 .project-browser-link:hover,
 .project-browser-link:focus-visible {
   color: var(--ink);
+}
+/* The section over the chats brings its own space above. */
+.unified-chats-section > .sidebar-group-label {
+  margin: 0 0 var(--sp-2);
 }
 .sidebar-group-label + .session-group {
   margin-top: var(--sp-2);

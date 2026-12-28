@@ -26,14 +26,13 @@ import {
   backToSection,
   closeSettings,
   noHorizontalOverflow,
-  openFromSidebarMore,
   openPanelTab,
   openSection,
   openSession,
   openSettings,
   reachable,
   settleShell,
-  sidebarMore,
+  sidebarPlace,
 } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -805,7 +804,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await onlyContextTab()
       expect(await plugin.count()).toBe(0)
 
-      await openFromSidebarMore(page, '插件市场')
+      await sidebarPlace(page, '插件市场').click()
       const listing = market.getByRole('button', { name: CONTEXT_TITLE, exact: true })
       const card = market.locator('.plugin-market-card').filter({ has: page.getByRole('button', { name: CONTEXT_TITLE, exact: true }) })
       const cardCover = card.locator('[data-preview="context"]')
@@ -1026,7 +1025,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await onlyContextTab()
       expect(await plugin.count()).toBe(0)
       expect((await owner.request(modulePath)).status).toBe(404)
-      await openFromSidebarMore(page, '插件市场')
+      await sidebarPlace(page, '插件市场').click()
       await listing.click()
       await detail.waitFor()
       await expect.poll(() => review.getAttribute('aria-disabled')).toBe(null)
@@ -1088,7 +1087,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
       await page.getByRole('button', { name: '继续', exact: true }).click()
       await page.locator('.app-shell[data-connection="connected"]').waitFor()
-      await openFromSidebarMore(page, '插件市场')
+      await sidebarPlace(page, '插件市场').click()
       const market = page.getByRole('region', { name: '插件市场', exact: true })
       const card = market.locator('.plugin-market-card').filter({ has: page.getByRole('button', { name: CONTEXT_TITLE, exact: true }) })
       await expect.poll(() => checks).toBe(1)
@@ -1297,7 +1296,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       const replyDraft = '保留在已有会话里的草稿。'
       await reply.fill(replyDraft)
       const navigation = page.locator('#session-navigation')
-      const open = sidebarMore(page)
+      const open = sidebarPlace(page, '插件市场')
       const newSession = navigation.getByRole('button', { name: '新建会话', exact: true })
       const market = page.getByRole('region', { name: '插件市场', exact: true })
       const sources = market.getByRole('tablist', { name: '插件来源', exact: true })
@@ -1307,7 +1306,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       const bundledPanel = market.getByRole('tabpanel', { name: 'Latch 官方', exact: true })
       const installedPanel = market.getByRole('tabpanel', { name: installedTabName })
       const npmPanel = market.getByRole('tabpanel', { name: '添加插件', exact: true })
-      await openFromSidebarMore(page, '插件市场')
+      await sidebarPlace(page, '插件市场').click()
       await expect.poll(() => new URL(page.url()).searchParams.get('page')).toBe('marketplace')
       await expect.poll(() => open.getAttribute('aria-current')).toBe('page')
       expect(await bundled.getAttribute('aria-selected')).toBe('true')
@@ -1570,7 +1569,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await openSession(page, sessionId)
       await market.waitFor({ state: 'hidden' })
       await expect.poll(() => promptValue(reply)).toBe(replyDraft)
-      await openFromSidebarMore(page, '插件市场')
+      await sidebarPlace(page, '插件市场').click()
       await market.waitFor()
       await newSession.click()
       await market.waitFor({ state: 'hidden' })
@@ -1578,7 +1577,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await expect.poll(() => promptValue(composer)).toBe(draft)
       expect(requests).toEqual([])
 
-      await openFromSidebarMore(page, '插件市场')
+      await sidebarPlace(page, '插件市场').click()
       await npm.click()
       const name = market.getByRole('textbox', { name: 'npm 包名、Git 仓库地址或文件夹路径', exact: true })
       await name.fill(NAME)
@@ -1814,12 +1813,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await expect.poll(() => builtin()?.enabled).toBe(false)
       await closeSettings(pluginSettings)
       await market.waitFor({ state: 'hidden' })
-      await open.click()
-      const menu = page.getByRole('dialog', { name: '更多', exact: true })
-      await menu.getByRole('button', { name: '最近访问', exact: true }).waitFor()
-      expect(await menu.getByRole('button', { name: '插件市场', exact: true }).count()).toBe(0)
-      await page.keyboard.press('Escape')
-      await menu.waitFor({ state: 'hidden' })
+      await expect.poll(() => open.count()).toBe(0)
       await expect.poll(() => new URL(page.url()).searchParams.has('page')).toBe(false)
       expect(activeSkill()).toBe(v2)
       const restoreSettings = await openSettings(page)
@@ -1829,7 +1823,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await expect.poll(() => toggle.isChecked()).toBe(true)
       await expect.poll(() => builtin()?.enabled).toBe(true)
       await closeSettings(restoreSettings)
-      await openFromSidebarMore(page, '插件市场')
+      await sidebarPlace(page, '插件市场').click()
       await market.waitFor()
       if ((await npm.getAttribute('aria-selected')) !== 'true') await npm.click()
       await name.fill(CHECKLIST.name + '@1.0.0')

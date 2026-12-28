@@ -88,6 +88,24 @@
   box-shadow: none;
   visibility: visible;
 }
+/*
+ * One line parts the rail from the list, from the window's top to the status bar. It is the shell's, since the sidebar
+ * starts under the title row; it stands over the title row's own ground, also on another computer's stage (z 5).
+ */
+.v3-frame[data-sidebar='open']:not([data-view='board'], [data-entry='apps']:not([data-remote-stage]))::before {
+  content: '';
+  position: absolute;
+  inset-block: var(--rail-line-top, 0px) var(--workbench-connection-height, 0px);
+  left: calc(var(--rail-size) - 1px);
+  z-index: 6;
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+/* The traffic lights are wider than the rail: the line starts under their row. */
+.v3-frame[data-lights] {
+  --rail-line-top: var(--title-row);
+}
 /* The rail and the list are one ground: a selected row is a flat fill one step above hover, never a raised card. */
 .v3-frame > .sidebar {
   --selected: var(--press);
@@ -258,31 +276,6 @@
     inset 0 0 0 1px var(--line-strong),
     var(--sh-1);
 }
-.rail-more {
-  flex: none;
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: var(--rail-hit);
-  height: var(--rail-hit);
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-8);
-  background: transparent;
-  color: var(--ink-2);
-  cursor: pointer;
-  transition:
-    background-color var(--m-micro) var(--e-micro),
-    color var(--m-micro) var(--e-micro);
-}
-.rail-more:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-.rail-more:is([aria-current='page'], [aria-expanded='true']) {
-  color: var(--ink);
-  background: var(--selected);
-}
 .rail-space,
 .rail-place {
   flex: none;
@@ -301,24 +294,21 @@
     background-color var(--m-micro) var(--e-micro),
     color var(--m-micro) var(--e-micro);
 }
+/* Hover is the faint tile alone. The strong tile, the full ink, the solid glyph and the bar belong to the one lit button. */
 .rail-space:hover,
 .rail-place:hover {
   background: var(--hover);
-  color: var(--ink);
 }
 .rail-space:focus-visible,
-.rail-place:focus-visible,
-.rail-more:focus-visible {
+.rail-place:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.rail-space[aria-checked='true'],
-.rail-place[aria-pressed='true'] {
+.rail-commands [data-lit] {
   background: var(--selected);
   color: var(--ink);
 }
-.rail-space[aria-checked='true']::before,
-.rail-place[aria-pressed='true']::before {
+.rail-commands [data-lit]::before {
   content: '';
   position: absolute;
   top: calc(50% - var(--sp-8));
@@ -352,8 +342,7 @@
 .rail-place:hover > .rail-count {
   --tint: var(--hover);
 }
-.rail-space[aria-checked='true'] > .space-unread,
-.rail-place[aria-pressed='true'] > .rail-count {
+.rail-commands [data-lit] > :is(.space-unread, .rail-count) {
   --tint: var(--selected);
 }
 .rail-count {
@@ -369,16 +358,6 @@
   line-height: var(--lh-meta);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-.v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true'] {
-  background: transparent;
-  color: var(--ink-2);
-}
-.v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true'] > .space-unread {
-  --tint: transparent;
-}
-.v3-frame[data-sidebar='collapsed'][data-inbox]:not([data-preview-space]) .rail-space[aria-checked='true']::before {
-  display: none;
 }
 .v3-frame[data-sidebar='collapsed']:not([data-preview-space]) > .sidebar > .sidebar-body {
   visibility: hidden;

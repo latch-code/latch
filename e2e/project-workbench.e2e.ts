@@ -3606,7 +3606,7 @@ it('leads back with 后退 to the exact place of a project page from every place
       ready: agents.getByRole('heading', { name: '定时任务', exact: true }),
       head: agents.locator('.workbench-sessions-head'),
       body: agents.locator('.workbench-sessions-head + *'),
-      listed: () => listed(chats, button(nav, '定时任务')),
+      listed: () => listed(chats, button(page.locator('.work-rail'), '定时任务')),
     }
     const quickChat = {
       ...talk,
@@ -3622,8 +3622,7 @@ it('leads back with 后退 to the exact place of a project page from every place
     }
     const openTopics = async () => {
       await showSidebarSpace(page, chats)
-      await press(button(page.locator('.work-rail'), '更多'))
-      await press(button(page, '全部对话').filter({ visible: true }))
+      await press(button(nav, '全部对话'))
     }
     const ways: Record<string, Way> = {
       session: {
@@ -3662,7 +3661,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         listed: openHome,
         keys: '.sidebar-body',
       },
-      schedules: { ...schedules, open: schedules.listed, keys: '.sidebar-body' },
+      schedules: { ...schedules, open: schedules.listed, keys: '.work-rail' },
       routines: {
         ...schedules,
         open: async () => {
@@ -3678,7 +3677,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         body: agents.locator('.workbench-sessions-head + *'),
         open: openTopics,
         listed: openTopics,
-        keys: '.work-rail',
+        keys: '.sidebar-body',
       },
       create: {
         ready: agents.getByRole('heading', { name: '新建 Agent', exact: true }),

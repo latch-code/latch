@@ -62,7 +62,6 @@ import {
 } from './lazyRoutes.tsx'
 import { listedAgents } from '../agents/model.ts'
 import { ShellNewAgent, shellSidebarLinks, WORK_NAV } from './SpaceNav.tsx'
-import type { SidebarMoreHandle } from './SidebarMore.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
@@ -395,7 +394,6 @@ export function AppShell({
   )
   const sidebarApps = useMemo(() => (hasApps ? { current: false, onOpen: sidebarOpenApp } : undefined), [hasApps, sidebarOpenApp])
   const preview = useRailPreview(shell)
-  const railMoreRef = useRef<SidebarMoreHandle>(null)
   const lens = preview.peek ?? shell.sidebarLens
   const sidebarSpaces = useMemo(
     () =>
@@ -435,18 +433,14 @@ export function AppShell({
       shell.computerFocus,
     ],
   )
-  // Keep More on the rail anchored to the committed space while hover-previewing the other space's list header.
-  const toolSpace = shell.sidebarLens
-  const railLinks = useMemo(
-    () => shellSidebarLinks(shell, toolSpace),
+  const sidebarLinks = useMemo(
+    () => shellSidebarLinks(shell, lens),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSidebarLinks.
     [
       hasAgents,
-      toolSpace,
-      shell.workbenchRail,
+      lens,
       shell.remoteStageActive,
       route.entry,
-      route.start,
       route.myAgent,
       route.topics,
       route.schedules,
@@ -454,18 +448,7 @@ export function AppShell({
       shell.marketplace,
       shell.canBrowseMarketplace,
       catalog?.features?.automations,
-      catalog?.features?.teamPresets,
-      hasSettings,
-      settings?.section,
-      snapshot.customAgents !== undefined,
-      snapshot.generalAgent !== undefined,
-      shell.preferences?.sidebarNav,
     ],
-  )
-  const sidebarLinks = useMemo(
-    () => (lens === toolSpace ? railLinks : shellSidebarLinks(shell, lens)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- Recompute only when hovering the opposite space.
-    [lens, toolSpace, railLinks],
   )
   const shared = sharedKey(shell.desktopComputers?.computers)
   const sidebarAgents = useMemo(
@@ -859,14 +842,13 @@ export function AppShell({
                   aria-modal={drawerMode && drawer.open ? true : undefined}
                   tabIndex={-1}>
                   {shell.workbenchRail && (
-                    <WorkRail shell={shell} agents={hasAgents} preview={preview} links={railLinks} moreRef={railMoreRef}>
+                    <WorkRail shell={shell} agents={hasAgents} preview={preview}>
                       <SidebarFoot {...sidebarFoot} rail />
                     </WorkRail>
                   )}
                   <Sidebar
                     {...sidebarFoot}
                     workbenchRail={shell.workbenchRail}
-                    railMoreRef={railMoreRef}
                     projectTree
                     projectOrder={shell.projectOrder}
                     onReorderProjects={shell.reorderProjects}
