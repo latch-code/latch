@@ -1774,7 +1774,10 @@ describe('streaming render', () => {
         })
       }
     }, kind)
-    // The browser can clear hover when it changes hit testing. Keep that event pending to reproduce the original race.
+    // The browser clears hover when a layer changes hit testing, on its own time: a real move makes it say so now, so
+    // the hover put back below is not taken away after it. The rail is then hovered under the layer, as in the race.
+    const spot = (await marker.boundingBox())!
+    await page.mouse.move(spot.x + spot.width / 2 + 1, spot.y + spot.height / 2)
     await marker.dispatchEvent('pointerover', { pointerType: 'mouse' })
     await preview.waitFor()
     await page.keyboard.press('Escape')
