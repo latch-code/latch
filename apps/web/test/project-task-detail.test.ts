@@ -1,0 +1,446 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  BUILTIN_HARNESS_LABEL,
+  type AppSnapshot,
+  type HostCatalog,
+  type TaskDetail,
+  type TaskSummary,
+  type WorkItemSummary,
+} from '@latch-code/protocol'
+import { HostScope } from '../src/core/hostScope.tsx'
+import { cardsInProject } from '../src/shell/projectCards.ts'
+import { isCurrentTaskDetail, ProjectTasks } from '../src/shell/ProjectTasks.tsx'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
+import { snapshot } from './collaboration-snapshot.ts'
+import { fakeHostApi } from './host-api.ts'
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
+const time = '2026-12-28T12:00:00.000Z'
+
+const catalog: HostCatalog = {
+  harnesses: [
+    {
+      id: 'standard',
+      name: 'Latch',
+      status: 'ready',
+      builtin: true,
+      modes: ['agent', 'chat'],
+      capabilities: { display: { label: BUILTIN_HARNESS_LABEL, mark: 'latch' } },
+    } as unknown as HostCatalog['harnesses'][number],
+  ],
+  providers: [],
+  defaults: { harnessId: 'standard', mode: 'agent', workspaceId: 'web' },
+  workspaces: [{ id: 'web', name: '星图工作台', path: '/tmp/web' }],
+  features: {
+    sessionFollows: true,
+    workItemReview: true,
+    changes: true,
+    gitDelivery: true,
+  },
+}
+
+const makeTask = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary =>
+  ({
+    id,
+    workspaceId: 'web',
+    title: '重构支付回调幂等校验与重试队列',
+    mode: 'agent',
+    status: 'running',
+    runId: 'run-1',
+    branch: 'feat/payment-retry',
+    updatedAt: time,
+    harnessId: 'standard',
+    board: { card: true, group: 'running' },
+    ...extra,
+  }) as TaskSummary
+
+const makeItem = (id: string, sessionIds: string[], extra: Partial<WorkItemSummary> = {}): WorkItemSummary =>
+  ({
+    id,
+    title: '补齐跨端恢复断言',
+    projectId: 'web',
+    sessionIds,
+    board: { group: 'deliver', reason: 'settled' },
+    revision: 1,
+    createdAt: time,
+    updatedAt: time,
+    ...extra,
+  }) as WorkItemSummary
+
+function mount(element: ReturnType<typeof createElement>) {
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  act(() => {
+    root.render(element)
+  })
+  return {
+    container,
+    unmount() {
+      act(() => {
+        root.unmount()
+      })
+      container.remove()
+    },
+  }
+}
+
+function stubImmediateIntersection() {
+  const original = globalThis.IntersectionObserver
+  class ImmediateObserver {
+    readonly #cb: IntersectionObserverCallback
+    constructor(cb: IntersectionObserverCallback) {
+      this.#cb = cb
+    }
+    observe(target: Element) {
+      this.#cb([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return []
+    }
+  }
+  vi.stubGlobal('IntersectionObserver', ImmediateObserver)
+  return () => vi.stubGlobal('IntersectionObserver', original)
+}
+
+function makeShell(state: AppSnapshot, api = fakeHostApi(), extra: Partial<ShellState> = {}): ShellState {
+  return {
+    api,
+    snapshot: state,
+    catalog: state.catalog,
+    connection: 'connected',
+    onStage: true,
+    layer: false,
+    board: false,
+    phone: false,
+    canStart: true,
+    route: { entry: 'sessions', projectId: 'web' },
+    access: { local: true, admin: true, legacy: false, scopes: new Set(['view', 'run']) },
+    cancelUncertain: new Set(),
+    stopping: new Set(),
+    proposalWrites: { states: new Map(), accept: vi.fn(), dismiss: vi.fn(), retry: vi.fn(), forget: vi.fn() },
+    promoteProjectSession: vi.fn(),
+    openEvidence: vi.fn(),
+    openAgentRoom: vi.fn(),
+    openItem: vi.fn(),
+    setToast: vi.fn(),
+    refresh: vi.fn(),
+    ...extra,
+  } as unknown as ShellState
+}
+
+afterEach(() => {
+  delete (window as unknown as Record<string, unknown>).latchShell
+  vi.restoreAllMocks()
+})
+
+describe('ProjectTasks detail polish and stability', () => {
+  it('keeps running session detail valid across SSE updatedAt advances while guarding runId and settled updates', () => {
+    const running = makeTask('ses-1', { status: 'running', runId: 'run-1', updatedAt: '2026-12-28T12:00:05.000Z' })
+    const detail = {
+      summary: makeTask('ses-1', { status: 'running', runId: 'run-1', updatedAt: '2026-12-28T12:00:04.000Z' }),
+      messages: [],
+      approvals: [],
+    } as unknown as TaskDetail
+
+    // SSE ticks summary.updatedAt between 1.8s polls; same runId must stay current without flickering.
+    expect(isCurrentTaskDetail(running, detail)).toBe(true)
+    // Different runId or task id is always rejected.
+    expect(isCurrentTaskDetail({ ...running, runId: 'run-2' }, detail)).toBe(false)
+    expect(isCurrentTaskDetail({ ...running, id: 'ses-2' }, detail)).toBe(false)
+    // Running without runId falls back to exact updatedAt equality.
+    const noRunTask = makeTask('ses-1', { status: 'running', runId: undefined, updatedAt: time })
+    const noRunDetail = { ...detail, summary: makeTask('ses-1', { status: 'running', runId: undefined, updatedAt: time }) }
+    expect(isCurrentTaskDetail(noRunTask, noRunDetail)).toBe(true)
+    expect(isCurrentTaskDetail({ ...noRunTask, updatedAt: '2026-12-28T12:00:01.000Z' }, noRunDetail)).toBe(false)
+    // Settled sessions require exact updatedAt match.
+    const settled = makeTask('ses-1', { status: 'idle', runId: 'run-1', updatedAt: '2026-12-28T12:00:05.000Z' })
+    expect(isCurrentTaskDetail(settled, detail)).toBe(false)
+    expect(isCurrentTaskDetail({ ...settled, updatedAt: '2026-12-28T12:00:04.000Z' }, detail)).toBe(true)
+  })
+
+  it('renders live running tool status inside the excerpt card and aligns cloud handoff with evidence review on one sm action row', async () => {
+    const restoreIo = stubImmediateIntersection()
+    ;(window as unknown as Record<string, unknown>).latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      computers: {
+        list: async () => ({ computers: [] }),
+        subscribe: () => () => {},
+        inspectCloudHandoff: async () => ({ computers: [] }),
+        cloudHandoff: async () => ({ ok: true }),
+      },
+    }
+    const running = makeTask('ses-run', {
+      live: { runId: 'run-1', since: time, lastEventAt: time, activity: 'command', runStartedAt: '2026-12-28T11:59:40.000Z' },
+    })
+    const api = fakeHostApi()
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith('tasks/ses-run')) {
+        return {
+          summary: { ...running, updatedAt: '2026-12-28T11:59:59.000Z' },
+          approvals: [],
+          messages: [
+            { id: 'u1', role: 'user', text: '跑一下单测' },
+            {
+              id: 't1',
+              role: 'tool',
+              state: 'running',
+              toolName: 'bash',
+              tool: { kind: 'execute', toolTitle: 'pnpm test', input: 'pnpm test' },
+            },
+          ],
+        }
+      }
+      return { entries: [] }
+    })
+    const state = snapshot([running], { catalog })
+    const cards = cardsInProject(state, 'web', Date.parse(time))
+    const shell = makeShell(state, api, {
+      desktopComputers: {
+        computers: [
+          { hostId: 'local', name: '这台 Mac', local: true, state: 'online' },
+          { hostId: 'cloud', name: '云电脑', local: false, state: 'online' },
+        ] as unknown as NonNullable<ShellState['desktopComputers']>['computers'],
+      },
+    })
+
+    const view = mount(
+      createElement(HostScope, {
+        api,
+        children: createElement(ProjectTasks, {
+          shell,
+          cards,
+          filter: {},
+          setFilter: vi.fn(),
+          lastVisit: undefined,
+          changes: false,
+          focus: { id: running.id },
+          select: vi.fn(),
+          review: vi.fn(),
+          compose: vi.fn(),
+        }),
+      }),
+    )
+    try {
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const detail = view.container.querySelector('.pj-detail')!
+      expect(detail.querySelector('.pj-detail-head h3')?.textContent).toBe('重构支付回调幂等校验与重试队列')
+      expect(detail.querySelector('.pj-detail-meta')?.textContent).toContain('feat/payment-retry')
+
+      const excerpt = detail.querySelector('.pj-excerpt')!
+      expect(excerpt.querySelector('.ui-status-word[data-tone="running"]')).not.toBeNull()
+      expect(excerpt.querySelector('.pj-excerpt-step')?.textContent).toContain('pnpm test')
+      // Action buttons must live outside .pj-excerpt in a single unified .pj-actions row, both at size="sm".
+      expect(excerpt.querySelector('.pj-actions')).toBeNull()
+      const actionRows = detail.querySelectorAll('.pj-list > .pj-actions')
+      expect(actionRows).toHaveLength(1)
+      const buttons = Array.from(actionRows[0]!.querySelectorAll<HTMLButtonElement>('button.ui-button'))
+      expect(buttons.map(b => b.textContent?.trim())).toEqual(['交给云电脑继续', '查看依据与跟进'])
+      expect(buttons.map(b => b.getAttribute('data-size'))).toEqual(['sm', 'sm'])
+      expect(buttons[0]!.getAttribute('aria-disabled')).toBeNull()
+    } finally {
+      view.unmount()
+      restoreIo()
+    }
+  })
+
+  it('places secondary item actions before primary acceptance in one row and separates room provenance', async () => {
+    const restoreIo = stubImmediateIntersection()
+    const doneTask = makeTask('ses-done', {
+      status: 'idle',
+      runOutcome: 'completed',
+      board: { group: 'deliver' },
+    })
+    const workItem = makeItem('itm-1', [doneTask.id], {
+      roomSource: { roomId: 'room-1', messageId: 'msg-1' },
+    })
+    const api = fakeHostApi()
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith('tasks/ses-done')) {
+        return {
+          summary: doneTask,
+          approvals: [],
+          messages: [
+            { id: 'u1', role: 'user', text: '修复问题' },
+            { id: 'a1', role: 'assistant', text: '已修复并验证通过。' },
+          ],
+        }
+      }
+      return { entries: [] }
+    })
+    const state = snapshot([doneTask], {
+      catalog,
+      items: [workItem],
+      agentRooms: [
+        {
+          id: 'room-1',
+          title: '架构讨论',
+          memberIds: ['a1'],
+          autoRelay: false,
+          relayLimit: 2,
+          consecutiveBotTurns: 0,
+          messageCount: 1,
+          revision: 1,
+          createdAt: time,
+          updatedAt: time,
+        },
+      ],
+    })
+    const cards = cardsInProject(state, 'web', Date.parse(time))
+    const shell = makeShell(state, api)
+    const view = mount(
+      createElement(HostScope, {
+        api,
+        children: createElement(ProjectTasks, {
+          shell,
+          cards,
+          filter: {},
+          setFilter: vi.fn(),
+          lastVisit: undefined,
+          changes: false,
+          focus: { id: doneTask.id },
+          select: vi.fn(),
+          review: vi.fn(),
+          compose: vi.fn(),
+        }),
+      }),
+    )
+    try {
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const itemSection = view.container.querySelector('.pj-item-section')!
+      const rows = Array.from(itemSection.querySelectorAll('.pj-actions'))
+      expect(rows).toHaveLength(2)
+      expect(Array.from(rows[0]!.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['查看原发言'])
+      expect(Array.from(rows[1]!.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['查看待办与讨论', '查看结果并验收'])
+    } finally {
+      view.unmount()
+      restoreIo()
+    }
+  })
+
+  it('does not arm a 1-second interval timer when a running session has no runStartedAt clock', async () => {
+    const restoreIo = stubImmediateIntersection()
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+    const runningWithoutClock = makeTask('ses-no-clock', {
+      live: { runId: 'run-1', since: time, lastEventAt: time, activity: 'model' },
+    })
+    const api = fakeHostApi()
+    api.mockImplementation(async () => ({ summary: runningWithoutClock, approvals: [], messages: [] }))
+    const state = snapshot([runningWithoutClock], { catalog })
+    const cards = cardsInProject(state, 'web', Date.parse(time))
+    const shell = makeShell(state, api)
+
+    const view = mount(
+      createElement(HostScope, {
+        api,
+        children: createElement(ProjectTasks, {
+          shell,
+          cards,
+          filter: {},
+          setFilter: vi.fn(),
+          lastVisit: undefined,
+          changes: false,
+          focus: { id: runningWithoutClock.id },
+          select: vi.fn(),
+          review: vi.fn(),
+          compose: vi.fn(),
+        }),
+      }),
+    )
+    try {
+      await act(async () => {
+        await Promise.resolve()
+      })
+      const oneSecondIntervals = setIntervalSpy.mock.calls.filter(([, delay]) => delay === 1000)
+      expect(oneSecondIntervals).toHaveLength(0)
+    } finally {
+      view.unmount()
+      restoreIo()
+    }
+  })
+
+  it('memoizes live tool step parsing so 1-second elapsed clock ticks never re-traverse detail.messages', async () => {
+    vi.useFakeTimers({ now: Date.parse(time) })
+    const restoreIo = stubImmediateIntersection()
+    const runningWithClock = makeTask('ses-clock', {
+      live: { runId: 'run-1', since: time, lastEventAt: time, activity: 'command', runStartedAt: '2026-12-28T11:59:50.000Z' },
+    })
+    let messageTraversals = 0
+    const rawMessages = [
+      { id: 'u1', role: 'user' as const, text: '执行检查' },
+      {
+        id: 't1',
+        role: 'tool' as const,
+        state: 'running' as const,
+        toolName: 'bash',
+        tool: { kind: 'execute' as const, toolTitle: 'pnpm check:quick', input: 'pnpm check:quick' },
+      },
+    ]
+    const trackedMessages = new Proxy(rawMessages, {
+      get(target, prop, receiver) {
+        if (prop === 'findLast' || prop === Symbol.iterator) messageTraversals++
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const api = fakeHostApi()
+    api.mockImplementation(async () => ({
+      summary: runningWithClock,
+      approvals: [],
+      messages: trackedMessages,
+    }))
+    const state = snapshot([runningWithClock], { catalog })
+    const cards = cardsInProject(state, 'web', Date.parse(time))
+    const shell = makeShell(state, api)
+
+    const view = mount(
+      createElement(HostScope, {
+        api,
+        children: createElement(ProjectTasks, {
+          shell,
+          cards,
+          filter: {},
+          setFilter: vi.fn(),
+          lastVisit: undefined,
+          changes: false,
+          focus: { id: runningWithClock.id },
+          select: vi.fn(),
+          review: vi.fn(),
+          compose: vi.fn(),
+        }),
+      }),
+    )
+    try {
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const statusEl = () => view.container.querySelector('.pj-excerpt .ui-status-word')
+      expect(statusEl()?.textContent).toContain('0:10')
+      const traversalsAfterMount = messageTraversals
+      expect(traversalsAfterMount).toBeGreaterThan(0)
+
+      // Advance 1-second clock tick (before 1.8s poll fires): elapsed clock updates to 0:11 with ZERO message re-traversals.
+      await act(async () => {
+        vi.advanceTimersByTime(1000)
+      })
+      expect(statusEl()?.textContent).toContain('0:11')
+      expect(messageTraversals).toBe(traversalsAfterMount)
+    } finally {
+      view.unmount()
+      restoreIo()
+      vi.useRealTimers()
+    }
+  })
+})

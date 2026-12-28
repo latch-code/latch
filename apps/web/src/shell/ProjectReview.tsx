@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check } from 'lucide-react'
 import { Button, InlineNotice, StatusWord } from '@latch-code/ui'
 import {
@@ -357,7 +357,7 @@ export function TaskReview({
   )
 }
 
-export function ProjectReview({ shell, item, tasks, review }: Props & { review: (id: string) => void }) {
+export function ProjectReview({ shell, item, tasks, review, actions }: Props & { review: (id: string) => void; actions?: ReactNode }) {
   const api = useApi()
   const [value, set] = useState<{ key: string; prompt?: string; error?: string }>()
   const [retry, refresh] = useState(0)
@@ -412,18 +412,22 @@ export function ProjectReview({ shell, item, tasks, review }: Props & { review: 
         </section>
       )}
       {accepted ? (
-        <div className="collab-block">
-          <div className="collab-line">
-            <StatusWord tone="done">{COPY.done}</StatusWord>
-            <span>{projectTimeStamp(Date.parse(accepted.at))}</span>
+        <>
+          <div className="collab-block">
+            <div className="collab-line">
+              <StatusWord tone="done">{COPY.done}</StatusWord>
+              <span>{projectTimeStamp(Date.parse(accepted.at))}</span>
+            </div>
+            <p className="collab-detail">
+              {COPY.reviewed(formatNumber(accepted.count))}{' '}
+              {tasks.some(t => Date.parse(t.updatedAt) > Date.parse(accepted.at)) ? COPY.more : ''}
+            </p>
           </div>
-          <p className="collab-detail">
-            {COPY.reviewed(formatNumber(accepted.count))}{' '}
-            {tasks.some(t => Date.parse(t.updatedAt) > Date.parse(accepted.at)) ? COPY.more : ''}
-          </p>
-        </div>
+          {actions && <div className="pj-actions">{actions}</div>}
+        </>
       ) : canReview ? (
         <div className="pj-actions">
+          {actions}
           <Button
             variant="primary"
             size="sm"
@@ -434,7 +438,10 @@ export function ProjectReview({ shell, item, tasks, review }: Props & { review: 
           </Button>
         </div>
       ) : (
-        !!tasks.length && !item.closedAt && tasks.length === item.sessionIds.length && <p className="collab-detail">{COPY.help}</p>
+        <>
+          {!!tasks.length && !item.closedAt && tasks.length === item.sessionIds.length && <p className="collab-detail">{COPY.help}</p>}
+          {actions && <div className="pj-actions">{actions}</div>}
+        </>
       )}
     </>
   )
