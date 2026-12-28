@@ -648,13 +648,23 @@ it('opens a 待办 of the computer on stage there, with its session behind it, a
     board: { group: 'attention' },
   }
   const { features } = known.catalog!
-  hosts[B]!.snapshot = {
+  const saved = {
     ...known,
     items: [item],
     catalog: { ...known.catalog!, features: { ...features, workItems: true } },
   } as AppSnapshot
+  hosts[B]!.snapshot = saved
   const view = () => layer()!.dataset.view
   try {
+    // A session of a saved project leads to its 待办 there, still on that computer.
+    await goToB()
+    await press(layer()!.querySelector('.topbar-item'))
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+    expect([onStage(), view(), layer()!.dataset.project]).toEqual(['bravo', 'chat', 'work'])
+    // One without a project has only the board's page.
+    hosts[B]!.snapshot = { ...saved, tasks: saved.tasks.map(task => ({ ...task, workspaceId: 'default' })) }
+    await goToMac()
     await goToB()
     await press(layer()!.querySelector('.topbar-item'))
     await act(async () => vi.dynamicImportSettled())

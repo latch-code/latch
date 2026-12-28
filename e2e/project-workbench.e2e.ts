@@ -2793,6 +2793,217 @@ it('confirms a dispatch, follows one background worker and opens the returned it
   }
 }, 45_000)
 
+it('leads from a session to its task in the project, and from a task to the Agent who dispatched it', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, path, agent, release } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1760, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.name))
+  const snapshot = () => owner.json<AppSnapshot>('snapshot')
+  const handed = async (count: number) =>
+    expect
+      .poll(async () => (await snapshot()).handoffs?.filter(row => row.status === 'returned').length ?? 0, { timeout: 15_000 })
+      .toBe(count)
+  try {
+    const created = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '回归同事',
+        mode: 'agent',
+        harnessId: 'standard',
+        skills: [],
+        instructions: '',
+        canDispatchCode: true,
+      },
+    })
+    const colleague = await owner.json<CustomAgent>('custom-agents/' + created.id, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: created.revision, dispatchPreferences: { mode: 'defaults' } },
+    })
+    const chat = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: colleague.id, mode: 'agent', prompt: dispatch },
+    })
+    await handed(1)
+    await owner.json(path, {
+      method: 'PUT',
+      body: { requestId: randomUUID(), baseRevision: 0, agentId: agent.id, dispatchMode: 'defaults' },
+    })
+    await enrollBrowser(page, host, { name: '任务往返', scopes: ['view', 'run'] })
+    const device = host.host.security.devices.list().find(row => row.name === '任务往返')!.id
+    expect((await owner.confirmed('devices/' + device, { method: 'PATCH', body: { dataScope: 'all' } })).ok).toBe(true)
+    await page.reload()
+    await connected(page)
+    await button(page, '打开项目 ' + name).click()
+    const lead = page.getByRole('textbox', { name: '发给项目统筹' })
+    await lead.fill(dispatch)
+    await lead.press('Enter')
+    await handed(2)
+    const { handoffs = [], items = [] } = await snapshot()
+    // Only the coordinator's dispatch is kept as a 待办. The colleague's session is a task of its own.
+    const own = handoffs.find(row => row.sourceSessionId === chat.sessionId)!.targetSessionId!
+    const led = items.find(item => item.id === handoffs.find(row => row.sourceSessionId !== chat.sessionId)!.workItemId)!.id
+
+    const project = page.locator('.project-workspace')
+    const card = (item: string) => project.locator('[data-project-card="' + item + '"]')
+    const title = project.locator('.pj-detail h3')
+    const writing = page.getByRole('textbox', { name: '给回归同事发消息' })
+    const docked = page.locator('.qc-docked')
+
+    // A settled session of its own stands under the folded group.
+    const list = async () => {
+      await card(led).waitFor()
+      const folded = project.locator('.pj-group[data-group="done"] .pj-group-label[aria-expanded="false"]')
+      if (await folded.isVisible()) await folded.click()
+      await card(own).waitFor()
+    }
+    const openTask = async (item: string) => {
+      await list()
+      await card(item).locator('.pj-card-main').click()
+      await title.filter({ hasText: reviewGoal }).waitFor()
+    }
+    const person = (called: string) => button(project.locator('.pj-detail-meta'), called)
+    const peer = person('回归同事')
+    const leader = person('研发统筹')
+
+    // A row is one button, with the dispatcher's name in its words.
+    await list()
+    expect(await card(own).getByRole('button').count()).toBe(1)
+    expect(await card(own).locator('.pj-card-main').innerText()).toContain('回归同事')
+    await capture(page, 'dispatcher-row')
+
+    // The task's head leads to that Agent's chat beside it, and pressing the name again leads there again.
+    await openTask(own)
+    for (let press = 0; press < 2; press++) {
+      await peer.click()
+      await docked.waitFor()
+      await focused(writing)
+    }
+    await capture(page, 'dispatcher-chat')
+    await writing.press('Escape')
+    await docked.waitFor({ state: 'hidden' })
+    await focused(peer)
+    await capture(page, 'dispatcher-detail')
+
+    // The coordinator's chat is the main column already.
+    await button(project, '返回任务').click()
+    await openTask(led)
+    await leader.click()
+    await focused(lead)
+    expect(await docked.count()).toBe(0)
+    await button(project, '返回任务').click()
+    await openTask(own)
+
+    // A source that is an Agent's chat has the Agent's name, and leads to that chat as before.
+    const header = page.locator('main.workspace .topbar')
+    const origin = (agentName: string) => header.getByRole('button', { name: '来自 ' + agentName, exact: true })
+    await button(project, '打开原会话').click()
+    await origin('回归同事').click()
+    await page.locator('.topbar .agent-frame').waitFor()
+    await page.getByRole('radio', { name: '项目与代码', exact: true }).click()
+    await button(page, '打开项目 ' + name).click()
+
+    // From the session, its 待办 and the project's icon both lead back to this very task.
+    await card(led).locator('.pj-card-main').click()
+    for (const leave of [
+      () => header.locator('.topbar-item').click(),
+      () => page.locator('.titlebar-views').getByRole('button', { name: '项目总览', exact: true }).click(),
+    ]) {
+      await button(project, '打开原会话').click()
+      await origin('研发统筹').waitFor()
+      await capture(page, 'session-source')
+      await leave()
+      await title.filter({ hasText: reviewGoal }).waitFor()
+      await leader.waitFor()
+      expect(await page.locator('.item-page').count()).toBe(0)
+    }
+
+    // A docked chat turns the panel into a sheet over it. A name on the sheet still brings its chat in front.
+    await page.setViewportSize({ width: 1080, height: 800 })
+    await button(page, '返回任务').click()
+    await button(page, '隐藏项目面板').click()
+    await button(page, '同事快聊').click()
+    await docked.waitFor()
+    await page
+      .locator('.pj-facets')
+      .getByRole('button', { name: /^任务/u })
+      .click()
+    const sheet = page.getByRole('dialog', { name: '项目面板' })
+    await sheet.waitFor()
+    await openTask(own)
+    await peer.click()
+    await focused(writing)
+    await reachable(writing)
+    await capture(page, 'dispatcher-over-docked')
+    await button(page, '关闭快聊').click()
+    await writing.waitFor({ state: 'hidden' })
+    await reachable(peer)
+
+    // Where the panel is always a sheet, closing the chat gives the task back, and the coordinator's name shuts the sheet.
+    await page.setViewportSize({ width: 768, height: 800 })
+    await button(page, '显示项目面板').click()
+    await sheet.waitFor()
+    await peer.click()
+    await focused(writing)
+    await reachable(writing)
+    await capture(page, 'dispatcher-over-sheet')
+    await button(page, '关闭快聊').click()
+    await writing.waitFor({ state: 'hidden' })
+    await reachable(peer)
+    await button(sheet, '返回任务').click()
+    await openTask(led)
+    await leader.click()
+    await sheet.waitFor({ state: 'hidden' })
+    await focused(lead)
+
+    // On a phone the name takes a finger's 44px without covering the way back to the list.
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 780 })
+      await button(project.locator('.pj-phone-tabs'), '任务').click()
+      await openTask(own)
+      await reachable(peer)
+      const tall = await peer.evaluate(node => {
+        const { left, top, width: wide, bottom } = node.getBoundingClientRect()
+        let hits = 0
+        for (let y = top - 44; y < bottom + 44; y++) if (node.contains(document.elementFromPoint(left + wide / 2, y))) hits++
+        return hits
+      })
+      expect(tall).toBeGreaterThanOrEqual(43)
+      await noHorizontalOverflow(page, project)
+      await reachable(button(project, '返回任务'))
+      await capture(page, 'dispatcher-phone-' + width)
+      await peer.click()
+      await writing.waitFor()
+      await button(page, '关闭快聊').click()
+      await writing.waitFor({ state: 'hidden' })
+      await button(project, '返回任务').click()
+      await openTask(led)
+      await leader.click()
+      await lead.waitFor()
+      await focused(lead)
+    }
+
+    // A device that cannot write to the coordinator keeps the name as words. The colleague's chat can still be read.
+    await page.setViewportSize({ width: 1760, height: 900 })
+    expect((await owner.confirmed('devices/' + device, { method: 'PATCH', body: { scopes: ['view'] } })).ok).toBe(true)
+    await page.reload()
+    await connected(page)
+    await button(page, '打开项目 ' + name).click()
+    await button(page, '显示项目面板').click()
+    await openTask(led)
+    await project.locator('.pj-detail-meta').getByText('研发统筹', { exact: true }).waitFor()
+    expect(await leader.count()).toBe(0)
+    expect(errors).toEqual([])
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+}, 90_000)
+
 it('reviews a multi-project proposal one project at a time without starting work or dismissing the other part', async () => {
   const { host, owner, id, next, release } = await projectFixture()
   const browser = await chromium.launch(browserLaunchOptions())

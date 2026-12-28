@@ -1,5 +1,6 @@
 import type { AppSnapshot, ProjectCoordinatorMessage, TaskSummary } from '@latch-code/protocol'
 import { boardColumns, groupOf, NO_FILTERS, type BoardCard, type BoardColumnGroup } from '../board/model.ts'
+import { itemOfSession } from '../board/items.ts'
 
 export const PROJECT_GROUPS = ['attention', 'running', 'deliver', 'todo', 'done'] as const
 
@@ -43,6 +44,19 @@ export function cardsInProject(snapshot: AppSnapshot, id: string, now: number) {
     }
   return { groups, tasks, byId, labels }
 }
+
+/**
+ * Where a session's 待办 stands on its project's page, by the cards that page draws. Finished work leaves them after a
+ * while, so ask when the person opens it, not when the link is drawn.
+ */
+export function projectItemOf(snapshot: AppSnapshot, task: Pick<TaskSummary, 'id' | 'workspaceId'> | undefined, now: number) {
+  const projectId = task?.workspaceId
+  if (!task || !projectId || projectId === 'default' || !snapshot.catalog?.features?.workItems) return undefined
+  if (!snapshot.catalog.workspaces.some(project => project.id === projectId)) return undefined
+  const item = itemOfSession(snapshot, task.id)
+  return item && cardsInProject(snapshot, projectId, now).byId.has(item.id) ? { projectId, itemId: item.id } : undefined
+}
+
 /** Resolve exact visible IDs. Quoted outside material cannot add links, even when it names another real task. */
 export function projectReferences(message: ProjectCoordinatorMessage, labels: ReadonlyMap<string, string>) {
   const { text, returnedSessionId } = message

@@ -52,13 +52,15 @@ import type { ConversationHeaderSlots, HeaderToggle } from './slots.ts'
 import { CrumbRow, SessionFacts, SessionFolders } from './SessionEnvironment.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { topicOwner } from '../agents/chat.ts'
-import { listedAgents, readsAgents } from '../agents/model.ts'
+import { findAgent, listedAgents, readsAgents } from '../agents/model.ts'
 import { queueRoomSessionRef, roomsEnabled } from '../agents/rooms/roomsModel.ts'
 import { TopicFrame } from '../agents/TopicFrame.tsx'
 import { sessionSource } from '../sessionSource.ts'
 import { HeadComputer } from './WorkbenchNav.tsx'
 import { ComputerChip } from './ComputerChip.tsx'
 import { itemOfSession } from '../board/items.ts'
+import { hostNow } from '../core/hostClock.ts'
+import { projectItemOf } from './projectCards.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const HEADER_COPY = defineCopy(
@@ -338,7 +340,7 @@ function SourceLink({ source }: { source: HeaderSource }) {
   )
 }
 
-/** The 待办 a session belongs to: its title, which opens its page in 看板. */
+/** The 待办 a session belongs to: its title, which opens it in its project, or its page in 看板. */
 export interface HeaderItem {
   title: string
   onOpen: () => void
@@ -801,6 +803,10 @@ export function ConversationHeader({
   const importedFrom = summary?.imported && snapshot.catalog?.harnesses.find(harness => harness.id === summary.imported!.from)
   const imported = summary && importedMark(summary, importedFrom ? harnessName(importedFrom) : undefined)
   const source = summary ? sessionSource(snapshot, summary) : undefined
+  // A chat's title says little beside a Code session. Its Agent does, while this device is given that Agent.
+  const sourceChat = source?.kind === 'handoff' ? snapshot.tasks.find(task => task.id === source.sessionId) : undefined
+  const sourceOwner = sourceChat?.projectCoordinatorOf?.agentId ?? topicOwner(sourceChat)
+  const sourceAgent = sourceOwner && findAgent(snapshot, sourceOwner)
   // A session in its project's own folder (not a worktree, nor an Agent's home): its branch is that folder's, switchable.
   const branchProject =
     summary && !summary.worktree && !summary.personal && !summary.agent && summary.branch && canSwitchBranch(snapshot, access, connection)
@@ -992,7 +998,7 @@ export function ConversationHeader({
       {...(source
         ? {
             from: {
-              title: source.title,
+              title: sourceAgent ? sourceAgent.name : source.title,
               ...(source.kind !== 'handoff' ? { kind: source.kind } : {}),
               onOpen:
                 source.kind === 'schedule'
@@ -1015,7 +1021,9 @@ export function ConversationHeader({
             item: {
               title: item.title,
               onOpen: () => {
-                shell.openItem(item.id)
+                const place = projectItemOf(snapshot, summary, hostNow(api))
+                if (place) shell.showProject(place.projectId, place.itemId)
+                else shell.openItem(item.id)
               },
             },
           }

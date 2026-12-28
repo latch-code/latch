@@ -872,6 +872,53 @@
   .pj-detail-fact > svg {
     flex: none;
   }
+  /* The name cuts itself short, so that its focus ring and its touch area are not clipped. */
+  .pj-dispatcher {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+    gap: var(--sp-4);
+    white-space: nowrap;
+  }
+  .pj-dispatcher-name {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pj-dispatcher-open {
+    position: relative;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-4);
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    text-underline-offset: 2px;
+  }
+  .pj-dispatcher-open:hover {
+    color: var(--ink);
+    text-decoration-color: currentColor;
+  }
+  .pj-dispatcher-open:focus-visible {
+    outline-offset: 1px;
+  }
+  /* A finger gets its 44px from the title above, which is no control. */
+  @media (pointer: coarse), (max-width: 767px) {
+    .pj-dispatcher-open::after {
+      content: '';
+      position: absolute;
+      bottom: calc(-1 * var(--sp-8));
+      left: 50%;
+      width: max(100%, 44px);
+      height: 44px;
+      transform: translateX(-50%);
+    }
+  }
   .pj-detail-head > .pj-tabs {
     flex: none;
   }
