@@ -2723,73 +2723,10 @@
   .helper-next-btn {
     gap: var(--sp-4);
   }
-  .helper-step2-summary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-10);
-    padding: var(--sp-10) var(--sp-12);
-    border: 1px solid var(--line);
-    border-radius: var(--r-12);
-    background: var(--raised);
-  }
-  .helper-step2-who {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-10);
-    min-width: 0;
-    flex: 1;
-  }
-  .helper-step2-who-text {
-    display: grid;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-  .helper-step2-who-row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-6);
-    min-width: 0;
-  }
-  .helper-step2-name {
-    color: var(--ink);
-    font-size: var(--fs-ui);
-    line-height: var(--lh-ui);
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .helper-step2-name.is-empty {
-    color: var(--muted);
-    font-weight: 500;
-  }
-  .helper-step2-duty {
-    color: var(--muted);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .helper-step2-engine {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-6);
-    padding: var(--sp-4) var(--sp-8);
-    border: 1px solid var(--line);
-    border-radius: var(--r-8);
-    background: var(--sunken);
-    color: var(--ink);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    font-weight: 500;
-    flex-shrink: 0;
-  }
   .helper-step2-notes {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--sp-6);
+    justify-items: start;
   }
   .helper-runtime-section {
     gap: var(--sp-8);
@@ -2885,27 +2822,6 @@
     color: var(--ink-2);
     font-size: var(--fs-ui);
     line-height: var(--lh-ui);
-  }
-  /* The dispatch mark's popover: what the level does in a few lines, then the way to its setting. */
-  .agent-dispatch-note-detail {
-    display: grid;
-    gap: var(--sp-8);
-    justify-items: start;
-  }
-  .agent-dispatch-note-detail > p {
-    margin: 0;
-  }
-  /*
- * A phone's frame has no room for the neutral words: the glyph stays, the words are its title and its popover. The
- * amber mark keeps its words on every width.
- */
-  @media (max-width: 767px) {
-    .agent-dispatch-note.is-neutral > .agent-dispatch-note-words {
-      display: none;
-    }
-    .agent-dispatch-note.is-neutral.ui-button {
-      padding-inline: var(--sp-4);
-    }
   }
   @media (max-width: 767px) {
     .agent-frame[data-phone]:has(.agent-frame-notices[data-unavailable], .agent-boundary-trigger.is-warn, .agent-wake-chip) {
@@ -3315,19 +3231,6 @@
     .agent-topic-title {
       max-width: 96px;
     }
-  }
-
-  /* On larger screens the chip shares a single header row. */
-  .agent-schedule-chip.ui-button {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 168px;
-  }
-  .agent-schedule-words {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   /* On phones keep the repository beside the permission notice, leaving the owner's row intact. */
   .agent-wake-chip {
@@ -4275,20 +4178,6 @@
     padding-inline: var(--sp-12);
     font-size: var(--fs-ui);
   }
-  .agent-wb-cap {
-    display: inline-flex;
-    align-items: center;
-    padding: var(--sp-2) var(--sp-6);
-    border-radius: var(--r-4);
-    background: var(--tag);
-    color: var(--ink-2);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    font-weight: 500;
-  }
-  .agent-wb-cap.is-muted {
-    color: var(--muted);
-  }
   .helper-power-section {
     padding-block: var(--sp-4);
   }
@@ -4538,20 +4427,6 @@
     background: var(--amber);
     pointer-events: none;
   }
-  .agent-opening-caps {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-start;
-    justify-self: start;
-    gap: var(--sp-4);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .agent-opening-configure {
-    justify-self: start;
-    color: var(--muted);
-  }
   .agent-profile-primary-actions {
     display: flex;
     flex-wrap: wrap;
@@ -4620,51 +4495,6 @@
     max-width: calc(var(--content-width) - 2 * var(--ui-scrollbar-gutter));
     margin-inline: auto;
     padding: var(--sp-20) calc(var(--gutter) - var(--ui-scrollbar-gutter)) var(--sp-32);
-  }
-  .agent-wb-hero {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-12);
-    min-width: 0;
-    padding: var(--sp-12) var(--sp-16);
-    border: 1px solid var(--line);
-    border-radius: var(--r-12);
-    background: var(--card);
-  }
-  .agent-wb-hero-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-8);
-    min-width: 0;
-  }
-  .agent-wb-place {
-    display: inline-flex;
-    align-items: center;
-    padding: var(--sp-2) var(--sp-8);
-    border: 1px solid var(--line);
-    border-radius: var(--r-4);
-    background: var(--sunken);
-    color: var(--ink-2);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    font-weight: 500;
-  }
-  .agent-wb-caps {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-4);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .agent-wb-hero-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-6);
-    flex-shrink: 0;
   }
   .agent-wb-row {
     display: flex;
@@ -4953,8 +4783,12 @@
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
   }
-  .agent-wb-posture[data-warn] {
+  .agent-wb-posture {
+    margin: 0;
     color: var(--amber);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-weight: 500;
   }
   @media (max-width: 767px) {
     .agents-roster-cards,
@@ -4963,9 +4797,6 @@
     }
     .agents-onboard-pill {
       min-height: max(44px, var(--touch));
-    }
-    .agent-wb-hero {
-      padding: var(--sp-12);
     }
     .agent-wb-row {
       flex-wrap: wrap;
@@ -4992,10 +4823,6 @@
     }
     .agent-wb-sessions .agent-wb-row-main > .ui-status-word {
       margin-inline-start: var(--sp-24);
-    }
-    .agent-wb-hero-actions {
-      flex-wrap: wrap;
-      flex-shrink: 1;
     }
   }
 
@@ -6504,49 +6331,6 @@
     font-size: var(--fs-caption);
     line-height: var(--lh-caption-para);
   }
-  .agent-opening-rooms-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-6);
-    margin-top: var(--sp-2);
-    padding-top: var(--sp-8);
-    border-top: 1px solid var(--line);
-  }
-  .agent-opening-rooms-label {
-    color: var(--muted);
-    font-size: var(--fs-meta);
-    line-height: var(--lh-meta);
-    font-weight: 500;
-  }
-  .agent-opening-room-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-4);
-    max-width: 100%;
-    min-height: 24px;
-    padding: 0 var(--sp-8);
-    border: 1px solid var(--line);
-    border-radius: var(--r-full);
-    background: var(--sunken);
-    color: var(--ink-2);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    font-weight: 500;
-    transition:
-      background-color var(--m-micro) var(--e-micro),
-      color var(--m-micro) var(--e-micro);
-  }
-  @media (hover: hover) {
-    .agent-opening-room-chip:hover {
-      background: var(--hover);
-      color: var(--ink);
-    }
-  }
-  .agent-opening-room-chip:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
   .agent-opening-more {
     display: grid;
     gap: var(--sp-8);
@@ -6718,19 +6502,13 @@
       border-color: transparent;
       background: transparent;
     }
-    .agent-opening-room-chip {
-      min-height: 44px;
-      padding: 0 var(--sp-12);
-    }
   }
   :root[data-motion='reduce'] .agent-identity-trigger,
-  :root[data-motion='reduce'] .agent-opening-room-chip,
   :root[data-motion='reduce'] .agent-memory-row .agent-memory-row-actions > .ui-icon-button {
     transition: none;
   }
   @media (prefers-reduced-motion: reduce) {
     .agent-identity-trigger,
-    .agent-opening-room-chip,
     .agent-memory-row .agent-memory-row-actions > .ui-icon-button {
       transition: none;
     }

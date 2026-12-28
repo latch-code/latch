@@ -257,12 +257,6 @@
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
   }
-  .agent-opening .agent-opening-room-chip span {
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
   @media (min-width: 600px) {
     .helper-create[data-template] .helper-who-fields {
       grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
@@ -314,7 +308,6 @@
     .agent-opening .agent-opening-action.ui-button {
       padding-inline: var(--sp-12);
     }
-    .agent-opening .agent-opening-room-chip,
     .agent-opening-turn > .agent-opening-steps .ui-button,
     .agent-opening-more > .ui-fold-header {
       min-height: max(44px, var(--touch));

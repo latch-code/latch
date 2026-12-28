@@ -472,11 +472,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                         label: COPY.overview,
                         ...(data.needsYouCount > 0 ? { badge: <Count value={data.needsYouCount} tone="warn" /> } : {}),
                       },
-                      {
-                        value: 'tasks',
-                        label: AGENT_SPACE_COPY.codeSessions,
-                        ...(work.code.length ? { badge: <Count value={work.code.length} /> } : {}),
-                      },
+                      { value: 'tasks', label: AGENT_SPACE_COPY.codeSessions },
                     ]}
                     onValueChange={next => {
                       if (next !== (overview ? 'home' : 'tasks')) shell.openMyAgent(agentPageTarget(owner, next))

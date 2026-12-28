@@ -51,7 +51,7 @@ import { HarnessTile } from '../components/BrandTile.tsx'
 import { ModelPicker, ProjectPicker } from '../components/Pickers.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
-import { computerLabel, computerName } from '../core/securityCopy.ts'
+import { computerName } from '../core/securityCopy.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { AgentCreationToken } from '../core/agentCreation.ts'
 import { conflictingAgentName } from './RoleTrial.tsx'
@@ -82,7 +82,6 @@ import { TermText } from './Term.tsx'
 import {
   TEMPLATE_FILTERS,
   agentTemplates,
-  dispatchLevelLabel,
   findAgentTemplate,
   templateAvatar,
   templateFilterLabel,
@@ -125,7 +124,6 @@ const COPY = defineCopy(
     identitySetup: '沟通风格与工作指令',
     reviewOptions: '调整模型与权限',
     createTemplate: '创建并开始对话',
-    onComputer: (computer: string) => `在 ${computer} 上运行`,
     permissions: '创建后的权限',
     chosenPowersLead: '已选择',
     dispatchMode: (level: string) => `派活 · ${level}`,
@@ -134,7 +132,6 @@ const COPY = defineCopy(
     createNow: '直接创建',
     runtimeSection: '运行与工作环境',
     powerHint: '按需调整',
-    unnamedAgent: '未命名 Agent',
     fillNameAction: '去填写名字',
     empty: '还没有能运行 Agent 的 Harness',
     reselect: '原先选的 Harness 暂不可用，请重新选择。',
@@ -184,7 +181,6 @@ const COPY = defineCopy(
     webSearchBrief: '结果标为外部资料',
     webSearchDetail: '可使用「设置 › 模型服务」中配置的搜索服务并读取公开网页正文。',
     scheduleHint: (name: string) => `「${name}」需在创建后单独确认。`,
-    dispatchLevel: (level: string) => `派活权限：${level}（创建后可在设置里改）`,
   },
   {
     abilities: 'Capabilities',
@@ -218,7 +214,6 @@ const COPY = defineCopy(
     identitySetup: 'Voice and instructions',
     reviewOptions: 'Model and permissions',
     createTemplate: 'Create and start chatting',
-    onComputer: (computer: string) => `Runs on ${computer}`,
     permissions: 'Permissions after creation',
     chosenPowersLead: 'Selected',
     dispatchMode: (level: string) => `Dispatch · ${level}`,
@@ -227,7 +222,6 @@ const COPY = defineCopy(
     createNow: 'Create now',
     runtimeSection: 'Runtime & workspace',
     powerHint: 'Choose what to enable',
-    unnamedAgent: 'Untitled Agent',
     fillNameAction: 'Add a name',
     empty: 'No Harness can run an Agent yet',
     reselect: 'Your selected Harness is unavailable. Choose another one.',
@@ -278,7 +272,6 @@ const COPY = defineCopy(
     webSearchBrief: 'Marked as external material',
     webSearchDetail: 'Uses the search service configured in Settings › Model services and reads public web pages.',
     scheduleHint: (name: string) => `Confirm “${name}” separately after creating this Agent.`,
-    dispatchLevel: (level: string) => `Dispatch permission: ${level} (change it in settings after creating)`,
   },
 )
 
@@ -1243,12 +1236,6 @@ export function HelperCreate({
     <>
       <PersonaStudioFields
         trialAvatar={catalog.features?.agentPersona && !workComputer ? activeAvatar : undefined}
-        trialAccess={{
-          project: catalog.workspaces.find(p => p.id === effectiveDraft.defaultProjectId)?.name,
-          dispatch: dispatchMode,
-          consult: canDelegateTools && effectiveDraft.canConsultLocal ? 'local' : 'off',
-          external: false,
-        }}
         compact
         name={name}
         description={description}
@@ -1415,7 +1402,6 @@ export function HelperCreate({
                 </span>
               )}
               <div className="helper-review-scope">
-                <span>{COPY.onComputer(computerLabel(access.local, hostName))}</span>
                 <BeforeActing harness={harness} mode={helperMode(harness)} choice={effectiveDraft.engineOptions} scopes={access.scopes} />
                 {dispatchMode && (
                   <Hint label={COPY.dispatchMode(LEVEL_COPY.levels[dispatchMode].title)}>
@@ -1462,41 +1448,18 @@ export function HelperCreate({
 
       {step === 2 && harness && defaults && (
         <div className="helper-step-body">
-          <div className="helper-step2-summary">
-            <div className="helper-step2-who">
-              <AgentAvatar avatar={activeAvatar} size={32} />
-              <div className="helper-step2-who-text">
-                <div className="helper-step2-who-row">
-                  <strong className={name.trim() ? 'helper-step2-name' : 'helper-step2-name is-empty'}>
-                    {name.trim() || COPY.unnamedAgent}
-                  </strong>
-                  {!name.trim() && (
-                    <Button size="xs" variant="ghost" disabled={locked} onClick={() => goToStep(1, true)}>
-                      {COPY.fillNameAction}
-                    </Button>
-                  )}
-                </div>
-                {description.trim() && <span className="helper-step2-duty">{description.trim()}</span>}
-              </div>
-            </div>
-            <span className="helper-step2-engine">
-              <HarnessTile harness={harness} size={16} />
-              <span>{harnessName(harness)}</span>
-            </span>
-          </div>
-
-          {(canDelegateTools && effectiveDraft.canDispatchCode && effectiveDraft.dispatchMode) || activeTemplate?.suggestedSchedule ? (
+          {(!name.trim() || activeTemplate?.suggestedSchedule) && (
             <div className="helper-step2-notes">
-              {canDelegateTools && effectiveDraft.canDispatchCode && effectiveDraft.dispatchMode && (
-                <span className="agent-profile-quiet" data-dispatch-level={effectiveDraft.dispatchMode}>
-                  {COPY.dispatchLevel(dispatchLevelLabel(effectiveDraft.dispatchMode))}
-                </span>
+              {!name.trim() && (
+                <Button size="xs" variant="outline" disabled={locked} onClick={() => goToStep(1, true)}>
+                  {COPY.fillNameAction}
+                </Button>
               )}
               {activeTemplate?.suggestedSchedule && (
                 <span className="agent-profile-quiet">{COPY.scheduleHint(activeTemplate.suggestedSchedule.name)}</span>
               )}
             </div>
-          ) : null}
+          )}
 
           <section className="agent-form-section helper-runtime-section" aria-label={COPY.runtimeSection}>
             <header className="helper-step-card-head">

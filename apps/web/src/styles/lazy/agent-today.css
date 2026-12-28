@@ -1113,62 +1113,6 @@
       line-height: var(--lh-caption);
     }
   }
-  .agent-wb-content .agent-wb-hero {
-    background: transparent;
-    border: 0;
-    border-radius: 0;
-    border-block-start: 1px solid var(--line);
-    padding: var(--sp-12) 0 0;
-    gap: var(--sp-8) var(--sp-12);
-  }
-  .agent-wb-content .agent-wb-hero .agent-wb-place,
-  .agent-wb-content .agent-wb-hero .agent-wb-cap {
-    background: none;
-    border: none;
-    padding: 0;
-  }
-  .agent-wb-content .agent-wb-place,
-  .agent-wb-tools {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .agent-wb-tools summary,
-  .agent-wb-content .agent-wb-place {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-6);
-  }
-  .agent-wb-tools summary {
-    list-style: none;
-    padding: var(--sp-6) var(--sp-4);
-    cursor: pointer;
-    color: var(--ink-2);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    border-radius: var(--r-6);
-    min-height: var(--touch);
-  }
-  .agent-wb-tools summary::-webkit-details-marker {
-    display: none;
-  }
-  .agent-wb-tools[open] summary .ui-icon {
-    transform: rotate(180deg);
-  }
-  @media (hover: hover) {
-    .agent-wb-tools summary:hover {
-      background: var(--hover);
-    }
-  }
-  .agent-wb-tools summary:active {
-    background: var(--press);
-  }
-  .agent-wb-content .agent-wb-caps {
-    gap: var(--sp-4) var(--sp-12);
-    padding: var(--sp-4);
-  }
-  .agent-wb-place > span:first-of-type {
-    color: var(--muted);
-  }
   .agent-wb-split > .agent-wb-card {
     padding: var(--sp-12) 0 0;
     border: 0;
@@ -1204,9 +1148,8 @@
       gap: var(--sp-12);
       padding-block-start: var(--sp-8);
     }
-    .agent-wb-content :is(.agent-wb-hero, .agent-wb-card-head, .agent-wb-calm, .agent-wb-task-head) .ui-button,
+    .agent-wb-content :is(.agent-wb-card-head, .agent-wb-calm, .agent-wb-task-head) .ui-button,
     .agent-wb-more > .ui-fold-header,
-    .agent-wb-tools summary,
     .agent-wb-content .agent-wb-views .ui-segmented-option {
       min-height: max(44px, var(--touch));
     }

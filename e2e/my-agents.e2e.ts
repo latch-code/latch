@@ -343,7 +343,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const examples = page.getByRole('group', { name: '可以这样开始' })
     expect(await examples.getByRole('button').allTextContents()).toEqual(['查资料，写成一页摘要', '联网调研一个问题', '对比几份材料'])
     await page.screenshot({ path: `${OUT}/chat-empty-1440.png` })
-    const extra = page.getByRole('button', { name: '更多建议与设置', exact: true })
+    const extra = page.getByRole('button', { name: '更多建议', exact: true })
     await extra.click()
     await page.locator('.agent-opening-more-body [data-opening="dispatch-code"]').waitFor()
     await extra.click()
@@ -1798,7 +1798,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
       expect(await promptValue(input)).toBe(inserted)
       await settleShell(page)
       await page.screenshot({ path: `${OUT}/starter-filled-${width}.png`, animations: 'disabled' })
-      const more = page.getByRole('button', { name: '更多建议与设置', exact: true })
+      const more = page.getByRole('button', { name: '更多建议', exact: true })
       const before = (await more.boundingBox())!
       const bottom = (await input.boundingBox())!
       await more.click()
@@ -1828,9 +1828,6 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await workbench.locator('.agent-wb-calm').getByText('现在没有需要你的事。', { exact: true }).waitFor()
     expect(await workbench.locator('[data-group="more"] > .ui-fold-header').getAttribute('aria-expanded')).toBe('false')
     await openHomeMore(workbench)
-    await workbench.locator('.agent-wb-tools summary').click()
-    await workbench.locator('.agent-wb-tools').getByText('派活', { exact: true }).waitFor()
-    await workbench.locator('.agent-wb-tools summary').click()
     await noHorizontalOverflow(page)
     for (const [width, height, colorScheme] of [
       [1440, 900, 'light'],
@@ -1845,7 +1842,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
       await noHorizontalOverflow(page)
       // Verify workbench cards stay strictly inside the viewport (no inner scroll clipping).
       const overflow = await workbench.evaluate((root, vw) => {
-        const cards = [...root.querySelectorAll('.agent-wb-hero, .agent-wb-card, .agent-wb-calm')]
+        const cards = [...root.querySelectorAll('.agent-wb-card, .agent-wb-calm')]
         return cards.some(card => card.getBoundingClientRect().right > vw + 1)
       }, width)
       expect(overflow).toBe(false)

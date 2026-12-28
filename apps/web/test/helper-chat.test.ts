@@ -357,7 +357,8 @@ describe('creating a helper: 「运行方式」', () => {
         onCancel: () => {},
       }),
     )
-    expect(html).toContain('在 Studio Mac 上运行')
+    // The computer is said by its bar, and only when there is another to choose.
+    expect(html).not.toContain('在 Studio Mac 上运行')
     // A chat-only Harness gets no switch, so it previews and sends none.
     expect(html.includes('GitHub 只读')).toBe(mode === 'agent')
     expect(html.includes('派活 · 先给我看')).toBe(mode === 'agent')

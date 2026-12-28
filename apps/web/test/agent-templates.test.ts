@@ -7,7 +7,6 @@ import { TemplateGalleryPanel } from '../src/agents/HelperCreate.tsx'
 import {
   TEMPLATE_FILTERS,
   agentTemplates,
-  dispatchLevelLabel,
   findAgentTemplate,
   firstSchedule,
   templateBadges,
@@ -121,11 +120,6 @@ describe('role templates', () => {
       expect(item.dispatchMode).not.toBe('defaults')
       if (item.dispatchMode) expect(item.capabilities.canDispatchCode).toBe(true)
     }
-    expect([dispatchLevelLabel('always'), dispatchLevelLabel('smart'), dispatchLevelLabel('defaults')]).toEqual([
-      '先给我看',
-      '熟活直接做',
-      '放手做',
-    ])
   })
 
   it('suggests only a draft the actual Agent can run, without copying access, project or proposal identity', () => {

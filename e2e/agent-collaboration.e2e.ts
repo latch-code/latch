@@ -985,9 +985,9 @@ it('previews a role, rejects a colliding local name and carries the chosen style
       await trial.focus()
       await page.keyboard.press('Enter')
       const editor = page.locator('.persona-studio')
-      const access = editor.locator('.persona-access')
-      await access.getByText('表单中的协作设置', { exact: true }).waitFor()
-      const prior = await access.textContent()
+      // Trying a role changes how it answers, never what it may use.
+      const limits = editor.getByText('设置会影响回答方式。工具、项目和派活权限仍由各自的设置控制。', { exact: true })
+      await limits.waitFor()
       await button(editor, '换个问题').click()
       await editor.getByText('这周能把跨设备接力交付吗？', { exact: true }).waitFor()
       await button(editor, '换个问题').click()
@@ -1004,16 +1004,15 @@ it('previews a role, rejects a colliding local name and carries the chosen style
       await editor.getByLabel('表达偏好').fill('说明验证范围，保留用户原话。')
       const guard = '缺少回归记录时明确说出，不替我验收。'
       await editor.getByLabel('工作边界', { exact: true }).fill(guard)
-      expect(await access.textContent()).toBe(prior)
       for (const viewport of [{ width: 320, height: 568 }, ...VISUAL_VIEWPORTS]) {
         await page.setViewportSize(viewport)
         const pages = editor.getByRole('radiogroup', { name: '试用角色' })
         if (viewport.width < 720) {
-          const preview = pages.getByRole('radio', { name: '示例与协作' })
+          const preview = pages.getByRole('radio', { name: '回答示例' })
           await reachable(preview, { touchTarget: true })
           await themes(page, 'role', editor)
           await preview.click()
-          await expect.poll(() => access.isVisible()).toBe(true)
+          await expect.poll(() => limits.isVisible()).toBe(true)
           expect(await editor.getByLabel('工作边界', { exact: true }).isVisible()).toBe(false)
           const order = editor.getByRole('radiogroup', { name: '先说什么' })
           const question = order.getByRole('radio', { name: '先提问' })
@@ -1021,7 +1020,6 @@ it('previews a role, rejects a colliding local name and carries the chosen style
           await question.click()
           await editor.getByText(/如果上次读到的消息被删除/u).waitFor()
           await order.getByRole('radio', { name: '先列依据' }).click()
-          expect(await access.textContent()).toBe(prior)
           await expect
             .poll(() =>
               editor
@@ -1037,15 +1035,14 @@ it('previews a role, rejects a colliding local name and carries the chosen style
             )
             .toBe(true)
           await themes(page, 'role-preview', editor)
-          await access.getByText('表单中的协作设置', { exact: true }).scrollIntoViewIfNeeded()
-          await access.locator('p').last().scrollIntoViewIfNeeded()
-          await themes(page, 'role-access', editor)
+          await limits.scrollIntoViewIfNeeded()
+          await themes(page, 'role-limits', editor)
           await pages.getByRole('radio', { name: '回复偏好' }).click()
           expect(await editor.getByLabel('工作边界', { exact: true }).inputValue()).toBe(guard)
           expect(await editor.getByLabel('表达偏好').inputValue()).toBe('说明验证范围，保留用户原话。')
         } else {
           expect(await pages.count()).toBe(0)
-          await access.waitFor()
+          await limits.waitFor()
           await themes(page, 'role', editor)
         }
         await reachable(button(editor, '应用到表单'), { touchTarget: true })

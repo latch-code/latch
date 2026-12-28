@@ -11,7 +11,7 @@ const COPY = defineCopy(
 )
 
 /**
- * 「没先问你」 on a session an Agent started with no task card first: amber while a person can still stop it, then a plain
+ * 「派出时未询问」 on a session an Agent started with no task card first: amber while a person can still stop it, then a plain
  * word on how it began. Read from the handoff the snapshot already carries; nothing is fetched for it. `frozen`: the
  * snapshot is the last one confirmed, so whether it still runs is not known and the word stays plain.
  */
