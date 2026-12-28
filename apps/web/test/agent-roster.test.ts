@@ -1065,8 +1065,8 @@ describe('the topic header', () => {
     // At rest the one word says nobody pressed for this. The link and the schedule are not in the row.
     expect(html).toMatch(/class="agent-frame-actions"><span class="ui-status-word"[^>]*>由 GitHub 事件开始/u)
     for (const gone of ['agent-wake-chip', 'agent-schedule-chip', '查看本次依据']) expect(html).not.toContain(gone)
-    // A phone's second line says it in full.
-    expect(frame({ ...quiet, phone: true } as never)).toContain('class="agent-frame-topic">由 GitHub 事件开始 · example/docs CI')
+    // A phone's second line stays the topic's title.
+    expect(frame({ ...quiet, phone: true } as never)).toContain('class="agent-frame-topic">今天的晨报<')
     // Work under way is the word instead: there is only ever one.
     const busy = { ...chat, status: 'running', live: live('command') } as TaskSummary
     const running = frame({

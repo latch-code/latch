@@ -193,8 +193,8 @@ export function TopicFrame({
       : !found?.workComputer && shell.route.entry === 'agents' && agentPageTab(shell.route.myAgent) === 'tasks'
         ? 'tasks'
         : 'home'
-  // Nobody pressed for a topic an event started, so at rest that is the header's word. Its link is in the profile, or
-  // here for an Agent that has none any more.
+  // Nobody pressed for a topic an event started, so at rest that is the header's word where there is room for one beside
+  // the title (a phone has a single line). Its link is in the profile, or here for an Agent that has none any more.
   const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
   const orphanSource = woken && !canReadProfile ? <WakeSource chip={woken} phone={phone} /> : null
   const started = woken && !orphanSource && !phone && !unavailable ? <StatusWord tone="neutral">{woken.words}</StatusWord> : undefined
@@ -235,7 +235,7 @@ export function TopicFrame({
         )
       }
       about={inProfile.length ? COPY.inProfile(inProfile.join(' · ')) : undefined}
-      topic={external ? undefined : (woken?.line ?? title)}
+      topic={external ? undefined : title}
       phone={phone}
       profileOpen={shell.profileShown !== null}
       onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
