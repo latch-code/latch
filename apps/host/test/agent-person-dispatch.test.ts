@@ -210,7 +210,7 @@ test("a person's press starts the Agent's task with no model turn, on record fir
   const turn = (await user.json<TaskDetail>(`tasks/${chat}`)).messages.find(item => item.requestId === resultRequestId(made.id))!
   // The Agent hears of the task for the first time: whose it is, and what was asked.
   expect(turn.text.split('\n')[0]).toContain('用户亲手派给你的任务')
-  expect(turn.text).toContain(`任务：${GOAL}`)
+  expect(turn.text).toContain(`\n用户派活时写的任务：\n\`\`\`\n${GOAL}\n\`\`\`\n\n代码会话交回的内容：\n\`\`\`\n`)
   expect(turn.text).toContain('Done; tests pass.')
   expect(turn.personalChatInput).toBe('other')
   // The Agent's chat was asked nothing for the press: only the task itself and the result reached a model.
