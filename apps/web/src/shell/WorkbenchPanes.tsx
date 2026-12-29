@@ -28,10 +28,10 @@ export function workbenchPanes(shell: ShellState) {
     shell.route.entry === 'agents' && !shell.board && !shell.phone && Boolean(shell.profileOwner && shell.profileReadable)
   const right =
     (code && !shell.phone && (shell.route.start ? shell.homeInspector : Boolean(shell.summary || shell.canBrowseFiles))) || agentProfile
-  const terminal = shell.canTerminal
+  const terminal = shell.canTerminal && !shell.boardOnStage
   // A page or a computer without a terminal or a panel of its own keeps the toggles' places: going to a session, or to
   // another computer, moves nothing beside them.
-  const paged = !shell.phone && !shell.board
+  const paged = !shell.phone && !shell.boardWindow
   return {
     terminal,
     terminalPlace: !terminal && paged,

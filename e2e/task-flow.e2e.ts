@@ -207,8 +207,13 @@ it('recovers a private proposal, reads its precise Agent turn and opens evidence
     const factsButton = itemPage.getByRole('button', { name: '待办属性' })
     const factsDetails = itemPage.locator('.item-page-facts-details')
     await factsDetails.waitFor({ state: 'hidden' })
-    const main = await itemPage.locator('.item-page-main').boundingBox()
-    expect(main?.width).toBeGreaterThan(700)
+    // One column: the text and the properties above it each take the whole page beside the rail.
+    const main = (await itemPage.locator('.item-page-main').boundingBox())!
+    const facts = (await itemPage.locator('.item-page-facts').boundingBox())!
+    expect(main.width).toBe(facts.width)
+    expect(main.x).toBe(facts.x)
+    expect(facts.y + facts.height).toBeLessThanOrEqual(main.y)
+    expect(main.width).toBeGreaterThan(768 - 60 - 40)
     await factsButton.press('Enter')
     await factsDetails.getByText('优先级', { exact: true }).waitFor()
     await factsButton.press('Space')

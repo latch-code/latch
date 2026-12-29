@@ -47,22 +47,27 @@ export function placeWaits(needsYouHere: readonly NeedsYouItem[], agents: boolea
   return { code: waits('code'), agents: waits('agents') }
 }
 
-/** Where a place was left: a session, or (for 我的 Agent) one of its pages. */
+/**
+ * Where a place was left: a session, or (for 我的 Agent) one of its pages. A page with a button of its own on the rail
+ * (需要你, 定时任务) is no list's place: it is not kept, so a list's button never leads back to it.
+ */
 export type Left =
   | { kind: 'session'; id: string }
   | {
       kind: 'page'
       myAgent?: MyAgentTarget | undefined
       roomId?: string | undefined
-      schedules?: boolean | undefined
       topics?: boolean | undefined
     }
   | { kind: 'start'; projectId?: string }
 
+/** A page the rail has a button for: it stands on the stage beside either list and belongs to neither. */
+export const railPage = (route: ShellRoute): boolean => route.inbox === true || (route.entry === 'agents' && route.schedules === true)
+
 /**
  * Going to a place: back to the session it was left on while that session is still its own and not archived (Code also
  * keeps an open session of its own), else its home: the new-session page, or 我的 Agent's list or the page it was left
- * on (including an active Chat Room, schedules, or topics view). `choose` is the session to open, when it is not the one open.
+ * on (an active Chat Room, an Agent's page, or the topics view). `choose` is the session to open, when it is not the one open.
  */
 export function spaceMove({
   target,
@@ -96,7 +101,6 @@ export function spaceMove({
       const stillOpen = !rooms || rooms.some(room => room.id === left.roomId && !room.archived)
       if (stillOpen) return { route: { entry: 'agents', roomId: left.roomId } }
     }
-    if (left.schedules) return { route: { entry: 'agents', schedules: true } }
     if (left.topics) return { route: { entry: 'agents', topics: true } }
     if (left.myAgent) {
       const stillExists = left.myAgent.id === 'new' || !agentIds || agentIds.has(left.myAgent.id)
@@ -235,7 +239,7 @@ export function useSpaces({
   }, [agents, key, space])
   const left = useRef<Record<Space, Left | undefined>>({ code: undefined, agents: undefined })
   useEffect(() => {
-    if (!agents) return
+    if (!agents || railPage(route)) return
     if (route.start) {
       left.current.code = { kind: 'start', ...(route.projectId ? { projectId: route.projectId } : {}) }
       return
@@ -247,11 +251,22 @@ export function useSpaces({
         kind: 'page',
         myAgent: route.myAgent,
         roomId: route.roomId,
-        schedules: route.schedules,
         topics: route.topics,
       }
     }
-  }, [agents, space, route.entry, route.myAgent, route.roomId, route.schedules, route.topics, route.start, route.projectId, selectedId])
+  }, [
+    agents,
+    space,
+    route.entry,
+    route.inbox,
+    route.myAgent,
+    route.roomId,
+    route.schedules,
+    route.topics,
+    route.start,
+    route.projectId,
+    selectedId,
+  ])
   const goSpace = (target: Space) => {
     if (target === 'agents' && !agents) return
     leave()

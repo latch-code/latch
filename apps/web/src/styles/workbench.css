@@ -43,7 +43,7 @@
   }
 }
 @media (min-width: 1024px) {
-  .app-shell:not([data-inspector='sheet'], [data-view='board']) .titlebar-foot {
+  .app-shell:not([data-inspector='sheet'], [data-board-window]) .titlebar-foot {
     margin-inline-end: max(0px, calc(var(--inspector-width) - var(--window-controls) + var(--sp-8)));
   }
 }
@@ -146,11 +146,11 @@
   display: none;
 }
 @media (min-width: 1024px) {
-  .app-shell[data-sidebar='open']:not([data-view='board']) > .titlebar .titlebar-lead {
+  .app-shell[data-sidebar='open']:not([data-board-window]) > .titlebar .titlebar-lead {
     container-type: inline-size;
     container-name: titlebar-lead;
   }
-  .app-shell[data-sidebar='open']:not([data-view='board']) > .titlebar .titlebar-view-slot {
+  .app-shell[data-sidebar='open']:not([data-board-window]) > .titlebar .titlebar-view-slot {
     flex: 1 1 0;
     justify-content: flex-end;
     container-type: inline-size;
@@ -283,8 +283,9 @@
 }
 
 /*
- * 看板 covers 对话 from under the title row to the window's foot (the status bar stays). Everything of 对话 stays mounted,
- * hidden and inert, so its reading position, drafts, terminals and panel tabs are there when it comes back.
+ * Beside a rail 看板 is a page on the stage, as 插件市场 is. Without one it covers the window from under the title row to
+ * its foot (the status bar stays), its list too. Everything of 对话 stays mounted either way, hidden and inert, so its
+ * reading position, drafts, terminals and panel tabs are there when it comes back.
  */
 .board-surface {
   position: relative;
@@ -294,21 +295,14 @@
   overflow: hidden;
   background: var(--canvas);
 }
+.app-shell[data-entry='board'] > .board-surface {
+  grid-column-start: 2;
+}
 .board-surface[hidden] {
   display: none;
 }
-.app-shell[data-view='board']
-  > :is(
-    .sidebar,
-    .sidebar-resize,
-    main,
-    .inspector-column,
-    .inspector-resize,
-    .terminal-dock,
-    .workbench-tablet-rail,
-    .phone-list,
-    .settings-page
-  ) {
+.app-shell[data-view='board'] > :is(main, .inspector-column, .inspector-resize, .terminal-dock, .phone-list, .settings-page),
+.app-shell[data-board-window] > :is(.sidebar, .sidebar-resize) {
   visibility: hidden;
   /* Protected approval descendants set their own visibility; hide the whole retained surface without changing its layout. */
   opacity: 0;
@@ -318,8 +312,8 @@
 .app-shell[data-view='board'] > :is(main, .inspector-column, .terminal-dock, .phone-list) {
   content-visibility: hidden;
 }
-/* Over 看板 the lead is no sidebar's head: it stands on the canvas, holding the brand and view switch. */
-.app-shell[data-view='board'] > .titlebar[data-board] .titlebar-lead {
+/* Where 看板 covers the window the lead is no sidebar's head: it stands on the canvas, holding the brand and view switch. */
+.app-shell[data-board-window] > .titlebar[data-board] .titlebar-lead {
   --surface: var(--canvas);
   width: auto;
   gap: var(--sp-12);
@@ -336,22 +330,16 @@
   -webkit-app-region: no-drag;
 }
 /* It starts on the edge of the page under it: the button's own space beside its icon lies outside. */
-.titlebar[data-embedded] .titlebar-board-computer {
+.titlebar:not([data-board]) .titlebar-board-computer {
   align-self: flex-start;
   height: var(--title-row);
   padding-inline-start: calc(var(--sp-16) - var(--sp-4));
 }
-/* Tablets give the rail its own column and hide the lead; 看板 hides the rail, so its row takes the whole width back. */
 @media (min-width: 768px) and (max-width: 1023.98px) {
-  .app-shell[data-view='board'] > .titlebar[data-board] {
-    grid-column: 1 / -1;
-    pointer-events: auto;
-  }
-  .app-shell[data-view='board'] > .titlebar[data-board] .titlebar-lead {
-    display: flex;
-  }
   /* Over 我的 Agent / 应用, the rail keeps only its mark at 0..60px; the lead holds the view switch beside it. */
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board'], [data-remote-stage]) > .titlebar .titlebar-lead {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='board'], [data-remote-stage])
+    > .titlebar
+    .titlebar-lead {
     display: flex;
     width: calc(var(--entry-nav-width) - 60px);
     min-width: 0;
@@ -360,7 +348,7 @@
     box-shadow: none;
     pointer-events: auto;
   }
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board'], [data-remote-stage])
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='board'], [data-remote-stage])
     > .titlebar
     .titlebar-wordmark {
     display: none;

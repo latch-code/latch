@@ -1,5 +1,21 @@
 import type { Space } from '../sessions.ts'
 
+/**
+ * Where 看板 stands while it is in front. Beside a rail it is a page on the stage like every other place there; without
+ * one (the classic layout, a phone, another computer's workbench) it takes the whole of its window.
+ */
+export function boardPlace({
+  board,
+  rail,
+}: {
+  board: boolean
+  /** This window draws a rail beside the stage, as a column or as a tablet's icons. */
+  rail: boolean
+}): 'stage' | 'window' | undefined {
+  if (!board) return undefined
+  return rail ? 'stage' : 'window'
+}
+
 /** The buttons of the rail's middle group. */
 export type RailPlace = Space | 'inbox' | 'board' | 'schedules' | 'marketplace'
 

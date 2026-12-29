@@ -377,7 +377,7 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     })
     await page.reload()
     await connected(page)
-    // A reload keeps the place it was on: pressing the place again would shut its list.
+    // A reload keeps the place it was on, so its list may already be the one shown.
     await showSidebarSpace(page, 'Agent 与聊天室')
     await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
     for (const viewport of VISUAL_VIEWPORTS) {

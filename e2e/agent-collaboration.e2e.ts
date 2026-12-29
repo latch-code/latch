@@ -1777,7 +1777,8 @@ it('dismisses a question without posting, recovers its receipt and keeps older q
       await ask('核对筛选条件', secondQuestion)
       const both = await state()
       expect(both.room.decision?.count).toBe(2)
-      await inbox.getByText('2', { exact: true }).waitFor()
+      // A room is one thing that waits, however many questions it holds.
+      await badge.waitFor()
       // Keyboard activation must not leave the same close button targeting the next question.
       await button(page, '本轮协作').first().click()
       await button(panel, '忽略此问题').press('Enter')

@@ -1134,7 +1134,7 @@ it('browses attachments and generated files without opening the member session o
       await target.setViewportSize({ width: 1440, height: 900 })
       await target.reload()
       await connected(target)
-      // A reload comes back to the room with its list already shown: pressing that place again would shut the list.
+      // A reload comes back to the room with its list already shown.
       await showSidebarSpace(target, 'Agent 与聊天室')
       await target
         .locator('aside')

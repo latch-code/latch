@@ -203,7 +203,7 @@ it.each(['native', 'chat'] as const)(
       const openGeneral = async () => {
         await page.reload()
         await connected(page)
-        // A reload keeps the place it was on: pressing the place again would shut its list.
+        // A reload keeps the place it was on, so its list may already be the one shown.
         await showSidebarSpace(page, 'Agent 与聊天室')
         await page.getByRole('navigation', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').first().click()
       }

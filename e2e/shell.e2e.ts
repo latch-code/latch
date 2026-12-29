@@ -116,9 +116,12 @@ describe('the shell', () => {
     expect(Math.abs(before.x + before.width / 2 - (page1440.x + page1440.width / 2))).toBeLessThanOrEqual(2)
     expect((await page.locator('.start-counts').boundingBox())!.height).toBeGreaterThan(0)
     expect(await page.locator('.start-count').count()).toBe(0)
-    // The board covers the workspace. Its return control lives above it.
+    // Without a rail the board covers the window, its list too. Its return control lives above it.
     await switchView(page, 'board')
     await page.locator('.board-surface').waitFor()
+    expect(await box(page, '.board-surface')).toMatchObject({ left: 0, top: 52, width: 1440 })
+    expect(await page.locator('#session-navigation').isVisible()).toBe(false)
+    expect(await page.locator('.titlebar .shell-view-switch').isVisible()).toBe(true)
     expect(await page.getByRole('textbox', { name: '新会话消息', exact: true }).count()).toBe(0)
     expect(await page.locator('#session-navigation').evaluate(element => (element as HTMLElement).inert)).toBe(true)
     const title = page.locator('.titlebar')
@@ -221,14 +224,17 @@ describe('the shell', () => {
       }
     })
     expect(boardState).toEqual({ agentsHidden: true, agentsInert: true, hitInsideBoard: true })
+    // The rail leads there and away again: no switch stands beside it.
+    expect(await page.locator('.shell-view-switch').count()).toBe(0)
 
-    // Switching back to 对话 restores 我的 Agent immediately.
+    // The view's key brings 我的 Agent back immediately.
     await switchView(page, 'chat')
     await expect
       .poll(() => page.locator('.agents-page').evaluate(el => !el.hasAttribute('inert') && getComputedStyle(el).visibility === 'visible'))
       .toBe(true)
 
-    // Tablet width: the titlebar view switch over 我的 Agent remains clickable and switches cleanly to 看板.
+    // Tablet width: 我的 Agent's own list takes the rail's column, so the titlebar keeps the switch over it. 看板 brings the
+    // rail back, and the switch goes.
     await page.setViewportSize({ width: 900, height: 820 })
     await settleShell(page)
     await page
@@ -243,6 +249,12 @@ describe('the shell', () => {
       return Boolean(hit && board.contains(hit))
     })
     expect(tabletHit).toBe(true)
+    const rail = page.locator('.workbench-tablet-rail')
+    await reachable(rail.getByRole('button', { name: '全局看板', exact: true }))
+    expect(await rail.locator('[data-lit]').getAttribute('aria-label')).toBe('全局看板')
+    expect(await page.locator('.shell-view-switch').count()).toBe(0)
+    await switchView(page, 'chat')
+    await expect.poll(() => page.locator('.agents-page').evaluate(el => !el.hasAttribute('inert'))).toBe(true)
     await page.context().close()
   })
 
@@ -780,7 +792,7 @@ describe('the shell', () => {
       for (const target of ['新建会话', '插件市场', '设置']) await reachable(tool(target))
       await save('smallest-dark')
 
-      // The pointer resting on another button lights nothing more. 全局看板 takes the whole window, so no rail stands under it.
+      // The pointer resting on another button lights nothing more.
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.emulateMedia({ colorScheme: 'light' })
       await tool('需要你').click()
@@ -790,9 +802,112 @@ describe('the shell', () => {
       expect(await lit()).toEqual(['需要你'])
       expect(await rail.locator('.rail-commands svg.latch-glyph-solid').count()).toBe(1)
       await rail.screenshot({ path: `${CONNECTION_SHOTS}/rail-inbox-hover-light.png`, animations: 'disabled' })
+      // 全局看板 is a page on the stage like the others: every button stays where it stood, and only it is lit.
+      const beside = await places()
       await tool('全局看板').click()
       await page.locator('.board-surface').waitFor()
-      expect(await rail.isVisible()).toBe(false)
+      await expect.poll(lit).toEqual(['全局看板'])
+      expect(await tool('全局看板').getAttribute('aria-current')).toBe('page')
+      expect(await rail.locator('.rail-commands svg.latch-glyph-solid').count()).toBe(1)
+      expect(await places()).toEqual(beside)
+      await checkTools()
+    } finally {
+      await page.context().close()
+    }
+  })
+
+  it('puts each rail place on the stage and leaves the rail and the column where they stand', async () => {
+    const page = await open(1440, 900, '入口都在右边')
+    try {
+      await allData(page)
+      const nav = page.locator('#session-navigation')
+      const rail = nav.locator('.work-rail')
+      const tool = (name: string) => rail.getByRole('button', { name, exact: true })
+      const list = (name: string) => rail.getByRole('radio', { name, exact: true })
+      const lit = () => rail.locator('[data-lit]').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))
+      const inColumn = () => rail.getByRole('radio', { checked: true }).getAttribute('aria-label')
+      const frame = async () => {
+        await settleShell(page)
+        return page
+          .locator('.app-shell')
+          .first()
+          .evaluate(shell => {
+            const side = shell.querySelector('#session-navigation')!.getBoundingClientRect()
+            const stage = shell.querySelector('main.workspace')!.getBoundingClientRect()
+            return [shell.getAttribute('data-sidebar'), Math.round(side.width), Math.round(stage.left)]
+          })
+      }
+      // The shell says what stands on its stage; a page that is kept mounted under another does not.
+      const home = page.locator('.app-shell[data-entry="sessions"][data-start]:not([data-inbox])')
+      const agents = page.locator('.app-shell[data-entry="agents"] .agents-page[data-view="home"]')
+      const inbox = page.locator('.app-shell[data-inbox]')
+      const schedules = page.locator('.agent-all-schedules')
+      const input = page.getByRole('textbox', { name: '新会话消息', exact: true })
+      await input.fill('换地方时留着的草稿')
+      const stood = await frame()
+      expect(stood[0]).toBe('open')
+      expect(await lit()).toEqual(['项目与代码'])
+
+      // A list's button shows its list and, on the stage, where that list was left: 我的 Agent's home the first time.
+      await list('Agent 与聊天室').click()
+      await agents.waitFor()
+      await home.waitFor({ state: 'hidden' })
+      await expect.poll(lit).toEqual(['Agent 与聊天室'])
+      expect(await frame()).toEqual(stood)
+      // The lit button again changes nothing: the column is shut by its own control, not by the rail.
+      await list('Agent 与聊天室').click()
+      expect(await frame()).toEqual(stood)
+      await agents.waitFor()
+      // Back in 项目与代码 the start screen still holds what was typed.
+      await list('项目与代码').click()
+      await home.waitFor()
+      await agents.waitFor({ state: 'hidden' })
+      expect(await promptValue(input)).toBe('换地方时留着的草稿')
+      await expect.poll(lit).toEqual(['项目与代码'])
+      expect(await frame()).toEqual(stood)
+
+      // A page with a button of its own stands beside either list: it changes the stage and leaves the list.
+      await tool('定时任务').click()
+      await schedules.waitFor()
+      await expect.poll(lit).toEqual(['定时任务'])
+      expect(await inColumn()).toBe('项目与代码')
+      expect(await frame()).toEqual(stood)
+      // Neither list keeps it as its own place: 我的 Agent's button leads to its home, not back to 定时任务.
+      await list('Agent 与聊天室').click()
+      await schedules.waitFor({ state: 'hidden' })
+      await agents.waitFor()
+      await expect.poll(lit).toEqual(['Agent 与聊天室'])
+      await tool('需要你').click()
+      await inbox.waitFor()
+      await expect.poll(lit).toEqual(['需要你'])
+      expect(await inColumn()).toBe('Agent 与聊天室')
+      expect(await frame()).toEqual(stood)
+      await list('Agent 与聊天室').click()
+      await inbox.waitFor({ state: 'hidden' })
+      await agents.waitFor()
+      await expect.poll(lit).toEqual(['Agent 与聊天室'])
+      // From 需要你, 项目与代码 is still where it was left, with its draft.
+      await tool('需要你').click()
+      await inbox.waitFor()
+      await list('项目与代码').click()
+      await inbox.waitFor({ state: 'hidden' })
+      await home.waitFor()
+      expect(await promptValue(input)).toBe('换地方时留着的草稿')
+      await expect.poll(lit).toEqual(['项目与代码'])
+      expect(await frame()).toEqual(stood)
+
+      // A shut column opens for the list that is asked for; a page leaves it shut.
+      await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
+      await page.locator('.app-shell[data-sidebar="collapsed"]').waitFor()
+      await page.mouse.move(700, 350)
+      await tool('定时任务').click()
+      await schedules.waitFor()
+      expect((await frame())[0]).toBe('collapsed')
+      await list('Agent 与聊天室').click()
+      await agents.waitFor()
+      await schedules.waitFor({ state: 'hidden' })
+      await page.locator('.app-shell[data-sidebar="open"]').waitFor()
+      expect(await frame()).toEqual(stood)
     } finally {
       await page.context().close()
     }
@@ -843,14 +958,288 @@ describe('the shell', () => {
       expect(fits).toBe(true)
       await save('smallest-dark')
 
-      // 全局看板 takes the whole window here too: the rail is out of reach under it.
+      // 全局看板 stands beside the rail as 插件市场 does.
       await rail.getByRole('button', { name: '全局看板', exact: true }).click()
       await page.locator('.board-surface').waitFor()
-      expect(await rail.evaluate(el => (el as HTMLElement).inert)).toBe(true)
-      expect(await rail.evaluate(el => document.elementFromPoint(30, 200)?.closest('.workbench-tablet-rail') === el)).toBe(false)
+      await expect.poll(lit).toEqual(['全局看板'])
+      await reachable(rail.getByRole('button', { name: '插件市场', exact: true }))
     } finally {
       await page.context().close()
     }
+  })
+
+  describe('全局看板 beside a rail', () => {
+    /** What a place of the rail must leave where it stands: the rail, the column and the title row's first controls. */
+    const frameOf = async (page: Page) => {
+      await settleShell(page)
+      return page
+        .locator('.app-shell')
+        .first()
+        .evaluate(shell => {
+          const at = (node: Element) => {
+            const { left, top, width, height } = node.getBoundingClientRect()
+            return [left, top, width, height].map(Math.round)
+          }
+          const lead = [...shell.querySelectorAll('.titlebar-lead :is(.brand-mark, .titlebar-wordmark-text, button)')]
+          const list = shell.querySelector('#session-navigation .session-list')
+          return {
+            column: shell.getAttribute('data-sidebar'),
+            sidebar: at(shell.querySelector('#session-navigation')!),
+            rail: [...shell.querySelectorAll('.work-rail button, .workbench-tablet-rail button')].map(at),
+            rows: [...shell.querySelectorAll('#session-navigation .session-list :is([data-task-id], .shelf-head)')].map(at),
+            scroll: list?.scrollTop,
+            lead: lead.map(node => [node.getAttribute('aria-label') ?? node.textContent, ...at(node)]),
+            bell: at(shell.querySelector('.titlebar-views button[aria-label^="通知"]')!),
+          }
+        })
+    }
+    const litIn = (rail: Locator) => () =>
+      rail.locator('[data-lit]').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))
+    const inBoard = (page: Page) =>
+      page.locator('.board-surface').evaluate(board => {
+        const { left, right, top } = board.getBoundingClientRect()
+        const columns = [...board.querySelectorAll('.work-board-column')].map(node => node.getBoundingClientRect())
+        return {
+          left: Math.round(left),
+          top: Math.round(top),
+          width: Math.round(right - left),
+          columns: columns.map(rect => Math.round(rect.width)),
+          clipped: columns.some(rect => rect.left < left || rect.right > right + 1),
+        }
+      })
+    const save = async (page: Page, size: string, schemes: readonly ('light' | 'dark')[]) => {
+      await mkdir(CONNECTION_SHOTS, { recursive: true })
+      for (const colorScheme of schemes) {
+        await page.emulateMedia({ colorScheme })
+        await settleShell(page)
+        await page.mouse.move(700, 350)
+        await page.screenshot({ path: `${CONNECTION_SHOTS}/board-stage-${size}-${colorScheme}.png`, animations: 'disabled' })
+      }
+      await page.emulateMedia({ colorScheme: 'light' })
+    }
+
+    it('changes the stage and nothing around it, and leaves for any place that is asked for', async () => {
+      const title = '看板旁的会话'
+      const { sessionId } = await host.host.bridge.createTask({ prompt: title, requestId: randomUUID(), mode: 'agent' })
+      const page = await open(1440, 900, '看板在舞台上', true)
+      try {
+        await allData(page)
+        const nav = page.locator('#session-navigation')
+        const rail = nav.locator('.work-rail')
+        const tool = (name: string) => rail.getByRole('button', { name, exact: true })
+        const list = (name: string) => rail.getByRole('radio', { name, exact: true })
+        const lit = litIn(rail)
+        const board = page.locator('.board-surface')
+        const shell = page.locator('.app-shell').first()
+        const enter = async () => {
+          await tool('全局看板').click()
+          await board.waitFor()
+          await expect.poll(lit).toEqual(['全局看板'])
+        }
+        const left = async () => {
+          await board.waitFor({ state: 'hidden' })
+          expect(await shell.getAttribute('data-view')).toBe('chat')
+        }
+        const row = nav.locator(`[data-task-id="${sessionId}"]`).first()
+        await row.waitFor()
+        const stood = await frameOf(page)
+        await tool('全局看板').focus()
+        await page.keyboard.press('Enter')
+        await board.waitFor()
+        await expect.poll(lit).toEqual(['全局看板'])
+        expect(await frameOf(page)).toEqual(stood)
+        expect(await page.locator('.shell-view-switch').count()).toBe(0)
+        expect(await tool('全局看板').evaluate(node => node === document.activeElement)).toBe(true)
+        // The button again stays; the view's key goes back to what was under it, and the focus keeps its button.
+        await tool('全局看板').click()
+        expect(await board.isVisible()).toBe(true)
+        await page.keyboard.press('Alt+Shift+KeyL')
+        await left()
+        await expect.poll(lit).toEqual(['项目与代码'])
+        expect(await frameOf(page)).toEqual(stood)
+        expect(await tool('全局看板').evaluate(node => node === document.activeElement)).toBe(true)
+
+        // The column beside it is live: it shuts and opens by its own control and by the key.
+        await enter()
+        await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
+        await page.locator('.app-shell[data-sidebar="collapsed"]').waitFor()
+        await page.mouse.move(700, 350)
+        await settleShell(page)
+        await list('项目与代码').hover()
+        await page.locator('.work-peek-title').waitFor()
+        expect(await lit()).toEqual(['全局看板'])
+        await page.mouse.move(900, 350)
+        await page.locator('.work-peek-title').waitFor({ state: 'hidden' })
+        await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
+        await page.locator('.app-shell[data-sidebar="open"]').waitFor()
+        expect(await board.isVisible()).toBe(true)
+        const handle = (await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).boundingBox())!
+        await page.mouse.move(handle.x + handle.width / 2, 300)
+        await page.mouse.down()
+        await page.mouse.move(handle.x + handle.width / 2 + 40, 300, { steps: 4 })
+        await page.mouse.up()
+        await settleShell(page)
+        expect((await inBoard(page)).left).toBe(stood.sidebar[2]! + 40)
+        await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).dblclick()
+        await expect.poll(async () => (await frameOf(page)).sidebar).toEqual(stood.sidebar)
+
+        // 新建 on the board uses the page under it: no row and no list beside it moves, open or closed again.
+        const beside = await frameOf(page)
+        await page.locator('body').click({ position: { x: 900, y: 880 } })
+        await page.keyboard.press('Alt+n')
+        const start = page.getByRole('dialog').filter({ has: page.getByRole('textbox', { name: '新会话消息', exact: true }) })
+        await start.waitFor()
+        expect(await frameOf(page)).toEqual(beside)
+        await page.keyboard.press('Escape')
+        await start.waitFor({ state: 'hidden' })
+        expect(await board.isVisible()).toBe(true)
+        expect(await frameOf(page)).toEqual(beside)
+
+        // A session's row opens it, the one already open under the board too.
+        await row.click()
+        await left()
+        const heading = page.locator('main.workspace .topbar').getByText(title, { exact: true }).first()
+        await heading.waitFor()
+        await enter()
+        expect(await row.getAttribute('aria-current')).toBeNull()
+        await row.click()
+        await left()
+        await heading.waitFor()
+
+        // The lists' buttons, the pages' and the rail's 新建会话 each put their own place in its stead.
+        await enter()
+        await list('项目与代码').click()
+        await left()
+        await heading.waitFor()
+        await expect.poll(lit).toEqual(['项目与代码'])
+        await enter()
+        await list('Agent 与聊天室').click()
+        await left()
+        await page.locator('.app-shell[data-entry="agents"] .agents-page[data-view="home"]').waitFor()
+        await enter()
+        expect(await rail.getByRole('radio', { checked: true }).getAttribute('aria-label')).toBe('Agent 与聊天室')
+        await nav.getByRole('button', { name: '总览', exact: true }).click()
+        await left()
+        await enter()
+        await nav.locator('.space-agent[data-agent-id]').first().click()
+        await left()
+        await page.locator('.agents-page:not([data-view="home"])').waitFor()
+        for (const [name, there] of [
+          ['需要你', '.app-shell[data-inbox]'],
+          ['定时任务', '.agent-all-schedules'],
+        ] as const) {
+          await enter()
+          await tool(name).click()
+          await page.locator(there).waitFor()
+          await left()
+          await expect.poll(lit).toEqual([name])
+        }
+        await enter()
+        await tool('插件市场').click()
+        await page.getByRole('region', { name: '插件市场', exact: true }).waitFor()
+        await expect.poll(lit).toEqual(['插件市场'])
+        await enter()
+        await tool('新建会话').click()
+        await left()
+        await homeInput(page).waitFor()
+        await expect.poll(() => homeInput(page).evaluate(input => input === document.activeElement)).toBe(true)
+        await expect.poll(lit).toEqual(['项目与代码'])
+
+        // Focus that stood on the board has nowhere to stay when it goes: the page in front takes it.
+        await enter()
+        await board.locator('button').filter({ visible: true }).first().focus()
+        await page.keyboard.press('Alt+Shift+KeyL')
+        await left()
+        expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true)
+      } finally {
+        await page.context().close()
+      }
+    })
+
+    it('keeps its columns whole beside the open list at the usual, the smallest and a tablet window', async () => {
+      const page = await open(1440, 900, '看板的宽度', true)
+      const measured: Record<string, Awaited<ReturnType<typeof inBoard>>> = {}
+      try {
+        const rail = page.locator('.work-rail, .workbench-tablet-rail')
+        await rail.getByRole('button', { name: '全局看板', exact: true }).click()
+        for (const [width, height, schemes] of [
+          [1440, 900, ['light', 'dark']],
+          [1024, 560, ['light', 'dark']],
+          [768, 1024, ['light']],
+        ] as const) {
+          await page.setViewportSize({ width, height })
+          await settleShell(page)
+          await page.locator('.work-board-column').first().waitFor()
+          const seen = await inBoard(page)
+          measured[`${width}x${height}`] = seen
+          expect(seen.clipped).toBe(false)
+          expect(seen.columns).toHaveLength(5)
+          // Five in a row at the usual window, two by two below it.
+          expect(new Set(seen.columns.slice(0, 4)).size).toBe(1)
+          for (const column of seen.columns) expect(column).toBeGreaterThanOrEqual(width === 1440 ? 204 : 240)
+          expect(seen.columns.at(-1)! > seen.columns[0]!).toBe(width !== 1440)
+          await noHorizontalOverflow(page, page.locator('.board-surface'))
+          await save(page, `${width}x${height}`, schemes)
+        }
+        await writeFile(`${CONNECTION_SHOTS}/board-stage.json`, JSON.stringify(measured, null, 2) + '\n')
+      } finally {
+        await page.context().close()
+      }
+    })
+
+    it('covers the window where no rail stands, its list and its switch as they were', async () => {
+      const page = await open(1280, 800, '看板占满窗口', false, 'classic')
+      try {
+        const nav = page.locator('#session-navigation')
+        await nav.getByRole('button', { name: '全局看板', exact: true }).click()
+        await page.locator('.board-surface').waitFor()
+        await settleShell(page)
+        expect(await box(page, '.board-surface')).toMatchObject({ left: 0, top: 52, width: 1280 })
+        expect(await nav.isVisible()).toBe(false)
+        const back = page.locator('.titlebar-lead .shell-view-switch').getByRole('radio', { name: '对话', exact: true })
+        await back.click()
+        await page.locator('.board-surface').waitFor({ state: 'hidden' })
+        expect(await nav.isVisible()).toBe(true)
+        await noHorizontalOverflow(page)
+      } finally {
+        await page.context().close()
+      }
+    })
+
+    it('keeps a tablet’s icons and its drawer at work', async () => {
+      const page = await open(768, 1024, '平板看板', true)
+      try {
+        await allData(page)
+        const rail = page.locator('.workbench-tablet-rail')
+        const lit = litIn(rail)
+        const board = page.locator('.board-surface')
+        const press = (name: string) => rail.getByRole('button', { name, exact: true }).click()
+        const stood = (await frameOf(page)).rail
+        await press('全局看板')
+        await board.waitFor()
+        await expect.poll(lit).toEqual(['全局看板'])
+        expect((await frameOf(page)).rail).toEqual(stood)
+        expect(await page.locator('.shell-view-switch').count()).toBe(0)
+        expect((await inBoard(page)).left).toBe(60)
+        await press('打开会话列表')
+        const drawer = page.getByRole('dialog', { name: '会话导航', exact: true })
+        await drawer.waitFor()
+        expect(await board.evaluate(node => (node as HTMLElement).inert)).toBe(true)
+        await drawer.locator('[data-task-id]').first().click()
+        await board.waitFor({ state: 'hidden' })
+        await drawer.waitFor({ state: 'hidden' })
+        await press('全局看板')
+        await board.waitFor()
+        await press('需要你')
+        await page.locator('.app-shell[data-inbox]').waitFor()
+        await expect.poll(lit).toEqual(['需要你'])
+        await press('全局看板')
+        await press('新建会话')
+        await homeInput(page).waitFor()
+      } finally {
+        await page.context().close()
+      }
+    })
   })
 
   it('keeps global commands fixed while browsing either list in the classic layout', async () => {

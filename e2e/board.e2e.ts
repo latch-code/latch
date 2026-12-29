@@ -4,7 +4,16 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { chromium, type Browser, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
-import type { AppSnapshot, Automation, BoardGroup, CustomAgent, TaskDetail, TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
+import type {
+  AppSnapshot,
+  Automation,
+  BoardGroup,
+  CustomAgent,
+  TaskDetail,
+  TaskSummary,
+  WorkItemAnswer,
+  WorkspaceInfo,
+} from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
@@ -55,38 +64,39 @@ async function rows(page: Page): Promise<number[]> {
   return tops.map(top => boxes.filter(box => box.y === top).length)
 }
 
-it('lays the Host’s groups out as a board that reflows by its own width, and works its cards', async () => {
-  // A local scripted model that asks to write one file: an ordinary R1 request, answered on the card.
-  const plugin: HarnessPlugin = {
-    id: 'board-states',
-    name: '看板状态',
-    version: '1',
-    description: 'Local scripted provider only.',
-    activate(context) {
-      context.registerProvider({
-        id: 'board-model',
-        name: '本地看板模型',
-        model: 'fixture',
-        async *stream({ messages }) {
-          if (messages.at(-1)?.role !== 'tool') {
-            yield { type: 'text', text: '需要写入配置。' }
-            yield {
-              type: 'tool-call',
-              call: { id: randomUUID(), name: 'write_file', arguments: { path: 'settings.ts', content: 'export const keep = true\n' } },
-            }
-            yield { type: 'finish', reason: 'tool-calls' }
-            return
+// A local scripted model that asks to write one file: an ordinary R1 request, answered on the card.
+const boardPlugin: HarnessPlugin = {
+  id: 'board-states',
+  name: '看板状态',
+  version: '1',
+  description: 'Local scripted provider only.',
+  activate(context) {
+    context.registerProvider({
+      id: 'board-model',
+      name: '本地看板模型',
+      model: 'fixture',
+      async *stream({ messages }) {
+        if (messages.at(-1)?.role !== 'tool') {
+          yield { type: 'text', text: '需要写入配置。' }
+          yield {
+            type: 'tool-call',
+            call: { id: randomUUID(), name: 'write_file', arguments: { path: 'settings.ts', content: 'export const keep = true\n' } },
           }
-          yield { type: 'text', text: '已写入。' }
-          yield { type: 'finish', reason: 'stop' }
-        },
-      })
-    },
-  }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
+        yield { type: 'text', text: '已写入。' }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    })
+  },
+}
+
+it('lays the Host’s groups out as a board that reflows by its own width, and works its cards', async () => {
   const host = await startTestHost({
     uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
     demo: false,
-    plugins: [plugin],
+    plugins: [boardPlugin],
     providerId: 'board-model',
     hostName: '看板电脑',
   })
@@ -232,11 +242,12 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     await card(page, failed)
       .getByText(/^失败/u)
       .waitFor()
-    // The board stands alone: where the session list and the input would be, there is the board.
+    // The board has the stage to itself: the list stays beside it, and where the input would be there is the board.
     const covers = (x: number, y: number) =>
       page.evaluate(([px, py]) => !!document.elementFromPoint(px!, py!)?.closest('.work-board'), [x, y] as const)
-    expect(await covers(120, 400)).toBe(true)
-    expect(await covers(720, 860)).toBe(true)
+    expect(await covers(120, 400)).toBe(false)
+    expect(await page.locator('#session-navigation').isVisible()).toBe(true)
+    expect(await covers(720, 850)).toBe(true)
     await shot(page, 'board', 1440, 'light')
     expect(await columnFill('attention')).not.toBe(await columnFill('todo'))
     await shot(page, 'board', 1440, 'dark')
@@ -254,7 +265,9 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     // Reflow by the board's own width: five in a row, 3 + 2, 2 + 2 + 1, then the narrow list. Order never changes, and
     // an empty 未开始 keeps its cell.
     for (const [width, expected] of [
+      [1600, [5]],
       [1440, [5]],
+      [1360, [3, 2]],
       [1100, [3, 2]],
       [900, [3, 2]],
       [600, [2, 2, 1]],
@@ -262,22 +275,22 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
       await page.setViewportSize({ width, height: 900 })
       await expect.poll(() => rows(page)).toEqual(expected)
       expect((await cells(page)).map(item => item.name)).toEqual(GROUPS.map(group => LABELS[group]))
-      for (const item of await cells(page)) expect(item.width).toBeGreaterThanOrEqual(240)
+      for (const item of await cells(page)) expect(item.width).toBeGreaterThanOrEqual(expected.length === 1 ? 204 : 240)
     }
-    // The title row spans the window at every width: a tablet's rail column is hidden under 看板, so the mark stands at
-    // the window's start as it does wider, with nothing drawn before it.
-    const titleRow = async () =>
-      page.locator('.titlebar[data-board]').evaluate(row => {
-        const mark = row.querySelector('.titlebar-wordmark')!.getBoundingClientRect()
-        return { left: Math.round(row.getBoundingClientRect().left), mark: Math.round(mark.left), shown: mark.width > 0 }
-      })
-    await page.setViewportSize({ width: 1440, height: 900 })
-    const wide = await titleRow()
+    // Beside either rail the title row belongs to the page: its computer starts where the board does, in reach of the
+    // pointer, and no view switch stands in it.
     for (const width of [768, 900, 1023, 1100, 1440]) {
       await page.setViewportSize({ width, height: 900 })
-      expect(await titleRow()).toEqual(wide)
-      // Its computer is in reach of the pointer at each.
-      await page.locator('.titlebar[data-board] .titlebar-board-computer button').first().click({ trial: true })
+      await settleShell(page)
+      const starts = await page.evaluate(() =>
+        ['.titlebar .titlebar-board-computer', '.board-surface'].map(selector =>
+          Math.round(document.querySelector(selector)!.getBoundingClientRect().left),
+        ),
+      )
+      expect(starts[0]).toBe(starts[1])
+      expect(starts[1]).toBeGreaterThanOrEqual(60)
+      await page.locator('.titlebar .titlebar-board-computer button').first().click({ trial: true })
+      expect(await page.locator('.shell-view-switch').count()).toBe(0)
     }
     await page.mouse.move(0, 0)
     await page.setViewportSize({ width: 900, height: 900 })
@@ -296,6 +309,20 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
         .evaluate(body => body.scrollHeight > body.clientHeight),
     ).toBe(true)
     await page.setViewportSize({ width: 1440, height: 900 })
+
+    // A project beside the board leaves it for that project's start page, and its heading for the project list.
+    const beside = page.locator('#session-navigation')
+    await beside.getByRole('button', { name: '在 发版仓库 中新建会话', exact: true }).click()
+    await board(page).waitFor({ state: 'hidden' })
+    await page.locator('.workbench-home').waitFor()
+    await switchView(page, 'board')
+    await beside.locator('.project-browser-link').click()
+    const projects = page.getByRole('dialog').first()
+    await projects.waitFor()
+    await board(page).waitFor({ state: 'hidden' })
+    await page.keyboard.press('Escape')
+    await projects.waitFor({ state: 'hidden' })
+    await switchView(page, 'board')
     await page.locator('.work-board-columns').waitFor()
     await page.reload()
     await connected(page)
@@ -490,6 +517,156 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     await states.getByRole('button', { name: /^进行中/u }).click()
     await board(phone).getByRole('list', { name: '进行中' }).locator(`[data-work-session="${running}"]`).waitFor()
     await phoneContext.close()
+  } finally {
+    await browser?.close()
+    await host.close()
+  }
+})
+
+/** What a card's column is too narrow for: a part standing past its card, or a button whose words are cut. */
+async function squeezed(page: Page): Promise<string[]> {
+  return page.locator('.work-board-card').evaluateAll(cards =>
+    cards.flatMap(card => {
+      const edge = card.getBoundingClientRect()
+      return [...card.querySelectorAll<HTMLElement>('*')].flatMap(node => {
+        const box = node.getBoundingClientRect()
+        if (!box.width || !node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return []
+        const name = `${node.className} ${node.textContent?.slice(0, 24)}`
+        const scrolled = node.parentElement?.closest('pre, [class*="diff"], [class*="code"]')
+        const past = !scrolled && (box.right > edge.right + 1 || box.left < edge.left - 1)
+        const cut = node.matches('button.ui-button') && node.scrollWidth > node.clientWidth + 1
+        return past || cut ? [`${past ? 'past' : 'cut'}: ${name}`] : []
+      })
+    }),
+  )
+}
+
+it('keeps five filled columns side by side at the usual window with the list open', async () => {
+  const host = await startTestHost({
+    uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
+    demo: false,
+    plugins: [boardPlugin],
+    providerId: 'board-model',
+    hostName: '看板电脑',
+  })
+  let browser: Browser | undefined
+  try {
+    await mkdir(OUT, { recursive: true })
+    const owner = await host.enroll({ listener: 'unix' })
+    await owner.confirmedJson('agents', { body: { id: 'fake', name: 'Fake', command: process.execPath, args: [FAKE_ACP_AGENT] } })
+    browser = await chromium.launch(browserLaunchOptions())
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(20_000)
+    await enrollBrowser(page, host, { name: '看板设备', scopes: ['admin'] })
+    const repos = ['发版仓库', '结算服务', '支付网关与对账平台']
+    for (const [index, name] of repos.entries()) {
+      const folder = join(host.root, `repo-${index}`)
+      await mkdir(folder)
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: folder, stdio: 'pipe' })
+      git('init', '-q', '-b', index === 2 ? 'feature/reconcile-refunds' : 'main')
+      await writeFile(join(folder, 'tracked.txt'), 'committed\n')
+      await writeFile(join(folder, 'settings.ts'), 'export const keep = false\n')
+      git('add', '.')
+      git('commit', '-q', '-m', 'first')
+      await owner.addFolders({ name, paths: [folder] })
+    }
+    const { workspaces } = await owner.json<{ workspaces: WorkspaceInfo[] }>('workspaces')
+    const [release, billing, gateway] = repos.map(name => workspaces.find(item => item.name === name)!.id) as [string, string, string]
+    const start = async (prompt: string, workspaceId: string, extra: object = { mode: 'agent', harnessId: 'fake' }) =>
+      (await owner.confirmedJson<{ sessionId: string }>('tasks', { body: { prompt, requestId: randomUUID(), workspaceId, ...extra } }))
+        .sessionId
+    const keep = (title: string, prompt: string, projectId: string, extra: object = {}) =>
+      owner.json<WorkItemAnswer>('work/items', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title, prompt, projectId, harnessId: 'fake', ...extra },
+      })
+    const groupOf = async (id: string) => (await owner.json<AppSnapshot>('snapshot')).tasks.find(task => task.id === id)?.board?.group
+    const becomes = (id: string, group: BoardGroup) => expect.poll(() => groupOf(id), { timeout: 30_000 }).toBe(group)
+
+    await keep('整理发布说明', 'echo 整理发布说明', release)
+    await keep('把退款对账从每日批处理改为逐笔核对，并补上断点续跑与失败重试的说明', 'echo 逐笔核对', gateway, {
+      priority: 'high',
+      tags: ['对账', '迁移'],
+    })
+    await keep('给 README 加一节安装步骤', 'echo 安装步骤', billing, { priority: 'low' })
+    const finished = [
+      await start('echo 解释插件的注册顺序', release),
+      await start('echo 核对本月账单里金额为零的条目，并说明每一条的来源与处理办法', billing),
+      await start('echo 列出过期的特性开关', gateway),
+    ]
+    for (const id of finished) await becomes(id, 'done')
+    await owner.json(`tasks/${finished[0]!}`, { method: 'PATCH', body: { tags: ['发版', '文档'], priority: 'high' } })
+    const changed = [
+      await start('shell-edit 加上健康检查', release),
+      await start('shell-edit 为结算回调补上签名校验和重放保护，并更新接口文档', billing),
+      await start('shell-edit 收敛重复的重试逻辑', gateway),
+    ]
+    for (const id of changed) await becomes(id, 'deliver')
+    const asking = [
+      await start('elicit 选一个发布日期', release),
+      await start('crash 升级依赖', billing),
+      await start('保存配置', gateway, { model: { providerId: 'board-model', model: 'fixture' } }),
+    ]
+    for (const id of asking) await becomes(id, 'attention')
+    const waiting = (await keep('确认支付网关的灰度比例与回滚窗口', 'elicit 确认灰度比例', gateway)).item
+    await owner.json(`work/items/${waiting.id}/start`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), baseRevision: waiting.revision },
+    })
+    const busy = [
+      await start('hang 重写设置页', release),
+      await start('hang 把历史对账数据按商户和月份重新归档，完成后给出每个商户的条数', billing),
+      await start('hang 迁移旧的回调地址', gateway),
+    ]
+    for (const id of busy) await becomes(id, 'running')
+    await expect
+      .poll(async () => (await owner.json<AppSnapshot>('snapshot')).items?.find(item => item.id === waiting.id)?.board.group, {
+        timeout: 30_000,
+      })
+      .toBe('attention')
+
+    await page.reload()
+    await connected(page)
+    await openBoard(page)
+    const seen = async (name: string, width: number, height: number, expected: number[]) => {
+      await page.setViewportSize({ width, height })
+      await settleShell(page)
+      await expect.poll(() => rows(page)).toEqual(expected)
+      await noHorizontalOverflow(page, board(page))
+      // Every group holds several cards, and each is drawn before it is measured.
+      for (const group of GROUPS) {
+        const cards = column(page, group).locator('.work-board-card')
+        expect(await cards.count()).toBeGreaterThanOrEqual(3)
+        for (const one of await cards.all()) await one.scrollIntoViewIfNeeded()
+        expect(await squeezed(page)).toEqual([])
+        await column(page, group)
+          .locator('.work-board-cards')
+          .evaluate(list => list.scrollTo(0, 0))
+      }
+      await board(page)
+        .locator('.work-board-body')
+        .evaluate(body => body.scrollTo(0, 0))
+      await page.mouse.move(0, 0)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await settleShell(page)
+        await page.screenshot({ path: `${OUT}/filled-${name}-${colorScheme}.png`, animations: 'disabled', caret: 'hide' })
+      }
+      return (await cells(page)).map(item => item.width)
+    }
+    const widths = {
+      open: await seen('1440x900-list-open', 1440, 900, [5]),
+      small: await seen('1024x560', 1024, 560, [2, 2, 1]),
+      tablet: await seen('768x1024', 768, 1024, [2, 2, 1]),
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
+    await page.locator('.app-shell[data-sidebar="collapsed"]').waitFor()
+    const shut = await seen('1440x900-list-shut', 1440, 900, [5])
+    await writeFile(`${OUT}/filled.json`, `${JSON.stringify({ ...widths, shut }, null, 2)}\n`)
   } finally {
     await browser?.close()
     await host.close()

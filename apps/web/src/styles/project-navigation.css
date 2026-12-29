@@ -66,9 +66,10 @@
  * the theme follows the system: `getComputedStyle` in a script, or a test's lookup by role. The peeked list
  * (work-rail.css) is on show, so its rows keep theirs.
  */
-.app-shell:is([data-view='board'], :not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='agents'])):not(
-    [data-preview-space]
-  )
+.app-shell:is(
+    [data-board-window],
+    :not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='board'], [data-entry='agents'])
+  ):not([data-preview-space])
   > .sidebar
   > .sidebar-body
   .agent-roster {
@@ -523,7 +524,7 @@
 }
 
 @media (min-width: 768px) and (max-width: 1023.98px) {
-  .app-shell:is([data-entry='sessions'], [data-remote-stage]) .workbench-tablet-rail {
+  .app-shell:is([data-entry='sessions'], [data-entry='marketplace'], [data-entry='board'], [data-remote-stage]) .workbench-tablet-rail {
     overflow-y: auto;
     scrollbar-width: none;
     gap: var(--sp-4);

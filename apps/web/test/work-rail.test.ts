@@ -2,13 +2,22 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { railLit, type RailState } from '../src/shell/railLit.ts'
+import { boardPlace, railLit, type RailState } from '../src/shell/railLit.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import { TabletRail } from '../src/shell/WorkbenchNav.tsx'
 import { WorkRail } from '../src/shell/WorkRail.tsx'
 
 // The rail's last button reads the Host's catalogue and runs commands; the lit button does not depend on it.
 vi.mock('../src/shell/UpdateCheck.tsx', () => ({ ShellUpdateCheck: () => null }))
+
+describe('where 看板 stands', () => {
+  it('is a page on the stage beside a rail and takes the window without one', () => {
+    expect(boardPlace({ board: true, rail: true })).toBe('stage')
+    expect(boardPlace({ board: true, rail: false })).toBe('window')
+    expect(boardPlace({ board: false, rail: true })).toBeUndefined()
+    expect(boardPlace({ board: false, rail: false })).toBeUndefined()
+  })
+})
 
 describe('the lit button', () => {
   const at = (state: Partial<RailState>) =>
@@ -221,6 +230,16 @@ describe('the tablet rail', () => {
     await draw(extra, open)
     expect(lit()).toEqual([name])
     expect(mount.querySelector('[aria-pressed]')).toBeNull()
+    expect(mount.querySelector('nav')?.hasAttribute('inert')).toBe(false)
+  })
+
+  it('steps aside for a page with a list of its own there', async () => {
+    await draw({ route: { entry: 'agents' }, frameEntry: 'agents', sidebarLens: 'agents' })
+    expect(mount.querySelector('nav')?.hasAttribute('inert')).toBe(true)
+    // 看板 opened from that page is a page on the stage: the rail is back.
+    await draw({ route: { entry: 'agents' }, board: true, sidebarLens: 'agents' })
+    expect(mount.querySelector('nav')?.hasAttribute('inert')).toBe(false)
+    expect(lit()).toEqual(['全局看板'])
   })
 
   it('counts what waits once, on 需要你, whatever page is on stage', async () => {

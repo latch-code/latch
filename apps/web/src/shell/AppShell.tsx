@@ -225,6 +225,9 @@ export function AppShell({
   useRowPrefetch(navigation, shell.prefetchSession, !phone)
   const listed = useMemo(() => withoutSideForks(snapshot, sideForks, selectedId), [snapshot, sideForks, selectedId])
   const board = shell.board
+  const { boardOnStage } = shell
+  /** A page that stands on the stage by itself: what the conversation under it has beside it takes no room then. */
+  const stagePage = shell.marketplace || boardOnStage
   const [roomProject, setRoomProject] = useState<string>()
   const canDiscuss =
     !!catalog?.features?.agentRooms
@@ -239,8 +242,9 @@ export function AppShell({
   // Only a saved project on a Host with project shelves can own a persistent draft row.
   // Otherwise keep the selected conversation as the way back from the start page.
   // It stays while another computer is on stage over that start page, so no row below it moves. A page that gave way to
-  // that computer still counts as the one in front: the start page under it has no row then either.
-  const drafting =
+  // that computer still counts as the one in front: the start page under it has no row then either. 看板 beside a rail
+  // moves no row at all: the row there was stays, and the start page 看板's 新建 asks for adds none.
+  const startDraft =
     route.entry === 'sessions'
     && filter === 'all'
     && shell.preferences.sessionLayout === 'project'
@@ -251,21 +255,25 @@ export function AppShell({
     && route.start
     && !route.projectId
     && !route.inbox
-    && !board
-    && !shell.marketplace
-    && !shell.givenWay
     && !shell.creator
     && !submission.startingMessage
       ? choice.workspaceId
       : undefined
+  const { givenWay } = shell
+  const hadDraftRow = useRef<boolean | undefined>(undefined)
+  if (!(boardOnStage || givenWay?.board) || hadDraftRow.current === undefined) hadDraftRow.current = startDraft !== undefined
+  const startCovered =
+    shell.marketplace || shell.boardWindow || !!givenWay?.marketplace || !!givenWay?.app || (!!givenWay?.board && !shell.railed)
+  const drafting = hadDraftRow.current && !startCovered ? startDraft : undefined
   const parked = shell.canStart && shell.access.scopes.has('view') ? shell.sessionDrafts.current.parkedProjects().join(',') : ''
-  const governance = !shell.remoteStageActive && route.projectSettings === 'governance' ? route.projectId : undefined
+  const treeOffStage = shell.remoteStageActive || boardOnStage
+  const governance = !treeOffStage && route.projectSettings === 'governance' ? route.projectId : undefined
   const [stageItem] = useState(createStageItem)
   const tree = useMemo(
     () => ({
       ...projectBranches,
       stageItem,
-      offStage: shell.remoteStageActive,
+      offStage: treeOffStage,
       drafting,
       parked: parked ? new Set(parked.split(',')) : undefined,
       resume: shell.openProjectDraft,
@@ -274,7 +282,7 @@ export function AppShell({
       room: openRoomFromProject,
       settings: projectSettings,
       createRoom: canDiscuss ? setRoomProject : undefined,
-      roomId: !shell.remoteStageActive ? route.roomId : undefined,
+      roomId: !treeOffStage ? route.roomId : undefined,
     }),
     [
       projectBranches,
@@ -286,7 +294,7 @@ export function AppShell({
       shell.showProject,
       openRoomFromProject,
       route.roomId,
-      shell.remoteStageActive,
+      treeOffStage,
       projectSettings,
       canDiscuss,
     ],
@@ -410,17 +418,17 @@ export function AppShell({
       hasAgents
         ? {
             space: lens,
-            onSpace: shell.setLens,
+            onSpace: shell.goSpace,
             lens: true as const,
             waits: { code: shell.waits.code, agents: shell.waits.agents },
             unread: shell.chatUnread.count,
           }
         : undefined,
-    [hasAgents, lens, shell.setLens, shell.waits.code, shell.waits.agents, shell.chatUnread.count],
+    [hasAgents, lens, shell.goSpace, shell.waits.code, shell.waits.agents, shell.chatUnread.count],
   )
   const openInbox = useStableCallback(() => shell.visitInbox())
   const openGlobalBoard = useStableCallback(() => shell.openBoard())
-  const atInbox = !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
+  const atInbox = !boardOnStage && !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
   const workLinks = useMemo(
     () => ({
       rail: shell.workbenchRail,
@@ -455,6 +463,7 @@ export function AppShell({
       route.topics,
       route.schedules,
       route.roomId,
+      board,
       shell.marketplace,
       shell.canBrowseMarketplace,
       catalog?.features?.automations,
@@ -503,8 +512,7 @@ export function AppShell({
   }, [])
   const offStage = !shell.onStage
   const sshDockRight =
-    shell.stageGutter
-    + (!offStage && columnOpen && placement?.kind === 'column' && !shell.marketplace ? Math.round(shell.liveInspectorWidth) : 0)
+    shell.stageGutter + (!offStage && columnOpen && placement?.kind === 'column' && !stagePage ? Math.round(shell.liveInspectorWidth) : 0)
   const sshAnchor = useMemo(
     () => (stageDocked && baseStageAnchor ? { ...baseStageAnchor, right: sshDockRight } : null),
     [stageDocked, baseStageAnchor, sshDockRight],
@@ -703,7 +711,7 @@ export function AppShell({
     </div>
   ) : null
   // How going to another computer is going: over the list's foot, or the stage's corner while the list is out of view.
-  const sidebarInView = drawerMode ? drawer.open : sidebarColumn && !sidebarCollapsed && !board
+  const sidebarInView = drawerMode ? drawer.open : sidebarColumn && !sidebarCollapsed && !shell.boardWindow
   const computerFeedback = shell.feedbackText ? (
     <ComputerFeedback
       text={shell.feedbackText}
@@ -726,12 +734,14 @@ export function AppShell({
               data-preview-space={preview.peek}
               data-viewport={viewport}
               data-connection={connection}
-              data-entry={route.entry}
+              // Beside a rail 看板 is a page of its own, whatever page is kept under it.
+              data-entry={boardOnStage ? 'board' : route.entry}
               data-settings-open={shell.underSettings ? '' : undefined}
               data-view={board ? 'board' : 'chat'}
+              data-board-window={shell.boardWindow ? '' : undefined}
               data-start={start ? '' : undefined}
               data-project={workspace?.id}
-              data-inbox={route.inbox ? '' : undefined}
+              data-inbox={route.inbox && !boardOnStage ? '' : undefined}
               data-connection-strip={hasConnectionStrip ? '' : undefined}
               data-embedded-stage={shell.layer ? '' : undefined}
               data-remote-stage={shell.remoteStageActive ? '' : undefined}
@@ -739,18 +749,17 @@ export function AppShell({
               data-sidebar-toggled={shell.sidebarToggled ? '' : undefined}
               data-placed={columnPlaced ? '' : undefined}
               data-sidebar={sidebarColumn || layer ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
-              data-inspector={columnOpen && !shell.marketplace ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
-              data-home-inspector={shell.homeInspectorOpen && !shell.marketplace ? '' : undefined}
-              data-terminal-dock={(shell.terminalOpen && !shell.marketplace) || (!offStage && sshDockBottom > 0) ? '' : undefined}
+              data-inspector={columnOpen && !stagePage ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
+              data-home-inspector={shell.homeInspectorOpen && !stagePage ? '' : undefined}
+              data-terminal-dock={(shell.terminalOpen && !stagePage) || (!offStage && sshDockBottom > 0) ? '' : undefined}
               data-resizing={(sidebarDrag !== null && !sidebarSnapping) || inspectorDrag || shell.dockDrag ? '' : undefined}
               style={{
                 '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : `${shell.railWidth}px`,
                 '--sidebar-open-width': `${shell.liveSidebarWidth}px`,
-                '--inspector-width':
-                  columnOpen && placement?.kind === 'column' && !shell.marketplace ? `${shell.liveInspectorWidth}px` : '0px',
+                '--inspector-width': columnOpen && placement?.kind === 'column' && !stagePage ? `${shell.liveInspectorWidth}px` : '0px',
                 '--inspector-open-width': `${shell.liveInspectorWidth}px`,
                 '--dock-height':
-                  shell.terminalOpen && !shell.marketplace
+                  shell.terminalOpen && !stagePage
                     ? `${Math.max(shell.liveDockHeight, offStage ? 0 : sshDockBottom)}px`
                     : !offStage && sshDockBottom > 0
                       ? `${sshDockBottom}px`
@@ -831,13 +840,13 @@ export function AppShell({
                   className={`sidebar ${drawer.open ? 'is-open' : ''}`}
                   aria-hidden={
                     (shell.frameEntry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace)
-                    || board
+                    || shell.boardWindow
                     || (drawerMode && !drawer.open)
                     || undefined
                   }
                   inert={
                     (shell.frameEntry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace)
-                    || board
+                    || shell.boardWindow
                     || undefined
                   }
                   aria-label={SHELL_COPY.sessionNavigation}
@@ -862,9 +871,7 @@ export function AppShell({
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
                     selectedId={
-                      shell.marketplace || offStage || route.projectId || route.inbox || drafting || route.entry !== 'sessions'
-                        ? null
-                        : selectedId
+                      stagePage || offStage || route.projectId || route.inbox || drafting || route.entry !== 'sessions' ? null : selectedId
                     }
                     isUnread={unread}
                     cancelling={stopping}
@@ -874,7 +881,7 @@ export function AppShell({
                     onFilter={setFilter}
                     onSelect={sidebarSelect}
                     onNew={shell.startOnStage}
-                    onNewHere={startNew}
+                    onNewHere={shell.startHere}
                     onNewIn={startIn}
                     onCreateProject={createProjectAndStart}
                     spaces={sidebarSpaces}

@@ -25,8 +25,7 @@ const C = defineCopy(
   },
 )
 export function useRailPreview(shell: ShellState) {
-  const enabled =
-    shell.workbenchRail && shell.sidebarCollapsed && !shell.board && !shell.underSettings && !shell.marketplace && !shell.sidebarDrag
+  const enabled = shell.workbenchRail && shell.sidebarCollapsed && !shell.underSettings && !shell.marketplace && !shell.sidebarDrag
   const [peek, set] = useState<Space>()
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const cancel = useStableCallback(() => clearTimeout(timer.current))
@@ -49,7 +48,7 @@ export function useRailPreview(shell: ShellState) {
   useEffect(() => cancel, [cancel])
   useEffect(() => {
     close()
-  }, [enabled, shell.route.entry, shell.route.projectId, shell.route.roomId, shell.route.myAgent?.id, shell.selectedId, close])
+  }, [enabled, shell.board, shell.route.entry, shell.route.projectId, shell.route.roomId, shell.route.myAgent?.id, shell.selectedId, close])
   useEffect(() => {
     if (!peek) return
     const dismiss = (e: KeyboardEvent) => {
@@ -129,10 +128,18 @@ export function WorkRail({
     const text = shortcutKeys(id, desktop)
     return { ...(caps ? { 'aria-keyshortcuts': ariaKeyShortcuts(caps) } : {}), ...(text ? { shortcut: text } : {}) }
   }
+  // A list's button is a place like the others: its list in the column and where that list was left on the stage. The
+  // column is shut and opened by its own control; a click here only opens a shut one, to show the list it asks for.
   const choose = (space: Space) => {
     preview.close()
+    if (sidebarCollapsed) shell.setSidebarShut(false)
+    shell.goSpace(space)
+  }
+  /** Keeps the previewed list open in the column. The stage stays: the preview was a look at the list, not a visit. */
+  const pin = (space: Space) => {
+    preview.close()
     shell.setLens(space)
-    if (sidebarCollapsed || space === sidebarLens) shell.setSidebarShut(!sidebarCollapsed)
+    shell.setSidebarShut(false)
   }
   const places = shellPlaces(shell)
   const lit = shellRailLit(shell, places, preview.peek)
@@ -161,9 +168,7 @@ export function WorkRail({
             if (!agents || !['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight'].includes(e.key)) return
             e.preventDefault()
             const other = space === 'code' ? 'agents' : 'code'
-            preview.close()
-            shell.setLens(other)
-            if (sidebarCollapsed) shell.setSidebarShut(false)
+            choose(other)
             e.currentTarget.parentElement?.closest('.space-switch')?.querySelector<HTMLButtonElement>('[aria-checked=false]')?.focus()
           }}>
           <Icon icon={glyph} size={20} solid={lit === space} />
@@ -233,7 +238,7 @@ export function WorkRail({
       {preview.peek && (
         <div className="work-peek-title">
           {WORK_NAV[preview.peek]} · {C.preview}
-          <IconButton icon={PanelLeftOpen} size="sm" label={C.pin} onClick={() => choose(preview.peek ?? sidebarLens)} />
+          <IconButton icon={PanelLeftOpen} size="sm" label={C.pin} onClick={() => pin(preview.peek ?? sidebarLens)} />
         </div>
       )}
     </>

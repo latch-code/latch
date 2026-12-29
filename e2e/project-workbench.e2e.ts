@@ -14,6 +14,7 @@ import {
   openSession,
   openSettings,
   reachable,
+  settleShell,
   showSidebarSpace,
 } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -332,7 +333,12 @@ it('previews the rail without moving the stage and keeps navigation, focus and p
     await agent.click()
     await source.waitFor({ state: 'hidden' })
     expect(await body.getByRole('button', { name: '打开项目 ' + name, exact: true }).count()).toBe(0)
+    // The lit list's button changes nothing; with the column shut it brings the list back.
     await agent.press('Enter')
+    await settleShell(page)
+    expect(await page.locator('.app-shell').getAttribute('data-sidebar')).toBe('open')
+    expect(await body.isVisible()).toBe(true)
+    await button(page, '收起侧栏').click()
     await body.waitFor({ state: 'hidden' })
     await agent.press('Enter')
     await body.waitFor()
@@ -433,7 +439,9 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     const lens = (label: string) => page.getByRole('radio', { name: label, exact: true })
     await lens('Agent 与聊天室').click()
     await button(page.locator('.sidebar-quick'), '总览').waitFor()
-    await expect.poll(() => field.inputValue()).toBe(draft)
+    // Agent 与聊天室 has the stage; the project page, left with its draft, comes back with its own list.
+    await current.waitFor({ state: 'hidden' })
+    await page.locator('.agents-page:not([hidden])').waitFor()
     await capture(page, '04-browse-agents')
     await lens('项目与代码').click()
     await open.waitFor()
@@ -1922,9 +1930,16 @@ it('keeps a single live response when switching lenses and mobile project tabs, 
     })
     await field.press('Enter')
     await timeline.getByText('已核对工作区', { exact: true }).waitFor()
-    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).click()
     await expect.poll(() => events).toContain(304)
+    // Off the stage the project page reads nothing; back on it, it goes on from what it holds.
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).click()
+    await current.waitFor({ state: 'hidden' })
+    await page.waitForTimeout(500)
+    const covered = events.length
+    await page.waitForTimeout(1750)
+    expect(events.length).toBe(covered)
     await page.getByRole('radio', { name: '项目与代码', exact: true }).click()
+    await expect.poll(() => events.length).toBeGreaterThan(covered)
     await page.setViewportSize({ width: 390, height: 844 })
     await current.getByRole('button', { name: '任务', exact: true }).click()
     await page.locator('.pj-panel:visible').waitFor()
@@ -3606,13 +3621,15 @@ it('leads back with 后退 to the exact place of a project page from every place
       listed: () => Promise<void>
       keys?: string
       tab?: string
+      /** Opened from the other list, whose button puts that list's own place on the stage: 后退 passes it on the way. */
+      past?: true
     }
     const chats = 'Agent 与聊天室'
     const schedules = {
       ready: agents.getByRole('heading', { name: '定时任务', exact: true }),
       head: agents.locator('.workbench-sessions-head'),
       body: agents.locator('.workbench-sessions-head + *'),
-      listed: () => listed(chats, button(page.locator('.work-rail'), '定时任务')),
+      listed: () => press(button(page.locator('.work-rail'), '定时任务')),
     }
     const quickChat = {
       ...talk,
@@ -3666,6 +3683,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         open: openHome,
         listed: openHome,
         keys: '.sidebar-body',
+        past: true,
       },
       schedules: { ...schedules, open: schedules.listed, keys: '.work-rail' },
       routines: {
@@ -3684,6 +3702,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         open: openTopics,
         listed: openTopics,
         keys: '.sidebar-body',
+        past: true,
       },
       create: {
         ready: agents.getByRole('heading', { name: '新建 Agent', exact: true }),
@@ -3692,6 +3711,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         open: () => listed(chats, button(nav, '新建 Agent')),
         listed: () => listed(chats, button(nav, '新建 Agent')),
         keys: '.sidebar-body',
+        past: true,
       },
     }
     const starts = async ({ ready, head, body }: Way) => {
@@ -3764,9 +3784,14 @@ it('leads back with 后退 to the exact place of a project page from every place
       await detail.filter({ hasText: finished }).waitFor()
       return found
     }
-    const travel = async (control: Locator, arrived: Locator) => {
+    const travel = async (control: Locator, arrived: Locator, past?: true) => {
       if (!(await control.isEnabled())) return false
       await press(control)
+      if (past) {
+        await settleShell(page)
+        if ((await arrived.isVisible()) || !(await control.isEnabled())) return false
+        await press(control)
+      }
       return arrived.waitFor({ timeout: 3_000 }).then(
         () => true,
         () => false,
@@ -3793,10 +3818,10 @@ it('leads back with 后退 to the exact place of a project page from every place
         .catch(() => {})
       const arrival = await keys()
       await capture(page, 'back-from-' + name)
-      const returned = await travel(back, project)
+      const returned = await travel(back, project, way.past)
       const after = await keys()
       const first = returned && (await place(way.tab))
-      const led = returned && (await travel(forward, way.ready))
+      const led = returned && (await travel(forward, way.ready, way.past))
       const again = led && (await strip.count())
       seen.push({
         name,
@@ -3809,7 +3834,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         after,
         led,
         again,
-        second: led && (await travel(back, project)) && (await place(way.tab)),
+        second: led && (await travel(back, project, way.past)) && (await place(way.tab)),
       })
       expected.push({
         name,
@@ -3836,6 +3861,9 @@ it('leads back with 后退 to the exact place of a project page from every place
     expect(await recent.getByRole('button', { name: '新建 Agent' }).count()).toBe(0)
     await page.keyboard.press('Escape')
     await recent.waitFor({ state: 'hidden' })
+    // The other list's own place first, so that every stop below is one the person chose.
+    await showSidebarSpace(page, chats)
+    await project.waitFor({ state: 'hidden' })
     await ways.schedules!.listed()
     await ways.schedules!.ready.waitFor()
     for (const next of [ways.schedules!, ways.topics!]) {
@@ -3846,6 +3874,10 @@ it('leads back with 后退 to the exact place of a project page from every place
     }
     await back.click()
     await ways.schedules!.ready.waitFor()
+    await back.click()
+    await ways.schedules!.ready.waitFor({ state: 'hidden' })
+    expect(await ways.create!.ready.isVisible()).toBe(false)
+    expect(await project.isVisible()).toBe(false)
     await back.click()
     await project.waitFor()
     expect(errors).toEqual([])

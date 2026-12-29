@@ -982,11 +982,10 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await openOverview()
     await fromOverview.waitFor()
     const leaveOverview = async () => {
+      // The list's own button leaves the overview for its place.
       await place(page, 'Code').click()
-      // Switching the sidebar list alone leaves the overview visible.
-      await update.waitFor()
-      await page.locator('.sidebar').getByRole('button', { name: '新建会话', exact: true }).click()
       await update.waitFor({ state: 'hidden' })
+      await page.locator('.sidebar').getByRole('button', { name: '新建会话', exact: true }).click()
     }
     await leaveOverview()
     reads.length = 0

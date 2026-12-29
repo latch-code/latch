@@ -84,7 +84,7 @@ function dropState(drag: BoardDragView | null | undefined, group: BoardColumnGro
 }
 
 /**
- * The five columns, as equal cells that reflow by the board's own width (work-board.css): five in a row from 1280px,
+ * The five columns, as equal cells that reflow by the board's own width (work-board.css): five in a row from 1100px,
  * 3 + 2 from 776px, 2 + 2 + 1 below. Every cell scrolls its own cards under a fixed head; an empty one is its head and
  * a quiet line, so the layout never depends on what a column holds. 未开始's head carries 全部开始.
  */

@@ -110,7 +110,7 @@ function resolve(shell: ShellState, { kind, id, work, route }: Visit): Destinati
       return { label: t.title, caption: t.worktree?.branch ?? t.branch ?? C.session, icon: SquareTerminal, go: () => shell.choose(id) }
   }
   if (kind === 'inbox') return { label: C.inbox, caption: '', icon: Inbox, go: () => shell.visitInbox() }
-  if (kind === 'home' && shell.canStart) return { label: C.home, caption: '', icon: MessageSquare, go: shell.showHome }
+  if (kind === 'home' && shell.canStart) return { label: C.home, caption: '', icon: MessageSquare, go: shell.visitHome }
   if (!readsAgents(snapshot)) return
   if (kind === 'room') {
     const r = snapshot.agentRooms?.find(room => room.id === id && !room.archived)
@@ -150,7 +150,7 @@ function cycle(frame: HTMLElement, reverse: boolean) {
   const areas = [
     '.work-rail',
     '.sidebar-body',
-    '.project-workspace:not([inert]),.work-inbox:not([inert]),.workspace:not([inert]),.code-home:not([inert]),.agents-page:not([hidden]):not([inert]),.marketplace-workspace:not([hidden]):not([inert]),.apps-page:not([hidden]):not([inert])',
+    '.board-surface:not([hidden]):not([inert]),.project-workspace:not([inert]),.work-inbox:not([inert]),.workspace:not([inert]),.code-home:not([inert]),.agents-page:not([hidden]):not([inert]),.marketplace-workspace:not([hidden]):not([inert]),.apps-page:not([hidden]):not([inert])',
     '.pj-panel,.inspector-column,.quick-chat',
     '.terminal-dock',
   ]
@@ -174,7 +174,7 @@ function cycle(frame: HTMLElement, reverse: boolean) {
 }
 
 export function WorkHistory({ shell, children }: { shell: ShellState; children: ReactNode }) {
-  const enabled = shell.workbenchRail && !shell.remoteStageActive && !shell.board && shell.onStage && !shell.underSettings
+  const enabled = shell.workbenchRail && !shell.remoteStageActive && shell.onStage && !shell.underSettings
   const scope = snapshotAuthority(shell.snapshot)
   const here = enabled ? current(shell) : undefined
   const [trail, save] = useState<Trail>({ scope, stack: [], index: -1, recent: [] })
@@ -203,7 +203,9 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
     target.go()
   })
   const action = useMemo(() => {
-    if (!shell.workbenchRail || shell.board) return null
+    if (!shell.workbenchRail) return null
+    // 看板 is no visit: the buttons keep their place and wait for one.
+    if (shell.board) return {}
     if (!enabled || trail.scope !== scope) return {}
     const step = (delta: number) => {
       for (let i = trail.index + delta; i >= 0 && i < trail.stack.length; i += delta) {

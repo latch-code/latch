@@ -344,7 +344,7 @@ function expectSpaceSwitch(index: number) {
   for (const part of ['TitleBar', 'Sidebar', 'ConversationView']) expect(renders.counts.get(part), part).toBe(1)
 }
 
-it('switches the sidebar list without opening the Agent overview or replacing the active draft', async () => {
+it('opens a list’s own place from its button and keeps the draft of the conversation under it', async () => {
   wideViewport()
   await mountApp([summary('s1')], 's1', { agents: true })
   await type('留下草稿')
@@ -354,11 +354,14 @@ it('switches the sidebar list without opening the Agent overview or replacing th
     await act(async () => spaceButton(index).click())
     await settle()
     expectSpaceSwitch(index)
-    expect(overview()).toBeNull()
-    expect(editor()).toBe(draft)
+    // The place takes the stage; the conversation stays mounted under it, its draft untouched, and is back with its list.
+    expect(overview()?.hidden).toBe(index === 0)
+    expect(draft.dom.isConnected).toBe(true)
     expect(draft.state.doc.toString()).toBe('留下草稿')
-    expect(draft.dom.closest('[hidden], [inert]')).toBeNull()
-    expect(renders.counts.has('Transcript')).toBe(false)
+    expect(draft.dom.closest('[hidden], [inert]') === null).toBe(index === 0)
+    if (index === 0) expect(editor()).toBe(draft)
+    // Covered, the transcript stops following its stream, and follows it again in front: one render, never two.
+    expect(renders.counts.get('Transcript')).toBe(1)
   }
 })
 
