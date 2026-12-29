@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   AGENT_MEMORY_CATEGORIES,
@@ -41,7 +41,8 @@ import { ProposalRow } from './ProposalRow.tsx'
 import { SkillProposalRow } from './SkillProposalRow.tsx'
 import { originWords } from './proposals.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
-import { isWriteId, useRetainedAgentWrites, type RetainedWritePolicy } from './useRetainedAgentWrites.ts'
+import { useRetainedAgentWrites } from './useRetainedAgentWrites.ts'
+import { autoMemoryPolicy, suggestionPolicy } from './memoryWrites.ts'
 import { MessageError } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -213,66 +214,20 @@ const COPY = defineCopy(
   },
 )
 
-/** A recovered decision may only target a memory suggestion the current Host still lists for this Agent. */
-export function autoMemoryPolicy(ids: readonly string[]): RetainedWritePolicy {
-  return {
-    bucket: 'auto-memory',
-    emptyKey: 'memory:auto',
-    memoryOnly: false,
-    // Persist only IDs and the switch value and revision. Neither memory text nor arbitrary patches may be replayed.
-    build(owner, key, body) {
-      if (!body || typeof body !== 'object' || !('requestId' in body) || !isWriteId(body.requestId) || typeof key !== 'string') return null
-      const path = `custom-agents/${encodeURIComponent(owner)}`
-      if (key !== 'memory:auto') {
-        const match = /^proposal:(prp_[a-f0-9-]{36}):(save|dismiss)$/u.exec(key)
-        if (!match || !match[1] || !isWriteId(match[1].slice(4)) || !ids.includes(match[1]) || Object.keys(body).length !== 1) return null
-        const id = match[1]
-        return { key, method: 'POST', path: `${path}/proposals/${id}/${match[2]}`, body: { requestId: body.requestId } }
-      }
-      if (Object.keys(body).length !== 3 || !('autoMemory' in body) || typeof body.autoMemory !== 'boolean') return null
-      if (
-        !('baseRevision' in body)
-        || typeof body.baseRevision !== 'number'
-        || !Number.isSafeInteger(body.baseRevision)
-        || body.baseRevision < 1
-      )
-        return null
-      return {
-        key,
-        method: 'PATCH',
-        path,
-        body: { requestId: body.requestId, baseRevision: body.baseRevision, autoMemory: body.autoMemory },
-      }
-    },
-    copy: defineCopy(
-      {
-        pending: '上次记忆操作的结果尚未确认。重试会发送同一请求。',
-        unread: '暂时无法核对上次操作。请先刷新记忆页，核对后再决定是否放弃等待。',
-        storage: '浏览器无法保留待确认记录。请允许浏览器存储后重试。',
-        invalid: '自动记忆设置无效，请刷新后重试。',
-      },
-      {
-        pending: 'The last memory change is unconfirmed. Retrying sends the same request.',
-        unread: 'Couldn’t verify the last change. Refresh and check your memories before you stop waiting.',
-        storage: 'The browser couldn’t keep the pending request. Allow browser storage and try again.',
-        invalid: 'Invalid automatic memory setting. Refresh and try again.',
-      },
-    ),
-  }
-}
-
 interface AutomaticMemory {
   agent: CustomAgentSummary
   canLearn: boolean
   deviceId: string
   allowed: boolean
+  onSaved: (saved: CustomAgent) => void
 }
 
-function AutoMemoryControls({
+const AutoMemoryControls = memo(function AutoMemoryControls({
   agent,
   canLearn,
   deviceId,
   allowed,
+  onSaved,
   disabled,
   onReload,
   proposals,
@@ -285,61 +240,76 @@ function AutoMemoryControls({
   effect: string | undefined
   hasMaterial: boolean
 }) {
-  const candidates = proposals.filter(item => item.kind === undefined && !item.automatic)
-  const ids = candidates.map(item => item.id).join(',')
-  const policy = useMemo(() => autoMemoryPolicy(ids.split(',')), [ids])
-  const writes = useRetainedAgentWrites(policy, agent.id, deviceId, allowed, onReload)
-  const locked = disabled || !allowed || writes.storageBlocked || writes.held || writes.saving
-  const suggestions = candidates.filter(item => item.state === 'pending')
+  const toggle = useRetainedAgentWrites(autoMemoryPolicy, agent.id, deviceId, allowed, onReload)
+  const decisions = useRetainedAgentWrites(suggestionPolicy, agent.id, deviceId, allowed, onReload)
+  const [expanded, setExpanded] = useState(false)
+  const locked = disabled || !allowed
+  const suggestions = proposals.filter(item => item.kind === undefined && item.state === 'pending')
+  const adopt = (saved: CustomAgent | undefined) => {
+    if (saved) onSaved(saved)
+  }
   return (
     <>
       <SwitchRow
         title={COPY.autoMemory}
         checked={!agent.autoMemoryOff}
-        disabled={locked}
+        disabled={locked || toggle.storageBlocked || toggle.held || toggle.saving}
         description={
           agent.autoMemoryOff ? COPY.autoOff : !canLearn ? COPY.autoUnavailable : hasMaterial ? COPY.autoWithMaterial : COPY.autoOn
         }
         tooltip={COPY.autoHelp}
         onCheckedChange={next => {
-          void writes.run('memory:auto', `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
-            autoMemory: next,
-            baseRevision: agent.revision,
-          })
+          void toggle
+            .run<CustomAgent>('memory:auto', `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
+              autoMemory: next,
+              baseRevision: agent.revision,
+            })
+            .then(adopt)
         }}
       />
       <WriteNotice
-        state={writes.state}
-        onRetry={() => void writes.retry()}
+        state={toggle.state}
+        onRetry={() => void toggle.retry<CustomAgent>().then(adopt)}
         onReload={() => {
-          writes.clear()
+          toggle.clear()
           onReload()
         }}
-        onAbandon={() => void writes.abandonPending()}
+        onAbandon={() => void toggle.abandonPending()}
+      />
+      <WriteNotice
+        state={decisions.storageBlocked ? null : decisions.state}
+        onRetry={() => void decisions.retry()}
+        onReload={() => {
+          decisions.clear()
+          onReload()
+        }}
+        onAbandon={() => void decisions.abandonPending()}
       />
       {suggestions.length > 0 && (
-        <details className="agent-memory-suggestions">
+        <details className="agent-memory-suggestions" onToggle={event => setExpanded(event.currentTarget.open)}>
           <summary>{COPY.suggestions(suggestions.length)}</summary>
-          <div className="agent-memory-proposals">
-            <p>{COPY.suggestionDetail}</p>
-            {suggestions.toReversed().map(proposal => (
-              <ProposalRow
-                key={proposal.id}
-                owner={agent.id}
-                proposal={proposal}
-                writes={writes}
-                effect={effect}
-                disabled={locked}
-                compact
-                optional
-              />
-            ))}
-          </div>
+          {expanded && (
+            <div className="agent-memory-proposals">
+              <p>{COPY.suggestionDetail}</p>
+              {suggestions.toReversed().map(proposal => (
+                <ProposalRow
+                  key={proposal.id}
+                  owner={agent.id}
+                  proposal={proposal}
+                  writes={decisions}
+                  effect={effect}
+                  disabled={locked || decisions.storageBlocked}
+                  compact
+                  optional
+                />
+              ))}
+            </div>
+          )}
         </details>
       )}
     </>
   )
-}
+})
 
 /** A memory saved from a proposal: who it came from, its topic (a link while the topic is listed) and when. */
 function MemorySource({
@@ -590,6 +560,7 @@ export function MemoryTab({
   const [newCategory, setNewCategory] = useState<AgentMemoryCategory | undefined>(undefined)
   const [editing, setEditing] = useState<{
     id: string
+    baseRevision: number
     text: string
     pinned: boolean
     category: AgentMemoryCategory | undefined
@@ -907,7 +878,7 @@ export function MemoryTab({
                           content: editing.text.trim(),
                           pinned: editing.pinned,
                           category: editing.category ?? null,
-                          baseRevision: memory.revision,
+                          baseRevision: editing.baseRevision,
                         })
                         .then(done => {
                           if (done) {
@@ -1054,6 +1025,7 @@ export function MemoryTab({
                       writes.clear()
                       setEditing({
                         id: memory.id,
+                        baseRevision: memory.revision,
                         text: memory.content,
                         pinned: Boolean(memory.pinned),
                         category: memory.category,

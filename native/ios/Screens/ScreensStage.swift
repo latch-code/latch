@@ -1172,6 +1172,7 @@ import UIKit
                 var catalog = root["catalog"]!.object, features = catalog["features"]!.object
                 features["larkConversations"] = .bool(true)
                 features["sourceReplies"] = .bool(true)
+                if name == "agent-home" { features["agentAutoMemory"] = .bool(true) }
                 catalog["features"] = .object(features)
                 root["catalog"] = .object(catalog)
                 root["customAgents"] = .array([json(docAgent), json(recAgent)])
@@ -1276,9 +1277,16 @@ import UIKit
                 }
             }
         case "agent-chat", "agent-profile", "agent-memory":
-            // 代码审阅's current topic, with a 「记住…」 proposal after its turn and one from outside content.
+            // Pending memories from an older Host remain optional after upgrading, including external material.
             model.tab = .agents; model.agentPath = [review]
             model.snapshot = patched(model.snapshot) { object in
+                object["catalog"] = patched(object["catalog"]!) { catalog in
+                    catalog["features"] = patched(catalog["features"]!) { $0["agentAutoMemory"] = .bool(true) }
+                    catalog["harnesses"] = .array(catalog["harnesses"]!.array.map { harness in
+                        harness["id"].string == "codex" ? patched(harness) { $0["skills"] = .string("server") } : harness
+                    })
+                }
+                object["agentProposals"] = .object([review: .object(["pending": .number(0), "suggestions": .number(2)])])
                 object["tasks"] = .array(object["tasks"]!.array.map { task in task["id"].string == "ses_review" ? patched(task) { $0["updatedAt"] = .string(stamp.string(from: Date().addingTimeInterval(-10))) } : task })
             }
             model.sessionId = "ses_review"; model.detail = conversation()

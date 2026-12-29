@@ -73,6 +73,7 @@ import { workbenchDraftState } from './workbench.ts'
 import { SkillHistory } from './SkillHistory.tsx'
 import { AgentProjectSkills } from './AgentProjectSkills.tsx'
 import { MemoryTab } from './Memory.tsx'
+import { agentIndex } from './agentIndex.ts'
 import { agentActivity, dutyLine, findAgent, scheduleWords } from './model.ts'
 import { IdentityContractDialog, voiceStyleLabel } from './PersonaStudio.tsx'
 import { Availability, LockedAgents, WakeSource } from './parts.tsx'
@@ -125,6 +126,7 @@ const COPY = defineCopy(
     missing: '找不到这个 Agent',
     missingDetail: '它可能已在别处删除。',
     readFailed: '读取失败',
+    proposalsFailed: '未能同步提议',
     retry: '重试',
     confirmingDetail: '结果确认前不能读取或修改 Agent，Mac 会自己重试。',
     profileTabs: '资料页签',
@@ -159,6 +161,7 @@ const COPY = defineCopy(
     missing: 'Agent not found',
     missingDetail: 'It may have been deleted elsewhere.',
     readFailed: 'Couldn’t load the Agent',
+    proposalsFailed: 'Couldn’t refresh proposals',
     retry: 'Retry',
     confirmingDetail: 'You can read or edit the Agent once your Mac confirms the result. Your Mac will retry automatically.',
     profileTabs: 'Profile tabs',
@@ -609,7 +612,7 @@ export function AgentProfile({
       <div ref={body} className="agent-profile-body">
         {locked && <LockedAgents />}
         {!locked && detail.read.state === 'missing' && <EmptyState title={COPY.missing} description={COPY.missingDetail} />}
-        {!locked && detail.read.state === 'failed' && !value && (
+        {!locked && detail.read.state === 'failed' && (!value || (view === 'main' && tab === 'memory')) && (
           <InlineNotice tone="error" title={COPY.readFailed} action={<Button onClick={settle}>{COPY.retry}</Button>}>
             {detail.read.message}
           </InlineNotice>
@@ -792,6 +795,11 @@ export function AgentProfile({
                 aria-label={COPY.memory}
                 tabIndex={0}
                 hidden={tab !== 'memory'}>
+                {tab === 'memory' && proposalRead.state === 'failed' && detail.read.state !== 'failed' && (
+                  <InlineNotice tone="error" title={COPY.proposalsFailed} action={<Button onClick={reloadProposals}>{COPY.retry}</Button>}>
+                    {proposalRead.message}
+                  </InlineNotice>
+                )}
                 {tab === 'memory'
                   && (value ? (
                     <MemoryTab
@@ -814,6 +822,7 @@ export function AgentProfile({
                               canLearn: !!harness && canPropose(harness),
                               deviceId: snapshot.device.id,
                               allowed: canWriteMemory,
+                              onSaved: detail.adopt,
                             }
                           : undefined
                       }
@@ -848,7 +857,7 @@ export function AgentProfile({
                         })
                         reloadList()
                       }}
-                      topicTitle={id => snapshot.tasks.find(task => task.id === id)?.title}
+                      topicTitle={id => agentIndex(snapshot).tasks.get(id)?.title}
                       onOpenTopic={shell.choose}
                       sharedProfile={
                         summary && !general && !summary.workComputer

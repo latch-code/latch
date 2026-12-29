@@ -2253,7 +2253,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
     if (!options.consultation && (agentContext?.proposals || board)) {
       // Memories, schedules and board proposals share the session's count, as they share the skills server's file.
       const session = {
-        outside: () => run.teamPlanningFrom === undefined && this.state.tasks[run.sessionId]?.outsideRead === true,
+        outside: () => run.teamPlanningFrom === undefined && hasOutsideInput(this.state.tasks[run.sessionId]),
         // A recalled memory that came from outside content is in the context now, like anything else read from outside.
         markOutside: async () => {
           run.outside = true
@@ -3299,6 +3299,18 @@ class HarnessRuntime implements Bridge, SizedBridge {
       }
     }
   }
+}
+
+/** Files in the active history can reach the model without a tool call, including in pre-upgrade chats. */
+function hasOutsideInput(task: StoredTask | undefined): boolean {
+  if (!task || task.outsideRead) return true
+  for (let index = task.messages.length - 1; index >= 0; index--) {
+    const message = task.messages[index]
+    if (message.role !== 'user') continue
+    if (message.attachments?.length || message.fileRefs?.length) return true
+    if (message.freshContext) break
+  }
+  return false
 }
 
 interface ProposalSession {

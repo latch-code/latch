@@ -129,11 +129,11 @@ it('keeps automatic notes inside personal chats, including on the first turn and
   expect(schedule.agentContext?.instructions).not.toContain(note.content)
 
   const saved = agent({ harnessId: 'fake' })
-  const external = plans(saved, [], own)
-  const next = () => external.peekSessionLiveSyncNote('chat', AGENT_ID, 'fake', 'all', true)
+  const externalPlans = plans(saved, [], own)
+  const next = () => externalPlans.peekSessionLiveSyncNote('chat', AGENT_ID, 'fake', 'all', true)
   const segment = { source: 'inferred', text: JSON.stringify(note.content) }
-  expect(external.agentContext(AGENT_ID, 'fake', 'all', direct).brief?.segments).toContainEqual(segment)
-  external.prepareSessionLiveSync(AGENT_ID, 'fake', 'all', true)('chat')
+  expect(externalPlans.agentContext(AGENT_ID, 'fake', 'all', direct).brief?.segments).toContainEqual(segment)
+  externalPlans.prepareSessionLiveSync(AGENT_ID, 'fake', 'all', true)('chat')
   expect(next().note).toBeUndefined()
   saved.autoMemoryOff = true
   note.content = '个人对话中新改的偏好'

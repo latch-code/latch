@@ -14,7 +14,7 @@ export const isWriteId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(value)
 
 export interface RetainedWritePolicy {
-  bucket: 'learning' | 'schedule' | 'execution' | 'dispatch' | 'auto-memory' | `result-run.${string}`
+  bucket: 'learning' | 'schedule' | 'execution' | 'dispatch' | 'auto-memory' | 'memory-suggestion' | `result-run.${string}`
   emptyKey: string
   copy: { pending: string; lost?: string; unread: string; storage: string; invalid: string }
   /** Only these fixed operations can be sent. Never read a path or method from storage. */

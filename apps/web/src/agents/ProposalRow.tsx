@@ -77,7 +77,7 @@ export function ProposalRow({
   const row = proposalRowState(proposal, own)
   const locked = disabled || writes.saving || writes.held
   const decide = (verb: 'save' | 'dismiss') => {
-    void writes.run(`proposal:${proposal.id}:${verb}`, `${base}/${verb}`, 'POST', {})
+    void writes.run(`proposal:${proposal.id}:${verb}`, `${base}/${verb}`, 'POST', optional ? { expectedKind: 'memory' } : {})
   }
   const open = row.kind === 'pending' || row.kind === 'saving' || row.kind === 'dismissing' || row.kind === 'failed'
   return (

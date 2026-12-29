@@ -139,7 +139,7 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 
 ### 项目与协作路由
 
-个人 Agent 的 `PATCH /custom-agents/:id` 可带 `autoMemory`、`baseRevision` 与 `requestId`。关闭开关单独提交时属于收紧权限。Host 在同一次日志写入中记录对话来源和新记忆，先完成 `agent.memory.proposed` 及 `agent.changed`（`via: automatic`）审计。提议通道以来源键去重。查看 `GET /custom-agents/:id/proposals` 时，仍在记忆列表的自动记录带 `automatic` 和 `memoryId`。分层和使用范围见[个人对话记忆](agents-and-teams.md#人格共享画像与记忆)。
+个人 Agent 的 `PATCH /custom-agents/:id` 可带 `autoMemory`、`baseRevision` 与 `requestId`。关闭开关单独提交时属于收紧权限。Host 在同一次日志写入中记录对话来源和新记忆，先完成 `agent.memory.proposed` 及 `agent.changed`（`via: automatic`）审计。自动写的前后摘要只覆盖该 Agent 的记忆与提议。提议以来源键去重。保存或忽略时可传 `expectedKind: 'memory'`，Host 在回执查找后拒绝处理其他类型，提议淘汰后原请求仍可重试。查看 `GET /custom-agents/:id/proposals` 时，仍在记忆列表的自动记录带 `automatic` 和 `memoryId`。分层和使用范围见[个人对话记忆](agents-and-teams.md#人格共享画像与记忆)。
 
 以下路径均在 `/link/api` 下。功能探测使用 `projectCoordinators`、`sessionFollows`、`roomCollaboration`、`agentPersona` 与 `workItemReview`。具体检查见[项目统筹和个人协作](project-coordination.md#项目统筹)。
 

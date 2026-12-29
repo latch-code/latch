@@ -461,12 +461,18 @@
     gap: var(--sp-4);
     padding: var(--sp-10) var(--sp-8) var(--sp-10) var(--sp-16);
   }
+  /* Keep the first screen eager. Skip layout for distant notes without removing find or keyboard targets. */
+  .agent-memory-list > .agent-memory-row:nth-child(n + 9):not(.agent-memory-edit) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 78px;
+  }
   .agent-memory-row:focus {
     background: var(--sunken);
     outline-offset: -2px;
   }
   .agent-memory-text {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-4);
     flex: 1;
     min-width: 0;
@@ -487,6 +493,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-4) var(--sp-8);
+    max-width: 100%;
   }
   .agent-memory-topic {
     max-width: 100%;
@@ -6512,6 +6519,20 @@
   .agent-memory-toolbar {
     display: grid;
     gap: var(--sp-8);
+  }
+  .agent-memory-filters {
+    flex-wrap: wrap;
+  }
+  @media (max-width: 767.98px), (pointer: coarse) {
+    .agent-memory-filters {
+      gap: var(--sp-4);
+    }
+    .agent-memory-filters .ui-tab {
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
+      padding-inline: var(--sp-8);
+    }
   }
   .agent-memory-filter-empty {
     display: flex;

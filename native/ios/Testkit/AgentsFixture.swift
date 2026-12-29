@@ -476,6 +476,13 @@ private func deliveredCases() throws -> [Bool] {
         guard decided, detail["memories"].array.count == 1, let kept = detail["memories"].array.first,
               kept["source"]["proposalId"].string == proposal.id, kept["source"]["automatic"].bool,
               PhoneMemories.source(kept)?.words == "你说的", PhoneMemories.source(kept)?.sessionId == sessionId else { throw NativeFailure.invalidRecord }
+        let engine = NativeJSON.object(["agentContext": .string("private")])
+        let imported = NativeJSON.object(["memories": .array([.object(["imported": .object([:])])])])
+        let paused = NativeJSON.object(["agent": .object(["autoMemoryOff": .bool(true)])])
+        guard PhoneMemories.automaticHint(detail, harness: engine).contains("只在你和它聊天时参考"),
+              PhoneMemories.automaticHint(detail, harness: .null).contains("只会参考已有记忆"),
+              PhoneMemories.automaticHint(imported, harness: engine).contains("只列为建议"),
+              PhoneMemories.automaticHint(paused, harness: engine).contains("已暂停") else { throw NativeFailure.invalidRecord }
         // An edit, then 撤销 with the revision shown: the text and the source come back.
         _ = try await workspace.submit(PhoneMemoryWrite.change(owner: agentId, memory: kept, text: "发版前跑 pnpm check 与 e2e"))
         detail = try await workspace.read("/link/api/custom-agents/" + agentId, body: true)

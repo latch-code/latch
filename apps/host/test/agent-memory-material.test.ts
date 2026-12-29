@@ -317,6 +317,70 @@ test('an explicitly sent Code quote keeps the fixed chat’s memory and tools, a
   expect(offered.get(queued)).toContain('recall_memory')
 }, 90_000)
 
+test('a request to skip memory also suppresses suggestions on turns with quoted Code', async () => {
+  const host = await startTestHost({ plugins: [plugin] })
+  hosts.push(host)
+  const owner = await host.enroll({ listener: 'unix' })
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    body: { requestId: randomUUID(), name: 'Skip', harnessId: 'standard', mode: 'agent', model },
+  })
+  const quote = codeContextQuote('propose private detail', 'zh')
+  const sessionId = await startOrClear(owner, agent.id, `这次别记住。\n\n${quote}`)
+  await settled(owner, sessionId)
+  expect(offered.get(`这次别记住。\n\n${quote}`)).toContain('propose_memory')
+  expect((await proposals(owner, agent.id)).proposals).toEqual([])
+  await owner.json(`tasks/${sessionId}/prompt`, {
+    body: { prompt: `Please don't remember this.\n\n${codeContextQuote('propose follow up', 'en')}`, requestId: randomUUID() },
+  })
+  await settled(owner, sessionId)
+  expect((await proposals(owner, agent.id)).proposals).toEqual([])
+})
+
+test('file attachments remain outside material for proposals until a fresh context', async () => {
+  const host = await startTestHost({ plugins: [plugin] })
+  hosts.push(host)
+  const owner = await host.enroll({ listener: 'unix' })
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    body: { requestId: randomUUID(), name: 'Files', harnessId: 'standard', mode: 'agent', model },
+  })
+  const upload = async () => {
+    const bytes = Buffer.from('A third-party document.')
+    const meta = { requestId: randomUUID(), name: 'memo.txt', size: bytes.length, selection: { harnessId: 'standard', model } }
+    const { attachment } = await owner.json<{ attachment: { id: string } }>('attachments', {
+      method: 'POST',
+      rawBody: bytes,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'x-latch-attachment': Buffer.from(JSON.stringify(meta)).toString('base64url'),
+      },
+    })
+    return [attachment.id]
+  }
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    body: { customAgentId: agent.id, prompt: 'propose initial', requestId: randomUUID(), attachmentIds: await upload() },
+  })
+  await settled(owner, sessionId)
+  const send = async (prompt: string, extra: object = {}) => {
+    await owner.json(`tasks/${sessionId}/prompt`, { body: { prompt, requestId: randomUUID(), ...extra } })
+    await settled(owner, sessionId)
+  }
+  await send('propose later')
+  await send('propose clean', { freshContext: true })
+  await send('propose continued', { attachmentIds: await upload() })
+  await send('propose new', { freshContext: true })
+  await send('propose queued', { attachmentIds: await upload(), queue: true })
+  await expect.poll(async () => (await proposals(owner, agent.id)).proposals.length).toBe(6)
+  const rows = (await proposals(owner, agent.id)).proposals
+  expect(rows.map(row => [row.content, row.state, row.external])).toEqual([
+    ['initial', 'pending', true],
+    ['later', 'pending', true],
+    ['clean', 'saved', false],
+    ['continued', 'pending', true],
+    ['new', 'saved', false],
+    ['queued', 'pending', true],
+  ])
+}, 30_000)
+
 async function importWithExternalHarness() {
   const host = await startTestHost()
   hosts.push(host)

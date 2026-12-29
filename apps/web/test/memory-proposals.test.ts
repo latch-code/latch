@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { MemoryProposal } from '@latch-code/protocol'
 import { ProposalRow } from '../src/agents/ProposalRow.tsx'
-import { autoMemoryPolicy } from '../src/agents/Memory.tsx'
+import { autoMemoryPolicy, suggestionPolicy } from '../src/agents/memoryWrites.ts'
 import { effectWords, originWords, placeProposals, proposalRowState } from '../src/agents/proposals.ts'
 import type { AgentWrite, AgentWrites, WriteState } from '../src/agents/useAgentWrites.ts'
 
@@ -36,23 +36,28 @@ const render = (item: MemoryProposal, state: WriteState | null, effect?: string)
   renderToStaticMarkup(createElement(ProposalRow, { owner: 'agt', proposal: item, writes: writes(state), effect, disabled: false }))
 
 describe('a memory proposal row', () => {
-  it('replays only the switch or a current memory suggestion, without accepting text, other proposals or broader settings', () => {
+  it('separates retries of the switch and suggestion, always requires the Host memory guard and rejects extra fields', () => {
     const id = 'prp_17f16d77-de49-4ac4-a644-84352f0578ce'
-    const other = 'prp_17f16d77-de49-4ac4-a644-84352f0578cf'
     const requestId = 'adb27cec-ff3a-4e9d-8354-75b09b66fecb'
-    const policy = autoMemoryPolicy([id])
+    const policy = autoMemoryPolicy
+    expect(suggestionPolicy.bucket).not.toBe(policy.bucket)
     const toggle = { requestId, autoMemory: false, baseRevision: 2 }
     expect(policy.build('general', 'memory:auto', toggle)).toMatchObject({ path: 'custom-agents/general', method: 'PATCH', body: toggle })
     expect(policy.build('general', 'memory:auto', { ...toggle, canDispatchCode: true })).toBeNull()
     expect(policy.build('general', 'memory:auto', { ...toggle, baseRevision: 0 })).toBeNull()
     for (const verb of ['save', 'dismiss']) {
-      expect(policy.build('general', `proposal:${id}:${verb}`, { requestId })).toMatchObject({
+      const key = `proposal:${id}:${verb}`
+      const decision = { requestId, expectedKind: 'memory' }
+      expect(suggestionPolicy.build('general', key, decision)).toMatchObject({
         method: 'POST',
         path: `custom-agents/general/proposals/${id}/${verb}`,
-        body: { requestId },
+        body: decision,
       })
-      expect(policy.build('general', `proposal:${other}:${verb}`, { requestId })).toBeNull()
-      expect(policy.build('general', `proposal:${id}:${verb}`, { requestId, content: '不能保存文字' })).toBeNull()
+      expect(policy.build('general', key, decision)).toBeNull()
+      expect(suggestionPolicy.build('general', key, { requestId })).toBeNull()
+      expect(suggestionPolicy.build('general', key, { requestId, expectedKind: 'skill' })).toBeNull()
+      expect(suggestionPolicy.build('general', key, { ...decision, content: '不能保存文字' })).toBeNull()
+      expect(suggestionPolicy.build('general', key + '/settings', decision)).toBeNull()
     }
   })
   it('has a state for each real case: the Host’s, or this device’s write while it is unsettled or refused', () => {

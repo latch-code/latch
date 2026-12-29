@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { useCallback, useMemo, type ReactNode } from 'react'
 
 import type { MemoryProposal, TaskDetail } from '@latch-code/protocol'
 import { Button, HistoryGlyph, StatusWord } from '@latch-code/ui'
@@ -37,7 +37,7 @@ export function useTopicProposals(
 ): ((turns: ReadonlyArray<{ key: string }>) => ReadonlyMap<string, ReactNode>) | undefined {
   const owner = detail ? (topicOwner(detail.summary) ?? null) : null
   const { read, reload } = useProposals(shell.snapshot, owner)
-  const { refresh } = shell
+  const { refresh, openProfile } = shell
   const writes = useAgentWrites(
     useCallback(() => {
       reload()
@@ -74,8 +74,6 @@ export function useTopicProposals(
   const effect = effectWords(shell.catalog?.harnesses.find(harness => harness.id === detail?.summary.harnessId))
   const disabled = !reachesHost(shell.connection) || !shell.access.scopes.has('run')
   const schedulesOn = shell.catalog?.features?.automations === true
-  const openProfileRef = useRef(shell.openProfile)
-  openProfileRef.current = shell.openProfile
   const messages = detail?.messages
   return useMemo(() => {
     if (!hasSession || (!proposals.length && !refusals.length) || !messages || owner === null) return undefined
@@ -92,7 +90,7 @@ export function useTopicProposals(
                 icon={HistoryGlyph}
                 onClick={() => {
                   const memoryId = items.findLast(item => item.automatic)?.memoryId
-                  openProfileRef.current(owner, memoryId ? { memoryId } : 'memory')
+                  openProfile(owner, memoryId ? { memoryId } : 'memory')
                 }}>
                 {COPY.remembered(items.filter(item => item.automatic).length)}
                 <span className="sr-only">{COPY.openMemory}</span>
@@ -111,7 +109,7 @@ export function useTopicProposals(
                     {...(schedulesOn
                       ? {
                           onOpen: () => {
-                            openProfileRef.current(owner, 'schedules', {
+                            openProfile(owner, 'schedules', {
                               proposalId: proposal.id,
                               draft: proposalDraft(proposal),
                               external: proposal.external,
@@ -141,5 +139,5 @@ export function useTopicProposals(
           </div>,
         ]),
       )
-  }, [hasSession, proposals, refusals, messages, owner, sessionId, writes, effect, disabled, schedulesOn])
+  }, [hasSession, proposals, refusals, messages, owner, sessionId, writes, effect, disabled, schedulesOn, openProfile])
 }

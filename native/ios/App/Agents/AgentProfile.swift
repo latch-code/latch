@@ -505,7 +505,7 @@ private struct MemorySection: View {
             let pending = PhoneProposals.pending(model.proposals[owner] ?? [])
             let automatic = model.snapshot["catalog"]["features"]["agentAutoMemory"].bool
             if automatic {
-                Text(detail["agent"]["autoMemoryOff"].bool ? "自动记忆已暂停。你仍可以直接说「记住…」。" : "偏好和经验会自动记下，只在你和它聊天时参考。")
+                Text(PhoneMemories.automaticHint(detail, harness: model.engineInfo(detail["agent"]["harnessId"].string)))
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
             if !pending.isEmpty {

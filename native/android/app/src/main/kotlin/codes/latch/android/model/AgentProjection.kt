@@ -56,6 +56,7 @@ internal data class AgentProjection(val agents: List<PersonalAgentItem>, val sch
       val agents = summaries.mapNotNull { a ->
         val id = a.word("id")?.takeIf(ProjectRequests::validAgent) ?: return@mapNotNull null
         val avatar = a["avatar"] as? JsonObject
+        val proposals = (snapshot["agentProposals"] as? JsonObject)?.get(id) as? JsonObject
         val slot = slots[id]
         val own = topics[id].orEmpty().filterNot { it.archived }
         val dispatched = slot?.sessionId?.let { chat ->
@@ -78,7 +79,8 @@ internal data class AgentProjection(val agents: List<PersonalAgentItem>, val sch
           status = status, scheduleCount = scheduleCounts[id] ?: 0,
           phase = slot?.phase ?: PersonalAgentChats.Phase.UNCONFIRMED,
           available = a.flag("available"), unavailable = a.text("unavailableReason"),
-          profileVersion = listOf(a["profileRevision"], a["memoryStamp"], a["memoryCount"], a["revision"]).joinToString("/"),
+          profileVersion = listOf(a["profileRevision"], a["memoryStamp"], a["memoryCount"], a["revision"],
+            proposals?.get("suggestions"), proposals?.get("pending"), proposals?.get("at")).joinToString("/"),
         )
       }
       return AgentProjection(agents, schedules.filter { row -> agents.any { it.id == row.ownerAgentId } })

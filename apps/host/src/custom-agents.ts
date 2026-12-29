@@ -953,9 +953,36 @@ function saveMemory(
   return id
 }
 
-/** Preserve internal whitespace, which can be significant in code and commands. */
-function sameMemory(a: string, b: string): boolean {
-  return a.normalize('NFC').trim() === b.normalize('NFC').trim()
+type MemoryDecision = { action: 'skip' | 'pending' | 'suggest' } | { action: 'save'; confirmed?: StoredMemory }
+
+/** Classify under the journal lock, against the current settings and the latest edits. */
+function decideMemory(state: State, input: MemorySubmission, text: string, capture: MemoryCapture): MemoryDecision {
+  const { owner } = input
+  const inference = input.origin === 'agent'
+  if (inference && recordOf(state, owner)?.autoMemoryOff) return { action: 'skip' }
+  const automatic =
+    capture.direct
+    && typeof capture.authorize === 'function'
+    && !input.external
+    && (inference ? !!input.source.messageId : !!input.source.requestId)
+  const memories = state.memories[owner] ?? []
+  // Preserve internal whitespace, which can be significant in code and commands.
+  const normalized = text.normalize('NFC')
+  const same = (value: string) => value === text || value.normalize('NFC').trim() === normalized
+  if (memories.some(row => (inference || (!outsideMemory(row) && !inferredMemory(row))) && same(row.content))) return { action: 'skip' }
+  if (!inference) {
+    if (!automatic) return { action: 'pending' }
+    const confirmed = memories.find(row => inferredMemory(row) && same(row.content))
+    return confirmed ? { action: 'save', confirmed } : { action: 'save' }
+  }
+  // Do not immediately learn back what the person has dismissed, edited or deleted.
+  if (
+    state.changes[owner]?.some(step => same(step.previous.content))
+    || state.proposals[owner]?.some(row => !row.kind && same(row.content))
+  )
+    return { action: 'skip' }
+  if (!automatic) return { action: 'suggest' }
+  return { action: inferenceFits(memories, text) ? 'save' : 'skip' }
 }
 
 function inferenceFits(memories: readonly AgentMemory[], text: string): boolean {
@@ -983,6 +1010,51 @@ function trimSuggestions(rows: StoredProposal[]): void {
       || bytes(waiting()) > OWNER_BYTES)
   )
     rows.splice(rows.indexOf(optional.shift()!), 1)
+}
+
+/** Optional suggestions roll off first. Preserve pending decisions and the person's share of storage. */
+function retainProposal(rows: StoredProposal[], proposal: StoredProposal): boolean {
+  if (
+    proposal.state === 'pending'
+    && proposal.origin === 'agent'
+    && rows.filter(row => row.origin === 'agent' && row.state === 'pending' && !row.suggestion).length >= MAX_AGENT_PENDING
+  )
+    throw new AppError(
+      409,
+      'agent-proposal-limit',
+      'Too many of your proposals are waiting for the user. Propose again after the user has decided on them.',
+    )
+  rows.push(proposal)
+  if (proposal.state === 'pending') {
+    // A small list already fits the tightest budget, regardless of the mix of entries.
+    if (rows.length <= SUGGESTION_LIMITS.count && bytes(rows) <= SUGGESTION_LIMITS.bytes) return true
+    trimSuggestions(rows)
+    if (rows.at(-1) !== proposal) return false
+  }
+  // Most writes fit even the smaller budget. Avoid serializing the same lists for each eviction priority.
+  if (rows.length <= MAX_PROPOSALS && bytes(rows) <= AGENT_BYTES) return true
+  const fit = (agentOnly: boolean) => {
+    const over = () =>
+      agentOnly ? bytes(rows.filter(row => row.origin === 'agent')) > AGENT_BYTES : rows.length > MAX_PROPOSALS || bytes(rows) > OWNER_BYTES
+    let full = over()
+    for (const kind of ['dismissed', 'saved'] as const) {
+      while (full) {
+        const index = rows.findIndex(row => row !== proposal && row.state === kind && (!agentOnly || row.origin === 'agent'))
+        if (index < 0) break
+        rows.splice(index, 1)
+        full = over()
+      }
+    }
+    return !full
+  }
+  if (proposal.origin === 'agent' && !fit(true))
+    throw new AppError(
+      409,
+      'agent-proposal-limit',
+      'Your proposals waiting for the user are too long in total. Propose again after the user has decided on them.',
+    )
+  if (!fit(false)) throw new AppError(409, 'agent-proposal-limit', '提议已达上限，请先在记忆页或主页处理一些提议。')
+  return true
 }
 
 /** Keep the first request and pending replacement private, including on snapshot reads. */
@@ -1066,6 +1138,8 @@ interface Options {
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
 const agentAuditHash = (state: State) =>
   digest([state.general ?? null, state.userProfile ?? null, state.agents, state.memories, state.proposals])
+/** Automatic notes change only this owner's memory and proposal lists. Include any evictions in the audit. */
+const memoryAuditHash = (state: State, owner: string) => digest([owner, state.memories[owner] ?? [], state.proposals[owner] ?? []])
 function memoryBasis(state: Readonly<OwnerRecords>, owner: string): unknown {
   // Chat-only notes never enter an unattended run or invalidate its standing grant.
   const held = (state.memories[owner] ?? []).filter(memory => !memory.source?.automatic)
@@ -2294,7 +2368,7 @@ export class CustomAgents {
       const automatic = new Set((state.memories[owner] ?? []).filter(row => row.source?.automatic).map(row => row.id))
       return (state.proposals[owner] ?? [])
         .filter(row => !row.purged)
-        .map(({ key: _, purged: __, suggestion: _suggestion, skillBase: base, ...proposal }): MemoryProposal => {
+        .map(({ key: _key, purged: _purged, suggestion: _suggestion, skillBase: base, ...proposal }): MemoryProposal => {
           if (proposal.memoryId && automatic.has(proposal.memoryId)) return { ...proposal, automatic: true }
           if (!proposal.skill || proposal.state !== 'pending') return proposal
           const name = skillName(proposal.skill.name)
@@ -2321,16 +2395,16 @@ export class CustomAgents {
         Object.entries(state.proposals)
           .filter(([, rows]) => rows.length > 0)
           .map(([owner, rows]) => {
-            const pending = rows.filter(row => row.state === 'pending')
-            const suggestions = pending.filter(row => row.kind === undefined).length
-            return [
-              owner,
-              {
-                pending: pending.length - suggestions,
-                ...(suggestions ? { suggestions } : {}),
-                at: rows.reduce((latest, row) => (row.updatedAt > latest ? row.updatedAt : latest), ''),
-              },
-            ]
+            let pending = 0,
+              suggestions = 0,
+              at = ''
+            for (const row of rows) {
+              if (row.updatedAt > at) at = row.updatedAt
+              if (row.state !== 'pending') continue
+              if (row.kind) pending++
+              else suggestions++
+            }
+            return [owner, { pending, ...(suggestions ? { suggestions } : {}), at }]
           }),
       ),
     )
@@ -2342,9 +2416,9 @@ export class CustomAgents {
     return this.proposal(input.owner, id!)
   }
 
-  /** A chat note and its source are committed in one journal change, without an intermediate inbox item. */
-  async recordMemory(input: MemorySubmission, capture: MemoryCapture): Promise<void> {
-    await this.submitProposal(input, capture)
+  /** Commit the note and its source together. Only a new publication needs to refresh private snapshots. */
+  async recordMemory(input: MemorySubmission, capture: MemoryCapture): Promise<boolean> {
+    return (await this.submitProposal(input, capture)) !== undefined
   }
 
   private async submitProposal(input: ProposalInput, capture?: MemoryCapture): Promise<string | undefined> {
@@ -2429,31 +2503,10 @@ export class CustomAgents {
         this.prune(state)
         const rows = state.proposals[input.owner] ?? []
         const held = rows.find(row => row.key === key)
-        if (held) return { value: held.id, changed: false }
-        const memories = state.memories[input.owner] ?? []
-        const agent = recordOf(state, input.owner)!
-        const isMemory = capture && !plan && !skillPlan
-        const inference = isMemory && input.origin === 'agent'
-        const automatic =
-          isMemory
-          && capture.direct
-          && !!capture.authorize
-          && !input.external
-          && (inference ? !!parsedSource.data.messageId : !!parsedSource.data.requestId)
-        if (isMemory) {
-          const skip = { value: undefined, changed: false }
-          if (inference && agent.autoMemoryOff) return skip
-          if (memories.some(item => sameMemory(item.content, text) && (inference || (!outsideMemory(item) && !inferredMemory(item)))))
-            return skip
-          // Do not immediately learn back what the person has dismissed, edited or deleted. An explicit request wins.
-          if (
-            inference
-            && (state.changes[input.owner]?.some(step => sameMemory(step.previous.content, text))
-              || rows.some(item => !item.kind && sameMemory(item.content, text)))
-          )
-            return skip
-          if (automatic && inference && !inferenceFits(memories, text)) return skip
-        }
+        if (held) return { value: capture ? undefined : held.id, changed: false }
+        const decision =
+          capture && !plan && !skillPlan ? decideMemory(state, { ...input, source: parsedSource.data }, text, capture) : undefined
+        if (decision?.action === 'skip') return { value: undefined, changed: false }
         let base: string | null | undefined
         if (skillPlan) {
           const target = input.owner === GENERAL_AGENT_ID ? state.general : state.agents.find(item => item.id === input.owner)
@@ -2475,17 +2528,6 @@ export class CustomAgents {
               `Saving this skill would exceed the ${PERSONAL_SKILL_LIMITS.total}-character personal skill budget.`,
             )
         }
-        // Keep capacity for the person's explicit requests, independent of optional suggestions.
-        if (
-          !automatic
-          && input.origin === 'agent'
-          && rows.filter(row => row.origin === 'agent' && row.state === 'pending' && !row.suggestion).length >= MAX_AGENT_PENDING
-        )
-          throw new AppError(
-            409,
-            'agent-proposal-limit',
-            'Too many of your proposals are waiting for the user. Propose again after the user has decided on them.',
-          )
         const at = this.at(),
           proposal: StoredProposal = {
             id: `prp_${randomUUID()}`,
@@ -2501,74 +2543,49 @@ export class CustomAgents {
             origin: input.origin,
             external: input.external,
             source: parsedSource.data,
-            ...(inference && !automatic ? { suggestion: true } : {}),
+            ...(decision?.action === 'suggest' ? { suggestion: true } : {}),
             state: 'pending' as const,
             createdAt: at,
             updatedAt: at,
           }
-        const confirmed = automatic && !inference ? memories.find(row => inferredMemory(row) && row.content === text) : undefined
-        const before = automatic ? agentAuditHash(state) : undefined
-        if (automatic) saveMemory(state, input.owner, proposal, at, true, confirmed)
+        const before = decision?.action === 'save' ? memoryAuditHash(state, input.owner) : undefined
+        if (decision?.action === 'save') saveMemory(state, input.owner, proposal, at, true, decision.confirmed)
+        if (!retainProposal(rows, proposal)) return { value: undefined, changed: false }
         state.proposals[input.owner] = rows
-        rows.push(proposal)
-        trimSuggestions(rows)
-        if (!rows.includes(proposal)) return { value: undefined, changed: false }
-        // The agent's own share first: its decided proposals make room, oldest first, and past that it is refused, so the
-        // person's half is never taken.
-        const agents = () => rows.filter(row => row.origin === 'agent')
-        if (input.origin === 'agent') {
-          for (const kind of ['dismissed', 'saved'] as const)
-            while (bytes(agents()) > AGENT_BYTES && agents().some(row => row !== proposal && row.state === kind))
-              rows.splice(
-                rows.findIndex(row => row !== proposal && row.origin === 'agent' && row.state === kind),
-                1,
-              )
-          if (bytes(agents()) > AGENT_BYTES)
-            throw new AppError(
-              409,
-              'agent-proposal-limit',
-              'Your proposals waiting for the user are too long in total. Propose again after the user has decided on them.',
-            )
-        }
-        // Room comes from decided ones, oldest first: dismissed, then saved. Pending ones wait for the person.
-        for (const kind of ['dismissed', 'saved'] as const)
-          while (
-            (rows.length > MAX_PROPOSALS || Buffer.byteLength(JSON.stringify(rows)) > OWNER_BYTES)
-            && rows.some(row => row !== proposal && row.state === kind)
-          )
-            rows.splice(
-              rows.findIndex(row => row !== proposal && row.state === kind),
-              1,
-            )
-        if (rows.length > MAX_PROPOSALS || Buffer.byteLength(JSON.stringify(rows)) > OWNER_BYTES)
-          throw new AppError(409, 'agent-proposal-limit', '提议已达上限，请先在记忆页或主页处理一些提议。')
-        await this.options.audit.append({
-          action: 'agent.memory.proposed',
-          actor: input.actor,
-          target: proposal.id,
-          detail: {
-            origin: input.origin,
-            external: input.external,
-            ...ownerDetail(input.owner),
-            kind: plan ? 'schedule' : skillPlan ? 'skill' : 'memory',
-          },
-        })
-        if (before && proposal.memoryId) {
-          capture?.authorize?.()
-          await this.options.audit.append({
-            action: 'agent.changed',
+        // Enqueue both records for the same audit flush. Neither the note nor its receipt can
+        // be published before both are durably synced and the journal rechecks access.
+        capture?.authorize?.()
+        const audits = [
+          this.options.audit.append({
+            action: 'agent.memory.proposed',
             actor: input.actor,
-            target: proposal.memoryId,
+            target: proposal.id,
             detail: {
-              kind: 'memory',
-              operation: confirmed ? 'update' : 'create',
-              via: 'automatic',
-              before,
-              after: agentAuditHash(state),
+              origin: input.origin,
+              external: input.external,
               ...ownerDetail(input.owner),
+              kind: plan ? 'schedule' : skillPlan ? 'skill' : 'memory',
             },
-          })
+          }),
+        ]
+        if (decision?.action === 'save' && before && proposal.memoryId) {
+          audits.push(
+            this.options.audit.append({
+              action: 'agent.changed',
+              actor: input.actor,
+              target: proposal.memoryId,
+              detail: {
+                kind: 'memory',
+                operation: decision.confirmed ? 'update' : 'create',
+                via: 'automatic',
+                before,
+                after: memoryAuditHash(state, input.owner),
+                ...ownerDetail(input.owner),
+              },
+            }),
+          )
         }
+        await Promise.all(audits)
         return { value: proposal.id }
       },
       capture?.authorize,
@@ -2699,13 +2716,18 @@ export class CustomAgents {
   }
 
   /** Saves a pending proposal as a memory (or upserts a personal skill for `kind: 'skill'`), through the same receipts and audit. */
-  saveProposal(owner: string, id: string, rid: string, actor: AgentActor): Promise<AgentMutation<MemoryProposalResult>> {
+  saveProposal(
+    owner: string,
+    id: string,
+    rid: string,
+    actor: AgentActor,
+    expectedKind?: 'memory',
+  ): Promise<AgentMutation<MemoryProposalResult>> {
     memoryOwner.parse(owner)
     proposalId.parse(id)
-    return this.mutate('create', 'memory', `${owner}/${id}/save`, { requestId: requestId.parse(rid) }, actor, state => {
-      this.assertOwner(state, owner)
-      const found = state.proposals[owner]?.find(row => row.id === id)
-      if (!found) throw new AppError(404, 'agent-proposal-not-found', '找不到这条提议。')
+    const request = { requestId: requestId.parse(rid), ...(expectedKind ? { expectedKind } : {}) }
+    return this.mutate('create', 'memory', `${owner}/${id}/save`, request, actor, state => {
+      const found = this.proposalForDecision(state, owner, id, expectedKind)
       if (found.kind === 'schedule') throw new AppError(409, 'agent-proposal-kind', '这是定时任务的提议，请打开后在定时编辑里保存。')
       if (found.state !== 'pending') throw new AppError(409, 'agent-proposal-decided', '这条提议已经处理过了。')
       if (found.kind === 'skill') {
@@ -2756,19 +2778,23 @@ export class CustomAgents {
   }
 
   /** 不要: the proposal stays, dismissed, until room is needed. Never refused for want of an audit record. */
-  dismissProposal(owner: string, id: string, rid: string, actor: AgentActor): Promise<AgentMutation<MemoryProposalResult>> {
+  dismissProposal(
+    owner: string,
+    id: string,
+    rid: string,
+    actor: AgentActor,
+    expectedKind?: 'memory',
+  ): Promise<AgentMutation<MemoryProposalResult>> {
     memoryOwner.parse(owner)
     proposalId.parse(id)
     return this.mutate(
       'delete',
       'proposal',
       `${owner}/${id}/dismiss`,
-      { requestId: requestId.parse(rid) },
+      { requestId: requestId.parse(rid), ...(expectedKind ? { expectedKind } : {}) },
       actor,
       state => {
-        this.assertOwner(state, owner)
-        const found = state.proposals[owner]?.find(row => row.id === id)
-        if (!found) throw new AppError(404, 'agent-proposal-not-found', '找不到这条提议。')
+        const found = this.proposalForDecision(state, owner, id, expectedKind)
         if (found.state === 'saved') throw new AppError(409, 'agent-proposal-decided', '这条提议已经保存了。')
         if (found.state === 'pending') {
           delete found.suggestion
@@ -2902,6 +2928,16 @@ export class CustomAgents {
     return this.journal.read(({ chats }) => {
       const slot = chats[owner]
       return slot && publicChat(slot)
+    })
+  }
+
+  /** Authorization runs several times per write. Select just the match, without cloning chat history. */
+  matchesChat(owner: string, sessionId: string, starting?: Pick<FirstChatStart, 'deviceId' | 'requestId'>): boolean {
+    return this.journal.read(({ chats }) => {
+      const slot = chats[owner]
+      if (slot?.state === 'starting' && starting)
+        return slot.first.deviceId === starting.deviceId && slot.first.requestId === starting.requestId
+      return slot?.state === 'ready' && slot.sessionId === sessionId
     })
   }
 
@@ -3111,6 +3147,15 @@ export class CustomAgents {
     )
   }
 
+  /** Check the operation in the journal, after receipt lookup: even an evicted note can answer the original retry. */
+  private proposalForDecision(state: State, owner: string, id: string, expectedKind?: 'memory'): StoredProposal {
+    this.assertOwner(state, owner)
+    const found = state.proposals[owner]?.find(row => row.id === id)
+    if (!found) throw new AppError(404, 'agent-proposal-not-found', '找不到这条提议。')
+    if (expectedKind === 'memory' && found.kind) throw new AppError(409, 'agent-proposal-kind', '只能在这里处理记忆建议。')
+    return found
+  }
+
   /** A decision's answer: from the receipt alone, with the proposal and memory while they are still there. */
   private decision(owner: string, id: string, created?: string): MemoryProposalResult {
     const proposal = this.proposals(owner).find(row => row.id === id)
@@ -3294,12 +3339,14 @@ const REMEMBER_PREFIX = /^\s*(?:请记住|记住|remember\b)[\s:：,，、]*/iu
 
 /** A direct memory command has its own write path. Explicit opt-outs apply to this turn, without changing settings. */
 export function canLearnFromPrompt(prompt: string): boolean {
+  return !REMEMBER_PREFIX.test(prompt) && !declinesMemory(prompt)
+}
+
+/** Quoted or queued messages can opt out of suggestions even when they cannot authorize storage. */
+export function declinesMemory(prompt: string): boolean {
   return (
-    !REMEMBER_PREFIX.test(prompt)
-    && !/^\s*(?:请)?(?:这(?:次|条|段(?:话)?|回)\s*)?(?:请)?(?:别|不要|不用|不必)(?:自动)?(?:记住|记下|记录|保存到记忆|存入记忆)/u.test(
-      prompt,
-    )
-    && !/^\s*(?:please\s+)?(?:do not|don't|don’t|never)\s+(?:remember|memorize|save (?:this|that) (?:to|in) memory)\b/iu.test(prompt)
+    /^\s*(?:请)?(?:这(?:次|条|段(?:话)?|回)\s*)?(?:请)?(?:别|不要|不用|不必)(?:自动)?(?:记住|记下|记录|保存到记忆|存入记忆)/u.test(prompt)
+    || /^\s*(?:please\s+)?(?:do not|don't|don’t|never)\s+(?:remember|memorize|save (?:this|that) (?:to|in) memory)\b/iu.test(prompt)
   )
 }
 
@@ -3513,6 +3560,11 @@ export function memoriesForTurn(
   return memories.filter(memory => !memory.source?.automatic || (direct && (!agent.autoMemoryOff || !inferredMemory(memory))))
 }
 
+/** Measure the same escaped text that is sent in a brief. */
+function memoryText(row: AgentMemory): string {
+  return inferredMemory(row) ? JSON.stringify(row.content) : row.content
+}
+
 /** Keep inferences out of user-authored segments even when pinned, edited, or sent as an incremental update. */
 function memorySegments(core: readonly AgentMemory[]): AgentBrief['segments'] {
   const own = core.filter(memory => !inferredMemory(memory))
@@ -3523,7 +3575,7 @@ function memorySegments(core: readonly AgentMemory[]): AgentBrief['segments'] {
   if (notes.length)
     segments.push(
       { source: 'latch', text: INFERRED_MEMORIES },
-      ...notes.map(row => ({ source: 'inferred' as const, text: JSON.stringify(row.content) })),
+      ...notes.map(row => ({ source: 'inferred' as const, text: memoryText(row) })),
     )
   return segments
 }
@@ -3557,8 +3609,10 @@ function cleanInlineLabel(raw: string, max = 48): string {
  */
 export function selectCoreMemories(memories: readonly AgentMemory[]): { core: AgentMemory[]; overflow: number } {
   const own = memories.filter(memory => !outsideMemory(memory))
-  const totalBytes = own.reduce((sum, item) => sum + Buffer.byteLength(item.content, 'utf8'), 0)
-  if (own.length <= CORE_MEMORY_LIMITS.count && totalBytes <= CORE_MEMORY_LIMITS.bytes) {
+  if (
+    own.length <= CORE_MEMORY_LIMITS.count
+    && own.reduce((sum, item) => sum + Buffer.byteLength(memoryText(item)), 0) <= CORE_MEMORY_LIMITS.bytes
+  ) {
     return { core: own, overflow: 0 }
   }
   const candidates = own.toSorted((a, b) => {
@@ -3570,7 +3624,7 @@ export function selectCoreMemories(memories: readonly AgentMemory[]): { core: Ag
   let bytes = 0
   for (const item of candidates) {
     if (pickedIds.size >= CORE_MEMORY_LIMITS.count) break
-    const size = Buffer.byteLength(item.content, 'utf8')
+    const size = Buffer.byteLength(memoryText(item))
     if (bytes + size > CORE_MEMORY_LIMITS.bytes) continue
     bytes += size
     pickedIds.add(item.id)

@@ -91,7 +91,7 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
       .first()
       .click()
     const input = page.getByRole('textbox', { name: '给资料助手发消息', exact: true })
-    await input.fill('你好')
+    await input.fill('整理本周项目更新，把发布范围、验证结果和后续事项分别列出。')
     await input.press('Meta+Enter')
     const topicId = () =>
       owner.json<AppSnapshot>('snapshot').then(snapshot => snapshot.tasks.find(task => task.agent?.customAgentId === agent.id))
@@ -165,6 +165,17 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
     await memoryReceipt(page).last().press('Enter')
     const panel = page.getByRole('region', { name: '资料助手 的资料', exact: true })
     await expect.poll(() => panel.locator('.agent-memory-row:focus').textContent()).toContain('我用 pnpm')
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'hidden' })
+    await expect
+      .poll(() =>
+        memoryReceipt(page)
+          .last()
+          .evaluate(element => element === document.activeElement),
+      )
+      .toBe(true)
+    await page.keyboard.press('Enter')
+    await expect.poll(() => panel.locator('.agent-memory-row:focus').textContent()).toContain('我用 pnpm')
     const suggestions = panel.locator('.agent-memory-suggestions')
     await suggestions.locator('summary').waitFor()
     expect(await suggestions.getAttribute('open')).toBeNull()
@@ -201,6 +212,11 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
     await page.screenshot({ path: `${OUT}/memory-undo-1440.png` })
     await context.close()
 
+    // Four notes reveal the filter bar, including the extra filter for inferences.
+    const lesson = '发布前核对版本'
+    const decision = '周五发周报'
+    await owner.json(`${base}/memories`, { body: { requestId: randomUUID(), content: lesson, category: 'lesson' } })
+    await owner.json(`${base}/memories`, { body: { requestId: randomUUID(), content: decision, category: 'decision' } })
     // The rows and the panel at each width, light and dark.
     for (const scheme of ['light', 'dark'] as const)
       for (const [width, height] of [
@@ -278,6 +294,28 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
         await reachable(saveReference)
         await noHorizontalOverflow(view, profile)
         await view.screenshot({ path: `${OUT}/suggestions-${width}-${scheme}.png` })
+        await disclosure.click()
+        const filters = profile.getByRole('group', { name: '筛选记忆', exact: true })
+        const pills = filters.getByRole('button')
+        expect(await pills.count()).toBe(7)
+        expect(await filters.evaluate(bar => bar.scrollWidth - bar.clientWidth)).toBeLessThanOrEqual(1)
+        for (const pill of await pills.all()) await reachable(pill, { touchTarget: true })
+        const learned = filters.getByRole('button', { name: '自动记下', exact: true })
+        const last = filters.getByRole('button', { name: '经验', exact: true })
+        if (width < 1024) await learned.tap()
+        else await learned.press('Enter')
+        const visible = profile.getByRole('list', { name: '记忆', exact: true })
+        await expect.poll(() => visible.getByRole('listitem').count()).toBe(1)
+        await visible.getByText('摘要不超过一页', { exact: true }).waitFor()
+        // A long source title must not widen the text into the pin, edit and delete controls.
+        const textColumn = visible.locator('.agent-memory-text')
+        await textColumn.scrollIntoViewIfNeeded()
+        if (width < 768) await view.screenshot({ path: `${OUT}/inferred-${width}-${scheme}.png` })
+        expect(await textColumn.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+        if (width < 1024) await last.tap()
+        else await learned.press('End')
+        await visible.getByText(lesson, { exact: true }).waitFor()
+        expect(await last.getAttribute('aria-pressed')).toBe('true')
         await sized.close()
       }
 
@@ -292,6 +330,14 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
     skillPage.setDefaultTimeout(15_000)
     await fullScopeBrowser(skillPage, host, owner, '技能提议 1440')
     await openTopic(skillPage, '资料助手')
+    // A cached list containing only memory suggestions must not hide a newer action when the refresh fails.
+    await memoryReceipt(skillPage).first().waitFor()
+    const suggestionsPath = `**/link/api/${base}/proposals`
+    const blockProposals = () =>
+      skillPage.route(suggestionsPath, route =>
+        route.fulfill({ status: 503, json: { error: 'unavailable', message: '暂时无法读取建议。' } }),
+      )
+    await blockProposals()
     const skillInput = skillPage.getByRole('textbox', { name: '继续对话', exact: true })
     await skillInput.fill(
       `propose-skill ${JSON.stringify({
@@ -303,18 +349,16 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
     )
     await skillInput.press('Meta+Enter')
     const skillRow = skillPage.getByRole('group', { name: '技能提议' }).filter({ hasText: '评审回归排查' })
-    await skillRow.waitFor()
-    await skillRow.getByText('新增技能').waitFor()
-    await skillRow.getByText('1. 先核对 JSONL 基线差异').waitFor()
-    await motionEnded(skillPage)
-    await noHorizontalOverflow(skillPage)
-    await skillPage.screenshot({ path: `${OUT}/skill-proposal-1440-light.png` })
     // The existing suggestion cannot add a second decision, even when the workbench does fetch the proposal list.
-    expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]).toMatchObject({ pending: 1, suggestions: 1 })
     const switcher = skillPage.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
     const homeTab = switcher.getByRole('radio', { name: /^主页/u })
     await homeTab.getByText('1', { exact: true }).waitFor()
+    expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]).toMatchObject({ pending: 1, suggestions: 1 })
     await homeTab.click()
+    await skillPage.getByText('有需要你的事，但没能读取', { exact: true }).waitFor()
+    expect(await skillPage.locator('.agent-wb-calm').count()).toBe(0)
+    await skillPage.unroute(suggestionsPath)
+    await skillPage.locator('[data-agent-workbench]').getByRole('button', { name: '重试', exact: true }).click()
     const needs = skillPage.getByRole('region', { name: '需要你', exact: true })
     await needs.getByRole('group', { name: '技能提议', exact: true }).waitFor()
     expect(await needs.getByRole('group', { name: '记忆提议', exact: true }).count()).toBe(0)
@@ -322,6 +366,12 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
     await needs.getByText('1', { exact: true }).waitFor()
     await skillPage.screenshot({ path: `${OUT}/home-skill-1440-light.png` })
     await switcher.getByRole('radio', { name: '对话', exact: true }).click()
+    await skillRow.waitFor()
+    await skillRow.getByText('新增技能').waitFor()
+    await skillRow.getByText('1. 先核对 JSONL 基线差异').waitFor()
+    await motionEnded(skillPage)
+    await noHorizontalOverflow(skillPage)
+    await skillPage.screenshot({ path: `${OUT}/skill-proposal-1440-light.png` })
     await skillRow.getByRole('button', { name: '保存技能', exact: true }).click()
     await skillRow.getByText('已保存到专属技能').waitFor()
     await skillRow.getByText('下一轮对话生效').waitFor()
@@ -337,6 +387,7 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
     await profile.locator('.agent-memory-suggestions summary').click()
     const saves: string[] = []
     await skillPage.route(`**/link/api/${base}/proposals/*/save`, async route => {
+      expect(route.request().postDataJSON().expectedKind).toBe('memory')
       saves.push(String(route.request().postDataJSON().requestId))
       const response = await route.fetch()
       expect(response.ok()).toBe(true)
@@ -348,10 +399,15 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
     await savedRows.getByRole('listitem').filter({ hasText: '页面说每天汇报' }).getByText('作为资料').waitFor()
     await profile.getByText(/记忆中有外部资料，新的推断只列为建议/u).waitFor()
     await profile.getByText('结果未知', { exact: true }).waitFor()
+    expect(await profile.getByRole('switch', { name: '自动记忆' }).isEnabled()).toBe(true)
+    await blockProposals()
     await skillPage.reload()
     await connected(skillPage)
     await openTopic(skillPage, '资料助手')
-    await memoryReceipt(skillPage).first().click()
+    await skillPage.locator('.topbar').getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
+    await profile.getByRole('tab', { name: '记忆', exact: true }).click()
+    await profile.getByText('未能同步提议', { exact: true }).waitFor()
+    await skillPage.unroute(suggestionsPath)
     await profile.getByRole('button', { name: '重试同一请求', exact: true }).click()
     await profile.getByText('结果未知', { exact: true }).waitFor({ state: 'hidden' })
     await expect.poll(() => profile.locator('.agent-memory-suggestions').count()).toBe(0)
@@ -363,8 +419,79 @@ it('personal memory stays out of 需要你, records sources, pauses learning and
     await profile.getByRole('list', { name: '已删除' }).waitFor()
     await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
     await expect.poll(() => memoryReceipt(skillPage).count()).toBe(1)
-    expect((await detail()).memories.map(row => row.content)).toEqual(['我用 pnpm', '页面说每天汇报'])
+    expect((await detail()).memories.map(row => row.content)).toEqual(['我用 pnpm', lesson, decision, '页面说每天汇报'])
     await skillCtx.close()
+  } finally {
+    await browser?.close()
+    await host.close()
+  }
+})
+
+it('keeps an acknowledged pause visible on read failures and never overwrites a concurrent memory edit', async () => {
+  const host = await startTestHost()
+  let browser: Browser | undefined
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      body: { requestId: randomUUID(), name: '记录员', harnessId: 'standard', mode: 'chat' },
+    })
+    const base = 'custom-agents/' + agent.id
+    const note = await owner.json<{ id: string; revision: number }>(base + '/memories', {
+      body: { requestId: randomUUID(), content: '整理汇报' },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: '你好' },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
+    browser = await chromium.launch(browserLaunchOptions())
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    page.setDefaultTimeout(10_000)
+    await fullScopeBrowser(page, host, owner, '记忆并发')
+    await openTopic(page, agent.name)
+    await page.locator('.topbar').getByRole('button', { name: '记录员 的资料', exact: true }).first().click()
+    const panel = page.getByRole('region', { name: '记录员 的资料', exact: true })
+    await panel.getByRole('tab', { name: '记忆', exact: true }).click()
+    const learning = panel.getByRole('switch', { name: '自动记忆' })
+    await panel.getByText('整理汇报', { exact: true }).waitFor()
+    const route = '**/link/api/' + base
+    let failed = 0
+    await page.route(route, async request => {
+      if (request.request().method() !== 'GET') return request.continue()
+      failed++
+      await request.fulfill({ status: 503, json: { error: 'unavailable', message: '连接暂时不可用。' } })
+    })
+    await learning.click()
+    await expect.poll(() => failed).toBeGreaterThan(0)
+    await motionEnded(page)
+    expect((await owner.json<CustomAgentDetail>(base)).agent.autoMemoryOff).toBe(true)
+    await expect.poll(() => learning.getAttribute('aria-checked')).toBe('false')
+    const refresh = panel.getByRole('button', { name: '重试', exact: true })
+    await refresh.waitFor()
+    await page.unroute(route)
+    await refresh.click()
+    await refresh.waitFor({ state: 'hidden' })
+
+    await panel.getByRole('button', { name: '修改', exact: true }).click()
+    const draft = panel.getByLabel('修改记忆')
+    await draft.fill('本机的未提交草稿')
+    const memoryPath = base + '/memories/' + note.id
+    const updated = page.waitForResponse(
+      response => response.url().endsWith('/' + base) && response.request().method() === 'GET' && response.ok(),
+    )
+    await owner.json(memoryPath, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: note.revision, content: '另一设备的改动' },
+    })
+    await updated
+    await motionEnded(page)
+    const saved = page.waitForResponse(response => response.url().endsWith('/' + memoryPath) && response.request().method() === 'PATCH')
+    await panel.getByRole('button', { name: '保存', exact: true }).click()
+    expect((await saved).status()).toBe(409)
+    await panel.getByText('已在别处修改', { exact: true }).waitFor()
+    expect(await draft.inputValue()).toBe('本机的未提交草稿')
+    expect((await owner.json<CustomAgentDetail>(base)).memories[0]?.content).toBe('另一设备的改动')
+    await panel.getByRole('button', { name: '载入最新', exact: true }).click()
+    await panel.getByText('另一设备的改动', { exact: true }).waitFor()
   } finally {
     await browser?.close()
     await host.close()
@@ -505,6 +632,33 @@ it('learns a chat preference from ordinary feedback and uses it on the next requ
     expect(await profile.getByRole('button', { name: '修改', exact: true }).isDisabled()).toBe(true)
     expect(await profile.getByRole('button', { name: '删除', exact: true }).isDisabled()).toBe(true)
     await page.screenshot({ path: `${OUT}/personal-readonly-1440-light.png` })
+
+    // The receipt still reaches an older entry past a screenful of variable-height notes.
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    for (let index = 0; index < 32; index++)
+      await owner.json(`custom-agents/${agent.id}/memories`, {
+        body: { requestId: randomUUID(), content: `第 ${index + 1} 次复核。${'每次列出实际检查过的项目和依据。'.repeat(1 + (index % 5))}` },
+      })
+    await page.reload()
+    await connected(page)
+    await openTopic(page, agent.name)
+    await memoryReceipt(page).press('Enter')
+    const notes = profile.locator('.agent-memory-row')
+    await expect.poll(() => notes.count()).toBe(33)
+    await motionEnded(page)
+    const target = notes.filter({ hasText: preference })
+    await expect
+      .poll(() =>
+        target.evaluate(row => {
+          const rect = row.getBoundingClientRect()
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+          return row === document.activeElement && row.contains(hit)
+        }),
+      )
+      .toBe(true)
+    await profile.getByRole('searchbox', { name: '筛选记忆' }).fill('第 18 次复核')
+    await expect.poll(() => notes.count()).toBe(1)
+    expect(await notes.textContent()).toContain('第 18 次复核')
   } finally {
     await browser?.close()
     await host.close()

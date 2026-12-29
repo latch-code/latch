@@ -55,6 +55,17 @@ class AgentProjectionTest {
     assertNull(roster(malformed).first().chatSessionId)
   }
 
+  @Test fun refreshesOnlyTheOwnerWhoseSuggestionsChangedOnAnotherDevice() {
+    fun withSuggestions(count: Int, at: String) = roster(JsonObject(snapshot + ("agentProposals" to
+      read("""{"$id":{"pending":0,"suggestions":$count,"at":"$at"}}"""))))
+    val first = withSuggestions(1, "now")
+    val replaced = withSuggestions(1, "later")
+    val cleared = withSuggestions(0, "later")
+    assertEquals(first.first().profileVersion, cleared.first().profileVersion)
+    assertFalse(first.last().profileVersion == replaced.last().profileVersion)
+    assertFalse(replaced.last().profileVersion == cleared.last().profileVersion)
+  }
+
   @Test fun isolatesHomeAndOnlyPresentsMemoryActionsForMemories() {
     val agent = roster().single { it.id == id }
     val profile = read("""{"agent":{"id":"$id","instructions":"Review"},"memories":[

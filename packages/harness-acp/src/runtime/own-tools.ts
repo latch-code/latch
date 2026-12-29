@@ -92,7 +92,13 @@ export function proposalTurn(task: { messages: readonly StoredRow[]; acp: { cwd:
   const inside = (path: string) =>
     isAbsolute(path) && roots.some(root => (canonical(path) + sep).startsWith(root.endsWith(sep) ? root : root + sep))
   const external = task.messages.slice(Math.max(fresh, 0)).some(message => {
-    if (message.role === 'user' && message.agentBrief?.segments.some(segment => segment.source === 'material')) return true
+    if (
+      message.role === 'user'
+      && (message.attachments?.length
+        || message.fileRefs?.length
+        || message.agentBrief?.segments.some(segment => segment.source === 'material'))
+    )
+      return true
     // An MCP prompt or a referenced conversation was allowed into this turn (`markOutsideContent`).
     if (message.origin !== undefined) return true
     if (message.subagent) return true

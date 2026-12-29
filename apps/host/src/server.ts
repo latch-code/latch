@@ -64,6 +64,7 @@ import {
 import {
   CustomAgents,
   canLearnFromPrompt,
+  declinesMemory,
   harnessFixed,
   looksSecret,
   rememberRequest,
@@ -8598,14 +8599,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || agentRooms.membershipOf(sessionId)
       )
         return false
-      const slot = customAgents.chat(owner)
-      if (slot?.state === 'starting' && startInput)
-        return customAgents.knowsChatStart(owner, startInput.caller.device.id, startInput.requestId)
-      return slot?.state === 'ready' && slot.sessionId === sessionId
+      return customAgents.matchesChat(
+        owner,
+        sessionId,
+        startInput && { deviceId: startInput.caller.device.id, requestId: startInput.requestId },
+      )
     }
 
     /** Bind learning and recall to the actual person, current chat and exact input. Never trust driver-supplied provenance. */
-    async function personalMemoryTurn(owner: string, sessionId: string, messageId?: string) {
+    async function personalMemoryTurn(
+      owner: string,
+      sessionId: string,
+      messageId?: string,
+      submitted?: Pick<TaskDetail, 'summary' | 'messages'>,
+    ) {
       // Standard chat mode does not track files and skips runStarted. Its tool runs in the original prompt scope.
       const prompt = harnessHub.ownerOf(sessionId) === STANDARD ? consultationTurns.personalInput() : undefined
       const turn =
@@ -8626,8 +8633,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         agentAccess(turn.caller)
         agentAccess(turn.caller, true)
       }
-      authorize()
-      const detail = await harnessHub.detailRows(sessionId, { requestId: turn.requestId })
+      if (!submitted) authorize()
+      const detail = submitted ?? (await harnessHub.detailRows(sessionId, { requestId: turn.requestId }))
       authorize()
       const message = detail.messages.find(row => row.role === 'user' && row.id === messageId && row.requestId === turn.requestId)
       if (
@@ -8639,15 +8646,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || detail.summary.imported
       )
         return undefined
-      return { authorize, message }
+      return { authorize }
     }
 
     /** A driver's submission is eligible only on a verified personal input with no outside material. */
     async function proposeFromAgent(driver: HarnessDriver, input: MemoryProposalInput): Promise<void> {
       const { owner, external } = await proposingSession(driver, input)
-      const turn = await personalMemoryTurn(owner, input.sessionId, input.messageId)
-      if (turn && !canLearnFromPrompt(turn.message.text)) return
-      await customAgents.recordMemory(
+      // Standard identifies a run by its opening message even after a steer. Check all writers'
+      // opt-outs, including drivers without a message ID. A mixed input has no single author.
+      const submitted = await harnessHub.detailRows(input.sessionId, 'last-turn')
+      const inputs = submitted.messages.filter(row => row.role === 'user')
+      const turn = inputs.some(row => row.steered)
+        ? undefined
+        : await personalMemoryTurn(owner, input.sessionId, input.messageId, submitted)
+      // With a Code quote, an explicit note and an outside suggestion can coexist.
+      if (inputs.some(row => (turn ? !canLearnFromPrompt(row.text) : declinesMemory(row.text)))) return
+      const stored = await customAgents.recordMemory(
         {
           owner,
           key: `agent:${input.sessionId}:${input.key}`,
@@ -8661,7 +8675,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         turn ? { direct: true, authorize: turn.authorize } : { direct: false },
       )
-      refresh()
+      if (stored) refreshPrivate()
     }
     /**
      * A driver's `propose_schedule`: through the same session check, caps, secret check, external mark and audit as a
@@ -9145,13 +9159,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (content === undefined || owner === undefined || devices.get(deviceId)?.dataScope !== 'all') return undefined
       try {
         const caller = 'device' in person ? person : queuedCaller(person)
-        const { actor, authorize } = agentAccess(caller, true)
+        const access = agentAccess(caller, true)
         const direct = isPersonalChat(owner, sessionId)
         const check = () => {
-          authorize()
+          access.authorize()
           if (direct && !isPersonalChat(owner, sessionId)) throw new AppError(409, 'agent-changed', '对话已变化，没有记下。')
         }
-        await customAgents.recordMemory(
+        const stored = await customAgents.recordMemory(
           {
             owner,
             key: `user:${deviceId}:${requestId}`,
@@ -9159,11 +9173,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             origin: 'user',
             external: false,
             source: { sessionId, requestId },
-            actor,
+            actor: access.actor,
           },
           { direct, authorize: check },
         )
-        refresh()
+        if (stored) refreshPrivate()
         return undefined
       } catch (error) {
         const reason = error instanceof AppError && error.status < 500 ? error.message : '暂时无法确认是否已记下，请稍后查看记忆。'
@@ -21803,17 +21817,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           input.prompt,
         )
       }
-      const started = input.customAgentId ? await startAgentChat(caller, input, start) : await start()
-      const chat = input.customAgentId && !customAgents.hasPending() ? customAgents.chat(input.customAgentId) : undefined
-      const current = chat?.state === 'ready' && chat.sessionId === started.sessionId
-      if (current && input.customAgentId)
+      if (!input.customAgentId) return start()
+      const { sessionId, settledNow } = await startAgentChat(caller, input, start)
+      const chat = !customAgents.hasPending() ? customAgents.chat(input.customAgentId) : undefined
+      const current = chat?.state === 'ready' && chat.sessionId === sessionId
+      if (current)
         await automations
-          .adoptResults(input.customAgentId, started.sessionId)
+          .adoptResults(input.customAgentId, sessionId)
           .catch(error => log(`Agent 对话没有收下定时结果：${errorText(error)}`))
+      // A retried first request must not recreate a note somebody deleted after the original receipt.
       const refused =
-        current && input.prompt ? await rememberFromPerson(caller, started.sessionId, input.prompt, input.requestId) : undefined
-      if (input.customAgentId) agentAccess(caller, true)
-      return { ...started, ...(refused ? { memoryRefused: refused } : {}) }
+        current && settledNow && input.prompt
+          ? await rememberFromPerson(caller, sessionId, input.prompt, input.requestId)
+          : memoryRefusals.get(sessionId)?.find(row => row.requestId === input.requestId)?.reason
+      agentAccess(caller, true)
+      return { sessionId, ...(refused ? { memoryRefused: refused } : {}) }
     }
 
     /**
@@ -21956,7 +21974,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       caller: DeviceCaller,
       input: z.infer<typeof createTaskSchema>,
       start: (dispatched: () => void) => Promise<{ sessionId: string }>,
-    ): Promise<{ sessionId: string }> {
+    ): Promise<{ sessionId: string; settledNow?: true }> {
       const owner = input.customAgentId!
       const actor = agentAccess(caller, true)
       if (input.forkOf || input.editOf || input.appDraft) throw new AppError(409, 'agent-chat-fork', '请在 Code 中复制或继续这个会话。')
@@ -22042,7 +22060,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       firstChatsInFlight.set(owner, operation)
       const created = await operation
       actor.authorize()
-      return created
+      return { sessionId: created.sessionId, settledNow: true }
     }
 
     /**
