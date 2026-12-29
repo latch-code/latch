@@ -1087,19 +1087,250 @@ button.prompt-chip {
 .composer-status-seg > .ui-value-picker[data-size='xs'] {
   color: var(--ink-2);
 }
+.composer-more {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.composer-more-dot {
+  position: absolute;
+  top: calc(50% - 14px);
+  right: calc(50% - 14px);
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-full);
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--raised);
+  pointer-events: none;
+}
 .composer-more-body {
   display: grid;
-  gap: var(--sp-4);
-  padding: var(--sp-4);
+  gap: var(--sp-6);
 }
-.composer-more-line {
+.composer-more-section {
+  display: grid;
+  gap: var(--sp-2);
+}
+.composer-more-section + .composer-more-section {
+  position: relative;
+  padding-top: var(--sp-6);
+}
+.composer-more-section + .composer-more-section::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: var(--sp-10);
+  left: var(--sp-10);
+  height: 1px;
+  background: var(--line);
+}
+.composer-more-heading {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  padding: var(--sp-2) var(--sp-10);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.composer-more-heading-label {
+  min-width: 0;
+}
+.composer-more-choices {
+  display: grid;
+  gap: var(--sp-2);
+}
+.composer-more-card {
+  display: grid;
+  gap: var(--sp-2);
+}
+.composer-more-choice {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: var(--sp-8);
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: var(--sp-4) var(--sp-10);
+  border: 0;
+  border-radius: var(--r-8);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 400;
+  text-align: start;
+  transition: background-color var(--m-micro) var(--e-micro);
+}
+.composer-more-choice[data-two-line] {
+  align-items: start;
+  padding: var(--sp-6) var(--sp-10) var(--sp-8);
+}
+@media (hover: hover) {
+  .composer-more-choice:hover:not([aria-disabled='true']) {
+    background: var(--hover);
+  }
+}
+.composer-more-choice:active:not([aria-disabled='true']) {
+  background: var(--press);
+}
+.composer-more-choice:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.composer-more-choice-lead {
+  display: grid;
+  place-items: center;
+  height: var(--lh-ui);
+  color: var(--ink);
+}
+.composer-more-choice-text {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.composer-more-choice-title {
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+.composer-more-choice[aria-checked='true'] .composer-more-choice-title {
+  font-weight: 500;
+}
+.composer-more-choice-description {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.composer-more-choice-reason {
   display: flex;
   align-items: center;
   gap: var(--sp-6);
-  padding: var(--sp-4) var(--sp-8);
+  margin-top: var(--sp-2);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.composer-more-choice-reason > .ui-icon {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.composer-more-choice[aria-disabled='true']
+  :is(.composer-more-choice-lead, .composer-more-choice-title, .composer-more-choice-description) {
+  opacity: 0.45;
+}
+.composer-more-switch {
+  position: relative;
+  min-height: 36px;
+  padding: var(--sp-6) var(--sp-10);
+  border-radius: var(--r-8);
+}
+.composer-more-switch .ui-switch-row-title {
+  font-weight: 400;
+}
+.composer-more-picker-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-height: 36px;
+  padding: var(--sp-4) var(--sp-10);
+}
+.composer-more-picker-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+.ui-sheet-body .composer-more-body {
+  gap: var(--sp-16);
+}
+.ui-sheet-body .composer-more-section {
+  gap: var(--sp-8);
+}
+.ui-sheet-body .composer-more-section + .composer-more-section {
+  padding-top: 0;
+}
+.ui-sheet-body .composer-more-section + .composer-more-section::before {
+  display: none;
+}
+.ui-sheet-body .composer-more-heading {
+  min-height: 0;
+  padding: 0 var(--sp-16);
   color: var(--ink-2);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
+}
+.ui-sheet-body .composer-more-choices,
+.ui-sheet-body .composer-more-card {
+  --surface: var(--raised);
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+  overflow: hidden;
+}
+.ui-sheet-body .composer-more-choice {
+  column-gap: var(--sp-12);
+  min-height: 52px;
+  padding: var(--sp-10) var(--sp-16);
+  border-radius: 0;
+}
+.ui-sheet-body .composer-more-choice[data-two-line] {
+  min-height: 56px;
+  padding: var(--sp-10) var(--sp-16);
+}
+.ui-sheet-body .composer-more-choice + .composer-more-choice::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: calc(var(--sp-16) + 16px + var(--sp-12));
+  height: 1px;
+  background: var(--line);
+}
+.ui-sheet-body .composer-more-switch {
+  min-height: 52px;
+  padding: var(--sp-8) var(--sp-16);
+  border-radius: 0;
+}
+.ui-sheet-body .composer-more-switch + .composer-more-switch::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: var(--sp-16);
+  height: 1px;
+  background: var(--line);
+}
+.ui-sheet-body .composer-more-picker-row {
+  min-height: 52px;
+  padding: var(--sp-8) var(--sp-16);
+}
+.ui-sheet-body .composer-more-picker-row + .composer-more-picker-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: var(--sp-16);
+  height: 1px;
+  background: var(--line);
+}
+.ui-sheet-body .composer-more-switch + .composer-more-picker-row::before,
+.ui-sheet-body .composer-more-picker-row + .composer-more-switch::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: var(--sp-16);
+  height: 1px;
+  background: var(--line);
 }
 .chip-permission.is-amber,
 .new-sheet-permission.is-amber .ui-value-picker-value {
