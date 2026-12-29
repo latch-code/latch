@@ -39,14 +39,20 @@
   bottom: var(--workbench-connection-height);
 }
 
-.app-shell[data-connection-strip][data-inspector='sheet'] :is(.inspector-column, .inspector-resize),
+.app-shell[data-connection-strip][data-inspector='sheet'] .inspector-column,
 .app-shell[data-connection-strip] .inspector-column[data-leaving] {
   bottom: calc(var(--sp-8) + var(--workbench-connection-height));
 }
+.app-shell[data-connection-strip][data-inspector='sheet'] .inspector-resize {
+  bottom: calc(var(--sp-8) + var(--workbench-connection-height) + var(--layer-radius));
+}
 
-.app-shell[data-connection-strip][data-inspector='sheet'][data-terminal-dock] :is(.inspector-column, .inspector-resize),
+.app-shell[data-connection-strip][data-inspector='sheet'][data-terminal-dock] .inspector-column,
 .app-shell[data-connection-strip][data-terminal-dock] .inspector-column[data-leaving] {
   bottom: calc(var(--sp-8) + var(--dock-height) + var(--workbench-connection-height));
+}
+.app-shell[data-connection-strip][data-inspector='sheet'][data-terminal-dock] .inspector-resize {
+  bottom: calc(var(--sp-8) + var(--dock-height) + var(--workbench-connection-height) + var(--layer-radius));
 }
 
 @media (max-width: 1023.98px), (pointer: coarse) {
