@@ -5,17 +5,10 @@
     grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--sp-8);
     padding: var(--sp-12);
-    margin-block-end: var(--sp-24);
     border: 1px solid var(--line);
     border-radius: var(--r-16);
     background: var(--raised);
     box-shadow: var(--sh-1);
-  }
-  :is(section, .space-list, .agent-follow, .agent-chat-return) + .agent-overview-draft {
-    margin-block-start: var(--sp-16);
-  }
-  .agent-chat-return {
-    margin-block-start: var(--sp-8);
   }
   .agent-chat-return .agent-follow-open {
     width: 100%;
@@ -33,7 +26,6 @@
     display: none;
   }
   .agents-home-compact .agent-chat-return {
-    margin-inline: var(--sp-12);
     border-block: 1px solid var(--line);
   }
   .agent-follow {
@@ -42,7 +34,6 @@
     justify-content: space-between;
     gap: var(--sp-8);
     min-height: max(44px, var(--touch));
-    margin-block-start: var(--sp-8);
     font-size: var(--fs-ui);
     color: var(--ink-2);
   }
@@ -113,7 +104,6 @@
     font-size: var(--fs-ui);
   }
   .agents-home-compact .agent-follow {
-    margin-inline: var(--sp-12);
     padding-block: var(--sp-4);
     gap: var(--sp-4);
     border-block: 1px solid var(--line);
@@ -274,8 +264,6 @@
     text-overflow: ellipsis;
   }
   .agents-home-compact .agent-overview-draft {
-    margin-inline: var(--sp-12);
-    margin-block-end: var(--sp-12);
     padding: var(--sp-8);
     gap: var(--sp-4);
   }
@@ -599,10 +587,6 @@
       row-gap: var(--sp-4);
     }
   }
-  .agents-home-compact .agent-update-section {
-    margin-inline: var(--sp-12);
-    margin-block-start: var(--sp-12);
-  }
   .agent-roster-heading {
     display: flex;
     gap: var(--sp-4) var(--sp-8);
@@ -638,45 +622,6 @@
     color: var(--muted);
     font-weight: 400;
   }
-  .agent-overview-main {
-    min-width: 0;
-  }
-  .agents-home-roster[data-focused] .agents-roster-cards {
-    border: 1px solid var(--line);
-    border-radius: var(--r-16);
-    background: var(--raised);
-    padding: var(--sp-4) var(--sp-8);
-    box-shadow: var(--sh-1);
-  }
-  .agents-home-roster[data-focused] .agent-overview-card[data-resume] .agent-overview-card-name {
-    font-size: var(--fs-ui);
-    font-weight: 500;
-    color: var(--ink-2);
-  }
-  .agents-home-roster[data-focused] .agent-overview-card[data-resume] .agent-overview-card-duty {
-    font-size: var(--fs-work-section);
-    line-height: var(--lh-work-section);
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .agents-home-roster[data-focused] .agent-overview-card-name {
-    font-size: var(--fs-prose);
-    line-height: var(--lh-prose);
-  }
-  .agents-home-roster[data-focused] .agent-overview-card-duty {
-    font-size: var(--fs-ui);
-    line-height: var(--lh-ui);
-    color: var(--ink-2);
-  }
-  .agent-overview-byline {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-10);
-    min-width: 0;
-  }
-  .agent-overview-time {
-    flex-shrink: 0;
-  }
   .space-list[data-page] .agent-row[data-resume]:only-child {
     margin-inline: var(--sp-12);
     border-radius: var(--r-16);
@@ -707,45 +652,9 @@
     inset-inline-end: 0;
     box-shadow: 0 0 0 2px var(--raised);
   }
-  .agent-overview-reply {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    max-width: 46em;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-    color: var(--ink-2);
-    line-height: var(--lh-ui);
-  }
-  .agent-overview-reply > span:first-child {
-    color: var(--muted);
-  }
-  .agents-home-roster[data-focused] .agent-overview-card[data-resume] .agent-overview-reply {
-    font-size: var(--fs-prose);
-    line-height: var(--lh-prose);
-    color: var(--ink);
-    font-weight: 500;
-  }
-  .agents-home-roster[data-focused] .agent-overview-card[data-resume] .agent-overview-reply + .agent-overview-card-duty {
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption-para);
-    color: var(--muted);
-    font-weight: 400;
-  }
-  .agents-home-roster[data-focused] .agent-overview-card-info {
-    gap: var(--sp-4);
-  }
   /* Enlarge the dot matrix on small, already labelled tiles without changing the plate or avatar preference. */
   :is(.agent-overview-chat, .unified-im-avatar-wrap) .agent-avatar:not([data-picture]) .agent-matrix-stage {
     scale: 1.1;
-  }
-  .agent-overview-chat:has(.agent-overview-reply) > .agent-avatar {
-    align-self: start;
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .agents-home-roster[data-focused] .agent-overview-card:not(:hover, :focus-within) > .ui-icon-button {
-      opacity: 0;
-    }
   }
   .agents-roster-cards:empty {
     display: none;
@@ -761,32 +670,25 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: var(--sp-8);
-    padding-block: var(--sp-4);
+    gap: var(--sp-4);
   }
   .agent-overview-card + .agent-overview-card {
     border-block-start: 1px solid var(--line);
   }
-  .agent-overview-card > .ui-button {
-    min-height: max(36px, var(--touch));
-    min-width: max(44px, var(--touch));
-    padding-inline: var(--sp-12);
-    font-size: var(--fs-ui);
-  }
   .agent-overview-chat {
     display: flex;
     align-items: center;
-    gap: var(--sp-12);
+    gap: var(--sp-8);
     background: transparent;
     border: 0;
-    border-radius: var(--r-12);
-    padding: var(--sp-10) var(--sp-8);
+    border-radius: var(--r-8);
+    padding: var(--sp-8);
     color: var(--ink);
     font-size: var(--fs-ui);
     line-height: var(--lh-ui);
     text-align: start;
-    width: 100%;
-    min-height: max(52px, var(--touch));
+    min-width: 0;
+    min-height: max(40px, var(--touch));
     cursor: pointer;
   }
   @media (hover: hover) {
@@ -801,57 +703,49 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  .agent-overview-card-info {
-    display: grid;
-    flex: 1;
-    min-width: 0;
-    gap: var(--sp-2);
-  }
+  /* One line per Agent: what it last said gives way first, then its computer, its name last. */
   .agent-overview-card-name,
-  .agent-overview-card-duty {
+  .agent-overview-topic,
+  .agent-overview-chat > .agents-home-computer-chip {
+    display: block;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .agent-overview-card-name {
+    flex: 0 1 auto;
+    max-width: 45%;
     font-weight: 600;
   }
-  .agent-overview-card-duty,
+  .agent-overview-chat > .agents-home-computer-chip {
+    flex: 0 1 auto;
+    max-width: 25%;
+  }
+  .agent-overview-topic {
+    flex: 1 1 0;
+  }
+  .agent-overview-topic,
   .agent-overview-time,
   .agent-roster-empty {
     color: var(--muted);
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
   }
+  .agent-overview-time {
+    flex-shrink: 0;
+  }
   .agent-overview-link {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-4);
     color: var(--ink-2);
+    font-size: var(--fs-caption);
     font-weight: 500;
     flex-shrink: 0;
   }
-  .agents-home-roster[data-focused] .agent-overview-link {
-    padding: var(--sp-6) var(--sp-12);
-    border: 1px solid var(--line);
-    border-radius: var(--r-8);
-    color: var(--ink);
-    background: var(--raised);
-    font-weight: 500;
-    box-shadow: var(--sh-1);
-  }
-  .agents-home-roster[data-focused] .agent-overview-link[data-draft] {
-    background: var(--selected);
-    border-color: transparent;
-    box-shadow: none;
-  }
   .agent-roster-empty {
     margin: var(--sp-12) auto;
-  }
-  @media (max-width: 959px) {
-    .agent-overview-chat {
-      gap: var(--sp-8);
-    }
   }
   .agents-home-waiting .agent-request-row > .agents-home-link {
     color: var(--ink);

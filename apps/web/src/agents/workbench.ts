@@ -1,6 +1,7 @@
 import type { AppSnapshot, AutomationSummary, HandoffSummary, MemoryProposal, TaskSummary, TeamSummary } from '@latch-code/protocol'
 import { waitsOnYou } from '../sessions.ts'
 import { composerGate } from '../core/permissions.ts'
+import { listedAgentMap, mutedAgentFailure } from '../core/projection.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { teamOpen } from '../teams/model.ts'
 import { agentIndex, isLive, newestCodeFirst, type AgentCodeSession, type TeamDecision } from './agentIndex.ts'
@@ -83,7 +84,10 @@ export type { AgentCodeSession, TeamDecision } from './agentIndex.ts'
 type WorkSnapshot = Pick<AppSnapshot, 'device' | 'tasks' | 'handoffs' | 'teams'> & Partial<Pick<AppSnapshot, 'approvals'>>
 type TeamSnapshot = Omit<WorkSnapshot, 'device'> & Partial<Pick<AppSnapshot, 'device'>>
 type WorkbenchSnapshot = TeamSnapshot
-  & Pick<AppSnapshot, 'automations' | 'agentChats' | 'agentProposals' | 'agentReach' | 'sourceReplyAttention' | 'catalog'>
+  & Pick<
+    AppSnapshot,
+    'automations' | 'agentChats' | 'agentProposals' | 'agentReach' | 'sourceReplyAttention' | 'catalog' | 'customAgents' | 'generalAgent'
+  >
 
 const NO_ACTIVE_CODE: readonly AgentCodeSession[] = []
 
@@ -139,8 +143,6 @@ export interface AgentWorkbenchData {
   replyDrafts: NonNullable<AppSnapshot['sourceReplyAttention']>
   /** Outside requests held for the owner because their sender is not on this Agent's list (「谁能找它」): a count only. */
   heldRequests: number
-  /** Total items currently needing user attention for this Agent. */
-  needsYouCount: number
   /** Running topics of this Agent. */
   runningSessions: TaskSummary[]
   /** Delegated Code handoffs currently starting or running. */
@@ -189,8 +191,9 @@ function classifyHandoff(
 }
 
 /**
- * Pure Host-snapshot projection for one Agent's Home workbench.
- * Every active topic and delegated handoff of `owner` is partitioned cleanly with zero duplication.
+ * Pure Host-snapshot projection for one Agent's Home workbench: the rows of its page.
+ * Every active topic and delegated handoff of `owner` is partitioned cleanly with zero duplication. How many of them
+ * need the person is not counted here: the one 「需要你」 list (`needsYouOf`) has that number for every surface.
  */
 export function agentWorkbenchData(
   snapshot: WorkbenchSnapshot,
@@ -201,8 +204,10 @@ export function agentWorkbenchData(
   const ownOpen = index.topics.get(owner) ?? []
   const attentionSessions: TaskSummary[] = []
   const runningSessions: TaskSummary[] = []
+  const agents = listedAgentMap(snapshot)
   for (const task of ownOpen) {
     if (stopping.has(task.id) && isLive(task)) runningSessions.push(task)
+    else if (mutedAgentFailure(task, agents)) continue
     else if (task.board?.group === 'attention' || waitsOnYou(task)) attentionSessions.push(task)
     else if (task.board?.group === 'running' || isLive(task)) runningSessions.push(task)
   }
@@ -237,15 +242,6 @@ export function agentWorkbenchData(
   const pendingProposals = snapshot.agentProposals?.[owner]?.pending ?? 0
   const replyDrafts = index.replies.get(owner) ?? []
   const heldRequests = reachState(snapshot, owner)?.held ?? 0
-  const needsYouCount =
-    replyDrafts.length
-    + attentionSessions.length
-    + attentionMembers.length
-    + attentionDelegated.length
-    + readyDeliveries.length
-    + pendingProposals
-    + heldRequests
-
   return {
     attentionSessions,
     attentionMembers,
@@ -254,7 +250,6 @@ export function agentWorkbenchData(
     pendingProposals,
     replyDrafts,
     heldRequests,
-    needsYouCount,
     runningSessions,
     runningDelegated,
     waitingReturn,
@@ -278,9 +273,4 @@ export function moreAttention(
     missed: data.missedSchedules.length,
     unverified: (outside ?? []).reduce((sum, group) => sum + group.unknownCount, 0),
   }
-}
-
-/** Number of waiting items across an Agent's chat, topics, delegated Code handoffs, delivery drafts, and proposals. */
-export function agentNeedsYouCount(snapshot: WorkbenchSnapshot, owner: string, stopping: ReadonlySet<string> = new Set()): number {
-  return agentWorkbenchData(snapshot, owner, stopping).needsYouCount
 }

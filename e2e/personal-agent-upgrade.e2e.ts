@@ -22,7 +22,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openProfileSchedules, reachable, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openHomeMore, openProfileSchedules, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 import { visualContext, VISUAL_TIME, type VisualViewport } from './helpers/visual.ts'
 
@@ -317,6 +317,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
     })
     await overview.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
     await overview.getByRole('button', { name: '总览', exact: true }).first().click()
+    await openHomeMore(overview.locator('.agents-home'))
     const dailyRow = overview.locator('.agent-chat-return')
     const showReport = dailyRow.getByRole('button', { name: /核对结果/u })
     const report = dailyRow.getByRole('group', { name: '交回的结果', exact: true })

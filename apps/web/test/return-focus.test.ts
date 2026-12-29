@@ -77,3 +77,28 @@ it('focuses only the active computer’s available Agent overview draft and pres
   expect(local.value).toBe('未完成的草稿')
   expect([local.selectionStart, local.selectionEnd]).toEqual([1, 3])
 })
+
+it('opens the fold the overview draft waits in before it takes the focus', () => {
+  const frame = document.body.appendChild(document.createElement('div'))
+  frame.className = 'app-shell'
+  frame.innerHTML =
+    '<section class="agents-page" data-view="home"><div><div><textarea data-agent-overview-draft></textarea></div></div></section>'
+  const field = frame.querySelector('textarea')!
+  const fold = field.parentElement!
+  const box = fold.parentElement!
+  fold.setAttribute('hidden', 'until-found')
+  // Inside the shut fold nothing is visible; the box around it says whether the page is.
+  field.checkVisibility = () => false
+  box.checkVisibility = () => false
+  let asked = 0
+  fold.addEventListener('beforematch', () => {
+    asked++
+    fold.removeAttribute('hidden')
+  })
+  expect(focusOverviewDraft(frame)).toBe(false)
+  expect(asked).toBe(0)
+  box.checkVisibility = () => true
+  expect(focusOverviewDraft(frame)).toBe(true)
+  expect(asked).toBe(1)
+  expect(document.activeElement).toBe(field)
+})

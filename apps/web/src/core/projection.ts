@@ -757,6 +757,19 @@ export function retiredAgentChat(task: TaskSummary, agents: { has(id: string): b
   return !!owner && !agents.has(owner)
 }
 
+/**
+ * A failed conversation of an Agent whose failure notices the person switched off: it keeps its mark in the lists and asks
+ * for nothing. A card stays, because the board's column is the Host's.
+ */
+export function mutedAgentFailure(
+  task: TaskSummary,
+  agents: { get(id: string): Pick<CustomAgentSummary, 'notifications'> | undefined } | undefined,
+): boolean {
+  if (task.board?.card || task.board?.reason !== 'failed') return false
+  const owner = task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
+  return owner !== undefined && agents?.get(owner)?.notifications?.failed === false
+}
+
 function omitRecordKey<T>(record: Record<string, T> | undefined, key: string): Record<string, T> | undefined {
   if (!record || !(key in record)) return record
   const next = { ...record }

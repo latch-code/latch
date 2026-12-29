@@ -294,7 +294,7 @@ export async function openEntry(page: Page, name: string): Promise<void> {
 export const sidebarPlace = (page: Page, name: '插件市场' | '定时任务'): Locator =>
   page.locator('#session-navigation').getByRole('button', { name, exact: true }).filter({ visible: true })
 
-/** Opens 「更多」 at the end of an Agent's 主页, unless something in it already opened it. */
+/** Opens 「更多」 at the end of an Agent's 主页, or of the overview, unless something in it already opened it. */
 export async function openHomeMore(workbench: Locator): Promise<void> {
   const fold = workbench.locator('[data-group="more"] > .ui-fold-header')
   await fold.waitFor()

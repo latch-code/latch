@@ -1,5 +1,18 @@
 import { useState } from 'react'
-import { Button, Hint, ICON_STROKE, Popover, StatusWord, LockGlyph, ShieldGlyph, WarningGlyph, OfflineGlyph } from '@latch-code/ui'
+import {
+  Button,
+  ButtonLink,
+  ExternalGlyph,
+  Hint,
+  Icon,
+  ICON_STROKE,
+  Popover,
+  StatusWord,
+  LockGlyph,
+  ShieldGlyph,
+  WarningGlyph,
+  OfflineGlyph,
+} from '@latch-code/ui'
 import type { DeviceScope, HarnessInfo, HostCatalog, SessionConfigOption, TaskMode, TaskSummary } from '@latch-code/protocol'
 import { routeService } from '../composer/ModelControl.tsx'
 import { PermissionChip } from '../composer/PermissionChip.tsx'
@@ -11,6 +24,7 @@ import { defineCopy } from '../core/i18n.ts'
 import type { AvatarState } from './avatarFace.ts'
 import { isolationBrief } from './helpers.ts'
 import { ACTIVITY_WORDS } from './model.ts'
+import type { WakeChip } from './wakes.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 
 const COPY = defineCopy(
@@ -172,6 +186,34 @@ export function PermissionNote({
       {open && panel && <PermissionPanel view={panel.view} onChoose={panel.onChoose} />}
       <p className="agent-boundary-detail">{detail}</p>
     </Popover>
+  )
+}
+
+/** What GitHub event started a topic, with the way out to it where the Host's own fields still make up the address. */
+export function WakeSource({ chip, phone = false }: { chip: WakeChip; phone?: boolean }) {
+  const words = (
+    <>
+      <span className="agent-wake-words">{chip.words}</span>
+      <span className="agent-wake-thing">{chip.thing}</span>
+    </>
+  )
+  return chip.href ? (
+    <ButtonLink
+      variant="ghost"
+      size="sm"
+      className="agent-wake-chip"
+      href={chip.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={chip.open}
+      aria-label={chip.open}>
+      {words}
+      <Icon icon={ExternalGlyph} size={phone ? 16 : 12} />
+    </ButtonLink>
+  ) : (
+    <span className="agent-wake-chip" title={chip.line}>
+      {words}
+    </span>
   )
 }
 

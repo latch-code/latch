@@ -13,7 +13,8 @@ import { isWriteId, useRetainedAgentWrites, type RetainedWritePolicy } from './u
 
 const COPY = defineCopy(
   {
-    noChat: '先和它说一句话。有了主对话，任务结果才有地方交回。',
+    confirming: '正在确认它的主对话，请稍后再派。',
+    carrying: '它刚换了运行方式。先和它说一句话接上之前的对话，再派活。',
     unavailable: '这位 Agent 现在不可用。',
     closed: '当前主对话不能接收新任务，请先处理对话里的提示。',
     tooLong: '任务太长，请精简到 8 KB 以内（约 2700 个汉字）。',
@@ -21,7 +22,8 @@ const COPY = defineCopy(
     secret: '验收要求里可能含有凭据，请移除后再派。',
   },
   {
-    noChat: 'Send it a message first. Results need its chat to come back to.',
+    confirming: 'Its chat is still being confirmed. Try again shortly.',
+    carrying: 'It just moved to another Harness. Send it a message to pick up the earlier chat, then start tasks.',
     unavailable: 'This Agent is unavailable now.',
     closed: 'Its chat can’t take new tasks. Resolve the notice there first.',
     tooLong: 'The task is too long. Keep it under 8 KB.',
@@ -57,7 +59,9 @@ export function directDispatch(shell: DispatchShell, owner: string): { reason?: 
   if (offline) return { reason: offline }
   if (!agent.available) return { reason: agent.unavailableReason ?? COPY.unavailable }
   const chat = personalChat(snapshot, owner)
-  if (chat?.state !== 'ready') return { reason: COPY.noChat }
+  if (!chat || chat.state === 'starting') return { reason: COPY.confirming }
+  // Nobody has talked with it yet: the Host opens its chat with the task, and the result comes back there.
+  if (chat.state === 'empty') return chat.carryContextFrom ? { reason: COPY.carrying } : {}
   const task = agentIndex(snapshot).tasks.get(chat.sessionId)
   // A reply under way is no reason to wait: the task starts beside it, and its result comes back after it.
   if (!task || task.archived || composerGate({ summary: task, access }).kind !== 'open') return { reason: COPY.closed }

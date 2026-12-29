@@ -2821,6 +2821,10 @@ describe('the computers preload', () => {
     tell('not a host', start)
     for (const bad of [null, '/link/', { kind: 'url' }]) tell(HOST_B, bad)
     expect(went).not.toHaveBeenCalled()
+    // The menu bar opens 「需要你」 on this Mac's page, with nothing chosen in it.
+    tell(HOST_A, { kind: 'inbox', key: '["x","session","y"]' })
+    expect(went.mock.calls).toEqual([[HOST_A, { kind: 'inbox' }]])
+    went.mockClear()
     stop()
     expect(listeners.has(channel)).toBe(false)
   })

@@ -22,13 +22,13 @@ import {
 import { currentShell, lightsStyle, useTrafficLights } from '../core/shell.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
 import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
-import { waitingCount } from '../sessions.ts'
 import { BrandMark } from '../components/ui.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { ShellNewAgent, SpaceButtons, shellSpaces, WORK_NAV } from './SpaceNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { hostNow } from '../core/hostClock.ts'
+import { needsYouCount } from '../core/needsYou.ts'
 import { projectItemOf } from './projectCards.ts'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
@@ -82,12 +82,10 @@ const COPY = defineCopy(
 export function TitleBar({
   shell,
   draftSummary,
-  boardWaiting,
   onOpenCloudHandoff,
 }: {
   shell: ShellState
   draftSummary?: ReactNode
-  boardWaiting: number
   onOpenCloudHandoff?: () => void
 }) {
   useShortcutBindings()
@@ -103,16 +101,17 @@ export function TitleBar({
     startNew,
     goEntry,
     snapshot,
-    openApprovals,
+    needsYou,
+    needsYouHere,
     setTitleSlot,
   } = shell
   const registry = useHostRegistry()
   const spaces = shellSpaces(shell)
   const desktop = currentShell()
   const lights = useTrafficLights()
-  const approvals = waitingCount(snapshot)
+  const waiting = needsYou.length
   // The button shows only while something waits, so its count is told the value it rose from.
-  const approvalsBefore = useLivePrevious(approvals)
+  const waitingBefore = useLivePrevious(waiting)
   const sessions = route.entry === 'sessions'
   const embedded = shell.layer
   const board = shell.board && !embedded
@@ -172,7 +171,7 @@ export function TitleBar({
       data-lights={lights && !embedded ? '' : undefined}
       style={embedded ? undefined : lightsStyle(desktop)}
       data-shut={shut ? '' : undefined}
-      data-waiting={!board && !frameOnly && approvals > 0 ? '' : undefined}
+      data-waiting={!board && !frameOnly && waiting > 0 ? '' : undefined}
       data-spaces={offers && placed ? '' : undefined}>
       {(!embedded || shut) && (
         <div className="titlebar-lead">
@@ -201,7 +200,7 @@ export function TitleBar({
                 className="shell-view-switch"
                 icons
                 value={shell.preferences.workView}
-                waiting={boardWaiting}
+                waiting={needsYouCount(needsYouHere, { board: true }) > 0}
                 onView={shell.showView}
               />
             </div>
@@ -256,12 +255,12 @@ export function TitleBar({
                   }}
                 />
               )}
-              {approvals > 0 && (
+              {waiting > 0 && (
                 <IconButton
-                  label={COPY.waiting(approvals)}
+                  label={COPY.waiting(waiting)}
                   icon={InboxGlyph}
-                  badge={<Count tone="warn" value={approvals} from={approvalsBefore} />}
-                  onClick={openApprovals}
+                  badge={<Count tone="warn" value={waiting} from={waitingBefore} />}
+                  onClick={() => shell.visitInbox()}
                 />
               )}
             </div>

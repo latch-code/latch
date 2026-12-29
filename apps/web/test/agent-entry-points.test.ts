@@ -39,6 +39,7 @@ const computers = (...list: unknown[]) => ({ computers: list }) as unknown as Sh
 
 const shell = (extra: Record<string, unknown> = {}): ShellState =>
   ({
+    needsYouHere: [],
     snapshot: {
       tasks: [chat('m1', 'man'), chat('r1', 'rev')],
       approvals: [],

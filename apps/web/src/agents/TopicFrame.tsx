@@ -1,18 +1,7 @@
 import { useEffect, useMemo, type ReactNode } from 'react'
-import {
-  Button,
-  ButtonLink,
-  Count,
-  ExternalGlyph,
-  Icon,
-  IconButton,
-  MessageGlyph,
-  OverviewGlyph,
-  SegmentedControl,
-  StatusWord,
-} from '@latch-code/ui'
-import { BookOpen } from 'lucide-react'
+import { Button, Count, IconButton, MessageGlyph, OverviewGlyph, SegmentedControl, StatusWord } from '@latch-code/ui'
 import { canReviewSessions } from './collaboration/evidence.ts'
+import { needsYouCount } from '../core/needsYou.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -24,12 +13,11 @@ import { AgentFrame } from './AgentFrame.tsx'
 import { personalChat } from './chat.ts'
 import { draftPermission, permissionView } from '../composer/permission.ts'
 import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, readsAgents, sessionAgent } from './model.ts'
-import { ActivityWord, IsolationNote, PermissionNote, Unavailable } from './parts.tsx'
+import { ActivityWord, IsolationNote, PermissionNote, Unavailable, WakeSource } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { agentNeedsYouCount } from './workbench.ts'
 import { reachesHost, unreachableWords } from './connection.ts'
 import { wakeChip } from './wakes.ts'
 
@@ -39,7 +27,8 @@ const COPY = defineCopy(
     viewOnly: '这台设备只能查看',
     afterTurn: '这一轮结束后可用',
     confirmingOptions: '正在确认对话选项',
-    evidence: '查看本次依据',
+    inProfile: (facts: string) => `资料里还有：${facts}`,
+    evidence: '本次依据',
     viewSwitch: '视图切换',
     chatTab: '对话',
     homeTab: '主页',
@@ -49,7 +38,8 @@ const COPY = defineCopy(
     viewOnly: 'This device is read only',
     afterTurn: 'Available after this turn',
     confirmingOptions: 'Confirming chat options',
-    evidence: 'Show sources for this turn',
+    inProfile: (facts: string) => `Also in the profile: ${facts}`,
+    evidence: 'Sources',
     viewSwitch: 'Switch view',
     chatTab: 'Chat',
     homeTab: 'Home',
@@ -189,10 +179,7 @@ export function TopicFrame({
   ) : topicPanel ? (
     <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
   ) : null
-  const needsYou = useMemo(
-    () => (canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0),
-    [canReadProfile, snapshot, owner, shell.stopping],
-  )
+  const needsYou = canReadProfile ? needsYouCount(shell.needsYouHere, { agent: owner }) : 0
   const external = current !== null && viewMode === 'chat' && shell.external?.bySession.has(current)
   const activeTab: AgentPageTab =
     viewMode === 'chat'
@@ -200,51 +187,42 @@ export function TopicFrame({
       : !found?.workComputer && shell.route.entry === 'agents' && agentPageTab(shell.route.myAgent) === 'tasks'
         ? 'tasks'
         : 'home'
-  const evidenceOpen = shell.profileShown?.section === 'evidence'
-  // A topic GitHub started says so beside its title, with the way out to what woke it.
+  // Nobody pressed for a topic an event started, so at rest that is the header's word where there is room for one beside
+  // the title (a phone has a single line). Its link is in the profile, or here for an Agent that has none any more.
   const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
-  const wakeSource = woken?.href ? (
-    <ButtonLink
-      variant="ghost"
-      size="sm"
-      className="agent-wake-chip"
-      href={woken.href}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={woken.open}
-      aria-label={woken.open}>
-      <span className="agent-wake-words">{woken.words}</span>
-      <span className="agent-wake-thing">{woken.thing}</span>
-      <Icon icon={ExternalGlyph} size={phone ? 16 : 12} />
-    </ButtonLink>
-  ) : woken ? (
-    <span className="agent-wake-chip" title={woken.line}>
-      <span className="agent-wake-words">{woken.words}</span>
-      <span className="agent-wake-thing">{woken.thing}</span>
-    </span>
-  ) : null
+  const orphanSource = woken && !canReadProfile ? <WakeSource chip={woken} phone={phone} /> : null
+  const started = woken && !orphanSource && !phone && !unavailable ? <StatusWord tone="neutral">{woken.words}</StatusWord> : undefined
+  // Quiet facts of the conversation are one press away in the profile, and the way in says which there are. What a person
+  // set for the Agent (its schedules, how far it dispatches) is not one of them: that is said where it is chosen.
+  const inProfile = canReadProfile
+    ? [
+        woken?.line,
+        viewMode === 'chat' && current !== null && !external && !found?.workComputer && canReviewSessions(snapshot) && COPY.evidence,
+      ].filter(Boolean)
+    : []
   return (
     <AgentFrame
       name={name}
       duty={found ? dutyLine(found) : undefined}
       avatar={found?.avatar ?? 'unknown'}
       state={frozen !== null && (state === 'running' || state === 'waiting') ? 'idle' : state}
-      word={word}
+      word={word ?? started}
       unavailable={unavailable}
       note={
-        phone && wakeSource ? (
+        phone && orphanSource ? (
           <>
             {permission}
-            {wakeSource}
+            {orphanSource}
           </>
         ) : (
           permission
         )
       }
+      about={inProfile.length ? COPY.inProfile(inProfile.join(' · ')) : undefined}
       topic={external ? undefined : title}
       phone={phone}
-      profileOpen={shell.profileShown !== null && !evidenceOpen}
-      onProfile={canReadProfile ? () => (evidenceOpen ? shell.openProfile(owner) : shell.toggleProfile(owner)) : undefined}
+      profileOpen={shell.profileShown !== null}
+      onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
       actions={
         <>
           {external && canReadProfile && !phone && (
@@ -273,16 +251,6 @@ export function TopicFrame({
               }}
             />
           )}
-          {canReadProfile && !phone && !external && viewMode === 'chat' && !found?.workComputer && canReviewSessions(snapshot) && (
-            <IconButton
-              icon={BookOpen}
-              size="sm"
-              label={COPY.evidence}
-              data-agent-evidence=""
-              pressed={evidenceOpen}
-              onClick={() => (evidenceOpen ? shell.closeProfile() : shell.openProfile(owner, 'evidence'))}
-            />
-          )}
           {canReadProfile && phone && (
             <span className="agent-view-toggle-phone" data-attention={needsYou > 0 && viewMode === 'chat' ? '' : undefined}>
               <IconButton
@@ -293,7 +261,7 @@ export function TopicFrame({
               />
             </span>
           )}
-          {!phone && wakeSource}
+          {!phone && orphanSource}
           {actions}
         </>
       }

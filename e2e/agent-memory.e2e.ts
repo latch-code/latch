@@ -613,7 +613,12 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     const recent = page.getByRole('region', { name: '最近的技能', exact: true })
     const update = recent.locator('button[data-skill-update]')
     const fromOverview = recent.getByRole('button', { name: '起草改进请求', exact: true })
-    await overview.click()
+    // The skills are in the overview's 「更多」, which reads them once it is open.
+    const openOverview = async () => {
+      await overview.click()
+      await openHomeMore(page.locator('.agents-home'))
+    }
+    await openOverview()
     await expect.poll(() => update.innerText()).toContain('新版首次采用还没有评价')
     expect(await update.innerText()).toContain('查看首次采用')
     expect(await update.innerText()).not.toMatch(/百分点|一次通过率/u)
@@ -677,6 +682,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
           .getByRole('button', { name: 'Agent 与聊天室', exact: true })
           .click()
         if (width === 768) await view.getByRole('dialog', { name: '会话导航' }).getByRole('button', { name: '总览', exact: true }).click()
+        await openHomeMore(view.locator('.agents-home'))
         const boundary = view.getByRole('region', { name: '最近的技能' }).locator('[data-skill-update]')
         await boundary.getByText('上版末次 · 返工后通过 → 新版首次 · 一次通过', { exact: true }).waitFor()
         const summaryText = await boundary.innerText()
@@ -869,7 +875,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await editor.fill(original)
     await expect.poll(() => promptValue(editor)).toBe(original)
     reads.length = 0
-    await overview.click()
+    await openOverview()
     const summary = await update.innerText()
     expect(await fromOverview.count()).toBe(0)
     for (const text of [skill.name, 'V3', '采用 4 次', '一次通过 1 / 3', '返工后通过 2 次', '核对返工记录']) expect(summary).toContain(text)
@@ -912,7 +918,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
         ownSkills: [{ ...current.histories[0].current.skill, content: '先汇总发布范围，再比对耗时变化。' }],
       },
     })
-    await overview.click()
+    await openOverview()
     await expect.poll(() => update.innerText()).toContain('这一版还没用过')
     expect(await update.innerText()).toContain('V4')
     expect(await update.innerText()).not.toContain('一次通过')
@@ -937,7 +943,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await captureLearning('skills-outcomes', stats, check)
     await check.click()
     await page.locator('.transcript [data-search-target]').getByText('核对支付模块的报告', { exact: true }).waitFor()
-    await overview.click()
+    await openOverview()
     await expect.poll(() => update.innerText()).toContain('较上版下降 60 个百分点')
     for (const text of ['对照上版', '一次通过 0 / 3', '返工后通过 2 次', '未通过 1 次']) expect(await update.innerText()).toContain(text)
     expect(await update.innerText()).not.toContain('遗漏支付模块的失败用例')
@@ -973,7 +979,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     expect(await messages()).toBe(beforeImprove)
     expect(reads.filter(item => item === 'history')).toHaveLength(histories)
     await editor.fill('')
-    await overview.click()
+    await openOverview()
     await fromOverview.waitFor()
     const leaveOverview = async () => {
       await place(page, 'Code').click()
@@ -1000,7 +1006,7 @@ it('shows how a personal skill was learned, used and rated across versions, and 
     await rateLatest(4, 'passed')
     expect(reads.filter(item => item !== 'references')).toEqual([])
     await place(page, '我的 Agent').click()
-    await overview.click()
+    await openOverview()
     await expect.poll(() => update.innerText()).toContain('一次通过 1 / 4')
     expect(await page.locator('.agents-home [data-agent-overview-draft]').count()).toBe(1)
     expect(await update.innerText()).toContain('下降 35 个百分点')

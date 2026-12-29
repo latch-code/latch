@@ -1572,26 +1572,6 @@ button.overview-agent-line:hover {
     max-width: min(220px, 40cqi);
   }
 }
-@container agent-topbar (max-width: 720px) {
-  .agent-frame:not([data-phone]):has(.agent-wake-chip) {
-    flex-wrap: wrap;
-    row-gap: var(--sp-6);
-    padding-block: var(--sp-6);
-  }
-  .agent-frame:not([data-phone]):has(.agent-wake-chip) .agent-frame-who {
-    max-width: 100%;
-  }
-  .agent-frame:not([data-phone]):has(.agent-wake-chip) .agent-frame-actions {
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-    max-width: 100%;
-    margin-inline-start: 0;
-  }
-  .workspace .topbar.topbar-frame:not([data-phone]) .topbar-title:has(.agent-wake-chip) + .topbar-actions {
-    align-self: flex-start;
-    margin-top: var(--sp-12);
-  }
-}
 @container agent-topbar (max-width: 580px) {
   .agent-frame:not([data-phone]) {
     flex-wrap: wrap;

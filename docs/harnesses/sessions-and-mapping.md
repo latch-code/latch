@@ -98,7 +98,7 @@ ACP Agent 声明 `_meta.steering = { supported: true }` 时，运行中经 `_ses
 
 ## 团队的带队会话
 
-ACP 与内置驱动均声明 `teamLeadWait`（[团队与交接](../architecture/agents-and-teams.md#团队与交接)）：带队会话首条消息可仅落盘并保持空闲等待，待成员结果交回首次真正起轮时才把首条总任务与附件冠于提示开头（清空上下文轮次除外）；名单起草与成员首轮分工说明仅通过执行侧 `turnGuide` 注入模型，不写入公开用户消息（原生斜杠命令轮次不附）。
+ACP 与内置驱动均声明 `teamLeadWait`（[团队与交接](../architecture/agents-and-teams.md#团队与交接)）：带队会话首条消息可仅落盘并保持空闲等待，待成员结果交回首次真正起轮时才把首条总任务与附件冠于提示开头（清空上下文轮次除外）；我的 Agent 由派活建立的主对话同样如此，冠上的说明当时向 Host 询问（`PromptOptions.waitingTask`），不落盘；名单起草与成员首轮分工说明仅通过执行侧 `turnGuide` 注入模型，不写入公开用户消息（原生斜杠命令轮次不附）。
 
 ## 子 Agent
 

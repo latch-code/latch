@@ -12,7 +12,8 @@ import type { RowStatus } from '../src/sessions.ts'
 import { projectTreeOf, type ProjectCoordinatorSummary, type WorkItemSummary } from '@latch-code/protocol'
 import { snapshot } from './collaboration-snapshot.ts'
 import { projectSources, projectAttention, projectTaskIndex } from '../src/core/projectNavigation.ts'
-import { inboxOf } from '../src/core/inbox.ts'
+import { needsYouIn } from '../src/core/needsYou.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { placeWaits } from '../src/shell/spaces.ts'
 
 afterEach(() => {
@@ -69,21 +70,22 @@ describe('project navigation', () => {
   it('retains action priority and stable work numbers across the project, inbox and room lists', () => {
     const state = source()
     const branch = projectTreeOf(projectSources(state)).children.get('p')!
-    expect(projectAttention(branch)).toMatchObject({ home: 3, total: 5, governance: true })
-    const queue = inboxOf([], state, [], new Map())
+    const queue = needsYouOf([], state)
     expect(queue).toHaveLength(5)
+    // The row's number is its part of the one list; the branch only says where a press lands.
+    expect(projectAttention(branch, needsYouIn(queue, { project: 'p' }))).toMatchObject({ home: 3, total: 5, governance: true })
     expect(queue.find(item => item.projectAction?.kind === 'verification')?.notification.sessionTitle).toBe('LT-44 · Inspect response')
-    expect(placeWaits(state, true).agents).toBe(true)
+    expect(placeWaits(queue, true).agents).toBe(true)
     const proposals = project.proposals!.map(row => ({ ...row }))
     branch.coordinator = { ...project, proposals }
     delete branch.coordinator.governancePending
-    expect(projectAttention(branch).itemId).toBe('proposal:new')
+    expect(projectAttention(branch, queue).itemId).toBe('proposal:new')
     proposals.find(row => row.id === 'new')!.state = 'unassigned'
-    expect(projectAttention(branch).itemId).toBe('proposal:read')
+    expect(projectAttention(branch, queue).itemId).toBe('proposal:read')
     proposals.find(row => row.id === 'read')!.state = 'completed'
-    expect(projectAttention(branch).roomId).toBe('r')
+    expect(projectAttention(branch, queue).roomId).toBe('r')
     branch.rooms = []
-    expect(projectAttention(branch).itemId).toBe('item')
+    expect(projectAttention(branch, queue).itemId).toBe('item')
   })
   it('shows dispatched branches for the owning project only and keeps streaming work in place', () => {
     const state = source()
@@ -113,11 +115,11 @@ describe('project navigation', () => {
     ]
     expect(projectTaskIndex(projectSources(state)).size).toBe(0)
     expect(projectTreeOf(projectSources(state)).children.size).toBe(0)
-    expect(inboxOf([], state, [], new Map())).toEqual([])
-    expect(placeWaits(state, true).agents).toBe(false)
+    expect(needsYouOf([], state)).toEqual([])
+    expect(placeWaits(needsYouOf([], state), true).agents).toBe(false)
     state.projectCoordinators = [project]
     state.device.dataScope = 'work'
-    expect(inboxOf([], state, [], new Map())).toEqual([])
+    expect(needsYouOf([], state)).toEqual([])
   })
 })
 
@@ -134,6 +136,16 @@ describe('a folded shelf', () => {
     expect(foldSummary([unread, failed])).toEqual({ mark: 'failed', words: '1 个失败 · 1 个有新内容' })
     expect(foldSummary([unread, running, { kind: 'stopping' }])).toEqual({ mark: 'running', words: '2 个运行中 · 1 个有新内容' })
     expect(foldSummary([unread, { kind: 'ended', word: '已停止', unknown: 0, unread: true }])?.mark).toBe('unread')
+  })
+
+  it('says how many things of 「需要你」 its rows are, and calls a failure that has left it a failure', () => {
+    // Two conversations of one 待办 wait, and a third failure was opened elsewhere.
+    const rows = [true, true, false, false]
+    expect(foldSummary([waiting, failed, failed, running], { rows, count: 1 })).toEqual({
+      mark: 'waiting',
+      words: '1 项需要你 · 1 个失败 · 1 个运行中',
+    })
+    expect(foldSummary([failed, read], { rows: [true, false], count: 1 })).toEqual({ mark: 'failed', words: '1 项需要你' })
   })
 
   it('counts results nobody can vouch for as waiting, and draws nothing for rows at rest', () => {

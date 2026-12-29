@@ -33,6 +33,7 @@ const Current = createContext<
       close: (restoreFocus?: boolean) => void
       over: boolean
       visit: number
+      hold: (open: boolean) => void
     }
   | undefined
 >(undefined)
@@ -68,7 +69,11 @@ export function QuickChatProvider({ shell, children }: { shell: ShellState; chil
     () => (visible ? (listedAgents(snapshot) ?? []).filter(agent => !agent.workComputer && personalChat(snapshot, agent.id)) : []),
     [visible, snapshot.customAgents, snapshot.generalAgent, snapshot.agentChats],
   )
-  const current = seat?.scope === scope && seat.open && visible ? peers.find(a => a.id === seat.owner) : undefined
+  const listed = seat?.scope === scope && seat.open && visible ? peers.find(a => a.id === seat.owner) : undefined
+  // While 派活 has its form up, the chat it stands in keeps the last it was told of its Agent.
+  const [held, setHeld] = useState<CustomAgentSummary>()
+  const hold = useStableCallback((open: boolean) => setHeld(open ? listed : undefined))
+  const current = listed ?? (seat?.scope === scope && seat.open && visible && held?.id === seat.owner ? held : undefined)
   // The Host briefly withholds its roster while committing a first message. Hide the body but keep its seat.
   const removed = !!(snapshot.customAgents && snapshot.agentChats && !current)
   if (seat && (seat.scope !== scope || (seat.open && (!visible || removed)))) setSeat(undefined)
@@ -102,7 +107,7 @@ export function QuickChatProvider({ shell, children }: { shell: ShellState; chil
     <Trigger.Provider value={controls}>
       <Current.Provider
         value={
-          current && seat ? { quick, check, shell, peer: current, peers, pick, close, over: seat.over, visit: seat.visit } : undefined
+          current && seat ? { quick, check, shell, peer: current, peers, pick, close, over: seat.over, visit: seat.visit, hold } : undefined
         }>
         {children}
       </Current.Provider>

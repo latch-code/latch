@@ -248,6 +248,8 @@ export function NewTopic({
   // The start point picked in 新工作树 (HEAD or another one), sent as picked.
   const [worktree, setWorktree] = useState<WorktreeStart | undefined>(undefined)
   const [carrying, setCarrying] = useState(false)
+  // The first task makes the chat while its form still waits for the answer: this input stays until that chat opens.
+  const [dispatching, setDispatching] = useState<'form' | 'opening'>()
   const input = useRef<PromptInput>(null)
   // Where the person is when the Host answers, not when they sent.
   const route = useRef(shell.route)
@@ -304,6 +306,7 @@ export function NewTopic({
     if (
       showing
       || locked
+      || dispatching
       || offline
       || draft
       || attachments.items.length
@@ -313,7 +316,7 @@ export function NewTopic({
     )
       return
     if (newTopicShowing(shell.route, owner)) shell.choose(chat.sessionId)
-  }, [showing, locked, offline, draft, attachments.items.length, shell, chat, owner])
+  }, [showing, locked, dispatching, offline, draft, attachments.items.length, shell, chat, owner])
   // Back online with this Agent's first message unconfirmed: the same request goes once, and the Host answers it from
   // the chat it recorded if it took the first.
   const wasOffline = useRef(offline)
@@ -487,7 +490,7 @@ export function NewTopic({
     onCarry: () => setCarrying(true),
     onProject: chooseProject,
   })
-  const ready = chat?.state === 'ready' && pending === null && !sending ? chat : undefined
+  const ready = chat?.state === 'ready' && pending === null && !sending && !dispatching ? chat : undefined
   const teamEntry = canAutoTeam && chat?.state === 'empty' && (
     <AutoTeamEntry
       draft={draft}
@@ -582,7 +585,6 @@ export function NewTopic({
           sendKey={preferences.sendKey}
           coarse={coarse}
           secondary={
-            // The first message makes the chat a task's result comes back to. Until then it says so.
             !lead
             && directEntry && (
               <DispatchEntry
@@ -591,7 +593,15 @@ export function NewTopic({
                 draft={draft}
                 attached={attachments.items.length > 0}
                 reason={directEntry.reason}
-                onStarted={used => setDraft(previous => (previous === used ? '' : previous))}
+                onOpen={open => setDispatching(last => (open ? 'form' : last === 'form' ? undefined : last))}
+                onStarted={(used, sessionId) => {
+                  setDraft(previous => (previous === used ? '' : previous))
+                  setDispatching('opening')
+                  void shell.refresh().finally(() => {
+                    opened(sessionId)
+                    if (mounted.current) setDispatching(undefined)
+                  })
+                }}
               />
             )
           }

@@ -19,6 +19,12 @@ const BANNED_ENGLISH_PHRASES = [
   'group chat',
 ] as const
 
+/** Banned where they stand alone: with a Latin word before it, `Code` ends a tool's own name (「某某 Code 会话」). */
+const BANNED_PATTERNS = [
+  // 代码会话 is the one name of a session that works on code. The place is still named Code.
+  { word: 'Code 会话', pattern: /(?<![A-Za-z] ?)Code ?会话/u },
+] as const
+
 export const BANNED_WORDS = [
   '引擎',
   '例行',
@@ -149,6 +155,7 @@ export function scanGlossary(path: string, source: string, allowances: readonly 
   return readableText(path, source).flatMap(({ key, line, text }) =>
     [
       ...BANNED_WORDS.filter(word => text.includes(word)),
+      ...BANNED_PATTERNS.filter(({ pattern }) => pattern.test(text)).map(({ word }) => word),
       ...BANNED_ENGLISH_PHRASES.filter(word => {
         return new RegExp('\\b' + word + '\\b', 'iu').test(text)
       }),

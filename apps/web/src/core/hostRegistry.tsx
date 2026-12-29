@@ -61,7 +61,8 @@ export interface StageColumn {
  * and they are this Mac's page's own. A workbench on stage asks for them here instead of drawing its own.
  */
 export interface ShellFrame {
-  readonly inbox?: readonly import('./inbox.ts').InboxEntry[]
+  /** The window's 「需要你」 list, which every workbench in it counts from. */
+  readonly needsYou?: readonly import('./needsYou.ts').NeedsYouItem[]
   markInboxRead?: (id: string) => void
   returnFromInbox?: (current: string | undefined) => void
   readonly computerFocus?: string

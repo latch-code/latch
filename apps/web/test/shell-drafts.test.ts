@@ -8,6 +8,7 @@ import { App } from '../src/App.tsx'
 import { pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { draftsKey } from '../src/core/sessionDrafts.ts'
+import { setPreference } from '../src/preferences.ts'
 
 vi.mock('../src/core/api.ts', async original => ({
   ...(await original<typeof import('../src/core/api.ts')>()),
@@ -552,4 +553,212 @@ it("starts what is typed to an Agent as its task from beside send, and records t
   }
   await refresh()
   expect(container!.querySelector('[data-direct-dispatch="hf_1"]')?.textContent).toContain('You started a task修复重试计时')
+})
+
+it('gives an Agent nobody has talked with its first task from the first-chat input, then opens the chat it made', async () => {
+  wideViewport()
+  const agentId = 'agt_88366f51-6e6d-45a1-ac21-12a86b5d9b11'
+  const chat = summary('chat', { title: '修复重试计时', agent: { customAgentId: agentId }, agentPrivate: true } as Partial<TaskSummary>)
+  const { host, refresh } = await mountApp([summary('s1')], 's1', {
+    agents: true,
+    prepare(snapshot) {
+      Object.assign(snapshot.catalog!.features!, { singleAgentChat: true, agentDirectDispatch: true, handoffs: true })
+      Object.assign(snapshot.device, { id: 'dev_' + 'a'.repeat(22) })
+      Object.assign(snapshot, {
+        customAgents: [
+          {
+            id: agentId,
+            name: 'Coordinator',
+            description: '',
+            avatar: { kind: 'text', text: 'C' },
+            harnessId: 'standard',
+            mode: 'agent',
+            available: true,
+            canDispatchCode: true,
+            defaultProjectId: 'shop',
+            revision: 1,
+            updatedAt: time,
+          },
+        ],
+        agentChats: { [agentId]: { state: 'empty' } },
+      })
+      snapshot.catalog!.workspaces.push({ id: 'shop', name: 'Shop', path: '/shop' } as never)
+    },
+  })
+  const answer = api.getMockImplementation()!
+  let settlePress!: (made: unknown) => void
+  api.mockImplementation(async (path, init) => {
+    if (path === `custom-agents/${agentId}/dispatch`) return new Promise(resolve => (settlePress = resolve)) as never
+    if (path.startsWith(`custom-agents/${agentId}/dispatch?`))
+      return {
+        basis: 'a'.repeat(64),
+        review: {
+          catalog: {
+            defaultHarnessId: 'standard',
+            harnesses: [{ id: 'standard', label: 'Standard', models: [], permissions: [], efforts: [] }],
+          },
+          tasks: [
+            {
+              id: 'code-0',
+              project: 'Shop',
+              goal: '',
+              worktree: false,
+              worktreeSupported: true,
+              returnScope: 'summary',
+              roles: [{ id: 'worker', name: 'worker', profile: { harnessId: 'standard' } }],
+            },
+          ],
+          canRemember: true,
+        },
+      } as never
+    return answer(path, init)
+  })
+  await act(async () => spaceButton(1).click())
+  await settle()
+  await act(async () => container!.querySelector<HTMLElement>(`[data-agent-id="${agentId}"]`)!.click())
+  await settle()
+  // Written in the form itself, so the input behind it is empty and must not go away under the form.
+  await act(async () => container!.querySelector<HTMLButtonElement>('.agent-chat-composer .composer-dispatch')!.click())
+  await settle()
+  const dialog = () => document.querySelector<HTMLElement>('.agent-dispatch-dialog')
+  const goal = dialog()!.querySelector('textarea')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(goal, '修复重试计时')
+    goal.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => dialog()!.querySelector<HTMLButtonElement>('button[data-variant="primary"]')!.click())
+  await settle()
+  // The chat is there before the answer is.
+  host.snapshot = {
+    ...host.snapshot,
+    revision: 2,
+    tasks: [chat, ...host.snapshot.tasks],
+    agentChats: { [agentId]: { state: 'ready', sessionId: 'chat' } },
+  }
+  await refresh()
+  expect(dialog()).not.toBeNull()
+  await act(async () =>
+    settlePress({
+      id: 'hf_1',
+      requestId: 'request-1',
+      sourceSessionId: 'chat',
+      status: 'started',
+      returnScope: 'summary',
+      direct: true,
+      requirements: '修复重试计时',
+      createdAt: time,
+      updatedAt: time,
+    }),
+  )
+  await settle()
+  expect(dialog()).toBeNull()
+  expect(container!.querySelector('.agent-chat-composer')).toBeNull()
+  expect(sessionStorage.getItem(`latch.selected.${location.origin}.${host.snapshot.device.id}`)).toBe('chat')
+})
+
+it('says beside the words of a first press that nothing was started, once the Host has said so', async () => {
+  wideViewport()
+  const agentId = 'agt_88366f51-6e6d-45a1-ac21-12a86b5d9b11'
+  const chat = summary('chat', { mode: 'agent', agent: { customAgentId: agentId }, agentPrivate: true } as Partial<TaskSummary>)
+  const { host, refresh } = await mountApp([summary('s1'), chat], 's1', {
+    agents: true,
+    prepare(snapshot) {
+      Object.assign(snapshot.catalog!.features!, { singleAgentChat: true, agentDirectDispatch: true, handoffs: true })
+      Object.assign(snapshot.device, { id: 'dev_' + 'a'.repeat(22) })
+      Object.assign(snapshot, {
+        customAgents: [
+          {
+            id: agentId,
+            name: 'Coordinator',
+            description: '',
+            avatar: { kind: 'text', text: 'C' },
+            harnessId: 'standard',
+            mode: 'agent',
+            available: true,
+            canDispatchCode: true,
+            revision: 1,
+            updatedAt: time,
+          },
+        ],
+        agentChats: { [agentId]: { state: 'ready', sessionId: 'chat' } },
+      })
+      snapshot.catalog!.workspaces.push({ id: 'shop', name: 'Shop', path: '/shop' } as never)
+    },
+  })
+  const answer = api.getMockImplementation()!
+  const asked: string[] = []
+  let listed: ((value: unknown) => void) | undefined
+  api.mockImplementation(async (path, init) => {
+    if (/^tasks\/chat(\?|$)/u.test(path))
+      return {
+        ...detailOf(host.snapshot.tasks.find(task => task.id === 'chat')!),
+        messages: [{ id: 'chat-u', requestId: 'r1', role: 'user', text: '修复重试计时', createdAt: time }],
+        cursor: 1,
+      } as never
+    if (path.startsWith('handoffs?')) {
+      asked.push(path)
+      return new Promise(resolve => (listed = resolve)) as never
+    }
+    return answer(path, init)
+  })
+  await act(async () => spaceButton(1).click())
+  await settle()
+  await act(async () => container!.querySelector<HTMLElement>(`[data-agent-id="${agentId}"]`)!.click())
+  await settle()
+  const said = () => [...container!.querySelectorAll('.transcript [role="note"]')].map(item => item.textContent)
+  expect(container!.querySelector('.transcript [data-message-id="chat-u"]')).not.toBeNull()
+  // The snapshot names no task, which it also does while one is being written down. So the Host is asked for this chat.
+  expect(asked).toEqual(['handoffs?sessionId=chat'])
+  expect(said()).toEqual([])
+  await act(async () => listed!({ handoffs: [] }))
+  await settle()
+  expect(said()).toEqual([
+    'This task didn’t start, and the Agent hasn’t seen this message yet. Start the task again, or send a message to have the Agent take it from here.',
+  ])
+
+  // The same words went out after all.
+  host.snapshot = {
+    ...host.snapshot,
+    revision: 2,
+    handoffs: [
+      {
+        id: 'hf_1',
+        sourceSessionId: 'chat',
+        status: 'starting',
+        returnScope: 'summary',
+        agentDispatched: true,
+        direct: true,
+        updatedAt: time,
+      },
+    ],
+  }
+  await refresh()
+  expect(said()).toEqual([])
+})
+
+it('leads from the number in the title row to the list it counts, not to one of its conversations', async () => {
+  wideViewport()
+  // The classic layout with its sidebar shut: nothing else on screen says what waits.
+  setPreference('classicNavigation', true)
+  setPreference('sidebar', { collapsed: true })
+  const waits = { card: true, group: 'attention', settle: 'run' } as const
+  const { host } = await mountApp(
+    [
+      summary('failed', { status: 'failed', board: { ...waits, reason: 'failed' } }),
+      summary('asks', { status: 'waiting-approval', board: { ...waits, reason: 'approval' } }),
+      summary('open'),
+    ],
+    'open',
+  )
+  const button = [...container!.querySelectorAll<HTMLElement>('.titlebar-shut-actions button')].find(
+    item => item.getAttribute('aria-label') === '2 items need you',
+  )
+  expect(button).toBeDefined()
+  await act(async () => button!.click())
+  await act(async () => vi.dynamicImportSettled())
+  await settle()
+  expect(container!.querySelector('.app-shell')!.getAttribute('data-inbox')).toBe('')
+  expect(container!.querySelectorAll('.inbox-list [data-inbox-host]')).toHaveLength(2)
+  // No conversation was opened over the one in hand.
+  expect(sessionStorage.getItem(`latch.selected.${location.origin}.${host.snapshot.device.id}`)).toBe('open')
 })

@@ -85,9 +85,9 @@ function Card({ fold, onDismiss }: { fold: boolean; onDismiss: () => void }) {
  * The words a person who comes from chat bots already knows, each next to what stands for it here. Shown where a newcomer
  * first lands in 我的 Agent, until 「知道了」: the dismissal is a preference of this device, read once when the card would
  * mount, so a dismissed card subscribes to nothing and renders nothing. It starts as one line (`fold`), so it never pushes
- * a form or a list off the screen.
+ * a form or a list off the screen; inside the overview's 「更多」 it needs no fold of its own.
  */
-export function BotWords({ fold = true }: { fold?: boolean }) {
+export function BotWords({ fold = true, onDismissed }: { fold?: boolean; onDismissed?: () => void }) {
   const [dismissed, setDismissed] = useState(() => readPreferences().botWordsDismissed === true)
   if (dismissed) return null
   return (
@@ -96,6 +96,7 @@ export function BotWords({ fold = true }: { fold?: boolean }) {
       onDismiss={() => {
         setPreference('botWordsDismissed', true)
         setDismissed(true)
+        onDismissed?.()
       }}
     />
   )

@@ -902,10 +902,11 @@ describe('session panel', () => {
     await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe('false')
     await shelf.locator('.shelf-count').waitFor()
     await row('read').waitFor({ state: 'hidden' })
-    // Folded, the count carries the most pressing mark of what it hides, and the name's hover says what is in there.
+    // Folded, the count carries the most pressing mark of what it hides, and the name's hover says what is in there: of
+    // 需要你 the same three things the page title counts, the failure among them.
     expect(await shelf.locator('.shelf-mark').getAttribute('data-state')).toBe('waiting')
     await page.mouse.move(720, 450)
-    expect(await tooltipText(page, toggle)).toMatch(/^2 项需要你 · 1 个失败 · 3 个运行中/u)
+    expect(await tooltipText(page, toggle)).toMatch(/^3 项需要你 · 3 个运行中/u)
     await page.reload()
     await connected(page)
     await expect.poll(() => shelf.locator('.shelf-toggle').getAttribute('aria-expanded')).toBe('false')

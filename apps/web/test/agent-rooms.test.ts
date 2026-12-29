@@ -69,7 +69,10 @@ import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageTe
 import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
 import { projectGitFolderCount, worktreeProject } from '../src/composerChoice.ts'
 import { batchRemovalWords, worktreeTierBadge } from '../src/components/RemoveWorktreeDialog.tsx'
-import { filterSessions, inSpace, spaceOf, waitingCount } from '../src/sessions.ts'
+import { filterSessions, inSpace, spaceOf } from '../src/sessions.ts'
+import { needsYouIn } from '../src/core/needsYou.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
+import { snapshot } from './collaboration-snapshot.ts'
 import { fakeHostApi } from './host-api.ts'
 
 const makeRoom = (overrides: Partial<AgentRoomSummary>): AgentRoomSummary => ({
@@ -536,10 +539,11 @@ describe('agent rooms web model', () => {
     expect(filterSessions(tasks, 'all', '', 'code').map(t => t.id)).toEqual(['code_1'])
     expect(filterMentionSessions('', tasks).map(t => t.id)).toEqual(['code_1'])
 
-    // Code waiting count is strictly 0 even when a room session fails or waits on approval.
-    expect(waitingCount({ tasks, approvals: [approval] }, 'code')).toBe(0)
-    // Only the live approval (not roomFailed) counts in total / agents waiting count.
-    expect(waitingCount({ tasks, approvals: [approval] }, 'agents')).toBe(1)
+    // Nothing of a room is a matter of Code, and only the live approval (not roomFailed) is one of its room.
+    const rooms = [{ id: roomId, title: '专业 Reviewer', memberIds: ['agt_rev'], updatedAt: '2026-12-18T10:03:00.000Z' }]
+    const waits = needsYouOf([], snapshot(tasks, { approvals: [approval], agentRooms: rooms as AgentRoomSummary[] }))
+    expect(needsYouIn(waits, { space: 'code' })).toEqual([])
+    expect(needsYouIn(waits, { space: 'agents' }).map(item => [item.kind, item.sessions])).toEqual([['room', ['room_s3']]])
 
     // Notification Center ignores room completions & failures and routes live approvals directly to the room title/roomId!
     const center = buildNotificationCenter(

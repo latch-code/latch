@@ -21,6 +21,7 @@ import { AgentsSpaceList, currentAgent, faceState, hasChatDraft, RosterMark } fr
 import { buildRemoteFeedItems, RemoteUnifiedRow } from '../src/agents/ComputerAgents.tsx'
 import { delegatedAttention, delegatedPrompt } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData, todayBrief } from '../src/agents/AgentsHome.tsx'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { agentSnapshot } from './agentSnapshot.ts'
 import { chatOwnerForRun } from '../src/agents/model.ts'
 import { latestChatReturn } from '../src/agents/workbench.ts'
@@ -249,6 +250,12 @@ describe('follow-up for a real accepted to-do', () => {
     ]
     for (const state of excluded) expect(nextWorkItem(state, 'a2')).toBeUndefined()
   })
+})
+
+/** The shell's one 「需要你」 list, from the snapshot it is drawn with. */
+const withNeeds = (shell: ShellState): ShellState => ({
+  ...shell,
+  needsYouHere: needsYouOf([], { ...shell.snapshot, approvals: shell.snapshot.approvals ?? [] }),
 })
 
 describe('the roster of 我的 Agent', () => {
@@ -725,11 +732,9 @@ describe('what the rows draw', () => {
       selectedId: null,
       access: { ...shell().access, scopes: new Set(['view']) },
     })
-    const render = (scheduledBelow: string[]) =>
-      renderToStaticMarkup(createElement(AgentsSpaceList, { shell: home, page: true, resume, scheduledBelow }))
-    const html = render(['man'])
-    expect(html).not.toContain('space-agent-next')
-    expect(render(['other'])).toContain('space-agent-next')
+    const html = renderToStaticMarkup(createElement(AgentsSpaceList, { shell: home, page: true, resume }))
+    // The page's own list of next runs is folded away, so the row says when its Agent runs next.
+    expect(html).toContain('space-agent-next')
     expect(html).toContain('aria-description="有新回复"')
     // The row opens the chat, so it carries no second link and no topic line of its own.
     expect(html).not.toMatch(/接着聊|继续对话|继续草稿/u)
@@ -916,6 +921,8 @@ describe('what the rows draw', () => {
         room('ask', { pinnedAt: at(1), attention: { kind: 'approval', count: 2 } }),
         room('fail', { attention: { kind: 'failed', count: 1 } }),
         room('held', { pausedReason: 'relay-limit' }),
+        // In the one 「需要你」 list too, so its row has to say it.
+        room('asks', { decision: { id: 'p1', at: at(1), count: 2 } }),
         room('rest', {}),
       ],
     } as AppSnapshot
@@ -928,12 +935,58 @@ describe('what the rows draw', () => {
     expect(row('室 ask')).toContain('2 项需要你审批')
     expect(row('室 fail')).toContain('回应失败')
     expect(row('室 held')).toContain('连续回应已暂停')
+    expect(row('室 asks')).toContain('2 个问题需要你回答')
+    expect(row('室 asks')).toContain('data-tone="waiting"')
     expect(row('室 rest')).toContain('写好了')
     expect(row('室 rest')).toMatch(/class="sr-only">聊天室</u)
     // The mark and the dot keep their places while empty.
     expect(row('室 rest')).toContain('<span class="unified-im-mark"></span>')
     expect(html).not.toMatch(/agent-rooms-inbox|>群</u)
     expect(html).toContain('已归档')
+  })
+
+  it('counts its dispatched tasks on its row, and what needs the person in them as 「需要你」 does', () => {
+    const member = (id: string) =>
+      topic(id, 'zhou', 4, {
+        agent: undefined,
+        teamOf: { teamId: 'team', leadSessionId: 'code' },
+        status: 'waiting-approval',
+        board: { group: 'attention', reason: 'approval' },
+      } as unknown as Partial<TaskSummary>)
+    const state = {
+      ...snapshot([topic('m1', 'man', 9), topic('code', 'zhou', 5, { agent: undefined } as never), member('a'), member('b')], people),
+      device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] },
+      catalog,
+      approvals: [],
+      handoffs: [
+        {
+          id: 'h1',
+          sourceSessionId: 'm1',
+          targetSessionId: 'code',
+          status: 'started',
+          agentDispatched: true,
+          createdAt: at(3),
+          updatedAt: at(3),
+        },
+      ],
+      teams: [
+        {
+          id: 'team',
+          leadSessionId: 'code',
+          state: 'running',
+          createdAt: at(3),
+          updatedAt: at(3),
+          members: ['a', 'b'].map(id => ({ itemId: id, name: id, harnessId: 'standard', title: id, sessionId: id, state: 'waiting' })),
+        },
+      ],
+    } as unknown as AppSnapshot
+    const label = (extra: Partial<ShellState> = {}) =>
+      renderToStaticMarkup(createElement(AgentsSpaceList, { shell: withNeeds(shell({ snapshot: state, ...extra })) })).match(
+        /派出的任务（\d+）[^<"]*/u,
+      )?.[0]
+    // The lead's row stands for both members, and both wait.
+    expect(label()).toBe('派出的任务（1），2 项需要你')
+    expect(label({ stopping: new Set(['code']) })).toBe('派出的任务（1）')
   })
 
   it('leaves an idle row of another computer without words, and names its computer once', () => {
@@ -1109,7 +1162,7 @@ describe('总览 in the navigation', () => {
 })
 
 describe('the topic header', () => {
-  const device = { id: 'd1', dataScope: 'all' }
+  const device = { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] }
   const frame = (extra: Partial<ShellState> = {}, agents = [agent('man', '小满')]) => {
     const tasks = [topic('m1', 'man', 9, { title: '今天的晨报', status: 'running', live: live('command') })]
     const shell = {
@@ -1126,7 +1179,7 @@ describe('the topic header', () => {
       owner: true,
       ...extra,
     } as unknown as ShellState
-    return renderToStaticMarkup(createElement(TopicFrame, { shell, owner: 'man', current: 'm1', title: '今天的晨报' }))
+    return renderToStaticMarkup(createElement(TopicFrame, { shell: withNeeds(shell), owner: 'man', current: 'm1', title: '今天的晨报' }))
   }
 
   // The header's own state word.
@@ -1141,6 +1194,66 @@ describe('the topic header', () => {
     expect(frame({ access: { scopes: new Set(['run']) } } as never)).not.toContain('agent-frame-profile-action')
     expect(html).not.toContain('aria-label="话题"')
     expect(html).not.toMatch(/standard|Harness|模型/u)
+  })
+
+  it('keeps the quiet facts in the profile, and says on the way in that they are there', () => {
+    const wake = { source: 'github', kind: 'ci', repo: 'example/docs', url: 'https://github.com/example/docs/actions' } as const
+    const chat = topic('m1', 'man', 9, { wake })
+    const smart = [agent('man', '小满', { canDispatchCode: true })]
+    const daily = { id: 'daily', customAgentId: 'man', enabled: true, schedule: { kind: 'daily', time: '09:30' } }
+    const quiet = {
+      snapshot: { ...snapshot([chat], smart), device, automations: [daily] },
+      catalog: {
+        features: { automations: true, agentMentions: true },
+        harnesses: [{ id: 'standard', skills: true, status: 'ready', modes: ['agent'] }],
+      },
+      current: { summary: chat, messages: [] },
+    }
+    const html = frame(quiet as never)
+    const hint = html.match(/<span class="agent-frame-about">([^<]*)<\/span>/u)?.[1]
+    expect(hint).toContain('由 GitHub 事件开始 · example/docs CI')
+    // Its schedules are what a person set: the header repeats neither them nor their number.
+    expect(html).not.toMatch(/09:30|定时任务/u)
+    // At rest the one word says nobody pressed for this. The link and the sources are not in the row.
+    expect(html).toMatch(/class="agent-frame-actions"><span class="ui-status-word"[^>]*>由 GitHub 事件开始/u)
+    for (const gone of ['agent-wake-chip', '查看本次依据']) expect(html).not.toContain(gone)
+    // A phone's second line stays the topic's title.
+    expect(frame({ ...quiet, phone: true } as never)).toContain('class="agent-frame-topic">今天的晨报<')
+    // Work under way is the word instead: there is only ever one.
+    const busy = { ...chat, status: 'running', live: live('command') } as TaskSummary
+    const running = frame({
+      ...quiet,
+      snapshot: { ...quiet.snapshot, ...snapshot([busy], smart) },
+      current: { summary: busy, messages: [] },
+    } as never)
+    expect(said(running)).toHaveLength(1)
+    expect(running.match(/class="agent-frame-actions">.*?由 GitHub 事件开始/u)).toBeNull()
+  })
+
+  it('says nothing of how far it dispatches, which stands in its settings', () => {
+    for (const mode of ['smart', 'defaults'] as const)
+      for (const phone of [false, true]) {
+        const agents = [agent('man', '小满', { canDispatchCode: true, dispatchPreferences: { mode } })]
+        const html = frame({
+          snapshot: { ...snapshot([topic('m1', 'man', 9)], agents), device, automations: [] },
+          catalog: {
+            features: { agentMentions: true },
+            harnesses: [{ id: 'standard', skills: true, status: 'ready', modes: ['agent'] }],
+          },
+          phone,
+        } as never)
+        expect(html).not.toMatch(/熟活直接做|放手做|不先问你|agent-frame-about/u)
+      }
+  })
+
+  it('leaves a deleted Agent’s topic its way out, since there is no profile to hold it', () => {
+    const wake = { source: 'github', kind: 'ci', repo: 'example/docs', url: 'https://github.com/example/docs/actions' } as const
+    const chat = topic('m1', 'man', 9, { wake })
+    for (const phone of [false, true]) {
+      const html = frame({ snapshot: { ...snapshot([chat], []), device, automations: [] }, current: { summary: chat }, phone } as never, [])
+      expect(html).toContain('agent-wake-chip')
+      expect(html).toContain('href="https://github.com/example/docs/actions')
+    }
   })
 
   it('says 不可用 with the reason and a way to repair for an Agent whose Harness is missing or too old', () => {
@@ -1193,7 +1306,7 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
       lifecycle: {},
       audit: {},
     } as unknown as ShellState
-    return renderToStaticMarkup(createElement(AgentsHome, { shell }))
+    return renderToStaticMarkup(createElement(AgentsHome, { shell: withNeeds(shell) }))
   }
   const waiting = topic('m1', 'man', 3, { status: 'waiting-approval', live: live('approval') })
 
@@ -1214,6 +1327,8 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
     expect(html).toContain('aria-label="需要你"')
     expect(html.match(/条待审回复/gu)).toHaveLength(1)
     expect(html).toContain('2 条待审回复')
+    // Two drafts to review: neither the archived topic's nor one under another Agent's topic is on this page.
+    expect(html).toMatch(/<h3>需要你<\/h3>(?:<[^>]*>)*2</u)
     expect(html).toContain('对话 source')
     expect(html).toContain('去对话')
     expect(html).not.toMatch(/已删除的 Agent|agents-external-section|data-empty="agents"/u)
@@ -1248,14 +1363,16 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
       lifecycle: {},
       audit: {},
     } as unknown as ShellState
-    const html = renderToStaticMarkup(createElement(AgentsHome, { shell }))
+    const html = renderToStaticMarkup(createElement(AgentsHome, { shell: withNeeds(shell) }))
     expect(html).toContain('data-empty="agents"')
     expect(html).toContain('想先交给 Agent 什么事？')
     expect(html).toContain('data-onboard-template="chief"')
     expect(html.match(/data-onboard-template=/gu)).toHaveLength(5)
     expect(html).toContain('再看 4 个模板')
     expect(html).toContain('梳理一个项目当前最该推进的事')
-    expect(html).not.toContain('data-word="trigger"')
+    // The words for people who come from chat bots are in the page's one fold, shut.
+    expect(html.indexOf('data-group="more"')).toBeGreaterThan(html.indexOf('data-empty="agents"'))
+    expect(html.indexOf('data-word="trigger"')).toBeGreaterThan(html.indexOf('data-group="more"'))
     expect(html.match(/新建 Agent/gu)).toHaveLength(1)
     // Nothing to address: no input, no starter, and no 通用 made up for it.
     expect(html).not.toContain('<textarea')
@@ -1273,24 +1390,37 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
   })
 })
 
-it('keeps a long idle directory behind search and puts a draft ahead of another recent chat', () => {
+it('lists each Agent once on one line, the first five of a long roster, with drafts and the last chat ahead', () => {
   const entries: OverviewEntry[] = Array.from({ length: 6 }, (_, n) => ({
     id: String(n),
     name: '同事' + n,
     avatar: null,
-    waiting: false,
     chat() {},
     home() {},
   }))
-  const render = () => renderToStaticMarkup(createElement(OverviewRoster, { entries, busy: false, label: '你的 Agent' }))
+  const render = () => renderToStaticMarkup(createElement(OverviewRoster, { entries, label: '你的 Agent' }))
+  const shown = (html: string) => [...html.matchAll(/data-overview-agent="(\d)"/gu)].map(match => match[1])
   const idle = render()
   expect(idle).toContain('全部 Agent · 6')
   expect(idle).toContain('查找 Agent')
-  expect(idle).not.toContain('data-overview-agent')
-  entries[0]!.recentTime = '昨天'
-  entries[1]!.draft = true
+  expect(shown(idle)).toEqual(['0', '1', '2', '3', '4'])
+  // The line is the chat; its 主页 is one small button, never a second worded one.
+  expect(idle.match(/class="agent-overview-chat"/gu)).toHaveLength(5)
+  expect(idle.match(/aria-label="主页"/gu)).toHaveLength(5)
+  expect(idle).not.toContain('>对话<')
+  entries[4]!.recentTime = '昨天'
+  entries[4]!.reply = '整理好了'
+  entries[4]!.topic = '周报'
+  entries[5]!.draft = true
   const html = render()
-  expect(html.match(/data-overview-agent="\d"/gu)).toEqual(['data-overview-agent="1"', 'data-overview-agent="0"'])
+  expect(shown(html)).toEqual(['5', '4', '0', '1', '2'])
+  expect(html).toContain('继续草稿')
+  expect(html).toContain('整理好了')
+  expect(html).not.toContain('周报')
+  // An unsent draft is never folded away, however many there are.
+  for (const entry of entries) entry.draft = true
+  expect(shown(render())).toHaveLength(6)
+  expect(render()).not.toContain('全部 Agent')
 })
 
 it('resumes only the latest chat selected by the Host, ignoring newer retired, archived and scheduled work', () => {

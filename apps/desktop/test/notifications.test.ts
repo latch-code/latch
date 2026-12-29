@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,6 +14,8 @@ const {
   activeReadyIds,
   createAttentionReader,
   createNotifications,
+  createNeedsYou,
+  createReportingPage,
   createUnreadReady,
   watchNotificationEvents,
   validPreferences,
@@ -325,12 +328,13 @@ describe('Host-authorized notifications', () => {
       open: vi.fn(),
     })
     cleanup.push(() => controller.close())
-    const listeners = new Map<string, (event: { sender: string }, ids?: unknown) => void>()
+    const listeners = new Map<string, (event: { sender: string }, ids?: unknown, listed?: unknown) => void>()
     const onUnread = vi.fn()
     handleNotificationRequests({
       ipcMain: {
         handle: vi.fn(),
-        on: (channel: string, listener: (event: { sender: string }, ids?: unknown) => void) => listeners.set(channel, listener),
+        on: (channel: string, listener: (event: { sender: string }, ids?: unknown, listed?: unknown) => void) =>
+          listeners.set(channel, listener),
       },
       trusted: (event: { sender: string }) => event.sender === 'local',
       controller,
@@ -340,7 +344,12 @@ describe('Host-authorized notifications', () => {
     report({ sender: 'h-other' }, ['rdy:a'])
     expect(onUnread).not.toHaveBeenCalled()
     report({ sender: 'local' }, ['rdy:a', 'rdy:a', 7, '', 'x'.repeat(321), { toString: () => 'rdy:b' }, 'rdy:c'])
-    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a', 'rdy:c'])
+    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a', 'rdy:c'], [])
+    report({ sender: 'local' }, ['rdy:a', 'rdy:c'], ['rdy:c', 7])
+    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a', 'rdy:c'], ['rdy:c'])
+    // A page of an earlier version names none, and what is no list says nothing.
+    report({ sender: 'local' }, ['rdy:a'], 'rdy:a')
+    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a'], [])
     report(
       { sender: 'local' },
       Array.from({ length: 2000 }, (_, at) => `rdy:${at}`),
@@ -350,6 +359,110 @@ describe('Host-authorized notifications', () => {
     onUnread.mockClear()
     for (const forged of [3, 'rdy:a', null, undefined, { length: 1, 0: 'rdy:a' }]) report({ sender: 'local' }, forged)
     expect(onUnread).not.toHaveBeenCalled()
+  })
+
+  it('shows the page’s own number of 需要你 while a page is open, and falls back to main’s without one', () => {
+    const listeners = new Map<string, (event: { sender: string }, value?: unknown) => void>()
+    const onNeedsYou = vi.fn()
+    handleNotificationRequests({
+      ipcMain: {
+        handle: vi.fn(),
+        on: (channel: string, listener: (event: { sender: string }, value?: unknown) => void) => listeners.set(channel, listener),
+      },
+      trusted: (event: { sender: string }) => event.sender === 'local',
+      controller: {},
+      onNeedsYou,
+    })
+    const report = listeners.get('latch:notifications:needs-you')!
+    report({ sender: 'h-other' }, { here: 1, elsewhere: 0 })
+    for (const forged of [
+      undefined,
+      null,
+      3,
+      '3',
+      [1, 2],
+      { here: 1 },
+      { here: -1, elsewhere: 0 },
+      { here: 1.5, elsewhere: 0 },
+      { here: '1', elsewhere: 0 },
+      { here: Number.NaN, elsewhere: 0 },
+    ])
+      report({ sender: 'local' }, forged)
+    expect(onNeedsYou).not.toHaveBeenCalled()
+    report({ sender: 'local' }, { here: 2, elsewhere: 1, title: 'never read' })
+    expect(onNeedsYou).toHaveBeenLastCalledWith('local', 2, 1)
+    report({ sender: 'local' }, { here: 1e9, elsewhere: 0 })
+    expect(onNeedsYou).toHaveBeenLastCalledWith('local', 9999, 0)
+
+    const needs = createNeedsYou()
+    // No window yet: main's own count is all there is.
+    expect([needs.reported(), needs.count(4)]).toEqual([undefined, 4])
+    needs.report(2, 1)
+    expect([needs.reported(), needs.count(4)]).toEqual([3, 3])
+    needs.report(0, 0)
+    expect([needs.reported(), needs.count(4)]).toEqual([0, 0])
+    // A stopped Host answers nobody: its part goes, the other computers' stays.
+    needs.report(2, 1)
+    needs.setOffline(true)
+    expect(needs.count(4)).toBe(1)
+    needs.setOffline(false)
+    expect(needs.count(4)).toBe(3)
+    needs.leave()
+    expect([needs.reported(), needs.count(4)]).toEqual([undefined, 4])
+  })
+
+  it('lets go of the page’s numbers when it leaves, loads another document or loses its process', () => {
+    const page = () => Object.assign(new EventEmitter(), { id: 'page' })
+    const left = vi.fn()
+    const pages = createReportingPage(left)
+    const first = page()
+    pages.follow(first)
+    pages.follow(first)
+    expect([first.listenerCount('did-navigate'), first.listenerCount('render-process-gone'), first.listenerCount('destroyed')]).toEqual([
+      1, 1, 1,
+    ])
+    // A jump inside the document leaves the workbench where it is.
+    first.emit('did-navigate-in-page')
+    expect(left).not.toHaveBeenCalled()
+    for (const [turn, event] of ['did-navigate', 'render-process-gone', 'destroyed'].entries()) {
+      first.emit(event)
+      expect(left, event).toHaveBeenCalledTimes(turn + 1)
+      // Nothing is left behind on the window, and the next report follows it again.
+      expect(first.eventNames().filter(name => first.listenerCount(name))).toEqual([])
+      first.emit('did-navigate')
+      expect(left, event).toHaveBeenCalledTimes(turn + 1)
+      pages.follow(first)
+    }
+    // Only the page whose numbers stand can take them back.
+    const second = page()
+    pages.leave(second)
+    expect(left).toHaveBeenCalledTimes(3)
+    pages.follow(second)
+    first.emit('destroyed')
+    pages.leave(first)
+    expect(left).toHaveBeenCalledTimes(3)
+    pages.leave(second)
+    pages.leave(second)
+    expect(left).toHaveBeenCalledTimes(4)
+  })
+
+  it('hears that the workbench left only from this Mac’s own page, and nothing with it', () => {
+    const listeners = new Map<string, (event: { sender: string }, value?: unknown) => void>()
+    const onLeave = vi.fn()
+    handleNotificationRequests({
+      ipcMain: {
+        handle: vi.fn(),
+        on: (channel: string, listener: (event: { sender: string }, value?: unknown) => void) => listeners.set(channel, listener),
+      },
+      trusted: (event: { sender: string }) => event.sender === 'local',
+      controller: {},
+      onLeave,
+    })
+    const leave = listeners.get('latch:notifications:leave')!
+    leave({ sender: 'h-other' })
+    expect(onLeave).not.toHaveBeenCalled()
+    leave({ sender: 'local' }, { here: 9, elsewhere: 9 })
+    expect(onLeave).toHaveBeenCalledExactlyOnceWith('local')
   })
 
   it('counts finished sessions nobody read, with a page and without one', () => {
@@ -380,6 +493,11 @@ describe('Host-authorized notifications', () => {
     unread.offline()
     expect(unread.count()).toBe(0)
     unread.observe(['rdy:later', 'rdy:third'])
+    expect(unread.count()).toBe(2)
+    // What the page's 「需要你」 list already holds counts there, and here again once the page is gone.
+    unread.report(['rdy:later', 'rdy:third'], ['rdy:third', 'rdy:elsewhere'])
+    expect(unread.count()).toBe(1)
+    unread.leave()
     expect(unread.count()).toBe(2)
   })
   it('sends a test notification with fixed words and opens system settings only after a real press in the top frame', async () => {
@@ -432,13 +550,17 @@ describe('Host-authorized notifications', () => {
   })
   it('exposes only finite state/choice values through the real preload and retains the old session-click subscription', async () => {
     const state = { completion: false, approval: false, title: false, supported: true, consent: 'unasked' },
-      invoke = vi.fn(async () => state)
+      invoke = vi.fn(async () => state),
+      send = vi.fn()
     const listeners = new Map<string, (event: unknown, value: unknown) => void>()
     let shell:
       | {
           notifications: {
             get: () => Promise<unknown>
             set: (input: unknown) => Promise<unknown>
+            needsYou: (here: unknown, elsewhere: unknown) => void
+            unread: (ids: unknown, listed?: unknown) => void
+            leave: (value?: unknown) => void
             subscribeState: (listener: (value: unknown) => void) => () => void
             subscribe: (listener: (value: unknown) => void) => () => void
             subscribeWorkItem: (listener: (itemId: string, eventId?: string) => void) => () => void
@@ -458,6 +580,7 @@ describe('Host-authorized notifications', () => {
           },
           ipcRenderer: {
             invoke,
+            send,
             on: (name: string, listener: (event: unknown, value: unknown) => void) => listeners.set(name, listener),
             removeListener: (name: string) => listeners.delete(name),
           },
@@ -466,6 +589,22 @@ describe('Host-authorized notifications', () => {
       },
     })
     expect(await shell!.notifications.get()).toEqual(state)
+    // Two whole numbers go to main and nothing else does.
+    shell!.notifications.needsYou('2', 0)
+    shell!.notifications.needsYou(-1, 0)
+    expect(send).not.toHaveBeenCalled()
+    shell!.notifications.needsYou(2, 1)
+    expect(send).toHaveBeenCalledExactlyOnceWith('latch:notifications:needs-you', { here: 2, elsewhere: 1 })
+    shell!.notifications.unread('rdy:a', [])
+    expect(send).toHaveBeenCalledTimes(1)
+    shell!.notifications.unread(['rdy:a', 7, 'rdy:b'], ['rdy:b', {}])
+    shell!.notifications.unread(['rdy:a'])
+    expect(send.mock.calls.slice(1)).toEqual([
+      ['latch:notifications:unread', ['rdy:a', 'rdy:b'], ['rdy:b']],
+      ['latch:notifications:unread', ['rdy:a'], []],
+    ])
+    shell!.notifications.leave({ here: 3 })
+    expect(send).toHaveBeenLastCalledWith('latch:notifications:leave')
     expect(await shell!.notifications.set({ completion: true, approval: true, title: false, text: 'never forwarded' })).toBeUndefined()
     expect(invoke).toHaveBeenCalledTimes(1)
     // A click that reopens the window arrives before the page subscribes: it waits for the first subscriber, once.

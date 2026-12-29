@@ -212,7 +212,7 @@ export function WorkRail({
             label={WORK_NAV.inbox}
             icon={InboxGlyph}
             lit={lit === 'inbox'}
-            count={shell.inboxCount}
+            count={shell.needsYou.length}
             onClick={() => shell.visitInbox()}
           />
           <RailPage label={WORK_NAV.board} icon={BoardGlyph} lit={lit === 'board'} {...keys('view')} onClick={() => shell.openBoard()} />

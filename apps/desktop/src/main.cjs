@@ -77,6 +77,8 @@ const {
   createAttentionReader,
   createNotifications,
   createUnreadReady,
+  createNeedsYou,
+  createReportingPage,
   watchNotificationEvents,
   readPreferences: readNotificationPreferences,
   writePreferences: writeNotificationPreferences,
@@ -1608,6 +1610,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   /** Shows a computer, or a session of it, in the window it is shown in. */
   const showComputer = (hostId, taskId, messageId = undefined) => goTo(hostId, sessionPlace(taskId, messageId))
   const showComputerRoom = (hostId, roomId) => goTo(hostId, isRoomId(roomId) ? { destination: { kind: 'room', roomId } } : {})
+  /** 「需要你」 on this Mac's page, which lists what waits on every computer. */
+  const showNeedsYou = () => goTo(localHostId, { destination: { kind: 'inbox' } })
   /** Shows a session in the computer's own window, opening one; this Mac's is the main window. */
   const openComputer = (hostId, taskId, messageId = undefined) =>
     (hostId === localHostId ? goTo : showInOwn)(hostId, sessionPlace(taskId, messageId))
@@ -2462,6 +2466,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     computers,
     showComputer,
     showComputerRoom,
+    showNeedsYou,
     routeHostRequest,
     routeHostFrame,
     load,
@@ -2705,19 +2710,19 @@ async function start() {
   let reach
   // Finished sessions nobody read on this Mac count too, as they do on the page's bell.
   const unreadReady = createUnreadReady()
-  /** The local page that last said what is unread on it. @type {Electron.WebContents | undefined} */
-  let unreadPage
+  const needsYou = createNeedsYou()
   /** @type {string | null} */
   let lastDockBadge = null
   const updateBadge = () => {
     const unread = unreadReady.count()
-    const total = Math.min(999, localWaiting + unread + (reach?.computers.waitingTotal() ?? 0))
+    const total = Math.min(999, needsYou.count(localWaiting + (reach?.computers.waitingTotal() ?? 0)) + unread)
     const nextBadge = total ? String(total) : ''
     if (app.dock && nextBadge !== lastDockBadge) {
       lastDockBadge = nextBadge
       app.dock.setBadge(nextBadge)
     }
     tray.setUnread(unread)
+    tray.setNeedsYou(needsYou.reported())
   }
   const tray = createTrayController({
     createTray: () => {
@@ -2741,6 +2746,7 @@ async function start() {
       notifications.retractRoom(`h-${hostId}`, roomId)
       void reach?.showComputerRoom(hostId, roomId)
     },
+    onOpenNeedsYou: () => void reach?.showNeedsYou(),
     onShowWindow: () => revealLocalWorkbench(),
     onOpenSettings: () => {
       revealLocalWorkbench()
@@ -2760,11 +2766,13 @@ async function start() {
       tray.observe(source, snapshot)
       if (source.key !== 'local') return
       unreadReady.observe(activeReadyIds(snapshot))
+      needsYou.setOffline(false)
       updateBadge()
     },
     onLocalOffline: () => {
       tray.forget('local')
       unreadReady.offline()
+      needsYou.setOffline(true)
       updateBadge()
     },
     focused: sourceKey => {
@@ -2840,25 +2848,28 @@ async function start() {
   })
   const [notificationPreferences, lifecyclePreferences, updatePreferences] = await preferences
   notifications.configure(notificationPreferences)
+  /** Without a signed-in page nothing reads a session and nothing lists what waits, so main counts from there on. */
+  const reportingPage = createReportingPage(() => {
+    unreadReady.leave()
+    needsYou.leave()
+    updateBadge()
+  })
   handleNotificationRequests({
     ipcMain,
     trusted,
     controller: notifications,
     gesture: event => gestures.get(event.sender)?.take() === true,
-    onUnread: (sender, ids) => {
-      if (unreadPage !== sender) {
-        unreadPage = sender
-        // With the window closed nothing reads a session, so main counts from here on.
-        sender.once('destroyed', () => {
-          if (unreadPage !== sender) return
-          unreadPage = undefined
-          unreadReady.leave()
-          updateBadge()
-        })
-      }
-      unreadReady.report(ids)
+    onUnread: (sender, ids, listed) => {
+      reportingPage.follow(sender)
+      unreadReady.report(ids, listed)
       updateBadge()
     },
+    onNeedsYou: (sender, here, elsewhere) => {
+      reportingPage.follow(sender)
+      needsYou.report(here, elsewhere)
+      updateBadge()
+    },
+    onLeave: sender => reportingPage.leave(sender),
     ...(process.platform === 'darwin'
       ? { openSettings: () => openExternal(NOTIFICATION_SETTINGS, mainWindow, { userGesture: true }) }
       : {}),

@@ -33,7 +33,7 @@ export const UNIFIED_COPY = defineCopy(
     noChatsYet: '还没聊过',
     pinnedToast: '已置顶',
     unpinnedToast: '已取消置顶',
-    waitingCount: (count: number) => plural(count, { other: '{n} 项需要你' }),
+    waitingCount: (count: number) => plural(count, { other: '{n} 个对话需要你' }),
     failedCount: (count: number) => plural(count, { other: '{n} 个失败' }),
     runningCount: (count: number) => plural(count, { other: '{n} 个运行中' }),
     unreadCount: (count: number) => plural(count, { other: '{n} 个有新内容' }),
@@ -60,7 +60,7 @@ export const UNIFIED_COPY = defineCopy(
     noChatsYet: 'No messages yet',
     pinnedToast: 'Pinned',
     unpinnedToast: 'Unpinned',
-    waitingCount: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
+    waitingCount: (count: number) => plural(count, { one: '{n} chat needs you', other: '{n} chats need you' }),
     failedCount: (count: number) => plural(count, { other: '{n} failed' }),
     runningCount: (count: number) => plural(count, { other: '{n} running' }),
     unreadCount: (count: number) => plural(count, { other: '{n} with new content' }),
@@ -306,7 +306,7 @@ export function buildUnifiedChats({
       ? room.attention.kind === 'failed'
         ? 'failed'
         : 'waiting'
-      : room.pausedReason === 'relay-limit'
+      : room.decision || room.pausedReason === 'relay-limit'
         ? 'waiting'
         : room.activeSpeaker || (room.activeSpeakers && room.activeSpeakers.length > 0)
           ? 'running'

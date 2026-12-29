@@ -105,6 +105,7 @@ import { ConfigFeedback, useSlowWrite } from '../composer/ThinkingControl.tsx'
 import { composerOptions, configUnknownBar, ownModelName } from '../composer/modelReasoning.ts'
 import { draftPermission, draftRead, permissionView } from '../composer/permission.ts'
 import { helperPermissionBlocked } from '../agents/personWords.ts'
+import { forgetSelection } from '../handoffs/transcriptSelection.ts'
 import { prefetchOnDraft, readOnSelect, readOnSlash, readsOnPermission, useReading } from '../composer/harnessCatalogue.tsx'
 import { QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.tsx'
 import { QueueEditForm } from '../composer/QueueEditForm.tsx'
@@ -1607,7 +1608,11 @@ export function SessionComposer({
         label={selectedId === null ? SHELL_COPY.message : SHELL_COPY.continueChat}
         placeholder={home && base.creator ? COMPOSER_COPY.creatorPrompt : inputHint()}
         draft={draftText}
-        onDraft={setSubmissionDraft}
+        onDraft={text => {
+          // They have gone on to writing: what was selected in the conversation before does not go along.
+          forgetSelection()
+          setSubmissionDraft(text)
+        }}
         pending={submission.pending}
         pendingInTranscript={pendingInTranscript}
         outgoingInTranscript={shell.sendingView !== null}

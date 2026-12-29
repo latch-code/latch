@@ -9,7 +9,15 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { promptValue } from './helpers/prompt.ts'
-import { motionEnded, noHorizontalOverflow, openProfileSchedules, reachable, showSidebarSpace, tooltipText } from './helpers/layout.ts'
+import {
+  motionEnded,
+  noHorizontalOverflow,
+  openHomeMore,
+  openProfileSchedules,
+  reachable,
+  showSidebarSpace,
+  tooltipText,
+} from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-schedules'
 
@@ -483,6 +491,7 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
     shift = 0
     await showSidebarSpace(page, 'Agent 与聊天室')
     await page.getByRole('button', { name: '总览', exact: true }).first().click()
+    await openHomeMore(page.locator('.agents-home'))
     const results = page.getByRole('region', { name: '最近定时结果', exact: true })
     await results.getByRole('button', { name: /周报摘要.*查看这次结果/u }).waitFor()
     await page.screenshot({ path: `${OUT}/overview-results-1440.png`, animations: 'disabled' })
@@ -530,6 +539,7 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
       if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/run')) writes.push(request.method())
     })
     await review.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
+    // A result nobody can vouch for opens 「更多」 by itself.
     const unresolved = review.getByRole('region', { name: '最近定时结果', exact: true })
     const check = unresolved.getByRole('button', { name: /周报摘要.*结果未知.*查看定时记录/u })
     await check.waitFor()

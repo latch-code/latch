@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 import type { AppSnapshot, Automation, AutomationDetail, CustomAgent, MemoryProposalList, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { noHorizontalOverflow, openHomeMore } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 
@@ -182,8 +182,11 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
         await owner.json(proposalsPath + '/' + proposal.id + '/dismiss', { method: 'POST', body: { requestId: randomUUID() } })
       }
     }
-    const resume = home.getByRole('region', { name: '上次聊到', exact: true }).getByRole('button', { name: /小林.*继续对话/u })
+    const latest = home.locator('[data-overview-agent][data-resume]')
+    const resume = latest.locator('.agent-overview-chat')
     await resume.waitFor()
+    expect(await resume.innerText()).toContain('小林')
+    await openHomeMore(home)
     const personal = await owner.json<TaskDetail>('tasks/' + sessionId)
     const recap = home.getByRole('button', { name: '梳理上次对话', exact: true })
     await recap.waitFor()
@@ -195,7 +198,6 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     expect((await owner.json<TaskDetail>('tasks/' + sessionId)).messages).toHaveLength(personal.messages.length)
     await taskDraft.fill('')
     await recap.waitFor()
-    expect(await resume.locator('.agent-overview-topic').textContent()).toBe(personal.summary.title)
     // Reduced motion suppresses the button's press animation. This row must fill its card even with motion on.
     await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'dark' })
     await resume.hover()
@@ -204,7 +206,7 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     await resume.evaluate(async button => {
       await Promise.allSettled(button.getAnimations().map(animation => animation.finished))
     })
-    await home.getByRole('region', { name: '上次聊到' }).screenshot({ path: join(OUTPUT, 'resume-pressed--1440-dark.png') })
+    await latest.screenshot({ path: join(OUTPUT, 'resume-pressed--1440-dark.png') })
     expect(await resume.evaluate(button => button.matches(':active'))).toBe(true)
     expect(await resume.boundingBox()).toEqual(beforePress)
     await page.mouse.up()
@@ -220,7 +222,6 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
     expect(await home.getByRole('region', { name: '最近定时结果', exact: true }).count()).toBe(0)
     expect(await home.getByRole('button', { name: '发给谁', exact: true }).count()).toBe(0)
-    const latest = home.getByRole('region', { name: '上次聊到', exact: true })
     await latest.getByText(slot.lastMessage!.preview, { exact: true }).waitFor()
     expect(await latest.getByText(slot.lastMessage!.preview, { exact: true }).count()).toBe(1)
     // The phone keeps the Agent's latest private message and time on its single roster row.

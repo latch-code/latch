@@ -9,12 +9,12 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     progress: '会话进展',
-    pending: (n: number) => formatNumber(n) + ' 项需要你',
+    pending: (n: number) => formatNumber(n) + ' 个会话需要你',
     browse: (n: number) => '切换会话（' + formatNumber(n) + '）',
   },
   {
     progress: 'Session progress',
-    pending: (n: number) => plural(n, { one: '{n} needs you', other: '{n} need you' }),
+    pending: (n: number) => plural(n, { one: '{n} session needs you', other: '{n} sessions need you' }),
     browse: (n: number) => 'Switch session (' + formatNumber(n) + ')',
   },
 )

@@ -137,56 +137,21 @@ export function waitsOnYou(task: TaskSummary): boolean {
 export const inAttention = (task: Pick<TaskSummary, 'board'>): boolean => task.board?.group === 'attention'
 
 /**
- * How many cards 看板 holds in each group: every session the Host makes a card (`board.card`) that belongs to no 待办,
- * and each 待办 that has started, by its own place. The start screen's count line and the 看板 segment of the switch
- * say these.
+ * How many cards 看板 holds in the groups that wait for nobody: every session the Host makes a card (`board.card`) that
+ * belongs to no 待办, and each 待办 that has started, by its own place. What needs the person is the one list's (`needsYouOf`).
  */
 export function boardCounts(
   tasks: readonly Pick<TaskSummary, 'id' | 'board'>[],
   items: readonly Pick<WorkItemSummary, 'sessionIds' | 'board'>[] = [],
-): Record<BoardGroup, number> {
-  const counts: Record<BoardGroup, number> = { attention: 0, running: 0, deliver: 0, done: 0 }
+): Record<Exclude<BoardGroup, 'attention'>, number> {
+  const counts = { running: 0, deliver: 0, done: 0 }
   const members = new Set(items.flatMap(item => item.sessionIds))
-  for (const task of tasks) if (task.board?.card && !members.has(task.id)) counts[task.board.group] += 1
-  for (const item of items) if (item.board.group !== 'todo') counts[item.board.group] += 1
+  const add = (group: WorkItemSummary['board']['group']) => {
+    if (group !== 'attention' && group !== 'todo') counts[group] += 1
+  }
+  for (const task of tasks) if (task.board?.card && !members.has(task.id)) add(task.board.group)
+  for (const item of items) add(item.board.group)
   return counts
-}
-
-type WaitingSnapshot = Pick<AppSnapshot, 'tasks' | 'approvals'>
-type WaitCounts = Record<Space | 'total', number>
-
-// A Host listing is immutable. Share one pass across the title, both place dots and the phone tabs.
-// Neither a replacement listing nor a replacement approval list may reuse the other one's counts.
-const waitingByList = new WeakMap<WaitingSnapshot['tasks'], WeakMap<WaitingSnapshot['approvals'], WaitCounts>>()
-
-/** Counts by session, including unlisted approvals in the global count alone. */
-export function waitingCount({ tasks, approvals }: WaitingSnapshot, space?: Space): number {
-  let byApproval = waitingByList.get(tasks)
-  const cached = byApproval?.get(approvals)
-  if (cached) return cached[space ?? 'total']
-  const outside = new Set(approvals.map(approval => approval.sessionId))
-  const counts = { code: 0, agents: 0, total: 0 }
-  for (const task of tasks) {
-    const hasApproval = outside.delete(task.id)
-    if (task.reviewOf !== undefined) continue
-    // A pending approval can outlive the request to stop. An actual blocking room wait is
-    // counted under Agents, but a settled room failure belongs in the room inbox alone.
-    let waiting = hasApproval && liveNow(task)?.activity !== 'cancelling'
-    if (!waiting && task.roomOf !== undefined) {
-      const kind = waitKindOf(task)
-      waiting = kind === 'approval' || kind === 'question'
-    } else if (!waiting && inAttention(task)) {
-      waiting = (!task.archived && task.teamOf === undefined && task.personal === undefined) || waitsOnYou(task)
-    }
-    if (waiting) counts[spaceOf(task)]++
-  }
-  counts.total = counts.code + counts.agents + outside.size
-  if (!byApproval) {
-    byApproval = new WeakMap()
-    waitingByList.set(tasks, byApproval)
-  }
-  byApproval.set(approvals, counts)
-  return counts[space ?? 'total']
 }
 
 export function rowStatus(task: TaskSummary, { unread = false, stopping = false, frozen = false } = {}): RowStatus {

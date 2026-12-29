@@ -62,13 +62,13 @@ const MAX_SOURCE_REPOS = 16
 const COPY = defineCopy(
   {
     title: '交给其他电脑继续',
-    subtitle: '接手的电脑会按交接说明新建任务。本机会话继续运行，未提交的改动不会同步。',
+    subtitle: '接手的电脑会按交接说明接着做。本机会话继续运行，未提交的改动不会同步。',
     computer: '接手的电脑',
     noComputers: '没有在线且可运行的其他电脑。请先在「设置 › 电脑」添加并连接一台（Mac 或 Linux）。',
     lockedOffline: (name: string) =>
       `接手的电脑「${name}」当前离线。已保留原请求号和目标绑定，重新连接后可核对结果。放弃记录不会停止那边的任务。`,
     mode: '承接方式',
-    modeCode: 'Code 会话',
+    modeCode: '代码会话',
     modeAgent: 'Agent 接手',
     project: '目标项目',
     folder: '启动仓库目录',
@@ -122,8 +122,8 @@ const COPY = defineCopy(
     failedTitle: '那位 Agent 执行未成功',
     doneCodeDetail: (name: string, hasSession: boolean) =>
       hasSession
-        ? `已在 ${name} 创建 Code 会话，可点击下方按钮直达该会话查看执行或审批状态。`
-        : `已在 ${name} 创建 Code 会话；若中途触发审批或提问，仍需你在设备上确认。`,
+        ? `已在 ${name} 创建代码会话，可点击下方按钮直达该会话查看执行或审批状态。`
+        : `已在 ${name} 创建代码会话；若中途触发审批或提问，仍需你在设备上确认。`,
     doneAgentDetail: (name: string, status?: AgentDeliveryStatus, failure?: string) => {
       if (status === 'waiting-approval') return `${name} 上的 Agent 需要你审批或确认，请到那台电脑处理。`
       if (status === 'failed' || status === 'cancelled' || status === 'interrupted') {
@@ -139,7 +139,7 @@ const COPY = defineCopy(
     fallbackTitle: '交接任务',
     serverTag: 'Linux Server',
     trailLine: (when: string, name: string, agent: boolean, progress: string) =>
-      `上次交接：${when} 交给 ${name}（${agent ? 'Agent 接手' : 'Code 会话'}）${progress ? '，' + progress : ''}`,
+      `上次交接：${when} 交给 ${name}（${agent ? 'Agent 接手' : '代码会话'}）${progress ? '，' + progress : ''}`,
     trailUnconfirmed: (when: string, name: string) =>
       `${when} 交给 ${name} 的那次没有收到确认，可能已经在那边开始。再次交接前先去那台电脑看一眼，以免重复。`,
     trailVerifying: (name: string) => `正在向 ${name} 核对上次没确认的交接…`,
@@ -168,7 +168,7 @@ const COPY = defineCopy(
   },
   {
     title: 'Hand off to another computer',
-    subtitle: 'The destination starts a new task from your brief. This session stays open. Uncommitted changes stay on this computer.',
+    subtitle: 'The destination continues the work from your brief. This session stays open. Uncommitted changes stay on this computer.',
     computer: 'Destination computer',
     noComputers: 'No other computer is online and able to run. Connect one (Mac or Linux) in Settings › Computers first.',
     lockedOffline: (name: string) =>

@@ -548,7 +548,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         expect(await shown()).toEqual([{ title: `${bName} · ${waitingTitle}`, body: '有一个请求需要你处理。' }])
         await lookAtB()
         expect(await shown()).toHaveLength(1)
-        expect(await app.evaluate(({ app: electronApp }) => electronApp.dock?.getBadge())).toBe('1')
+        // The Dock shows the number the open page reports, a moment after the page has it.
+        await vi.waitFor(async () => expect(await app.evaluate(({ app: electronApp }) => electronApp.dock?.getBadge())).toBe('1'))
         // B's own page lists the computers without what waits on any of them.
         const bLists = await bPage.evaluate(() =>
           (
@@ -651,7 +652,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await stale.getByText('离线前 1 项', { exact: true }).waitFor()
         await stale.getByText(/^离线 · 上次在线 \d{2}:\d{2}$/u).waitFor()
         expect(await page.locator(`[data-attention-task="${waitingId}"]`).count()).toBe(0)
-        expect(await app.evaluate(({ app: electronApp }) => electronApp.dock?.getBadge())).toBe('')
+        await vi.waitFor(async () => expect(await app.evaluate(({ app: electronApp }) => electronApp.dock?.getBadge())).toBe(''))
         await sidebarShots('offline')
         expect(await shown()).toHaveLength(1)
         await showComputers()

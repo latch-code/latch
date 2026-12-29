@@ -10,6 +10,8 @@ sources:
   - apps/web/src/components/MessageLink.tsx
   - apps/web/src/conversation
   - apps/web/src/composer
+  - apps/web/src/handoffs/AgentHandoffDialog.tsx
+  - apps/web/src/handoffs/agentHandoff.ts
   - apps/web/src/history/HistoryImport.tsx
   - apps/web/src/usage
   - apps/web/src/MessageContent.tsx
@@ -53,6 +55,11 @@ sources:
 - **Harness、新会话默认与多账号切换（[ModelControl.tsx](../../apps/web/src/composer/ModelControl.tsx)、[ModelPanel.tsx](../../apps/web/src/composer/ModelPanel.tsx)）。** 会话开始后 Harness 锁定不可换（菜单提供分叉与新会话）；首次使用且有多个可用 Harness 时不预选。「设为新会话默认」（`pinDefaults`）仅本机桌面管理员可改，被钉住的 Harness 不可用时在 `设置 › Harness` 首行以琥珀字明示并不私自篡改持久偏好。`ModelPanel`（`PickerBoard`，桌面 `lg 560px` 三栏：左栏来源含原生账号/「Latch 网关」/最近使用，中栏带前 9 行快捷键与搜索的模型列表且网关多服务组支持按设备折叠，右栏思考档位，底部横贯脚部承载 Codex 速度等附加项，会话原选模型在最新目录中已消失时入口标琥珀告警、置灰该行并在脚部提示重选；点选不关面板，`⌥⌘3` 或 `/think` 直接聚焦思考列；只列真实声明的思考档位，服务异常在组旁标琥珀限流或红色故障，备选回答标中性「备选」）。同一预设配置多账号时在左栏切换账号；支持 `accountSwitch` 的会话选同预设另一账号模型即在下一轮前换号（独立账号自动折叠附加 `accountSeed`「带上了 〈账号〉 的记录」）。
 - **权限分段弹层（[ComposerPermission.tsx](../../apps/web/src/composer/ComposerPermission.tsx)）。** 紧跟 Harness 图标（询问模式仅显 `16px` 提示墨色图标，名称在悬停提示与弹层里，新会话草稿也一样；档位尚未读到时在图标旁写明；完全访问、未归类或读不回模式亮琥珀图标加短名并带 `data-lock`）。点开（或按 `⌥⌘4`、`/permissions`）呈现由紧到宽每行 5 格的图标分段 `ModeStrip`：悬停或方向键仅在下方固定高度区预览该档在 Harness 内的真实名称与说明，Latch 注入的参数 `ModeTier.sets` 在该档的提示框里，外部附加生效项 `SessionPermission.inEffect` 列在其下，`Enter` 或点击才提交（切换权限后立刻点发送会自动等待换档回执确认；草稿未选过档位时默认对齐 CLI 自身配置档并注明来源）。
 - **会话引用、从轮次分叉与 Code 内问助手。** 支持读取工具的新会话与已有会话输入 `@` 混排成员、最近 3 条会话与项目文件（`@@` 专搜 24 条会话，亦支持侧栏拖入或 `＋ → 引用会话` 勾选是否包含工具输出；点选后先插省略号临时块，待授权回执到达才转为正式标记，移除草稿块不等于撤销授权）。已结束轮次「从这里分叉」带入起始页并明确提示「文件不复制、不回滚，同一项目的会话共用文件夹」。在 Code 输入框 `@` 本机 Agent 或在消息/日志/差异选区点提问可在原处发起旁问（原 Code 草稿独立保留，支持引用上条回答、插入 Code 草稿或追加到该 Agent 主对话草稿）。
+- **交给 Agent（[agentHandoff.ts](../../apps/web/src/handoffs/agentHandoff.ts)）。** 旁问是问它，这里是把手上的活交给它。入口在页头 `⋯`（手机是标题菜单）的「带入我的 Agent」和命令面板。
+  - **谁看得到。** 只有保存项目里的普通代码会话，范围与 Agent 能[查的项目会话](../architecture/agents-and-teams.md#自查对话项目检索联网github-与派活闭环)相同，已归档的除外。设备要能查看和运行，数据范围是全部，并且这台电脑上至少有一位 Agent 能[由本人直接派活](agents-and-board.md#任务与协作)。
+  - **选谁。** 名单先列这个项目里的 Agent，顺序同总览的[「在这里的 Agent」](project-workspace.md#项目工作台)，再列其他的。暂不能派的置灰并写明原因。选好后打开同一个派活面板，标题写明派给谁，项目已选好，取消则回到名单。
+  - **带什么。** 任务预填会话标题和分支。输入框里有草稿时以草稿开头，刚在对话里选中的文字（一分钟内，最多 2,000 字）作为引用附在后面，都可以改。选区两端都要在消息里，点掉选区或接着写草稿后就不再带上。疑似凭据的文字不带，并写明。附件、文件引用和会话引用留在原会话。新任务看不到原对话，也没有查会话的工具，所以分支要写进任务里。没提交的改动也看不到：会话有自己的工作树时写在名单每一行的提示框里，在项目文件夹里时由派活面板写明，任务改为在当前文件夹执行后不再提示。
+  - **交出之后。** 对话里留一行「已交给 …」和任务状态，点开就是那个任务。状态取自 Host 记录，这一行只记在本窗口的内存里，刷新后不再显示。结果照常交回那位 Agent 的主对话。草稿保留。
 
 ### 浏览器标注与会话联动
 

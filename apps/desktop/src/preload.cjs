@@ -607,6 +607,8 @@ function destinationOf(value) {
       return matches(value.workspaceId, PROJECT_ID) ? { kind, workspaceId: value.workspaceId } : undefined
     case 'new-agent':
     case 'add-project':
+    // 「需要你」 as it stands: which of its rows is chosen is the page's own.
+    case 'inbox':
       return { kind }
     case 'settings':
       if (['workspaces', 'engines', 'providers'].includes(value.section)) return { kind, section: value.section }
@@ -2037,10 +2039,21 @@ if (!REMOTE)
           const checked = notificationPreferenceInput(value)
           return checked ? ipcRenderer.invoke('latch:notifications:set', checked).then(notificationState) : Promise.resolve(undefined)
         },
-        /** The finished items unread on this page, for the Dock and the menu bar: main takes event IDs and nothing else. */
-        unread: ids => {
-          if (Array.isArray(ids)) ipcRenderer.send('latch:notifications:unread', ids.filter(id => typeof id === 'string').slice(0, 500))
+        /**
+         * The finished items unread on this page, and which of them its 「需要你」 list already holds, for the Dock and the
+         * menu bar: main takes event IDs and nothing else.
+         */
+        unread: (ids, listed) => {
+          const events = value => value.filter(id => typeof id === 'string').slice(0, 500)
+          if (Array.isArray(ids)) ipcRenderer.send('latch:notifications:unread', events(ids), Array.isArray(listed) ? events(listed) : [])
         },
+        /** How many things 「需要你」 lists on this page, this Mac's and other computers', for the Dock and the menu bar. */
+        needsYou: (here, elsewhere) => {
+          if (Number.isSafeInteger(here) && Number.isSafeInteger(elsewhere) && here >= 0 && elsewhere >= 0)
+            ipcRenderer.send('latch:notifications:needs-you', { here, elsewhere })
+        },
+        /** The signed-in workbench left this page: main lets go of both and counts by itself. Nothing goes with it. */
+        leave: () => ipcRenderer.send('latch:notifications:leave'),
         /** 「发送测试通知」: main shows one with its own fixed words after a real press; true only means it was handed over. */
         test: () => ipcRenderer.invoke('latch:notifications:test').then(value => value === true),
         // 「打开系统设置」: macOS's Notifications settings, opened by main after a real press; nothing goes in.

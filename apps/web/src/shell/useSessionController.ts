@@ -1,6 +1,5 @@
 import { draftFigures } from '../composer/imageReferences.ts'
 import { shortcutMatches } from '../workbenchShortcuts.ts'
-import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { isPersonalChat, personalChatModel, topicOwner } from '../agents/chat.ts'
 import { sessionAgent } from '../agents/model.ts'
@@ -111,11 +110,11 @@ import {
 } from '../core/securityCopy.ts'
 import { retryOfRefused, type RefusedInput } from '../core/refusedInput.ts'
 import { SHELL_COPY } from './copy.ts'
-import { mayReadAhead, privateSession, windowTitle } from './frontSession.ts'
+import { mayReadAhead, privateSession } from './frontSession.ts'
 import { sessionMenuSections, type BoardMarkActions, type SessionPatch } from '../sessionMenu.ts'
 import { askJoinItem, leaveItem } from '../board/ItemPageJoin.tsx'
 import { codeSession, itemOfSession } from '../board/items.ts'
-import { isUnread, markSeen, markUnread, inAttention, waitingCount, waitsOnYou, projectOf, projectForCoordinator } from '../sessions.ts'
+import { isUnread, markSeen, markUnread, projectOf, projectForCoordinator } from '../sessions.ts'
 import { useNewContentMark, useReadingPosition } from '../core/useReadingPosition.ts'
 import { useWindowedReading } from '../hooks/useWindowedReading.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
@@ -1353,7 +1352,6 @@ export function useSessionController({
   // A Host that records no run times: the time since this page saw the run start, or nothing.
   const fallbackStart = useRunStart(snapshot.tasks, current?.runStartedAt === undefined ? selectedId : null)
   const sendingView = sendingMessageFor(snapshot, submission.sendingMessage, selectedId, current)
-  const waiting = waitingCount(snapshot)
   useEffect(() => {
     if (!toast) return
     const timer = setTimeout(() => {
@@ -1442,19 +1440,6 @@ export function useSessionController({
       unread,
     ],
   )
-  // The Dock and the menu bar count finished work nobody read: read marks are this page's, so main cannot tell by itself.
-  const reportUnread = shell?.notifications?.unread
-  const unreadReady = useMemo(
-    () =>
-      notificationCenter.entries
-        .filter(entry => entry.category === 'ready' && entry.unread)
-        .map(entry => entry.eventId)
-        .join('\n'),
-    [notificationCenter.entries],
-  )
-  useEffect(() => {
-    reportUnread?.(unreadReady ? unreadReady.split('\n') : [])
-  }, [reportUnread, unreadReady])
   const hasUnreadReady = useMemo(
     () =>
       notificationCenter.readyUnreadCount > 0
@@ -1471,15 +1456,6 @@ export function useSessionController({
       ),
     [notificationCenter.readyUnreadCount, snapshot.tasks, unread],
   )
-  const title = windowTitle(
-    inFront ? summary : undefined,
-    SHELL_COPY.untitled,
-    Math.max(waiting, notificationCenter.decisionCount + notificationCenter.problemCount),
-    hasUnreadReady,
-  )
-  useEffect(() => {
-    if (onStage) document.title = DEVELOPMENT_PROFILE ? `[Dev] ${title}` : title
-  }, [title, onStage])
 
   useEffect(() => {
     // The list can pass over a settlement: a newer run is not the one being stopped.
@@ -1673,27 +1649,6 @@ export function useSessionController({
     }
   }, [openBlocking, stopBlocking, snapshot, api])
   const { reveal, jumpToLatest } = reading
-  /** The session that waits longest: its oldest request, or a run still waiting for another kind of input. */
-  const openApprovals = () => {
-    const reachable = (id: string) => !hiddenBackingIds.has(id) || !!projectForCoordinator(snapshot, id)
-    const oldest = snapshot.approvals
-      .filter(approval => reachable(approval.sessionId))
-      .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
-    if (oldest) {
-      openApproval(oldest.sessionId, oldest.id)
-      return
-    }
-    const awaiting = snapshot.tasks
-      .filter(task => reachable(task.id) && waitsOnYou(task))
-      .toSorted((a, b) => (a.live?.lastEventAt ?? '').localeCompare(b.live?.lastEventAt ?? ''))[0]
-    // Else the newest session the Host keeps in 需要你: a failure not yet opened, results not yet checked.
-    const settled = snapshot.tasks
-      .filter(task => !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && !task.personal && inAttention(task))
-      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
-    const next = awaiting ?? settled
-    if (next) choose(next.id)
-  }
-
   const visibleSessionId = inFront ? selectedId : (visibleProjectSession ?? null)
   const focusedSessionId = appFocused ? visibleSessionId : null
   const focusedRoomId = appFocused ? visibleRoomId : null
@@ -3303,7 +3258,6 @@ export function useSessionController({
     reveal,
     jumpToLatest,
     newMark,
-    openApprovals,
     openApproval,
     previousApprovals,
     approvalToast,
@@ -3311,6 +3265,9 @@ export function useSessionController({
     setApprovalToast,
     dismissApprovalToast,
     notificationCenter,
+    /** What the window's title names, and whether it marks finished work. */
+    windowFront: inFront ? summary : undefined,
+    hasUnreadReady,
     notificationLedger,
     updateNotificationLedger,
     markNotificationRead,

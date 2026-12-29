@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, settleShell, showSidebarSpace } from './helpers/layout.ts'
+import { noHorizontalOverflow, openHomeMore, reachable, settleShell, showSidebarSpace } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
 
@@ -145,7 +145,8 @@ it('goes from the project overview or a personal chat to the exact Code session 
     await home.waitFor()
     expect(await home.getByRole('region', { name: '项目会话', exact: true }).count()).toBe(0)
     expect(await home.getByText(waitingTitle, { exact: true }).count()).toBe(0)
-    await home.getByText(privateTitle, { exact: true }).first().waitFor()
+    await home.locator(`[data-overview-agent="${agent.id}"][data-resume]`).waitFor()
+    await openHomeMore(home)
     const pending = home.getByRole('button', { name: /结算台.*梳理 1 项待办/u })
     const draft = home.getByRole('textbox', { name: '任务草稿' })
     await pending.waitFor()

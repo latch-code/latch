@@ -8,6 +8,7 @@ import {
   type ComputerSession,
   type ComputerSummary,
 } from '@latch-code/protocol'
+import { needsYouAmong, needsYouCount, needsYouIn, type NeedsYouItem } from './needsYou.ts'
 import { shellComputers, type ComputersView, type ShellComputers } from './shell.ts'
 import { currentLocale, defineCopy, formatNumber } from './i18n.ts'
 
@@ -454,21 +455,32 @@ export function orderComputerLists(
 /**
  * The unified list's other computers, in the list's order: each one's own sessions, composed here from what main read
  * from that computer alone. This page's own Host is never one of them, and nothing of one computer goes to another.
- * A computer whose sessions main never read (it has not answered since the app started) still has its row, empty.
+ * A computer whose sessions main never read (it has not answered since the app started) still has its row, empty. What
+ * waits there is its part of the window's 「需要你」. A project of a computer this window has not opened (`read` names those
+ * it has) keeps the number that computer's directory gives, since the list cannot name what a directory leaves out.
  */
-export function otherComputerLists(view: ComputersView | undefined, hostId: string | undefined): OtherComputerList[] {
+export function otherComputerLists(
+  view: ComputersView | undefined,
+  hostId: string | undefined,
+  needsYou: readonly NeedsYouItem[] = [],
+  read: ReadonlySet<string> = new Set(),
+): OtherComputerList[] {
   if (!view) return []
   return view.computers.flatMap(computer => {
     if (computer.local || computer.hostId === hostId) return []
     const sessions = computer.sessions ?? []
     const byProject = new Map<string, OtherProject>()
-    let sessionWaiting = 0
     let sessionRunning = 0
     let failedCount = 0
-    for (const session of sessions) {
-      if (session.status === 'waiting') sessionWaiting++
-      else if (session.status === 'running') sessionRunning++
-      else if (session.status === 'failed') failedCount++
+    const there = needsYouIn(needsYou, { host: computer.hostId })
+    const waits = needsYouAmong(
+      there,
+      sessions.map(session => session.taskId),
+    )
+    for (const [index, session] of sessions.entries()) {
+      if (session.status === 'running') sessionRunning++
+      // A failure the person has not opened is already one of the things that need them.
+      else if (session.status === 'failed' && !waits.rows[index]) failedCount++
       const key = session.project ? `p:${session.project.id}` : 'none'
       let project = byProject.get(key)
       if (!project) {
@@ -481,7 +493,9 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
       const { id, name } = row
       if (id === 'default') continue
       const project: OtherProject = byProject.get('p:' + id) ?? { id, name, sessions: [] }
-      if (row.waiting || row.running || row.hasCoordinator) project.activity = row
+      const waiting = read.has(computer.hostId) ? needsYouCount(there, { project: id }) : row.waiting
+      const { waiting: _, ...activity } = row
+      if (waiting || row.running || row.hasCoordinator) project.activity = { ...activity, ...(waiting ? { waiting } : {}) }
       byProject.set('p:' + id, project)
     }
     for (const room of computer.rooms ?? []) {
@@ -499,8 +513,7 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
     const live = computer.state === 'online'
     // What waits in a chat room there is the Agents space's to count: this list holds Code sessions, and a header
     // that says 3 over a list of 2 sends the person looking for a session that is not there.
-    const codeWaiting = computer.waiting?.filter(item => !item.room).length ?? 0
-    const waitingCount = live ? Math.max(codeWaiting, sessionWaiting) : 0
+    const waitingCount = live ? needsYouCount(there, { space: 'code' }) : 0
     const runningCount = live ? Math.max(computer.running ?? 0, sessionRunning) : 0
     return [
       {

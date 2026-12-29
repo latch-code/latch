@@ -2771,9 +2771,14 @@ export class CustomAgents {
   }
 
   knowsChatStart(owner: string, deviceId: string, id: string): boolean {
+    return this.chatStartHash(owner, deviceId, id) !== undefined
+  }
+
+  /** What this request asked for when it opened the Agent's chat; undefined for any other request. */
+  chatStartHash(owner: string, deviceId: string, id: string): string | undefined {
     const slot = this.journal.read(state => state.chats[owner])
-    if (!slot || slot.state === 'empty') return false
-    return slot.first?.deviceId === deviceId && slot.first.requestId === id
+    if (!slot || slot.state === 'empty') return undefined
+    return slot.first?.deviceId === deviceId && slot.first.requestId === id ? slot.first.hash : undefined
   }
 
   /** The caller supplies a complete, authoritative Host inventory. Only a slot without a decision may be migrated. */

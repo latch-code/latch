@@ -13,22 +13,15 @@ import {
   recentDelegations,
   spaceKey,
   spaceOf,
-  waitingCount,
   writeSpace,
 } from '../src/sessions.ts'
-import {
-  backRoute,
-  currentSpace,
-  initialRoute,
-  keepSwitchFocus,
-  otherSpace,
-  placeWaits,
-  spaceMove,
-  waitsElsewhere,
-} from '../src/shell/spaces.ts'
+import { backRoute, currentSpace, initialRoute, keepSwitchFocus, placeWaits, spaceMove } from '../src/shell/spaces.ts'
 import { pageApi } from '../src/core/api.ts'
+import { needsYouCount } from '../src/core/needsYou.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { delegationAgent } from '../src/agents/AgentsSpaceList.tsx'
 import { shellSpaces } from '../src/shell/SpaceNav.tsx'
+import { snapshot } from './collaboration-snapshot.ts'
 
 const task = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary => ({
   harnessId: 'standard',
@@ -92,32 +85,21 @@ describe('the two places', () => {
   })
 
   it('counts what waits in each place, only what that place can list', () => {
-    const snapshot = {
-      tasks: [
-        task('c1', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
-        delegated('a2', { status: 'running', pendingQuestions: 1 }),
-        task('c3'),
-      ],
-      approvals: [approval('a2'), approval('outside')],
-    }
-    // An approval for a session no list holds counts in the total (the Dock), in neither place.
-    expect(waitingCount(snapshot)).toBe(3)
-    expect(waitingCount(snapshot, 'code')).toBe(1)
-    expect(waitingCount(snapshot, 'agents')).toBe(1)
-    // The dot goes on the other place, never on the one shown.
-    expect(
-      waitsElsewhere(
-        { tasks: [delegated('a', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })], approvals: [] },
-        'code',
+    const waits = needsYouOf(
+      [],
+      snapshot(
+        [
+          task('c1', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
+          delegated('a2', { status: 'running', pendingQuestions: 1 }),
+          task('c3'),
+        ],
+        { approvals: [approval('a2'), approval('outside')] },
       ),
-    ).toBe(true)
-    expect(
-      waitsElsewhere(
-        { tasks: [delegated('a', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })], approvals: [] },
-        'agents',
-      ),
-    ).toBe(false)
-    expect(otherSpace('code')).toBe('agents')
+    )
+    // An approval for a session no list holds is in the whole number (the Dock), in neither place.
+    expect(waits).toHaveLength(3)
+    expect(needsYouCount(waits, { space: 'code' })).toBe(1)
+    expect(needsYouCount(waits, { space: 'agents' })).toBe(1)
   })
 
   it('follows the open session to its place, keeps the last place on shared pages, and has only Code without 我的 Agent', () => {
@@ -181,7 +163,7 @@ describe("every delegation in exactly one of 我的 Agent's lists", () => {
     expect(rows).toHaveLength(6)
     expect(total).toBe(10)
     // Archived and waiting, as in Code's 等你处理: in 最近委托, and counted for the dot.
-    expect(waitingCount({ tasks: [shelved], approvals: [] }, 'agents')).toBe(1)
+    expect(needsYouCount(needsYouOf([], snapshot([shelved])), { space: 'agents' })).toBe(1)
     const crowd = Array.from({ length: 8 }, (_, index) =>
       delegated(`a${index + 30}`, { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
     )
@@ -193,22 +175,9 @@ describe("every delegation in exactly one of 我的 Agent's lists", () => {
     const opened = delegated('a2', { status: 'failed', board: { group: 'done' } })
     const quiet = Array.from({ length: 6 }, (_, index) => delegated(`a${index + 40}`, { updatedAt: '2026-11-14T00:00:00Z' }))
     expect(delegationRows([...quiet, opened, failed]).rows[0]!.id).toBe('a1')
-    expect(waitingCount({ tasks: [failed, opened], approvals: [] })).toBe(1)
+    expect(needsYouOf([], snapshot([failed, opened])).map(item => item.sessions)).toEqual([['a1']])
     // A live wait the Host has not grouped yet is not guessed here.
-    expect(waitingCount({ tasks: [delegated('a3', { status: 'waiting-approval' })], approvals: [] })).toBe(0)
-    // Archived, team-member, and legacy personal settled failures never inflate waitingCount while live waits still count.
-    const archivedFail = task('af', { status: 'failed', archived: true, board: { group: 'attention', reason: 'failed' } })
-    const teamFail = task('tf', {
-      status: 'failed',
-      teamOf: { teamId: 'tem_1', leadSessionId: 'c1' },
-      board: { group: 'attention', reason: 'failed' },
-    })
-    const legacyFail = task('lf', {
-      status: 'failed',
-      personal: { assistantId: 'old' },
-      board: { group: 'attention', reason: 'failed' },
-    })
-    expect(waitingCount({ tasks: [archivedFail, teamFail, legacyFail], approvals: [] })).toBe(0)
+    expect(needsYouOf([], snapshot([delegated('a3', { status: 'waiting-approval' })]))).toEqual([])
   })
 
   it('keeps the delegations of a deleted Agent, under the name it can still give', () => {
@@ -347,25 +316,11 @@ describe('going between the places', () => {
   })
 
   it('draws no dot while nothing waits, and one only where something does', () => {
-    expect(placeWaits({ tasks: [task('c1'), delegated('a2')], approvals: [] }, true)).toEqual({ code: false, agents: false })
-    expect(
-      placeWaits(
-        { tasks: [delegated('a2', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })], approvals: [] },
-        true,
-      ),
-    ).toEqual({
-      code: false,
-      agents: true,
-    })
-    expect(
-      placeWaits(
-        { tasks: [delegated('a2', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })], approvals: [] },
-        false,
-      ),
-    ).toEqual({
-      code: false,
-      agents: false,
-    })
+    const waits = (tasks: TaskSummary[]) => needsYouOf([], snapshot(tasks))
+    const waiting = delegated('a2', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })
+    expect(placeWaits(waits([task('c1'), delegated('a2')]), true)).toEqual({ code: false, agents: false })
+    expect(placeWaits(waits([waiting]), true)).toEqual({ code: false, agents: true })
+    expect(placeWaits(waits([waiting]), false)).toEqual({ code: false, agents: false })
   })
 })
 

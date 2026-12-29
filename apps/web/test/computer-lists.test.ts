@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { ComputerSession, ComputerSummary } from '@latch-code/protocol'
+import type { AppSnapshot, ComputerSession, ComputerSummary } from '@latch-code/protocol'
 import { computerState, lastSeenTime, otherComputerLists, shareComputersView, startComputers } from '../src/core/computers.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { openFailureText } from '../src/shell/useComputerNavigation.ts'
+import { snapshot } from './collaboration-snapshot.ts'
 
 const A = 'a'.repeat(52),
   B = 'b'.repeat(52),
@@ -50,22 +52,28 @@ describe('the unified list across computers', () => {
       since: new Date(0).toISOString(),
       ...(room ? { room } : {}),
     })
-    const waiting = otherComputerLists(
-      {
-        computers: [
-          here,
-          {
-            hostId: B,
-            name: 'b',
-            local: false,
-            state: 'online',
-            sessions: [session('s', 1)],
-            waiting: [wait('s'), wait('hidden-room', true)],
-          },
-        ],
-      },
-      A,
-    )
+    const waitsThere: ComputerSummary = {
+      hostId: B,
+      name: 'b',
+      local: false,
+      state: 'online',
+      sessions: [session('s', 1)],
+      waiting: [wait('s'), wait('hidden-room', true)],
+    }
+    const notices = (waitsThere.waiting ?? []).map(({ hostId, taskId, title, kind, since, room }) => ({
+      eventId: taskId,
+      category: 'decision' as const,
+      kind,
+      at: since,
+      active: true,
+      unread: true,
+      hostId,
+      sessionTitle: title,
+      ...(room ? { roomId: taskId } : { sessionId: taskId }),
+    }))
+    const needsYou = needsYouOf(notices, { ...snapshot([]), host: { hostId: A } } as AppSnapshot, [waitsThere])
+    expect(needsYou).toHaveLength(2)
+    const waiting = otherComputerLists({ computers: [here, waitsThere] }, A, needsYou)
     expect(waiting[0]!.waitingCount).toBe(1)
     // Two computers with a project of the same ID stay apart: each is grouped inside its own computer.
     const two = otherComputerLists(

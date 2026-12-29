@@ -7,7 +7,7 @@ import { useListMotion } from '../src/hooks/useListMotion.ts'
 import { TimeLabel } from '../src/components/MessageRow.tsx'
 import { Sidebar } from '../src/components/Sidebar.tsx'
 import { ProjectGroupHeading } from '../src/components/ProjectNavigation.tsx'
-import { ProjectTreeContext } from '../src/components/projectTree.ts'
+import { NeedsYouContext, ProjectTreeContext } from '../src/components/projectTree.ts'
 import { PhoneSessionList } from '../src/components/PhoneSessionList.tsx'
 import { useMinuteClock } from '../src/core/hostClock.ts'
 import { bindAllAuthorities } from '../src/core/authorityRegistry.ts'
@@ -16,6 +16,7 @@ import { materialSprite } from '../src/components/fileTypeIcons.ts'
 import { FileTypeIcon, preloadFileTypeIcons } from '../src/components/FileTypeIcon.tsx'
 import { TurnHeights } from '../src/components/transcriptWindow.ts'
 import { HighlightScheduler } from '../src/preview/highlightScheduler.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
 
 beforeAll(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -271,14 +272,28 @@ describe('Sidebar memoization and minute-clock isolation', () => {
     const onFold = vi.fn()
     const draw = (id: string, attention: number, show = open) => {
       const row = { attention, failed: 0, running: 1, work: [], rooms: [] }
+      const tasks = Array.from({ length: attention }, (_, at): TaskSummary => ({
+        id: 'wait-' + at,
+        title: 'Waiting',
+        harnessId: 'claude',
+        workspaceId: id,
+        status: 'waiting-approval',
+        updatedAt: '2026-12-20T10:00:00.000Z',
+        board: { card: true, group: 'attention', reason: 'approval' },
+      }))
+      const all = needsYouOf([], { ...makeSnapshot(), tasks })
       act(() =>
         root.render(
           createElement(
-            ProjectTreeContext.Provider,
-            {
-              value: { open: show, room, settings: false, children: new Map([[id, row]]), grouped: new Set<string>() },
-            },
-            createElement(ProjectGroupHeading, { project, onFold }),
+            NeedsYouContext.Provider,
+            { value: { all, here: all } },
+            createElement(
+              ProjectTreeContext.Provider,
+              {
+                value: { open: show, room, settings: false, children: new Map([[id, row]]), grouped: new Set<string>() },
+              },
+              createElement(ProjectGroupHeading, { project, onFold }),
+            ),
           ),
         ),
       )

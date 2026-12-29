@@ -141,12 +141,6 @@
   gap: var(--sp-4);
   padding-inline: var(--sp-8);
 }
-.view-switch .ui-count {
-  margin-inline-start: calc(var(--sp-2) * -1);
-}
-.shell-view-switch .ui-count {
-  margin-inline-start: 0;
-}
 /* The shell's switch carries each view's glyph for its compact form only. */
 .shell-view-switch .ui-segmented-option > svg {
   display: none;
@@ -164,8 +158,8 @@
   }
 }
 /*
- * Compact icon form whenever the sidebar header's free slot cannot comfortably fit the text segments with a waiting
- * count. The words stay its accessible name and tooltip, and the count rides on the glyph's corner.
+ * Compact icon form whenever the sidebar header's free slot cannot comfortably fit the text segments with the waiting
+ * dot. The words stay its accessible name and tooltip, and the dot rides on the glyph's corner.
  */
 @container view-switch-slot (max-width: 111.98px) {
   .shell-view-switch {
@@ -174,13 +168,10 @@
   .shell-view-switch .ui-segmented-option {
     padding-inline: var(--sp-4);
   }
-  .shell-view-switch .ui-count {
+  .shell-view-switch .space-dot {
     position: absolute;
-    top: calc(var(--sp-2) * -1);
+    top: 0;
     right: 0;
-    margin: 0;
-    font-size: var(--fs-meta);
-    line-height: var(--lh-meta);
   }
   .shell-view-switch .ui-segmented-option > svg {
     display: block;
@@ -201,13 +192,10 @@
   .shell-view-switch:lang(en) .ui-segmented-option {
     padding-inline: var(--sp-4);
   }
-  .shell-view-switch:lang(en) .ui-count {
+  .shell-view-switch:lang(en) .space-dot {
     position: absolute;
-    top: calc(var(--sp-2) * -1);
+    top: 0;
     right: 0;
-    margin: 0;
-    font-size: var(--fs-meta);
-    line-height: var(--lh-meta);
   }
   .shell-view-switch:lang(en) .ui-segmented-option > svg {
     display: block;

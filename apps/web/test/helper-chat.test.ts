@@ -426,6 +426,7 @@ describe('a helper’s frame on an open topic', () => {
     }
     const shell = {
       snapshot: { tasks: [summary], approvals: [], customAgents: [agent], catalog: catalog(), device: { dataScope: 'all' } },
+      needsYouHere: [],
       catalog: catalog(),
       connection: 'connected',
       phone: false,

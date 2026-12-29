@@ -55,6 +55,8 @@ import { topicOwner } from '../agents/chat.ts'
 import { findAgent, listedAgents, readsAgents } from '../agents/model.ts'
 import { queueRoomSessionRef, roomsEnabled } from '../agents/rooms/roomsModel.ts'
 import { TopicFrame } from '../agents/TopicFrame.tsx'
+import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
+import { agentHandoffProject, askAgentHandoff } from '../handoffs/agentHandoff.ts'
 import { sessionSource } from '../sessionSource.ts'
 import { HeadComputer } from './WorkbenchNav.tsx'
 import { ComputerChip } from './ComputerChip.tsx'
@@ -74,6 +76,7 @@ const HEADER_COPY = defineCopy(
     worktree: (path: string) => `工作树 · ${path}`,
     worktreeBranch: '工作树的分支属于它的会话，不在这里切换',
     bridgeHeading: '带入我的 Agent',
+    handToAgent: '交给 Agent…',
     bringToRoom: (title: string) => `带入聊天室 · ${title}`,
     askAgent: (name: string) => `问 ${name}`,
     askAgentDraft: (title: string, id: string, project?: string, branch?: string) => {
@@ -91,6 +94,7 @@ const HEADER_COPY = defineCopy(
     worktree: (path: string) => `Worktree · ${path}`,
     worktreeBranch: 'A worktree’s branch belongs to its session and isn’t switched here',
     bridgeHeading: 'Bring into My Agents',
+    handToAgent: 'Hand to an Agent…',
     bringToRoom: (title: string) => `Bring into room · ${title}`,
     askAgent: (name: string) => `Ask ${name}`,
     askAgentDraft: (title: string, id: string, project?: string, branch?: string) => {
@@ -871,6 +875,9 @@ export function ConversationHeader({
       : []
     const localAgents = (listedAgents(snapshot) ?? []).filter(a => !a.workComputer && a.available).slice(0, 4)
     const items: MenuSection['items'] = [
+      ...(agentHandoffProject(shell, summary)
+        ? [{ id: 'hand-to-agent', label: HEADER_COPY.handToAgent, icon: AgentsGlyph, onSelect: () => askAgentHandoff(shell) }]
+        : []),
       ...(canReviewSessions(snapshot) && projectSessionEligible(summary, summary.workspaceId ?? 'default')
         ? [
             {

@@ -22,11 +22,15 @@ import { ProjectIcon, projectName } from '../projects.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { useProjectBranch } from '../components/projectTree.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
-import { findAgent } from '../agents/model.ts'
+import { AgentDispatch } from '../agents/AgentDispatch.tsx'
+import { findAgent, readsAgents } from '../agents/model.ts'
+import { workbenchDraftState } from '../agents/workbench.ts'
 import { WorkBoardNew, type NewMode } from '../board/WorkBoardNew.tsx'
 import { CONVERSATION_MIN, placeRightPanel, PROJECT_PANEL_DEFAULT, RIGHT_PANEL_MIN, rightPanelMax } from './panelLayout.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DraftFilePanel } from './DraftFilePanel.tsx'
+import { ProjectAgents } from './ProjectAgents.tsx'
+import { MoreFacets } from './ProjectFacets.tsx'
 import { ProjectSettings, ProjectError, type ProjectSettingPage } from './ProjectSettings.tsx'
 import { useProjectVisit } from './useProjectVisit.ts'
 import { ProjectConversation, type ProjectPage } from './ProjectConversation.tsx'
@@ -37,6 +41,7 @@ import type { ProjectFilter } from './ProjectTaskSearch.tsx'
 import { ProjectHandoff } from './ProjectHandoff.tsx'
 import { ProjectBrief } from './ProjectBrief.tsx'
 import { ProjectTasks } from './ProjectTasks.tsx'
+import { projectAgents } from './projectAgents.ts'
 import { cardsInProject, type ProjectFocus, type ProjectPanelTab } from './projectCards.ts'
 import { keptPlace, type TaskListView } from './projectPlace.ts'
 import { useProjectController, type ProjectBuffers } from './useProjectController.ts'
@@ -69,7 +74,7 @@ const COPY = defineCopy(
     role: '指定统筹',
     roleTitle: '项目统筹与记忆',
     new: '新建任务',
-    newCode: '新建直连 Code 会话',
+    newCode: '新建代码会话',
     room: '聊天室',
     createRoom: '新建项目聊天室',
     terminal: '终端',
@@ -114,7 +119,7 @@ const COPY = defineCopy(
     role: 'Assign coordinator',
     roleTitle: 'Project coordinator and memory',
     new: 'New task',
-    newCode: 'New direct Code session',
+    newCode: 'New Code session',
     room: 'Rooms',
     createRoom: 'New project room',
     terminal: 'Terminal',
@@ -205,12 +210,17 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const closeRoutine = useStableCallback(() => manage(undefined))
   const handing = !!handoff && handoff === authority && snapshot.device.dataScope === 'all' && state.available && !state.locked
   if (handoff && !handing) setHandoff(undefined)
+  // Outside the roster too: its rows change while a task is being written.
+  const [dispatching, setDispatching] = useState<{ owner: string; scope: string }>()
+  if (dispatching && dispatching.scope !== authority) setDispatching(undefined)
+  const dispatchDraft = dispatching && workbenchDraftState(shell, dispatching.owner)
   const [review, setReview] = useState<{ id: string; scope: string }>()
   const reviewing = review && review.scope === snapshotAuthority(snapshot) ? cards.byId.get(review.id) : undefined
   const [settings, setSettings] = useState<ProjectSettingPage | undefined>(
     kept ? kept.settings : route.projectSettings === 'governance' ? 'governance' : route.projectSettings ? 'role' : undefined,
   )
   const [history, setHistory] = useState<ProjectPage | undefined>(kept?.history)
+  const [agentsOpen, setAgentsOpen] = useState(kept?.agents ?? false)
   const [chosenTab, setTab] = useState<ProjectPanelTab>(kept?.tab ?? 'tasks')
   // A Host with no file tree has no 文件 tab. A device that may not read the files keeps it: the tab says so.
   const hostFiles = shell.catalog?.features?.fileTree === true && shell.catalog.features.filePreview === true
@@ -284,6 +294,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       revealed: revealed || !!task,
       settings,
       history,
+      agents: agentsOpen,
       lastVisit,
       ledger: ledger.kept,
       top: shownList()?.scrollTop ?? 0,
@@ -345,6 +356,18 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     () => projectStages(cards.groups, ledger.value?.proposals, hostNow(shell.api)),
     [cards.groups, ledger.value, shell.api],
   )
+  const agentsHere = useMemo(
+    () => projectAgents(snapshot, id, { lead: lead?.agentId, cards, stages }),
+    [snapshot, id, lead?.agentId, cards, stages],
+  )
+  // A coordinator the list does not hold is still one: the head names it, and nothing here may say there is nobody.
+  const showAgents =
+    state.available
+    && !state.locked
+    && !history
+    && readsAgents(snapshot)
+    && !!snapshot.catalog?.features?.customAgents
+    && !(lead && agentsHere?.length === 0)
   const count = stages.counts.attention
   const taskTotal = Object.values(stages.counts).reduce((total, n) => total + n, 0)
   const routines = snapshot.automations?.filter(a => a.projectId === id).length ?? 0
@@ -377,6 +400,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     setHistory(undefined)
     if (covered) close()
   })
+  const canReachLead = state.available && !state.locked && !lead?.unavailable && access.scopes.has('run')
   // Hand off focus in the panel commit. A later animation frame can steal it back from the next shortcut.
   useLayoutEffect(() => {
     const target = focusAfterPanel.current
@@ -510,34 +534,36 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             {COPY.tasks}
             {taskTotal > 0 && <small>{formatNumber(taskTotal)}</small>}
           </button>
-          <button
-            type="button"
-            aria-pressed={activeFacet === 'delivery'}
-            onClick={() => {
-              const ready = cards.groups.deliver
-              const only = ready.length === 1 ? ready[0] : undefined
-              if (only?.kind === 'item' && shell.access.scopes.has('run')) setReview({ id: only.id, scope: authority })
-              else {
-                go(only ? { id: only.id } : undefined)
-                setFilter({ group: 'deliver' })
-              }
-            }}>
-            {COPY.proofFacet}
-            {stages.counts.deliver > 0 && <small>{formatNumber(stages.counts.deliver)}</small>}
-          </button>
-          {shell.catalog?.features?.projectGovernance && (
-            <button
-              type="button"
-              aria-pressed={activeFacet === 'governance'}
-              aria-description={row?.coordinator?.governancePending ? COPY.govWait : undefined}
-              onClick={() => setSettings('governance')}>
-              {COPY.govFacet}
-              {row?.coordinator?.governancePending && <i className="space-dot" aria-hidden="true" />}
-            </button>
-          )}
-          <button type="button" aria-pressed={activeFacet === 'context'} onClick={() => setSettings('context')}>
-            {COPY.rulesFacet}
-          </button>
+          <MoreFacets
+            active={activeFacet}
+            facets={[
+              {
+                id: 'delivery',
+                label: COPY.proofFacet,
+                count: stages.counts.deliver,
+                onSelect: () => {
+                  const ready = cards.groups.deliver
+                  const only = ready.length === 1 ? ready[0] : undefined
+                  if (only?.kind === 'item' && shell.access.scopes.has('run')) setReview({ id: only.id, scope: authority })
+                  else {
+                    go(only ? { id: only.id } : undefined)
+                    setFilter({ group: 'deliver' })
+                  }
+                },
+              },
+              ...(shell.catalog?.features?.projectGovernance
+                ? [
+                    {
+                      id: 'governance',
+                      label: COPY.govFacet,
+                      wait: row?.coordinator?.governancePending ? COPY.govWait : undefined,
+                      onSelect: () => setSettings('governance'),
+                    },
+                  ]
+                : []),
+              { id: 'context', label: COPY.rulesFacet, onSelect: () => setSettings('context') },
+            ]}
+          />
         </>
       )}
     </nav>
@@ -569,7 +595,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             <ChevronDown size={13} />
           </button>
         ) : (
-          state.canManage && (
+          // The line that says nobody is here yet carries the same action.
+          state.canManage
+          && !(showAgents && agentsHere?.length === 0) && (
             <Button className="pj-assign" variant="ghost" size="sm" icon={Plus} onClick={() => setSettings('role')}>
               {COPY.role}
             </Button>
@@ -675,7 +703,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           lastVisit={lastVisit}
           changes={tab === 'changes'}
           lead={lead?.agentId}
-          reachLead={state.available && !state.locked && !lead?.unavailable && access.scopes.has('run') ? reachLead : undefined}
+          reachLead={canReachLead ? reachLead : undefined}
           focus={focus}
           select={setFocus}
           review={item => setReview({ id: item, scope: snapshotAuthority(snapshot) })}
@@ -739,6 +767,18 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
               }}
             />
           )}
+          {showAgents && (
+            <ProjectAgents
+              shell={shell}
+              id={id}
+              rows={agentsHere}
+              open={agentsOpen}
+              onOpenChange={setAgentsOpen}
+              assign={!lead && state.canManage ? () => setSettings('role') : undefined}
+              reachLead={canReachLead ? reachLead : undefined}
+              dispatch={owner => setDispatching({ owner, scope: authority })}
+            />
+          )}
           {state.detail && !history && (
             <ProjectLog
               shell={shell}
@@ -767,6 +807,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
                 && !settings
                 && !record
                 && !handing
+                && !dispatching
                 && !editingRoutine
                 && !compose
                 && !(open && place.kind === 'sheet')
@@ -828,6 +869,17 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       </div>
       {editingRoutine && <ProjectRoutineManager shell={shell} projectId={id} target={routine.target} close={closeRoutine} />}
       {handing && <ProjectHandoff shell={shell} cards={cards} id={id} name={name} close={() => setHandoff(undefined)} />}
+      {dispatching && (
+        <AgentDispatch
+          key={dispatching.owner}
+          shell={shell}
+          owner={dispatching.owner}
+          away
+          blocked={!dispatchDraft?.available || dispatchDraft.busy}
+          initialProjectId={id}
+          onClose={() => setDispatching(undefined)}
+        />
+      )}
       {reviewing?.kind === 'item' && (
         <TaskReview
           shell={shell}

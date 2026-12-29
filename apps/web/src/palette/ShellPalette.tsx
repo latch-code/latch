@@ -56,6 +56,7 @@ import { composerActions } from '../shell/composerActions.ts'
 import { shortcutKeys, type ShortcutId } from '../workbenchShortcuts.ts'
 import { AgentAvatar, AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { ownerName, topicOwner } from '../agents/chat.ts'
+import { agentHandoffProject, askAgentHandoff } from '../handoffs/agentHandoff.ts'
 import { canDelegate, findAgent, listedAgents } from '../agents/model.ts'
 import { openUsage } from '../usage/surface.ts'
 import { CommandPalette } from './CommandPalette.tsx'
@@ -76,6 +77,8 @@ const COPY = defineCopy(
     proposal: '待办提议',
     review: '待核查',
     chat: '与最近的 Agent 对话',
+    handToAgent: '把当前会话交给 Agent',
+    handKeywords: '派活 接手',
     changes: '查看项目改动',
     room: '聊天室',
     offline: '离线 · 管理连接',
@@ -123,6 +126,8 @@ const COPY = defineCopy(
     proposal: 'Task proposal',
     review: 'Awaiting verification',
     chat: 'Chat with a recent Agent',
+    handToAgent: 'Hand current session to an Agent',
+    handKeywords: 'task dispatch',
     changes: 'View project changes',
     room: 'Chat room',
     offline: 'Offline · Manage connection',
@@ -720,6 +725,17 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
             run: inSession(() => {
               setFindOpen(true)
             }),
+          },
+        ]
+      : []),
+    ...(!parked && open !== null && agentHandoffProject(shell, summary)
+      ? [
+          {
+            id: 'hand-to-agent',
+            label: COPY.handToAgent,
+            keywords: COPY.handKeywords,
+            icon: glyph(AgentsGlyph),
+            run: () => askAgentHandoff(shell),
           },
         ]
       : []),

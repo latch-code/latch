@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { storageScope, type HostRef } from '../core/apiHost.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { listedAgentMap, retiredAgentChat } from '../core/projection.ts'
-import { readSpace, spaceKey, spaceOf, waitingCount, writeSpace, type Space } from '../sessions.ts'
+import { needsYouCount, type NeedsYouItem } from '../core/needsYou.ts'
+import { readSpace, spaceKey, spaceOf, writeSpace, type Space } from '../sessions.ts'
 import type { MyAgentTarget, ShellEntry, ShellRoute } from './routes.ts'
 
 /**
@@ -36,31 +38,13 @@ export function currentSpace({
   return remembered
 }
 
-export const otherSpace = (space: Space): Space => (space === 'code' ? 'agents' : 'code')
-
-/** Something waits for you in the place you are not in: its segment carries the amber dot. */
-export function waitsElsewhere(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals'>, space: Space): boolean {
-  return waitingCount(snapshot, otherSpace(space)) > 0
-}
-
-/** Which places hold something that waits for you; a segment shows its dot only while it is not the place shown. */
-export function placeWaits(
-  snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'agentRooms' | 'projectCoordinators'> & Partial<Pick<AppSnapshot, 'device'>>,
-  agents: boolean,
-): Record<Space, boolean> {
-  if (!agents) return { code: false, agents: false }
-  const all = snapshot.device?.dataScope === 'all' && snapshot.device.scopes.includes('view')
-  const requested = all && snapshot.agentRooms?.some(room => !room.archived && !!room.decision)
-  const project =
-    all
-    && snapshot.projectCoordinators?.some(
-      ({ coordinator: lead }) =>
-        lead?.startPending || lead?.status === 'waiting-approval' || (lead?.status === 'running' && lead.pendingQuestions),
-    )
-  return {
-    code: !!project || waitingCount(snapshot, 'code') > 0,
-    agents: !!requested || !!project || waitingCount(snapshot, 'agents') > 0,
-  }
+/**
+ * Which places of this page's computer hold something of 「需要你」; a segment shows its dot only while it is not the place
+ * shown. Without 我的 Agent there is no other place to call from.
+ */
+export function placeWaits(needsYouHere: readonly NeedsYouItem[], agents: boolean): Record<Space, boolean> {
+  const waits = (space: Space) => agents && needsYouCount(needsYouHere, { space }) > 0
+  return { code: waits('code'), agents: waits('agents') }
 }
 
 /** Where a place was left: a session, or (for 我的 Agent) one of its pages. */
@@ -141,18 +125,26 @@ export function keepSwitchFocus(before: Element | null): (() => void) | undefine
   }
 }
 
-/** An inactive Agent page and other computers can stay mounted. Focus only this shell's visible overview editor. */
+/**
+ * An inactive Agent page and other computers can stay mounted. Focus only this shell's overview editor, and open the
+ * fold it waits in the way the browser's find does.
+ */
 export function focusOverviewDraft(frame: HTMLElement | null): boolean {
   if (!frame) return false
+  const shut = (input: Element) => input.closest('[hidden="until-found"]')
   const field = [...frame.querySelectorAll<HTMLTextAreaElement>('.agents-page[data-view="home"] textarea[data-agent-overview-draft]')].find(
-    input =>
-      input.closest('.app-shell') === frame
-      && !input.closest('[inert], [hidden], [aria-hidden="true"]')
-      && !input.matches(':disabled')
-      && !input.readOnly
-      && input.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+    input => {
+      if (input.closest('.app-shell') !== frame || input.matches(':disabled') || input.readOnly) return false
+      const shown = shut(input)?.parentElement ?? input
+      return (
+        !shown.closest('[inert], [hidden], [aria-hidden="true"]')
+        && shown.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      )
+    },
   )
   if (!field) return false
+  const fold = shut(field)
+  if (fold) flushSync(() => fold.dispatchEvent(new Event('beforematch')))
   field.focus()
   return field.ownerDocument.activeElement === field
 }
@@ -276,11 +268,7 @@ export function useSpaces({
     setRoute(move.route)
     if (move.choose !== undefined) choose(move.choose)
   }
-  const waits = useMemo(
-    () => placeWaits(snapshot, agents),
-    [snapshot.tasks, snapshot.approvals, snapshot.agentRooms, snapshot.projectCoordinators, snapshot.device, agents],
-  )
-  return { space, goSpace, waits }
+  return { space, goSpace }
 }
 
 /**

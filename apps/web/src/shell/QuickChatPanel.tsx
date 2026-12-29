@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { ArrowUp, Expand, X } from 'lucide-react'
 import { Button, IconButton, Modal, ResizeHandle, ValuePicker } from '@latch-code/ui'
 import type { CustomAgentSummary, TaskDetail, TaskSummary } from '@latch-code/protocol'
@@ -7,6 +7,8 @@ import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { personalChat, topicOwner } from '../agents/chat.ts'
 import { agentIndex } from '../agents/agentIndex.ts'
 import { agentHarnesses, delegationChoice, delegationSubmission, worksIn } from '../agents/model.ts'
+import { DispatchEntry } from '../agents/DispatchEntry.tsx'
+import { directDispatch } from '../agents/directDispatch.ts'
 import { workbenchDraftState } from '../agents/workbench.ts'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { lastSeenTime } from '../core/computers.ts'
@@ -93,9 +95,11 @@ interface Props {
   close: (restoreFocus?: boolean) => void
   over: boolean
   visit: number
+  /** 派活 has its form up, which stands in this chat: it must not go while the Host holds its Agents back. */
+  hold: (open: boolean) => void
 }
 
-export default function QuickChatPanel({ quick, check, shell, peer, peers, pick, close, over, visit }: Props) {
+export default function QuickChatPanel({ quick, check, shell, peer, peers, pick, close, over, visit, hold }: Props) {
   const { appShell, route, quickChatBeside, setQuickChatDock } = shell
   const stage = shell.windowWidth - shell.panelLeft
   const projectSide = shell.inlinePanelWidth
@@ -261,6 +265,7 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
         peer={peer}
         task={ready}
         full={full}
+        hold={hold}
         initialFocus={initialFocus}
       />
     </>
@@ -284,6 +289,8 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
         aria-label={C.title}
         data-area="rightpane"
         onKeyDown={event => {
+          // React passes on the keys of a dialog opened from here, which closes itself.
+          if (!event.currentTarget.contains(event.target as Node)) return
           if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault()
             event.stopPropagation()
@@ -461,8 +468,9 @@ function Chat({
   task,
   peer,
   full,
+  hold,
   initialFocus,
-}: Pick<Props, 'quick' | 'check'> & {
+}: Pick<Props, 'quick' | 'check' | 'hold'> & {
   shell: ShellState
   task: TaskSummary | undefined
   peer: CustomAgentSummary
@@ -487,6 +495,10 @@ function Chat({
   const pending = delegation.pendingFor(owner) || (session && submission.pendingFor(session))
   const hasDraft = task ? shell.hasSessionDraft(task.id) || submission.hasNextChoice(task.id) : drafts.peek(owner, true).trim()
   const readOnly = !shell.access.scopes.has('run')
+  const dispatch = directDispatch(shell, owner)
+  const [forming, setForming] = useState(false)
+  // The project the chat stands beside: the page's, or that of the session or the new one in the main area.
+  const beside = shell.route.projectId ?? (shell.route.start ? shell.choice.workspaceId : shell.savedProject?.id)
   const ready = task?.status === 'idle' && !task.permissionDrift && !task.worktree?.removed
   const reason = readOnly
     ? C.viewing
@@ -597,6 +609,23 @@ function Chat({
                 if (!event.repeat) void send()
               }}
             />
+            {(dispatch || forming) && (
+              <DispatchEntry
+                shell={shell}
+                owner={owner}
+                draft={text}
+                attached={false}
+                projectId={beside === 'default' ? undefined : beside}
+                reason={dispatch?.reason}
+                onOpen={open => {
+                  setForming(open)
+                  hold(open)
+                }}
+                onStarted={used => {
+                  if (quick.read(owner).text === used) quick.edit(owner, '')
+                }}
+              />
+            )}
             <IconButton
               type="submit"
               label={C.send}

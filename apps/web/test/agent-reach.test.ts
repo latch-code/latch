@@ -16,7 +16,9 @@ import {
   reachSectionShown,
   reachState,
 } from '../src/agents/reach.ts'
-import { agentNeedsYouCount, agentWorkbenchData } from '../src/agents/workbench.ts'
+import { agentWorkbenchData } from '../src/agents/workbench.ts'
+import { needsYouIn } from '../src/core/needsYou.ts'
+import { needsYouOf } from '../src/needsYouList.ts'
 import { setLocale } from '../src/core/i18n.ts'
 
 afterEach(() => setLocale('zh-CN'))
@@ -146,13 +148,18 @@ describe('a held outside request on the Agent’s home', () => {
     expect(reachState(held, 'agt_2')).toBeUndefined()
     expect(reachState(held, 'agt_3')).toBeUndefined()
     expect(agentWorkbenchData(held, 'agt_1').heldRequests).toBe(2)
-    expect(agentNeedsYouCount(held, 'agt_1')).toBe(2)
-    expect(agentNeedsYouCount(held, 'agt_2')).toBe(0)
+    const needs = (state: AppSnapshot, id: string) => {
+      const customAgents = [{ id, name: id }] as unknown as NonNullable<AppSnapshot['customAgents']>
+      return needsYouIn(needsYouOf([], { ...state, customAgents }), { agent: id }).map(item => item.requests)
+    }
+    // One thing to decide on, whose row says how many messages it holds.
+    expect(needs(held, 'agt_1')).toEqual([2])
+    expect(needs(held, 'agt_2')).toEqual([])
     // An older Host, or a snapshot that carries none: nothing is counted and nothing is asked for.
-    expect(agentNeedsYouCount(snapshot(undefined), 'agt_1')).toBe(0)
+    expect(needs(snapshot(undefined), 'agt_1')).toEqual([])
     const older = snapshot({ agt_1: { held: 2, at } }, false)
     expect(reachState(older, 'agt_1')).toBeUndefined()
-    expect(agentNeedsYouCount(older, 'agt_1')).toBe(0)
+    expect(needs(older, 'agt_1')).toEqual([])
   })
 
   it('reads in English', () => {

@@ -77,7 +77,7 @@ sources:
 - 关联本期项目决定的待办通过 `GET /work/items/:id/proof?projectId=…` 核对候选补丁。执行会话的当前轮次须在决定生效后带上完整编号和原文（如 `[D-01] 保留草稿`），且独立审查能读到。只有同一待办明确退回、执行人和决定未变、紧接上个退回轮次且当前上下文首轮仍可见决定时，返工才可继承该决定。证据记录 `inheritedFrom` 指向原退回版本。历史中的其他对话不能为本轮作证。Host 以当前决定、目标、轮次与答复摘要计算版本指纹，复用独立审查子会话。只有审查人与执行者不同、证据匹配本次指纹、没有待修复或待回答事项、审查结论明确以 `[PASS]` 附具体验证依据，且记录的文件散列仍一致，才能由人最终核对。该结论来自审查人，不能替代真实测试输出。
 - `POST /work/items/:id/rework` 带退回原因与原版本指纹，在同一笔待办事务中封存旧证据。需由人另行发起修改和补证。验收时 `/review` 重新核对当前证据并冻结项目目标、决定、执行轮次、审查来源、验收设备和时间。重新打开保留历史回执，旧版本的核查不再计入新版本。看板手动完成不会生成验收回执。
 
-待办（`work/items.json`，`0700` 目录 / `0600` strict 文件，单设备可读上限 2,000 条 / 全库 4,000 条，每条可挂 0–16 个 Code 会话）仅由人新建、编辑、开始、关联与关闭；Agent 只能提议。
+待办（`work/items.json`，`0700` 目录 / `0600` strict 文件，单设备可读上限 2,000 条 / 全库 4,000 条，每条可挂 0–16 个代码会话）仅由人新建、编辑、开始、关联与关闭；Agent 只能提议。
 
 - **分组推导（`workItemPlace`）。** 按序匹配：① 已标完成（`closedAt`）→ `done`；② 任一成员或讨论投递待处理 → `attention`（讨论命中时附 `postId`）；③ 无关联会话 → `todo`；④ 任一成员 `running` → `running`；⑤ 任一成员 `deliver` → `deliver`；⑥ 所有成员均可读且绑定 PR 均已合并 → `done`；⑦ 其余已结算未关单 → `deliver`（`reason: 'settled'`）。
 - **写操作乐观锁、幂等开始与权限收窄（`routes/work-items.ts`）。**
@@ -134,7 +134,7 @@ sources:
 ### 派活确认
 
 - **三档派活权限与权限复核。** 仅 Host 处理 `start_code_session`、`start_team_preset` 与 `continue_code_session` 时可生成 `AgentQuestion.dispatch`。`DispatchPreferences.mode`（默认 `smart`）：`always` 每次均问；`smart` 在同次 Host 运行期、同设备同 Agent 同项目同配置且无常规编辑/团队/咨询/依赖时复用上次确认；`defaults` 匹配已存默认配置且未选常规编辑时免问。免问直启的交接标 `unasked: true`（`start_team_preset` 始终询问；任何档位均不赋予 Agent 提交、推送或建 PR 权限）。确认时复核发起与答题双端权限（选常规编辑要求双端均持 `approve:standard`）。
-- **本人直接派活（`features.agentDirectDispatch`）。** `GET /custom-agents/:id/dispatch?projectId=` 返回当前任务卡 `review` 及其 `basis`（卡片所依据的身份、Agent 修订、目标条件，以及卡上所列选项和每个选项实际启动内容的哈希，不含任务原文），`POST` 带 `requestId`、任务、验收标准、`basis` 与所选配置，一次只派一个任务。按下即决定，只替代模型提议和卡片作答：`callCodeDispatch` 的其余核对照常，另按一条普通消息核对设备对主对话的权限（对话的审批级别、归档、切换与权限漂移、「只看不改」）。三档不影响本人直接派活，也不因此记为熟活。条件变化返回 409 `dispatch-stale`，不启动，同名选项换了内容也算。勾选「记住」时，交接落盘后才另写审计并修改 Agent；此前失败则 Agent 不变，原请求可直接重试；此后修改失败只记日志，任务照常。团队、追加、咨询与带待办的派活仍由 Agent 提议。
+- **本人直接派活（`features.agentDirectDispatch`）。** `GET /custom-agents/:id/dispatch?projectId=` 返回当前任务卡 `review` 及其 `basis`（卡片所依据的身份、Agent 修订、目标条件，以及卡上所列选项和每个选项实际启动内容的哈希，不含任务原文），`POST` 带 `requestId`、任务、验收标准、`basis` 与所选配置，一次只派一个任务。按下即决定，只替代模型提议和卡片作答：`callCodeDispatch` 的其余核对照常，另按一条普通消息核对设备对主对话的权限（对话的审批级别、归档、切换与权限漂移、「只看不改」）。还没有主对话时，按 Agent 的设置核对新对话将使用的档位和可用状态，全部通过才[建立主对话](agents-and-teams.md#自查对话项目检索联网github-与派活闭环)，`GET` 与被拒绝的 `POST` 不建立。三档不影响本人直接派活，也不因此记为熟活。条件变化返回 409 `dispatch-stale`，不启动，同名选项换了内容也算。勾选「记住」时，交接落盘后才另写审计并修改 Agent；此前失败则 Agent 不变，原请求可直接重试；此后修改失败只记日志，任务照常。团队、追加、咨询与带待办的派活仍由 Agent 提议。
 - **我的 Agent 分工批次（`agentBatches`）。** `agents/agent-batches.json` 管理同一轮提交的多任务 DAG（`additionalTasks` + `after` + `consultations`）：串行启动、按并行度并发执行；前置失败/取消/未知即阻塞下游为 `blocked`；支持批次暂停与停止（仅取消本批新建代码首轮，不碰顾问聊天）；同批自动交回按原设备与来源聊天合并送达。
 
 ### 普通提问

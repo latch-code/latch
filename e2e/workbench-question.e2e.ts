@@ -5,7 +5,6 @@ import type { QuestionSubmission, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { switchView } from './helpers/workbench.ts'
 
 it.each([
   { name: 'chromium', engine: chromium },
@@ -81,11 +80,12 @@ it.each([
       // conversation, which keeps the steps chosen and an uncertain answer across leaving it.
       const waiting = page.locator('.start-count[data-group="attention"]')
       await expect.poll(() => waiting.innerText()).toMatch(/^1\s*需要你$/u)
-      // A count opens 看板 on its group; 对话 comes back to the same start screen.
+      // The count opens the list it counts; 返回工作台 comes back to the same start screen.
       await waiting.click()
-      await expect.poll(() => page.locator('.app-shell').getAttribute('data-view')).toBe('board')
-      await page.locator('.board-surface').waitFor()
-      await switchView(page, 'chat')
+      const inbox = page.locator('.work-inbox:visible')
+      await inbox.waitFor()
+      expect(await inbox.locator('.inbox-list button').count()).toBe(1)
+      await page.getByRole('button', { name: '返回工作台', exact: true }).filter({ visible: true }).click()
       await page.locator('.workbench-home').waitFor()
       const row = page.locator(`#session-navigation [data-task-id="${sessionId}"]`)
       await row.click()

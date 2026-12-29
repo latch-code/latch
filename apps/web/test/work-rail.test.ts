@@ -77,7 +77,7 @@ describe('the rail', () => {
       sidebarCollapsed: false,
       waits: { code: true, agents: true },
       chatUnread: { count: 2 },
-      inboxCount: 3,
+      needsYou: [{}, {}, {}],
       openAgentSchedules: () => calls.push('schedules'),
       openMarketplace: () => calls.push('marketplace'),
       ...extra,
@@ -175,7 +175,6 @@ describe('the tablet rail', () => {
     act(async () =>
       root.render(
         createElement(TabletRail, {
-          boardWaiting: 0,
           shell: {
             board: false,
             marketplace: null,
@@ -190,7 +189,7 @@ describe('the tablet rail', () => {
             drawer: { open, show: () => {} },
             waits: { code: false, agents: false },
             chatUnread: { count: 0 },
-            inboxCount: 0,
+            needsYou: [],
             ...extra,
           } as unknown as ShellState,
         }),
@@ -222,5 +221,16 @@ describe('the tablet rail', () => {
     await draw(extra, open)
     expect(lit()).toEqual([name])
     expect(mount.querySelector('[aria-pressed]')).toBeNull()
+  })
+
+  it('counts what waits once, on 需要你, whatever page is on stage', async () => {
+    for (const extra of [{}, { board: true }, { route: { entry: 'sessions', inbox: true } }]) {
+      await draw({ needsYou: [{}, {}], waits: { code: true, agents: true }, ...extra })
+      const counts = [...mount.querySelectorAll('.ui-count')].map(count => [
+        count.closest('button')?.getAttribute('aria-label'),
+        count.textContent,
+      ])
+      expect(counts).toEqual([['需要你', '2']])
+    }
   })
 })

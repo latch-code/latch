@@ -60,7 +60,7 @@ export const DELEGATION_COPY = defineCopy(
       '你直接发消息时，它可以联系同一台电脑上的多位 Agent。对方使用自己的模型和接单设置。咨询和代码任务一起提出时，由你逐项确认。',
     dispatchCodeBrief: '按派活设置执行',
     dispatchCodeDetail:
-      '你直接发消息时，它可以新建任务、派出团队或追问已派出的任务，每个任务是一个代码会话。符合已授权配置的独立工作树任务可一起执行。需要确认时，你可以逐项选择。',
+      '你直接发消息时，它可以新建任务、派出团队或追问已派出的任务，派出的每个任务在自己的代码会话里做。符合已授权配置的独立工作树任务可一起执行。需要确认时，你可以逐项选择。',
   },
   {
     consultBrief: 'Consult multiple Agents',
@@ -68,7 +68,7 @@ export const DELEGATION_COPY = defineCopy(
       'When you message this Agent directly, it can contact multiple Agents on this computer. Recipients use their own models and consultation settings. You review requests that combine consultations with code tasks.',
     dispatchCodeBrief: 'Uses your dispatch settings',
     dispatchCodeDetail:
-      'When you message this Agent directly, it can start tasks, send teams or follow up on its own tasks. Each task is a code session. Worktree tasks with the same approved settings can run together. When asked, you can choose individual items.',
+      'When you message this Agent directly, it can start tasks, send teams or follow up on its own tasks. Each dispatched task runs in its own code session. Worktree tasks with the same approved settings can run together. When asked, you can choose individual items.',
   },
 )
 

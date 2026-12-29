@@ -35,6 +35,7 @@ import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { errorMessage, storageScope } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
+import { needsYouCount } from '../core/needsYou.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
@@ -77,7 +78,7 @@ import {
   type UnifiedChatItem,
 } from './unifiedFeed.ts'
 import { rosterSearchTerm, useRosterKeys } from './useRosterKeys.ts'
-import { agentActiveCode } from './workbench.ts'
+import { agentActiveCode, type AgentCodeSession } from './workbench.ts'
 
 const menuIcon = (icon: IconComponent) => <Icon icon={icon} size={14} />
 
@@ -258,6 +259,19 @@ function nextRun(snapshot: ShellState['snapshot'], owner: string): string | unde
     if (item.enabled && item.nextRunAt && (!next || item.nextRunAt < next)) next = item.nextRunAt
   }
   return next
+}
+
+/**
+ * How many things among its dispatched tasks need the person, as 「需要你」 has them: a team's waiting member counts, not
+ * only the lead's row that stands for it. A stop under way asks for nothing more.
+ */
+function dispatchedWaiting(shell: ShellState, owner: string, active: readonly AgentCodeSession[]): number {
+  const rows = active.filter(item => item.group === 'attention' && !shell.stopping.has(item.task.id)).length
+  if (!rows) return 0
+  const listed =
+    needsYouCount(shell.needsYouHere, { agent: owner, space: 'code' })
+    + needsYouCount(shell.needsYouHere, { agent: owner, kind: 'dispatch' })
+  return listed || rows
 }
 
 /** The row itself opens the Agent's chat. A waiting run has its own destination. */
@@ -830,13 +844,11 @@ export function AgentsSpaceList({
   page = false,
   resume,
   focusChats = false,
-  scheduledBelow,
 }: {
   shell: ShellState
   page?: boolean
   resume?: TaskSummary | undefined
   focusChats?: boolean
-  scheduledBelow?: readonly string[]
 }) {
   const api = useApi()
   const now = useMinuteClock()
@@ -1400,7 +1412,7 @@ export function AgentsSpaceList({
                     const continuing = !row.gone && resume && topicOwner(resume) === item.id ? resume : undefined
                     const active = agentActiveCode(snapshot, row.id)
                     const prefetchTaskId = continuing?.id ?? rowSession(snapshot, row)
-                    const nextAt = page && !row.gone && !scheduledBelow?.includes(row.id) ? nextRun(snapshot, row.id) : undefined
+                    const nextAt = page && !row.gone ? nextRun(snapshot, row.id) : undefined
                     const nextText = nextAt ? COPY.next(whenWords(nextAt, now)) : undefined
                     const workHostId = row.workComputer ? agentMapForFeed?.get(row.id)?.workComputer?.hostId : undefined
                     const computerName = workHostId ? computerNameByHostId.get(workHostId) : undefined
@@ -1424,7 +1436,7 @@ export function AgentsSpaceList({
                         sourceId={sourceOwner === row.id ? (sourceId ?? undefined) : undefined}
                         onOpenTopic={handleOpenTopic}
                         activeDelegatedCount={active.length}
-                        activeDelegatedWaiting={active.filter(one => one.group === 'attention' && !shell.stopping.has(one.task.id)).length}
+                        activeDelegatedWaiting={dispatchedWaiting(shell, row.id, active)}
                         continuing={continuing}
                         hasDraft={page && hasChatDraft(shell, row)}
                         rowActionNode={

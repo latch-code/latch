@@ -3,10 +3,6 @@
   .agents-first-task.agents-no-agents {
     max-width: min(100%, 44rem);
   }
-  .agents-no-agents + .bot-words {
-    width: min(100%, 44rem);
-    margin-inline: auto;
-  }
   .agents-more-templates.ui-button {
     justify-self: start;
     color: var(--ink-2);

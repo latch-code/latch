@@ -62,6 +62,9 @@ import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
 import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { DirectDispatchLine } from '../handoffs/DirectDispatchLine.tsx'
+import { useUnstartedPress } from '../handoffs/unstartedPress.ts'
+import { handedOverNow, useHandedOver } from '../handoffs/agentHandoff.ts'
+import { forgetSelection, recentSelection, useTranscriptSelection } from '../handoffs/transcriptSelection.ts'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
 import { codeReturnRequests, placeByTime, quotedSummary } from '../handoffs/model.ts'
 import { useTopicSourceReplies } from '../agents/SourceReplies.tsx'
@@ -184,27 +187,6 @@ function useHeldAtOpening(sessionId: string | null, held: boolean): boolean {
   const [opened, setOpened] = useState({ sessionId, held })
   if (opened.sessionId !== sessionId) setOpened({ sessionId, held })
   return opened.sessionId === sessionId ? opened.held : held
-}
-
-/** Keep the document listener in a scope that has no reference to the transcript. */
-function useHandoffSelection(enabled: boolean) {
-  const selected = useRef<{ text: string; ids: string[]; at: number } | null>(null)
-  useEffect(() => {
-    if (!enabled) return
-    const read = () => {
-      const selection = document.getSelection()
-      const text = selection?.toString().trim()
-      if (!selection || !text || selection.rangeCount === 0) return
-      const within = (node: Node | null) => (node instanceof Element ? node : node?.parentElement)?.closest('.transcript [data-message-id]')
-      const ids = [within(selection.anchorNode), within(selection.focusNode)].flatMap(row =>
-        row ? [row.getAttribute('data-message-id')!] : [],
-      )
-      if (ids.length) selected.current = { text, ids, at: Date.now() }
-    }
-    document.addEventListener('selectionchange', read)
-    return () => document.removeEventListener('selectionchange', read)
-  }, [enabled])
-  return selected
 }
 
 // These callbacks live for the session. Capturing the view's render environment would keep old transcripts alive.
@@ -705,12 +687,11 @@ export function ConversationView({
     && !!current.messages.length
   const importedFrom = current?.summary.imported && catalog?.harnesses.find(item => item.id === current.summary.imported!.from)
   const handoffNonce = useRef(0)
-  // The text last selected in the conversation and the messages it lies in: a message action takes it along.
-  const selected = useHandoffSelection(handing)
+  // The text last selected in the conversation: a message action, or 交给 Agent, takes it along.
+  useTranscriptSelection(handing)
   const takeHandoff = (messageIds: string[]) => {
-    const last = selected.current
-    const text = last && Date.now() - last.at < 60_000 && last.ids.every(id => messageIds.includes(id)) ? last.text : undefined
-    selected.current = null
+    const text = recentSelection(id => messageIds.includes(id))
+    forgetSelection()
     handoffNonce.current += 1
     setHandoffRequest({ nonce: handoffNonce.current, sessionId: current!.summary.id, messageIds, ...(text ? { text } : {}) })
   }
@@ -842,6 +823,39 @@ export function ConversationView({
       ]),
     )
   }
+  // A first press opened this chat and was then refused: its words stand here with no task and no turn.
+  const unstarted = useUnstartedPress(shell, current)
+  const placeUnstarted = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
+    new Map(
+      turns.slice(-1).map(({ key }) => [
+        key,
+        <p key="unstarted-press" className="code-return-line" role="note">
+          {unstarted}
+        </p>,
+      ]),
+    )
+  // What the person handed to an Agent from this session, at the moment the task started.
+  const handedOver = useHandedOver(shell.api.scope, current?.summary.id)
+  const handed = useMemo(() => handedOverNow(handedOver, snapshot), [handedOver, snapshot.handoffs])
+  const placeHanded = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+    const placed = placeByTime(
+      turns,
+      handed.map(item => ({ at: item.handoff.createdAt, item })),
+    )
+    return new Map(
+      [...placed].map(([key, items]) => [
+        key,
+        items.map(({ item: { handoff, agentId, name } }) => (
+          <DirectDispatchLine
+            key={handoff.id}
+            handoff={handoff}
+            to={findAgent(snapshot, agentId)?.name ?? name}
+            onOpen={handoff.targetSessionId ? () => choose(handoff.targetSessionId!) : undefined}
+          />
+        )),
+      ]),
+    )
+  }
   const placeReturned = (turns: ReadonlyArray<{ key: string; at: number | undefined }>, groupedIds?: ReadonlySet<string>) => {
     const placed = placeByTime(
       turns,
@@ -855,6 +869,8 @@ export function ConversationView({
     if (
       !returned.length
       && !pressed.length
+      && !handed.length
+      && !unstarted
       && !placeLearning
       && !placeProposals
       && !placeResults
@@ -877,7 +893,7 @@ export function ConversationView({
             joinPlaced(
               joinPlaced(
                 joinPlaced(
-                  pressed.length ? placePressed(turns) : undefined,
+                  pressed.length ? placePressed(turns) : handed.length ? placeHanded(turns) : unstarted ? placeUnstarted(turns) : undefined,
                   returned.length ? placeReturned(turns, grouped?.handoffs) : undefined,
                 ),
                 joinPlaced(placeLearning?.(turns), placeProposals?.(turns)),
@@ -897,6 +913,8 @@ export function ConversationView({
     current?.summary.id,
     projectOwner,
     pressed,
+    handed,
+    unstarted,
     returned,
     placeLearning,
     placeProposals,

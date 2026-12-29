@@ -501,11 +501,15 @@ function agentSilenced(snapshot) {
 function sameName(value) {
   return String(value).normalize('NFKC').replace(INVISIBLE, '').toLowerCase()
 }
-/** How many sessions 需要你 lists (attentionOf); the Dock also adds unhandled failed/unknown board attention items. */
+/** How many sessions `attentionOf` lists; the Dock also adds unhandled failed/unknown board attention items. */
 function waitingCount(snapshot) {
   return attentionOf(snapshot, { limit: 0 }).count
 }
 
+/**
+ * This Mac's part of what the Dock counts as 「需要你」 while no page is open to say it (`createNeedsYou`). Main adds the
+ * other computers' part and the finished sessions nobody read (`createUnreadReady`).
+ */
 function dockBadgeCount(snapshot) {
   const live = attentionOf(snapshot, { limit: Number.POSITIVE_INFINITY })
   const seen = new Set(live.items.map(item => item.taskId))
@@ -1508,9 +1512,10 @@ function activeReadyIds(snapshot) {
 
 /**
  * Finished sessions nobody has read on this Mac, for the Dock and the menu bar. Read marks live in the page, so an open
- * page says which ones are unread. With no page (the window closed, or Latch opened at login) whatever finishes from
- * then on is unread, and an item stops counting when the Host withdraws it. What had already finished before the first
- * snapshot is not counted: nothing here says whether it was read.
+ * page says which ones are unread, and which of them (`listed`) its 「需要你」 list already holds: those stand in that
+ * number (`createNeedsYou`), not in this one too. With no page (the window closed, or Latch opened at login) whatever
+ * finishes from then on is unread, and an item stops counting when the Host withdraws it. What had already finished
+ * before the first snapshot is not counted: nothing here says whether it was read.
  */
 function createUnreadReady() {
   let paged = false
@@ -1520,11 +1525,14 @@ function createUnreadReady() {
   let active = new Set()
   /** @type {Set<string>} */
   let unread = new Set()
+  /** @type {Set<string>} */
+  let held = new Set()
   return {
-    /** @param {string[]} ids */
-    report(ids) {
+    /** @param {string[]} ids @param {string[]} [listed] */
+    report(ids, listed = []) {
       paged = true
       unread = new Set(ids)
+      held = new Set(listed.filter(id => unread.has(id)))
     },
     leave() {
       paged = false
@@ -1546,11 +1554,85 @@ function createUnreadReady() {
     },
     count() {
       if (offline) return 0
-      if (paged) return unread.size
+      if (paged) return unread.size - held.size
       let count = 0
       for (const id of unread) if (active.has(id)) count += 1
       return count
     },
+  }
+}
+
+const NEEDS_LIMIT = 9999
+/** @param {unknown} value */
+const needsAmount = value =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? Math.min(value, NEEDS_LIMIT) : undefined
+
+/**
+ * How many things 「需要你」 lists, for the Dock and the menu bar. An open page has the whole list and says how many of it
+ * are this Mac's and how many other computers'; the Dock then shows the number the page does. With no page main falls
+ * back to what it counts itself from the snapshots it reads (`own`), and a Host that does not answer leaves no number.
+ */
+function createNeedsYou() {
+  /** @type {{ here: number, elsewhere: number } | undefined} */
+  let reported
+  let offline = false
+  return {
+    /** @param {number} here @param {number} elsewhere */
+    report(here, elsewhere) {
+      reported = { here, elsewhere }
+    },
+    leave() {
+      reported = undefined
+    },
+    /** @param {boolean} value Whether this Mac's own Host is out of reach. */
+    setOffline(value) {
+      offline = value
+    },
+    /** The page's number; undefined while no page says one. */
+    reported() {
+      return reported && (offline ? 0 : reported.here) + reported.elsewhere
+    },
+    /** @param {number} own What main counts by itself. */
+    count(own) {
+      return this.reported() ?? own
+    },
+  }
+}
+
+/**
+ * The one page whose numbers the Dock and the menu bar show (`createUnreadReady`, `createNeedsYou`). They are only good
+ * while its signed-in workbench stands, so they go when that page says it left, when another document takes its place
+ * (`did-navigate` is the main frame's alone, and comes only once the page before is gone), or when its process or its
+ * window ends. The next report follows the page again.
+ * @param {() => void} left
+ */
+function createReportingPage(left) {
+  /** @type {Electron.WebContents | undefined} */
+  let page
+  let release = () => {}
+  const leave = (/** @type {Electron.WebContents} */ sender) => {
+    if (page !== sender) return
+    page = undefined
+    release()
+    left()
+  }
+  return {
+    /** @param {Electron.WebContents} sender */
+    follow(sender) {
+      if (page === sender) return
+      release()
+      page = sender
+      const gone = () => leave(sender)
+      sender.on('did-navigate', gone)
+      sender.on('render-process-gone', gone)
+      sender.once('destroyed', gone)
+      release = () => {
+        sender.removeListener('did-navigate', gone)
+        sender.removeListener('render-process-gone', gone)
+        sender.removeListener('destroyed', gone)
+      }
+    },
+    leave,
   }
 }
 
@@ -1564,14 +1646,28 @@ function handleNotificationRequests({
   controller,
   gesture = /** @type {(event: Electron.IpcMainInvokeEvent) => boolean} */ (() => false),
   openSettings = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
-  onUnread = /** @type {((sender: Electron.WebContents, ids: string[]) => void) | undefined} */ (undefined),
+  onUnread = /** @type {((sender: Electron.WebContents, ids: string[], listed: string[]) => void) | undefined} */ (undefined),
+  onNeedsYou = /** @type {((sender: Electron.WebContents, here: number, elsewhere: number) => void) | undefined} */ (undefined),
+  onLeave = /** @type {((sender: Electron.WebContents) => void) | undefined} */ (undefined),
 }) {
   // Which finished items are unread on this Mac's page, for the Dock and the menu bar: only the page knows what was
   // read here. Event IDs and nothing else.
   if (onUnread)
-    ipcMain.on('latch:notifications:unread', (event, value) => {
+    ipcMain.on('latch:notifications:unread', (event, value, listed) => {
       const ids = unreadIds(value)
-      if (ids && trusted(event)) onUnread(event.sender, ids)
+      if (ids && trusted(event)) onUnread(event.sender, ids, unreadIds(listed) ?? [])
+    })
+  // How many things 「需要你」 lists on this Mac's page: two numbers and nothing else.
+  if (onNeedsYou)
+    ipcMain.on('latch:notifications:needs-you', (event, value) => {
+      const here = needsAmount(value?.here)
+      const elsewhere = needsAmount(value?.elsewhere)
+      if (here !== undefined && elsewhere !== undefined && trusted(event)) onNeedsYou(event.sender, here, elsewhere)
+    })
+  // That page's signed-in workbench is gone (signed out, revoked, locked): neither number is said any more.
+  if (onLeave)
+    ipcMain.on('latch:notifications:leave', event => {
+      if (trusted(event)) onLeave(event.sender)
     })
   ipcMain.handle('latch:notifications:get', event => (trusted(event) ? controller.view() : undefined))
   ipcMain.handle('latch:notifications:set', (event, input) => (trusted(event) ? controller.set(input) : undefined))
@@ -1599,5 +1695,7 @@ module.exports = {
   dockBadgeCount,
   activeReadyIds,
   createUnreadReady,
+  createNeedsYou,
+  createReportingPage,
   ATTENTION_LIMIT,
 }

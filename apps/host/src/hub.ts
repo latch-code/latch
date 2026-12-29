@@ -30,6 +30,7 @@ import type {
   SessionReviewMembership,
   TaskSummary,
   TeamMembership,
+  WaitingTask,
 } from '@latch-code/protocol'
 import {
   AppError,
@@ -165,6 +166,8 @@ export interface HubOptions {
   confirmedConsultationPreset?: (harnessId: string) => boolean
   /** Checked immediately before giving a new request to its driver, including after an async prompt note. */
   assertAgentWorksHere?: (owner: string | undefined) => void
+  /** What became of the task that opened an Agent's own chat (`PromptOptions.waitingTask`), read when its first turn is written. */
+  waitingTask?: (sessionId: string, task: string) => WaitingTask
   /** Directory for `sessions-meta.json`. */
   dataDir: string
   /** Harness for `createTask` without `harnessId`. */
@@ -2095,7 +2098,12 @@ export class HarnessHub implements Bridge {
             if (origin === 'plugin' && !this.pluginContextOf(sessionId))
               throw new AppError(409, 'plugin-topic-context-changed', '这个话题已有其他输入，来信需要进入新的外部话题。')
             this.options.onSessionActive?.(sessionId)
-            return options ? bridge.prompt(sessionId, text, requestId, options) : bridge.prompt(sessionId, text, requestId)
+            const { waitingTask } = this.options
+            const sent =
+              waitingTask && (this.agentOf(sessionId) || this.generalChatOf(sessionId))
+                ? { ...options, waitingTask: (task: string) => waitingTask(sessionId, task) }
+                : options
+            return sent ? bridge.prompt(sessionId, text, requestId, sent) : bridge.prompt(sessionId, text, requestId)
           })
         return this.options.withNextPrompt ? this.options.withNextPrompt(sessionId, requestId, submit) : submit()
       })

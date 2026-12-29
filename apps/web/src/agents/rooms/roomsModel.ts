@@ -755,11 +755,13 @@ export function roomHeldByHost(room: Pick<AgentRoomSummary, 'autoRelay' | 'pause
 }
 
 /** What a room waits for or what failed in it, in words; nothing while it asks for nobody. */
-export function roomAttentionLabel(room: Pick<AgentRoomSummary, 'attention' | 'pausedReason'>): string | undefined {
-  const { attention } = room
+export function roomAttentionLabel(room: Pick<AgentRoomSummary, 'attention' | 'decision' | 'pausedReason'>): string | undefined {
+  const { attention, decision } = room
   if (attention?.kind === 'approval') return ROOM_COPY.inboxApproval(attention.count)
   if (attention?.kind === 'question') return ROOM_COPY.inboxQuestion(attention.count)
   if (attention?.kind === 'failed') return ROOM_COPY.inboxFailed
+  // Questions its members ask the person, while no turn of theirs waits for more.
+  if (!attention && decision) return ROOM_COPY.inboxQuestion(decision.count)
   return attention || room.pausedReason === 'relay-limit' ? ROOM_COPY.inboxLimit : undefined
 }
 
@@ -771,13 +773,13 @@ export function roomInboxItems(snapshot: Pick<AppSnapshot, 'agentRooms'>): RoomI
     if (room.archived) continue
     const label = roomAttentionLabel(room)
     if (!label) continue
-    const { attention } = room
+    const { attention, decision } = room
     items.push({
       roomId: room.id,
       roomTitle: room.title,
-      kind: attention?.kind ?? 'limit',
+      kind: attention?.kind ?? (decision ? 'question' : 'limit'),
       label,
-      count: attention?.count ?? 1,
+      count: (attention ?? decision)?.count ?? 1,
       ...(attention?.sessionId ? { sessionId: attention.sessionId } : {}),
       updatedAt: room.updatedAt,
     })

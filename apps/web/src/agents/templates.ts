@@ -332,7 +332,7 @@ const COPY = defineCopy(
     },
     rows: { duty: '它是谁、做什么', can: '能做', when: '定时建议' },
     can: {
-      code: '派活去改代码，每个任务是一个代码会话（项目支持时在工作树里做），做完交回这个对话',
+      code: '派活去改代码，每个任务在自己的代码会话里做（项目支持时用工作树），做完交回这个对话',
       github: '用你的 gh 只读 Issue 和 PR',
       web: '联网搜索、读公开网页',
     },
@@ -519,7 +519,7 @@ const COPY = defineCopy(
     },
     rows: { duty: 'Who it is and what it does', can: 'Can do', when: 'Suggested schedule' },
     can: {
-      code: 'Dispatch work that edits code, each task a code session (in a worktree when the project supports it), and return the result to this chat',
+      code: 'Dispatch work that edits code, each task in its own code session (in a worktree when the project supports it), and return the result to this chat',
       github: 'Read issues and PRs through your gh, read-only',
       web: 'Search the web and read public pages',
     },

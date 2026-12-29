@@ -1,6 +1,6 @@
 import { LocalProject, ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } from './ProjectPins.tsx'
 import { DispatchProvider, DispatchShelf, useDispatchMembers } from './DispatchShelf.tsx'
-import { SidebarRail, ProjectTreeContext, useDirectSessions } from './projectTree.ts'
+import { NeedsYouContext, SidebarRail, ProjectTreeContext, useDirectSessions } from './projectTree.ts'
 import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { AfterFirstVisit } from './DeferredContent.tsx'
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
@@ -23,7 +23,9 @@ import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummar
 import { HARNESS_MARKS, presetOf } from '../brands.ts'
 import { harnessName, runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
 import { useApi } from '../core/hostScope.tsx'
+import { needsYouAmong, needsYouCount } from '../core/needsYou.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { setPreference, setRemoteProjectOrder, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
@@ -731,7 +733,25 @@ const SessionGroupView = memo(function SessionGroupView({
   const pinned = group.id === 'pinned'
   const workspaces = snapshot.catalog?.workspaces
   const manageable = snapshot.catalog !== undefined
-  const count = group.tasks.length + (pins?.length ?? 0) + others.reduce((sum, other) => sum + (other.live ? other.items.length : 0), 0)
+  const needsYou = useContext(NeedsYouContext)
+  // The rows a header stands for, as 「需要你」 has them; while the connection is down nothing live is said of them.
+  const needsOf = (tasks: readonly TaskSummary[]) =>
+    frozen === null
+      ? needsYouAmong(
+          needsYou.here,
+          tasks.map(task => task.id),
+        )
+      : undefined
+  const count = waiting
+    ? needsYouAmong(
+        needsYou.here,
+        group.tasks.map(task => task.id),
+      ).count
+      + others.reduce(
+        (sum, other) => sum + (other.live ? needsYouCount(needsYou.all, { host: other.computer.hostId, space: 'code' }) : 0),
+        0,
+      )
+    : group.tasks.length + (pins?.length ?? 0)
   const statusOf = (task: TaskSummary) =>
     rowStatus(task, {
       unread: task.id !== selectedId && group.unread?.has(task.id) === true,
@@ -739,44 +759,56 @@ const SessionGroupView = memo(function SessionGroupView({
       frozen: frozen !== null,
     })
   // Folded, the header says what its rows' marks would: what waits, failed, runs or is new in there.
-  const hidden = folded ? foldSummary(group.tasks.map(statusOf)) : undefined
+  const hidden = folded ? foldSummary(group.tasks.map(statusOf), needsOf(group.tasks)) : undefined
   // Follow the Host's attention group, including unseen failures. Never decide anything from a shelf.
   const pending = folded && !others.length ? group.tasks.filter(inAttention) : []
   const next = pending[pending.findIndex(task => task.id === selectedId) + 1] ?? pending[0]
   const jump = next
-    ? { count: pending.length, title: escapeSecurityText(next.title || COPY.untitled), open: () => onSelect(next.id) }
+    ? {
+        count:
+          needsYouAmong(
+            needsYou.here,
+            pending.map(task => task.id),
+          ).count || pending.length,
+        title: escapeSecurityText(next.title || COPY.untitled),
+        open: () => onSelect(next.id),
+      }
     : undefined
   // And 展开显示 says the same of the sessions past the cut, with the members under them.
-  const moreHidden =
+  const past =
     more && !whole && !folded
-      ? foldSummary(
-          cut.rest
-            .flatMap(task => (group.members?.has(task.id) ? [] : [task, ...membersOf(group.tasks, group.members, task.id)]))
-            .map(statusOf),
-        )
+      ? cut.rest.flatMap(task => (group.members?.has(task.id) ? [] : [task, ...membersOf(group.tasks, group.members, task.id)]))
       : undefined
+  const moreHidden = past && foldSummary(past.map(statusOf), needsOf(past))
   // And a session whose members are folded away says the same of them (memoized so SessionItem keeps shallow equality).
   const membersHiddenByLead = useMemo(() => {
     const map = new Map<string, ReturnType<typeof foldSummary>>()
     if (!group.members) return map
     for (const leadId of shown.counts.keys()) {
       if (foldedSet.has(teamFoldKey(leadId))) {
+        const members = membersOf(group.tasks, group.members, leadId)
         map.set(
           leadId,
           foldSummary(
-            membersOf(group.tasks, group.members, leadId).map(task =>
+            members.map(task =>
               rowStatus(task, {
                 unread: task.id !== selectedId && group.unread?.has(task.id) === true,
                 stopping: cancelling.has(task.id),
                 frozen: frozen !== null,
               }),
             ),
+            frozen === null
+              ? needsYouAmong(
+                  needsYou.here,
+                  members.map(task => task.id),
+                )
+              : undefined,
           ),
         )
       }
     }
     return map
-  }, [group.tasks, group.members, shown.counts, foldedSet, selectedId, group.unread, cancelling, frozen])
+  }, [group.tasks, group.members, shown.counts, foldedSet, selectedId, group.unread, cancelling, frozen, needsYou.here])
   const row = ({ item: task, leaving }: { item: TaskSummary; leaving: boolean }) => {
     const project = (waiting || pinned) && workspaces ? projectOf(task, workspaces) : undefined
     const harness = taskHarness(snapshot, task)
@@ -1516,16 +1548,19 @@ const CodeList = memo(function CodeList({
     () => (archived || focus || reviewingInbox ? [] : otherWaiting(computers, localHostId)),
     [archived, focus, reviewingInbox, computers, localHostId],
   )
+  const needsYou = useContext(NeedsYouContext)
+  const readKey = [...(useHostRegistry()?.entries ?? [])].flatMap(([id, entry]) => (entry.snapshot && !entry.isLocal ? [id] : [])).join(' ')
+  const readHosts = useMemo(() => new Set(readKey ? readKey.split(' ') : []), [readKey])
   // The unified list's other computers (O2): memoized + locally ordered so local streaming never re-renders remote trees.
   const elsewhere = useMemo(() => {
     if (archived || space === 'agents') return []
-    const base = otherComputerLists(computers, localHostId)
+    const base = otherComputerLists(computers, localHostId, needsYou.all, readHosts)
     return orderComputerLists(
       focus ? base.filter(row => row.hostId === focus) : base,
       preferences.computerOrder,
       preferences.remoteProjectOrder,
     )
-  }, [archived, space, computers, localHostId, preferences.computerOrder, preferences.remoteProjectOrder, focus])
+  }, [archived, space, computers, localHostId, needsYou.all, readHosts, preferences.computerOrder, preferences.remoteProjectOrder, focus])
   const savedPins = shortcuts?.pins
   const pins = useMemo(
     () => (!archived && savedPins?.length ? resolvePins(savedPins, focus, snapshot.catalog?.workspaces, elsewhere) : []),
@@ -1626,9 +1661,15 @@ const CodeList = memo(function CodeList({
                 frozen: frozen !== null,
               }),
             ),
+            frozen === null
+              ? needsYouAmong(
+                  needsYou.here,
+                  visible.map(task => task.id),
+                )
+              : undefined,
           )
         : undefined,
-    [multiDevice, visible, selectedId, isUnread, cancelling, frozen],
+    [multiDevice, visible, selectedId, isUnread, cancelling, frozen, needsYou.here],
   )
   const onlineCount = (connection === 'connected' ? 1 : 0) + elsewhere.filter(item => item.live).length
   const signature =
