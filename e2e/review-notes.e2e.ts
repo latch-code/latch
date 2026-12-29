@@ -157,10 +157,10 @@ it('keeps line feedback on the Host: a range, the pending set, one message, re-a
     await moved.getByText('Agent 称已修', { exact: true }).last().waitFor()
     await stale.getByRole('button', { name: '标为已复核', exact: true }).click()
     await stale.getByText('你已复核').waitFor()
-    await after.getByText('1 条待你复核').waitFor()
+    await after.getByText('1 条需要你复核').waitFor()
     await expect.poll(async () => (await notes()).map(note => note.status)).toEqual(['agent-claimed', 'reviewed'])
     await phonePanel.getByText('你已复核').waitFor()
-    await phonePanel.getByText('1 条待你复核').waitFor()
+    await phonePanel.getByText('1 条需要你复核').waitFor()
     await phone.page.screenshot({ path: join(OUT, 'revised--phone.png') })
 
     // While a turn runs, the Host queues the message for the next one, as the composer does.
