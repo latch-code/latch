@@ -15,7 +15,7 @@ import {
   spaceOf,
   writeSpace,
 } from '../src/sessions.ts'
-import { backRoute, currentSpace, initialRoute, keepSwitchFocus, placeWaits, spaceMove } from '../src/shell/spaces.ts'
+import { backRoute, currentSpace, initialRoute, keepSwitchFocus, placeWaits, railPage, spaceMove } from '../src/shell/spaces.ts'
 import { pageApi } from '../src/core/api.ts'
 import { needsYouCount } from '../src/core/needsYou.ts'
 import { needsYouOf } from '../src/needsYouList.ts'
@@ -265,7 +265,6 @@ describe('going between the places', () => {
         rooms: [{ id: 'room-live' }, { id: 'room-old', archived: true }],
       }),
     ).toEqual({ route: { entry: 'agents' } })
-    expect(move('agents', { kind: 'page', schedules: true })).toEqual({ route: { entry: 'agents', schedules: true } })
     expect(move('agents', { kind: 'page', topics: true })).toEqual({ route: { entry: 'agents', topics: true } })
     // Deleting the last room (`rooms: []`) or deleting a remembered Agent returns to 我的 Agent home; `new` stays open.
     expect(
@@ -298,6 +297,18 @@ describe('going between the places', () => {
         agentIds: new Set(['agt_live']),
       }),
     ).toEqual({ route: { entry: 'agents', myAgent: { id: 'new' } } })
+  })
+
+  it('keeps a page with a rail button of its own out of both places', () => {
+    expect(railPage({ entry: 'sessions', start: true, inbox: true })).toBe(true)
+    expect(railPage({ entry: 'agents', schedules: true })).toBe(true)
+    expect(railPage({ entry: 'agents', topics: true })).toBe(false)
+    expect(railPage({ entry: 'agents', roomId: 'room-live' })).toBe(false)
+    expect(railPage({ entry: 'sessions', start: true })).toBe(false)
+    // 我的 Agent left on nothing but 定时任务 has no page of its own to return to: its button leads to its list's home.
+    expect(spaceMove({ target: 'agents', left: undefined, selected: undefined, selectedId: null, tasks: [] })).toEqual({
+      route: { entry: 'agents' },
+    })
   })
 
   it('chooses no place on 应用, so either segment goes back to its place; 设置 covers the current place', () => {

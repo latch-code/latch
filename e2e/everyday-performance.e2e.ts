@@ -250,7 +250,9 @@ it.skipIf(process.env.LATCH_EVERYDAY_BENCH !== '1')(
         const views = page.locator('.titlebar .shell-view-switch [role="radio"]')
         const board = named('.sidebar', '全局看板').or(views.nth(1)).filter({ visible: true }).first()
         await press('open the board', board, 1_200)
-        await press('leave the board', views.nth(0), 1_200)
+        // Beside a rail 看板 is left for another place; without one its switch leads back.
+        const code = page.locator('.work-rail').getByRole('radio', { name: '项目与代码', exact: true })
+        await press('leave the board', code.or(views.nth(0)).filter({ visible: true }).first(), 1_200)
       }
 
       const over = steps.filter(item => (item.kind === 'follow' ? item.gap > BUDGET.follow : item.answer > BUDGET.press))

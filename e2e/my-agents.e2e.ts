@@ -1075,6 +1075,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
       .poll(async () => (await owner.json<AppSnapshot>('snapshot')).tasks.find(item => item.agent?.customAgentId === other.id)?.status)
       .toBe('idle')
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    await openHomeMore(page.locator('.agents-home'))
     await expect.poll(() => target.textContent()).toContain('校对')
     await expect.poll(() => rows.first().getAttribute('data-overview-agent')).toBe(agent.id)
     await rows
@@ -1231,10 +1232,8 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     await covered.waitFor()
 
     // (c) From 我的 Agent the Code conversation is covered: its protected card is inert and cannot be seen through the page.
+    // Its list's button alone puts the place on the stage over it.
     await place(page, '我的 Agent').click()
-    expect(await covered.isVisible()).toBe(true)
-    await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
-    await expect.poll(() => page.locator('.agents-page').getAttribute('data-view')).toBe('home')
     const hidden = () =>
       covered.evaluate(card => {
         let lowest = 1
@@ -1243,6 +1242,9 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
         return { inert: card.closest('[inert]') !== null, opacity: lowest }
       })
     await expect.poll(hidden).toEqual({ inert: true, opacity: 0 })
+    await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
+    await expect.poll(() => page.locator('.agents-page').getAttribute('data-view')).toBe('home')
+    expect(await hidden()).toEqual({ inert: true, opacity: 0 })
     // The covered Code card is nowhere on the 总览 of 我的 Agent.
     expect(await page.locator('.agents-page').locator(`[data-approval-id="${codeApproval}"]`).count()).toBe(0)
 
@@ -1259,9 +1261,10 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     expect(await hidden()).toEqual({ inert: true, opacity: 0 })
     await page.screenshot({ path: `${OUT}/home-approval-1440.png` })
     // In Code no card shows it, so the toast does.
+    // Its list's button goes back to the session Code was left on.
     await place(page, 'Code').click()
-    expect(await card.isVisible()).toBe(true)
-    await page.locator(`#session-navigation [data-task-id="${code}"]`).click()
+    await card.waitFor({ state: 'hidden' })
+    await expect.poll(hidden).toEqual({ inert: false, opacity: 1 })
     await toast.waitFor()
     await place(page, '我的 Agent').click()
     const overview = () => page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
@@ -1334,6 +1337,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
       }
     }
     const emptyDraft = page.getByRole('group', { name: '任务草稿', exact: true }).filter({ visible: true }).first()
+    await openHomeMore(page.locator('.agents-home'))
     await emptyDraft.getByRole('textbox').waitFor()
     expect(await emptyDraft.getByRole('button', { name: '去对话确认' }).count()).toBe(0)
     await captureNotice('overview')
@@ -2115,11 +2119,13 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     const undo = group.getByRole('button', { name: '撤销' })
     await expect.poll(() => undo.evaluate(el => el === document.activeElement)).toBe(true)
     expect(await open.count()).toBe(0)
-    // Browsing the other list keeps 总览 on stage.
+    // Leaving 总览 for Code and coming back keeps the suggestion dismissed: by the lists' buttons, then by their keys.
     await place(page, 'Code').click()
     await expect.poll(() => place(page, 'Code').getAttribute('aria-checked')).toBe('true')
-    expect(await undo.isVisible()).toBe(true)
-    // Leaving it for Code and coming back keeps the suggestion dismissed.
+    await expect.poll(() => listPage.evaluate(el => el.matches('[hidden][inert]'))).toBe(true)
+    await place(page, '我的 Agent').click()
+    await undo.waitFor()
+    expect(await open.count()).toBe(0)
     await goByKey(page, 'Code')
     await expect.poll(() => listPage.evaluate(el => el.matches('[hidden][inert]'))).toBe(true)
     await goByKey(page, '我的 Agent')
@@ -2780,7 +2786,7 @@ it('collapses and expands the 我的 Agent 置顶 dock and persists across reloa
     // Reloading preserves the collapsed preference per host + device.
     await page.reload()
     await connected(page)
-    // The list comes back as the one being browsed; pressing its place again would shut it.
+    // The list comes back as the one being browsed.
     await showSidebarSpace(page, 'Agent 与聊天室')
     await toggleBtn.waitFor()
     expect(await toggleBtn.getAttribute('aria-expanded')).toBe('false')

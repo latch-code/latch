@@ -881,10 +881,12 @@ export function AgentsSpaceList({
   const removingGone = Boolean(removal && listedAgentMap(snapshot)?.has(removal.id) === false)
 
   const viewingRemote = shell.remoteStageActive
-  const activeAgentId = page || viewingRemote ? undefined : currentAgent(shell)
-  const sourceId = !page && !viewingRemote && route.entry === 'sessions' && !route.start ? shell.selectedId : null
+  // Another computer or 看板 on the stage: no row of this Mac's is the page in front.
+  const offStage = viewingRemote || shell.boardOnStage
+  const activeAgentId = page || offStage ? undefined : currentAgent(shell)
+  const sourceId = !page && !offStage && route.entry === 'sessions' && !route.start ? shell.selectedId : null
   const sourceOwner = sourceId ? shell.external?.bySession.get(sourceId)?.agentId : undefined
-  const activeRoomId = !viewingRemote && route.entry === 'agents' ? route.roomId : undefined
+  const activeRoomId = !offStage && route.entry === 'agents' ? route.roomId : undefined
   const activeKey = activeRoomId ? `room:${activeRoomId}` : activeAgentId ? `agent:${activeAgentId}` : undefined
 
   const refreshShell = useStableCallback(() => shell.refresh())
@@ -1197,7 +1199,7 @@ export function AgentsSpaceList({
     forgetRoomDraft(storageScope(api), target.id)
     shell.setToast({ text: summaryText ?? ROOM_COPY.roomDeleted, tone: 'ok' })
     if (shell.route.entry === 'agents' && shell.route.roomId === target.id) {
-      shell.setRoute({ entry: 'agents', myAgent: undefined, roomId: undefined })
+      shell.replaceRoute({ entry: 'agents', myAgent: undefined, roomId: undefined })
     }
     await shell.refresh()
   })

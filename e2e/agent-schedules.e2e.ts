@@ -63,13 +63,13 @@ async function openConversation(page: Page) {
       .click()
     return
   }
-  const place = page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first()
   await showSidebarSpace(page, 'Agent 与聊天室')
-  await expect.poll(() => place.getAttribute('aria-checked')).toBe('true')
-  // The list stands in 我的 Agent's drawer on tablets, or in the persistent sidebar on desktop.
-  const pageNav = page.locator('.agents-page').getByRole('navigation', { name: '我的 Agent', exact: true })
-  const nav =
-    (await pageNav.count()) > 0 ? pageNav : page.locator('#session-navigation').getByRole('navigation', { name: '我的 Agent', exact: true })
+  // On tablets its button opens the page, which brings its own list, and the drawer shuts; on desktop the sidebar has it.
+  const nav = page
+    .locator('.agents-page, #session-navigation')
+    .getByRole('navigation', { name: '我的 Agent', exact: true })
+    .filter({ visible: true })
+  await expect.poll(() => nav.count()).toBe(1)
   await nav
     .getByRole('region', { name: '对话', exact: true })
     .getByRole('button', { name: /^资料助手/u })

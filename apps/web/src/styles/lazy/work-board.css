@@ -1,8 +1,9 @@
 @layer app.post-shell {
   /*
  * 看板: the full surface between the title row and the status bar. It reflows by its own width (a container), never the
- * window's: n columns need n × 240 + (n − 1) × 12 + 32 px, so five from 1280px, 3 + 2 from 776px, 2 + 2 + 1 from 524px,
- * and below that the narrow list (BoardSurface swaps it in by the same width). Rows share the height equally, each at
+ * window's: n columns need n × 240 + (n − 1) × 12 + 32 px, so 3 + 2 from 776px, 2 + 2 + 1 from 524px, and below that the
+ * narrow list (BoardSurface swaps it in by the same width). Five in a row take 204px each, from 1100px: beside the rail
+ * and the open list the usual 1440px window keeps all five in sight. Rows share the height equally, each at
  * least 180px; order never changes, no group is hidden, and an empty 未开始 keeps its cell.
  */
   .work-board {
@@ -178,7 +179,7 @@
       grid-column: span 3;
     }
   }
-  @container work-board (min-width: 1280px) {
+  @container work-board (min-width: 1100px) {
     .work-board-columns[data-columns='5'] {
       grid-template-columns: repeat(5, minmax(0, 1fr));
     }

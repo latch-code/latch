@@ -272,6 +272,12 @@ describe('对话 or 看板 on this device', () => {
     // Already there, what goes along with it is still done.
     preferences.switchWorkView('chat', along)
     expect(before).toEqual(['board', 'chat'])
+    // Beside a rail nothing fades, whatever the window can do.
+    const fades = vi.fn()
+    vi.stubGlobal('document', { startViewTransition: fades })
+    preferences.switchWorkView('board', undefined, false)
+    expect(JSON.parse(entries.get('latch.preferences')!).workView).toBe('board')
+    expect(fades).not.toHaveBeenCalled()
   })
 
   it('deduplicates and caps device-local computerOrder and remoteProjectOrder preferences', async () => {

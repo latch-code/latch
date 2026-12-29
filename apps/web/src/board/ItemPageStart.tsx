@@ -44,7 +44,7 @@ export function ItemPageStart({
       now.submission.setItem(null)
       if (!sent.current && kept.current !== null) now.submission.setDraft(kept.current)
       const route = before.current
-      if (route && !(route.entry === 'sessions' && route.start)) now.setRoute(route)
+      if (route && !(route.entry === 'sessions' && route.start)) now.replaceRoute(route)
     }
   }, [item.id])
   // What the page shows is what the start names; the page reads the 待办 again after a refusal and this follows.

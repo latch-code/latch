@@ -21,7 +21,10 @@ export function viewSwitch(page: Page): Locator {
   return page.getByRole('radiogroup', { name: '视图', exact: true }).locator('visible=true').first()
 }
 
-/** Chooses a view through the switch and waits for the shell to draw it; the control keeps the focus. */
+/**
+ * Goes to a view and waits for the shell to draw it. Beside a rail 看板 is a page with a button and no switch: its key
+ * leads back to the page under it, whichever that is, as the switch does where there is one.
+ */
 export async function switchView(page: Page, view: WorkView): Promise<void> {
   const control = viewSwitch(page)
   const option = control.getByRole('radio', { name: new RegExp(`^${VIEW_NAMES[view]}`, 'u') })
@@ -29,7 +32,10 @@ export async function switchView(page: Page, view: WorkView): Promise<void> {
     // A resize can exchange a phone segment for the desktop button before either is visible.
     const board = page.getByRole('button', { name: '全局看板', exact: true }).filter({ visible: true })
     await board.or(option).first().click()
-  } else if ((await page.locator('.app-shell').first().getAttribute('data-view')) !== 'chat') await option.click()
+  } else if ((await page.locator('.app-shell').first().getAttribute('data-view')) !== 'chat') {
+    if (await option.isVisible()) await option.click()
+    else await page.keyboard.press((await page.evaluate(() => 'latchShell' in window)) ? 'Meta+Alt+KeyL' : 'Alt+Shift+KeyL')
+  }
   await expect.poll(() => page.locator('.app-shell').getAttribute('data-view')).toBe(view)
   await settleShell(page)
 }

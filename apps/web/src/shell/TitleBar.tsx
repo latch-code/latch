@@ -114,7 +114,8 @@ export function TitleBar({
   const waitingBefore = useLivePrevious(waiting)
   const sessions = route.entry === 'sessions'
   const embedded = shell.layer
-  const board = shell.board && !embedded
+  /** 看板 over the whole window: the row is its own then. Beside a rail it is a page, and the row keeps its parts. */
+  const board = shell.boardWindow && !embedded
   /** A 待办 of the computer on stage, in its conversation's place: the row keeps what stands for that computer. */
   const itemPage = shell.board && embedded
   /** This Mac's row while another computer is on stage: only the window's own part is drawn. */
@@ -126,12 +127,13 @@ export function TitleBar({
   // With two places, the shut lead holds the way between them, and the place's own primary.
   const placed = spaces !== undefined && (sessions || route.entry === 'agents')
   const pendingStart =
-    sessions && route.start && !board && Boolean(shell.catalog?.features?.messageIdentity && shell.submission.startingMessage)
+    sessions && route.start && !shell.board && Boolean(shell.catalog?.features?.messageIdentity && shell.submission.startingMessage)
   const startContext = sessions && route.start && !route.projectId && !route.inbox && !shell.board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
   const codeProject =
     shell.windowRail
     && sessions
+    && !shell.board
     && !route.start
     && shell.summary?.workspaceId
     && shell.summary.workspaceId !== 'default'
@@ -149,8 +151,14 @@ export function TitleBar({
       )
     : 'unknown'
   const handedOffText = handedOff ? handoffProgressText(handedOffProgress, handedOff.mode) : ''
-  // On tablets in sessions the 60px navigation rail carries the view switch; everywhere else the titlebar's lead does.
-  const viewInTabletRail = !embedded && shell.viewport === 'tablet' && !board && (sessions || frameOnly)
+  // A rail leads to 看板 itself. A tablet's stands aside for a page's own list, whose lead then keeps the switch.
+  const switchHere =
+    !embedded
+    && !shell.marketplace
+    && !shell.workbenchRail
+    && !shell.boardOnStage
+    && !(shell.drawerMode && (sessions || frameOnly))
+    && (board || shut || !sidebarColumn)
   // The window has one notification list, this Mac's. Its bell stands in the title row of whichever computer is on stage.
   const provideSlot = registry?.provideFrameSlot
   const bellSlot = useCallback(
@@ -194,7 +202,7 @@ export function TitleBar({
             </span>
           )}
           {/* 看板 is this Mac's: its switch stays with the window's lead and brings this Mac back on stage. */}
-          {!embedded && !shell.marketplace && !viewInTabletRail && (board || shut || !sidebarColumn) && (
+          {switchHere && (
             <div className="titlebar-view-slot">
               <ViewSwitch
                 className="shell-view-switch"
@@ -297,7 +305,7 @@ export function TitleBar({
       ) : (
         <>
           {/* Keep `.titlebar-page` mounted across session <-> agent switches so `titleSlot` is already populated on Frame 0 (zero 52px header portal jump). */}
-          <header ref={setTitleSlot} className="topbar titlebar-page" hidden={itemPage || (sessions && !route.start)}>
+          <header ref={setTitleSlot} className="topbar titlebar-page" hidden={itemPage || shell.boardOnStage || (sessions && !route.start)}>
             {(!sessions || route.start) && (
               <>
                 {shell.marketplace && !shell.marketplaceBackInPage && (
@@ -317,6 +325,11 @@ export function TitleBar({
               </>
             )}
           </header>
+          {shell.boardOnStage && (
+            <div className="titlebar-board-computer">
+              <WorkbenchComputer shell={shell} />
+            </div>
+          )}
           {itemPage && (
             <div className="titlebar-board-computer work-landing-context">
               <HeadComputer shell={shell} size={12} />
@@ -394,7 +407,7 @@ export function TitleBar({
             )}
             {/* What only one page or one computer has stands before the bell, which is followed by two places at most. */}
             {embedded ? <span ref={bellSlot} className="titlebar-frame-slot" /> : <NotificationCenter shell={shell} />}
-            {!itemPage && !route.projectId && !route.inbox && <WorkbenchPanes shell={shell} />}
+            {!itemPage && (shell.boardOnStage || (!route.projectId && !route.inbox)) && <WorkbenchPanes shell={shell} />}
           </div>
         </>
       )}

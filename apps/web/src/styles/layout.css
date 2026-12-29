@@ -204,16 +204,16 @@ body {
 .app-shell[data-resizing]:not([data-entry='sessions']) :is(.workspace, .inspector-column) {
   content-visibility: hidden;
 }
-/* On desktop (>= 1024px), the single persistent sidebar serves sessions, marketplace AND 我的 Agent without unmounting. */
+/* On desktop (>= 1024px), the single persistent sidebar serves sessions, marketplace, 看板 beside a rail AND 我的 Agent without unmounting. */
 @media (min-width: 1024px) {
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='agents']) .sidebar {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='board'], [data-entry='agents']) .sidebar {
     visibility: hidden;
     opacity: 0;
   }
 }
 /* With another computer on stage, the page this Mac keeps under it says nothing about the list. */
 @media (max-width: 1023.98px) {
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-remote-stage]) .sidebar {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='board'], [data-remote-stage]) .sidebar {
     visibility: hidden;
     opacity: 0;
   }
@@ -222,7 +222,7 @@ body {
  * A sidebar that is not seen keeps its list, and skips it: `visibility` and `inert` are inherited, so each would style
  * every listed row again, and so would whatever changes over it (a page, 看板, a dialog).
  */
-.app-shell:is([data-view='board'], :not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='agents']))
+.app-shell:is([data-board-window], :not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='board'], [data-entry='agents']))
   > .sidebar
   > .sidebar-body {
   content-visibility: hidden;

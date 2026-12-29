@@ -346,8 +346,11 @@ it('brings a computer that stops sharing its Agents back to its Code, says so, a
     expect(layer()!.querySelector('.agents-page:not([hidden])')).toBeNull()
     expect(layer()!.querySelector('.workbench-home')).not.toBeNull()
     expect(document.body.textContent).toContain('bravo 的 Agent 已不可见')
+    // The button puts its place on the stage, and the only Agents left to show are this Mac's.
     await press(button(mac().querySelector('.sidebar .space-switch')!, 'Agent 与聊天室'))
-    expect(onStage()).toBe('bravo')
+    expect(onStage()).toBe('mac')
+    expect(place()).toBe('Agent 与聊天室')
+    expect(mac().querySelector('.agents-page:not([hidden])')).not.toBeNull()
     await press(button(mac().querySelector('.sidebar .sidebar-quick')!, '总览'))
     expect(onStage()).toBe('mac')
     expect(place()).toBe('Agent 与聊天室')
@@ -759,17 +762,23 @@ it('keeps the rows of this Mac’s drafts while another computer is in front, an
     await goToB()
     await press(row('work'))
     expect([onStage(), start(mac()).state.doc.toString()]).toEqual(['mac', '主项目的草稿'])
-    // A page over the start page takes that one's row from the list; going elsewhere and back does not bring it.
+    // 看板 beside the rail moves no row and marks none. 插件市场 over the start page takes that one's row from the list,
+    // and 看板 opened from there leaves the list as it finds it. Going elsewhere and back changes none of this.
     const aside = [['project:side', null]]
-    for (const over of ['插件市场', '全局看板']) {
+    const kept = [['project:work', null], ...aside]
+    for (const [over, rows] of [
+      ['全局看板', kept],
+      ['插件市场', aside],
+      ['全局看板', aside],
+    ] as const) {
       await press(button(mac().querySelector('.sidebar')!, over))
-      expect([over, drafts()]).toEqual([over, aside])
+      expect([over, drafts()]).toEqual([over, rows])
       await act(async () => navigate(B))
       await settle()
-      expect([over, onStage(), drafts()]).toEqual([over, 'bravo', aside])
+      expect([over, onStage(), drafts()]).toEqual([over, 'bravo', rows])
       await act(async () => navigate(MAC))
       await settle()
-      expect([over, onStage(), drafts()]).toEqual([over, 'mac', aside])
+      expect([over, onStage(), drafts()]).toEqual([over, 'mac', rows])
     }
   } finally {
     hosts[MAC]!.snapshot = known

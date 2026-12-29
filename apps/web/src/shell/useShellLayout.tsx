@@ -56,6 +56,7 @@ import { setSessionOpener } from '../core/blocking.ts'
 import { ArchiveUndo } from '../components/ArchiveUndo.tsx'
 import { ProjectSummary } from '../components/ProjectSummary.tsx'
 import { basename } from '../format.ts'
+import { boardPlace } from './railLit.ts'
 import { fadeView, readPreferences, setPreference, storageSet, switchWorkView, usePreferences, type WorkView } from '../preferences.ts'
 import { openItemPage, useItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
 import { useProposalWrites } from '../board/proposals.ts'
@@ -98,6 +99,7 @@ import {
   initialRoute,
   keepSwitchFocus,
   placeWaits,
+  railPage,
   readHomeProject,
   readHomeShown,
   useSpaces,
@@ -523,9 +525,27 @@ export function useShellLayout({
   /** 看板 covers 对话, which stays mounted under it; a page, a session or 设置 opened from anywhere comes back to 对话. */
   const keepBoard = layer ? itemShown && itemPage !== null : preferences.workView === 'board'
   const board = keepBoard && !marketplace
+  const drawerMode = !layer && usesDrawer(viewport)
+  // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
+  const sidebarColumn = !layer && (viewport === 'laptop' || viewport === 'desktop')
+  const workbenchRail = sidebarColumn && !preferences.classicNavigation
+  const railWidth = workbenchRail ? 50 : 0
+  /** A rail stands beside the stage: every place it leads to, 看板 too, is a page there and leaves the frame as it is. */
+  const railed = workbenchRail || drawerMode
+  const boardAt = boardPlace({ board, rail: railed })
+  const boardOnStage = boardAt === 'stage'
+  /** 看板 covers the whole window, its sidebar and title row included. */
+  const boardWindow = boardAt === 'window'
   const leaveBoard = () => {
     if (layer) setItemShown(false)
     else if (readPreferences().workView === 'board') setPreference('workView', 'chat')
+  }
+  /**
+   * What a place asked for in the frame beside 看板 does first. Only what the person goes to calls it: the routes the
+   * shell settles on its own under 看板, 看板's 新建 included, leave it in front.
+   */
+  const leaveStageBoard = () => {
+    if (railed) leaveBoard()
   }
   /** 看板, this Mac back in front with it in one step; from the start screen's count line, at that group of its computer. */
   const openBoard = useStableCallback((group?: BoardGroup, hostId: string | undefined = ownHostId) => {
@@ -533,15 +553,19 @@ export function useShellLayout({
       frame?.openBoard(group, hostId)
       return
     }
-    switchWorkView('board', () => {
-      returnToLocalStage()
-      closeMarketplace()
-    })
+    switchWorkView(
+      'board',
+      () => {
+        returnToLocalStage()
+        closeMarketplace()
+      },
+      !railed,
+    )
     if (group) requestBoard({ kind: 'group', group, ...(hostId ? { computer: hostId } : {}) })
   })
   const showView = useStableCallback((view: WorkView) => {
     if (view === 'board') openBoard()
-    else if (!layer) switchWorkView('chat')
+    else if (!layer) switchWorkView('chat', undefined, !railed)
     else if (itemShown) fadeView(() => setItemShown(false))
   })
   /** A 待办's page, where this workbench shows one. */
@@ -558,8 +582,8 @@ export function useShellLayout({
     writeHomeShown(api, snapshot.device.id, homeShown, homeProject)
   }, [api, snapshot.device.id, homeShown, homeProject])
   const parkInput = useRef<() => boolean>(() => true)
-  const setRoute: Dispatch<SetStateAction<ShellRoute>> = useCallback(
-    next => {
+  const moveRoute = useCallback(
+    (next: SetStateAction<ShellRoute>, keepsBoard: boolean) => {
       const target = typeof next === 'function' ? next(routeRef.current) : next
       if (target.entry === 'marketplace') return
       if (!!target.start !== hasStart && !parkInput.current()) return
@@ -570,12 +594,15 @@ export function useShellLayout({
       setAgentDraftSeed(undefined)
       closeMarketplace()
       // 我的 Agent and 应用 are pages of 对话.
-      if (target.entry !== 'sessions') leaveBoard()
+      if (!keepsBoard && target.entry !== 'sessions') leaveBoard()
       routeRef.current = target
       updateRoute(target)
     },
     [hasStart, closeMarketplace],
   )
+  const setRoute: Dispatch<SetStateAction<ShellRoute>> = useCallback(next => moveRoute(next, false), [moveRoute])
+  /** The page kept under 看板 changes on its own (it was deleted, or 看板's 新建 puts it back): 看板 stays in front. */
+  const replaceRoute = useCallback((next: ShellRoute) => moveRoute(next, true), [moveRoute])
   // 看板, 插件市场 and 应用 stand where the window's list does, so they give way to another computer's workbench. They show
   // again once this Mac is back in front, unless a place on it was asked for.
   const turnStage = useStableCallback(() => {
@@ -722,17 +749,12 @@ export function useShellLayout({
   const firstRead = selectedId !== null && harness.detail?.summary.id !== selectedId
   const conversationEpoch = harness.cachedDetail || harness.retainedDetail || firstRead ? null : `${harness.resyncs}:${selectedId ?? ''}`
   const coarse = useCoarsePointer()
-  const drawerMode = !layer && usesDrawer(viewport)
-  // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
-  const sidebarColumn = !layer && (viewport === 'laptop' || viewport === 'desktop')
-  const workbenchRail = sidebarColumn && !preferences.classicNavigation
-  const railWidth = workbenchRail ? 50 : 0
   /** The window has the rail, whichever computer's workbench this is; a layer draws none of its own. */
   const windowRail = layer ? frame?.rail === true : workbenchRail
-  /** What the window's frame leaves beside and below the stage (`--stage-gutter`). 看板 has no frame. */
-  const stageGutter = windowRail && (layer || !board) ? 8 : 0
-  /** The page that shapes the window's own parts. What this Mac keeps under another computer's workbench does not. */
-  const frameEntry = remoteStageActive ? 'sessions' : route.entry
+  /** What the window's frame leaves beside and below the stage (`--stage-gutter`). */
+  const stageGutter = windowRail ? 8 : 0
+  /** The page that shapes the window's own parts. What this Mac keeps under another computer's workbench or 看板 does not. */
+  const frameEntry = remoteStageActive || boardOnStage ? 'sessions' : route.entry
   const windowWidth = useWindowWidth() - stageGutter
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
@@ -919,7 +941,7 @@ export function useShellLayout({
   const canBrowseCodeProjects =
     projectWorkAllowed
     && (route.entry === 'sessions' || route.entry === 'agents')
-    && !board
+    && !boardWindow
     && catalog?.workspaces.some(project => project.id !== 'default') === true
   const projectBrowserVisible = canBrowseCodeProjects && projectBrowserOpen
   const projectView = projectWorkAllowed && (projectBrowserVisible || mentionSource !== undefined)
@@ -1420,16 +1442,16 @@ export function useShellLayout({
   // Beside the conversation the panel widens only as far as the conversation keeps its minimum.
   const inspectorMax = rightPanelMax(windowWidth, panelInset, inspectorMin)
   const drawer = useDrawer({
-    enabled: drawerMode && !board,
+    enabled: drawerMode,
     navigation,
     inertWhenOpen: [
       { ref: main, base: route.entry !== 'sessions' || route.start === true || board },
       { ref: titlebar, base: false },
-      { ref: tabletRail, base: (frameEntry !== 'sessions' && !marketplace) || board },
+      { ref: tabletRail, base: frameEntry !== 'sessions' && !marketplace },
       { ref: terminalDock, base: !terminalOpen || board || marketplace },
       { ref: marketFocus, base: !marketplace },
     ],
-    shut: (sidebarCollapsed && !workbenchRail) || board,
+    shut: (sidebarCollapsed && !workbenchRail) || boardWindow,
   })
   useLayoutEffect(() => {
     const id = route.projectId
@@ -1624,8 +1646,20 @@ export function useShellLayout({
   /** 新会话: the start screen's input. Under 看板 it moves 对话 there without showing it (看板's 新建 hosts that input). */
   const startNew = useStableCallback(() => {
     const project = routeRef.current.projectId
-    if (project && project !== choice.workspaceId && session.hasStartDraft() && session.canSwitchDraft()) openProjectDraft(project)
+    if (project && project !== choice.workspaceId && session.hasStartDraft() && session.canSwitchDraft()) switchToProjectDraft(project)
     else startNewDraft()
+  })
+  /** 新会话 asked for beside 看板 is the start page itself, not 看板's 新建. A draft that keeps its place keeps 看板 too. */
+  const showStart = () => {
+    if (routeRef.current.start && !routeRef.current.projectId && !routeRef.current.inbox) leaveStageBoard()
+  }
+  const visitHome = useStableCallback(() => {
+    leaveStageBoard()
+    showHome()
+  })
+  const startHere = useStableCallback(() => {
+    startNew()
+    showStart()
   })
   /**
    * 新会话 as the window's sidebar and rail offer it: on the computer in front, as its key does. A computer that lets
@@ -1644,14 +1678,14 @@ export function useShellLayout({
     }
     if (computerFocus && computerFocus === ownHostId && !layer) {
       returnToLocalStage()
-      startNew()
+      startHere()
       return
     }
     const staged = remoteStageActive ? desktopComputers?.computers.find(item => item.hostId === computers.settledHostId) : undefined
     if (staged && staged.canRun !== false) {
       drawer.setOpen(false)
       computers.startOnComputer(staged.hostId)
-    } else startNew()
+    } else startHere()
   })
   /**
    * Phones: the open session slides back to the list (180ms), then is let go, and focus lands on its row; at once without
@@ -1726,6 +1760,7 @@ export function useShellLayout({
       return
     }
     drawer.setOpen(false)
+    leaveStageBoard()
     setRoute(entry === 'sessions' && routeRef.current.entry !== 'sessions' ? { entry, ...codePlace.current } : { entry })
   })
   /** Code and 我的 Agent: which one the shell is in, and the way to the other. */
@@ -1749,7 +1784,8 @@ export function useShellLayout({
     readAll: session.readAllChats,
   })
   const space = remoteStageActive ? (computers.position?.space ?? 'code') : localSpace
-  // Explicit navigation follows the destination. Browsing the other list leaves the stage, draft and stream alone.
+  // The list in the column. A list's button goes to its place (`goSpace`), and a place opened inside a list brings that
+  // list; a page with a rail button of its own stands beside either list and moves neither.
   const [lens, moveLens] = useState<'code' | 'agents'>(() =>
     preferences.sidebarLens === 'collab' ? 'agents' : preferences.sidebarLens === 'projects' ? 'code' : space,
   )
@@ -1759,6 +1795,7 @@ export function useShellLayout({
     if (!layer && sidebar !== readPreferences().sidebarLens) setPreference('sidebarLens', sidebar)
   })
   const sidebarLens = agentsHere ? lens : 'code'
+  const onRailPage = !remoteStageActive && railPage(pageUnderMarket)
   const locationKey = remoteStageActive
     ? [
         activeHostId,
@@ -1777,14 +1814,17 @@ export function useShellLayout({
         pageUnderMarket.myAgent?.id,
         !!pageUnderMarket.start,
         selectedId,
+        onRailPage,
       ].join(':')
   const locationSeen = useRef(locationKey)
   useLayoutEffect(() => {
     // A remote stage may be provisional while it verifies that the destination still exists.
     if (computers.feedbackPending || locationSeen.current === locationKey) return
+    // What 看板's 新建 does to the page under it is no visit: the list follows once that page is in front again.
+    if (boardOnStage) return
     locationSeen.current = locationKey
-    moveLens(space)
-  }, [space, locationKey, computers.feedbackPending])
+    if (!onRailPage) moveLens(space)
+  }, [space, locationKey, computers.feedbackPending, onRailPage, boardOnStage])
   // Quietly pre-warm the top recent sessions (and top rooms in 我的 Agent) once the person has engaged with this page
   // and the view settles calmly with no active streaming, strictly obeying `mayReadAhead` and yielding to hover/select.
   const [warmEngaged, setWarmEngaged] = useState(false)
@@ -1933,11 +1973,12 @@ export function useShellLayout({
     }
     returnToLocalStage()
     const refocus = keepSwitchFocus(document.activeElement)
+    leaveStageBoard()
     moveSpace(target)
     if (refocus) requestAnimationFrame(refocus)
   })
   // Code ⇄ 我的 Agent shares one persistent sidebar and keeps lists/pages mounted, so switching is instant with no
-  // opacity-0 blink; 对话 ⇄ 看板 still cross-fades the whole window via `showView`.
+  // opacity-0 blink; 对话 ⇄ 看板 cross-fades the window via `showView` only where 看板 covers it.
   const focusStage = () => {
     const page = appShell.current?.querySelector<HTMLElement>(
       preferences.workView === 'board'
@@ -1965,7 +2006,11 @@ export function useShellLayout({
       layoutFocus.current = event.target instanceof Element ? event.target : null
     }
     const left = (event: FocusEvent) => {
-      if (event.relatedTarget === null && document.hasFocus()) layoutFocus.current = null
+      if (event.relatedTarget !== null || !document.hasFocus()) return
+      // A control taken away with 看板 loses the focus while the page changes: the effect below still has to find it.
+      queueMicrotask(() => {
+        if (layoutFocus.current === event.target) layoutFocus.current = null
+      })
     }
     layoutFocus.current = document.activeElement
     document.addEventListener('focusin', focused)
@@ -2092,6 +2137,8 @@ export function useShellLayout({
       if (opening.sessionId !== selectedId) choose(opening.sessionId)
       // Entering a Personal Agent chat always lands at the latest message on Frame 0 (like real IM).
       reading.show(opening.sessionId)
+      // Its session may be the one already selected under 看板, which `choose` was then not asked for.
+      leaveStageBoard()
       setRoute({ entry: 'sessions' })
       return
     }
@@ -2559,7 +2606,7 @@ export function useShellLayout({
     discardAttachmentTray(api, `topic:${agentId}`)
     setProfile(current => (current?.owner === agentId ? null : current))
     if (routeRef.current.entry === 'agents' && routeRef.current.myAgent?.id === agentId) {
-      setRoute({ entry: 'agents' })
+      replaceRoute({ entry: 'agents' })
     }
     if (notice) setToast({ text: notice, tone: 'error' })
     void refresh()
@@ -2896,10 +2943,11 @@ export function useShellLayout({
     [openSettings],
   )
   const manageProviders = owner ? openProvidersSettings : undefined
-  const openProjectBrowser = useCallback(() => {
+  const openProjectBrowser = useStableCallback(() => {
     returnToLocalStage()
+    leaveStageBoard()
     setProjectBrowserOpen(true)
-  }, [returnToLocalStage])
+  })
   const closeProjectBrowser = useCallback(() => setProjectBrowserOpen(false), [])
   /** A project or 不选项目 from the list: the person was on their way to sending, so the input takes the keys again. */
   const chooseProject = (workspaceId: string) => {
@@ -2934,7 +2982,7 @@ export function useShellLayout({
     const startAfter = remoteFolderDialog?.start === true
     setRemoteFolderDialog(null)
     await refresh()
-    if (startAfter) startNew()
+    if (startAfter) startHere()
     chooseProject(workspaceId)
   })
   const restartRemoteHost = useStableCallback(async (force: boolean = false) => {
@@ -3024,7 +3072,7 @@ export function useShellLayout({
           const refused = result.refused[0]
           await refresh()
           if (added) {
-            if (start) startNew()
+            if (start) startHere()
             chooseProject(added.workspaceId)
           }
           // Said where it was chosen, at once, rather than when sending fails later.
@@ -3049,7 +3097,7 @@ export function useShellLayout({
         hostId: ownHostId,
         tab: 'browse',
         onAdded: workspaceId => {
-          if (start) startNew()
+          if (start) startHere()
           chooseProject(workspaceId)
         },
       })
@@ -3098,7 +3146,7 @@ export function useShellLayout({
       frame.toggleSidebar()
       return
     }
-    if (board) return
+    if (boardWindow) return
     if (!drawerMode) setSidebarShut(!sidebarCollapsed)
     else if (frameEntry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
   }
@@ -3731,10 +3779,10 @@ export function useShellLayout({
     // One shell answers each key: the window's own keys go to this Mac's shell, every other to the workbench on stage.
     if (isFrameKey(action) || (action === 'new' && computerFocus) ? layer : !onStage) return
     const paneKey = typeof action === 'object' && (action.kind === 'terminal-split' || action.kind === 'terminal-pane')
-    // 看板 has no session list, panel, terminal or input of its own: their keys wait for 对话.
+    // 看板 has no panel, terminal or input of its own, nor a session list where it covers the window: their keys wait.
     if (
       board
-      && (action === 'sidebar'
+      && ((action === 'sidebar' && boardWindow)
         || action === 'side-panel'
         || action === 'panel-add'
         || action === 'terminal'
@@ -4573,6 +4621,7 @@ export function useShellLayout({
     const held = session.hasStartDraft()
     startNewDraft(undefined, undefined, workspaceId)
     if (!routeRef.current.start || routeRef.current.projectId || routeRef.current.inbox) return
+    leaveStageBoard()
     if (held || session.homeComposerState.newChoicesLocked) {
       if (workspaceId !== startProjectId || session.creator || submission.fork) setToast({ text: COPY.originalDraft, tone: 'ok' })
       return
@@ -4580,6 +4629,9 @@ export function useShellLayout({
   })
   // Invoked by an explicit "keep & switch" action or a parked draft row. The quick-start '+' still protects the active target.
   const openProjectDraft = useStableCallback((workspaceId: string) => {
+    if (switchToProjectDraft(workspaceId)) leaveStageBoard()
+  })
+  const switchToProjectDraft = useStableCallback((workspaceId: string) => {
     const unassignedOnly =
       canStart
       && !session.canSwitchDraft()
@@ -4589,18 +4641,19 @@ export function useShellLayout({
       && !submission.fork
     if (!canStart || !session.canSwitchDraft()) {
       setToast({ text: unassignedOnly ? COPY.unassignedSwitch : COPY.blockedSwitch, tone: 'error' })
-      return
+      return false
     }
     if (remoteStageActive) returnToLocalStage()
     if (!routeRef.current.start) {
       setRoute({ entry: 'sessions', start: true })
-      if (!routeRef.current.start) return
+      if (!routeRef.current.start) return false
     }
     if (!session.switchProjectDraft(workspaceId)) {
       setToast({ text: COPY.blockedSwitch, tone: 'error' })
-      return
+      return false
     }
     showHome()
+    return true
   })
   const startUnassigned = useStableCallback(() => startInProject('default'))
   const deferredProjectChoice = useRef<string | undefined>(undefined)
@@ -5098,7 +5151,11 @@ export function useShellLayout({
     columnPlaced,
     route,
     setRoute,
+    replaceRoute,
     board,
+    boardOnStage,
+    boardWindow,
+    railed,
     keepBoard,
     showChat: leaveBoard,
     showView,
@@ -5325,6 +5382,8 @@ export function useShellLayout({
     closeLastFileToProfile,
     startNew,
     startOnStage,
+    startHere,
+    visitHome,
     startNewDraft,
     back,
     openSettings,

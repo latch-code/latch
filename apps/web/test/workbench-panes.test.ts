@@ -6,6 +6,8 @@ const shell = (over: object) =>
   ({
     route: { entry: 'sessions', start: false },
     board: false,
+    boardOnStage: false,
+    boardWindow: false,
     phone: false,
     summary: { id: 's1' },
     canBrowseFiles: true,
@@ -37,8 +39,15 @@ it('keeps the same places beside the bell in a session, on the start page and in
     }),
   )
   expect(agentHome).toEqual({ terminal: false, terminalPlace: true, right: true, rightPlace: false })
-  // So does a computer without a terminal, or the bell would move between two computers. 看板 and a phone have neither.
+  // So does a computer without a terminal, or the bell would move between two computers. 看板 over the window and a phone have neither.
   expect(taken({ canTerminal: false, terminalTarget: undefined })).toEqual(session)
-  expect(taken({ board: true, canTerminal: false })).toEqual([false, false])
+  expect(taken({ board: true, boardWindow: true, canTerminal: false })).toEqual([false, false])
+  // Beside a rail 看板 is a page like any other: the bell stands where it stood, and neither toggle is offered.
+  expect(workbenchPanes(shell({ board: true, boardOnStage: true }))).toEqual({
+    terminal: false,
+    terminalPlace: true,
+    right: false,
+    rightPlace: true,
+  })
   expect(taken({ phone: true, canTerminal: false })).toEqual([false, false])
 })

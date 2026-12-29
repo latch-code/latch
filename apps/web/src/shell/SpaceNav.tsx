@@ -604,7 +604,7 @@ export function ShellNewAgent({
     ? Boolean(stagedRemote.canRun && stagedRemote.agents)
     : shell.access.scopes.has('run') && shell.snapshot.device.dataScope === 'all'
   const offline = stagedRemote ? stagedRemote.state !== 'online' : shell.connection === 'offline'
-  const active = stagedRemote ? false : shell.route.entry === 'agents' && shell.route.myAgent?.id === 'new'
+  const active = stagedRemote || shell.board ? false : shell.route.entry === 'agents' && shell.route.myAgent?.id === 'new'
   return (
     <NewAgentRow
       rail={shell.workbenchRail}
@@ -624,6 +624,7 @@ export function ShellNewAgent({
 /** 总览 in the sidebar's top rows: 我的 Agent's own; Code has none (新会话 is its start screen). */
 export function shellOverview(
   shell: Pick<ShellState, 'space' | 'route' | 'entries' | 'openMyAgent'> & {
+    board?: boolean | undefined
     marketplace?: boolean | undefined
     remoteStageActive?: boolean
   },
@@ -638,6 +639,7 @@ export function shellOverview(
       && !route.topics
       && !route.schedules
       && route.roomId === undefined
+      && !shell.board
       && !shell.marketplace,
     open: () => {
       shell.openMyAgent()
@@ -658,7 +660,7 @@ export function shellPlaces(
   shell: Pick<
     ShellState,
     'entries' | 'catalog' | 'route' | 'marketplace' | 'canBrowseMarketplace' | 'openAgentSchedules' | 'openMarketplace'
-  > & { remoteStageActive?: boolean },
+  > & { board?: boolean; remoteStageActive?: boolean },
 ): ShellPlace[] {
   const { route } = shell
   const places: ShellPlace[] = []
@@ -667,7 +669,7 @@ export function shellPlaces(
       id: 'schedules',
       label: SHELL_COPY.schedules,
       icon: ScheduleGlyph,
-      active: !shell.marketplace && !shell.remoteStageActive && route.entry === 'agents' && route.schedules === true,
+      active: !shell.board && !shell.marketplace && !shell.remoteStageActive && route.entry === 'agents' && route.schedules === true,
       open: shell.openAgentSchedules,
     })
   if (shell.canBrowseMarketplace)
@@ -712,6 +714,7 @@ export function shellSidebarLinks(shell: ShellState, lens?: Space) {
           route: { ...shell.route, start: false },
           entries: shell.entries,
           openMyAgent: shell.openMyAgent,
+          board: shell.board,
           marketplace: shell.marketplace,
           remoteStageActive: shell.remoteStageActive,
         })

@@ -496,7 +496,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
     setNewSince(undefined)
     const before = beforeNew.current
     beforeNew.current = null
-    if (before && !(before.entry === 'sessions' && before.start)) shell.setRoute(before)
+    if (before && !(before.entry === 'sessions' && before.start)) shell.replaceRoute(before)
   }, [shell])
   useBoardRequests(request => {
     if (request.kind === 'new') {
@@ -890,6 +890,8 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
       className="board-surface work-board"
       aria-label={COPY.board}
       hidden={!shell.board}
+      // A tablet's drawer lies over it, as over every page of the stage.
+      inert={shell.drawer.open || undefined}
       data-narrow={narrow ? '' : undefined}
       data-view={memory.view}>
       {showItem ? (
