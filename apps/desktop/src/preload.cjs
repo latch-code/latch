@@ -2050,6 +2050,8 @@ if (!REMOTE)
           if (Number.isSafeInteger(here) && Number.isSafeInteger(elsewhere) && here >= 0 && elsewhere >= 0)
             ipcRenderer.send('latch:notifications:needs-you', { here, elsewhere })
         },
+        /** The signed-in workbench left this page: main lets go of both and counts by itself. Nothing goes with it. */
+        leave: () => ipcRenderer.send('latch:notifications:leave'),
         /** 「发送测试通知」: main shows one with its own fixed words after a real press; true only means it was handed over. */
         test: () => ipcRenderer.invoke('latch:notifications:test').then(value => value === true),
         // 「打开系统设置」: macOS's Notifications settings, opened by main after a real press; nothing goes in.

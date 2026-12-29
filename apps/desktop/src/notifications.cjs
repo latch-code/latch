@@ -1600,6 +1600,43 @@ function createNeedsYou() {
 }
 
 /**
+ * The one page whose numbers the Dock and the menu bar show (`createUnreadReady`, `createNeedsYou`). They are only good
+ * while its signed-in workbench stands, so they go when that page says it left, when another document takes its place
+ * (`did-navigate` is the main frame's alone, and comes only once the page before is gone), or when its process or its
+ * window ends. The next report follows the page again.
+ * @param {() => void} left
+ */
+function createReportingPage(left) {
+  /** @type {Electron.WebContents | undefined} */
+  let page
+  let release = () => {}
+  const leave = (/** @type {Electron.WebContents} */ sender) => {
+    if (page !== sender) return
+    page = undefined
+    release()
+    left()
+  }
+  return {
+    /** @param {Electron.WebContents} sender */
+    follow(sender) {
+      if (page === sender) return
+      release()
+      page = sender
+      const gone = () => leave(sender)
+      sender.on('did-navigate', gone)
+      sender.on('render-process-gone', gone)
+      sender.once('destroyed', gone)
+      release = () => {
+        sender.removeListener('did-navigate', gone)
+        sender.removeListener('render-process-gone', gone)
+        sender.removeListener('destroyed', gone)
+      }
+    },
+    leave,
+  }
+}
+
+/**
  * No notification IPC accepts text, paths, arbitrary IDs or a secondary-frame sender. The test notification and the
  * system settings page also need a real press on the page a moment before (`gesture` takes it), and take no input.
  */
@@ -1611,6 +1648,7 @@ function handleNotificationRequests({
   openSettings = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
   onUnread = /** @type {((sender: Electron.WebContents, ids: string[], listed: string[]) => void) | undefined} */ (undefined),
   onNeedsYou = /** @type {((sender: Electron.WebContents, here: number, elsewhere: number) => void) | undefined} */ (undefined),
+  onLeave = /** @type {((sender: Electron.WebContents) => void) | undefined} */ (undefined),
 }) {
   // Which finished items are unread on this Mac's page, for the Dock and the menu bar: only the page knows what was
   // read here. Event IDs and nothing else.
@@ -1625,6 +1663,11 @@ function handleNotificationRequests({
       const here = needsAmount(value?.here)
       const elsewhere = needsAmount(value?.elsewhere)
       if (here !== undefined && elsewhere !== undefined && trusted(event)) onNeedsYou(event.sender, here, elsewhere)
+    })
+  // That page's signed-in workbench is gone (signed out, revoked, locked): neither number is said any more.
+  if (onLeave)
+    ipcMain.on('latch:notifications:leave', event => {
+      if (trusted(event)) onLeave(event.sender)
     })
   ipcMain.handle('latch:notifications:get', event => (trusted(event) ? controller.view() : undefined))
   ipcMain.handle('latch:notifications:set', (event, input) => (trusted(event) ? controller.set(input) : undefined))
@@ -1653,5 +1696,6 @@ module.exports = {
   activeReadyIds,
   createUnreadReady,
   createNeedsYou,
+  createReportingPage,
   ATTENTION_LIMIT,
 }

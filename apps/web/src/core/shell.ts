@@ -930,6 +930,8 @@ export interface LatchShell {
     unread?(eventIds: string[], listed: string[]): void
     /** The size of this window's 「需要你」 list, this Mac's part and the rest, for the Dock and the menu bar. Absent on older shells. */
     needsYou?(here: number, elsewhere: number): void
+    /** The signed-in workbench is leaving this page, so the Dock and the menu bar stop showing both. Absent on older shells. */
+    leave?(): void
     /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */
     test?(): Promise<boolean>
     /** 「打开系统设置」 for notifications, macOS only, after a real press; resolves whether it opened. */

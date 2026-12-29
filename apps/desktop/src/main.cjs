@@ -78,6 +78,7 @@ const {
   createNotifications,
   createUnreadReady,
   createNeedsYou,
+  createReportingPage,
   watchNotificationEvents,
   readPreferences: readNotificationPreferences,
   writePreferences: writeNotificationPreferences,
@@ -2707,8 +2708,6 @@ async function start() {
   // Finished sessions nobody read on this Mac count too, as they do on the page's bell.
   const unreadReady = createUnreadReady()
   const needsYou = createNeedsYou()
-  /** The local page that last said what is unread on it. @type {Electron.WebContents | undefined} */
-  let unreadPage
   /** @type {string | null} */
   let lastDockBadge = null
   const updateBadge = () => {
@@ -2845,33 +2844,28 @@ async function start() {
   })
   const [notificationPreferences, lifecyclePreferences, updatePreferences] = await preferences
   notifications.configure(notificationPreferences)
-  /** With the window closed nothing reads a session and nothing lists what waits, so main counts from there on. */
-  const followPage = (/** @type {Electron.WebContents} */ sender) => {
-    if (unreadPage === sender) return
-    unreadPage = sender
-    sender.once('destroyed', () => {
-      if (unreadPage !== sender) return
-      unreadPage = undefined
-      unreadReady.leave()
-      needsYou.leave()
-      updateBadge()
-    })
-  }
+  /** Without a signed-in page nothing reads a session and nothing lists what waits, so main counts from there on. */
+  const reportingPage = createReportingPage(() => {
+    unreadReady.leave()
+    needsYou.leave()
+    updateBadge()
+  })
   handleNotificationRequests({
     ipcMain,
     trusted,
     controller: notifications,
     gesture: event => gestures.get(event.sender)?.take() === true,
     onUnread: (sender, ids, listed) => {
-      followPage(sender)
+      reportingPage.follow(sender)
       unreadReady.report(ids, listed)
       updateBadge()
     },
     onNeedsYou: (sender, here, elsewhere) => {
-      followPage(sender)
+      reportingPage.follow(sender)
       needsYou.report(here, elsewhere)
       updateBadge()
     },
+    onLeave: sender => reportingPage.leave(sender),
     ...(process.platform === 'darwin'
       ? { openSettings: () => openExternal(NOTIFICATION_SETTINGS, mainWindow, { userGesture: true }) }
       : {}),

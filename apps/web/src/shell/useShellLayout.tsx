@@ -3174,6 +3174,9 @@ export function useShellLayout({
     const [ids, listed] = JSON.parse(finished) as [string[], string[]]
     reportUnread?.(ids, listed)
   }, [reportUnread, finished])
+  // Signed out, revoked or locked, this window stays open and no longer has the list behind either number.
+  const leaveDock = dock?.leave
+  useEffect(() => () => leaveDock?.(), [leaveDock])
   const { hasUnreadReady, windowFront } = session
   const title = windowTitle(windowFront, SHELL_COPY.untitled, needsYou.length, hasUnreadReady)
   useEffect(() => {

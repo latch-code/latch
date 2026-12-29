@@ -813,3 +813,27 @@ it('keeps the links under this Mac’s open project in the classic list while an
     hosts[MAC]!.snapshot = known
   }
 })
+
+it('gives the Dock its numbers while the workbench of this Mac stands, and says when it leaves the window', async () => {
+  const dock = { needsYou: vi.fn(), unread: vi.fn(), leave: vi.fn() }
+  const show = (page: typeof Page | null) => act(async () => root.render(page && createElement(page)))
+  await show(null)
+  Object.assign(window.latchShell!, { notifications: { ...dock, subscribe: () => () => {} } })
+  await show(Page)
+  await settle()
+  expect(dock.needsYou).toHaveBeenLastCalledWith(0, 0)
+  expect(dock.unread).toHaveBeenCalled()
+  // Another computer's workbench comes and goes in the same window: the numbers are this Mac's page's all along.
+  await act(async () => navigate(B, { kind: 'session', taskId: 'b1' }))
+  await settle()
+  expect(onStage()).toBe('bravo')
+  await goToMac()
+  expect(dock.leave).not.toHaveBeenCalled()
+  // Signed out, revoked or locked, the window stays and the workbench does not.
+  await show(null)
+  expect(dock.leave).toHaveBeenCalledOnce()
+  const said = dock.needsYou.mock.calls.length
+  await show(Page)
+  await settle()
+  expect(dock.needsYou.mock.calls.length).toBeGreaterThan(said)
+})

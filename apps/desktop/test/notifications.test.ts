@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -14,6 +15,7 @@ const {
   createAttentionReader,
   createNotifications,
   createNeedsYou,
+  createReportingPage,
   createUnreadReady,
   watchNotificationEvents,
   validPreferences,
@@ -409,6 +411,60 @@ describe('Host-authorized notifications', () => {
     expect([needs.reported(), needs.count(4)]).toEqual([undefined, 4])
   })
 
+  it('lets go of the page’s numbers when it leaves, loads another document or loses its process', () => {
+    const page = () => Object.assign(new EventEmitter(), { id: 'page' })
+    const left = vi.fn()
+    const pages = createReportingPage(left)
+    const first = page()
+    pages.follow(first)
+    pages.follow(first)
+    expect([first.listenerCount('did-navigate'), first.listenerCount('render-process-gone'), first.listenerCount('destroyed')]).toEqual([
+      1, 1, 1,
+    ])
+    // A jump inside the document leaves the workbench where it is.
+    first.emit('did-navigate-in-page')
+    expect(left).not.toHaveBeenCalled()
+    for (const [turn, event] of ['did-navigate', 'render-process-gone', 'destroyed'].entries()) {
+      first.emit(event)
+      expect(left, event).toHaveBeenCalledTimes(turn + 1)
+      // Nothing is left behind on the window, and the next report follows it again.
+      expect(first.eventNames().filter(name => first.listenerCount(name))).toEqual([])
+      first.emit('did-navigate')
+      expect(left, event).toHaveBeenCalledTimes(turn + 1)
+      pages.follow(first)
+    }
+    // Only the page whose numbers stand can take them back.
+    const second = page()
+    pages.leave(second)
+    expect(left).toHaveBeenCalledTimes(3)
+    pages.follow(second)
+    first.emit('destroyed')
+    pages.leave(first)
+    expect(left).toHaveBeenCalledTimes(3)
+    pages.leave(second)
+    pages.leave(second)
+    expect(left).toHaveBeenCalledTimes(4)
+  })
+
+  it('hears that the workbench left only from this Mac’s own page, and nothing with it', () => {
+    const listeners = new Map<string, (event: { sender: string }, value?: unknown) => void>()
+    const onLeave = vi.fn()
+    handleNotificationRequests({
+      ipcMain: {
+        handle: vi.fn(),
+        on: (channel: string, listener: (event: { sender: string }, value?: unknown) => void) => listeners.set(channel, listener),
+      },
+      trusted: (event: { sender: string }) => event.sender === 'local',
+      controller: {},
+      onLeave,
+    })
+    const leave = listeners.get('latch:notifications:leave')!
+    leave({ sender: 'h-other' })
+    expect(onLeave).not.toHaveBeenCalled()
+    leave({ sender: 'local' }, { here: 9, elsewhere: 9 })
+    expect(onLeave).toHaveBeenCalledExactlyOnceWith('local')
+  })
+
   it('counts finished sessions nobody read, with a page and without one', () => {
     const feed = (...activeIds: string[]) => ({ notifications: { sequence: 1, activeIds, items: [] } })
     expect(activeReadyIds(feed('rdy:a', 'apr:b', 'prf:c', 'fal:d', 'x'.repeat(400)))).toEqual(['rdy:a', 'prf:c'])
@@ -504,6 +560,7 @@ describe('Host-authorized notifications', () => {
             set: (input: unknown) => Promise<unknown>
             needsYou: (here: unknown, elsewhere: unknown) => void
             unread: (ids: unknown, listed?: unknown) => void
+            leave: (value?: unknown) => void
             subscribeState: (listener: (value: unknown) => void) => () => void
             subscribe: (listener: (value: unknown) => void) => () => void
             subscribeWorkItem: (listener: (itemId: string, eventId?: string) => void) => () => void
@@ -546,6 +603,8 @@ describe('Host-authorized notifications', () => {
       ['latch:notifications:unread', ['rdy:a', 'rdy:b'], ['rdy:b']],
       ['latch:notifications:unread', ['rdy:a'], []],
     ])
+    shell!.notifications.leave({ here: 3 })
+    expect(send).toHaveBeenLastCalledWith('latch:notifications:leave')
     expect(await shell!.notifications.set({ completion: true, approval: true, title: false, text: 'never forwarded' })).toBeUndefined()
     expect(invoke).toHaveBeenCalledTimes(1)
     // A click that reopens the window arrives before the page subscribes: it waits for the first subscriber, once.
