@@ -824,6 +824,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 late_tail: { requests: number; recovered: boolean; paddingRecovered: boolean; historyKept: boolean }
                 stale_tail_offset: {
                   overshootPt: number
+                  followGapPt: number
                   visibleText: boolean
                   queueSettled: boolean
                   queueResizedViewport: boolean
@@ -863,6 +864,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               expect(Math.abs(afterCollapse.offsetPt - readingHistory.offsetPt)).toBeLessThanOrEqual(0.5)
               expect(Math.abs(afterQueue.offsetPt - readingHistory.offsetPt)).toBeLessThanOrEqual(0.5)
               expect(result.stale_tail_offset.overshootPt).toBeLessThanOrEqual(0.5)
+              expect(Math.abs(result.stale_tail_offset.followGapPt)).toBeLessThanOrEqual(0.5)
               expect(result.stale_tail_offset).toMatchObject({
                 visibleText: true,
                 queueSettled: true,
@@ -1076,6 +1078,36 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     number[]
                   >
                   for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (['offline-draft', 'conversation-offline', 'conversation-locked-offline'].includes(scene)) {
+              // Offline the title has no action menu. A leading toolbar item can collapse to one glyph.
+              // The same words also appear in messages, so require the end of the title above the transcript.
+              const ending = scene === 'offline-draft' ? '可配置' : '改动'
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  // Vision may miss the small capsule at either polarity. Check both on the very same frame.
+                  const read = async (...flags: string[]) =>
+                    JSON.parse((await run(textReader, [candidate, '--vertical', ...flags, ending, '重试'])).stdout) as Record<
+                      string,
+                      number[]
+                    >
+                  const scans = [await read(), await read('--invert')]
+                  if (device.name === 'ipad') {
+                    expect(
+                      scans.some(rows => rows[ending]!.some(y => y < 0.12)),
+                      `${scene} shows the end of the title`,
+                    ).toBe(true)
+                  }
+                  const retries = scans.map(rows => rows['重试']!)
+                  expect(Math.max(...retries.map(rows => rows.length)), `${scene} offers one retry`).toBe(1)
+                  expect(
+                    retries.flat().every(y => y > 0.75),
+                    `${scene} offers retry only in the dock`,
+                  ).toBe(true)
                 },
                 { timeout: 30_000, interval: 500 },
               )

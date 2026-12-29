@@ -1655,13 +1655,21 @@ private struct ModernConversationReader<Content: View>: View {
         // LazyVStack can keep an oversized estimate even when some of the last row is visible.
         // Clamp before painting, instead of first scrolling into the estimate and correcting on a later frame.
         var height = sv.contentSize.height
-        if !isAway, let end = measuredTailEnd(in: sv), height - end > 0.5 { height = end }
+        if !isAway, let end = measuredTailEnd(in: sv) {
+            // Each edge may round by one pixel. When those ranges overlap, stay within one
+            // pixel of both the measured row and the scroll limit. A larger gap is a lazy estimate.
+            let pixel = 1 / max(1, sv.traitCollection.displayScale)
+            if height > end {
+                let excess = ((height - end) / pixel).rounded()
+                height = excess > 2 ? end : min(height, end + pixel)
+            }
+        }
         return max(-sv.adjustedContentInset.top, height - sv.bounds.height + sv.adjustedContentInset.bottom)
     }
 
     private func pinToBottom(_ sv: UIScrollView, target: CGFloat? = nil) {
         let maxY = target ?? bottomOffset(in: sv)
-        guard abs(sv.contentOffset.y - maxY) > 0.5 else { return }
+        guard abs(sv.contentOffset.y - maxY) * max(1, sv.traitCollection.displayScale) > 0.5 else { return }
         isAdjustingOffset = true
         sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: maxY)
         isAdjustingOffset = false
@@ -1699,7 +1707,9 @@ private struct ModernConversationReader<Content: View>: View {
     }
 
     private func captureBestAnchor(in sv: UIScrollView) {
-        let viewport = sv.bounds
+        // Match currentSavedAnchor's visibility check. A row behind the iPad navigation bar
+        // would otherwise win the search and then be discarded when saving the bookmark.
+        let viewport = sv.bounds.inset(by: sv.adjustedContentInset)
         var bestInside: (id: String, minY: CGFloat)?
         var bestCrossing: (id: String, minY: CGFloat, overlap: CGFloat)?
         var deadKeys: [String] = []

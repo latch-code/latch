@@ -335,7 +335,11 @@ import UIKit
             reader.setAway(true)
             sv.setContentOffset(CGPoint(x: 0, y: sv.bounds.minY * 0.42), animated: false)
             await waitFrames(24)
-            guard let saved = reader.currentSavedAnchor() else { return ["stage": "history"] }
+            guard let saved = reader.currentSavedAnchor() else {
+                return ["stage": "history", "initialGap": initialGap, "afterGrowth": afterGrowth, "growth": growth,
+                        "viewport": sv.bounds.height, "size": sv.contentSize.height, "offset": sv.bounds.minY,
+                        "away": reader.isAway, "attached": sv.window != nil, "stillActive": active()?.0 === sv]
+            }
             update(14)
             await waitFrames(18)
             let drift = abs((position(saved.turnId, in: sv)?.minY ?? -1000) - saved.screenY)

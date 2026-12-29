@@ -97,9 +97,9 @@ struct ConversationView: View {
                         : ("重新读取", { Task { await model.openSession(id) } })
                 )
             }
-            else if model.verifiedUntil == nil { locked }
-            else if model.detailFailed == id { unreadable }
-            else { macAway }
+            else if model.verifiedUntil == nil && model.connected { locked }
+            else if model.verifiedUntil != nil && model.detailFailed == id { unreadable }
+            else { macAway(rebuilt: rebuilt) }
         }
         // A dock row takes its height from the transcript, which the dock's own animation does not reach: this eases that edge.
         // Another session, an opening or closing body, an approval card and the pages without a body all switch at once.
@@ -278,7 +278,10 @@ struct ConversationView: View {
                 SessionMenuButtons(task: task, open: true)
                 if canBridge { AgentBridgeSection(id: id, task: task) }
             } label: { title }.accessibilityHint("会话操作")
-        } else { title }
+        } else {
+            // Without the menu, iPad proposes a single icon's width. Keep the title's own capped size.
+            title.fixedSize(horizontal: width == .regular, vertical: false)
+        }
     }
     private var title: some View {
         let line: (parts: [String], neverAsks: Bool, amber: String?) =
@@ -293,18 +296,20 @@ struct ConversationView: View {
             subtitle: (([delegated, originApp, imported?.label].compactMap { $0 }) + line.parts, line.neverAsks, line.amber), detail: imported?.detail)
     }
     /** After a declined Face ID or a closed window: the session's name stays, and one plain way back in. There is no unlock screen before the first try. */
-    @ViewBuilder private var locked: some View {
-        if model.connected {
-            PhoneStateView(title: "内容已锁定", symbol: faceID ? "faceid" : "lock",
-                action: (PhoneUnlock.reopenWords(faceID: faceID), { Task { await model.openSession(id) } }), prominent: true)
-        } else { macAway }
+    private var locked: some View {
+        PhoneStateView(title: "内容已锁定", symbol: faceID ? "faceid" : "lock",
+            action: (PhoneUnlock.reopenWords(faceID: faceID), { Task { await model.openSession(id) } }), prominent: true)
     }
-    private var macAway: some View {
-        PhoneStateView(
+    private var stoppedAfterLoss: Bool {
+        model.lostSessions.contains(id) && !["running", "waiting-approval"].contains(summary["status"].string ?? "")
+    }
+    private func macAway(rebuilt: NativeJSON?) -> some View {
+        let dockOffersRetry = work == nil && rebuilt == nil && !stoppedAfterLoss && inputReason == PhoneConversation.offlineGate
+        return PhoneStateView(
             title: "\(model.currentComputerName) 不在线",
             detail: "连上后可以查看内容",
             symbol: "wifi.slash",
-            action: model.selectedHost != nil ? ("重试连接", { model.retryConnection() }) : nil
+            action: model.selectedHost != nil && !dockOffersRetry ? ("重试连接", { model.retryConnection() }) : nil
         )
     }
     private var unreadable: some View {
@@ -632,7 +637,7 @@ struct ConversationView: View {
     }
 
     @ViewBuilder private func dock(rebuiltInto: NativeJSON?, motion: DockMotion) -> some View {
-        let running = ["running", "waiting-approval"].contains(summary["status"].string ?? "")
+        let showLoss = rebuiltInto == nil && stoppedAfterLoss
         VStack(spacing: 8) {
             VStack(spacing: 8) {
                 ControlPendingBar()
@@ -725,7 +730,7 @@ struct ConversationView: View {
             // Only what the Host put above the composer moves, and only while no approval card is up: the composer itself stays anchored without sliding.
             .animation(motion.approval ? nil : PhoneMotion.fading(.sheet, reduce: reduceMotion), value: motion)
 
-            if rebuiltInto == nil, model.lostSessions.contains(id), !running, hasContent, model.canRun,
+            if showLoss, hasContent, model.canRun,
                PhoneSessionAccounts.canRecoverText(model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(PhoneHistory.lostWords, systemImage: "shield")
@@ -739,7 +744,7 @@ struct ConversationView: View {
                     .disabled(!model.transportReady || model.busy || !model.pending.isEmpty)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
-            } else if rebuiltInto == nil, model.lostSessions.contains(id), !running {
+            } else if showLoss {
                 // The Harness lost its own session: input stops here, as the web's stop row says.
                 HStack(spacing: 8) {
                     Image(systemName: "shield").font(.footnote).foregroundStyle(PhoneTheme.muted)

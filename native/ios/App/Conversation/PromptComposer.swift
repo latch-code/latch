@@ -407,14 +407,7 @@ struct PromptComposer: View {
                     Label("\(model.currentComputerName) 不在线，连上后可发送", systemImage: "wifi.slash")
                         .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                     Spacer(minLength: 4)
-                    if model.selectedHost != nil {
-                        Button("重试") { model.retryConnection() }
-                            .font(PhoneTheme.caption.weight(.semibold))
-                            .foregroundStyle(PhoneTheme.ink2)
-                            .buttonStyle(.plain)
-                            .disabled(model.busy)
-                            .opacity(model.busy ? 0.45 : 1)
-                    }
+                    if model.selectedHost != nil { connectionRetry }
                 }
                 .padding(.horizontal, 16)
             }
@@ -456,17 +449,21 @@ struct PromptComposer: View {
             rawDraft.wrappedValue = draft + separator + added
         }
     }
+    private var connectionRetry: some View {
+        Button("重试") { model.retryConnection() }
+            .buttonStyle(PhoneChipStyle())
+            .disabled(model.busy)
+    }
     private func gateLine(_ words: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: gate == "Mac 不在线" ? "wifi.slash" : gate == Self.closedWindow ? PhoneUnlock.closedWindowSymbol(faceID: faceID) : "laptopcomputer").scaledFont(14).foregroundStyle(PhoneTheme.muted)
+        let offline = words == PhoneConversation.offlineGate
+        return HStack(spacing: 10) {
+            Image(systemName: offline ? "wifi.slash" : words == Self.closedWindow ? PhoneUnlock.closedWindowSymbol(faceID: faceID) : "laptopcomputer").scaledFont(14).foregroundStyle(PhoneTheme.muted)
             // The gate's words name no computer; the one shown here is the selected one.
-            Text(words == "Mac 不在线" ? "\(model.currentComputerName) 不在线" : words).font(.subheadline).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
+            Text(offline ? "\(model.currentComputerName) 不在线" : words).font(.subheadline).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            if gate == "Mac 不在线", model.selectedHost != nil {
-                Button("重试") { model.retryConnection() }
-                    .buttonStyle(PhoneChipStyle())
-                    .disabled(model.busy)
-            } else if running && gate != "Mac 不在线" && model.detail["approvals"].array.isEmpty {
+            if offline, model.selectedHost != nil {
+                connectionRetry.accessibilityLabel(model.verifiedUntil == nil ? "重试连接" : "重试")
+            } else if running && !offline && model.detail["approvals"].array.isEmpty {
                 stopButton(quiet: false)
             }
         }
