@@ -1043,9 +1043,10 @@ export function ConversationView({
   )
   const stableOwnTeams = useMemo(() => (ownTeams.length ? ownTeams : undefined), [ownTeams])
   const githubLinkSummariesEnabled = catalog?.features?.githubLinkSummaries === true && snapshot.device.dataScope === 'all'
+  const githubAvatarsEnabled = catalog?.features?.githubAvatars === true && readsProjectFiles(snapshot.device.dataScope)
   const githubLinkScope = useMemo(
-    () => (current ? { sessionId: current.summary.id, enabled: githubLinkSummariesEnabled } : undefined),
-    [current?.summary.id, githubLinkSummariesEnabled],
+    () => (current ? { sessionId: current.summary.id, enabled: githubLinkSummariesEnabled, avatars: githubAvatarsEnabled } : undefined),
+    [current?.summary.id, githubLinkSummariesEnabled, githubAvatarsEnabled],
   )
   // Same engine, same project, in a fork when the Host can make one; what was being written goes along.
   const continueInNew = () => {

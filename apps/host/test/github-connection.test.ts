@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { crc32, deflateSync } from 'node:zlib'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { CustomAgent, GitHubCliStatus, TaskDetail } from '@latch-code/protocol'
 import type { ModelProvider } from '@latch-code/sdk'
@@ -43,7 +44,7 @@ function pr(number: number): FakeGhPr {
   }
 }
 
-async function setup(options: { webPublicFetch?: () => Promise<Response> } = {}) {
+async function setup(options: { webPublicFetch?: () => Promise<Response>; githubAvatarFetch?: (url: string) => Promise<Response> } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'latch-github-connection-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const gh = await installFakeGh(join(root, 'gh'), {
@@ -93,6 +94,7 @@ async function setup(options: { webPublicFetch?: () => Promise<Response> } = {})
     ],
     githubCli: { shell: gh.shell, hostEnv: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: root, GH_TOKEN: TOKEN } },
     ...(options.webPublicFetch ? { webPublicFetch: options.webPublicFetch } : {}),
+    ...(options.githubAvatarFetch ? { githubAvatarFetch: options.githubAvatarFetch } : {}),
   })
   cleanups.push(() => host.close())
   const user = await host.enroll({ listener: 'unix' })
@@ -445,4 +447,78 @@ test('github/link-summaries requires all-data view access and queries only items
   )
   expect(response.items).toHaveLength(1)
   expect(response.items[0]).toMatchObject({ number: 89, title: 'Rich PR card', additions: 18, state: 'merged' })
+}, 60_000)
+
+function testAvatarPng(): Buffer {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length, 0)
+    const kind = Buffer.from(type, 'ascii')
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(Buffer.concat([kind, data])) >>> 0, 0)
+    return Buffer.concat([len, kind, data, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(16, 0)
+  ihdr.writeUInt32BE(16, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const raw = Buffer.alloc((1 + 16 * 3) * 16)
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+}
+
+test('github/avatars serves only warmed logins for authorized scopes with strict security headers and zero outbound fetch on GET', async () => {
+  const png = testAvatarPng()
+  const avatarFetch = vi.fn(async (url: string) => {
+    expect(url).toBe('https://avatars.githubusercontent.com/octocat?s=64')
+    return new Response(new Uint8Array(png), { status: 200, headers: { 'content-type': 'image/png' } })
+  })
+  const { host, user } = await setup({ githubAvatarFetch: avatarFetch })
+
+  const snapshot = await user.json<{ catalog?: { features?: { githubAvatars?: boolean } } }>('snapshot')
+  expect(snapshot.catalog?.features?.githubAvatars).toBe(true)
+
+  // Before any PR summary is observed, GET returns 404 and triggers zero outbound requests.
+  const unadmitted = await user.request('github/avatars/octocat')
+  expect(unadmitted.status).toBe(404)
+  expect(avatarFetch).not.toHaveBeenCalled()
+
+  // Citing PR #12 and querying link-summaries warms `octocat` under `all` scope.
+  const created = await user.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { requestId: randomUUID(), prompt: 'Review https://github.com/octo-org/example/pull/12 please' },
+  })
+  await settled(user, created.sessionId)
+  const summaries = await user.json<{ items: Array<{ author?: string }> }>('github/link-summaries', {
+    method: 'POST',
+    body: {
+      sessionId: created.sessionId,
+      items: [{ host: 'github.com', owner: 'octo-org', name: 'example', kind: 'pull', number: 12 }],
+    },
+  })
+  expect(summaries.items[0]?.author).toBe('octocat')
+
+  // `work` device is refused 403; `files` device cannot read an `all`-only warmed avatar (404).
+  const workDevice = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+  expect((await workDevice.request('github/avatars/octocat')).status).toBe(403)
+  const filesDevice = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'files' })
+  expect((await filesDevice.request('github/avatars/octocat')).status).toBe(404)
+
+  // Authorized `all` device receives the cached PNG with strict headers and ETag 304 support.
+  const ok = await user.request('github/avatars/octocat')
+  expect(ok.status).toBe(200)
+  expect(ok.headers.get('content-type')).toBe('image/png')
+  expect(ok.headers.get('x-content-type-options')).toBe('nosniff')
+  expect(ok.headers.get('content-security-policy')).toBe("sandbox; default-src 'none'")
+  expect(ok.headers.get('cross-origin-resource-policy')).toBe('same-origin')
+  expect(ok.headers.get('cache-control')).toBe('private, no-store')
+  const etag = ok.headers.get('etag')
+  expect(etag).toMatch(/^"[a-f0-9]{32}"$/u)
+  expect(Buffer.from(await ok.arrayBuffer()).equals(png)).toBe(true)
+
+  const cached = await user.request('github/avatars/octocat', { headers: { 'if-none-match': etag! } })
+  expect(cached.status).toBe(304)
+  // Still only the single warm fetch from link-summaries; GET never triggered another outbound request.
+  expect(avatarFetch).toHaveBeenCalledTimes(1)
 }, 60_000)

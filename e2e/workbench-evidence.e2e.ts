@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { crc32, deflateSync } from 'node:zlib'
 import { chromium } from '@playwright/test'
 import { expect, it } from 'vitest'
 import type { Device, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
@@ -388,6 +389,42 @@ it('renders colored links, state-tinted GitHub summaries, file line ranges, sema
   })
   const homeDir = join(scratch, 'home')
   await mkdir(homeDir)
+  const makeAvatarPng = () => {
+    const size = 32
+    const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const chunk = (type: string, data: Buffer) => {
+      const len = Buffer.alloc(4)
+      len.writeUInt32BE(data.length, 0)
+      const kind = Buffer.from(type, 'ascii')
+      const crc = Buffer.alloc(4)
+      crc.writeUInt32BE(crc32(Buffer.concat([kind, data])) >>> 0, 0)
+      return Buffer.concat([len, kind, data, crc])
+    }
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(size, 0)
+    ihdr.writeUInt32BE(size, 4)
+    ihdr[8] = 8
+    ihdr[9] = 2
+    const stride = 1 + size * 3
+    const raw = Buffer.alloc(stride * size)
+    for (let y = 0; y < size; y++) {
+      raw[y * stride] = 0
+      for (let x = 0; x < size; x++) {
+        const at = y * stride + 1 + x * 3
+        const dx = x - 16
+        const dy = y - 14
+        const head = dx * dx + dy * dy <= 49
+        const body = dx * dx + (y - 29) * (y - 29) <= 121
+        const [r, g, b] = head ? [242, 214, 184] : body ? [88, 128, 96] : [238, 241, 232]
+        raw[at] = r
+        raw[at + 1] = g
+        raw[at + 2] = b
+      }
+    }
+    return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+  }
+  const avatarPng = makeAvatarPng()
+  const avatarFetchUrls: string[] = []
   const host = await startTestHost({
     demo: false,
     plugins: [plugin],
@@ -396,6 +433,10 @@ it('renders colored links, state-tinted GitHub summaries, file line ranges, sema
     githubCli: {
       hostEnv: { HOME: homeDir, USER: 'fixture', PATH: '/usr/bin:/bin', TMPDIR: scratch },
       shell: gh.shell,
+    },
+    githubAvatarFetch: async url => {
+      avatarFetchUrls.push(url)
+      return new Response(new Uint8Array(avatarPng), { status: 200, headers: { 'content-type': 'image/png' } })
     },
   })
   const browser = await chromium.launch(browserLaunchOptions())
@@ -522,6 +563,16 @@ it('renders colored links, state-tinted GitHub summaries, file line ranges, sema
         expect(await card.locator('.message-link-state').innerText()).toBe('已合并')
         expect(await card.locator('.message-link-review').innerText()).toBe('已批准')
         expect(await card.locator('.message-link-author').innerText()).toContain('Nirvana-Jie')
+        await expect
+          .poll(
+            () =>
+              card.locator('.message-link-avatar img').evaluateAll(imgs => {
+                const img = imgs[0] as HTMLImageElement | undefined
+                return img ? { complete: img.complete, width: img.naturalWidth } : null
+              }),
+            { timeout: 10_000 },
+          )
+          .toEqual({ complete: true, width: 32 })
         expect(await card.locator('.message-link-add').innerText()).toBe('+35')
         expect(await card.locator('.message-link-del').innerText()).toBe('-19')
         expect(await card.innerText()).toContain('5 个文件')
@@ -553,6 +604,8 @@ it('renders colored links, state-tinted GitHub summaries, file line ranges, sema
       }
     }
     expect(await gh.violations()).toEqual([])
+    // Host warmed Nirvana-Jie's avatar once from link-summaries and served all 4 viewports from memory without re-fetching on hover.
+    expect(avatarFetchUrls).toEqual(['https://avatars.githubusercontent.com/Nirvana-Jie?s=64'])
   } finally {
     if (sessionId) await host.host.bridge.cancel(sessionId).catch(() => {})
     await browser.close()

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { advancePrFollow, followPrompt, freshFeedback, observedPr, prFollowLive, publicFollow } from '../pr-follow.ts'
 import type { StoredPrFollow } from '../session-meta.ts'
 import { WorkbenchDeliveryReader, workbenchReadFailure, type WorkbenchDeliveryTarget } from '../workbench-delivery.ts'
-import { readsProjectFiles, type GitDeliveryKind, type SessionGitRepoSummary } from '@latch-code/protocol'
+import { parseGitHubItemUrl, readsProjectFiles, type GitDeliveryKind, type SessionGitRepoSummary } from '@latch-code/protocol'
 import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { derivedUuid } from '../teams.ts'
 import { sha256Hex } from '@latch-code/core/node-kit'
@@ -60,6 +60,7 @@ const prSchema = z.strictObject({
 /** Tests: your Git, its home, the environment and shell it starts from, and the time limits. Production never sets it. */
 export type GitRouteOptions = Pick<GitDeliveryOptions, 'git' | 'home' | 'hostEnv' | 'shell' | 'timeouts'> & {
   registerPoll?: (poll: () => Promise<void>) => void
+  onGitHubAuthor?: (host: string, login: string, scope: 'files' | 'all') => void
 }
 
 /**
@@ -286,6 +287,12 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       return picked.path
     }
     return roots[0].path
+  }
+
+  function observePrAuthor(sessionId: string, pr: { url?: string; author?: string } | undefined): void {
+    if (!pr?.author || !pr.url || !options.onGitHubAuthor) return
+    const bound = parseGitHubItemUrl(pr.url)
+    if (bound) options.onGitHubAuthor(bound.host, pr.author, hub.agentPrivate(sessionId) ? 'all' : 'files')
   }
 
   /** Checks the current device and session, including permission to read repository-wide refs. */
@@ -535,6 +542,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
         for (const entry of result.entries) void board.observe(entry)
         recheck(caller, 'view')
         for (const id of unique) permitted(caller, id, 'state')
+        for (const entry of result.entries) observePrAuthor(entry.sessionId, entry.pr?.pr)
         json(res, result)
       } finally {
         res.off('close', onClose)
@@ -717,6 +725,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       const grant = still && !folderId ? currentFollow(sessionId) : undefined
       if (grant && state.pr) state.follow = grant
       if (still && admission && 'reason' in admission) state.automaticRestriction = admission.reason
+      if (still) observePrAuthor(sessionId, state.pr)
       json(res, caller.nativeOpening ? nativePrState(state) : state)
       return true
     }

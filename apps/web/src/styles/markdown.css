@@ -268,12 +268,23 @@ a[data-local-link] {
   justify-content: center;
   width: var(--sp-16);
   height: var(--sp-16);
+  overflow: hidden;
   border-radius: var(--r-full);
   background: var(--content-member-wash-strong);
   color: var(--ink);
   font-size: var(--fs-meta);
   font-weight: 600;
   line-height: var(--lh-meta);
+}
+.message-link-avatar[data-picture] {
+  background: var(--sunken);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.message-link-avatar-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .message-link-diff-counts {
   display: inline-flex;

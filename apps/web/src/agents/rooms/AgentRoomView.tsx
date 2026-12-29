@@ -73,6 +73,7 @@ import { isHostId } from '../../core/apiHost.ts'
 import { useRoomOpenedMark } from '../../core/attend.ts'
 import { useComputers } from '../../core/computers.ts'
 import { HostScope, useApi } from '../../core/hostScope.tsx'
+import { GitHubLinkScopeContext } from '../../core/githubLinkSummaries.ts'
 import { snapshotAuthority } from '../../core/useHarness.ts'
 import { currentLocale, useLocale, type Locale } from '../../core/i18n.ts'
 import { currentShell, shellComputers } from '../../core/shell.ts'
@@ -1674,6 +1675,14 @@ export function AgentRoomView({
   const [workSource, setWorkSource] = useState<AgentRoomMessage>()
   const [recordSource, setRecordSource] = useState<AgentRoomMessage>()
   const collaborationOn = shell.catalog?.features?.roomCollaboration === true
+  const roomGitHubLinkScope = useMemo(
+    () => ({
+      roomId,
+      enabled: shell.catalog?.features?.githubLinkSummaries === true,
+      avatars: shell.catalog?.features?.githubAvatars === true,
+    }),
+    [roomId, shell.catalog?.features?.githubLinkSummaries, shell.catalog?.features?.githubAvatars],
+  )
   const { reminders, feedback, selectedQuestion, chooseQuestion, compact } = useQuestionReminders(
     shell,
     detail,
@@ -3394,168 +3403,170 @@ export function AgentRoomView({
                           )}
                         </div>
                       ) : (
-                        timelineBlocks.map((block, blockIdx) => {
-                          const blockKey = roomBlockKeys[blockIdx]!
-                          const grouped = block.kind !== 'dispatch' && groupedByMsgId.get(block.message.id) === true
-                          const compact = grouped && block.message.author.kind === 'agent'
-                          if (blockWindow.active && !blockWindow.mounted(blockIdx)) {
-                            return (
-                              <RoomBlockSlot
-                                key={blockKey}
-                                blockKey={blockKey}
-                                height={blockWindow.heightOf(blockKey)}
-                                compact={compact}
-                                slotRef={blockWindow.slotRef}
-                              />
-                            )
-                          }
-                          if (block.kind === 'dispatch') {
-                            const dispatchCard = (
-                              <RoomDispatchCard
-                                key={`dispatch:${block.groupId}`}
+                        <GitHubLinkScopeContext.Provider value={roomGitHubLinkScope}>
+                          {timelineBlocks.map((block, blockIdx) => {
+                            const blockKey = roomBlockKeys[blockIdx]!
+                            const grouped = block.kind !== 'dispatch' && groupedByMsgId.get(block.message.id) === true
+                            const compact = grouped && block.message.author.kind === 'agent'
+                            if (blockWindow.active && !blockWindow.mounted(blockIdx)) {
+                              return (
+                                <RoomBlockSlot
+                                  key={blockKey}
+                                  blockKey={blockKey}
+                                  height={blockWindow.heightOf(blockKey)}
+                                  compact={compact}
+                                  slotRef={blockWindow.slotRef}
+                                />
+                              )
+                            }
+                            if (block.kind === 'dispatch') {
+                              const dispatchCard = (
+                                <RoomDispatchCard
+                                  key={`dispatch:${block.groupId}`}
+                                  roomId={currentRoom.id}
+                                  messages={block.messages}
+                                  agents={allRoomAgents}
+                                  computers={computersView?.computers}
+                                  taskById={taskById}
+                                  bridge={computersBridge}
+                                  canWrite={canWrite}
+                                  onInspectSide={handleInspectSide}
+                                  onOpenDiff={handleOpenDiff}
+                                  onFocusRemoteDecision={canProxyRemote ? handleFocusRemoteDecision : undefined}
+                                  onStopAll={handleStopAll}
+                                  onStopMember={handleStopMember}
+                                  onCancelRemoteTurn={computersBridge?.cancelRoomTurn ? handleCancelRemoteTurn : undefined}
+                                  onSynthesize={handleSynthesize}
+                                  onRefreshRoom={handleRefreshRoom}
+                                />
+                              )
+                              if (!blockWindow.active) return dispatchCard
+                              return (
+                                <RoomBlockBox key={blockKey} blockKey={blockKey} slotRef={blockWindow.slotRef}>
+                                  {dispatchCard}
+                                </RoomBlockBox>
+                              )
+                            }
+                            const { message: msg, index: idx } = block
+                            const agentInfo =
+                              msg.author.kind === 'agent'
+                                ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
+                                : undefined
+                            const authorName = msg.author.kind === 'agent' ? (agentInfo?.name ?? msg.author.agentName ?? 'Agent') : ''
+                            const rowMayRetry =
+                              msg.status === 'failed'
+                              || msg.status === 'cancelled'
+                              || msg.status === 'unknown'
+                              || Boolean(msg.remote && msg.remote.status !== 'completed')
+                            const isLiveRetryableMember =
+                              rowMayRetry
+                              && msg.author.kind === 'agent'
+                              && Boolean(agentInfo && memberIds.has(msg.author.agentId) && (!agentInfo.workComputer || canProxyRemote))
+                              && !speakingIds.has(msg.author.agentId)
+                              && !retryingRoomAgents.has(`${currentRoom.id}:${msg.author.agentId}`)
+                            const overridden =
+                              msg.author.kind === 'agent'
+                              && agentInfo
+                              && !agentInfo.workComputer
+                              && msg.author.harnessId !== agentInfo.harnessId
+                                ? roomHarnessLabel(catalog, msg.author.harnessId)
+                                : undefined
+                            const remoteBadge = remoteBadgeByMsgId.get(msg.id)
+                            const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
+                            const quoted = replyPreviewByMsgId.get(msg.id)
+                            const referencedSessions = referencedSessionsByMsgId.get(msg.id)
+                            const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
+                            const timeDivider = timeDividerByMsgId.get(msg.id)
+                            const isAnchored = anchoredMessage?.id === msg.id
+                            const isSettledRow = idx < settledCutoff && !isUnsettledLocalRoomStatus(msg.status) && !isAnchored
+                            const msgKey = roomMessageKey(msg)
+                            const answer =
+                              msg.author.kind === 'person'
+                              && (!msg.status || msg.status === 'completed')
+                              && msg.replyToId
+                              && (msg.plan?.mode === 'answer' || msg.plan?.mode === 'decision')
+                            const rowNode = (
+                              <AgentRoomMessageRow
+                                key={msgKey}
                                 roomId={currentRoom.id}
-                                messages={block.messages}
+                                active={active}
+                                message={msg}
+                                authorName={authorName}
+                                relayedFrom={relayedFromByMsgId.get(msg.id)}
+                                avatar={agentInfo?.avatar ?? 'unknown'}
                                 agents={allRoomAgents}
-                                computers={computersView?.computers}
-                                taskById={taskById}
-                                bridge={computersBridge}
+                                replyPreview={quoted}
+                                answerProgress={answerProgress.get(msg.id)}
+                                onTakeBack={answer && catalog?.features?.workItems ? setWorkSource : undefined}
+                                onRecord={
+                                  answer
+                                  && quickReplies
+                                  && catalog?.features?.projectLedger
+                                  && currentRoom.workspaceId
+                                  && currentRoom.workspaceId !== 'default'
+                                  && msg.plan?.workspaceId === currentRoom.workspaceId
+                                    ? setRecordSource
+                                    : undefined
+                                }
+                                anchored={isAnchored}
+                                {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
+                                grouped={grouped}
+                                surfaceKind={surfaceKind}
+                                settled={isSettledRow}
+                                engineOverriddenLabel={overridden}
+                                canRetry={isLiveRetryableMember}
+                                remoteBadge={remoteBadge}
+                                sideTask={sideTask}
+                                referencedSessions={referencedSessions}
+                                isLatestAgent={idx === latestAgentIdx}
+                                coarse={shell.coarse}
                                 canWrite={canWrite}
+                                canProxyRemote={canProxyRemote}
                                 onInspectSide={handleInspectSide}
                                 onOpenDiff={handleOpenDiff}
                                 onFocusRemoteDecision={canProxyRemote ? handleFocusRemoteDecision : undefined}
-                                onStopAll={handleStopAll}
+                                onRetryRemoteTurn={computersBridge?.retryRoomTurn ? handleRetryRemoteTurn : undefined}
+                                onRefreshRemoteTurn={computersBridge?.refreshRoomTurn ? handleRefreshRemoteTurn : undefined}
+                                onCancelRemoteTurn={computersBridge?.cancelRoomTurn || canWrite ? handleCancelRemoteTurn : undefined}
+                                remoteStopping={stoppingRemoteIds.has(msg.id)}
+                                onOpenSession={handleOpenSession}
+                                onOpenAttachment={handleOpenAttachment}
+                                onJumpToMessage={handleJumpToMessage}
+                                onMentionClick={insertStarterMention}
+                                onReply={handleReply}
+                                restoreQuestion={ignoredQuestions?.has(msg.id) ? reminders?.restore : undefined}
+                                onRetry={handleRetry}
                                 onStopMember={handleStopMember}
-                                onCancelRemoteTurn={computersBridge?.cancelRoomTurn ? handleCancelRemoteTurn : undefined}
-                                onSynthesize={handleSynthesize}
-                                onRefreshRoom={handleRefreshRoom}
                               />
                             )
-                            if (!blockWindow.active) return dispatchCard
+                            if (blockWindow.active) {
+                              return (
+                                <RoomBlockBox
+                                  key={blockKey}
+                                  blockKey={blockKey}
+                                  compact={compact}
+                                  settled={isSettledRow}
+                                  slotRef={blockWindow.slotRef}>
+                                  {timeDivider && (
+                                    <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
+                                      <span>{timeDivider}</span>
+                                    </div>
+                                  )}
+                                  {rowNode}
+                                </RoomBlockBox>
+                              )
+                            }
+                            if (!timeDivider) return rowNode
                             return (
-                              <RoomBlockBox key={blockKey} blockKey={blockKey} slotRef={blockWindow.slotRef}>
-                                {dispatchCard}
-                              </RoomBlockBox>
-                            )
-                          }
-                          const { message: msg, index: idx } = block
-                          const agentInfo =
-                            msg.author.kind === 'agent'
-                              ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
-                              : undefined
-                          const authorName = msg.author.kind === 'agent' ? (agentInfo?.name ?? msg.author.agentName ?? 'Agent') : ''
-                          const rowMayRetry =
-                            msg.status === 'failed'
-                            || msg.status === 'cancelled'
-                            || msg.status === 'unknown'
-                            || Boolean(msg.remote && msg.remote.status !== 'completed')
-                          const isLiveRetryableMember =
-                            rowMayRetry
-                            && msg.author.kind === 'agent'
-                            && Boolean(agentInfo && memberIds.has(msg.author.agentId) && (!agentInfo.workComputer || canProxyRemote))
-                            && !speakingIds.has(msg.author.agentId)
-                            && !retryingRoomAgents.has(`${currentRoom.id}:${msg.author.agentId}`)
-                          const overridden =
-                            msg.author.kind === 'agent'
-                            && agentInfo
-                            && !agentInfo.workComputer
-                            && msg.author.harnessId !== agentInfo.harnessId
-                              ? roomHarnessLabel(catalog, msg.author.harnessId)
-                              : undefined
-                          const remoteBadge = remoteBadgeByMsgId.get(msg.id)
-                          const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
-                          const quoted = replyPreviewByMsgId.get(msg.id)
-                          const referencedSessions = referencedSessionsByMsgId.get(msg.id)
-                          const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
-                          const timeDivider = timeDividerByMsgId.get(msg.id)
-                          const isAnchored = anchoredMessage?.id === msg.id
-                          const isSettledRow = idx < settledCutoff && !isUnsettledLocalRoomStatus(msg.status) && !isAnchored
-                          const msgKey = roomMessageKey(msg)
-                          const answer =
-                            msg.author.kind === 'person'
-                            && (!msg.status || msg.status === 'completed')
-                            && msg.replyToId
-                            && (msg.plan?.mode === 'answer' || msg.plan?.mode === 'decision')
-                          const rowNode = (
-                            <AgentRoomMessageRow
-                              key={msgKey}
-                              roomId={currentRoom.id}
-                              active={active}
-                              message={msg}
-                              authorName={authorName}
-                              relayedFrom={relayedFromByMsgId.get(msg.id)}
-                              avatar={agentInfo?.avatar ?? 'unknown'}
-                              agents={allRoomAgents}
-                              replyPreview={quoted}
-                              answerProgress={answerProgress.get(msg.id)}
-                              onTakeBack={answer && catalog?.features?.workItems ? setWorkSource : undefined}
-                              onRecord={
-                                answer
-                                && quickReplies
-                                && catalog?.features?.projectLedger
-                                && currentRoom.workspaceId
-                                && currentRoom.workspaceId !== 'default'
-                                && msg.plan?.workspaceId === currentRoom.workspaceId
-                                  ? setRecordSource
-                                  : undefined
-                              }
-                              anchored={isAnchored}
-                              {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
-                              grouped={grouped}
-                              surfaceKind={surfaceKind}
-                              settled={isSettledRow}
-                              engineOverriddenLabel={overridden}
-                              canRetry={isLiveRetryableMember}
-                              remoteBadge={remoteBadge}
-                              sideTask={sideTask}
-                              referencedSessions={referencedSessions}
-                              isLatestAgent={idx === latestAgentIdx}
-                              coarse={shell.coarse}
-                              canWrite={canWrite}
-                              canProxyRemote={canProxyRemote}
-                              onInspectSide={handleInspectSide}
-                              onOpenDiff={handleOpenDiff}
-                              onFocusRemoteDecision={canProxyRemote ? handleFocusRemoteDecision : undefined}
-                              onRetryRemoteTurn={computersBridge?.retryRoomTurn ? handleRetryRemoteTurn : undefined}
-                              onRefreshRemoteTurn={computersBridge?.refreshRoomTurn ? handleRefreshRemoteTurn : undefined}
-                              onCancelRemoteTurn={computersBridge?.cancelRoomTurn || canWrite ? handleCancelRemoteTurn : undefined}
-                              remoteStopping={stoppingRemoteIds.has(msg.id)}
-                              onOpenSession={handleOpenSession}
-                              onOpenAttachment={handleOpenAttachment}
-                              onJumpToMessage={handleJumpToMessage}
-                              onMentionClick={insertStarterMention}
-                              onReply={handleReply}
-                              restoreQuestion={ignoredQuestions?.has(msg.id) ? reminders?.restore : undefined}
-                              onRetry={handleRetry}
-                              onStopMember={handleStopMember}
-                            />
-                          )
-                          if (blockWindow.active) {
-                            return (
-                              <RoomBlockBox
-                                key={blockKey}
-                                blockKey={blockKey}
-                                compact={compact}
-                                settled={isSettledRow}
-                                slotRef={blockWindow.slotRef}>
-                                {timeDivider && (
-                                  <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
-                                    <span>{timeDivider}</span>
-                                  </div>
-                                )}
+                              <Fragment key={msgKey}>
+                                <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
+                                  <span>{timeDivider}</span>
+                                </div>
                                 {rowNode}
-                              </RoomBlockBox>
+                              </Fragment>
                             )
-                          }
-                          if (!timeDivider) return rowNode
-                          return (
-                            <Fragment key={msgKey}>
-                              <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
-                                <span>{timeDivider}</span>
-                              </div>
-                              {rowNode}
-                            </Fragment>
-                          )
-                        })
+                          })}
+                        </GitHubLinkScopeContext.Provider>
                       )}
 
                       {[

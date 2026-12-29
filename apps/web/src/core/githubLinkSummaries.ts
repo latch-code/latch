@@ -8,6 +8,8 @@ export interface GitHubLinkScope {
   sessionId?: string
   roomId?: string
   enabled: boolean
+  /** Whether the Host exposes same-origin cached GitHub author avatars for this device's data scope. */
+  avatars?: boolean
 }
 
 export const GitHubLinkScopeContext = createContext<GitHubLinkScope | undefined>(undefined)
