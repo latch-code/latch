@@ -2,8 +2,9 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AgentRoomDetail, AgentRoomSummary, AppSnapshot, CustomAgentSummary } from '@latch-code/protocol'
+import type { AgentRoomDetail, AgentRoomMessage, AgentRoomSummary, AppSnapshot, CustomAgentSummary } from '@latch-code/protocol'
 import { AgentRoomView } from '../src/agents/rooms/AgentRoomView.tsx'
+import { roomAnswerProgress, sameAnswerProgress } from '../src/agents/rooms/RoomAnswerProgress.tsx'
 import { evictCachedRoom, roomSummaryDraft, roomWaitingLines } from '../src/agents/rooms/roomsModel.ts'
 import { pageApi } from '../src/core/api.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
@@ -201,4 +202,90 @@ it('leaves out a waiting line whose member is not known here', () => {
       nameOf,
     ),
   ).toEqual(['老周 忙完后会回应你的消息'])
+})
+
+const roster = new Map(agents.map(member => [member.id, member]))
+const answer = (id: string, responders = [writer.id]): AgentRoomMessage => ({
+  id,
+  at: stamp,
+  author: { kind: 'person', deviceId: 'desktop' },
+  text: '按这个方案继续。',
+  replyToId: 'question-' + id,
+  plan: { mode: 'answer', audience: [...roster.keys()], responders, workspaceId: null },
+})
+const turn = (
+  id: string,
+  triggerMessageId: string,
+  agentId: string,
+  status: NonNullable<AgentRoomMessage['status']>,
+): AgentRoomMessage => ({
+  id,
+  at: stamp,
+  triggerMessageId,
+  author: { kind: 'agent', agentId, sessionId: 'branch-' + agentId, harnessId: 'standard' },
+  text: status === 'completed' ? '核对完了。' : '',
+  status,
+})
+
+it('tracks retries and handoffs by trigger rather than the latest answer or reused side session', () => {
+  const first = answer('first')
+  const second = answer('second')
+  const original = turn('initial', first.id, writer.id, 'completed')
+  const failed = turn('failed', original.id, reviewer.id, 'failed')
+  const messages = [first, original, failed, second, turn('other', second.id, writer.id, 'running')]
+  const before = roomAnswerProgress(messages, undefined, roster)
+  expect(before.get(first.id)).toMatchObject([
+    { name: writer.name, messageId: original.id, status: 'completed' },
+    { name: reviewer.name, messageId: failed.id, status: 'failed' },
+  ])
+  const retry = turn('retry', original.id, reviewer.id, 'waiting-approval')
+  const after = roomAnswerProgress([...messages, retry], undefined, roster)
+  expect(after.get(first.id)).toHaveLength(2)
+  expect(after.get(first.id)?.at(-1)).toMatchObject({ messageId: retry.id, status: 'waiting-approval' })
+  expect(sameAnswerProgress(before.get(first.id), after.get(first.id))).toBe(false)
+  expect(sameAnswerProgress(before.get(second.id), after.get(second.id))).toBe(true)
+  const streamed = roomAnswerProgress([...messages, { ...retry, text: '处理到这里', toolCount: 4 }], undefined, roster)
+  expect(sameAnswerProgress(after.get(first.id), streamed.get(first.id))).toBe(true)
+})
+
+it('shows a queue only while the Host reports it and never infers a run from a send or a decision', () => {
+  const first = answer('first')
+  const pending = { ...answer('pending'), status: 'unknown' as const }
+  const decision = { ...answer('decision'), plan: { ...first.plan!, mode: 'decision' as const, responders: [] } }
+  const messages = [first, pending, decision]
+  const waiting = [{ agentId: writer.id, messageId: first.id }]
+  const progress = roomAnswerProgress(messages, waiting, roster)
+  expect([...progress.keys()]).toEqual([first.id])
+  expect(progress.get(first.id)).toEqual([{ agentId: writer.id, name: writer.name, status: 'queued' }])
+  expect(roomAnswerProgress(messages, undefined, roster).get(first.id)?.[0]?.status).toBe('missing')
+  const initial = turn('initial', first.id, writer.id, 'completed')
+  const relay = [{ agentId: reviewer.id, messageId: initial.id, fromAgentId: writer.id }]
+  expect(roomAnswerProgress([first, initial], relay, roster).get(first.id)?.at(-1)).toMatchObject({ name: reviewer.name, status: 'queued' })
+})
+
+it('jumps to a parallel placeholder in its card or to the reply once it has a body', async () => {
+  const detail = detailOf({ messageCount: 3 })
+  const first = answer('first', [writer.id, reviewer.id])
+  detail.messages = [
+    first,
+    { ...turn('busy', first.id, writer.id, 'running'), dispatchGroupId: 'pair' },
+    { ...turn('settled', first.id, reviewer.id, 'completed'), dispatchGroupId: 'pair' },
+  ]
+  const view = await open(detail)
+  try {
+    const row = view.container.querySelector('.agent-room-msg-person .agent-room-answer-progress')!
+    const links = row.querySelectorAll('button')
+    expect(links).toHaveLength(2)
+    expect(links[0]?.textContent).toContain('小满 正在处理')
+    expect(links[1]?.textContent).toContain('老周 已回复')
+    for (const [index, id] of ['busy', 'settled'].entries()) {
+      const targets = view.container.querySelectorAll('[data-room-message-id="' + id + '"]')
+      expect(targets).toHaveLength(1)
+      await press(links[index]!)
+      expect(document.activeElement).toBe(targets[0])
+    }
+    expect(view.setToast).not.toHaveBeenCalled()
+  } finally {
+    await view.unmount()
+  }
 })

@@ -152,8 +152,12 @@ export interface HostFeatures {
   roomCollaboration?: true
   /** Opt-in room text posts can freeze the visible audience without requesting a reply. */
   roomTextRouting?: true
+  /** The Host checks expectedMentions without scheduling later replies on the person's behalf. */
+  roomDirectMentions?: true
   /** Room questions can be ignored or restored across devices without posting a reply. */
   roomQuestionDismissal?: true
+  /** A room answer resolves the referenced question and continues with its author or the named local members. */
+  roomQuestionReplies?: true
   /** A pending operation can check the original device's receipt without replaying its input. */
   collaborationReceipts?: true
   /** Explicit, version-bound read previews and private result notices. */

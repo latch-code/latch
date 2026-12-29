@@ -12,6 +12,7 @@ const COPY = defineCopy(
     title: '上次操作还没有确认',
     follow: '修改会话跟进',
     post: '发送聊天室消息',
+    answer: '回复聊天室问题',
     decision: '记录决定',
     'ignore-question': '忽略聊天室问题',
     'restore-question': '恢复聊天室问题提醒',
@@ -32,6 +33,7 @@ const COPY = defineCopy(
     title: 'Previous action unconfirmed',
     follow: 'Change a session follow',
     post: 'Post to a room',
+    answer: 'Reply to a room question',
     decision: 'Record a decision',
     'ignore-question': 'Ignore a room question',
     'restore-question': 'Restore a room reminder',
@@ -86,7 +88,8 @@ function Check({ shell, request }: { shell: ShellState; request: CollaborationCh
       : request.kind === 'follow'
         ? undefined
         : snapshot.agentRooms?.find(r => r.id === request.roomId)?.title
-  const title = request.kind === 'post' && request.mode === 'decision' ? COPY.decision : COPY[request.kind]
+  const title =
+    request.kind === 'post' && (request.mode === 'decision' || request.mode === 'answer') ? COPY[request.mode] : COPY[request.kind]
   return (
     <Dialog
       open

@@ -11,6 +11,7 @@ import {
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import type { AgentRoomRecord } from '../agent-rooms.ts'
+import { validateRoomAudience } from '../room-collaboration.ts'
 import { json, jsonBody } from '../http-util.ts'
 import { coordinatorScope, visibleProject, type ProjectCoordinators } from '../project-coordinators.ts'
 import { ledgerChanged, ledgerInput, type LedgerEntry, type ProjectLedger, type LedgerReadResult } from '../project-ledger.ts'
@@ -122,8 +123,10 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
     const op = input.kind === 'transition' ? input.action : input.kind
     const opening = caller.nativeOpening?.windowHash
     const full = input.kind !== 'transition' || op === 'assign' || op === 'start-readonly' || op === 'retry'
+    let recheckAnswer: (() => void) | undefined
     const authorize = () => {
       const project = check(caller, projectId, true, full)
+      recheckAnswer?.()
       if (range !== scope(caller) || opening !== caller.nativeOpening?.windowHash || input.milestone !== project.milestone)
         throw ledgerChanged()
       if (
@@ -185,10 +188,21 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
             input.kind === 'decision'
             && (room.workspaceId !== projectId
               || msg.author.kind !== 'person'
-              || msg.plan?.mode !== 'decision'
+              || (msg.plan?.mode !== 'decision' && msg.plan?.mode !== 'answer')
               || msg.plan.workspaceId !== projectId)
           )
             throw ledgerChanged()
+          if (input.kind === 'decision' && msg.plan?.mode === 'answer') {
+            // Copy only this saved reply, with its original project and audience, even if the room changes during audit.
+            const plan = msg.plan
+            recheckAnswer = () => {
+              const current = deps.room(input.roomId)
+              validateRoomAudience(plan, current)
+              const saved = current.messages.find(m => m.id === input.messageId)
+              if (!saved?.replyToId || saved.author.kind !== 'person' || saved.plan?.mode !== 'answer' || saved.text !== msg.text)
+                throw ledgerChanged()
+            }
+          }
           return { origin: { author: msg.author.kind === 'person' ? 'user' : msg.author.agentId, at: msg.at, choice: msg.text } }
         }
         const p = row.proposals.find(p => p.id === input.proposalId)

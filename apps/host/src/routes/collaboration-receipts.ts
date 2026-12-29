@@ -24,7 +24,7 @@ const check = z.discriminatedUnion('kind', [
     requestId,
     roomId,
     replyToId: messageId.optional(),
-    mode: z.enum(['single', 'parallel', 'relay', 'clarify', 'decision']),
+    mode: z.enum(['single', 'parallel', 'relay', 'clarify', 'decision', 'answer']),
   }),
 ])
 

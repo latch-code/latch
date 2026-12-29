@@ -32,6 +32,7 @@ it(
     try {
       const owner = await host.enroll({ listener: 'unix' })
 
+      const releaseCoder = join(host.root, 'release-coder')
       const coderReplies = join(host.root, 'e2e-coder.json')
       await writeFile(
         coderReplies,
@@ -44,7 +45,7 @@ it(
               blocks: [{ type: 'metrics', items: [{ label: '通过用例', value: '18 / 18' }] }],
             },
           },
-          '小满并行汇报：前端流式渲染与增量同步已就绪。',
+          { text: '小满并行汇报：前端流式渲染与增量同步已就绪。', until: releaseCoder },
           '单聊收到！我会优先检查流式渲染和气泡自适应布局。',
           '### 单聊优化摘要\n\n已完成自适应软气泡与流式零跳变改造：\n\n```ts\nexport const surface = "rich"\n```\n\n代码会话仍保持无边框文档流。',
         ]),
@@ -57,6 +58,7 @@ it(
           '老周并行汇报：边界单测与并发锁定已全部通过。',
           '收到直插纠偏：已补充重试日志字段。',
           '老周已收到你上传的截图附件并核对完成。',
+          '已记下核对结果，方案和边界检查都已完成。',
         ]),
       )
 
@@ -148,7 +150,14 @@ it(
       await page.locator('.agent-room-suggest-item').first().click({ timeout: 5_000 })
       await expect.poll(() => page.locator('.agent-room-input-wrap .prompt-chip[data-kind="member"]').count(), { timeout: 5_000 }).toBe(2)
       await page.keyboard.type('复核')
+      const preview = page.locator('.agent-room-responder-line')
+      await expect.poll(() => preview.textContent()).toBe('小满、老周 同时回应')
       await page.screenshot({ path: join(OUT, 'desktop-light-composing-chips.png') })
+
+      // Address only 小满. The second member should start from the Agent's own mention.
+      await composer.press('ControlOrMeta+a')
+      await page.keyboard.insertText('@小满 请给出改造方案')
+      await expect.poll(() => preview.textContent()).toBe('由 小满 回应')
       await page.getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
 
       // Wait for automatic `@mention` collaboration: 小满 speaks -> 老周 replies -> 小满 follows up!
@@ -162,9 +171,6 @@ it(
       // Verify inline @mention highlight chips render with per-agent hues in both user bubble AND Agent replies!
       await expect
         .poll(() => page.locator('.agent-room-msg-person .agent-room-mention-chip[data-hue="pine"]').count(), { timeout: 5_000 })
-        .toBeGreaterThanOrEqual(1)
-      await expect
-        .poll(() => page.locator('.agent-room-msg-person .agent-room-mention-chip[data-hue="wisteria"]').count(), { timeout: 5_000 })
         .toBeGreaterThanOrEqual(1)
       await expect
         .poll(() => page.locator('.agent-room-msg-agent .agent-room-mention-chip').count(), { timeout: 5_000 })
@@ -200,18 +206,40 @@ it(
       await ui.getByText('18 / 18', { exact: true }).waitFor({ state: 'visible' })
       await noHorizontalOverflow(page)
 
-      // Verify parallel multi-agent dispatch (`@小满 @老周 各自汇报进度`) launches BOTH in parallel!
+      // A later request to summarize must not serialize the two people addressed at the start.
       await composer.click()
-      await page.keyboard.type('@小满 @老周 各自一句话汇报当前状态')
-      await page.getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
+      await page.keyboard.type('@小满 @老周 看看这次改动对线上服务的影响，然后让老周汇总一下结论')
+      const send = page.getByRole('button', { name: '发送', exact: true })
+      for (const { name, width, height } of VISUAL_VIEWPORTS) {
+        await page.setViewportSize({ width, height })
+        await settleShell(page)
+        await expect.poll(() => preview.textContent()).toBe('小满、老周 同时回应')
+        for (const theme of ['dark', 'light'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await reachable(send)
+          await noHorizontalOverflow(page, preview)
+          await page.screenshot({ path: join(OUT, `room-mentions--${name}--${theme}.png`), animations: 'disabled' })
+        }
+      }
+      // Hold the first reply until the second has arrived, so a sequential dispatch cannot pass.
+      const dispatchCard = page.locator('.agent-room-dispatch-card').first()
+      try {
+        await send.click({ timeout: 5_000 })
+        await expect
+          .poll(() => page.locator('.agent-room-msg-person .agent-room-mention-chip[data-hue="wisteria"]').count(), { timeout: 5_000 })
+          .toBeGreaterThanOrEqual(1)
+        await expect
+          .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+          .toContain('老周并行汇报')
+        await expect.poll(() => dispatchCard.locator('.agent-room-dispatch-summary').textContent()).toBe('1 进行中 · 1 已完成')
+        await page.screenshot({ path: join(OUT, 'room-mentions-in-progress.png'), animations: 'disabled' })
+      } finally {
+        await writeFile(releaseCoder, '')
+      }
       await expect
         .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
         .toContain('小满并行汇报')
-      await expect
-        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
-        .toContain('老周并行汇报')
       // Verify the structured multi-agent dispatch orchestration card renders with both rows.
-      const dispatchCard = page.locator('.agent-room-dispatch-card').first()
       await dispatchCard.waitFor({ state: 'visible', timeout: 5_000 })
       await expect.poll(() => dispatchCard.locator('.agent-room-dispatch-row').count(), { timeout: 5_000 }).toBe(2)
       await dispatchCard.getByRole('button', { name: '汇总结果' }).waitFor({ state: 'visible', timeout: 5_000 })

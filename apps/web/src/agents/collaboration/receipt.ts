@@ -41,12 +41,13 @@ function decode(raw: string | null): CollaborationCheck | undefined {
     return { requestId, kind, roomId, messageId: value.messageId }
   if (kind !== 'post' || !('mode' in value)) return undefined
   const { mode } = value
-  if (mode !== 'single' && mode !== 'parallel' && mode !== 'relay' && mode !== 'clarify' && mode !== 'decision') return undefined
+  if (mode !== 'single' && mode !== 'parallel' && mode !== 'relay' && mode !== 'clarify' && mode !== 'decision' && mode !== 'answer')
+    return undefined
   if ('replyToId' in value) {
     if (typeof value.replyToId !== 'string' || !message.test(value.replyToId)) return undefined
     return { requestId, kind, roomId, mode, replyToId: value.replyToId }
   }
-  if (mode === 'decision' || mode === 'clarify') return undefined
+  if (mode === 'decision' || mode === 'clarify' || mode === 'answer') return undefined
   return { requestId, kind, roomId, mode }
 }
 

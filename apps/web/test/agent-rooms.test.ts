@@ -1746,6 +1746,11 @@ describe('reviewed room messages', () => {
     expect(settled.taskSource).toBe(decide)
     expect(settled.decision).toBe(decide)
     expect(latestRoomRound([...messages, decide, { ...next, id: 'p4' }]).decision).toBeUndefined()
+    const answer = { ...post, id: 'p5', replyToId: 'b', plan: { ...post.plan!, mode: 'answer' as const } }
+    const resumed = latestRoomRound([...messages, answer])
+    expect(resumed.prompt).toBe(answer)
+    expect(resumed.sources).toEqual([first, answer])
+    expect(resumed.replies).toEqual([])
   })
   it('rejects mismatched echoes even when they reuse the same request id', () => {
     const input = { requestId: post.requestId!, text: post.text, plan: post.plan! }

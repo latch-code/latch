@@ -2,6 +2,8 @@
 description: 浏览器 e2e 规范、Vitest 浏览器模式组件测试、确定性视觉截图与基线对比、Electron 与应用包验收、插件市场验收及测试日志保留。
 sources:
   - e2e/vitest.config.ts
+  - e2e/agent-rooms.e2e.ts
+  - e2e/agent-collaboration.e2e.ts
   - e2e/helpers/browser.ts
   - e2e/helpers/host.ts
   - e2e/helpers/layout.ts
@@ -69,6 +71,11 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 ## 视觉截图
 
 `e2e/project-workbench.e2e.ts` 与 `e2e/agent-collaboration.e2e.ts` 另外在 `test-results/project-workbench/` 与 `test-results/agent-collaboration/` 生成项目、角色、会话依据、跟进、多人提问与任务验收的业务截图。前者覆盖有无统筹、跨项目草稿恢复、任务状态、分工筛选、交接预览和项目文件。后者用 320 像素触屏核对点名与语言切换，另用方向键选择回填会话、切换中英文、用键盘确认后核对原草稿和实际写入次数。用手机、平板、桌面宽度检查浅深色、会话选择、多条验收、回执丢失和刷新后恢复。对选择回应人、接力排序、暂存、回填草稿和逐项核对等关键控件，检查窄屏下的尺寸和实际命中位置。它们不替代通用视觉索引。
+
+聊天室派发与答复用临时 Host 和本地假 ACP 逐步放行，按实际先后顺序核对结果。
+
+- `e2e/agent-rooms.e2e.ts` 点名两人并要求稍后汇总。让第一人保持运行，等第二人完成后再放行第一人，检查「1 进行中 · 1 已完成」。三种宽度和浅深色的回应人预告、运行中截图在 `test-results/agent-rooms/room-mentions*.png`。
+- `e2e/agent-collaboration.e2e.ts` 覆盖从「需要你」回到输入框、追问保留问题、引用答复交给非默认的提问者、显式点名替换提问者。核对答复下的接力状态、刷新后定位、另存项目决定不重发，以及 Host 已写入但响应丢失时按原请求核对。检查 `test-results/agent-collaboration/` 下手机、平板和桌面浅深色的 `*-answer-input.png`、`*-answer-progress.png`，并查看接力、项目记录与未知结果的截图。
 
 `e2e/visual.e2e.ts` 属于 `pnpm test:e2e`，驱动真实产品遍历浏览器可达的每个状态及原语总览页（`ui-gallery-<分组>`），在手机 `390×844`（模拟触控）、平板 `768×1024`（模拟触控）与桌面 `1440×900` 下以 `deviceScaleFactor: 1` 截取浅色与深色画面。技能 `latch-ui-check` 通过 `pnpm ui:check` 依次执行 `check:quick`、Web Node 单测、UI 浏览器单测（含触屏）、`pnpm build`、`design.e2e.ts` 与 `visual.e2e.ts`（`--plan` 仅列命令；`--boards`、`--baseline`、`--strict` 对应下方环境变量）。
 

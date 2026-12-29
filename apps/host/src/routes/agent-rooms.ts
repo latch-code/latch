@@ -19,6 +19,7 @@ import {
   type AgentRoomLiveMessageOverlay,
   type AgentRoomMessage,
   type AgentRoomNotificationMode,
+  type AgentRoomPost,
   type AgentRoomQuestionResult,
   type AgentRoomRemoteDispatchRef,
   type AgentRoomRemoteStatus,
@@ -77,6 +78,7 @@ import {
   type RoomSessionRefBrief,
 } from '../agent-rooms.ts'
 import {
+  checkReviewedDelivery,
   checkReviewedRetry,
   roomTurnScope,
   roomAudienceSchema,
@@ -455,6 +457,7 @@ const attendRoomSchema = z.strictObject({
 const postMessageSchema = z.strictObject({
   postOnly: roomAudienceSchema.optional(),
   expectedResponders: z.array(agentIdSchema).max(AGENT_ROOM_LIMITS.members).optional(),
+  expectedMentions: roomAudienceSchema.extend({ responders: z.array(agentIdSchema).min(1).max(AGENT_ROOM_LIMITS.members) }).optional(),
   interruptMessageIds: z.array(msgIdSchema).max(AGENT_ROOM_LIMITS.members).optional(),
   plan: roomPlanSchema.optional(),
   requestId: reqIdSchema,
@@ -517,7 +520,11 @@ const deleteRoomSchema = z.strictObject({
     .optional(),
 })
 
+type DirectMentions = NonNullable<AgentRoomPost['expectedMentions']>
+
 interface ActiveRun {
+  /** Only the person's initial delivery is pinned. Subsequent handoffs follow ordinary room rules. */
+  directMentions?: DirectMentions
   roomId: string
   agentId: string
   sessionId: string
@@ -608,6 +615,12 @@ function inspectTurn(detail: TaskDetail, priorIds: ReadonlySet<string>): TurnTel
   }
 }
 
+interface PendingRelay {
+  agentId: string
+  triggerMessageId?: string
+  relayDepth: number
+}
+
 /** A hand-off kept for a member that was still answering when a peer `@`-mentioned it. */
 interface DeferredRelay {
   triggerMessageId: string
@@ -615,10 +628,11 @@ interface DeferredRelay {
   caller: DeviceCaller
 }
 
-/** Messages that `@`-ed nobody and are due an answer from a member that was still answering. */
+/** Only consecutive default posts can share a turn. Addressed messages keep their trigger and sender. */
 interface DeferredPosts {
   messageIds: string[]
   caller: DeviceCaller
+  separate?: 'answer' | DirectMentions
 }
 
 /**
@@ -630,7 +644,9 @@ function turnTrigger(
   messageId: string,
   history: readonly AgentRoomMessage[],
   turn: { isRelay: boolean; forceFullPrompt?: boolean | undefined },
-): { trigger: AgentRoomMessage; reviewed: boolean; excerptOnly: boolean; triggerKind: 'relay' | 'retry' | 'latest' } | undefined {
+):
+  | { trigger: AgentRoomMessage; reviewed: boolean; excerptOnly: boolean; answer?: true; triggerKind: 'relay' | 'retry' | 'latest' }
+  | undefined {
   const triggerKind = turn.isRelay ? 'relay' : turn.forceFullPrompt ? 'retry' : 'latest'
   const triggerId = room.messages.find(m => m.id === messageId)?.triggerMessageId
   const trigger = triggerId ? history.find(m => m.id === triggerId) : undefined
@@ -657,7 +673,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   const activeRuns = new Map<string, Map<string, ActiveRun>>()
   /** O(1) lookup from backing session ID to active room run for event-driven `hub.subscribe`. */
   const sessionRuns = new Map<string, ActiveRun>()
-  const pendingRelays = new Map<string, Array<{ agentId: string; relayDepth: number; triggerMessageId?: string }>>()
+  const pendingRelays = new Map<string, PendingRelay[]>()
   /**
    * Hand-offs aimed at a local member that was still answering (`roomId -> targetAgentId -> hand-off`). The newest one
    * per target is delivered when that member's own turn settles, so `@A @B` in parallel followed by A's `@B 请复核`
@@ -665,12 +681,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
    */
   const deferredRelays = new Map<string, Map<string, DeferredRelay>>()
   /**
-   * A message that `@`s nobody never interrupts: a responder that is still answering takes it up when its turn
-   * settles. Kept apart from hand-offs because it goes first, starts while relays are held and outlives later
-   * messages. Memory only; a stop, a removal or a project switch drops it, and a turn started for the person's newest
-   * message covers it.
+   * Default posts, answers and reviewed multi-recipient mentions wait for busy responders. They take priority
+   * over handoffs, start while relays are held and survive later messages. Kept in memory only until a stop,
+   * member removal or project switch.
    */
-  const deferredPosts = new Map<string, Map<string, DeferredPosts>>()
+  const deferredPosts = new Map<string, Map<string, DeferredPosts[]>>()
   /** Sessions at work outside the room that a waiting message is watching, and whether each changed since its last look. */
   const waitingLooks = new Map<string, { changed: boolean }>()
   const dropWaiting = (kept: Map<string, Map<string, unknown>>, roomId: string, agentId?: string): void => {
@@ -681,6 +696,24 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   }
   const dropDeferredRelays = (roomId: string, agentId?: string): void => dropWaiting(deferredRelays, roomId, agentId)
   const dropDeferredPosts = (roomId: string, agentId?: string): void => dropWaiting(deferredPosts, roomId, agentId)
+  /** A new direct turn covers earlier default messages, never a separately addressed message. */
+  function consumeDeferredPosts(roomId: string, agentId: string, started?: DeferredPosts) {
+    const byAgent = deferredPosts.get(roomId)
+    const queue = byAgent?.get(agentId)
+    if (!byAgent || !queue) return
+    const kept = queue.filter(batch => (started ? batch !== started : batch.separate))
+    if (!kept.length) dropDeferredPosts(roomId, agentId)
+    else if (kept.length !== queue.length) {
+      byAgent.set(agentId, kept)
+      bumpLiveRevision(roomId)
+    }
+  }
+  function owedPostIds(roomId: string, agentId: string) {
+    return deferredPosts
+      .get(roomId)
+      ?.get(agentId)
+      ?.flatMap(batch => (batch.separate ? [] : batch.messageIds))
+  }
   function eligiblePending(room: AgentRoomRecord) {
     const pending = pendingRelays.get(room.id)
     if (!pending?.length) return
@@ -1182,15 +1215,43 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   const isRunCurrent = (run: ActiveRun): boolean => !closed && !run.cancelled && activeRuns.get(run.roomId)?.get(run.agentId) === run
 
+  function checkDirectMention(
+    room: AgentRoomRecord,
+    triggerId: string | undefined,
+    expected: DirectMentions,
+    caller: DeviceCaller,
+    target: string,
+  ) {
+    recheck(caller, 'view')
+    recheck(caller, 'run')
+    deps.agentAccess(caller, true)
+    validateRoomAudience(expected, room)
+    const source = room.messages.find(m => m.id === triggerId)
+    const recipients = source?.mentions
+    if (
+      source?.author.kind !== 'person'
+      || source.author.deviceId !== caller.device.id
+      || source.plan
+      || !recipients
+      || recipients.length !== expected.responders.length
+      || recipients.some((id, i) => id !== expected.responders[i])
+      || !recipients.includes(target)
+      || !localResponder(target)
+    )
+      throw new AppError(409, 'room-responder-changed', '回应人已不可用，请重新核对。')
+  }
+
   // Checked again at the driver boundary, after asynchronous launch and permission checks.
   const authorizeRun = (run: ActiveRun, harnessId: string) => () => {
     if (!isRunCurrent(run)) throw new AppError(409, 'cancelled-before-send', '该回应已停止。')
-    const member = deps
-      .store()
-      .get(run.roomId)
-      ?.members.find(item => item.agentId === run.agentId)
-    if (!member || (member.harnessOverride ?? deps.findAgent(run.agentId)?.harnessId) !== harnessId)
+    const room = deps.store().get(run.roomId)
+    const member = room?.members.find(item => item.agentId === run.agentId)
+    if (!room || !member || (member.harnessOverride ?? deps.findAgent(run.agentId)?.harnessId) !== harnessId)
       throw new AppError(409, 'agent-chat-changed', '该成员的运行方式已改变，请重试。')
+    if (run.directMentions) {
+      const trigger = room.messages.find(m => m.id === run.messageId)?.triggerMessageId
+      checkDirectMention(room, trigger, run.directMentions, run.caller, run.agentId)
+    } else checkReviewedDelivery(room, run.messageId, run.agentId, localResponder)
   }
 
   const armWatchdog = (run: ActiveRun): void => {
@@ -1289,7 +1350,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   const waitingOf = (room: AgentRoomRecord): AgentRoomWaiting[] => {
     const waiting: AgentRoomWaiting[] = []
-    for (const [agentId, { messageIds }] of deferredPosts.get(room.id) ?? []) waiting.push({ agentId, messageId: messageIds.at(-1)! })
+    for (const [agentId, queue] of deferredPosts.get(room.id) ?? []) {
+      for (const { messageIds } of queue) waiting.push({ agentId, messageId: messageIds.at(-1)! })
+    }
     for (const [agentId, { triggerMessageId }] of deferredRelays.get(room.id) ?? []) {
       const author = room.messages.find(m => m.id === triggerMessageId)?.author
       if (author?.kind === 'agent') waiting.push({ agentId, messageId: triggerMessageId, fromAgentId: author.agentId })
@@ -1824,8 +1887,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const allMemberCandidates = currentRoom.members
         .map(m => ({ id: m.agentId, name: deps.findAgent(m.agentId)?.name ?? '' }))
         .filter(c => c.name.length > 0)
-      const roomCandidates = allMemberCandidates.filter(c => c.id !== run.agentId)
-      const named = cleaned ? parseRoomMentions(cleaned, roomCandidates) : []
+      // Match the full roster first so a self-mention cannot resolve to a namesake or a shorter name.
+      const named = cleaned ? parseRoomMentions(cleaned, allMemberCandidates).filter(id => id !== run.agentId) : []
       const mentionsUser = Boolean(cleaned && outcome === 'completed' && roomMessageMentionsUser(cleaned, allMemberCandidates))
       const question = asksPerson(cleaned, mentionsUser)
       const letter = question ? 'question' : cleaned ? classifyRoomLetter(cleaned, named) : 'status'
@@ -2114,10 +2177,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     return { speaker, text: quoted.text }
   }
 
-  /** Starts the member on the messages it owes an answer, unless it is still answering. One turn covers them all. */
+  /** Start only the first pending batch when the member is free. */
   async function answerDeferredPosts(roomId: string, agentId: string): Promise<void> {
     const store = deps.store()
-    const waiting = deferredPosts.get(roomId)?.get(agentId)
+    const waiting = deferredPosts.get(roomId)?.get(agentId)?.[0]
     const room = store.get(roomId)
     if (closed || !waiting || !room || isAnswering(room, agentId)) return
     const sessionId = room.members.find(m => m.agentId === agentId)?.sessionId
@@ -2126,7 +2189,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const latest = posts.at(-1)
     try {
       if (!latest || room.archived) {
-        dropDeferredPosts(roomId, agentId)
+        consumeDeferredPosts(roomId, agentId, waiting)
         return
       }
       const replyTo = quoteOf(room, latest.replyToId)
@@ -2146,7 +2209,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       })
     } catch (error) {
       // Said in the room: the person was told this member would answer.
-      if (deferredPosts.get(roomId)?.get(agentId) === waiting) dropDeferredPosts(roomId, agentId)
+      if (deferredPosts.get(roomId)?.get(agentId)?.[0] !== waiting) return
+      consumeDeferredPosts(roomId, agentId, waiting)
       const name = deps.findAgent(agentId)?.name ?? 'Agent'
       // A phone's message is no exception to its reading window: once that ended, the phone may start nothing.
       const line =
@@ -2157,7 +2221,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     } finally {
       deps.notifyChanged()
       const latest = store.get(roomId)
-      if (latest && !deferredPosts.get(roomId)?.has(agentId) && !isAnswering(latest, agentId)) deliverDeferredRelay({ roomId, agentId })
+      if (latest && !isAnswering(latest, agentId)) {
+        const next = deferredPosts.get(roomId)?.get(agentId)?.[0]
+        if (!next) deliverDeferredRelay({ roomId, agentId })
+        else if (next !== waiting) runInBackground(answerDeferredPosts(roomId, agentId))
+      }
     }
   }
 
@@ -2319,6 +2387,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   }
 
   function buildStartingRuns(input: {
+    directMentions?: DirectMentions
     roomId: string
     plans: readonly LocalPlaceholderPlan[]
     caller: DeviceCaller
@@ -2334,6 +2403,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const runsByAgent = new Map<string, ActiveRun>()
     for (const plan of input.plans) {
       runsByAgent.set(plan.agentId, {
+        ...(input.directMentions ? { directMentions: input.directMentions } : {}),
         roomId: input.roomId,
         agentId: plan.agentId,
         sessionId: plan.existingSessionId ?? '',
@@ -2525,7 +2595,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             messageId: plan.msgId,
             authorKind: 'agent',
             targetAgentId: plan.agentId,
-            relayDepth: input.relayDepth,
+            relayDepth: run.relayDepth,
             textHash: sha256Hex(prompt),
           },
         })
@@ -2751,6 +2821,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     dispatchGroupId?: string
     triggerMessageId?: string
     retryId?: string
+    /** A single limit can hold hand-offs from several parallel speakers. */
+    continued?: ReadonlyMap<string, PendingRelay>
     priorDetached?: DetachedLocalRuns
     preCancelledSessions?: ReadonlySet<string>
     /** The waiting messages this turn answers. It starts only while they still wait and the member is free. */
@@ -2773,27 +2845,52 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     let runsByAgent: Map<string, ActiveRun> | undefined
     let overflowTargets: string[] = []
     const detached = input.priorDetached ?? makeDetachedRuns()
+    const directMentions = input.deferred?.separate === 'answer' ? undefined : input.deferred?.separate
+    const sourceFor = (agentId: string): PendingRelay =>
+      input.continued?.get(agentId) ?? {
+        agentId,
+        relayDepth: input.relayDepth,
+        ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
+      }
+    const triggerFields = (agentId: string) => {
+      const { relayDepth, triggerMessageId } = sourceFor(agentId)
+      return {
+        ...(relayDepth > 0 ? { relayDepth } : {}),
+        ...(triggerMessageId ? { triggerMessageId } : {}),
+      }
+    }
 
     try {
       await store.update(room.id, (current, at) => {
         if (input.isRelay && (current.archived || !current.autoRelay || current.pausedReason)) return undefined
         if (input.forceFullPrompt && !input.isRelay) checkReviewedRetry(current, input.retryId, uniqueTargets[0], localResponder)
+        if (input.deferred) {
+          const id = uniqueTargets[0]!
+          if (deferredPosts.get(room.id)?.get(id)?.[0] !== input.deferred || isAnswering(current, id)) return undefined
+          if (directMentions) checkDirectMention(current, input.triggerMessageId, directMentions, input.caller, id)
+          else {
+            recheck(input.caller, 'run')
+            deps.agentAccess(input.caller, true)
+          }
+          if (input.deferred.separate === 'answer') {
+            const plan = current.messages.find(m => m.id === input.triggerMessageId)?.plan
+            if (plan?.mode !== 'answer' || !plan.responders.includes(id) || !localResponder(id))
+              throw new AppError(409, 'room-responder-changed', '回应人已不可用，请重新核对。')
+            validateRoomAudience(plan, current)
+          }
+        }
         const activeSet = activeRuns.get(room.id)
-        const allowed =
-          input.isRelay && input.triggerMessageId
-            ? reviewedRoomTargets(current, input.triggerMessageId, uniqueTargets, localResponder)
-            : uniqueTargets
-        const eligible = uniqueTargets.filter(
-          id =>
-            allowed.includes(id)
-            && current.members.some(m => m.agentId === id)
-            && (!input.deferred || (deferredPosts.get(room.id)?.get(id) === input.deferred && !isAnswering(current, id)))
-            && (!input.isRelay
-              || (!activeSet?.has(id)
-                && !current.messages.some(
-                  m => m.author.kind === 'agent' && m.author.agentId === id && isUnsettledLocalRoomStatus(m.status),
-                ))),
-        )
+        const eligible = uniqueTargets.filter(id => {
+          if (!current.members.some(m => m.agentId === id)) return false
+          if (!input.isRelay) return true
+          const { triggerMessageId } = sourceFor(id)
+          return (
+            !!triggerMessageId
+            && reviewedRoomTargets(current, triggerMessageId, [id], localResponder).includes(id)
+            && !activeSet?.has(id)
+            && !current.messages.some(m => m.author.kind === 'agent' && m.author.agentId === id && isUnsettledLocalRoomStatus(m.status))
+          )
+        })
         if (!eligible.length) return undefined
         const selected = input.isRelay ? eligible.slice(0, Math.max(0, current.relayLimit - current.consecutiveBotTurns)) : eligible
         overflowTargets = input.isRelay ? eligible.slice(selected.length) : []
@@ -2811,6 +2908,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
         reservedPlans = prepareLocalPlaceholders(current, input.caller, selected, at)
         runsByAgent = buildStartingRuns({
+          ...(directMentions ? { directMentions } : {}),
           roomId: room.id,
           plans: reservedPlans,
           caller: input.caller,
@@ -2822,7 +2920,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           ...(input.replyTo ? { replyTo: input.replyTo } : {}),
           ...(input.forceFullPrompt ? { forceFullPrompt: true } : {}),
         })
-        for (const run of runsByAgent.values()) registerRun(run)
+        for (const run of runsByAgent.values()) {
+          run.relayDepth = sourceFor(run.agentId).relayDepth
+          registerRun(run)
+        }
         const { pausedReason, ...base } = current
         return {
           ...base,
@@ -2849,9 +2950,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               ...(p.existingSessionId ? { sideSessionId: p.existingSessionId } : {}),
               text: '',
               status: 'sending',
-              ...(input.relayDepth > 0 ? { relayDepth: input.relayDepth } : {}),
+              ...triggerFields(p.agentId),
               ...(input.dispatchGroupId ? { dispatchGroupId: input.dispatchGroupId } : {}),
-              ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
             })),
           ],
         }
@@ -2873,22 +2973,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     if (overflowTargets.length > 0) {
       const existingPending = pendingRelays.get(room.id) ?? []
       const seenPending = new Set(existingPending.map(item => item.agentId))
-      pendingRelays.set(room.id, [
-        ...existingPending,
-        ...overflowTargets
-          .filter(agentId => !seenPending.has(agentId))
-          .map(agentId => ({
-            agentId,
-            relayDepth: input.relayDepth,
-            ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
-          })),
-      ])
+      pendingRelays.set(room.id, [...existingPending, ...overflowTargets.filter(agentId => !seenPending.has(agentId)).map(sourceFor)])
     }
     if (!reservedPlans.length) {
       if (overflowTargets.length > 0) deps.notifyChanged()
       return
     }
-    if (input.deferred || input.coversWaiting) for (const { agentId } of reservedPlans) dropDeferredPosts(room.id, agentId)
+    if (input.deferred || input.coversWaiting)
+      for (const { agentId } of reservedPlans) consumeDeferredPosts(room.id, agentId, input.deferred)
 
     await launchPreparedLocalTurns({
       roomId: room.id,
@@ -3007,7 +3099,15 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   return {
     features(caller): Partial<HostFeatures> {
       return caller.device?.dataScope === 'all'
-        ? { agentRooms: true, agentRoomsRemote: true, roomCollaboration: true, roomTextRouting: true, roomQuestionDismissal: true }
+        ? {
+            agentRooms: true,
+            agentRoomsRemote: true,
+            roomCollaboration: true,
+            roomTextRouting: true,
+            roomDirectMentions: true,
+            roomQuestionDismissal: true,
+            roomQuestionReplies: true,
+          }
         : {}
     },
 
@@ -3439,11 +3539,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               const allMemberCandidates = record.members
                 .map(m => ({ id: m.agentId, name: deps.findAgent(m.agentId)?.name ?? '' }))
                 .filter(c => c.name.length > 0)
-              const roomCandidates = allMemberCandidates.filter(c => c.id !== selfAgentId)
               const nextText = acceptingFinalReply ? cleanedReply! : msg.text
               const nextMentions = acceptingFinalReply
                 ? nextText
-                  ? parseRoomMentions(nextText, roomCandidates)
+                  ? parseRoomMentions(nextText, allMemberCandidates).filter(id => id !== selfAgentId)
                   : []
                 : (msg.mentions ?? [])
               const nextMentionsUser = acceptingFinalReply
@@ -4212,10 +4311,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const fileRefs = sanitizeRoomFileRefs(body.fileRefs)
         const current = store.get(roomId)
         if (!current) throw new AppError(404, 'room-not-found', '找不到这个聊天室。')
+        const preview = body.plan ?? body.expectedMentions
         if (
-          (body.postOnly && body.plan)
-          || (body.expectedResponders && (body.plan || body.postOnly || body.targetAgentId || body.targetAgentIds))
-          || ((body.plan || body.postOnly)
+          (body.postOnly && preview)
+          || (body.plan && body.expectedMentions)
+          || (body.expectedResponders && (preview || body.postOnly || body.targetAgentId || body.targetAgentIds))
+          || ((preview || body.postOnly)
             && (body.interruptMessageIds
               || body.targetAgentId
               || body.targetAgentIds
@@ -4243,6 +4344,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             ...(body.plan ? { plan: body.plan } : {}),
             ...(body.postOnly ? { postOnly: body.postOnly } : {}),
             ...(body.expectedResponders ? { expectedResponders: body.expectedResponders } : {}),
+            ...(body.expectedMentions ? { expectedMentions: body.expectedMentions } : {}),
             ...(body.interruptMessageIds ? { interruptMessageIds: body.interruptMessageIds } : {}),
             targetAgentId: body.targetAgentId ?? null,
             ...(body.targetAgentIds?.length ? { targetAgentIds: [...new Set(body.targetAgentIds)] } : {}),
@@ -4256,8 +4358,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (prior) {
           if (prior.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的消息内容。')
           const original = current.messages.find(m => m.id === prior.resultId)
-          if (!original && (body.plan || body.postOnly))
-            throw new AppError(409, 'room-question-changed', '原发言已不可用，请查看最新讨论。')
+          if (!original && (preview || body.postOnly)) throw new AppError(409, 'room-question-changed', '原发言已不可用，请查看最新讨论。')
           const existingMsg = original ?? current.messages[current.messages.length - 1]!
           if (prior.resultId && body.plan?.decisionFor) {
             if (!deps.projectDecisions) throw new AppError(409, 'room-question-changed', '请核对原问题和目标项目。')
@@ -4283,44 +4384,59 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           return true
         }
 
-        const checkPlan = (room: AgentRoomRecord | undefined) => {
-          if (!body.plan && !body.postOnly) return
+        const chosen = Boolean(body.postOnly || body.plan || body.targetAgentId || body.targetAgentIds?.length)
+        const answering = body.plan?.mode === 'answer'
+        const directMentions = body.expectedMentions && body.expectedMentions.responders.length > 1 ? body.expectedMentions : undefined
+        const separate = answering ? 'answer' : directMentions
+        const allAgents = deps.listAgents()
+        const resolveAddresses = (agents: RoomAgentInfo[]) => {
+          // Match every name, including nonmembers and longer matches. Only an exact namesake can be
+          // disambiguated by a reviewed choice. Two selected namesakes are still ambiguous.
+          let candidates = agents
+          if (answering && body.plan) {
+            const picked = new Set(body.plan.responders)
+            const names = new Set(candidates.filter(a => picked.has(a.id)).map(a => a.name.trim().toLowerCase()))
+            candidates = candidates.filter(a => picked.has(a.id) || !names.has(a.name.trim().toLowerCase()))
+          }
+          const result = resolveMentionDispatchTargets(text, candidates)
+          if ((!chosen || answering) && result.ambiguous)
+            throw new AppError(409, 'room-address-ambiguous', '有多位同名 Agent。请选择具体的回应人，或移除点名。')
+          if ((!chosen || answering) && unknownRoomAddress(text, candidates))
+            throw new AppError(409, 'room-address-unknown', '没有找到被点名的成员，请重新选择或移除点名。')
+          return result
+        }
+        const { mentions: parsedMentions, targets: mentionTargets } = resolveAddresses(allAgents)
+        const checkPlan = (
+          room: AgentRoomRecord | undefined,
+          targets = answering || body.expectedMentions ? resolveAddresses(deps.listAgents()).targets : mentionTargets,
+        ) => {
+          if (!preview && !body.postOnly) return
           recheck(caller, 'view')
           recheck(caller, 'run')
           deps.agentAccess(caller, true)
           if (body.postOnly) validateRoomAudience(body.postOnly, room)
-          if (!body.plan) return
-          validateRoomPlan(body.plan, room, body.replyToId, localResponder)
+          if (!preview) return
+          validateRoomPlan(preview, room, body.replyToId, localResponder, targets)
+          // This preview guards the first delivery only. Leave the message unplanned so members can initiate a handoff.
+          const expected = body.expectedMentions?.responders
+          if (expected && (expected.length !== targets.length || expected.some((id, i) => id !== targets[i])))
+            throw new AppError(409, 'room-address-unknown', '被点名的成员已变化，请核对后再发。')
           // Do not consume a pending question when its intended project, milestone or task has changed.
-          if (body.plan.decisionFor) {
+          if (body.plan?.decisionFor) {
             if (!room?.workspaceId || !deps.projectDecisions) throw new AppError(409, 'room-question-changed', '请核对原问题和目标项目。')
             deps.projectDecisions.checkDecision(caller, room.workspaceId, text, body.plan.decisionFor)
           }
           // A reviewed post cannot silently interrupt a turn that began after the preview opened.
           if (
-            room?.messages.some(
-              m => m.author.kind === 'agent' && body.plan!.responders.includes(m.author.agentId) && isUnsettledLocalRoomStatus(m.status),
+            !separate
+            && room?.messages.some(
+              m => m.author.kind === 'agent' && preview.responders.includes(m.author.agentId) && isUnsettledLocalRoomStatus(m.status),
             )
           ) {
             throw new AppError(409, 'room-responder-busy', '有人正在回应。请稍后再发，或在原输入框选择补充。')
           }
         }
-        checkPlan(current)
-        // Parse `@mentions` against ALL Agents (local + paired work computers) so mentioning a non-member auto-invites them;
-        // multiple `@mentions` run in parallel unless separated by an explicit sequential handoff cue (`交给 / 然后 / 完成后`).
-        const allAgents = deps.listAgents()
-        const {
-          mentions: parsedMentions,
-          targets: mentionTargets,
-          ambiguous,
-        } = resolveMentionDispatchTargets(
-          text,
-          allAgents.map(a => ({ id: a.id, name: a.name })),
-        )
-        const chosen = Boolean(body.postOnly || body.plan || body.targetAgentId || body.targetAgentIds?.length)
-        if (!chosen && ambiguous) throw new AppError(409, 'room-address-ambiguous', '有多位同名 Agent。请选择具体的回应人，或移除点名。')
-        if (!chosen && unknownRoomAddress(text, allAgents))
-          throw new AppError(409, 'room-address-unknown', '没有找到被点名的成员，请重新选择或移除点名。')
+        checkPlan(current, mentionTargets)
         // Nobody was addressed: the room's own rule says who answers, for every client and whatever is attached.
         const byRule = !chosen && !mentionTargets.length
         const checkRule = (room: AgentRoomRecord | undefined, expected: readonly string[]) => {
@@ -4334,9 +4450,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           mentions = []
           targetAgentIds = []
         } else if (body.plan) {
-          // Explicit speaker plans make quoted names inert and never grow the audience.
-          mentions = body.plan.responders
-          targetAgentIds = body.plan.mode === 'relay' ? mentions.slice(0, 1) : mentions
+          // A direct answer can have a recipient even when nobody was mentioned.
+          const responders = body.plan.responders
+          if (!answering) mentions = responders
+          targetAgentIds = body.plan.mode === 'relay' ? responders.slice(0, 1) : responders
         } else if (body.targetAgentIds?.length) {
           targetAgentIds = [...new Set(body.targetAgentIds)]
           mentions = [...new Set([...parsedMentions, ...targetAgentIds])]
@@ -4432,7 +4549,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const sessionBriefs = localTargets.length || !targetAgentIds.length ? await briefsOf(caller, body.sessionRefs ?? []) : []
         // Known before the message is stored: a member at work outside a room turn is not interrupted either.
         const busyElsewhere = new Set<string>()
-        if (byRule) {
+        const waitForBusy = byRule || !!separate
+        if (waitForBusy) {
           for (const { agentId, sessionId } of current.members) {
             if (sessionId && localTargets.includes(agentId) && !isAnswering(current, agentId) && (await isSessionBusy(sessionId)))
               busyElsewhere.add(agentId)
@@ -4588,7 +4706,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
         const addressed = [...targetAgentIds, ...mentions]
         if (body.expectedWorkspaceId) checkProject(store.get(roomId), addressed)
-        checkPlan(store.get(roomId))
+        // A preview never cancels an active turn. Recheck inside the queue after the duplicate-receipt lookup.
         // Targeted interruption: cancel active local runs (and any untracked running backing session, e.g. from `/steer`)
         // for the local member(s) being re-addressed, while other members running in parallel continue uninterrupted.
         const approvedInterruptions = body.interruptMessageIds
@@ -4606,7 +4724,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         checkInterruptions(latestRoom)
         // Avoid cancelling an unrelated member that started while the person was reading a warning.
         const localTargetSet = new Set(
-          body.plan || byRule
+          preview || byRule
             ? []
             : approvedInterruptions
               ? (latestRoom?.messages.flatMap(m =>
@@ -4627,7 +4745,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         await withCancelledLocalTargets({ roomId, targets: localTargetSet, members: current.members, caller, res }, async cancelScope => {
           try {
             await store.update(roomId, (record, at) => {
-              if (body.plan || approvedInterruptions) {
+              if (preview || approvedInterruptions) {
                 const accepted = record.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
                 if (accepted) {
                   const posted = record.messages.find(m => m.id === accepted.resultId)
@@ -4640,10 +4758,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               checkPlan(record)
               checkInterruptions(record)
               if (byRule) checkRule(record, targetAgentIds)
-              waitingIds = byRule ? localTargets.filter(id => busyElsewhere.has(id) || isAnswering(record, id)) : []
+              waitingIds = waitForBusy
+                ? localTargets.filter(id => busyElsewhere.has(id) || isAnswering(record, id) || deferredPosts.get(roomId)?.has(id))
+                : []
               const starting = localTargets.filter(id => !waitingIds.includes(id))
               // The one member this starts may still owe earlier messages an answer: it gets their files along.
-              const owed = starting.length === 1 ? deferredPosts.get(roomId)?.get(starting[0]!)?.messageIds : undefined
+              const owed = starting.length === 1 ? owedPostIds(roomId, starting[0]!) : undefined
               if (owed) {
                 const earlier = record.messages.flatMap(m => (owed.includes(m.id) ? (m.attachments ?? []) : []))
                 turnAttachments = [...earlier, ...attachmentRefs].slice(-AGENT_ROOM_LIMITS.attachments)
@@ -4723,6 +4843,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               localPlans = starting.length ? prepareLocalPlaceholders({ ...record, members }, caller, starting, at) : []
               if (localPlans.length) {
                 localRuns = buildStartingRuns({
+                  ...(directMentions ? { directMentions } : {}),
                   roomId,
                   plans: localPlans,
                   caller,
@@ -4780,9 +4901,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             pendingRelays.delete(roomId)
             dropDeferredRelays(roomId)
             // A member started now reads its earlier messages in the transcript.
-            for (const { agentId } of localPlans) dropDeferredPosts(roomId, agentId)
-            const kept = deferredPosts.get(roomId) ?? new Map<string, DeferredPosts>()
-            for (const id of waitingIds) kept.set(id, { messageIds: [...(kept.get(id)?.messageIds ?? []), msgId], caller })
+            for (const { agentId } of localPlans) consumeDeferredPosts(roomId, agentId)
+            const kept = deferredPosts.get(roomId) ?? new Map<string, DeferredPosts[]>()
+            for (const id of waitingIds) {
+              const queue = kept.get(id) ?? []
+              const last = queue.at(-1)
+              if (!separate && last && !last.separate) {
+                queue[queue.length - 1] = { messageIds: [...last.messageIds, msgId].slice(-AGENT_ROOM_LIMITS.messages), caller }
+              } else queue.push({ messageIds: [msgId], caller, ...(separate ? { separate } : {}) })
+              kept.set(id, queue.slice(-AGENT_ROOM_LIMITS.messages))
+            }
             if (kept.size) deferredPosts.set(roomId, kept)
           }
           await cancelScope.cancelLateSessions()
@@ -5350,9 +5478,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               dropDeferredRelays(roomId, targetAgentId)
               // A retry that names no earlier message asks for the newest one, which is what waits for this member: one
               // turn answers it. A retried earlier message leaves the waiting ones their own turn, or they would get none.
-              const owed = triggerMsg ? undefined : deferredPosts.get(roomId)?.get(targetAgentId)?.messageIds
+              const owed = triggerMsg ? undefined : owedPostIds(roomId, targetAgentId)
               const posts = owed ? (store.get(roomId)?.messages.filter(m => owed.includes(m.id)) ?? []) : []
               const trigger = triggerMsg ?? posts.at(-1)
+              const replyTo = triggerMsg?.plan?.mode === 'answer' ? quoteOf(current, triggerMsg.replyToId) : undefined
               await dispatchAgentTurns({
                 req,
                 res,
@@ -5362,6 +5491,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 isRelay: false,
                 relayDepth: 0,
                 ...(trigger ? { triggerMessageId: trigger.id } : {}),
+                ...(replyTo ? { replyTo } : {}),
                 ...(triggerMsg?.attachments?.length ? { attachments: triggerMsg.attachments } : {}),
                 ...(posts.length ? { ...(await gatherPosts(caller, posts)), coversWaiting: true } : {}),
                 forceFullPrompt: true,
@@ -5497,8 +5627,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   targetAgentIds: pendingLocals.map(p => p.agentId),
                   caller,
                   isRelay: true,
-                  relayDepth: pendingLocals[0]!.relayDepth,
-                  ...(pendingLocals[0]!.triggerMessageId ? { triggerMessageId: pendingLocals[0]!.triggerMessageId } : {}),
+                  relayDepth: 0,
+                  continued: new Map(pendingLocals.map(item => [item.agentId, item])),
                 })
               }
             } catch (error) {

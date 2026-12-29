@@ -164,7 +164,8 @@ export interface AgentRoomAttendInput {
 
 /** A deliberate, local-only room action. Quoting @names in shared text must never change the recipients. */
 export interface AgentRoomPlan {
-  mode: 'single' | 'parallel' | 'relay' | 'clarify' | 'decision'
+  /** An answer resolves one question and starts the responding members. A decision only records it. */
+  mode: 'single' | 'parallel' | 'relay' | 'clarify' | 'decision' | 'answer'
   /** Frozen at preview time. The Host rechecks the entire audience, not just the selected speakers. */
   audience: string[]
   workspaceId: string | null
@@ -175,7 +176,7 @@ export interface AgentRoomPlan {
 }
 
 export interface AgentRoomMessage {
-  /** Only set on human posts with a reviewed audience. Clarifications and decisions also have a replyToId. */
+  /** Only set on human posts with a reviewed audience. Clarifications, decisions and answers also have a replyToId. */
   plan?: AgentRoomPlan
   /** A completed, addressed question. Reading the message does not answer it. */
   asksPerson?: true
@@ -405,13 +406,13 @@ export interface AgentRoomPatch {
   archived?: boolean
 }
 
-/** Omit ignored IDs to include all unanswered questions. A decision always resolves its exact question. */
+/** Omit ignored IDs to include all unanswered questions. A recorded decision or answer resolves its exact question. */
 export function roomQuestions<T extends AgentRoomMessage>(messages: readonly T[], ignoredQuestionIds?: readonly string[]) {
   let excluded = ignoredQuestionIds?.length ? new Set(ignoredQuestionIds) : undefined
   const pending: T[] = []
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
-    if (msg.author.kind === 'person' && msg.plan?.mode === 'decision' && msg.replyToId) {
+    if (msg.author.kind === 'person' && (msg.plan?.mode === 'decision' || msg.plan?.mode === 'answer') && msg.replyToId) {
       excluded ??= new Set<string>()
       excluded.add(msg.replyToId)
     } else if (msg.asksPerson && msg.author.kind === 'agent' && msg.status === 'completed' && !excluded?.has(msg.id)) pending.push(msg)
@@ -427,6 +428,8 @@ export interface AgentRoomPost {
    * Host refuses the post when it would now pick others. Clients that show nothing leave it out.
    */
   expectedResponders?: string[]
+  /** Validate a direct @ post at send time. Only an explicit plan constrains later replies. */
+  expectedMentions?: Pick<AgentRoomPlan, 'audience' | 'workspaceId' | 'responders'>
   /** Only the currently visible replies the person explicitly agreed to interrupt. Empty means none. */
   interruptMessageIds?: string[]
   plan?: AgentRoomPlan
@@ -526,7 +529,7 @@ function scanRoomMentions(text: string, candidates: readonly RoomMentionCandidat
   const found: Array<{ index: number; end: number; id: string }> = []
   let ambiguous: string | undefined
   const prose = text.includes('`') ? text.replace(ROOM_MENTION_CODE_RE, ' ') : text
-  if (!prose.includes('@') || !candidates.length) return { found, ambiguous, prose }
+  if (!prose.includes('@') || !candidates.length) return { found, ambiguous }
   const names = new Map<string, string | null>()
   for (const { name, id } of candidates) {
     const word = name.trim().toLowerCase()
@@ -559,7 +562,7 @@ function scanRoomMentions(text: string, candidates: readonly RoomMentionCandidat
       break
     }
   }
-  return { found, ambiguous, prose }
+  return { found, ambiguous }
 }
 
 /** Never wake an arbitrary namesake on an Agent's handoff. Explicit plans carry the exact member ids. */
@@ -673,30 +676,13 @@ export function roomMessageMentionsUser(text: string, candidates: readonly RoomM
   return false
 }
 
-// `之后的…` reads as a time range ("3 月之后的数据"), not a hand-off, and the English cues need a word start so
-// `strengthen` or `lengthen` never count as `then`.
-const SEQUENTIAL_CUE_RE =
-  /(?:然后|之后(?!的)|接着|完成后|改完后|写完后|做好后|并?交给|再给|再让|再由|转给|传给|\bthen\b|\bafter\s+that\b|\bhand\s*off\s+to\b)/iu
-
-// Keep explicit requests for independent answers separate from ordinary ordered mentions.
-export function requestsParallelRoomReplies(text: string) {
-  return /(?:各自|分别|并行|同时|并发|各给|\bin parallel\b|\bindependently\b|\bsimultaneously\b|\beach\b)/iu.test(
-    text.replace(ROOM_MENTION_CODE_RE, ' '),
-  )
-}
-
-/**
- * Decides whether multiple `@mentions` in a human message should run in parallel (`@A @B 各自给方案`)
- * or start with the first speaker as a sequential handoff pipeline (`@A 写完后交给 @B 复核`).
- */
+/** Each distinct addressee gets the person's post. Only a chosen plan can prescribe an order. */
 export function resolveMentionDispatchTargets(
   text: string,
   candidates: readonly RoomMentionCandidate[],
 ): { mentions: string[]; targets: string[]; parallel: boolean; ambiguous?: string } {
-  const { found, ambiguous, prose } = scanRoomMentions(text, candidates)
+  const { found, ambiguous } = scanRoomMentions(text, candidates)
   const mentions = found.map(m => m.id)
   if (ambiguous) return { mentions, targets: [], parallel: false, ambiguous }
-  if (mentions.length <= 1) return { mentions, targets: mentions, parallel: false }
-  if (SEQUENTIAL_CUE_RE.test(prose.slice(found[0]!.end, found[1]!.index))) return { mentions, targets: [mentions[0]!], parallel: false }
-  return { mentions, targets: mentions, parallel: true }
+  return { mentions, targets: mentions, parallel: mentions.length > 1 }
 }
