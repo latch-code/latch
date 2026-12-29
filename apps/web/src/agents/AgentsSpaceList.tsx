@@ -67,6 +67,8 @@ import {
   buildUnifiedChats,
   countsUnread,
   formatImTime,
+  hasLocalChat,
+  orderPinnedItems,
   serverPinsMap,
   sortUnifiedFeed,
   UNIFIED_COPY,
@@ -852,6 +854,7 @@ export function AgentsSpaceList({
 }) {
   const api = useApi()
   const now = useMinuteClock()
+  const locale = useLocale()
   // Anchor the left sidebar roster strictly to Mac's local snapshot + unified remote summaries so opening a remote
   // Agent or Chat Room in-place never flickers, replaces, or reloads the left sidebar.
   const snapshot = shell.snapshot
@@ -860,7 +863,7 @@ export function AgentsSpaceList({
   const { route } = shell
   const frozen = useLastConfirmed(connection, snapshot) !== null
   const locked = !readsAgents(snapshot)
-  const rows = useMemo(() => (locked ? [] : rosterRows(snapshot)), [locked, snapshot])
+  const rows = useMemo(() => (locked ? [] : rosterRows(snapshot)), [locked, snapshot, locale])
   const canRooms = !locked && roomsEnabled(snapshot)
   const rooms = useMemo(() => (canRooms ? (snapshot.agentRooms ?? []).filter(r => !r.archived) : []), [canRooms, snapshot.agentRooms])
   const roomAgents = useMemo(() => (canRooms ? roomAgentsOf(snapshot) : []), [canRooms, snapshot])
@@ -912,6 +915,7 @@ export function AgentsSpaceList({
   const localDesktop = !page && !shell.layer && !locked && shell.desktopComputers !== undefined && !currentShell()?.remote
   const focus = localDesktop ? shell.computerFocus : undefined
   const remoteOnly = !!focus && focus !== shell.ownHostId
+  const localOnly = !!focus && !remoteOnly
   const remoteScope = localDesktop ? `other.${snapshot.device.id}` : undefined
   const [remotePins, saveRemotePins] = useUnifiedPinOrder(remoteScope)
   // What the computer on stage has open, as its own workbench reports it.
@@ -952,7 +956,7 @@ export function AgentsSpaceList({
       localDesktop
         ? buildRemotePinnedItems(shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, readingRemoteRawKey)
         : [],
-    [localDesktop, shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, readingRemoteRawKey],
+    [localDesktop, shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, readingRemoteRawKey, locale],
   )
   const remoteFeedItems = useMemo(
     () =>
@@ -974,6 +978,7 @@ export function AgentsSpaceList({
       remoteSeen.seen,
       remoteSeen.baseline,
       readingRemoteRawKey,
+      locale,
     ],
   )
   const remoteComputers = useMemo(
@@ -995,27 +1000,19 @@ export function AgentsSpaceList({
     return map
   }, [remoteComputers])
   const allPinned = useMemo(() => {
-    const agentById = listedAgentMap(snapshot)
-    const remotePinKeySet = new Set(remotePinnedItems.map(item => item.key))
-    const filteredLocalPinned = localDesktop
-      ? pinned.filter(item => {
-          if (item.kind !== 'agent' || !item.row?.workComputer) return true
-          const target = agentById?.get(item.id)?.workComputer
-          if (!target || !remotePinKeySet.has(`remote:${target.hostId}:${target.agentId}`)) return true
-          const slot = snapshot.agentChats?.[item.id]
-          if (slot?.state === 'ready' || item.row.topics.length > 0 || activeAgentId === item.id) return true
-          return false
-        })
-      : pinned
-    const combined = focus
-      ? remoteOnly
-        ? remotePinnedItems.filter(item => item.remoteComputer?.hostId === focus)
-        : pinned
-      : [...filteredLocalPinned, ...remotePinnedItems]
-    if (!pinOrder.length || combined.length <= 1) return combined
-    const rank = new Map(pinOrder.map((key, index) => [key, index]))
-    return combined.toSorted((a, b) => (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER))
-  }, [pinned, remotePinnedItems, pinOrder, localDesktop, snapshot, activeAgentId, focus, remoteOnly])
+    if (!localDesktop) return pinned
+    if (localOnly) return pinned.filter(item => !item.linkedAgentKey)
+    if (remoteOnly)
+      return orderPinnedItems(
+        remotePinnedItems.filter(item => item.remoteComputer?.hostId === focus),
+        pinOrder,
+      )
+    const remoteKeys = new Set(remotePinnedItems.map(item => item.key))
+    const local = pinned.filter(
+      item => !item.linkedAgentKey || activeAgentId === item.id || !remoteKeys.has(`remote:${item.linkedAgentKey}`),
+    )
+    return orderPinnedItems([...local, ...remotePinnedItems], pinOrder)
+  }, [pinned, remotePinnedItems, pinOrder, localDesktop, activeAgentId, focus, localOnly, remoteOnly])
   const effectivePinActiveKey = activeRemoteRawKey ? `remote:${activeRemoteRawKey}` : activeKey
   const toggleRemotePin = useStableCallback((rawKey: string) => {
     const unifiedKey = `remote:${rawKey}`
@@ -1031,36 +1028,25 @@ export function AgentsSpaceList({
     shell.openSettings('computers', { manageComputer: hostId })
   })
 
-  // Merge local + remote unpinned chats into one IM feed; deduplicate empty identical-name local workComputer mirrors
-  // (such as auto-created room bindings) when the direct online cloud Agent is already shown in the unified list.
+  // A room may create a binding without a local conversation. Keep named aliases reachable under All.
   const orderedFeed = useMemo(() => {
-    const agentById = listedAgentMap(snapshot)
-    const filteredLocal = localDesktop
-      ? feed.filter(item => {
-          if (item.kind !== 'agent' || !item.row?.workComputer) return true
-          const summary = agentById?.get(item.id)
-          const target = summary?.workComputer
-          if (!target) return true
-          const remoteName = liveRemoteAgentsByTarget.get(`${target.hostId}:${target.agentId}`)
-          if (!remoteName || remoteName !== item.row.name.trim().toLowerCase()) return true
-          const slot = snapshot.agentChats?.[item.id]
-          if (slot?.state === 'ready' || item.row.topics.length > 0 || activeAgentId === item.id) return true
-          return false
-        })
+    if (remoteOnly) return remoteFeedItems.filter(item => item.remoteComputer?.hostId === focus)
+    if (localOnly) return feed.filter(item => !item.linkedAgentKey)
+    const local = localDesktop
+      ? feed.filter(
+          item =>
+            !item.linkedAgentKey
+            || activeAgentId === item.id
+            || liveRemoteAgentsByTarget.get(item.linkedAgentKey) !== item.title.trim().toLowerCase(),
+        )
       : feed
-    const combined = focus
-      ? remoteOnly
-        ? remoteFeedItems.filter(item => item.remoteComputer?.hostId === focus)
-        : feed
-      : remoteFeedItems.length > 0
-        ? sortUnifiedFeed([...filteredLocal, ...remoteFeedItems])
-        : filteredLocal
+    const combined = remoteFeedItems.length ? sortUnifiedFeed([...local, ...remoteFeedItems]) : local
     if (!resume) return combined
     const ownerId = topicOwner(resume)
     if (!ownerId) return combined
     const hit = combined.find(item => item.kind === 'agent' && !item.remoteComputer && item.id === ownerId && !item.row?.gone)
     return hit ? [hit, ...combined.filter(item => item !== hit)] : combined
-  }, [feed, remoteFeedItems, localDesktop, snapshot, liveRemoteAgentsByTarget, activeAgentId, resume, focus, remoteOnly])
+  }, [feed, remoteFeedItems, localDesktop, liveRemoteAgentsByTarget, activeAgentId, resume, focus, localOnly, remoteOnly])
 
   const resolveDirectRemoteWorkTarget = useStableCallback(
     (agentId: string, topicsCount?: number): { hostId: string; agentId: string } | undefined => {
@@ -1070,7 +1056,7 @@ export function AgentsSpaceList({
       if (!target) return undefined
       const slot = snapshot.agentChats?.[agentId]
       const count = topicsCount ?? rows.find(r => r.id === agentId)?.topics.length ?? 0
-      if (slot?.state === 'ready' || count > 0) return undefined
+      if (hasLocalChat(slot, count)) return undefined
       const comp = remoteComputers.find(c => c.hostId === target.hostId)
       if (!comp || comp.state !== 'online' || needsOwnWindow(comp)) return undefined
       // Only a visible, same-name mirror is a shortcut. A named local binding keeps its own
@@ -1171,10 +1157,12 @@ export function AgentsSpaceList({
     void togglePin(item)
   })
   const handleReorderPins = useStableCallback((orderedKeys: string[]) => {
-    // Persist one unified cross-computer order so dragging a remote Agent before a local Agent survives reload.
-    savePinOrder(orderedKeys)
-    const remoteKeys = orderedKeys.filter(k => k.startsWith('remote:')).map(k => k.slice('remote:'.length))
-    if (remoteKeys.length) saveRemotePins(remoteKeys)
+    if (!localDesktop) return savePinOrder(orderedKeys)
+    // Keep the slots of filtered pins, even while their computer cannot supply its directory.
+    const visible = new Set(orderedKeys)
+    const all = orderPinnedItems([...pinned, ...remotePins.map(key => ({ key: `remote:${key}` }))], pinOrder)
+    let index = 0
+    savePinOrder(all.map(item => (visible.has(item.key) ? orderedKeys[index++] : item.key)))
   })
   const handleRenameRoom = useStableCallback(async (room: AgentRoomSummary, title: string) => {
     try {

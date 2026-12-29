@@ -649,7 +649,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await a.host.bridge.prompt(aSession.sessionId, FAILURE_PROMPT, randomUUID(), {
         model: { providerId: FAILURE_PROVIDER, model: 'fixture' },
       })
-      await page.locator(`[data-task-id="${aSession.sessionId}"]`).getByText('失败', { exact: true }).waitFor({ state: 'attached' })
+      await page.locator(`.session-item:has([data-task-id="${aSession.sessionId}"]) .state-mark[data-state="failed"]`).waitFor()
+      expect(await page.locator(`[data-task-id="${aSession.sessionId}"] .sr-only`).textContent()).toContain('失败')
       const attentionGroup = async () => (await a.host.bridge.detail(aSession.sessionId)).summary.board?.group
       const attended = () => recorder.seen.some(entry => entry.text.startsWith(`POST /link/api/tasks/${aSession.sessionId}/attend\n`))
       expect(await attentionGroup()).toBe('attention')
@@ -910,6 +911,11 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         body: { requestId: randomUUID(), customAgentId: chief.id, prompt: '保留负责人的本机聊天' },
       })
       await expect.poll(async () => (await a.host.bridge.detail(localHistory.sessionId)).summary.status).toBe('idle')
+      // A room's same-name binding has no local history. Create it before the binding we wait to see below.
+      const mirror = await aOwner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { ...makeAgent(worker.name), workComputer: { hostId: b.host.hostId, agentId: worker.id } },
+      })
       await aOwner.json(`custom-agents/${chief.id}`, {
         method: 'PATCH',
         body: { requestId: randomUUID(), baseRevision: chief.revision, workComputer: { hostId: b.host.hostId, agentId: worker.id } },
@@ -936,9 +942,40 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect(recorder.seen.some(entry => aListeners.has(entry.where) && entry.text.includes('只给云端执行助手的委托'))).toBe(false)
       expect(recorder.seen.some(entry => bListeners.has(entry.where) && entry.text.includes('只给云端执行助手的委托'))).toBe(true)
 
+      // Filtering the sidebar leaves B's conversation open. Only the chief has a conversation on this Mac.
+      await expect
+        .poll(async () => (await bOwner.json<AppSnapshot>('snapshot')).agentChats?.[worker.id], { timeout: 15_000 })
+        .toMatchObject({ state: 'ready', lastMessage: { role: 'assistant' } })
+      await lookAtB()
+      const replyAt = await remoteAgent.locator('time').getAttribute('datetime', { timeout: 15_000 })
+      expect(Date.parse(replyAt ?? '')).toBeGreaterThan(0)
+      const choices = page.getByRole('group', { name: '电脑范围' })
+      const allComputers = choices.getByRole('button', { name: '全部', exact: true })
+      const focusRemote = choices.getByRole('button', { name: bName, exact: true })
+      const mirrorRow = chatsSection.locator(`[data-agent-id="${mirror.id}"]`)
+      const privateWords = page.getByText('只给云端执行助手的委托', { exact: true })
+      await choices.getByRole('button', { name: '本机', exact: true }).click()
+      await remoteAgent.waitFor({ state: 'detached' })
+      expect(await mirrorRow.count()).toBe(0)
+      expect(await localAgent.getAttribute('data-prefetch-task-id')).toBe(localHistory.sessionId)
+      await privateWords.first().waitFor()
+      await stageShots('remote-agent-local-filter')
+
+      await focusRemote.click()
+      expect(await remoteAgent.locator('time').getAttribute('datetime')).toBe(replyAt)
+      expect(await remoteAgent.locator('.unified-im-preview').innerText()).toBe('上次回复')
+      expect(await mirrorRow.count()).toBe(0)
+      expect(await localAgent.count()).toBe(0)
+      await stageShots('remote-agent-remote-filter')
+
+      await allComputers.click()
+      await localAgent.waitFor()
+      await remoteAgent.waitFor()
+      await remoteRoom.waitFor()
+      expect(await mirrorRow.count()).toBe(0)
+
       // What B stops sharing with this Mac leaves at once: its Agents and rooms from the list, the private chat from the
       // stage, which goes to B's Code as it was left. B is there all along.
-      const privateWords = page.getByText('只给云端执行助手的委托', { exact: true })
       await privateWords.first().waitFor()
       await bOwner.json(`devices/${bDevice}`, { method: 'PATCH', body: { dataScope: 'work' } })
       await remoteRoom.waitFor({ state: 'detached', timeout: 15_000 })
@@ -990,9 +1027,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await expect.poll(returnEnabled).toBe(false)
 
       // Filtering both lists leaves the stage alone. The global start action deliberately follows the filter.
-      const choices = page.getByRole('group', { name: '电脑范围' })
-      const focusRemote = choices.getByRole('button', { name: bName, exact: true })
-      const allComputers = choices.getByRole('button', { name: '全部', exact: true })
+      await inAgents.click()
       await focusRemote.click()
       expect(await onMac()).toBe(true)
       expect(await inAgents.getAttribute('aria-checked')).toBe('true')

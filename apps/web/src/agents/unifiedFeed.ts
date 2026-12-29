@@ -31,6 +31,7 @@ export const UNIFIED_COPY = defineCopy(
     mentionedYou: '[有人@你]',
     mutedRoom: '已开启免打扰',
     noChatsYet: '还没聊过',
+    linkedChat: '在其他电脑上对话',
     pinnedToast: '已置顶',
     unpinnedToast: '已取消置顶',
     waitingCount: (count: number) => plural(count, { other: '{n} 个对话需要你' }),
@@ -58,6 +59,7 @@ export const UNIFIED_COPY = defineCopy(
     mentionedYou: '[Mentioned]',
     mutedRoom: 'Notifications muted',
     noChatsYet: 'No messages yet',
+    linkedChat: 'Chat on another computer',
     pinnedToast: 'Pinned',
     unpinnedToast: 'Unpinned',
     waitingCount: (count: number) => plural(count, { one: '{n} chat needs you', other: '{n} chats need you' }),
@@ -107,6 +109,8 @@ export interface UnifiedChatItem {
   /** True if the last settled message was authored by another party (Agent/Room reply) rather than the person. */
   readonly lastReplyAt?: string
   readonly lastReplyFromOther: boolean
+  /** Only an empty local binding can stand in for a remote Agent. Keys use the same hostId:agentId pair as remote pins. */
+  readonly linkedAgentKey?: string
   /** Original roster row when `kind === 'agent'`. */
   readonly row?: RosterRow
   /** Original room summary when `kind === 'room'`. */
@@ -178,6 +182,11 @@ export function roomUnread(room: AgentRoomSummary, marks: ReadMarks): { unread: 
 export const countsUnread = (item: Pick<UnifiedChatItem, 'unread' | 'unreadMention' | 'muted'>): boolean =>
   item.unread && (!item.muted || item.unreadMention === true)
 
+/** A binding may still own local work, including a read-only chat from before a Harness change. */
+export function hasLocalChat(slot: PersonalAgentChat | undefined, topicCount: number): boolean {
+  return topicCount > 0 || slot?.state === 'ready' || slot?.state === 'starting' || !!slot?.history?.length
+}
+
 export interface BuildUnifiedChatsInput {
   readonly snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'agentChats' | 'agentRooms'>
   readonly rows: readonly RosterRow[]
@@ -245,6 +254,7 @@ export function buildUnifiedChats({
     const optPin = optimisticPins[key]
     const pinnedAt = row.gone ? undefined : optPin !== undefined ? (optPin ?? undefined) : summary?.pinnedAt
     const slot = row.gone ? undefined : chats[row.id]
+    const target = summary?.workComputer
     const last = slot?.state === 'ready' ? slot.lastMessage : undefined
     // When the Host confirms an Agent's 1:1 chat is empty (`state === 'empty'`), never show a timestamp borrowed from
     // unrelated background/retired topics; when ready, prefer the real message timestamp over any non-message touch.
@@ -273,7 +283,7 @@ export function buildUnifiedChats({
     } else if (row.unavailable) {
       previewText = AGENT_SPACE_COPY.cannotStart
     } else {
-      previewText = row.duty || UNIFIED_COPY.noChatsYet
+      previewText = row.duty || (target ? UNIFIED_COPY.linkedChat : UNIFIED_COPY.noChatsYet)
     }
 
     const unread = agentChatUnread(row.id, slot, marks)
@@ -281,6 +291,7 @@ export function buildUnifiedChats({
     items.push({
       kind: 'agent',
       key,
+      ...(target && !hasLocalChat(slot, row.topics.length) ? { linkedAgentKey: `${target.hostId}:${target.agentId}` } : {}),
       id: row.id,
       title: row.name,
       state: row.state,
