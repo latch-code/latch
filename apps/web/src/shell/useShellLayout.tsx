@@ -3164,10 +3164,12 @@ export function useShellLayout({
   // They count finished work nobody read beside it: read marks are this page's, so main cannot tell by itself. What the
   // list already holds is named too, or a followed session's result would count twice.
   const reportUnread = dock?.unread
+  const { host: ownHost, items: ownItems } = snapshot
   const finished = useMemo(() => {
     const entries = session.notificationCenter.entries.filter(entry => entry.category === 'ready' && entry.unread)
-    return JSON.stringify([entries, entries.filter(needsYouHolds(needsYouHere, snapshot))].map(list => list.map(entry => entry.eventId)))
-  }, [session.notificationCenter.entries, needsYouHere, snapshot])
+    const held = entries.filter(needsYouHolds(needsYouHere, { host: ownHost, items: ownItems }))
+    return JSON.stringify([entries, held].map(list => list.map(entry => entry.eventId)))
+  }, [session.notificationCenter.entries, needsYouHere, ownHost, ownItems])
   useEffect(() => {
     const [ids, listed] = JSON.parse(finished) as [string[], string[]]
     reportUnread?.(ids, listed)
