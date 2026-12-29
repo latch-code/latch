@@ -837,3 +837,14 @@ it('gives the Dock its numbers while the workbench of this Mac stands, and says 
   await settle()
   expect(dock.needsYou.mock.calls.length).toBeGreaterThan(said)
 })
+
+it('opens 「需要你」 of this Mac when the menu bar asks for it, from wherever the window stands', async () => {
+  await goToB()
+  expect(onStage()).toBe('bravo')
+  await act(async () => navigate(MAC, { kind: 'inbox' }))
+  await settle()
+  await act(async () => vi.dynamicImportSettled())
+  await settle()
+  expect(onStage()).toBe('mac')
+  expect(mac().querySelector('.inbox-empty, .inbox-grid')).not.toBeNull()
+})

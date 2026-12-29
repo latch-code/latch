@@ -13,6 +13,7 @@ const COPY = defineCopy(
     sectionAttention: '需要你',
     sectionRunning: '正在运行',
     sectionRecent: '最近完成',
+    openNeedsYou: '打开「需要你」',
     openLatch: '打开 Latch',
     openSettings: '通知设置…',
     testNotification: '发送测试通知',
@@ -33,6 +34,7 @@ const COPY = defineCopy(
     sectionAttention: 'Needs you',
     sectionRunning: 'Running',
     sectionRecent: 'Recently finished',
+    openNeedsYou: 'Open Needs you',
     openLatch: 'Open Latch',
     openSettings: 'Notification Settings…',
     testNotification: 'Send Test Notification',
@@ -392,23 +394,24 @@ function createTrayController(options) {
 
     /** @type {Array<{ label?: string, enabled?: boolean, type?: string, click?: () => void }>} */
     const template = [{ label: summaryText, enabled: false }]
-    if (topRows.length > 0) {
-      template.push({ type: 'separator' })
-      for (const row of topRows) {
-        template.push({
-          label: rowLabel(row),
-          click: () => {
-            if (row.roomId) {
-              if (row.hostId) options.onOpenRemoteRoom?.(row.hostId, row.roomId)
-              else options.onOpenRoom?.(row.roomId, row.targetId, row.eventId)
-              return
-            }
-            if (row.hostId) options.onOpenRemote?.(row.hostId, row.sessionId)
-            else options.onOpenSession?.(row.sessionId, row.targetId)
-          },
-        })
-      }
+    if (topRows.length > 0 || urgent > 0) template.push({ type: 'separator' })
+    for (const row of topRows) {
+      template.push({
+        label: rowLabel(row),
+        click: () => {
+          if (row.roomId) {
+            if (row.hostId) options.onOpenRemoteRoom?.(row.hostId, row.roomId)
+            else options.onOpenRoom?.(row.roomId, row.targetId, row.eventId)
+            return
+          }
+          if (row.hostId) options.onOpenRemote?.(row.hostId, row.sessionId)
+          else options.onOpenSession?.(row.sessionId, row.targetId)
+        },
+      })
     }
+    // The page counts things no row here stands for (a proposal, a followed result, a step of a project), and a long
+    // list is cut. Two numbers cannot tell whether that is so now, so the page itself is always one press away.
+    if (urgent > 0) template.push({ label: COPY.openNeedsYou, click: () => options.onOpenNeedsYou?.() })
     template.push(
       { type: 'separator' },
       { label: COPY.openLatch, click: () => options.onShowWindow?.() },

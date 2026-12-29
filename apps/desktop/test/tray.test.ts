@@ -199,6 +199,49 @@ describe('macOS menu bar tray controller', () => {
     tray.close()
   })
 
+  it('has a way to 「需要你」 for what it counts and no row stands for', () => {
+    const onOpenNeedsYou = vi.fn()
+    const setContextMenu = vi.fn()
+    const tray = createTrayController({
+      createTray: () => ({ setTitle: vi.fn(), setToolTip: vi.fn(), setContextMenu, destroy: vi.fn() }),
+      buildMenu: (template: unknown) => template,
+      onOpenNeedsYou,
+    })
+    const menu = () => setContextMenu.mock.lastCall![0] as Array<{ label?: string; type?: string; click?: () => void }>
+    const words = () => menu().map(item => item.label ?? item.type)
+    const footer = ['separator', '打开 Latch', '通知设置…', '发送测试通知']
+    tray.start()
+    expect(words()).toEqual(['全部空闲', ...footer])
+    // Proposals and followed results: the page counts them, and nothing here can be a row for them.
+    tray.observe({ key: 'local' }, { tasks: [], approvals: [] })
+    tray.setNeedsYou(2)
+    expect(words()).toEqual(['2 项需要你', 'separator', '打开「需要你」', ...footer])
+    menu()[2]!.click!()
+    expect(onOpenNeedsYou).toHaveBeenCalledOnce()
+    // Beside rows it stands after them, and it goes with the number.
+    tray.observe(
+      { key: 'local' },
+      {
+        tasks: [
+          { id: 'ask', title: 'Deploy', status: 'waiting-approval', updatedAt: '2026-12-01T12:02:00.000Z' },
+          { id: 'run', title: 'Refactor', status: 'running', updatedAt: '2026-12-01T12:01:00.000Z' },
+        ],
+        approvals: [{ id: 'ap', sessionId: 'ask' }],
+      },
+    )
+    expect(words()).toEqual(['2 项需要你 · 1 个运行中', 'separator', '[需要你] Deploy', '[运行中] Refactor', '打开「需要你」', ...footer])
+    // Without a page main counts by itself, and a failure alone is on that page too.
+    tray.setNeedsYou(undefined)
+    tray.observe(
+      { key: 'local' },
+      { tasks: [{ id: 'bad', title: 'Broken', status: 'failed', board: { group: 'attention', reason: 'failed' } }], approvals: [] },
+    )
+    expect(words()).toEqual(['1 个异常待查看', 'separator', '[异常] Broken', '打开「需要你」', ...footer])
+    tray.setNeedsYou(0)
+    expect(words()).not.toContain('打开「需要你」')
+    tray.close()
+  })
+
   it('draws the mark, not the tile, as the menu bar glyph', () => {
     // An 8×8 icon: transparent corner, dark tile, a light shape at (2..5, 3..4) and one accent pixel beside it.
     const size = 8

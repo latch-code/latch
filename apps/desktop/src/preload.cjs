@@ -607,6 +607,8 @@ function destinationOf(value) {
       return matches(value.workspaceId, PROJECT_ID) ? { kind, workspaceId: value.workspaceId } : undefined
     case 'new-agent':
     case 'add-project':
+    // 「需要你」 as it stands: which of its rows is chosen is the page's own.
+    case 'inbox':
       return { kind }
     case 'settings':
       if (['workspaces', 'engines', 'providers'].includes(value.section)) return { kind, section: value.section }

@@ -1610,6 +1610,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   /** Shows a computer, or a session of it, in the window it is shown in. */
   const showComputer = (hostId, taskId, messageId = undefined) => goTo(hostId, sessionPlace(taskId, messageId))
   const showComputerRoom = (hostId, roomId) => goTo(hostId, isRoomId(roomId) ? { destination: { kind: 'room', roomId } } : {})
+  /** 「需要你」 on this Mac's page, which lists what waits on every computer. */
+  const showNeedsYou = () => goTo(localHostId, { destination: { kind: 'inbox' } })
   /** Shows a session in the computer's own window, opening one; this Mac's is the main window. */
   const openComputer = (hostId, taskId, messageId = undefined) =>
     (hostId === localHostId ? goTo : showInOwn)(hostId, sessionPlace(taskId, messageId))
@@ -2464,6 +2466,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     computers,
     showComputer,
     showComputerRoom,
+    showNeedsYou,
     routeHostRequest,
     routeHostFrame,
     load,
@@ -2743,6 +2746,7 @@ async function start() {
       notifications.retractRoom(`h-${hostId}`, roomId)
       void reach?.showComputerRoom(hostId, roomId)
     },
+    onOpenNeedsYou: () => void reach?.showNeedsYou(),
     onShowWindow: () => revealLocalWorkbench(),
     onOpenSettings: () => {
       revealLocalWorkbench()
