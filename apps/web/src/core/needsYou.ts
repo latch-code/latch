@@ -147,16 +147,34 @@ export function needsYouBeside(items: readonly NeedsYouItem[], drawn: ReadonlySe
   })
 }
 
+/** What a listed conversation waits in: itself, or the 待办 it is part of. */
+const waitsIn = (sessions: Groups, id: string) => (sessions.get(id) ?? []).filter(({ kind }) => kind === 'session' || kind === 'work')
+
 /** Which of these conversations wait in the list, and how many things of it they are together. */
 export function needsYouAmong(items: readonly NeedsYouItem[], sessionIds: readonly string[]): { rows: boolean[]; count: number } {
   const { sessions } = indexOf(items)
   const things = new Set<NeedsYouItem>()
   const rows = sessionIds.map(id => {
-    const held = (sessions.get(id) ?? []).filter(({ kind }) => kind === 'session' || kind === 'work')
+    const held = waitsIn(sessions, id)
     for (const item of held) things.add(item)
     return held.length > 0
   })
   return { rows, count: things.size }
+}
+
+/**
+ * The part of the list that has a row under a heading, in the order those rows stand: the 待办 listed as tasks, then what
+ * the listed conversations wait in, each thing once. A room's question or a step of the project has no row there.
+ */
+export function needsYouUnder(
+  items: readonly NeedsYouItem[],
+  { tasks = [], sessions }: { tasks?: readonly string[]; sessions: readonly string[] },
+): NeedsYouItem[] {
+  const found = new Set<NeedsYouItem>()
+  for (const id of tasks) for (const item of items) if (item.kind === 'work' && item.itemId === id) found.add(item)
+  const index = indexOf(items).sessions
+  for (const id of sessions) for (const item of waitsIn(index, id)) found.add(item)
+  return [...found]
 }
 
 /** The row a kept key means now: a computer's directory names a conversation that its own data then places in a 待办. */

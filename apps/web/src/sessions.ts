@@ -171,11 +171,11 @@ export function rowStatus(task: TaskSummary, { unread = false, stopping = false,
 }
 
 /**
- * The state mark on a sidebar row's Harness icon: running work spins, what waits on the person is amber (an approval or
- * a question, results nobody can vouch for), a failure is red, a new answer is a quiet check. Nothing at rest,
- * after a stop, or while the connection is down, where the row's words still say it.
+ * The one mark at a sidebar row's end: a ring while work runs, amber for what waits on the person (an approval, a
+ * question, results nobody can vouch for), red for a failure, ink for an answer not yet read. Nothing at rest, after a
+ * stop, or while the connection is down, where the row's words still say it.
  */
-type RowMark = 'running' | 'waiting' | 'unknown' | 'failed' | 'unread'
+export type RowMark = 'running' | 'waiting' | 'failed' | 'unread'
 export function rowMark(status: RowStatus): RowMark | undefined {
   switch (status.kind) {
     case 'running':
@@ -186,7 +186,7 @@ export function rowMark(status: RowStatus): RowMark | undefined {
     case 'failed':
       return 'failed'
     case 'ended':
-      return status.unknown > 0 ? 'unknown' : status.unread ? 'unread' : undefined
+      return status.unknown > 0 ? 'waiting' : status.unread ? 'unread' : undefined
     case 'unread':
       return 'unread'
     default:

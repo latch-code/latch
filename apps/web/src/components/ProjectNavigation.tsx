@@ -2,34 +2,23 @@ import { LocalProject, ProjectShortcuts } from './ProjectPins.tsx'
 import { memo, useState, useContext, type ReactNode } from 'react'
 import { MessagesSquare, ListChecks, UserRoundCog, FolderGit2, LayoutDashboard, SquarePen } from 'lucide-react'
 import { projectAttention } from '../core/projectNavigation.ts'
+import { needsYouAmong, needsYouUnder } from '../core/needsYou.ts'
+import { itemMark, nextStop, useListedWork, useStageItem } from './dispatched.ts'
 import { SidebarRail, useProjectBranch, useProjectNeeds, type ProjectTree } from './projectTree.ts'
-import type { WorkspaceInfo } from '@latch-code/protocol'
-import {
-  ICON_STROKE,
-  Icon,
-  IconButton,
-  Menu,
-  StatusGlyph,
-  Tooltip,
-  AlertGlyph,
-  CheckGlyph,
-  ChevronRightGlyph,
-  MoreGlyph,
-  EditGlyph,
-  PlusGlyph,
-  WaitingGlyph,
-} from '@latch-code/ui'
+import type { TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
+import { IconButton, Menu, Tooltip, ChevronRightGlyph, MoreGlyph, EditGlyph, PlusGlyph } from '@latch-code/ui'
 import { ProjectIcon, projectName } from '../projects.tsx'
 import { escapeHiddenCharacters, VisibleText } from './VisibleText.tsx'
 import { rowOf } from './overlays.tsx'
-import { defineCopy, plural } from '../core/i18n.ts'
-import { rowMark, type RowStatus } from '../sessions.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { rowMark, type RowMark, type RowStatus } from '../sessions.ts'
+import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useCutText } from './MiddleEllipsis.tsx'
+import { StateMark } from './SessionStatus.tsx'
 import type { ProjectReorder } from './useProjectReorder.ts'
 
 const COPY = defineCopy(
   {
-    jump: (title: string) => `打开需要你的会话「${title}」`,
     newIn: (name: string) => `在 ${name} 中新建会话`,
     newSession: '新会话',
     actions: (name: string) => `${name} 的项目操作`,
@@ -39,13 +28,10 @@ const COPY = defineCopy(
     fold: (name: string) => '折叠或展开 ' + name,
     lead: '项目统筹与记忆…',
     workers: '后台任务',
-    personal: '我的会话',
     draft: '新会话草稿',
     resume: '继续编辑',
     governance: '环境与治理',
     governanceAlert: '环境与治理需要你确认',
-    projectJump: (name: string, count: number) => name + ' · ' + count + ' 项需要你',
-    pending: '需要你',
     roomQuestion: '需要你确认',
     room: '聊天室',
     newRoom: '新建项目聊天室…',
@@ -56,7 +42,6 @@ const COPY = defineCopy(
     separator: ' · ',
   },
   {
-    jump: (title: string) => `Open session that needs you “${title}”`,
     newIn: (name: string) => `New session in ${name}`,
     newSession: 'New session',
     actions: (name: string) => `Project actions for ${name}`,
@@ -66,13 +51,10 @@ const COPY = defineCopy(
     fold: (name: string) => 'Collapse or expand ' + name,
     lead: 'Coordinator and memory…',
     workers: 'Background tasks',
-    personal: 'My sessions',
     draft: 'New session draft',
     resume: 'Resume',
     governance: 'Environment and policies',
     governanceAlert: 'Environment and policies need you',
-    projectJump: (name: string, count: number) => name + ' · ' + plural(count, { one: '{n} needs you', other: '{n} need you' }),
-    pending: 'waiting on you',
     roomQuestion: 'Needs your decision',
     room: 'Room',
     newRoom: 'New project room…',
@@ -87,7 +69,12 @@ const COPY = defineCopy(
 /** What a folded shelf hides, by the mark its rows would carry. */
 export interface FoldSummary {
   /** The one mark drawn: something waits on you or failed, else something runs, else something is new. */
-  mark: 'waiting' | 'failed' | 'running' | 'unread'
+  mark: RowMark
+  /**
+   * The mark where nothing in there is counted: results nobody can vouch for that were looked at stay amber, else what
+   * runs, else what is new, else the red dot of a failure that was opened.
+   */
+  quiet?: RowMark | undefined
   /** Each kind that is there, in that order: 「1 项需要你 · 2 个运行中」. */
   words: string
 }
@@ -96,26 +83,29 @@ export interface FoldSummary {
  * The rows' marks (`rowMark`) gathered for a folded shelf's header. Waiting comes before failed, as the Host orders
  * 需要你 (approvals and questions, unknown results, then failures); results nobody can vouch for count as waiting. With
  * `needsYou` the words say how many things of that list are in there, and only the failures it has let go beside them.
+ * A session's row comes as its status, a task's as its mark.
  */
 export function foldSummary(
-  statuses: readonly RowStatus[],
+  rows: ReadonlyArray<RowStatus | RowMark | undefined>,
   needsYou?: { rows: readonly boolean[]; count: number },
 ): FoldSummary | undefined {
   const drawn = { waiting: 0, failed: 0, running: 0, unread: 0 }
   const counts = { ...drawn }
-  for (const [index, status] of statuses.entries()) {
-    const mark = rowMark(status)
+  for (const [index, row] of rows.entries()) {
+    const mark = typeof row === 'object' ? rowMark(row) : row
     if (mark === undefined) continue
-    const kind = mark === 'unknown' ? 'waiting' : mark
-    drawn[kind] += 1
-    if (!needsYou?.rows[index]) counts[kind] += 1
+    drawn[mark] += 1
+    if (!needsYou?.rows[index]) counts[mark] += 1
   }
   const kinds = ['waiting', 'failed', 'running', 'unread'] as const
   const mark = kinds.find(kind => drawn[kind] > 0)
   if (mark === undefined) return undefined
+  // Amber on a row the list does not hold: results nobody can vouch for, after the person looked at them.
+  const unlisted = counts.waiting > 0
   if (needsYou?.rows.includes(true)) counts.waiting = needsYou.count
   return {
     mark,
+    quiet: unlisted ? 'waiting' : drawn.running ? 'running' : drawn.unread ? 'unread' : mark,
     words: kinds
       .filter(kind => counts[kind] > 0)
       .map(kind => COPY[kind](counts[kind]))
@@ -123,34 +113,53 @@ export function foldSummary(
   }
 }
 
-/** The 12px mark before a folded shelf's count, in the tone of the row mark it stands for. */
-export function FoldMark({ mark }: { mark: FoldSummary['mark'] }) {
-  return (
-    <span className="shelf-mark" data-state={mark} aria-hidden="true">
-      {mark === 'running' ? (
-        <StatusGlyph running state={mark} />
-      ) : (
-        <Icon icon={mark === 'failed' ? AlertGlyph : mark === 'unread' ? CheckGlyph : WaitingGlyph} size={12} />
-      )}
-    </span>
-  )
-}
+/** Whether a fold's marks call for the person; while the connection is down its rows leave that unsaid. */
+export const foldWaits = (hidden: FoldSummary | undefined) => hidden?.mark === 'waiting' || hidden?.mark === 'failed'
 
-interface ShelfJump {
+/** What of a shelf needs the person: how many things of 「需要你」, and the way to the first of them. */
+export interface ShelfWaits {
   count: number
-  title: string
+  /** Every one of them is a failure. */
+  failed: boolean
   open: () => void
 }
 
-function PendingJump({ target, shown }: { target: ShelfJump; shown: FoldSummary }) {
+/**
+ * A shelf's end, on the cell its rows' marks stand in: the number of its rows that need you, a red dot when all of them
+ * failed, else the mark of what a fold hides. The number opens what it counts, so the actions come in beside it; over
+ * any other mark they take its place.
+ */
+export function ShelfEnd({
+  name,
+  waits,
+  mark,
+  count,
+  actions,
+}: {
+  name: string
+  waits?: ShelfWaits | undefined
+  mark?: RowMark | undefined
+  count?: number | undefined
+  actions?: ReactNode
+}) {
+  const words = waits && (waits.failed ? COPY.failed(waits.count) : COPY.waiting(waits.count))
   return (
-    <Tooltip content={COPY.jump(target.title)} describe={false}>
-      <button type="button" className="shelf-jump" aria-label={COPY.jump(target.title)} onClick={target.open}>
-        <FoldMark mark={shown.mark} />
-        <span className="shelf-count">{target.count}</span>
-        <ChevronRightGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-      </button>
-    </Tooltip>
+    <span className="shelf-tail" data-pending={waits ? '' : undefined}>
+      <span className="row-end">
+        {waits ? (
+          <Tooltip side="right" content={words} describe={false}>
+            <button type="button" className="shelf-jump" aria-label={name + COPY.separator + words} onClick={waits.open}>
+              {waits.failed ? <StateMark state="failed" /> : <span className="shelf-number">{formatNumber(waits.count)}</span>}
+            </button>
+          </Tooltip>
+        ) : mark ? (
+          <StateMark state={mark} />
+        ) : (
+          count !== undefined && <span className="shelf-count">{formatNumber(count)}</span>
+        )}
+      </span>
+      {actions && <span className="shelf-actions">{actions}</span>}
+    </span>
   )
 }
 
@@ -158,70 +167,56 @@ export interface ProjectNavigationActions {
   onEditProject?: (id: string) => void
 }
 
-/** Before the sessions of no project: a dot in the box a project's icon takes, so every heading's name starts in one line. */
-export function NoProjectMark() {
-  return <span className="shelf-lead shelf-lead-none" aria-hidden="true" />
-}
-
 /**
- * A shelf's header (20): its name, the chevron that folds it (on hover, or always while folded), and at the right a
- * count or the shelf's actions, which take the count's place on hover. Folded, the count has the mark of what it hides
- * before it, and the name's hover says what that is; a name cut short is said whole there too.
+ * The head of a shelf that is no project. Among the projects (无项目, one computer's sessions) it is drawn as their heads
+ * are, the chevron that folds it standing first; `heading` is the small one over a list (置顶, 需要你), its chevron after
+ * the name. A name cut short is said whole on hover.
  */
 export function ShelfHead({
   label,
   name,
-  lead,
+  heading = false,
   folded,
   onFold,
   count,
-  hidden,
-  jump,
+  mark,
+  words,
+  waits,
   actions,
   className,
   reorder,
 }: {
-  /** The project mark before its name. */
-  lead?: ReactNode
   label: ReactNode
   /** The label as words, for the hover when it is cut short. */
-  name?: string | undefined
+  name: string
+  heading?: boolean
   folded: boolean
   onFold: () => void
   count?: number | undefined
-  /** What the folded rows carry (`foldSummary`); drawn only while folded. */
-  hidden?: FoldSummary | undefined
-  jump?: ShelfJump | undefined
+  /** What the folded rows' marks come to, and the same in words for a screen reader. */
+  mark?: RowMark | undefined
+  words?: string | undefined
+  waits?: ShelfWaits | undefined
   actions?: ReactNode
   className?: string
   reorder?: ProjectReorder
 }) {
   const [labelRef, cut] = useCutText<HTMLSpanElement>(name)
-  const shown = folded ? hidden : undefined
-  const target = shown && jump && (shown.mark === 'waiting' || shown.mark === 'failed') ? jump : undefined
-  const hint = [cut && name, shown?.words].filter(Boolean).join(COPY.separator)
+  const chevron = <ChevronRightGlyph className="shelf-chevron" size={heading ? 12 : 14} aria-hidden="true" />
   return (
-    <div className={className ? `shelf-head ${className}` : 'shelf-head'} data-folded={folded ? '' : undefined}>
-      <Tooltip content={hint || undefined}>
-        <button type="button" className="shelf-toggle" aria-expanded={!folded} onClick={onFold} {...reorder}>
-          {lead}
+    <div
+      className={['shelf-head', heading ? 'shelf-heading' : 'shelf-row', className].filter(Boolean).join(' ')}
+      data-folded={folded ? '' : undefined}>
+      <Tooltip side="right" content={cut ? name : undefined} describe={false}>
+        <button type="button" className="shelf-toggle" aria-expanded={!folded} aria-description={words} onClick={onFold} {...reorder}>
+          {!heading && (reorder ? <span className="project-grip">{chevron}</span> : chevron)}
           <span ref={labelRef} className="shelf-label">
             {label}
           </span>
-          <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+          {heading && chevron}
         </button>
       </Tooltip>
-      <span className="shelf-tail" data-pending={target ? '' : undefined}>
-        {target && shown ? (
-          <PendingJump target={target} shown={shown} />
-        ) : (
-          <>
-            {shown && count !== undefined && <FoldMark mark={shown.mark} />}
-            {count !== undefined && <span className="shelf-count">{count}</span>}
-          </>
-        )}
-        {actions && <span className="shelf-actions">{actions}</span>}
-      </span>
+      <ShelfEnd name={name} waits={waits} mark={mark} count={count} actions={actions} />
     </div>
   )
 }
@@ -232,60 +227,130 @@ interface HeadingProps extends ProjectNavigationActions {
   folded?: boolean
   /** Absent on a phone, where shelves do not fold. */
   onFold?: () => void
-  count?: number
-  hidden?: FoldSummary | undefined
-  jump?: ShelfJump | undefined
+  /** The sessions under it, for the number at its end. */
+  sessions?: readonly TaskSummary[]
+  /** What the rows of those sessions say while the project is folded. */
+  statuses?: readonly RowStatus[] | undefined
+  /** The connection is down: nothing live is said of what is in there. */
+  frozen?: boolean
+  /** The open session: the number then leads on to the next row that waits. */
+  selectedId?: string | null
+  onSelect?: (id: string) => void
   onNewIn?: ((id: string) => void) | undefined
   reorder?: ProjectReorder
 }
 
-export function ProjectGroupHeading(props: HeadingProps) {
+type ProjectRows = Required<Pick<HeadingProps, 'folded' | 'sessions' | 'frozen'>>
+  & Pick<HeadingProps, 'statuses' | 'selectedId'> & { id: string }
+
+const NO_SESSIONS: readonly TaskSummary[] = []
+
+/**
+ * What a project's end says needs the person: its part of 「需要你」, all of it, as 需要你 and its own page count it. Where
+ * every thing of it has a row under the project the number leads to those rows, one after the other; a room's question
+ * or a step of the project has none, and is reached first.
+ */
+function useProjectWaits({ id, folded, sessions, statuses, frozen, selectedId }: ProjectRows) {
+  const rail = useContext(SidebarRail)
+  const { tree, row } = useProjectBranch(id)
+  const needsYou = useProjectNeeds(id)
+  const listed = useListedWork(rail ? id : undefined)
+  const stageItem = useStageItem()
+  const rows = { tasks: listed.map(item => item.id), sessions: sessions.map(task => task.id) }
+  const under = needsYouUnder(needsYou, rows)
+  const hidden = folded
+    ? foldSummary(
+        [...listed.map(item => (frozen ? undefined : itemMark(item))), ...(statuses ?? [])],
+        frozen
+          ? undefined
+          : {
+              rows: [...rows.tasks.map(task => under.some(item => item.itemId === task)), ...needsYouAmong(needsYou, rows.sessions).rows],
+              count: under.length,
+            },
+      )
+    : undefined
+  const { total, governance, roomId, itemId } = projectAttention(row, needsYou)
+  // A classic list or a drawer, open, has rows under the project for its rooms and its governance: they say who waits.
+  const said = !rail && !folded && !!(row?.coordinator?.coordinator || governance || roomId || itemId)
+  // The rows hold all of it, or there is no page that shows the rest.
+  const toRow = !tree || id === 'default' || (under.length >= total && (!folded || foldWaits(hidden)))
+  return {
+    hidden,
+    inside: listed.some(item => item.id === stageItem),
+    count: said ? 0 : total,
+    failed: needsYou.every(item => item.notification.kind === 'failed'),
+    next: toRow ? nextStop(under, rows, { itemId: stageItem, sessionId: selectedId }) : undefined,
+    governance,
+    roomId,
+    itemId,
+  }
+}
+
+export function ProjectGroupHeading({
+  sessions = NO_SESSIONS,
+  statuses,
+  frozen = false,
+  selectedId,
+  onSelect,
+  pinnedProject = false,
+  ...props
+}: HeadingProps) {
+  const id = props.project.id
+  const folded = props.folded === true
+  const rail = useContext(SidebarRail)
   const active = useContext(LocalProject)
-  const { tree, row } = useProjectBranch(props.project.id)
-  const needsYou = useProjectNeeds(props.project.id)
-  const attention = projectAttention(row, needsYou)
-  // A single project can change the whole tree. Only its own heading needs to redraw its menu and badge.
+  const { tree, row } = useProjectBranch(id)
+  const waits = useProjectWaits({ id, folded, sessions, statuses, frozen, selectedId })
+  const { hidden, count, failed, next } = waits
+  const visit = useStableCallback(() => {
+    // In the rail a task has a row of its own, and the number walks the rows; elsewhere its page is the way to it.
+    const item = rail && next ? undefined : waits.itemId
+    if (waits.governance) tree?.open(id, undefined, 'governance')
+    else if (waits.roomId) tree?.room(waits.roomId)
+    else if (item) tree?.open(id, item)
+    else if (next && 'itemId' in next) tree?.open(id, next.itemId)
+    else if (next) onSelect?.(next.sessionId)
+    else tree?.open(id)
+  })
+  // Its open task or its governance page is the current row while it shows; a project's own row is not another one.
+  const inside = tree?.governance === id || waits.inside
+  const selected = !tree?.offStage && active === id && (folded ? inside || !pinnedProject : !inside && !pinnedProject)
+  // A single project can change the whole tree. Only its own heading needs to redraw its menu and mark.
   return (
     <ProjectHeading
       {...props}
-      selected={!tree?.offStage && active === props.project.id && !props.pinnedProject && (!!props.folded || tree?.governance !== active)}
+      selected={selected}
       openProject={tree?.open}
       createRoom={tree?.createRoom}
       settings={tree?.settings ?? false}
       coordinator={row?.coordinator?.coordinator?.name}
-      attention={attention.total}
-      pendingRoom={attention.roomId}
-      pendingItem={attention.itemId}
-      governance={attention.governance}
-      openRoom={tree?.room}
-      allFailed={needsYou.length > 0 && needsYou.every(item => item.notification.kind === 'failed')}
-      running={!!row?.running}
+      count={count}
+      failed={failed}
+      visit={visit}
+      quiet={!rail && folded && row?.running ? 'running' : hidden?.quiet}
+      words={hidden?.words}
     />
   )
 }
 
-interface ProjectHeadingProps extends HeadingProps {
+interface ProjectHeadingProps extends Omit<HeadingProps, 'sessions' | 'statuses' | 'frozen' | 'selectedId' | 'onSelect' | 'pinnedProject'> {
   selected: boolean
   openProject: ProjectTree['open'] | undefined
   createRoom: ProjectTree['createRoom']
   settings: ProjectTree['settings']
   coordinator: string | undefined
-  attention: number
-  pendingRoom: string | undefined
-  pendingItem: string | undefined
-  governance: boolean
-  openRoom: ProjectTree['room'] | undefined
-  allFailed: boolean
-  running: boolean
+  count: number
+  failed: boolean
+  visit: () => void
+  quiet: RowMark | undefined
+  /** What the folded rows' marks say, for a screen reader. */
+  words: string | undefined
 }
 
 const ProjectHeading = memo(function ProjectHeading({
   project,
   folded = false,
   onFold,
-  count,
-  hidden,
-  jump,
   onNewIn,
   onEditProject,
   reorder,
@@ -294,34 +359,19 @@ const ProjectHeading = memo(function ProjectHeading({
   createRoom,
   settings,
   coordinator,
-  attention,
-  pendingRoom,
-  pendingItem,
-  governance,
-  openRoom,
-  allFailed,
-  running,
+  count,
+  failed,
+  visit,
+  quiet,
+  words,
 }: ProjectHeadingProps) {
-  const rail = useContext(SidebarRail)
   const rawName = projectName(project)
   const name = escapeHiddenCharacters(rawName)
   const lead = coordinator && escapeHiddenCharacters(coordinator)
-  const pending = folded && hidden && (hidden.mark === 'waiting' || hidden.mark === 'failed') ? jump : undefined
   const open = openProject && project.id !== 'default' ? () => openProject(project.id) : undefined
-  const checkpoint = !!(
-    (rail || folded)
-    && open
-    && attention
-    && (!pending || pendingRoom || pendingItem || governance || attention > pending.count)
-  )
-  const visitPending = () => {
-    if (governance) openProject?.(project.id, undefined, 'governance')
-    else if (pendingRoom) openRoom?.(pendingRoom)
-    else if (pendingItem) openProject?.(project.id, pendingItem)
-    else open?.()
-  }
+  const waits = count ? { count, failed, open: visit } : undefined
   const [labelRef, cut] = useCutText<HTMLSpanElement>(onFold && open ? name : undefined)
-  const hint = cut || lead || hidden?.words ? [name, lead, hidden?.words].filter(Boolean).join(COPY.separator) : undefined
+  const hint = cut ? [name, lead].filter(Boolean).join(COPY.separator) : undefined
   const links = useContext(ProjectShortcuts)
   const toggle = open && links?.toggle(links.home, 'project', project.id)
   const icon = <ProjectIcon project={project} size={14} className="shelf-lead" />
@@ -332,7 +382,7 @@ const ProjectHeading = memo(function ProjectHeading({
       {(onEditProject || (open && (start || toggle || createRoom || settings))) && (
         <Menu
           label={COPY.actions(name)}
-          align="end"
+          align={onFold ? 'start' : 'end'}
           context={rowOf('.shelf-head')}
           trigger={props => <IconButton {...props} size="xs" label={COPY.actions(name)} icon={MoreGlyph} />}
           sections={() => [
@@ -364,60 +414,42 @@ const ProjectHeading = memo(function ProjectHeading({
           className="shelf-head project-group-heading project-destination"
           data-folded={folded ? '' : undefined}
           data-active={selected ? '' : undefined}>
-          <button type="button" className="project-fold" aria-expanded={!folded} aria-label={COPY.fold(name)} onClick={onFold}>
-            <ChevronRightGlyph className="project-fold-icon" size={12} aria-hidden="true" />
+          {/* The chevron is also where a finger lifts the project; the name beside it stays free to scroll the list. */}
+          <button
+            type="button"
+            className="project-fold project-grip"
+            aria-expanded={!folded}
+            aria-label={COPY.fold(name)}
+            onClick={onFold}
+            onPointerDown={reorder?.onPointerDown}
+            onClickCapture={reorder?.onClickCapture}>
+            <ChevronRightGlyph className="project-fold-icon" size={14} aria-hidden="true" />
           </button>
-          <Tooltip content={hint}>
+          <Tooltip side="right" content={hint} describe={false}>
             <button
               type="button"
               className="shelf-toggle project-open"
               aria-current={selected ? 'page' : undefined}
               aria-label={COPY.open(name)}
-              aria-description={lead}
+              aria-description={[lead, words].filter(Boolean).join(COPY.separator) || undefined}
               onClick={open}
               {...reorder}>
-              <span className="project-grip">{icon}</span>
               <span ref={labelRef} className="shelf-label">
                 <VisibleText text={rawName} />
               </span>
             </button>
           </Tooltip>
-          <span className="shelf-tail" data-pending={pending || checkpoint ? '' : undefined}>
-            {checkpoint ? (
-              <button
-                type="button"
-                className="shelf-jump project-jump"
-                aria-label={COPY.projectJump(name, attention)}
-                onClick={visitPending}>
-                <span>{attention}</span>
-                {(!rail || folded) && <span>{COPY.pending}</span>}
-              </button>
-            ) : pending && hidden ? (
-              <PendingJump target={pending} shown={hidden} />
-            ) : attention && (folded || !(coordinator || governance || pendingRoom || pendingItem)) ? (
-              <span className="project-attention" aria-label={COPY.waiting(attention)}>
-                <FoldMark mark={allFailed ? 'failed' : 'waiting'} />
-                {attention}
-              </span>
-            ) : running ? (
-              <FoldMark mark="running" />
-            ) : folded && hidden ? (
-              <FoldMark mark={hidden.mark} />
-            ) : null}
-            {folded && count !== undefined && !pending && !attention && <span className="shelf-count">{count}</span>}
-            <span className="shelf-actions">{actions}</span>
-          </span>
+          <ShelfEnd name={name} waits={waits} mark={quiet} actions={actions} />
         </div>
       ) : onFold ? (
         <ShelfHead
           className="project-group-heading"
           reorder={reorder}
-          lead={reorder ? <span className="project-grip">{icon}</span> : icon}
           folded={folded}
           onFold={onFold}
-          count={folded ? count : undefined}
-          hidden={hidden}
-          jump={jump}
+          waits={waits}
+          mark={quiet}
+          words={words}
           actions={actions}
           name={name}
           label={<VisibleText text={rawName} />}
@@ -474,7 +506,7 @@ function ProjectRooms({ id }: { id: string }) {
           {room.decision ? (
             <small className="project-waiting">{COPY.roomQuestion}</small>
           ) : (
-            room.attention && <FoldMark mark={room.attention.kind === 'failed' ? 'failed' : 'waiting'} />
+            room.attention && <StateMark state={room.attention.kind === 'failed' ? 'failed' : 'waiting'} />
           )}
         </button>
       ))}
@@ -494,15 +526,7 @@ export function ParkedProjectDraft({ id }: { id: string }) {
 }
 
 /** Keep a quiet project compact. Surface project actions above personal sessions while it is active or shared. */
-export function ProjectFacets({
-  id,
-  hasSessions,
-  onNewIn,
-}: {
-  id: string
-  hasSessions: boolean
-  onNewIn: ((id: string) => void) | undefined
-}) {
+export function ProjectFacets({ id, onNewIn }: { id: string; onNewIn: ((id: string) => void) | undefined }) {
   const { tree, row } = useProjectBranch(id)
   const active = useContext(LocalProject)
   const rail = useContext(SidebarRail)
@@ -518,11 +542,8 @@ export function ProjectFacets({
     || row?.work.length
     || row?.rooms.length
   )
-  // The dispatched shelf sits right above. Name the sessions only when there are two groups to tell apart.
-  const caption = rail && (hasSessions || drafting || resume) && !!row?.work.length
   const showWorkspace = !rail && (hasTeam || active === id)
-  if (rail && !caption && !drafting && !resume) return null
-  if (!showWorkspace && !drafting && !resume && !rail) return null
+  if (!showWorkspace && !drafting && !resume) return null
   return (
     <div className="project-facets">
       {showWorkspace && (
@@ -553,7 +574,6 @@ export function ProjectFacets({
           )}
         </>
       )}
-      {caption && <div className="project-section-caption">{COPY.personal}</div>}
       {resume && <ParkedProjectDraft id={id} />}
       {drafting && onNewIn && (
         <button
@@ -590,9 +610,9 @@ export function ProjectChildren({ id, withRooms = true }: { id: string; withRoom
               {COPY.workers} · {row.work.length}
             </span>
             {pending ? (
-              <FoldMark mark={pending.board.reason === 'failed' ? 'failed' : 'waiting'} />
+              <StateMark state={pending.board.reason === 'failed' ? 'failed' : 'waiting'} />
             ) : running ? (
-              <FoldMark mark="running" />
+              <StateMark state="running" />
             ) : null}
             <ChevronRightGlyph className="project-fold-icon" size={12} aria-hidden="true" />
           </button>
@@ -603,9 +623,9 @@ export function ProjectChildren({ id, withRooms = true }: { id: string; withRoom
                   <VisibleText text={item.title} />
                 </span>
                 {item.board.group === 'attention' ? (
-                  <FoldMark mark={item.board.reason === 'failed' ? 'failed' : 'waiting'} />
+                  <StateMark state={item.board.reason === 'failed' ? 'failed' : 'waiting'} />
                 ) : item.board.group === 'running' ? (
-                  <FoldMark mark="running" />
+                  <StateMark state="running" />
                 ) : null}
               </button>
             ))}

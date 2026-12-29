@@ -4,8 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { ComputerChip, LocalComputerBar, OtherComputersSessions, OtherComputersWaiting } from '../src/components/Computers.tsx'
+import { NeedsYouContext } from '../src/components/projectTree.ts'
 import { useProjectReorder, type ProjectReorder } from '../src/components/useProjectReorder.ts'
 import { cutRemoteSessions, orderComputerLists, otherComputerLists, otherWaiting, REMOTE_SHELF_LIMIT } from '../src/core/computers.ts'
+import type { NeedsYouItem } from '../src/core/needsYou.ts'
 import { useOpenedMark } from '../src/core/attend.ts'
 import type { ComputerResult, ComputersView, LatchShell, SshToolEvent } from '../src/core/shell.ts'
 import { useSshPanels } from '../src/shell/useSshPanels.tsx'
@@ -470,6 +472,7 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
             updatedAt: '2026-12-18T00:01:00.000Z',
           },
         ],
+        projects: [{ id: 'p1', name: '后端服务', waiting: 1 }],
       },
     ],
   }
@@ -536,12 +539,13 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
     act(() => remoteSelect.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
     expect(open).toHaveBeenCalledExactlyOnceWith(remoteId)
 
-    // Level 2: remote projects are collapsible shelves with folder glyph and nested Level-3 session glyphs.
+    // Level 2: remote projects are collapsible shelves led by their fold, with nested Level-3 sessions.
     const projectNode = remoteSection.querySelector<HTMLElement>('[data-other-project="p1"]')!
-    expect(projectNode.querySelector('.other-project-icon')).toBeTruthy()
-    // Drawn as this Mac's rows: the Harness's icon with the state on its corner, said in words to a screen reader.
-    expect(projectNode.querySelector('.session-row-glyph[data-tone="waiting"] .session-row-state')).toBeTruthy()
-    expect(projectNode.querySelector('.session-row-glyph img')).toBeTruthy()
+    expect(projectNode.querySelector('.shelf-head svg')!.classList).toContain('shelf-chevron')
+    // Drawn as this Mac's rows: the Harness's icon, the state at the row's end, and both in words to a screen reader.
+    expect(projectNode.querySelector('.session-tail .row-end .state-mark[data-state="waiting"]')).toBeTruthy()
+    expect(projectNode.querySelector('.shelf-number')!.textContent).toBe('1')
+    expect(projectNode.querySelector('.session-line img')).toBeTruthy()
     expect(projectNode.querySelector('[data-other-task="task-1"] .sr-only')!.textContent).toContain('需要你')
     act(() => projectNode.querySelector<HTMLButtonElement>('.other-project-toggle')!.click())
     expect(onFold).toHaveBeenLastCalledWith(`computer:${remoteId}:project:p1`)
@@ -567,6 +571,82 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
     delete window.latchShell
     vi.unstubAllGlobals()
   }
+})
+
+it('says of a folded project elsewhere what 「需要你」 holds of its sessions, and rings only while something runs', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  window.latchShell = {
+    kind: 'electron',
+    devMode: true,
+    platform: 'darwin',
+    computers: { list: async () => ({ computers: [] }), subscribe: () => () => {}, open: async () => ({ ok: true }) as const },
+  }
+  const remoteId = 'mac-list'
+  const row = (taskId: string, status: 'waiting' | 'failed' | 'running') => ({
+    taskId,
+    title: taskId,
+    status,
+    updatedAt: '2026-12-18T00:00:00.000Z',
+    project: { id: 'p1', name: 'api' },
+  })
+  const key = JSON.stringify([remoteId, 'work', 'job'])
+  const job = {
+    key,
+    hostId: remoteId,
+    kind: 'work',
+    itemId: 'job',
+    spaces: ['code'],
+    projects: ['p1'],
+    agents: [],
+    sessions: ['one', 'two'],
+    requests: 1,
+    notification: { kind: 'failed' },
+    notices: [],
+  } as unknown as NeedsYouItem
+  const draw = (sessions: ReturnType<typeof row>[], all: NeedsYouItem[]) => {
+    const view = {
+      computers: [{ hostId: remoteId, name: 'mini', local: false, state: 'online', sessions, projects: [{ id: 'p1', name: 'api' }] }],
+    } as unknown as ComputersView
+    const box = document.createElement('div')
+    const root = createRoot(box)
+    act(() =>
+      root.render(
+        createElement(
+          NeedsYouContext.Provider,
+          { value: { all, here: [] } },
+          createElement(OtherComputersSessions, {
+            lists: otherComputerLists(view, 'here', all, new Set([remoteId])),
+            now: 0,
+            folded: new Set([`computer:${remoteId}:project:p1`]),
+            onFold: () => {},
+            layout: 'project',
+          }),
+        ),
+      ),
+    )
+    const head = box.querySelector('[data-other-project="p1"] .shelf-head')!
+    const said = {
+      words: head.querySelector('.shelf-toggle')!.getAttribute('aria-description'),
+      jump: head.querySelector('.shelf-jump')?.getAttribute('aria-label'),
+      mark: head.querySelector<HTMLElement>('.row-end .state-mark')?.dataset.state,
+    }
+    act(() => root.unmount())
+    return said
+  }
+  // Two failed conversations of one 待办 are one thing; the third failure has left the list.
+  expect(draw([row('one', 'failed'), row('two', 'failed'), row('old', 'failed')], [job])).toEqual({
+    words: '1 项需要你 · 1 个失败',
+    jump: 'api · 1 个失败',
+    mark: 'failed',
+  })
+  expect(draw([row('old', 'failed'), row('busy', 'running')], [])).toEqual({
+    words: '1 个失败 · 1 个运行中',
+    jump: undefined,
+    mark: 'running',
+  })
+  expect(draw([row('old', 'failed')], []).mark).toBe('failed')
+  delete window.latchShell
+  vi.unstubAllGlobals()
 })
 
 function OpenedMark({ summary }: { summary: TaskSummary }) {
@@ -700,14 +780,14 @@ it('orders remote computers and remote projects locally while keeping 无项目 
     render(new Set([`computer:${remoteId}`]))
     expect(container.querySelector(`[data-other-computer="${remoteId}"] [data-other-project]`)).toBeNull()
 
-    // Unfolded: project p1 cuts at 5 rows and mounts extra rows lazily behind 展开显示 with waiting FoldMark.
+    // Unfolded: project p1 cuts at 5 rows and mounts extra rows lazily behind 展开显示 with a waiting mark.
     render(new Set())
     const p1Node = container.querySelector<HTMLElement>(`[data-other-computer="${remoteId}"] [data-other-project="p1"]`)!
     expect(p1Node.querySelectorAll('[data-other-task]')).toHaveLength(REMOTE_SHELF_LIMIT)
     expect(p1Node.querySelector('[data-other-task="t-6"]')).toBeNull()
     const moreButton = p1Node.querySelector<HTMLButtonElement>('.other-session-more')!
     expect(moreButton.textContent).toContain('展开显示')
-    expect(moreButton.querySelector('.shelf-mark[data-state="waiting"]')).toBeTruthy()
+    expect(moreButton.querySelector('.state-mark[data-state="waiting"]')).toBeTruthy()
     act(() => moreButton.click())
     expect(onFold).toHaveBeenLastCalledWith(`more:computer:${remoteId}:project:p1`)
 
@@ -733,7 +813,7 @@ it('orders remote computers and remote projects locally while keeping 无项目 
     const firstProjectToggle = container.querySelector<HTMLButtonElement>(
       `[data-other-computer="${remoteId}"] [data-other-project="p2"] .other-project-toggle`,
     )!
-    expect(firstProjectToggle.querySelector('.project-grip')).toBeTruthy()
+    expect(firstProjectToggle.parentElement!.querySelector('.project-grip')).toBeTruthy()
     act(() => {
       firstProjectToggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))
     })

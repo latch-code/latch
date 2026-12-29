@@ -144,7 +144,7 @@ it('starts a session in a new worktree from the draft, keeps showing it, and say
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${task.id}`)).summary.status, { timeout: 30_000 }).toBe('idle')
     const label = `工作树 · ${task.worktree!.branch}`
     expect(await page.locator('.topbar-crumb-worktree').textContent()).toBe(label)
-    expect(await page.locator('.session-worktree').first().getAttribute('aria-label')).toBe(label)
+    expect(await page.locator('.session-item .sr-only').first().textContent()).toContain('，' + label)
     // A session's input has no status line: the title row above is the one place that says the worktree.
     expect(await page.locator('main.workspace .composer-status [data-seg="branch"]').count()).toBe(0)
     // The count is the label; that Git LFS files stay pointers and what to run is its tooltip.

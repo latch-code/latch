@@ -1073,12 +1073,11 @@ describe('visual capture of the real product', () => {
     'captures every surface at $name width and keeps its controls reachable',
     async viewport => {
       const target = page(viewport)
-      // The desktop shows unread on the Harness glyph. The trailing status slot is hidden by the
-      // workbench stylesheet. Check the visible mark and the accessible state on the same row.
+      // The desktop shows unread as a dot at the row's end. Check it and the accessible state on the same row.
       let readMarks = 0
       for (const seen of Object.values(sessions).filter(id => id !== sessions.unread)) {
         const row = target.locator(`#session-navigation [data-task-id="${seen}"]`)
-        const mark = row.locator('.session-row-state[data-state="unread"]')
+        const mark = target.locator(`#session-navigation .session-item:has([data-task-id="${seen}"]) .state-mark[data-state="unread"]`)
         const wasUnread = viewport.name === 'desktop' && (await mark.isVisible())
         if (wasUnread) expect(await row.locator('.sr-only').textContent()).toContain('有新内容')
         await openSession(target, viewport, seen)
@@ -1283,7 +1282,12 @@ describe('visual capture of the real product', () => {
       expect(await target.locator('.status-line, .status-clock').count()).toBe(0)
       expect(await target.locator('.run-bar-collapse[data-state="open"]').count()).toBe(0)
       if (sidebar)
-        expect(await sidebar.locator(`[data-task-id="${sessions.running}"] .ui-spinner`).filter({ visible: true }).count()).toBe(1)
+        expect(
+          await sidebar
+            .locator(`.session-item:has([data-task-id="${sessions.running}"]) .state-mark .ui-spinner`)
+            .filter({ visible: true })
+            .count(),
+        ).toBe(1)
       await settleMotion(target)
       await recorder.capture(target, viewport, 'session-running', 'tool running')
       if (sidebar) await recorder.capture(target, viewport, 'sidebar-running', 'running session selected', sidebar)
@@ -1351,20 +1355,23 @@ describe('visual capture of the real product', () => {
       await openSession(target, viewport, sessions.done)
       await shows(target, /建议再补一条/)
       if (sidebar) {
-        // The project tree uses a complete glyph instead of clipping status words; its accessible name retains the state.
+        // The project tree draws one mark at a row's end instead of status words; its accessible name retains the state.
         const row = (id: string) => sidebar.locator(`[data-task-id="${id}"]`)
-        await row(sessions.running).locator('.session-row-glyph[data-tone="running"] .ui-spinner').waitFor()
+        const mark = (id: string) => sidebar.locator(`.session-item:has([data-task-id="${id}"]) .state-mark`)
+        await sidebar
+          .locator(`.session-item:has([data-task-id="${sessions.running}"]) .state-mark[data-state="running"] .ui-spinner`)
+          .waitFor()
         for (const id of [sessions.r1, sessions.r2, sessions.hidden, sessions.advisory]) {
-          await row(id).locator('.session-row-glyph[data-tone="waiting"]').waitFor()
+          await expect.poll(() => mark(id).getAttribute('data-state')).toBe('waiting')
           expect(await row(id).locator('.sr-only').textContent()).toContain('需要你')
         }
-        await row(sessions.failed).locator('.session-row-glyph[data-tone="failed"]').waitFor()
+        await expect.poll(() => mark(sessions.failed).getAttribute('data-state')).toBe('failed')
         expect(await row(sessions.failed).locator('.sr-only').textContent()).toContain('失败')
         expect(await row(sessions.cancelled).locator('.sr-only').textContent()).toContain('已停止')
-        await row(sessions.unread).locator('.session-row-glyph[data-tone="neutral"]').waitFor()
+        await expect.poll(() => mark(sessions.unread).getAttribute('data-state')).toBe('unread')
         expect(await row(sessions.unread).locator('..').getAttribute('class')).toContain('is-unread')
         expect(await row(sessions.unread).locator('.sr-only').textContent()).toContain('有新内容')
-        await row(sessions.plan).locator('.session-row-glyph[data-tone="neutral"]').waitFor()
+        expect(await mark(sessions.plan).count()).toBe(0)
         // Opening a lower row can push the shelf header past the list's padding. Its sticky
         // background then covers the rows underneath. At rest it must be transparent again.
         const list = sidebar.locator('nav.session-list:visible')
@@ -1774,8 +1781,10 @@ describe('visual capture of the real product', () => {
         await home(target)
         const drawer = await openDrawer(target)
         for (const name of ['新建会话', '关闭会话列表']) await reachable(drawer.getByRole('button', { name, exact: true }))
-        // The tablet's sliding project tree uses the same complete state glyphs as the desktop.
-        await drawer.locator(`[data-task-id="${sessions.running}"] .session-row-glyph[data-tone="running"] .ui-spinner`).waitFor()
+        // The tablet's sliding project tree uses the same marks as the desktop.
+        await drawer
+          .locator(`.session-item:has([data-task-id="${sessions.running}"]) .state-mark[data-state="running"] .ui-spinner`)
+          .waitFor()
         await noHorizontalOverflow(target, drawer)
         await settleMotion(target)
         await recorder.capture(target, viewport, 'navigation', 'session list drawer')
@@ -1862,18 +1871,18 @@ describe('visual capture of the real product', () => {
         await recorder.capture(target, viewport, 'sidebar-group-hover', "a project group's head under the pointer, with its +", sidebar)
         await release()
 
-        // A pinned session appears in the 置顶 shelf above 项目 and leads its own project shelf, marked with the pin.
+        // A pinned session appears in the 置顶 shelf above 项目 and leads its own project shelf, where it looks like the others.
         await local.json(`tasks/${sessions.plan}`, { method: 'PATCH', body: { pinned: true } })
         const pinnedShelf = sidebar.locator('.session-group[data-shelf="pinned"]')
         await pinnedShelf.locator(`[data-task-id="${sessions.plan}"]`).waitFor()
-        const pinnedRow = sidebar.locator(`.session-item:has([data-task-id="${sessions.plan}"]) .session-pin`)
-        await pinnedRow.waitFor()
+        const listed = sidebar.locator(`.session-group:not([data-shelf="pinned"]) .session-item [data-task-id="${sessions.plan}"]`)
+        await listed.waitFor()
         await expect.poll(() => sidebar.locator('[data-leaving]').count()).toBe(0)
         await settleMotion(target)
         await recorder.capture(target, viewport, 'sidebar-pinned', 'a pinned session in 置顶 and at the head of its shelf', sidebar)
         await local.json(`tasks/${sessions.plan}`, { method: 'PATCH', body: { pinned: false } })
         await pinnedShelf.waitFor({ state: 'detached' })
-        await pinnedRow.waitFor({ state: 'detached' })
+        await listed.waitFor()
         await expect.poll(() => sidebar.locator('[data-leaving]').count()).toBe(0)
 
         // Shut: the list disappears, the rail stays interactive and the top bar can restore the list.

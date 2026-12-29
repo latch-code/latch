@@ -273,7 +273,8 @@ describe('plugin pages in their opaque frame', () => {
     // Back to Code: the session the page started says where it came from, and the shell kept its place.
     await page.locator('.apps-nav-top').getByRole('radio', { name: 'Code', exact: true }).click()
     const started = page.locator(`[data-task-id="${sessionId}"]`)
-    await expect.poll(() => started.locator('.session-from').textContent()).toBe(`· 来自 ${TITLE}`)
+    // The row keeps one line: where it came from is in its hover and in the words a screen reader reads.
+    await expect.poll(() => started.locator('.sr-only').first().textContent()).toContain(`来自 ${TITLE}`)
     await started.click()
     await expect.poll(() => page.locator('.topbar .topbar-handoff').textContent()).toBe(`来自 ${TITLE}`)
   })

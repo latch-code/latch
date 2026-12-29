@@ -141,7 +141,7 @@ describe('the wide window’s session list', () => {
     expect(host!.querySelector('[data-space-primary]')?.hasAttribute('aria-pressed')).toBe(false)
     const fold = host!.querySelector<HTMLButtonElement>('.project-fold')!
     await press(fold)
-    await press(host!.querySelector<HTMLButtonElement>('.project-jump')!)
+    await press(host!.querySelector<HTMLButtonElement>('.shelf-jump')!)
     expect(visits).toEqual([['agent', 'proposal:p1']])
     expect(fold.getAttribute('aria-expanded')).toBe('false')
   })
@@ -158,8 +158,8 @@ describe('the wide window’s session list', () => {
     const toggle = shelf.querySelector<HTMLButtonElement>('.shelf-toggle')!
     await press(toggle)
     const jump = shelf.querySelector<HTMLButtonElement>('.shelf-jump')!
-    expect(jump.getAttribute('aria-label')).toContain('会话 3')
-    expect(jump.querySelector('.shelf-count')?.textContent).toBe('2')
+    expect(jump.getAttribute('aria-label')).toContain('2 项需要你')
+    expect(jump.querySelector('.shelf-number')?.textContent).toBe('2')
     await press(jump)
     expect(picks).toEqual(['s3'])
     expect(toggle.getAttribute('aria-expanded')).toBe('false')

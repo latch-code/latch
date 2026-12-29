@@ -115,10 +115,7 @@
 .v3-frame > .sidebar .shelf-head.project-destination[data-active] {
   background: linear-gradient(var(--selected) 0 0), var(--sidebar);
 }
-/* Computers are told apart by space, their own heading and an indent. The one guide belongs to the project inside. */
-.v3-frame > .sidebar .device-body {
-  border-left-color: transparent;
-}
+/* Computers are told apart by space, their own heading and an indent. */
 .v3-frame > .sidebar :is(.device-section + .device-section, .session-group + .sidebar-devices-head) {
   margin-top: var(--sp-16);
   padding-top: 0;
@@ -178,21 +175,6 @@
 .v3-frame .titlebar[data-shut] .titlebar-lead > .brand-mark {
   position: absolute;
   inset-inline-start: var(--sp-12);
-}
-/* Leave the three row actions reachable after deducting the 50px rail without covering the middle of the title. */
-@media (hover: hover) and (pointer: fine) {
-  .v3-frame .session-actions {
-    gap: 2px;
-    margin-inline-end: var(--sp-4);
-  }
-  .v3-frame .session-actions > .ui-icon-button {
-    --icon-button-size: 20px;
-  }
-  @container session-row (min-width: 164px) {
-    .v3-frame .session-item:not(:has(.team-fold)) .session-item-more {
-      display: inline-flex;
-    }
-  }
 }
 .v3-frame:not([data-view='board']) .titlebar-view-slot {
   display: none;

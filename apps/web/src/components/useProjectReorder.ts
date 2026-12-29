@@ -96,7 +96,7 @@ export function useSidebarReorder({
       const button: HTMLButtonElement = event.currentTarget
       const { pointerId, clientX: startX, clientY: startY } = event
       dragged.current = null
-      // On a tablet, sliding the title scrolls the list. Only the icon grip reserves its touch gesture.
+      // On a tablet, sliding the title scrolls the list. Only the grip reserves its touch gesture.
       const touch = event.pointerType === 'touch'
       if (touch && !(event.target instanceof Element && event.target.closest(gripSelector))) return
       const list = button.closest<HTMLElement>('.session-list')
@@ -247,8 +247,8 @@ export function useProjectReorder(ids: string[], save: ((order: string[]) => voi
     itemSelector: '.session-group[data-shelf^="project:"]',
     itemIdOf: element => element.dataset.shelf?.slice('project:'.length),
     gripSelector: '.project-grip',
-    // The row also carries its coordinator's name; the floating label is the project alone.
-    labelOf: button => button.querySelector('.shelf-label')?.textContent ?? button.textContent ?? '',
+    // The fold beside the name lifts the project too, and has no words of its own.
+    labelOf: button => button.closest('.shelf-head')?.querySelector('.shelf-label')?.textContent ?? button.textContent ?? '',
   })
 }
 

@@ -17,6 +17,7 @@ import {
   type TaskSummary,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
+import { HARNESS_MARKS, presetOf } from './brands.ts'
 import { storageScope, type HostRef } from './core/apiHost.ts'
 import type { DeviceAccess } from './core/permissions.ts'
 import { harnessName } from './core/harnessName.ts'
@@ -959,6 +960,23 @@ export function sessionHarness(catalog: HostCatalog | undefined, summary: TaskSu
 export function runningHarness(catalog: HostCatalog | undefined, summary: TaskSummary | undefined): HarnessInfo | undefined {
   const running = summary?.account && catalog?.harnesses.find(harness => harness.id === summary.account)
   return running || sessionHarness(catalog, summary)
+}
+
+/**
+ * The harness a session runs on, for its row: the catalog's facts, or, for one no longer listed (a removed agent), its ID
+ * and the icon of the preset that ID was made from. A row describes the session, not the agent's state now, so its tile
+ * never draws whether the harness is currently usable.
+ */
+export interface TaskHarness {
+  id: string
+  label: string
+  mark?: string | undefined
+}
+export function taskHarness(snapshot: Pick<AppSnapshot, 'catalog'>, task: TaskSummary): TaskHarness {
+  const known = runningHarness(snapshot.catalog, task)
+  return known
+    ? { id: known.id, label: harnessName(known), mark: known.capabilities.display.mark }
+    : { id: task.harnessId, label: task.harnessId, mark: task.harnessId ? presetOf(task.harnessId, HARNESS_MARKS) : undefined }
 }
 
 /**

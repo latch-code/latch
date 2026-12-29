@@ -222,7 +222,7 @@ it.each(['openai-responses', 'openai-compatible', 'anthropic'] as const)(
       const effortField =
         wire === 'responses' ? 'reasoning.effort' : wire === 'chat-completions' ? 'reasoning_effort' : 'output_config.effort'
       expect(service.requests.at(-1)?.body).toHaveProperty(effortField, 'high')
-      await expect.poll(() => page.locator(`[data-task-id="${id}"] .session-status`).innerText()).not.toMatch(/运行中|正在/u)
+      await expect.poll(() => page.locator(`[data-task-id="${id}"] .sr-only`).first().textContent()).not.toMatch(/运行中|正在/u)
       await noHorizontalOverflow(page)
       await page.screenshot({ path: `${output}/restored.png`, animations: 'disabled' })
       await chip().click()

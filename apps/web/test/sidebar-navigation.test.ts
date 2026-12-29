@@ -2,7 +2,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { dispatchRows } from '../src/components/DispatchShelf.tsx'
+import { dispatchRows } from '../src/components/dispatched.ts'
 import { foldSummary } from '../src/components/ProjectNavigation.tsx'
 import { arrowMove, listStops, neighbourRow, renameInPlace, revealScroll } from '../src/components/Sidebar.tsx'
 import { shortcutBindings } from '../src/core/shortcutBindings.ts'
@@ -131,10 +131,14 @@ describe('a folded shelf', () => {
   const read: RowStatus = { kind: 'read' }
 
   it('marks the most pressing of its rows and says how many of each are in there', () => {
-    expect(foldSummary([read, running, waiting, running])).toEqual({ mark: 'waiting', words: '1 项需要你 · 2 个运行中' })
-    expect(foldSummary([failed, waiting])).toEqual({ mark: 'waiting', words: '1 项需要你 · 1 个失败' })
-    expect(foldSummary([unread, failed])).toEqual({ mark: 'failed', words: '1 个失败 · 1 个有新内容' })
-    expect(foldSummary([unread, running, { kind: 'stopping' }])).toEqual({ mark: 'running', words: '2 个运行中 · 1 个有新内容' })
+    expect(foldSummary([read, running, waiting, running])).toEqual({ mark: 'waiting', quiet: 'waiting', words: '1 项需要你 · 2 个运行中' })
+    expect(foldSummary([failed, waiting])).toEqual({ mark: 'waiting', quiet: 'waiting', words: '1 项需要你 · 1 个失败' })
+    expect(foldSummary([unread, failed])).toEqual({ mark: 'failed', quiet: 'unread', words: '1 个失败 · 1 个有新内容' })
+    expect(foldSummary([unread, running, { kind: 'stopping' }])).toEqual({
+      mark: 'running',
+      quiet: 'running',
+      words: '2 个运行中 · 1 个有新内容',
+    })
     expect(foldSummary([unread, { kind: 'ended', word: '已停止', unknown: 0, unread: true }])?.mark).toBe('unread')
   })
 
@@ -143,13 +147,18 @@ describe('a folded shelf', () => {
     const rows = [true, true, false, false]
     expect(foldSummary([waiting, failed, failed, running], { rows, count: 1 })).toEqual({
       mark: 'waiting',
+      quiet: 'running',
       words: '1 项需要你 · 1 个失败 · 1 个运行中',
     })
-    expect(foldSummary([failed, read], { rows: [true, false], count: 1 })).toEqual({ mark: 'failed', words: '1 项需要你' })
+    expect(foldSummary([failed, read], { rows: [true, false], count: 1 })).toEqual({ mark: 'failed', quiet: 'failed', words: '1 项需要你' })
+    // With everything of the list told by the number, amber left on a row outranks the ring; an opened failure does not.
+    const lost: RowStatus = { kind: 'ended', word: '已停止', unknown: 1 }
+    expect(foldSummary([lost, running], { rows: [false, false], count: 0 })?.quiet).toBe('waiting')
+    expect(foldSummary([failed, running], { rows: [false, false], count: 0 })?.quiet).toBe('running')
   })
 
   it('counts results nobody can vouch for as waiting, and draws nothing for rows at rest', () => {
-    expect(foldSummary([{ kind: 'ended', word: '已停止', unknown: 2 }])).toEqual({ mark: 'waiting', words: '1 项需要你' })
+    expect(foldSummary([{ kind: 'ended', word: '已停止', unknown: 2 }])).toEqual({ mark: 'waiting', quiet: 'waiting', words: '1 项需要你' })
     expect(foldSummary([read, { kind: 'frozen' }, { kind: 'ended', word: '已停止', unknown: 0 }])).toBeUndefined()
     expect(foldSummary([])).toBeUndefined()
   })

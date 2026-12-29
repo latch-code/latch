@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { AppSnapshot, RunLive, TaskSummary } from '@latch-code/protocol'
-import { AlertGlyph, CheckGlyph, Icon, Spinner, StatusGlyph, StatusSlot, WaitingGlyph, type SlotStatus } from '@latch-code/ui'
+import { escapeSecurityText, type AppSnapshot, type RunLive, type TaskSummary } from '@latch-code/protocol'
+import { Spinner, StatusSlot, type SlotStatus } from '@latch-code/ui'
 import { useHostNow, useMinuteValue, useTicker } from '../core/hostClock.ts'
 import { relativeTime } from '../format.ts'
 import { currentLocale, defineCopy, plural, useLocale } from '../core/i18n.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { notificationDescription } from '../core/notificationCenter.ts'
 import { useSteady } from '../hooks/useSteady.ts'
-import { activityWords, rowMark, runningWords, waitWords, type RowStatus } from '../sessions.ts'
+import { activityWords, runningWords, waitWords, type RowMark, type RowStatus } from '../sessions.ts'
 import { runClock, runElapsed } from '../conversation.ts'
-import { MarkTile } from './BrandTile.tsx'
+import { SESSION_LIST_COPY } from './sessionList.copy.ts'
 import { personActivity, THOUGHT_WORDS } from '../agents/personWords.ts'
 
 const COPY = defineCopy(
@@ -118,30 +118,62 @@ const SLOT: Record<RowStatus['kind'], SlotStatus> = {
 const statusKey = (status: RowStatus) => (status.kind === 'ended' ? `ended:${status.word}:${status.unknown}` : status.kind)
 
 /**
- * The sidebar row's leading icon: the session's Harness (the neutral glyph where it has none), with the row's state on
- * its top-right corner: the spinner while it runs, a flag while it waits on you, an alert when it failed, and a muted
- * check for a new answer. The row's accessible words name the Harness and the exact state.
+ * The one way the lists draw a state: a turning ring while work runs, else a dot, amber for what waits on the person, red
+ * for a failure, ink for an answer not yet read. It is never the only sign: the row's accessible words say the same.
  */
-export function SessionRowGlyph({ status, mark }: { status: RowStatus; mark: string | undefined }) {
-  const state = rowMark(status)
+export function StateMark({ state }: { state: RowMark }) {
   return (
-    <span
-      className="session-row-glyph"
-      data-tone={
-        state === undefined || state === 'unread' ? 'neutral' : state === 'running' ? 'running' : state === 'failed' ? 'failed' : 'waiting'
-      }>
-      <MarkTile mark={mark} size={16} bare />
-      {state !== undefined && (
-        <span className="session-row-state" data-state={state} aria-hidden="true">
-          {state === 'running' ? (
-            <StatusGlyph running state={state} />
-          ) : (
-            <Icon icon={state === 'failed' ? AlertGlyph : state === 'unread' ? CheckGlyph : WaitingGlyph} size={12} />
-          )}
-        </span>
-      )}
+    <span className="state-mark" data-state={state} aria-hidden="true">
+      {state === 'running' && <Spinner size={12} />}
     </span>
   )
+}
+
+/**
+ * The end of a list row: a cell of one width at one place on every row, holding the row's mark, with the row's actions
+ * laid over it on hover or focus. `lead` stands in flow before the cell (the fold of a session's members).
+ */
+export function RowEnd({ mark, lead, children }: { mark: RowMark | undefined; lead?: ReactNode; children?: ReactNode }) {
+  return (
+    <span className="session-tail">
+      {lead}
+      <span className="row-end">{mark && <StateMark state={mark} />}</span>
+      {children && <span className="session-actions">{children}</span>}
+    </span>
+  )
+}
+
+/** A row's hover: the whole title, then one line of facts with the age where it belongs among them. */
+export function RowPeek({
+  title,
+  before,
+  at,
+  now,
+  after,
+}: {
+  title: ReactNode
+  before: ReadonlyArray<string | false | null | undefined>
+  at: string
+  now?: number | undefined
+  after: ReadonlyArray<string | false | null | undefined>
+}) {
+  return (
+    <span className="session-peek">
+      <span className="session-peek-title">{title}</span>
+      <span className="session-peek-facts">
+        <SessionAge at={at} now={now}>
+          {time => [...before, time, ...after].filter(Boolean).join(' · ')}
+        </SessionAge>
+      </span>
+    </span>
+  )
+}
+
+/** Where a session works, for its row's hover and accessible words: 工作树 and its branch, or the branch alone. */
+export function branchWords(task: Pick<TaskSummary, 'branch' | 'worktree'>): string | undefined {
+  if (task.worktree)
+    return `${task.worktree.removed ? SESSION_LIST_COPY.worktreeRemoved : SESSION_LIST_COPY.worktree} · ${escapeSecurityText(task.branch ?? task.worktree.branch)}`
+  return task.branch === undefined ? undefined : escapeSecurityText(task.branch)
 }
 
 /**

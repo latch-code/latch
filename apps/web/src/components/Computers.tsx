@@ -38,15 +38,18 @@ import {
   type OtherWaiting,
 } from '../core/computers.ts'
 import type { ComputerDestination, ComputerSession } from '@latch-code/protocol'
-import { FoldMark, NoProjectMark, type FoldSummary } from './ProjectNavigation.tsx'
-import { SessionAge, SessionRowGlyph } from './SessionStatus.tsx'
+import { needsYouAmong, needsYouIn, type NeedsYouItem } from '../core/needsYou.ts'
+import { foldSummary, ShelfEnd, type FoldSummary } from './ProjectNavigation.tsx'
+import { NeedsYouContext } from './projectTree.ts'
+import { MarkTile } from './BrandTile.tsx'
+import { useCutText } from './MiddleEllipsis.tsx'
+import { RowEnd, RowPeek, SessionAge, StateMark } from './SessionStatus.tsx'
 import { useSidebarReorder, type ProjectReorder } from './useProjectReorder.ts'
 import type { SessionLayout } from '../preferences.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName, describeFailure, thisComputer } from '../core/securityCopy.ts'
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
-import type { RowStatus } from '../sessions.ts'
 import { listedDevices } from '../settings/devices/deviceRows.ts'
 import { Menu, rowOf } from './overlays.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -108,7 +111,6 @@ const COPY = defineCopy(
     showMore: '展开显示',
     showLess: '收起',
     reorderComputer: '拖动调整电脑顺序，或按 Alt + ↑ / ↓',
-    reorderProject: '拖动调整项目顺序，或按 Alt + ↑ / ↓',
   },
   {
     computer: 'Computer',
@@ -166,7 +168,6 @@ const COPY = defineCopy(
     showMore: 'Show more',
     showLess: 'Show less',
     reorderComputer: 'Drag to reorder computers or press Alt + ↑ / ↓',
-    reorderProject: 'Drag to reorder projects or press Alt + ↑ / ↓',
   },
 )
 
@@ -637,8 +638,8 @@ export function DeviceHeader({
         </button>
       </Tooltip>
       <span className="device-tail">
-        {activity && <FoldMark mark={activity.mark} />}
         {count !== undefined && count > 0 && <span className="device-count">{count}</span>}
+        <span className="row-end">{activity && <StateMark state={activity.mark} />}</span>
         {actions && <span className="device-actions">{actions}</span>}
       </span>
     </div>
@@ -789,7 +790,7 @@ function summarizeRemoteCounts(waitingCount: number, failedCount: number, runnin
     mark ??= 'running'
     parts.push(COPY.runningCount(runningCount))
   }
-  return mark ? { mark, words: parts.join(' · ') } : undefined
+  return mark ? { mark, quiet: waitingCount > 0 ? 'waiting' : runningCount > 0 ? 'running' : mark, words: parts.join(' · ') } : undefined
 }
 
 function computerActivitySummary(list: OtherComputerList): FoldSummary | undefined {
@@ -797,18 +798,14 @@ function computerActivitySummary(list: OtherComputerList): FoldSummary | undefin
   return summarizeRemoteCounts(list.waitingCount, list.failedCount, list.runningCount)
 }
 
-function projectActivitySummary(sessions: readonly ComputerSession[], live: boolean): FoldSummary | undefined {
-  if (!live) return undefined
-  let waiting = 0
-  let failed = 0
-  let running = 0
-  for (const session of sessions) {
-    if (session.status === 'waiting') waiting += 1
-    else if (session.status === 'failed') failed += 1
-    else if (session.status === 'running') running += 1
-  }
-  return summarizeRemoteCounts(waiting, failed, running)
-}
+const projectActivitySummary = (sessions: readonly ComputerSession[], needsYou: readonly NeedsYouItem[]): FoldSummary | undefined =>
+  foldSummary(
+    sessions.map(({ status }) => (status === 'idle' ? undefined : status)),
+    needsYouAmong(
+      needsYou,
+      sessions.map(session => session.taskId),
+    ),
+  )
 
 const SESSION_WORDS: Record<ComputerSession['status'], string | undefined> = {
   get waiting() {
@@ -823,14 +820,7 @@ const SESSION_WORDS: Record<ComputerSession['status'], string | undefined> = {
   idle: undefined,
 }
 
-const ROW_STATUS: Record<ComputerSession['status'], RowStatus> = {
-  waiting: { kind: 'waiting' },
-  running: { kind: 'running' },
-  failed: { kind: 'failed' },
-  idle: { kind: 'read' },
-}
-
-/** Drawn as this Mac's rows are: the Harness's icon with the state on its corner; the words are in its hover and name. */
+/** Drawn as this Mac's rows are; the words are in its hover and name. */
 const RemoteSessionRow = memo(function RemoteSessionRow({
   hostId,
   hostName,
@@ -887,11 +877,8 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
         data-computer-item={hostId}
         data-stale={live ? undefined : ''}>
         <Tooltip
-          content={
-            <SessionAge at={session.updatedAt} now={now}>
-              {time => [title, word, time, projectName, hostName].filter(Boolean).join(' · ')}
-            </SessionAge>
-          }
+          side="right"
+          content={<RowPeek title={title} before={[word]} at={session.updatedAt} now={now} after={[projectName, hostName]} />}
           describe={false}>
           <button
             type="button"
@@ -900,13 +887,23 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
             aria-current={selected ? 'page' : undefined}
             onClick={event => onOpenSession(hostId, session.taskId, event.metaKey)}>
             <span className="session-line">
-              <SessionRowGlyph status={ROW_STATUS[status]} mark={session.mark} />
+              <MarkTile mark={session.mark} size={16} bare />
               <span className="session-title">{title}</span>
             </span>
             <span className="sr-only">{`，${hostName}，${projectName}${word ? `，${word}` : ''}${live ? '' : COPY.offlineLabel}`}</span>
           </button>
         </Tooltip>
-        <Menu label={COPY.actions(title)} context={rowOf('.session-item')} sections={menuSections} />
+        <RowEnd mark={status === 'idle' ? undefined : status}>
+          <Menu
+            label={COPY.actions(title)}
+            placement="bottom-start"
+            context={rowOf('.session-item')}
+            sections={menuSections}
+            trigger={props => (
+              <IconButton {...props} className="session-item-more" size="xs" label={COPY.actions(title)} icon={MoreGlyph} />
+            )}
+          />
+        </RowEnd>
       </div>
     </li>
   )
@@ -1113,7 +1110,8 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
   onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
   reorder?: ProjectReorder
 }) {
-  const projectActivity = useMemo(() => projectActivitySummary(project.sessions, live), [project.sessions, live])
+  const { all } = useContext(NeedsYouContext)
+  const projectActivity = useMemo(() => (live ? projectActivitySummary(project.sessions, all) : undefined), [project.sessions, live, all])
   const [expanded, expand] = useState(false)
   const { direct, background } = useMemo(() => {
     const grouped = project.sessions.filter(s => s.background)
@@ -1123,26 +1121,31 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
     () => (limited ? cutRemoteSessions(direct, whole ? null : activeTaskId) : { head: direct, rest: [] }),
     [limited, direct, whole, activeTaskId],
   )
-  const waiting = live ? project.activity?.waiting : undefined
+  const waitingRooms = live ? (project.rooms?.filter(room => room.status === 'waiting' || room.status === 'failed') ?? []) : []
+  const waitCount = live ? (project.activity?.waiting ?? 0) : 0
+  const needs = useMemo(() => (project.id ? needsYouIn(all, { host: hostId, project: project.id }) : []), [all, hostId, project.id])
   const busy = live && !!project.activity?.running
   const moreHidden = useMemo(
-    () => (cut.rest.length > 0 && !whole && !projectShut ? projectActivitySummary(cut.rest, live) : undefined),
-    [cut.rest, whole, projectShut, live],
+    () => (live && cut.rest.length > 0 && !whole && !projectShut ? projectActivitySummary(cut.rest, all) : undefined),
+    [cut.rest, whole, projectShut, live, all],
   )
   const links = useContext(ProjectShortcuts)
   const jump = project.id && links ? () => links.open(hostId, 'project', project.id!) : undefined
   const selected = project.id && hostId === links?.activeHostId && links.active === project.id
   const pin = project.id && links?.toggle(hostId, 'project', project.id)
   const pinTrigger = (props: MenuTriggerProps) => <IconButton {...props} size="xs" label={COPY.actions(project.name)} icon={MoreGlyph} />
-  const projectHint = [project.name, hostName, project.activity?.hasCoordinator ? PIN_COPY.coordinated : undefined, projectActivity?.words]
-    .filter(Boolean)
-    .join(' · ')
-  const icon =
-    project.id !== null ? (
-      <FolderGlyph className="shelf-lead other-project-icon" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-    ) : (
-      <NoProjectMark />
-    )
+  const lead = project.activity?.hasCoordinator ? PIN_COPY.coordinated : undefined
+  const [labelRef, cutName] = useCutText<HTMLSpanElement>(project.name)
+  const projectHint = cutName ? [project.name, hostName, lead].filter(Boolean).join(' · ') : undefined
+  const visitWaiting = () => {
+    // A directory says a session waits before that computer's own list can name it.
+    const session =
+      project.sessions.find(row => needs.some(item => item.sessions.includes(row.taskId)))
+      ?? project.sessions.find(row => row.status === 'waiting' || row.status === 'failed')
+    if (session) onOpenSession(hostId, session.taskId, false)
+    else if (waitingRooms[0] && links) links.openRoom(hostId, waitingRooms[0].id)
+    else jump?.()
+  }
   return (
     <div
       className="other-computer-project"
@@ -1150,81 +1153,83 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
       data-flip-id={`remote-project:${hostId}:${project.id ?? 'none'}`}
       data-flip-scope="">
       <div
-        className={'shelf-head other-project-head' + (jump ? ' project-destination' : '')}
+        className={'shelf-head other-project-head' + (jump ? ' project-destination' : ' shelf-row')}
         data-folded={projectShut ? '' : undefined}
         data-active={selected ? '' : undefined}>
         {jump && (
           <button
             type="button"
-            className="project-fold"
+            className="project-fold project-grip"
             aria-expanded={!projectShut}
             aria-label={PIN_COPY.fold(project.name)}
-            onClick={() => onFold(projectKey)}>
-            <ChevronRightGlyph size={12} aria-hidden="true" />
+            onClick={() => onFold(projectKey)}
+            onPointerDown={reorder?.onPointerDown}
+            onClickCapture={reorder?.onClickCapture}>
+            <ChevronRightGlyph className="project-fold-icon" size={14} aria-hidden="true" />
           </button>
         )}
-        <Tooltip content={projectHint} describe={false}>
+        <Tooltip side="right" content={projectHint} describe={false}>
           <button
             type="button"
             className={'shelf-toggle other-project-toggle' + (jump ? ' project-open' : '')}
             aria-expanded={jump ? undefined : !projectShut}
             aria-label={jump ? PIN_COPY.open(project.name) : undefined}
+            aria-description={[lead, projectShut && projectActivity?.words].filter(Boolean).join(' · ') || undefined}
             aria-current={selected ? 'page' : undefined}
             onClick={jump ?? (() => onFold(projectKey))}
             {...reorder}>
-            {reorder ? (
-              <span className="project-grip" title={COPY.reorderProject}>
-                {icon}
-              </span>
-            ) : (
-              icon
-            )}
-            <span className="shelf-label other-computer-project-name">{project.name}</span>
             {!jump && (
-              <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+              <span className={reorder && 'project-grip'}>
+                <ChevronRightGlyph className="shelf-chevron" size={14} aria-hidden="true" />
+              </span>
             )}
+            <span ref={labelRef} className="shelf-label other-computer-project-name">
+              {project.name}
+            </span>
           </button>
         </Tooltip>
-        <span className="shelf-tail">
-          {waiting ? (
-            <span className="project-attention">
-              <FoldMark mark="waiting" />
-              {waiting}
-            </span>
-          ) : busy ? (
-            <FoldMark mark="running" />
-          ) : (
-            projectShut && projectActivity && <FoldMark mark={projectActivity.mark} />
-          )}
-          {projectShut && !waiting && <span className="shelf-count">{project.sessions.length}</span>}
-          {(pin || (live && start && project.id)) && (
-            <span className="shelf-actions">
-              {live && start && project.id && (
-                <IconButton
-                  size="xs"
-                  label={COPY.projectStart(project.name, hostName)}
-                  tooltip={COPY.newSession}
-                  icon={PlusGlyph}
-                  onClick={() => start(hostId, { kind: 'new-session', workspaceId: project.id! })}
-                />
-              )}
-              {pin && (
-                <Menu
-                  label={COPY.actions(project.name)}
-                  placement="bottom-end"
-                  context={rowOf('.other-project-head')}
-                  trigger={pinTrigger}
-                  sections={[
-                    {
-                      id: 'project',
-                      items: [{ id: pin.id, label: pin.label, leading: <Icon icon={pin.icon} size={14} />, onSelect: pin.onSelect }],
-                    },
-                  ]}
-                />
-              )}
-            </span>
-          )}
-        </span>
+        <ShelfEnd
+          name={project.name}
+          waits={
+            waitCount
+              ? {
+                  count: waitCount,
+                  failed: needs.length === waitCount && needs.every(item => item.notification.kind === 'failed'),
+                  open: visitWaiting,
+                }
+              : undefined
+          }
+          mark={projectShut ? (projectActivity?.quiet === 'waiting' ? 'waiting' : busy ? 'running' : projectActivity?.quiet) : undefined}
+          actions={
+            (pin || (live && start && project.id)) && (
+              <>
+                {live && start && project.id && (
+                  <IconButton
+                    size="xs"
+                    label={COPY.projectStart(project.name, hostName)}
+                    tooltip={COPY.newSession}
+                    icon={PlusGlyph}
+                    onClick={() => start(hostId, { kind: 'new-session', workspaceId: project.id! })}
+                  />
+                )}
+                {pin && (
+                  <Menu
+                    label={COPY.actions(project.name)}
+                    placement="bottom-start"
+                    context={rowOf('.other-project-head')}
+                    trigger={pinTrigger}
+                    sections={[
+                      {
+                        id: 'project',
+                        items: [{ id: pin.id, label: pin.label, leading: <Icon icon={pin.icon} size={14} />, onSelect: pin.onSelect }],
+                      },
+                    ]}
+                  />
+                )}
+              </>
+            )
+          }
+        />
       </div>
       <Collapse open={!projectShut && (project.sessions.length > 0 || !!project.rooms?.length)} lazy className="other-project-collapse">
         <ul className="other-project-sessions">
@@ -1245,7 +1250,7 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
         {cut.rest.length > 0 && (
           <>
             <Collapse className="session-rest" open={whole} lazy>
-              <ul className="other-project-sessions other-project-sessions-rest">
+              <ul className="other-project-sessions">
                 {cut.rest.map(session => (
                   <RemoteSessionRow
                     key={session.taskId}
@@ -1261,10 +1266,10 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
                 ))}
               </ul>
             </Collapse>
-            <Tooltip content={moreHidden?.words}>
+            <Tooltip side="right" content={moreHidden?.words}>
               <button type="button" className="session-more other-session-more" aria-expanded={whole} onClick={() => onFold(moreKey)}>
                 <span>{whole ? COPY.showLess : COPY.showMore}</span>
-                {moreHidden && <FoldMark mark={moreHidden.mark} />}
+                {moreHidden && <StateMark state={moreHidden.mark} />}
               </button>
             </Tooltip>
           </>
@@ -1280,7 +1285,7 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
               onClick={() => links.openRoom(hostId, room.id)}>
               <MessagesSquare aria-hidden="true" size={14} />
               <span>{room.title}</span>
-              {live && room.status !== 'idle' && <FoldMark mark={room.status} />}
+              {live && room.status !== 'idle' && <StateMark state={room.status} />}
             </button>
           ))}
         {!!background.length && (
@@ -1367,7 +1372,8 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
     itemSelector: '.other-computer-project[data-other-project]:not([data-other-project=""])',
     itemIdOf: element => element.dataset.otherProject || undefined,
     gripSelector: '.project-grip',
-    labelOf: button => button.querySelector('.other-computer-project-name')?.textContent ?? button.textContent ?? '',
+    labelOf: button =>
+      button.closest('.shelf-head')?.querySelector('.other-computer-project-name')?.textContent ?? button.textContent ?? '',
   })
   const menuSections = useCallback(
     () => [

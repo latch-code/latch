@@ -41,8 +41,8 @@ import {
 } from '@latch-code/ui'
 import { HARNESS_MARKS, presetOf } from '../brands.ts'
 import { harnessName } from '../composerChoice.ts'
-import { HarnessTile } from '../components/BrandTile.tsx'
-import { SessionRowGlyph, SessionStatus, statusLabel } from '../components/SessionStatus.tsx'
+import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
+import { SessionStatus, statusLabel } from '../components/SessionStatus.tsx'
 import { relativeTime } from '../format.ts'
 import { projectName } from '../projects.tsx'
 import { currentShell, shellComputers } from '../core/shell.ts'
@@ -445,7 +445,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       const sub = [project?.name, agent, task.archived ? COPY.archived : ''].filter(Boolean).join(' · ')
       const branch = sessionBranch(task)
       const keywords = [project?.name, agent, branch].filter(Boolean).join(' ')
-      // As its sidebar row: the state on the icon's corner, and the state's words or how long ago it changed at the end.
+      // The Harness first, as on its sidebar row, and the state's words or how long ago it changed at the end.
       const status = rowStatus(task, { unread: task.id !== selectedId && unread(task), stopping: stopping.has(task.id), frozen })
       const time = relativeTime(task.updatedAt, at)
       const mark = harness?.capabilities.display.mark ?? presetOf(task.harnessId, HARNESS_MARKS)
@@ -456,7 +456,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         ...(sub ? { sub } : {}),
         ...(branch ? { branch } : {}),
         ...(keywords ? { keywords } : {}),
-        icon: ownerId ? <AgentAvatar avatar={owner?.avatar ?? 'unknown'} size={16} /> : <SessionRowGlyph status={status} mark={mark} />,
+        icon: ownerId ? <AgentAvatar avatar={owner?.avatar ?? 'unknown'} size={16} /> : <MarkTile mark={mark} size={16} bare />,
         trail: (
           <SessionStatus
             status={status}

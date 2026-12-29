@@ -27,6 +27,7 @@ import type { ProjectBuffers } from './useProjectController.ts'
 import { ProjectShortcutsProvider, useProjectShortcuts } from '../components/ProjectPins.tsx'
 import { readsProjectFiles } from '@latch-code/protocol'
 import { NeedsYouContext, ProjectTreeContext, useProjectBranches } from '../components/projectTree.ts'
+import { createStageItem } from '../components/dispatched.ts'
 import { needsYouCount } from '../core/needsYou.ts'
 import WorkInbox from './WorkInbox.tsx'
 import { AgentRoomView } from '../agents/rooms/LazyAgentRoom.tsx'
@@ -259,9 +260,11 @@ export function AppShell({
       : undefined
   const parked = shell.canStart && shell.access.scopes.has('view') ? shell.sessionDrafts.current.parkedProjects().join(',') : ''
   const governance = !shell.remoteStageActive && route.projectSettings === 'governance' ? route.projectId : undefined
+  const [stageItem] = useState(createStageItem)
   const tree = useMemo(
     () => ({
       ...projectBranches,
+      stageItem,
       offStage: shell.remoteStageActive,
       drafting,
       parked: parked ? new Set(parked.split(',')) : undefined,
@@ -275,6 +278,7 @@ export function AppShell({
     }),
     [
       projectBranches,
+      stageItem,
       drafting,
       parked,
       shell.openProjectDraft,
@@ -881,8 +885,6 @@ export function AppShell({
                     onClose={sidebarClose}
                     onRefresh={sidebarRefresh}
                     sessionMenu={shell.rowMenu}
-                    onPinSession={shell.pinTask}
-                    onArchiveSession={shell.archiveTask}
                     onRenameSession={shell.renameTask}
                     clearing={shell.selectedClearing}
                     computerChip={sidebarComputerChip}

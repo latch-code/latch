@@ -1261,12 +1261,10 @@
 
   /* ---- Members under their session, in the list --------------------------------------------------------------------- */
   /* One step in, on a hairline that comes down from the session above and ends at the last member. */
-  .session-entry[data-team-member],
   .phone-entry[data-team-member] {
     position: relative;
     padding-inline-start: var(--sp-16);
   }
-  .session-entry[data-team-member]::after,
   .phone-entry[data-team-member]::after {
     position: absolute;
     inset-block: 0;
@@ -1276,7 +1274,6 @@
     content: '';
     pointer-events: none;
   }
-  .session-entry[data-team-member]:not(:has(+ [data-team-member]))::after,
   .phone-entry[data-team-member]:not(:has(+ [data-team-member]))::after {
     inset-block-end: 50%;
     border-block-end: 1px solid var(--line-strong);
