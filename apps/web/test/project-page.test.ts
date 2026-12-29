@@ -186,7 +186,8 @@ const open = async (next: AppSnapshot) => {
 }
 const nav = () => container.querySelector<HTMLElement>('.pj-facets')!
 const facets = () => [...nav().querySelectorAll<HTMLElement>(':scope > button')]
-const pressed = () => facets().flatMap(item => (item.getAttribute('aria-pressed') === 'true' ? [item.textContent] : []))
+/** The facet drawn as the open one: a toggle that is pressed, or 更多, which opens a menu and only looks it. */
+const pressed = () => facets().flatMap(item => (item.matches('[aria-pressed="true"], [data-active]') ? [item.textContent] : []))
 const more = () => facets().at(-1)!
 const folded = (name: string) =>
   [...nav().querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(item => item.dataset.label === name)
@@ -243,6 +244,7 @@ it('keeps three facets in sight and opens the others from 更多, which then nam
   const page = () => dialog()?.querySelector('.pj-tabs [aria-pressed="true"]')?.textContent
   expect(page()).toBe('环境与治理')
   expect(pressed()).toEqual(['更多 · 环境与治理'])
+  expect(more().hasAttribute('aria-pressed')).toBe(false)
   expect(folded('环境与治理')!.getAttribute('aria-checked')).toBe('true')
   await press(named(dialog()!, '目标与记忆'))
   expect(pressed()).toEqual(['更多 · 约定'])

@@ -27,7 +27,8 @@ interface FoldedFacet {
 
 /**
  * 「更多」 at the end of the project's facets: the ones that are not asked for every day. While one of them is open the
- * control is the pressed one and names it, and what is ready or waits in any of them also shows here.
+ * control names it and looks chosen, but it opens a menu and is no toggle, so it is never `aria-pressed`. What is ready or
+ * waits in any of them also shows here.
  */
 export function MoreFacets({ facets, active }: { facets: readonly FoldedFacet[]; active: string }) {
   const open = facets.find(facet => facet.id === active)
@@ -43,7 +44,7 @@ export function MoreFacets({ facets, active }: { facets: readonly FoldedFacet[];
       align="end"
       selection
       trigger={props => (
-        <button type="button" {...props} aria-pressed={!!open} aria-description={words.join(' · ') || undefined}>
+        <button type="button" {...props} data-active={open ? '' : undefined} aria-description={words.join(' · ') || undefined}>
           {open ? COPY.named(open.label) : COPY.more}
           {count > 0 && <small>{formatNumber(count)}</small>}
           {waits && <i className="space-dot" aria-hidden="true" />}

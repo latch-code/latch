@@ -2318,7 +2318,7 @@ it('keeps the composer and quick chat in place when project tasks need a sheet',
     await button(page, '打开项目 ' + name).click()
     const nav = page.locator('.pj-facets')
     const tasks = nav.getByRole('button', { name: /^任务/u })
-    const selected = () => nav.locator('[aria-pressed="true"]').allTextContents()
+    const selected = () => nav.locator('[aria-pressed="true"], [data-active]').allTextContents()
     await tasks.click()
     await expect.poll(selected).toEqual([expect.stringMatching(/^任务/u)])
     await button(page, '隐藏侧边面板').click()

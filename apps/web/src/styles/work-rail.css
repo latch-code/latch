@@ -542,7 +542,7 @@
   background: var(--hover);
   color: var(--ink);
 }
-.pj-facets > button[aria-pressed='true'] {
+.pj-facets > button:is([aria-pressed='true'], [data-active]) {
   background: var(--press);
   color: var(--ink);
 }
@@ -552,7 +552,7 @@
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
-.pj-facets > button[aria-pressed='true'] small {
+.pj-facets > button:is([aria-pressed='true'], [data-active]) small {
   color: var(--muted);
 }
 @container pj-heading (max-width: 950px) {
