@@ -374,7 +374,7 @@ export function useShellLayout({
     batch?: string
     origin:
       | { kind: 'overview'; scrollTop: number }
-      | { kind: 'agents-home'; scrollTop: number; scope: string }
+      | { kind: 'agents-home'; scrollTop: number; scope: string; more: boolean }
       | {
           kind: 'roster'
           owner: string
@@ -2343,7 +2343,9 @@ export function useShellLayout({
         }
       } else if (agentsHome && route.entry === 'agents' && control.dataset.delegatedSession === sessionId) {
         const scroller = agentsHome.closest('.settings-scroll') ?? agentsHome
-        origin = { kind: 'agents-home', scope: sessionListScope, scrollTop: scroller.scrollTop }
+        // A row inside 「更多」 is hidden once the page is drawn again with the fold shut: the way back opens it.
+        const more = !!control.closest('[data-group="more"]')
+        origin = { kind: 'agents-home', scope: sessionListScope, scrollTop: scroller.scrollTop, more }
       } else if (conversationVisible && mentionSource && selectedId && control.closest('.handoff-delegated, .agent-batch-card')) {
         origin = { kind: 'chat', owner: mentionSource, sessionId: selectedId }
       }
@@ -5430,6 +5432,8 @@ export function useShellLayout({
         ? restoringProject.target.sessionId
         : undefined,
     restoringTeam: restoringProject?.origin.kind === 'workbench' ? restoringProject.origin.teamId : undefined,
+    restoringHomeMore:
+      restoringProject?.origin.kind === 'agents-home' && restoringProject.origin.more ? restoringProject.target.sessionId : undefined,
     projectReturnLabel,
     /** The page's own back control leads along the trail (phones) instead of to the list the page is on. */
     onTrail: trailOrigin !== undefined,
