@@ -389,6 +389,11 @@ const write = async (text: string) => {
   const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!
   await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }))
 }
+/** The whole of the Agent's answer, as three presses on it select it. */
+const selectReply = async () => {
+  const body = container.querySelector('.transcript [data-message-id="a1"] .message-text')!
+  await act(async () => document.getSelection()!.selectAllChildren(body))
+}
 const drafted = () => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!.state.doc.toString()
 
 /** The card as an Agent that starts its tasks in a worktree, as they do unless it was set otherwise. */
@@ -543,24 +548,25 @@ describe('from the open session', () => {
 
   it('takes along what was selected in the conversation, though the menu took the selection away', async () => {
     await open(snapshotOf())
-    const body = container.querySelector('.transcript [data-message-id="a1"]')!
-    const selection = {
-      rangeCount: 1,
-      anchorNode: body,
-      focusNode: body,
-      isCollapsed: true,
-      toString: () => '重试没有上限。',
-      removeAllRanges() {},
-    }
-    const reading = vi.spyOn(document, 'getSelection').mockReturnValue(selection as unknown as Selection)
-    await act(async () => document.dispatchEvent(new Event('selectionchange')))
-    reading.mockRestore()
+    await selectReply()
     await openMenu()
+    await act(async () => document.getSelection()!.removeAllRanges())
     await press(item('交给 Agent…'))
     await press(picker()!.querySelector('[data-agent-taker]'))
     expect(form()!.querySelector('textarea')!.value).toBe(
       '接着做代码会话「修复重连」里的工作（分支 fix/reconnect）。\n\n对话里选中的内容：\n> 重试没有上限。',
     )
+  })
+
+  it('leaves behind what was selected before the person went on to write', async () => {
+    await open(snapshotOf())
+    await selectReply()
+    await act(async () => document.getSelection()!.removeAllRanges())
+    await write('改成指数退避')
+    await openMenu()
+    await press(item('交给 Agent…'))
+    await press(picker()!.querySelector('[data-agent-taker]'))
+    expect(form()!.querySelector('textarea')!.value).toBe('改成指数退避\n\n来自代码会话「修复重连」（分支 fix/reconnect）。')
   })
 
   it('is in the command palette too, for the session in front alone', async () => {
