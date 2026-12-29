@@ -154,8 +154,8 @@ const en = {
   },
   cta: { mac: 'Download for Mac', github: 'View on GitHub', soon: 'GitHub link coming soon' },
   hero: {
-    pillTag: 'v0.2.0',
-    pillText: 'Personal Agent Rooms, Mac + Linux in one sidebar & delta-v2 speed',
+    pillTag: 'v0.3.0',
+    pillText: 'Project workbench, one-step hand-off & answers right in the room',
     title1: 'One workbench for the agents on your computers,',
     title2: 'open on every device you own.',
     lede: 'Personal Agents & Agent Rooms dispatch code across every computer you own, interactive replies and plugins extend the workbench, and your iPhone approves the next step.',
@@ -713,8 +713,8 @@ const zh: Copy = {
   },
   cta: { mac: '下载 Mac 版', github: '在 GitHub 查看', soon: 'GitHub 链接即将开放' },
   hero: {
-    pillTag: 'v0.2.0',
-    pillText: '个人 Agent 聊天室、全电脑单侧栏与 delta-v2 极速引擎',
+    pillTag: 'v0.3.0',
+    pillText: '项目工作台、一步派活与聊天室直接回答提问',
     title1: '把电脑上的 Agent 放进同一个工作台，',
     title2: '连接你的所有设备。',
     lede: '个人 Agent 与协作聊天室\u200b统筹你所有电脑上的\u200b代码任务，互动视图与插件\u200b扩展工作台，\u200b下一步在手机上批准。',
