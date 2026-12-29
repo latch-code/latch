@@ -199,17 +199,33 @@ test("answers Codex's question after a reload, and the second device's stale ans
     expect((await detail()).messages.findLast(row => row.steered)?.text).toBe('> Any constraints?\n\nOnly read')
     expect(await draft.innerText()).toBe('Keep this separate')
     await choices.waitFor({ state: 'detached', ...SLOW })
-    // A non-personal session also offers auto-continue. Both settings live under More.
+    // A non-personal session also offers auto-continue. Both settings live under More as an inline list + switch.
+    for (const width of [1440, 768, 390]) {
+      await second.setViewportSize({ width, height: width === 1440 ? 960 : width === 768 ? 1024 : 844 })
+      const secondMore = second.getByRole('button', { name: '更多选项', exact: true })
+      await secondMore.click()
+      await second.getByRole('radio', { name: /规划/u }).waitFor(SLOW)
+      if (width >= 768) expect(await second.locator('dialog[open]').count()).toBe(0)
+      else expect(await second.locator('dialog[open]').count()).toBe(1)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await second.emulateMedia({ colorScheme })
+        await noHorizontalOverflow(second)
+        await second.screenshot({ path: `${OUT}/more-${width}-${colorScheme}.png`, animations: 'disabled' })
+      }
+      await second.keyboard.press('Escape')
+      await expect.poll(() => secondMore.getAttribute('aria-expanded')).toBe('false')
+    }
     const more = first.getByRole('button', { name: '更多选项', exact: true })
     await more.click()
     const continuation = first.getByRole('switch', { name: /截断时自动续写/u })
     const before = (await detail()).autoContinue
     expect(await continuation.getAttribute('aria-checked')).toBe(String(!!before))
-    await first.getByRole('button', { name: /协作模式/u }).click()
+    expect(await first.locator('dialog[open]').count()).toBe(0)
     await first.getByRole('radio', { name: /规划/u }).click()
-    if ((await more.getAttribute('aria-expanded')) === 'true') await first.keyboard.press('Escape')
+    await expect.poll(() => more.getAttribute('aria-expanded')).toBe('false')
     const mode = async () => (await detail()).config?.find(row => row.id === 'collaborationMode')?.currentValue
     await expect.poll(mode, SLOW).toBe('plan')
+    await expect.poll(() => first.locator('.composer-more-dot').count(), SLOW).toBe(1)
     expect((await detail()).autoContinue).toBe(before)
     await prompt('native-plan')
     const prepare = first.getByRole('button', { name: '退出规划，起草执行指令' })

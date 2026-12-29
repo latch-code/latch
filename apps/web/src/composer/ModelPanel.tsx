@@ -531,15 +531,27 @@ function ConfigRow({
       </div>
     )
   return (
-    <ValuePicker
-      variant="row"
-      label={name}
-      value={option.currentValue}
-      options={values.map(item => ({ value: item.value, label: escapeHiddenCharacters(item.name) }))}
-      disabled={disabled}
-      searchable={option.options.length > 8}
-      onValueChange={onChoose}
-    />
+    <div className="model-setting" aria-busy={pending || undefined}>
+      <span className="model-setting-name">{name}</span>
+      <ValuePicker
+        lazy
+        size="xs"
+        align="end"
+        side="auto"
+        frosted
+        label={name}
+        value={option.currentValue}
+        options={values.map(item => ({
+          value: item.value,
+          label: escapeHiddenCharacters(item.name),
+          ...(item.description ? { description: escapeHiddenCharacters(item.description) } : {}),
+          ...(item.unavailable ? { disabledReason: escapeHiddenCharacters(item.unavailable) } : {}),
+        }))}
+        disabled={disabled}
+        searchable={values.length > 8}
+        onValueChange={onChoose}
+      />
+    </div>
   )
 }
 
