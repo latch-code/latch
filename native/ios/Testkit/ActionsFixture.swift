@@ -610,4 +610,13 @@ private func checkQueueDelivery() throws {
           action(delivery: .string("uncertain")) == .retry, action(delivery: .string("steer-unknown")) == nil,
           action(running: true, delivery: .string("uncertain")) == nil, action(delivery: .string("sending")) == nil
     else { throw FixtureStage(name: "queue primary action") }
+    let parkedRow: NativeJSON = .object(["id": .string("item"), "state": .string("parked"), "delivery": .null])
+    let idleSummary: NativeJSON = .object(["status": .string("idle")])
+    let idleDetail: NativeJSON = .object(["summary": idleSummary, "queue": .array([parkedRow]), "approvals": .array([])])
+    guard PhoneQueueDelivery(item: parkedRow, detail: idleDetail, summary: idleSummary, control: true, stopping: false, resumeSupported: true) == nil,
+          let resumeWrite = try? PhoneQueueControl.resume(session: "ses_1", orderRevision: 2, items: [("q1", 0), ("q2", 1)], mode: "arm", runId: "run_1"),
+          PhoneQueueControl(resumeWrite) == .resume,
+          let clearWrite = try? PhoneQueueControl.clear(session: "ses_1", orderRevision: 2, scope: "dropped", ids: ["q1"]),
+          PhoneQueueControl(clearWrite) == .clear
+    else { throw FixtureStage(name: "queue resume control") }
 }

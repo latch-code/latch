@@ -18809,6 +18809,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         queue: true,
         queueAttachments: true,
         queueControl: true,
+        queueResume: true,
         questions: true,
         sideQuestions: true,
         messageIdentity: true,
@@ -23987,6 +23988,62 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await audited({ action: 'task.prompt.reordered', actor: actorOf(caller), detail: { sessionId, count: input.order.length } })
         })
         json(res, { ordered: true })
+        return true
+      }
+      if (method === 'POST' && !match[3] && itemId === 'clear') {
+        const checkClear = () => {
+          recheck(caller, 'run')
+          checkPrivateSession(caller, sessionId, true)
+        }
+        checkClear()
+        const input = z
+          .strictObject({
+            scope: z.enum(['all', 'dropped']),
+            orderRevision: z.number().int().nonnegative(),
+            ids: z.array(z.string().min(1).max(256)).min(1).max(1000),
+          })
+          .parse(await jsonBody(req, TASK_BODY_LIMIT))
+        const result = await promptQueues.clear(sessionId, input, checkClear, async count => {
+          await audited({ action: 'task.prompt.cleared', actor: actorOf(caller), detail: { sessionId, count, scope: input.scope } }, res)
+        })
+        json(res, result)
+        return true
+      }
+      if (method === 'POST' && !match[3] && itemId === 'resume') {
+        const authorizeResume = async () => {
+          await authorize()
+          await checkQueuedAgentMode(queueActor(caller), sessionId)
+        }
+        await authorizeResume()
+        const input = z
+          .strictObject({
+            orderRevision: z.number().int().nonnegative(),
+            items: z
+              .array(
+                z.strictObject({
+                  id: z.string().min(1).max(256),
+                  contentRevision: z.number().int().nonnegative(),
+                }),
+              )
+              .min(1)
+              .max(1000),
+            mode: z.enum(['arm', 'send']),
+            runId: z.string().min(1).max(128).optional(),
+          })
+          .parse(await jsonBody(req, TASK_BODY_LIMIT))
+        const result = await promptQueues.resume(
+          sessionId,
+          input,
+          authorizeResume,
+          async (count, mode) => {
+            await audited({ action: 'task.prompt.resumed', actor: actorOf(caller), detail: { sessionId, count, mode } })
+          },
+          queueActor(caller),
+          () => {
+            if (updateWindow.isOpen()) refuseWhileUpdating('turn')
+          },
+        )
+        json(res, result)
         return true
       }
       if (method === 'DELETE' && !match[3]) {

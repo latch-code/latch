@@ -766,3 +766,101 @@ describe('a queued message refused before the session took it', () => {
     })
   })
 })
+
+describe('queue one-click resume and batch clear HTTP routes', () => {
+  it('resumes a paused multi-item queue while running, audits task.prompt.resumed, and auto-dispatches FIFO after the turn finishes', async () => {
+    const { host, owner, calls, release, path, detail } = await fixture()
+    const snapshot = await owner.json<{ catalog: { features?: { queueResume?: boolean } } }>('snapshot')
+    expect(snapshot.catalog.features?.queueResume).toBe(true)
+    for (const prompt of ['Second', 'Third']) {
+      expect(
+        (await owner.request(`${path}/prompt`, { method: 'POST', body: { prompt, queue: true, requestId: randomUUID() } })).status,
+      ).toBe(202)
+    }
+    // Cancel pauses the queue; start a fresh turn while the items stay parked.
+    await owner.json(`${path}/cancel`, { method: 'POST', body: { requestId: randomUUID() } })
+    release.shift()
+    await expect.poll(async () => (await detail()).queue?.map(item => item.state)).toEqual(['parked', 'parked'])
+    await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'Manual turn', requestId: randomUUID() } })
+    await expect.poll(() => calls.length).toBe(2)
+    const active = await detail()
+    expect(active.summary.status).toBe('running')
+    expect(active.queue?.map(item => item.state)).toEqual(['parked', 'parked'])
+    const items = active.queue!.map(item => ({ id: item.id, contentRevision: item.contentRevision ?? 0 }))
+    // Viewer without run scope cannot resume or clear.
+    const viewer = await host.enroll({ scopes: ['view'] })
+    expect(
+      (
+        await viewer.request(`${path}/queue/resume`, {
+          method: 'POST',
+          body: { orderRevision: 0, items, mode: 'arm', runId: active.summary.runId },
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (await viewer.request(`${path}/queue/clear`, { method: 'POST', body: { scope: 'all', orderRevision: 0, ids: items.map(i => i.id) } }))
+        .status,
+    ).toBe(403)
+    // One-click arm while running turns all parked items into waiting without interrupting the running turn.
+    const resumed = await owner.json<{ resumed: true; count: number; mode: string }>(`${path}/queue/resume`, {
+      method: 'POST',
+      body: { orderRevision: 0, items, mode: 'arm', runId: active.summary.runId },
+    })
+    expect(resumed).toEqual({ resumed: true, count: 2, mode: 'armed' })
+    expect((await detail()).queue?.map(item => item.state)).toEqual(['waiting', 'waiting'])
+    // Finish the running turn -> Second dispatches automatically, then finish Second -> Third dispatches automatically.
+    release.shift()!()
+    await expect.poll(() => calls).toEqual(['First', 'Manual turn', 'Second'])
+    release.shift()!()
+    await expect.poll(() => calls).toEqual(['First', 'Manual turn', 'Second', 'Third'])
+    release.shift()!()
+    await expect.poll(async () => (await detail()).queue ?? []).toEqual([])
+    const auditLines = (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { action: string; detail?: Record<string, unknown> })
+    expect(auditLines.some(line => line.action === 'task.prompt.resumed' && line.detail?.count === 2 && line.detail?.mode === 'arm')).toBe(
+      true,
+    )
+  })
+  it('clears dropped items or the full queue via POST /queue/clear and records task.prompt.cleared audit', async () => {
+    const { host, owner, phone, release, path, detail } = await fixture()
+    await phone.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'From phone', queue: true, requestId: randomUUID() } })
+    await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'From owner', queue: true, requestId: randomUUID() } })
+    await owner.json(`devices/${phone.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
+    release.shift()!()
+    await expect.poll(async () => (await detail()).queue?.map(item => item.state)).toEqual(['dropped', 'parked'])
+    const queued = (await detail()).queue!
+    const droppedClear = await owner.json<{ removed: true; count: number }>(`${path}/queue/clear`, {
+      method: 'POST',
+      body: { scope: 'dropped', orderRevision: queued[0]!.orderRevision ?? 0, ids: [queued[0]!.id] },
+    })
+    expect(droppedClear).toEqual({ removed: true, count: 1 })
+    const left = (await detail()).queue!
+    expect(left.map(item => [item.text, item.state])).toEqual([['From owner', 'parked']])
+    // Idle one-click confirm sends the remaining parked item.
+    const sent = await owner.json<{ resumed: true; count: number; mode: string }>(`${path}/queue/resume`, {
+      method: 'POST',
+      body: {
+        orderRevision: left[0]!.orderRevision ?? 0,
+        items: [{ id: left[0]!.id, contentRevision: left[0]!.contentRevision ?? 0 }],
+        mode: 'send',
+      },
+    })
+    expect(sent).toEqual({ resumed: true, count: 1, mode: 'sent' })
+    await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'Discard 1', queue: true, requestId: randomUUID() } })
+    await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'Discard 2', queue: true, requestId: randomUUID() } })
+    const all = (await detail()).queue!
+    const clearedAll = await owner.json<{ removed: true; count: number }>(`${path}/queue/clear`, {
+      method: 'POST',
+      body: { scope: 'all', orderRevision: all[0]!.orderRevision ?? 0, ids: all.map(item => item.id) },
+    })
+    expect(clearedAll).toEqual({ removed: true, count: 2 })
+    expect((await detail()).queue ?? []).toEqual([])
+    const auditLines = (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { action: string; detail?: Record<string, unknown> })
+    expect(auditLines.filter(line => line.action === 'task.prompt.cleared').map(line => line.detail?.scope)).toEqual(['dropped', 'all'])
+  })
+})

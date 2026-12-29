@@ -47,8 +47,8 @@ public struct NativeHostRefusal: Error, Equatable, Sendable {
         guard failure == .unsupported || failure == .busy else { return false }
         switch code {
         case "queue-full", "queue-capacity", "queue-paused", "queue-context-changed", "queue-settled", "queue-not-found",
-             "queue-item-invalid", "queue-writers-unknown", "queue-attachments-unsupported", "steer-failed", "steer-unavailable",
-             "command-queued": return !message.isEmpty
+             "queue-item-invalid", "queue-writers-unknown", "queue-attachments-unsupported", "queue-run-changed",
+             "steer-failed", "steer-unavailable", "command-queued": return !message.isEmpty
         default: return false
         }
     }

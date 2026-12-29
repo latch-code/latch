@@ -61,6 +61,8 @@ export interface HostFeatures {
   queue?: true
   /** An item can be steered into a specific running turn; queue order is compared and changed on the Host. */
   queueControl?: true
+  /** `POST /tasks/:id/queue/resume` & `POST /tasks/:id/queue/clear`: one-click resume (idle or running) and batch clear. */
+  queueResume?: true
   queueAttachments?: true
   questions?: true
   /** User messages retain the prompt's requestId, so a client may replace a pending bubble by identity. */

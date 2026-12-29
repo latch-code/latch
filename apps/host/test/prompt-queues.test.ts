@@ -1076,4 +1076,213 @@ describe('persistent Host prompt queues', () => {
     await writeFile(join(dataDir, 'queues.json'), JSON.stringify(state), { mode: 0o600 })
     await expect(PromptQueues.open(options)).rejects.toMatchObject({ code: 'queue-corrupt' })
   })
+  it('arms paused items for the active run on one-click resume and drains them FIFO once that run completes', async () => {
+    const { queue, detail, options } = await fixture()
+    for (const text of ['First', 'Second', 'Third']) await queue.submit(actor, 'task', input(text))
+    const reopened = await PromptQueues.open(options)
+    expect(reopened.view('task').map(row => row.state)).toEqual(['parked', 'parked', 'parked'])
+    detail.summary.status = 'running'
+    detail.summary.runId = 'run-2'
+    const items = reopened.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    const audited = vi.fn(async () => {})
+    const res = await reopened.resume('task', { orderRevision: 0, items, mode: 'arm', runId: 'run-2' }, async () => {}, audited, actor)
+    expect(res).toEqual({ resumed: true, count: 3, mode: 'armed' })
+    expect(audited).toHaveBeenCalledWith(3, 'arm')
+    expect(reopened.view('task').map(row => [row.state, row.reason])).toEqual([
+      ['waiting', undefined],
+      ['waiting', undefined],
+      ['waiting', undefined],
+    ])
+    // Idempotent retry on the exact armed snapshot succeeds without duplicating audit or sending early.
+    expect(await reopened.resume('task', { orderRevision: 0, items, mode: 'arm', runId: 'run-2' }, async () => {}, audited, actor)).toEqual(
+      { resumed: true, count: 3, mode: 'armed' },
+    )
+    expect(audited).toHaveBeenCalledTimes(1)
+    expect(options.send).not.toHaveBeenCalled()
+    // Once run-2 finishes cleanly, FIFO auto-dispatch sends First and re-arms Second & Third.
+    detail.summary.status = 'idle'
+    detail.summary.runOutcome = 'completed'
+    await reopened.changed('task')
+    expect(vi.mocked(options.send).mock.calls.map(call => call[2].text)).toEqual(['First'])
+    expect(reopened.view('task').map(row => [row.text, row.state])).toEqual([
+      ['Second', 'waiting'],
+      ['Third', 'waiting'],
+    ])
+  })
+  it('seamlessly sends when arm-resume races a clean completion, but refuses when the run failed or switched', async () => {
+    const { queue, detail, options } = await fixture()
+    for (const text of ['First', 'Second']) await queue.submit(actor, 'task', input(text))
+    const reopened = await PromptQueues.open(options)
+    const items = reopened.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    // Run failed before arm landed: refuse instead of dispatching onto a broken turn.
+    detail.summary.status = 'idle'
+    detail.summary.runId = 'run-1'
+    detail.summary.runOutcome = 'failed'
+    await expect(
+      reopened.resume(
+        'task',
+        { orderRevision: 0, items, mode: 'arm', runId: 'run-1' },
+        async () => {},
+        async () => {},
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: 'queue-run-changed' })
+    expect(options.send).not.toHaveBeenCalled()
+    // Different run is now active: refuse stale runId.
+    detail.summary.status = 'running'
+    detail.summary.runId = 'run-9'
+    await expect(
+      reopened.resume(
+        'task',
+        { orderRevision: 0, items, mode: 'arm', runId: 'run-1' },
+        async () => {},
+        async () => {},
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: 'queue-run-changed' })
+    // Exact waited run completed cleanly right before arm landed: dispatch head and arm followers.
+    detail.summary.status = 'idle'
+    detail.summary.runId = 'run-9'
+    detail.summary.runOutcome = 'completed'
+    const res = await reopened.resume(
+      'task',
+      { orderRevision: 0, items, mode: 'arm', runId: 'run-9' },
+      async () => {},
+      async () => {},
+      actor,
+    )
+    expect(res).toEqual({ resumed: true, count: 2, mode: 'sent' })
+    expect(vi.mocked(options.send).mock.calls.map(call => call[2].text)).toEqual(['First'])
+    expect(reopened.view('task')).toMatchObject([{ text: 'Second', state: 'waiting' }])
+  })
+  it('rejects resume on stale content/order, steer-unknown, audit failure, or revoked writer without bypassing blockers', async () => {
+    const { queue, detail, options } = await fixture()
+    const revoked: QueueActor = { ...actor, deviceId: 'revoked' }
+    await queue.submit(actor, 'task', input('First'))
+    await queue.submit(revoked, 'task', input('Second'))
+    await queue.submit(actor, 'task', input('Third'))
+    const reopened = await PromptQueues.open(options)
+    const snapshot = reopened.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    // Edit First -> stale contentRevision must be rejected.
+    await reopened.edit('task', snapshot[0]!.id, 'First edited', actor)
+    await expect(
+      reopened.resume(
+        'task',
+        { orderRevision: 0, items: snapshot, mode: 'arm', runId: 'run-1' },
+        async () => {},
+        async () => {},
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: 'queue-content-changed' })
+    // Audit failure fails closed without changing state.
+    const fresh = reopened.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    await expect(
+      reopened.resume(
+        'task',
+        { orderRevision: 0, items: fresh, mode: 'arm', runId: 'run-1' },
+        async () => {},
+        async () => {
+          throw new AppError(503, 'audit-unavailable', 'Audit unavailable')
+        },
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: 'audit-unavailable' })
+    expect(reopened.view('task').every(row => row.state === 'parked')).toBe(true)
+    // Revoked writer on Second drops Second and stops resume instead of arming it.
+    vi.mocked(options.check).mockImplementation(async writer => {
+      if (writer.deviceId === revoked.deviceId) throw new AppError(403, 'device-revoked', '已撤销')
+    })
+    await expect(
+      reopened.resume(
+        'task',
+        { orderRevision: 0, items: fresh, mode: 'arm', runId: 'run-1' },
+        async () => {},
+        async () => {},
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: 'queue-paused' })
+    expect(reopened.view('task').map(row => row.state)).toEqual(['parked', 'dropped', 'parked'])
+    // Only the prefix before the dropped blocker (First) can now be resumed; Third stays parked behind dropped Second.
+    const prefix = [fresh[0]!]
+    expect(
+      await reopened.resume(
+        'task',
+        { orderRevision: 0, items: prefix, mode: 'arm', runId: 'run-1' },
+        async () => {},
+        async () => {},
+        actor,
+      ),
+    ).toEqual({ resumed: true, count: 1, mode: 'armed' })
+    expect(reopened.view('task').map(row => row.state)).toEqual(['waiting', 'dropped', 'parked'])
+    // Clear only dropped items removes Second, keeping waiting First and parked Third intact.
+    const cleared = await reopened.clear('task', { scope: 'dropped', orderRevision: 0, ids: [fresh[1]!.id] })
+    expect(cleared).toEqual({ removed: true, count: 1 })
+    expect(reopened.view('task').map(row => [row.text, row.state])).toEqual([
+      ['First edited', 'waiting'],
+      ['Third', 'parked'],
+    ])
+    // Now idle send on remaining queue is rejected while active; clear all removes everything idempotently.
+    expect(await reopened.clear('task', { scope: 'all', orderRevision: 0, ids: [fresh[0]!.id, fresh[2]!.id] })).toEqual({
+      removed: true,
+      count: 2,
+    })
+    expect(reopened.view('task')).toEqual([])
+    expect(await reopened.clear('task', { scope: 'all', orderRevision: 0, ids: [fresh[0]!.id, fresh[2]!.id] })).toEqual({
+      removed: true,
+      count: 0,
+    })
+    completed(detail)
+  })
+  it('batch clear releases attachments for normal items while reporting uncertain deliveries without releasing their claims', async () => {
+    const { queue, detail, options } = await fixture()
+    options.holdAttachments = vi.fn(async () => {})
+    options.releaseAttachments = vi.fn(async () => {})
+    const firstFile = 'A'.repeat(22),
+      secondFile = 'B'.repeat(22)
+    const first = { ...input('First'), attachmentIds: [firstFile] }
+    const second = { ...input('Second'), attachmentIds: [secondFile] }
+    await queue.submit(actor, 'task', first)
+    await queue.submit(actor, 'task', second)
+    vi.mocked(options.send).mockRejectedValueOnce(new Error('timeout'))
+    completed(detail)
+    await queue.changed('task')
+    const ids = queue.view('task').map(row => row.id)
+    expect(queue.view('task').map(row => row.delivery)).toEqual(['uncertain', undefined])
+    const res = await queue.clear('task', { scope: 'all', orderRevision: 0, ids })
+    expect(res).toEqual({ removed: true, count: 2, deliveryUnknownCount: 1 })
+    expect(options.releaseAttachments).toHaveBeenCalledTimes(1)
+    expect(options.releaseAttachments).toHaveBeenCalledWith(expect.objectContaining(actor), 'task', [secondFile], second.requestId)
+  })
+  it('deduplicates writer checks across large queues on resume and retries deferred attachment releases after clear', async () => {
+    const { queue, options } = await fixture()
+    const release = vi.fn<NonNullable<QueueOptions['releaseAttachments']>>(async () => {})
+    options.holdAttachments = vi.fn(async () => {})
+    options.releaseAttachments = release
+    const file = 'C'.repeat(22)
+    const firstItem = { ...input('Item 0'), attachmentIds: [file] }
+    await queue.submit(actor, 'task', firstItem)
+    for (let i = 1; i < 120; i++) await queue.submit(actor, 'task', input(`Item ${i}`))
+    const reopened = await PromptQueues.open(options)
+    const items = reopened.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    vi.mocked(options.check).mockClear()
+    const res = await reopened.resume(
+      'task',
+      { orderRevision: 0, items, mode: 'arm', runId: 'run-1' },
+      async () => {},
+      async () => {},
+      actor,
+    )
+    expect(res).toEqual({ resumed: true, count: 120, mode: 'armed' })
+    // 1 unique writer checked once before audit and once after audit, instead of 240 redundant checks.
+    expect(options.check).toHaveBeenCalledTimes(2)
+    // Transient attachment release failure during clear does not fail clear() and retries on the next commit.
+    release.mockRejectedValueOnce(new Error('transient io'))
+    const cleared = await reopened.clear('task', { scope: 'all', orderRevision: 0, ids: items.map(entry => entry.id) })
+    expect(cleared).toEqual({ removed: true, count: 120 })
+    expect(reopened.view('task')).toEqual([])
+    expect(reopened.holdsUpload(actor.deviceId, firstItem.requestId)).toBe(true)
+    await reopened.submit(actor, 'task', input('Trigger next commit'))
+    expect(release).toHaveBeenCalledTimes(2)
+    expect(reopened.holdsUpload(actor.deviceId, firstItem.requestId)).toBe(false)
+  })
 })

@@ -1083,9 +1083,12 @@ export function SessionComposer({
         deliveryBlocked={permissionWriting ? COMPOSER_COPY.busy : permissionBlocked ? SHELL_COPY.unverified : undefined}
         canRemove={access.scopes.has('run') && shell.connection === 'connected'}
         queueControl={catalog?.features?.queueControl === true}
+        queueResume={catalog?.features?.queueResume === true}
+        runId={current.summary.runId ?? current.summary.live?.runId}
         steerRunId={steer ? current.summary.runId : undefined}
         steerAttachments={current.steerAttachments}
         running={shell.active || current.approvals.length > 0}
+        hasApprovals={current.approvals.length > 0}
         editingId={editing?.id}
         onEdit={
           composerQuestion || noting || submission.sending || shell.preparingSend

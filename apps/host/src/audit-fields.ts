@@ -529,6 +529,8 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'task.prompt.queued': { sessionId: 'short', itemId: 'short' },
   'task.prompt.reordered': { sessionId: 'short', count: 'show' },
   'task.prompt.removed': { sessionId: 'short', itemId: 'short' },
+  'task.prompt.resumed': { sessionId: 'short', count: 'show', mode: 'show' },
+  'task.prompt.cleared': { sessionId: 'short', count: 'show', scope: 'show' },
   'task.prompt.sent': { sessionId: 'short', itemId: 'short' },
   'task.question.answered': { sessionId: 'short', questionId: 'short' },
   'task.subagent.stopped': { sessionId: 'short', subagentId: 'short' },

@@ -228,8 +228,9 @@ object ScreensStage {
         put("id", "queued-$index")
         put("text", text)
         put("state", if (paused) "parked" else "waiting")
+        put("canSteer", true)
         if (index != 1) put("attachmentCount", if (index == 0) 2 else 1)
-        if (paused) put("reason", if (index == 0) "请在原手机上核对后发送或引导" else "队列已暂停，请确认后发送")
+        if (paused) put("reason", if (index == 0) "Host 已重启，请确认后发送" else "发送第一条后，后续消息将依次发送")
       }
       checkNotNull(QueuedPromptItem.fromJson(row))
     }
@@ -278,6 +279,7 @@ object ScreensStage {
         isTeamLead = true,
         teamMemberCount = 2,
         customAgentId = "agt-1",
+        runId = "run-stage",
       ),
       SessionSummaryItem(
         id = "sess-team-child-1",
@@ -576,6 +578,7 @@ object ScreensStage {
           else -> null
         },
         queuedPrompts = promptQueue(scene),
+        queueResumeSupported = true,
         activeApprovals = if (scene == "approval") {
           listOf(
             ApprovalCardItem(

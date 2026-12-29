@@ -1727,6 +1727,58 @@ class LatchWorkspaceClient(
     requireOk(res)
   }
 
+  suspend fun resumeQueue(
+    sessionId: String,
+    orderRevision: Int,
+    items: List<Pair<String, Int>>,
+    mode: String,
+    runId: String? = null,
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/queue/resume",
+      buildJsonObject {
+        put("orderRevision", orderRevision)
+        put(
+          "items",
+          buildJsonArray {
+            items.forEach { (id, contentRevision) ->
+              add(
+                buildJsonObject {
+                  put("id", id)
+                  put("contentRevision", contentRevision)
+                },
+              )
+            }
+          },
+        )
+        put("mode", mode)
+        if (mode == "arm" && runId != null) put("runId", runId)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun clearQueue(
+    sessionId: String,
+    orderRevision: Int,
+    scope: String,
+    ids: List<String>,
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/queue/clear",
+      buildJsonObject {
+        put("orderRevision", orderRevision)
+        put("scope", scope)
+        put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
   // Work Board
   suspend fun createWorkItem(
     title: String,

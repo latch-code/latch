@@ -623,10 +623,12 @@ struct QueueChips: View {
     @State private var editing: PhoneQueueEdit?
     @State private var expanded = false
     @State private var feedback: String?
+    @State private var confirmClearKey: String?
     @ScaledMetric(relativeTo: .footnote) private var rowHeight: CGFloat = 56
     private var minimumRowHeight: CGFloat { max(48, rowHeight) }
     private var order: [String] { items.compactMap { $0["id"].string } }
     private var control: Bool { model.snapshot["catalog"]["features"]["queueControl"].bool }
+    private var supportsResume: Bool { model.snapshot["catalog"]["features"]["queueResume"].bool }
     private var canAct: Bool {
         model.canRun && model.hasContentWindow && model.transportReady && !model.detailCached
             && model.sessionId == sessionId && model.detail["summary"]["id"].string == sessionId
@@ -635,8 +637,83 @@ struct QueueChips: View {
         canAct && canSend && control && items.count > 1 && items.allSatisfy { $0["delivery"] == .null }
     }
     private var activeSummary: NativeJSON { model.currentSummary != .null ? model.currentSummary : model.detail["summary"] }
-    private var running: Bool { PhoneSessionMenu.active(activeSummary) || PhoneSessionMenu.active(model.detail["summary"]) }
+    private var running: Bool {
+        PhoneSessionMenu.active(activeSummary) || PhoneSessionMenu.active(model.detail["summary"]) || !model.detail["approvals"].array.isEmpty
+    }
     private var activeRun: String? { PhoneFollowUp.attachmentSteerRun(summary: activeSummary, detail: model.detail) }
+    private var resumeRunId: String? { PhoneQueueControl.activeRunId(detail: model.detail, summary: activeSummary) }
+    private var revision: UInt64 { items.first?["orderRevision"].integer ?? 0 }
+    private var clearKey: String { "\(revision):\(order.joined(separator: ","))" }
+    private var hasSteerUnknown: Bool { items.contains { $0["delivery"].string == "steer-unknown" } }
+    private var uncertainHead: NativeJSON? { items.first?["delivery"].string == "uncertain" ? items.first : nil }
+    private var droppedItems: [NativeJSON] { items.filter { $0["state"].string == "dropped" } }
+    private var resumableItems: [NativeJSON] {
+        guard !hasSteerUnknown else { return [] }
+        var out: [NativeJSON] = []
+        for item in items {
+            if item["delivery"] != .null || item["state"].string == "dropped" { break }
+            if item["state"].string == "waiting" {
+                if running { continue }
+                break
+            }
+            if item["state"].string == "parked" { out.append(item) }
+        }
+        return out
+    }
+    private var canConfirm: Bool {
+        guard canAct && canSend && !model.stoppingCurrent, let first = resumableItems.first else { return false }
+        if running { return supportsResume && resumeRunId != nil }
+        return items.first?["id"].string == first["id"].string && model.detail["approvals"].array.isEmpty
+    }
+    private var sharedPauseRaw: String? { resumableItems.first?["reason"].string }
+    private static func trimConfirmSuffix(_ reason: String?) -> String? {
+        guard let reason, !reason.isEmpty, reason != "发送第一条后，后续消息将依次发送" else { return nil }
+        let suffixes = ["，请确认后继续发送", "，请确认后发送", ", 请确认后发送", "请确认后继续发送", "请确认后发送"]
+        var text = reason
+        for suffix in suffixes where text.hasSuffix(suffix) {
+            text = String(text.dropLast(suffix.count))
+            break
+        }
+        let cleaned = text.trimmingCharacters(in: CharacterSet(charactersIn: " ，,。.\n\t"))
+        return cleaned.isEmpty ? nil : cleaned
+    }
+    private var barSummary: String? {
+        if hasSteerUnknown { return "追加结果未确认，请核对会话记录并移除后再继续。" }
+        if uncertainHead != nil { return "第 1 条发送结果未确认，请核对会话记录后再重试或移除。" }
+        if !resumableItems.isEmpty {
+            let cause = Self.trimConfirmSuffix(sharedPauseRaw).map(PhoneConversation.visible)
+            let prefix = cause.map { "\($0) · " } ?? ""
+            if canConfirm {
+                if running {
+                    return prefix + (resumableItems.count > 1 ? "确认后本轮完成将依次自动发送" : "确认后本轮完成将自动发送")
+                }
+                return prefix + (resumableItems.count > 1 ? "确认后将按顺序依次发送" : "确认后将立即发送")
+            }
+            if canAct && canSend && running && !supportsResume {
+                return "当前电脑暂不支持运行中恢复队列，请等本轮结束后确认。"
+            }
+            return cause ?? sharedPauseRaw.map(PhoneConversation.visible) ?? "排队已暂停"
+        }
+        if !droppedItems.isEmpty {
+            return droppedItems.count == items.count
+                ? "全部排队消息因权限或配置变化无法发送。"
+                : "有 \(droppedItems.count) 条失效消息阻塞队列，移除后可继续。"
+        }
+        return nil
+    }
+    private var confirmLabel: String {
+        let count = resumableItems.count
+        let parkedTotal = items.filter { $0["state"].string == "parked" && $0["delivery"] == .null }.count
+        let partial = count < parkedTotal || !droppedItems.isEmpty
+        if running {
+            if partial { return "确认前 \(count) 条" }
+            if count == 1 { return "确认继续" }
+            return "确认全部继续 (\(count))"
+        }
+        if partial { return "确认前 \(count) 条并发送" }
+        if count == 1 { return "确认并发送" }
+        return "确认并依次发送 (\(count))"
+    }
     private enum Notice: String {
         case unknown = "发送结果待确认", dropped = "未发送", paused = "已暂停"
         var tint: Color { self == .dropped ? PhoneTheme.red : PhoneTheme.amber }
@@ -662,7 +739,14 @@ struct QueueChips: View {
     private func editable(_ item: NativeJSON) -> Bool { canAct && canSend && item["state"].string != "dropped" && item["delivery"] == .null }
     private func delivery(for item: NativeJSON) -> PhoneQueueDelivery? {
         guard canAct && canSend else { return nil }
-        return PhoneQueueDelivery(item: item, detail: model.detail, summary: activeSummary, control: control, stopping: model.stoppingCurrent)
+        return PhoneQueueDelivery(
+            item: item,
+            detail: model.detail,
+            summary: activeSummary,
+            control: control,
+            stopping: model.stoppingCurrent,
+            resumeSupported: supportsResume
+        )
     }
     var body: some View {
         let alert = notice
@@ -676,7 +760,15 @@ struct QueueChips: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 12).padding(.top, 8)
                 }
+                if let barSummary {
+                    queueActionBar(summary: barSummary)
+                    Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
+                }
                 queueRows
+                if barSummary == nil && canAct && supportsResume && items.count > 1 {
+                    Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
+                    queueClearFooter
+                }
             }
         }
         .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
@@ -688,8 +780,8 @@ struct QueueChips: View {
         .sheet(item: $editing) { edit in
             QueueEditor(itemId: edit.id, sessionId: sessionId, canSend: canSend)
         }
-        .onChange(of: model.contentGeneration) { _, _ in editing = nil; feedback = nil }
-        .onChange(of: model.selectedHost?.id) { _, _ in editing = nil; feedback = nil; expanded = false }
+        .onChange(of: model.contentGeneration) { _, _ in editing = nil; feedback = nil; confirmClearKey = nil }
+        .onChange(of: model.selectedHost?.id) { _, _ in editing = nil; feedback = nil; confirmClearKey = nil; expanded = false }
         .task(id: feedback) {
             guard feedback != nil, !voiceOver else { return }
             try? await Task.sleep(for: .seconds(8))
@@ -701,7 +793,7 @@ struct QueueChips: View {
         let sending = items.contains { $0["delivery"].string == "sending" }
         let progress = working ? "正在更新" : (sending ? "正在发送" : nil)
         return Button {
-            if expanded { feedback = nil }
+            if expanded { feedback = nil; confirmClearKey = nil }
             let approving = !model.detail["approvals"].array.isEmpty
             withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion || approving)) { expanded.toggle() }
         } label: {
@@ -748,13 +840,26 @@ struct QueueChips: View {
     }
 
     private var queueRows: some View {
-        let base = order, revision = items.first?["orderRevision"].integer ?? 0
+        let base = order, rev = revision
         let reorderable = canOrder && base.count == items.count
+        let hasBar = barSummary != nil
+        let resumableIds = Set(resumableItems.compactMap { $0["id"].string })
+        let sharedReason = sharedPauseRaw
         return BoundedScroll(limit: min(184, 3 * minimumRowHeight + 1)) {
             LazyVStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     if let id = item["id"].string {
-                        row(item, id: id, index: index, base: base, revision: revision, reorderable: reorderable)
+                        row(
+                            item,
+                            id: id,
+                            index: index,
+                            base: base,
+                            revision: rev,
+                            reorderable: reorderable,
+                            hasBar: hasBar,
+                            resumableIds: resumableIds,
+                            sharedReason: sharedReason
+                        )
                         if index + 1 < items.count {
                             Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider).padding(.leading, 42)
                         }
@@ -764,18 +869,31 @@ struct QueueChips: View {
         }
     }
 
-    @ViewBuilder private func row(_ item: NativeJSON, id: String, index: Int, base: [String], revision: UInt64, reorderable: Bool) -> some View {
+    @ViewBuilder private func row(
+        _ item: NativeJSON,
+        id: String,
+        index: Int,
+        base: [String],
+        revision: UInt64,
+        reorderable: Bool,
+        hasBar: Bool,
+        resumableIds: Set<String>,
+        sharedReason: String?
+    ) -> some View {
         let delivery = item["delivery"].string, state = item["state"].string
         let caption = item["text"].string ?? ""
         let preview = String(caption.prefix(240))
         let attachments = item["attachmentCount"].integer ?? 0
         let action = self.delivery(for: item)
         let previous = index > 0 ? items[index - 1] : .null
-        let repeated = state == "parked" && delivery == nil && previous["state"].string == state
+        let rawReason = item["reason"].string
+        let coveredByBar = hasBar && resumableIds.contains(id)
+            && (rawReason == nil || rawReason == sharedReason || rawReason == "发送第一条后，后续消息将依次发送")
+        let repeated = !coveredByBar && state == "parked" && delivery == nil && previous["state"].string == state
             && previous["delivery"] == .null && previous["reason"] == item["reason"]
-        let warningText: String? = if repeated {
+        let warningText: String? = if coveredByBar || repeated {
             nil
-        } else if let reason = item["reason"].string, !reason.isEmpty {
+        } else if let reason = rawReason, !reason.isEmpty {
             PhoneConversation.visible(reason)
         } else if items.count > 1 && state == "parked" {
             "已暂停"
@@ -895,6 +1013,117 @@ struct QueueChips: View {
                 }
             } catch { model.report(error) }
         }
+    }
+
+    @ViewBuilder private func queueActionBar(summary: String) -> some View {
+        let confirming = confirmClearKey == clearKey
+        let hasUnknown = items.contains { ["uncertain", "steer-unknown", "sending"].contains($0["delivery"].string ?? "") }
+        let isError = !droppedItems.isEmpty && resumableItems.isEmpty && !hasSteerUnknown && uncertainHead == nil
+        VStack(alignment: .leading, spacing: 8) {
+            if confirming {
+                HStack(spacing: 8) {
+                    Text(hasUnknown ? "确认清空全部 \(items.count) 条（含未确认项）？" : "确认清空全部 \(items.count) 条排队消息？")
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.ink2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("取消") { confirmClearKey = nil }
+                        .buttonStyle(PhoneChipStyle())
+                        .disabled(writing)
+                    Button("确认清空") { clearQueue(scope: "all", targets: items) }
+                        .buttonStyle(PhoneChipStyle())
+                        .foregroundStyle(PhoneTheme.red)
+                        .disabled(writing)
+                        .accessibilityIdentifier("queue.clear.confirm")
+                }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(summary)
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(isError ? PhoneTheme.red : PhoneTheme.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if canConfirm {
+                        Button(confirmLabel) { resumeQueue() }
+                            .buttonStyle(PhoneChipStyle())
+                            .disabled(writing)
+                            .accessibilityIdentifier("queue.resume")
+                    }
+                    if canAct && supportsResume && !droppedItems.isEmpty {
+                        Button(droppedItems.count == 1 ? "移除失效项" : "移除 \(droppedItems.count) 条失效项") {
+                            clearQueue(scope: "dropped", targets: droppedItems)
+                        }
+                        .buttonStyle(PhoneChipStyle())
+                        .disabled(writing)
+                        .accessibilityIdentifier("queue.clear.dropped")
+                    }
+                    if canAct && supportsResume && items.count > 1 && droppedItems.count < items.count {
+                        Button("清空") { confirmClearKey = clearKey }
+                            .buttonStyle(PhoneChipStyle())
+                            .disabled(writing)
+                            .accessibilityIdentifier("queue.clear")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder private var queueClearFooter: some View {
+        let confirming = confirmClearKey == clearKey
+        HStack(spacing: 8) {
+            if confirming {
+                Text("确认清空全部 \(items.count) 条排队消息？")
+                    .font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.ink2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("取消") { confirmClearKey = nil }
+                    .buttonStyle(PhoneChipStyle())
+                    .disabled(writing)
+                Button("确认清空") { clearQueue(scope: "all", targets: items) }
+                    .buttonStyle(PhoneChipStyle())
+                    .foregroundStyle(PhoneTheme.red)
+                    .disabled(writing)
+                    .accessibilityIdentifier("queue.clear.confirm")
+            } else {
+                Spacer(minLength: 4)
+                Button("清空队列") { confirmClearKey = clearKey }
+                    .buttonStyle(PhoneChipStyle())
+                    .disabled(writing)
+                    .accessibilityIdentifier("queue.clear")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private func resumeQueue() {
+        guard canConfirm, !writing else { return }
+        let entries = resumableItems.compactMap { row -> (id: String, contentRevision: UInt64)? in
+            guard let id = row["id"].string else { return nil }
+            return (id: id, contentRevision: row["contentRevision"].integer ?? 0)
+        }
+        guard !entries.isEmpty else { return }
+        confirmClearKey = nil
+        if supportsResume {
+            let mode = running ? "arm" : "send"
+            let run = running ? resumeRunId : nil
+            let rev = revision
+            submit {
+                try PhoneQueueControl.resume(session: sessionId, orderRevision: rev, items: entries, mode: mode, runId: run)
+            }
+        } else if !running, let first = resumableItems.first, let edit = PhoneQueueEdit(session: sessionId, item: first) {
+            submit { try edit.send() }
+        }
+    }
+
+    private func clearQueue(scope: String, targets: [NativeJSON]) {
+        guard canAct, supportsResume, !writing else { return }
+        let ids = targets.compactMap { $0["id"].string }
+        guard !ids.isEmpty else { return }
+        let rev = revision
+        confirmClearKey = nil
+        submit { try PhoneQueueControl.clear(session: sessionId, orderRevision: rev, scope: scope, ids: ids) }
     }
 
     private func shift(_ index: Int, by offset: Int, base: [String], revision: UInt64) {

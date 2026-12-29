@@ -2976,7 +2976,7 @@ public actor NativeWorkspace {
         }
         if ["workspace-changed", "workspace-disabled", "permission-drift"].contains(code ?? "") { return .contextChanged }
         if ["transcript-page-changed", "agent-changed", "agent-memory-deleted", "automation-changed", "queue-order", "queue-steer-unavailable", "queue-content-changed",
-            "side-question-page-changed"].contains(code ?? "") { return .changedElsewhere }
+            "queue-run-changed", "side-question-page-changed"].contains(code ?? "") { return .changedElsewhere }
         if code == "terminal-running" { return .terminalOpen }
         if response.status == 429 { return .busy }
         if code == "subagent-not-stoppable" { return .notStoppable }

@@ -607,6 +607,7 @@ extension PhoneModel {
         switch refusal.code {
         case "queue-order": return "队列顺序已变化，请按最新顺序操作。"
         case "queue-content-changed": return "消息刚刚更新，请重试。"
+        case "queue-run-changed": return "当前轮次已变化，请重新查看队列后再确认。"
         case "queue-settled", "queue-not-found": return "这条消息已处理，请查看最新队列。"
         case "queue-steer-unavailable", "steer-unavailable": return "未能引导本轮，请查看这条消息的排队状态。"
         case "task-running": return "本轮还在进行，结束后可从队首发送。"

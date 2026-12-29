@@ -1978,6 +1978,39 @@ button.prompt-chip {
   margin: 0 var(--sp-16) var(--sp-6);
   color: var(--muted);
 }
+.prompt-queue-bar,
+.prompt-queue-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  margin: 0 var(--sp-12);
+  padding: var(--sp-8) var(--sp-4);
+  border-top: 1px solid var(--line);
+}
+.prompt-queue-foot {
+  justify-content: flex-end;
+  padding: var(--sp-4) var(--sp-4) var(--sp-6);
+}
+.prompt-queue-bar-copy {
+  flex: 1 1 12rem;
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.prompt-queue-bar[data-tone='error'] .prompt-queue-bar-copy {
+  color: var(--red);
+}
+.prompt-queue-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+  flex-shrink: 0;
+}
 .prompt-queue-list {
   margin: 0 var(--sp-12) var(--sp-8);
   border-top: 1px solid var(--line);
@@ -2091,6 +2124,14 @@ button.prompt-chip {
   .prompt-queue .prompt-queue-toggle {
     min-height: 44px;
     padding-inline: var(--sp-12);
+  }
+  .prompt-queue-bar,
+  .prompt-queue-foot {
+    margin-inline: var(--sp-8);
+  }
+  .prompt-queue-bar-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
   .prompt-queue-list {
     margin-inline: var(--sp-8);

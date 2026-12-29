@@ -314,9 +314,9 @@ describe('queued follow-ups', () => {
               .evaluate(el => el === document.activeElement),
           )
           .toBe(true)
-        await tray.getByRole('button', { name: '发送', exact: true }).click({ trial: true })
+        await tray.getByRole('button', { name: '确认并发送', exact: true }).click({ trial: true })
         await page.screenshot({ path: `test-results/queue-parked-${width}.png`, fullPage: true })
-        await tray.getByRole('button', { name: '发送', exact: true }).click()
+        await tray.getByRole('button', { name: '确认并发送', exact: true }).click()
         await expect.poll(() => calls.includes(edited)).toBe(true)
         await tray.waitFor({ state: 'hidden' })
         await enqueue(`暂时不用 ${width}`)
@@ -917,6 +917,104 @@ describe('queued follow-ups', () => {
       await expect.poll(async () => (await detail()).queue?.map(item => item.text)).toEqual([earlier, '从手机选择排队'])
       expect((await detail()).messages.filter(message => message.steered)).toHaveLength(3)
       await page.getByRole('button', { name: '停止', exact: true }).click()
+    } finally {
+      await browser.close()
+      await host.close()
+    }
+  })
+  it('supports one-click confirm of a paused multi-item queue while running, dropped-item cleanup, and bulk clear across viewports', async () => {
+    const releases = new Map<string, () => void>(),
+      calls: string[] = []
+    const provider: ModelProvider = {
+      id: 'queue-resume-browser-model',
+      name: '测试模型',
+      model: 'fake',
+      async *stream({ messages, signal }) {
+        const prompt = messages.at(-1)?.content ?? ''
+        calls.push(prompt)
+        yield { type: 'text', text: `正在处理：${prompt}` }
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => reject(signal.reason)
+          if (signal.aborted) {
+            abort()
+            return
+          }
+          signal.addEventListener('abort', abort, { once: true })
+          releases.set(prompt, () => {
+            signal.removeEventListener('abort', abort)
+            resolve()
+          })
+        })
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const plugin: HarnessPlugin = {
+      id: 'queue-resume-browser-fixture',
+      name: '一键确认测试',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider(provider)
+      },
+    }
+    const host = await startTestHost({ plugins: [plugin], providerId: provider.id })
+    const owner = await host.enroll({ listener: 'unix' })
+    const first = '第一轮任务'
+    const created = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: first, requestId: randomUUID() },
+    })
+    const path = `tasks/${created.sessionId}`
+    await expect.poll(() => releases.has(first)).toBe(true)
+    const browser = await chromium.launch(browserLaunchOptions())
+    try {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', colorScheme: 'light' })
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '一键确认' })
+      await openSession(page, created.sessionId)
+      const tray = page.getByRole('region', { name: '排队发送', exact: true })
+      // Enqueue two items, stop the turn so they park, then start a new turn while they remain paused.
+      for (const prompt of ['检查改动是否优雅', '补充多条回归验证']) {
+        await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt, queue: true, requestId: randomUUID() } })
+      }
+      await owner.json(`${path}/cancel`, { method: 'POST', body: { requestId: randomUUID() } })
+      await expect.poll(async () => (await owner.json<TaskDetail>(path)).queue?.map(item => item.state)).toEqual(['parked', 'parked'])
+      const runningTurn = '继续当前实现'
+      await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: runningTurn, requestId: randomUUID() } })
+      await expect.poll(() => releases.has(runningTurn)).toBe(true)
+      await tray.getByText('已暂停 · 请确认后发送', { exact: true }).waitFor()
+      await expand(tray).click()
+      const confirmAll = tray.getByRole('button', { name: '确认全部继续 (2)', exact: true })
+      await confirmAll.waitFor()
+      for (const [width, height, scheme] of [
+        [390, 844, 'dark'],
+        [768, 1024, 'light'],
+        [1440, 900, 'light'],
+        [1440, 900, 'dark'],
+      ] as const) {
+        await page.setViewportSize({ width, height })
+        await page.emulateMedia({ colorScheme: scheme })
+        await confirmAll.click({ trial: true })
+        await noHorizontalOverflow(page, tray)
+        await page.screenshot({ path: `test-results/queue-paused-running-${width}-${scheme}.png`, animations: 'disabled' })
+      }
+      const [resumed] = await Promise.all([
+        page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/queue/resume')),
+        confirmAll.click(),
+      ])
+      expect(resumed.status()).toBe(200)
+      await expect.poll(async () => (await owner.json<TaskDetail>(path)).queue?.map(item => item.state)).toEqual(['waiting', 'waiting'])
+      // Complete the running turn -> first paused item auto-dispatches, then clear the remaining two after adding another.
+      releases.get(runningTurn)!()
+      await expect.poll(() => calls.includes('检查改动是否优雅')).toBe(true)
+      await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: '额外待清空项', queue: true, requestId: randomUUID() } })
+      await expect.poll(() => tray.getByRole('listitem').count()).toBe(2)
+      await tray.getByRole('button', { name: '清空队列', exact: true }).click()
+      await tray.getByRole('button', { name: '确认清空', exact: true }).click()
+      await tray.waitFor({ state: 'hidden' })
+      expect((await owner.json<TaskDetail>(path)).queue ?? []).toEqual([])
+      releases.get('检查改动是否优雅')!()
+      await context.close()
     } finally {
       await browser.close()
       await host.close()

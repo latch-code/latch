@@ -678,6 +678,182 @@ export class PromptQueues {
     })
   }
 
+  clear(
+    sessionId: string,
+    input: { scope: 'all' | 'dropped'; orderRevision: number; ids: string[] },
+    authorize?: () => void,
+    beforeClear?: (count: number) => Promise<void>,
+  ): Promise<{ removed: true; count: number; deliveryUnknownCount?: number }> {
+    return this.lock(async () => {
+      this.assertOpen()
+      authorize?.()
+      if (!input.ids.length || new Set(input.ids).size !== input.ids.length)
+        throw new AppError(400, 'invalid-input', '请提供要移除的排队项列表。')
+      const records = input.ids.map(itemId => this.find(sessionId, itemId))
+      if (records.every(item => item.state === 'removed')) return { removed: true, count: 0 }
+      const queue = this.items(sessionId)
+      const candidates = input.scope === 'dropped' ? queue.filter(item => item.state === 'dropped') : queue
+      const candidateIds = new Set(candidates.map(item => item.id))
+      if (
+        (queue[0]?.orderRevision ?? 0) !== input.orderRevision
+        || candidates.length !== input.ids.length
+        || !input.ids.every(itemId => candidateIds.has(itemId))
+      )
+        throw new AppError(409, 'queue-order', '队列已变化，请重新查看后再清空。')
+      if (beforeClear) {
+        await beforeClear(candidates.length)
+        authorize?.()
+      }
+      const next = new Map(this.entries)
+      const release: Array<QueueUpload & { sessionId: string }> = []
+      let deliveryUnknownCount = 0
+      for (const item of candidates) {
+        const unknown = item.state === 'sending' || item.state === 'uncertain'
+        if (unknown) deliveryUnknownCount++
+        else if (item.attachmentIds)
+          for (const group of queueUploads(item, item.attachmentIds, item.requestId)) release.push({ ...group, sessionId })
+        next.set(item.id, {
+          ...item,
+          state: 'removed',
+          text: undefined,
+          attachmentIds: undefined,
+          editedUploads: undefined,
+          reason: undefined,
+        })
+      }
+      // Queue attachment releases behind the durable commit so a transient release error cannot break clear() or drop retries.
+      for (const group of release) this.releaseAfterCommit.add(group)
+      try {
+        await this.commit(next)
+      } catch (error) {
+        for (const group of release) this.releaseAfterCommit.delete(group)
+        throw error
+      }
+      this.options.changed(sessionId)
+      return { removed: true, count: candidates.length, ...(deliveryUnknownCount ? { deliveryUnknownCount } : {}) }
+    })
+  }
+
+  resume(
+    sessionId: string,
+    input: {
+      orderRevision: number
+      items: Array<{ id: string; contentRevision: number }>
+      mode: 'arm' | 'send'
+      runId?: string | undefined
+    },
+    authorize: () => Promise<void>,
+    beforeResume: (count: number, mode: 'arm' | 'send') => Promise<void>,
+    sender?: QueueActor,
+    checkUpdateWindow?: () => void,
+  ): Promise<{ resumed: true; count: number; mode: 'armed' | 'sent' }> {
+    return this.lock(async () => {
+      this.assertOpen()
+      await authorize()
+      if (!input.items.length || new Set(input.items.map(entry => entry.id)).size !== input.items.length)
+        throw new AppError(400, 'invalid-input', '没有可确认的排队内容。')
+      if (input.mode === 'arm' && !input.runId) throw new AppError(400, 'invalid-input', '缺少当前运行轮次标识。')
+      const queue = this.items(sessionId)
+      if (queue.some(unconfirmedSteer)) throw new AppError(409, 'steer-unknown', '追加结果未确认，请核对会话记录')
+      // Idempotent retry when the exact confirmed set has already settled into its target state.
+      const existing = input.items.map(entry => this.entries.get(entry.id))
+      if (existing.every(item => item && item.sessionId === sessionId)) {
+        const matched = existing as Record[]
+        const revisionsMatch = matched.every((item, i) => (item.contentRevision ?? 0) === input.items[i]!.contentRevision)
+        if (input.mode === 'arm' && revisionsMatch && matched.every(item => item.state === 'waiting' && item.waitRunId === input.runId))
+          return { resumed: true, count: matched.length, mode: 'armed' }
+        if (
+          revisionsMatch
+          && matched[0]!.state === 'sent'
+          && matched.slice(1).every(item => item.state === 'sent' || item.state === 'waiting')
+        )
+          return { resumed: true, count: matched.length, mode: 'sent' }
+      }
+      if ((queue[0]?.orderRevision ?? 0) !== input.orderRevision) throw new AppError(409, 'queue-order', '队列已变化，请重新查看后再确认。')
+      // Only the contiguous paused prefix before any blocker (sending, uncertain, dropped) can be resumed.
+      const resumable: Record[] = []
+      for (const item of queue) {
+        if (item.state === 'waiting') {
+          if (input.mode === 'arm') continue
+          break
+        }
+        if (item.state === 'parked') {
+          resumable.push(item)
+          continue
+        }
+        break
+      }
+      if (resumable.length !== input.items.length || resumable.some((item, i) => item.id !== input.items[i]!.id))
+        throw new AppError(409, 'queue-order', '队列已变化，请重新查看后再确认。')
+      if (resumable.some((item, i) => (item.contentRevision ?? 0) !== input.items[i]!.contentRevision))
+        throw new AppError(409, 'queue-content-changed', '队列内容已更新，请重新查看后再确认。')
+      const detail = await this.options.head(sessionId)
+      const active = ACTIVE.has(detail.summary.status) || detail.approvals.length > 0
+      let action: 'arm' | 'send'
+      if (input.mode === 'arm') {
+        if (active) {
+          if (!detail.summary.runId || detail.summary.runId !== input.runId)
+            throw new AppError(409, 'queue-run-changed', '当前轮次已变化，请重新查看队列后再确认。')
+          action = 'arm'
+        } else if (completedRun(detail, input.runId!) && queue[0]?.id === resumable[0]?.id) {
+          // The exact turn the person confirmed for finished cleanly before this request landed.
+          checkUpdateWindow?.()
+          action = 'send'
+        } else {
+          throw new AppError(409, 'queue-run-changed', '当前轮次已结束或变化，请重新核对队列后再确认。')
+        }
+      } else {
+        if (active) throw new AppError(409, 'task-running', '请等当前轮次结束')
+        if (queue[0]?.id !== resumable[0]?.id) throw new AppError(409, 'queue-order', '请先发送或移除前面的内容')
+        checkUpdateWindow?.()
+        action = 'send'
+      }
+      const checkResumableWriters = async () => {
+        // Deduplicate identical (writer, model, binding) checks within one pass while preserving exact per-item attribution.
+        const checked = new Set<string>()
+        const checkOnce = async (writer: QueueActor, item: Record) => {
+          const key = canonicalJson([
+            writer.deviceId,
+            writer.listener,
+            writer.dataScope,
+            writer.nativeWindowHash ?? '',
+            isQueuedDeliveryWriter(writer),
+            item.model ?? null,
+            item.binding ?? '',
+          ])
+          if (checked.has(key)) return
+          await this.options.check(writer, item.sessionId, item.model, item.binding)
+          checked.add(key)
+        }
+        for (const item of resumable) {
+          const source = deliveryWriters(item)
+          try {
+            await checkOnce(source, item)
+            for (const group of source.editedUploads ?? []) await checkOnce(group.actor, item)
+            if (source.editor) await checkOnce(source.editor, item)
+          } catch (error) {
+            throw await this.writerRefusal(item, error)
+          }
+        }
+      }
+      await checkResumableWriters()
+      await beforeResume(resumable.length, action)
+      await authorize()
+      await checkResumableWriters()
+      if (action === 'arm') {
+        this.assertOpen()
+        const next = new Map(this.entries)
+        for (const item of resumable) next.set(item.id, { ...item, state: 'waiting', waitRunId: input.runId!, reason: undefined })
+        await this.commit(next)
+        this.options.changed(sessionId)
+        return { resumed: true, count: resumable.length, mode: 'armed' }
+      }
+      const resumeIds = new Set(resumable.slice(1).map(item => item.id))
+      await this.dispatch(resumable[0]!, { authorize, sender, resumeIds })
+      return { resumed: true, count: resumable.length, mode: 'sent' }
+    })
+  }
+
   send(sessionId: string, itemId: string, authorize?: () => Promise<void>, sender?: QueueActor, contentRevision?: number): Promise<void> {
     return this.lock(async () => {
       this.assertOpen()
@@ -949,7 +1125,7 @@ export class PromptQueues {
 
   private async dispatch(
     item: Record,
-    resume?: { authorize: (() => Promise<void>) | undefined; sender: QueueActor | undefined },
+    resume?: { authorize: (() => Promise<void>) | undefined; sender: QueueActor | undefined; resumeIds?: ReadonlySet<string> | undefined },
   ): Promise<void> {
     const { authorize, sender } = resume ?? {}
     const source = deliveryWriters(item)
@@ -1007,7 +1183,20 @@ export class PromptQueues {
       return
     }
     // Acceptance is settled. Only followers need the new run ID, and a failed read must not strand this receipt.
-    const followers = this.items(item.sessionId).filter(row => row.state === 'waiting' || (resume && row.state === 'parked'))
+    const followers: Record[] = []
+    let blocked = false
+    for (const row of this.items(item.sessionId)) {
+      if (row.id === item.id) continue
+      if (row.state === 'waiting') {
+        followers.push(row)
+        continue
+      }
+      if (resume && !blocked && row.state === 'parked' && (!resume.resumeIds || resume.resumeIds.has(row.id))) {
+        followers.push(row)
+        continue
+      }
+      blocked = true
+    }
     const next = new Map(this.entries)
     next.set(item.id, { ...item, state: 'sent', text: undefined, attachmentIds: undefined, editedUploads: undefined, reason: undefined })
     if (followers.length) {
