@@ -445,6 +445,73 @@ it('knows which finished items the list already holds, so that the Dock counts o
   expect([holds(mention), holds({ ...mention, roomId: 'rm_2' })]).toEqual([true, false])
 })
 
+describe('a snapshot whose parts do not fit', () => {
+  it('keeps the delivery to check of a 待办 it does not hold as a step of the project', () => {
+    const whole = snapshot([], {
+      catalog,
+      items: [item('job', [], { group: 'deliver' }, { dispatchedSessionIds: ['gone'] })],
+      projectCoordinators: [{ projectId: 'web', revision: 1, milestone: 1, memoryCount: 0 }],
+    })
+    expect(ids(listed(whole))).toEqual(['work:job'])
+    let reads = 0
+    // The list of 待办 and the project's own reading of it come from two moments.
+    const torn = Object.defineProperty({ ...whole }, 'items', { get: () => (reads++ ? whole.items : []) })
+    const items = needsYouOf([], torn)
+    expect(ids(items)).toEqual(['project:web:job'])
+    expect(items[0]).toMatchObject({ projectId: 'web', projects: ['web'], projectAction: { kind: 'proof', itemId: 'job' } })
+  })
+
+  it('draws the list from references to things it was not given', () => {
+    const state = snapshot([asks('here', { board: waits('new-reason' as BoardReason), status: 'idle' }), chat('talk', 'agt_1')], {
+      catalog,
+      customAgents: [agent('agt_1')],
+      approvals: [approval('a', 'nowhere')],
+      items: [item('job', ['here', 'nowhere'], { group: 'attention', reason: 'new-reason' as BoardReason })],
+      handoffs: [handoff('h1', 'talk', 'nowhere'), handoff('h2', 'nowhere', 'here', { status: 'returned', hasDeliveryDraft: true })],
+      agentProposals: { agt_9: { pending: 2, at: time } },
+      agentReach: { agt_9: { held: 1, at: time } },
+      sourceReplyAttention: [{ id: 'draft', agentId: 'agt_9', sessionId: 'nowhere', turnRequestId: 'r', revision: 1 }],
+      sessionFollows: [
+        { id: 'f', agentId: 'agt_9', sessionIds: ['here'], notices: [{ id: 'n', sessionId: 'here', kind: 'result', at: time }] },
+        { id: 'g', agentId: 'agt_1', sessionIds: ['nowhere'], notices: [{ id: 'm', sessionId: 'nowhere', kind: 'result', at: time }] },
+      ],
+      projectCoordinators: [
+        {
+          projectId: 'nowhere',
+          revision: 1,
+          milestone: 1,
+          memoryCount: 0,
+          governancePending: true,
+          coordinator: { agentId: 'agt_9', name: 'Lead', sessionId: 'lead', status: 'waiting-approval' },
+        },
+      ],
+    } as unknown as Partial<AppSnapshot>)
+    const strays = [{ roomId: 'rm_9' }, { sessionId: 'lost' }, { itemId: 'itm_9' }, { automationId: 'auto_9' }].map((at, index) => ({
+      eventId: 'stray:' + index,
+      category: 'decision' as const,
+      kind: 'approval' as const,
+      at: time,
+      active: true,
+      unread: true,
+      ...at,
+    }))
+    const items = needsYouOf([...queueEntries(notesOf(state)), ...strays], state)
+    expect(ids(items)).toEqual(
+      [
+        'work:job',
+        'session:nowhere',
+        'session:lead',
+        'project:nowhere:governance',
+        'room:rm_9',
+        'session:lost',
+        'notice:stray:2',
+        'notice:stray:3',
+      ].toSorted(),
+    )
+    expect(items.find(entry => entry.itemId === 'job')!.notification.kind).toBe('question')
+  })
+})
+
 describe('several computers', () => {
   const computer = (extra: Partial<ComputerSummary> = {}): ComputerSummary => ({
     hostId: 'box',

@@ -28,6 +28,8 @@ const REASON_KIND: Record<BoardReason, NotificationKind> = {
   unknown: 'unknown-outcome',
   failed: 'failed',
 }
+/** Another computer may run a newer Host: a reason this page has no word for still waits on the person. */
+const kindOf = (reason: BoardReason): NotificationKind => REASON_KIND[reason] ?? 'question'
 
 interface Draft {
   key: string
@@ -155,7 +157,7 @@ function fromSnapshot(
     return !retiredAgentChat(task, agents) && !mutedAgentFailure(task, agents)
   }
   const reasonOf = (task: TaskSummary): NotificationKind =>
-    REASON_KIND[waitKindOf(task, { approval: asking.has(task.id) }) ?? task.board?.reason ?? 'approval']
+    kindOf(waitKindOf(task, { approval: asking.has(task.id) }) ?? task.board?.reason ?? 'approval')
   const inWork = new Map<string, WorkItemSummary>()
   for (const item of items.values()) for (const id of item.sessionIds) inWork.set(id, item)
 
@@ -163,7 +165,7 @@ function fromSnapshot(
     const { reason } = item.board
     const draft = drafts.open('work', item.id, {
       at: item.updatedAt,
-      reason: reason && reason !== 'settled' ? REASON_KIND[reason] : 'question',
+      reason: reason && reason !== 'settled' ? kindOf(reason) : 'question',
       title: cleanNotificationTitle(item.title, 80),
     })
     draft.extra.itemId = item.id
@@ -255,14 +257,15 @@ function fromSnapshot(
   for (const projectId of new Set([...summaries.keys(), ...work.keys()])) {
     const project = summaries.get(projectId)
     for (const action of projectActions(project, work.get(projectId) ?? [])) {
-      const draft =
-        action.kind === 'proof'
-          ? workDraft(items.get(action.itemId)!)
-          : drafts.open('project', `${projectId}:${'itemId' in action ? action.itemId : action.kind}`, {
-              at: '',
-              reason: action.kind === 'proposal' ? 'proposal-ready' : 'question',
-              title: 'title' in action ? action.title : projectNames.get(projectId),
-            })
+      // A delivery to check is its 待办's own thing. One this snapshot does not hold is still a step of its project.
+      const item = action.kind === 'proof' ? items.get(action.itemId) : undefined
+      const draft = item
+        ? workDraft(item)
+        : drafts.open('project', `${projectId}:${'itemId' in action ? action.itemId : action.kind}`, {
+            at: '',
+            reason: action.kind === 'proposal' ? 'proposal-ready' : 'question',
+            title: 'title' in action ? action.title : projectNames.get(projectId),
+          })
       draft.projects.add(projectId)
       draft.spaces.add('code').add('agents')
       draft.extra.projectId ??= projectId
@@ -374,6 +377,7 @@ function fromSnapshot(
     seen.add(notice.eventId)
     const { sessionId, roomId, itemId } = notice
     const task = sessionId ? tasks.get(sessionId) : undefined
+    const item = itemId ? items.get(itemId) : undefined
     const init = { at: notice.at, reason: notice.kind, title: notice.sessionTitle }
     let draft: Draft | undefined
     if (roomId && !rooms.get(roomId)?.archived) draft = roomDraft(roomId, init)
@@ -383,7 +387,7 @@ function fromSnapshot(
       const failed = task?.status === 'failed' || (task?.status === 'idle' && task.runOutcome === 'failed')
       if (!draft && notice.kind === 'failed' && failed && task?.board && !inAttention(task)) continue
       draft ??= sessionDraft(sessionId, init)
-    } else if (itemId && items.has(itemId)) draft = workDraft(items.get(itemId)!)
+    } else if (item) draft = workDraft(item)
     else {
       draft = drafts.open('notice', notice.eventId, init)
       draft.spaces.add(notice.automationId || notice.isAgentSpace ? 'agents' : 'code')
@@ -435,7 +439,7 @@ function fromDirectory(computer: ComputerSummary, notices: readonly Notification
     if (inAttention(task))
       sessionDraft(meta.taskId, {
         at: task.updatedAt,
-        reason: REASON_KIND[task.board?.reason ?? 'question'],
+        reason: kindOf(task.board?.reason ?? 'question'),
         title: task.title || undefined,
       })
   for (const room of rooms.values())
