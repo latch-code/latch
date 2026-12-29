@@ -656,6 +656,86 @@ it('gives an Agent nobody has talked with its first task from the first-chat inp
   expect(sessionStorage.getItem(`latch.selected.${location.origin}.${host.snapshot.device.id}`)).toBe('chat')
 })
 
+it('says beside the words of a first press that nothing was started, once the Host has said so', async () => {
+  wideViewport()
+  const agentId = 'agt_88366f51-6e6d-45a1-ac21-12a86b5d9b11'
+  const chat = summary('chat', { mode: 'agent', agent: { customAgentId: agentId }, agentPrivate: true } as Partial<TaskSummary>)
+  const { host, refresh } = await mountApp([summary('s1'), chat], 's1', {
+    agents: true,
+    prepare(snapshot) {
+      Object.assign(snapshot.catalog!.features!, { singleAgentChat: true, agentDirectDispatch: true, handoffs: true })
+      Object.assign(snapshot.device, { id: 'dev_' + 'a'.repeat(22) })
+      Object.assign(snapshot, {
+        customAgents: [
+          {
+            id: agentId,
+            name: 'Coordinator',
+            description: '',
+            avatar: { kind: 'text', text: 'C' },
+            harnessId: 'standard',
+            mode: 'agent',
+            available: true,
+            canDispatchCode: true,
+            revision: 1,
+            updatedAt: time,
+          },
+        ],
+        agentChats: { [agentId]: { state: 'ready', sessionId: 'chat' } },
+      })
+      snapshot.catalog!.workspaces.push({ id: 'shop', name: 'Shop', path: '/shop' } as never)
+    },
+  })
+  const answer = api.getMockImplementation()!
+  const asked: string[] = []
+  let listed: ((value: unknown) => void) | undefined
+  api.mockImplementation(async (path, init) => {
+    if (/^tasks\/chat(\?|$)/u.test(path))
+      return {
+        ...detailOf(host.snapshot.tasks.find(task => task.id === 'chat')!),
+        messages: [{ id: 'chat-u', requestId: 'r1', role: 'user', text: '修复重试计时', createdAt: time }],
+        cursor: 1,
+      } as never
+    if (path.startsWith('handoffs?')) {
+      asked.push(path)
+      return new Promise(resolve => (listed = resolve)) as never
+    }
+    return answer(path, init)
+  })
+  await act(async () => spaceButton(1).click())
+  await settle()
+  await act(async () => container!.querySelector<HTMLElement>(`[data-agent-id="${agentId}"]`)!.click())
+  await settle()
+  const said = () => [...container!.querySelectorAll('.transcript [role="note"]')].map(item => item.textContent)
+  expect(container!.querySelector('.transcript [data-message-id="chat-u"]')).not.toBeNull()
+  // The snapshot names no task, which it also does while one is being written down. So the Host is asked for this chat.
+  expect(asked).toEqual(['handoffs?sessionId=chat'])
+  expect(said()).toEqual([])
+  await act(async () => listed!({ handoffs: [] }))
+  await settle()
+  expect(said()).toEqual([
+    'This task didn’t start, and the Agent hasn’t seen this message yet. Start the task again, or send a message to have the Agent take it from here.',
+  ])
+
+  // The same words went out after all.
+  host.snapshot = {
+    ...host.snapshot,
+    revision: 2,
+    handoffs: [
+      {
+        id: 'hf_1',
+        sourceSessionId: 'chat',
+        status: 'starting',
+        returnScope: 'summary',
+        agentDispatched: true,
+        direct: true,
+        updatedAt: time,
+      },
+    ],
+  }
+  await refresh()
+  expect(said()).toEqual([])
+})
+
 it('leads from the number in the title row to the list it counts, not to one of its conversations', async () => {
   wideViewport()
   // The classic layout with its sidebar shut: nothing else on screen says what waits.

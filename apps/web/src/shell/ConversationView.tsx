@@ -62,6 +62,7 @@ import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
 import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { DirectDispatchLine } from '../handoffs/DirectDispatchLine.tsx'
+import { useUnstartedPress } from '../handoffs/unstartedPress.ts'
 import { handedOverNow, useHandedOver } from '../handoffs/agentHandoff.ts'
 import { forgetSelection, recentSelection, useTranscriptSelection } from '../handoffs/transcriptSelection.ts'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
@@ -822,6 +823,17 @@ export function ConversationView({
       ]),
     )
   }
+  // A first press opened this chat and was then refused: its words stand here with no task and no turn.
+  const unstarted = useUnstartedPress(shell, current)
+  const placeUnstarted = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
+    new Map(
+      turns.slice(-1).map(({ key }) => [
+        key,
+        <p key="unstarted-press" className="code-return-line" role="note">
+          {unstarted}
+        </p>,
+      ]),
+    )
   // What the person handed to an Agent from this session, at the moment the task started.
   const handedOver = useHandedOver(shell.api.scope, current?.summary.id)
   const handed = useMemo(() => handedOverNow(handedOver, snapshot), [handedOver, snapshot.handoffs])
@@ -858,6 +870,7 @@ export function ConversationView({
       !returned.length
       && !pressed.length
       && !handed.length
+      && !unstarted
       && !placeLearning
       && !placeProposals
       && !placeResults
@@ -880,7 +893,7 @@ export function ConversationView({
             joinPlaced(
               joinPlaced(
                 joinPlaced(
-                  pressed.length ? placePressed(turns) : handed.length ? placeHanded(turns) : undefined,
+                  pressed.length ? placePressed(turns) : handed.length ? placeHanded(turns) : unstarted ? placeUnstarted(turns) : undefined,
                   returned.length ? placeReturned(turns, grouped?.handoffs) : undefined,
                 ),
                 joinPlaced(placeLearning?.(turns), placeProposals?.(turns)),
@@ -901,6 +914,7 @@ export function ConversationView({
     projectOwner,
     pressed,
     handed,
+    unstarted,
     returned,
     placeLearning,
     placeProposals,

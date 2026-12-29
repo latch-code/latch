@@ -377,8 +377,13 @@ test('a first press that was refused is a task nobody started, until its words a
   const { host, user, projectId, asked } = await setup()
   const agent = await agentOf(user)
   const chat = await refusedAfterChat(host, user, agent, pressOf(await cardOf(user, agent, projectId), projectId))
-  expect((await user.json<TaskDetail>(`tasks/${chat}`)).messages.map(item => item.text)).toEqual([GOAL])
+  const left = await user.json<TaskDetail>(`tasks/${chat}`)
+  expect(left.messages.map(item => item.text)).toEqual([GOAL])
+  // No turn stands behind the words, on either record of one: by that the page can say that nobody has read them.
+  expect(left.summary).toMatchObject({ mode: 'agent', status: 'idle' })
+  expect([left.summary.runId, left.messages[0]!.turnId]).toEqual([undefined, undefined])
   await say(user, chat, 'Where is it?')
+  expect((await user.json<TaskDetail>(`tasks/${chat}`)).messages.find(item => item.text === 'Where is it?')!.turnId).toBeDefined()
   expect(asked).toEqual([`${NOT_STARTED}Where is it?`])
   // Said once: from then on it is in the conversation.
   await say(user, chat, 'And now?')
