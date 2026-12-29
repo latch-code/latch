@@ -4,8 +4,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, AutomationSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import { AgentsHome } from '../src/agents/AgentsHome.tsx'
+import { needsYouCount } from '../src/core/needsYou.ts'
+import type { NotificationCenterEntry } from '../src/core/notificationCenter.ts'
 import { needsYouOf } from '../src/needsYouList.ts'
 import { setPreference } from '../src/preferences.ts'
+import { placeWaits } from '../src/shell/spaces.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 /*
@@ -243,5 +246,259 @@ describe('the overview', () => {
     expect(blocks(page)).toEqual(['需要你', '正在做', '我的 Agent', '更多'])
     expect(page.querySelector('[data-overview-agent]')).toBeNull()
     expect(fold(page)!.querySelector('.agent-wb-more-body')!.textContent.endsWith('全部对话')).toBe(true)
+  })
+})
+
+describe('the place’s mark and what the overview lists', () => {
+  const waits = (reason: string, extra: object = {}) => ({ board: { group: 'attention', reason, ...extra } }) as Partial<TaskSummary>
+  const code = (id: string, extra: Partial<TaskSummary> = {}) =>
+    ({ id, title: `会话 ${id}`, status: 'idle', updatedAt: at(5), harnessId: 'standard', workspaceId: 'web', ...extra }) as TaskSummary
+  const ask = (id: string) => ({ id: `a-${id}`, sessionId: id, toolName: 'write_file', requestedAt: at(3), reason: 'write' })
+  const work = (id: string, sessionIds: string[], group: string, extra: object = {}) => ({
+    id,
+    title: `待办 ${id}`,
+    projectId: 'web',
+    sessionIds,
+    board: { group },
+    revision: 1,
+    createdAt: at(9),
+    updatedAt: at(5),
+    ...extra,
+  })
+  const sent = (target: string | undefined, status: string, extra: object = {}) => ({
+    id: `h-${target ?? status}`,
+    sourceSessionId: 'm1',
+    ...(target ? { targetSessionId: target } : {}),
+    status,
+    returnScope: 'summary',
+    agentDispatched: true,
+    updatedAt: at(5),
+    ...extra,
+  })
+  const reply = (id: string, sessionId: string, agentId: string) => ({ id, agentId, sessionId, turnRequestId: 'r', revision: 1 })
+  const follow = (agentId: string, sessionId: string, kind: 'result' | 'attention') => ({
+    id: 'f',
+    agentId,
+    projectId: 'web',
+    sessionIds: [sessionId],
+    events: 'both',
+    duration: 'manual',
+    createdAt: at(9),
+    notices: [{ id: 'n', sessionId, kind, at: at(5), runId: 'run' }],
+  })
+  const lead = (extra: object) => ({ projectId: 'web', revision: 1, milestone: 1, memoryCount: 0, ...extra })
+  const notice = (extra: Partial<NotificationCenterEntry>): NotificationCenterEntry => ({
+    eventId: 'aps:1',
+    category: 'problem',
+    kind: 'schedule-paused',
+    at: at(5),
+    active: true,
+    unread: true,
+    ...extra,
+  })
+  const chats = [chat('m1', 'man'), chat('r1', 'rev')]
+  const waiting = { status: 'waiting-approval', ...waits('approval') } as Partial<TaskSummary>
+  const everywhere = { features: { ...catalog.features, agentRooms: true, workItems: true, agentReach: true, sessionFollows: true } }
+
+  type Case = {
+    snapshot: Record<string, unknown>
+    notices?: NotificationCenterEntry[]
+    /** The two dots, and how many things the overview counts. */
+    marks: [code: boolean, agents: boolean]
+    counted: number
+    /** What the one row, or each, says. */
+    rows?: string[]
+  }
+  const cases: Record<string, Case> = {
+    'an Agent’s own chat': {
+      snapshot: { tasks: [chat('m1', 'man', { status: 'running', pendingQuestions: 1, ...waits('question') })] },
+      marks: [false, true],
+      counted: 1,
+      rows: ['对话 m1'],
+    },
+    'a request in an archived chat': {
+      snapshot: { tasks: [...chats, chat('old', 'man', { ...waiting, archived: true })], approvals: [ask('old')] },
+      marks: [false, true],
+      counted: 1,
+      rows: ['对话 old小满需要你审批'],
+    },
+    'a request in an archived Code session, which no list of Code has': {
+      snapshot: { tasks: [...chats, code('old', { ...waiting, archived: true })], approvals: [ask('old')] },
+      marks: [false, false],
+      counted: 0,
+    },
+    'a chat only a notice speaks of': {
+      snapshot: { tasks: chats },
+      notices: [notice({ eventId: 'prp:1', category: 'decision', kind: 'proposal-ready', sessionId: 'm1', isAgentSpace: true })],
+      marks: [false, true],
+      counted: 1,
+      rows: ['对话 m1小满团队分工草案已就绪，需要你确认'],
+    },
+    'a Code session': {
+      snapshot: {
+        tasks: [...chats, code('own', { ...waits('approval', { card: true }), status: 'waiting-approval' })],
+        approvals: [ask('own')],
+      },
+      marks: [true, false],
+      counted: 0,
+    },
+    'a Code session an Agent dispatched': {
+      snapshot: {
+        tasks: [...chats, code('job', { ...waits('question', { card: true }), status: 'running', pendingQuestions: 1 })],
+        handoffs: [sent('job', 'started')],
+      },
+      marks: [true, false],
+      counted: 1,
+      rows: ['会话 job'],
+    },
+    'a 待办 whose other session waits': {
+      snapshot: {
+        tasks: [
+          ...chats,
+          code('own', { ...waits('approval', { card: true }), status: 'waiting-approval' }),
+          code('job', { status: 'running', board: { card: true, group: 'running' } }),
+        ],
+        approvals: [ask('own')],
+        handoffs: [sent('job', 'started')],
+        items: [work('both', ['own', 'job'], 'attention')],
+      },
+      marks: [true, false],
+      counted: 0,
+    },
+    'a delivery to check': {
+      snapshot: {
+        tasks: [...chats, code('done', { board: { card: true, group: 'deliver' } })],
+        items: [work('check', ['done'], 'deliver', { dispatchedSessionIds: ['done'] })],
+      },
+      marks: [true, false],
+      counted: 0,
+    },
+    'a step of a project': {
+      snapshot: { projectCoordinators: [lead({ governancePending: true, proposals: [{ id: 'p', title: '提议', state: 'open' }] })] },
+      marks: [true, false],
+      counted: 0,
+    },
+    'a chat room': {
+      snapshot: { agentRooms: [{ ...room, decision: { id: 'q', at: at(5), count: 1 } }] },
+      marks: [false, true],
+      counted: 1,
+      rows: ['发布前核对'],
+    },
+    'a chat room whose member asks on another computer': {
+      snapshot: { agentRooms: [room] },
+      notices: [notice({ eventId: 'host:box:wait:1', category: 'decision', kind: 'approval', roomId: 'room', sessionTitle: '发布前核对' })],
+      marks: [false, true],
+      counted: 1,
+      rows: ['发布前核对需要你审批'],
+    },
+    'a chat room that is gone': {
+      snapshot: {},
+      notices: [notice({ eventId: 'lim:room:1', category: 'decision', kind: 'room-limit', roomId: 'gone' })],
+      marks: [false, false],
+      counted: 0,
+    },
+    'a reply to review': {
+      snapshot: { sourceReplyAttention: [reply('d', 'm1', 'man')] },
+      marks: [false, true],
+      counted: 1,
+      rows: ['1 条待审回复'],
+    },
+    'a reply left by a deleted Agent': {
+      snapshot: { tasks: [...chats, chat('left', 'gone')], sourceReplyAttention: [reply('d', 'left', 'gone')] },
+      marks: [false, true],
+      counted: 1,
+      rows: ['对话 left'],
+    },
+    'a reply in an archived topic': {
+      snapshot: { tasks: [...chats, chat('old', 'man', { archived: true })], sourceReplyAttention: [reply('d', 'old', 'man')] },
+      marks: [false, false],
+      counted: 0,
+    },
+    'a followed session’s result': {
+      snapshot: { tasks: [...chats, code('watched')], sessionFollows: [follow('man', 'watched', 'result')] },
+      marks: [false, true],
+      counted: 1,
+      rows: ['会话 watched小满跟进提醒 · 新结果'],
+    },
+    proposals: {
+      snapshot: { agentProposals: { man: { pending: 2, at: at(5) } } },
+      marks: [false, true],
+      counted: 1,
+      rows: ['2 条待确认提议'],
+    },
+    'outside messages held for the owner': {
+      snapshot: { agentReach: { rev: { held: 1, at: at(5) } } },
+      marks: [false, true],
+      counted: 1,
+      rows: ['1 条外面来的消息'],
+    },
+    'a dispatch that did not start': {
+      snapshot: { handoffs: [sent(undefined, 'start-failed')] },
+      marks: [false, true],
+      counted: 1,
+      rows: ['任务启动失败'],
+    },
+    'a paused schedule of an Agent': {
+      snapshot: { automations: [{ ...schedule('daily', 'completed'), state: 'paused', enabled: false }] },
+      notices: [notice({ automationId: 'daily', sessionTitle: '定时 daily' })],
+      marks: [false, true],
+      counted: 1,
+      rows: ['定时 daily小满定时任务已暂停，需要你检查'],
+    },
+    'a paused schedule of no Agent': {
+      snapshot: { automations: [{ ...schedule('daily', 'completed'), customAgentId: undefined, state: 'paused' }] },
+      notices: [notice({ automationId: 'daily', sessionTitle: '定时 daily' })],
+      marks: [false, false],
+      counted: 0,
+    },
+    'work sent to another computer from a 待办 in no project': {
+      snapshot: { items: [work('away', [], 'running', { projectId: undefined })] },
+      notices: [notice({ eventId: 'rwf:1', kind: 'failed', itemId: 'away' })],
+      marks: [false, false],
+      counted: 0,
+    },
+  }
+
+  it.each(Object.entries(cases))('agree about %s', (_name, { snapshot, notices = [], marks, counted, rows = [] }) => {
+    const base = shell({ ...snapshot, catalog: { ...catalog, ...everywhere } })
+    const needsYouHere = needsYouOf(notices, base.snapshot)
+    // The page 「需要你」 has it in every case.
+    expect(needsYouHere.length).toBeGreaterThan(0)
+    expect(Object.values(placeWaits(needsYouHere, true))).toEqual(marks)
+    expect(needsYouCount(needsYouHere, { overview: true })).toBe(counted)
+    const page = mount({ ...base, needsYouHere } as ShellState)
+    const listed = [...page.querySelectorAll('.agents-home-waiting .work-overview-list > li')].map(row => row.textContent)
+    expect(listed).toHaveLength(rows.length)
+    rows.forEach((words, index) => expect(listed[index]).toContain(words))
+    // A place that calls has the thing in its list, and the list is not empty where the number is not zero.
+    if (marks[1]) expect(listed.length).toBeGreaterThan(0)
+    expect(listed.length > 0).toBe(counted > 0)
+  })
+
+  it('opens a follow on its evidence, a room in place, and the rest on the 「需要你」 page', () => {
+    const open = (name: string) => {
+      const { snapshot, notices = [] } = cases[name]!
+      const base = shell(snapshot, { openEvidence: vi.fn(), openAgentRoom: vi.fn(), visitInbox: vi.fn() })
+      const needsYouHere = needsYouOf(notices, base.snapshot)
+      const page = mount({ ...base, needsYouHere } as ShellState)
+      act(() => page.querySelector<HTMLButtonElement>('[data-needs-you]')!.click())
+      act(() => root!.unmount())
+      root = undefined
+      host!.remove()
+      return { ...base, key: needsYouHere[0]!.key }
+    }
+    expect(open('a followed session’s result').openEvidence).toHaveBeenCalledExactlyOnceWith({
+      agentId: 'man',
+      sessionId: 'watched',
+      noticeId: 'n',
+    })
+    expect(open('a chat room whose member asks on another computer').openAgentRoom).toHaveBeenCalledExactlyOnceWith('room')
+    const paused = open('a paused schedule of an Agent')
+    expect(paused.visitInbox).toHaveBeenCalledExactlyOnceWith(paused.key)
+  })
+
+  it('leaves a chat this page is stopping to 「正在做」', () => {
+    const state = shell({ tasks: [chat('m1', 'man', waiting)], approvals: [ask('m1')] }, { stopping: new Set(['m1']) })
+    expect(blocks(mount(state))).not.toContain('需要你')
   })
 })

@@ -540,7 +540,8 @@ describe('agent rooms web model', () => {
     expect(filterMentionSessions('', tasks).map(t => t.id)).toEqual(['code_1'])
 
     // Nothing of a room is a matter of Code, and only the live approval (not roomFailed) is one of its room.
-    const waits = needsYouOf([], snapshot(tasks, { approvals: [approval] }))
+    const rooms = [{ id: roomId, title: '专业 Reviewer', memberIds: ['agt_rev'], updatedAt: '2026-12-18T10:03:00.000Z' }]
+    const waits = needsYouOf([], snapshot(tasks, { approvals: [approval], agentRooms: rooms as AgentRoomSummary[] }))
     expect(needsYouIn(waits, { space: 'code' })).toEqual([])
     expect(needsYouIn(waits, { space: 'agents' }).map(item => [item.kind, item.sessions])).toEqual([['room', ['room_s3']]])
 

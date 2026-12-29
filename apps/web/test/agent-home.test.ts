@@ -242,6 +242,55 @@ describe('主页 as an inbox', () => {
     expect(group('completed')!.querySelector('h3')?.textContent).toBe('最近完成')
   })
 
+  it('lists a followed session’s reminder and a paused schedule, and counts them', async () => {
+    const paused = { ...schedule('晨报', 'completed'), state: 'paused' } as AutomationSummary
+    const shell = shellOf(
+      {
+        tasks: [task('watched', { title: '盯着的会话' })],
+        automations: [paused],
+        snapshot: {
+          sessionFollows: [
+            {
+              id: 'f',
+              agentId: 'agt_1',
+              projectId: 'web',
+              sessionIds: ['watched'],
+              events: 'both',
+              duration: 'manual',
+              createdAt: at(90),
+              notices: [{ id: 'n', sessionId: 'watched', kind: 'result', at: at(5), runId: 'run' }],
+            },
+          ],
+        },
+      },
+      { openEvidence: vi.fn(), visitInbox: vi.fn() },
+    )
+    const needsYouHere = needsYouOf(
+      [
+        {
+          eventId: 'aps:1',
+          category: 'problem',
+          kind: 'schedule-paused',
+          at: at(10),
+          active: true,
+          unread: true,
+          automationId: paused.id,
+          sessionTitle: '晨报',
+        },
+      ],
+      shell.snapshot,
+    )
+    await show({ ...shell, needsYouHere } as ShellState)
+    expect(groups()[0]).toBe('attention')
+    const rows = [...group('attention')!.querySelectorAll<HTMLElement>('.work-overview-list > li')]
+    expect(rows.map(row => row.querySelector('.work-overview-row-title')?.textContent)).toEqual(['晨报', '盯着的会话'])
+    expect(group('attention')!.querySelector('h3 + *')?.textContent).toBe(String(needsYouHere.length))
+    await pressed(rows[1]!.querySelector('button')!)
+    expect(shell.openEvidence).toHaveBeenCalledExactlyOnceWith({ agentId: 'agt_1', sessionId: 'watched', noticeId: 'n' })
+    await pressed(rows[0]!.querySelector('button')!)
+    expect(shell.visitInbox).toHaveBeenCalledExactlyOnceWith(needsYouHere[0]!.key)
+  })
+
   it('is one calm line instead of three empty lists', async () => {
     await show(shellOf({}))
     expect(groups()).toEqual(['calm', 'more'])

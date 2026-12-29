@@ -31,7 +31,7 @@ import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { SHELL_COPY } from '../shell/copy.ts'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
-import { needsYouCount } from '../core/needsYou.ts'
+import { needsYouBeside, needsYouCount, needsYouIn } from '../core/needsYou.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useMinuteClock } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -44,6 +44,7 @@ import { currentShell } from '../core/shell.ts'
 import { readPreferences } from '../preferences.ts'
 import { BotWords } from './BotWords.tsx'
 import { MoreFold } from './MoreFold.tsx'
+import { NeedsYouRow } from './NeedsYouRow.tsx'
 import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
 import { ExternalMessages, visibleInboxRuns } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
@@ -662,9 +663,22 @@ export function AgentsHome({
   const last = recent && liveAgents.find(row => row.id === topicOwner(recent))
   const activeDecision = attention.some(task => task.id === opened) ? opened : attention.find(task => !delegated.has(task.id))?.id
   const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === automation.customAgentId)
+  // What has no row above but is counted here: a followed conversation's reminder, a paused schedule and the like.
+  const beside = useMemo(() => {
+    if (locked) return []
+    const { deliveries, failedStarts, held } = extraAttention
+    const drawn = new Set([
+      ...shell.stopping,
+      ...attention.map(task => task.id),
+      ...roomInbox.map(item => item.roomId),
+      ...[deliveries, failedStarts, held].flatMap(rows => rows.flatMap(({ item }) => item.target?.id ?? [])),
+    ])
+    return needsYouBeside(needsYouIn(shell.needsYouHere, { overview: true }), drawn)
+  }, [locked, shell.needsYouHere, shell.stopping, attention, roomInbox, extraAttention])
   const attentionRows =
     attention.length
     + roomInbox.length
+    + beside.length
     + orphanReplies.length
     + extraAttention.proposals.length
     + extraAttention.deliveries.length
@@ -999,6 +1013,11 @@ export function AgentsHome({
                   </li>
                 )
               })}
+              {beside.map(item => (
+                <li key={item.key}>
+                  <NeedsYouRow shell={shell} item={item} now={now} agent={rows.find(row => item.agents.includes(row.id))} />
+                </li>
+              ))}
               {remoteActivity.attention.map(item => (
                 <li key={item.key}>
                   <Button

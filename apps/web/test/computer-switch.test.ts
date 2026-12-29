@@ -2738,6 +2738,7 @@ it('hides roomOf waiting items from Code otherWaiting, parses remote room prompt
     // 4. `AgentsHome` deduplicates the empty local `workComputer` proxy binding when the online Cloud Agent is in `desktopComputers`!
     const homeShell = {
       ...fakeShell,
+      needsYouHere: [],
       lifecycle: { showLog: undefined },
       oldHost: null,
       audit: { rollback: false, accept: vi.fn(), dismiss: vi.fn() },

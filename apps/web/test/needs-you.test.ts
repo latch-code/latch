@@ -280,9 +280,20 @@ describe('one list for 「需要你」', () => {
       code: false,
       agents: true,
     })
-    // A step of a project is reached from both lists.
+    // A step of a project is on its project alone; its coordinator's own request stands in that Agent's chat too.
     const step = { projectId: 'web', revision: 1, milestone: 1, memoryCount: 0, governancePending: true as const }
-    expect(placeWaits(listed(snapshot([], { projectCoordinators: [step] })), true)).toEqual({ code: true, agents: true })
+    expect(placeWaits(listed(snapshot([], { projectCoordinators: [step] })), true)).toEqual({ code: true, agents: false })
+    const coordinator = { agentId: 'agt_1', name: 'Lead', sessionId: 'lead', status: 'waiting-approval' }
+    const led = (tasks: TaskSummary[], extra: Partial<AppSnapshot> = {}) =>
+      ({
+        ...snapshot(tasks, { projectCoordinators: [{ ...step, governancePending: false, coordinator }], ...extra } as never),
+      }) as AppSnapshot
+    const lead = chat('lead', 'agt_1', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })
+    expect(placeWaits(listed(led([lead])), true)).toEqual({ code: true, agents: true })
+    // A device that may not read the Agents finds nothing of it there.
+    const files = led([])
+    files.device = { ...files.device, dataScope: 'files' }
+    expect(placeWaits(listed(files), true)).toEqual({ code: true, agents: false })
   })
 })
 
@@ -393,6 +404,7 @@ describe('what is in it is the Host’s to say', () => {
     const items = listed(state)
     expect(ids(items)).toEqual(['follow:n2', 'session:code', 'session:lead'])
     expect(items.find(entry => entry.sessions[0] === 'lead')).toMatchObject({ projectId: 'web', projects: ['web'], agents: ['agt_1'] })
+    expect(items.find(entry => entry.kind === 'follow')).toMatchObject({ agents: ['agt_1'], spaces: ['agents'] })
     // A device that may not read the conversation behind it has the same entry from the project.
     const files = { ...state, tasks: [], approvals: [], device: { ...state.device, dataScope: 'files' as const } }
     expect(ids(listed(files))).toEqual(['session:lead'])

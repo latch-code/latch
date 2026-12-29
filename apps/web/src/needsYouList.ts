@@ -49,6 +49,16 @@ interface Draft {
   extra: Pick<NeedsYouItem, 'itemId' | 'projectId' | 'projectAction' | 'replyId' | 'follow' | 'roomDecisionId' | 'chat'>
 }
 
+/**
+ * The places whose own lists lead to it, so a place never calls for something it does not list: Code lists cards,
+ * projects and conversations, 我的 Agent what is a matter of one of the Agents and the chat rooms. The rest stands on the
+ * 「需要你」 page alone.
+ */
+const placesOf = ({ kind, card, spaces, projects, agents, sessions }: Draft): Space[] => [
+  ...(spaces.has('code') && (card !== undefined || projects.size > 0 || sessions.size > 0) ? (['code'] as const) : []),
+  ...(spaces.has('agents') && (agents.size > 0 || kind === 'room') ? (['agents'] as const) : []),
+]
+
 /** The list of one computer while it is put together. Whatever is found twice lands on the same thing. */
 class Drafts {
   readonly byKey = new Map<string, Draft>()
@@ -106,7 +116,7 @@ class Drafts {
         hostId,
         kind: draft.kind,
         ...(draft.card !== undefined ? { card: draft.card } : {}),
-        spaces: [...draft.spaces],
+        spaces: placesOf(draft),
         projects,
         agents: [...draft.agents],
         sessions,
@@ -192,8 +202,9 @@ function fromSnapshot(
         : fallback,
     )
     draft.roomId = id
+    if (!room) return draft
     draft.spaces.add('agents')
-    if (room?.workspaceId && room.workspaceId !== 'default') draft.projects.add(room.workspaceId)
+    if (room.workspaceId && room.workspaceId !== 'default') draft.projects.add(room.workspaceId)
     return draft
   }
   /** The thing a conversation is part of, while it already stands in the list. */
@@ -206,6 +217,10 @@ function fromSnapshot(
     const draft = drafts.open('session', id, task ? { ...fallback, title: cleanNotificationTitle(task.title, 80) } : fallback)
     draft.sessions.add(id)
     if (!task) return draft
+    const owner = full && topicOwner(task)
+    if (owner) draft.agents.add(owner)
+    // Code's own lists put an archived conversation away. An Agent's pages have a row for one that waits.
+    else if (task.archived) return draft
     const project = projectForCoordinator(snapshot, id)
     if (project) {
       // The project's own place and its Agent's both lead to it.
@@ -266,8 +281,9 @@ function fromSnapshot(
             reason: action.kind === 'proposal' ? 'proposal-ready' : 'question',
             title: 'title' in action ? action.title : projectNames.get(projectId),
           })
+      // Its project lists it, and none of the Agents' pages does.
       draft.projects.add(projectId)
-      draft.spaces.add('code').add('agents')
+      draft.spaces.add('code')
       draft.extra.projectId ??= projectId
       draft.extra.projectAction ??= action
     }
@@ -297,7 +313,7 @@ function fromSnapshot(
       })
       draft.spaces.add('agents')
       draft.sessions.add(task.id)
-      if (!task.archived && topicOwner(task) === reply.agentId) draft.agents.add(reply.agentId)
+      if (agents && !task.archived && topicOwner(task) === reply.agentId) draft.agents.add(reply.agentId)
       draft.extra.replyId = reply.id
     }
     for (const row of snapshot.sessionFollows ?? []) {
@@ -313,6 +329,7 @@ function fromSnapshot(
           title: cleanNotificationTitle(task.title, 80),
         })
         draft.spaces.add('agents')
+        draft.agents.add(row.agentId)
         draft.sessions.add(task.id)
         draft.extra.follow = { id: notice.id, agentId: row.agentId, kind: notice.kind }
       }
@@ -342,7 +359,8 @@ function fromSnapshot(
           && (handoff.agentDelivery?.state === 'carry' || (handoff.hasDeliveryDraft && handoff.agentDelivery?.state !== 'waiting'))
         const standing = target && heldBy(target.id)
         if (!unstarted && !carried) {
-          if (standing && handoff.status === 'started' && !target.archived) standing.agents.add(owner)
+          // Another conversation of the same 待办 may be all that waits.
+          if (standing && handoff.status === 'started' && !target.archived && standing.sessions.has(target.id)) standing.agents.add(owner)
           continue
         }
         const draft =
@@ -360,13 +378,6 @@ function fromSnapshot(
       }
     }
     for (const { owner, target } of index.decisions) heldBy(target.id)?.agents.add(owner)
-    for (const draft of drafts.byKey.values()) {
-      if (draft.kind !== 'session') continue
-      for (const id of draft.sessions) {
-        const owner = topicOwner(tasks.get(id))
-        if (owner && !tasks.get(id)?.archived) draft.agents.add(owner)
-      }
-    }
   }
 
   // ---- What only a notice says -------------------------------------------------------------------------------------
@@ -388,9 +399,14 @@ function fromSnapshot(
       if (!draft && notice.kind === 'failed' && failed && task?.board && !inAttention(task)) continue
       draft ??= sessionDraft(sessionId, init)
     } else if (item) draft = workDraft(item)
-    else {
-      draft = drafts.open('notice', notice.eventId, init)
-      draft.spaces.add(notice.automationId || notice.isAgentSpace ? 'agents' : 'code')
+    else draft = drafts.open('notice', notice.eventId, init)
+    // A paused schedule is a matter of the Agent it runs, whether or not its last run left a conversation.
+    if (notice.kind === 'schedule-paused' && full && draft.kind !== 'work') {
+      const runs = snapshot.automations?.find(automation => automation.id === notice.automationId)?.customAgentId
+      if (runs && agents?.has(runs)) {
+        draft.spaces.add('agents')
+        draft.agents.add(runs)
+      }
     }
     draft.notices.push(notice)
     if (!order.has(draft.key)) order.set(draft.key, order.size)

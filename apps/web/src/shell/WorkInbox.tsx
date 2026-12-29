@@ -2,18 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowUpRight, Check, ChevronLeft, Flag, Inbox, MessageSquare, RefreshCw, TriangleAlert } from 'lucide-react'
 import { Button, Dialog, IconButton, ResizeHandle } from '@latch-code/ui'
-import { isActionRequiredEntry, notificationDescription, notificationRelativeTime } from '../core/notificationCenter.ts'
+import { isActionRequiredEntry, notificationRelativeTime } from '../core/notificationCenter.ts'
 import { useHostNow } from '../core/hostClock.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { ApiError, errorMessage } from '../core/api.ts'
 import { attend, checkSettle, openedSettle } from '../core/attend.ts'
 import { findNeedsYou, type NeedsYouItem } from '../core/needsYou.ts'
 import type { TaskSummary } from '@latch-code/protocol'
-import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { EVIDENCE_COPY } from '../agents/collaboration/evidence.ts'
 import { SourceReplyDialog } from '../agents/SourceReplies.tsx'
 import { setPreference } from '../preferences.ts'
+import { needsYouTitle, needsYouWords } from './needsYouWords.ts'
 import { INBOX_LIST_MIN, inboxListMax, inboxListWidth } from './panelLayout.ts'
 import { usePanelResize } from './usePanelResize.ts'
 import type { ShellState } from './useShellLayout.tsx'
@@ -24,7 +25,6 @@ import '../styles/lazy/inbox.css'
 
 const COPY = defineCopy(
   {
-    roomQuestion: '成员需要你确认',
     answerInRoom: '回到聊天室回复',
     title: '需要你',
     all: '全部电脑',
@@ -35,7 +35,6 @@ const COPY = defineCopy(
     back: '返回工作台',
     list: '返回「需要你」列表',
     listWidth: '调整「需要你」列表宽度',
-    reply: '审核外部回复',
     review: '查看并编辑回复',
     refresh: '刷新',
     waiting: '需要你确认',
@@ -50,20 +49,9 @@ const COPY = defineCopy(
     gone: '该请求已结束或当前不可见。',
     offline: '电脑已断开，重新连接后可以继续。',
     project: '在项目中处理',
-    proposal: '项目提议待确认',
-    governance: '检查项目环境与预算',
-    verification: '核对只读检查结果',
-    proof: '核对交付证据',
-    resume: '核对统筹的启动结果',
-    proposals: (n: number) => `有 ${formatNumber(n)} 条提议等你确认`,
-    reach: (n: number) => `有 ${formatNumber(n)} 条外面来的消息，确认接不接`,
-    startFailed: '派出的任务启动失败',
-    startUnknown: '派出的任务启动结果未知',
-    result: '交回的任务结果需要你确认',
     agentHome: '在它的主页处理',
   },
   {
-    roomQuestion: 'A member needs your decision',
     answerInRoom: 'Reply in the room',
     title: 'Needs you',
     all: 'All computers',
@@ -74,7 +62,6 @@ const COPY = defineCopy(
     back: 'Back to workspace',
     list: 'Back to Needs you',
     listWidth: 'Resize the Needs you list',
-    reply: 'Review external reply',
     review: 'Review and edit reply',
     refresh: 'Refresh',
     waiting: 'Decisions',
@@ -90,33 +77,9 @@ const COPY = defineCopy(
     gone: 'This request is resolved or unavailable.',
     offline: 'Computer disconnected. Reconnect to continue.',
     project: 'Review in project',
-    proposal: 'Review project proposal',
-    governance: 'Check project environment and budget',
-    verification: 'Verify read-only findings',
-    proof: 'Review delivery evidence',
-    resume: 'Confirm coordinator startup',
-    proposals: (n: number) => plural(n, { one: '{n} proposal to confirm', other: '{n} proposals to confirm' }),
-    reach: (n: number) =>
-      plural(n, { one: '{n} outside message to accept or decline', other: '{n} outside messages to accept or decline' }),
-    startFailed: 'A dispatched task failed to start',
-    startUnknown: 'Check whether a dispatched task started',
-    result: 'A returned result is waiting for you',
     agentHome: 'Handle on its Home',
   },
 )
-const more = (words: string, count: number) => (count > 1 ? words + ' · ' + formatNumber(count) : words)
-function label(item: NeedsYouItem) {
-  if (item.projectAction) return COPY[item.projectAction.kind]
-  if (item.follow) return EVIDENCE_COPY.notice + ' · ' + EVIDENCE_COPY[item.follow.kind]
-  if (item.roomDecisionId) return more(COPY.roomQuestion, item.requests)
-  if (item.kind === 'proposals') return COPY.proposals(item.requests)
-  if (item.kind === 'reach') return COPY.reach(item.requests)
-  if (item.kind === 'dispatch') {
-    const { kind } = item.notification
-    return kind === 'failed' ? COPY.startFailed : kind === 'unknown-outcome' ? COPY.startUnknown : COPY.result
-  }
-  return item.replyId ? COPY.reply : more(notificationDescription(item.notification), item.requests)
-}
 /** The computer is named only where there are several to tell apart, and always on an entry of another one. */
 function computerOf(item: NeedsYouItem, shell: ShellState) {
   const remote = !!item.hostId && item.hostId !== shell.ownHostId
@@ -286,7 +249,7 @@ function Review({ item, shell }: { item: NeedsYouItem; shell: ShellState }) {
     !remote && item.roomDecisionId
       ? shell.snapshot.agentRooms?.find(r => r.id === entry.roomId && r.decision?.id === item.roomDecisionId)?.decision
       : undefined
-  const title = entry.sessionTitle || entry.agentName || label(item)
+  const title = needsYouTitle(item)
   const scope = [computerOf(item, shell), entry.projectName, entry.agentName].filter(Boolean).join(' · ')
   const agentHome = item.kind === 'proposals' || item.kind === 'reach'
   const reachable = task || itemId || entry.automationId || entry.roomId || item.projectId || item.chat || item.sessions.length || agentHome
@@ -298,7 +261,7 @@ function Review({ item, shell }: { item: NeedsYouItem; shell: ShellState }) {
       <h2>
         <VisibleText text={title} />
       </h2>
-      <p data-alert={entry.risk === 'elevated' ? '' : undefined}>{label(item)}</p>
+      <p data-alert={entry.risk === 'elevated' ? '' : undefined}>{needsYouWords(item)}</p>
       {decision?.preview && (
         <blockquote className="collab-quote">
           <VisibleText text={decision.preview} />
@@ -470,9 +433,9 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
                     <Glyph aria-hidden="true" size={15} />
                     <span>
                       <strong>
-                        <VisibleText text={entry.sessionTitle || entry.agentName || label(item)} />
+                        <VisibleText text={needsYouTitle(item)} />
                       </strong>
-                      <small>{label(item)}</small>
+                      <small>{needsYouWords(item)}</small>
                       <small>
                         <VisibleText
                           text={[computerOf(item, shell), entry.projectName, entry.at && notificationRelativeTime(entry.at, now)]

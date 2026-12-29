@@ -17,11 +17,11 @@ export interface NeedsYouItem {
   kind: NeedsYouKind
   /** The card it is in the board's 「需要你」 column, by the board's own card ID; absent when the board draws none. */
   card?: string
-  /** The places whose lists lead to it. */
+  /** The places whose own lists lead to it; none where only the 「需要你」 page has it. */
   spaces: readonly NeedsYouPlace[]
   /** Saved projects it belongs to. */
   projects: readonly string[]
-  /** The person's Agents it is a matter of: their own chat, a task they dispatched, what they propose or hold. */
+  /** The person's Agents it is a matter of: their own chat, what they dispatched or follow, their schedule, what they propose or hold. */
   agents: readonly string[]
   /** The conversations of it that wait. */
   sessions: readonly string[]
@@ -92,12 +92,25 @@ export function needsYouIn(items: readonly NeedsYouItem[], scope: NeedsYouScope)
       && (project === undefined || item.projects.includes(project))
       && (agent === undefined || item.agents.includes(agent))
       && (!board || item.card !== undefined)
-      && (!overview || item.agents.length > 0 || item.kind === 'room')
+      && (!overview || item.agents.length > 0 || (item.kind === 'room' && item.spaces.includes('agents')))
       && (!sessions || item.sessions.some(id => sessions.has(id))),
   )
 }
 
 export const needsYouCount = (items: readonly NeedsYouItem[], scope: NeedsYouScope): number => needsYouIn(items, scope).length
+
+/**
+ * What of its part of the list a page of 我的 Agent draws no other row for: a followed conversation's reminder, a paused
+ * schedule, what only a notice tells of a chat, a room where a member on another computer asks. `drawn` holds the
+ * conversations and rooms with a row already. With these added, the page lists everything its number counts.
+ */
+export function needsYouBeside(items: readonly NeedsYouItem[], drawn: ReadonlySet<string>): NeedsYouItem[] {
+  return items.filter(({ kind, sessions, notification: { roomId } }) => {
+    if (kind === 'follow' || kind === 'notice') return true
+    if (kind === 'room') return roomId !== undefined && !drawn.has(roomId)
+    return kind === 'session' && !sessions.some(id => drawn.has(id))
+  })
+}
 
 /** Which of these conversations wait in the list, and how many things of it they are together. */
 export function needsYouAmong(items: readonly NeedsYouItem[], sessionIds: readonly string[]): { rows: boolean[]; count: number } {

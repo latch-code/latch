@@ -28,7 +28,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { useMounted } from '../hooks/useMounted.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
-import { needsYouCount, needsYouIn } from '../core/needsYou.ts'
+import { needsYouBeside, needsYouIn } from '../core/needsYou.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
@@ -46,6 +46,7 @@ import { DelegatedAttention, DelegatedPrompt, delegatedPrompt } from './Delegate
 import { AgentTeams } from './AgentTeams.tsx'
 import { agentIndex } from './agentIndex.ts'
 import { HomeMore, PresetsCard, TopicItemRow } from './HomeMore.tsx'
+import { NeedsYouRow } from './NeedsYouRow.tsx'
 import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentProfileAside } from './ProfileSlot.tsx'
@@ -396,7 +397,17 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
 
   // The number is the one every other surface shows for this Agent. The rows have what is loaded here, and let a session
   // go the moment this page asks it to stop.
-  const needsYou = needsYouCount(shell.needsYouHere, { agent: owner })
+  const needs = needsYouIn(shell.needsYouHere, { agent: owner })
+  const needsYou = needs.length
+  const beside = needsYouBeside(
+    needs,
+    new Set([
+      ...shell.stopping,
+      ...data.attentionSessions.map(task => task.id),
+      ...data.attentionMembers.map(item => item.target.id),
+      ...[...data.attentionDelegated, ...data.readyDeliveries].flatMap(item => item.target?.id ?? []),
+    ]),
+  )
   const hasNeeds =
     data.attentionSessions.length > 0
     || data.attentionMembers.length > 0
@@ -405,6 +416,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     || data.replyDrafts.length > 0
     || reach.requests.length > 0
     || pendingProposals.length > 0
+    || beside.length > 0
   // Two dispatched sessions of one 待办 are one thing to go through, so they share its row.
   const delegatedThings = new Map<string, DelegatedWorkItem[]>()
   for (const item of data.attentionDelegated) {
@@ -647,6 +659,15 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                         {data.readyDeliveries.map(item => (
                           <li key={item.handoff.id}>
                             <DelegatedRow shell={shell} owner={owner} item={item} deliver />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {beside.length > 0 && (
+                      <ul className="work-overview-list">
+                        {beside.map(item => (
+                          <li key={item.key}>
+                            <NeedsYouRow shell={shell} item={item} now={now} />
                           </li>
                         ))}
                       </ul>
