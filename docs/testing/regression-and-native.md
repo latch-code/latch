@@ -117,7 +117,9 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 ### 原生重放与恢复
 
-`apps/host/test/{native-replay,native,native-swift,native-push}.test.ts` 与 `e2e/native-swift-relay.e2e.ts` 覆盖：长中文/表情编码次数、7 条可见业务事件续接与超限 checkpoint、HTTP/2 32 帧突发与坏帧去旧游标、`replay-interrupted` 断流防迟到回执与零重绘续接、排队截图跨窗口去重与撤销拦截、选路冷却与错峰拨号，以及本地 HTTP/2 假 APNs 签名投递与失效令牌回退（真机锁屏与灵动岛见 [IOS-NOTIFICATIONS.md](../IOS-NOTIFICATIONS.md)）。长会话尾窗切分由 `task-content.test.ts`、`transcript-window.test.ts` 与 `native-swift.test.ts` 联合校验。
+在 macOS 上，`e2e/native-relay-edge.e2e.ts` 会让 Swift 客户端经本地双地址 Workers 中继验证待机前后的连接和正文窗口。运行 `LATCH_RELAY_SOAK=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/native-relay-edge.e2e.ts -t 'keeps the Swift stream'` 可延长观察期。原 SSE 流须在没有用户请求的情况下保持至少 136 秒并收到至少三次心跳，待机 20 秒后仍能在原连接上复核窗口、读取快照，且全程只签名一次。
+
+`apps/host/test/{native-replay,native,native-swift,native-push}.test.ts` 与 `e2e/native-swift-relay.e2e.ts` 覆盖：长中文/表情编码次数、正文 7 条与列表 63 条可见业务事件续接、交错聊天室提示合并与超限 checkpoint、HTTP/2 32 帧突发与坏帧去旧游标、`replay-interrupted` 断流防迟到回执与零重绘续接、排队截图跨窗口去重与撤销拦截、选路冷却与错峰拨号，以及本地 HTTP/2 假 APNs 签名投递与失效令牌回退（真机锁屏与灵动岛见 [IOS-NOTIFICATIONS.md](../IOS-NOTIFICATIONS.md)）。长会话尾窗切分由 `task-content.test.ts`、`transcript-window.test.ts` 与 `native-swift.test.ts` 联合校验。
 
 Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟代理在每个方向分别排队，延迟 75 ms 后按接收顺序转发，避免系统时钟跨毫秒时让后一个数据块抢先到达。结果写入 `test-results/native-return/`。
 

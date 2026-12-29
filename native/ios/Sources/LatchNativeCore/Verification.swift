@@ -244,9 +244,9 @@ public actor NativeVerification {
         }
         return PreparedWindowRestore(opening: current, version: expected, state: .none, probedNetwork: false)
     }
-    /** The installed connection after a recheck lost to a replacement: the held window belongs to it. */
-    func rebind(to connection: NativeHTTPConnection) {
-        guard let window, window.lease.valid, windowConnection != nil else { return }
+    /** Undo a losing recheck only if it still owns the window. A newer installation wins. */
+    func rebind(from previous: NativeHTTPConnection, to connection: NativeHTTPConnection) {
+        guard let window, window.lease.valid, windowConnection == ObjectIdentifier(previous) else { return }
         windowConnection = ObjectIdentifier(connection)
     }
     func installPrepared(prepare: PreparedWindowRestore, on connection: NativeHTTPConnection) throws -> BodyLease? {

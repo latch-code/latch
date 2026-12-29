@@ -87,14 +87,10 @@ public actor NativePathOwner {
         }
         let until = now.advanced(by: cooldown)
         prematureLosses[candidateId] = (nextCount, until)
-        if let existing = failures[candidateId], existing > until {
-            failures[candidateId] = existing
-        } else {
-            failures[candidateId] = until
+        if prematureLosses.count > 64, let first = prematureLosses.min(by: { $0.value.until < $1.value.until }) {
+            prematureLosses.removeValue(forKey: first.key)
         }
-        if failures.count > 64 {
-            failures = prematureLosses.mapValues(\.until)
-        }
+        cool(candidateId, until: until)
     }
     public func networkChanged() async {
         forgetFailures()
@@ -188,8 +184,14 @@ public actor NativePathOwner {
     private func usable(_ candidate: NativePathCandidate) -> Bool { failures[candidate.id].map { ContinuousClock.now >= $0 } ?? true }
     private func remember(_ candidate: NativePathCandidate) {
         let cooldown = candidate.kind == .relay ? Self.relayCooldown : Self.directCooldown
-        failures[candidate.id] = ContinuousClock.now.advanced(by: cooldown)
-        if failures.count > 64 { failures.removeAll() }
+        cool(candidate.id, until: ContinuousClock.now.advanced(by: cooldown))
+    }
+    private func cool(_ id: String, until: ContinuousClock.Instant) {
+        // The last remaining candidate can be retried during cooldown. A failed retry cannot erase a longer penalty.
+        failures[id] = max(failures[id] ?? until, until)
+        if failures.count > 64, let first = failures.min(by: { $0.value < $1.value }) {
+            failures.removeValue(forKey: first.key)
+        }
     }
     private func dial(_ candidates: [NativePathCandidate], later: NativeLateDirects?, relayDelay: Duration, directDelay: Duration, upgrade: Bool,
         retryLateDirect: Bool = false, workspace: NativeWorkspace, generation current: UUID) async throws -> NativeJSON {

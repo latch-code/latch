@@ -343,7 +343,19 @@ do {
               let connection = input["connectionSpki"] as? String, let verification = input["verificationSpki"] as? String else { throw NativeFailure.invalidRecord }
         result["code"] = try NativePairing.comparisonCode(hostId: host, enrollmentId: enrollment, nonce: nonce,
             connectionSpki: LinkBytes.unhex(connection), verificationSpki: LinkBytes.unhex(verification))
-    case "nativeRelayLifecycle", "nativeRelayFailover", "nativeRelayTransferNormal", "nativeRelayTransferAfterCancel", "nativeRelayBulkNormal", "nativeRelayBulkLegacy", "nativeRelayBulkReauthenticate", "nativeRelayBulkAfterCancel", "nativeRelayBulkCancel", "nativeRelayBulkEarlyCancel", "nativeDirectTransfer", "nativeRelayThroughput", "nativeRelayUploadThroughput", "nativeRelayUpload", "nativeRelayControlLatency":
+    default: result = try await runRelayAndRecoveryFixture(input)
+    }
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
+} catch {
+    FileHandle.standardError.write(Data("Native fixture rejected the input (\(stage),\((error as? NativeFailure)?.rawValue ?? (error as? FixtureStage)?.name ?? "failure"))\n".utf8))
+    exit(1)
+}
+
+// Separate the long async scenarios so Swift does not split a single coroutine at every suspension in the suite.
+@MainActor private func runRelayAndRecoveryFixture(_ input: [String: Any]) async throws -> [String: Any] {
+    var result: [String: Any] = [:]
+    switch input["operation"] as? String {
+    case "nativeRelayLifecycle", "nativeRelayHold", "nativeRelayFailover", "nativeRelayTransferNormal", "nativeRelayTransferAfterCancel", "nativeRelayBulkNormal", "nativeRelayBulkLegacy", "nativeRelayBulkReauthenticate", "nativeRelayBulkAfterCancel", "nativeRelayBulkCancel", "nativeRelayBulkEarlyCancel", "nativeDirectTransfer", "nativeRelayThroughput", "nativeRelayUploadThroughput", "nativeRelayUpload", "nativeRelayControlLatency":
         stage = "relay-pairing"
         let invitation = try PairingInvitation.parse(input["payload"] as? String ?? "", privateOnly: false), keys = try FixtureKeys()
         let anchor: Data? = try (input["trustAnchor"] as? String).flatMap { $0.isEmpty ? nil : try LinkBytes.unhex($0) }
@@ -395,6 +407,35 @@ do {
             }
             return try await NativeHTTPConnection.relay(endpoint: endpoint, admission: admission, rootSpki: device.rootSpki,
                 knockKey: device.knockKey, identity: keys.identity(), trustAnchor: anchor)
+        }
+        if input["operation"] as? String == "nativeRelayHold" {
+            stage = "relay-hold"
+            guard endpoint.edge != nil else { throw NativeFailure.invalidRecord }
+            let workspace = try NativeWorkspace(device: device, keys: keys, vault: vault)
+            _ = try await workspace.install(dial)
+            let window = try await workspace.verify()
+            let original = try await workspace.listCheckpoint().transport
+            let soak = input["soak"] as? Bool == true
+            let stream = try await workspace.events()
+            let start = ContinuousClock.now
+            var heartbeats = 0, ready = false
+            for try await event in stream.events {
+                guard try await workspace.accepts(event, from: stream, sessionId: nil) else { continue }
+                if event.type == "heartbeat" { heartbeats += 1 }
+                // Cross the 75 s edge and 135 s Host idle limits on the original stream without any user requests.
+                if !soak || start.duration(to: .now) >= .seconds(136) { ready = true; break }
+            }
+            guard ready else { throw NativeFailure.unavailable }
+            await workspace.setPaddingStandby(true)
+            try await Task.sleep(for: soak ? .seconds(20) : .milliseconds(250))
+            await workspace.setPaddingStandby(false)
+            guard try await workspace.recheckWindow() else { throw NativeFailure.expired }
+            let after = try await workspace.listCheckpoint()
+            result = ["heartbeats": heartbeats, "sameConnection": original === after.transport && original.valid,
+                "sameWindow": await workspace.lease()?.sameWindow(as: window) == true, "signatures": await keys.verificationCalls.value]
+            await stream.cancel()
+            await workspace.closeOpening()
+            break
         }
         if input["operation"] as? String == "nativeRelayFailover" {
             // A paired phone loses its LAN socket; the new subnet offers no direct candidate.
@@ -787,6 +828,14 @@ do {
         let response = try await connection.request(.get, path: "/link/api/snapshot")
         await connection.close()
         result["status"] = response.status
+    default: return try await runPairingFixture(input)
+    }
+    return result
+}
+
+@MainActor private func runPairingFixture(_ input: [String: Any]) async throws -> [String: Any] {
+    var result: [String: Any] = [:]
+    switch input["operation"] as? String {
     case "nativePair":
         stage = "parse-pairing"
         let invitation = try PairingInvitation.parse(input["payload"] as? String ?? "", privateOnly: false), port = try fixturePort(input)
@@ -1067,6 +1116,14 @@ do {
         await workspace.closeOpening()
         result = ["paired": true, "verified": true, "created": true, "persistedBeforeComplete": true, "bookRefreshed": true, "bookRefreshCoalesced": true, "epochHintUntrusted": true, "resumedWithoutSigning": true, "oldLeaseClosed": true, "workspace": true, "events": true, "streamRequiresWindow": true, "replayedAfterMetadata": true, "rootRevocationClosedLease": true, "files": true, "pendingCleared": true, "freeCancel": true, "fallbackAfterHandshake": true, "fallbackAfterResumeFailure": true, "expiredLeafRejected": true]
         await connection.close(); await replacement.close()
+    default: return try await runWireFixture(input)
+    }
+    return result
+}
+
+@MainActor private func runWireFixture(_ input: [String: Any]) async throws -> [String: Any] {
+    var result: [String: Any] = [:]
+    switch input["operation"] as? String {
     case "preferredComputer":
         let directory = URL(fileURLWithPath: input["directory"] as? String ?? "", isDirectory: true)
         let key = try LinkBytes.fixed(LinkBytes.unhex(input["key"] as? String ?? ""), 32)
@@ -1401,8 +1458,5 @@ do {
         let bytes = try LinkBytes.decode64(input["base64url"] as? String ?? "")
         result = ["base64url": LinkBytes.base64url(bytes), "base32": LinkBytes.base32(bytes)]
     }
-    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
-} catch {
-    FileHandle.standardError.write(Data("Native fixture rejected the input (\(stage),\((error as? NativeFailure)?.rawValue ?? (error as? FixtureStage)?.name ?? "failure"))\n".utf8))
-    exit(1)
+    return result
 }

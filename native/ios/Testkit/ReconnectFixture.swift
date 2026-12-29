@@ -1,5 +1,5 @@
 import Foundation
-import LatchNativeCore
+@testable import LatchNativeCore
 import NIOCore
 import NIOEmbedded
 import NIOHTTP2
@@ -591,7 +591,61 @@ func livenessRules() throws -> [String: Any] {
     ordinary.embeddedEventLoop.advanceTime(by: .seconds(2))
     guard ordinary.isActive, try pings(ordinary).isEmpty else { throw fixtureFailure("liveness-ordinary-path-event") }
     _ = try? ordinary.finish()
-    return ["silentClosedAtMs": 20_000, "answeredStaysOpen": true, "routeProbe": true]
+    // A real multiplexer consumes non-root frames. A delayed ACK during a download must not end the parent.
+    let channel = EmbeddedChannel()
+    let loop = channel.embeddedEventLoop
+    let streams = HTTP2StreamMultiplexer(mode: .client, channel: channel, inboundStreamInitializer: {
+        $0.eventLoop.makeSucceededVoidFuture()
+    })
+    try channel.pipeline.syncOperations.addHandler(streams)
+    let monitor = NativeLivenessHandler(fast: false, pathProbe: true)
+    let installed = monitor.install(on: channel)
+    loop.run()
+    try installed.wait()
+    try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+    defer { _ = try? channel.finish(acceptAlreadyClosed: true) }
+    let child = HTTP2StreamID(1)
+    try channel.writeInbound(HTTP2Frame(streamID: child, payload: .headers(.init(headers: .init()))))
+    for _ in 0..<3 where channel.isActive {
+        let bytes = channel.allocator.buffer(string: "chunk")
+        try channel.writeInbound(HTTP2Frame(streamID: child, payload: .data(.init(data: .byteBuffer(bytes)))))
+        loop.advanceTime(by: .seconds(10))
+    }
+    let stayedOpen = channel.isActive
+    loop.advanceTime(by: .seconds(20))
+
+    let adaptive = EmbeddedChannel(handler: NativeLivenessHandler(fast: false, pathProbe: true,
+        interval: NativeLivenessHandler.adaptiveRelayInterval, adaptiveRelay: true))
+    try adaptive.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+    defer { _ = try? adaptive.finish(acceptAlreadyClosed: true) }
+    adaptive.embeddedEventLoop.advanceTime(by: .seconds(30))
+    let heartbeat = adaptive.allocator.buffer(string: ": heartbeat\n\n")
+    try adaptive.writeInbound(HTTP2Frame(streamID: child, payload: .data(.init(data: .byteBuffer(heartbeat)))))
+    adaptive.embeddedEventLoop.advanceTime(by: .seconds(24))
+    let quiet = try pings(adaptive).isEmpty
+    adaptive.embeddedEventLoop.advanceTime(by: .seconds(1))
+    let due = try pings(adaptive).count
+    // Mid-connection mode changes must switch both the cadence and standby behavior.
+    let mode = NativeLivenessHandler(fast: false, pathProbe: true)
+    let switching = EmbeddedChannel(handler: mode)
+    try switching.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+    defer { _ = try? switching.finish(acceptAlreadyClosed: true) }
+    guard let first = try pings(switching).first else { throw fixtureFailure("strict-opening-ping") }
+    try acknowledge(first, on: switching)
+    mode.setRelayMode(.adaptive)
+    switching.embeddedEventLoop.advanceTime(by: .seconds(34))
+    mode.setStandby(true)
+    switching.embeddedEventLoop.advanceTime(by: .seconds(25))
+    guard try pings(switching).isEmpty else { throw fixtureFailure("standby-ping") }
+    mode.setStandby(false)
+    guard let wake = try pings(switching).first else { throw fixtureFailure("wake-ping") }
+    try acknowledge(wake, on: switching)
+    mode.setRelayMode(.strict)
+    switching.embeddedEventLoop.advanceTime(by: .seconds(10))
+    let strictBeat = try pings(switching).count
+    return ["silentClosedAtMs": 20_000, "answeredStaysOpen": true, "routeProbe": true,
+        "multiplexedDataKeptAlive": stayedOpen, "closedAfterSilence": !channel.isActive, "keepaliveAt55s": quiet && due == 1,
+        "strictAfterWake": strictBeat == 1]
 }
 
 /** Against a loopback Host: dial timing, a late direct path, relay delay, upgrade with the window rechecked, and PINGs. */
@@ -601,6 +655,21 @@ func livenessRules() throws -> [String: Any] {
     var timings: [String: Double] = [:], result: [String: Any] = [:]
     func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
     var verifications = 0
+    // A candidate can die between qualification and selection, while another answer still owns the workspace.
+    if input["closedCandidate"] as? Bool == true {
+        let installs = ReconnectInstalls()
+        let workspace = try paired.workspace(prefetch: false, installed: installs.record)
+        _ = try await workspace.install { try await paired.open() }
+        let existing = installs.epoch
+        let ticket = await workspace.beginPathRound(cancelTransfers: false)
+        let candidate = try await paired.open()
+        let path = try await workspace.qualify(candidate, ticket: ticket, kind: .relay, upgrade: true)
+        await candidate.close()
+        let rejected = (try? await workspace.installQualified(path)) == nil
+        let stillReading = (try? await workspace.snapshot()) != nil && existing?.valid == true
+        await workspace.closeOpening()
+        return ["rejected": rejected, "stillReading": stillReading, "installs": installs.count]
+    }
     do {
         let workspace = try paired.workspace(prefetch: false)
         let paths = NativePathOwner()
@@ -830,8 +899,16 @@ func livenessRules() throws -> [String: Any] {
         let relayStartsAfterPrematureLoss = await relay.starts
         let prematureCooldownSkippedDirect = !directStartsAfterPrematureLoss.contains(99) && relayStartsAfterPrematureLoss.contains(99)
         guard prematureCooldownSkippedDirect else { throw fixtureFailure("premature-loss-cooldown") }
+        // Recovery can try the only available relay. A failure must not shorten its prior 45 s penalty to 15 s.
+        await paths.recordPrematureLoss(candidateId: probe.id, kind: .relay)
+        await paths.recordPrematureLoss(candidateId: probe.id, kind: .relay)
+        let penalty = await paths.upgradeDeadline([], preferredRelay: probe)
+        _ = try? await paths.migrate([probe], recovering: true, workspace: workspace)
+        let remaining = await paths.upgradeDeadline([], preferredRelay: probe)
+        let retried = await relay.starts.last == 3
         result["relayCooldown"] = ["ordinaryDialSkipsCooling": skippedOnOrdinaryDial, "readyRelayPreferred": preferredReady,
                                    "onlyRelayRetried": retriedOnlyRelay, "directStillCools": directStillCools,
+                                   "earlyLossPenaltyKept": retried && penalty != nil && penalty == remaining,
                                    "recoveredRelayReady": reused, "directOnly": directOnly != nil, "lateOnly": lateOnly != nil && retriedEarliest]
         await workspace.closeOpening()
     }

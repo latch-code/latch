@@ -206,6 +206,29 @@ func returnMs(since start: ContinuousClock.Instant) -> Double {
     let neither = await race(probe: { throw NativeFailure.unavailable }, replace: { throw NativeFailure.unavailable })
     let slowProbeWins = await race(probe: { try await Task.sleep(for: .milliseconds(400)); return true },
         replace: { try await Task.sleep(for: .seconds(5)) })
+    let probing = FixtureGate(), dialing = FixtureGate(), stopped = FixtureCounter(), hold = NativeBackgroundHold()
+    let cancelled = Task {
+        await hold.checkReturn {
+            await NativeReturnRace.run(recheck: {
+                do { try await probing.wait(); return true }
+                catch { await stopped.increment(); throw error }
+            }, replace: {
+                do { try await dialing.wait() }
+                catch { await stopped.increment(); throw error }
+            }, probe: .zero)
+        }
+    }
+    for _ in 0..<200 {
+        if await probing.waiting, await dialing.waiting { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    // The scene backgrounds and returns again before the first check finishes winding down.
+    hold.enter(prepare: {}, finish: {}, park: {})
+    guard hold.resume() == .kept else { throw FixtureStage(name: "repeat-hold") }
+    let next = await hold.checkReturn { .kept(true) }
+    let cancelledOutcome = await cancelled.value
+    let stoppedBoth = await stopped.value == 2
+    await probing.release(); await dialing.release()
     let races: [String: Bool] = [
         "quickKept": quick.0 == .kept(true) && quick.1 == 0,
         "refusedWithdraws": refused.0 == .kept(false) && refused.1 == 0,
@@ -213,6 +236,7 @@ func returnMs(since start: ContinuousClock.Instant) -> Double {
         "deadReplacedAtOnce": dead.0 == .replaced && dead.1 == 1 && dead.2 < 300,
         "neitherFails": neither.0 == .failed,
         "lateProbeStillWins": slowProbeWins.0 == .kept(true) && slowProbeWins.1 == 1 && slowProbeWins.2 < 2000,
+        "cancelledBoth": cancelledOutcome == nil && stoppedBoth && next == .kept(true),
     ]
 
     // 「新」: the first message after the one on screen when leaving; nothing when nothing came or the mark is elsewhere.

@@ -388,17 +388,18 @@ public actor NativeWorkspace {
         } else if ![401, 403, 404].contains(notice.status) { throw NativeFailure.unavailable }
     }
     func installQualified(_ path: QualifiedNativePath) async throws -> NativeJSON {
-        do {
+        func requireLiveCandidate() throws {
             guard revocation == nil else { throw NativeFailure.revoked }
-            guard path.ticket == attempt, !Task.isCancelled else { throw NativeFailure.unavailable }
+            guard path.ticket == attempt, !Task.isCancelled, path.connection.channelActive else { throw NativeFailure.unavailable }
+        }
+        do {
+            try requireLiveCandidate()
             // An upgrade never interrupts a request, write, upload, transfer or verification: the relay simply stays.
             if path.upgrade { guard await quiet() else { throw NativeFailure.unavailable } }
-            await cancelFileTransfer()
-            guard revocation == nil else { throw NativeFailure.revoked }
-            guard path.ticket == attempt, !Task.isCancelled else { throw NativeFailure.unavailable }
+            else { await cancelFileTransfer() }
+            try requireLiveCandidate()
             let lease = try await verification.installPrepared(prepare: path.window, on: path.connection)
-            guard revocation == nil else { throw NativeFailure.revoked }
-            guard path.ticket == attempt, !Task.isCancelled else { throw NativeFailure.unavailable }
+            try requireLiveCandidate()
             // Checked again in the same actor turn as the swap: a read that began meanwhile keeps its relay.
             if path.upgrade { guard idle() else { throw NativeFailure.unavailable } }
             let cachedTag = (lease != nil) == path.snapshotWindowOpen ? path.snapshotEtag : nil
@@ -407,14 +408,15 @@ public actor NativeWorkspace {
             installedTransport?.withdraw()
             installedTransport = transport
             connection = path.connection; reopen = path.reopen; epoch = transport.id; installedKind = path.kind; installedCandidateId = path.candidateId
-            await path.connection.setPaddingMode(paddingMode)
-            if paddingStandby { await path.connection.setPaddingStandby(true) }
             bodyState?.authority.replaceConnection(); bodyState?.resetStream(); bodyState?.offers.removeAll()
             if let old { Task { await old.close() } }
+            await path.connection.setPaddingMode(paddingMode)
+            if paddingStandby { await path.connection.setPaddingStandby(true) }
             if lease == nil, prefetchChallenge(), metadata["device"]["scopes"].array.contains(.string("view")) {
                 Task(priority: .userInitiated) { [verification, connection = path.connection] in await verification.prefetchChallenge(on: connection) }
             }
             let installed = try await persistCurrentSnapshot(write, epoch: transport.id)
+            // Once the old epoch has been withdrawn the new one must reach its close watcher, even if it just ended.
             if let onTransportInstalled {
                 await onTransportInstalled(NativeInstalledTransport(epoch: transport, checkpoint: installed, lease: lease, kind: path.kind, candidateId: path.candidateId))
                 guard epoch == transport.id, transport.valid else { throw NativeFailure.unavailable }
@@ -425,6 +427,9 @@ public actor NativeWorkspace {
                 installedTransport?.withdraw(); installedTransport = nil
                 connection = nil; reopen = nil; epoch = UUID(); installedKind = nil; installedCandidateId = nil
                 bodyAttempt = UUID(); bodyState?.withdraw(); bodyState = nil
+            } else if case .existing = path.window.state, let connection {
+                // The old transport still owns this window if the swap failed after installPrepared.
+                await verification.rebind(from: path.connection, to: connection)
             }
             await path.connection.close(); throw error
         }
@@ -493,10 +498,10 @@ public actor NativeWorkspace {
             try await handleRevocationResponse(notice, on: connection)
         }
         // A replacement that won the return race owns the window now: a late answer here must not bind it back.
-        guard epoch == current else { throw NativeFailure.unavailable }
+        guard epoch == current, !Task.isCancelled else { throw NativeFailure.unavailable }
         let kept = try await verification.installPrepared(prepare: prepared, on: connection) != nil
         guard epoch == current else {
-            if let installed = self.connection { await verification.rebind(to: installed) }
+            if let installed = self.connection { await verification.rebind(from: connection, to: installed) }
             throw NativeFailure.unavailable
         }
         return kept

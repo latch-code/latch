@@ -646,11 +646,13 @@ final class NativePerformanceStabilityTests: XCTestCase {
         XCTAssertEqual(try readPings(relay).count, 0)
         XCTAssertTrue(relay.isActive)
 
-        // Second 35 s tick (70 s >= 55 s) emits ONE bidirectional keepalive PING even though SSE heartbeat arrived.
+        // A second inbound heartbeat cannot defer the 55 s deadline to the next full 35 s tick.
         let hb2 = relay.allocator.buffer(string: ": heartbeat\n\n")
         try relay.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(1), payload: .data(.init(data: .byteBuffer(hb2)))))
         _ = try relay.readInbound(as: HTTP2Frame.self)
-        relay.embeddedEventLoop.advanceTime(by: .seconds(35))
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(19_999))
+        XCTAssertEqual(try readPings(relay).count, 0)
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(1))
         let keepalivePings = try readPings(relay)
         XCTAssertEqual(keepalivePings.count, 1)
         // Acknowledge keepalive PING; standby mode then suppresses further periodic PINGs.
@@ -684,6 +686,34 @@ final class NativePerformanceStabilityTests: XCTestCase {
         _ = try relay.readInbound(as: HTTP2Frame.self)
         relay.embeddedEventLoop.advanceTime(by: .seconds(1))
         XCTAssertTrue(relay.isActive)
+    }
+
+    func testFragmentedEventExtendsIdleTimeoutFromItsLastByte() throws {
+        let channel = EmbeddedChannel()
+        let loop = channel.embeddedEventLoop
+        let pair = AsyncThrowingStream<NativeEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(64))
+        let ready = loop.makePromise(of: Void.self)
+        let collector = NativeEventCollector(ready: ready, continuation: pair.continuation,
+            lease: nil, origin: NativeEventOrigin(), idleTimeoutSeconds: 75)
+        try channel.pipeline.syncOperations.addHandler(collector)
+        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        defer { _ = try? channel.finish(acceptAlreadyClosed: true) }
+        try channel.writeInbound(NativeEventCollector.InboundIn.head(.init(version: .http2, status: .ok,
+            headers: .init([("content-type", "text/event-stream")]))))
+        try ready.futureResult.wait()
+        loop.advanceTime(by: .seconds(74))
+        func fragment(_ text: String) throws {
+            try channel.writeInbound(NativeEventCollector.InboundIn.body(channel.allocator.buffer(string: text)))
+        }
+        try fragment("data: ")
+        for _ in 0..<4096 { try fragment("a") }
+        loop.advanceTime(by: .seconds(74))
+        XCTAssertTrue(channel.isActive)
+        try fragment("\n\n")
+        loop.advanceTime(by: .milliseconds(74_999))
+        XCTAssertTrue(channel.isActive)
+        loop.advanceTime(by: .milliseconds(1))
+        XCTAssertFalse(channel.isActive)
     }
 
     func testEventSlotTrackerSynchronousIdempotentRelease() {
@@ -958,6 +988,43 @@ final class NativePerformanceStabilityTests: XCTestCase {
         XCTAssertTrue(deadAfterRecover.isActive)
         deadAfterRecover.embeddedEventLoop.advanceTime(by: .milliseconds(1))
         XCTAssertFalse(deadAfterRecover.isActive)
+    }
+
+    func testDelayedPeriodicAckIsStillEvidenceBeforeTheSecondMiss() throws {
+        let channel = EmbeddedChannel(handler: NativeLivenessHandler(fast: true))
+        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        defer { _ = try? channel.finish(acceptAlreadyClosed: true) }
+        let opening = try XCTUnwrap(channel.readOutbound(as: HTTP2Frame.self))
+        guard case let .ping(first, ack: false) = opening.payload else { return XCTFail("Missing first ping") }
+        channel.embeddedEventLoop.advanceTime(by: .seconds(2))
+        let retry = try XCTUnwrap(channel.readOutbound(as: HTTP2Frame.self))
+        guard case let .ping(second, ack: false) = retry.payload else { return XCTFail("Missing second ping") }
+        // A 2.5 s RTT answers each ping after its successor went out. The peer is slow but alive.
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(500))
+        try channel.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(first, ack: true)))
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(1_500))
+        XCTAssertTrue(channel.isActive)
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(500))
+        try channel.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(second, ack: true)))
+        channel.embeddedEventLoop.advanceTime(by: .seconds(6))
+        XCTAssertFalse(channel.isActive)
+    }
+
+    func testViabilityLossSupersedesAnInFlightRouteProbe() throws {
+        let channel = EmbeddedChannel(handler: NativeLivenessHandler(fast: true))
+        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        defer { _ = try? channel.finish(acceptAlreadyClosed: true) }
+        _ = try channel.readOutbound(as: HTTP2Frame.self)
+        channel.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.PathChanged(newPath: NWPathMonitor().currentPath))
+        let route = try XCTUnwrap(channel.readOutbound(as: HTTP2Frame.self))
+        guard case let .ping(old, ack: false) = route.payload else { return XCTFail("Missing route probe") }
+        channel.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.ViabilityUpdate(isViable: false))
+        // Traffic buffered before the loss and the previous probe's ACK do not answer a viability probe.
+        try channel.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(old, ack: true)))
+        let bytes = channel.allocator.buffer(string: "chunk")
+        try channel.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(1), payload: .data(.init(data: .byteBuffer(bytes)))))
+        channel.embeddedEventLoop.advanceTime(by: .seconds(2))
+        XCTAssertFalse(channel.isActive)
     }
 
     func testPaddingStandbyWakeUsesFastActiveSlot() throws {

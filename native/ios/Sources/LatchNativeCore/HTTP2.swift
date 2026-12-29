@@ -63,6 +63,8 @@ public actor NativeHTTPConnection {
     private nonisolated let gauge = NativeRequestGauge()
     /** No request, file range or upload is in flight; event streams do not count. Readable without hopping to the actor. */
     public nonisolated var idle: Bool { gauge.idle }
+    /** Checked in the workspace's swap turn, after all asynchronous qualification work. */
+    nonisolated var channelActive: Bool { channel.isActive }
     /** Synchronous idempotent slot tracker so cancelling an old event stream frees its slot without waiting on closeFuture. */
     private nonisolated let eventSlots = NativeEventSlotTracker()
     private var closed = false
@@ -121,12 +123,13 @@ public actor NativeHTTPConnection {
                 HTTP2Setting(parameter: .initialWindowSize, value: streamWindow),
                 HTTP2Setting(parameter: .maxConcurrentStreams, value: 32), HTTP2Setting(parameter: .maxHeaderListSize, value: 32_768),
             ], targetWindowSize: connectionWindow, inboundStreamInitializer: { stream in stream.close() }).map { $0.sendableView }.get()
-            try await channel.pipeline.removeHandler(gate).get()
             let relayAdaptiveInterval: TimeAmount = padding != nil && defaultPaddingMode == .adaptive && livenessInterval == NativeLivenessHandler.interval
                 ? NativeLivenessHandler.adaptiveRelayInterval
                 : livenessInterval
-            let livenessHandler = NativeLivenessHandler(fast: fastLiveness, pathProbe: pathProbe, interval: relayAdaptiveInterval, adaptiveRelay: padding != nil)
-            try await channel.pipeline.addHandler(livenessHandler).get()
+            let livenessHandler = NativeLivenessHandler(fast: fastLiveness, pathProbe: pathProbe, interval: relayAdaptiveInterval,
+                adaptiveRelay: padding != nil && defaultPaddingMode == .adaptive)
+            try await livenessHandler.install(on: channel).get()
+            try await channel.pipeline.removeHandler(gate).get()
             guard !Task.isCancelled else { throw CancellationError() }
             return NativeHTTPConnection(channel: channel, streams: streams, padding: padding, liveness: livenessHandler)
         } catch {
@@ -366,7 +369,7 @@ public actor NativeHTTPConnection {
         let liveness = self.liveness
         try? await channel.eventLoop.submit {
             padding.setMode(mode)
-            liveness?.setInterval(mode == .adaptive ? NativeLivenessHandler.adaptiveRelayInterval : NativeLivenessHandler.interval)
+            liveness?.setRelayMode(mode)
         }.get()
     }
     /** Enters or leaves zero-dummy background standby on adaptive relay connections without breaking instant event wake. */
@@ -474,25 +477,25 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     public static let interval: TimeAmount = .seconds(10)
     /** Direct LAN periodic liveness cadence (2 misses = 4 s silent blackhole detection, protected by inbound frames during active transfers). */
     public static let fastInterval: TimeAmount = .seconds(2)
-    /** Adaptive relay liveness cadence (> 30 s idleTier2 + 2 s active tail, well below Host 90 s / Edge 75 s timeouts). */
+    /** Let the adaptive pacer enter its lowest idle tier before probing a quiet connection. */
     public static let adaptiveRelayInterval: TimeAmount = .seconds(35)
     /** Upper bound between bidirectional PING ACKs on adaptive relay so uplink NAT and Host liveness stay fresh during SSE heartbeats. */
     public static let adaptiveRelayKeepaliveMax: TimeAmount = .seconds(55)
     public static let misses = 2
     private var interval: TimeAmount
-    private let probeDeadline: TimeAmount
-    private let pathChangedDeadline: TimeAmount
+    private var probeDeadline: TimeAmount
+    private var pathChangedDeadline: TimeAmount
     private let misses: Int
     private let pathProbeEnabled: Bool
-    private let adaptiveRelay: Bool
+    private var adaptiveRelay: Bool
     private var standby = false
     private weak var context: ChannelHandlerContext?
-    private var timer: RepeatedTask?
+    private var timer: Scheduled<Void>?
     private var pathProbe: (sequence: UInt64, deadline: Scheduled<Void>, acceptDataLiveness: Bool)?
     private var seenInboundSinceLastTick = false
-    private var lastInboundWallTime: NIODeadline?
-    private var lastPathProbeWallTime: NIODeadline?
-    private var ticksSincePingAck = 0
+    private var lastInboundAt: NIODeadline?
+    private var lastPathProbeAt: NIODeadline?
+    private var keepaliveDue: NIODeadline?
     private var outstanding = false
     private var missed = 0
     private var sequence: UInt64 = 0
@@ -511,28 +514,29 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
         self.pathChangedDeadline = max(min(interval, baseChanged), self.probeDeadline)
         self.misses = max(1, misses)
     }
-    func setInterval(_ next: TimeAmount) {
-        let clamped = max(next, .milliseconds(10))
-        guard interval != clamped else { return }
-        interval = clamped
-        if let context, context.channel.isActive, timer != nil {
-            timer?.cancel(); timer = nil
-            scheduleRepeated(context)
+    func install(on channel: any Channel) -> EventLoopFuture<Void> {
+        channel.eventLoop.submit {
+            // The multiplexer sends DATA and HEADERS only to the child. Observe the decoded frames before that split.
+            let pipeline = channel.pipeline.syncOperations
+            let streams = try pipeline.handler(type: HTTP2StreamMultiplexer.self)
+            try pipeline.addHandler(self, position: .before(streams))
         }
     }
+    func setRelayMode(_ mode: NativePaddingMode) {
+        let adaptive = mode == .adaptive
+        guard adaptiveRelay != adaptive else { return }
+        adaptiveRelay = adaptive
+        interval = adaptive ? Self.adaptiveRelayInterval : Self.interval
+        probeDeadline = adaptive ? .seconds(8) : .seconds(5)
+        pathChangedDeadline = adaptive ? .seconds(12) : .seconds(8)
+        if let context { reschedule(context) }
+    }
     func setStandby(_ value: Bool) {
-        let wasStandby = standby
+        guard value != standby else { return }
         standby = value
-        if !value {
-            missed = 0
-            // If a keepalive tick was suppressed while backgrounded in standby, emit a PING immediately on wake so
-            // Host HTTP/2 liveness never expires waiting for the next 35 s timer tick.
-            if wasStandby, adaptiveRelay, !outstanding, pathProbe == nil,
-               let context, context.channel.isActive,
-               Int64(ticksSincePingAck) * interval.nanoseconds >= Self.adaptiveRelayKeepaliveMax.nanoseconds {
-                ping(context)
-            }
-        }
+        guard adaptiveRelay, let context else { return }
+        missed = 0
+        reschedule(context)
     }
     public func handlerAdded(context: ChannelHandlerContext) {
         self.context = context
@@ -545,68 +549,60 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     public func channelInactive(context: ChannelHandlerContext) { stop(); self.context = nil; context.fireChannelInactive() }
     public func handlerRemoved(context: ChannelHandlerContext) { stop(); self.context = nil }
     public func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        let isPathChanged = event is NIOTSNetworkEvents.PathChanged
-        let viability = event as? NIOTSNetworkEvents.ViabilityUpdate
-        let isNotViable = viability?.isViable == false
-        let isViableNow = viability?.isViable == true
-        if pathProbeEnabled, context.channel.isActive, isViableNow, let active = pathProbe {
-            // Viability returned while an earlier probe (likely dropped while unviable) is still pending: re-probe now
-            // on the recovered path with a fresh deadline instead of letting the stale timer kill a healthy socket.
-            active.deadline.cancel()
-            lastPathProbeWallTime = .now()
-            ping(context)
-            let deadline = context.eventLoop.scheduleTask(in: probeDeadline) { [weak self, weak channel = context.channel] in
-                guard let self, let channel else { return }
-                self.stop(); channel.close(promise: nil)
+        defer { context.fireUserInboundEventTriggered(event) }
+        guard pathProbeEnabled, context.channel.isActive else { return }
+        if let viability = event as? NIOTSNetworkEvents.ViabilityUpdate {
+            if viability.isViable {
+                // An earlier PING may have been dropped on the old path. Start a fresh deadline on recovery.
+                if let active = pathProbe { probe(context, acceptData: active.acceptDataLiveness, limit: probeDeadline) }
+            } else if pathProbe?.acceptDataLiveness != false {
+                // Explicit loss supersedes a softer path change. Never extend the deadline on duplicate loss reports.
+                probe(context, acceptData: false, limit: probeDeadline)
             }
-            pathProbe = (sequence, deadline, acceptDataLiveness: active.acceptDataLiveness)
-        } else if pathProbeEnabled, context.channel.isActive, pathProbe == nil, (isNotViable || isPathChanged) {
-            if adaptiveRelay && standby && isPathChanged && !isNotViable {
-                context.fireUserInboundEventTriggered(event)
-                return
-            }
-            // Skip probing on benign PathChanged when inbound peer traffic or a prior route probe occurred recently
-            // (15 s on adaptive relay so routine cellular/IPv6 RA updates do not wake the 40 ms padding grid).
+        } else if event is NIOTSNetworkEvents.PathChanged, pathProbe == nil, !(adaptiveRelay && standby) {
+            // Routine cellular route updates should not wake the 40 ms grid when the connection just proved live.
             let quietWindow: TimeAmount = adaptiveRelay ? .seconds(15) : .seconds(2)
-            let now = NIODeadline.now()
-            let recentlyActive = isPathChanged && !isNotViable
-                && ((lastInboundWallTime.map { (now - $0) < quietWindow } ?? false)
-                    || (adaptiveRelay && (lastPathProbeWallTime.map { (now - $0) < quietWindow } ?? false)))
-            if !recentlyActive {
-                lastPathProbeWallTime = now
-                ping(context)
-                let limit = isNotViable ? probeDeadline : pathChangedDeadline
-                let deadline = context.eventLoop.scheduleTask(in: limit) { [weak self, weak channel = context.channel] in
-                    guard let self, let channel else { return }
-                    self.stop(); channel.close(promise: nil)
-                }
-                // Route churn (PathChanged) during active downloads or streams should not drop a healthy socket whose PING ACK
-                // is queued behind DATA; explicit ViabilityUpdate(false) still requires the exact probe PING ACK.
-                pathProbe = (sequence, deadline, acceptDataLiveness: isPathChanged && !isNotViable)
-            }
+            let now = context.eventLoop.now
+            if let lastInboundAt, now - lastInboundAt < quietWindow { return }
+            if adaptiveRelay, let lastPathProbeAt, now - lastPathProbeAt < quietWindow { return }
+            probe(context, acceptData: true, limit: pathChangedDeadline)
         }
-        context.fireUserInboundEventTriggered(event)
+    }
+    private func probe(_ context: ChannelHandlerContext, acceptData: Bool, limit: TimeAmount) {
+        pathProbe?.deadline.cancel()
+        lastPathProbeAt = context.eventLoop.now
+        ping(context)
+        let deadline = context.eventLoop.scheduleTask(in: limit) { [weak self, weak channel = context.channel] in
+            guard let self, let channel else { return }
+            self.stop(); channel.close(promise: nil)
+        }
+        pathProbe = (sequence, deadline, acceptDataLiveness: acceptData)
     }
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let frame = unwrapInboundIn(data)
         switch frame.payload {
         case let .ping(value, ack: true):
-            outstanding = false; missed = 0; ticksSincePingAck = 0
+            // A periodic retry can cross the first ACK on a slow link. Count that ACK once, without
+            // settling the retry or letting traffic from a previous route answer a fresh path probe.
+            let current = value.integer == sequence
+            let late = pathProbe == nil && missed > 0 && value.integer == sequence &- 1
+            guard outstanding, current || late else { break }
+            if current { outstanding = false }
+            missed = 0
             seenInboundSinceLastTick = true
-            lastInboundWallTime = .now()
-            // An ACK to an earlier ping may already be in flight when the route changes.
+            lastInboundAt = context.eventLoop.now
+            keepaliveDue = context.eventLoop.now + Self.adaptiveRelayKeepaliveMax
             if let pathProbe, pathProbe.sequence == value.integer {
                 pathProbe.deadline.cancel(); self.pathProbe = nil
             }
         case .data, .headers, .windowUpdate, .settings, .ping(_, ack: false):
             seenInboundSinceLastTick = true
-            lastInboundWallTime = .now()
+            lastInboundAt = context.eventLoop.now
+            // A busy download can delay a PING ACK, but explicit viability loss still needs the exact ACK.
+            missed = 0
             if let pathProbe, pathProbe.acceptDataLiveness {
-                outstanding = false; missed = 0
+                outstanding = false
                 pathProbe.deadline.cancel(); self.pathProbe = nil
-            } else {
-                // Active inbound frames prove peer liveness even if a queued PING ACK lags behind large payloads.
-                missed = 0
             }
         default:
             break
@@ -615,46 +611,50 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     }
     private func start(_ context: ChannelHandlerContext) {
         guard timer == nil else { return }
+        keepaliveDue = context.eventLoop.now + Self.adaptiveRelayKeepaliveMax
         if !adaptiveRelay { ping(context) }
-        scheduleRepeated(context)
+        scheduleNext(context)
     }
-    private func scheduleRepeated(_ context: ChannelHandlerContext) {
-        let loop = context.eventLoop
-        timer = loop.scheduleRepeatedTask(initialDelay: interval, delay: interval) { [weak self] _ in
+    private func reschedule(_ context: ChannelHandlerContext) {
+        timer?.cancel(); timer = nil
+        if adaptiveRelay, !standby, pathProbe == nil, let keepaliveDue, context.eventLoop.now >= keepaliveDue,
+           context.channel.isActive { ping(context) }
+        scheduleNext(context)
+    }
+    private func scheduleNext(_ context: ChannelHandlerContext) {
+        guard context.channel.isActive, !(adaptiveRelay && standby) else { return }
+        // A 35 s tick rounded a 55 s keepalive out to 70 s. Keep one timer and shorten just the final wait.
+        let now = context.eventLoop.now
+        var deadline = now + interval
+        if adaptiveRelay, let keepaliveDue, keepaliveDue > now { deadline = min(deadline, keepaliveDue) }
+        timer = context.eventLoop.scheduleTask(deadline: deadline) { [weak self] in
             guard let self, let context = self.context else { return }
-            self.tick(context)
+            self.timer = nil
+            if self.tick(context) { self.scheduleNext(context) }
         }
     }
     private func stop() {
         timer?.cancel(); timer = nil
         pathProbe?.deadline.cancel(); pathProbe = nil
     }
-    private func tick(_ context: ChannelHandlerContext) {
-        guard pathProbe == nil else { return }
+    private func tick(_ context: ChannelHandlerContext) -> Bool {
+        guard pathProbe == nil else { return true }
         let hadInbound = seenInboundSinceLastTick
         seenInboundSinceLastTick = false
-        ticksSincePingAck += 1
-        // In adaptive background standby, skip proactive periodic PINGs so the 30 s hold emits zero dummy/PING bursts.
-        if adaptiveRelay && standby && !outstanding { return }
-        if outstanding {
-            if hadInbound {
-                // Inbound frames arrived during this interval while the PING ACK was still draining behind transfer data.
-                missed = 0
-                return
-            }
+        if outstanding && !hadInbound {
             missed += 1
-            if missed >= misses { stop(); context.close(promise: nil); return }
-        } else if adaptiveRelay {
-            let sincePingAckNs = Int64(ticksSincePingAck) * interval.nanoseconds
-            if hadInbound && sincePingAckNs < Self.adaptiveRelayKeepaliveMax.nanoseconds {
-                // Recent inbound frames proved the relay path is live; avoid waking the 40 ms grid until keepaliveMax.
-                return
-            }
+            if missed >= misses { stop(); context.close(promise: nil); return false }
+        } else if hadInbound {
+            // A busy download may delay an ACK. Still refresh the uplink periodically during one-way traffic.
+            if adaptiveRelay, let keepaliveDue, context.eventLoop.now < keepaliveDue { return true }
+            if !adaptiveRelay && outstanding { return true }
         }
         ping(context)
+        return true
     }
     private func ping(_ context: ChannelHandlerContext) {
         sequence &+= 1; outstanding = true
+        keepaliveDue = context.eventLoop.now + Self.adaptiveRelayKeepaliveMax
         context.writeAndFlush(wrapOutboundOut(HTTP2Frame(streamID: .rootStream, payload: .ping(HTTP2PingData(withInteger: sequence), ack: false))), promise: nil)
     }
 }
