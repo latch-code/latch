@@ -3,11 +3,12 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { AgentRoomSummary, AppSnapshot, PersonalAgentChat, TaskSummary } from '@latch-code/protocol'
+import type { AgentRoomSummary, AppSnapshot, ComputerSummary, PersonalAgentChat, TaskSummary } from '@latch-code/protocol'
 import { readAllMarks, readingChat, unreadChats, useChatUnread } from '../src/agents/chatUnread.ts'
 import { rosterRows } from '../src/agents/roster.ts'
 import { buildUnifiedChats, countsUnread, type ReadMarks } from '../src/agents/unifiedFeed.ts'
 import { spaceIndicator, SpaceMark } from '../src/shell/SpaceNav.tsx'
+import { runningWork } from '../src/shell/sidebarActivity.ts'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 28, 9, minute)).toISOString()
 
@@ -192,8 +193,91 @@ describe('the shell’s read marks', () => {
   })
 })
 
+describe('running work in the sidebar', () => {
+  const local = { connected: true, ownHostId: 'here', agents: true, stopping: new Set<string>() }
+  const live: TaskSummary = { id: 'job', title: 'Build', updatedAt: at(0), harnessId: 'standard', status: 'running' }
+  const speaker = { agentId: 'a', sessionId: 'speaker', messageId: 'rmsg_1', startedAt: at(2) }
+
+  it('counts a pinned session once and a room once, without its speakers, reviews or pending requests', () => {
+    const snapshot = world(
+      { a: chat('a', 1) },
+      [
+        room('talk', { activeSpeakers: [speaker, { ...speaker, agentId: 'b', sessionId: 'second' }] }),
+        room('paused', { activeSpeaker: speaker, pausedReason: 'relay-limit' }),
+        room('old', { activeSpeaker: speaker, archived: true }),
+      ],
+      {
+        tasks: [
+          { ...live, pinned: true },
+          { ...session('a'), title: 'Review builds', status: 'running' },
+          { ...live, id: 'speaker', roomOf: { roomId: 'talk', agentId: 'a' } },
+          { ...live, id: 'review', reviewOf: { reviewId: 'r', sourceSessionId: live.id } },
+          { ...live, id: 'coordinator', projectCoordinatorOf: { projectId: 'p', agentId: 'a', milestone: 1 } },
+          { ...live, id: 'old', archived: true },
+          { ...live, id: 'question', pendingQuestions: 1 },
+          { ...live, id: 'wait', status: 'waiting-approval' },
+          { ...live, id: 'approval' },
+          { ...live, id: 'done', status: 'idle' },
+        ],
+        approvals: [{ id: 'a', sessionId: 'approval', toolName: 'test', reason: 'test', requestedAt: at(1) }],
+      },
+    )
+    const { code, agents } = runningWork(snapshot, local)
+    expect(code.map(item => item.id)).toEqual(['job'])
+    expect(agents.map(item => item.id)).toEqual(['chat-a', 'talk'])
+    expect(agents[0]).toMatchObject({ title: 'a', topic: 'Review builds' })
+    expect(runningWork(snapshot, { ...local, agents: false }).agents).toEqual([])
+    expect(runningWork(snapshot, { ...local, connected: false })).toEqual({ code: [], agents: [] })
+  })
+
+  it('keeps a turn marked stopping only until the Host settles it', () => {
+    const stopping = new Set([live.id])
+    const view = (task: TaskSummary) => runningWork(world({}, [], { tasks: [task] }), { ...local, stopping }).code
+    expect(view({ ...live, status: 'waiting-approval' })).toMatchObject([{ id: 'job', stopping: true }])
+    expect(view({ ...live, status: 'cancelled' })).toEqual([])
+  })
+
+  it('respects computer selection and ignores stale copies and the mixed remote running total', () => {
+    const snapshot = world({}, [], { tasks: [live] })
+    const remote: ComputerSummary = {
+      hostId: 'away',
+      local: false,
+      name: 'mini',
+      state: 'online',
+      running: 9,
+      sessions: [{ taskId: 'job', status: 'running', title: 'Other job', updatedAt: at(1) }],
+      agents: [{ id: 'a', name: 'Scout', status: 'running', available: true }],
+      rooms: [{ id: 'room', title: 'Review', status: 'running', updatedAt: at(1) }],
+    }
+    const computers: ComputerSummary[] = [
+      remote,
+      { ...remote, local: true, hostId: 'here' },
+      { ...remote, hostId: 'gone', state: 'offline' },
+    ]
+    const all = runningWork(snapshot, { ...local, computers })
+    expect(all.code.map(item => item.remote?.hostId)).toEqual([undefined, 'away'])
+    expect(all.agents.map(item => item.kind)).toEqual(['agent', 'room'])
+    expect(runningWork(snapshot, { ...local, computers, focus: 'away' }).code).toMatchObject([{ title: 'Other job' }])
+    expect(runningWork(snapshot, { ...local, computers, focus: 'here' }).agents).toEqual([])
+    expect(runningWork(snapshot, { ...local, computers, focus: 'gone' })).toEqual({ code: [], agents: [] })
+    expect(runningWork(snapshot, { ...local, computers, connected: false }).code).toMatchObject([{ title: 'Other job' }])
+    expect(runningWork(snapshot, { ...local, computers, agents: false }).agents).toEqual([])
+  })
+})
+
 describe('the mark on the way to a place', () => {
   const quiet = { waiting: false, unread: 0, current: false }
+
+  it('shows running work independently from both the unread count and what needs you', () => {
+    expect(spaceIndicator('code', { ...quiet, running: 2, current: true })).toMatchObject({ kind: 'running', words: '2 个运行中' })
+    const indicator = spaceIndicator('agents', { ...quiet, waiting: true, unread: 4, running: 1 })!
+    expect(indicator.words).toBe('1 个运行中 · 4 个未读 · 我的 Agent 里有对话需要你')
+    const html = renderToStaticMarkup(createElement(SpaceMark, { indicator }))
+    expect(html).toContain('space-running')
+    expect(html).toContain('space-unread')
+    expect(html).toContain('data-waits')
+    expect(spaceIndicator('code', { ...quiet, running: 1, waiting: true })).toMatchObject({ kind: 'dot', running: true })
+  })
 
   it('is the amber dot from the other place only, as long as nothing is unread', () => {
     expect(spaceIndicator('agents', quiet)).toBeUndefined()

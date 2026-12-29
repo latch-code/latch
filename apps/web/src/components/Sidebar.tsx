@@ -2,7 +2,6 @@ import { LocalProject, ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } fr
 import { DispatchShelf } from './DispatchShelf.tsx'
 import { DispatchProvider, nextStop, useDispatchMembers } from './dispatched.ts'
 import { NeedsYouContext, SidebarRail, ProjectTreeContext, useDirectSessions } from './projectTree.ts'
-import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { AfterFirstVisit } from './DeferredContent.tsx'
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import {
@@ -16,10 +15,10 @@ import {
   type ProjectNavigationActions,
   type ShelfWaits,
 } from './ProjectNavigation.tsx'
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useSummaryShare } from '../shell/ProjectTransfer.tsx'
+import { Fragment, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { RunningWorkMenu } from '../shell/RunningWork.tsx'
 import { Coffee, ListFilter } from 'lucide-react'
-import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { taskHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
@@ -30,48 +29,34 @@ import { computerName } from '../core/securityCopy.ts'
 import { setPreference, setRemoteProjectOrder, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
 import { orderComputerLists, otherComputerLists, otherWaiting, sharedKey, useComputers, type OtherWaiting } from '../core/computers.ts'
 import { LocalComputerBar, OtherComputersSessions, OtherComputersWaiting, OtherWaitingTitle, type StartOnComputer } from './Computers.tsx'
-import { useListMotion, usePresence } from '../hooks/useListMotion.ts'
+import { usePresence } from '../hooks/useListMotion.ts'
 import { projectName } from '../projects.tsx'
 import {
+  pendingApprovals,
   filterSessions,
   groupSessions,
   inSpace,
   projectOf,
   orderProjectShelves,
   shelvesKey,
-  rowGateway,
-  rowMark,
-  rowModel,
   rowStatus,
-  showsUnread,
-  unknownNote,
-  waitWords,
-  waitsOnYou,
   foldMembers,
   teamFoldKey,
   cutShelf,
   cutsShelf,
   shelfMoreKey,
+  LOCAL_COMPUTER_SHELF,
   type SessionFilter,
   type SessionGroup,
   type Space,
 } from '../sessions.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
-import { shellComputers, type ComputersView } from '../core/shell.ts'
-import { TeamFold, useFoldedShelves } from './TeamFold.tsx'
-import { Menu, rowOf, type MenuSection } from './overlays.tsx'
-import { MarkTile } from './BrandTile.tsx'
-import {
-  RowEnd,
-  RowPeek,
-  SessionAge,
-  StateMark,
-  approvalSummary,
-  branchWords,
-  sessionReason,
-  statusLabel,
-  useLastConfirmed,
-} from './SessionStatus.tsx'
+import type { ComputersView } from '../core/shell.ts'
+import { listKey, remoteShelfSignature, useSessionFocus, useSidebarMotion, useSidebarSelection } from './sidebarNavigation.ts'
+import { LocalSessionRow } from './LocalSessionRow.tsx'
+import { useFoldedShelves } from './TeamFold.tsx'
+import { Menu, type MenuSection } from './overlays.tsx'
+import { StateMark, useLastConfirmed } from './SessionStatus.tsx'
 import {
   ChevronRightGlyph,
   Collapse,
@@ -82,9 +67,8 @@ import {
   ArchiveGlyph,
   ChevronLeftGlyph,
   LaptopGlyph,
-  MoreGlyph,
   PlusGlyph,
-  useScrollHover,
+  type MenuTriggerProps,
 } from '@latch-code/ui'
 import { originTitle } from '../plugin-pages/model.ts'
 import {
@@ -98,7 +82,6 @@ import {
   type SpacesProps,
 } from '../shell/SpaceNav.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
-import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useProjectReorder, type ProjectReorder } from './useProjectReorder.ts'
 
 export const connectionLabels = defineCopy<Record<ConnectionStatus, string>>(
@@ -110,331 +93,16 @@ export const connectionLabels = defineCopy<Record<ConnectionStatus, string>>(
 const SIDEBAR_COPY = defineCopy(
   {
     keepingAwake: '保持唤醒中',
-    computers: '电脑',
-    onlineCount: (count: number) => `${formatNumber(count)} 台在线`,
     addComputer: '添加电脑',
   },
   {
     keepingAwake: 'Keeping awake',
-    computers: 'Computers',
-    onlineCount: (count: number) => `${formatNumber(count)} online`,
     addComputer: 'Add computer',
   },
 )
 
 /** The connection is named only when it is not healthy. */
 export const connectionProblem = (connection: ConnectionStatus) => connection === 'reconnecting' || connection === 'offline'
-
-/** The Host's longest session title (`taskPatchSchema`). */
-const TITLE_LIMIT = 120
-
-/** The 重命名 item of a row's menu, made to edit the title in place; the header, the board and the phone keep the dialog. */
-export const renameInPlace = (sections: MenuSection[], edit: () => void): MenuSection[] =>
-  sections.map(section => ({
-    ...section,
-    items: section.items.map(item => (item.id === 'rename' && !('choices' in item) ? { ...item, onSelect: edit } : item)),
-  }))
-
-/**
- * The title turned into a field, in its place on the row. Enter or leaving it saves, Esc puts it back; it settles once.
- * Its Esc is its own: the drawer around it stays open (`data-own-escape`).
- */
-function RowTitleField({ title, onDone }: { title: string; onDone: (next: string | null, refocus: boolean) => void }) {
-  const field = useRef<HTMLInputElement>(null)
-  const settled = useRef(false)
-  // The menu gives focus back to where it opened before it calls 重命名; the field takes it after that.
-  useEffect(() => {
-    field.current?.focus({ preventScroll: true })
-    field.current?.select()
-  }, [])
-  const settle = (next: string | null, refocus: boolean) => {
-    if (settled.current) return
-    settled.current = true
-    onDone(next, refocus)
-  }
-  return (
-    <input
-      ref={field}
-      className="session-title-field"
-      aria-label={COPY.titleField}
-      defaultValue={title}
-      placeholder={COPY.untitled}
-      maxLength={TITLE_LIMIT}
-      autoComplete="off"
-      spellCheck={false}
-      data-own-escape=""
-      onKeyDown={event => {
-        // The key that ends a composition (Safari reports it as 229) is the input method's, not a save.
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return
-        if (event.key !== 'Enter' && event.key !== 'Escape') return
-        event.preventDefault()
-        event.stopPropagation()
-        settle(event.key === 'Enter' ? event.currentTarget.value : null, true)
-      }}
-      onBlur={event => {
-        settle(event.currentTarget.value, false)
-      }}
-    />
-  )
-}
-
-/**
- * A session row: the Harness's mark, the title, and its state in the cell at the row's end. The hover says the whole
- * title, the state and what it waits on, the time, the Harness, the model the session runs on now where one was
- * reported, the gateway where the model goes through it, and the branch. Only two things take a second line: results
- * nobody can vouch for, and when a running session was last heard of while the connection is down.
- */
-const SessionItem = memo(function SessionItem({
-  approvalHint,
-  task,
-  harnessLabel,
-  harnessMark,
-  project,
-  inWaitingShelf,
-  inPinnedShelf = false,
-  selected,
-  unread,
-  stopping,
-  frozen,
-  leaving,
-  now,
-  onSelect,
-  menu,
-  onRename,
-  clearing,
-  handoffWaits = false,
-  from,
-  member = false,
-  memberCount,
-  membersFolded = false,
-  membersHidden,
-  onFoldMembers,
-}: {
-  approvalHint?: string | undefined
-  /** What the folded members' marks would say. */
-  membersHidden?: FoldSummary | undefined
-  /** A member of the team of the session above it: drawn one step in, on a thin line down from that session. */
-  member?: boolean
-  /** How many members sit under this session, whether they are folded away, and the way to fold them. */
-  memberCount?: number | undefined
-  membersFolded?: boolean | undefined
-  onFoldMembers?: ((leadId: string) => void) | undefined
-  /** A handoff here waits for its result to be handed back. */
-  handoffWaits?: boolean
-  /** The plugin page that started it: 「来自 <页面名>」. */
-  from?: string | undefined
-  task: TaskSummary
-  harnessLabel: string
-  harnessMark?: string | undefined
-  /** Named in 需要你 and 置顶, where the shelf no longer says where the session belongs. */
-  project: string | undefined
-  inWaitingShelf: boolean
-  /** Drawn inside the 置顶 shelf, which itself says it is pinned; in its own place its accessible words say so. */
-  inPinnedShelf?: boolean
-  selected: boolean
-  unread: boolean
-  stopping: boolean
-  /** The connection is down: 上次确认 10:42. */
-  frozen: string | null
-  /** Removed from the list: it folds away and takes no input. */
-  leaving: boolean
-  now?: number | undefined
-  onSelect: (id: string) => void
-  menu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
-  /** Renames the session; where it is given, 重命名 edits the title in place. */
-  onRename?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
-  clearing?: boolean | undefined
-}) {
-  useLocale()
-  const referenceDrag = useContext(ReferenceDrag)
-  const share = useSummaryShare()
-  const [editing, setEditing] = useState(false)
-  // The title just saved, shown until the Host answers; then the Host's title stands, whatever it says.
-  const [saving, setSaving] = useState<string | null>(null)
-  const flight = useRef(0)
-  const main = useRef<HTMLButtonElement>(null)
-  const refocus = useRef(false)
-  const renaming = editing && !leaving && onRename !== undefined
-  useEffect(() => {
-    if (renaming || !refocus.current) return
-    refocus.current = false
-    main.current?.focus({ preventScroll: true })
-  }, [renaming])
-  const rename = useStableCallback((next: string | null, back: boolean) => {
-    refocus.current = back && !leaving
-    setEditing(false)
-    const value = next?.trim()
-    if (leaving || !onRename || !value || value === task.title) return
-    const mine = ++flight.current
-    setSaving(value)
-    void onRename(task, value).finally(() => {
-      if (flight.current === mine) setSaving(null)
-    })
-  })
-  // A double click or F2 on the row edits the title, where its menu offers 重命名 now.
-  const startRename = () => {
-    if (leaving || !onRename) return false
-    const offered = menu(task, clearing).some(section =>
-      section.items.some(item => item.id === 'rename' && !('choices' in item) && !item.disabled && !item.disabledReason),
-    )
-    if (offered) setEditing(true)
-    return offered
-  }
-  const title = saving ?? (task.title || COPY.untitled)
-  const status = rowStatus(task, { unread, stopping, frozen: frozen !== null })
-  const engine = harnessLabel
-  const model = rowModel(task)
-  const gateway = model !== undefined && rowGateway(task)
-  const wait = inWaitingShelf && status.kind === 'waiting' ? (approvalHint ?? waitWords(task)) : undefined
-  const note = unknownNote(task, status)
-  // An ended session's state already names its unknown results.
-  const extra = status.kind !== 'ended' && note
-  // While the connection is down the row says less, not that what it last knew stopped mattering.
-  const strong =
-    handoffWaits
-    || status.kind === 'waiting'
-    || status.kind === 'failed'
-    || showsUnread(status)
-    || (status.kind === 'frozen' && waitsOnYou(task))
-  const said = statusLabel(status, task.live)
-  const reason = (status.kind === 'waiting' && approvalHint) || sessionReason(task, status)
-  const branch = branchWords(task)
-  const details = [
-    engine,
-    wait ?? model,
-    wait && (project ?? COPY.noProject),
-    said,
-    !wait && reason,
-    extra,
-    from && COPY.fromPage(from),
-    handoffWaits && COPY.returnPending,
-    status.kind === 'frozen' && frozen,
-    task.pinned && !inPinnedShelf && COPY.pinned,
-    branch,
-  ]
-    .filter(Boolean)
-    .map(word => COPY.detailSeparator + word)
-    .join('')
-  const lead = <MarkTile mark={harnessMark} size={16} bare />
-  return (
-    <li
-      className="session-entry"
-      data-team-member={member ? '' : undefined}
-      data-flip-id={task.id}
-      data-leaving={leaving ? '' : undefined}
-      inert={leaving || undefined}>
-      <div
-        className={`session-item ${selected ? 'is-selected' : ''} ${strong ? 'is-strong' : ''} ${showsUnread(status) ? 'is-unread' : ''}`}
-        data-renaming={renaming ? '' : undefined}>
-        {renaming ? (
-          <div className="session-item-main">
-            <span className="session-line">
-              {lead}
-              <RowTitleField title={task.title} onDone={rename} />
-            </span>
-          </div>
-        ) : (
-          <Tooltip
-            side="right"
-            describe={false}
-            content={
-              <RowPeek
-                title={escapeSecurityText(title)}
-                before={[said, status.kind === 'frozen' && frozen, reason, extra, handoffWaits && COPY.returnPending]}
-                at={task.updatedAt}
-                now={now}
-                after={[
-                  engine,
-                  model,
-                  gateway && COPY.gatewayRoute,
-                  (inPinnedShelf || inWaitingShelf) && project,
-                  from && COPY.fromPage(from),
-                  branch,
-                ]}
-              />
-            }>
-            <button
-              ref={main}
-              type="button"
-              className="session-item-main"
-              draggable={!!referenceDrag && !leaving}
-              onDragStart={event => referenceDrag?.start(event, task)}
-              onDragEnd={referenceDrag?.end}
-              data-task-id={leaving ? undefined : task.id}
-              aria-current={selected ? 'page' : undefined}
-              onClick={() => {
-                onSelect(task.id)
-              }}
-              onDoubleClick={() => {
-                startRename()
-              }}
-              onKeyDown={event => {
-                if (event.key !== 'F2' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-                if (startRename()) event.preventDefault()
-              }}>
-              <span className="session-line">
-                {lead}
-                <span className="session-title">{title}</span>
-                {handoffWaits && (
-                  <span className="session-handoff" aria-hidden="true">
-                    {COPY.returnPending}
-                  </span>
-                )}
-              </span>
-              {(note || status.kind === 'frozen') && (
-                <span className="session-meta" aria-hidden="true">
-                  {note && <span className="session-meta-rest">{note}</span>}
-                  {status.kind === 'frozen' && <span className="session-frozen">{frozen}</span>}
-                </span>
-              )}
-              <span className="sr-only">
-                {details}
-                <SessionAge at={task.updatedAt} now={now} prefix={COPY.detailSeparator} />
-              </span>
-            </button>
-          </Tooltip>
-        )}
-        <RowEnd
-          mark={rowMark(status)}
-          lead={
-            memberCount !== undefined
-            && onFoldMembers && (
-              <TeamFold
-                count={memberCount}
-                folded={membersFolded}
-                hidden={membersHidden}
-                onToggle={() => {
-                  onFoldMembers(task.id)
-                }}
-              />
-            )
-          }>
-          <Menu
-            label={COPY.actionsFor(title)}
-            placement="bottom-start"
-            context={rowOf('.session-item')}
-            sections={() => {
-              const own = menu(task, clearing)
-              const sections = task.archived ? own : archiveOnward(own, main.current)
-              return [...(onRename ? renameInPlace(sections, () => setEditing(true)) : sections), ...share(task)]
-            }}
-            frosted
-            trigger={props => (
-              <IconButton
-                {...props}
-                className="session-item-more"
-                size="xs"
-                label={COPY.moreFor(title)}
-                tooltip={COPY.more}
-                icon={MoreGlyph}
-              />
-            )}
-          />
-        </RowEnd>
-      </div>
-    </li>
-  )
-})
 
 const NO_ROWS: readonly TaskSummary[] = []
 
@@ -524,7 +192,9 @@ const SessionGroupView = memo(function SessionGroupView({
   whole?: boolean
   group: Shelf
   reorder?: ProjectReorder
-  snapshot: Pick<AppSnapshot, 'catalog' | 'agentChats' | 'apps' | 'approvals'>
+  snapshot: Pick<AppSnapshot, 'catalog' | 'agentChats' | 'apps'> & {
+    approvalBySession: ReturnType<typeof pendingApprovals>
+  }
   /** The filter the list shows; rows leave at once when it changes. */
   context: string
   /** Called once rows that left have folded away. */
@@ -548,9 +218,10 @@ const SessionGroupView = memo(function SessionGroupView({
   const rail = useContext(SidebarRail)
   const shown = useMemo(() => foldMembers(group.tasks, group.members, foldedSet), [group.tasks, group.members, foldedSet])
   // Cut, the open session stays in view after the first rows; shown whole, every row is in its own place.
+  const keep = limited && !whole ? selectedId : null
   const cut = useMemo(
-    () => (limited ? cutShelf(shown.tasks, group.members, whole ? null : selectedId) : { head: shown.tasks, rest: NO_ROWS }),
-    [limited, shown.tasks, group.members, whole, selectedId],
+    () => (limited ? cutShelf(shown.tasks, group.members, keep) : { head: shown.tasks, rest: NO_ROWS }),
+    [limited, shown.tasks, group.members, keep],
   )
   // Opening the shelf up or cutting it moves rows between the two lists at once: the fold is the motion, not each row.
   const presence = `${context}:${whole ? 'whole' : 'cut'}`
@@ -606,12 +277,16 @@ const SessionGroupView = memo(function SessionGroupView({
         0,
       )
     : 0
-  const statusOf = (task: TaskSummary) =>
-    rowStatus(task, {
-      unread: task.id !== selectedId && group.unread?.has(task.id) === true,
-      stopping: cancelling.has(task.id),
-      frozen: frozen !== null,
-    })
+  const statusOf = useCallback(
+    (task: TaskSummary) =>
+      rowStatus(task, {
+        unread: task.id !== selectedId && group.unread?.has(task.id) === true,
+        stopping: cancelling.has(task.id),
+        frozen: frozen !== null,
+        approval: snapshot.approvalBySession.has(task.id),
+      }),
+    [selectedId, group.unread, cancelling, frozen, snapshot.approvalBySession],
+  )
   const heading = pinned || waiting
   // Folded, the header says what its rows' marks would: what waits, failed, runs or is new in there.
   // Open, a heading's rows say it themselves; a shelf among the projects says what waits in it, as projects do.
@@ -633,45 +308,32 @@ const SessionGroupView = memo(function SessionGroupView({
   // And 展开显示 says the same of the sessions past the cut, with the members under them.
   const past =
     more && !whole && !folded
-      ? cut.rest.flatMap(task => (group.members?.has(task.id) ? [] : [task, ...membersOf(group.tasks, group.members, task.id)]))
+      ? cut.rest.flatMap(task => (group.members?.has(task.id) ? [] : [task, ...(shown.byLead.get(task.id) ?? NO_ROWS)]))
       : undefined
   const moreHidden = past && foldSummary(past.map(statusOf), needsOf(past))
-  // And a session whose members are folded away says the same of them (memoized so SessionItem keeps shallow equality).
+  // Keep the summary stable while an unrelated session streams.
   const membersHiddenByLead = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof foldSummary>>()
-    if (!group.members) return map
-    for (const leadId of shown.counts.keys()) {
-      if (foldedSet.has(teamFoldKey(leadId))) {
-        const members = membersOf(group.tasks, group.members, leadId)
-        map.set(
-          leadId,
-          foldSummary(
-            members.map(task =>
-              rowStatus(task, {
-                unread: task.id !== selectedId && group.unread?.has(task.id) === true,
-                stopping: cancelling.has(task.id),
-                frozen: frozen !== null,
-              }),
-            ),
-            frozen === null
-              ? needsYouAmong(
-                  needsYou.here,
-                  members.map(task => task.id),
-                )
-              : undefined,
-          ),
-        )
-      }
+    const map = new Map<string, FoldSummary | undefined>()
+    for (const [lead, members] of shown.byLead) {
+      if (!foldedSet.has(teamFoldKey(lead))) continue
+      const memberNeeds =
+        frozen === null
+          ? needsYouAmong(
+              needsYou.here,
+              members.map(task => task.id),
+            )
+          : undefined
+      map.set(lead, foldSummary(members.map(statusOf), memberNeeds))
     }
     return map
-  }, [group.tasks, group.members, shown.counts, foldedSet, selectedId, group.unread, cancelling, frozen, needsYou.here])
+  }, [shown.byLead, foldedSet, statusOf, frozen, needsYou.here])
   const row = ({ item: task, leaving }: { item: TaskSummary; leaving: boolean }) => {
     const project = (waiting || pinned) && workspaces ? projectOf(task, workspaces) : undefined
     const harness = taskHarness(snapshot, task)
-    const memberCount = shown.counts.get(task.id)
+    const memberCount = shown.byLead.get(task.id)?.length
     const selected = !leaving && task.id === selectedId
     return (
-      <SessionItem
+      <LocalSessionRow
         member={group.members?.has(task.id) === true}
         memberCount={memberCount}
         membersFolded={memberCount !== undefined ? foldedSet.has(teamFoldKey(task.id)) : false}
@@ -681,7 +343,7 @@ const SessionGroupView = memo(function SessionGroupView({
         from={originTitle(task, snapshot)}
         key={task.id}
         task={task}
-        approvalHint={approvalSummary(snapshot, task)}
+        approval={snapshot.approvalBySession.get(task.id)}
         harnessLabel={harness.label}
         harnessMark={harness.mark}
         project={project && projectName(project)}
@@ -958,7 +620,7 @@ export const Sidebar = memo(function Sidebar({
     sharedKey(computersView?.computers),
   ])
   return (
-    <div className="sidebar-body" data-space={spaces?.space ?? 'code'}>
+    <div className="sidebar-body" data-space={spaces?.space ?? 'code'} data-compact-computers={work?.compactComputers || undefined}>
       <NavTop
         snapshot={snapshot}
         spaces={spaces}
@@ -968,6 +630,16 @@ export const Sidebar = memo(function Sidebar({
         drawer={drawer}
         onClose={onClose}
         computer={computerChip}
+        computerTools={
+          !inAgents
+          && !work?.focus
+          && (workbenchRail || filter !== 'archived') && (
+            <span className="sidebar-group-actions">
+              {projectTree && <OrganizeList />}
+              {onAddComputer && <IconButton size="xs" label={SIDEBAR_COPY.addComputer} icon={PlusGlyph} onClick={onAddComputer} />}
+            </span>
+          )
+        }
         links={links}
         computerAtFoot={computerAtFoot}
       />
@@ -1033,6 +705,7 @@ export const Sidebar = memo(function Sidebar({
           </FrozenSidebarPane>
         </div>
       </div>
+      <RunningWorkMenu />
       {computerFeedback && <div className="computer-feedback-foot">{computerFeedback}</div>}
       {work && !workbenchRail && (
         <SidebarTools links={links} hasSpaces={!!spaces} drawer={drawer} primary={inAgents ? agents.primary : null} />
@@ -1041,144 +714,6 @@ export const Sidebar = memo(function Sidebar({
     </div>
   )
 })
-
-/** The members drawn under a session in a shelf: those after it, up to the next session that is not a member. */
-function membersOf(tasks: readonly TaskSummary[], members: ReadonlySet<string> | undefined, leadId: string): TaskSummary[] {
-  const at = tasks.findIndex(task => task.id === leadId)
-  if (at < 0 || !members?.size) return []
-  const after = tasks.slice(at + 1)
-  const end = after.findIndex(task => !members.has(task.id))
-  return end < 0 ? after : after.slice(0, end)
-}
-
-/** What a person can reach now: not leaving, not inside a folded shelf. */
-const reachable = (element: Element) =>
-  element.closest('[data-leaving]') === null && element.closest(".ui-collapse:not([data-state='open'])") === null
-const reachableRows = (list: Element): HTMLElement[] =>
-  [...list.querySelectorAll<HTMLElement>('.session-item-main[data-task-id]')].filter(reachable)
-
-/** What the arrow keys move between: device headers, project/shelf toggles, session rows and 展开显示, in screen order. */
-const STOP =
-  'button.device-fold, button.device-select, button.shelf-toggle, button.session-item-main, button.session-more, button.project-child'
-const VERTICAL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
-export const listStops = (list: Element): HTMLElement[] => [...list.querySelectorAll<HTMLElement>(STOP)].filter(reachable)
-
-/** The nearest collapsible parent (Level-2 project/shelf or Level-1 device) a control sits inside. */
-const shelfOf = (row: Element): HTMLElement | null => {
-  const remoteProject = row
-    .closest('.other-computer-project')
-    ?.querySelector<HTMLElement>(':scope > .other-project-head button.shelf-toggle')
-  if (remoteProject && remoteProject !== row) return remoteProject
-  const localShelf = row.closest('.session-group')?.querySelector<HTMLElement>(':scope > .shelf-head button.shelf-toggle')
-  if (localShelf && localShelf !== row) return localShelf
-  const device = row.closest('.device-section')?.querySelector<HTMLElement>(':scope > .device-head button.device-fold')
-  return device && device !== row ? device : null
-}
-
-/**
- * What an arrow key does in the 3-level tree (Device → Project → Session): ↑/↓ step through reachable stops, Home/End
- * go to the ends, → opens a folded node or steps into an open one, ← shuts an open node or climbs up to its parent
- * project or device. Null where the key has nothing to do there (Enter stays the button's).
- */
-export function arrowMove(
-  from: HTMLElement,
-  key: string,
-): { kind: 'focus'; to: HTMLElement } | { kind: 'fold'; toggle: HTMLElement } | null {
-  const list = from.closest('.session-list')
-  if (!list || !from.matches(STOP)) return null
-  const stops = listStops(list)
-  const at = stops.indexOf(from)
-  if (at < 0) return null
-  const focus = (to: HTMLElement | undefined) => (to && to !== from ? { kind: 'focus' as const, to } : null)
-  const trigger = from.matches('.project-open') ? (from.parentElement?.querySelector<HTMLElement>('.project-fold') ?? from) : from
-  const collapsible = from.matches('.shelf-toggle, .device-fold, .project-workers')
-  const open = collapsible && trigger.getAttribute('aria-expanded') === 'true'
-  switch (key) {
-    case 'ArrowDown':
-      return focus(stops[at + 1])
-    case 'ArrowUp':
-      return focus(stops[at - 1])
-    case 'Home':
-      return focus(stops[0])
-    case 'End':
-      return focus(stops.at(-1))
-    case 'ArrowRight': {
-      if (!collapsible) return null
-      if (!open) return { kind: 'fold', toggle: trigger }
-      const next = stops[at + 1]
-      if (!next) return null
-      if (from.matches('.device-fold')) {
-        const section = from.closest('.device-section')
-        return section && section.contains(next) ? focus(next) : null
-      }
-      if (from.matches('.project-workers')) return next.matches('.project-worker, [data-work-item]') ? focus(next) : null
-      return next.matches('.session-item-main,.project-child') && shelfOf(next) === from ? focus(next) : null
-    }
-    case 'ArrowLeft':
-      if (open) return { kind: 'fold', toggle: trigger }
-      return focus(shelfOf(from) ?? undefined)
-    default:
-      return null
-  }
-}
-
-/** The row after the one `from` is in, or the one before it where it is the last; never another copy of the same session. */
-export function neighbourRow(from: Element): HTMLElement | null {
-  const list = from.closest('.session-list')
-  const own = from.closest('.session-item')?.querySelector<HTMLElement>('.session-item-main[data-task-id]')
-  if (!list || !own) return null
-  const id = own.dataset.taskId
-  const rows = reachableRows(list)
-  const at = rows.indexOf(own)
-  if (at < 0) return null
-  const others = (side: HTMLElement[]) => side.find(row => row.dataset.taskId !== id) ?? null
-  return others(rows.slice(at + 1)) ?? others(rows.slice(0, at).reverse())
-}
-
-/** 归档 chosen from the keyboard: focus goes on to the next row before this one leaves the list and takes it away. */
-const archiveOnward = (sections: MenuSection[], row: HTMLElement | null): MenuSection[] =>
-  sections.map(section => ({
-    ...section,
-    items: section.items.map(item => {
-      if (item.id !== 'archive' || 'choices' in item) return item
-      const onSelect = () => {
-        const next = row?.closest('.session-item')?.querySelector(':focus-visible') ? neighbourRow(row) : null
-        item.onSelect()
-        next?.focus()
-      }
-      return { ...item, onSelect }
-    }),
-  }))
-
-/**
- * Where to scroll a list so a row shows: null while one of the session's rows (a pinned one has two) is already in view,
- * else the scroll position that brings the first one just inside the nearer edge. The list's foot fades out, so a row
- * there counts as in view only above the fade; at the top, a row's `inset` is what its shelf's name, held at the top
- * while the shelf scrolls, covers.
- */
-export function revealScroll(
-  view: { top: number; bottom: number },
-  rows: ReadonlyArray<{ top: number; bottom: number; inset?: number }>,
-  scrollTop: number,
-  fade = 20,
-): number | null {
-  const bottom = view.bottom - fade
-  const top = (row: { inset?: number }) => view.top + (row.inset ?? 0)
-  if (rows.length === 0 || rows.some(row => row.top >= top(row) && row.bottom <= bottom)) return null
-  const row = rows[0]!
-  return Math.max(0, row.top < top(row) ? scrollTop - (top(row) - row.top) : scrollTop + (row.bottom - bottom))
-}
-
-/** Where a row or shelf name sits for {@link revealScroll}; a row's top scroll margin is its shelf's name above it. */
-const revealBox = (element: HTMLElement) => {
-  const { top, bottom } = element.getBoundingClientRect()
-  return { top, bottom, inset: Number.parseFloat(getComputedStyle(element).scrollMarginTop) || 0 }
-}
-
-/** What changes a shelf's or device's height as it folds: its body, and the sessions past its cut. */
-const SHELF_BODY = ':is(.session-group > .ui-collapse, .device-section > .ui-collapse, .other-project-collapse, .session-rest)'
-const shelfLayoutMoving = (list: HTMLElement) =>
-  list.querySelector(`${SHELF_BODY}:is([data-state='closing'], [data-state='open']:not([data-settled]))`) !== null
 
 /**
  * The menu beside 「项目」: 整理侧边栏 and 会话排序方式, each a single choice kept on this device. Choosing one redraws the
@@ -1227,19 +762,21 @@ function organizeSections(layout: SessionLayout, sort: SessionSort): MenuSection
   ]
 }
 
-function listKey(event: import('react').KeyboardEvent<HTMLElement>) {
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-  if (event.nativeEvent.isComposing || !(event.target instanceof HTMLElement)) return
-  const move = arrowMove(event.target, event.key)
-  if (move?.kind === 'fold') move.toggle.click()
-  else if (move) {
-    move.to.focus({ preventScroll: true })
-    const scroller = event.currentTarget
-    const top = revealScroll(scroller.getBoundingClientRect(), [revealBox(move.to)], scroller.scrollTop)
-    if (top !== null) scroller.scrollTo({ top })
-  } else if (!(VERTICAL_KEYS.has(event.key) && event.target.matches(STOP))) return
-  // ↑/↓ at either end stay put rather than scroll the list away from the focus.
-  event.preventDefault()
+const organizeTrigger = (props: MenuTriggerProps) => (
+  <IconButton {...props} size="xs" label={COPY.organize} tooltip={COPY.organize} icon={ListFilter} />
+)
+
+function OrganizeList() {
+  const { sessionLayout, sessionSort } = usePreferences()
+  return (
+    <Menu
+      label={COPY.organize}
+      placement="bottom-end"
+      sections={() => organizeSections(sessionLayout, sessionSort)}
+      frosted
+      trigger={organizeTrigger}
+    />
+  )
 }
 
 /** Code's list: its shelves, without the sessions delegated to an Agent where the Host has 我的 Agent. */
@@ -1315,62 +852,8 @@ const CodeList = memo(function CodeList({
   onAddComputer?: (() => void) | undefined
 }) {
   const list = useRef<HTMLElement>(null)
-  const listPaddingTop = useRef<number | null>(null)
-  useScrollHover(list)
-  // The session last opened from this list: the list is already where that row is.
-  const picked = useRef<string | null>(null)
-  const pickedRemote = useRef<string | null>(null)
-  const pick = useCallback(
-    (id: string) => {
-      picked.current = id
-      onSelect(id)
-    },
-    [onSelect],
-  )
-  const pickRemote = useCallback(
-    (hostId: string, taskId: string, separateWindow?: boolean) => {
-      if (!separateWindow) pickedRemote.current = `${hostId}:${taskId}`
-      if (onOpenRemoteSession) {
-        onOpenRemoteSession(hostId, taskId, separateWindow)
-        return
-      }
-      void shellComputers()?.open(hostId, taskId)
-    },
-    [onOpenRemoteSession],
-  )
-  // A session opened from elsewhere (the palette, a key, a notification) has its row in view from its first frame,
-  // unless it is there already or its shelf is folded.
-  useLayoutEffect(() => {
-    const from = picked.current
-    picked.current = null
-    const element = list.current
-    if (selectedId === null || from === selectedId || !element) return
-    const view = element.getBoundingClientRect()
-    if (view.height === 0) return
-    const rows = reachableRows(element)
-      .filter(row => row.dataset.taskId === selectedId)
-      .map(revealBox)
-    const top = revealScroll(view, rows, element.scrollTop)
-    if (top !== null) element.scrollTop = top
-  }, [selectedId])
-  useLayoutEffect(() => {
-    const key = activeRemoteSession ? `${activeRemoteSession.hostId}:${activeRemoteSession.taskId}` : null
-    const from = pickedRemote.current
-    pickedRemote.current = null
-    const element = list.current
-    if (!activeRemoteSession || key === from || !element) return
-    const view = element.getBoundingClientRect()
-    if (view.height === 0) return
-    const rows = [
-      ...element.querySelectorAll<HTMLElement>(
-        `[data-other-computer="${CSS.escape(activeRemoteSession.hostId)}"] .session-item-main[data-other-task="${CSS.escape(activeRemoteSession.taskId)}"]`,
-      ),
-    ]
-      .filter(reachable)
-      .map(revealBox)
-    const top = revealScroll(view, rows, element.scrollTop)
-    if (top !== null) element.scrollTop = top
-  }, [activeRemoteSession])
+  const focusRows = useSessionFocus()
+  const { pick, pickRemote } = useSidebarSelection(list, selectedId, activeRemoteSession, onSelect, onOpenRemoteSession)
   const scope = shelvesKey(useApi(), snapshot.device.id)
   const [folded, toggleShelf] = useFoldedShelves(scope)
   const preferences = usePreferences()
@@ -1386,7 +869,8 @@ const CodeList = memo(function CodeList({
   const frozen = useLastConfirmed(connection, snapshot)
   const locale = useLocale()
   const rail = useContext(SidebarRail)
-  const dispatch = useDispatchMembers(snapshot, rail && projectTree && layout === 'project', frozen !== null)
+  const approvalBySession = useMemo(() => pendingApprovals(snapshot.approvals), [snapshot.approvals])
+  const dispatch = useDispatchMembers(snapshot, rail && projectTree && layout === 'project', frozen !== null, approvalBySession, cancelling)
   const archiveOpen = rail && filter === 'archived'
   const listingFilter = rail ? 'all' : filter
   const archived = listingFilter === 'archived'
@@ -1429,7 +913,7 @@ const CodeList = memo(function CodeList({
     if (localHostId) onSwitchComputer?.(localHostId)
   }, [localHostId, onSwitchComputer])
   const handleFoldLocal = useCallback(() => {
-    toggleShelf('device:local')
+    toggleShelf(LOCAL_COMPUTER_SHELF)
   }, [toggleShelf])
   const handleReorderComputers = useCallback((ids: string[]) => {
     setPreference('computerOrder', ids)
@@ -1482,10 +966,10 @@ const CodeList = memo(function CodeList({
   )
   const [selectShelves] = useState(shelfSelector)
   const grouped = useMemo(() => selectShelves(scope, ordered, isUnread, awaiting), [selectShelves, scope, ordered, isUnread, awaiting])
-  const { catalog, agentChats, apps, approvals } = snapshot
+  const { catalog, agentChats, apps } = snapshot
   const rowData = useMemo(
-    () => ({ approvals, ...(catalog && { catalog }), ...(agentChats && { agentChats }), ...(apps && { apps }) }),
-    [catalog, agentChats, apps, approvals],
+    () => ({ approvalBySession, ...(catalog && { catalog }), ...(agentChats && { agentChats }), ...(apps && { apps }) }),
+    [catalog, agentChats, apps, approvalBySession],
   )
   const groups: Shelf[] = focusRemote ? [] : grouped.filter(group => group.id !== 'pinned')
   if (others.length && groups[0]?.id !== 'waiting') groups.unshift({ id: 'waiting', label: COPY.waiting, tasks: [] })
@@ -1507,8 +991,7 @@ const CodeList = memo(function CodeList({
   }, [archiveOpen, snapshot.tasks, space, isUnread, locale])
   const context = listingFilter
   const multiDevice = !archived && elsewhere.length > 0 && Boolean(localHostId) && !focus
-  const localDeviceKey = 'device:local'
-  const localFolded = folded.has(localDeviceKey)
+  const localFolded = folded.has(LOCAL_COMPUTER_SHELF)
   const localActivity = useMemo(
     () =>
       multiDevice
@@ -1518,6 +1001,7 @@ const CodeList = memo(function CodeList({
                 unread: task.id !== selectedId && isUnread(task),
                 stopping: cancelling.has(task.id),
                 frozen: frozen !== null,
+                approval: approvalBySession.has(task.id),
               }),
             ),
             frozen === null
@@ -1528,9 +1012,8 @@ const CodeList = memo(function CodeList({
               : undefined,
           )
         : undefined,
-    [multiDevice, visible, selectedId, isUnread, cancelling, frozen, needsYou.here],
+    [multiDevice, visible, selectedId, isUnread, cancelling, frozen, needsYou.here, approvalBySession],
   )
-  const onlineCount = (connection === 'connected' ? 1 : 0) + elsewhere.filter(item => item.live).length
   const signature =
     groups.map(group => `${group.id}:${folded.has(group.id) ? '' : group.tasks.map(task => task.id).join(',')}`).join('|')
     + (pinnedGroup ? '|pins:' + pins.length + ':' + pinnedGroup.tasks.length : '')
@@ -1538,27 +1021,8 @@ const CodeList = memo(function CodeList({
     + others
       .map(other => `|${other.computer.hostId}:${other.live ? other.items.map(item => item.taskId).join(',') : other.items.length}`)
       .join('')
-    + elsewhere
-      .map(
-        other =>
-          `|${other.hostId}:${
-            folded.has(`computer:${other.hostId}`)
-              ? ''
-              : other.projects
-                  .map(
-                    project =>
-                      `${project.id ?? 'none'}:${
-                        folded.has(`computer:${other.hostId}:project:${project.id ?? 'none'}`)
-                          ? ''
-                          : `${project.sessions.length}:${folded.has(`more:computer:${other.hostId}:project:${project.id ?? 'none'}`) ? '1' : '0'}`
-                      }`,
-                  )
-                  .join(',')
-          }`,
-      )
-      .join('')
-  // Collapse already moves the shelves in layout. Refresh the list's positions once the height transition ends.
-  const remeasure = useListMotion(list, context, signature, shelfLayoutMoving)
+    + remoteShelfSignature(elsewhere, folded)
+  const { remeasure, onScroll, onTransitionEnd } = useSidebarMotion(list, context, signature)
   // 「项目」 heads the projects (and 无项目), after 需要你 and 置顶; its + adds one.
   const headAt = groups.findIndex(group => group.id !== 'waiting' && group.id !== 'pinned')
   const waitingGroup = multiDevice ? groups.find(group => group.id === 'waiting') : undefined
@@ -1587,15 +1051,7 @@ const CodeList = memo(function CodeList({
             onClick={onAddComputer}
           />
         )}
-        {projectTree && (
-          <Menu
-            label={COPY.organize}
-            placement="bottom-end"
-            sections={() => organizeSections(layout, sort)}
-            frosted
-            trigger={props => <IconButton {...props} size="xs" label={COPY.organize} tooltip={COPY.organize} icon={ListFilter} />}
-          />
-        )}
+        {projectTree && <OrganizeList />}
         {onCreateProject && (
           <IconButton size="xs" label={COPY.addProject} tooltip={COPY.addProject} icon={PlusGlyph} onClick={onCreateProject} />
         )}
@@ -1643,26 +1099,13 @@ const CodeList = memo(function CodeList({
       <nav
         ref={list}
         className="session-list"
+        {...focusRows}
         aria-label={COPY.navigation}
         data-session-filter={listingFilter}
         data-multi-computer={multiDevice ? '' : undefined}
         onKeyDown={listKey}
-        onScroll={event => {
-          // Rows pass under a shelf's name only past the list's top padding; until then the names paint nothing.
-          const scroller = event.currentTarget
-          if (listPaddingTop.current === null) listPaddingTop.current = Number.parseFloat(getComputedStyle(scroller).paddingTop) || 0
-          const held = scroller.scrollTop > listPaddingTop.current
-          if (held !== scroller.hasAttribute('data-shelf-held')) scroller.toggleAttribute('data-shelf-held', held)
-        }}
-        onTransitionEnd={event => {
-          if (
-            event.propertyName === 'grid-template-rows'
-            && event.elapsedTime > 0
-            && event.target instanceof Element
-            && event.target.matches(SHELF_BODY)
-          )
-            remeasure()
-        }}>
+        onScroll={onScroll}
+        onTransitionEnd={onTransitionEnd}>
         {archived && (
           <button
             type="button"
@@ -1680,57 +1123,27 @@ const CodeList = memo(function CodeList({
           <>
             {waitingGroup && renderGroup(waitingGroup)}
             {!focusRemote && (
-              <>
-                <div className="sidebar-devices-head">
-                  <span className="sidebar-devices-title">
-                    <span>{SIDEBAR_COPY.computers}</span>
-                    <span className="sidebar-devices-online">{SIDEBAR_COPY.onlineCount(onlineCount)}</span>
-                  </span>
-                  <span className="sidebar-group-actions">
-                    {projectTree && (
-                      <Menu
-                        label={COPY.organize}
-                        placement="bottom-end"
-                        sections={() => organizeSections(layout, sort)}
-                        frosted
-                        trigger={props => (
-                          <IconButton {...props} size="xs" label={COPY.organize} tooltip={COPY.organize} icon={ListFilter} />
-                        )}
-                      />
-                    )}
-                    {onAddComputer && (
-                      <IconButton
-                        size="xs"
-                        label={SIDEBAR_COPY.addComputer}
-                        tooltip={SIDEBAR_COPY.addComputer}
-                        icon={PlusGlyph}
-                        onClick={onAddComputer}
-                      />
-                    )}
-                  </span>
-                </div>
-                <LocalComputerBar
-                  name={computerName(snapshot.hostName)}
-                  connection={connection}
-                  active={resolvedActiveHostId === localHostId}
-                  folded={localFolded}
-                  onFold={handleFoldLocal}
-                  count={visible.length}
-                  activity={localActivity}
-                  onSelect={handleSelectLocal}
-                  onNew={onNewHere ?? onNew}
-                  onCreateProject={onCreateProject}
-                  onBrowseProjects={onBrowseProjects}
-                  onManageComputers={onManageComputers}>
-                  {localGroups.length === 0 ? (
-                    <div className="device-empty">
-                      <p>{own.length === 0 ? COPY.savedHere : COPY.noSessions}</p>
-                    </div>
-                  ) : (
-                    localGroups.map(group => <Fragment key={group.id}>{renderGroup(group)}</Fragment>)
-                  )}
-                </LocalComputerBar>
-              </>
+              <LocalComputerBar
+                name={computerName(snapshot.hostName)}
+                connection={connection}
+                active={resolvedActiveHostId === localHostId}
+                folded={localFolded}
+                onFold={handleFoldLocal}
+                count={visible.length}
+                activity={localActivity}
+                onSelect={handleSelectLocal}
+                onNew={onNewHere ?? onNew}
+                onCreateProject={onCreateProject}
+                onBrowseProjects={onBrowseProjects}
+                onManageComputers={onManageComputers}>
+                {localGroups.length === 0 ? (
+                  <div className="device-empty">
+                    <p>{own.length === 0 ? COPY.savedHere : COPY.noSessions}</p>
+                  </div>
+                ) : (
+                  localGroups.map(group => <Fragment key={group.id}>{renderGroup(group)}</Fragment>)
+                )}
+              </LocalComputerBar>
             )}
             <OtherComputersSessions
               lists={elsewhere}
@@ -1798,7 +1211,7 @@ const CodeList = memo(function CodeList({
             <>
               {railBatch}
               {archivedShelf.tasks.length ? (
-                <div className="session-list archive-entries" onKeyDown={listKey}>
+                <div className="session-list archive-entries" onKeyDown={listKey} {...focusRows}>
                   {renderGroup(archivedShelf)}
                 </div>
               ) : (

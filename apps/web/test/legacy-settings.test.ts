@@ -66,8 +66,8 @@ describe('older Host without a catalog', () => {
   it('keeps session actions to export', () => {
     const task = { harnessId: 'standard', id: 's', title: 't', status: 'idle' as const, updatedAt: '' }
     const actions = { rename: noop, pin: noop, archive: noop, export: noop, remove: noop }
-    expect(sessionMenuSections(task, actions, false).flatMap(section => section.items.map(item => item.id))).toEqual(['export'])
-    expect(sessionMenuSections(task, actions, true).flatMap(section => section.items.map(item => item.id))).toEqual([
+    expect(sessionMenuSections(task, actions, 'legacy').flatMap(section => section.items.map(item => item.id))).toEqual(['export'])
+    expect(sessionMenuSections(task, actions, 'run').flatMap(section => section.items.map(item => item.id))).toEqual([
       'rename',
       'pin',
       'export',

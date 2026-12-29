@@ -7,7 +7,7 @@ import { clock, daysBetween } from '../format.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import type { FoldSummary } from '../components/ProjectNavigation.tsx'
 import { agentWeekday, listedAgentMap } from './model.ts'
-import type { RosterRow, RosterState } from './roster.ts'
+import { roomState, type RosterRow, type RosterState } from './roster.ts'
 import { roomAttentionLabel } from './rooms/roomsModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
@@ -313,15 +313,7 @@ export function buildUnifiedChats({
     const key = `room:${room.id}`
     const optPin = optimisticPins[key]
     const pinnedAt = optPin !== undefined ? (optPin ?? undefined) : room.pinnedAt
-    const state: RosterState = room.attention
-      ? room.attention.kind === 'failed'
-        ? 'failed'
-        : 'waiting'
-      : room.decision || room.pausedReason === 'relay-limit'
-        ? 'waiting'
-        : room.activeSpeaker || (room.activeSpeakers && room.activeSpeakers.length > 0)
-          ? 'running'
-          : 'idle'
+    const state = roomState(room)
 
     const last = room.lastMessage
     const speakers = room.activeSpeakers?.length ? room.activeSpeakers : room.activeSpeaker ? [room.activeSpeaker] : []

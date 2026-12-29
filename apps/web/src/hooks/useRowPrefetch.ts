@@ -9,7 +9,7 @@ const rowTaskId = (row: HTMLElement | null): string | undefined => row?.dataset.
 /**
  * Reads a session ahead while the pointer rests on its sidebar row, on primary pointerdown (so the fetch begins before
  * click fires and is adopted by `select`), or when keyboard focus lands on it. Leaving that row stops the wait and the
- * read; touch pointerover never starts one, since scrolling passes over rows. `pressed`: the session is being opened,
+ * read. A row that appears under a stationary pointer should not start one. `pressed`: the session is being opened,
  * told even when its read has begun or ended.
  */
 export function useRowPrefetch(
@@ -49,7 +49,7 @@ export function useRowPrefetch(
         latest.current(id)
       }, ROW_REST_MS)
     }
-    const over = (event: PointerEvent) => {
+    const move = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return
       const id = rowTaskId(rowOf(event.target))
       if (id) start(id)
@@ -69,13 +69,13 @@ export function useRowPrefetch(
       const id = rowTaskId(row)
       if (id && row?.matches(':focus-visible')) start(id)
     }
-    root.addEventListener('pointerover', over)
+    root.addEventListener('pointermove', move, { passive: true })
     root.addEventListener('pointerdown', down)
     root.addEventListener('pointerout', leave)
     root.addEventListener('focusin', focus)
     root.addEventListener('focusout', leave)
     return () => {
-      root.removeEventListener('pointerover', over)
+      root.removeEventListener('pointermove', move)
       root.removeEventListener('pointerdown', down)
       root.removeEventListener('pointerout', leave)
       root.removeEventListener('focusin', focus)

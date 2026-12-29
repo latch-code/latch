@@ -3,7 +3,7 @@ import { memo, useState, useContext, type ReactNode } from 'react'
 import { MessagesSquare, ListChecks, UserRoundCog, FolderGit2, LayoutDashboard, SquarePen } from 'lucide-react'
 import { projectAttention } from '../core/projectNavigation.ts'
 import { needsYouAmong, needsYouUnder } from '../core/needsYou.ts'
-import { itemMark, nextStop, useListedWork, useStageItem } from './dispatched.ts'
+import { nextStop, useDispatchMark, useListedWork, useStageItem } from './dispatched.ts'
 import { SidebarRail, useProjectBranch, useProjectNeeds, type ProjectTree } from './projectTree.ts'
 import type { TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
 import { IconButton, Menu, Tooltip, ChevronRightGlyph, MoreGlyph, EditGlyph, PlusGlyph } from '@latch-code/ui'
@@ -255,12 +255,13 @@ function useProjectWaits({ id, folded, sessions, statuses, frozen, selectedId }:
   const { tree, row } = useProjectBranch(id)
   const needsYou = useProjectNeeds(id)
   const listed = useListedWork(rail ? id : undefined)
+  const mark = useDispatchMark()
   const stageItem = useStageItem()
   const rows = { tasks: listed.map(item => item.id), sessions: sessions.map(task => task.id) }
   const under = needsYouUnder(needsYou, rows)
   const hidden = folded
     ? foldSummary(
-        [...listed.map(item => (frozen ? undefined : itemMark(item))), ...(statuses ?? [])],
+        [...listed.map(item => (frozen ? undefined : mark(item))), ...(statuses ?? [])],
         frozen
           ? undefined
           : {

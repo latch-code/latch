@@ -153,16 +153,22 @@ export interface SessionActions {
  * The title, the sidebar row and the phone's held row share the same actions. Priority opens a short choice
  * list so the menu keeps archive and other session actions reachable. In-flight turns keep disabled reasons visible.
  */
-export function sessionMenuSections(task: TaskSummary, actions: SessionActions, manage: boolean): MenuSection[] {
+export function sessionMenuSections(task: TaskSummary, actions: SessionActions, access: 'legacy' | 'view' | 'run'): MenuSection[] {
   const exportItem = { id: 'export', label: COPY.export, icon: DownloadGlyph, onSelect: actions.export }
-  if (!manage) return [{ id: 'share', items: [exportItem] }]
+  if (access === 'legacy') return [{ id: 'share', items: [exportItem] }]
+  const unread = actions.unread ? [{ id: 'unread', label: COPY.unread, icon: Mail, onSelect: actions.unread }] : []
+  const share = {
+    id: 'share',
+    items: [...(actions.copy ? [{ id: 'copy', label: COPY.copy, icon: CopyGlyph, onSelect: actions.copy }] : []), exportItem],
+  }
+  if (access === 'view') return unread.length ? [{ id: 'organize', items: unread }, share] : [share]
   return [
     {
       id: 'organize',
       items: [
         { id: 'rename', label: COPY.rename, icon: EditGlyph, onSelect: actions.rename },
         { id: 'pin', label: task.pinned ? COPY.unpin : COPY.pin, icon: task.pinned ? UnpinGlyph : PinGlyph, onSelect: actions.pin },
-        ...(actions.unread ? [{ id: 'unread', label: COPY.unread, icon: Mail, onSelect: actions.unread }] : []),
+        ...unread,
         ...(actions.marks
           ? [tagsItem(actions.marks), { id: 'priority', label: COPY.priority, icon: Flag, choices: priorityItems(task, actions.marks) }]
           : []),
@@ -175,10 +181,7 @@ export function sessionMenuSections(task: TaskSummary, actions: SessionActions, 
           : []),
       ],
     },
-    {
-      id: 'share',
-      items: [...(actions.copy ? [{ id: 'copy', label: COPY.copy, icon: CopyGlyph, onSelect: actions.copy }] : []), exportItem],
-    },
+    share,
     {
       id: 'session',
       items: [

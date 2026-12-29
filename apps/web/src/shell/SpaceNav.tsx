@@ -1,5 +1,6 @@
 import { useApi } from '../core/hostScope.tsx'
 import { SHELL_COPY } from './copy.ts'
+import { useRunningCounts } from './RunningWork.tsx'
 import { defineCopy, plural, useLocale } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { InboxGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
@@ -14,6 +15,10 @@ import {
   Icon,
   IconButton,
   SegmentedControl,
+  Menu,
+  ChevronDownGlyph,
+  type MenuTriggerProps,
+  Spinner,
   Tooltip,
   CodeGlyph,
   PluginsGlyph,
@@ -83,6 +88,7 @@ export const WORK_NAV = defineCopy(
 
 export interface WorkbenchLinks {
   rail?: boolean
+  compactComputers?: boolean
   count: number
   inbox: boolean
   openInbox: () => void
@@ -107,14 +113,15 @@ const WAITS_TITLE = defineCopy<Record<Space, string>>(
 )
 
 const UNREAD = defineCopy(
-  { count: (n: number) => plural(n, { other: '{n} 个未读' }) },
-  { count: (n: number) => plural(n, { other: '{n} unread' }) },
+  { count: (n: number) => plural(n, { other: '{n} 个未读' }), running: (n: number) => plural(n, { other: '{n} 个运行中' }) },
+  { count: (n: number) => plural(n, { other: '{n} unread' }), running: (n: number) => plural(n, { other: '{n} running' }) },
 )
 
 export type SpaceIndicator =
-  | { kind: 'dot'; words: string }
+  | { kind: 'running'; words: string; running: true }
+  | { kind: 'dot'; words: string; running?: true }
   /** `waits`: the number takes the amber of 需要你, so both facts keep to one mark. */
-  | { kind: 'count'; text: string; waits: boolean; words: string }
+  | { kind: 'count'; text: string; waits: boolean; words: string; running?: true }
 
 /**
  * What the way to a place carries. A number stays while the place is the one shown, since the list may hold it out of
@@ -122,31 +129,56 @@ export type SpaceIndicator =
  */
 export function spaceIndicator(
   space: Space,
-  { waiting, unread, current }: { waiting: boolean; unread: number; current: boolean },
+  { waiting, unread, current, running = 0 }: { waiting: boolean; unread: number; current: boolean; running?: number | undefined },
 ): SpaceIndicator | undefined {
+  const active = running > 0 ? { running: true as const } : {}
+  const details = (words: string) => (running > 0 ? `${UNREAD.running(running)} · ${words}` : words)
   if (space === 'agents' && unread > 0) {
     const words = UNREAD.count(unread)
     return {
       kind: 'count',
       text: unread > 99 ? '99+' : String(unread),
       waits: waiting,
-      words: waiting ? `${words} · ${WAITS_TITLE[space]}` : words,
+      words: details(waiting ? `${words} · ${WAITS_TITLE[space]}` : words),
+      ...active,
     }
   }
-  return waiting && !current ? { kind: 'dot', words: WAITS_TITLE[space] } : undefined
+  if (waiting && !current) return { kind: 'dot', words: details(WAITS_TITLE[space]), ...active }
+  return running > 0 ? { kind: 'running', words: UNREAD.running(running), running: true } : undefined
+}
+
+/** The tablet has a dedicated inbox for waiting items. It still shows running work and unread replies. */
+export function useSpaceIndicators(waits: SpacesProps['waits'], unread: number, current: Space | null | 'inbox') {
+  const running = useRunningCounts()
+  const indicator = (space: Space) =>
+    spaceIndicator(space, {
+      waiting: waits[space],
+      current: current === space || current === 'inbox',
+      unread,
+      running: running[space],
+    })
+  return { code: indicator('code'), agents: indicator('agents') }
 }
 
 /** The tooltip of a way drawn as an icon alone: a number keeps the place's name before it. */
 export const indicatorTip = (name: string, indicator: SpaceIndicator): string =>
-  indicator.kind === 'count' ? `${name} · ${indicator.words}` : indicator.words
+  indicator.kind === 'dot' && !indicator.running ? indicator.words : `${name} · ${indicator.words}`
 
 export function SpaceMark({ indicator }: { indicator: SpaceIndicator }) {
-  return indicator.kind === 'count' ? (
-    <span className="space-unread" data-waits={indicator.waits ? '' : undefined} aria-hidden="true">
-      {indicator.text}
-    </span>
-  ) : (
-    <span className="space-dot" aria-hidden="true" />
+  return (
+    <>
+      {indicator.kind === 'count' && (
+        <span className="space-unread" data-waits={indicator.waits ? '' : undefined} aria-hidden="true">
+          {indicator.text}
+        </span>
+      )}
+      {indicator.kind === 'dot' && <span className="space-dot" aria-hidden="true" />}
+      {indicator.running && (
+        <span className="space-running" aria-hidden="true">
+          <Spinner size={12} />
+        </span>
+      )}
+    </>
   )
 }
 
@@ -198,15 +230,17 @@ function SpaceSwitch({ space, onSpace, waits, unread, lens }: SpacesProps) {
  */
 export function SpaceButtons({ space, onSpace, waits, unread }: SpacesProps) {
   useShortcutBindings()
+  const indicators = useSpaceIndicators(waits, unread, space)
   const desktop = currentShell() !== null
   return (
     <span className="space-buttons" role="group" aria-label={SHELL_COPY.spaces}>
       {(['code', 'agents'] as const).map(value => {
-        const indicator = spaceIndicator(value, { waiting: waits[value], unread, current: value === space })
+        const indicator = indicators[value]
         return (
           <IconButton
             key={value}
             label={spaceLabel(value)}
+            aria-description={indicator?.words}
             icon={value === 'agents' ? AgentsGlyph : CodeGlyph}
             pressed={value === space}
             {...(indicator ? { tooltip: indicatorTip(spaceLabel(value), indicator), badge: <SpaceMark indicator={indicator} /> } : {})}
@@ -311,6 +345,65 @@ function NewAgentRow({
   )
 }
 
+/** Preserve every destination at the narrowest width, without a clipped or horizontally scrolling last choice. */
+function ComputerScope({ computers, work }: { computers: ComputersView['computers']; work: WorkbenchLinks }) {
+  const choices = [
+    { id: undefined, label: WORK_NAV.all, status: undefined, offline: false },
+    ...computers.map(c => ({
+      id: c.hostId,
+      label: c.local ? WORK_NAV.here : c.name,
+      status: c.name + ' · ' + (c.state === 'online' ? WORK_NAV.online : WORK_NAV.offline),
+      offline: c.state !== 'online',
+    })),
+  ]
+  if (work.compactComputers || computers.length > 2) {
+    const selected = choices.find(choice => choice.id === work.focus)
+    const name = selected?.label ?? WORK_NAV.all
+    const trigger = (props: MenuTriggerProps) => (
+      <button {...props} type="button" className="computer-scope" aria-label={WORK_NAV.computers} aria-description={name}>
+        <span>{name}</span>
+        <Icon icon={ChevronDownGlyph} size={12} />
+      </button>
+    )
+    return (
+      <Menu
+        label={WORK_NAV.computers}
+        selection
+        trigger={trigger}
+        sections={() => [
+          {
+            id: 'computers',
+            items: choices.map(({ id, label, offline }) => ({
+              id: id ? 'computer:' + id : 'all',
+              label,
+              checked: work.focus === id,
+              meta: id ? (offline ? WORK_NAV.offline : WORK_NAV.online) : undefined,
+              onSelect: () => work.choose(id),
+            })),
+          },
+        ]}
+      />
+    )
+  }
+  return (
+    <div className="sidebar-computer-choices" role="group" aria-label={WORK_NAV.computers}>
+      {choices.map(({ id, label, status, offline }) => {
+        const button = (
+          <button type="button" aria-pressed={work.focus === id} aria-description={status} onClick={() => work.choose(id)}>
+            {offline && <span className="sidebar-host-dot" aria-hidden="true" />}
+            <span>{label}</span>
+          </button>
+        )
+        return (
+          <Tooltip key={id ? 'computer:' + id : 'all'} content={status}>
+            {button}
+          </Tooltip>
+        )
+      })}
+    </div>
+  )
+}
+
 /**
  * The top of the sidebar on wide windows, the same in both places: the computer (where the page is not the Latch app on
  * it, or a menu of computers in the desktop app), the switch between the places, the place's primary and 搜索.
@@ -324,6 +417,7 @@ export function NavTop({
   drawer,
   onClose,
   computer,
+  computerTools,
   className,
   links,
   computerAtFoot = false,
@@ -336,6 +430,7 @@ export function NavTop({
   onSearch: () => void
   drawer: boolean
   onClose?: (() => void) | undefined
+  computerTools?: ReactNode
   /** The computer popover with its trigger (`SidebarComputer`), given what the desktop app lists. */
   computer?: ((computers: ComputersView | undefined) => ReactNode) | undefined
   className?: string
@@ -390,25 +485,9 @@ export function NavTop({
             </>
           )}
           {several && computers && (
-            <div className="sidebar-computer-choices" role="group" aria-label={WORK_NAV.computers}>
-              <button type="button" aria-pressed={!work.focus} onClick={() => work.choose(undefined)}>
-                {WORK_NAV.all}
-              </button>
-              {computers.computers.map(c => {
-                const statusLabel = c.name + ' · ' + (c.state === 'online' ? WORK_NAV.online : WORK_NAV.offline)
-                return (
-                  <Tooltip key={c.hostId} content={statusLabel}>
-                    <button
-                      type="button"
-                      aria-pressed={work.focus === c.hostId}
-                      aria-description={statusLabel}
-                      onClick={() => work.choose(c.hostId)}>
-                      <span className="sidebar-host-dot" data-live={c.state === 'online' ? '' : undefined} />
-                      <span>{c.local ? WORK_NAV.here : c.name}</span>
-                    </button>
-                  </Tooltip>
-                )
-              })}
+            <div className="sidebar-computers">
+              <ComputerScope computers={computers.computers} work={work} />
+              {computerTools}
             </div>
           )}
         </>

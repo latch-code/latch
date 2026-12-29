@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { dispatchRows } from '../src/components/dispatched.ts'
 import { foldSummary } from '../src/components/ProjectNavigation.tsx'
-import { arrowMove, listStops, neighbourRow, renameInPlace, revealScroll } from '../src/components/Sidebar.tsx'
+import { arrowMove, listStops, neighbourRow, revealScroll } from '../src/components/sidebarNavigation.ts'
+import { renameInPlace } from '../src/components/SessionRow.tsx'
 import { shortcutBindings } from '../src/core/shortcutBindings.ts'
 import { SpaceButtons } from '../src/shell/SpaceNav.tsx'
 import { ignoresRepeat } from '../src/shell/useShellLayout.tsx'
@@ -339,7 +340,7 @@ describe('重命名 from a sidebar row', () => {
   })
 })
 
-describe('archiving a row from the keyboard', () => {
+describe('removing a row from the keyboard', () => {
   const list = (rows: Array<[string, 'open' | 'closed']>) => {
     const nav = document.body.appendChild(document.createElement('nav'))
     nav.className = 'session-list'
@@ -362,6 +363,37 @@ describe('archiving a row from the keyboard', () => {
     expect(neighbourRow(archive('a'))?.dataset.taskId).toBe('b')
     expect(neighbourRow(archive('b'))?.dataset.taskId).toBe('c')
     expect(neighbourRow(archive('c'))?.dataset.taskId).toBe('b')
+  })
+
+  it('can reach a single dispatched session but skips it together with its pinned copy on archive', () => {
+    const action = list([
+      ['a', 'open'],
+      ['b', 'open'],
+      ['dispatch', 'open'],
+      ['c', 'open'],
+    ])
+    const dispatch = document.querySelector<HTMLElement>('[data-task-id="dispatch"]')!
+    delete dispatch.dataset.taskId
+    dispatch.dataset.dispatchSession = 'a'
+    expect(neighbourRow(action('a'), 'unpin')).toBe(dispatch)
+    expect(neighbourRow(action('b'))).toBe(dispatch)
+    expect(neighbourRow(dispatch)).toBe(action('c').previousElementSibling)
+    delete dispatch.dataset.dispatchSession
+    expect(neighbourRow(action('b'))).toBe(action('c').previousElementSibling)
+  })
+
+  it('returns to the original when unpinning from 置顶, or a neighbour when that project is closed', () => {
+    const action = list([
+      ['a', 'open'],
+      ['b', 'open'],
+      ['a', 'open'],
+    ])
+    const copies = document.querySelectorAll<HTMLElement>('[data-task-id="a"]')
+    expect(neighbourRow(action('a'), 'unpin')).toBe(copies[1])
+    const project = copies.item(1).closest<HTMLElement>('.ui-collapse')!
+    project.dataset.state = 'closed'
+    expect(neighbourRow(action('a'), 'unpin')?.dataset.taskId).toBe('b')
+    expect(project.dataset.state).toBe('closed')
   })
 
   it('skips the same session’s copy in 置顶 and has nowhere to go from the only row', () => {

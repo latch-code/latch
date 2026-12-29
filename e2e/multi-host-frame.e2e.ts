@@ -388,8 +388,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         expect(frames.length, `${label} was painted`).toBeGreaterThan(20)
         found.push(...strays(label, from, frames))
       }
-      // In the open list each computer has its own row; with the list shut its name stands in the status bar.
-      const go = async (to: 'mac' | 'other', sidebar: 'open' | 'collapsed') => {
+      // Computer rows live in the project list. From the Agent list or a closed sidebar use the status bar.
+      const go = async (to: 'mac' | 'other', sidebar: 'open' | 'collapsed' | 'agents') => {
         if (sidebar === 'open') await (to === 'other' ? shelf.locator('.device-select') : list.locator('.device-select').first()).click()
         else {
           await switcher.click()
@@ -568,8 +568,9 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         .first()
         .click()
       await page.locator('.app-shell[data-entry="agents"]').waitFor()
-      await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).first().click()
-      await go('other', 'open')
+      // Clicking Code would navigate away from the very Agent page this case needs to keep underneath.
+      await go('other', 'agents')
+      await page.locator('.app-shell[data-remote-stage][data-entry="agents"]').waitFor()
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(900, 900))
       await page.locator('.app-shell.viewport-tablet[data-remote-stage][data-entry="agents"]').waitFor()
       await rest(page)

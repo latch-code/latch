@@ -1,4 +1,4 @@
-import type { AgentAvatar, AppSnapshot, TaskSummary } from '@latch-code/protocol'
+import type { AgentAvatar, AgentRoomSummary, AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { mutedAgentFailure, retiredAgentChat } from '../core/projection.ts'
 import { rowStatus, spaceOf, waitsOnYou } from '../sessions.ts'
 import { personalChat, topicOwner } from './chat.ts'
@@ -14,6 +14,13 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
 /** What a person or one of its topics is doing: it waits for you, it works, its latest run failed, or nothing. */
 export type RosterState = 'waiting' | 'running' | 'failed' | 'idle'
+
+/** One room has one state, even while several members are replying. */
+export function roomState(room: AgentRoomSummary): RosterState {
+  if (room.attention) return room.attention.kind === 'failed' ? 'failed' : 'waiting'
+  if (room.decision || room.pausedReason === 'relay-limit') return 'waiting'
+  return room.activeSpeaker || room.activeSpeakers?.length ? 'running' : 'idle'
+}
 
 export interface RosterRow {
   /** The Agent's ID (`general` for a 通用 an earlier version left). */
@@ -45,9 +52,9 @@ export interface RosterRow {
 
 /** A topic's state from its own summary; an approval listed for it counts as waiting, as on the Agent's face. */
 export function topicState(task: TaskSummary, asking: ReadonlySet<string> = new Set()): RosterState {
-  if (waitsOnYou(task) || (asking.has(task.id) && task.status === 'running')) return 'waiting'
-  if (task.status === 'running' || task.status === 'waiting-approval') return 'running'
-  return rowStatus(task).kind === 'failed' ? 'failed' : 'idle'
+  const { kind } = rowStatus(task, { approval: asking.has(task.id) })
+  if (kind === 'waiting' || kind === 'failed') return kind
+  return kind === 'running' || kind === 'stopping' ? 'running' : 'idle'
 }
 
 function rowOf(

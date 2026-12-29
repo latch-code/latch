@@ -11,7 +11,7 @@ const task = (status: TaskStatus = 'idle'): TaskSummary => ({ harnessId: 'standa
 const row: SessionActions = { rename: noop, pin: noop, archive: noop, export: noop, remove: noop, unread: noop, copy: noop }
 const open: SessionActions = { ...row, clear: noop, clearing: false }
 const items = (status: TaskStatus, actions: SessionActions) =>
-  sessionMenuSections(task(status), actions, true).flatMap(section => section.items)
+  sessionMenuSections(task(status), actions, 'run').flatMap(section => section.items)
 const ids = (status: TaskStatus, actions: SessionActions) => items(status, actions).map(item => item.id)
 
 describe('the one session menu', () => {
@@ -74,8 +74,17 @@ describe('the one session menu', () => {
     })
   })
 
+  it('keeps local reading and export actions when the device loses run access', () => {
+    const actions = { ...open, unread: () => {}, copy: () => {} }
+    expect(sessionMenuSections(task(), actions, 'view').flatMap(section => section.items.map(item => item.id))).toEqual([
+      'unread',
+      'copy',
+      'export',
+    ])
+  })
+
   it('keeps only export for a Host without a catalog', () => {
-    expect(sessionMenuSections(task(), open, false).flatMap(section => section.items.map(item => item.id))).toEqual(['export'])
+    expect(sessionMenuSections(task(), open, 'legacy').flatMap(section => section.items.map(item => item.id))).toEqual(['export'])
   })
 
   it('keeps 标签…, 优先级 and 待办 together, and gives 优先级 one row with its current value checked', () => {
@@ -92,7 +101,7 @@ describe('the one session menu', () => {
     expect(ids('idle', row)).not.toContain('tags')
     expect(ids('idle', row)).not.toContain('priority')
     const actions = { ...open, marks, item: { join: noop }, saveProject: noop, removeWorktree: noop }
-    const sections = sessionMenuSections({ ...task('running'), priority: 'low' }, actions, true)
+    const sections = sessionMenuSections({ ...task('running'), priority: 'low' }, actions, 'run')
     expect(sections.map(section => section.items.map(item => item.id))).toEqual([
       ['rename', 'pin', 'unread', 'tags', 'priority', 'item-join'],
       ['copy', 'export'],
@@ -123,7 +132,7 @@ describe('the one session menu', () => {
   })
 
   it('opens the same sections from the title and from ⋯ in the title row, and from the title on a phone', () => {
-    const sections = sessionMenuSections(task(), open, true)
+    const sections = sessionMenuSections(task(), open, 'run')
     const header = (phone: boolean) =>
       renderToStaticMarkup(
         createElement(SessionHeader, {

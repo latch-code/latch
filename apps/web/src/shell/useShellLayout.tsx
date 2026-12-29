@@ -97,7 +97,7 @@ import {
   backRoute,
   focusOverviewDraft,
   initialRoute,
-  keepSwitchFocus,
+  useSpaceFocus,
   placeWaits,
   railPage,
   readHomeProject,
@@ -1961,21 +1961,22 @@ export function useShellLayout({
       ? current?.summary.id
       : undefined,
   )
-  const goSpace = useStableCallback((target: 'code' | 'agents') => {
+  const focusSpace = useSpaceFocus()
+  const goSpace = useStableCallback((target: 'code' | 'agents', source: 'switch' | 'command' = 'switch') => {
     setLens(target)
     if (
       remoteStageActive
       && activeHostId
       && desktopComputers?.computers.some(item => item.hostId === activeHostId && item.directoryVersion && item.agents)
     ) {
+      if (source === 'command') focusSpace(target)
       navigateComputer(activeHostId, { kind: 'space', space: target })
       return
     }
     returnToLocalStage()
-    const refocus = keepSwitchFocus(document.activeElement)
+    focusSpace(source === 'command' ? target : undefined)
     leaveStageBoard()
     moveSpace(target)
-    if (refocus) requestAnimationFrame(refocus)
   })
   // Code ⇄ 我的 Agent shares one persistent sidebar and keeps lists/pages mounted, so switching is instant with no
   // opacity-0 blink; 对话 ⇄ 看板 cross-fades the window via `showView` only where 看板 covers it.
@@ -2044,18 +2045,7 @@ export function useShellLayout({
    */
   const keyToSpace = (target: 'code' | 'agents') => {
     if (target === 'agents' && !entries.includes('agents')) return
-    goSpace(target)
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        const shown = (selector: string) =>
-          [...document.querySelectorAll<HTMLElement>(selector)].find(element => element.checkVisibility() && !element.closest('[inert]'))
-        const primary =
-          (target === 'agents' ? shown('.sidebar-agent-actions .sidebar-nav-row') : null)
-          ?? shown('[data-space-primary]')
-          ?? shown('.space-switch [aria-checked="true"], .space-buttons [aria-pressed="true"]')
-        primary?.focus({ preventScroll: true })
-      }),
-    )
+    goSpace(target, 'command')
   }
   // The desktop app's menu bar goes to a place as the keys do; the page says it can only where the Host has 我的 Agent.
   const showSpace = useStableCallback(keyToSpace)

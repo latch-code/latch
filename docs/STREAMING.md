@@ -65,7 +65,7 @@ Provider.stream             Standard Runtime             Host                   
 
 源码：[server.ts](../apps/host/src/server.ts)、[hub.ts](../apps/host/src/hub.ts)、[session-observations.ts](../apps/host/src/session-observations.ts)、[bridge.ts](../packages/sdk/src/bridge.ts)、[types.ts](../packages/protocol/src/types.ts)。各 Harness 的变化通知经 `HarnessHub` 汇合，Host 读取变化会话后由 `SessionObservations` 对比上次摘要、审批和待处理事项，分别决定是否更新列表、是否核对系统通知；普通运行仅在模型、命令和工具阶段间切换时，Host 跳过通知核对与手机推送调度。
 
-**订阅与合并。** 客户端通过 `GET /link/api/events?sessionId=<当前会话>` 订阅（凭据与其他 API 一致，至少需要 `view` 权限；不传 `sessionId` 只收全局与列表变化）。只推选中会话正文是带宽策略而非会话级访问控制，私有会话另按设备 `dataScope` 严格过滤。流打开后 Host 立即发送一帧 `refresh`。`Bridge.subscribe` 的通知进入待处理集合，自首个待发通知起约 40 ms 后合并读取；上一轮读取未完成时不并发下一轮，期间新增通知排入下一轮。
+**订阅与合并。** 客户端通过 `GET /link/api/events?sessionId=<当前会话>` 订阅（凭据与其他 API 一致，至少需要 `view` 权限；不传 `sessionId` 只收全局与列表变化）。只推选中会话正文是带宽策略而非会话级访问控制，私有会话另按设备 `dataScope` 严格过滤。流打开后 Host 立即发送一帧 `refresh`。`Bridge.subscribe` 的通知进入待处理集合，自首个待发通知起约 40 ms 后合并读取；上一轮读取未完成时不并发下一轮，期间新增通知排入下一轮。置顶或归档状态实际改变时，同一批次内即使又撤销，Host 也会按原有可见范围通知列表重读，避免其他设备停在两次写入之间读到的状态。重复设置同一值不会额外触发这项通知。
 
 | SSE 事件 | 发送条件 | 客户端动作 |
 | --- | --- | --- |

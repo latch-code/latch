@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { storageScope, type HostRef } from '../core/apiHost.ts'
@@ -114,19 +114,46 @@ export function spaceMove({
 const SPACE_SWITCHES = '.space-switch, .space-buttons, .phone-tabs'
 const SPACE_CHECKED = '.space-switch [aria-checked="true"], .space-buttons [aria-pressed="true"], .phone-tabs [aria-current="page"]'
 
+const visibleSpaceControl = (selector: string) =>
+  [...document.querySelectorAll<HTMLElement>(selector)].find(
+    element => element.checkVisibility({ visibilityProperty: true }) && !element.closest('[inert]'),
+  )
+
 /**
- * Focus that stands on a place switch when the place changes: the switch it stood on may leave with the place, so once
- * the other place is drawn, focus goes to the checked segment of the switch now in sight. Elsewhere focus stays put.
+ * Keep a place switch focused on its checked segment. A keyboard or menu command prefers the destination's
+ * primary action. In both cases yield to any control the user has already moved to while the list was changing.
  */
-export function keepSwitchFocus(before: Element | null): (() => void) | undefined {
-  if (!(before instanceof HTMLElement) || !before.closest(SPACE_SWITCHES)) return undefined
+export function keepSwitchFocus(before: Element | null, primaryFor?: Space): (() => void) | undefined {
+  if (!primaryFor && (!(before instanceof HTMLElement) || !before.closest(SPACE_SWITCHES))) return undefined
   return () => {
     if (document.activeElement !== before && document.activeElement !== document.body) return
-    const control = [...document.querySelectorAll<HTMLElement>(SPACE_CHECKED)].find(
-      element => element.checkVisibility({ visibilityProperty: true }) && !element.closest('[inert]'),
-    )
+    const control =
+      (primaryFor === 'agents' ? visibleSpaceControl('.sidebar-agent-actions .sidebar-nav-row') : undefined)
+      ?? (primaryFor ? visibleSpaceControl('[data-space-primary]') : undefined)
+      ?? visibleSpaceControl(SPACE_CHECKED)
     control?.focus({ preventScroll: true })
   }
+}
+
+/**
+ * Apply only the latest switch on the first frame of its list. This runs before the start page's
+ * own focus fallback and still yields to a control the user has entered since the command.
+ */
+export function useSpaceFocus() {
+  const frame = useRef<number | null>(null)
+  const cancel = useCallback(() => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current)
+    frame.current = null
+  }, [])
+  useLayoutEffect(() => cancel, [cancel])
+  return useCallback(
+    (primaryFor?: Space) => {
+      cancel()
+      const restore = keepSwitchFocus(document.activeElement, primaryFor)
+      if (restore) frame.current = requestAnimationFrame(restore)
+    },
+    [cancel],
+  )
 }
 
 /**

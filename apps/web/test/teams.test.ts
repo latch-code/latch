@@ -14,7 +14,7 @@ import {
 } from '@latch-code/protocol'
 import { testHarness } from '@latch-code/testkit'
 import { withServicePick } from '../src/composerChoice.ts'
-import { groupSessions, listedSessions, nestMembers } from '../src/sessions.ts'
+import { foldMembers, groupSessions, listedSessions, nestMembers, teamFoldKey } from '../src/sessions.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { CODEX_TEAM_REQUEST } from '../src/teams/copy.ts'
 import { blockerOf } from '../src/teams/teamPrimitives.tsx'
@@ -334,6 +334,20 @@ describe('members in the session list', () => {
     expect([...nested.members]).toEqual(['m2', 'm1'])
     // Without the team's record: in the order the list had them.
     expect(nestMembers(tasks, undefined).tasks.map(task => task.id)).toEqual(['other', 'lead', 'm2', 'm1', 'older'])
+  })
+
+  it('keeps each team’s ordered rows available to its lead while hiding just the folded team', () => {
+    const next = session('next', 1, { teamOf: { teamId: 'two', leadSessionId: 'older' } })
+    const nested = nestMembers([...tasks, next], [team()])
+    const show = (...ids: string[]) => foldMembers(nested.tasks, nested.members, new Set(ids.map(teamFoldKey)))
+    const open = show()
+    expect(open.tasks).toBe(nested.tasks)
+    expect(open.byLead.get('lead')?.map(t => t.id)).toEqual(['m1', 'm2'])
+    expect(open.byLead.get('older')).toEqual([next])
+    const folded = show('lead')
+    expect(folded.tasks.map(t => t.id)).toEqual(['other', 'lead', 'older', 'next'])
+    expect(folded.byLead).toEqual(open.byLead)
+    expect(show('lead', 'older').tasks.map(t => t.id)).toEqual(['other', 'lead', 'older'])
   })
 
   it('leaves a member alone where its session is not in the same list', () => {

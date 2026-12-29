@@ -593,10 +593,10 @@ describe('the sidebar foot and the computer name', () => {
     expect(projectSection.indexOf('data-task-id="t-pinned"')).toBeLessThan(projectSection.indexOf('data-task-id="t-unpinned"'))
   })
 
-  it('offers only ⋯ on a row, whose menu has 置顶 and 归档', () => {
+  it('keeps row shortcuts lazy before hover or focus, with 置顶 and 归档 still available from ⋯', () => {
     const base = snapshotOf('unix')
     const menu = (task: TaskSummary) =>
-      sessionMenuSections(task, { rename: noop, pin: noop, archive: noop, export: noop, remove: noop }, true)
+      sessionMenuSections(task, { rename: noop, pin: noop, archive: noop, export: noop, remove: noop }, 'run')
     const renderWith = (tasks: TaskSummary[], filter: 'all' | 'archived' = 'all') =>
       renderToStaticMarkup(
         createElement(Sidebar, {

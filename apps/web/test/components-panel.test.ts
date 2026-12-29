@@ -445,7 +445,7 @@ describe('a session the menu can save as a project', () => {
   it('offers 存为项目 only when the caller can do it', () => {
     const actions = { rename: noop, pin: noop, archive: noop, export: noop, remove: noop }
     const labels = (extra: object) =>
-      sessionMenuSections(session(), { ...actions, ...extra }, true)
+      sessionMenuSections(session(), { ...actions, ...extra }, 'run')
         .flatMap(section => section.items)
         .map(item => item.label)
     expect(labels({})).not.toContain('存为项目…')

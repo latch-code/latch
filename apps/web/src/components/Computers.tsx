@@ -43,9 +43,11 @@ import { foldSummary, ShelfEnd, type FoldSummary } from './ProjectNavigation.tsx
 import { NeedsYouContext } from './projectTree.ts'
 import { MarkTile } from './BrandTile.tsx'
 import { useCutText } from './MiddleEllipsis.tsx'
-import { RowEnd, RowPeek, SessionAge, StateMark } from './SessionStatus.tsx'
+import { SessionRow } from './SessionRow.tsx'
+import { RowPeek, SessionLead, SessionAge, StateMark } from './SessionStatus.tsx'
 import { useSidebarReorder, type ProjectReorder } from './useProjectReorder.ts'
 import type { SessionLayout } from '../preferences.ts'
+import { computerShelfKey, LOCAL_COMPUTER_SHELF, remoteProjectKey, shelfMoreKey } from '../sessions.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName, describeFailure, thisComputer } from '../core/securityCopy.ts'
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
@@ -84,6 +86,7 @@ const COPY = defineCopy(
     loadingOlder: '正在读取…',
     devices: '设备',
     deviceCount: (count: number) => `${formatNumber(count)} 台`,
+    sessions: (count: number) => `${formatNumber(count)} 个会话`,
     untitled: '未命名会话',
     offlineTitle: (value1: string | number) => `${value1} · 不是实时`,
     offlineItems: (count: number) => `离线前 ${formatNumber(count)} 项`,
@@ -141,6 +144,7 @@ const COPY = defineCopy(
     loadingOlder: 'Loading…',
     devices: 'Devices',
     deviceCount: (count: number) => `${plural(count, { one: '{n} device', other: '{n} devices' })}`,
+    sessions: (count: number) => plural(count, { one: '{n} session', other: '{n} sessions' }),
     untitled: 'Untitled session',
     offlineTitle: (value1: string | number) => `${value1} · not live`,
     offlineItems: (count: number) => `${plural(count, { one: '{n} item', other: '{n} items' })} before going offline`,
@@ -598,30 +602,23 @@ export function DeviceHeader({
   actions?: ReactNode
   reorder?: ProjectReorder
 }) {
+  const total = count !== undefined && count > 0 ? COPY.sessions(count) : undefined
   const glyph = (
-    <LaptopGlyph
-      className="device-glyph other-computer-glyph"
-      size={14}
-      nonScalingStroke
-      strokeWidth={ICON_STROKE[14]}
-      aria-hidden="true"
-    />
+    <span className="device-indicator" aria-hidden="true">
+      <LaptopGlyph className="device-glyph other-computer-glyph" size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} />
+      <span className="computer-dot other-computer-dot" data-state={state} />
+    </span>
   )
   return (
     <div className="device-head other-computer-head" data-folded={folded ? '' : undefined} data-active={active ? '' : undefined}>
-      {onFold && (
-        <button type="button" className="device-fold" aria-expanded={!folded} aria-label={COPY.toggleComputer(name)} onClick={onFold}>
-          <ChevronRightGlyph className="device-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-        </button>
-      )}
-      <Tooltip content={hint} describe={false}>
+      <Tooltip content={total ? `${hint} · ${total}` : hint} describe={false}>
         <button
           type="button"
           className={selectClassName ? `device-select ${selectClassName}` : 'device-select'}
           aria-current={active ? 'true' : undefined}
+          aria-description={[activity?.words, total].filter(Boolean).join(' · ') || undefined}
           onClick={event => onSelect(event.metaKey)}
           {...reorder}>
-          <span className="computer-dot other-computer-dot" data-state={state} aria-hidden="true" />
           {reorder ? (
             <span className="project-grip" title={COPY.reorderComputer}>
               {glyph}
@@ -637,9 +634,18 @@ export function DeviceHeader({
           )}
         </button>
       </Tooltip>
+      {onFold && (
+        <button type="button" className="device-fold" aria-expanded={!folded} aria-label={COPY.toggleComputer(name)} onClick={onFold}>
+          <ChevronRightGlyph className="device-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+        </button>
+      )}
       <span className="device-tail">
-        {count !== undefined && count > 0 && <span className="device-count">{count}</span>}
-        <span className="row-end">{activity && <StateMark state={activity.mark} />}</span>
+        {folded && !activity && count !== undefined && count > 0 && <span className="device-count">{formatNumber(count)}</span>}
+        {folded && activity && (
+          <span className="row-end">
+            <StateMark state={activity.mark} />
+          </span>
+        )}
         {actions && <span className="device-actions">{actions}</span>}
       </span>
     </div>
@@ -747,7 +753,7 @@ export const LocalComputerBar = memo(function LocalComputerBar({
       className="device-section local-computer-bar"
       aria-label={label}
       data-local-computer=""
-      data-flip-id="device:local"
+      data-flip-id={LOCAL_COMPUTER_SHELF}
       data-flip-scope=""
       data-active={active ? '' : undefined}
       data-state={state}>
@@ -853,14 +859,14 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
           {
             id: 'switch',
             label: COPY.switchToSession,
-            leading: <Icon icon={LaptopGlyph} size={14} />,
+            icon: LaptopGlyph,
             onSelect: () => onOpenSession(hostId, session.taskId, false),
           },
-          ...(pin ? [{ id: pin.id, label: pin.label, leading: <Icon icon={pin.icon} size={14} />, onSelect: pin.onSelect }] : []),
+          ...(pin ? [pin] : []),
           {
             id: 'open-window',
             label: COPY.openSeparateWindow,
-            leading: <Icon icon={ExternalLink} size={14} />,
+            icon: ExternalLink,
             onSelect: () => onOpenSession(hostId, session.taskId, true),
           },
         ],
@@ -870,15 +876,26 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
   )
   return (
     <li className="session-entry">
-      <div
-        className={
-          selected ? 'session-item is-selected' : status === 'waiting' || status === 'failed' ? 'session-item is-strong' : 'session-item'
-        }
+      <SessionRow
+        title={title}
+        selected={selected}
+        strong={!selected && (status === 'waiting' || status === 'failed')}
+        remoteLabel={COPY.actions(title)}
+        menu={menuSections}
         data-computer-item={hostId}
         data-stale={live ? undefined : ''}>
         <Tooltip
           side="right"
-          content={<RowPeek title={title} before={[word]} at={session.updatedAt} now={now} after={[projectName, hostName]} />}
+          content={
+            <RowPeek
+              title={title}
+              icon={<MarkTile mark={session.mark} size={14} bare />}
+              before={[word]}
+              at={session.updatedAt}
+              now={now}
+              after={[projectName, hostName]}
+            />
+          }
           describe={false}>
           <button
             type="button"
@@ -887,24 +904,13 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
             aria-current={selected ? 'page' : undefined}
             onClick={event => onOpenSession(hostId, session.taskId, event.metaKey)}>
             <span className="session-line">
-              <MarkTile mark={session.mark} size={16} bare />
+              <SessionLead mark={status === 'idle' ? undefined : status} />
               <span className="session-title">{title}</span>
             </span>
             <span className="sr-only">{`，${hostName}，${projectName}${word ? `，${word}` : ''}${live ? '' : COPY.offlineLabel}`}</span>
           </button>
         </Tooltip>
-        <RowEnd mark={status === 'idle' ? undefined : status}>
-          <Menu
-            label={COPY.actions(title)}
-            placement="bottom-start"
-            context={rowOf('.session-item')}
-            sections={menuSections}
-            trigger={props => (
-              <IconButton {...props} className="session-item-more" size="xs" label={COPY.actions(title)} icon={MoreGlyph} />
-            )}
-          />
-        </RowEnd>
-      </div>
+      </SessionRow>
     </li>
   )
 })
@@ -1354,7 +1360,7 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
   reorder?: ProjectReorder
   onReorderRemoteProjects?: ((hostId: string, ids: string[]) => void) | undefined
 }) {
-  const id = `computer:${list.hostId}`
+  const id = computerShelfKey(list.hostId)
   const activity = useMemo(() => computerActivitySummary(list), [list])
   const stateText = list.live ? undefined : list.stateWord
   const hint = [list.name, list.detail || list.stateText, activity?.words].filter(Boolean).join(' · ')
@@ -1554,8 +1560,8 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
             </ul>
           ) : (
             list.projects.map(project => {
-              const projectKey = `computer:${list.hostId}:project:${project.id ?? 'none'}`
-              const moreKey = `more:${projectKey}`
+              const projectKey = remoteProjectKey(list.hostId, project.id)
+              const moreKey = shelfMoreKey(projectKey)
               return (
                 <RemoteProjectNode
                   key={project.id ?? 'none'}
@@ -1717,7 +1723,7 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
           <RemoteComputerSection
             key={list.hostId}
             list={list}
-            shut={folded.has(`computer:${list.hostId}`)}
+            shut={folded.has(computerShelfKey(list.hostId))}
             layout={layout}
             active={active}
             activeTaskId={active && activeRemoteSession?.hostId === list.hostId ? activeRemoteSession.taskId : undefined}

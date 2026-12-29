@@ -3,6 +3,7 @@ import type { AppSnapshot, RunLive, TaskSummary, WorkspaceInfo } from '@latch-co
 import {
   emptySeen,
   filterSessions,
+  pendingApprovals,
   cutShelf,
   cutsShelf,
   groupSessions,
@@ -36,7 +37,7 @@ import {
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MarkTile } from '../src/components/BrandTile.tsx'
-import { RowEnd, statusLabel } from '../src/components/SessionStatus.tsx'
+import { SessionLead, statusLabel } from '../src/components/SessionStatus.tsx'
 import { taskHarness } from '../src/composerChoice.ts'
 import { steadyHold } from '../src/hooks/useSteady.ts'
 
@@ -188,6 +189,8 @@ describe('session list', () => {
   })
 })
 
+const renderLead = (status: RowStatus) => renderToStaticMarkup(createElement(SessionLead, { mark: rowMark(status) }))
+
 describe('session row status', () => {
   const live = (over: Partial<RunLive> = {}): RunLive => ({
     runId: 'r',
@@ -206,6 +209,28 @@ describe('session row status', () => {
     expect(of({ status: 'idle' }, { unread: true })).toEqual({ kind: 'unread' })
     expect(of({ status: 'idle' })).toEqual({ kind: 'read' })
     expect(of({ status: 'idle', runOutcome: 'failed' })).toEqual({ kind: 'failed' })
+  })
+
+  it('handles an approval that arrives before the task update without reviving a settled turn', () => {
+    const request = { toolName: 'test', reason: 'test', requestedAt: at(23).toISOString() }
+    const approvals: AppSnapshot['approvals'] = [
+      { ...request, id: '1', sessionId: 'a', risk: 'R2' },
+      { ...request, id: '2', sessionId: 'a', risk: 'R1' },
+      { ...request, id: '3', sessionId: 'b', advisory: true, risk: 'R2', plan: 'private' },
+      { ...request, id: '4', sessionId: 'c', risk: 'R1' },
+    ]
+    const index = pendingApprovals(approvals)
+    expect([...index]).toEqual([
+      ['a', 'elevated'],
+      ['b', 'plan'],
+      ['c', 'approval'],
+    ])
+    const approval = index.has('a')
+    expect(of({ status: 'running' }, { approval })).toEqual({ kind: 'waiting' })
+    expect(of({ status: 'running' }, { approval, frozen: true })).toEqual({ kind: 'frozen' })
+    expect(of({ status: 'running' }, { approval, stopping: true })).toEqual({ kind: 'stopping' })
+    expect(of({ status: 'idle' }, { approval })).toEqual({ kind: 'read' })
+    expect(of({ status: 'failed' }, { approval })).toEqual({ kind: 'failed' })
   })
 
   it('keeps 已停止 on a stopped session marked unread, and draws it unread like an answered one', () => {
@@ -295,7 +320,7 @@ describe('session row status', () => {
     expect(rowGateway({ modelRoute: { providerId: 'p', model: 'kimi-k2.5', bypassed: true } })).toBe(false)
   })
 
-  it('marks the Harness icon with the state: spinning, amber for what waits, red for a failure, nothing at rest', () => {
+  it('marks the session before its title: spinning, amber for what waits, red for a failure, nothing at rest', () => {
     expect(rowMark({ kind: 'running' })).toBe('running')
     expect(rowMark({ kind: 'stopping' })).toBe('running')
     expect(rowMark({ kind: 'waiting' })).toBe('waiting')
@@ -306,20 +331,19 @@ describe('session row status', () => {
     expect(rowMark({ kind: 'unread' })).toBe('unread')
     expect(rowMark({ kind: 'ended', word: '已停止', unknown: 0, unread: true })).toBe('unread')
     expect(rowMark({ kind: 'frozen' })).toBeUndefined()
-    const end = (status: RowStatus) => renderToStaticMarkup(createElement(RowEnd, { mark: rowMark(status) }))
     const state = (html: string) => /class="state-mark" data-state="([a-z]+)"/u.exec(html)?.[1]
-    expect(state(end({ kind: 'failed' }))).toBe('failed')
-    expect(state(end({ kind: 'waiting' }))).toBe('waiting')
-    expect(state(end({ kind: 'ended', word: '已中断', unknown: 1 }))).toBe('waiting')
-    expect(state(end({ kind: 'unread' }))).toBe('unread')
+    expect(state(renderLead({ kind: 'failed' }))).toBe('failed')
+    expect(state(renderLead({ kind: 'waiting' }))).toBe('waiting')
+    expect(state(renderLead({ kind: 'ended', word: '已中断', unknown: 1 }))).toBe('waiting')
+    expect(state(renderLead({ kind: 'unread' }))).toBe('unread')
     for (const kind of ['running', 'stopping'] as const) {
-      expect(state(end({ kind }))).toBe('running')
-      expect(end({ kind })).toContain('ui-spinner')
+      expect(state(renderLead({ kind }))).toBe('running')
+      expect(renderLead({ kind })).toContain('ui-spinner')
     }
     for (const status of [{ kind: 'read' }, { kind: 'frozen' }, { kind: 'ended', word: '已停止', unknown: 0 }] as const) {
       // The cell stays where it is with nothing in it.
-      expect(end(status)).toContain('class="row-end"')
-      expect(state(end(status))).toBeUndefined()
+      expect(renderLead(status)).toContain('class="session-lead"')
+      expect(state(renderLead(status))).toBeUndefined()
     }
   })
 

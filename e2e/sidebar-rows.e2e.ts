@@ -12,7 +12,7 @@ import { showShelvesWhole, showTooltip, tooltipText } from './helpers/layout.ts'
 const OUT = 'test-results/sidebar-rows'
 const LONG_MODEL = 'a-very-long-model-identifier-from-a-model-service-2026-11-11-preview'
 
-/** Every row is its lead, its title and one cell for its state, on the same lines and of one height. */
+/** Titles share a starting line and a status lane, even as the shortcuts appear. */
 describe('sidebar rows', () => {
   let host: TestHost
   let browser: Browser
@@ -146,7 +146,7 @@ describe('sidebar rows', () => {
     const page = await context.newPage()
     await page.route('**/link/api/snapshot*', async route => {
       const response = await fetchUnconditional(route)
-      const snapshot = (await response.json()) as AppSnapshot
+      const snapshot: AppSnapshot = await response.json()
       // Before the page has connected the Host answers with an error, which goes through as it is.
       if (!Array.isArray(snapshot.tasks)) return route.fulfill({ response })
       const added = atlas ? project() : undefined
@@ -231,6 +231,329 @@ describe('sidebar rows', () => {
         .map(button => [...button.classList].find(name => name.startsWith('session-item-') || name === 'team-fold')!),
     )
 
+  it.each(['light', 'dark'] as const)('keeps both spaces in reach across computers and folded projects in %s', async colorScheme => {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 916 },
+      locale: 'zh-CN',
+      reducedMotion: 'reduce',
+      colorScheme,
+    })
+    context.setDefaultTimeout(8000)
+    try {
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '多电脑列表验收', dataScope: 'all', scopes: ['admin'] })
+      const remote = 'desktop-test-remote'
+      await page.addInitScript(hostId => {
+        const local = { hostId: 'desktop-test-here', name: '本机', local: true, state: 'online' }
+        const other = {
+          hostId,
+          name: 'devbox',
+          managed: true,
+          local: false,
+          state: 'online',
+          directoryVersion: 1,
+          sessions: [
+            {
+              taskId: 'other-task',
+              title: '检查构建产物',
+              mark: 'codex',
+              status: 'running',
+              project: { id: 'ui', name: 'pc-studio' },
+              updatedAt: new Date().toISOString(),
+            },
+            {
+              taskId: 'other-idle',
+              title: '更新测试环境',
+              mark: 'codex',
+              status: 'idle',
+              project: { id: 'ui', name: 'pc-studio' },
+              updatedAt: new Date().toISOString(),
+            },
+          ],
+          agents: [{ id: 'design', name: '设计助手', status: 'running', available: true }],
+        }
+        Object.assign(window, {
+          latchShell: {
+            kind: 'electron',
+            platform: 'darwin',
+            devMode: false,
+            computers: {
+              list: async () => ({ computers: [local, other] }),
+              add: async () => {},
+              subscribe: (update: (next: unknown) => void) => {
+                const offline = () => update({ computers: [local, { ...other, state: 'offline' }] })
+                const rename = () => update({ computers: [local, { ...other, name: 'devbox-with-a-long-name' }] })
+                const add = () =>
+                  update({
+                    computers: [
+                      local,
+                      other,
+                      { ...other, hostId: 'third', name: 'another-development-computer-with-a-long-host-name', agents: [] },
+                    ],
+                  })
+                window.addEventListener('fixture-offline', offline)
+                window.addEventListener('fixture-rename', rename)
+                window.addEventListener('fixture-add', add)
+                return () => {
+                  window.removeEventListener('fixture-offline', offline)
+                  window.removeEventListener('fixture-rename', rename)
+                  window.removeEventListener('fixture-add', add)
+                }
+              },
+            },
+          },
+        })
+      }, remote)
+      await page.route('**/link/api/snapshot*', async route => {
+        const response = await fetchUnconditional(route)
+        const snapshot: AppSnapshot = await response.json()
+        if (!snapshot.catalog) return route.fulfill({ response })
+        const titles = [
+          '修复侧栏滚动问题',
+          'Review PR #125',
+          'Mac 远程连接方案',
+          '更新命令行工具',
+          '整理项目文档',
+          '校对英文文案',
+          '检查构建配置',
+          '评测流程优化',
+          'Review Lark 文档',
+        ]
+        await fulfillModifiedJson(route, response, {
+          ...snapshot,
+          catalog: {
+            ...snapshot.catalog,
+            workspaces: [
+              ...snapshot.catalog.workspaces,
+              { id: 'latch', name: 'latch', path: '/work/latch' },
+              { id: 'eval', name: 'agent_eval', path: '/work/eval' },
+            ],
+          },
+          tasks: titles.map((title, i) => ({
+            ...base,
+            id: i === 0 ? realId : 'side-' + i,
+            title,
+            updatedAt: ago(1000 * (i + 1)),
+            workspaceId: i < 7 ? 'latch' : 'eval',
+            status: i === 0 ? 'running' : i === 2 ? 'waiting-approval' : 'idle',
+            harnessId: i % 2 === 0 ? 'codex' : 'claude-agent',
+          })),
+        })
+      })
+      await page.reload()
+      await connected(page)
+      const side = page.locator('#session-navigation')
+      const remoteRow = side.locator('[data-other-task="other-task"]')
+      await remoteRow.waitFor()
+      const work = side.locator('.sidebar-running')
+      const code = side.getByRole('radio', { name: '项目与代码', exact: true })
+      const chats = side.getByRole('radio', { name: 'Agent 与聊天室', exact: true })
+      await expect.poll(() => work.getAttribute('aria-label')).toMatch(/Code 2.*Agent 1/u)
+      expect(await code.getAttribute('aria-description')).toContain('2 个运行中')
+      expect(await chats.getAttribute('aria-description')).toContain('1 个运行中')
+      await page.mouse.move(800, 750)
+      await side.screenshot({ path: `${OUT}/computers--${colorScheme}.png`, animations: 'disabled' })
+      const local = row(page, 'side-1')
+      await local.hover()
+      await local.locator('.session-item-pin').waitFor()
+      await side.screenshot({ path: `${OUT}/computers-hover--${colorScheme}.png`, animations: 'disabled' })
+      await remoteRow.hover()
+      const remoteActions = remoteRow.locator('..').locator('.session-actions')
+      await remoteActions.locator('.session-item-pin').waitFor()
+      expect(await remoteActions.locator('.session-item-archive').count()).toBe(0)
+      await chats.click()
+      await side.locator('.sidebar-body[data-space="agents"]').waitFor()
+      await page.mouse.move(800, 750)
+      await side.screenshot({ path: `${OUT}/chats--${colorScheme}.png`, animations: 'disabled' })
+      await code.click()
+      await side.locator('.sidebar-body[data-space="code"]').waitFor()
+      await side.locator('.local-computer-bar .device-fold').click()
+      await work.press('Enter')
+      const menu = page.getByRole('menu', { name: '查看运行中的会话' })
+      await menu.waitFor()
+      expect(await menu.getByRole('menuitem').count()).toBe(3)
+      expect(await menu.getByRole('menuitem', { name: '修复侧栏滚动问题', exact: true }).count()).toBe(1)
+      await expect.poll(() => menu.evaluate(element => element.closest(':popover-open')?.getAnimations().length ?? 0)).toBe(0)
+      await page.screenshot({
+        animations: 'disabled',
+        path: `${OUT}/running--${colorScheme}.png`,
+        clip: { x: 0, y: 0, width: 470, height: 916 },
+      })
+      await page.keyboard.press('Escape')
+      await expect.poll(() => work.evaluate(button => button === document.activeElement)).toBe(true)
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-add')))
+      await expect.poll(() => work.getAttribute('aria-label')).toMatch(/Code 3.*Agent 1/u)
+      await work.click()
+      const last = menu.getByRole('menuitem').filter({ hasText: 'another-development-computer' })
+      expect
+        .soft(await last.locator('.ui-menu-item-title').evaluate(node => node.clientWidth >= node.scrollWidth && node.clientWidth > 0))
+        .toBe(true)
+      expect.soft(await menu.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+      await page.keyboard.press('Escape')
+      const scope = side.getByRole('button', { name: '电脑范围', exact: true })
+      await scope.click()
+      await page.getByRole('menuitemradio', { name: /another-development-computer/u }).click()
+      await expect.poll(() => work.getAttribute('aria-label')).toMatch(/Code 1$/u)
+      await scope.click()
+      await page.getByRole('menuitemradio', { name: '全部', exact: true }).click()
+      // A long name yields to the two tools and elides inside its own button, with its complete accessible name.
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-rename')))
+      const choices = side.getByRole('group', { name: '电脑范围' })
+      const remoteName = choices.getByRole('button', { name: 'devbox-with-a-long-name', exact: true })
+      await remoteName.waitFor()
+      expect(await choices.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+      expect(
+        await remoteName
+          .locator('span')
+          .last()
+          .evaluate(element => element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === 'ellipsis'),
+      ).toBe(true)
+      // At the minimum size the computer selector is a menu, with space for both tools and the fold.
+      const separator = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
+      await separator.press('Home')
+      await scope.waitFor()
+      await expect.poll(() => side.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(220)
+      const localName = side.locator('.local-computer-bar .device-name')
+      expect(await localName.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+      const head = side.locator('.other-computer .device-head')
+      const arrow = head.locator('.device-fold')
+      const left = () => arrow.evaluate(element => element.getBoundingClientRect().left)
+      await head.getByText('devbox-with-a-long-name', { exact: true }).waitFor()
+      const before = await left()
+      await head.hover()
+      expect(await left()).toBe(before)
+      await arrow.click()
+      await expect.poll(() => arrow.getAttribute('aria-expanded')).toBe('false')
+      await arrow.click()
+      await page.mouse.move(800, 750)
+      await side.screenshot({ path: `${OUT}/computers-narrow--${colorScheme}.png`, animations: 'disabled' })
+      await scope.press('Enter')
+      await page.getByRole('menuitemradio', { name: /devbox-with-a-long-name/u }).click()
+      await expect.poll(() => work.getAttribute('aria-label')).toMatch(/Code 1.*Agent 1/u)
+      await scope.click()
+      await page.getByRole('menuitemradio', { name: '全部', exact: true }).click()
+      await expect.poll(() => work.getAttribute('aria-label')).toMatch(/Code 2.*Agent 1/u)
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-offline')))
+      await expect.poll(() => work.getAttribute('aria-label')).toMatch(/Code 1$/u)
+      expect(await chats.locator('.space-running').count()).toBe(0)
+      await page.mouse.move(800, 750)
+      const state = head.locator('.device-state')
+      await state.waitFor()
+      expect(await state.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+      await side.screenshot({ path: `${OUT}/offline--${colorScheme}.png`, animations: 'disabled' })
+      await work.click()
+      await menu.getByRole('menuitem', { name: '修复侧栏滚动问题', exact: true }).click()
+      // The stage opens the real conversation. Keep the user's fold just as a visit from search does.
+      await page.locator('[data-message-id]').filter({ hasText: '选中的会话' }).first().waitFor()
+      const fold = side.locator('.local-computer-bar .device-fold')
+      expect(await fold.getAttribute('aria-expanded')).toBe('false')
+      await fold.click()
+      await page.locator('.session-item-main[data-task-id="' + realId + '"][aria-current="page"]').waitFor()
+    } finally {
+      await context.close()
+    }
+  })
+
+  it('hands keyboard focus between the dispatch and session controls as a pin moves the row', async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const sessionId = realId
+      await page.route('**/link/api/snapshot*', async route => {
+        const response = await fetchUnconditional(route)
+        const snapshot: AppSnapshot = await response.json()
+        if (!snapshot.catalog) return route.fulfill({ response })
+        // Only the project and dispatch association are fixtures. Both pin writes go to the Host.
+        const { items, workspaces } = project()
+        await fulfillModifiedJson(route, response, {
+          ...snapshot,
+          catalog: { ...snapshot.catalog, workspaces: [...snapshot.catalog.workspaces, ...workspaces] },
+          tasks: snapshot.tasks.map(task => (task.id === sessionId ? { ...task, workspaceId: 'atlas' } : task)),
+          items: [{ ...items[0], sessionIds: [sessionId], dispatchedSessionIds: [sessionId] }],
+        })
+      })
+      await enrollBrowser(page, host, { name: '派活移焦', scopes: ['admin'] })
+      const side = page.locator('#session-navigation')
+      const dispatch = side.locator('[data-dispatch-session="' + sessionId + '"]')
+      const pin = side.locator('[data-shelf="pinned"] [data-task-id="' + sessionId + '"]')
+      await dispatch.focus()
+      await page.keyboard.press('Tab')
+      await page.keyboard.press('Enter')
+      await pin.waitFor()
+      await expect.poll(() => pin.evaluate(node => node === document.activeElement)).toBe(true)
+      await page.keyboard.press('Tab')
+      await page.keyboard.press('Enter')
+      await pin.waitFor({ state: 'detached' })
+      await expect.poll(() => dispatch.evaluate(node => node === document.activeElement)).toBe(true)
+      expect((await owner.json<TaskDetail>('tasks/' + sessionId)).summary.pinned).toBeFalsy()
+    } finally {
+      await page.close()
+    }
+  })
+
+  it('tracks permission changes without requiring a focused session to be hovered again', async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const reader = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'] })
+      for (const body of [{ pinned: true }, { archived: true }]) {
+        expect((await reader.request('tasks/' + realId, { method: 'PATCH', body })).status).toBe(403)
+      }
+      const name = '侧栏权限切换'
+      await enrollBrowser(page, host, { name, scopes: ['view', 'run'] })
+      const id = host.host.security.devices.list().find(device => device.name === name)!.id
+      const item = row(page, realId)
+      const actions = item.locator('.session-item-pin, .session-item-archive')
+      await item.locator('.session-item-main').focus()
+      await expect.poll(() => actions.count()).toBe(2)
+      for (const focused of ['title', 'pin']) {
+        if (focused === 'pin') {
+          await page.keyboard.press('Tab')
+          expect(await item.locator('.session-item-pin:focus').count()).toBe(1)
+        }
+        await owner.json('devices/' + id, { method: 'PATCH', body: { scopes: ['view'] } })
+        await expect.poll(() => actions.count()).toBe(0)
+        expect(await item.locator('.session-item-more').count()).toBe(1)
+        await expect.poll(() => item.locator('.session-item-main:focus').count()).toBe(1)
+        expect((await owner.confirmed('devices/' + id, { method: 'PATCH', body: { scopes: ['view', 'run'] } })).ok).toBe(true)
+        await expect.poll(() => actions.count()).toBe(2)
+        expect(await item.locator('.session-item-main:focus').count()).toBe(1)
+      }
+    } finally {
+      await page.close()
+    }
+  })
+
+  it('waits for pointer movement before offering actions on a row under a space shortcut', async () => {
+    const page = await open(1440, 900, 'light')
+    try {
+      const item = row(page, 'read')
+      const title = (await item.locator('.session-title').boundingBox())!
+      const x = title.x + 12
+      const y = title.y + title.height / 2
+      await page.keyboard.press('Meta+Shift+Digit2')
+      await page.locator('.sidebar-body[data-space="agents"]').waitFor()
+      await page.mouse.move(x, y)
+      let reads = 0
+      page.on('request', request => {
+        if (request.method() === 'GET' && new URL(request.url()).pathname === '/link/api/tasks/read') reads++
+      })
+      await page.keyboard.press('Meta+Shift+Digit1')
+      await page.locator('.sidebar-body[data-space="code"]').waitFor()
+      await expect.poll(() => item.evaluate(el => el.matches(':hover'))).toBe(true)
+      // Stay longer than the 100 ms rest timer without a single pointer move.
+      await page.waitForTimeout(250)
+      const actions = item.locator('.session-item-pin, .session-item-archive')
+      expect(await actions.count()).toBe(0)
+      expect(reads).toBe(0)
+      await page.mouse.move(x + 2, y)
+      await expect.poll(() => actions.count()).toBe(2)
+      await expect.poll(() => reads).toBe(1)
+    } finally {
+      await page.context().close()
+    }
+  })
+
   it('keeps a slim thumb and lets a drag start in its transparent edge', async () => {
     const page = await open(1280, 420, 'dark')
     try {
@@ -276,12 +599,14 @@ describe('sidebar rows', () => {
           return drawn
             .filter(item => item.getClientRects().length > 0 && item.closest(".ui-collapse:not([data-state='open'])") === null)
             .map(item => {
-              const words = item.querySelector('.session-title, .shelf-label, .project-browser-link, span') ?? item
+              const words = item.querySelector('.session-title, .shelf-label, .project-browser-link') ?? item.querySelector('span') ?? item
               const text = document.createTreeWalker(words, NodeFilter.SHOW_TEXT).nextNode()!
               const range = document.createRange()
               range.selectNodeContents(text)
               const box = item.getBoundingClientRect()
               const cell = item.querySelector('.row-end')?.getBoundingClientRect()
+              const lead = item.querySelector('.session-lead')?.getBoundingClientRect()
+              const fold = item.querySelector('.team-fold')?.getBoundingClientRect()
               return {
                 name: words.textContent!,
                 kind: item.matches('.sidebar-group-label, .shelf-heading')
@@ -293,34 +618,38 @@ describe('sidebar rows', () => {
                 top: Math.round(box.top),
                 height: Math.round(box.height),
                 cell: cell && [Math.round(cell.left), Math.round(cell.right)],
+                lead: lead?.width ? [Math.round(lead.left), Math.round(lead.right)] : undefined,
+                foldEnd: fold && Math.round(fold.right),
                 noted: item.querySelector('.session-meta') !== null,
               }
             })
         })
       const rows = await measure()
       expect(rows.length).toBeGreaterThan(20)
-      for (const { name, kind, text, height, noted } of rows) {
+      for (const { name, kind, text, height, noted, foldEnd } of rows) {
         // A member of a session's team stands one step in from its own.
-        expect(kind === 'heading' ? [68] : kind === 'member' ? [132] : [88, 110], name).toContain(text)
+        if (foldEnd) expect(text, name).toBe(foldEnd + 2)
+        else expect(text, name).toBe(kind === 'heading' ? 68 : kind === 'member' ? 104 : 88)
         if (noted) expect(name).toBe('断开过的会话')
-        else expect(height, name).toBe(kind === 'heading' ? 24 : 30)
+        else expect(height, name).toBe(kind === 'heading' ? 24 : 34)
       }
       const lost = row(page, 'own-lost')
       expect(await lost.locator('.session-meta').isVisible()).toBe(true)
       expect(await lost.locator('.session-meta').textContent()).toBe('2 条结果未知')
       expect(await lost.locator('.state-mark').getAttribute('data-state')).toBe('waiting')
-      // One cell at one place whatever a row is, wide enough for a mark.
+      // Session marks line up before the titles. Project totals keep their own trailing cell.
+      expect(new Set(rows.flatMap(item => (item.lead ? [item.lead.join('-')] : [])))).toEqual(new Set(['68-82', '84-98']))
       expect(new Set(rows.flatMap(item => (item.cell && item.kind !== 'heading' ? [item.cell.join('-')] : [])))).toEqual(
         new Set(['234-250']),
       )
-      // Rows touch; the tasks, then the person's own sessions, stand 6 apart, and an open project leaves 4 before the next.
+      // Rows touch; the tasks, then the person's own sessions, stand 6 apart, and an open project leaves 8 before the next.
       const gap = (item: (typeof rows)[number]) => {
         const at = rows.indexOf(item)
         return rows[at]!.top - rows[at - 1]!.top - rows[at - 1]!.height
       }
       expect(gap(rows.find(item => item.name.startsWith('把任务画成'))!)).toBe(0)
-      expect(gap(rows.find(item => item.name === '置顶的会话' && item.text === 110)!)).toBe(6)
-      expect(gap(rows.find(item => item.name === 'beacon')!)).toBe(4)
+      expect(gap(rows.findLast(item => item.name === '置顶的会话')!)).toBe(6)
+      expect(gap(rows.find(item => item.name === 'beacon')!)).toBe(8)
       await page.locator('#session-navigation').screenshot({ path: `${OUT}/project--1440--light.png`, animations: 'disabled' })
 
       const head = page.locator('.shelf-head', { hasText: 'atlas-workbench' })
@@ -330,7 +659,10 @@ describe('sidebar rows', () => {
             const { left, right, top } = part.getBoundingClientRect()
             return [left, right, top]
           }
-          return { title: box(element.querySelector('.session-title, .shelf-label')!), cell: box(element.querySelector('.row-end')!) }
+          return {
+            title: box(element.querySelector('.session-title, .shelf-label')!),
+            cell: box(element.querySelector('.row-end, .session-lead')!),
+          }
         })
       const steady = async (width: string) => {
         for (const [name, item] of [
@@ -350,7 +682,7 @@ describe('sidebar rows', () => {
               return button.contains(document.elementFromPoint(left + width / 2, top + height / 2))
             }),
           )
-          expect(shown, `${name} ${width}`).toEqual(name === 'project' ? [true, true] : [true])
+          expect(shown, `${name} ${width}`).toEqual(name === 'project' ? [true, true] : [true, true, true])
         }
       }
       await steady('default')
@@ -403,9 +735,12 @@ describe('sidebar rows', () => {
         await menu.waitFor({ state: 'hidden' })
         const task = row(page, 'itm-run')
         const preview = await showTooltip(page, task.locator('.session-item-main'))
-        expect(await preview.tip.textContent()).toMatch(
-          /^把任务画成一行，状态收进行尾进行中 · 1 小时前? · codex · 工作树 · latch\/20261221-rows$/u,
+        // The one-hour-old fixture belongs to yesterday during the first hour of the browser's day.
+        const age = await page.evaluate(
+          at => (new Date(at).toDateString() === new Date().toDateString() ? '1 小时' : '昨天'),
+          base.updatedAt,
         )
+        expect(await preview.tip.textContent()).toBe(`把任务画成一行，状态收进行尾进行中 · ${age} · codex · 工作树 · latch/20261221-rows`)
         // Beside the list, over none of its rows.
         expect((await preview.tip.boundingBox())!.x).toBeGreaterThanOrEqual(
           (await task.boundingBox())!.x + (await task.boundingBox())!.width,
@@ -426,26 +761,27 @@ describe('sidebar rows', () => {
     },
   )
 
-  it('draws the Harness at the front and the state at the end while keeping model and branch accessible', async () => {
+  it('keeps state beside the title and names the Harness, model and branch in the hover', async () => {
     const page = await open(1440, 900, 'light')
     try {
       for (const id of [realId, 'command', 'routed', 'approval', 'asking', 'failed', 'read', 'unread', 'unreported', 'long']) {
         const item = row(page, id)
-        expect(await item.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(30)
-        expect(await item.locator('.session-line .brand-tile, .session-line .ui-tile').first().isVisible()).toBe(true)
+        expect(await item.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(34)
+        expect(await item.locator('.session-line .brand-tile, .session-line .ui-tile').count()).toBe(0)
         expect(await item.locator('.session-meta').count()).toBe(0)
       }
-      // The leading icon is each session's Harness, 16 wide; its state is one mark in the cell at the end.
+      // The real Harness icon is still available in the tooltip.
       const marks: Record<string, RegExp> = { routed: /codex/u, approval: /claude/u, failed: /qwen/u, asking: /opencode/u }
-      for (const [id, file] of Object.entries(marks))
-        expect(await row(page, id).locator('.session-line img').first().getAttribute('src')).toMatch(file)
-      expect(
-        Math.round((await row(page, 'routed').locator('.session-line .brand-tile, .session-line .ui-tile').first().boundingBox())!.height),
-      ).toBe(16)
+      for (const [id, file] of Object.entries(marks)) {
+        const { tip, close } = await showTooltip(page, row(page, id).locator('.session-item-main'))
+        expect(await tip.locator('.session-peek-title img').first().getAttribute('src')).toMatch(file)
+        expect(Math.round((await tip.locator('.session-peek-title .ui-tile').first().boundingBox())!.height)).toBe(14)
+        await close()
+      }
       const states = { command: 'running', approval: 'waiting', asking: 'waiting', failed: 'failed', unread: 'unread' }
       for (const [id, state] of Object.entries(states))
-        expect(await row(page, id).locator('.row-end .state-mark').getAttribute('data-state'), id).toBe(state)
-      expect(Math.round((await row(page, 'routed').locator('.state-mark .ui-spinner').boundingBox())!.height)).toBe(10)
+        expect(await row(page, id).locator('.session-lead .state-mark').getAttribute('data-state'), id).toBe(state)
+      expect(Math.round((await row(page, 'routed').locator('.state-mark .ui-spinner').boundingBox())!.height)).toBe(12)
       expect(await row(page, 'read').locator('.state-mark').count()).toBe(0)
       // A routed model is authoritative over the Harness-reported default, including in the accessible row name.
       expect(await row(page, 'routed').locator('.session-item-main').ariaSnapshot()).toContain('kimi-k2.5')
@@ -482,8 +818,34 @@ describe('sidebar rows', () => {
       expect(box.x + box.width).toBeLessThanOrEqual(line.x + line.width)
       expect(box.y + box.height).toBeLessThanOrEqual(line.y + line.height)
       expect(await item.locator('.session-item-main').ariaSnapshot()).toContain('待交回')
-      expect(await item.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(30)
+      expect(await item.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(34)
       await page.screenshot({ path: `${OUT}/return-${theme}.png`, animations: 'disabled' })
+
+      // At minimum width, reserve room for either the return label or the actions, never both.
+      await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).press('Home')
+      const sidebar = page.locator('#session-navigation')
+      await expect.poll(() => sidebar.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(220)
+      const main = item.locator('.session-item-main')
+      const before = await geometry(item)
+      const checkEnd = async () => {
+        const current = await geometry(item)
+        expect(current.row).toEqual(before.row)
+        expect(current.title.left).toBe(before.title.left)
+        expect(current.title.right).toBe(current.line.right)
+        expect(await main.ariaSnapshot()).toContain('待交回')
+      }
+      await main.hover()
+      await expect.poll(() => reachable(item)).toEqual(['session-item-pin', 'session-item-archive', 'session-item-more'])
+      await checkEnd()
+      await sidebar.screenshot({ path: `${OUT}/return-narrow--${theme}.png`, animations: 'disabled' })
+      await page.mouse.move(0, 0)
+      await main.focus()
+      await page.keyboard.press('Tab')
+      await expect.poll(() => item.locator('.session-item-pin:focus').count()).toBe(1)
+      await checkEnd()
+      await page.keyboard.press('Shift+Tab')
+      await main.blur()
+      await expect.poll(() => label.isVisible()).toBe(true)
     } finally {
       await page.context().close()
     }
@@ -540,7 +902,7 @@ describe('sidebar rows', () => {
   it('keeps long names within the narrowest tree while preserving the full model in its accessible name', async () => {
     const page = await open(1440, 900, 'light')
     try {
-      // A row has the one ⋯; 置顶 and 归档 are in its menu.
+      // The hover shortcuts and the menu act on the same session, including its pinned copy.
       const real = row(page, realId)
       const pinned = page.locator('.session-group[data-shelf="pinned"]')
       const choose = async (item: Locator, name: string) => {
@@ -548,11 +910,25 @@ describe('sidebar rows', () => {
         await item.getByRole('button', { name: '更多操作：选中的会话', exact: true }).click()
         await page.getByRole('menuitem', { name, exact: true }).click()
       }
-      await choose(real, '置顶')
+      await real.hover()
+      await real.getByRole('button', { name: '置顶：选中的会话', exact: true }).click()
       await pinned.waitFor()
       expect(await real.last().locator('.session-item-main').ariaSnapshot()).toContain('已置顶')
+      await pinned.locator('.session-item').hover()
+      await pinned.getByRole('button', { name: '取消置顶：选中的会话', exact: true }).click()
+      await pinned.waitFor({ state: 'detached' })
+      await choose(real, '置顶')
+      await pinned.waitFor()
       await choose(pinned.locator('.session-item'), '取消置顶')
       await pinned.waitFor({ state: 'detached' })
+      // Removing a shortcut with the keyboard should return to the same session in the project.
+      await choose(real, '置顶')
+      await pinned.locator('.session-item-main').focus()
+      await page.keyboard.press('Tab')
+      await expect.poll(() => pinned.locator('.session-item-pin').evaluate(button => button === document.activeElement)).toBe(true)
+      await page.keyboard.press('Enter')
+      await pinned.waitFor({ state: 'detached' })
+      await expect.poll(() => real.locator('.session-item-main').evaluate(button => button === document.activeElement)).toBe(true)
 
       await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).focus()
       await page.keyboard.press('Home')
@@ -574,7 +950,7 @@ describe('sidebar rows', () => {
       await expect.poll(() => actions.evaluate(item => getComputedStyle(item).opacity)).toBe('1')
       // Shown, they lie over the title's end and move nothing; each takes the pointer at its own centre.
       expect(await geometry(long)).toEqual(before)
-      expect(await reachable(long)).toEqual(['session-item-more'])
+      expect(await reachable(long)).toEqual(['session-item-pin', 'session-item-archive', 'session-item-more'])
       await long.click({ button: 'right' })
       const contextMenu = page.getByRole('menu', { name: /^会话操作：模型名很长的会话/u })
       await contextMenu.waitFor()
@@ -607,14 +983,14 @@ describe('sidebar rows', () => {
       await item.scrollIntoViewIfNeeded()
       const before = await geometry(item)
       expect(before.clipped).toBe(true)
-      expect(before.row.bottom - before.row.top).toBe(30)
+      expect(before.row.bottom - before.row.top).toBe(34)
       expect(await main.ariaSnapshot()).toContain('工作树 · latch/20261221-b71d-review-sidebar')
       expect(await tooltipText(page, main)).toMatch(/工作树 · latch\/20261221-b71d-review-sidebar$/u)
       await main.hover({ position: { x: 12, y: 12 } })
       await expect.poll(() => actions.evaluate(el => getComputedStyle(el).opacity)).toBe('1')
       await item.screenshot({ path: `${OUT}/worktree-hover--dark.png`, animations: 'disabled' })
       expect(await geometry(item)).toEqual(before)
-      expect(await reachable(item)).toEqual(['session-item-more'])
+      expect(await reachable(item)).toEqual(['session-item-pin', 'session-item-archive', 'session-item-more'])
       const overlay = (await actions.boundingBox())!
       expect(
         await main.evaluate((button, { x, y }) => button.contains(document.elementFromPoint(x, y)), {
@@ -627,25 +1003,35 @@ describe('sidebar rows', () => {
     }
   })
 
-  it("keeps a lead session's fold in reach just before the actions, without moving the row", async () => {
+  it("keeps a lead session's fold in reach beside the actions, without moving the row", async () => {
     const page = await open(1440, 900, 'light')
     try {
       const lead = row(page, 'lead')
       const fold = lead.locator('.team-fold')
       await fold.waitFor()
       const before = await geometry(lead)
-      // Idle, the title runs to the fold: the actions keep no place of their own.
+      // The disclosure stays before the title. At rest the title runs to the end of the line.
       expect(before.title.right).toBe(before.line.right)
       await lead.locator('.session-title').hover({ position: { x: 8, y: 8 } })
       await expect.poll(() => lead.locator('.session-actions').evaluate(item => getComputedStyle(item).opacity)).toBe('1')
       expect(await geometry(lead)).toEqual(before)
-      // The action lies on the end cell; the fold before it stays in view and in reach.
+      // The team fold and all three shortcuts must be separate hit targets.
       const [actionsLeft, foldRight] = await Promise.all([
         lead.locator('.session-actions').evaluate(item => item.getBoundingClientRect().left),
         fold.evaluate(item => item.getBoundingClientRect().right),
       ])
       expect(foldRight).toBeLessThanOrEqual(actionsLeft)
-      expect(await reachable(lead)).toEqual(['team-fold', 'session-item-more'])
+      expect(await reachable(lead)).toEqual(['team-fold', 'session-item-pin', 'session-item-archive', 'session-item-more'])
+      await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).press('Home')
+      await lead.hover()
+      await expect.poll(() => lead.locator('.session-actions').evaluate(item => getComputedStyle(item).opacity)).toBe('1')
+      expect(
+        await lead.evaluate(item => {
+          const box = item.getBoundingClientRect()
+          return !!document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('.session-item-main')
+        }),
+      ).toBe(true)
+      await page.locator('#session-navigation').screenshot({ path: `${OUT}/team-narrow.png`, animations: 'disabled' })
     } finally {
       await page.context().close()
     }

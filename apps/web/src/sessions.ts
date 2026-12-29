@@ -15,7 +15,7 @@ import {
 import { runClock, runElapsed } from './conversation.ts'
 import { storageScope, type HostRef } from './core/apiHost.ts'
 import { parseTime } from './core/hostClock.ts'
-import { basename } from './format.ts'
+import { basename, isActive } from './format.ts'
 import { storageGet, storageSet, type SessionLayout, type SessionSort } from './preferences.ts'
 import { defineCopy, plural } from './core/i18n.ts'
 
@@ -126,7 +126,7 @@ export type RowStatus =
   | { kind: 'frozen' }
   | { kind: 'read' }
 
-const liveNow = (task: TaskSummary) => (task.status === 'running' || task.status === 'waiting-approval' ? task.live : undefined)
+const liveNow = (task: TaskSummary) => (isActive(task.status) ? task.live : undefined)
 
 /** Waits on the person for an approval, a question, or an unsupported request the run is stuck on. */
 export function waitsOnYou(task: TaskSummary): boolean {
@@ -154,12 +154,32 @@ export function boardCounts(
   return counts
 }
 
-export function rowStatus(task: TaskSummary, { unread = false, stopping = false, frozen = false } = {}): RowStatus {
-  const running = task.status === 'running' || task.status === 'waiting-approval'
-  if (running && frozen) return { kind: 'frozen' }
-  if (running && (stopping || liveNow(task)?.activity === 'cancelling')) return { kind: 'stopping' }
-  if (waitsOnYou(task)) return { kind: 'waiting' }
-  if (running) return { kind: 'running' }
+export type ApprovalHint = 'approval' | 'elevated' | 'plan'
+
+/** Only the first pending approval's category goes to each row. Leave its arguments and plan text out. */
+export function pendingApprovals(approvals: AppSnapshot['approvals']): ReadonlyMap<string, ApprovalHint> {
+  const index = new Map<string, ApprovalHint>()
+  for (const item of approvals) {
+    if (index.has(item.sessionId)) continue
+    const hint = item.risk === 'R2' && !item.advisory ? 'elevated' : item.plan || item.tool?.plan ? 'plan' : 'approval'
+    index.set(item.sessionId, hint)
+  }
+  return index
+}
+
+type ExecutionState = 'running' | 'waiting' | 'stopping'
+
+/** The same live classification drives the row, its folded parents and the running list. An approval can
+ * reach the client before a running summary changes. A confirmed settlement always wins over old facts. */
+export function executionState(task: TaskSummary, { stopping = false, approval = false } = {}): ExecutionState | undefined {
+  if (!isActive(task.status)) return undefined
+  if (stopping || task.live?.activity === 'cancelling') return 'stopping'
+  return waitKindOf(task, { approval }) ? 'waiting' : 'running'
+}
+
+export function rowStatus(task: TaskSummary, { unread = false, stopping = false, frozen = false, approval = false } = {}): RowStatus {
+  const execution = executionState(task, { stopping, approval })
+  if (execution) return { kind: frozen ? 'frozen' : execution }
   const outcome = task.status === 'idle' ? task.runOutcome : undefined
   if (task.status === 'failed' || outcome === 'failed') return { kind: 'failed' }
   const unknown = task.runEnd?.unknownResultCount ?? 0
@@ -171,7 +191,7 @@ export function rowStatus(task: TaskSummary, { unread = false, stopping = false,
 }
 
 /**
- * The one mark at a sidebar row's end: a ring while work runs, amber for what waits on the person (an approval, a
+ * The one mark before a sidebar session title: a ring while work runs, amber for what waits on the person (an approval, a
  * question, results nobody can vouch for), red for a failure, ink for an answer not yet read. Nothing at rest, after a
  * stop, or while the connection is down, where the row's words still say it.
  */
@@ -273,15 +293,11 @@ export const rowGateway = (task: Pick<TaskSummary, 'modelRoute'>): boolean =>
 /**
  * What a row in 需要你 waits on, from the summary alone. The list holds no request content.
  */
-export function waitWords(task: TaskSummary): string | undefined {
-  switch (waitKindOf(task)) {
-    case 'approval':
-      return COPY.approval
-    case 'question':
-      return COPY.questions(task.pendingQuestions ?? 1)
-    case 'unrecognized':
-      return COPY.unsupported
-  }
+export function waitWords(task: TaskSummary, approval = false): string | undefined {
+  const kind = waitKindOf(task, { approval })
+  if (kind === 'approval') return COPY.approval
+  if (kind === 'question') return COPY.questions(task.pendingQuestions ?? 1)
+  if (kind === 'unrecognized') return COPY.unsupported
   return undefined
 }
 
@@ -423,27 +439,31 @@ export function nestMembers(
 export const teamFoldKey = (leadId: string): string => `team:${leadId}`
 
 /**
- * A shelf's rows as the list shows them: the members under a session whose members are folded leave, and each session
- * with members says how many it has (`nestMembers` put them right under it). Nothing folded away: the same rows, the
- * same array, so a list that animates on a change of its rows sees none.
+ * A lead owns the members that nestMembers places immediately after it. Index them as the list is
+ * folded so collapsed summaries and the row count never have to search the shelf again.
  */
 export function foldMembers<T extends TaskSummary>(
   tasks: readonly T[],
   members: ReadonlySet<string> | undefined,
   folded: ReadonlySet<string>,
-): { tasks: readonly T[]; counts: ReadonlyMap<string, number> } {
-  const counts = new Map<string, number>()
-  if (!members?.size) return { tasks, counts }
+): { tasks: readonly T[]; byLead: ReadonlyMap<string, readonly T[]> } {
+  const byLead = new Map<string, T[]>()
+  if (!members?.size) return { tasks, byLead }
   let lead: string | undefined
+  let hidden = false
   const shown = tasks.filter(task => {
     if (!members.has(task.id)) {
       lead = task.id
+      hidden = folded.has(teamFoldKey(lead))
       return true
     }
-    if (lead !== undefined) counts.set(lead, (counts.get(lead) ?? 0) + 1)
-    return lead === undefined || !folded.has(teamFoldKey(lead))
+    if (!lead) return true
+    const group = byLead.get(lead)
+    if (group) group.push(task)
+    else byLead.set(lead, [task])
+    return !hidden
   })
-  return { tasks: shown.length === tasks.length ? tasks : shown, counts }
+  return { tasks: shown.length === tasks.length ? tasks : shown, byLead }
 }
 
 const trimPath = (path: string) => path.replace(/[\\/]+$/u, '') || path
@@ -585,6 +605,12 @@ export const SHELF_LIMIT = 5
 
 /** What a shelf shown whole is remembered under, beside the folded shelves (`shelvesKey`). */
 export const shelfMoreKey = (groupId: string): string => `more:${groupId}`
+
+/** Shared by the persisted fold state, the rendered tree and its layout measurements. */
+export const LOCAL_COMPUTER_SHELF = 'device:local'
+export const computerShelfKey = (hostId: string): string => `computer:${hostId}`
+export const remoteProjectKey = (hostId: string, projectId: string | null): string =>
+  `${computerShelfKey(hostId)}:project:${projectId ?? 'none'}`
 
 /** Each project, 无项目 and this computer's shelf list their first sessions; 需要你, 置顶 and the one merged list are whole. */
 export const cutsShelf = (groupId: string): boolean => groupId !== 'waiting' && groupId !== 'pinned' && groupId !== 'all'

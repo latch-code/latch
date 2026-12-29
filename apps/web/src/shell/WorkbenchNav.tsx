@@ -24,7 +24,7 @@ import { currentShell, shellComputers, type ComputersView } from '../core/shell.
 import { useHostRegistry } from '../core/hostRegistry.tsx'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import type { RailPlace } from './railLit.ts'
-import { indicatorTip, shellPlaces, shellRailLit, spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
+import { indicatorTip, shellPlaces, shellRailLit, useSpaceIndicators, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
 import { BrandMark } from '../components/ui.tsx'
 import { ComputerChip, SidebarComputerTrigger } from '../components/Computers.tsx'
 import { CONNECTION_WORDS, connectionTransport } from '../core/computers.ts'
@@ -67,8 +67,7 @@ export function TabletRail({ shell }: { shell: ShellState }) {
     shell.setLens(lens)
     drawer.show()
   }
-  // This rail shows the number only: what waits is already counted on its inbox.
-  const unread = spaceIndicator('agents', { waiting: shell.waits.agents, unread: shell.chatUnread.count, current: true })
+  const { code, agents: chats } = useSpaceIndicators(shell.waits, shell.chatUnread.count, 'inbox')
   const places = shellPlaces(shell)
   // One lit button here too, by the rail's rule; the open drawer covers the stage, so its list is what is on show.
   const at = drawer.open ? sidebarLens : shellRailLit(shell, places)
@@ -96,7 +95,9 @@ export function TabletRail({ shell }: { shell: ShellState }) {
         ref={sidebarToggle}
         tipSide="right"
         label={COPY.sessions}
-        tooltip={WORK_NAV.code}
+        tooltip={code ? indicatorTip(WORK_NAV.code, code) : WORK_NAV.code}
+        aria-description={code?.words}
+        badge={code && <SpaceMark indicator={code} />}
         icon={PanelLeftGlyph}
         aria-controls="session-navigation"
         aria-expanded={drawer.open && sidebarLens === 'code'}
@@ -108,7 +109,8 @@ export function TabletRail({ shell }: { shell: ShellState }) {
           tipSide="right"
           label={WORK_NAV.agents}
           icon={AgentsGlyph}
-          {...(unread ? { tooltip: indicatorTip(WORK_NAV.agents, unread), badge: <SpaceMark indicator={unread} /> } : {})}
+          aria-description={chats?.words}
+          {...(chats ? { tooltip: indicatorTip(WORK_NAV.agents, chats), badge: <SpaceMark indicator={chats} /> } : {})}
           aria-controls="session-navigation"
           aria-expanded={drawer.open && sidebarLens === 'agents'}
           data-lit={lit('agents')}

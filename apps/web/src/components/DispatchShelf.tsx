@@ -1,6 +1,6 @@
 import { memo, useContext, useState } from 'react'
 import { ListChecks } from 'lucide-react'
-import { ChevronRightGlyph, IconButton, MoreGlyph, Tooltip } from '@latch-code/ui'
+import { ChevronRightGlyph, Tooltip } from '@latch-code/ui'
 import type { AgentAvatar as Avatar, TaskSummary, WorkItemSummary } from '@latch-code/protocol'
 import { sessionAgent } from '../agents/model.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
@@ -8,15 +8,16 @@ import { GROUP_LABELS } from '../board/model.ts'
 import { taskHarness } from '../composerChoice.ts'
 import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
-import { rowStatus, unknownNote } from '../sessions.ts'
+import { rowStatus, unknownNote, type ApprovalHint } from '../sessions.ts'
 import { useSummaryShare } from '../shell/ProjectTransfer.tsx'
 import { MarkTile } from './BrandTile.tsx'
 import { dispatchRows, itemMark, useDispatchIndex, useStageItem, type DispatchRow } from './dispatched.ts'
-import { Menu, rowOf, type MenuSection } from './overlays.tsx'
+import type { MenuSection } from './overlays.tsx'
 import { LocalProject } from './ProjectPins.tsx'
 import { useProjectBranch } from './projectTree.ts'
 import { SESSION_LIST_COPY } from './sessionList.copy.ts'
-import { RowEnd, RowPeek, branchWords, sessionReason, statusLabel } from './SessionStatus.tsx'
+import { SessionRow } from './SessionRow.tsx'
+import { RowPeek, SessionLead, branchWords, sessionReason, statusLabel } from './SessionStatus.tsx'
 import { VisibleText, escapeHiddenCharacters } from './VisibleText.tsx'
 import '../styles/lazy/dispatch-shelf.css'
 
@@ -52,6 +53,8 @@ interface RowProps extends DispatchRow {
   avatar: Avatar | undefined
   mark: string | undefined
   offline: boolean
+  approval: ApprovalHint | undefined
+  stopping: boolean
   selected: boolean
   open: (project: string, id: string) => void
   menu: ListProps['menu']
@@ -59,7 +62,7 @@ interface RowProps extends DispatchRow {
   now: number | undefined
 }
 
-/** A dispatched task, drawn as a session's row is: who does it, its title, and its state in the cell at the end. */
+/** A dispatched task shares the session row's leading status. Its executor can take that place at rest. */
 const TaskRow = memo(function TaskRow({
   project,
   item,
@@ -69,6 +72,8 @@ const TaskRow = memo(function TaskRow({
   avatar,
   mark,
   offline,
+  approval,
+  stopping,
   selected,
   open,
   menu,
@@ -78,11 +83,17 @@ const TaskRow = memo(function TaskRow({
   const drag = useContext(ReferenceDrag)
   const share = useSummaryShare()
   const single = item.sessionIds.length === 1
-  const state = offline ? undefined : itemMark(item)
-  const status = rowStatus(task, { frozen: offline })
+  const status = rowStatus(task, { frozen: offline, stopping, approval: !!approval })
+  const state = offline ? undefined : itemMark(item, status)
   const title = escapeHiddenCharacters(item.title)
-  const said = offline ? COPY.offline : state === 'failed' ? statusLabel({ kind: 'failed' }, undefined) : GROUP_LABELS[item.board.group]
-  const reason = offline ? undefined : sessionReason(task, status)
+  const said = offline
+    ? COPY.offline
+    : state === 'failed'
+      ? statusLabel({ kind: 'failed' }, undefined)
+      : single && (status.kind === 'waiting' || status.kind === 'stopping')
+        ? statusLabel(status, task.live)
+        : GROUP_LABELS[item.board.group]
+  const reason = offline ? undefined : sessionReason(task, status, approval)
   const note = unknownNote(task, status)
   const branch = branchWords(task)
   const name = escapeHiddenCharacters(executor)
@@ -90,8 +101,16 @@ const TaskRow = memo(function TaskRow({
   const openTask = () => open(project, item.id)
   return (
     <li className="session-entry">
-      <div
-        className={`session-item ${selected ? 'is-selected' : ''} ${state === 'waiting' || state === 'failed' ? 'is-strong' : ''}`}
+      <SessionRow
+        title={title}
+        menu={() =>
+          single
+            ? [...menu(task, clearing), ...share(task)]
+            : [{ id: 'task', items: [{ id: 'open', label: COPY.open, icon: ListChecks, onSelect: openTask }] }]
+        }
+        archived={task.archived}
+        selected={selected}
+        strong={state === 'waiting' || state === 'failed'}
         data-stale={offline ? '' : undefined}>
         <Tooltip
           side="right"
@@ -99,6 +118,7 @@ const TaskRow = memo(function TaskRow({
           content={
             <RowPeek
               title={<VisibleText text={item.title} />}
+              icon={avatar ? <AgentAvatar size={18} avatar={avatar} still /> : <MarkTile size={14} mark={mark} bare />}
               before={[said, reason, note]}
               at={task.updatedAt}
               now={now}
@@ -109,6 +129,7 @@ const TaskRow = memo(function TaskRow({
             type="button"
             className="session-item-main"
             data-work-item={item.id}
+            data-dispatch-session={single ? task.id : undefined}
             aria-current={selected ? 'page' : undefined}
             onClick={openTask}
             draggable={single && !!drag && !offline}
@@ -116,9 +137,9 @@ const TaskRow = memo(function TaskRow({
               if (single && drag && !offline) drag.start(event, task)
               else event.preventDefault()
             }}
-            onDragEnd={drag?.end}>
+            onDragEnd={() => drag?.end()}>
             <span className="session-line">
-              {avatar ? <AgentAvatar size={18} avatar={avatar} still /> : <MarkTile size={16} mark={mark} bare />}
+              <SessionLead mark={state}>{avatar && <AgentAvatar size={18} avatar={avatar} still />}</SessionLead>
               <span className="session-title">
                 <VisibleText text={item.title} />
               </span>
@@ -132,30 +153,7 @@ const TaskRow = memo(function TaskRow({
             <span className="sr-only">{details.join('')}</span>
           </button>
         </Tooltip>
-        <RowEnd mark={state}>
-          <Menu
-            label={SESSION_LIST_COPY.actionsFor(title)}
-            placement="bottom-start"
-            context={rowOf('.session-item')}
-            frosted
-            sections={() =>
-              single
-                ? [...menu(task, clearing), ...share(task)]
-                : [{ id: 'task', items: [{ id: 'open', label: COPY.open, icon: ListChecks, onSelect: openTask }] }]
-            }
-            trigger={props => (
-              <IconButton
-                {...props}
-                className="session-item-more"
-                size="xs"
-                label={SESSION_LIST_COPY.moreFor(title)}
-                tooltip={SESSION_LIST_COPY.more}
-                icon={MoreGlyph}
-              />
-            )}
-          />
-        </RowEnd>
-      </div>
+      </SessionRow>
     </li>
   )
 })
@@ -202,6 +200,8 @@ function DispatchList({
         avatar={agent?.avatar}
         mark={harness.mark}
         offline={index.offline}
+        approval={item.sessionIds.length === 1 ? index.approvals.get(task.id) : undefined}
+        stopping={item.sessionIds.length === 1 && index.stopping.has(task.id)}
         selected={selected}
         open={open}
         menu={menu}

@@ -542,10 +542,10 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
     // Level 2: remote projects are collapsible shelves led by their fold, with nested Level-3 sessions.
     const projectNode = remoteSection.querySelector<HTMLElement>('[data-other-project="p1"]')!
     expect(projectNode.querySelector('.shelf-head svg')!.classList).toContain('shelf-chevron')
-    // Drawn as this Mac's rows: the Harness's icon, the state at the row's end, and both in words to a screen reader.
-    expect(projectNode.querySelector('.session-tail .row-end .state-mark[data-state="waiting"]')).toBeTruthy()
+    // Drawn as this Mac's rows: state before the title, no repeated brand, and the status in words for a screen reader.
+    expect(projectNode.querySelector('.session-lead .state-mark[data-state="waiting"]')).toBeTruthy()
     expect(projectNode.querySelector('.shelf-number')!.textContent).toBe('1')
-    expect(projectNode.querySelector('.session-line img')).toBeTruthy()
+    expect(projectNode.querySelector('.session-line img')).toBeNull()
     expect(projectNode.querySelector('[data-other-task="task-1"] .sr-only')!.textContent).toContain('需要你')
     act(() => projectNode.querySelector<HTMLButtonElement>('.other-project-toggle')!.click())
     expect(onFold).toHaveBeenLastCalledWith(`computer:${remoteId}:project:p1`)

@@ -4491,6 +4491,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let agentMentions: AgentMentions
     let sideQuestions: SideQuestions
     let notificationHub: HostNotificationHub | undefined
+    const movedSessions = new Set<string>()
     const harnessHub = await HarnessHub.open({
       withNextPrompt: (id, requestId, submit) => {
         const owner = sessionOwner(id)
@@ -4510,6 +4511,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       lifecycle: sessionLifecycle,
       onSessionActive: sessionId => {
         notificationHub?.noteRunStarted(sessionId)
+      },
+      onSessionPlacementChanged: sessionId => {
+        movedSessions.add(sessionId)
       },
       service: id => {
         const record = effectiveProvider(id)
@@ -20298,6 +20302,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     async function flushEvents(): Promise<void> {
       flushing = true
+      // A reader can fetch a snapshot between an archive and its undo in the same batch. Keep one
+      // scoped list invalidation even when the final row matches the last broadcast. Do this here so
+      // an older flush still reading that session cannot reinstate its previous observation.
+      for (const id of movedSessions) sessionObservations.forget(id)
+      movedSessions.clear()
       const global = pendingGlobal
       const privateOnly = pendingPrivate && !global
       const globalRevision = revision

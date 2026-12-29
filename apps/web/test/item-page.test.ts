@@ -133,7 +133,7 @@ describe('membership as the Host lists it', () => {
   it('puts 加入待办… or 移出待办 in the session menu, never both', () => {
     const actions: SessionActions = { rename: noop, pin: noop, export: noop }
     const ids = (extra: Partial<SessionActions>) =>
-      sessionMenuSections(task('s'), { ...actions, ...extra }, true).flatMap(section => section.items.map(entry => entry.label))
+      sessionMenuSections(task('s'), { ...actions, ...extra }, 'run').flatMap(section => section.items.map(entry => entry.label))
     expect(ids({ item: { join: noop } })).toContain('加入待办…')
     expect(ids({ item: { join: noop } })).not.toContain('移出待办')
     expect(ids({ item: { leave: noop } })).toContain('移出待办')

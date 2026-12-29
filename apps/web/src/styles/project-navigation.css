@@ -142,6 +142,7 @@
 }
 /* In the list a child row stands on the list's own lines: its 14px icon where a mark is, its words where the titles are. */
 .sidebar .project-child {
+  gap: var(--sp-6);
   min-height: var(--row-height);
   padding: 0 var(--sp-6) 0 calc(var(--row-inset) + var(--row-level));
 }
@@ -290,6 +291,13 @@
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
+.sidebar-computers {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  min-width: 0;
+}
 .sidebar-computer-choices {
   display: flex;
   align-items: center;
@@ -300,6 +308,7 @@
   padding: var(--sp-2) 0;
 }
 .sidebar-computer-choices button,
+.computer-scope,
 .phone-inbox {
   display: flex;
   align-items: center;
@@ -309,22 +318,34 @@
   cursor: pointer;
   font: inherit;
 }
-.sidebar-computer-choices button {
+.sidebar-computer-choices button,
+.computer-scope {
   flex: none;
   font-size: var(--fs-caption);
-  border-radius: var(--r-full);
+  border-radius: var(--r-6);
   color: var(--muted);
-  height: 26px;
-  padding: 0 var(--sp-8);
+  height: 32px;
+  padding: 0 var(--sp-6);
   gap: var(--sp-6);
   max-width: 76%;
 }
+.computer-scope {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--ink);
+}
+.computer-scope > .ui-icon {
+  flex: none;
+  color: var(--muted);
+}
+.computer-scope > span:first-child,
 .sidebar-computer-choices button > span:last-child {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
 }
+.computer-scope:is(:hover, [aria-expanded='true']),
 .sidebar-computer-choices button:hover {
   background: var(--hover);
 }
@@ -339,9 +360,6 @@
   border-radius: var(--r-full);
   background: var(--muted);
   flex: none;
-}
-.sidebar-host-dot[data-live] {
-  background: var(--green);
 }
 .phone-inbox {
   margin: var(--sp-6) var(--sp-12);
@@ -361,9 +379,10 @@
     overscroll-behavior: contain;
   }
 }
-@media (pointer: coarse) {
-  .sidebar-computer-choices button {
-    height: 40px;
+@media (pointer: coarse), (hover: none) {
+  .sidebar-computer-choices button,
+  .computer-scope {
+    height: 44px;
   }
 }
 
@@ -426,7 +445,8 @@
   margin-right: auto;
 }
 
-.sidebar-computer-choices > button:nth-child(3):last-child {
+/* Tooltip siblings must not affect which of the three choices can shrink. */
+.sidebar-computer-choices > button:nth-of-type(3):last-of-type {
   flex: 0 1 auto;
   min-width: 0;
 }
