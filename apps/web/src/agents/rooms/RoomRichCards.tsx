@@ -135,6 +135,7 @@ function sameDispatchMessages(
     if (
       left.id !== right.id
       || left.status !== right.status
+      || Boolean(left.text.trim()) !== Boolean(right.text.trim())
       || left.toolCount !== right.toolCount
       || left.liveActivity !== right.liveActivity
       || left.sideSessionId !== right.sideSessionId
@@ -350,6 +351,7 @@ export const RoomDispatchCard = memo(
               <li
                 key={message.id}
                 className="agent-room-dispatch-row"
+                data-room-message-id={message.text.trim() ? undefined : message.id}
                 data-remote={remote ? 'true' : undefined}
                 data-waiting={localWaiting || remote?.status === 'waiting-approval' ? 'true' : undefined}>
                 <div className="agent-room-dispatch-member">

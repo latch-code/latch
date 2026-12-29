@@ -145,7 +145,7 @@ export const EXCHANGE_COPY = defineCopy(
 )
 const C = EXCHANGE_COPY
 export type ExchangeOrigin =
-  | { kind: 'decision' | 'clarify'; question: AgentRoomMessage }
+  | { kind: 'decision' | 'clarify'; question: AgentRoomMessage; draft?: string }
   | { kind: 'discuss'; draft?: string }
   | ({ kind: 'share'; prompt?: string } & ReviewExcerpt)
 
@@ -202,7 +202,7 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
     const a = findAgent(shell.snapshot, id)
     return a?.available && !a.workComputer
   })
-  const [mode, selectMode] = useState<AgentRoomPlan['mode']>(
+  const [mode, selectMode] = useState<Exclude<AgentRoomPlan['mode'], 'answer'>>(
     deciding ? 'decision' : clarifying ? 'clarify' : available.length < 2 ? 'single' : room.autoRelay ? 'relay' : 'parallel',
   )
   const [chosen, select] = useState<string[]>(() => (clarifying && quoted?.author.kind === 'agent' ? [quoted.author.agentId] : []))
@@ -210,7 +210,11 @@ function Exchange({ shell, room, origin, close, onPosted, drafts, pending = true
   const [include, check] = useState(share && !!origin.text)
   const saved = 'question' in origin && drafts?.get(origin.question.id, origin.kind)
   const [message, write] = useState(
-    share ? (origin.prompt ?? C.defaultQuestion) : origin.kind === 'discuss' ? (origin.draft ?? '') : saved || '',
+    share
+      ? (origin.prompt ?? C.defaultQuestion)
+      : origin.kind === 'discuss'
+        ? (origin.draft ?? '')
+        : saved || ('draft' in origin ? origin.draft : '') || '',
   )
   const single = mode === 'single' || mode === 'clarify'
   const candidates = initial.memberIds.map(id => ({ id, agent: findAgent(shell.snapshot, id) }))

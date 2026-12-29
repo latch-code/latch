@@ -6,7 +6,6 @@ import {
   LADDER_MODE,
   isValidUserTokenBoundary,
   resolveMentionDispatchTargets,
-  requestsParallelRoomReplies,
   roomDefaultResponders,
   roomRepliesOf,
   unknownRoomAddress,
@@ -142,7 +141,7 @@ export const ROOM_COPY = defineCopy(
     composerNoMembers: '聊天室还没有成员，点右上角添加成员或 @ 提及 Agent…',
     composerTo: (name: string) => `发消息给 ${name}…`,
     composerAll: '发消息给所有成员…',
-    composerInterrupt: '发消息，# 引用代码会话…@ 正在回应的成员会打断它',
+    composerInterrupt: '发消息，@ 点名成员，# 引用代码会话…',
     send: '发送',
     interruptSend: '打断并发送',
     interruptTitle: '打断当前回应？',
@@ -151,17 +150,14 @@ export const ROOM_COPY = defineCopy(
     responderOne: (name: string) => `由 ${name} 回应`,
     mentionHint: '发消息，@ 点名请成员回应…',
     postOnly: '仅发到聊天室，没有成员会回应。@ 一位成员请它回应',
-    ordered: (names: string[]) => names.join(' → ') + ' · 按顺序各回应一次',
     busyRelay: '点名的成员还在回应。请等本轮结束，或只点名一位成员补充。',
     responderAll: '所有成员同时回应',
     responderParallel: (names: readonly string[]) => `${names.join('、')} 同时回应`,
+    addressed: (names: readonly string[]) => '发给 ' + names.join('、'),
     responderWaits: (names: readonly string[]) => `${names.join('、')} 正在回应，忙完后再回应这条消息`,
     remoteNoFiles: '其他电脑上的成员还收不到附件。请 @ 这台电脑上的成员，或移除附件。',
     ambiguousAddress: (name: string) => '有多位 @' + name + '。请从点名列表选择一位，或指定回应人。',
     unknownAddress: (name: string) => '找不到 @' + name + '。请选择成员，或移除点名。',
-    responderSequential: (first: string, rest: readonly string[]) => `${first} 先回应，写完后由它 @ ${rest.join('、')} 接手`,
-    responderSequentialPaused: (first: string, rest: readonly string[]) =>
-      `只有 ${first} 会回应：自动回应已暂停，它写完后不会交给 ${rest.join('、')}`,
     responderInterrupts: (names: readonly string[]) => `会打断 ${names.join('、')} 当前的回应，已写出的内容会保留`,
     steerInstead: '补充，不打断',
     speaking: (name: string) => `${name} 正在回应…`,
@@ -234,7 +230,7 @@ export const ROOM_COPY = defineCopy(
     filesGroup: '项目文件',
     emptyPrompt: (line: string) => `直接发消息：${line}`,
     emptyPick: '@ 一位成员就换它来回应。',
-    emptySeveral: '@ 多位成员会按顺序依次回应，写明「同时」或「各自」则一起回应。',
+    emptySeveral: '@ 多位成员时，他们会同时回应。',
     waitingRelay: (to: string, from: string) => `${to} 忙完后会接 ${from} 的接力`,
     waitingPost: (to: string) => `${to} 忙完后会回应你的消息`,
     mentionPick: '提及成员、文件或会话',
@@ -393,7 +389,7 @@ export const ROOM_COPY = defineCopy(
     composerNoMembers: 'No members in this room. Add one above or @mention an Agent…',
     composerTo: (name: string) => `Message ${name}…`,
     composerAll: 'Message all members…',
-    composerInterrupt: 'Message, # to link a session… @mentioning a member that is answering interrupts it',
+    composerInterrupt: 'Message, @ to mention a member, # to link a session…',
     send: 'Send',
     interruptSend: 'Interrupt and send',
     interruptTitle: 'Interrupt the current reply?',
@@ -402,17 +398,14 @@ export const ROOM_COPY = defineCopy(
     responderOne: (name: string) => `${name} will answer`,
     mentionHint: 'Post a message, @mention members to ask for a reply…',
     postOnly: 'Posted to the room only; no member will answer. @mention one to ask it',
-    ordered: (names: string[]) => names.join(' → ') + ' · one reply each, in order',
     busyRelay: 'A named member is still replying. Wait for the turn to finish, or mention just one member to add to it.',
     responderAll: 'All members will answer at the same time',
     responderParallel: (names: readonly string[]) => `${names.join(', ')} will answer at the same time`,
+    addressed: (names: readonly string[]) => 'Send to ' + names.join(', '),
     responderWaits: (names: readonly string[]) => `${names.join(', ')} is still answering and will take this up next`,
     remoteNoFiles: 'Members on other computers cannot receive attachments yet. @mention a member on this computer, or remove the files.',
     ambiguousAddress: (name: string) => 'More than one @' + name + ' matched. Pick a name from the list or choose responders.',
     unknownAddress: (name: string) => 'No match for @' + name + '. Select a member or remove the mention.',
-    responderSequential: (first: string, rest: readonly string[]) => `${first} answers first, then hands off to ${rest.join(', ')}`,
-    responderSequentialPaused: (first: string, rest: readonly string[]) =>
-      `Only ${first} will answer: auto-reply is paused, so nothing is handed to ${rest.join(', ')}`,
     responderInterrupts: (names: readonly string[]) => `Interrupts ${names.join(', ')}; what they have written so far is kept`,
     steerInstead: 'Add without interrupting',
     speaking: (name: string) => `${name} is responding…`,
@@ -485,7 +478,7 @@ export const ROOM_COPY = defineCopy(
     filesGroup: 'Project files',
     emptyPrompt: (line: string) => `Just send a message: ${line}`,
     emptyPick: '@mention a member to have it answer instead. ',
-    emptySeveral: 'Several @mentions answer in order, or at the same time if you say “simultaneously” or “each”.',
+    emptySeveral: 'Mention several members to get their replies at the same time.',
     waitingRelay: (to: string, from: string) => `${to} will take over from ${from} after its current reply`,
     waitingPost: (to: string) => `${to} will answer your message after its current reply`,
     mentionPick: 'Mention member, file, or session',
@@ -580,7 +573,12 @@ export function latestRoomRound(messages: readonly AgentRoomMessage[]) {
   const sources = messages.filter(
     m =>
       m.author.kind === 'person'
-      && (m.sessionRefs?.length || m.fileRefs?.length || m.attachments?.length || m.plan?.excerptOnly || m.plan?.mode === 'decision'),
+      && (m.sessionRefs?.length
+        || m.fileRefs?.length
+        || m.attachments?.length
+        || m.plan?.excerptOnly
+        || m.plan?.mode === 'decision'
+        || m.plan?.mode === 'answer'),
   )
   const taskSource =
     decision ?? replies.findLast(m => m.status === 'completed' && m.text.trim()) ?? (prompt?.text.trim() ? prompt : undefined)
@@ -1511,30 +1509,22 @@ export function roomRecipients(
   return { ...resolved, directs, pinned, unknown: unknownRoomAddress(text, selected) }
 }
 
-/**
- * Pin a text post that `@`s members to the audience shown at send time. Invitations, cross-computer handoffs and explicit
- * agent-led handoffs retain their original dispatch protocol. A plan never expands its audience.
- */
+/** Freeze the first delivery without prescribing later handoffs. Older Hosts can only pin a whole plan. */
 export function roomTextAddress(
-  text: string,
   recipients: ReturnType<typeof roomRecipients>,
   workspaceId: string | undefined,
   members: readonly Pick<AgentRoomMember, 'agentId'>[],
   agents: readonly Pick<CustomAgentSummary, 'id' | 'workComputer'>[],
-  paused: boolean,
+  directMentions: boolean,
   speakingLocalIds: string,
-): Pick<AgentRoomPost, 'plan'> | undefined {
-  const { mentions, ambiguous, unknown, directs, parallel, pinned } = recipients
-  if (!text.trim() || !mentions.length || ambiguous || unknown || directs.length || pinned) return undefined
+): Pick<AgentRoomPost, 'expectedMentions' | 'plan'> | undefined {
+  const { mentions, ambiguous, unknown, directs, pinned } = recipients
+  if (!mentions.length || ambiguous || unknown || directs.length || pinned) return undefined
   const audience = members.map(member => member.agentId)
-  const scope = { audience, workspaceId: workspaceId ?? null }
   if (!mentions.every(id => audience.includes(id) && agents.some(a => a.id === id && !a.workComputer))) return undefined
-  // A person who explicitly says “hand off to” asks the first speaker to decide how to involve the next one.
-  if (mentions.length > 1 && !parallel) return undefined
   if (mentions.length === 1 && speakingLocalIds.split(',').includes(mentions[0])) return undefined
-  const concurrent = mentions.length > 1 && requestsParallelRoomReplies(text)
-  const responders = paused && !concurrent ? mentions.slice(0, 1) : mentions
-  return { plan: { ...scope, mode: concurrent ? 'parallel' : responders.length === 1 ? 'single' : 'relay', responders } }
+  const preview = { audience, workspaceId: workspaceId ?? null, responders: mentions }
+  return directMentions ? { expectedMentions: preview } : { plan: { ...preview, mode: mentions.length === 1 ? 'single' : 'parallel' } }
 }
 
 function sessionMentionPriority(task: TaskSummary, preferWorkspaceId?: string): number {

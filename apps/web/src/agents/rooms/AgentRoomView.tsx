@@ -17,6 +17,7 @@ import { CornerUpLeft, FolderGit2, Laptop, Pause, Play, RefreshCw, Route, Rotate
 import {
   AGENT_ROOM_LIMITS,
   roomQuestions,
+  looksSecret,
   needsOwnWindow,
   type AgentRoomDetail,
   type AgentRoomMessage,
@@ -46,6 +47,7 @@ import {
   IconButton,
   InlineNotice,
   Modal,
+  Menu,
   MoreGlyph,
   motionAllowed,
   PanelRightGlyph,
@@ -57,6 +59,10 @@ import {
   useStreamingLayer,
 } from '@latch-code/ui'
 import { RoomExchange, EXCHANGE_COPY, type ExchangeOrigin } from '../collaboration/RoomExchange.tsx'
+import { roomAddress } from '../collaboration/roomAddress.ts'
+import { RecordRoomAnswer } from '../collaboration/RecordRoomAnswer.tsx'
+import { QUESTION_COPY, type ReplyMode, type QuestionReply } from './QuestionReply.tsx'
+import { RoomAnswerProgress, roomAnswerProgress, sameAnswerProgress, type AnswerProgress } from './RoomAnswerProgress.tsx'
 import { RoomWork } from '../collaboration/RoomWork.tsx'
 import { RoomRound, DecisionBar, RemainingQuestions } from '../collaboration/RoomRound.tsx'
 import { IgnoredQuestionMenu, useQuestionReminders } from '../collaboration/QuestionReminders.tsx'
@@ -67,6 +73,7 @@ import { isHostId } from '../../core/apiHost.ts'
 import { useRoomOpenedMark } from '../../core/attend.ts'
 import { useComputers } from '../../core/computers.ts'
 import { HostScope, useApi } from '../../core/hostScope.tsx'
+import { snapshotAuthority } from '../../core/useHarness.ts'
 import { currentLocale, useLocale, type Locale } from '../../core/i18n.ts'
 import { currentShell, shellComputers } from '../../core/shell.ts'
 import { useHeldWidth } from '../../core/useHeldWidth.ts'
@@ -670,6 +677,9 @@ interface MessageRowProps {
   avatar: CustomAgentSummary['avatar'] | 'unknown'
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
+  answerProgress: AnswerProgress | undefined
+  onRecord: ((message: AgentRoomMessage) => void) | undefined
+  onTakeBack: ((message: AgentRoomMessage) => void) | undefined
   anchored: boolean
   anchorSeq?: number
   grouped: boolean
@@ -857,6 +867,9 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && sameAvatar(a.avatar, b.avatar)
     && a.agents === b.agents
     && sameQuotedPreview(a.replyPreview, b.replyPreview)
+    && sameAnswerProgress(a.answerProgress, b.answerProgress)
+    && a.onRecord === b.onRecord
+    && a.onTakeBack === b.onTakeBack
     && a.anchored === b.anchored
     && a.anchorSeq === b.anchorSeq
     && a.grouped === b.grouped
@@ -994,6 +1007,9 @@ interface RoomPersonMessageProps {
   message: AgentRoomMessage
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
+  answerProgress: AnswerProgress | undefined
+  onRecord: ((message: AgentRoomMessage) => void) | undefined
+  onTakeBack: ((message: AgentRoomMessage) => void) | undefined
   anchored: boolean
   anchorSeq?: number
   grouped: boolean
@@ -1015,6 +1031,9 @@ const RoomPersonMessage = memo(
     message,
     agents,
     replyPreview,
+    answerProgress,
+    onRecord,
+    onTakeBack,
     anchored,
     anchorSeq,
     grouped,
@@ -1136,7 +1155,28 @@ const RoomPersonMessage = memo(
             {ROOM_COPY.sendingUnknownHint}
           </div>
         )}
+        {answerProgress && <RoomAnswerProgress progress={answerProgress} onJumpToMessage={onJumpToMessage} />}
+        {message.plan?.mode === 'decision' && (!message.status || message.status === 'completed') && (
+          <div className="agent-room-answer-progress">{EXCHANGE_COPY.saved}</div>
+        )}
         <div className="message-meta agent-room-person-meta">
+          {canWrite && (onRecord || onTakeBack) && (
+            <Menu
+              label={QUESTION_COPY.actions}
+              side="top"
+              align="end"
+              trigger={props => <IconButton {...props} icon={MoreGlyph} size="xs" label={QUESTION_COPY.actions} />}
+              sections={() => [
+                {
+                  id: 'answer',
+                  items: [
+                    ...(onRecord ? [{ id: 'record', label: QUESTION_COPY.record, onSelect: () => onRecord(message) }] : []),
+                    ...(onTakeBack ? [{ id: 'take-back', label: QUESTION_COPY.project, onSelect: () => onTakeBack(message) }] : []),
+                  ],
+                },
+              ]}
+            />
+          )}
           <time dateTime={message.at}>{shortClock(message.at)}</time>
           {message.text && canWrite && <TransferAction message={message} roomId={roomId} />}
           {message.text && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
@@ -1158,6 +1198,9 @@ const RoomPersonMessage = memo(
     && sameRoomMessage(a.message, b.message)
     && a.agents === b.agents
     && sameQuotedPreview(a.replyPreview, b.replyPreview)
+    && sameAnswerProgress(a.answerProgress, b.answerProgress)
+    && a.onRecord === b.onRecord
+    && a.onTakeBack === b.onTakeBack
     && a.anchored === b.anchored
     && a.anchorSeq === b.anchorSeq
     && a.grouped === b.grouped
@@ -1182,6 +1225,9 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   avatar,
   agents,
   replyPreview,
+  answerProgress,
+  onRecord,
+  onTakeBack,
   anchored,
   anchorSeq,
   grouped,
@@ -1264,6 +1310,9 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
         message={message}
         agents={agents}
         replyPreview={replyPreview}
+        answerProgress={answerProgress}
+        onRecord={onRecord}
+        onTakeBack={onTakeBack}
         anchored={anchored}
         {...(anchorSeq !== undefined ? { anchorSeq } : {})}
         grouped={grouped}
@@ -1623,6 +1672,7 @@ export function AgentRoomView({
   const [drawerTab, setDrawerTab] = useState<RoomDrawerMode>()
   const [exchange, setExchange] = useState<ExchangeOrigin>()
   const [workSource, setWorkSource] = useState<AgentRoomMessage>()
+  const [recordSource, setRecordSource] = useState<AgentRoomMessage>()
   const collaborationOn = shell.catalog?.features?.roomCollaboration === true
   const { reminders, feedback, selectedQuestion, chooseQuestion, compact } = useQuestionReminders(
     shell,
@@ -1671,7 +1721,21 @@ export function AgentRoomView({
 
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
-  const [replyTarget, setReplyTarget] = useState<AgentRoomMessage | null>(null)
+  const [quoteTarget, setReplyTarget] = useState<AgentRoomMessage | null>(null)
+  const [responding, selectResponse] = useState<{
+    question: AgentRoomMessage
+    mode: ReplyMode
+    authority: string
+    scope: string
+    audience: string[]
+    workspaceId: string | null
+  }>()
+  const replyTarget = responding?.question ?? quoteTarget
+  const quickReplies =
+    collaborationOn && shell.catalog?.features?.roomQuestionReplies === true && shell.catalog.features.collaborationReceipts === true
+  if (responding && (!active || !shell.access.scopes.has('run') || responding.authority !== snapshotAuthority(snapshot)))
+    selectResponse(undefined)
+  if (recordSource && (!active || !shell.access.scopes.has('run'))) setRecordSource(undefined)
   const [optimisticMsg, setOptimisticMsg] = useState<AgentRoomMessage | null>(null)
   const [optimisticBoundAgents, setOptimisticBoundAgents] = useState<CustomAgentSummary[]>([])
   const [stoppingRemoteIds, setStoppingRemoteIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -1912,6 +1976,36 @@ export function AgentRoomView({
     }
   }, [roomId])
 
+  const beginReply = useStableCallback((question: AgentRoomMessage, mode: ReplyMode, automatic = false) => {
+    const current = composerRef.current?.replyState()
+    if (
+      !quickReplies
+      || !detail
+      || !canWrite
+      || !current
+      || current.locked
+      || (automatic && (current.text.trim() || current.hasReferences || quoteTarget || responding))
+    )
+      return
+    if (!pendingDecisions.some(m => m.id === question.id && m.text === question.text)) return
+    if (responding && (responding.scope !== roomAddress(detail.room) || !snapshotRoom || responding.scope !== roomAddress(snapshotRoom))) {
+      shell.setToast({ text: QUESTION_COPY.unavailable, tone: 'error' })
+      closeDrawer()
+      return
+    }
+    if (responding && (responding.question.id !== question.id || responding.mode !== mode)) parkResponse(current.text)
+    selectResponse({
+      question,
+      mode,
+      authority: snapshotAuthority(snapshot),
+      scope: roomAddress(detail.room),
+      audience: detail.room.memberIds,
+      workspaceId: detail.room.workspaceId ?? null,
+    })
+    closeDrawer()
+    requestAnimationFrame(() => composerRef.current?.focus())
+  })
+
   const hasDetail = detail !== undefined
   const detailMatchesRoom = detail?.room.id === roomId
   const roomFocus = shell.route.entry === 'agents' && shell.route.roomId === roomId ? shell.route.roomFocus : undefined
@@ -1930,11 +2024,15 @@ export function AgentRoomView({
     const frame = requestAnimationFrame(() => {
       handledFocusSeqRef.current = seq
       // Returning via the inbox must also retarget the action buttons in a room kept mounted offstage.
-      if (focusedDecision?.id === messageId || focusedDecision?.earlier?.some(m => m.id === messageId)) chooseQuestion(messageId)
+      if (focusedDecision?.id === messageId || focusedDecision?.earlier?.some(m => m.id === messageId)) {
+        chooseQuestion(messageId)
+        const question = detail?.messages.find(m => m.id === messageId)
+        if (question) beginReply(question, 'answer', true)
+      }
       handleJumpToMessage(messageId)
     })
     return () => cancelAnimationFrame(frame)
-  }, [active, roomFocus, focusTargetReady, handleJumpToMessage, focusedDecision, chooseQuestion])
+  }, [active, roomFocus, focusTargetReady, handleJumpToMessage, focusedDecision, chooseQuestion, beginReply, detail?.messages])
 
   // Pre-paint anchoring ONLY for structural events: room entry/reactivation, loadOlder prepend, and immediate user send.
   useLayoutEffect(() => {
@@ -2130,6 +2228,10 @@ export function AgentRoomView({
   const waitingCount = attentionTasks.length + remoteWaitingCount
 
   const history = detail?.messages
+  const answerProgress = useMemo(
+    () => roomAnswerProgress(history ?? [], detail?.room.waiting, agentById),
+    [history, detail?.room.waiting, agentById],
+  )
   const hasOlder = detail?.hasOlder
   const hasDecisions = collaborationOn && !!detail?.room.decision
   const pendingDecisions = useMemo(
@@ -2656,7 +2758,21 @@ export function AgentRoomView({
     if (isRoomCodeReference(taskById.get(sessionId))) shell.leaving.choose(sessionId)
   })
 
+  const parkResponse = useStableCallback((text: string) => {
+    if (!responding || !detail || roomAddress(detail.room) !== responding.scope) return
+    const secret = looksSecret(text)
+    responseDrafts.save(responding.question.id, responding.mode, secret ? '' : text, true)
+    if (secret) shell.setToast({ text: EXCHANGE_COPY.dropped, tone: 'error' })
+  })
   const handleReply = useStableCallback((message: AgentRoomMessage) => {
+    const current = composerRef.current?.replyState()
+    if (current?.locked) return
+    if (quickReplies && pendingDecisions.some(m => m.id === message.id)) {
+      beginReply(message, 'answer')
+      return
+    }
+    if (responding) parkResponse(current?.text ?? '')
+    selectResponse(undefined)
     setReplyTarget(message)
     composerRef.current?.focus()
   })
@@ -2883,6 +2999,40 @@ export function AgentRoomView({
   const waitingQuestion =
     pendingDecisions.find(m => m.id === selectedQuestion) ?? pendingDecisions.find(m => m.id === currentRoom.decision?.id)
   const waitingAuthor = waitingQuestion?.author
+  const inlineReply: QuestionReply | undefined = responding && {
+    ...responding,
+    valid:
+      quickReplies
+      && !!snapshotRoom
+      && !snapshotRoom.archived
+      && !currentRoom.archived
+      && roomAddress(currentRoom) === responding.scope
+      && roomAddress(snapshotRoom) === responding.scope
+      && pendingDecisions.some(m => m.id === responding.question.id && m.text === responding.question.text),
+    draft: responseDrafts.get(responding.question.id, responding.mode) ?? '',
+    ledger: shell.collaborationPending,
+    recordDraft: !!responseDrafts.get(responding.question.id, 'decision'),
+    hasOrdinaryQuote: !!quoteTarget,
+    change(text, next) {
+      parkResponse(text)
+      const { question } = responding
+      if (next === 'answer' || next === 'clarify') {
+        selectResponse({ ...responding, mode: next })
+      } else if (next === 'record') {
+        openExchange({ kind: 'decision', question, ...(responding.mode === 'answer' && !looksSecret(text) ? { draft: text } : {}) })
+      } else {
+        selectResponse(undefined)
+        if (next === 'quote') setReplyTarget(question)
+        requestAnimationFrame(() => composerRef.current?.focus())
+      }
+    },
+    sent() {
+      responseDrafts.save(responding.question.id, responding.mode, '')
+      selectResponse(undefined)
+      jumpToLatest()
+      requestAnimationFrame(() => composerRef.current?.focus())
+    },
+  }
   const collaboration =
     drawerTab === 'round' && collaborationOn ? (
       <RoomRound
@@ -2892,6 +3042,7 @@ export function AgentRoomView({
         shell={shell}
         canWrite={canWrite}
         act={openExchange}
+        reply={quickReplies ? beginReply : undefined}
         waiting={pendingDecisions}
         question={waitingQuestion}
         chooseQuestion={chooseQuestion}
@@ -2930,6 +3081,7 @@ export function AgentRoomView({
     // A drawer that mounts during a resize would otherwise cover the already-open decision or return dialog.
     drawerOpen
     && !workSource
+    && !recordSource
     && !exchange && (
       <AgentRoomDrawer
         shell={shell}
@@ -3318,6 +3470,11 @@ export function AgentRoomView({
                           const isAnchored = anchoredMessage?.id === msg.id
                           const isSettledRow = idx < settledCutoff && !isUnsettledLocalRoomStatus(msg.status) && !isAnchored
                           const msgKey = roomMessageKey(msg)
+                          const answer =
+                            msg.author.kind === 'person'
+                            && (!msg.status || msg.status === 'completed')
+                            && msg.replyToId
+                            && (msg.plan?.mode === 'answer' || msg.plan?.mode === 'decision')
                           const rowNode = (
                             <AgentRoomMessageRow
                               key={msgKey}
@@ -3329,6 +3486,18 @@ export function AgentRoomView({
                               avatar={agentInfo?.avatar ?? 'unknown'}
                               agents={allRoomAgents}
                               replyPreview={quoted}
+                              answerProgress={answerProgress.get(msg.id)}
+                              onTakeBack={answer && catalog?.features?.workItems ? setWorkSource : undefined}
+                              onRecord={
+                                answer
+                                && quickReplies
+                                && catalog?.features?.projectLedger
+                                && currentRoom.workspaceId
+                                && currentRoom.workspaceId !== 'default'
+                                && msg.plan?.workspaceId === currentRoom.workspaceId
+                                  ? setRecordSource
+                                  : undefined
+                              }
                               anchored={isAnchored}
                               {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
                               grouped={grouped}
@@ -3389,7 +3558,14 @@ export function AgentRoomView({
                         })
                       )}
 
-                      {roomWaitingLines(currentRoom.waiting, id => nameOf(id)).map(line => (
+                      {[
+                        ...new Set(
+                          roomWaitingLines(
+                            currentRoom.waiting?.filter(w => !answerProgress.has(w.messageId)),
+                            id => nameOf(id),
+                          ),
+                        ),
+                      ].map(line => (
                         <p key={line} className="agent-room-waiting-note" role="status">
                           <VisibleText text={line} />
                         </p>
@@ -3435,7 +3611,7 @@ export function AgentRoomView({
                 />
               </div>
 
-              {canWrite && drawerTab !== 'round' && collaborationOn && currentRoom.decision && (
+              {canWrite && !responding && drawerTab !== 'round' && collaborationOn && currentRoom.decision && (
                 <div className="collab-decision-strip" ref={stripRef}>
                   {compact || !waitingQuestion ? (
                     <RemainingQuestions
@@ -3451,6 +3627,7 @@ export function AgentRoomView({
                       drafts={responseDrafts}
                       question={waitingQuestion}
                       act={openExchange}
+                      reply={quickReplies ? beginReply : undefined}
                       locate={handleLocateFile}
                       from={
                         waitingAuthor?.kind === 'agent'
@@ -3479,7 +3656,7 @@ export function AgentRoomView({
                   .map(s => s.agentId + ':' + s.messageId)
                   .toSorted()
                   .join(',')}
-                relayPaused={!currentRoom.autoRelay && (!currentRoom.pausedReason || shell.catalog?.features?.roomTextRouting === true)}
+                directMentions={shell.catalog?.features?.roomDirectMentions === true}
                 allRoomAgents={allRoomAgents}
                 directRemotes={directRemotes}
                 agentSnapshot={agentSnapshot}
@@ -3494,6 +3671,7 @@ export function AgentRoomView({
                 backdropClear={showBackdrop}
                 optimisticStatus={optimisticMsg?.status}
                 replyTarget={replyTarget}
+                questionReply={inlineReply}
                 replyBanner={replyBanner}
                 onClearReply={handleClearReply}
                 onOptimisticMessage={setOptimisticMsg}
@@ -3518,6 +3696,9 @@ export function AgentRoomView({
               panel
             ))}
 
+          {active && recordSource && shell.access.scopes.has('run') && (
+            <RecordRoomAnswer shell={shell} room={currentRoom} answer={recordSource} close={() => setRecordSource(undefined)} />
+          )}
           {active && workSource && shell.access.scopes.has('run') && (
             <RoomWork shell={shell} room={currentRoom} source={workSource} close={() => setWorkSource(undefined)} />
           )}
@@ -3532,6 +3713,7 @@ export function AgentRoomView({
               }
               close={() => setExchange(undefined)}
               onPosted={(msg, openingDraft) => {
+                if (exchange.kind === 'decision' && responding?.question.id === exchange.question.id) selectResponse(undefined)
                 if (exchange.kind === 'discuss' && exchange.draft) composerRef.current?.clearIfUnchanged(exchange.draft)
                 reload()
                 if (inlineDrawer) setDrawerTab('round')

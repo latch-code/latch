@@ -6,7 +6,7 @@ import { expect, it } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { promptValue } from './helpers/prompt.ts'
-import type { AgentRoomDetail, AppSnapshot, TaskDetail, CustomAgent, WorkspaceInfo } from '@latch-code/protocol'
+import type { AgentRoomDetail, AppSnapshot, TaskDetail, CustomAgent, ProjectLedgerView, WorkspaceInfo } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -188,6 +188,19 @@ const chooseResponders = async (page: Page) => {
   await button(page, '本轮协作').first().click()
   await button(page.locator('.collab-round'), '选择回应人').click()
 }
+async function openRecordOnly(page: Page, scope = page.locator('.collab-decision'), entry = '只记录决定') {
+  await button(scope, '更多操作').click()
+  await page.getByRole('menuitem', { name: entry, exact: true }).click()
+}
+
+async function focusedReply(page: Page) {
+  const input = page.locator('.agent-room-input-wrap [role="textbox"]')
+  await page.locator('.agent-room-reply-bar').waitFor()
+  await expect.poll(() => input.evaluate(el => document.activeElement === el)).toBe(true)
+  expect(await page.locator('.collab-dialog').count()).toBe(0)
+  return input
+}
+
 const selectRoom = async (page: Page) => {
   await showSidebarSpace(page, 'Agent 与聊天室')
   await page
@@ -240,9 +253,9 @@ it('pins responders in the room, keeps one decision through the inbox and follow
       await panel.locator('.collab-question').waitFor({ timeout: 10_000 })
       await themes(page, 'round', panel)
       const cue = panel.locator('.collab-cue')
-      await reachable(button(cue, '回复决定'))
+      await reachable(button(cue, '回复'))
       await reachable(button(cue, '先追问'))
-      expect(await cue.innerText()).toContain('决定对全室可见，不会启动任务。')
+      await reachable(button(cue, '更多操作'))
       const pending = await state()
       expect(pending.messages[0]?.plan?.responders).toEqual([alex.id, joe.id])
       expect(pending.room.decision?.count).toBe(1)
@@ -253,6 +266,9 @@ it('pins responders in the room, keeps one decision through the inbox and follow
       await themes(page, 'inbox', inbox)
       await button(inbox, '回到聊天室回复').click()
       await page.getByRole('heading', { name: title }).waitFor()
+      const input = await focusedReply(page)
+      expect(await page.locator('.agent-room-reply-bar').innerText()).toContain('小乔')
+      await button(page, '取消引用').click()
       for (const viewport of VISUAL_VIEWPORTS) {
         await page.setViewportSize(viewport)
         await settleShell(page)
@@ -276,7 +292,8 @@ it('pins responders in the room, keeps one decision through the inbox and follow
           )
           .toBe(true)
         await reachable(followUp)
-        await reachable(button(strip, '回复决定'))
+        await reachable(button(strip, '回复'), { touchTarget: true })
+        await reachable(button(strip, '更多操作'), { touchTarget: true })
         await reachable(button(strip, '忽略此问题'), { touchTarget: true })
         if (viewport.name === 'phone') {
           const targets = page.locator('.agent-room-timeline .agent-room-trace-row').last().locator('button')
@@ -302,33 +319,44 @@ it('pins responders in the room, keeps one decision through the inbox and follow
           await strip.waitFor()
         }
       }
-      await button(page, '先追问').first().click()
-      await dialog.getByRole('textbox').fill(clarification)
+      await button(panel, '先追问').click()
+      await focusedReply(page)
+      await page.keyboard.insertText(clarification)
+      await expect.poll(() => promptValue(input)).toBe(clarification)
+      const ask = button(page.locator('.agent-room-composer'), '发送')
       for (const viewport of VISUAL_VIEWPORTS) {
         await page.setViewportSize(viewport)
-        await themes(page, 'clarify', dialog)
-        await reachable(send)
+        await settleShell(page)
+        await page.locator('.agent-room-responder-line').filter({ hasText: '全室可见 · 向 小乔 追问' }).waitFor()
+        await themes(page, 'clarify', page.locator('.agent-room-composer-wrap'))
+        await reachable(ask)
       }
       await page.setViewportSize(desktop)
-      await send.click()
+      await ask.click()
       await page
         .locator('.agent-room-timeline')
         .getByText(/没有历史时建议/u)
         .first()
         .waitFor({ timeout: 10_000 })
-      expect((await state()).room.decision?.id).toBe(pending.room.decision?.id)
-      await button(page, '回复决定').first().click()
+      const afterClarification = await state()
+      expect(afterClarification.room.decision?.id).toBe(pending.room.decision?.id)
+      expect(afterClarification.messages.find(m => m.text === clarification)).toMatchObject({
+        replyToId: pending.room.decision!.id,
+        plan: { mode: 'clarify', responders: [joe.id] },
+      })
+      await openRecordOnly(page)
       await dialog.getByRole('textbox').fill(decision)
       for (const viewport of VISUAL_VIEWPORTS) {
         await page.setViewportSize(viewport)
         await themes(page, 'decide', dialog)
         await reachable(button(dialog, '只记录决定'))
+        await visibleTerms(button(dialog, '只记录决定'), '全室可见 · 不启动任务')
       }
       await page.setViewportSize(desktop)
       await button(dialog, '只记录决定').click()
       await dialog.waitFor({ state: 'hidden' })
       await expect.poll(async () => (await state()).room.decision).toBeUndefined()
-      await button(page, '回复决定').first().waitFor({ state: 'hidden' })
+      await page.locator('.collab-decision').waitFor({ state: 'hidden' })
       await themes(page, 'recorded')
       const completed = await state()
       expect(completed.messages.at(-1)?.text).toBe(decision)
@@ -359,6 +387,239 @@ it('pins responders in the room, keeps one decision through the inbox and follow
       await capture(page, 'last-room').catch(() => {})
       throw error
     }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('answers a quoted question in place and follows the asker and the next member after a reload', async () => {
+  const host = await startTestHost({ demo: false, hostName: '演示 Mac' })
+  const browser = await chromium.launch(browserLaunchOptions())
+  const releaseJoe = join(host.root, 'release-joe')
+  const releaseAlex = join(host.root, 'release-alex')
+  await mkdir(output, { recursive: true })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const { state, alex, joe, workspace } = await fixture(host, owner)
+    const question = '@你 上一条会话已被移除时，继续找可用的会话，还是回到项目？'
+    await writeFile(
+      join(host.root, 'verify-answers.json'),
+      JSON.stringify([question, { text: '我会跳过已移除的记录。@Alex 请复核空历史时的行为。', until: releaseJoe }]),
+    )
+    const result = '已核对。没有历史记录时，返回项目首页。'
+    await writeFile(join(host.root, 'implement-answers.json'), JSON.stringify([{ text: result, until: releaseAlex }]))
+    const context = await browser.newContext({ viewport: desktop, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    await prepare(page, host, owner)
+    try {
+      await selectRoom(page)
+      const composer = page.locator('.agent-room-composer-wrap')
+      const input = composer.locator('.agent-room-input-wrap [role="textbox"]')
+      const send = button(composer, '发送')
+      await input.click()
+      await page.keyboard.insertText('@小乔 请核对从待办返回会话的规则。')
+      await send.click()
+      const strip = page.locator('.collab-decision-strip')
+      await button(strip, '回复').waitFor({ timeout: 10000 })
+      const before = await state()
+      expect(before.room.replies).toEqual({ mode: 'one', agentId: alex.id })
+      const questionId = before.room.decision!.id
+      const original = page.locator('[data-room-message-id="' + questionId + '"]')
+      await original.hover()
+      await button(original, '引用').click()
+      await focusedReply(page)
+      expect(await composer.locator('.agent-room-reply-bar').innerText()).toContain('小乔')
+      await page.keyboard.insertText(decision)
+      await expect.poll(() => promptValue(input)).toBe(decision)
+      for (const viewport of VISUAL_VIEWPORTS) {
+        await page.setViewportSize(viewport)
+        await settleShell(page)
+        await composer.locator('.agent-room-responder-line').filter({ hasText: '全室可见 · 由 小乔 继续' }).waitFor()
+        await reachable(send)
+        await themes(page, 'answer-input', composer)
+      }
+
+      await input.press('Enter')
+      const progress = page.locator('.agent-room-answer-progress')
+      await expect.poll(() => progress.innerText(), { timeout: 10000 }).toMatch(/小乔\s*正在处理/u)
+      await strip.waitFor({ state: 'hidden' })
+      const active = await state()
+      expect(active.room.decision).toBeUndefined()
+      const answers = active.messages.filter(m => m.replyToId === questionId)
+      expect(answers).toHaveLength(1)
+      expect(answers[0]).toMatchObject({ text: decision, plan: { mode: 'answer', responders: [joe.id] } })
+      const started = active.messages.filter(m => m.triggerMessageId === answers[0]!.id)
+      expect(started).toMatchObject([{ author: { agentId: joe.id }, status: 'running' }])
+      for (const viewport of VISUAL_VIEWPORTS) {
+        await page.setViewportSize(viewport)
+        await settleShell(page)
+        await reachable(progress.getByRole('button').first(), { touchTarget: true })
+        await themes(page, 'answer-progress', progress)
+      }
+
+      await writeFile(releaseJoe, '')
+      await expect.poll(() => progress.innerText(), { timeout: 10000 }).toMatch(/小乔\s*已回复[\s\S]*Alex\s*正在处理/u)
+      await themes(page, 'answer-handoff', progress)
+      await writeFile(releaseAlex, '')
+      await page.locator('.agent-room-timeline').getByText(result, { exact: true }).first().waitFor({ timeout: 10000 })
+      await page.reload()
+      await connected(page)
+      await selectRoom(page)
+      await expect.poll(() => progress.innerText()).toMatch(/小乔\s*已回复[\s\S]*Alex\s*已回复/u)
+      const completed = await state()
+      const relayed = completed.messages.filter(m => m.triggerMessageId === started[0]!.id)
+      expect(relayed).toMatchObject([{ author: { agentId: alex.id }, status: 'completed', text: result }])
+      await progress.getByRole('button', { name: /Alex/u }).click()
+      const anchored = page.locator('[data-room-message-id="' + relayed[0]!.id + '"]')
+      await expect.poll(() => anchored.getAttribute('data-anchored')).toBeTruthy()
+
+      // Recording is a separate choice. Copy the human answer, not the latest Agent reply, and start no new turn.
+      const decisions = async () => (await owner.json<ProjectLedgerView>('workspaces/' + workspace.id + '/ledger')).decisions
+      expect(await decisions()).toEqual([])
+      const posted = page.locator('[data-room-message-id="' + answers[0]!.id + '"]')
+      await posted.hover()
+      await button(posted, '答复操作').click()
+      await page.getByRole('menuitem', { name: '记入项目决定', exact: true }).click()
+      const record = page.getByRole('dialog', { name: '记入项目决定' })
+      await record.getByText(decision, { exact: true }).waitFor()
+      await themes(page, 'answer-record', record)
+      await button(record, '确认记入').click()
+      await button(page.getByRole('dialog', { name: '已记入项目决定' }), '在项目中查看').waitFor()
+      await expect.poll(decisions).toMatchObject([{ choice: decision, source: { roomId: completed.room.id, messageId: answers[0]!.id } }])
+      expect((await state()).messages).toEqual(completed.messages)
+    } catch (error) {
+      await capture(page, 'last-answer').catch(() => {})
+      throw error
+    }
+  } finally {
+    await Promise.all([writeFile(releaseJoe, ''), writeFile(releaseAlex, '')])
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('keeps a separate draft when quoting without answering and retains the quote after a refused post', async () => {
+  const host = await startTestHost({ demo: false, hostName: '演示 Mac' })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const { state, room } = await fixture(host, owner)
+    const context = await browser.newContext({ viewport: desktop, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    await prepare(page, host, owner)
+    await selectRoom(page)
+    const path = 'agent-rooms/' + room.room.id + '/messages'
+    await owner.json(path, { method: 'POST', body: { requestId: randomUUID(), text: '@小乔 请核对返回时的边界条件。' } })
+    const strip = page.locator('.collab-decision-strip')
+    await button(strip, '回复').waitFor({ timeout: 10000 })
+    const id = (await state()).room.decision!.id
+    const composer = page.locator('.agent-room-composer-wrap')
+    const input = composer.locator('.agent-room-input-wrap [role="textbox"]')
+    const draft = '@Alex 另一件事'
+    await input.click()
+    await page.keyboard.insertText(draft)
+    await button(strip, '回复').click()
+    await focusedReply(page)
+    const text = '只引用这段作为讨论背景。'
+    await page.keyboard.insertText(text)
+    const quote = async () => {
+      await button(composer, '更多操作').click()
+      await page.getByRole('menuitem', { name: '仅引用，不回答问题', exact: true }).click()
+    }
+    await quote()
+    await page
+      .getByText(/已有普通草稿或引用/u)
+      .first()
+      .waitFor()
+    expect(await promptValue(input)).toBe(text)
+    await button(composer, '取消引用').click()
+    await expect.poll(() => promptValue(input)).toBe(draft)
+    await input.click()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.press('Backspace')
+    await button(strip, '继续回复').click()
+    await focusedReply(page)
+    await expect.poll(() => promptValue(input)).toBe(text)
+    await quote()
+    await strip.waitFor()
+    await expect.poll(() => promptValue(input)).toBe(text)
+    const posts: unknown[] = []
+    await page.route('**/link/api/' + path, async route => {
+      posts.push(route.request().postDataJSON())
+      if (posts.length > 1) return route.continue()
+      return route.fulfill({ status: 409, json: { error: 'room-responder-changed', message: '请重新核对。' } })
+    })
+    await button(composer, '发送').click()
+    await expect.poll(() => posts.length).toBe(1)
+    await expect.poll(() => promptValue(input)).toBe(text)
+    expect(await composer.locator('.agent-room-reply-bar').innerText()).toContain('小乔')
+    await button(composer, '发送').click()
+    await composer.locator('.agent-room-reply-bar').waitFor({ state: 'hidden' })
+    expect(posts).toHaveLength(2)
+    for (const post of posts) {
+      expect(post).toMatchObject({ replyToId: id, text })
+      expect(post).not.toHaveProperty('plan')
+    }
+    expect((await state()).room.decision?.id).toBe(id)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('rechecks an answer after losing its receipt without starting the explicitly named member twice', async () => {
+  const host = await startTestHost({ demo: false, hostName: '演示 Mac' })
+  const browser = await chromium.launch(browserLaunchOptions())
+  await mkdir(output, { recursive: true })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const { state, alex, room } = await fixture(host, owner)
+    const context = await browser.newContext({ viewport: desktop, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    await prepare(page, host, owner)
+    await selectRoom(page)
+    const path = 'agent-rooms/' + room.room.id + '/messages'
+    await owner.json(path, { method: 'POST', body: { requestId: randomUUID(), text: '@小乔 请核对返回时的边界条件。' } })
+    const reply = button(page.locator('.collab-decision-strip'), '回复')
+    await reply.waitFor({ timeout: 10000 })
+    const questionId = (await state()).room.decision!.id
+    await reply.press('Enter')
+    const input = await focusedReply(page)
+    const answer = '@Alex 请按这个方案继续。' + decision
+    await page.keyboard.insertText(answer)
+    await expect.poll(() => promptValue(input)).toBe(answer)
+    await page.locator('.agent-room-responder-line').filter({ hasText: '全室可见 · 由 Alex 继续' }).waitFor()
+    const posts: unknown[] = []
+    await page.route('**/link/api/' + path, async route => {
+      posts.push(route.request().postDataJSON())
+      if (posts.length > 1) return route.continue()
+      // Drop the response only after the Host has committed the answer and started Alex.
+      expect((await route.fetch()).status()).toBe(201)
+      return route.abort('failed')
+    })
+    await button(page.locator('.agent-room-composer'), '发送').click()
+    const retry = button(page, '核对原请求')
+    await retry.waitFor()
+    expect(posts).toHaveLength(1)
+    const requestId = checkedRequestId(posts[0])
+    expect(posts[0]).toMatchObject({ replyToId: questionId, text: answer, plan: { mode: 'answer', responders: [alex.id] } })
+    expect((await state()).room.decision).toBeUndefined()
+    await themes(page, 'answer-unknown')
+    await retry.click()
+    await retry.waitFor({ state: 'hidden' })
+    expect(posts).toHaveLength(2)
+    expect(posts[1]).toEqual(posts[0])
+    await expect.poll(() => page.locator('.agent-room-answer-progress').innerText(), { timeout: 10000 }).toMatch(/Alex\s*已回复/u)
+    const { messages } = await state()
+    const answers = messages.filter(m => m.replyToId === questionId)
+    expect(answers).toMatchObject([{ requestId, text: answer }])
+    expect(messages.filter(m => m.triggerMessageId === answers[0]!.id)).toMatchObject([
+      { author: { agentId: alex.id }, status: 'completed' },
+    ])
   } finally {
     await browser.close()
     await host.close()
@@ -765,7 +1026,7 @@ it('previews the exact chat source, follows a frozen task, receives its new resu
       expect(person.text).not.toContain(answer)
       expect(person.text).not.toContain(sessionId)
       expect(person.sessionRefs?.length ?? 0).toBe(0)
-      await button(page, '回复决定').first().click()
+      await openRecordOnly(page)
       await follow.getByRole('textbox').fill(decision)
       await button(follow, '只记录决定').click()
       await button(page, '带回项目').click()
@@ -836,7 +1097,7 @@ it.each(['direct', 'stale', 'retry', 'search', 'keyboard'] as const)(
           await route.fetch()
           return route.abort('failed')
         })
-        await button(page, '回复决定').first().click()
+        await openRecordOnly(page)
         await dialog.getByRole('textbox', { name: '你的决定' }).fill(decision)
         const choices = dialog.getByRole('radiogroup', { name: '记录决定后' })
         await choices.getByRole('radio', { name: '留在聊天室', checked: true }).waitFor()
@@ -1777,8 +2038,14 @@ it('dismisses a question without posting, recovers its receipt and keeps older q
       await ask('核对筛选条件', secondQuestion)
       const both = await state()
       expect(both.room.decision?.count).toBe(2)
-      // A room is one thing that waits, however many questions it holds.
+      // Needs You counts the room once. Its row reports the two outstanding questions.
       await badge.waitFor()
+      await inbox.click()
+      await page.locator('.inbox-list').getByText('成员需要你确认 · 2', { exact: true }).waitFor()
+      expect(await page.locator('.inbox-list > button').count()).toBe(1)
+      await button(page, '返回工作台').click()
+      await selectRoom(page)
+      await ignore.waitFor()
       // Keyboard activation must not leave the same close button targeting the next question.
       await button(page, '本轮协作').first().click()
       await button(panel, '忽略此问题').press('Enter')
@@ -1813,27 +2080,28 @@ it('dismisses a question without posting, recovers its receipt and keeps older q
         await expect.poll(() => compact.evaluate(el => el === document.activeElement)).toBe(true)
       }
       await ask('核对阅读位置', newQuestion)
-      await button(strip, '回复决定').click()
+      await openRecordOnly(page, strip)
       const dialog = page.locator('.collab-dialog')
       await dialog.locator('blockquote').filter({ hasText: newQuestion }).waitFor()
       await button(dialog, '取消').click()
       expect((await state()).room.decision?.count).toBe(2)
       await button(page, '已忽略的问题，更多操作').click()
       await page.getByRole('menuitem', { name: '恢复提醒' }).click()
-      await button(strip, '回复决定').click()
+      await openRecordOnly(page, strip)
       await dialog.locator('blockquote').filter({ hasText: secondQuestion }).waitFor()
       expect((await state()).room.decision?.count).toBe(3)
       await button(dialog, '取消').click()
       await inbox.click()
+      await page.locator('.inbox-list').getByText('成员需要你确认 · 3', { exact: true }).waitFor()
       await button(page, '回到聊天室回复').click()
-      await button(strip, '回复决定').click()
-      await dialog.locator('blockquote').filter({ hasText: newQuestion }).waitFor()
-      await button(dialog, '取消').click()
+      await focusedReply(page)
+      expect(await page.locator('.agent-room-reply-bar').innerText()).toContain('需要记住上次的阅读位置吗？')
+      await button(page, '取消引用').click()
       await page.setViewportSize({ width: 320, height: 680 })
       await changeLanguage(page, 'en')
       await settleShell(page)
       await reachable(button(strip, 'Ignore this question'), { touchTarget: true })
-      await reachable(button(strip, 'Reply with a decision'), { touchTarget: true })
+      await reachable(button(strip, 'Reply'), { touchTarget: true })
       await themes(page, 'question-en', strip)
     } catch (error) {
       await capture(page, 'last-ignored-question').catch(() => {})
@@ -1951,12 +2219,13 @@ it('keeps two parallel questions distinct, rejects a mismatched receipt and rech
       await themes(page, 'two-questions', panel)
       await button(page, '本轮协作').first().click()
       await panel.waitFor({ state: 'hidden' })
-      await button(page.locator('.collab-decision-strip'), '回复决定').click()
-      await dialog.locator('blockquote').filter({ hasText: earlier.text }).waitFor()
-      await button(dialog, '取消').click()
+      await button(page.locator('.collab-decision-strip'), '回复').click()
+      await focusedReply(page)
+      expect(await page.locator('.agent-room-reply-bar').innerText()).toContain(earlier.text.replace(/^@你 /u, ''))
+      await button(page, '取消引用').click()
       await button(page, '本轮协作').first().click()
       await panel.waitFor()
-      await button(panel, '回复决定').click()
+      await openRecordOnly(page, panel)
       await dialog.locator('blockquote').filter({ hasText: earlier.text }).waitFor()
       const parked = '只用于第二个问题的答复'
       const message = dialog.getByRole('textbox')
@@ -1966,14 +2235,16 @@ it('keeps two parallel questions distinct, rejects a mismatched receipt and rech
       await dialog.waitFor({ state: 'hidden' })
       expect((await state()).messages).toEqual(before.messages)
       await cycle.click()
-      await button(panel, '回复决定').click()
+      await openRecordOnly(page, panel)
       await expect.poll(() => message.inputValue()).toBe('')
       await button(dialog, '取消').click()
       await cycle.click()
       await button(panel, '先追问').click()
-      await expect.poll(() => message.inputValue()).toBe('')
-      await button(dialog, '取消').click()
-      await button(panel, '继续写决定').click()
+      const ask = await focusedReply(page)
+      await expect.poll(() => promptValue(ask)).toBe('')
+      await button(page, '取消引用').click()
+      await button(page, '本轮协作').first().click()
+      await openRecordOnly(page, panel, '继续写决定')
       await expect.poll(() => message.inputValue()).toBe(parked)
       await themes(page, 'resume-decision', dialog)
       await message.fill('')
@@ -1982,7 +2253,7 @@ it('keeps two parallel questions distinct, rejects a mismatched receipt and rech
       await button(dialog, '取消').click()
       await expect.poll(() => panel.locator('.collab-question').textContent()).toContain(earlier.text)
       await themes(page, 'two-questions', panel)
-      await button(panel, '回复决定').click()
+      await openRecordOnly(page, panel)
       await dialog.locator('blockquote').filter({ hasText: earlier.text }).waitFor()
       await page.setViewportSize(desktop)
       await dialog.getByRole('textbox').fill(earlier.text === second ? '保留筛选条件。' : decision)
@@ -2010,7 +2281,7 @@ it('keeps two parallel questions distinct, rejects a mismatched receipt and rech
       expect(after.room.decision).toMatchObject({ count: 1, id: before.room.decision!.id })
       expect(after.room.decision?.earlier).toBeUndefined()
       await expect.poll(() => cycle.count()).toBe(0)
-      await button(panel, '回复决定').click()
+      await openRecordOnly(page, panel)
       await dialog.getByRole('textbox').fill('仅给原来的两位成员。')
       const observer = await owner.json<CustomAgent>('custom-agents', {
         method: 'POST',

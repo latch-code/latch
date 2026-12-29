@@ -215,6 +215,53 @@ describe('agent-rooms helpers and persistence', () => {
     expect(() => checkReviewedRetry({ ...room, workspaceId: 'other' }, 'failed', 'a', local)).toThrow()
   })
 
+  it('binds answer handoffs and failed retries to the reviewed audience and the original excerpt', () => {
+    const scope = { audience: ['a', 'b', 'remote'], workspaceId: null, responders: ['a'] }
+    const prompt: AgentRoomMessage = {
+      id: 'excerpt',
+      at: '',
+      text: '摘录',
+      author: { kind: 'person', deviceId: 'd' },
+      plan: { ...scope, mode: 'single', excerptOnly: true },
+    }
+    const question: AgentRoomMessage = {
+      id: 'question',
+      at: '',
+      text: '@你 继续吗？',
+      author: { kind: 'agent', agentId: 'a', harnessId: 'h', sessionId: 's' },
+      triggerMessageId: prompt.id,
+      status: 'completed',
+      asksPerson: true,
+    }
+    const answer: AgentRoomMessage = { ...prompt, id: 'answer', text: '继续。', plan: { ...scope, mode: 'answer' }, replyToId: question.id }
+    const { asksPerson: _ask, ...statement } = question
+    const first: AgentRoomMessage = { ...statement, id: 'first', text: '转给同伴', triggerMessageId: answer.id }
+    const room = { autoRelay: true, members: scope.audience.map(agentId => ({ agentId })), messages: [prompt, question, answer, first] }
+    const local = (id: string) => id !== 'remote'
+    expect(reviewedRoomTargets(room, 'first', ['a', 'b', 'remote', 'other'], local)).toEqual(['b'])
+    expect(reviewedRoomTargets({ ...room, workspaceId: 'new' }, 'first', ['b'], local)).toEqual([])
+    expect(roomTurnScope(room.messages, first.id)).toMatchObject({ excerptOnly: true })
+    room.messages.push({
+      ...first,
+      id: 'failed',
+      author: { kind: 'agent', agentId: 'b', harnessId: 'h', sessionId: 'other' },
+      triggerMessageId: first.id,
+      status: 'failed',
+    })
+    expect(() => checkReviewedRetry(room, 'failed', 'b', local)).not.toThrow()
+    expect(() => checkReviewedRetry(room, 'failed', 'a', local)).toThrow()
+    expect(roomTurnScope(room.messages, 'failed')).toMatchObject({ excerptOnly: true })
+    const ordinary: AgentRoomMessage = { id: 'plain', at: '', text: '先讨论', author: prompt.author }
+    const prior = { ...first, id: 'previous', triggerMessageId: ordinary.id, status: 'failed' as const }
+    const earlier = { ...room, messages: [ordinary, prior] }
+    expect(() => checkReviewedRetry(earlier, prior.id, 'a', local)).not.toThrow()
+    expect(() => checkReviewedRetry(earlier, undefined, 'b', local)).not.toThrow()
+    const current = { ...room, messages: [...earlier.messages, ...room.messages] }
+    expect(() => checkReviewedRetry(current, ordinary.id, 'b', local)).toThrow()
+    expect(() => checkReviewedRetry(current, prior.id, 'b', local)).toThrow()
+    expect(() => checkReviewedRetry(current, undefined, 'b', local)).toThrow()
+  })
+
   it('classifies structured room letters accurately', () => {
     expect(classifyRoomLetter('请问这里要不要保留旧接口？', [])).toBe('question')
     expect(classifyRoomLetter('审查发现两处边界问题需要修改。', [])).toBe('review')
@@ -438,43 +485,44 @@ describe('agent-rooms helpers and persistence', () => {
     await expect(restored.readUi(id, second)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('distinguishes parallel multi-@mentions from sequential handoff pipelines', () => {
+  it.each([
+    '@小满 @老周 各自给一份实现建议',
+    '@小满 负责前端，@老周 负责后端单测',
+    '@小满 请给出改造方案并交给 @老周 复核',
+    '@小满 先修复边界，完成后 @老周 验收',
+    '@小满 看 3 月之后的数据，@老周 看之前的',
+    '@小满 strengthen the tests, @老周 write docs',
+    '@小满 写完之后 @老周 来审',
+    '@小满 fix it, then @老周 review',
+    '@小满 @老周 评审，最后 @小满 汇总',
+  ])('addresses every named member once regardless of the requested work order: %s', text => {
     const candidates = [
       { id: 'agt_1', name: '小满' },
       { id: 'agt_2', name: '老周' },
     ]
-    expect(resolveMentionDispatchTargets('@小满 @老周 各自给一份实现建议', candidates)).toEqual({
+    expect(resolveMentionDispatchTargets(text, candidates)).toEqual({
       mentions: ['agt_1', 'agt_2'],
       targets: ['agt_1', 'agt_2'],
       parallel: true,
-    })
-    expect(resolveMentionDispatchTargets('@小满 负责前端，@老周 负责后端单测', candidates)).toEqual({
-      mentions: ['agt_1', 'agt_2'],
-      targets: ['agt_1', 'agt_2'],
-      parallel: true,
-    })
-    expect(resolveMentionDispatchTargets('@小满 请给出改造方案并交给 @老周 复核', candidates)).toEqual({
-      mentions: ['agt_1', 'agt_2'],
-      targets: ['agt_1'],
-      parallel: false,
-    })
-    expect(resolveMentionDispatchTargets('@小满 先修复边界，完成后 @老周 验收', candidates)).toEqual({
-      mentions: ['agt_1', 'agt_2'],
-      targets: ['agt_1'],
-      parallel: false,
     })
   })
 
-  it('does not read time ranges or word fragments as a sequential hand-off', () => {
+  it('resolves all three reviewers in mention order and ignores repeated or code-quoted addresses', () => {
     const candidates = [
-      { id: 'agt_1', name: '小满' },
-      { id: 'agt_2', name: '老周' },
+      { id: 'architect', name: '专业架构师' },
+      { id: 'review', name: '专业 Reviewer' },
+      { id: 'score', name: '专业评分王' },
     ]
-    expect(resolveMentionDispatchTargets('@小满 看 3 月之后的数据，@老周 看之前的', candidates).parallel).toBe(true)
-    expect(resolveMentionDispatchTargets('@小满 strengthen the tests, @老周 write docs', candidates).parallel).toBe(true)
-    expect(resolveMentionDispatchTargets('@小满 写完之后 @老周 来审', candidates)).toMatchObject({ targets: ['agt_1'], parallel: false })
-    expect(resolveMentionDispatchTargets('@小满 fix it, then @老周 review', candidates)).toMatchObject({
-      targets: ['agt_1'],
+    const text =
+      '@专业 Reviewer @专业架构师 @专业评分王 可以整体帮我 review 下我们现在的改动对于线上 agent 服务是否存在影响，然后让 reviewer 汇总一下结论'
+    expect(resolveMentionDispatchTargets(text, candidates)).toEqual({
+      mentions: ['review', 'architect', 'score'],
+      targets: ['review', 'architect', 'score'],
+      parallel: true,
+    })
+    expect(resolveMentionDispatchTargets('@专业 Reviewer 看看 `@专业架构师` 的例子，@专业 reviewer 汇总', candidates)).toEqual({
+      mentions: ['review'],
+      targets: ['review'],
       parallel: false,
     })
   })
@@ -932,13 +980,13 @@ describe('Host Agent Chat Rooms integration', () => {
       })
       expect(stalePatch.status).toBe(409)
 
-      // Human posts mentioning both @小满 and non-member @老周 -> auto-invites @老周, runs @小满,
+      // An explicit target starts only 小满 while the mention invites 老周,
       // then @小满 replies mentioning @老周 -> auto-relay wakes @老周 (hop 1),
       // then @老周 replies mentioning @小满 -> hits relayLimit=1 and pauses with pausedReason='relay-limit'!
       const secretFreeText = '@小满 请先输出方案并交给 @老周 复核。'
       const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
         method: 'POST',
-        body: { requestId: randomUUID(), text: secretFreeText },
+        body: { requestId: randomUUID(), text: secretFreeText, targetAgentId: xiaomanId },
       })
       expect(postRes.status).toBe(201)
 
@@ -1043,12 +1091,17 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(deltaRes.messages.some(m => m.id === anchorId)).toBe(false)
       expect(deltaRes.messages.length).toBe(afterContinue.messages.length - 1)
 
-      // True parallel fan-out: `@小满 @老周` without a sequential cue launches BOTH members concurrently!
+      // The same text without an explicit target starts both members directly, before either can hand off.
       const parallelPost = await owner.request(`agent-rooms/${roomId}/messages`, {
         method: 'POST',
-        body: { requestId: randomUUID(), text: '@小满 @老周 各自给一句并行建议' },
+        body: { requestId: randomUUID(), text: secretFreeText },
       })
       expect(parallelPost.status).toBe(201)
+      const posted = (await parallelPost.json()) as { room: AgentRoomDetail; message: AgentRoomMessage }
+      expect(posted.room.messages.filter(m => m.triggerMessageId === posted.message.id)).toMatchObject([
+        { author: { agentId: xiaomanId } },
+        { author: { agentId: laozhouId } },
+      ])
       const afterParallel = await waitFor<AgentRoomDetail>(async () => {
         const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
         const doneTexts = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').map(m => m.text)
@@ -4773,14 +4826,21 @@ describe('Host Agent Chat Rooms integration', () => {
       error: 'room-members-full',
       message: '聊天室最多 8 位成员，@候补、@替补 进不来。先移出 2 位成员，再 @ 它们。',
     })
+    const text = '@成员一 先看一下，然后交给 @候补 复核'
+    const refusedHandoff = await owner.request(`agent-rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), text },
+    })
+    expect(refusedHandoff.status).toBe(409)
+    expect(await refusedHandoff.json()).toMatchObject({ error: 'room-members-full' })
     const untouched = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
     expect(untouched.messages.filter(m => m.author.kind === 'person')).toHaveLength(0)
     expect(untouched.members).toHaveLength(8)
 
-    // Mentioned for later, not asked to answer: the message goes to the first member and the room says who stayed out.
+    // An explicit target can still start alone. The room says which other mentioned member stayed out.
     const sent = await owner.request(`agent-rooms/${roomId}/messages`, {
       method: 'POST',
-      body: { requestId: randomUUID(), text: '@成员一 先看一下，然后交给 @候补 复核' },
+      body: { requestId: randomUUID(), text, targetAgentId: memberIds[0] },
     })
     expect(sent.status).toBe(201)
     const after = await waitFor<AgentRoomDetail>(async () => {

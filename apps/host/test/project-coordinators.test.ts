@@ -1522,6 +1522,61 @@ test('records a room decision once, links its task without starting a run and re
   expect(seen).toHaveLength(before)
 }, 30000)
 
+test('files a saved room answer in its original project only on request, without sending or running it twice', async () => {
+  const { host, user, a: projectId, b: otherProject, agent, bind, seen } = await setup()
+  await bind(projectId)
+  const { milestone } = await detail(user, projectId)
+  const audience = [agent.id]
+  const { room } = await user.json<{ room: import('@latch-code/protocol').AgentRoomDetail }>('agent-rooms', {
+    method: 'POST',
+    body: { requestId: randomUUID(), title: '讨论', memberIds: audience, workspaceId: projectId },
+  })
+  const roomId = room.room.id
+  const path = 'agent-rooms/' + roomId
+  const read = () => user.json<import('@latch-code/protocol').AgentRoomDetail>(path)
+  const readLedger = () => user.json<import('@latch-code/protocol').ProjectLedgerView>('workspaces/' + projectId + '/ledger')
+  await user.json(path + '/messages', {
+    method: 'POST',
+    body: { requestId: randomUUID(), text: 'project-decision-question-fixture' },
+  })
+  await expect.poll(async () => (await read()).room.decision?.id, { timeout: 10000 }).toBeTruthy()
+  const replyToId = (await read()).room.decision!.id
+  const choice = '保留草稿并核对回执。'
+  const { message } = await user.json<{ message: { id: string } }>(path + '/messages', {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      text: choice,
+      replyToId,
+      plan: { audience, workspaceId: projectId, mode: 'answer', responders: audience },
+    },
+  })
+  await expect
+    .poll(async () => (await read()).messages.find(m => m.triggerMessageId === message.id)?.status, { timeout: 10000 })
+    .toBe('completed')
+  const before = await readLedger()
+  expect(before.decisions).toEqual([])
+  const completed = await read()
+  const calls = seen.length
+  const endpoint = 'workspaces/' + projectId + '/decisions'
+  const input = { ...write(before.revision), kind: 'decision', roomId, messageId: message.id, milestone }
+  const request = { method: 'POST', body: input }
+  const files = await host.enroll({ listener: 'unix', dataScope: 'files', scopes: ['view', 'run'] })
+  expect((await files.request(endpoint, request)).status).toBe(403)
+  expect(
+    (await user.request('workspaces/' + otherProject + '/decisions', { method: 'POST', body: { ...input, milestone: 0 } })).status,
+  ).toBe(409)
+  expect((await user.request(endpoint, { method: 'POST', body: { ...input, messageId: replyToId } })).status).toBe(409)
+  expect((await user.request(endpoint, { method: 'POST', body: { ...input, choice: '伪造决定' } })).status).toBe(400)
+  const receipt = await user.json(endpoint, request)
+  expect(await user.json(endpoint, request)).toEqual(receipt)
+  const ledger = await readLedger()
+  expect(ledger.decisions).toEqual([expect.objectContaining({ choice, source: { roomId, messageId: message.id } })])
+  expect((await user.request(endpoint, { method: 'POST', body: { ...input, ...write(ledger.revision) } })).status).toBe(409)
+  expect((await read()).messages).toEqual(completed.messages)
+  expect(seen).toHaveLength(calls)
+}, 30000)
+
 test('recovers an uncertain proposal launch across milestones without starting another session and explicitly withdraws a missing launch', async () => {
   const { host, user, a: projectId, agent, bind, seen } = await setup()
   const limited = await host.enroll({ listener: 'unix', dataScope: 'files', scopes: ['view', 'run'] })

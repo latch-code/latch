@@ -1,5 +1,5 @@
 import { memo, useId, useState, type ReactNode, type Ref } from 'react'
-import type { AgentRoomDetail, AgentRoomMessage, AgentRoomPlan } from '@latch-code/protocol'
+import type { AgentRoomDetail, AgentRoomMessage } from '@latch-code/protocol'
 import {
   Button,
   ChevronRightGlyph,
@@ -17,6 +17,7 @@ import { ArrowUpRight, CornerDownRight, MessageSquarePlus } from 'lucide-react'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
+import { QUESTION_COPY, QuestionMenu, type SelectReply } from '../rooms/QuestionReply.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { findAgent } from '../model.ts'
 import { latestRoomRound, plainRoomQuoteExcerpt } from '../rooms/roomsModel.ts'
@@ -42,6 +43,8 @@ const COPY = defineCopy(
     otherQuestions: (n: string) => '还有 ' + n + ' 条更早的问题，处理后可继续查看。',
     ended: '已回应',
     notStarted: '尚未开始',
+    queued: '排队中',
+    missing: '暂无进度',
     speaking: '正在回应',
     cancelled: '已停止',
     failed: '未完成',
@@ -94,6 +97,8 @@ const COPY = defineCopy(
     otherQuestions: (n: string) => n + ' earlier questions will be available after these.',
     ended: 'Replied',
     notStarted: 'Not started',
+    queued: 'Queued',
+    missing: 'No update yet',
     speaking: 'Responding',
     cancelled: 'Stopped',
     failed: 'Incomplete',
@@ -240,6 +245,7 @@ export function DecisionBar({
   question,
   from,
   act,
+  reply,
   locate,
   reminders,
 }: {
@@ -247,6 +253,7 @@ export function DecisionBar({
   question: AgentRoomMessage
   from?: string | undefined
   act: (value: ExchangeOrigin) => void
+  reply?: SelectReply | undefined
   locate: (id: string) => void
   reminders?: QuestionReminders | undefined
 }) {
@@ -268,17 +275,34 @@ export function DecisionBar({
         </button>
       </Tooltip>
       <div className="collab-actions">
-        <Button size="sm" variant="outline" disabled={!!reminders?.busy} onClick={() => act({ kind: 'clarify', question })}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!!reminders?.busy}
+          onClick={() => (reply ? reply(question, 'clarify') : act({ kind: 'clarify', question }))}>
           {drafts.get(question.id, 'clarify') ? C.continueAsking : C.clarify}
         </Button>
         <Button
           size="sm"
           variant="primary"
           disabled={!!reminders?.busy}
-          aria-description={COPY.recorded}
-          onClick={() => act({ kind: 'decision', question })}>
-          {drafts.get(question.id, 'decision') ? C.continueDecision : C.decision}
+          aria-description={reply ? QUESTION_COPY.scope : COPY.recorded}
+          onClick={() => (reply ? reply(question, 'answer') : act({ kind: 'decision', question }))}>
+          {reply
+            ? drafts.get(question.id, 'answer')
+              ? QUESTION_COPY.resume
+              : QUESTION_COPY.reply
+            : drafts.get(question.id, 'decision')
+              ? C.continueDecision
+              : C.decision}
         </Button>
+        {reply && (
+          <QuestionMenu
+            disabled={!!reminders?.busy}
+            recordDraft={!!drafts.get(question.id, 'decision')}
+            record={() => act({ kind: 'decision', question })}
+          />
+        )}
         {reminders && (
           <IconButton icon={CloseGlyph} label={COPY.ignore} disabled={reminders.busy} onClick={() => reminders.ignore(question.id)} />
         )}
@@ -294,6 +318,7 @@ export function RoomRound({
   shell,
   canWrite,
   act,
+  reply,
   locate,
   onProfile,
   onTask,
@@ -309,6 +334,7 @@ export function RoomRound({
   shell: ShellState
   canWrite: boolean
   act: (value: ExchangeOrigin) => void
+  reply?: SelectReply | undefined
   locate: (id: string) => void
   onProfile: (id: string) => void
   onTask?: (msg: AgentRoomMessage) => void
@@ -332,7 +358,7 @@ export function RoomRound({
   const steps = replies.flatMap(msg => (msg.author.kind === 'agent' ? [{ id: msg.author.agentId, msg }] : []))
   const ids = new Set(steps.map(x => x.id))
   const route: Array<{ id: string; msg?: AgentRoomMessage }> = steps
-  if (plan?.mode === 'relay') for (const id of plan.responders) if (!ids.has(id)) route.push({ id })
+  if (plan?.mode === 'relay' || plan?.mode === 'answer') for (const id of plan.responders) if (!ids.has(id)) route.push({ id })
 
   return (
     <div className="collab-round" ref={ref}>
@@ -399,8 +425,8 @@ export function RoomRound({
                 {question && earlier > 0 && <small>{COPY.otherQuestions(formatNumber(earlier))}</small>}
                 {question && canWrite && (
                   <>
-                    <p className="collab-detail">{COPY.visibility}</p>
-                    <DecisionBar drafts={drafts} question={question} act={act} locate={locate} reminders={reminders} />
+                    <p className="collab-detail">{reply ? QUESTION_COPY.scope : COPY.visibility}</p>
+                    <DecisionBar reply={reply} drafts={drafts} question={question} act={act} locate={locate} reminders={reminders} />
                   </>
                 )}
               </section>
@@ -465,9 +491,13 @@ export function RoomRound({
                           ? msg.id === question?.id
                             ? COPY.reviewQuestion
                             : COPY.pending
-                          : !msg && (!room.autoRelay || decision || replies.some(r => r.asksPerson))
-                            ? COPY.paused
-                            : stepLabel(msg)}
+                          : !msg && plan?.mode === 'answer'
+                            ? room.waiting?.some(w => w.messageId === prompt?.id && w.agentId === id)
+                              ? COPY.queued
+                              : COPY.missing
+                            : !msg && (!room.autoRelay || decision || replies.some(r => r.asksPerson))
+                              ? COPY.paused
+                              : stepLabel(msg)}
                       </span>
                     </div>
                     {source?.author.kind === 'agent' && (
@@ -543,13 +573,15 @@ export function RoomRound({
             {sources.toReversed().map(msg => (
               <button key={msg.id} type="button" className="collab-quote" onClick={() => locate(msg.id)}>
                 <strong>
-                  {msg.plan?.mode === 'decision'
-                    ? COPY.yours
-                    : msg.plan?.excerptOnly
-                      ? COPY.excerpt
-                      : msg.sessionRefs?.length
-                        ? COPY.source
-                        : COPY.attachment}
+                  {msg.plan?.mode === 'answer'
+                    ? COPY.reply
+                    : msg.plan?.mode === 'decision'
+                      ? COPY.yours
+                      : msg.plan?.excerptOnly
+                        ? COPY.excerpt
+                        : msg.sessionRefs?.length
+                          ? COPY.source
+                          : COPY.attachment}
                 </strong>
                 <span className="collab-snippet">
                   <VisibleText text={msg.text} />
@@ -562,7 +594,7 @@ export function RoomRound({
       {canWrite && (!question || tab !== 'round') && (
         <div className="collab-footer">
           {question ? (
-            <DecisionBar drafts={drafts} question={question} act={act} locate={locate} reminders={reminders} />
+            <DecisionBar reply={reply} drafts={drafts} question={question} act={act} locate={locate} reminders={reminders} />
           ) : (
             <>
               {taskSource && onTask && (

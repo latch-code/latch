@@ -3,7 +3,7 @@ import { roomQuestions, type AgentRoomDetail, type AgentRoomSummary, type AppSna
 import { snapshotAuthority } from '../../core/useHarness.ts'
 import { roomAddress } from './roomAddress.ts'
 
-type Mode = 'decision' | 'clarify'
+type Mode = 'decision' | 'clarify' | 'answer'
 type Draft = { id: string; kind: Mode; text: string }
 
 function responseScope(snapshot: AppSnapshot, room?: AgentRoomSummary, detail?: AgentRoomDetail) {
@@ -24,9 +24,15 @@ export function useResponseDrafts(snapshot: AppSnapshot, room: AgentRoomSummary 
   if (drafts.length !== stored.drafts.length) set({ scope, drafts })
   return {
     get: (id: string, kind: Mode) => drafts.find(d => d.id === id && d.kind === kind)?.text,
-    save: (id: string, kind: Mode, text: string) => {
+    save: (id: string, kind: Mode, text: string, fromOpenEditor = false) => {
       const current = responseScope(snapshot, room, detail)
-      if (!current || !detail || (text && !roomQuestions(detail.messages, detail.ignoredQuestionIds).some(m => m.id === id))) return false
+      // An ignore may race a reply being typed. Keep that edit for undo without reopening the question.
+      if (
+        !current
+        || !detail
+        || (text && !roomQuestions(detail.messages, fromOpenEditor ? undefined : detail.ignoredQuestionIds).some(m => m.id === id))
+      )
+        return false
       const next = drafts.filter(d => d.id !== id || d.kind !== kind)
       if (text.trim()) next.push({ id, kind, text })
       set({ scope: current, drafts: next })

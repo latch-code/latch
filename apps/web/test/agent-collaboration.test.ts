@@ -4,6 +4,7 @@ import { snapshot as collaborationSnapshot } from './collaboration-snapshot.ts'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentMention, AgentRoomDetail, AgentRoomMessage, AgentRoomSummary, AppSnapshot } from '@latch-code/protocol'
+import { RecordRoomAnswer } from '../src/agents/collaboration/RecordRoomAnswer.tsx'
 import { RoomExchange, type ExchangeOrigin } from '../src/agents/collaboration/RoomExchange.tsx'
 import { useResponseDrafts, type RoomResponseDrafts } from '../src/agents/collaboration/roomResponseDrafts.ts'
 import { AgentCollaboration } from '../src/agents/AgentCollaboration.tsx'
@@ -107,7 +108,7 @@ const question = {
 } as AgentRoomMessage
 
 /** The dialog in which a person decides to post into a room, over a project whose decisions are recorded. */
-function exchangeDialog(origin: ExchangeOrigin) {
+function roomDialog() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
@@ -152,6 +153,11 @@ function exchangeDialog(origin: ExchangeOrigin) {
     collaborationPending: { release: vi.fn() },
     setToast,
   } as unknown as ShellState
+  return { root, shell, room, close, save, setToast }
+}
+
+function exchangeDialog(origin: ExchangeOrigin) {
+  const { root, shell, room, close, save, setToast } = roomDialog()
   const drafts = { get: () => undefined, save } as unknown as RoomResponseDrafts
   act(() => root.render(createElement(RoomExchange, { shell, room, origin, close, drafts })))
   const dialog = document.querySelector<HTMLElement>('.collab-dialog')!
@@ -194,6 +200,118 @@ describe('posting into a chat room', () => {
     act(() => answer.button('取消')!.click())
     expect(answer.save).toHaveBeenLastCalledWith('q1', 'decision', '')
     expect(answer.setToast).toHaveBeenCalledExactlyOnceWith({ tone: 'error', text: '文字中可能有密钥或登录信息，没有保留。' })
+  })
+})
+
+async function recordingDialog(recorded = false) {
+  const { root, shell, room, close } = roomDialog()
+  const answer: AgentRoomMessage = {
+    id: 'answer1',
+    at: createdAt,
+    author: { kind: 'person', deviceId: shell.snapshot.device.id },
+    text: '先在小范围验证',
+    replyToId: question.id,
+    plan: { mode: 'answer', workspaceId: 'web', audience: room.memberIds, responders: [owner] },
+  }
+  const showProject = vi.fn()
+  const catalog = { ...shell.catalog, features: { ...shell.catalog?.features, roomQuestionReplies: true } }
+  const item = { id: 'item1', projectId: 'web', title: '灰度验证' }
+  const snapshot = {
+    ...shell.snapshot,
+    catalog,
+    projectCoordinators: [{ projectId: 'web', ledgerRevision: 7, milestone: 3 }],
+    items: [item, { ...item, id: 'item2', title: '私有', private: true }, { ...item, id: 'item3', title: '已关闭', closedAt: createdAt }],
+  }
+  const render = async (changes: Partial<typeof snapshot> = {}) => {
+    const current = {
+      ...shell,
+      catalog,
+      api: pageApi,
+      snapshot: { ...snapshot, ...changes },
+      refresh: vi.fn(),
+      showProject,
+    } as unknown as ShellState
+    await act(async () => root.render(createElement(RecordRoomAnswer, { shell: current, room, answer, close })))
+  }
+  api.mockResolvedValueOnce({
+    revision: 7,
+    proposals: [],
+    excerpts: [],
+    decisions: recorded ? [{ id: 'D-01', source: { roomId: room.id, messageId: answer.id } }] : [],
+  })
+  await render()
+  const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === label)!
+  const click = async (label: string) => act(async () => button(label).click())
+  const select = () =>
+    act(() => {
+      const field = document.querySelector('select')!
+      field.value = item.id
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+  return { click, button, select, showProject, render, room, close }
+}
+
+describe('recording a room reply after sending it', () => {
+  it('previews the audience and task, then checks the exact write again on a mismatched receipt', async () => {
+    const { click, select, showProject, render } = await recordingDialog()
+    expect(document.body.textContent).toContain('项目成员和统筹可见答复原文')
+    expect(document.body.textContent).toContain('先在小范围验证')
+    expect([...document.querySelectorAll('option')].map(o => o.textContent)).toEqual(['仅项目', '灰度验证'])
+    select()
+    expect(document.body.textContent).toContain('关联任务将按这项决定核对交付')
+    api.mockResolvedValueOnce({ requestId: 'wrong', id: 'D-01', revision: 8 })
+    await click('确认记入')
+    const body = api.mock.calls[1]![1]!.body as { requestId: string }
+    expect(api.mock.calls[1]).toEqual([
+      'workspaces/web/decisions',
+      {
+        method: 'POST',
+        body: {
+          kind: 'decision',
+          requestId: expect.any(String),
+          baseRevision: 7,
+          milestone: 3,
+          roomId: 'room1',
+          messageId: 'answer1',
+          workItemId: 'item1',
+        },
+      },
+    ])
+    expect(document.body.textContent).toContain('结果未知')
+    await render({ items: [] })
+    expect(document.body.textContent).toContain('灰度验证')
+    api.mockResolvedValueOnce({ requestId: body.requestId, id: 'D-01', revision: 8 })
+    await click('核对原请求')
+    expect(api.mock.calls[2]).toEqual(api.mock.calls[1])
+    expect(document.body.textContent).toContain('已记入项目决定')
+    await click('在项目中查看')
+    expect(showProject).toHaveBeenCalledWith('web', 'decision:D-01')
+  })
+
+  it('links to the original record without another write or room turn', async () => {
+    const { click, button, showProject } = await recordingDialog(true)
+    expect(button('确认记入').getAttribute('aria-disabled')).toBe('true')
+    await click('确认记入')
+    await click('在项目中查看')
+    expect(showProject).toHaveBeenCalledWith('web', 'decision:D-01')
+    expect(api).toHaveBeenCalledExactlyOnceWith('workspaces/web/ledger', expect.anything())
+  })
+
+  it('blocks a lost task or changed room and clears the preview when the device changes', async () => {
+    const { render, select, button, click, room, close } = await recordingDialog()
+    select()
+    await render({ items: [] })
+    expect(button('确认记入').getAttribute('aria-disabled')).toBe('true')
+    await click('确认记入')
+    expect(document.body.textContent).toContain('这项任务已不可用')
+    await render({ agentRooms: [{ ...room, memberIds: [owner] }] })
+    expect(button('确认记入').getAttribute('aria-disabled')).toBe('true')
+    await click('确认记入')
+    expect(document.body.textContent).toContain('请返回聊天室重新核对')
+    await render({ device: { ...collaborationSnapshot([]).device, id: 'another' } })
+    expect(close).toHaveBeenCalledOnce()
+    expect(document.body.textContent).not.toContain('先在小范围验证')
+    expect(api).toHaveBeenCalledOnce()
   })
 })
 
@@ -255,7 +373,11 @@ describe('Agent collaboration in the workbench', () => {
     keep()
     draw({ ...detail, room: { ...detail.room, decision: undefined }, ignoredQuestionIds: ['q1', 'q2'] })
     expect(drafts.current!.save('q1', 'decision', 'replace')).toBe(false)
+    act(() => {
+      drafts.current!.save('q1', 'answer', 'current edit', true)
+    })
     draw(detail)
+    expect(drafts.current!.get('q1', 'answer')).toBe('current edit')
     expect(drafts.current!.get('q1', 'decision')).toBe('hold')
     draw({ ...detail, room: { ...detail.room, memberIds: ['a', 'b', 'observer'] } })
     draw(detail)

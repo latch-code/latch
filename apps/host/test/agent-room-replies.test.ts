@@ -314,6 +314,336 @@ describe('who answers a room message that @s nobody', () => {
   })
 })
 
+describe('direct room mentions', () => {
+  it('starts every named member once, even when the first fails and auto-relay is paused', SLOW, async () => {
+    const { ids, createRoom, open } = await setup({
+      管理员: [],
+      '专业 Reviewer': [{ error: 'workspace routing discovery failed' }],
+      专业架构师: [{ text: '请 @管理员 核对。', until: 'release' }],
+      专业评分王: ['评分完成。'],
+    })
+    const audience = Object.values(ids)
+    const room = await createRoom(audience, { autoRelay: false })
+    const text = '@专业 Reviewer 先看，然后交给 @专业架构师 @专业评分王 评审，最后由 @专业 Reviewer 汇总'
+    const body = { requestId: randomUUID(), text, expectedMentions: { workspaceId: null, audience, responders: audience.slice(1) } }
+    const { message } = await room.post(body)
+    expect(message.plan).toBeUndefined()
+    try {
+      const current = await room.until(
+        d =>
+          d.messages.some(m => m.status === 'failed')
+          && d.messages.some(m => m.text === '评分完成。' && m.status === 'completed')
+          && d.messages.some(m => m.author.kind === 'agent' && m.author.agentId === ids.专业架构师 && m.status === 'running'),
+      )
+      expect(room.startedBy(current, message.id)).toEqual(['专业 Reviewer', '专业架构师', '专业评分王'])
+      expect(current.messages.filter(m => m.triggerMessageId === message.id).map(m => m.status)).toEqual(['failed', 'running', 'completed'])
+      expect((await room.send(body)).status).toBe(200)
+      expect((await room.send({ ...body, expectedMentions: { ...body.expectedMentions, responders: audience } })).status).toBe(409)
+    } finally {
+      await open('release')
+    }
+    const done = await room.idle()
+    expect(done.messages.filter(m => m.author.kind === 'agent')).toHaveLength(3)
+    expect(done.room.autoRelay).toBe(false)
+  })
+
+  it('starts free addressees and keeps each direct post for the busy member, even on resubmission', SLOW, async () => {
+    const { ids, createRoom, open } = await setup({
+      阿甲: [{ text: '先前的事完成。', until: 'first' }, '甲看了第一条。', '甲收到补充。', '甲看了第二条。'],
+      阿乙: ['乙看了第一条。', '乙看了第二条。'],
+    })
+    const audience = Object.values(ids)
+    const room = await createRoom(audience, { autoRelay: false })
+    const expectedMentions = { audience, workspaceId: null, responders: audience }
+    const original = await room.post({ text: '@阿甲 做一件久的事。' })
+    await room.running('阿甲')
+    const text = '@阿甲 @阿乙 看第一条。'
+    // Single-recipient previews and explicit plans still require the original busy-member flow.
+    expect((await room.send({ text: '@阿甲 等一下。', expectedMentions: { ...expectedMentions, responders: [ids.阿甲] } })).status).toBe(
+      409,
+    )
+    expect((await room.send({ text, plan: { mode: 'parallel', ...expectedMentions } })).status).toBe(409)
+    const request = { requestId: randomUUID(), text, expectedMentions }
+    const first = await room.post(request)
+    expect(first.message.plan).toBeUndefined()
+    expect(room.startedBy(first.room, first.message.id)).toEqual(['阿乙'])
+    expect((await room.send(request)).status).toBe(200)
+    await room.until(d => d.messages.some(m => m.text === '乙看了第一条。'))
+    const aside = await room.post({ text: '补充一件事。' })
+    const second = await room.post({ text: '@阿甲 @阿乙 看第二条。', expectedMentions })
+    try {
+      const waiting = await room.until(d => d.messages.some(m => m.text === '乙看了第二条。'))
+      expect(waiting.messages.find(m => m.triggerMessageId === original.message.id)?.status).toBe('running')
+      expect(waiting.room.waiting).toEqual([first, aside, second].map(p => ({ agentId: ids.阿甲, messageId: p.message.id })))
+    } finally {
+      await open('first')
+    }
+    const done = await room.until(d => d.messages.some(m => m.text === '甲看了第二条。') && room.settled(d))
+    expect(done.room.waiting).toBeUndefined()
+    expect(done.messages.some(m => m.status === 'cancelled')).toBe(false)
+    expect(room.startedBy(done, first.message.id)).toEqual(['阿乙', '阿甲'])
+    expect(room.startedBy(done, aside.message.id)).toEqual(['阿甲'])
+    expect(room.startedBy(done, second.message.id)).toEqual(['阿乙', '阿甲'])
+    expect((await room.send(request)).status).toBe(200)
+    expect((await room.read()).messages).toHaveLength(done.messages.length)
+  })
+
+  it.each(['waiting', 'dispatching'])('rejects a changed audience while a direct recipient is %s', SLOW, async phase => {
+    const { ids, createRoom, open } = await setup({
+      阿甲: [{ text: '上轮完成。', until: 'busy' }, '不能发。'],
+      阿乙: ['已完成。'],
+      阿丙: [],
+    })
+    const audience = [ids.阿甲!, ids.阿乙!]
+    const room = await createRoom(audience)
+    await room.post({ text: '@阿甲 做一件久的事。' })
+    const busy = await room.running('阿甲')
+    const sessionId = busy.members.find(m => m.agentId === ids.阿甲)!.sessionId!
+    const expectedMentions = { audience, workspaceId: null, responders: audience }
+    const { message } = await room.post({ text: '@阿甲 @阿乙 核对材料。', expectedMentions })
+    await room.until(d => d.messages.some(m => m.text === '已完成。'))
+    let changed: number | undefined
+    const changeAudience = async () => {
+      changed = (await room.patch({ addMemberId: ids.阿丙 })).status
+    }
+    if (phase === 'waiting') await changeAudience()
+    const prompt = HarnessHub.prototype.prompt
+    const gate = vi.spyOn(HarnessHub.prototype, 'prompt').mockImplementation(async function (
+      this: HarnessHub,
+      ...args: Parameters<typeof prompt>
+    ) {
+      if (!changed && args[0] === sessionId) await changeAudience()
+      return prompt.apply(this, args)
+    })
+    try {
+      await open('busy')
+      const done = await room.until(d => d.messages.some(m => m.text.includes('聊天室的项目或成员已变化')))
+      expect(changed).toBe(200)
+      expect(done.room.waiting).toBeUndefined()
+      expect(done.messages.some(m => m.text === '不能发。')).toBe(false)
+      const delayed = done.messages.find(
+        m => m.triggerMessageId === message.id && m.author.kind === 'agent' && m.author.agentId === ids.阿甲,
+      )
+      if (phase === 'waiting') expect(delayed).toBeUndefined()
+      else expect(delayed?.status).toBe('failed')
+    } finally {
+      gate.mockRestore()
+    }
+  })
+
+  it('rejects stale or conflicting mention previews before any member starts', SLOW, async () => {
+    const { ids, createRoom } = await setup({ 阿甲: [], 阿乙: [] })
+    const audience = [ids.阿甲!, ids.阿乙!]
+    const room = await createRoom(audience)
+    const text = '@阿甲 @阿乙 看看'
+    const expectedMentions = { audience, workspaceId: null, responders: audience }
+    for (const stale of [{ audience: audience.slice(1) }, { workspaceId: 'other' }, { responders: audience.slice(1) }]) {
+      expect((await room.send({ text, expectedMentions: { ...expectedMentions, ...stale } })).status).toBe(409)
+    }
+    expect((await room.send({ text, expectedMentions, targetAgentId: ids.阿甲 })).status).toBe(400)
+    expect((await room.send({ text, expectedMentions, plan: { ...expectedMentions, mode: 'parallel' } })).status).toBe(400)
+    expect((await room.read()).messages.some(m => m.author.kind !== 'system')).toBe(false)
+  })
+})
+
+describe('answering a room question', () => {
+  it('closes just the quoted question once and lets its author ask a room member for help', SLOW, async () => {
+    const { ids, createRoom, owner } = await setup({
+      阿甲: ['已核对。'],
+      阿乙: ['@你 采用哪一版？', '按照第二版处理，@阿甲 请复核。'],
+    })
+    const audience = [ids.阿甲!, ids.阿乙!]
+    const room = await createRoom(audience)
+    expect((await owner.json<AppSnapshot>('snapshot')).catalog?.features?.roomQuestionReplies).toBe(true)
+    await room.post({ text: '@阿乙 请提问。' })
+    const original = await room.idle()
+    const replyToId = original.room.decision!.id
+    const plan = { mode: 'answer', audience, workspaceId: null, responders: [ids.阿乙!] }
+    const request = { requestId: randomUUID(), text: '按第二版继续。', replyToId, plan }
+    for (const invalid of [
+      { replyToId: undefined },
+      { replyToId: original.messages[0]!.id },
+      { plan: { ...plan, responders: [ids.阿甲] } },
+      { plan: { ...plan, workspaceId: 'wrong' } },
+      { text: '@没有这位 继续。' },
+      { text: '@阿甲 继续。' },
+    ]) {
+      expect((await room.send({ ...request, ...invalid })).status).toBe(409)
+    }
+    expect((await room.send({ ...request, plan: { ...plan, responders: [] } })).status).toBe(400)
+    expect((await room.send({ ...request, interruptMessageIds: [] })).status).toBe(400)
+    expect((await room.read()).messages).toEqual(original.messages)
+    const results = await Promise.all([room.send(request), room.send(request)])
+    expect(results.every(r => r.ok)).toBe(true)
+    const { message, room: posted } = (await results[0]!.json()) as Posted
+    expect(message).toMatchObject({ replyToId, plan })
+    expect(posted.room.decision).toBeUndefined()
+    expect(room.startedBy(posted, message.id)).toEqual(['阿乙'])
+    const end = await room.until(d => d.messages.some(m => m.text === '已核对。') && room.settled(d))
+    expect(end.messages.filter(m => m.plan?.mode === 'answer')).toHaveLength(1)
+    const follow = end.messages.find(m => m.triggerMessageId === message.id)!
+    expect(room.startedBy(end, follow.id)).toEqual(['阿甲'])
+    expect((await room.prompts('阿乙')).at(-1)?.text).toContain(request.text)
+    expect((await room.send(request)).status).toBe(200)
+    expect((await room.send({ ...request, requestId: randomUUID() })).status).toBe(409)
+    expect((await room.send({ ...request, text: '修改已发出的答案' })).status).toBe(409)
+    const receipt = { kind: 'post', requestId: request.requestId, roomId: room.roomId, mode: 'answer', replyToId }
+    expect(await owner.json('agent-context/receipt', { method: 'POST', body: receipt })).toMatchObject({ recorded: true })
+    expect(await owner.json('agent-context/receipt', { method: 'POST', body: { ...receipt, mode: 'decision' } })).toMatchObject({
+      recorded: false,
+    })
+    expect((await room.read()).messages).toHaveLength(end.messages.length)
+  })
+
+  it('uses the explicit mentions for an answer, preserves a parallel question and never runs an ignored answer', SLOW, async () => {
+    const { ids, createRoom } = await setup({ 阿甲: ['@你 用哪版？'], 阿乙: ['@你 先上线吗？', '已处理。'], 阿丙: ['已核对。'] })
+    const audience = [ids.阿甲!, ids.阿乙!, ids.阿丙!]
+    const room = await createRoom(audience, { autoRelay: false })
+    await room.post({ text: '@阿甲 @阿乙 请提问。' })
+    const questions = await room.idle()
+    expect(questions.room.decision?.count).toBe(2)
+    const first = questions.messages.find(m => m.text.includes('用哪版'))!
+    const plan = { mode: 'answer', audience, workspaceId: null, responders: [ids.阿乙!, ids.阿丙!] }
+    const answer = { replyToId: first.id, text: '选第二版，@阿乙 写完后交给 @阿丙，@阿乙 最后汇总。', plan }
+    const { message, room: posted } = await room.post(answer)
+    expect(room.startedBy(posted, message.id)).toEqual(['阿乙', '阿丙'])
+    const remaining = await room.idle()
+    expect(remaining.room.decision).toMatchObject({ count: 1, authorAgentId: ids.阿乙 })
+    const messageId = remaining.room.decision!.id
+    await room.control({ action: 'ignore-question', messageId, baseRevision: remaining.room.revision })
+    expect((await room.send({ ...answer, replyToId: messageId })).status).toBe(409)
+    expect((await room.read()).messages).toEqual(remaining.messages)
+  })
+
+  it('allows exactly one selected namesake, checks every distinct address and retries only the failed recipient', SLOW, async () => {
+    const { ids, createRoom, owner } = await setup({
+      阿甲: ['@你 用哪版？', '收到。'],
+      Reviewer: [],
+      reviewer: [{ error: 'retry me' }, '已复核。'],
+      'Reviewer 前端': [],
+    })
+    const audience = [ids.阿甲!, ids.Reviewer!, ids.reviewer!]
+    const room = await createRoom(audience, { autoRelay: false })
+    await room.post({ text: '@阿甲 请提问。' })
+    const replyToId = (await room.idle()).room.decision!.id
+    const plan = { mode: 'answer', audience, workspaceId: null, responders: [ids.reviewer!, ids.阿甲!] }
+    const answer = { text: '按第二版，@Reviewer 请确认。@阿甲 继续。@Reviewer 核对。', replyToId, plan }
+    for (const responders of [[ids.阿甲], [ids.reviewer], [...plan.responders].reverse(), [...plan.responders, ids.Reviewer]]) {
+      expect((await room.send({ ...answer, plan: { ...plan, responders } })).status).toBe(409)
+    }
+    expect((await room.send({ ...answer, text: '@Reviewer 前端 与 @阿甲 确认。' })).status).toBe(409)
+    expect((await room.read()).room.decision?.id).toBe(replyToId)
+    const { message } = await room.post(answer)
+    const failed = await room.idle()
+    expect(message.mentions).toEqual(plan.responders)
+    expect(room.startedBy(failed, message.id)).toEqual(['reviewer', '阿甲'])
+    const first = failed.messages.find(m => m.triggerMessageId === message.id && m.status === 'failed')!
+    const retry = { action: 'retry', messageId: first.id }
+    const other = await owner.request(room.path + '/control', {
+      method: 'POST',
+      body: { ...retry, requestId: randomUUID(), agentId: ids.Reviewer },
+    })
+    expect(other.status).toBe(409)
+    await room.control(retry)
+    const done = await room.idle()
+    expect(room.startedBy(done, message.id)).toEqual(['reviewer', '阿甲', 'reviewer'])
+    expect(done.room.memberIds).toEqual(audience)
+    expect((await room.prompts('reviewer')).at(-1)?.text).toContain('引用自 [阿甲]')
+  })
+
+  it('checks the reviewed audience again before a queued answer runs', SLOW, async () => {
+    const { ids, createRoom, open } = await setup({
+      阿甲: ['@你 开始吗？', { text: '完成。', until: 'busy' }],
+      阿乙: [],
+    })
+    const audience = [ids.阿甲!]
+    const room = await createRoom(audience)
+    await room.post({ text: '请提问。' })
+    const replyToId = (await room.idle()).room.decision!.id
+    await room.post({ text: '@阿甲 处理其他事。' })
+    await room.running('阿甲')
+    const plan = { mode: 'answer', audience, workspaceId: null, responders: audience }
+    const { message } = await room.post({ text: '开始。', replyToId, plan })
+    try {
+      expect((await room.patch({ addMemberId: ids.阿乙 })).ok).toBe(true)
+    } finally {
+      await open('busy')
+    }
+    const end = await room.until(d => system(d).some(line => line.includes('聊天室的项目或成员已变化')))
+    expect(room.startedBy(end, message.id)).toEqual([])
+    expect(end.room.waiting).toBeUndefined()
+  })
+
+  it('continues parallel handoffs under one limit without changing their triggers', SLOW, async () => {
+    const { ids, createRoom, open } = await setup({
+      阿甲: ['@你 开始吗？', '@阿乙 复核第一条。'],
+      阿乙: [{ text: '我先做完手头的事。', until: 'busy' }, '已复核第一条。'],
+      阿丙: [{ text: '@阿丁 @阿戊 复核第二条。', until: 'second' }],
+      阿丁: ['已核对第二条。'],
+      阿戊: ['第二条无误。'],
+    })
+    const audience = Object.values(ids)
+    const room = await createRoom(audience, { relayLimit: 1 })
+    await room.post({ text: '请提问。' })
+    const replyToId = (await room.idle()).room.decision!.id
+    const plan = { mode: 'answer', audience, workspaceId: null, responders: audience.slice(0, 3) }
+    await room.post({ text: '@阿甲 @阿乙 @阿丙 可以开始。', replyToId, plan })
+    const waiting = await room.until(d => d.room.waiting?.some(m => m.fromAgentId === ids.阿甲) ?? false)
+    const first = waiting.messages.find(m => m.text.startsWith('@阿乙 复核第一条'))!
+    await open('second')
+    const held = await room.until(d => d.room.pausedReason === 'relay-limit' && d.messages.some(m => m.text === '已核对第二条。'))
+    const second = held.messages.find(m => m.text.includes('复核第二条。'))!
+    await open('busy')
+    await room.idle()
+    await room.control({ action: 'continue-limit' })
+    const partial = await room.idle()
+    expect(partial.room.pausedReason).toBe('relay-limit')
+    expect(room.startedBy(partial, first.id)).toEqual([])
+    expect(room.startedBy(partial, second.id)).toEqual(['阿丁', '阿戊'])
+    await room.control({ action: 'continue-limit' })
+    const done = await room.idle()
+    expect(room.startedBy(done, first.id)).toEqual(['阿乙'])
+    expect(done.room.consecutiveBotTurns).toBe(1)
+    expect(done.room.pausedReason).toBeUndefined()
+  })
+
+  it('keeps a busy answer and its excerpt limit separate from ordinary waiting messages', SLOW, async () => {
+    const { ids, createRoom, open } = await setup({
+      阿甲: ['@你 用哪版？', { text: '前一轮完成。', until: 'busy' }, '第二版已选定，@阿乙 请复核。', '补充已收到。'],
+      阿乙: ['复核完成。'],
+    })
+    const audience = [ids.阿甲!, ids.阿乙!]
+    const room = await createRoom(audience)
+    const scope = { audience, workspaceId: null, responders: [ids.阿甲!] }
+    await room.post({ text: '只看这段摘录。', plan: { ...scope, mode: 'single', excerptOnly: true } })
+    const replyToId = (await room.idle()).room.decision!.id
+    const busy = await room.post({ text: '@阿甲 正在做别的事。' })
+    await room.running('阿甲')
+    const first = await room.post({ text: '选第二版。', replyToId, plan: { ...scope, mode: 'answer' } })
+    const next = await room.post({ text: '补充其他内容。' })
+    try {
+      expect(next.room.room.decision).toBeUndefined()
+      expect(next.room.room.waiting).toEqual([
+        { agentId: ids.阿甲, messageId: first.message.id },
+        { agentId: ids.阿甲, messageId: next.message.id },
+      ])
+      expect(next.room.messages.find(m => m.triggerMessageId === busy.message.id)?.status).toBe('running')
+    } finally {
+      await open('busy')
+    }
+    const done = await room.until(d => d.messages.some(m => m.text === '补充已收到。') && room.settled(d))
+    expect(room.startedBy(done, first.message.id)).toEqual(['阿甲'])
+    expect(room.startedBy(done, next.message.id)).toEqual(['阿甲'])
+    expect(done.room.waiting).toBeUndefined()
+    const prompts = await room.prompts('阿甲')
+    expect(prompts.at(-2)?.text).toContain('这是一次摘录评审')
+    expect(prompts.at(-2)?.text).toContain('引用自 [阿甲]')
+    expect(prompts.at(-1)?.text).not.toContain('这是一次摘录评审')
+    // A newer message supersedes the answer's handoff.
+    expect(done.messages.some(m => m.author.kind === 'agent' && m.author.agentId === ids.阿乙)).toBe(false)
+  })
+})
+
 describe('a default responder that is still answering', () => {
   it('is never interrupted: it takes the waiting messages and their files up when it is done', SLOW, async () => {
     const { ids, owner, createRoom, upload, open } = await setup({
@@ -493,11 +823,14 @@ describe('a relay that waits for a busy member', () => {
   }
 
   it('is shown while it waits and delivered once', SLOW, async () => {
-    const { ids, createRoom, open } = await setup(gated)
-    const room = await createRoom([ids.阿甲!, ids.阿乙!])
-    await room.post({ text: '@阿甲 @阿乙 各自看一下' })
+    // A self-mention must not wake the member with the shorter name.
+    const { ids, createRoom, open } = await setup({ ...gated, 阿甲: ['我是 @阿甲，方案写好了，@阿乙 请复核。'], 阿: [] })
+    const audience = [ids.阿甲!, ids.阿乙!, ids.阿!]
+    const room = await createRoom(audience)
+    await room.post({ text: '@阿甲 @阿乙 看一下', expectedMentions: { audience, workspaceId: null, responders: audience.slice(0, 2) } })
     const waiting = await room.until(d => Boolean(d.room.waiting))
     const from = waiting.messages.find(m => m.text.includes('方案写好了'))!
+    expect(from.mentions).toEqual([ids.阿乙])
     expect(waiting.room.waiting).toEqual([{ agentId: ids.阿乙, messageId: from.id, fromAgentId: ids.阿甲 }])
     await open('log')
     const done = await room.until(d => room.startedBy(d, from.id).length > 0 && room.settled(d))
