@@ -8,6 +8,7 @@ import {
   waitKindOf,
   type AppSnapshot,
   type BoardPlace,
+  type ComputerSummary,
   type CustomAgentSummary,
   type GeneralAgentSummary,
   type HostCatalog,
@@ -22,6 +23,7 @@ import { buildRemoteFeedItems, RemoteUnifiedRow } from '../src/agents/ComputerAg
 import { delegatedAttention, delegatedPrompt } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData, todayBrief } from '../src/agents/AgentsHome.tsx'
 import { needsYouOf } from '../src/needsYouList.ts'
+import { currentLocale, setLocale } from '../src/core/i18n.ts'
 import { agentSnapshot } from './agentSnapshot.ts'
 import { chatOwnerForRun } from '../src/agents/model.ts'
 import { latestChatReturn } from '../src/agents/workbench.ts'
@@ -854,6 +856,8 @@ describe('what the rows draw', () => {
     try {
       const actions = { onNavigate, onManage: () => {}, onTogglePin: () => {} }
       await act(async () => root.render(createElement(RemoteUnifiedRow, { item: item!, active: false, now: 0, ...actions })))
+      expect(mount.querySelector('[role="menu"]')).toBeNull()
+      await act(async () => mount.querySelector<HTMLButtonElement>('.unified-im-more')!.click())
       const items = [...mount.querySelectorAll<HTMLElement>('[role="menu"] [data-label]')]
       expect(items.map(entry => entry.dataset.label)).toEqual(['置顶', '主页', '任务', '设置', '管理电脑连接…'])
       await act(async () => items[2]!.click())
@@ -885,6 +889,136 @@ describe('what the rows draw', () => {
     const html = list({ snapshot: locked } as never)
     expect(html).toContain('这台设备看不到 Agent')
     expect(html).not.toContain('小满')
+  })
+
+  describe('devbox in the Agent sidebar', () => {
+    const ownHostId = 'a'.repeat(52)
+    const hostId = 'b'.repeat(52)
+    const agentId = 'agt_123'
+    const name = 'devbox 小助手'
+    const mirror = agent('mirror', name, { description: '', workComputer: { hostId, agentId } })
+    const worker = { id: agentId, name, status: 'idle' as const, available: true, lastReplyAt: at(5), updatedAt: at(9) }
+    const devbox: ComputerSummary = { hostId, name: 'devbox', local: false, state: 'online', agents: [worker] }
+    const sidebar = (focus?: string, state: Partial<AppSnapshot> = {}, computer = devbox) =>
+      shell({
+        ownHostId,
+        ...(focus ? { computerFocus: focus } : {}),
+        preferences: { ...shell().preferences, computerOrder: [] },
+        snapshot: { ...shell().snapshot, tasks: [], customAgents: [mirror], agentChats: { mirror: { state: 'empty' } }, ...state },
+        desktopComputers: { computers: [{ hostId: ownHostId, name: '本机', local: true, state: 'online' }, computer] },
+      })
+
+    const render = (...args: Parameters<typeof sidebar>) => list(sidebar(...args))
+
+    it('does not give an old alias the target’s reply or time, and updates the same rows when the language changes', async () => {
+      const state = sidebar(undefined, { customAgents: [{ ...mirror, name: '旧名字' }] })
+      const mount = document.body.appendChild(document.createElement('div'))
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+      const root = createRoot(mount)
+      const locale = currentLocale()
+      try {
+        await act(async () => root.render(createElement(AgentsSpaceList, { shell: state })))
+        const alias = mount.querySelector('[data-agent-id="mirror"]')!
+        const remote = mount.querySelector('[data-remote-agent="agt_123"]')!
+        expect(alias.textContent).toContain('在其他电脑上对话')
+        expect(alias.querySelector('time')).toBeNull()
+        await act(async () => setLocale('en'))
+        expect(alias.textContent).toContain('Chat on another computer')
+        expect(remote.textContent).toContain('Last reply')
+      } finally {
+        await act(async () => root.unmount())
+        mount.remove()
+        vi.unstubAllGlobals()
+        setLocale(locale)
+      }
+    })
+
+    it.each([true, false])(
+      'preserves another computer’s pins and their positions during reorder (directory available: %s)',
+      async shared => {
+        const another = 'c'.repeat(52)
+        const first = hostId + ':' + worker.id
+        const second = hostId + ':agt_2'
+        const hidden = another + ':' + worker.id
+        const state = sidebar(hostId, {}, { ...devbox, agents: [worker, { ...worker, id: 'agt_2', name: '第二位' }] })
+        const other = { ...devbox, hostId: another, name: '家里' }
+        const computers = state.desktopComputers!.computers
+        const membership = 'latch.agent-pins-order.other.d1'
+        const order = 'latch.agent-pins-order.'
+        const keys = [first, hidden, second]
+        localStorage.setItem(membership, JSON.stringify(keys))
+        localStorage.setItem(order, JSON.stringify(keys.map(key => 'remote:' + key)))
+        const mount = document.body.appendChild(document.createElement('div'))
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+        const root = createRoot(mount)
+        try {
+          const draw = (value: ShellState) => act(async () => root.render(createElement(AgentsSpaceList, { shell: value })))
+          await draw({ ...state, desktopComputers: { computers: [...computers, shared ? other : { ...other, agents: [] }] } })
+          const button = mount.querySelector<HTMLButtonElement>('.unified-pin-btn')!
+          await act(async () => {
+            button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }))
+          })
+          const shown = () => Array.from(mount.querySelectorAll<HTMLElement>('[data-pin-key]'), el => el.dataset.pinKey)
+          expect(shown()).toEqual(['remote:' + second, 'remote:' + first])
+          await draw({ ...state, computerFocus: undefined, desktopComputers: { computers: [...computers, other] } })
+          expect(shown()).toEqual(['remote:' + second, 'remote:' + hidden, 'remote:' + first])
+        } finally {
+          await act(async () => root.unmount())
+          mount.remove()
+          vi.unstubAllGlobals()
+          localStorage.removeItem(membership)
+          localStorage.removeItem(order)
+        }
+      },
+    )
+
+    it('keeps remote bindings out of both local lists even when pinned, renamed, offline or no longer shared', () => {
+      const here = agent('local', name, { pinnedAt: at(2) })
+      const pinned = { ...mirror, pinnedAt: at(3) }
+      for (const computer of [
+        devbox,
+        { ...devbox, agents: [{ ...worker, name: '新名字' }] },
+        { ...devbox, state: 'offline' },
+        { ...devbox, agents: [] },
+      ] satisfies ComputerSummary[]) {
+        const html = render(ownHostId, { customAgents: [here, pinned] }, computer)
+        expect(html).toContain('data-agent-id="local"')
+        expect(html).toContain('data-pin-key="agent:local"')
+        expect(html).not.toContain('data-agent-id="mirror"')
+        expect(html).not.toContain('data-pin-key="agent:mirror"')
+        expect(html).not.toContain('data-remote-agent=')
+      }
+      expect(render(ownHostId)).not.toContain(name)
+    })
+
+    it('shows the remote reply once under devbox and all computers', () => {
+      for (const focus of [hostId, undefined]) {
+        const html = render(focus)
+        expect(html).not.toContain('data-agent-id="mirror"')
+        expect(html.match(/data-remote-agent="agt_123"/gu)).toHaveLength(1)
+        expect(html).toContain('上次回复')
+        expect(html).not.toContain('还没聊过')
+        expect(html).toContain(`dateTime="${at(5)}"`)
+      }
+      expect(render(hostId, {}, { ...devbox, agents: [{ ...worker, status: 'running' }] })).toContain('运行中')
+      const unavailable = render(undefined, {}, { ...devbox, agents: [] })
+      expect(unavailable).toContain('在其他电脑上对话')
+      expect(unavailable).not.toContain('<time')
+    })
+
+    it('keeps actual local chats, read-only history and pending local work reachable', () => {
+      const local = render(ownHostId, {
+        tasks: [topic('here', mirror.id, 1)],
+        agentChats: { mirror: { state: 'ready', sessionId: 'here', lastMessage: { role: 'assistant', at: at(1), preview: '本机历史' } } },
+      })
+      expect(local).toContain('本机历史')
+      expect(local).toContain(`dateTime="${at(1)}"`)
+      const history = [
+        { sessionId: 'past', fromHarnessId: 'standard', toHarnessId: 'codex', reason: 'harness-changed' as const, retiredAt: at(1) },
+      ]
+      expect(render(ownHostId, { agentChats: { mirror: { state: 'empty', history } } })).toContain('data-agent-id="mirror"')
+      expect(render(ownHostId, { tasks: [topic('wait', mirror.id, 1, { status: 'waiting-approval' })] })).toContain('需要你')
+    })
   })
 
   it('labels a work computer destination while keeping a pending local approval reachable', () => {

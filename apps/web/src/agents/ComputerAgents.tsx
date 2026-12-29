@@ -44,6 +44,7 @@ const COPY = defineCopy(
     home: '主页',
     code: '派出的任务',
     unread: '有新回复',
+    lastReply: '上次回复',
     computersStatus: '其他电脑状态',
   },
   {
@@ -63,6 +64,7 @@ const COPY = defineCopy(
     home: 'Home',
     code: 'Dispatched tasks',
     unread: 'New reply',
+    lastReply: 'Last reply',
     computersStatus: 'Other computers',
   },
 )
@@ -106,7 +108,11 @@ function remotePreviewText(
   if (item.status === 'waiting') return { text: COPY.waiting, tone: 'waiting' }
   if (item.status === 'failed') return { text: COPY.failed, tone: 'failed' }
   if (item.status === 'running') return { text: COPY.running, tone: 'running' }
-  return { text: 'name' in item && !item.available ? COPY.unavailable : '' }
+  if ('name' in item) {
+    if (!item.available) return { text: COPY.unavailable }
+    if (item.lastReplyAt) return { text: COPY.lastReply }
+  }
+  return { text: '' }
 }
 
 /** Projects pinned remote Agents/Rooms into `UnifiedChatItem`s so they merge directly into the top `UnifiedPinnedGrid`. */
@@ -245,21 +251,22 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
   const open = () => onNavigate(hostId, isAgent ? { kind: 'agent', agentId: itemId } : { kind: 'room', roomId: itemId })
   const timeText = formatImTime(item.activityAt, now)
 
-  const agentItems = isAgent
-    ? (
-        [
-          ['home', COPY.home, OverviewGlyph],
-          // One item for both halves of 「任务」, as in this computer's own rows; an earlier version's page has a tab for each.
-          ['code', AGENT_SPACE_COPY.codeSessions, CodeGlyph],
-          ['settings', COPY.settings, SettingsGlyph],
-        ] as const
-      ).map(([tab, label, icon]) => ({
-        id: tab,
-        label,
-        leading: <Icon icon={icon} size={14} />,
-        onSelect: () => onNavigate(hostId, { kind: 'agent', agentId: itemId, tab }),
-      }))
-    : []
+  const agentItems = () =>
+    isAgent
+      ? (
+          [
+            ['home', COPY.home, OverviewGlyph],
+            // One item for both halves of 「任务」, as in this computer's own rows; an earlier version's page has a tab for each.
+            ['code', AGENT_SPACE_COPY.codeSessions, CodeGlyph],
+            ['settings', COPY.settings, SettingsGlyph],
+          ] as const
+        ).map(([tab, label, icon]) => ({
+          id: tab,
+          label,
+          leading: <Icon icon={icon} size={14} />,
+          onSelect: () => onNavigate(hostId, { kind: 'agent', agentId: itemId, tab }),
+        }))
+      : []
 
   return (
     <li
@@ -344,7 +351,7 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
         label={COPY.menu(item.title)}
         placement="bottom-end"
         context={rowOf('.agent-row')}
-        sections={[
+        sections={() => [
           {
             id: 'remote',
             items: [
@@ -354,7 +361,7 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
                 leading: <Icon icon={item.pinnedAt ? PinOff : Pin} size={14} />,
                 onSelect: () => onTogglePin(rawKey),
               },
-              ...(live ? agentItems : []),
+              ...(live ? agentItems() : []),
             ],
           },
           {
