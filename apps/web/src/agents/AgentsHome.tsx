@@ -718,7 +718,7 @@ export function AgentsHome({
   const unsent = shell.access.scopes.has('run') && rawLiveAgents.some(row => hasOverviewDraft(shell, row))
   // Typing does not render this page, so an unsent draft opens the fold on arrival and not again when it is shut.
   const [unsentOnArrival] = useState(unsent)
-  const [more, setMore] = useAutoFold(toCheck > 0 || unverified > 0, unsentOnArrival ? 'draft' : undefined)
+  const [more, setMore] = useAutoFold(toCheck > 0 || unverified > 0, shell.restoringHomeMore ?? (unsentOnArrival ? 'draft' : undefined))
   if (locked)
     return (
       <div className="workbench-home agents-home">
