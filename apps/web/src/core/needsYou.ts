@@ -82,14 +82,49 @@ export interface NeedsYouScope {
   sessions?: ReadonlySet<string>
 }
 
+type Groups = ReadonlyMap<string, readonly NeedsYouItem[]>
+interface Index {
+  sessions: Groups
+  projects: Groups
+  agents: Groups
+}
+const indexes = new WeakMap<readonly NeedsYouItem[], Index>()
+
+/**
+ * The list by conversation, project and Agent, read once for as long as it is the list: every fold, project and Agent row
+ * of a sidebar asks for its own part of it each time the list changes.
+ */
+function indexOf(items: readonly NeedsYouItem[]): Index {
+  const found = indexes.get(items)
+  if (found) return found
+  const by = (key: 'sessions' | 'projects' | 'agents'): Groups => {
+    const groups = new Map<string, NeedsYouItem[]>()
+    for (const item of items)
+      for (const id of new Set(item[key])) {
+        const group = groups.get(id)
+        if (group) group.push(item)
+        else groups.set(id, [item])
+      }
+    return groups
+  }
+  const index = { sessions: by('sessions'), projects: by('projects'), agents: by('agents') }
+  indexes.set(items, index)
+  return index
+}
+
 export function needsYouIn(items: readonly NeedsYouItem[], scope: NeedsYouScope): NeedsYouItem[] {
   const { host, kind, space, project, agent, board, overview, sessions } = scope
-  return items.filter(
+  const part =
+    project !== undefined
+      ? (indexOf(items).projects.get(project) ?? [])
+      : agent !== undefined
+        ? (indexOf(items).agents.get(agent) ?? [])
+        : items
+  return part.filter(
     item =>
       (host === undefined || item.hostId === host)
       && (kind === undefined || item.kind === kind)
       && (space === undefined || item.spaces.includes(space))
-      && (project === undefined || item.projects.includes(project))
       && (agent === undefined || item.agents.includes(agent))
       && (!board || item.card !== undefined)
       && (!overview || item.agents.length > 0 || (item.kind === 'room' && item.spaces.includes('agents')))
@@ -114,15 +149,14 @@ export function needsYouBeside(items: readonly NeedsYouItem[], drawn: ReadonlySe
 
 /** Which of these conversations wait in the list, and how many things of it they are together. */
 export function needsYouAmong(items: readonly NeedsYouItem[], sessionIds: readonly string[]): { rows: boolean[]; count: number } {
-  const wanted = new Set(sessionIds)
-  const held = new Set<string>()
-  let count = 0
-  for (const { kind, sessions } of items) {
-    if ((kind !== 'session' && kind !== 'work') || !sessions.some(id => wanted.has(id))) continue
-    count += 1
-    for (const id of sessions) held.add(id)
-  }
-  return { rows: sessionIds.map(id => held.has(id)), count }
+  const { sessions } = indexOf(items)
+  const things = new Set<NeedsYouItem>()
+  const rows = sessionIds.map(id => {
+    const held = (sessions.get(id) ?? []).filter(({ kind }) => kind === 'session' || kind === 'work')
+    for (const item of held) things.add(item)
+    return held.length > 0
+  })
+  return { rows, count: things.size }
 }
 
 /** The row a kept key means now: a computer's directory names a conversation that its own data then places in a 待办. */

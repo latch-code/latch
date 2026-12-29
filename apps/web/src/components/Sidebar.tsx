@@ -1550,7 +1550,7 @@ const CodeList = memo(function CodeList({
   )
   const needsYou = useContext(NeedsYouContext)
   const readKey = [...(useHostRegistry()?.entries ?? [])].flatMap(([id, entry]) => (entry.snapshot && !entry.isLocal ? [id] : [])).join(' ')
-  const readHosts = useMemo(() => new Set(readKey.split(' ')), [readKey])
+  const readHosts = useMemo(() => new Set(readKey ? readKey.split(' ') : []), [readKey])
   // The unified list's other computers (O2): memoized + locally ordered so local streaming never re-renders remote trees.
   const elsewhere = useMemo(() => {
     if (archived || space === 'agents') return []

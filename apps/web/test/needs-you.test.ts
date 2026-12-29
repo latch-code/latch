@@ -615,6 +615,38 @@ describe('several computers', () => {
   })
 })
 
+it('reads the list once for all the folds, projects and Agents that ask for their part of it', () => {
+  const read = { sessions: 0, projects: 0, agents: 0 }
+  const plain = listed(busy())
+  const counted = plain.map(entry =>
+    Object.defineProperties(
+      { ...entry },
+      Object.fromEntries(
+        (['sessions', 'projects', 'agents'] as const).map(key => [key, { get: () => ((read[key] += 1), entry[key]), enumerable: true }]),
+      ),
+    ),
+  )
+  const sessions = ['code', 'one', 'two', 'sent', 'calm', 'talk', 'backing', 'gone']
+  for (const id of sessions) {
+    // The same answer as a walk over the whole list gives.
+    const things = plain.filter(entry => (entry.kind === 'session' || entry.kind === 'work') && entry.sessions.includes(id))
+    expect(needsYouAmong(counted, [id]), id).toEqual({ rows: [things.length > 0], count: things.length })
+  }
+  expect(needsYouAmong(counted, sessions)).toEqual({ rows: [true, true, true, true, false, true, false, false], count: 4 })
+  for (const project of ['web', 'app', 'gone'])
+    expect(needsYouIn(counted, { project }).map(entry => entry.key)).toEqual(
+      plain.filter(entry => entry.projects.includes(project)).map(entry => entry.key),
+    )
+  for (const agentId of ['agt_1', 'agt_2', 'gone'])
+    expect(needsYouIn(counted, { agent: agentId, kind: 'reply' }).map(entry => entry.key)).toEqual(
+      plain.filter(entry => entry.kind === 'reply' && entry.agents.includes(agentId)).map(entry => entry.key),
+    )
+  expect(read.sessions).toBe(plain.length)
+  expect(read.projects).toBe(plain.length)
+  // One pass for the index, and one look at each of the Agent's own.
+  expect(read.agents).toBeLessThan(2 * plain.length)
+})
+
 it('says of a folded list which rows wait and how many things they are', () => {
   const state = snapshot([asks('one'), failed('two'), task('calm')], {
     catalog,
