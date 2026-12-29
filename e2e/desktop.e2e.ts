@@ -702,6 +702,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           'get',
           'set',
           'unread',
+          'needsYou',
           'test',
           'openSettings',
           'subscribeState',
