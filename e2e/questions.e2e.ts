@@ -192,13 +192,13 @@ test('answers a multi-question wizard, keeps per-device drafts across sessions, 
         page = await context.newPage()
       await enrollBrowser(page, host, { name: `问答 ${width}` })
       // A question leaves the run's status alone; the explicit phone history says it waits, and the compact project
-      // tree carries its waiting glyph. At 768 the list is an overlay nobody opened.
+      // tree carries its waiting mark. At 768 the list is an overlay nobody opened.
       const row = page.locator(`[data-task-id="${sessionId}"]`)
       if (width === 390) {
         await backToPhoneSessions(page)
         await row.getByText('需要你', { exact: true }).waitFor()
       }
-      if (width === 1440) await row.locator('.session-row-glyph[data-tone="waiting"]').waitFor()
+      if (width === 1440) await page.locator(`.session-item:has([data-task-id="${sessionId}"]) .state-mark[data-state="waiting"]`).waitFor()
       const open = async () => {
         await page.keyboard.press('Meta+k')
         const palette = page.getByRole('dialog', { name: '命令面板', exact: true })

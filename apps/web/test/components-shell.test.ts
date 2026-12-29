@@ -406,8 +406,6 @@ describe('the sidebar foot and the computer name', () => {
         connection: 'connected',
         onRefresh: noop,
         sessionMenu: menu,
-        onPinSession: noop,
-        onArchiveSession: noop,
         now: 0,
         onSettings: noop,
         hostProblem: null,
@@ -436,11 +434,11 @@ describe('the sidebar foot and the computer name', () => {
       }),
     )
 
-  it('draws the archive shortcut without building closed row menus', () => {
+  it('draws a row’s one action without building the closed menus', () => {
     const menu = vi.fn(() => [{ id: 'row', items: [{ id: 'rename', label: 'Rename', onSelect: noop }] }])
     const html = sidebar({ ...snapshotOf('unix'), tasks: [session(), session({ id: 'two' })] }, undefined, menu)
     expect(menu).not.toHaveBeenCalled()
-    expect(html.match(/class="[^"]*session-item-archive[^"]*"/gu)).toHaveLength(2)
+    expect(html.match(/class="[^"]*session-item-more[^"]*"/gu)).toHaveLength(2)
     expect(html).not.toContain('data-label="Rename"')
   })
 
@@ -586,14 +584,16 @@ describe('the sidebar foot and the computer name', () => {
     expect(pinnedShelf).toBeLessThan(projectsHead)
     expect(projectsHead).toBeLessThan(projectShelf)
     expect(html.slice(pinnedShelf, projectsHead)).toContain('data-task-id="t-pinned"')
-    expect(html.slice(pinnedShelf, projectsHead)).not.toContain('session-pin')
     const projectSection = html.slice(projectShelf)
     expect(projectSection).toContain('data-task-id="t-pinned"')
-    expect(projectSection).toContain('session-pin')
+    // Its copy among the project's sessions has no sign of its own: only its words say it is pinned.
+    expect(html.slice(pinnedShelf, projectsHead)).not.toContain('，已置顶')
+    expect(projectSection).toContain('，已置顶')
+    expect(projectSection).not.toContain('session-pin')
     expect(projectSection.indexOf('data-task-id="t-pinned"')).toBeLessThan(projectSection.indexOf('data-task-id="t-unpinned"'))
   })
 
-  it('offers 置顶, 归档 and ⋯ on active rows, 取消置顶 once pinned, and only ⋯ on archived rows', () => {
+  it('offers only ⋯ on a row, whose menu has 置顶 and 归档', () => {
     const base = snapshotOf('unix')
     const menu = (task: TaskSummary) =>
       sessionMenuSections(task, { rename: noop, pin: noop, archive: noop, export: noop, remove: noop }, true)
@@ -614,29 +614,22 @@ describe('the sidebar foot and the computer name', () => {
           connection: 'connected',
           onRefresh: noop,
           sessionMenu: menu,
-          onPinSession: noop,
-          onArchiveSession: noop,
           now: 0,
           onSettings: noop,
           hostProblem: null,
         }),
       )
     const active = renderWith([session({ id: 's-open', title: '待整理会话' })])
-    const pinAt = active.indexOf('aria-label="置顶：待整理会话"')
-    const archiveAt = active.indexOf('aria-label="归档：待整理会话"')
-    const moreAt = active.indexOf('aria-label="更多操作：待整理会话"')
-    expect(pinAt).toBeGreaterThan(-1)
-    expect(pinAt).toBeLessThan(archiveAt)
-    expect(archiveAt).toBeLessThan(moreAt)
-
-    const pinned = renderWith([session({ id: 's-pinned', title: '重点会话', pinned: true })])
-    expect(pinned).toContain('aria-label="取消置顶：重点会话"')
-    expect(pinned).toContain('aria-label="归档：重点会话"')
+    const buttons = (html: string) =>
+      [...html.matchAll(/<button[^>]*session-item-[^>]*>/gu)].map(([tag]) => /class="([^"]*)"/u.exec(tag)![1])
+    const names = (html: string) => buttons(html).map(name => /session-item-[a-z]+/u.exec(name!)![0])
+    expect(names(active)).toEqual(['session-item-main', 'session-item-more'])
+    expect(active).toContain('aria-label="更多操作：待整理会话"')
+    const actions = (task: TaskSummary) => menu(task).flatMap(section => section.items.map(item => item.id))
+    expect(actions(session())).toEqual(expect.arrayContaining(['pin', 'archive']))
 
     const archived = renderWith([session({ id: 's-archived', title: '旧会话', archived: true })], 'archived')
-    expect(archived).not.toContain('session-item-pin')
-    expect(archived).not.toContain('session-item-archive')
-    expect(archived).toContain('aria-label="更多操作：旧会话"')
+    expect(names(archived)).toEqual(['session-item-main', 'session-item-more'])
   })
 })
 

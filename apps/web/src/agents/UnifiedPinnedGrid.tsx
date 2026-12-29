@@ -12,7 +12,7 @@ import {
 } from 'react'
 import { ArrowUpToLine, ChevronDown, ChevronUp, Laptop, Pin, PinOff, Users } from 'lucide-react'
 import { ChevronRightGlyph, Collapse, EditGlyph, ICON_STROKE, Icon, Tooltip, TrashGlyph, motionAllowed } from '@latch-code/ui'
-import { FoldMark } from '../components/ProjectNavigation.tsx'
+import { StateMark } from '../components/SessionStatus.tsx'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { formatNumber, useLocale } from '../core/i18n.ts'
@@ -726,7 +726,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
             <span className="shelf-label">{UNIFIED_COPY.pinned}</span>
             <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
             <span className="unified-pins-tail">
-              {hidden && <FoldMark mark={hidden.mark} />}
+              {hidden && <StateMark state={hidden.mark} />}
               <span className="shelf-count">{formatNumber(items.length)}</span>
             </span>
           </button>

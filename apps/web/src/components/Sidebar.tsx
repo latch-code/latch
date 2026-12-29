@@ -1,48 +1,46 @@
 import { LocalProject, ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } from './ProjectPins.tsx'
-import { DispatchProvider, DispatchShelf, useDispatchMembers } from './DispatchShelf.tsx'
+import { DispatchShelf } from './DispatchShelf.tsx'
+import { DispatchProvider, nextStop, useDispatchMembers } from './dispatched.ts'
 import { NeedsYouContext, SidebarRail, ProjectTreeContext, useDirectSessions } from './projectTree.ts'
 import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { AfterFirstVisit } from './DeferredContent.tsx'
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
-import { isPersonalChat } from '../agents/chat.ts'
 import {
-  FoldMark,
   foldSummary,
-  NoProjectMark,
+  foldWaits,
   ProjectGroupHeading,
   ProjectChildren,
   ProjectFacets,
   ShelfHead,
   type FoldSummary,
   type ProjectNavigationActions,
+  type ShelfWaits,
 } from './ProjectNavigation.tsx'
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useProjectTransfer } from '../shell/ProjectTransfer.tsx'
-import { Coffee, CornerUpRight, FolderGit2, ListFilter, GitBranch, ArchiveRestore } from 'lucide-react'
+import { useSummaryShare } from '../shell/ProjectTransfer.tsx'
+import { Coffee, ListFilter } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
-import { HARNESS_MARKS, presetOf } from '../brands.ts'
-import { harnessName, runningHarness } from '../composerChoice.ts'
+import { taskHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
 import { useApi } from '../core/hostScope.tsx'
-import { needsYouAmong, needsYouCount } from '../core/needsYou.ts'
+import { needsYouAmong, needsYouCount, needsYouUnder } from '../core/needsYou.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { setPreference, setRemoteProjectOrder, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
 import { orderComputerLists, otherComputerLists, otherWaiting, sharedKey, useComputers, type OtherWaiting } from '../core/computers.ts'
 import { LocalComputerBar, OtherComputersSessions, OtherComputersWaiting, OtherWaitingTitle, type StartOnComputer } from './Computers.tsx'
-import { middleEllipsis } from '../format.ts'
 import { useListMotion, usePresence } from '../hooks/useListMotion.ts'
 import { projectName } from '../projects.tsx'
 import {
   filterSessions,
   groupSessions,
-  inAttention,
   inSpace,
   projectOf,
   orderProjectShelves,
   shelvesKey,
   rowGateway,
+  rowMark,
   rowModel,
   rowStatus,
   showsUnread,
@@ -62,11 +60,14 @@ import type { ConnectionStatus } from '../core/useHarness.ts'
 import { shellComputers, type ComputersView } from '../core/shell.ts'
 import { TeamFold, useFoldedShelves } from './TeamFold.tsx'
 import { Menu, rowOf, type MenuSection } from './overlays.tsx'
+import { MarkTile } from './BrandTile.tsx'
 import {
+  RowEnd,
+  RowPeek,
   SessionAge,
-  SessionRowGlyph,
-  SessionStatus,
+  StateMark,
   approvalSummary,
+  branchWords,
   sessionReason,
   statusLabel,
   useLastConfirmed,
@@ -82,9 +83,7 @@ import {
   ChevronLeftGlyph,
   LaptopGlyph,
   MoreGlyph,
-  PinGlyph,
   PlusGlyph,
-  UnpinGlyph,
   useScrollHover,
 } from '@latch-code/ui'
 import { originTitle } from '../plugin-pages/model.ts'
@@ -111,18 +110,12 @@ export const connectionLabels = defineCopy<Record<ConnectionStatus, string>>(
 const SIDEBAR_COPY = defineCopy(
   {
     keepingAwake: '保持唤醒中',
-    share: '分享摘要到项目',
-    shareSession: (title: string) => '分享「' + title + '」摘要到项目',
-    restore: (title: string) => '取消归档：' + title,
     computers: '电脑',
     onlineCount: (count: number) => `${formatNumber(count)} 台在线`,
     addComputer: '添加电脑',
   },
   {
     keepingAwake: 'Keeping awake',
-    share: 'Share summary with project',
-    shareSession: (title: string) => 'Share summary of “' + title + '” with project',
-    restore: (title: string) => 'Unarchive ' + title,
     computers: 'Computers',
     onlineCount: (count: number) => `${formatNumber(count)} online`,
     addComputer: 'Add computer',
@@ -132,33 +125,8 @@ const SIDEBAR_COPY = defineCopy(
 /** The connection is named only when it is not healthy. */
 export const connectionProblem = (connection: ConnectionStatus) => connection === 'reconnecting' || connection === 'offline'
 
-/**
- * The harness a session runs on, for its row: the catalog's facts, or, for one no longer listed (a removed agent), its ID
- * and the icon of the preset that ID was made from. A row describes the session, not the agent's state now, so its tile
- * never draws whether the harness is currently usable.
- */
-export interface TaskHarness {
-  id: string
-  label: string
-  mark?: string | undefined
-}
-export function taskHarness(snapshot: Pick<AppSnapshot, 'catalog'>, task: TaskSummary): TaskHarness {
-  const known = runningHarness(snapshot.catalog, task)
-  return known
-    ? { id: known.id, label: harnessName(known), mark: known.capabilities.display.mark }
-    : { id: task.harnessId, label: task.harnessId, mark: task.harnessId ? presetOf(task.harnessId, HARNESS_MARKS) : undefined }
-}
-
-/**
- * A row's hover: the title, then what it is doing and when it last changed (the row itself shows only the mark on its
- * icon), then where it runs.
- */
-const rowHint = (parts: ReadonlyArray<string | false | null | undefined>): string => parts.filter(Boolean).join(' · ')
-
 /** The Host's longest session title (`taskPatchSchema`). */
 const TITLE_LIMIT = 120
-/** A worktree branch on the row's second line keeps this many characters, its start and end. */
-const BRANCH_CHARS = 40
 
 /** The 重命名 item of a row's menu, made to edit the title in place; the header, the board and the phone keep the dialog. */
 export const renameInPlace = (sections: MenuSection[], edit: () => void): MenuSection[] =>
@@ -211,9 +179,10 @@ function RowTitleField({ title, onDone }: { title: string; onDone: (next: string
 }
 
 /**
- * A session row: the Harness's icon with the row's state on its corner, then the title. The hover says the state and
- * the time, and names the Harness, the model the session runs on now where one was reported, and the gateway where the model goes through it. Where the
- * row has a second line (the other computers' rows), it carries what waits and the project in 需要你.
+ * A session row: the Harness's mark, the title, and its state in the cell at the row's end. The hover says the whole
+ * title, the state and what it waits on, the time, the Harness, the model the session runs on now where one was
+ * reported, the gateway where the model goes through it, and the branch. Only two things take a second line: results
+ * nobody can vouch for, and when a running session was last heard of while the connection is down.
  */
 const SessionItem = memo(function SessionItem({
   approvalHint,
@@ -231,8 +200,6 @@ const SessionItem = memo(function SessionItem({
   now,
   onSelect,
   menu,
-  onPin,
-  onArchive,
   onRename,
   clearing,
   handoffWaits = false,
@@ -259,10 +226,10 @@ const SessionItem = memo(function SessionItem({
   task: TaskSummary
   harnessLabel: string
   harnessMark?: string | undefined
-  /** Named on the second line in 需要你, where the shelf no longer says where the session belongs. */
+  /** Named in 需要你 and 置顶, where the shelf no longer says where the session belongs. */
   project: string | undefined
   inWaitingShelf: boolean
-  /** Drawn inside the 置顶 shelf above 项目, where the shelf itself says it is pinned. */
+  /** Drawn inside the 置顶 shelf, which itself says it is pinned; in its own place its accessible words say so. */
   inPinnedShelf?: boolean
   selected: boolean
   unread: boolean
@@ -274,21 +241,13 @@ const SessionItem = memo(function SessionItem({
   now?: number | undefined
   onSelect: (id: string) => void
   menu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
-  onPin?: ((task: TaskSummary) => void) | undefined
-  onArchive?: ((task: TaskSummary) => void) | undefined
   /** Renames the session; where it is given, 重命名 edits the title in place. */
   onRename?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
 }) {
   useLocale()
-  const rail = useContext(SidebarRail)
   const referenceDrag = useContext(ReferenceDrag)
-  const transfer = useProjectTransfer()
-  const projectId = task.workspaceId
-  const share =
-    transfer && projectId && projectId !== 'default' && !task.archived && !task.agent && !task.generalChat && !task.agentPrivate
-      ? () => transfer({ sessionId: task.id, projectId })
-      : undefined
+  const share = useSummaryShare()
   const [editing, setEditing] = useState(false)
   // The title just saved, shown until the Host answers; then the Host's title stands, whatever it says.
   const [saving, setSaving] = useState<string | null>(null)
@@ -328,6 +287,8 @@ const SessionItem = memo(function SessionItem({
   const gateway = model !== undefined && rowGateway(task)
   const wait = inWaitingShelf && status.kind === 'waiting' ? (approvalHint ?? waitWords(task)) : undefined
   const note = unknownNote(task, status)
+  // An ended session's state already names its unknown results.
+  const extra = status.kind !== 'ended' && note
   // While the connection is down the row says less, not that what it last knew stopped mattering.
   const strong =
     handoffWaits
@@ -337,42 +298,24 @@ const SessionItem = memo(function SessionItem({
     || (status.kind === 'frozen' && waitsOnYou(task))
   const said = statusLabel(status, task.live)
   const reason = (status.kind === 'waiting' && approvalHint) || sessionReason(task, status)
-  const worktree = task.worktree
-    ? `${task.worktree.removed ? COPY.worktreeRemoved : COPY.worktree} · ${escapeSecurityText(task.branch ?? task.worktree.branch)}`
-    : undefined
-  const branch = task.branch === undefined ? undefined : escapeSecurityText(task.branch)
-  // A worktree session's branch is on the row itself, second line, both ends kept: five worktrees of one project differ there.
-  const shownBranch = task.worktree
-    ? escapeSecurityText(task.branch ?? task.worktree.branch)
-    : rail && branch && branch !== 'main' && branch !== 'master'
-      ? branch
-      : undefined
-  const worktreeBranch = shownBranch ? middleEllipsis(shownBranch, BRANCH_CHARS) : undefined
+  const branch = branchWords(task)
   const details = [
     engine,
     wait ?? model,
     wait && (project ?? COPY.noProject),
     said,
     !wait && reason,
-    note,
+    extra,
     from && COPY.fromPage(from),
     handoffWaits && COPY.returnPending,
     status.kind === 'frozen' && frozen,
+    task.pinned && !inPinnedShelf && COPY.pinned,
+    branch,
   ]
     .filter(Boolean)
     .map(word => COPY.detailSeparator + word)
     .join('')
-  const lead = (
-    <>
-      <SessionRowGlyph status={status} mark={harnessMark} />
-      {task.pinned && !inPinnedShelf && (
-        <PinGlyph className="session-pin" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-label={COPY.pinned} />
-      )}
-      {worktree && (
-        <FolderGit2 className="session-worktree" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-label={worktree} />
-      )}
-    </>
-  )
+  const lead = <MarkTile mark={harnessMark} size={16} bare />
   return (
     <li
       className="session-entry"
@@ -392,37 +335,24 @@ const SessionItem = memo(function SessionItem({
           </div>
         ) : (
           <Tooltip
+            side="right"
+            describe={false}
             content={
-              reason ? (
-                <span className="session-peek">
-                  <strong>{rowHint([said, reason, status.kind === 'failed' && note])}</strong>
-                  <span>{escapeSecurityText(title)}</span>
-                  <span className="session-peek-origin">
-                    <SessionAge at={task.updatedAt} now={now}>
-                      {time => rowHint([time, engine, model, gateway && COPY.gatewayRoute, project, worktree ?? branch])}
-                    </SessionAge>
-                  </span>
-                </span>
-              ) : (
-                <SessionAge at={task.updatedAt} now={now}>
-                  {time =>
-                    rowHint([
-                      title,
-                      said,
-                      status.kind === 'failed' && note,
-                      status.kind === 'frozen' && frozen,
-                      time,
-                      engine,
-                      model,
-                      gateway && COPY.gatewayRoute,
-                      inPinnedShelf && project,
-                      worktree ?? branch,
-                    ])
-                  }
-                </SessionAge>
-              )
-            }
-            describe={false}>
+              <RowPeek
+                title={escapeSecurityText(title)}
+                before={[said, status.kind === 'frozen' && frozen, reason, extra, handoffWaits && COPY.returnPending]}
+                at={task.updatedAt}
+                now={now}
+                after={[
+                  engine,
+                  model,
+                  gateway && COPY.gatewayRoute,
+                  (inPinnedShelf || inWaitingShelf) && project,
+                  from && COPY.fromPage(from),
+                  branch,
+                ]}
+              />
+            }>
             <button
               ref={main}
               type="button"
@@ -450,37 +380,10 @@ const SessionItem = memo(function SessionItem({
                     {COPY.returnPending}
                   </span>
                 )}
-                {status.kind === 'running' || status.kind === 'stopping' || status.kind === 'ended' ? (
-                  <SessionStatus
-                    className="session-status"
-                    status={status}
-                    live={task.live}
-                    inWaitingShelf={inWaitingShelf}
-                    time={<SessionAge at={task.updatedAt} now={now} />}
-                    dateTime={task.updatedAt}
-                  />
-                ) : (
-                  <span className="session-status" aria-hidden="true">
-                    {said}
-                  </span>
-                )}
               </span>
-              {worktreeBranch && (
-                <span className="session-branch-line" aria-hidden="true" data-removed={task.worktree?.removed ? '' : undefined}>
-                  {rail ? (
-                    <>
-                      <GitBranch size={12} aria-hidden />
-                      <span className="session-branch-label">{worktreeBranch}</span>
-                    </>
-                  ) : (
-                    worktreeBranch
-                  )}
-                </span>
-              )}
-              {(note || from || status.kind === 'frozen') && (
+              {(note || status.kind === 'frozen') && (
                 <span className="session-meta" aria-hidden="true">
-                  {note && <span className="session-meta-rest">{`· ${note}`}</span>}
-                  {from && <span className="session-meta-rest session-from">{`· ${COPY.fromPage(from)}`}</span>}
+                  {note && <span className="session-meta-rest">{note}</span>}
                   {status.kind === 'frozen' && <span className="session-frozen">{frozen}</span>}
                 </span>
               )}
@@ -491,88 +394,43 @@ const SessionItem = memo(function SessionItem({
             </button>
           </Tooltip>
         )}
-        {/* The row's end: the members' fold in flow, and the actions laid over the title just before it. */}
-        <span className="session-tail">
-          {memberCount !== undefined && onFoldMembers && (
-            <TeamFold
-              count={memberCount}
-              folded={membersFolded}
-              hidden={membersHidden}
-              onToggle={() => {
-                onFoldMembers(task.id)
-              }}
-            />
-          )}
-          <span className="session-actions">
-            {onPin && !task.archived && (
-              <IconButton
-                className="session-item-pin"
-                size="xs"
-                label={task.pinned ? COPY.unpinSession(title) : COPY.pinSession(title)}
-                tooltip={task.pinned ? COPY.unpin : COPY.pin}
-                icon={task.pinned ? UnpinGlyph : PinGlyph}
-                onClick={() => onPin(task)}
-              />
-            )}
-            {share && (
-              <IconButton
-                className="session-item-share"
-                size="xs"
-                label={SIDEBAR_COPY.shareSession(title)}
-                tooltip={SIDEBAR_COPY.share}
-                icon={CornerUpRight}
-                onClick={share}
-              />
-            )}
-            {rail && onArchive && task.archived && (
-              <IconButton size="xs" icon={ArchiveRestore} label={SIDEBAR_COPY.restore(title)} onClick={() => onArchive(task)} />
-            )}
-            {onArchive && !task.archived && (
-              <IconButton
-                className="session-item-archive"
-                size="xs"
-                label={COPY.archiveSession(title)}
-                tooltip={COPY.archive}
-                icon={ArchiveGlyph}
-                onClick={event => {
-                  // From the keyboard, focus goes on to the next row before this one leaves and takes it away.
-                  const next = event.detail === 0 ? neighbourRow(event.currentTarget) : null
-                  onArchive(task)
-                  next?.focus()
+        <RowEnd
+          mark={rowMark(status)}
+          lead={
+            memberCount !== undefined
+            && onFoldMembers && (
+              <TeamFold
+                count={memberCount}
+                folded={membersFolded}
+                hidden={membersHidden}
+                onToggle={() => {
+                  onFoldMembers(task.id)
                 }}
               />
+            )
+          }>
+          <Menu
+            label={COPY.actionsFor(title)}
+            placement="bottom-start"
+            context={rowOf('.session-item')}
+            sections={() => {
+              const own = menu(task, clearing)
+              const sections = task.archived ? own : archiveOnward(own, main.current)
+              return [...(onRename ? renameInPlace(sections, () => setEditing(true)) : sections), ...share(task)]
+            }}
+            frosted
+            trigger={props => (
+              <IconButton
+                {...props}
+                className="session-item-more"
+                size="xs"
+                label={COPY.moreFor(title)}
+                tooltip={COPY.more}
+                icon={MoreGlyph}
+              />
             )}
-            <Menu
-              label={COPY.actionsFor(title)}
-              placement="bottom-end"
-              context={rowOf('.session-item')}
-              sections={() => {
-                const sections = menu(task, clearing)
-                const rows = onRename ? renameInPlace(sections, () => setEditing(true)) : sections
-                return share
-                  ? [
-                      ...rows,
-                      {
-                        id: 'project-transfer',
-                        items: [{ id: 'project-transfer', label: SIDEBAR_COPY.share, icon: CornerUpRight, onSelect: share }],
-                      },
-                    ]
-                  : rows
-              }}
-              frosted
-              trigger={props => (
-                <IconButton
-                  {...props}
-                  className="session-item-more"
-                  size="xs"
-                  label={COPY.moreFor(title)}
-                  tooltip={COPY.more}
-                  icon={MoreGlyph}
-                />
-              )}
-            />
-          </span>
-        </span>
+          />
+        </RowEnd>
       </div>
     </li>
   )
@@ -639,8 +497,6 @@ const SessionGroupView = memo(function SessionGroupView({
   onEditProject,
   reorder,
   menu,
-  onPin,
-  onArchive,
   onRename,
   clearing,
   others = [],
@@ -686,8 +542,6 @@ const SessionGroupView = memo(function SessionGroupView({
   onNewIn?: (workspaceId: string) => void
   onNewWithoutProject?: () => void
   menu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
-  onPin?: ((task: TaskSummary) => void) | undefined
-  onArchive?: ((task: TaskSummary) => void) | undefined
   onRename?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
 }) {
@@ -751,29 +605,31 @@ const SessionGroupView = memo(function SessionGroupView({
         (sum, other) => sum + (other.live ? needsYouCount(needsYou.all, { host: other.computer.hostId, space: 'code' }) : 0),
         0,
       )
-    : group.tasks.length + (pins?.length ?? 0)
+    : 0
   const statusOf = (task: TaskSummary) =>
     rowStatus(task, {
       unread: task.id !== selectedId && group.unread?.has(task.id) === true,
       stopping: cancelling.has(task.id),
       frozen: frozen !== null,
     })
+  const heading = pinned || waiting
   // Folded, the header says what its rows' marks would: what waits, failed, runs or is new in there.
-  const hidden = folded ? foldSummary(group.tasks.map(statusOf), needsOf(group.tasks)) : undefined
-  // Follow the Host's attention group, including unseen failures. Never decide anything from a shelf.
-  const pending = folded && !others.length ? group.tasks.filter(inAttention) : []
-  const next = pending[pending.findIndex(task => task.id === selectedId) + 1] ?? pending[0]
-  const jump = next
-    ? {
-        count:
-          needsYouAmong(
-            needsYou.here,
-            pending.map(task => task.id),
-          ).count || pending.length,
-        title: escapeSecurityText(next.title || COPY.untitled),
-        open: () => onSelect(next.id),
-      }
-    : undefined
+  // Open, a heading's rows say it themselves; a shelf among the projects says what waits in it, as projects do.
+  const counted = !group.project && !waiting && (folded || !heading)
+  const statuses = folded || counted ? group.tasks.map(statusOf) : undefined
+  const summary = statuses && !group.project ? foldSummary(statuses, needsOf(group.tasks)) : undefined
+  const hidden = folded ? summary : undefined
+  const listed = { sessions: group.tasks.map(task => task.id) }
+  const needs = counted && foldWaits(summary) ? needsYouUnder(needsYou.here, listed) : []
+  const next = nextStop(needs, listed, { sessionId: selectedId })
+  const waits: ShelfWaits | undefined =
+    next && 'sessionId' in next
+      ? {
+          count: needs.length,
+          failed: needs.every(item => item.notification.kind === 'failed'),
+          open: () => onSelect(next.sessionId),
+        }
+      : undefined
   // And 展开显示 says the same of the sessions past the cut, with the members under them.
   const past =
     more && !whole && !folded
@@ -839,8 +695,6 @@ const SessionGroupView = memo(function SessionGroupView({
         now={now}
         onSelect={onSelect}
         menu={menu}
-        onPin={manageable ? onPin : undefined}
-        onArchive={manageable && !isPersonalChat(snapshot, task) ? onArchive : undefined}
         onRename={manageable ? onRename : undefined}
         clearing={selected ? clearing : undefined}
       />
@@ -862,27 +716,25 @@ const SessionGroupView = memo(function SessionGroupView({
             reorder={reorder}
             folded={folded}
             onFold={onFold}
-            count={count}
-            hidden={hidden}
-            jump={jump}
+            sessions={group.tasks}
+            statuses={statuses}
+            frozen={frozen !== null}
+            selectedId={selectedId}
+            onSelect={onSelect}
             onNewIn={workspaceId ? onNewIn : undefined}
             onEditProject={onEditProject}
           />
         ) : (
           <ShelfHead
-            lead={
-              group.id === 'here' ? (
-                <LaptopGlyph className="other-computer-glyph" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-              ) : group.id === 'other' && workspaces ? (
-                <NoProjectMark />
-              ) : undefined
-            }
+            heading={heading}
             label={remoteOnly ? <OtherWaitingTitle /> : group.label}
             folded={folded}
             onFold={onFold}
-            count={(waiting && count > 0) || folded ? count : undefined}
-            hidden={hidden}
-            jump={jump}
+            count={count || undefined}
+            // 需要你 keeps its number folded: the size of the list is what its name asks for.
+            mark={count ? undefined : hidden?.quiet}
+            words={hidden?.words}
+            waits={waits}
             name={group.label}
             actions={
               group.id === 'other' && onNewWithoutProject ? (
@@ -894,18 +746,20 @@ const SessionGroupView = memo(function SessionGroupView({
       {(!group.project || rows.length > 0 || linked) && (
         <Collapse open={hideHead || !folded}>
           {pins && <ProjectPins rows={pins} />}
-          {rail && linked && group.project && <DispatchShelf id={group.project.id} />}
-          {linked && group.project && <ProjectFacets id={group.project.id} hasSessions={rows.length > 0} onNewIn={onNewIn} />}
+          {rail && linked && group.project && (
+            <DispatchShelf id={group.project.id} selectedId={selectedId} menu={menu} clearing={clearing} now={now} />
+          )}
+          {linked && group.project && <ProjectFacets id={group.project.id} onNewIn={onNewIn} />}
           <ul>{rows.map(row)}</ul>
           {more && (
             <>
               <Collapse className="session-rest" open={whole} lazy immediate={snap}>
                 <ul>{restRows.map(row)}</ul>
               </Collapse>
-              <Tooltip content={moreHidden?.words}>
+              <Tooltip side="right" content={moreHidden?.words}>
                 <button ref={moreButton} type="button" className="session-more" aria-expanded={whole} onClick={toggleMore}>
                   <span>{whole ? COPY.showLess : COPY.showMore}</span>
-                  {moreHidden && <FoldMark mark={moreHidden.mark} />}
+                  {moreHidden && <StateMark state={moreHidden.mark} />}
                 </button>
               </Tooltip>
             </>
@@ -1015,8 +869,6 @@ export const Sidebar = memo(function Sidebar({
   onClose,
   connection,
   sessionMenu,
-  onPinSession,
-  onArchiveSession,
   onRenameSession,
   clearing,
   now,
@@ -1090,8 +942,6 @@ export const Sidebar = memo(function Sidebar({
     onClose: () => void
     onRefresh: () => void
     sessionMenu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
-    onPinSession?: ((task: TaskSummary) => void) | undefined
-    onArchiveSession?: ((task: TaskSummary) => void) | undefined
     /** Renames a session from its row, in place; without it 重命名 opens the menu's own dialog. */
     onRenameSession?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
     clearing?: boolean | undefined
@@ -1165,8 +1015,6 @@ export const Sidebar = memo(function Sidebar({
                 onBrowseProjects={onBrowseProjects}
                 connection={connection}
                 sessionMenu={sessionMenu}
-                onPinSession={onPinSession}
-                onArchiveSession={onArchiveSession}
                 onRenameSession={onRenameSession}
                 clearing={clearing}
                 now={now}
@@ -1263,7 +1111,7 @@ export function arrowMove(
         const section = from.closest('.device-section')
         return section && section.contains(next) ? focus(next) : null
       }
-      if (from.matches('.project-workers')) return next.matches('.project-worker') ? focus(next) : null
+      if (from.matches('.project-workers')) return next.matches('.project-worker, [data-work-item]') ? focus(next) : null
       return next.matches('.session-item-main,.project-child') && shelfOf(next) === from ? focus(next) : null
     }
     case 'ArrowLeft':
@@ -1286,6 +1134,21 @@ export function neighbourRow(from: Element): HTMLElement | null {
   const others = (side: HTMLElement[]) => side.find(row => row.dataset.taskId !== id) ?? null
   return others(rows.slice(at + 1)) ?? others(rows.slice(0, at).reverse())
 }
+
+/** 归档 chosen from the keyboard: focus goes on to the next row before this one leaves the list and takes it away. */
+const archiveOnward = (sections: MenuSection[], row: HTMLElement | null): MenuSection[] =>
+  sections.map(section => ({
+    ...section,
+    items: section.items.map(item => {
+      if (item.id !== 'archive' || 'choices' in item) return item
+      const onSelect = () => {
+        const next = row?.closest('.session-item')?.querySelector(':focus-visible') ? neighbourRow(row) : null
+        item.onSelect()
+        next?.focus()
+      }
+      return { ...item, onSelect }
+    }),
+  }))
 
 /**
  * Where to scroll a list so a row shows: null while one of the session's rows (a pinned one has two) is already in view,
@@ -1399,8 +1262,6 @@ const CodeList = memo(function CodeList({
   onBrowseProjects,
   connection,
   sessionMenu,
-  onPinSession,
-  onArchiveSession,
   onRenameSession,
   clearing,
   now,
@@ -1436,8 +1297,6 @@ const CodeList = memo(function CodeList({
   onNewWithoutProject?: (() => void) | undefined
   connection: ConnectionStatus
   sessionMenu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
-  onPinSession?: ((task: TaskSummary) => void) | undefined
-  onArchiveSession?: ((task: TaskSummary) => void) | undefined
   onRenameSession?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
   now?: number | undefined
@@ -1771,8 +1630,6 @@ const CodeList = memo(function CodeList({
       onNewIn={onNewIn}
       onNewWithoutProject={onNewWithoutProject}
       menu={sessionMenu}
-      onPin={onPinSession}
-      onArchive={onArchiveSession}
       onRename={onRenameSession}
       clearing={clearing}
       {...(group.id === 'pinned' ? { pins } : {})}

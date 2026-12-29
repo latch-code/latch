@@ -1,214 +1,225 @@
-import { createContext, memo, useContext, useMemo, useState } from 'react'
-import { GitBranch, FolderGit2, ListChecks } from 'lucide-react'
-import { ChevronRightGlyph } from '@latch-code/ui'
-import type { AgentAvatar as Avatar, AppSnapshot, TaskSummary, WorkItemSummary } from '@latch-code/protocol'
-import { readsAgents, sessionAgent } from '../agents/model.ts'
+import { memo, useContext, useState } from 'react'
+import { ListChecks } from 'lucide-react'
+import { ChevronRightGlyph, IconButton, MoreGlyph, Tooltip } from '@latch-code/ui'
+import type { AgentAvatar as Avatar, TaskSummary, WorkItemSummary } from '@latch-code/protocol'
+import { sessionAgent } from '../agents/model.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { GROUP_LABELS } from '../board/model.ts'
-import { harnessName, runningHarness } from '../composerChoice.ts'
+import { taskHarness } from '../composerChoice.ts'
 import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
-import { parseTime } from '../core/hostClock.ts'
-import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { rowStatus, unknownNote } from '../sessions.ts'
+import { useSummaryShare } from '../shell/ProjectTransfer.tsx'
 import { MarkTile } from './BrandTile.tsx'
-import { ProjectTreeContext, useProjectBranch } from './projectTree.ts'
-import { VisibleText } from './VisibleText.tsx'
+import { dispatchRows, itemMark, useDispatchIndex, useStageItem, type DispatchRow } from './dispatched.ts'
+import { Menu, rowOf, type MenuSection } from './overlays.tsx'
+import { LocalProject } from './ProjectPins.tsx'
+import { useProjectBranch } from './projectTree.ts'
+import { SESSION_LIST_COPY } from './sessionList.copy.ts'
+import { RowEnd, RowPeek, branchWords, sessionReason, statusLabel } from './SessionStatus.tsx'
+import { VisibleText, escapeHiddenCharacters } from './VisibleText.tsx'
 import '../styles/lazy/dispatch-shelf.css'
 
 const COPY = defineCopy(
   {
-    active: '派出的任务',
-    worktrees: '活跃工作树',
     returned: '已交回',
-    removed: '工作树已移除',
     more: '展开显示',
     collapse: '收起',
-    offline: '上次确认',
+    offline: '离线',
+    open: '打开任务',
   },
   {
-    active: 'Dispatched tasks',
-    worktrees: 'Active worktrees',
     returned: 'Returned work',
-    removed: 'Worktree removed',
     more: 'Show more',
     collapse: 'Show less',
-    offline: 'Last confirmed',
+    offline: 'Offline',
+    open: 'Open task',
   },
 )
-type Members = {
-  tasks: ReadonlyMap<string, TaskSummary>
-  agents: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>
-  catalog: AppSnapshot['catalog']
-  offline: boolean
-}
-const members = createContext<Members | null>(null)
-export const DispatchProvider = members.Provider
+/** The list shows a project's first tasks; 展开显示 has the rest. */
+const LIMIT = 5
 
-/** Only the project's visible dispatched sessions can contribute a branch or a drag source. */
-export function useDispatchMembers(snapshot: AppSnapshot, rail: boolean, offline: boolean) {
-  const grouped = useContext(ProjectTreeContext)?.grouped
-  const enabled = rail && !!grouped?.size
-  const tasks = enabled ? snapshot.tasks : undefined
-  const catalog = enabled ? snapshot.catalog : undefined
-  const customAgents = enabled && readsAgents(snapshot) ? snapshot.customAgents : undefined
-  const generalAgent = enabled && readsAgents(snapshot) ? snapshot.generalAgent : undefined
-  return useMemo(() => {
-    if (!grouped || !tasks) return null
-    const index = new Map<string, TaskSummary>()
-    for (const task of tasks) if (grouped.has(task.id)) index.set(task.id, task)
-    return { tasks: index, catalog, agents: { ...(customAgents && { customAgents }), ...(generalAgent && { generalAgent }) }, offline }
-  }, [grouped, tasks, catalog, customAgents, generalAgent, offline])
+interface ListProps {
+  selectedId: string | null
+  menu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
+  clearing?: boolean | undefined
+  now?: number | undefined
 }
 
-export function dispatchRows(project: string, work: readonly WorkItemSummary[], tasks: ReadonlyMap<string, TaskSummary>) {
-  type Entry = { item: WorkItemSummary; task: TaskSummary; count: number }
-  const active: Entry[] = [],
-    returned: Entry[] = []
-  for (const item of work) {
-    const own = item.sessionIds.flatMap(id => {
-      const task = tasks.get(id)
-      return task?.workspaceId === project && !task.archived && !task.pinned ? [task] : []
-    })
-    if (!own.length) continue
-    const task = own.find(t => t.board?.group === item.board.group) ?? own[0]!
-    const row = { item, task, count: own.length }
-    if (item.board.group === 'done' || (item.board.group === 'deliver' && !task.worktree)) returned.push(row)
-    else active.push(row)
-  }
-  // A member streaming more output does not move its card under the pointer.
-  active.sort((a, b) => (parseTime(a.item.createdAt) ?? 0) - (parseTime(b.item.createdAt) ?? 0) || a.item.id.localeCompare(b.item.id))
-  return { active, returned }
-}
-
-type CardProps = {
+interface RowProps extends DispatchRow {
   project: string
-  id: string
-  title: string
-  group: WorkItemSummary['board']['group']
-  failed: boolean
-  count: number
   executor: string
   avatar: Avatar | undefined
   mark: string | undefined
-  branch: string | undefined
-  tree: boolean
-  removed: boolean
   offline: boolean
+  selected: boolean
   open: (project: string, id: string) => void
-  sourceId: string | undefined
-  source: (id: string) => TaskSummary | undefined
+  menu: ListProps['menu']
+  clearing: boolean | undefined
+  now: number | undefined
 }
 
-const DispatchCard = memo(function DispatchCard({
+/** A dispatched task, drawn as a session's row is: who does it, its title, and its state in the cell at the end. */
+const TaskRow = memo(function TaskRow({
   project,
-  id,
-  title,
-  group,
-  failed,
+  item,
+  task,
   count,
   executor,
   avatar,
   mark,
-  branch,
-  tree,
-  removed,
   offline,
+  selected,
   open,
-  source,
-  sourceId,
-}: CardProps) {
+  menu,
+  clearing,
+  now,
+}: RowProps) {
   const drag = useContext(ReferenceDrag)
-  const state = offline ? COPY.offline : GROUP_LABELS[group]
+  const share = useSummaryShare()
+  const single = item.sessionIds.length === 1
+  const state = offline ? undefined : itemMark(item)
+  const status = rowStatus(task, { frozen: offline })
+  const title = escapeHiddenCharacters(item.title)
+  const said = offline ? COPY.offline : state === 'failed' ? statusLabel({ kind: 'failed' }, undefined) : GROUP_LABELS[item.board.group]
+  const reason = offline ? undefined : sessionReason(task, status)
+  const note = unknownNote(task, status)
+  const branch = branchWords(task)
+  const name = escapeHiddenCharacters(executor)
+  const details = [name, said, reason, note, branch].filter(Boolean).map(word => SESSION_LIST_COPY.detailSeparator + word)
+  const openTask = () => open(project, item.id)
   return (
-    <button
-      type="button"
-      className="project-child project-worker dispatch-card"
-      onClick={() => open(project, id)}
-      draggable={!!sourceId && !!drag && !offline}
-      onDragStart={event => {
-        const task = sourceId && source(sourceId)
-        if (task && drag && !offline) drag.start(event, task)
-        else event.preventDefault()
-      }}
-      onDragEnd={drag?.end}
-      data-group={offline ? 'offline' : failed ? 'failed' : group}>
-      <span className="dispatch-title">
-        {avatar ? <AgentAvatar size={18} avatar={avatar} still /> : <MarkTile size={16} mark={mark} />}
-        <span className="dispatch-label">
-          <VisibleText text={title} />
-        </span>
-        {count > 1 && <small>+{formatNumber(count - 1)}</small>}
-      </span>
-      <span className="dispatch-context">
-        <span className="dispatch-label">
-          <VisibleText text={executor} />
-        </span>
-        {branch && (
-          <span className="dispatch-branch" data-removed={removed ? '' : undefined}>
-            {tree ? <FolderGit2 size={12} aria-hidden /> : <GitBranch size={12} aria-hidden />}
-            <span className="dispatch-label">
-              <VisibleText text={removed ? COPY.removed : branch} />
+    <li className="session-entry">
+      <div
+        className={`session-item ${selected ? 'is-selected' : ''} ${state === 'waiting' || state === 'failed' ? 'is-strong' : ''}`}
+        data-stale={offline ? '' : undefined}>
+        <Tooltip
+          side="right"
+          describe={false}
+          content={
+            <RowPeek
+              title={<VisibleText text={item.title} />}
+              before={[said, reason, note]}
+              at={task.updatedAt}
+              now={now}
+              after={[name, branch]}
+            />
+          }>
+          <button
+            type="button"
+            className="session-item-main"
+            data-work-item={item.id}
+            aria-current={selected ? 'page' : undefined}
+            onClick={openTask}
+            draggable={single && !!drag && !offline}
+            onDragStart={event => {
+              if (single && drag && !offline) drag.start(event, task)
+              else event.preventDefault()
+            }}
+            onDragEnd={drag?.end}>
+            <span className="session-line">
+              {avatar ? <AgentAvatar size={18} avatar={avatar} still /> : <MarkTile size={16} mark={mark} bare />}
+              <span className="session-title">
+                <VisibleText text={item.title} />
+              </span>
+              {count > 1 && <small className="session-extra">+{formatNumber(count - 1)}</small>}
             </span>
-          </span>
-        )}
-        <span className="dispatch-status">{state}</span>
-      </span>
-    </button>
+            {note && (
+              <span className="session-meta" aria-hidden="true">
+                <span className="session-meta-rest">{note}</span>
+              </span>
+            )}
+            <span className="sr-only">{details.join('')}</span>
+          </button>
+        </Tooltip>
+        <RowEnd mark={state}>
+          <Menu
+            label={SESSION_LIST_COPY.actionsFor(title)}
+            placement="bottom-start"
+            context={rowOf('.session-item')}
+            frosted
+            sections={() =>
+              single
+                ? [...menu(task, clearing), ...share(task)]
+                : [{ id: 'task', items: [{ id: 'open', label: COPY.open, icon: ListChecks, onSelect: openTask }] }]
+            }
+            trigger={props => (
+              <IconButton
+                {...props}
+                className="session-item-more"
+                size="xs"
+                label={SESSION_LIST_COPY.moreFor(title)}
+                tooltip={SESSION_LIST_COPY.more}
+                icon={MoreGlyph}
+              />
+            )}
+          />
+        </RowEnd>
+      </div>
+    </li>
   )
 })
 
-export function DispatchShelf({ id }: { id: string }) {
+export function DispatchShelf({ id, ...list }: ListProps & { id: string }) {
   const { row, tree } = useProjectBranch(id)
   if (!row?.work.length || !tree) return null
-  return <DispatchList id={id} work={row.work} open={tree.open} />
+  return <DispatchList {...list} id={id} work={row.work} open={tree.open} away={tree.offStage === true} />
 }
 
-function DispatchList({ id, work, open }: { id: string; work: WorkItemSummary[]; open: CardProps['open'] }) {
-  const index = useContext(members)
+function DispatchList({
+  id,
+  work,
+  open,
+  away,
+  selectedId,
+  menu,
+  clearing,
+  now,
+}: ListProps & { id: string; work: WorkItemSummary[]; open: RowProps['open']; away: boolean }) {
+  const index = useDispatchIndex()
+  const onStage = useContext(LocalProject) === id && !away
+  const stageItem = useStageItem()
   const [expanded, expand] = useState(false)
   const [all, show] = useState(false)
-  const source = useStableCallback((session: string) => index?.tasks.get(session))
   if (!index) return null
   const { active, returned } = dispatchRows(id, work, index.tasks)
-  const card = ({ item, task, count }: (typeof active)[number]) => {
-    const executor = sessionAgent(index.agents, task)
-    const harness = runningHarness(index.catalog, task)
+  if (!active.length && !returned.length) return null
+  const isCurrent = ({ item }: DispatchRow) =>
+    (onStage && stageItem === item.id) || (selectedId !== null && item.sessionIds.includes(selectedId))
+  const row = (entry: DispatchRow) => {
+    const { item, task, count } = entry
+    const agent = sessionAgent(index.agents, task)
+    const harness = taskHarness(index, task)
+    const selected = isCurrent(entry)
     return (
-      <DispatchCard
+      <TaskRow
         key={item.id}
         project={id}
-        id={item.id}
-        title={item.title}
-        group={item.board.group}
-        failed={item.board.reason === 'failed'}
+        item={item}
+        task={task}
         count={count}
-        executor={executor?.name ?? (harness ? harnessName(harness) : task.harnessId)}
-        avatar={executor?.avatar}
-        mark={harness?.capabilities.display.mark}
-        tree={!!task.worktree}
-        branch={task.branch ?? task.worktree?.branch}
-        removed={!!task.worktree?.removed}
+        executor={agent?.name ?? harness.label}
+        avatar={agent?.avatar}
+        mark={harness.mark}
         offline={index.offline}
+        selected={selected}
         open={open}
-        sourceId={count === 1 && item.sessionIds.length === 1 ? task.id : undefined}
-        source={source}
+        menu={menu}
+        clearing={selected ? clearing : undefined}
+        now={now}
       />
     )
   }
+  // Cut or folded, the task on stage stays in view, as the open session does among the sessions.
+  const shown = active.filter((entry, at) => all || at < LIMIT || isCurrent(entry))
+  const back = expanded ? returned : returned.filter(isCurrent)
   return (
     <div className="dispatch-shelf">
-      {!!active.length && (
-        <>
-          <div className="project-section-caption">
-            {active.every(r => r.task.worktree && !r.task.worktree.removed) ? COPY.worktrees : COPY.active} · {formatNumber(active.length)}
-          </div>
-          {(all ? active : active.slice(0, 5)).map(card)}
-          {active.length > 5 && (
-            <button className="project-child dispatch-more" type="button" aria-expanded={all} onClick={() => show(!all)}>
-              {all ? COPY.collapse : COPY.more}
-            </button>
-          )}
-        </>
+      {!!shown.length && <ul>{shown.map(row)}</ul>}
+      {active.length > LIMIT && (
+        <button className="session-more" type="button" aria-expanded={all} onClick={() => show(!all)}>
+          {all ? COPY.collapse : COPY.more}
+        </button>
       )}
       {!!returned.length && (
         <>
@@ -219,7 +230,7 @@ function DispatchList({ id, work, open }: { id: string; work: WorkItemSummary[];
             </span>
             <ChevronRightGlyph className="project-fold-icon" size={12} aria-hidden />
           </button>
-          {expanded && returned.map(card)}
+          {!!back.length && <ul>{back.map(row)}</ul>}
         </>
       )}
     </div>

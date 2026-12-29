@@ -31,6 +31,10 @@ export function proposalTitle(proposal: { no?: number; title: string }) {
   return proposal.no === undefined ? proposal.title : 'LT-' + proposal.no + ' · ' + proposal.title
 }
 
+/** A dispatched task in 可交付 that nobody has checked: what is left of it is the person's. */
+export const awaitsReview = (item: WorkItemSummary): boolean =>
+  item.board.group === 'deliver' && !!item.dispatchedSessionIds?.length && !item.closedAt && !item.reviewed
+
 /** These are actionable even without a backing session or a new message. The inbox and the tree share the order. */
 export function projectActions(project: ProjectCoordinatorSummary | undefined, work: readonly WorkItemSummary[]): ProjectAction[] {
   const pending: ProjectAction[] = []
@@ -45,9 +49,7 @@ export function projectActions(project: ProjectCoordinatorSummary | undefined, w
       })
     }
   if (project?.coordinator?.startPending) pending.push({ kind: 'resume' })
-  for (const item of work)
-    if (item.board.group === 'deliver' && item.dispatchedSessionIds?.length && !item.closedAt && !item.reviewed)
-      pending.push({ kind: 'proof', itemId: item.id, title: item.title })
+  for (const item of work) if (awaitsReview(item)) pending.push({ kind: 'proof', itemId: item.id, title: item.title })
   return pending
 }
 

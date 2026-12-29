@@ -17,7 +17,7 @@ import { boardColumns, NO_FILTERS } from '../src/board/model.ts'
 import { remoteCards } from '../src/board/remote.ts'
 import { projectAttention } from '../src/core/projectNavigation.ts'
 import { listedAgentMap } from '../src/core/projection.ts'
-import { findNeedsYou, needsYouAmong, needsYouCount, needsYouIn, type NeedsYouItem } from '../src/core/needsYou.ts'
+import { findNeedsYou, needsYouAmong, needsYouCount, needsYouIn, needsYouUnder, type NeedsYouItem } from '../src/core/needsYou.ts'
 import { needsYouHolds, needsYouOf } from '../src/needsYouList.ts'
 import {
   buildNotificationCenter,
@@ -654,4 +654,35 @@ it('says of a folded list which rows wait and how many things they are', () => {
   })
   expect(needsYouAmong(listed(state), ['calm', 'one', 'two'])).toEqual({ rows: [false, true, true], count: 1 })
   expect(needsYouAmong(listed(state), ['calm'])).toEqual({ rows: [false], count: 0 })
+})
+
+describe('the part of the list with rows under a project', () => {
+  const state = snapshot([asks('own'), failed('two'), asks('one'), task('calm'), asks('hidden')], {
+    catalog,
+    items: [
+      item('late', ['two'], { group: 'attention', reason: 'failed' }),
+      item('pair', ['one', 'own'], { group: 'attention', reason: 'approval' }),
+    ],
+    agentRooms: [room('talk', { workspaceId: 'web', decision: { id: 'd', at: time, count: 1 } })],
+    projectCoordinators: [{ projectId: 'web', revision: 1, milestone: 1, memoryCount: 0, governancePending: true }],
+  })
+  const all = needsYouIn(listed(state), { project: 'web' })
+  const names = (rows: Parameters<typeof needsYouUnder>[1]) =>
+    needsYouUnder(all, rows).map(entry => JSON.parse(entry.key).slice(1).join(':') as string)
+
+  it('follows the rows: tasks first, then conversations, whatever order the list has', () => {
+    expect(names({ tasks: ['late'], sessions: ['calm', 'hidden', 'own'] })).toEqual(['work:late', 'session:hidden', 'work:pair'])
+    expect(names({ tasks: ['pair', 'late'], sessions: ['hidden'] })).toEqual(['work:pair', 'work:late', 'session:hidden'])
+  })
+
+  it('has each thing once, however many of its rows are listed', () => {
+    expect(names({ sessions: ['one', 'own'] })).toEqual(['work:pair'])
+    expect(names({ tasks: ['pair'], sessions: ['own', 'one'] })).toEqual(['work:pair'])
+  })
+
+  it('leaves out what has no row: a room’s question, a step of the project, a conversation not listed', () => {
+    expect(all.map(entry => entry.kind)).toEqual(expect.arrayContaining(['room', 'project']))
+    expect(names({ tasks: ['late', 'pair', 'gone'], sessions: ['calm'] })).toEqual(['work:late', 'work:pair'])
+    expect(names({ sessions: [] })).toEqual([])
+  })
 })

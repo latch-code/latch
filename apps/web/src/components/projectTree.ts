@@ -3,6 +3,7 @@ import { projectTreeOf, type AppSnapshot, type ProjectBranch, type TaskSummary }
 import { sameData } from '../conversation.ts'
 import { needsYouIn, type NeedsYouItem } from '../core/needsYou.ts'
 import { projectSources } from '../core/projectNavigation.ts'
+import type { StageItem } from './dispatched.ts'
 
 type Branches = ReturnType<typeof projectTreeOf>
 
@@ -41,6 +42,8 @@ export interface ProjectTree {
   resume?: ((id: string) => void) | undefined
   governance?: string | undefined
   roomId?: string | undefined
+  /** The task the project page has open. */
+  stageItem?: StageItem | undefined
   open: (id: string, itemId?: string, settings?: boolean | 'governance') => void
   room: (id: string) => void
   createRoom?: ((id: string) => void) | undefined

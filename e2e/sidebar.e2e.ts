@@ -498,6 +498,8 @@ describe('resizable sidebar', () => {
       for (const width of [768, 390]) {
         if (width === 390) {
           await view.setViewportSize({ width, height: 844 })
+          // The drawer's pin is still there until the phone's shell is drawn.
+          await view.locator('.phone-tabs').waitFor({ state: 'attached' })
           await backToPhoneSessions(view)
         }
         await reachable(row.getByRole('button', { name: '网站', exact: true }), { touchTarget: true })
@@ -676,10 +678,11 @@ describe('resizable sidebar', () => {
     await expect.poll(shown).toBe(10)
     expect(await more.locator('span').first().textContent()).toBe('收起')
 
+    // Five rows of 30px fold away.
     const closing = await press()
     expect(await more.getAttribute('aria-expanded')).toBe('false')
     expect(await more.locator('span').first().textContent()).toBe('展开显示')
-    expect(closing[0]!.height).toBeGreaterThan(150)
+    expect(closing[0]!.height).toBe(5 * 30)
     expect(closing.at(-1)!.height).toBe(0)
     expect(closing.some(({ height }) => height > 0 && height < closing[0]!.height - 1)).toBe(true)
     // Newest first: the five kept are the five latest, and the next project follows the shelf all the way.
@@ -690,7 +693,7 @@ describe('resizable sidebar', () => {
     const opening = await press()
     expect(await more.getAttribute('aria-expanded')).toBe('true')
     expect(opening[0]!.height).toBe(0)
-    expect(opening.at(-1)!.height).toBeGreaterThan(150)
+    expect(opening.at(-1)!.height).toBe(5 * 30)
     expect(opening.some(({ height }) => height > 0 && height < opening.at(-1)!.height - 1)).toBe(true)
     expect(opening.filter(({ gap }) => Math.abs(gap - opening[0]!.gap) > 1)).toEqual([])
     await expect.poll(shown).toBe(10)
@@ -802,6 +805,7 @@ describe('session panel', () => {
 
   const row = (id: string) => page.locator(`.session-item:has([data-task-id="${id}"])`)
   const shelf = () => page.locator('.session-group[data-shelf="other"]')
+  const mark = (id: string) => row(id).locator('.row-end .state-mark')
   const height = (id: string) => row(id).evaluate(element => Math.round(element.getBoundingClientRect().height))
 
   // The 总览 home's request list went in cae787a4 (看板 shows the Host's groups now, board.e2e); the rows keep what waits.
@@ -809,48 +813,39 @@ describe('session panel', () => {
     // The tab counts the Host's 需要你: the approval, the failure and the unknown results.
     expect(await page.title()).toBe('(3) Latch')
     expect(await row('forced').locator('.session-item-main').ariaSnapshot()).toContain('2 条结果未知')
-    expect(await row('failed').locator('.session-row-glyph').getAttribute('data-tone')).toBe('failed')
+    expect(await mark('failed').getAttribute('data-state')).toBe('failed')
     const project = page.locator('nav.session-list .session-group[data-shelf="other"]')
     expect(await project.locator('[data-task-id]').count()).toBe(8)
     expect(await page.locator('nav.session-list .session-group[data-shelf="waiting"]').count()).toBe(0)
     expect(await project.locator('.shelf-head').evaluate(head => getComputedStyle(head).borderBottomStyle)).toBe('none')
   })
 
-  it('keeps compact project rows readable, with a status glyph and accessible Harness, model and state', async () => {
-    const muted = await row('read').evaluate(item => {
-      const probe = document.createElement('span')
-      probe.style.color = 'var(--muted)'
-      item.append(probe)
-      const value = getComputedStyle(probe).color
-      probe.remove()
-      return value
-    })
-    expect(
-      await row('read')
-        .locator('.session-row-glyph')
-        .evaluate(item => getComputedStyle(item).color),
-    ).toBe(muted)
+  it('keeps every row one height, with the Harness first, one mark at the end and the rest in its words', async () => {
     await row('read').locator('.session-title').hover()
     const rowTip = page.getByRole('tooltip').filter({ hasText: /已读会话.*main/u })
     await rowTip.waitFor()
     for (const id of ['read', 'stopped', 'running', 'failed', 'waiting', 'silent', 'stopping', 'forced']) {
-      // In rail mode, a non-default branch (`failed` on `deps`) shows its second branch line (46px vs 34px).
-      expect(await height(id)).toBe(id === 'failed' ? 46 : 34)
-      expect(await row(id).locator('.session-row-glyph').isVisible()).toBe(true)
-      expect(await row(id).locator('.session-meta').isVisible()).toBe(false)
-      expect(await row(id).locator('.session-status').isVisible()).toBe(false)
+      // Only results nobody can vouch for take a second line.
+      expect(await height(id)).toBe(id === 'forced' ? 46 : 30)
+      expect(await row(id).locator('.session-meta').count()).toBe(id === 'forced' ? 1 : 0)
       // The leading icon is the session's Harness (the built-in one here); no model is named that none reported.
-      expect(await row(id).locator('.session-row-glyph .brand-tile').isVisible()).toBe(true)
+      expect(await row(id).locator('.session-line .brand-tile').isVisible()).toBe(true)
       expect(await row(id).locator('.session-item-main').ariaSnapshot()).not.toContain('默认模型')
     }
-    // State is a mark on the icon's corner, only where there is one; a row at rest or after a plain stop has none.
-    for (const id of ['read', 'stopped']) expect(await row(id).locator('.session-row-state').count()).toBe(0)
-    for (const id of ['running', 'stopping', 'failed', 'waiting', 'silent', 'forced'])
-      expect(await row(id).locator('.session-row-state').isVisible()).toBe(true)
-    expect(await row('waiting').locator('.session-row-glyph').getAttribute('data-tone')).toBe('waiting')
-    expect(await row('silent').locator('.session-row-glyph').getAttribute('data-tone')).toBe('running')
-    expect(await row('forced').locator('.session-row-glyph').getAttribute('data-tone')).toBe('waiting')
-    expect(await row('failed').locator('.session-row-glyph').getAttribute('data-tone')).toBe('failed')
+    // State is one mark at the row's end, only where there is one; a row at rest or after a plain stop has none.
+    for (const id of ['read', 'stopped']) expect(await mark(id).count()).toBe(0)
+    const states = {
+      running: 'running',
+      stopping: 'running',
+      silent: 'running',
+      waiting: 'waiting',
+      forced: 'waiting',
+      failed: 'failed',
+    }
+    for (const [id, state] of Object.entries(states)) {
+      expect(await mark(id).isVisible()).toBe(true)
+      expect(await mark(id).getAttribute('data-state'), id).toBe(state)
+    }
     const red = await row('failed').evaluate(item => {
       const probe = document.createElement('span')
       probe.style.color = 'var(--red)'
@@ -859,40 +854,18 @@ describe('session panel', () => {
       probe.remove()
       return value
     })
-    expect(
-      await row('failed')
-        .locator('.session-row-state')
-        .evaluate(item => getComputedStyle(item).color),
-    ).toBe(red)
+    expect(await mark('failed').evaluate(item => getComputedStyle(item).color)).toBe(red)
     expect(await row('running').locator('.session-item-main').ariaSnapshot()).toContain('在等模型')
     expect(await row('forced').locator('.session-item-main').ariaSnapshot()).toContain('2 条结果未知')
   })
 
-  it('says only what the Host said: what the run does on the clock of the whole run, 正在停止 until settled, then 已停止', async () => {
-    await expect.poll(() => row('running').locator('.ui-status-word').textContent()).toMatch(/^在等模型 1:1\d$/)
-    expect(await row('stopping').locator('.ui-status-word').textContent()).toBe('正在停止')
-    expect(await row('stopped').locator('.ui-status-word').textContent()).toBe('已停止')
-    expect(await row('forced').locator('.ui-status-word').textContent()).toBe('已强制停止')
-    expect(await row('forced').locator('.session-meta').textContent()).toContain('2 条结果未知')
-  })
-
-  it('changes a running row at most once a second', async () => {
-    const changes = await row('running')
-      .locator('.ui-status-word')
-      .evaluate(
-        word =>
-          new Promise<number[]>(done => {
-            const at: number[] = []
-            const observer = new MutationObserver(() => at.push(performance.now()))
-            observer.observe(word, { subtree: true, childList: true, characterData: true })
-            setTimeout(() => {
-              observer.disconnect()
-              done(at)
-            }, 3500)
-          }),
-      )
-    expect(changes.length).toBeGreaterThan(0)
-    for (let index = 1; index < changes.length; index++) expect(changes[index]! - changes[index - 1]!).toBeGreaterThan(800)
+  it('says only what the Host said: what the run does, 正在停止 until settled, then 已停止', async () => {
+    const words = (id: string) => row(id).locator('.sr-only').textContent()
+    expect(await words('running')).toContain('，在等模型')
+    expect(await words('stopping')).toContain('，正在停止')
+    expect(await words('stopped')).toContain('，已停止')
+    expect(await words('forced')).toContain('，已强制停止，2 条结果未知')
+    expect(await row('forced').locator('.session-meta').textContent()).toBe('2 条结果未知')
   })
 
   it('folds a shelf and remembers it on this device', async () => {
@@ -900,13 +873,11 @@ describe('session panel', () => {
     const toggle = shelf.locator('.shelf-toggle')
     await toggle.click()
     await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe('false')
-    await shelf.locator('.shelf-count').waitFor()
     await row('read').waitFor({ state: 'hidden' })
-    // Folded, the count carries the most pressing mark of what it hides, and the name's hover says what is in there: of
-    // 需要你 the same three things the page title counts, the failure among them.
-    expect(await shelf.locator('.shelf-mark').getAttribute('data-state')).toBe('waiting')
-    await page.mouse.move(720, 450)
-    expect(await tooltipText(page, toggle)).toMatch(/^3 项需要你 · 3 个运行中/u)
+    // Folded, it says how much of 需要你 is in there, as it does open: the same three things the page title counts, the
+    // failure among them. A screen reader hears what else there is.
+    expect(await shelf.locator('.shelf-jump').getAttribute('aria-label')).toBe('无项目 · 3 项需要你')
+    expect(await toggle.getAttribute('aria-description')).toBe('3 项需要你 · 3 个运行中')
     await page.reload()
     await connected(page)
     await expect.poll(() => shelf.locator('.shelf-toggle').getAttribute('aria-expanded')).toBe('false')
@@ -914,26 +885,18 @@ describe('session panel', () => {
     await row('read').waitFor()
   })
 
-  it('reveals 置顶, 归档 and ⋯ on hover without clipping status text', async () => {
-    await row('read').hover()
-    await expect
-      .poll(() =>
-        row('read')
-          .locator('.session-actions')
-          .evaluate(item => getComputedStyle(item).opacity),
-      )
-      .toBe('1')
-    await expect
-      .poll(() =>
-        row('read')
-          .locator('.session-status')
-          .evaluate(item => getComputedStyle(item).opacity),
-      )
-      .toBe('0')
-    await row('read').getByRole('button', { name: '置顶：已读会话', exact: true }).waitFor()
-    await row('read').getByRole('button', { name: '归档：已读会话', exact: true }).waitFor()
-    await row('read').getByRole('button', { name: '更多操作：已读会话', exact: true }).waitFor()
+  it('lays ⋯ over the mark on hover', async () => {
+    const shown = (id: string, part: string) =>
+      row(id)
+        .locator(part)
+        .evaluate(item => getComputedStyle(item).opacity)
+    await row('running').hover()
+    await expect.poll(() => shown('running', '.session-actions')).toBe('1')
+    await expect.poll(() => shown('running', '.row-end')).toBe('0')
+    expect(await row('running').locator('.session-actions button').count()).toBe(1)
+    await row('running').getByRole('button', { name: '更多操作：运行中的会话', exact: true }).waitFor()
     await page.locator('.workbench-home').hover()
+    await expect.poll(() => shown('running', '.row-end')).toBe('1')
   })
 
   it('moves through the shelf and its rows with the arrow keys, folds with ← and →, and opens a row with Enter', async () => {
@@ -1192,7 +1155,7 @@ describe('session panel', () => {
     expect(await row('failed').locator('.session-item-main').ariaSnapshot()).toContain('失败')
     await page.context().setOffline(false)
     frozen = false
-    await row('running').locator('.session-row-glyph .ui-spinner').waitFor()
+    await mark('running').locator('.ui-spinner').waitFor()
   })
 })
 

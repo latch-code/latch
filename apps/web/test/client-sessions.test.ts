@@ -35,8 +35,9 @@ import {
 } from '../src/sessions.ts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SessionRowGlyph, statusLabel } from '../src/components/SessionStatus.tsx'
-import { taskHarness } from '../src/components/Sidebar.tsx'
+import { MarkTile } from '../src/components/BrandTile.tsx'
+import { RowEnd, statusLabel } from '../src/components/SessionStatus.tsx'
+import { taskHarness } from '../src/composerChoice.ts'
 import { steadyHold } from '../src/hooks/useSteady.ts'
 
 function task(id: string, updatedAt: Date, extra: Partial<TaskSummary> = {}): TaskSummary {
@@ -299,29 +300,27 @@ describe('session row status', () => {
     expect(rowMark({ kind: 'stopping' })).toBe('running')
     expect(rowMark({ kind: 'waiting' })).toBe('waiting')
     expect(rowMark({ kind: 'failed' })).toBe('failed')
-    expect(rowMark({ kind: 'ended', word: '已强制停止', unknown: 2 })).toBe('unknown')
+    expect(rowMark({ kind: 'ended', word: '已强制停止', unknown: 2 })).toBe('waiting')
     expect(rowMark({ kind: 'ended', word: '已停止', unknown: 0 })).toBeUndefined()
     expect(rowMark({ kind: 'read' })).toBeUndefined()
     expect(rowMark({ kind: 'unread' })).toBe('unread')
     expect(rowMark({ kind: 'ended', word: '已停止', unknown: 0, unread: true })).toBe('unread')
     expect(rowMark({ kind: 'frozen' })).toBeUndefined()
-    const glyph = (status: RowStatus, mark: string | undefined) => renderToStaticMarkup(createElement(SessionRowGlyph, { status, mark }))
-    const tone = (html: string) => /data-tone="([a-z]+)"/u.exec(html)?.[1]
-    const failed = glyph({ kind: 'failed' }, 'codex')
-    expect(tone(failed)).toBe('failed')
-    expect(failed).toContain('session-row-state')
-    expect(failed).toContain('codex')
-    expect(tone(glyph({ kind: 'waiting' }, 'claude-agent'))).toBe('waiting')
-    expect(tone(glyph({ kind: 'ended', word: '已中断', unknown: 1 }, 'qwen'))).toBe('waiting')
-    const running = glyph({ kind: 'running' }, 'opencode')
-    expect(tone(running)).toBe('running')
-    expect(running).toContain('ui-spinner')
-    const rest = glyph({ kind: 'read' }, 'codex')
-    expect(tone(rest)).toBe('neutral')
-    expect(rest).not.toContain('session-row-state')
-    const unread = glyph({ kind: 'unread' }, 'codex')
-    expect(tone(unread)).toBe('neutral')
-    expect(unread).toContain('session-row-state')
+    const end = (status: RowStatus) => renderToStaticMarkup(createElement(RowEnd, { mark: rowMark(status) }))
+    const state = (html: string) => /class="state-mark" data-state="([a-z]+)"/u.exec(html)?.[1]
+    expect(state(end({ kind: 'failed' }))).toBe('failed')
+    expect(state(end({ kind: 'waiting' }))).toBe('waiting')
+    expect(state(end({ kind: 'ended', word: '已中断', unknown: 1 }))).toBe('waiting')
+    expect(state(end({ kind: 'unread' }))).toBe('unread')
+    for (const kind of ['running', 'stopping'] as const) {
+      expect(state(end({ kind }))).toBe('running')
+      expect(end({ kind })).toContain('ui-spinner')
+    }
+    for (const status of [{ kind: 'read' }, { kind: 'frozen' }, { kind: 'ended', word: '已停止', unknown: 0 }] as const) {
+      // The cell stays where it is with nothing in it.
+      expect(end(status)).toContain('class="row-end"')
+      expect(state(end(status))).toBeUndefined()
+    }
   })
 
   it('draws the Harness of a session, and the neutral glyph for one without a Harness or without an icon', () => {
@@ -331,7 +330,7 @@ describe('session row status', () => {
     expect(legacy.label).toBe('')
     const removed = taskHarness(snapshot, task('gone', at(1), { harnessId: 'codex-2' }))
     expect(removed.mark).toBe('codex')
-    const glyph = (mark: string | undefined) => renderToStaticMarkup(createElement(SessionRowGlyph, { status: { kind: 'read' }, mark }))
+    const glyph = (mark: string | undefined) => renderToStaticMarkup(createElement(MarkTile, { mark, size: 16, bare: true }))
     expect(glyph(undefined)).toContain('data-glyph')
     expect(glyph('my-own-agent')).toContain('data-glyph')
     expect(glyph('codex')).not.toContain('data-glyph')

@@ -484,6 +484,14 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     </button>
   )
   const taskPage = open && tab === 'tasks' && (!column || revealed || focus || filter.group)
+  const stageItem = tree?.stageItem
+  // The page may name a task by the member it shows; the list knows it by the task.
+  const openCard = taskPage && !settings && !focus?.proposal && focus ? cards.byId.get(focus.id) : undefined
+  const openItem = openCard?.kind === 'item' ? openCard.item.id : undefined
+  useLayoutEffect(() => {
+    stageItem?.set(openItem)
+    return () => stageItem?.set(undefined)
+  }, [stageItem, openItem])
   const activeFacet =
     settings ?? (reviewing ? 'delivery' : !record && taskPage ? (filter.group === 'deliver' ? 'delivery' : 'tasks') : 'overview')
   const navigation = (

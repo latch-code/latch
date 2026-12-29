@@ -175,32 +175,17 @@
 .unified-chats-section > .sidebar-group-label {
   margin: 0 0 var(--sp-2);
 }
-.sidebar-group-label + .session-group {
-  margin-top: var(--sp-2);
-}
 /* The menu that arranges and orders the list, then the + that adds a project. */
 .sidebar-group-actions {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
 }
+/* The icon before a project's name in the phone's list. */
 .shelf-lead {
   flex-shrink: 0;
   margin-right: var(--sp-6);
   color: var(--muted);
-}
-.shelf-lead-none {
-  display: grid;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-}
-.shelf-lead-none::before {
-  content: '';
-  width: 5px;
-  height: 5px;
-  border-radius: var(--r-full);
-  background: var(--faint);
 }
 .sidebar-host {
   box-shadow: none;
@@ -214,14 +199,72 @@
   --session-list-top: var(--sp-8);
   padding-top: var(--session-list-top);
 }
+/* Projects follow each other closely: a little air only after the rows of an open one, which folds away with them. */
 .sidebar .session-group {
+  margin-top: 0;
+}
+.sidebar
+  :is(.session-group:not([data-shelf='pinned'], [data-shelf='waiting']), .other-computer-project)
+  > .ui-collapse
+  > .ui-collapse-inner::after {
+  display: block;
+  height: var(--sp-4);
+  content: '';
+}
+.sidebar .session-group:is([data-shelf='pinned'], [data-shelf='waiting']) {
   margin-top: var(--sp-12);
 }
 .sidebar .session-list > :is(.session-group, .sidebar-group-label):first-child {
   margin-top: 0;
 }
-.sidebar .shelf-head {
-  height: 30px;
+/*
+ * The heads: `.shelf-row` and a project's stand among the rows, the chevron first and the name on the line of a top row's
+ * words; `.shelf-heading` is the small name over a list. The name's button is the whole head, with the end over it.
+ */
+.sidebar .shelf-row,
+.sidebar .shelf-heading {
+  display: grid;
+  gap: 0;
+  height: var(--row-height);
+  padding: 0;
+  border-radius: var(--r-8);
+}
+.sidebar .shelf-row {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.sidebar .shelf-heading {
+  grid-template-columns: minmax(0, auto) 1fr auto;
+  height: 24px;
+}
+.sidebar :is(.shelf-row, .shelf-heading) > .shelf-toggle {
+  display: grid;
+  grid-area: 1 / 1 / 2 / 4;
+  grid-template-columns: subgrid;
+  gap: 0;
+  align-items: center;
+  height: 100%;
+  padding-inline-start: calc(var(--row-inset) + var(--row-level));
+}
+.sidebar :is(.shelf-row, .shelf-heading) > .shelf-tail {
+  grid-area: 1 / 3 / 2 / 4;
+}
+.sidebar .shelf-heading > .shelf-tail {
+  height: 24px;
+}
+.sidebar .shelf-row .shelf-chevron {
+  margin-inline-end: var(--sp-6);
+  color: var(--muted);
+  opacity: 1;
+}
+.sidebar .shelf-heading .shelf-toggle {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  font-weight: 400;
+  line-height: var(--lh-meta);
+}
+.sidebar .shelf-heading .shelf-chevron {
+  margin-inline-start: var(--sp-2);
+  opacity: 1;
 }
 /*
  * While a shelf scrolls, its name stays at the top of the list until the next shelf pushes it off: no rule, no shadow.
@@ -229,7 +272,7 @@
  * unseen; before that they paint nothing. A focused row never stops under the name.
  */
 .sidebar .session-group {
-  --shelf-head-height: 30px;
+  --shelf-head-height: var(--row-height);
 }
 .sidebar .session-group > .shelf-head {
   position: sticky;
@@ -257,13 +300,18 @@
   font-size: var(--fs-ui);
   color: var(--ink-2);
 }
+/* A shelf's rows are its children, one step in; a heading's, and a computer's own list, stand where top rows do. */
 .sidebar .session-group > .ui-collapse {
-  margin-left: var(--sp-12);
-  border-left: 1px solid var(--line);
+  --row-inset: 30px;
+  --row-gap: var(--sp-6);
+}
+.sidebar .session-group:is([data-shelf='pinned'], [data-shelf='waiting']) > .ui-collapse,
+.sidebar .device-body .session-group-flat > .ui-collapse {
+  --row-inset: 10px;
+  --row-gap: var(--sp-4);
 }
 /*
- * Multi-computer sidebar: Level-1 device headers stick while scrolling; Level-2 projects inside a device tighten their
- * rhythm and align symmetrically with remote projects so the Device → Project → Session ladder reads cleanly.
+ * Multi-computer sidebar: Level-1 device headers stick while scrolling, so the names of the shelves inside do not.
  */
 .sidebar .session-list[data-multi-computer] .device-head {
   position: sticky;
@@ -276,54 +324,25 @@
 .sidebar .session-list[data-multi-computer][data-shelf-held] .device-section[data-active] > .device-head {
   background: linear-gradient(var(--hover) 0 0), var(--sidebar);
 }
-.sidebar .device-body .session-group {
-  margin-top: var(--sp-4);
-}
-.sidebar .device-body .session-group:first-child {
-  margin-top: 0;
-}
 .sidebar .device-body :is(.session-group, .other-computer-project) > .shelf-head {
   position: static;
-  height: 26px;
-  padding: 0 var(--sp-4) 0 var(--sp-6);
-}
-.sidebar .device-body :is(.session-group, .other-computer-project) > .shelf-head .shelf-toggle {
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-}
-.sidebar .device-body .session-group > .ui-collapse {
-  margin-left: 11px;
-  padding-left: var(--sp-6);
-  border-left: 1px solid var(--line);
-}
-.sidebar .device-body .session-group-flat > .ui-collapse {
-  margin-left: 0;
-  padding-left: 0;
-  border-left: 0;
-}
-/* A project without sessions shows no end of the rail under its name. */
-.sidebar .session-group[data-empty] > .ui-collapse {
-  border-left-color: transparent;
 }
 .sidebar .device-body .session-item-main,
 .sidebar .other-session-main {
   scroll-margin-top: 36px;
 }
 /*
- * 展开显示 and 收起 under a shelf cut to its first sessions: a quiet row whose words start where the titles do (the row's
- * padding, the 16px mark and the gap after it). The sessions past the cut open under the first ones as one fold.
+ * 展开显示 and 收起 under a list cut to its first rows: a quiet row whose words start where the titles do. The rows past
+ * the cut open under the first ones as one fold.
  */
-.sidebar .session-rest ul {
-  padding-top: 1px;
-}
 .sidebar .session-more {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--sp-6);
   width: 100%;
-  min-height: 28px;
-  margin-top: 1px;
-  padding: var(--sp-4) var(--sp-8) var(--sp-4) calc(var(--sp-8) + 16px + var(--sp-8));
+  height: var(--row-height);
+  padding: 0 var(--sp-6) 0 calc(var(--row-inset) + var(--row-level) + 16px + var(--row-gap));
   border: 0;
   border-radius: var(--r-8);
   background: transparent;
@@ -347,58 +366,24 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.sidebar .session-group[data-shelf='pinned'] {
+.sidebar .session-group:is([data-shelf='pinned'], [data-shelf='waiting']) {
   --shelf-head-height: 24px;
 }
-.sidebar .session-group[data-shelf='pinned'] .shelf-head {
-  height: 24px;
-}
-.sidebar .session-group[data-shelf='pinned'] .shelf-toggle {
-  color: var(--muted);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-}
-.sidebar .session-group[data-shelf='pinned'] .shelf-chevron {
-  opacity: 1;
-}
-.sidebar .session-group[data-shelf='pinned'] > .ui-collapse {
-  margin-left: 0;
-  border-left: 0;
-}
-.sidebar .session-item-main {
-  height: max(var(--touch), calc(2 * var(--density-row) + var(--sp-10)));
-  padding: var(--sp-4) var(--sp-8);
-}
-/* The place of a row not laid out yet, so the list does not settle once it is. */
-.sidebar .session-entry:not([data-leaving], .other-computers *) {
-  contain-intrinsic-block-size: auto max(var(--touch), calc(2 * var(--density-row) + var(--sp-10)));
-}
-.sidebar .session-meta {
-  display: none;
-}
 /* Other computers need room for the source and waiting reason, or their last known connection state. */
-.sidebar .other-computers .session-item-main {
-  height: auto;
-}
 .sidebar .other-computers .session-meta {
   display: flex;
   align-items: baseline;
   height: auto;
+  padding-inline: 0 var(--sp-8);
 }
 .sidebar .other-computers .session-computer {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.sidebar .session-line {
-  gap: var(--sp-8);
-}
 .sidebar .session-status {
   display: none;
 }
-/*
- * The state on the 16px Harness mark uses a 10px shape in a 12px disc. An outline in the sidebar's surface separates
- * the disc from the brand's artwork.
- */
+/* The tint and base of a row, which the ground of its actions repeats. */
 @media (hover: hover) {
   .sidebar .session-item:hover {
     --row-tint: var(--hover);
@@ -416,48 +401,8 @@
   --row-base: var(--selected);
   --row-tint: transparent;
 }
-:is(.sidebar, .agent-live) .session-row-glyph {
-  position: relative;
-  display: inline-flex;
-  order: -1;
-  flex: 0 0 16px;
-  height: 16px;
-  color: var(--muted);
-}
-:is(.sidebar, .agent-live) .session-row-state {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background-color: var(--row-base, var(--sidebar));
-  background-image: linear-gradient(var(--row-tint, transparent), var(--row-tint, transparent));
-  box-shadow: 0 0 0 1px var(--sidebar);
-}
-:is(.sidebar, .agent-live) .session-row-state > :is(.ui-status-glyph, svg) {
-  zoom: calc(10 / 12);
-}
-:is(.sidebar, .agent-live) .session-row-glyph[data-tone='running'] .session-row-state {
-  color: var(--work-running);
-}
-:is(.sidebar, .agent-live) .session-row-glyph[data-tone='waiting'] .session-row-state {
-  color: var(--amber-icon);
-}
-:is(.sidebar, .agent-live) .session-row-glyph[data-tone='failed'] .session-row-state {
-  color: var(--red);
-}
-.sidebar .session-item {
-  border-radius: var(--r-8);
-}
 .sidebar .session-title {
   font-weight: 400;
-}
-.sidebar .session-item .ui-spinner {
-  color: var(--work-running);
 }
 .workbench-home {
   margin: 0;
@@ -2157,34 +2102,4 @@ button.overview-agent-line:hover {
   width: min(100%, var(--content-width));
   max-height: none;
   padding-inline: var(--gutter);
-}
-/* A worktree session's branch, on a second line under the title: the row grows to hold it. */
-.sidebar .session-item-main:has(.session-branch-line) {
-  height: auto;
-  min-height: max(var(--touch), calc(2 * var(--density-row) + var(--sp-10)));
-}
-.session-branch-line {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  padding-inline-start: var(--sp-24);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.session-branch-line[data-removed] {
-  text-decoration: line-through;
-}
-
-@media (pointer: coarse) {
-  .sidebar .shelf-head:has(.shelf-jump),
-  .sidebar .shelf-head:has(.shelf-jump) :is(.shelf-toggle, .shelf-tail, .shelf-jump) {
-    min-height: 44px;
-  }
-  .sidebar .shelf-tail[data-pending] {
-    gap: var(--sp-8);
-  }
 }

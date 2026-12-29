@@ -87,18 +87,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.workbench-session-row .session-row-glyph {
-  display: inline-flex;
-}
-.workbench-session-row .session-row-glyph[data-tone='running'] {
-  color: var(--work-running);
-}
-.workbench-session-row .session-row-glyph[data-tone='waiting'] {
-  color: var(--amber);
-}
-.workbench-session-row .session-row-glyph[data-tone='failed'] {
-  color: var(--red);
-}
 .workbench-session-title {
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);

@@ -1,7 +1,8 @@
 import { createContext, lazy, Suspense, useContext, useLayoutEffect, useState, type ReactNode } from 'react'
 import { CornerUpRight, ListPlus, Check } from 'lucide-react'
 import { IconButton } from '@latch-code/ui'
-import type { Message, ProjectLedgerView } from '@latch-code/protocol'
+import type { MenuSection } from '../components/overlays.tsx'
+import type { Message, ProjectLedgerView, TaskSummary } from '@latch-code/protocol'
 import { ApiError, errorMessage } from '../core/api.ts'
 import { projectPath } from './useProjectLedger.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -12,6 +13,7 @@ import type { ShellState } from './useShellLayout.tsx'
 const TransferDialog = lazy(() => import('./ProjectTransferDialog.tsx'))
 const C = defineCopy(
   {
+    summary: '分享摘要到项目',
     excerpt: '摘录到项目',
     proposal: '提炼为项目待办',
     sent: '查看已转入的项目记录',
@@ -19,6 +21,7 @@ const C = defineCopy(
     unavailable: '目标项目暂不可用，请连接原来的电脑后再试。',
   },
   {
+    summary: 'Share summary with project',
     excerpt: 'Share excerpt with project',
     proposal: 'Propose a project task',
     sent: 'View shared project record',
@@ -36,6 +39,18 @@ const Posted = createContext<ReadonlyMap<string, TransferTarget> | undefined>(un
 export const TransferSession = createContext<string | undefined>(undefined)
 export const TransferDismiss = createContext<(() => void) | undefined>(undefined)
 export const useProjectTransfer = () => useContext(TransferContext)
+
+/** What a session's row adds to its menu: sharing a summary with the session's own project, never from an Agent's session. */
+export function useSummaryShare(): (task: TaskSummary) => MenuSection[] {
+  const transfer = useProjectTransfer()
+  return task => {
+    const projectId = task.workspaceId
+    if (!transfer || !projectId || projectId === 'default') return []
+    if (task.archived || task.agent || task.generalChat || task.agentPrivate) return []
+    const share = () => transfer({ sessionId: task.id, projectId })
+    return [{ id: 'project-transfer', items: [{ id: 'project-transfer', label: C.summary, icon: CornerUpRight, onSelect: share }] }]
+  }
+}
 function keyOf(source: TransferSource) {
   return JSON.stringify('roomId' in source ? ['room', source.roomId, source.messageId] : ['session', source.sessionId, source.messageId])
 }

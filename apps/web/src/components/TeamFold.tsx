@@ -3,7 +3,8 @@ import { ChevronDownGlyph, Icon, Tooltip } from '@latch-code/ui'
 import { formatNumber, useLocale } from '../core/i18n.ts'
 import { readFolded, writeFolded } from '../sessions.ts'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
-import { FoldMark, type FoldSummary } from './ProjectNavigation.tsx'
+import type { FoldSummary } from './ProjectNavigation.tsx'
+import { StateMark } from './SessionStatus.tsx'
 
 /** The shelves, and the sessions whose members, this device has folded, remembered per device. */
 export function useFoldedShelves(key: string) {
@@ -41,7 +42,7 @@ export function TeamFold({
   const label = folded ? COPY.unfoldMembers(count) : COPY.foldMembers(count)
   const shown = folded ? hidden : undefined
   return (
-    <Tooltip content={shown ? `${label} · ${shown.words}` : label}>
+    <Tooltip side="right" content={shown ? `${label} · ${shown.words}` : label}>
       <button
         type="button"
         className={className ? `team-fold ${className}` : 'team-fold'}
@@ -51,7 +52,7 @@ export function TeamFold({
           event.stopPropagation()
           onToggle()
         }}>
-        {shown && <FoldMark mark={shown.mark} />}
+        {shown && <StateMark state={shown.mark} />}
         <span className="team-fold-count">{formatNumber(count)}</span>
         <Icon icon={ChevronDownGlyph} size={12} className="team-fold-chevron" />
       </button>

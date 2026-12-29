@@ -2787,7 +2787,7 @@ it('confirms a dispatch, follows one background worker and opens the returned it
     const group = page.locator('.project-workers').first()
     await expect.poll(() => group.getAttribute('aria-expanded')).toBe('false')
     await group.click()
-    const worker = page.locator('.project-worker').filter({ hasText: reviewGoal })
+    const worker = page.locator('.dispatch-shelf [data-work-item]').filter({ hasText: reviewGoal })
     await worker.waitFor()
     await capture(page, 'dispatch-return')
     const area = current.locator('.pj-panel:visible')

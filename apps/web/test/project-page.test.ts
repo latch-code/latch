@@ -270,7 +270,7 @@ it('carries what waits in a folded facet on 更多 and on its row', async () => 
   expect(folded('环境与治理')!.querySelector('.ui-menu-item-label')!.textContent).toBe('环境与治理' + words)
   expect(folded('约定')!.querySelector('.space-dot')).toBeNull()
   // The count beside the project's name still leads straight there.
-  await press(container.querySelector('.sidebar .project-jump'))
+  await press(container.querySelector('.sidebar .shelf-jump'))
   expect(pressed()).toEqual(['更多 · 环境与治理'])
 })
 

@@ -365,7 +365,8 @@ describe('saved projects', () => {
         const group = page.getByRole('region', { name: `项目 ${width}`, exact: true })
         await group.waitFor()
         await desktop.json(`workspaces/${project.id}`, { method: 'PATCH', body: { glyph: 'pen-tool' } })
-        await group.locator('.project-group-heading svg.lucide-pen-tool').waitFor()
+        // The phone's list leads a project with its icon; the sidebar leads it with the fold, and the settings page has the icon.
+        if (width === 390) await group.locator('.project-group-heading svg.lucide-pen-tool').waitFor()
         await mkdir('test-results/projects', { recursive: true })
         await page.screenshot({ path: `test-results/projects/glyph-${width}-${theme}.png`, animations: 'disabled' })
         await group.getByRole('button', { name: `项目 ${width} 的项目操作`, exact: true }).click()
@@ -378,6 +379,7 @@ describe('saved projects', () => {
         await renamed.waitFor()
         if (await page.getByRole('dialog', { name: '会话导航', exact: true }).isVisible()) await page.keyboard.press('Escape')
         const settings = await projectSettings(page, `服务 ${width}`)
+        await settings.locator('svg.lucide-pen-tool').filter({ visible: true }).first().waitFor()
         await settings.getByText('0 个会话', { exact: true }).last().waitFor()
         expect(await settings.getByRole('button', { name: '0 个会话' }).count()).toBe(0)
         const folders = settings.locator('.project-editor .project-folder')
