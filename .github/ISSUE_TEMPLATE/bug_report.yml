@@ -28,7 +28,7 @@ body:
     attributes:
       label: Latch version
       description: Settings › About, or `latch version`. Give the commit if you run from source.
-      placeholder: '0.2.0'
+      placeholder: '0.3.0'
     validations:
       required: true
   - type: input
