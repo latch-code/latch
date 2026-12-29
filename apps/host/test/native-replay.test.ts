@@ -119,6 +119,43 @@ it('requests a checkpoint instead of overflowing the ledger with unmergeable ref
   expect(replay.compact(changes.slice(0, 7), 'selected')).toHaveLength(7)
   expect(replay.compact(changes, 'selected')).toBeUndefined()
 })
+it('reserves space for resumed on the list stream when distinct rooms change during a disconnect', () => {
+  const replay = new NativeReplay('boot-a')
+  const hints = Array.from({ length: 64 }, (_, i) =>
+    replay.publish({
+      type: 'tasks-invalidated',
+      instanceId: 'boot-a',
+      revision: i + 1,
+      roomLive: { roomId: `room-${i}`, liveRevision: i + 1 },
+    }),
+  )
+  const resumed = replay.resume('boot-a', 0, undefined)
+  if (resumed.kind !== 'events') throw new Error('Expected a retained list cursor')
+  expect(replay.compact(resumed.events.slice(0, 63), undefined)).toEqual(hints.slice(0, 63))
+  expect(replay.compact(resumed.events, undefined)).toBeUndefined()
+})
+it('keeps the latest hint per active room in cursor order without crossing list invalidations', () => {
+  const replay = new NativeReplay('boot-a')
+  const hints = (start: number) =>
+    Array.from({ length: 64 }, (_, i) =>
+      replay.publish({
+        type: 'tasks-invalidated',
+        instanceId: 'boot-a',
+        revision: start + i,
+        roomLive: { roomId: `room-${i % 3}`, liveRevision: start + i },
+      }),
+    )
+  const before = hints(1)
+  const list = replay.publish({ type: 'tasks-invalidated', instanceId: 'boot-a', revision: 65, sessionId: 'other' })
+  const after = hints(66)
+  const resumed = replay.resume('boot-a', 0, undefined)
+  if (resumed.kind !== 'events') throw new Error('Expected a retained list cursor')
+  const compact = replay.compact(resumed.events, undefined)
+  expect(compact).toEqual([...before.slice(-3), list, ...after.slice(-3)])
+  expect(compact?.map(hint => replay.cursorOf(hint))).toEqual([62, 63, 64, 65, 127, 128, 129].map(id => `boot-a:${id}`))
+  const refresh = replay.publish({ type: 'refresh', instanceId: 'boot-a', revision: 130 })
+  expect(replay.compact([...after, refresh], undefined)).toEqual([...after.slice(-3), refresh])
+})
 it('requires a checkpoint after count or byte compaction and records an explicit refresh for oversized body events', () => {
   const log = new NativeReplay('boot-a')
   for (let revision = 1; revision <= 257; revision++) log.publish({ type: 'refresh', instanceId: 'boot-a', revision })

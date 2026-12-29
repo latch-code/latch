@@ -7,6 +7,8 @@ type Event = ChangeEvent | TaskStateEvent
 const MAX_EVENT_BYTES = 1_048_000
 // NativeBodyState has eight ledger positions, including the final `resumed` cursor.
 const BODY_REPLAY_FRAMES = 7
+// The Swift list stream buffers 64 events, including the closing resumed marker.
+const LIST_REPLAY_FRAMES = 63
 const BODY_REPLAY_BYTES = 262_144
 
 /**
@@ -121,7 +123,8 @@ export class NativeReplay {
     }
     const latestOnly = bytes > BODY_REPLAY_BYTES
     let events = this.mergeNotices(visible, latestOnly ? latest : undefined)
-    if (sessionId === undefined || events.length <= BODY_REPLAY_FRAMES) return events
+    if (sessionId === undefined) return events.length <= LIST_REPLAY_FRAMES ? events : undefined
+    if (events.length <= BODY_REPLAY_FRAMES) return events
     // Removing intermediate full states can join adjacent invalidations. Never discard an intervening
     // refresh to make room: a checkpoint is cheaper than overflowing and replaying the same burst again.
     if (latest && !latestOnly) events = this.mergeNotices(events, latest)
@@ -129,8 +132,22 @@ export class NativeReplay {
   }
   private mergeNotices(visible: readonly Event[], latest?: TaskStateEvent): Event[] {
     const events: Event[] = []
+    let rooms: Map<string, ChangeEvent> | undefined
     for (const event of visible) {
       if (latest && event.type === 'task-state' && event !== latest) continue
+      if (event.type === 'tasks-invalidated' && event.roomLive) {
+        // Room hints point to a revision to fetch. Keep each room's last cursor in order, even when rooms interleave.
+        rooms ??= new Map()
+        rooms.delete(event.roomLive.roomId)
+        rooms.set(event.roomLive.roomId, event)
+        continue
+      }
+      if (rooms?.size) {
+        // A list refresh carries no room liveRevision. It cannot replace the last room's hint.
+        events.push(...rooms.values(), event)
+        rooms.clear()
+        continue
+      }
       const previous = events.at(-1)
       if (
         previous
@@ -138,14 +155,12 @@ export class NativeReplay {
         && event.type !== 'task-state'
         && this.bodyRefreshSession(previous) === this.bodyRefreshSession(event)
         && (event.type === 'refresh'
-          || (previous.type === 'tasks-invalidated'
-            && (event.roomLive !== undefined
-              ? previous.roomLive?.roomId === event.roomLive.roomId
-              : previous.roomLive === undefined && (previous.sessionId !== undefined || event.sessionId === undefined))))
+          || (previous.type === 'tasks-invalidated' && (previous.sessionId !== undefined || event.sessionId === undefined)))
       )
         events[events.length - 1] = event
       else events.push(event)
     }
+    if (rooms?.size) events.push(...rooms.values())
     return events
   }
   resume(epoch: string, after: number, sessionId: string | undefined): { kind: 'events'; events: Event[] } | { kind: 'checkpoint' } {

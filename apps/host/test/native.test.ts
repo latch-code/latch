@@ -1217,6 +1217,14 @@ describe('native Host entry with existing authorization', () => {
     const checkpoint = await open(`?sessionId=${sessionId}&resumeEpoch=${epoch}&resumeAfter=${beforeBurst}`)
     await expect.poll(() => checkpoint.frames[0]?.value).toMatchObject({ type: 'refresh', resumeRequired: true })
     expect(sequenceOf(checkpoint.frames[0]!.id)).toBeGreaterThanOrEqual(beforeBurst + 8)
+
+    // The list has a separate 64-element delivery buffer. A distinct hint for each room plus resumed won't fit.
+    const beforeRooms = replay.sequence()
+    for (let i = 0; i < 64; i++)
+      replay.publish({ type: 'tasks-invalidated', instanceId: replay.epoch, revision, roomLive: { roomId: `room-${i}`, liveRevision: 1 } })
+    const listCheckpoint = await open(`?resumeEpoch=${epoch}&resumeAfter=${beforeRooms}`)
+    await expect.poll(() => listCheckpoint.frames[0]?.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+    expect(sequenceOf(listCheckpoint.frames[0].id)).toBeGreaterThanOrEqual(beforeRooms + 64)
   })
 
   it('reports whether a phone that can approve is paired, from the registry and not from who is connected', async () => {
