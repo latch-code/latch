@@ -642,7 +642,7 @@
  * worktree, then the branch, small and muted, lined up with the input's text. Each gives way with an ellipsis, the
  * branch first, its full name in its hover.
  */
-.home-place {
+.place-line {
   display: flex;
   align-items: center;
   gap: var(--sp-4);
@@ -652,23 +652,23 @@
   padding: 0 var(--sp-6);
   color: var(--muted);
 }
-.home-place:empty {
+.place-line:empty {
   display: none;
 }
-.home-place > * {
+.place-line > * {
   flex-shrink: 1;
   min-width: 0;
   max-width: 18em;
 }
-.home-place > .composer-status-seg {
+.place-line > .composer-status-seg {
   max-width: 18em;
 }
-.home-place > [data-seg='branch'] {
+.place-line > [data-seg='branch'] {
   flex-shrink: 4;
   max-width: 32em;
 }
 /* The same hairline as between the parts of the status line. */
-.home-place > :where(:not(:first-child))::before {
+.place-line > :where(:not(:first-child))::before {
   content: '';
   flex: none;
   width: 1px;
@@ -676,21 +676,84 @@
   margin: 0 var(--sp-8);
   background: var(--line-strong);
 }
-.home-place > * {
+.place-line > * {
   display: inline-flex;
   align-items: center;
 }
 /* The limit of the Harness chosen ends the same line. */
-.home-place > .home-place-end {
+.place-line > .home-place-end {
   flex: none;
   max-width: none;
   margin-inline-start: auto;
 }
-.home-place > .home-place-end::before {
+.place-line > .home-place-end::before {
   content: none;
 }
-.home-place > .home-place-end:empty {
+.place-line > .home-place-end:empty {
   display: none;
+}
+/*
+ * A new topic with an Agent has the same line under its input: the project it works in, where in it, then 自行组队.
+ * Its first glyph or word stands under the input's own text.
+ */
+.agent-delegate-where {
+  padding-inline: var(--sp-10);
+}
+/*
+ * The project: its name and the way back out, in a small picker's box and text, so the parts read as one row. A long
+ * name gives way before the choices after it.
+ */
+.place-line > .agent-delegate-place {
+  flex-shrink: 4;
+  gap: var(--sp-2);
+  height: 24px;
+  padding-inline: var(--sp-6);
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  white-space: nowrap;
+}
+.agent-delegate-project {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 自行组队 is one more part of the line: no box of its own, the line's text, and never cut. */
+.place-line > .codex-team-control {
+  flex: none;
+  max-width: none;
+  padding: 0;
+}
+.place-line .codex-team-entry {
+  padding-inline: var(--sp-6);
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+/*
+ * A phone's line has no room for three parts in words: beside a project, 自行组队 keeps its glyph, a square face with a
+ * 44 square to press, and its name for assistive technology.
+ */
+@media (max-width: 767.98px) {
+  /* A phone's input starts its text nearer the edge. */
+  .agent-delegate-where {
+    padding-inline: var(--sp-6);
+  }
+  .place-line > .agent-delegate-place ~ .codex-team-control .codex-team-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .place-line > .agent-delegate-place ~ .codex-team-control .codex-team-entry {
+    justify-content: center;
+    min-width: 28px;
+  }
+  .place-line > .agent-delegate-place ~ .codex-team-control .codex-team-entry::before {
+    inset-inline: min(0px, calc((100% - 44px) / 2));
+  }
 }
 .workbench-home-composer .composer-input {
   padding-top: var(--sp-8);
@@ -1974,7 +2037,7 @@ button.overview-agent-line:hover {
     gap: 0;
   }
   /* The place stands over the input, the headline over both. */
-  .workbench-home-composer .home-place {
+  .workbench-home-composer .place-line {
     margin: 0 0 var(--sp-6);
   }
   .workbench-home-composer .composer-input {

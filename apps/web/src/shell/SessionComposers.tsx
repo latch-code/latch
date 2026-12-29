@@ -1213,7 +1213,7 @@ export function SessionComposer({
   // or a new worktree, then the branch. The project itself is the headline's.
   const teamAvailable = Boolean(catalog?.features?.teams && access.scopes.has('run'))
   const homePlace = showHomeChrome ? (
-    <div className="home-place" role="group" aria-label={COMPOSER_COPY.place}>
+    <div className="place-line home-place" role="group" aria-label={COMPOSER_COPY.place}>
       <StartComputer
         hostId={hostView(base.snapshot)?.hostId}
         // Where this device may not start sessions, another computer is the way on: only a start under way holds it.
