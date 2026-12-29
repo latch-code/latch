@@ -317,3 +317,119 @@ test('a held sidebar edge never moves the page up or down, and past the snap poi
     await host.close()
   }
 }, 120_000)
+
+test('resize handles keep their line inside the straight border of rounded frames and sheets', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ uiDir: resolve('dist/web') }),
+    browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const { sessionId } = await studio(host)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme }),
+        page = await context.newPage()
+      await enrollBrowser(page, host, { name: `边缘 ${colorScheme}` })
+      await page.locator(`[data-task-id="${sessionId}"]`).first().click()
+      await page.locator('.transcript').filter({ visible: true }).waitFor()
+      await settleShell(page)
+
+      const alignedSidebar = await page.evaluate(() => {
+        const handle = document.querySelector<HTMLElement>('.sidebar-resize')!.getBoundingClientRect()
+        const edge = document.querySelector<HTMLElement>('.stage-outline > [data-edge="left"]')!.getBoundingClientRect()
+        const collapse = document.querySelector<HTMLElement>('.titlebar-lead [aria-controls="session-navigation"]')!.getBoundingClientRect()
+        return {
+          top: Math.abs(handle.top - edge.top),
+          bottom: Math.abs(handle.bottom - edge.bottom),
+          center: Math.abs(handle.left + 3 - edge.right + 1),
+          clearOfCollapseButton: handle.left > collapse.right,
+        }
+      })
+      expect(alignedSidebar.top).toBeLessThanOrEqual(0.5)
+      expect(alignedSidebar.bottom).toBeLessThanOrEqual(0.5)
+      expect(alignedSidebar.center).toBeLessThanOrEqual(0.5)
+      expect(alignedSidebar.clearOfCollapseButton).toBe(true)
+
+      // Drag the sidebar and check the bottom-left gutter below the rounded corner stays clear of the handle's line.
+      const handleBox = (await page.locator('.sidebar-resize').boundingBox())!
+      await page.mouse.move(handleBox.x + 3, handleBox.y + 120)
+      await page.mouse.down()
+      await page.mouse.move(handleBox.x + 60, handleBox.y + 120)
+      await page.locator('.sidebar-resize[data-dragging]').waitFor()
+      await page.screenshot({ path: `${OUT}/sidebar-drag-${colorScheme}.png` })
+      const dragMetrics = await page.evaluate(() => {
+        const handle = document.querySelector<HTMLElement>('.sidebar-resize')!.getBoundingClientRect()
+        const edge = document.querySelector<HTMLElement>('.stage-outline > [data-edge="left"]')!.getBoundingClientRect()
+        const topEdge = document.querySelector<HTMLElement>('.stage-outline > [data-edge="top"]')!.getBoundingClientRect()
+        const bottomEdge = document.querySelector<HTMLElement>('.stage-outline > [data-edge="bottom"]')!.getBoundingClientRect()
+        return {
+          topDelta: Math.abs(handle.top - edge.top),
+          bottomDelta: Math.abs(handle.bottom - edge.bottom),
+          clearOfTopCorner: handle.top >= topEdge.bottom - 0.5,
+          clearOfBottomCorner: handle.bottom <= bottomEdge.top + 0.5,
+        }
+      })
+      expect(dragMetrics).toEqual({
+        topDelta: expect.any(Number),
+        bottomDelta: expect.any(Number),
+        clearOfTopCorner: true,
+        clearOfBottomCorner: true,
+      })
+      expect(dragMetrics.topDelta).toBeLessThanOrEqual(0.5)
+      expect(dragMetrics.bottomDelta).toBeLessThanOrEqual(0.5)
+      await page.mouse.up()
+
+      // Board-on-stage in the rail frame keeps the same aligned handle geometry.
+      await page.getByRole('button', { name: '全局看板', exact: true }).click()
+      await page.locator('.board-surface').filter({ visible: true }).waitFor()
+      await settleShell(page)
+      const boardSidebar = await page.evaluate(() => {
+        const handle = document.querySelector<HTMLElement>('.sidebar-resize')!.getBoundingClientRect()
+        const edge = document.querySelector<HTMLElement>('.stage-outline > [data-edge="left"]')!.getBoundingClientRect()
+        return { top: Math.abs(handle.top - edge.top), bottom: Math.abs(handle.bottom - edge.bottom) }
+      })
+      expect(boardSidebar.top).toBeLessThanOrEqual(0.5)
+      expect(boardSidebar.bottom).toBeLessThanOrEqual(0.5)
+      await page.locator(`[data-task-id="${sessionId}"]`).first().click()
+      await page.locator('.transcript').filter({ visible: true }).waitFor()
+      await settleShell(page)
+
+      // Open the inspector: docked at 1440px stays inside the stage frame; sheet at 1024px stops clear of its rounded corners.
+      const toggle = page.getByRole('button', { name: '侧边面板', exact: true })
+      if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
+      await page.locator('.app-shell[data-inspector="open"] > .inspector-resize').waitFor()
+      await settleShell(page)
+      const docked = await page.evaluate(() => {
+        const handle = document.querySelector<HTMLElement>('.inspector-resize')!.getBoundingClientRect()
+        const topEdge = document.querySelector<HTMLElement>('.stage-outline > [data-edge="top"]')!.getBoundingClientRect()
+        const bottomEdge = document.querySelector<HTMLElement>('.stage-outline > [data-edge="bottom"]')!.getBoundingClientRect()
+        return { top: Math.abs(handle.top - topEdge.top), bottom: Math.abs(handle.bottom - bottomEdge.bottom) }
+      })
+      expect(docked.top).toBeLessThanOrEqual(0.5)
+      expect(docked.bottom).toBeLessThanOrEqual(0.5)
+
+      await page.setViewportSize({ width: 1024, height: 900 })
+      await page.locator('.app-shell[data-inspector="sheet"] .inspector-resize').waitFor()
+      await settleShell(page)
+      const sheetBox = (await page.locator('.inspector-resize').boundingBox())!
+      await page.mouse.move(sheetBox.x + 3, sheetBox.y + 120)
+      await page.mouse.down()
+      await page.locator('.inspector-resize[data-dragging]').waitFor()
+      await page.screenshot({ path: `${OUT}/inspector-sheet-drag-${colorScheme}.png` })
+      const sheet = await page.evaluate(() => {
+        const handle = document.querySelector<HTMLElement>('.inspector-resize')!.getBoundingClientRect()
+        const panel = document.querySelector<HTMLElement>('.inspector-column')!.getBoundingClientRect()
+        const radius = Number.parseFloat(getComputedStyle(document.querySelector<HTMLElement>('.inspector-column')!).borderTopLeftRadius)
+        return {
+          topGap: Math.abs(handle.top - (panel.top + radius)),
+          bottomGap: Math.abs(panel.bottom - radius - handle.bottom),
+        }
+      })
+      await page.mouse.up()
+      expect(sheet.topGap).toBeLessThanOrEqual(0.5)
+      expect(sheet.bottomGap).toBeLessThanOrEqual(0.5)
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 120_000)

@@ -76,6 +76,25 @@
 .app-shell.v3-frame[data-lights][data-sidebar='collapsed'] > .stage-outline {
   --outline-top: calc(var(--lights-line, 27px) * 2);
 }
+/* The sidebar's handle runs along the straight part of the stage's left border, stopping clear of its rounded corners. */
+.app-shell.v3-frame > .sidebar-resize {
+  top: calc(var(--stage-gutter) + var(--r-12));
+  bottom: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter) + var(--r-12));
+}
+.app-shell.v3-frame[data-lights][data-sidebar='collapsed'] > .sidebar-resize {
+  top: calc(var(--lights-line, 27px) * 2 + var(--r-12));
+}
+.v3-frame[data-inspector='open'] > .inspector-resize {
+  bottom: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter));
+}
+@media (min-width: 1280px) {
+  .v3-frame[data-inspector='open'] > .inspector-resize {
+    top: var(--stage-gutter);
+  }
+  .v3-frame[data-lights][data-sidebar='collapsed'][data-inspector='open'] > .inspector-resize {
+    top: calc(var(--lights-line, 27px) * 2);
+  }
+}
 .v3-frame[data-inspector='open']:not([data-quick-chat]) > .inspector-resize {
   right: calc(var(--inspector-width) + var(--stage-gutter) - 3px);
 }

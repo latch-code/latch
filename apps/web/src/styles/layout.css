@@ -1622,11 +1622,11 @@ body {
   bottom: 0;
   right: calc(var(--inspector-width) - 3px);
 }
-/* Narrowed until it fits, a sheet takes its place beside the conversation. */
+/* Narrowed until it fits, a sheet takes its place beside the conversation. Its handle stops clear of its rounded corners. */
 .app-shell[data-inspector='sheet'] .inspector-resize {
   z-index: calc(var(--z-float) + 1);
-  top: calc(var(--panel-top, var(--title-row)) + var(--sp-8));
-  bottom: var(--sp-8);
+  top: calc(var(--panel-top, var(--title-row)) + var(--sp-8) + var(--layer-radius));
+  bottom: calc(var(--sp-8) + var(--layer-radius));
   right: calc(var(--inspector-open-width) + var(--sp-8) - 3px);
 }
 @media (max-width: 767.98px) {
